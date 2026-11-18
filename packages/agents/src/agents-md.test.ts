@@ -84,8 +84,14 @@ describe("renderAgentsMd", () => {
       '- For either path, `pcb_place` sets position, rotation and side (`flip`).',
       '- `circuit_source {"action": "schema"}` returns the format of `circuit.netlist.json`; `{"action": "validate"}` checks a saved file.',
       '- `schematic_inspect` with `detail: "authoring"` returns pins, unit numbers and item IDs.',
-      '- Parts: `circuit_search_parts` searches footprints unless `kind` is `"symbol"`. Use exact `libId` values from its results and check pins with `circuit_describe_part`.',
+      '- Parts: `circuit_search_parts` returns symbols and footprints. Use exact `libId` values from its results and check pins with `circuit_describe_part`.',
     ]);
+  });
+
+  test("an edit starts at board_edit, which sets up a board that needs it", () => {
+    const md = renderAgentsMd({ ...ctx, boardWorkflow: true });
+    const row = md.split("\n").find((line) => line.startsWith("| Change an existing board |"))!;
+    expect(row.split("|")[2]?.trim()).toBe('`board_edit` `mode: "impact"` (onboards it if needed)');
   });
 
   test("board-ready requirement precedes the first board_check in reading order", () => {

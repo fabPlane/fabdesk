@@ -16,12 +16,12 @@ Before a new board's first \`board_check\`, it needs its parts, an outline, and 
 
 - \`circuit_source {"action": "schema"}\` returns the format of \`circuit.netlist.json\`; \`{"action": "validate"}\` checks a saved file.
 - \`schematic_inspect\` with \`detail: "authoring"\` returns pins, unit numbers and item IDs.
-- Parts: \`circuit_search_parts\` searches footprints unless \`kind\` is \`"symbol"\`. Use exact \`libId\` values from its results and check pins with \`circuit_describe_part\`.
+- Parts: \`circuit_search_parts\` returns symbols and footprints. Use exact \`libId\` values from its results and check pins with \`circuit_describe_part\`.
 
 | Request | First step | Then |
 | --- | --- | --- |
 | New board | Choose \`circuit_build\` or \`schematic_edit\`; get the board ready | \`board_check\` → layout → review → \`render_publish\` |
-| Change an existing board | \`board_check\` (onboards it if needed) | \`board_edit\` \`mode: "impact"\` → \`mode: "full", adopt: true\` → \`board_check\` → \`render_publish\` |
+| Change an existing board | \`board_edit\` \`mode: "impact"\` (onboards it if needed) | \`mode: "full", adopt: true\` → \`board_check\` → \`render_publish\` |
 | Connect open nets, fix DRC | \`board_check\` | \`board_route\` \`new\` → \`try\` → \`validate\` → \`accept\` |
 | Review a board | \`board_review {"action": "run"}\` | Settle findings; \`autopilot\` applies proven fixes and leaves the owner's questions |
 | Say where a board stands | \`board_check\` | Report its result and next step |
