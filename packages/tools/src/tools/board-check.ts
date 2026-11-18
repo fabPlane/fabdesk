@@ -105,9 +105,11 @@ export interface EditSetup {
  * onboarded board, later checks would take the edited board as their baseline (pickBaseline falls back to the first result),
  * so a change that writes measures it first; impact writes no board and stays free of KiCad once requirements exist.
  */
-export async function editSetupNeeded(projectDir: string, mode: "impact" | "apply" | "proof" | "full", pcb: string | undefined): Promise<boolean> {
-  if (mode === "proof") return false;
+export async function editSetupNeeded(projectDir: string, mode: "impact" | "apply" | "proof" | "full", pcb: string | undefined, adopt: boolean): Promise<boolean> {
+  // A proof only reads, unless it adopts: then it is the step that changes the board.
+  if (mode === "proof" && !adopt) return false;
   if (!(await readRequirements(projectDir))) {
+    if (mode === "proof") return false;
     // Unreadable is not absent: onboarding again would overwrite numbers the owner may have edited.
     if (await readOnboardRecord(projectDir))
       throw new ToolError('this board was onboarded, but .fabdesk/board/requirements cannot be read. Fix those files, or derive them again with board_check {"onboard": "refresh"}.', "precondition");

@@ -359,7 +359,7 @@ export const board_edit = defineTool({
       const candidate = input.candidate ? await jailPath(project.dir, input.candidate) : undefined;
       // A plan that cannot run must not cost an onboarding and a DRC first.
       checkPlan(plan);
-      const needsSetup = await editSetupNeeded(project.dir, mode, input.pcb);
+      const needsSetup = await editSetupNeeded(project.dir, mode, input.pcb, input.adopt);
       const cli = mode === "impact" && !needsSetup ? null : await requireKicad(c);
       const setup = needsSetup ? await prepareBoardForEdit(c, cli!, project.dir, input.pcb) : null;
       const setupLines = setup ? describeEditSetup(setup) : [];

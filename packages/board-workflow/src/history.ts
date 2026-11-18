@@ -2,7 +2,7 @@
  * Acceptance records: every A1-A9 result is kept under `.fabdesk/board/accept/`, keyed by the
  * design hash, and compared with the board as onboarded (the baseline) and with the previous result.
  */
-import { basename, join, relative, sep } from "node:path";
+import { join, relative, sep } from "node:path";
 import { createHash } from "node:crypto";
 import { mkdir, readFile } from "node:fs/promises";
 import { checkAcceptance, CHECK_KEYS, CHECK_NAMES, figures, toAcceptResults, type AcceptCode, type AcceptResult, type AcceptanceResult, type CheckCode, type CheckKey, type DrcInput } from "./accept";
@@ -105,7 +105,11 @@ export async function baselineMissing(projectDir: string, pcb?: string): Promise
   const onboarded = await readOnboardRecord(projectDir);
   if (!onboarded) return false;
   const files = await locateProject(projectDir, pcb);
-  if (basename(files.pcb) !== basename(onboarded.source)) return false;
+  // A project may have moved since onboarding, so outside its current folder the recorded path is matched by its tail.
+  const source = onboarded.source.replaceAll("\\", "/");
+  const here = projectDir.replaceAll("\\", "/").replace(/\/$/, "");
+  const board = relative(projectDir, files.pcb).split(sep).join("/");
+  if (source.startsWith(`${here}/`) ? source !== `${here}/${board}` : !source.endsWith(`/${board}`)) return false;
   return (await readIndex(projectDir)).length === 0;
 }
 

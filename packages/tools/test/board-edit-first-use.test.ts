@@ -1,7 +1,7 @@
 /** board_edit on a board nobody has checked yet: it sets the board up itself, and the unedited board stays the baseline. */
 import { describe, expect, test } from "bun:test";
 import { createHash } from "node:crypto";
-import { mkdir, readFile, stat, writeFile } from "node:fs/promises";
+import { mkdir, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { readIndex, readOnboardRecord, readRequirements } from "@fabdesk/board-workflow";
 import { BOARD, PRO, SHEET } from "../../board-workflow/test/edit-fixture";
@@ -155,6 +155,41 @@ describe("board_edit on a board that has not been onboarded", () => {
     await writeFile(join(project.dir, "board.kicad_pro"), `${PRO}\n`);
     await run({ plan: { id: "rm", remove: ["C3"] }, adopt: true });
     expect(drcRuns[0]).toBe(join(project.dir, "board.kicad_pcb"));
+    expect((await history())[0]!.sha256).toBe(sha(BOARD));
+  });
+
+  test("a nested board with the same file name is not taken for the onboarded board", async () => {
+    const { project, run, faults } = await setup();
+    await mkdir(join(project.dir, "daughter"));
+    for (const [name, text] of [["board.kicad_pcb", `${BOARD}\n`], ["board.kicad_pro", PRO], ["board.kicad_sch", SHEET]] as const)
+      await writeFile(join(project.dir, "daughter", name), text);
+    faults.drc = 1;
+    await run({ mode: "impact", plan: { id: "rm", remove: ["C3"] } }).catch(() => null);
+    await run({ mode: "apply", pcb: "daughter/board.kicad_pcb", plan: { id: "rm", remove: ["C3"] } });
+    expect(await readIndex(project.dir)).toEqual([]);
+  });
+
+  test("the edited board is compared by its own path, so the onboarded board is still measured when named", async () => {
+    const { project, run, drcRuns, faults } = await setup();
+    await writeFile(join(project.dir, "alt.kicad_pcb"), `${BOARD}\n`);
+    faults.drc = 1;
+    await run({ mode: "impact", pcb: "alt.kicad_pcb", plan: { id: "rm", remove: ["C3"] } }).catch(() => null);
+    await run({ mode: "apply", pcb: "alt.kicad_pcb", plan: { id: "rm", remove: ["C3"] } });
+    expect(drcRuns[0]).toBe(join(project.dir, "alt.kicad_pcb"));
+  });
+
+  test("a proof that adopts records the unedited board first; a plain proof measures nothing extra", async () => {
+    const { project, run, drcRuns, history, faults } = await setup();
+    faults.drc = 1;
+    await run({ mode: "impact", plan: { id: "rm", remove: ["C3"] } }).catch(() => null);
+    const applied = await run({ mode: "apply", plan: { id: "rm", remove: ["C3"] } });
+    const candidate = (applied.json["candidate"] as { dir: string }).dir;
+    await rm(join(project.dir, ".fabdesk/board/accept"), { recursive: true, force: true });
+    drcRuns.length = 0;
+    await run({ mode: "proof", plan: { id: "rm", remove: ["C3"] }, candidate });
+    expect(drcRuns).not.toContain(join(project.dir, "board.kicad_pcb"));
+    await run({ mode: "proof", plan: { id: "rm", remove: ["C3"] }, candidate, adopt: true });
+    expect(drcRuns).toContain(join(project.dir, "board.kicad_pcb"));
     expect((await history())[0]!.sha256).toBe(sha(BOARD));
   });
 
