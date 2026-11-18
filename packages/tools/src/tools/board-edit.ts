@@ -357,35 +357,36 @@ export const board_edit = defineTool({
       const mode = input.mode as EditMode;
       const plan = await readPlan(c, input.plan);
       const candidate = input.candidate ? await jailPath(project.dir, input.candidate) : undefined;
-      const needsSetup = await editSetupNeeded(project.dir, mode);
       // A plan that cannot run must not cost an onboarding and a DRC first.
-      if (needsSetup) checkPlan(plan);
+      checkPlan(plan);
+      const needsSetup = await editSetupNeeded(project.dir, mode, input.pcb);
       const cli = mode === "impact" && !needsSetup ? null : await requireKicad(c);
       const setup = needsSetup ? await prepareBoardForEdit(c, cli!, project.dir, input.pcb) : null;
       const setupLines = setup ? describeEditSetup(setup) : [];
       let result: EditRunResult;
+      let adopted: string | null = null;
+      let adoptData: unknown = null;
       try {
         result = await runEditOutOfCore(c, { projectDir: project.dir, plan, mode, ...(input.pcb ? { pcb: input.pcb } : {}), ...(candidate ? { candidate } : {}) }, cli);
+        if (input.adopt) {
+          if (!result.candidate || result.stage !== "proof") adopted = "adopt: nothing to adopt (no candidate was proven).";
+          else if (!result.proof!.pass) adopted = `adopt refused: the proof does not pass (${result.verdict}).`;
+          else {
+            try {
+              const a = await adoptCandidate(c, { candidate: result.candidate.pcb, board: relative(project.dir, result.impact.board), reason: `board_edit ${result.planId}` });
+              adopted = a.text;
+              adoptData = a.data;
+            } catch (e) {
+              if (!(e instanceof ToolError)) throw e;
+              adopted = `adopt refused: ${e.message}`;
+            }
+          }
+        }
       } catch (e) {
         if (!setup) throw e;
         // The setup report appears once: the next call finds the board ready.
-        throw new ToolError([...setupLines, e instanceof Error ? e.message : String(e)].join("\n"), e instanceof ToolError ? e.code : "internal");
-      }
-      let adopted: string | null = null;
-      let adoptData: unknown = null;
-      if (input.adopt) {
-        if (!result.candidate || result.stage !== "proof") adopted = "adopt: nothing to adopt (no candidate was proven).";
-        else if (!result.proof!.pass) adopted = `adopt refused: the proof does not pass (${result.verdict}).`;
-        else {
-          try {
-            const a = await adoptCandidate(c, { candidate: result.candidate.pcb, board: relative(project.dir, result.impact.board), reason: `board_edit ${result.planId}` });
-            adopted = a.text;
-            adoptData = a.data;
-          } catch (e) {
-            if (!(e instanceof ToolError)) throw e;
-            adopted = `adopt refused: ${e.message}`;
-          }
-        }
+        const code = e instanceof ToolError ? e.code : c.signal?.aborted ? "cancelled" : "internal";
+        throw new ToolError([...setupLines, e instanceof Error ? e.message : String(e)].join("\n"), code);
       }
       return ok([...setupLines, describeEdit(result, adopted, !!setup)].join("\n"), {
         ...result,

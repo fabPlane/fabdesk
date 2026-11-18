@@ -2,7 +2,7 @@
  * Acceptance records: every A1-A9 result is kept under `.fabdesk/board/accept/`, keyed by the
  * design hash, and compared with the board as onboarded (the baseline) and with the previous result.
  */
-import { join, relative, sep } from "node:path";
+import { basename, join, relative, sep } from "node:path";
 import { createHash } from "node:crypto";
 import { mkdir, readFile } from "node:fs/promises";
 import { checkAcceptance, CHECK_KEYS, CHECK_NAMES, figures, toAcceptResults, type AcceptCode, type AcceptResult, type AcceptanceResult, type CheckCode, type CheckKey, type DrcInput } from "./accept";
@@ -100,12 +100,13 @@ export function pickBaseline(index: readonly AcceptIndexEntry[], onboarded: Pick
   return index[0] ?? null;
 }
 
-/** The board is still as onboarded and no result of it is kept: a change now would leave nothing to compare with. */
-export async function baselineMissing(projectDir: string): Promise<boolean> {
+/** The onboarded board has no kept result, so the first result after a change would become its baseline. */
+export async function baselineMissing(projectDir: string, pcb?: string): Promise<boolean> {
   const onboarded = await readOnboardRecord(projectDir);
   if (!onboarded) return false;
-  if ((await readIndex(projectDir)).some((e) => e.boardHash === onboarded.boardHash)) return false;
-  return (await designHash(projectDir)).board === onboarded.boardHash;
+  const files = await locateProject(projectDir, pcb);
+  if (basename(files.pcb) !== basename(onboarded.source)) return false;
+  return (await readIndex(projectDir)).length === 0;
 }
 
 export type DrcProvider = (opts: { board: string; parity: boolean; outFile: string }) => Promise<DrcInput>;

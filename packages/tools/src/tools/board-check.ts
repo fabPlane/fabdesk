@@ -105,10 +105,15 @@ export interface EditSetup {
  * onboarded board, later checks would take the edited board as their baseline (pickBaseline falls back to the first result),
  * so a change that writes measures it first; impact writes no board and stays free of KiCad once requirements exist.
  */
-export async function editSetupNeeded(projectDir: string, mode: "impact" | "apply" | "proof" | "full"): Promise<boolean> {
+export async function editSetupNeeded(projectDir: string, mode: "impact" | "apply" | "proof" | "full", pcb: string | undefined): Promise<boolean> {
   if (mode === "proof") return false;
-  if (!(await readRequirements(projectDir))) return true;
-  return mode !== "impact" && (await baselineMissing(projectDir));
+  if (!(await readRequirements(projectDir))) {
+    // Unreadable is not absent: onboarding again would overwrite numbers the owner may have edited.
+    if (await readOnboardRecord(projectDir))
+      throw new ToolError('this board was onboarded, but .fabdesk/board/requirements cannot be read. Fix those files, or derive them again with board_check {"onboard": "refresh"}.', "precondition");
+    return true;
+  }
+  return mode !== "impact" && (await baselineMissing(projectDir, pcb));
 }
 
 /** The same onboarding and measurement as board_check, with what the agent must review kept even when the measurement fails. */
@@ -124,7 +129,8 @@ export async function prepareBoardForEdit(ctx: ToolContext, cli: KicadCli, proje
     return { onboarded, run: await runAcceptance(projectDir, { ...(pcb ? { pcb } : {}), drc: liveAcceptanceDrc(ctx, cli) }) };
   } catch (e) {
     const message = e instanceof Error ? e.message : String(e);
-    throw new ToolError([...(onboarded ? [onboardedLine(onboarded), ...reviewLines(onboarded)] : []), message].join("\n"), e instanceof ToolError ? e.code : "precondition");
+    const code = e instanceof ToolError ? e.code : ctx.signal?.aborted ? "cancelled" : "precondition";
+    throw new ToolError([...(onboarded ? [onboardedLine(onboarded), ...reviewLines(onboarded)] : []), message].join("\n"), code);
   }
 }
 
@@ -133,6 +139,7 @@ export function describeEditSetup({ onboarded, run }: EditSetup): string[] {
   return [
     ...(onboarded ? [onboardedLine(onboarded)] : []),
     `The unedited board is the baseline: A1-A9 ${passCount(run)}/9 pass${failing.length ? `, failing ${failing.join(", ")}` : ""} (record ${run.entry.id}).`,
+    ...(run.changedDuringRun ? ["WARNING: the design files changed while the check ran; run board_check again."] : []),
     ...(onboarded ? reviewLines(onboarded) : []),
   ];
 }
