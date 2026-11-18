@@ -88,6 +88,14 @@ describe("selected compiler source guidance", () => {
     expect((rejected.json as Record<string, unknown>).sourceGuide).toBeUndefined();
     expect(rejected.text).toContain("native validation rejected");
   });
+  test("format help shows the placement shape, and that shape is accepted", async () => {
+    const rejected = await invokeBuild(undefined);
+    expect(rejected.text).toContain("placements: [{ref, position: {x, y}}]");
+    expect(rejected.text).toContain('"placements":[{"ref":"R1","position":{"x":');
+    const shape = checkNetlistJson(COMPILER_SOURCE_GUIDE.example, "circuit.netlist.json");
+    expect(shape.diagnostics).toEqual([]);
+    expect(shape.file?.board?.placements?.length).toBeGreaterThan(0);
+  });
   test("format help is bounded", () =>
     expect(JSON.stringify(COMPILER_SOURCE_GUIDE).length).toBeLessThan(2500));
 });

@@ -40,6 +40,10 @@ describe("nativeToolsFor", () => {
     expect(nativeToolsFor("board", registry)).toEqual([...NATIVE_AGENT_TOOLS, "board_job", "board_check"]);
     expect(nativeToolsFor("bogus", registry)).toEqual([...NATIVE_AGENT_TOOLS]);
   });
+  test("the netlist format tool is listed next to the build that needs it", () => {
+    expect(NATIVE_AGENT_TOOLS).toContain("circuit_source");
+    expect(createRegistry().get("circuit_source")?.annotations?.readOnlyHint).toBe(true);
+  });
 });
 
 describe("boardStartTools", () => {

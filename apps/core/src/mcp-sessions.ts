@@ -41,6 +41,7 @@ export const NATIVE_AGENT_TOOLS = [
   "project_status",
   "circuit_search_parts",
   "circuit_describe_part",
+  "circuit_source",
   "circuit_build",
   "circuit_read_errors",
   "schematic_inspect",
