@@ -2665,6 +2665,15 @@ export function createFpPcbDesign(deps: FpPcbDesignDeps): DesignService {
     searchLibraries("footprint", query, limit, projectDir);
   const searchSymbols = (query: string, limit: number, projectDir?: string) =>
     searchLibraries("symbol", query, limit, projectDir);
+  /** Bundled names only: this error must stay immediate when the design server is down. */
+  const bundledPartNotFound = async (kind: "footprint" | "symbol", libId: string, projectDir?: string) => {
+    const name = libId.slice(libId.indexOf(":") + 1);
+    const overridden = new Set((projectDir ? await projectRows(projectDir, kind) : []).map((row) => row.name));
+    const hits = await deps.catalog!.search(kind, name, 3 + overridden.size).catch(() => []);
+    const closest = hits.filter((hit) => !overridden.has(hit.nickname)).slice(0, 3);
+    const hint = closest.length ? `. Closest: ${closest.map((hit) => hit.libId).join(", ")}` : "";
+    return new ToolError(`${kind} ${libId} was not found in the bundled KiCad libraries${hint}`, "not_found");
+  };
   const describePart = async (
     kind: "footprint" | "symbol",
     libId: string,
@@ -2676,7 +2685,7 @@ export function createFpPcbDesign(deps: FpPcbDesignDeps): DesignService {
     if (!row && deps.catalog?.has(kind)) {
       const item = await deps.catalog.describe(kind, libId);
       if (item) return item;
-      throw new ToolError(`${kind} ${libId} was not found in the bundled KiCad libraries`, "not_found");
+      throw await bundledPartNotFound(kind, libId, projectDir);
     }
     if (row) await deps.sessions.refreshProjectLibraries(projectDir!);
     // Keep lookup and conversion inside the retry boundary, including project overrides.
