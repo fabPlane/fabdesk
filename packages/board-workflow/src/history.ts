@@ -100,6 +100,14 @@ export function pickBaseline(index: readonly AcceptIndexEntry[], onboarded: Pick
   return index[0] ?? null;
 }
 
+/** The board is still as onboarded and no result of it is kept: a change now would leave nothing to compare with. */
+export async function baselineMissing(projectDir: string): Promise<boolean> {
+  const onboarded = await readOnboardRecord(projectDir);
+  if (!onboarded) return false;
+  if ((await readIndex(projectDir)).some((e) => e.boardHash === onboarded.boardHash)) return false;
+  return (await designHash(projectDir)).board === onboarded.boardHash;
+}
+
 export type DrcProvider = (opts: { board: string; parity: boolean; outFile: string }) => Promise<DrcInput>;
 
 export interface AcceptRun {

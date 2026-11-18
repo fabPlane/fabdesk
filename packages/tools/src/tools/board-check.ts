@@ -11,6 +11,7 @@ import { join, relative } from "node:path";
 import { z } from "zod/v4";
 import { runKicadCli } from "@fabdesk/kicad";
 import {
+  baselineMissing,
   CHECK_NAMES,
   legacyNetRefs,
   locateProject,
@@ -22,6 +23,7 @@ import {
   type AcceptCode,
   type AcceptRun,
   type Comparison,
+  type DrcProvider,
   type OnboardResult,
 } from "@fabdesk/board-workflow";
 import { replaceBoardFile } from "../board-adopt";
@@ -48,13 +50,22 @@ function changeLines(c: Comparison, label: string): string[] {
   return lines;
 }
 
+const passCount = (run: AcceptRun) => run.entry.results.filter((r) => r.status === "pass" || r.status === "na").length;
+
+const onboardedLine = (o: OnboardResult) =>
+  `Onboarded ${o.counts.footprints} parts (${o.counts.fixed} fixed), ${o.counts.nets} nets, ${o.counts.classes} net classes, planes ${JSON.stringify(o.counts.planes)}; requirements in .fabdesk/board/requirements.`;
+
+const reviewLines = (o: OnboardResult) =>
+  o.review.length
+    ? [
+        "Onboarding proposals to review (you own these numbers; edit .fabdesk/board/requirements/acceptance.json), then record that they were checked against the circuit with board_check {\"confirm\": true}:",
+        ...o.review.map((r) => `- ${r}`),
+      ]
+    : [];
+
 export function describeRun(run: AcceptRun, onboarded: OnboardResult | null): string {
-  const pass = run.entry.results.filter((r) => r.status === "pass" || r.status === "na").length;
-  const lines = [`A1-A9: ${pass}/9 pass (design ${run.entry.designHash.slice(0, 12)}, record ${run.entry.id})`];
-  if (onboarded)
-    lines.push(
-      `Onboarded ${onboarded.counts.footprints} parts (${onboarded.counts.fixed} fixed), ${onboarded.counts.nets} nets, ${onboarded.counts.classes} net classes, planes ${JSON.stringify(onboarded.counts.planes)}; requirements in .fabdesk/board/requirements.`,
-    );
+  const lines = [`A1-A9: ${passCount(run)}/9 pass (design ${run.entry.designHash.slice(0, 12)}, record ${run.entry.id})`];
+  if (onboarded) lines.push(onboardedLine(onboarded));
   for (const r of run.entry.results) {
     const figs = Object.entries(r.figures).map(([k, v]) => `${k}=${v}`).join(", ");
     lines.push(`${r.code} ${CHECK_NAMES[r.code as AcceptCode]}: ${r.status.toUpperCase()} (${figs})`);
@@ -64,12 +75,66 @@ export function describeRun(run: AcceptRun, onboarded: OnboardResult | null): st
   if (run.baseline) lines.push(...changeLines(run.baseline, "the board as onboarded"));
   else lines.push("This run is the baseline (the board as onboarded); later runs compare with it.");
   if (run.previous) lines.push(...changeLines(run.previous, "the previous run"));
-  if (onboarded?.review.length)
-    lines.push(
-      "Onboarding proposals to review (you own these numbers; edit .fabdesk/board/requirements/acceptance.json), then record that they were checked against the circuit with board_check {\"confirm\": true}:",
-      ...onboarded.review.map((r) => `- ${r}`),
-    );
+  if (onboarded) lines.push(...reviewLines(onboarded));
   return lines.join("\n");
+}
+
+async function rejectLegacyBoard(projectDir: string, pcb: string | undefined): Promise<void> {
+  const files = await locateProject(projectDir, pcb);
+  const legacy = legacyNetRefs(await readFile(files.pcb, "utf8"));
+  if (legacy)
+    throw new ToolError(
+      `${relative(projectDir, files.pcb)} is in the pre-10 KiCad file format (${legacy} copper items name their net by number), so every copper check would pass on nothing. board_check {"upgrade": true} upgrades a copy (KiCad, every item's net checked), writes it over the board (the previous one is kept) and says what changed; or open and save it in KiCad 10.`,
+      "precondition",
+    );
+}
+
+const liveAcceptanceDrc = (ctx: ToolContext, cli: KicadCli): DrcProvider => async ({ board, parity, outFile }) => {
+  const r = await runLiveDrc(ctx, cli, { board, outFile, parity, refill: true, signal: ctx.signal });
+  return { violations: r.violations, unconnected: r.unconnected.length, parity: r.schematicParity.length };
+};
+
+export interface EditSetup {
+  /** Set when this call derived the requirements. */
+  onboarded: OnboardResult | null;
+  run: AcceptRun;
+}
+
+/**
+ * What board_edit must do before a plan. Without requirements there is nothing to edit against. Without a kept result of the
+ * onboarded board, later checks would take the edited board as their baseline (pickBaseline falls back to the first result),
+ * so a change that writes measures it first; impact writes no board and stays free of KiCad once requirements exist.
+ */
+export async function editSetupNeeded(projectDir: string, mode: "impact" | "apply" | "proof" | "full"): Promise<boolean> {
+  if (mode === "proof") return false;
+  if (!(await readRequirements(projectDir))) return true;
+  return mode !== "impact" && (await baselineMissing(projectDir));
+}
+
+/** The same onboarding and measurement as board_check, with what the agent must review kept even when the measurement fails. */
+export async function prepareBoardForEdit(ctx: ToolContext, cli: KicadCli, projectDir: string, pcb: string | undefined): Promise<EditSetup> {
+  let onboarded: OnboardResult | null = null;
+  try {
+    await rejectLegacyBoard(projectDir, pcb);
+    if (!(await readRequirements(projectDir))) {
+      ctx.progress(0.01, "onboarding the board");
+      onboarded = await onboard(projectDir, { refresh: true, ...(pcb ? { pcb } : {}), name: ctx.requireProject().name });
+    }
+    ctx.progress(0.02, "measuring the unedited board");
+    return { onboarded, run: await runAcceptance(projectDir, { ...(pcb ? { pcb } : {}), drc: liveAcceptanceDrc(ctx, cli) }) };
+  } catch (e) {
+    const message = e instanceof Error ? e.message : String(e);
+    throw new ToolError([...(onboarded ? [onboardedLine(onboarded), ...reviewLines(onboarded)] : []), message].join("\n"), e instanceof ToolError ? e.code : "precondition");
+  }
+}
+
+export function describeEditSetup({ onboarded, run }: EditSetup): string[] {
+  const failing = run.entry.results.filter((r) => r.status !== "pass" && r.status !== "na").map((r) => r.code);
+  return [
+    ...(onboarded ? [onboardedLine(onboarded)] : []),
+    `The unedited board is the baseline: A1-A9 ${passCount(run)}/9 pass${failing.length ? `, failing ${failing.join(", ")}` : ""} (record ${run.entry.id}).`,
+    ...(onboarded ? reviewLines(onboarded) : []),
+  ];
 }
 
 /**
@@ -166,15 +231,7 @@ export const board_check = defineTool({
     let upgraded: string[] | null = null;
     try {
       if (upgrade) upgraded = await upgradeBoard(ctx, cli, project.dir, pcb);
-      else {
-        const files = await locateProject(project.dir, pcb);
-        const legacy = legacyNetRefs(await readFile(files.pcb, "utf8"));
-        if (legacy)
-          throw new ToolError(
-            `${relative(project.dir, files.pcb)} is in the pre-10 KiCad file format (${legacy} copper items name their net by number), so every copper check would pass on nothing. board_check {"upgrade": true} upgrades a copy (KiCad, every item's net checked), writes it over the board (the previous one is kept) and says what changed; or open and save it in KiCad 10.`,
-            "precondition",
-          );
-      }
+      else await rejectLegacyBoard(project.dir, pcb);
       if (mode === "refresh" || !(await readRequirements(project.dir)))
         onboarded = await onboard(project.dir, {
           refresh: true,
@@ -187,10 +244,7 @@ export const board_check = defineTool({
       const run = await runAcceptance(project.dir, {
         ...(pcb ? { pcb } : {}),
         parity,
-        drc: async ({ board, parity: withParity, outFile }) => {
-          const r = await runLiveDrc(ctx, cli, { board, outFile, parity: withParity, refill: true, signal: ctx.signal });
-          return { violations: r.violations, unconnected: r.unconnected.length, parity: r.schematicParity.length };
-        },
+        drc: liveAcceptanceDrc(ctx, cli),
       });
       const status = await workflowStatus(project.dir, run, pcb);
       ctx.progress(1, "done");

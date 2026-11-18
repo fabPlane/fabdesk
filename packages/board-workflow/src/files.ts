@@ -1,5 +1,5 @@
 /** Where the workflow keeps its records, and how it finds a project's KiCad files. */
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { mkdir, readdir, readFile, realpath, rename, stat, writeFile } from "node:fs/promises";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 
@@ -77,7 +77,7 @@ export async function readJsonOrNull<T>(path: string): Promise<T | null> {
 /** Write atomically (temp file + rename) so a concurrent reader never sees half a record. */
 export async function writeJsonFile(path: string, value: unknown): Promise<void> {
   await mkdir(join(path, ".."), { recursive: true });
-  const tmp = `${path}.${process.pid}.tmp`;
+  const tmp = `${path}.${process.pid}.${randomUUID()}.tmp`;
   await writeFile(tmp, JSON.stringify(value, null, 1) + "\n");
   await rename(tmp, path);
 }

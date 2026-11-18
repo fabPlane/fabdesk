@@ -29,6 +29,7 @@ import { ToolError, defineTool, type ToolContext } from "../registry";
 import { editMemGiB, governor } from "../resources";
 import { ChildTaskError, type EditChildInput } from "../child-tasks";
 import type { KicadCli } from "../services";
+import { describeEditSetup, editSetupNeeded, prepareBoardForEdit } from "./board-check";
 import { ok, requireKicad, runLiveDrc } from "./common";
 import { repairEditCandidate } from "./board-lastmile-actions";
 
@@ -159,6 +160,14 @@ const PLAN = z
   })
   .passthrough();
 
+function checkPlan(plan: unknown): void {
+  try {
+    edit.parsePlan(plan);
+  } catch (e) {
+    throw new ToolError(e instanceof Error ? e.message : String(e), "invalid_args");
+  }
+}
+
 async function readPlan(ctx: ToolContext, plan: unknown): Promise<unknown> {
   if (typeof plan !== "string") return plan;
   const t = plan.trim();
@@ -179,12 +188,13 @@ async function readPlan(ctx: ToolContext, plan: unknown): Promise<unknown> {
 
 const py = (n: number) => String(n);
 
-export function describeEdit(r: EditRunResult, adopted: string | null): string {
+export function describeEdit(r: EditRunResult, adopted: string | null, setUpNow = false): string {
   const lines: string[] = [];
   if (r.stage === "impact") {
     lines.push(...r.impactLines);
-    if (r.mode !== "impact" || r.stop) lines.push(r.stop ? "STOP: a decision is needed before anything is written (see REVIEW lines)." : "Nothing was written.");
-    else lines.push("Nothing was written (mode impact).");
+    const nothing = setUpNow ? "The plan wrote nothing" : "Nothing was written";
+    if (r.mode !== "impact" || r.stop) lines.push(r.stop ? "STOP: a decision is needed before anything is written (see REVIEW lines)." : `${nothing}.`);
+    else lines.push(`${nothing} (mode impact).`);
     return lines.join("\n");
   }
   lines.push(`Plan ${r.planId}: ${r.impact.verdict}`);
@@ -331,7 +341,7 @@ export const board_edit = defineTool({
   toolset: "board",
   title: "Engineering change on a routed board (impact, apply, proof)",
   description:
-    "An ECO on a routed board as a plan, not as hand edits. Plan keys: remove [refs]; move [{ref, to:[x,y,rot] | near:REF|REF.PAD|[x,y], carry, carry_auto, anchor, basis}] with displace {radius, ...} (parts in the way are re-seated nearby, fixed parts stop it); near: net:NAME seats a part at the free spot nearest the centroid of that net's other pads; legalise [refs] or {refs, clearance, edge, radius} does that for many test points at once (each at its own net's centroid, rotation kept); swap [{ref, value, fields, footprint:LIB:NAME, side, dnp}] (a position swap of two parts is two moves); add [{ref, like, pins:{pad:net}, near, value, footprint}] (copies the template symbol and footprint, one label per pin); net [{pin:REF.PAD, to:NET}] (pad, schematic label and dangling copper); copper {via_at_pad [{ref, pad, diameter, drill}], prune_signal_leaves, prune_track_leaves, remove_items [uuid], source_sha256} (the toolkit's copper_plan: a filled/capped via at a pad, dead-end pruning, named copper removal; never routes); hole {ref, size_mm:[x,y], clearance_mm} (mechanical_hole: resize an NPTH locating hole with its courtyards, keep-out and library footprint); stack {classes, split_classes, acceptance, remove_acceptance_paths, dielectrics, remove_vias, copper_source} (stack_plan: supplier stack-up and class plan). mode impact: what it touches (parts, nets, copper, requirement entries, contracts, schematic symbols) and a verdict; STOP means a decision (pins left alone, fixed part in the way, anchor) and writes nothing. mode apply: scores the unedited project, makes the change on board AND schematic sheets in a candidate folder (.fabdesk/board/edits/<id>-<time>) with edited requirements and an origin.json, and lists the nets to route again. mode proof: A1-A9 on the candidate against the project before the edit (strict if it passed, no new failure if it already failed) and the planned-versus-collateral diff. full (default) = impact, apply, proof. adopt: true writes a PASSING candidate into the project (sheets, the board as one KiCad commit, the DRC exclusions the proof re-keyed). In full/apply, nets the edit cut are reconnected in the candidate by board_route's last-mile steps in order (finish; pairs if a pair got worse; then while opens remain taps, a7, leg, rip+blockers:1.0; each kept only if the whole board improves under its gate) before the proof; the candidate's last-mile workspace stays at <candidate>/.lastmile for board_route info/view/why/try (pass it as workspace). After the proof a churn guard gives nets the plan did not touch their original copper back when the board scores no worse. A candidate that still has opens is not adopted. A completed measurement is a result, not a tool failure.",
+    "An ECO on a routed board as a plan, not as hand edits. A board with no requirements yet is onboarded first, as board_check would, with the unedited board measured as the baseline; that record is the only thing impact or a STOP can write. Plan keys: remove [refs]; move [{ref, to:[x,y,rot] | near:REF|REF.PAD|[x,y], carry, carry_auto, anchor, basis}] with displace {radius, ...} (parts in the way are re-seated nearby, fixed parts stop it); near: net:NAME seats a part at the free spot nearest the centroid of that net's other pads; legalise [refs] or {refs, clearance, edge, radius} does that for many test points at once (each at its own net's centroid, rotation kept); swap [{ref, value, fields, footprint:LIB:NAME, side, dnp}] (a position swap of two parts is two moves); add [{ref, like, pins:{pad:net}, near, value, footprint}] (copies the template symbol and footprint, one label per pin); net [{pin:REF.PAD, to:NET}] (pad, schematic label and dangling copper); copper {via_at_pad [{ref, pad, diameter, drill}], prune_signal_leaves, prune_track_leaves, remove_items [uuid], source_sha256} (the toolkit's copper_plan: a filled/capped via at a pad, dead-end pruning, named copper removal; never routes); hole {ref, size_mm:[x,y], clearance_mm} (mechanical_hole: resize an NPTH locating hole with its courtyards, keep-out and library footprint); stack {classes, split_classes, acceptance, remove_acceptance_paths, dielectrics, remove_vias, copper_source} (stack_plan: supplier stack-up and class plan). mode impact: what it touches (parts, nets, copper, requirement entries, contracts, schematic symbols) and a verdict; STOP means a decision (pins left alone, fixed part in the way, anchor) and writes nothing. mode apply: scores the unedited project, makes the change on board AND schematic sheets in a candidate folder (.fabdesk/board/edits/<id>-<time>) with edited requirements and an origin.json, and lists the nets to route again. mode proof: A1-A9 on the candidate against the project before the edit (strict if it passed, no new failure if it already failed) and the planned-versus-collateral diff. full (default) = impact, apply, proof. adopt: true writes a PASSING candidate into the project (sheets, the board as one KiCad commit, the DRC exclusions the proof re-keyed). In full/apply, nets the edit cut are reconnected in the candidate by board_route's last-mile steps in order (finish; pairs if a pair got worse; then while opens remain taps, a7, leg, rip+blockers:1.0; each kept only if the whole board improves under its gate) before the proof; the candidate's last-mile workspace stays at <candidate>/.lastmile for board_route info/view/why/try (pass it as workspace). After the proof a churn guard gives nets the plan did not touch their original copper back when the board scores no worse. A candidate that still has opens is not adopted. A completed measurement is a result, not a tool failure.",
   inputSchema: {
     plan: z.union([PLAN, z.string()]).describe("The plan: an object, inline JSON text, or a project-relative path to a JSON file."),
     mode: z.enum(["impact", "apply", "proof", "full"]).default("full"),
@@ -346,9 +356,21 @@ export const board_edit = defineTool({
       const project = c.requireProject();
       const mode = input.mode as EditMode;
       const plan = await readPlan(c, input.plan);
-      const cli = mode === "impact" ? null : await requireKicad(c);
       const candidate = input.candidate ? await jailPath(project.dir, input.candidate) : undefined;
-      const result = await runEditOutOfCore(c, { projectDir: project.dir, plan, mode, ...(input.pcb ? { pcb: input.pcb } : {}), ...(candidate ? { candidate } : {}) }, cli);
+      const needsSetup = await editSetupNeeded(project.dir, mode);
+      // A plan that cannot run must not cost an onboarding and a DRC first.
+      if (needsSetup) checkPlan(plan);
+      const cli = mode === "impact" && !needsSetup ? null : await requireKicad(c);
+      const setup = needsSetup ? await prepareBoardForEdit(c, cli!, project.dir, input.pcb) : null;
+      const setupLines = setup ? describeEditSetup(setup) : [];
+      let result: EditRunResult;
+      try {
+        result = await runEditOutOfCore(c, { projectDir: project.dir, plan, mode, ...(input.pcb ? { pcb: input.pcb } : {}), ...(candidate ? { candidate } : {}) }, cli);
+      } catch (e) {
+        if (!setup) throw e;
+        // The setup report appears once: the next call finds the board ready.
+        throw new ToolError([...setupLines, e instanceof Error ? e.message : String(e)].join("\n"), e instanceof ToolError ? e.code : "internal");
+      }
       let adopted: string | null = null;
       let adoptData: unknown = null;
       if (input.adopt) {
@@ -365,7 +387,13 @@ export const board_edit = defineTool({
           }
         }
       }
-      return ok(describeEdit(result, adopted), { ...result, adopted: adoptData, adoptNote: adopted });
+      return ok([...setupLines, describeEdit(result, adopted, !!setup)].join("\n"), {
+        ...result,
+        adopted: adoptData,
+        adoptNote: adopted,
+        ...(setup ? { baseline: setup.run.entry.id } : {}),
+        ...(setup?.onboarded ? { onboarding: { counts: setup.onboarded.counts, review: setup.onboarded.review } } : {}),
+      });
     }),
 });
 
