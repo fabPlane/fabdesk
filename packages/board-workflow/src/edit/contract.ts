@@ -1,3 +1,8 @@
+import { manufacturingChanges } from "./manufacturing";
+import { checkAcceptance } from "../accept";
+import { nameCopperNets } from "../layout/text";
+import { parseBoard } from "../board";
+import { preEditOpenNets } from "./open-baseline";
 import {pairTuningSelection} from "../lastmile/tune-eligibility";
 import type {Requirements} from "../requirements";
 import { compactEditContract, type EditReplyContext } from "./reply";
@@ -45,6 +50,7 @@ export interface EditScope {
   changed_nets?: string[];
   repair_widths?: RepairWidths;
   neck_allowance_mm?: number;
+  requirement_nets?: string[];
 }
 export interface EditLedger {
   plan: EditPlan;
@@ -63,6 +69,7 @@ export interface EditViolation {
 }
 export interface EditContractResult {
   pass: boolean;
+  setup_changes?: { reason: string; before: string; after: string };
   width_items?: Record<string, string[]>;
   violations: EditViolation[];
   pair_changes?: {
@@ -176,6 +183,9 @@ function checkParsedEditContract(
       "No measured apply scope; re-apply this edit to record scope before repair.",
     );
   const scope = new Set(scopeNets(ledger));
+  const openNets = new Set(evidence ? preEditOpenNets(before, evidence.before) : ledger.scope?.requirement_nets ?? []);
+  const routingNotes: string[] = [...openNets].filter(n => scope.has(n)).map(n => `${n}: pre-edit open; judged against board requirements (A7 widths / A8 pair limits), not pre-edit copper quality.`);
+  for (const finding of manufacturingChanges(before, now, requirements?.acceptance)) add("manufacturing", finding.subject, finding.detail);
   const changes = copperChanges(before, now);
   if (plan.stack?.copper_source) {
     if (!ap.stack?.source_nets)
@@ -200,7 +210,7 @@ function checkParsedEditContract(
   if (!sameBoardDefinition(boardDefinition(before, ledger), boardDefinition(now, ledger)))
     add("board",
       objectNames(before, now),
-      "Board graphics, outline, thickness or stackup changed.",
+      'Board graphics, outline, thickness or stackup changed. For requested setup imports re-apply with stack.copper_source and stack.board_setup {sections:["stackup"],reason:"engineering reason"}; select stackup, thickness and/or fabrication as needed. Graphics and outline must be restored.',
     );
   let comparisonBefore = before;
   if (plan.hole) {
@@ -370,7 +380,7 @@ function checkParsedEditContract(
   const narrower = !scope.size ? [] : widthViolations(
     before,
     now,
-    ledger.scope?.repair_widths ?? {},
+    Object.fromEntries(Object.entries(ledger.scope?.repair_widths ?? {}).filter(([net]) => !openNets.has(net))),
         Math.min(EDIT_NECKDOWN_LENGTH_MM, ledger.scope?.neck_allowance_mm ?? 0),
     ledger,
   );
@@ -414,23 +424,12 @@ function checkParsedEditContract(
   const routingPairs = (ledger.scope?.pairs ?? []).filter(p=>scope.has(p.p)||scope.has(p.n));
   const tuningOverlay = pairRoutingOverlay(requirements ?? recordedPairRequirements(routingPairs),routingPairs);
   for (const pair of protectedPairs) {
-    if (
-      !(evidence
-        ? !(evidence.before.unconnected_items ?? [])
-            .filter((v) => !v.excluded)
-            .some((v) =>
-              (v.items ?? []).some((i) =>
-                [pair.p, pair.n].some((n) => i.description?.includes(`[${n}]`)),
-              ),
-            )
-        : ap.before?.A1_connectivity)
-    ) {
-      if (changes[pair.p] || changes[pair.n])
-        add(
-          "pair_baseline",
-          `${pair.p} / ${pair.n}`,
-          "The pair has a pre-edit open or lacks native connectivity evidence. Restore its original copper, repair the baseline open, then re-apply the edit.",
-        );
+    if (openNets.has(pair.p) || openNets.has(pair.n)) {
+      routingNotes.push(`${pair.p} / ${pair.n}: pre-edit open; A8 requirements replace preservation metrics.`);
+      continue;
+    }
+    if (!evidence && !ap.before?.A1_connectivity) {
+      routingNotes.push(`${pair.p} / ${pair.n}: native baseline connectivity unavailable; pair preservation not measured.`);
       continue;
     }
     const old = measureEditPair(before, pair),
@@ -452,18 +451,35 @@ function checkParsedEditContract(
       add("pair", `${pair.p} / ${pair.n}`, `${assessment}. ${choice}.`, { summary: assessment + (noTune ? `; no tune: ${noTune}` : ""), next: { pair: [pair.p, pair.n], ...(!noTune ? { tune: `tighten:${rx}` } : {}) } });
     }
   }
+  if (requirements && openNets.size) {
+    const measured = checkAcceptance(parseBoard(nameCopperNets(now).text), requirements, {violations: [], unconnected: 0, parity: 0});
+    const widths = measured.results.A7_widths.undersize_length_mm as Record<string, number>;
+    const pairs = measured.results.A8_pairs.detail as Record<string, unknown>;
+    const coupling = measured.results.A8_pairs.coupling as Record<string, {length_difference_mm:number;skew_limit_mm:number}>;
+    const requirementNets = new Set(openNets);
+    for (const c of Object.values(requirements.acceptance.net_classes.classes))
+      for (const [p,n] of c.pairs ?? []) if (openNets.has(p) || openNets.has(n)) {requirementNets.add(p);requirementNets.add(n);}
+    for (const net of requirementNets) if (scope.has(net) && (widths[net] || pairs[net]))
+      add("requirements", net, `Newly routed net fails A7 widths or A8 pair requirements. ${editRoutingFixes([net])}`);
+    for (const [pair, metrics] of Object.entries(coupling))
+      if (pair.split(" / ").some(n => openNets.has(n) && scope.has(n)) && metrics.length_difference_mm > metrics.skew_limit_mm)
+        add("requirements", pair, `Newly routed pair skew ${metrics.length_difference_mm} mm exceeds A8 limit ${metrics.skew_limit_mm} mm. ${editRoutingFixes(pair.split(" / "))}`);
+  }
   const named = plan.also_change;
   return {
     pass: !violations.length,
+    ...(plan.stack?.board_setup ? {setup_changes:{reason:plan.stack.board_setup.reason,
+      before: boardDefinition(before, {...ledger, plan:{...plan, stack:{}}}),
+      after: boardDefinition(now, {...ledger, plan:{...plan, stack:{}}})}} : {}),
     width_items: Object.fromEntries(narrower.filter(w => !plan.allow_narrower?.nets.includes(w.net)).map(w => [w.net,w.items])),
     violations,
     ...(protectedPairs.length ? {pair_metric_basis:"Edit skew sums planar segments + arcs, including stubs, excluding via barrels; A8 sums straight segments only (shown separately when different), and its pass excludes skew. Series parts / four-pad legs still use net copper sums, not a component-spanning path. Via balance counts imbalance only."} : {}),
     partner_changes: Object.keys(changes).filter(
       (n) => scope.has(n) && !(ledger.scope?.changed_nets ?? []).includes(n),
     ),
-    routing_notes: protectedPairs
+    routing_notes: [...routingNotes, ...protectedPairs
       .filter((p) => p.w <= 0 || p.gap <= 0)
-      .map((p) => `${p.p} / ${p.n}: protected without dimensions; routed single-ended`),
+      .map((p) => `${p.p} / ${p.n}: protected without dimensions; routed single-ended`)],
     ...(pairChanges.length
       ? { pair_changes: { reason: plan.allow_pair_change!.reason, pairs: pairChanges } }
       : {}),

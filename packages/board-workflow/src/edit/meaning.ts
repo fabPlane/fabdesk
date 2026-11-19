@@ -671,9 +671,9 @@ export function boardDefinition(text: string, ledger: EditLedger) {
         "copper_layers",
         ...(copperCount ? enabled.filter((name) => name.endsWith(".Cu")) : ["F.Cu", "B.Cu"]),
       ],
-      layers,
-      ["fabrication_setup", ...setupRules],
-      ["thickness", String(kid(kid(root, "general") ?? [], "thickness")?.[1] ?? "1.6")],
+      ...(ledger.plan.stack?.board_setup?.sections.includes("stackup") ? [] : [layers]),
+      ...(ledger.plan.stack?.board_setup?.sections.includes("fabrication") ? [] : [["fabrication_setup", ...setupRules]]),
+      ...(ledger.plan.stack?.board_setup?.sections.includes("thickness") ? [] : [["thickness", String(kid(kid(root, "general") ?? [], "thickness")?.[1] ?? "1.6")]]),
     ],
     new Set(["uuid", "tstamp", "render_cache"]),
   );

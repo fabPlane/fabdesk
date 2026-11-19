@@ -77,9 +77,15 @@ export function adaptRoutingKeep(
   const { ledger, rules } = keep;
   const scope = ledger.scope;
   const nets = scopeNets(ledger);
-  const pairs = (scope?.pairs ?? []).filter((p) => nets.includes(p.p) || nets.includes(p.n));
+  const pairs = (scope?.pairs ?? []).filter((p) => nets.includes(p.p) || nets.includes(p.n)).map(p=>{
+    if (!scope?.requirement_nets?.some(n=>n===p.p || n===p.n)) return p;
+    const rule = Object.entries(req.acceptance.net_classes.classes).find(([,c])=>c.pairs?.some(([a,b])=>[a,b].includes(p.p)&&[a,b].includes(p.n)));
+    if (!rule) return {...p,w:0,gap:0,neck_w:0,reach:0};
+    const [name,c] = rule, w=c.diff_pair_width ?? 0, gap=c.diff_pair_gap ?? 0;
+    return {...p,w,gap,neck_w:w,reach:(w+gap)*1.25,rule_class:name};
+  });
   const widths = Object.fromEntries(
-    Object.entries(scope?.repair_widths ?? {}).map(([net, w]) => [
+    Object.entries(scope?.repair_widths ?? {}).filter(([net])=>!scope?.requirement_nets?.includes(net)).map(([net, w]) => [
       net,
       {
         width: Math.max(

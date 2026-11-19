@@ -1,3 +1,4 @@
+import { preEditOpenNets } from "./open-baseline";
 import {readRequirements} from "../onboard";
 import { editLedgerFile, readEditLedger } from "./ledger";
 import { updateCandidateAllowances } from "./allowances";
@@ -256,6 +257,12 @@ export async function runEdit(input0: EditRunInput): Promise<EditRunResult> {
   await mkdir(dirname(join(out, "before", env.pcbName)), { recursive: true });
   await writeFile(join(out, "before", env.pcbName), env.pcbText);
   const ledger = (await readEditLedger(out))!;
+  const nativeBefore = await readJson<NativeDrc>(join(out,"before-native-drc.json")).catch(()=>null);
+  if (ledger.scope && nativeBefore) {
+    ledger.scope.requirement_nets = preEditOpenNets(env.pcbText,nativeBefore);
+    for (const net of ledger.scope.requirement_nets) delete ledger.scope.repair_widths?.[net];
+    await writeJsonFile(join(out,"edit.json"),ledger);
+  }
   await cleanupCandidate(out, env.pcbName, env.pcbText, ledger, input.runners, true);
   applied.pcbText=await readFile(pcb,"utf8");
   const routeAgain = routeAgainOf(applied.log, plan);

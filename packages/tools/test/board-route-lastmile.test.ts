@@ -268,3 +268,12 @@ for (const ignored of [false,true]) test(`native keep evidence uses an extra pas
  await call({action:"new",workspace:".fabdesk/board/lastmile/evidence",pcb:relative(project.dir,join(src,"board.kicad_pcb"))});
  expect(requests).toHaveLength(ignored?2:1);expect(requests.every(r=>r.severity==="project")).toBe(true);
 });
+
+test("validate exposes the start-board adoption precondition and its candidate call",async()=>{
+ const {project,call,seen}=await setup();
+ await call({action:"new"});
+ const validated=await call({action:"validate"});
+ expect((validated.json as any).adoption.pass).toBe(false);
+ expect((validated.json as any).adoption.findings.join(" ")).toContain('"candidate":"TRY_FOLDER"');
+ expect(seen).toHaveLength(0);
+});

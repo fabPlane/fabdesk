@@ -219,7 +219,10 @@ export type AdoptOutcome = {
  * `board` is the project-relative board the stage worked on (the located `pcb`, the bench's board): required, so a
  * candidate computed from `panel.kicad_pcb` can never be applied onto `board.kicad_pcb`.
  */
-export async function adoptCandidate(ctx: ToolContext, input: { candidate: string; board: string; reason: string }): Promise<AdoptOutcome> {
+type AdoptInput = {candidate:string;board:string;reason:string};
+export async function adoptCandidate(ctx:ToolContext,input:AdoptInput & {checkOnly:true}):Promise<{pass:true}>;
+export async function adoptCandidate(ctx:ToolContext,input:AdoptInput):Promise<AdoptOutcome>;
+export async function adoptCandidate(ctx: ToolContext, input: AdoptInput & {checkOnly?:boolean}): Promise<AdoptOutcome | {pass:true}> {
   const project = ctx.requireProject();
   const adopter = ctx.services.boardAdopt;
   if (!adopter) throw new ToolError("adopting a candidate board is unavailable in this runtime", "unavailable");
@@ -318,40 +321,10 @@ export async function adoptCandidate(ctx: ToolContext, input: { candidate: strin
   };
   await checkSourceBoard();
   await checkDesign();
-  // Attribute stamps from an engine are process changes, not manufacturing authorization.
-  let previousVias: ReturnType<typeof release.classifyVias>, candidateVias: ReturnType<typeof release.classifyVias>;
-  try { previousVias = release.classifyVias(await readFile(target,"utf8")); candidateVias = release.classifyVias(await readFile(candidate,"utf8")); }
-  catch (error) { throw new ToolError(`Via manufacturing policy could not be verified: ${String(error)}. The canonical board was kept.`,"precondition",
-    ); }
-  const identity = (v: (typeof candidateVias)[number]) => v.uuid ?? `${v.net}@${v.xy.join(",")}`;
-  const old = new Map(previousVias.map((v) => [identity(v), v]));
-  // A via in the same pads on the same net counts as the one that was already there: a reroute that rips and recreates
-  // it gives it a new uuid but adds nothing to the manufacturing process.
-  const landsKey = (v: (typeof candidateVias)[number]) => `${v.net}|${v.in_component_lands.join(",")}`;
-  const before = new Map<string, number>();
-  for (const v of previousVias) if (v.in_component_lands.length) before.set(landsKey(v), (before.get(landsKey(v)) ?? 0) + 1);
-  const inPad = candidateVias.filter(v => v.in_component_lands.length);
-  const kept = new Set(inPad.filter(v => old.get(identity(v))?.in_component_lands.length));
-  for (const v of kept) before.set(landsKey(v), Math.max(0, (before.get(landsKey(v)) ?? 0) - 1));
-  const newInPad = inPad.filter(v => {
-    if (kept.has(v)) return false;
-    const left = before.get(landsKey(v)) ?? 0;
-    if (left > 0) { before.set(landsKey(v), left - 1); return false; }
-    return true;
-  });
-  const newProcess = candidateVias.filter(
-    (v) =>
-      (v.native_filling && !old.get(identity(v))?.native_filling) ||
-      (v.native_capping && !old.get(identity(v))?.native_capping),
-  );
-  const acceptance = JSON.parse(await readFile(join(project.dir, ".fabdesk/board/requirements/acceptance.json"), "utf8").catch(() => "{}",
-    ),
-  );
-  const allowed = (value: unknown) => typeof value === "object" && value !== null && (value as { allow?: boolean }).allow === true && typeof (value as { basis?: string }).basis === "string" && Boolean((value as { basis: string }).basis.trim());
-  if (newInPad.length && !allowed(acceptance.manufacturing_rules?.via_in_pad))
-    throw new ToolError(`Adoption refused: ${newInPad.length} new via(s) in solder pads. Move them out, or record a justified manufacturing_rules.via_in_pad {allow:true,basis} requirement before adoption.`, "precondition");
-  if (newProcess.length && !allowed(acceptance.manufacturing_rules?.filled_capped_vias))
-    throw new ToolError(`Adoption refused: ${newProcess.length} via(s) add filled/capped fabrication attributes. Record a justified manufacturing_rules.filled_capped_vias {allow:true,basis} requirement first.`, "precondition");
+  const acceptancePath=".fabdesk/board/requirements/acceptance.json";
+  const acceptance = JSON.parse(await readFile(join(sheets.includes(acceptancePath) ? candidateRoot : project.dir, acceptancePath), "utf8").catch(() => "{}"));
+  const manufacturing = edit.manufacturingChanges(await readFile(target,"utf8"), await readFile(candidate,"utf8"), acceptance);
+  if (manufacturing.length) throw new ToolError(`Adoption refused: ${manufacturing.map(v=>v.detail).join(" ")}`, "precondition");
   // the candidate's DRC exclusions (an edit re-keys the ones it made stale): only that key of the project file, and only
   // while the project's exclusions are still the ones the candidate started from
   let exclusions: { path: string; rel: string; from: edit.Exclusion[]; entries: edit.Exclusion[];
@@ -368,6 +341,7 @@ export async function adoptCandidate(ctx: ToolContext, input: { candidate: strin
       exclusions = { path: projPro, rel: relative(project.dir, projPro), from: have ?? [], entries: want };
     }
   }
+  if (input.checkOnly) return {pass:true};
   ctx.progress(0.05, "retaining checkpoint");
   // the board timeline (board history in the app) gets the step: the board before, then the adopted one
   await saveBoardPoint(project, pcbRel, "Before adopt").catch(() => null);
@@ -426,6 +400,12 @@ export async function adoptCandidate(ctx: ToolContext, input: { candidate: strin
         if (want !== null && cur !== null && want.replace(/\s+/g, " ") !== cur.replace(/\s+/g, " ")) {
           await writeAtomic(target, edit.withStackup(have, want));
           stackupWritten = true;
+        }
+        const declared = contractInput?.ledger.plan.stack;
+        if (!fileWhy && declared?.board_setup) {
+          const current=await readFile(target,"utf8");
+          const carried=edit.withDeclaredSetup(current,await readFile(candidate,"utf8"),declared);
+          if (current!==carried) {await writeAtomic(target,carried);stackupWritten=true;}
         }
         // after the commit and save: KiCad's save may write the project file too (KiCad 10.99 re-stores every exclusion in
         // its v3 form), so the edit's change is applied to the file as it is now, in the form it now uses
@@ -523,4 +503,10 @@ export async function replaceBoardFile(ctx: ToolContext, input: { candidate: str
   } finally {
     job.release();
   }
+}
+
+/** Read-only adoption preparation. Rechecked when adoption runs, since the project may change. */
+export async function adoptionPreflight(ctx:ToolContext,input:AdoptInput) {
+  try { await adoptCandidate(ctx,{...input,checkOnly:true}); return {pass:true,available:true,findings:[] as string[]}; }
+  catch(e) { return {pass:false,available:!(e instanceof ToolError && e.code === "unavailable"),findings:[`${e instanceof Error ? e.message : String(e)} Fix: resolve the named requirement or refresh the candidate, then rerun proof/validate before adoption.`]}; }
 }

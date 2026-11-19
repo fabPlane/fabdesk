@@ -22,7 +22,7 @@ type EditMode = edit.EditMode;
 type EditRunResult = edit.EditRunResult;
 type EditRunners = edit.EditRunners;
 const { runEdit } = edit;
-import { adoptCandidate } from "../board-adopt";
+import { adoptionPreflight, adoptCandidate } from "../board-adopt";
 import { runDurable } from "../durable";
 import { jailPath } from "../fs";
 import { ToolError, defineTool, type ToolContext } from "../registry";
@@ -152,6 +152,7 @@ const PLAN = z
         acceptance: z.record(z.string(), z.unknown()).optional().describe("Merged into acceptance.json (e.g. a supplier_stack record)."),
         remove_acceptance_paths: z.array(z.string()).optional().describe("Dotted acceptance.json keys removed after the merge."),
         dielectrics: z.record(z.string(), z.object({ er: z.number() })).optional().describe('Stackup layer ("dielectric 1") -> epsilon_r.'),
+        board_setup: z.object({sections:z.array(z.enum(["stackup","thickness","fabrication"])).min(1),reason:z.string().trim().min(1)}).optional().describe("With copper_source: declare requested setup sections imported from that board. Reports before/after; outline and graphics remain protected."),
         copper_source: z.string().optional().describe("A project .kicad_pcb (a bench result) that replaces the whole board first; a plan of its own."),
         remove_vias: z.array(z.object({ uuid: z.string(), net: z.string(), reason: z.string() })).optional().describe("Vias removed by uuid and net, each with the engineering reason."),
       })
@@ -429,6 +430,18 @@ export const board_edit = defineTool({
         }
         result = await runEditOutOfCore(c, { projectDir: project.dir, plan, mode, ...(input.pcb ? { pcb: input.pcb } : {}), ...(candidate ? { candidate } : {}) }, cli);
         if (copperNote) setupLines.push(...new Set(copperNote.split("\n").filter(Boolean)));
+        if (result.stage === "proof" && result.candidate && result.proof) {
+          const adoption = await adoptionPreflight(c,{candidate:result.candidate.pcb,board:relative(project.dir,result.impact.board),reason:`board_edit ${result.planId}`});
+          if (!adoption.pass && adoption.available) {
+            result.proof.pass=false;
+            result.proof.failing.push("adoption preconditions");
+            result.proof.contract.pass=false;
+            result.proof.contract.violations.push(...adoption.findings.map(detail=>({kind:"adoption",subject:"preconditions",detail})));
+            result.proof.verdict=result.verdict="FAIL adoption preconditions: " + adoption.findings.join(" ");
+          }
+          Object.assign(result.proof,{adoption});
+          await writeFile(join(result.candidate.dir,"proof.json"),JSON.stringify(result.proof,null,2)+"\n");
+        }
         if (input.adopt) {
           if (!result.candidate || result.stage !== "proof") adopted = "adopt: nothing to adopt (no candidate was proven).";
           else if (!result.proof!.pass) adopted = "adopt refused: the proof does not pass.";

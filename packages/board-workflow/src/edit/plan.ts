@@ -208,6 +208,11 @@ export function parsePlan(raw: unknown): EditPlan {
         throw new Error(`plan.stack.split_classes.${n} is {"from", "nets" | "pairs", "updates"}`);
     for (const [n, d] of Object.entries((s["dielectrics"] ?? {}) as Record<string, unknown>))
       if (!isObj(d) || typeof d["er"] !== "number") throw new Error(`plan.stack.dielectrics["${n}"] is {"er": number}`);
+    if (s["board_setup"] !== undefined) {
+      const b = s["board_setup"];
+      if (!isObj(b) || !Array.isArray(b["sections"]) || !b["sections"].length || b["sections"].some(v=>!["stackup","thickness","fabrication"].includes(String(v))) || typeof b["reason"] !== "string" || !b["reason"].trim() || !s["copper_source"])
+        throw new Error('plan.stack.board_setup requires copper_source, sections ["stackup"|"thickness"|"fabrication"] and a nonempty reason');
+    }
     strList(s["remove_acceptance_paths"], "stack.remove_acceptance_paths");
     for (const v of (s["remove_vias"] ?? []) as unknown[])
       if (!isObj(v) || typeof v["uuid"] !== "string" || typeof v["net"] !== "string") throw new Error('plan.stack.remove_vias entries are {"uuid", "net", "reason"}');

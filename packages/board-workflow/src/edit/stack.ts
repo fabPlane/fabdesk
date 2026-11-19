@@ -9,6 +9,8 @@ import { kid, parseSexpr, topLevelSpans } from "../sexpr";
 import { EditStop } from "./sch";
 
 export interface StackSpec {
+  /** Setup sections imported from copper_source; outline and graphics remain protected. */
+  board_setup?: {sections: Array<"stackup" | "thickness" | "fabrication">; reason: string};
   /** Class name -> keys merged into that acceptance class (nested objects merge). */
   classes?: Record<string, Record<string, unknown>>;
   /** New class -> {from, nets | pairs, updates}: a copy of `from` holding just these nets (or pairs), which `from` loses. */
@@ -148,4 +150,42 @@ export function dielectricsOf(text: string): Record<string, string> {
     if (e) out[String(l[1])] = String(e[1]);
   }
   return out;
+}
+
+/** Carry declared setup through IPC, which only applies board items. */
+export function withDeclaredSetup(target:string, candidate:string, spec:StackSpec):string {
+  const sections=spec.board_setup?.sections ?? [];
+  if (sections.includes("stackup")) {
+    const stack=stackupText(candidate);
+    if (stack && !stackupText(target)) {
+      const setup=topLevelSpans(target,"setup")[0];
+      target=setup ? target.slice(0,setup.end-1)+stack+target.slice(setup.end-1) : target.replace(/\)\s*$/,`(setup ${stack}))`);
+    }
+  }
+  if (sections.includes("thickness")) {
+    const src=topLevelSpans(candidate,"general")[0], dst=topLevelSpans(target,"general")[0];
+    const thickness=(src && /\(thickness\s+[^)]+\)/.exec(candidate.slice(src.start,src.end))?.[0]) || "(thickness 1.6)";
+    if (!dst) target=target.replace(/\)\s*$/,`(general ${thickness}))`);
+    if (dst && thickness) {
+      const block=target.slice(dst.start,dst.end);
+      const next=/\(thickness\s+[^)]+\)/.test(block) ? block.replace(/\(thickness\s+[^)]+\)/,thickness) : block.slice(0,-1)+thickness+")";
+      target=target.slice(0,dst.start)+next+target.slice(dst.end);
+    }
+  }
+  if (sections.includes("fabrication")) {
+    const keys=["pad_to_mask_clearance","solder_mask_min_width","pad_to_paste_clearance","pad_to_paste_clearance_ratio","allow_soldermask_bridges_in_footprints","tenting","covering","plugging","capping","filling","zone_defaults"];
+    if (!topLevelSpans(target,"setup").length) target=target.replace(/\)\s*$/,"(setup))");
+    const src=topLevelSpans(candidate,"setup")[0], dst=topLevelSpans(target,"setup")[0];
+    if (dst) {
+      let block=target.slice(dst.start,dst.end);
+      const source=src ? candidate.slice(src.start,src.end) : "(setup)";
+      for (const key of keys) {
+        for (const span of topLevelSpans(block,key).reverse()) block=block.slice(0,span.start)+block.slice(span.end);
+        const spans=topLevelSpans(source,key);
+        block=block.slice(0,-1)+spans.map(s=>source.slice(s.start,s.end)).join("\n")+")";
+      }
+      target=target.slice(0,dst.start)+block+target.slice(dst.end);
+    }
+  }
+  return target;
 }

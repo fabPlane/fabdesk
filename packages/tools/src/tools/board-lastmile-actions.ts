@@ -12,7 +12,7 @@
 import { copyFile, mkdir, readFile, writeFile } from "node:fs/promises";
 import { basename, dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { edit, lastmile as L, layout, locateProject, parseBoard, profile, readRequirements, type Requirements } from "@fabdesk/board-workflow";
-import { adoptCandidate, designFileHashes, type CanonicalAdoptionDrc } from "../board-adopt";
+import { adoptionPreflight, adoptCandidate, designFileHashes, type CanonicalAdoptionDrc } from "../board-adopt";
 import { jailPath, PROJECT_FILES } from "../fs";
 import { runTraceMaker } from "../routers";
 import { ToolError, type ToolContext, type ToolOutput } from "../registry";
@@ -254,7 +254,9 @@ async function runPreparedLastmile(a: LastmileArgs, ctx: ToolContext, wsPath: st
           const v = join(bench.ws, "validate");
           await layout.engineReady(host, "tracemaker");
           const audit = await L.tmPairAudit(host, await L.routerBoard(join(v, bench.state.pcb), join(v, "tm"), bench.state.pcb.replace(/\.kicad_pcb$/, "")), v, L.declaredPairNets(req.acceptance));
-          const full = { ...rec, ...(audit ? { return_path_warnings: audit.returnPathWarnings, tm_pairs: join(v, "tm-pairs.json") } : { tracemaker: "not installed: no pair or return-path audit" }) };
+          const adoption = await adoptionPreflight(ctx,{candidate:bench.candidateBoard(),board:bench.state.pcb,reason:"last-mile validation"});
+          if (bench.pointer === 0) { adoption.pass=false; adoption.findings.push(`The bench is at its start board. Fix: board_route ${JSON.stringify({action:"accept",workspace:relative(project.dir,bench.ws),candidate:"TRY_FOLDER",adopt:true})}; choose the candidate folder returned by try first.`); }
+          const full = { ...rec, adoption, ...(audit ? { return_path_warnings: audit.returnPathWarnings, tm_pairs: join(v, "tm-pairs.json") } : { tracemaker: "not installed: no pair or return-path audit" }) };
           await writeFile(join(v, "validate.json"), JSON.stringify(full, null, 1) + "\n");
           return respond(JSON.stringify(full, null, 1), full);
         }
@@ -266,7 +268,7 @@ async function runPreparedLastmile(a: LastmileArgs, ctx: ToolContext, wsPath: st
             if (!r.ok) throw new ToolError(lines.join("\n"), "precondition");
           }
           if (!a.adopt) return respond(lines.concat(`step ${bench.pointer}: ${L.figureLine(bench.figures)}`).join("\n"), { step: bench.pointer });
-          if (bench.pointer === 0) throw new ToolError("nothing accepted yet: the bench is at the start board", "precondition");
+          if (bench.pointer === 0) throw new ToolError(`nothing accepted yet: the bench is at the start board; use board_route ${JSON.stringify({action:"accept",workspace:relative(project.dir,bench.ws),candidate:"TRY_FOLDER",adopt:true})} with the candidate folder returned by try, then validate`, "precondition");
           const origin = (bench.state.meta?.["originFiles"] ?? {}) as Record<string, string>;
           const editLedger = await edit.readEditLedger(bench.dir);
           // Preserve an edit's source/requirements hashes and extra files through later workspaces.

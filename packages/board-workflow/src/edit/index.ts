@@ -8,7 +8,7 @@ export * from "./pipeline";
 export { EditStop } from "./sch";
 export { SheetSet } from "./sch";
 export type { MoveSpec, DisplaceSpec, MoveLedger } from "./move";
-export { stackupText, withStackup } from "./stack";
+export { stackupText, withStackup, withDeclaredSetup } from "./stack";
 export type { CopperSpec } from "./copper";
 export type { HoleSpec } from "./hole";
 export type { StackSpec } from "./stack";
@@ -30,3 +30,6 @@ export { readRoutingKeep, adaptRoutingKeep, type RoutingKeep } from "./routing-k
 export * from "./ledger";
 
 export { editContractReply } from "./reply";
+
+export * from "./manufacturing";
+export * from "./open-baseline";

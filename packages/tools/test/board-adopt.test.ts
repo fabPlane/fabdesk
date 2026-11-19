@@ -593,3 +593,33 @@ for (const race of [false, true]) test(`native evidence copies baseline rules an
     expect(baseline).toBe(true);
   }finally{await rm(dir,{recursive:true,force:true});}
 });
+
+test("adoption preflight names manufacturing and stale-source gates without writing", async () => {
+ const {adoptionPreflight}=await import("../src/board-adopt");
+ const {project,ctx,seen}=await setup();
+ const board='(kicad_pcb (footprint "X" (at 0 0) (property "Reference" "U1") (pad "1" smd rect (at 0 0) (size 2 2) (layers "F.Cu") (net "GND"))))';
+ await writeFile(join(project.dir,"board.kicad_pcb"),board);
+ const dir=await mkdtemp(join(tmpdir(),"preflight-")),candidate=join(dir,"board.kicad_pcb");
+ await writeFile(candidate,board.slice(0,-1)+'(via (at 0 0) (size .6) (drill .3) (layers "F.Cu" "B.Cu") (net "GND") (uuid "new")))');
+ const input={candidate,board:"board.kicad_pcb",reason:"proof"};
+ const proof=await adoptionPreflight(await ctx(),input);
+ expect(proof.pass).toBe(false);expect(proof.findings.join(" ")).toContain("manufacturing_rules.via_in_pad");expect(seen).toHaveLength(0);
+ expect(await readFile(join(project.dir,"board.kicad_pcb"),"utf8")).toBe(board);
+ await writeFile(candidate,board);
+ await writeFile(join(dir,"origin.json"),JSON.stringify({project:project.dir,files:{"board.kicad_pcb":"stale"}}));
+ const stale=await adoptionPreflight(await ctx(),input);
+ expect(stale.pass).toBe(false);expect(stale.findings.join(" ")).toContain("compute it again");expect(seen).toHaveLength(0);
+});
+
+test("declared setup imports survive an IPC adopter that only carries board items",async()=>{
+ const before='(kicad_pcb (general (thickness 1.6)) (setup (pad_to_mask_clearance 0) (stackup (layer "dielectric 1" (type "core") (epsilon_r 4)))))';
+ const after=before.replace("thickness 1.6","thickness 1").replace("pad_to_mask_clearance 0","pad_to_mask_clearance .05").replace("epsilon_r 4","epsilon_r 4.5");
+ const {project,ctx}=await setup();
+ await writeFile(join(project.dir,"board.kicad_pcb"),before);
+ const dir=await mkdtemp(join(tmpdir(),"setup-import-")),candidate=join(dir,"board.kicad_pcb");
+ await writeFile(candidate,after);await mkdir(join(dir,"before"));await writeFile(join(dir,"before/board.kicad_pcb"),before);
+ await writeFile(join(dir,"edit.json"),JSON.stringify({plan:{id:"setup",stack:{copper_source:"supplier.kicad_pcb",board_setup:{sections:["stackup","thickness","fabrication"],reason:"supplier requested"}}},scope:{version:1,nets:[]},applied:{swaps:[],adds:[],net_changes:[],stack:{source_nets:[]}},impact:{}}));
+ await adoptCandidate(await ctx(),{candidate,board:"board.kicad_pcb",reason:"supplier"});
+ const saved=await readFile(join(project.dir,"board.kicad_pcb"),"utf8");
+ expect(saved).toContain("(thickness 1)");expect(saved).toContain("(pad_to_mask_clearance .05)");expect(saved).toContain("(epsilon_r 4.5)");
+});

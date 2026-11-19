@@ -129,6 +129,8 @@ export function impactKeys(plan: EditPlan, env: EditEnv, review: string[]): Keys
         copper_source: s.copper_source ?? null,
       };
       for (const v of s.remove_vias ?? []) review.push(`stack: via ${v.uuid} on ${v.net} removed: ${v.reason}`);
+      if (s.copper_source && !s.board_setup) review.push('stack.copper_source permits copper only. For a requested setup change add stack.board_setup {sections:["stackup"],reason:"engineering reason"} (also thickness/fabrication when needed), then re-apply; proof reports before/after and requirement effects.');
+      if (s.board_setup) review.push(`stack: declared setup sections ${s.board_setup.sections.join(", ")}: ${s.board_setup.reason}; proof measures setup before/after and requirements`);
       if (s.copper_source) review.push(`stack: the board is taken from ${s.copper_source} (its copper changes ${changedNets(text, board).length} net(s)); the proof judges that board`);
     });
   if (plan.hole)

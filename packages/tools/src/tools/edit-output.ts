@@ -52,7 +52,7 @@ export function editPresentation(
     violations: [
       ...baseContract.violations,
       ...(r.proof?.failing ?? [])
-        .filter((k) => k !== "edit contract")
+        .filter((k) => k !== "edit contract" && k !== "adoption preconditions")
         .map((subject) => ({
           kind: "acceptance",
           subject,
@@ -127,7 +127,7 @@ export function editPresentation(
   return {
     json,
     nextText,
-    proofText: [r.verdict.split("\n")[0], reply.text].filter(Boolean).join("\n"),
+    proofText: [r.verdict.split("\n")[0], ...(r.proof?.contract.routing_notes ?? []), ...(r.proof?.contract.setup_changes ? [`Declared setup change: ${r.proof.contract.setup_changes.reason}; before/after measurements in files.result.`] : []), reply.text].filter(Boolean).join("\n"),
   };
 }
 export function editSummary(r: edit.EditRunResult, project: string, record: string | null) {

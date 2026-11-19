@@ -135,7 +135,7 @@ test("arc-only topology is identified and measured", () => {
   expect(p).toBeDefined();
   expect(p?.baseline.p).toBeCloseTo(Math.PI * 5, 1);
 });
-test("unrelated baseline open does not block pairs, pair opens do; partner churn is reported", () => {
+test("unrelated baseline open preserves pairs; pre-edit pair opens use requirements; partner churn is reported", () => {
   const after = pair.replace(tr("X_N", 0.2, 0, 20, 0.4), tr("X_N", 0.2, 0, 22, 0.4));
   const ledger: any = {
     plan: { id: "pair" },
@@ -157,7 +157,8 @@ test("unrelated baseline open does not block pairs, pair opens do; partner churn
     checkEditContract(pair, after, ledger, evidence).violations.some(
       (v) => v.kind === "pair_baseline",
     ),
-  ).toBe(true);
+  ).toBe(false);
+  expect(checkEditContract(pair,after,ledger,evidence).routing_notes?.join(" ")).toContain("requirements");
 });
 test("impact and apply keep the same surviving partner copper", async () => {
   const { mkdtemp, writeFile, rm } = await import("node:fs/promises"),
