@@ -23,6 +23,8 @@ export interface NetPath {
   /** Sum of every segment of the net, mm (what a segment sum reports). */
   all_segments_mm: number;
   note: string;
+  path_segments?: Board["segments"];
+  path_vias?: Board["vias"];
 }
 
 export const NETPATH_NOTE = "Pad-centre contact region omitted; vias have zero barrel length. Compare with native DRC and geometry.";
@@ -241,17 +243,17 @@ const r6 = (v: number) => String(Number(v.toFixed(6)));
  * Measure `net` (exactly two pads, or two named by `endpoints` as `REF.PAD`) on `board`; `stack` is the board's copper
  * layers front to back. Throws when the net does not have two pads.
  */
-export function measureNetPath(board: Board, net: string, stack: readonly string[], endpoints?: readonly string[]): NetPath {
+export function measureNetPath(board: Board, net: string, stack: readonly string[], endpoints?: readonly string[], details=false): NetPath {
   let ps: Pad[] = board.pads.filter((p) => p.net === net);
   if (endpoints?.length) ps = ps.filter((p) => endpoints.includes(`${p.ref}.${p.pad}`));
   const ss = board.segments.filter((s) => s.net === net);
   const vs = board.vias.filter((v) => v.net === net);
   if (ps.length !== 2) throw new Error(`${net}: expected 2 pads, got ${ps.length}`);
-  const adj = new Map<string, Array<[string, number]>>();
+  const adj = new Map<string, Array<[string, number, number | undefined]>>();
   const node = (q: P, L: string) => `${r6(q[0])},${r6(q[1])},${L}`;
-  const edge = (a: string, b: string, w: number) => {
-    (adj.get(a) ?? adj.set(a, []).get(a)!).push([b, w]);
-    (adj.get(b) ?? adj.set(b, []).get(b)!).push([a, w]);
+  const edge = (a: string, b: string, w: number, segment?:number) => {
+    (adj.get(a) ?? adj.set(a, []).get(a)!).push([b, w,segment]);
+    (adj.get(b) ?? adj.set(b, []).get(b)!).push([a, w,segment]);
   };
   const lidx = (l: string) => stack.indexOf(l);
   const span = (v: (typeof vs)[number]) => viaSpan(v, stack).map(lidx) as [number, number];
@@ -297,7 +299,7 @@ export function measureNetPath(board: Board, net: string, stack: readonly string
       }
     }
     const cs = [...cuts].sort((a, b) => a - b);
-    for (let k = 0; k + 1 < cs.length; k++) edge(node(interpolate(s.a, s.b, cs[k]!), L), node(interpolate(s.a, s.b, cs[k + 1]!), L), cs[k + 1]! - cs[k]!);
+    for (let k = 0; k + 1 < cs.length; k++) edge(node(interpolate(s.a, s.b, cs[k]!), L), node(interpolate(s.a, s.b, cs[k + 1]!), L), cs[k + 1]! - cs[k]!,i);
     for (const [x, n, d] of attachments) edge(node(interpolate(s.a, s.b, x), L), n, d);
   }
   for (const [pi, p] of ps.entries())
@@ -307,16 +309,18 @@ export function measureNetPath(board: Board, net: string, stack: readonly string
       if (on && Math.hypot(p.x - v.x, p.y - v.y) <= p.r + v.size / 2) edge(`pad:${pi}`, `via:${vi}`, 0.0);
     }
   const dist = new Map<string, number>([["pad:0", 0.0]]);
+  const previous = new Map<string,[string,number|undefined]>();
   const queue = new Queue();
   queue.push([0.0, 0, "pad:0"]);
   let counter = 0;
   while (queue.size) {
     const [d, , n] = queue.pop()!;
     if (d > dist.get(n)!) continue;
-    for (const [k, w] of adj.get(n) ?? []) {
+    for (const [k, w, segment] of adj.get(n) ?? []) {
       const nd = d + w;
       if (nd < (dist.get(k) ?? Infinity)) {
         dist.set(k, nd);
+        previous.set(k,[n,segment]);
         counter++;
         queue.push([nd, counter, k]);
       }
@@ -324,7 +328,12 @@ export function measureNetPath(board: Board, net: string, stack: readonly string
   }
   let total = 0;
   for (const s of ss) total += Math.hypot(s.a[0] - s.b[0], s.a[1] - s.b[1]);
-  return { net, pads: ps.map((p) => `${p.ref}.${p.pad}`), connected_path_mm: dist.get("pad:1") ?? null, all_segments_mm: total, note: NETPATH_NOTE };
+  const selected:Board["segments"]=[],selectedVias=new Set<number>(); let at="pad:1";
+  while(previous.has(at)) {if(at.startsWith("via:"))selectedVias.add(Number(at.slice(4)));const [parent,segment]=previous.get(at)!;if(segment!==undefined) {
+    const a=parent.split(",").slice(0,2).map(Number) as [number,number],b=at.split(",").slice(0,2).map(Number) as [number,number];
+    selected.push({...ss[segment]!,a,b});
+  }at=parent;}
+  return { ...(details ? {path_segments:selected,path_vias:[...selectedVias].map(i=>vs[i]!)} : {}), net, pads: ps.map((p) => `${p.ref}.${p.pad}`), connected_path_mm: dist.get("pad:1") ?? null, all_segments_mm: total, note: NETPATH_NOTE };
 }
 
 export interface PairPath {

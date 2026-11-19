@@ -1,3 +1,5 @@
+import {enforceEditPolicy} from "./allowances";
+import {connectedPathPreservation} from "./connection-preservation";
 import { manufacturingChanges } from "./manufacturing";
 import { checkAcceptance } from "../accept";
 import { nameCopperNets } from "../layout/text";
@@ -80,6 +82,7 @@ export interface EditContractResult {
   pair_metric_basis?: string;
   partner_changes?: string[];
   routing_notes?: string[];
+  requirement_nets?: string[];
   suggested_also_change?: { nets: string[]; reason: string };
   widening: { nets: string[]; reason: string; cost: ReturnType<typeof copperChanges> } | null;
 }
@@ -169,6 +172,7 @@ function checkParsedEditContract(
             requested_effect: " Correct the named plan effect and re-apply.",
           }[kind] ?? ""),
       });
+  try {enforceEditPolicy(ledger.plan,(requirements?.acceptance as unknown as {edit_policy?:{forbid_choices?:string[]}})?.edit_policy);} catch(e) {add("owner_policy",ledger.plan.id,String(e));}
   const plan = ledger.plan,
     ap = ledger.applied;
   try {
@@ -183,10 +187,13 @@ function checkParsedEditContract(
       "No measured apply scope; re-apply this edit to record scope before repair.",
     );
   const scope = new Set(scopeNets(ledger));
-  const openNets = new Set(evidence ? preEditOpenNets(before, evidence.before) : ledger.scope?.requirement_nets ?? []);
-  const routingNotes: string[] = [...openNets].filter(n => scope.has(n)).map(n => `${n}: pre-edit open; judged against board requirements (A7 widths / A8 pair limits), not pre-edit copper quality.`);
-  for (const finding of manufacturingChanges(before, now, requirements?.acceptance)) add("manufacturing", finding.subject, finding.detail);
+  const openNets = new Set(evidence ? preEditOpenNets(before, evidence.before) : []);
+  const routingNotes: string[] = openNets.size ? [`${[...openNets].filter(n=>scope.has(n)).length} nets have pre-edit opens; open connections use requirements, connected paths retain preservation. Full net list: requirement_nets.`] : [];
+  for (const finding of manufacturingChanges(before, now, requirements?.acceptance,{candidate:"CANDIDATE_FOLDER"})) add("manufacturing", finding.subject, finding.detail);
   const changes = copperChanges(before, now);
+  const partial = new Set([...openNets].filter(n=>scope.has(n)));
+  for(const pair of ledger.scope?.pairs??[]) if(openNets.has(pair.p)||openNets.has(pair.n)) {if(scope.has(pair.p))partial.add(pair.p);if(scope.has(pair.n))partial.add(pair.n);}
+  if(partial.size && Object.keys(changes).some(n=>partial.has(n))) violations.push(...connectedPathPreservation(before,now,partial,plan,ledger.scope?.pairs??[]));
   if (plan.stack?.copper_source) {
     if (!ap.stack?.source_nets)
       add("ledger", plan.id, "No recorded imported copper delta; re-apply this edit.");
@@ -425,11 +432,14 @@ function checkParsedEditContract(
   const tuningOverlay = pairRoutingOverlay(requirements ?? recordedPairRequirements(routingPairs),routingPairs);
   for (const pair of protectedPairs) {
     if (openNets.has(pair.p) || openNets.has(pair.n)) {
-      routingNotes.push(`${pair.p} / ${pair.n}: pre-edit open; A8 requirements replace preservation metrics.`);
+      for(const net of [pair.p,pair.n].filter(n=>!openNets.has(n))) {
+        const member={...pair,p:net,n:""};
+        if(pairRegressions(measureEditPair(before,member),measureEditPair(now,member)).length && !plan.allow_pair_change?.pairs.some(ns=>ns.includes(pair.p)&&ns.includes(pair.n))) add("pair",`${pair.p} / ${pair.n}`,`Connected member ${net} regressed while its partner had an open. Fix: restore that member or use board_edit mode proof with allow_pair_change {pairs:[[${JSON.stringify(pair.p)},${JSON.stringify(pair.n)}]],reason:"measured member tradeoff"}.`);
+      }
       continue;
     }
     if (!evidence && !ap.before?.A1_connectivity) {
-      routingNotes.push(`${pair.p} / ${pair.n}: native baseline connectivity unavailable; pair preservation not measured.`);
+      if(changes[pair.p] || changes[pair.n]) add("pair_baseline",`${pair.p} / ${pair.n}`,"Native pre-edit connectivity evidence is missing. Run board_edit mode proof on this candidate with native DRC available (Settings → KiCad CLI), or re-apply the plan to measure the immutable baseline before repair.");
       continue;
     }
     const old = measureEditPair(before, pair),
@@ -471,6 +481,7 @@ function checkParsedEditContract(
     ...(plan.stack?.board_setup ? {setup_changes:{reason:plan.stack.board_setup.reason,
       before: boardDefinition(before, {...ledger, plan:{...plan, stack:{}}}),
       after: boardDefinition(now, {...ledger, plan:{...plan, stack:{}}})}} : {}),
+    requirement_nets:[...openNets].filter(n=>scope.has(n)),
     width_items: Object.fromEntries(narrower.filter(w => !plan.allow_narrower?.nets.includes(w.net)).map(w => [w.net,w.items])),
     violations,
     ...(protectedPairs.length ? {pair_metric_basis:"Edit skew sums planar segments + arcs, including stubs, excluding via barrels; A8 sums straight segments only (shown separately when different), and its pass excludes skew. Series parts / four-pad legs still use net copper sums, not a component-spanning path. Via balance counts imbalance only."} : {}),

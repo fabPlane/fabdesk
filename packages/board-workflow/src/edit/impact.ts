@@ -1,3 +1,4 @@
+import {enforceEditPolicy} from "./allowances";
 /**
  * Impact: what an ECO touches, before anything is written. Removed parts, every net they touch, pins left alone,
  * parts that would serve nothing, copper to delete or prune, requirement and contract entries naming them, schematic
@@ -100,6 +101,7 @@ function identityOf(sheets: SheetSet, ref: string, value: string | null): string
 const refPat = (r: string) => new RegExp("\\b" + r.replace(/[.*+?^${}()|[\]\\]/g, "\\$&") + "\\b");
 
 export function impact(plan: EditPlan, env: EditEnv): ImpactReport {
+  enforceEditPolicy(plan,(env.req.acceptance as unknown as {edit_policy?:{forbid_choices?:string[]}}).edit_policy);
   const { board, byNet } = boardModel(env.pcbText, env.pcbName);
   const text = env.pcbText;
   const fps = board.footprints;

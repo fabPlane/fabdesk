@@ -327,3 +327,13 @@ test("all edit modes return summaries and save complete evidence", async () => {
 async function fullResult(r: {json:Record<string,unknown>}, project: {dir:string}): Promise<any> {
  return JSON.parse(await readFile(join(project.dir,(r.json.files as {result:string}).result),"utf8"));
 }
+
+test('failed proof does not embed its contract again as an adoption finding',async()=>{
+ const {project,run,services}=await setup(async dir=>{const f=join(dir,'board.kicad_pcb');await writeFile(f,(await readFile(f,'utf8')).replace(/\)\s*$/, '(gr_line (start 1 1) (end 2 2) (layer "Edge.Cuts")))'));});
+ let cliLookups=0;const resolveCli=services.kicad.resolveCli;services.kicad.resolveCli=async()=>{cliLookups++;return resolveCli();};
+ const r=await run({plan:{id:'failed-once',move:[{ref:'C3',to:[50,30,90]}]},adopt:false});
+ const saved:any=await fullResult(r,project);
+ expect(saved.proof.pass).toBe(false);
+ expect(cliLookups).toBe(2);
+ expect(saved.proof.contract.violations.filter((v:any)=>v.kind==='adoption')).toEqual([]);
+});

@@ -127,7 +127,7 @@ export function editPresentation(
   return {
     json,
     nextText,
-    proofText: [r.verdict.split("\n")[0], ...(r.proof?.contract.routing_notes ?? []), ...(r.proof?.contract.setup_changes ? [`Declared setup change: ${r.proof.contract.setup_changes.reason}; before/after measurements in files.result.`] : []), reply.text].filter(Boolean).join("\n"),
+    proofText: [r.verdict.split("\n")[0], ...((r.proof?.contract.routing_notes?.length ?? 0) ? [ `${r.proof!.contract.requirement_nets?.length ?? 0} nets with pre-edit opens use requirements for open connections; connected paths retain preservation. Details in files.result.`] : []), ...(r.proof?.contract.setup_changes ? [`Declared setup change: ${r.proof.contract.setup_changes.reason}; before/after measurements in files.result.`] : []), reply.text].filter(Boolean).join("\n"),
   };
 }
 export function editSummary(r: edit.EditRunResult, project: string, record: string | null) {

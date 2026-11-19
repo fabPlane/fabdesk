@@ -430,13 +430,13 @@ export const board_edit = defineTool({
         }
         result = await runEditOutOfCore(c, { projectDir: project.dir, plan, mode, ...(input.pcb ? { pcb: input.pcb } : {}), ...(candidate ? { candidate } : {}) }, cli);
         if (copperNote) setupLines.push(...new Set(copperNote.split("\n").filter(Boolean)));
-        if (result.stage === "proof" && result.candidate && result.proof) {
+        if (result.stage === "proof" && result.candidate && result.proof?.pass) {
           const adoption = await adoptionPreflight(c,{candidate:result.candidate.pcb,board:relative(project.dir,result.impact.board),reason:`board_edit ${result.planId}`});
           if (!adoption.pass && adoption.available) {
             result.proof.pass=false;
             result.proof.failing.push("adoption preconditions");
-            result.proof.contract.pass=false;
-            result.proof.contract.violations.push(...adoption.findings.map(detail=>({kind:"adoption",subject:"preconditions",detail})));
+
+
             result.proof.verdict=result.verdict="FAIL adoption preconditions: " + adoption.findings.join(" ");
           }
           Object.assign(result.proof,{adoption});

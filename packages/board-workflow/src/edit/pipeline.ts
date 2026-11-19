@@ -12,7 +12,8 @@ import { recordEditScope, editReply, checkEditContract, editWideningMessage, typ
  * `adoptCandidate` reads to write it into the project.
  */
 import { createHash } from "node:crypto";
-import { cp, mkdir, readFile, readdir, rm, writeFile } from "node:fs/promises";
+import {tmpdir} from "node:os";
+import { cp, mkdtemp, mkdir, readFile, readdir, rm, writeFile } from "node:fs/promises";
 import { basename, dirname, join, relative } from "node:path";
 import type { AcceptRun } from "../history";
 import { figures } from "../accept";
@@ -356,7 +357,20 @@ async function finish(
   const exclusions = ex && (ex.carried.length || ex.notes.length) ? { carried: ex.carried, notes: ex.notes } : undefined;
   ledger = (await readEditLedger(dir))!;
   const finalText = await readFile(base.candidate.pcb, "utf8");
-  const baseline = await readJson<NativeDrc>(join(dir, "before-native-drc.json")).catch(() => null);
+  let baseline = await readJson<NativeDrc>(join(dir, "before-native-drc.json")).catch(() => null);
+  if (!baseline && input.runners.drc) {
+    const scratch=await mkdtemp(join(tmpdir(),"edit-baseline-proof-"));
+    try {
+      await mkdir(dirname(join(scratch,env.pcbName)),{recursive:true});
+      await writeFile(join(scratch,env.pcbName),source);
+      for(const ext of ["kicad_pro","kicad_dru"]) {
+        const rel=env.pcbName.replace(/\.kicad_pcb$/,`.${ext}`);
+        await cp(join(env.projectDir,rel),join(scratch,rel)).catch((e:NodeJS.ErrnoException)=>{if(e.code!=="ENOENT")throw e;});
+      }
+      baseline=await input.runners.drc(scratch,env.pcbName);
+      await writeJsonFile(join(dir,"before-native-drc.json"),baseline);
+    } finally {await rm(scratch,{recursive:true,force:true});}
+  }
   const finalDrc = input.runners.drc ? await input.runners.drc(dir, env.pcbName) : await readJson<NativeDrc>(
     join(dir, run.entry.file.replace(/\.json$/, ".drc.json")),
   ).catch(() => null);

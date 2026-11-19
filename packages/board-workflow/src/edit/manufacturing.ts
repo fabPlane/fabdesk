@@ -1,6 +1,6 @@
 /** One manufacturing delta measurement shared by proof and adoption. */
 import { classifyVias } from "../release/viaproc";
-export function manufacturingChanges(beforeText:string, afterText:string, acceptance?:unknown): Array<{subject:string;detail:string}> {
+export function manufacturingChanges(beforeText:string, afterText:string, acceptance?:unknown, context?:{candidate?:string;workspace?:string}): Array<{subject:string;detail:string}> {
  const previousVias=classifyVias(beforeText), candidateVias=classifyVias(afterText);
   const identity = (v: (typeof candidateVias)[number]) => v.uuid ?? `${v.net}@${v.xy.join(",")}`;
   const old = new Map(previousVias.map((v) => [identity(v), v]));
@@ -28,6 +28,6 @@ export function manufacturingChanges(beforeText:string, afterText:string, accept
   const findings: Array<{subject:string;detail:string}> = [];
   for (const [key, vias] of [["via_in_pad",newInPad],["filled_capped_vias",newProcess]] as const)
     if (vias.length && !allowed(rules?.[key])) findings.push({subject:key, detail:
-      `${vias.length} ${key === "via_in_pad" ? "new via(s) in solder pads" : "via(s) add filled/capped fabrication attributes"}; require manufacturing_rules.${key} {allow:true,basis:"engineering reason"}: ${vias.map(v=>`${identity(v)} (${v.in_component_lands.join(", ")})`).join("; ")}. Move these vias out of solder pads / remove added fill-cap attributes with board_edit mode proof draw {deleteIds:[uuid],vias:[replacement]}, or record the justified requirement with board_edit plan.stack.acceptance.manufacturing_rules.${key} and re-apply; then prove again.`});
+      `${vias.length} ${key === "via_in_pad" ? "new via(s) in solder pads" : "via(s) add filled/capped fabrication attributes"}; require manufacturing_rules.${key} {allow:true,basis:"engineering reason"}: ${vias.map(v=>`${identity(v)} (${v.in_component_lands.join(", ")})`).join("; ")}. ${context?.candidate ? `Fix: board_edit ${JSON.stringify({mode:"proof",candidate:context.candidate,plan:{id:"ORIGINAL_PLAN"},draw:{deleteIds:vias.map(v=>identity(v))}})} to remove the named vias, then draw replacements; or re-apply with plan.stack.acceptance.manufacturing_rules.${key}.` : `Fix: move/remove the named vias in a copy of the bench board using project_read_file/project_write_file, then board_route ${JSON.stringify({action:"accept",workspace:context?.workspace??"WORKSPACE",candidate:"REPAIRED_FOLDER",adopt:false})} and board_route ${JSON.stringify({action:"validate",workspace:context?.workspace??"WORKSPACE"})}; or project_write_file the justified manufacturing_rules.${key} requirement in .fabdesk/board/requirements/acceptance.json and board_route action revalidate on this workspace.`}`});
  return findings;
 }

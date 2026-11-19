@@ -277,7 +277,7 @@ export async function adoptCandidate(ctx: ToolContext, input: AdoptInput & {chec
         candidate: relative(project.dir, dirname(candidate)), planId: contractInput.ledger.plan.id,
         record: relative(project.dir, proof), opens: edit.openConnections(text, evidence.after),
       });
-      await writeJson(proof,{...(previous && typeof previous === "object" && !Array.isArray(previous) ? previous : {}),pass:false,stage:"adoption",verdict:message,contract:result,
+      if (!input.checkOnly) await writeJson(proof,{...(previous && typeof previous === "object" && !Array.isArray(previous) ? previous : {}),pass:false,stage:"adoption",verdict:message,contract:result,
       });
       throw new ToolError(
         message, "precondition", {edit_contract:result,proof:relative(project.dir,proof)},
@@ -323,7 +323,7 @@ export async function adoptCandidate(ctx: ToolContext, input: AdoptInput & {chec
   await checkDesign();
   const acceptancePath=".fabdesk/board/requirements/acceptance.json";
   const acceptance = JSON.parse(await readFile(join(sheets.includes(acceptancePath) ? candidateRoot : project.dir, acceptancePath), "utf8").catch(() => "{}"));
-  const manufacturing = edit.manufacturingChanges(await readFile(target,"utf8"), await readFile(candidate,"utf8"), acceptance);
+  const manufacturing = edit.manufacturingChanges(await readFile(target,"utf8"), await readFile(candidate,"utf8"), acceptance, contractInput ? {candidate:relative(project.dir,candidateRoot)} : {workspace:relative(project.dir,dirname(candidateRoot))});
   if (manufacturing.length) throw new ToolError(`Adoption refused: ${manufacturing.map(v=>v.detail).join(" ")}`, "precondition");
   // the candidate's DRC exclusions (an edit re-keys the ones it made stale): only that key of the project file, and only
   // while the project's exclusions are still the ones the candidate started from
