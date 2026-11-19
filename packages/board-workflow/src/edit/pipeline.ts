@@ -1,5 +1,6 @@
+import { updateCandidateAllowances } from "./allowances";
 import { editRoutingFixes } from "./routing-help";
-import { nativeCleanup, boardDigest, type NativeDrc } from "./native-cleanup";
+import { openConnections, nativeCleanup, boardDigest, type NativeDrc } from "./native-cleanup";
 import { recordEditScope, checkEditContract, editContractMessage, editWideningMessage, type EditLedger, type EditContractResult } from "./contract";
 /**
  * The ECO pipeline: impact (what it touches; STOP = a decision) -> apply (score the unedited project, change board and
@@ -67,6 +68,7 @@ export interface EditRunInput {
 }
 
 export interface EditRunResult {
+  opens?: ReturnType<typeof openConnections>;
   mode: EditMode;
   suggested_also_change?: { nets: string[]; reason: string };
   planId: string;
@@ -356,15 +358,16 @@ async function finish(
       : undefined;
   const contract = checkEditContract(source, finalText, ledger, evidence);
   const workspace = relative(env.projectDir, join(dir, ".lastmile"));
-  for (const finding of contract.violations) finding.detail = finding.detail.replaceAll("EDIT_WORKSPACE", workspace);
+  for (const finding of contract.violations) finding.detail = finding.detail.replaceAll("EDIT_WORKSPACE", workspace).replaceAll("CANDIDATE_FOLDER", relative(env.projectDir,dir)).replaceAll("ORIGINAL_PLAN_ID",ledger.plan.id);
   const j = judge(beforeRec, run.result);
   if (!contract.pass) { j.pass = false; j.verdict = editContractMessage(contract, relative(env.projectDir, join(dir, ".lastmile"))) + (guard && !guard.kept ? ` Restoration failed: ${guard.why ?? "score worsened"}.` : ""); j.failing.push("edit contract"); }
   else if (contract.widening || contract.narrowing || contract.pair_changes) j.verdict += `; ${editWideningMessage(contract)}`;
   if (!j.pass && (j.figures.open ?? 0) > 0) j.verdict += ` ${editRoutingFixes(ledger.scope?.nets ?? [], relative(env.projectDir, join(dir, ".lastmile")))} Open connections cannot be accepted for adoption; connect them and prove again.`;
+  j.verdict = j.verdict.replaceAll("CANDIDATE_FOLDER",relative(env.projectDir,dir)).replaceAll("ORIGINAL_PLAN_ID",ledger.plan.id);
   await writeJsonFile(join(dir, "diff.json"), { ...d, churn: ch, ...(guard ? { guard } : {}) });
   const proof = { ...j, contract, board_sha256: boardDigest(finalText), ...(evidence ? {native_evidence:evidence} : {}), id: run.entry.id, record: run.recordPath, comparison: view(run.baseline ?? run.previous), before: beforeRec.summary as Record<string, boolean>, after: run.result.summary as Record<string, boolean> };
   await writeJsonFile(join(dir, "proof.json"), proof);
-  return { ...base, stage: "proof", verdict: j.verdict, stop: false, repair, proof, diff: d, churn: ch, ...(guard ? { guard } : {}), ...(exclusions ? { exclusions } : {}) };
+  return { ...base, opens: finalDrc ? openConnections(finalText, finalDrc) : [], stage: "proof", verdict: j.verdict, stop: false, repair, proof, diff: d, churn: ch, ...(guard ? { guard } : {}), ...(exclusions ? { exclusions } : {}) };
 }
 
 /**
@@ -454,7 +457,7 @@ async function churnGuard(
 async function proofOnly(input: EditRunInput, plan: EditPlan, env: EditEnv, base: { mode: EditMode; planId: string; agentCoordinates: number; phases: Record<string, number> }): Promise<EditRunResult> {
   const dir = input.candidate ?? (await newestCandidate(env.projectDir, plan.id));
   if (!dir || !(await exists(join(dir, "edit.json")))) throw new EditStop(`FAIL proof: no candidate for plan ${plan.id} (run mode apply first, or name the candidate folder)`);
-  const ledger = await readJson<EditLedger>(join(dir, "edit.json"));
+  const ledger = await updateCandidateAllowances(dir, plan, (env.req.acceptance as unknown as {edit_policy?: {forbid_choices?:string[]}}).edit_policy, env.pcbName);
   const routeAgain = routeAgainOf(ledger.applied, ledger.plan);
   const candidate = { dir, pcb: join(dir, env.pcbName), origin: join(dir, "origin.json") };
   const res = await finish({ ...base, impact: ledger.impact, impactLines: impactLines(ledger.impact), candidate, applied: ledger.applied }, env, plan, ledger, routeAgain, input, Date.now());

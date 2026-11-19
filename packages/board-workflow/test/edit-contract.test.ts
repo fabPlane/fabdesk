@@ -237,9 +237,9 @@ test("suggestion is complete, capped, and offered only when sufficient", async (
   expect(message.length).toBeLessThan(1600);
   expect(message).toContain("28 more");
   expect(message.match(/removed, 0 added/g)).toHaveLength(12);
-  const preview = /also_change: (\{.*?\})/.exec(message)?.[1];
+  const preview = /"also_change":(\{.*?\})/.exec(message)?.[1];
   expect(JSON.parse(preview!).nets).toHaveLength(12);
-  expect(editContractMessage(r)).toContain("may change different copper");
+  expect(editContractMessage(r)).toContain("Keeps the current drawing");
   expect(
     checkEditContract(board(fp + seg), board(""), ledger()).suggested_also_change,
   ).toBeUndefined();

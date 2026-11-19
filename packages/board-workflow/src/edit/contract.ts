@@ -43,6 +43,7 @@ export interface EditScope {
 }
 export interface EditLedger {
   plan: EditPlan;
+  allowance_history?: import("./allowances").AllowanceAddition[];
   impact: ImpactReport;
   applied: ApplyLog;
   scope?: EditScope;
@@ -368,7 +369,7 @@ function checkParsedEditContract(
       add(
         "width",
         w.net,
-        `${w.old} → ${w.new} mm; repair copper is narrower than the recorded width. ${editRoutingFixes([w.net])} Accept narrowing: re-apply with allow_narrower: ${JSON.stringify({nets:[w.net],reason:"accept the measured narrower repair"})}.`,
+        `${w.old} → ${w.new} mm; repair copper is narrower than the recorded width. ${editRoutingFixes([w.net])} Accept narrowing: ${allowanceProofCall(plan, "allow_narrower", {nets:[w.net],reason:"accept the measured narrower repair"})}.`,
       );
   if (evidence) {
     try {
@@ -431,7 +432,7 @@ function checkParsedEditContract(
       add(
         "pair",
         `${pair.p} / ${pair.n}`,
-        `${worse.join(", ")}; before ${JSON.stringify(old)}; after ${JSON.stringify(next)}. Re-apply with allow_pair_change: exactly these two nets and a concrete tradeoff reason, or keep the original routing and revise the move.`,
+        `${worse.join(", ")}; before ${JSON.stringify(old)}; after ${JSON.stringify(next)}. ${allowanceProofCall(plan, "allow_pair_change", {pairs:[[pair.p,pair.n]],reason:"accept measured pair tradeoff"})}, or keep the original routing and revise the move.`,
       );
   }
   const named = plan.also_change;
@@ -532,7 +533,7 @@ export function editContractMessage(result: EditContractResult, workspace = "EDI
     .map((v) => `${v.subject || "(no net)"}: ${v.detail.replaceAll("EDIT_WORKSPACE", workspace).replace(/\.$/, "")}`)
     .join(
       "; ",
-    )}${result.violations.length > 12 ? `; ${result.violations.length - 12} more` : ""}. Nothing was written to the project.${suggestion ? ` Re-apply with also_change: ${JSON.stringify({ ...suggestion, nets: suggestion.nets.slice(0, 12) })}${suggestion.nets.length > 12 ? " (preview; full key in structured result and proof.json)" : ""}. Repair runs again and may change different copper.` : " Use the next step stated for each violation in the structured result."}`;
+    )}${result.violations.length > 12 ? `; ${result.violations.length - 12} more` : ""}. Nothing was written to the project.${suggestion ? ` Accept on this candidate: board_edit {"mode":"proof","candidate":"CANDIDATE_FOLDER","plan":{"id":"ORIGINAL_PLAN_ID","also_change":${JSON.stringify({ ...suggestion, nets: suggestion.nets.slice(0, 12) })}}${suggestion.nets.length > 12 ? " (preview; full key in structured result and proof.json)" : ""}. Keeps the current drawing and proves it again.` : " Use the next step stated for each violation in the structured result."}`;
 }
 export function editWideningMessage(result: EditContractResult): string {
   return [
@@ -542,4 +543,8 @@ export function editWideningMessage(result: EditContractResult): string {
   ]
     .filter(Boolean)
     .join("; ");
+}
+
+function allowanceProofCall(plan: EditPlan, field: string, value: unknown): string {
+  return `board_edit ${JSON.stringify({mode:"proof",candidate:"CANDIDATE_FOLDER",plan:{id:plan.id,[field]:value}})}`;
 }

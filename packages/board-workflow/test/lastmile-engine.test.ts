@@ -661,3 +661,17 @@ test('pairs without dimensions are protected but routed single-ended',async()=>{
  await engine(req,krt,spawns,[]).run(L.stepsFor('pairs-all')[0]!,input(dir,await tmp()));expect(spawns.some(s=>s.some(a=>a.endsWith('/route_diff.py')))).toBe(false);
  const fills:any[]=[];await engine(req,null,[],fills).run(L.stepsFor('finish')[0]!,input(dir,await tmp()));expect(fills).toHaveLength(1);
 });
+
+test("explicit connect routes one net at requested width without adding pair stages or changing the ledger", async()=>{
+ const {dir,req}=await c6();
+ const krt=join(dir,"krt"); await mkdir(join(krt,"src/plugins"),{recursive:true});
+ const ledger=JSON.stringify({plan:{id:"x"},scope:{nets:["VIN","SIG"],pairs:[{p:"VIN",n:"SIG",w:0.3,gap:0.15,class:"test"}],repair_widths:{VIN:{width:0.8,minimum:0.8}}}});
+ await writeFile(join(dir,"edit.json"),ledger);
+ const spawns:string[][]=[];
+ await layout.routeKrt(fakeLayout(krt,spawns),{placed:dir,out:join(await tmp(),"connect"),stem:"C6",req,score:false,connect:{net:"VIN",width:0.2,layers:["F.Cu"]},plan:{merge:"replace",stages:[{name:"connect-net",tool:"route",args:["--nets","VIN","--layers","F.Cu","--track-width","0.2"]}]}});
+ expect(spawns.some(s=>s.some(a=>a.endsWith("/route_diff.py")))).toBe(false);
+ const route=spawns.find(s=>s.some(a=>a.endsWith("/route.py")))!;
+ expect(route[route.indexOf("--nets")+1]).toBe("VIN");
+ expect(route[route.indexOf("--power-nets-widths")+1]).toBe("0.2");
+ expect(await readFile(join(dir,"edit.json"),"utf8")).toBe(ledger);
+});

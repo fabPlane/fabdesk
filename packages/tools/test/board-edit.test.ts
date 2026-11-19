@@ -54,7 +54,7 @@ describe("board_edit", () => {
   test("is a board-toolset tool with a plan, a mode and adopt", () => {
     const def = createRegistry().get("board_edit")!;
     expect(def.toolset).toBe("board");
-    expect(Object.keys(def.inputSchema)).toEqual(["plan", "mode", "adopt", "candidate", "pcb"]);
+    expect(Object.keys(def.inputSchema)).toEqual(["plan", "mode", "adopt", "candidate", "pcb", "draw", "connect"]);
   });
 
   test("a bad nested plan field is named on every entry path, not \"Invalid input at plan\"", async () => {
@@ -251,4 +251,49 @@ test('project file tools can draw a copper copy for full proof and adoption',asy
  expect(adopted).toHaveLength(1);
  expect(bad.text).toContain('allow_narrower');expect(bad.text).toContain('board_route');expect(bad.text).toContain('copper_source');
  expect(await readFile(join(project.dir,'board.kicad_pcb'),'utf8')).toContain(drawn);
+});
+
+test("proof accepts narrow draw in the same candidate and returns undo UUIDs",async()=>{
+ const {project,run}=await setup();
+ const plan={id:"allow-draw",copper:{remove_items:["sg-19.5-10-10-10-SIG"]}};
+ const applied=await run({plan,mode:"apply"});
+ const candidate=(applied.json.candidate as any).dir;
+ const result=await run({plan,mode:"proof",candidate,draw:{tracks:[{net:"SIG",layer:"F.Cu",points:[[19.5,10],[10,10]],width:0.1}]}});
+ expect((result.json.proof as any).contract.violations.some((v:any)=>v.kind==="width")).toBe(true);
+ const saved=await readFile(join(candidate,"board.kicad_pcb"),"utf8");
+ expect((result.json.drawn as any[])).toHaveLength(1);
+ expect(saved).toContain((result.json.drawn as any[])[0].uuid);
+ const accepted=await run({plan:{...plan,allow_narrower:{nets:["SIG"],reason:"reviewed short signal"}},mode:"proof",candidate});
+ expect((accepted.json.proof as any).contract.violations.some((v:any)=>v.kind==="width")).toBe(false);
+ expect(await readFile(join(candidate,"board.kicad_pcb"),"utf8")).toBe(saved);
+ expect(JSON.parse(await readFile(join(candidate,"edit.json"),"utf8")).allowance_history[0].reason).toBe("reviewed short signal");
+ await expect(run({plan:{...plan,remove:["C3"]},mode:"proof",candidate,draw:{deleteIds:[(result.json.drawn as any[])[0].uuid]}})).rejects.toThrow("re-apply");
+ expect(await readFile(join(candidate,"board.kicad_pcb"),"utf8")).toBe(saved);
+});
+
+test("connect reserves router resources and releases them when KRT is missing",async()=>{
+ const admissions:string[]=[];
+ class RecordingGovernor extends ResourceGovernor {
+ override async admit(input:Parameters<ResourceGovernor["admit"]>[0]) {
+ admissions.push(input.label+":"+input.cls);
+ return super.admit({...input,memGiB:1,hardGiB:1});
+ }
+ }
+ const g=new RecordingGovernor(async()=>({memTotalGiB:128,memAvailableGiB:128,swapUsedGiB:0,load1:0,cpus:16,disk:[]}));
+ setGovernor(g);
+ try {
+ const {run}=await setup();
+ const plan={id:"governed",copper:{remove_items:["sg-19.5-10-10-10-SIG"]}};
+ const applied=await run({plan,mode:"apply"});
+ await run({plan,mode:"proof",candidate:(applied.json.candidate as any).dir,connect:{net:"SIG"}});
+ expect(admissions).toContain("board_edit connect:router");
+ expect(g.running.size).toBe(0);
+ } finally {setGovernor(null);}
+});
+
+test("also_change in proof preserves the newly authorized net's original width check",async()=>{
+ const {run}=await setup(); const plan={id:"extra-net",copper:{remove_items:["sg-19.5-10-10-10-SIG"]}};
+ const applied=await run({plan,mode:"apply"}),candidate=(applied.json.candidate as any).dir;
+ const result=await run({plan:{id:plan.id,also_change:{nets:["SIG2"],reason:"new escape"}},mode:"proof",candidate,draw:{deleteIds:["sg-20.5-10-19.5-14-SIG2"],tracks:[{net:"SIG2",layer:"F.Cu",points:[[20.5,10],[19.5,14]],width:0.1}]}});
+ expect((result.json.proof as any).contract.violations.some((v:any)=>v.kind==="width"&&v.subject==="SIG2")).toBe(true);
 });

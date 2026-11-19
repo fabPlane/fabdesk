@@ -57,6 +57,8 @@ export async function loadPlan(ref: string): Promise<KrtPlan> {
 const q = (s: string) => `"${s}"`;
 
 export interface RouteKrtOptions {
+  /** Explicit single-net routing; proof still measures the requested width against the edit. */
+  connect?: { net: string; width?: number | undefined; layers?: string[] | undefined };
   placed: string;
   out: string;
   /** A plan file, `builtin:<role>`, or the plan itself (a last-mile step carries its edited copy). */
@@ -101,7 +103,7 @@ export async function routeKrt(host: LayoutHost, o: RouteKrtOptions): Promise<Ro
     return split.length ? [...(acc.net_classes.classes[m[2]!]?.pairs?.length ? [a] : []),...split.map(p=>`@${m[1]}=${p.class}`)] : [a];
   });
   let plan=boardPlan(sourcePlan,acc);
-  if (routablePairs.length) {
+  if (routablePairs.length && !o.connect) {
     // Declared stages retain their rules and selectors; only add stages for pairs they do not cover.
     const covered = (p: (typeof routablePairs)[number]) =>
       plan.stages.some(
@@ -164,8 +166,10 @@ export async function routeKrt(host: LayoutHost, o: RouteKrtOptions): Promise<Ro
 
   // KRT input: (at ...) poses, aliased net names, project files beside every stage board.
   let text = applyAliases(convertTransforms(await readFile(native, "utf8")).text, plan.aliases);
-  const floors = await repairRoutingWidths(o.placed);
-  const widthRules = await classWidthFloors(o.placed, o.stem, Object.keys(floors));
+  const floors = o.connect?.width !== undefined
+    ? { [o.connect.net]: o.connect.width }
+    : await repairRoutingWidths(o.placed);
+  const widthRules = o.connect?.width !== undefined ? {} : await classWidthFloors(o.placed, o.stem, Object.keys(floors));
   let fenceRules = "";
   for (const [i, fe] of (plan.fences ?? []).entries()) {
     const name = fe.name ?? `fence${i}`;
@@ -239,7 +243,7 @@ export async function routeKrt(host: LayoutHost, o: RouteKrtOptions): Promise<Ro
     const nxt = join(o.out, `s${i + 1}.kicad_pcb`);
     let args = expandArgs(st.args ?? [], plan, acc, sel);
     if(args) {const ni=args.indexOf("--nets");if(ni>=0 && (!args[ni+1] || args[ni+1]!.startsWith("--")))args=null;}
-    if (args && st.tool === "route" && routablePairs.length && !(st.args??[]).some(a=>/^@(pairs|pairs-todo|cut-pairs)=/.test(a))) {
+    if (args && !o.connect && st.tool === "route" && routablePairs.length && !(st.args??[]).some(a=>/^@(pairs|pairs-todo|cut-pairs)=/.test(a))) {
       const pairNames = routablePairs
         .flatMap((p) => [p.p, p.n])
         .map((n) => applyAliases(n, plan.aliases));

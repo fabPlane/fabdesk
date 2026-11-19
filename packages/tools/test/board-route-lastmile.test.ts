@@ -230,3 +230,21 @@ test("an in-scope edit workspace can be accepted without a board_edit proof", as
   expect(await readFile(join(project.dir,'board.kicad_pcb'),'utf8')).toBe(await readFile(seen[0]!.candidate,'utf8'));
   expect(await readFile(join(project.dir,'board.kicad_pcb'),'utf8')).not.toBe(BOARD);
 });
+
+test("endpoints are edit-only and try text caps each candidate's open lines",async()=>{
+ const {project,services,call}=await setup();
+ services.kicad.runDrc=async(_cli,o)=>{
+ const raw={violations:[],schematic_parity:[],unconnected_items:Array.from({length:25},()=>({items:[{description:"Pad [USB_DP]",pos:{x:5,y:5}},{description:"Pad [USB_DP]",pos:{x:25,y:5}}]}))};
+ await mkdir(join(o.outFile,".."),{recursive:true}); await writeFile(o.outFile,JSON.stringify(raw));
+ return {violations:[],unconnected:raw.unconnected_items,schematicParity:[]} as never;
+ };
+ await call({action:"new"});
+ const ordinary=await call({action:"status"}); expect(ordinary.text).not.toContain("Open USB_DP:"); expect(ordinary.json).not.toHaveProperty("opens");
+ await writeFile(join(project.dir,".fabdesk/board/lastmile/edit.json"),"{}");
+ const status=await call({action:"status"}); expect(status.text).toContain("Open USB_DP:");
+ const tried=await call({action:"try",actions:["tighten"],noAccept:true});
+ const endpoints=(tried.json as any).open_connections;
+ expect(endpoints).toBeDefined();
+ expect(tried.text.match(/Open USB_DP:/g)?.length).toBeLessThanOrEqual(endpoints.length*12);
+ expect(tried.text).toContain("more open connections");
+});

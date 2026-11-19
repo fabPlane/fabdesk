@@ -6,7 +6,7 @@ export interface NativeFinding {
   type?: string;
   severity?: string;
   excluded?: boolean;
-  items?: Array<{ uuid?: string; description?: string }>;
+  items?: Array<{ uuid?: string; description?: string; pos?: { x: number; y: number }; layer?: string | number; layers?: Array<string | number>; net?: string }>;
 }
 export interface NativeDrc {
   violations?: NativeFinding[];
@@ -142,4 +142,28 @@ export async function nativeCleanup(
     passes,
     evidence: { before: baseline, after: report, board_sha256: boardDigest(text) },
   };
+}
+
+/** Compact native endpoints, with copper layers resolved by UUID (pads include multilayer spans). */
+export function openConnections(text: string, report: NativeDrc) {
+  const root = parseSexpr(text), net = netResolver(root);
+  const layerNames = new Map((kid(root,"layers")?.slice(1) ?? []).filter(Array.isArray).map(l => [String(l[0]),String(l[1])]));
+  const layerName = (l: string | number) => layerNames.get(String(l)) ?? String(l);
+  const copperLayers = [...layerNames.values()].filter(l => l.endsWith(".Cu"));
+  const index = new Map<string, ReturnType<typeof parseSexpr>>();
+  const visit = (node: ReturnType<typeof parseSexpr>) => {
+    const id = kid(node,"uuid") ?? kid(node,"tstamp");
+    if (id) index.set(String(id[1]),node);
+    for (const child of node) if (Array.isArray(child)) visit(child);
+  };
+  visit(root);
+  return live(report.unconnected_items).map(u => ({
+    net: (u.items ?? []).map(i => i.uuid ? index.get(i.uuid) : undefined).map(n => n ? net(n) : "").find(Boolean)
+      ?? u.items?.find(i=>i.net)?.net ?? /\[([^\]]+)\]/.exec(u.items?.[0]?.description ?? "")?.[1] ?? "?",
+    endpoints: (u.items ?? []).map(i => {
+      const node = index.get(i.uuid ?? "");
+      const layers = node ? (kid(node,"layers")?.slice(1) ?? kid(node,"layer")?.slice(1) ?? []) : i.layers ?? (i.layer !== undefined ? [i.layer] : []);
+      return { x: i.pos?.x ?? null, y: i.pos?.y ?? null, layers: layers.flatMap(l => l === "*.Cu" ? copperLayers : [layerName(String(l))]).filter(l => l.endsWith(".Cu")), ...(i.layer !== undefined ? { layer: layerName(i.layer) } : {}) };
+    })
+  }));
 }

@@ -121,9 +121,18 @@ async function runPreparedLastmile(a: LastmileArgs, ctx: ToolContext, wsPath: st
         const own = (await locateProject(project.dir)).pcb;
         const from = a.pcb && resolve(files.pcb) !== resolve(own) ? files.pcb : undefined;
         const { bench, line } = await L.Bench.create(ws, project.dir, basename(own), mk(), { project: project.dir, originFiles: origin, ...(from ? { from: relative(project.dir, from).split("\\").join("/") } : {}) }, from);
-        return ok(line + `\nworkspace ${bench.ws}`, { ws: bench.ws, figures: bench.figures });
+        const endpoints = await hasEditLedger(ws,project.dir) ? await benchEndpoints(bench.dir,bench.state.pcb) : null;
+        return ok([line,`workspace ${bench.ws}`,...(endpoints?.lines ?? [])].join("\n"), { ws: bench.ws, figures: bench.figures, ...(endpoints ? {opens:endpoints.opens} : {}) });
       }
       const bench = await L.Bench.open(ws, mk());
+      const respond = async (text: string, data?: Record<string, unknown>) => {
+        const result = ok(text, data);
+        if (!await hasEditLedger(ws, project.dir)) return result;
+        const dirs = [bench.dir, ...((data?.candidates && Array.isArray(data.candidates)) ? data.candidates.flatMap((c: {dir?:string}) => c.dir ? [c.dir] : []) : [])];
+        const endpoints = await Promise.all([...new Set(dirs)].map(dir => benchEndpoints(dir, bench.state.pcb)));
+        return { ...result, text: [result.text, ...endpoints.flatMap(e => a.action === "try" ? [...e.lines.slice(0,12), ...(e.lines.length>12 ? [`${e.dir}: ${e.lines.length-12} more open connections; full endpoints in open_connections.`] : [])] : e.lines)].join("\n"), json: {...(result.json as Record<string, unknown>), open_connections:endpoints.map(e => ({dir:e.dir,opens:e.opens}))} };
+      };
+
       /**
        * An earlier try's folder: relative to the workspace (`t3/c1`) or to the project (the `dir` a try reports,
        * `.fabdesk/board/lastmile/main/t3/c1`), and by real path inside the workspace.
@@ -139,7 +148,7 @@ async function runPreparedLastmile(a: LastmileArgs, ctx: ToolContext, wsPath: st
         case "try": {
           if (!a.actions?.length) throw new ToolError("try needs actions, e.g. ['leg', 'blockers:1.0']", "invalid_args");
           const r = await bench.try(a.actions, { noAccept: a.noAccept, slackA8: a.slackA8, ...(a.jobs ? { jobs: a.jobs } : {}), ...(a.budget ? { budget: a.budget } : {}) });
-          return ok(r.lines.join("\n"), { accepted: r.accepted, step: r.pointer, figures: r.figures, candidates: r.candidates.map((c) => ({ name: c.name, wall_s: c.wall_s, figures: c.figures, rejected: c.rejected, dir: c.dir, ...(c.otherNetsChanged ? { otherNetsChanged: c.otherNetsChanged } : {}), ...(c.pourSplits?.length ? { pourSplits: c.pourSplits } : {}), ...(c.avoidFrom ? { avoidFrom: c.avoidFrom } : {}) })) });
+          return respond(r.lines.join("\n"), { accepted: r.accepted, step: r.pointer, figures: r.figures, candidates: r.candidates.map((c) => ({ name: c.name, wall_s: c.wall_s, figures: c.figures, rejected: c.rejected, dir: c.dir, ...(c.otherNetsChanged ? { otherNetsChanged: c.otherNetsChanged } : {}), ...(c.pourSplits?.length ? { pourSplits: c.pourSplits } : {}), ...(c.avoidFrom ? { avoidFrom: c.avoidFrom } : {}) })) });
         }
         case "loop": {
           if (!a.template?.includes("{pair}")) throw new ToolError("loop needs a template with {pair}, e.g. 'tighten:{pair}'", "invalid_args");
@@ -147,12 +156,12 @@ async function runPreparedLastmile(a: LastmileArgs, ctx: ToolContext, wsPath: st
               const ps = parseBoard(await readFile(join(dir, bench.state.pcb), "utf8")).pads.filter((q) => nets.includes(q.net));
               return ps.length ? [Math.min(...ps.map((q) => q.x)) - 1, Math.min(...ps.map((q) => q.y)) - 1, Math.max(...ps.map((q) => q.x)) + 1, Math.max(...ps.map((q) => q.y)) + 1] : null;
             }, ...(a.jobs ? { jobs: a.jobs } : {}), ...(a.budget ? { budget: a.budget } : {}) });
-          return ok(out.join("\n"), { step: bench.pointer, figures: bench.figures });
+          return respond(out.join("\n"), { step: bench.pointer, figures: bench.figures });
         }
         case "why": {
           const sc = await bench.scoreDir(bench.dir);
           const nets = a.nets?.length ? a.nets : bench.openNets(sc);
-          if (!nets.length) return ok("no open nets; name nets to inspect");
+          if (!nets.length) return respond("no open nets; name nets to inspect");
           // KRT's net_forensics names what walls each stuck end; without KRT, the board model's reading
           const stem = bench.state.pcb.replace(/\.kicad_pcb$/, "");
           const rb = await L.routerBoard(bench.board, join(bench.ws, "why"), stem);
@@ -165,7 +174,7 @@ async function runPreparedLastmile(a: LastmileArgs, ctx: ToolContext, wsPath: st
             out.push(...(causes ? ["TraceMaker causes:", ...causes.map((l) => "  " + l)] : ["(TraceMaker not available: no cause classes)"]));
           }
           out.push("hint: walls within about 1 mm of a stuck end -> blockers:1.0 or leg; a pad caged by parts or a keepout -> nudge:REF@X,Y");
-          return ok(out.join("\n"));
+          return respond(out.join("\n"));
         }
         case "crossings": {
           const board = parseBoard(await readFile(bench.board, "utf8"));
@@ -175,7 +184,7 @@ async function runPreparedLastmile(a: LastmileArgs, ctx: ToolContext, wsPath: st
             fixed: (r) => anchors.has(r) || board.footprints.get(r)?.locked === true || /_(J|SW)\d|^FIT_/.test(r),
             ...(a.refs ? { refs: new Set(a.refs.split(",")) } : {}),
           });
-          return ok(L.crossingLines(rows).join("\n"), { rows });
+          return respond(L.crossingLines(rows).join("\n"), { rows });
         }
         case "pairs": {
           const board = parseBoard(await readFile(bench.board, "utf8"));
@@ -186,7 +195,7 @@ async function runPreparedLastmile(a: LastmileArgs, ctx: ToolContext, wsPath: st
           // P / N above are segment sums; the connected path (net_path_measure) is the length the signal runs, tails left out
           const paths = L.measurePairPaths(board, specs, stack);
           const pathLines = paths.length ? ["connected path pad to pad, mm (tails and branches left out; P / N above are segment sums):", ...L.pairPathLines(paths)] : [];
-          return ok([...L.measureLines(m, a.why), ...pathLines, ...next].join("\n") || "no pairs on this board", { pairs: m, paths, ...(next.length ? { next } : {}) });
+          return respond([...L.measureLines(m, a.why), ...pathLines, ...next].join("\n") || "no pairs on this board", { pairs: m, paths, ...(next.length ? { next } : {}) });
         }
         case "fit": {
           const steps = a.actions?.length === 1 ? L.stepsFor(a.actions[0]!) : [];
@@ -205,14 +214,14 @@ async function runPreparedLastmile(a: LastmileArgs, ctx: ToolContext, wsPath: st
             ...(a.box ? { box: a.box } : {}),
             render: async (svg) => (await ctx.services.kicad.rasterizeSvg(svg, { maxWidth: 1400 })).png,
           });
-          return ok(r.lines.join("\n"), r as unknown as Record<string, unknown>);
+          return respond(r.lines.join("\n"), r as unknown as Record<string, unknown>);
         }
         case "sweep": {
           if (!a.refs) throw new ToolError("sweep needs refs: the parts to sweep, comma separated", "invalid_args");
           const acts = L.sweepActions(await readFile(bench.board, "utf8"), a.refs.split(","), { ...(a.span ? { span: a.span } : {}), ...(a.step ? { step: a.step } : {}), rotations: a.rotations, ...(a.then ? { then: a.then } : {}) });
           log(`sweep: ${acts.length} candidates`);
           const r = await bench.try(acts, { noAccept: a.noAccept, slackA8: 0, jobs: a.jobs ?? 6, budget: a.budget ?? 900 });
-          return ok([...lines, ...r.lines].join("\n"), { accepted: r.accepted, step: r.pointer, figures: r.figures, candidates: r.candidates.length });
+          return respond([...lines, ...r.lines].join("\n"), { accepted: r.accepted, step: r.pointer, figures: r.figures, candidates: r.candidates.length });
         }
         case "revalidate": {
           const original = bench.state.meta?.["originFiles"] as Record<string, string> | undefined;
@@ -223,7 +232,7 @@ async function runPreparedLastmile(a: LastmileArgs, ctx: ToolContext, wsPath: st
             if (!requirements(path) && original[path] !== current[path]) throw new ToolError(`Revalidation refused: native design input changed: ${path}. Start a new workspace.`, "precondition");
           const proof = await bench.revalidate({ originFiles: current, revalidatedAt: new Date().toISOString() });
           if (proof.all_pass !== true) throw new ToolError("Candidate does not pass the current requirements; geometry kept for further repair. See revalidate.json.", "precondition");
-          return ok("Candidate revalidated with current requirements and full schematic parity. Geometry retained; adoption remains a separate action.", proof);
+          return respond("Candidate revalidated with current requirements and full schematic parity. Geometry retained; adoption remains a separate action.", proof);
         }
         case "validate": {
           const rec = await bench.validate();
@@ -232,7 +241,7 @@ async function runPreparedLastmile(a: LastmileArgs, ctx: ToolContext, wsPath: st
           const audit = await L.tmPairAudit(host, await L.routerBoard(join(v, bench.state.pcb), join(v, "tm"), bench.state.pcb.replace(/\.kicad_pcb$/, "")), v, L.declaredPairNets(req.acceptance));
           const full = { ...rec, ...(audit ? { return_path_warnings: audit.returnPathWarnings, tm_pairs: join(v, "tm-pairs.json") } : { tracemaker: "not installed: no pair or return-path audit" }) };
           await writeFile(join(v, "validate.json"), JSON.stringify(full, null, 1) + "\n");
-          return ok(JSON.stringify(full, null, 1), full);
+          return respond(JSON.stringify(full, null, 1), full);
         }
         case "accept": {
           if (a.candidate) {
@@ -241,7 +250,7 @@ async function runPreparedLastmile(a: LastmileArgs, ctx: ToolContext, wsPath: st
             lines.push(...r.lines);
             if (!r.ok) throw new ToolError(lines.join("\n"), "precondition");
           }
-          if (!a.adopt) return ok(lines.concat(`step ${bench.pointer}: ${L.figureLine(bench.figures)}`).join("\n"), { step: bench.pointer });
+          if (!a.adopt) return respond(lines.concat(`step ${bench.pointer}: ${L.figureLine(bench.figures)}`).join("\n"), { step: bench.pointer });
           if (bench.pointer === 0) throw new ToolError("nothing accepted yet: the bench is at the start board", "precondition");
           const origin = (bench.state.meta?.["originFiles"] ?? {}) as Record<string, string>;
           const editLedger = await readFile(join(bench.dir, "edit.json"), "utf8").catch(() => null);
@@ -250,10 +259,10 @@ async function runPreparedLastmile(a: LastmileArgs, ctx: ToolContext, wsPath: st
           // onto the board the bench started from (`new` records its file name in the project folder as state.pcb), never a default
           const r = await adoptCandidate(ctx, { candidate: bench.candidateBoard(), board: bench.state.pcb, reason: a.reason ?? `last mile: ${bench.state.history.slice(1, bench.pointer + 1).map((h) => h.action).join(", ")}`.slice(0, 190) });
           const standing = await adoptedStanding(bench, r.data.canonicalDrc).catch(() => null);
-          return ok([r.text, ...(standing?.lines ?? [])].join("\n"), { ...(r.data as object), ...(standing ? { standing: standing.json } : {}) });
+          return respond([r.text, ...(standing?.lines ?? [])].join("\n"), { ...(r.data as object), ...(standing ? { standing: standing.json } : {}) });
         }
         case "undo":
-          return ok(await bench.undo(), { step: bench.pointer });
+          return respond(await bench.undo(), { step: bench.pointer });
         case "view": {
           // the current step, or a try candidate (toolkit bench.py view --board): its board and its own DRC run
           const dir = a.candidate ? await candidateDir(a.candidate) : bench.dir;
@@ -288,16 +297,16 @@ async function runPreparedLastmile(a: LastmileArgs, ctx: ToolContext, wsPath: st
           } catch {
             /* the SVG is the view */
           }
-          return ok(png ?? out, { svg: out, png });
+          return respond(png ?? out, { svg: out, png });
         }
         case "info": {
           if (!a.items?.length) throw new ToolError("info needs items: part references or net regexes", "invalid_args");
-          return ok(L.infoLines(parseBoard(await readFile(bench.board, "utf8")), a.items).join("\n"));
+          return respond(L.infoLines(parseBoard(await readFile(bench.board, "utf8")), a.items).join("\n"));
         }
         case "prune":
-          return ok(await bench.prune());
+          return respond(await bench.prune());
       }
-      return ok(L.actionHelp().join("\n"));
+      return respond(L.actionHelp().join("\n"));
     } catch (e) {
       if (e instanceof ToolError) throw e;
       throw new ToolError(e instanceof Error ? e.message : String(e), "precondition");
@@ -340,10 +349,11 @@ export async function lastmileStatus(ctx: ToolContext, wsPath: string): Promise<
   const { ws, deps } = await openBench(ctx, wsPath, req);
   const bench = await L.Bench.open(ws, deps("fab_router"));
   const sc = await bench.scoreDir(bench.dir);
-  const left = [`open nets: ${bench.openNets(sc).join(", ") || "none"}`, `DRC: ${JSON.stringify(sc.figures.drc)}`];
+  const endpoints = await hasEditLedger(ws,ctx.requireProject().dir) ? await benchEndpoints(bench.dir, bench.state.pcb) : null;
+  const left = [...(endpoints?.lines ?? []), `open nets: ${bench.openNets(sc).join(", ") || "none"}`, `DRC: ${JSON.stringify(sc.figures.drc)}`];
   return {
     text: [...bench.statusLines(), ...left].join("\n"),
-    json: { step: bench.pointer, figures: bench.figures, history: bench.state.history.map((h) => ({ action: h.action, figures: h.figures })) },
+    json: { ...(endpoints ? {opens:endpoints.opens} : {}), step: bench.pointer, figures: bench.figures, history: bench.state.history.map((h) => ({ action: h.action, figures: h.figures })) },
   };
 }
 
@@ -380,4 +390,23 @@ async function adoptedStanding(bench: L.Bench, canonical: CanonicalAdoptionDrc):
     ],
     json: { canonicalDrc: canonical, candidateFigures: bench.figures, start: s0.figures, routedNets: routed, otherNetsChanged: others, partsMoved: moved },
   };
+}
+
+async function benchEndpoints(dir: string, pcb: string) {
+  const run = await readFile(join(dir,".lastmile","drc-run.json"),"utf8").then(JSON.parse,()=>null) as L.DrcRun | null;
+  const raw: edit.NativeDrc | null = run ? {unconnected_items:run.unconnected} : null;
+  const text = await readFile(join(dir,pcb),"utf8").catch(()=>"");
+  const opens = raw && text ? edit.openConnections(text,raw) : [];
+  return {dir, opens, lines:opens.map(o=>`Open ${o.net}: ${o.endpoints.map(e=>`(${e.x ?? "?"},${e.y ?? "?"}) mm ${e.layers.join("/") || e.layer || "layer unknown"}`).join(" -> ")}`)};
+}
+
+async function hasEditLedger(ws: string, project: string) {
+  let dir = resolve(ws);
+  while (dir !== resolve(project) && !relative(project,dir).startsWith("..")) {
+    if (await readFile(join(dir,"edit.json")).then(()=>true,()=>false)) return true;
+    const parent = resolve(dir,"..");
+    if (parent === dir) break;
+    dir = parent;
+  }
+  return false;
 }

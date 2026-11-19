@@ -22,3 +22,5 @@ export { widthRuleOverlay } from "./width-args";
 
 export * from "./native-cleanup";
 export { findEditContext } from "./context";
+
+export * from "./allowances";
