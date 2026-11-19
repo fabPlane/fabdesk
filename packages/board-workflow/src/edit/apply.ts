@@ -358,15 +358,12 @@ export async function applyEdit(
   const touched = new Set([...[log.landing, log.moves].flatMap((l) => l ? moveEntries(l).map((m) => m.ref) : []), ...(plan.move ?? []).filter((m) => m.anchor || m.to).map((m) => m.ref)]);
   for (const ref of touched) {
     const directives = (plan.move ?? []).filter((x) => x.ref === ref);
-    const explicit = directives.some((x) => x.to);
     const anchor = directives.some((x) => x.anchor);
     const basis = directives.find((x) => x.basis)?.basis;
-    const existing = m.anchors.find((a) => a.reference === ref);
-    const reason = [log.landing, log.moves].flatMap((l) => l?.displaced.some((d) => d.ref === ref) && l.fixed_displaced_with_reason[ref] ? [l.fixed_displaced_with_reason[ref]] : [])[0];
-    if (!anchor && !(existing && (explicit || reason))) continue;
+    if (!anchor) continue;
     const fp = finalBoard.footprints.get(ref);
     if (!fp) return stop(`FAIL ${ref}: cannot write anchor for a missing footprint`);
-    const ent = { reference: ref, at: [String(fp.x), String(fp.y)] as [string, string], rotation: [String(Number((((fp.rot % 360) + 360) % 360).toPrecision(10)))] as [string], layer: fp.layer, basis: basis ?? reason ?? plan.authority ?? existing?.basis ?? null };
+    const ent = { reference: ref, at: [String(fp.x), String(fp.y)] as [string, string], rotation: [String(Number((((fp.rot % 360) + 360) % 360).toPrecision(10)))] as [string], layer: fp.layer, basis: basis ?? plan.authority ?? plan.reason ?? null };
     m.anchors = [...m.anchors.filter((a) => a.reference !== ref), ent];
   }
   jsonOut(join(rq, REQUIREMENT_FILES.mechanical), m);

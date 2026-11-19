@@ -54,9 +54,9 @@ export function finalMoveLedgers(text: string, ledgers: Array<MoveLedger | undef
 }
 
 /** At proof time, only explicit destinations are promises; placement consequences may have changed later. */
-export function verifyRequestedMovePoses(text: string | Board, plan: EditPlan): void {
+export function verifyRequestedMovePoses(text: string | Board, plan: EditPlan, phase: "apply" | "repair" = "apply"): void {
   const spans = typeof text === "string" ? footprintSpans(text) : null;
-  for (const move of plan.move ?? []) {
+  for (const [index, move] of (plan.move ?? []).entries()) {
     if (!move.to) continue;
     const target = move.to;
     let current: Pose | undefined;
@@ -70,7 +70,10 @@ export function verifyRequestedMovePoses(text: string | Board, plan: EditPlan): 
         if (fp) current = [fp.x, fp.y, fp.rot];
       }
     } catch (e) { reason = e instanceof Error ? e.message : String(e); }
-    if (!current || !samePose(current, target))
-      stop(`FAIL ${move.ref}: plan wanted [${target.join(", ")}], board now has ${current ? `[${current.join(", ")}]` : reason}; the candidate changed after apply. Restore ${move.ref} with to: [${target.join(", ")}] or re-apply the edit from a corrected plan with the intended move[].to.`);
+    if (!current || !samePose(current, target)) {
+      const changed = phase === "repair" ? `the repair moved ${move.ref}; the candidate changed after apply` : "the candidate changed after apply";
+      const alternative = current ? ` or accept the current pose by re-applying a corrected plan with move[${index}].to: [${current.join(", ")}]` : " or re-apply the edit from a corrected plan after restoring the missing part";
+      stop(`FAIL ${move.ref}: plan wanted [${target.join(", ")}], board now has ${current ? `[${current.join(", ")}]` : reason}; ${changed}; restore ${move.ref} with to: [${target.join(", ")}]${alternative}.`);
+    }
   }
 }

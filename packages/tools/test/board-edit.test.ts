@@ -163,7 +163,8 @@ describe("board_edit", () => {
     expect(r.text).toContain("50, 30, 90");
     expect(r.text).toContain("50, 30.0001, 90");
     expect(r.text).toContain("candidate changed after apply");
-    expect(r.text).toContain("Restore");
+    expect(r.text).toContain("repair moved C3");
+    expect(r.text).toContain("move[0].to: [50, 30.0001, 90]");
     expect(r.text).toContain("corrected plan");
     expect(r.text).not.toContain("no repair run");
     expect(r.text).not.toContain("Not proven yet");

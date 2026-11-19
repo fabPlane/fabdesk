@@ -41,6 +41,7 @@ export interface EditChildInput {
   mode: "impact" | "apply" | "proof";
   pcb?: string;
   candidate?: string;
+  afterRepair?: boolean;
   /** kicad-cli for the scoring DRC (null for impact, which runs none). */
   kicadCli: string | null;
 }
@@ -66,6 +67,7 @@ export async function runChildTask(task: string, input: unknown, onProgress: (fr
       mode: i.mode,
       ...(i.pcb ? { pcb: i.pcb } : {}),
       ...(i.candidate ? { candidate: i.candidate } : {}),
+      ...(i.afterRepair ? { afterRepair: true } : {}),
       runners: {
         progress: onProgress,
         accept: (dir, pcb) => {

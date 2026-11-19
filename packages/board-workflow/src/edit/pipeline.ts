@@ -54,6 +54,8 @@ export interface EditRunInput {
   pcb?: string;
   /** For mode "proof": the candidate folder (default: the newest candidate of this plan id). */
   candidate?: string;
+  /** Internal orchestration: repair ran between apply and this proof computation. */
+  afterRepair?: boolean;
   runners: EditRunners;
   now?: () => Date;
 }
@@ -275,7 +277,7 @@ async function finish(
 ): Promise<EditRunResult> {
   void t0;
   const dir = base.candidate.dir;
-  try { verifyRequestedMovePoses(await readFile(base.candidate.pcb, "utf8"), ledger.plan); }
+  try { verifyRequestedMovePoses(await readFile(base.candidate.pcb, "utf8"), ledger.plan, input.afterRepair ? "repair" : "apply"); }
   catch (e) {
     if (!(e instanceof EditStop)) throw e;
     return { ...base, stage: "apply", verdict: e.message, stop: false };
@@ -289,7 +291,7 @@ async function finish(
     repair = { available: true, ...(r ? { note: r.note } : {}), routeAgain };
   } else if (input.runners.repair) repair = { available: true, routeAgain };
   base.phases["repair"] = Math.round((Date.now() - t) / 100) / 10;
-  try { verifyRequestedMovePoses(await readFile(base.candidate.pcb, "utf8"), ledger.plan); }
+  try { verifyRequestedMovePoses(await readFile(base.candidate.pcb, "utf8"), ledger.plan, input.afterRepair || (input.runners.repair && routeAgain.length) ? "repair" : "apply"); }
   catch (e) {
     if (!(e instanceof EditStop)) throw e;
     return { ...base, stage: "apply", verdict: e.message, stop: false, repair };
