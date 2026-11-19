@@ -46,8 +46,9 @@ for (const [label, before] of [["synthetic", synthetic], ["public StickHub", pub
       expect(detail).toContain('board_route {"action":"try","workspace":"EDIT_WORKSPACE"');
       expect(detail).toContain("tighten:");
     } else {
-      expect(detail).not.toContain("Tune:");
-      expect(detail).toContain("skew within limit");
+      // Default tighten still selects the pair for width/spacing/path passes.
+      expect(detail).toContain("Tune:");
+      expect(detail).toContain("within limit");
     }
     expect(detail).toContain('Accept: board_edit {"mode":"proof","candidate":"CANDIDATE_FOLDER","plan":{"id":"limits"');
     expect(detail).not.toContain("re-apply");
@@ -89,7 +90,7 @@ test("four-pad legs retain copper sums and explain that series components are no
 for (const [name, text, limit] of [
   ["undeclared", synthetic, undefined],
   ["arc-only excess", synthetic, .5],
-] as const) test(`${name}: no ineffective tune; concise candidate-preserving acceptance`, () => {
+] as const) test(`${name}: in-place passes stay selectable; skew-only target remains separate`, () => {
   const pairs = identifyEditPairs(text);
   const pair = pairs[0]!;
   if (limit !== undefined) {
@@ -102,12 +103,12 @@ for (const [name, text, limit] of [
     : '(arc (start 0 0) (mid 5 5) (end 10 0) (width .2) (layer "F.Cu") (net "X_P"))') + ')';
   const result = checkEditContract(text, after, { ...ledger, scope: { ...recordEditScope(text, text, ledger, pairs), nets: [pair.p, pair.n] } });
   const detail = result.violations.find((v) => v.kind === "pair")!.detail;
-  expect(detail).not.toContain("Tune:");
-  expect(detail).toContain(limit === undefined ? "not a requirement pair" : "skew within limit");
+  expect(detail).toContain("Tune:");
+  expect(detail).not.toContain("not a requirement pair");
   expect(detail.match(/no requirement limit/g)?.length ?? 0).toBeLessThanOrEqual(1);
   expect(detail).not.toContain("via imbalance");
   expect(detail).toContain('Accept: board_edit {"mode":"proof","candidate":"CANDIDATE_FOLDER"');
-  if (limit === undefined) expect(detail.length).toBeLessThan(380);
+  if (limit === undefined) expect(detail.length).toBeLessThan(600);
 });
 
 test("only worsened metrics appear; unknown limits are stated once", () => {
@@ -117,4 +118,17 @@ test("only worsened metrics appear; unknown limits are stated once", () => {
   expect(summary.match(/no requirement limit/g)).toHaveLength(1);
   expect(pairAssessment(pair, before, { ...before, imbalance: 1 })).not.toContain("skew");
   expect(pairAssessment(pair, before, { ...before, skew: 1 })).not.toContain("coupled share");
+});
+
+for(const [label,board] of [["inferred USB",synthetic.replaceAll("X_P","USB_DP").replaceAll("X_N","USB_DN")],["public StickHub inferred pair",publicBoard]] as const) test(`${label}: worse skew offers the tuner's recorded-pair selection without a requirement class`,()=>{
+ const pairs=identifyEditPairs(board), pair=pairs[0]!;
+ expect(pair.source).not.toBe("requirements");
+ const track=parseBoard(board).segments.find(s=>s.net===pair.p)!;
+ const after=board.trimEnd().slice(0,-1)+`(segment (start ${track.b[0]} ${track.b[1]}) (end ${track.b[0]+4} ${track.b[1]}) (width ${track.w}) (layer "${track.layer}") (net "${pair.p}")))`;
+ const result=checkEditContract(board,after,{...ledger,scope:{...recordEditScope(board,board,ledger,pairs),nets:[pair.p,pair.n]}});
+ const finding=result.violations.find(v=>v.kind==="pair"&&v.subject===`${pair.p} / ${pair.n}`)!;
+ expect(finding.detail).toContain("skew");expect(finding.detail).toContain("Tune: board_route");
+ expect(finding.detail).not.toContain("not a requirement pair");
+ expect(finding.next?.tune).toStartWith("tighten:");
+ expect(finding.detail).toContain("allow_pair_change");
 });

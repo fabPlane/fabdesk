@@ -1,3 +1,4 @@
+import { pairTuningSelection } from "./tune-eligibility";
 /**
  * Pairs to class width and spacing, in place, on a routed board: no rip, no router (toolkit tools/pairfix.py `run`,
  * ops `width` and `tighten`). The path is kept and the copper moves:
@@ -26,7 +27,7 @@ import type { Step } from "./actions";
 import type { StepInput, StepOutcome } from "./bench";
 import { copyBoardFolder } from "./bench";
 import { add, cross2, dot, mul, norm, segDist, sub, type Pt } from "./geometry";
-import { Grid, classesAndPairs, measurePairs, padLayers, type PairSpec } from "./pairs";
+import { Grid, measurePairs, padLayers, type PairSpec } from "./pairs";
 import { NUM, drcItems, drcRun, fmt, mirrorPass, readSegments, retunePass, sig, skewPass, unit, uuid5url, viasPass, type Item, type PassCtx, type PSeg } from "./pairops";
 import type { DrcFn } from "./scoring";
 
@@ -504,7 +505,7 @@ export async function runTighten(o: TightenInput): Promise<StepOutcome> {
   let text = textOrig;
   const prof = profile(o.req.acceptance);
   const stack = prof.copper;
-  const pairs = classesAndPairs(o.req, arg("--pairs") ?? null);
+  const pairs = pairTuningSelection(o.req, arg("--pairs") ?? null).map(s=>s.pair);
   const maxRounds = arg("--rounds") !== undefined ? Number(arg("--rounds")) : (o.rounds ?? 12);
   const baseRun = await drcRun(o.drc, join(input.cur, input.pcb), join(input.out, "base.drc.json"), input.signal);
   const base = new Set(baseRun.items.map(sig));

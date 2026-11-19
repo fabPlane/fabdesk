@@ -18,7 +18,7 @@ import { governor } from "./resources";
 import { ToolError, type ToolContext } from "./registry";
 import type { BoardAdoptResult } from "./services";
 import { retainTaskCheckpoint } from "./task-checkpoints";
-import { childLists, edit, release, listSpanAt, parseSexpr } from "@fabdesk/board-workflow";
+import { readRequirements, childLists, edit, release, listSpanAt, parseSexpr } from "@fabdesk/board-workflow";
 
 const sha256File = async (path: string) => {
   const b = await readFile(path).catch(() => null);
@@ -266,7 +266,7 @@ export async function adoptCandidate(ctx: ToolContext, input: { candidate: strin
       if ((await sha256File(path)) !== digest) throw new ToolError("Board changed during native DRC; retry adoption.", "precondition");
       measuredEvidence = evidence;
     }
-    const result = edit.checkEditContract(contractInput.before, text, contractInput.ledger, evidence);
+    const result = edit.checkEditContract(contractInput.before, text, contractInput.ledger, evidence, (await readRequirements(dirname(candidate))) ?? (await readRequirements(candidateRoot)) ?? undefined);
     if (!result.pass) {
       const proof = join(candidateRoot,"proof.json");
       const previous = await readFile(proof,"utf8").then((raw) =>JSON.parse(raw)).catch(()=>null);

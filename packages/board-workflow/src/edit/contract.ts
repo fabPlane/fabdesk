@@ -1,3 +1,5 @@
+import {pairTuningSelection} from "../lastmile/tune-eligibility";
+import type {Requirements} from "../requirements";
 import { compactEditContract, type EditReplyContext } from "./reply";
 import { editRoutingFixes } from "./routing-help";
 import { changeFp } from "./hole";
@@ -5,6 +7,7 @@ import { footprintSpans } from "./text";
 import { g } from "./fmt";
 import { EDIT_NECKDOWN_LENGTH_MM } from "../lastmile/plans";
 import {
+  pairRoutingOverlay,
   identifyEditPairs,
   pairScope,
   measureEditPair,
@@ -145,6 +148,7 @@ function checkParsedEditContract(
   now: string,
   ledger: EditLedger,
   evidence?: NativeEvidence,
+  requirements?: Requirements,
 ): EditContractResult {
   const violations: EditViolation[] = [],
     add = (kind: string, subject: string, detail: string, presentation: Pick<EditViolation, "summary" | "next"> = {}) =>
@@ -407,6 +411,8 @@ function checkParsedEditContract(
       )
     )
       add("pair", `${p} / ${n}`, "Exception must name an identified pair");
+  const routingPairs = (ledger.scope?.pairs ?? []).filter(p=>scope.has(p.p)||scope.has(p.n));
+  const tuningOverlay = pairRoutingOverlay(requirements ?? recordedPairRequirements(routingPairs),routingPairs);
   for (const pair of protectedPairs) {
     if (
       !(evidence
@@ -438,10 +444,8 @@ function checkParsedEditContract(
     const rx = `^${pair.p.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}$`;
     if (allowed) pairChanges.push({ pair: [pair.p, pair.n], before: old, after: next, assessment });
     else {
-      const noTune = pair.source !== "requirements" ? "not a requirement pair"
-        : pair.limits?.skew_max_mm === undefined ? "skew limit unavailable"
-        : (next.straight_skew ?? next.a8_skew ?? next.skew) <= pair.limits.skew_max_mm ? "straight skew within limit"
-        : null;
+      const selected = pairTuningSelection(tuningOverlay,rx).some(s=>s.pair.p===pair.p && s.pair.n===pair.n);
+      const noTune = selected ? null : "no usable pair dimensions in this selection";
       const accept = `Accept: ${allowanceProofCall(plan, "allow_pair_change", { pairs: [[pair.p, pair.n]], reason: "accept measured pair tradeoff" })}`;
       const choice = noTune ? `${accept}. No tune: ${noTune}`
         : `Tune: board_route ${JSON.stringify({ action: "try", workspace: "EDIT_WORKSPACE", actions: [`tighten:${rx}`] })}; or ${accept}`;
@@ -523,9 +527,10 @@ export function checkEditContract(
   now: string,
   ledger: EditLedger,
   evidence?: NativeEvidence,
+  requirements?: Requirements,
 ): EditContractResult {
   try {
-    return checkParsedEditContract(before, now, ledger, evidence);
+    return checkParsedEditContract(before, now, ledger, evidence,requirements);
   } catch (e) {
     return {
       pass: false,
@@ -561,4 +566,14 @@ function allowanceProofCall(plan: EditPlan, field: string, value: unknown): stri
 export function editReply(text: string, candidate: string, planId: string, workspace?: string): string {
   return text.replaceAll("EDIT_CANDIDATE", candidate).replaceAll("CANDIDATE_FOLDER", candidate)
     .replaceAll("ORIGINAL_PLAN_ID", planId).replaceAll('"plan":"ORIGINAL_PLAN.json"', '"plan":' + JSON.stringify({id:planId})).replaceAll("EDIT_WORKSPACE", workspace ?? "EDIT_WORKSPACE");
+}
+
+/** Pure callers without project files use the owner targets captured in the receipt. */
+function recordedPairRequirements(pairs:readonly EditPair[]):Requirements {
+ const classes = Object.fromEntries(pairs.map(p=>[p.rule_class ?? p.class,{
+  ...(p.limits?.skew_max_mm !== undefined ? {intra_pair_skew_max_mm:p.limits.skew_max_mm} : {}),
+  ...(p.limits?.coupled_share_min !== undefined ? {min_coupled_share:p.limits.coupled_share_min} : {}),
+  ...(p.limits?.coupling_applies_from_mm !== undefined ? {coupling_applies_from_mm:p.limits.coupling_applies_from_mm} : {}),
+ }]));
+ return {acceptance:{net_classes:{classes},stack_policy:{copper_layers:[...new Set(pairs.flatMap(p=>p.layers ?? ["F.Cu","B.Cu"]))],plane_layers:[]}}} as unknown as Requirements;
 }

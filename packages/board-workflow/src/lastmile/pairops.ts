@@ -1,3 +1,4 @@
+import { pairTuningSelection } from "./tune-eligibility";
 /**
  * The pair ops of the toolkit's tools/pairfix.py `run` that run as their own DRC-guarded passes before (vias, mirror,
  * mirror-force, retune) and after (skew) the width/tighten rounds of tighten.ts:
@@ -1136,16 +1137,14 @@ export async function skewPass(text: string, pairs: readonly PairSpec[], ctx: Pa
   const grid = new SoftGrid(segs, model.pads, model.vias, ctx.stack);
   type W = { pair: string; pr: PairSpec; extra: number; banned: Set<string>; cov: [number, number, number, number]; plan?: SkewPlanned[]; placed?: number };
   let work: W[] = [];
-  for (const pr of pairs) {
-    let Lp = 0;
-    let Ln = 0;
-    for (const s of segs) if (s.net === pr.p) Lp += slen(s);
-    for (const s of segs) if (s.net === pr.n) Ln += slen(s);
-    const c = acc[pr.class] ?? {};
-    if (Math.abs(Lp - Ln) > (c.intra_pair_skew_max_mm ?? 9e9)) {
-      const m = measureOne(segs, pr);
-      work.push({ pair: `${pr.p} / ${pr.n}`, pr, extra: pyRound(Math.abs(Lp - Ln) - target, 3), banned: new Set(), cov: [m[0], m[1], c.min_coupled_share ?? 0, c.coupling_applies_from_mm ?? 0] });
-    }
+  const lengths = new Map<string,number>();
+  for(const seg of segs) lengths.set(seg.net,(lengths.get(seg.net) ?? 0)+slen(seg));
+  for (const selection of pairTuningSelection(ctx.req,null,lengths,pairs)) {
+    if(!selection.skew.canAct) continue;
+    const pr=selection.pair, c=acc[pr.class] ?? {};
+    const delta=Math.abs((lengths.get(pr.p) ?? 0)-(lengths.get(pr.n) ?? 0));
+    const m=measureOne(segs,pr);
+    work.push({pair:`${pr.p} / ${pr.n}`,pr,extra:pyRound(delta-target,3),banned:new Set(),cov:[m[0],m[1],c.min_coupled_share ?? 0,c.coupling_applies_from_mm ?? 0]});
   }
   const rounds: Array<Record<string, unknown>> = [];
   const rep: Record<string, unknown> = { pairs_over_limit: work.length, rounds };

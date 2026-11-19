@@ -1,3 +1,4 @@
+import type {Requirements} from "../requirements";
 /** Edit preservation uses the proof's judge, including native dangling evidence when recorded. */
 import { readFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
@@ -11,6 +12,7 @@ export async function scoreKeep(
   pcb: string,
   text: string,
   run: DrcRun,
+  requirements?:Requirements,
 ): Promise<EditContractResult | undefined> {
   const context = await findEditContext(join(dir, pcb), dirname(dir));
   if (!context) return undefined;
@@ -32,6 +34,7 @@ export async function scoreKeep(
           board_sha256: boardDigest(text),
         }
       : undefined,
+    requirements,
   );
 }
 

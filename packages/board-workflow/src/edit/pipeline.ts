@@ -1,3 +1,4 @@
+import {readRequirements} from "../onboard";
 import { editLedgerFile, readEditLedger } from "./ledger";
 import { updateCandidateAllowances } from "./allowances";
 import { openConnections, nativeCleanup, boardDigest, type NativeDrc } from "./native-cleanup";
@@ -356,7 +357,7 @@ async function finish(
     baseline && finalDrc
       ? { before: baseline, after: finalDrc, board_sha256: boardDigest(finalText) }
       : undefined;
-  const contract = checkEditContract(source, finalText, ledger, evidence);
+  const contract = checkEditContract(source, finalText, ledger, evidence, (await readRequirements(dir)) ?? env.req);
   const workspace = relative(env.projectDir, join(dir, ".lastmile"));
   for (const finding of contract.violations) finding.detail = editReply(finding.detail, relative(env.projectDir, dir), ledger.plan.id, workspace);
   const j = judge(beforeRec, run.result);

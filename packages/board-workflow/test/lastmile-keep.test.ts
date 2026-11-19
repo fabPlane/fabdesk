@@ -184,7 +184,7 @@ test("inferred preserved pairs are reported and targeted by tighten without an A
   const pairBoard = (y: number) =>
     `(kicad_pcb (layers (0 "F.Cu" signal) (31 "B.Cu" signal)) ${[0, 20].map((x, i) => `(footprint "x" (layer "F.Cu") (at ${x} 0) (property "Reference" "J${i}") (pad "1" smd rect (at 0 0) (size .2 .2) (layers "F.Cu") (net "X_P")) (pad "2" smd rect (at 0 .4) (size .2 .2) (layers "F.Cu") (net "X_N")))`).join("")} (segment (start 0 0) (end 20 0) (width .2) (layer "F.Cu") (net "X_P") (uuid "00000000-0000-4000-8000-000000000001")) (segment (start 0 ${y}) (end 20 ${y}) (width .2) (layer "F.Cu") (net "X_N") (uuid "00000000-0000-4000-8000-000000000002")))`;
   const before = pairBoard(0.4),
-    now = pairBoard(0.9),
+    now = pairBoard(0.9).replace(/\)$/, '(segment (start 20 0) (end 22 0) (width .2) (layer "F.Cu") (net "X_P") (uuid "00000000-0000-4000-8000-000000000003")))'),
     pairs = identifyEditPairs(before);
   expect(pairs).toHaveLength(1);
   const receipt: EditLedger = {
@@ -202,10 +202,12 @@ test("inferred preserved pairs are reported and targeted by tighten without an A
     const drc = async () => ({ violations: [], unconnected: [], parity: 0 });
     const scored = await createScorer(req, drc).score(src, "board.kicad_pcb", { parity: false });
     expect(scored.figures.a8).toBe(0);
+    expect(measureEditPair(now,pairs[0]!).skew).toBeGreaterThan(measureEditPair(before,pairs[0]!).skew);
+    expect(scored.figures.keep?.violations.find(v=>v.kind==="pair")?.next?.tune).toBe("tighten:^X_P$");
     expect(scored.figures.keep?.violations.some((v) => v.kind === "pair")).toBe(true);
     expect(scored.a8.toReroute).toContainEqual(["X_P", "X_N"]);
     const result = await runTighten({
-      step: { type: "pairfix", args: ["--ops", "width,tighten"] },
+      step: { type: "pairfix", args: ["--pairs", "^X_P$"] },
       input: {
         cur: src,
         out: join(d, "out"),
