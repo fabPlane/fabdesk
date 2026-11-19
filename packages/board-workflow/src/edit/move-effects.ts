@@ -1,7 +1,11 @@
 /** Placement effects are read back from board text before copper work and before repair. */
 import { samePose } from "../layout/text";
 import type { EditPlan } from "./plan";
-import type { MoveLedger, Pose } from "./move";
+import { rawFootprints, type MoveLedger, type Pose } from "./move";
+import { readBoard, type Board } from "../board";
+import { parseSexpr } from "../sexpr";
+import { localBox, worldBox } from "./geom";
+import { round } from "./fmt";
 import { stop } from "./sch";
 import { footprintSpans, pose } from "./text";
 
@@ -24,36 +28,49 @@ export function verifyMovePoses(text: string, targets: ReadonlyMap<string, Pose>
   return actual;
 }
 
-export function verifyMoveLedgers(text: string, ledgers: Array<MoveLedger | undefined>): void {
-  verifyMovePoses(text, new Map(ledgers.flatMap((l) => l ? moveEntries(l).map((m) => [m.ref, m.to] as const) : [])));
-}
-
-/** A later placement supersedes the destination, while preserving the earlier source pose and intent. */
-export function retargetMoveLedger(earlier: MoveLedger, later: MoveLedger): void {
-  for (const entry of moveEntries(later)) {
-    const previous = moveEntries(earlier).find((m) => m.ref === entry.ref);
-    if (previous) {
-      previous.to = entry.to;
-      if ("shift_mm" in previous) previous.shift_mm = Math.round(Math.hypot(previous.to[0] - previous.from[0], previous.to[1] - previous.from[1]) * 100) / 100;
-    } else continue;
-    const courtyard = later.new_courtyards[entry.ref];
-    if (courtyard) earlier.new_courtyards[entry.ref] = courtyard;
+/** Build consequences from the saved board once; retain each pass's source pose and copper accounting. */
+export function finalMoveLedgers(text: string, ledgers: Array<MoveLedger | undefined>) {
+  const root = parseSexpr(text);
+  const board = readBoard(root);
+  const raw = rawFootprints(root);
+  const final = new Map<string, { to: Pose; courtyard: number[] }>();
+  for (const ledger of ledgers) for (const entry of ledger ? moveEntries(ledger) : []) {
+    if (final.has(entry.ref)) continue;
+    const fp = board.footprints.get(entry.ref);
+    const body = raw.get(entry.ref);
+    if (!fp || !body) return stop(`FAIL ${entry.ref}: moved part is missing from the saved board; restore it or re-apply the edit from a corrected plan`);
+    const to: Pose = [fp.x, fp.y, fp.rot];
+    final.set(entry.ref, { to, courtyard: worldBox(localBox(body), ...to).map(v => round(v, 3)) });
   }
+  return { board, ledgers: ledgers.map(ledger => {
+    if (!ledger) return undefined;
+    const entries = <T extends { ref: string; from: Pose; to: Pose }>(items: T[]): T[] => items.map(entry => {
+      const to = final.get(entry.ref)!.to;
+      return { ...entry, to, ...("shift_mm" in entry ? { shift_mm: round(Math.hypot(to[0] - entry.from[0], to[1] - entry.from[1]), 2) } : {}) };
+    });
+    return { ...ledger, moved: entries(ledger.moved), carried: entries(ledger.carried), near: entries(ledger.near), displaced: entries(ledger.displaced),
+      new_courtyards: Object.fromEntries(moveEntries(ledger).map(entry => [entry.ref, final.get(entry.ref)!.courtyard])) };
+  }) };
 }
 
 /** At proof time, only explicit destinations are promises; placement consequences may have changed later. */
-export function verifyRequestedMovePoses(text: string, plan: EditPlan, _applied: { moves?: MoveLedger }): void {
-  const spans = footprintSpans(text);
+export function verifyRequestedMovePoses(text: string | Board, plan: EditPlan): void {
+  const spans = typeof text === "string" ? footprintSpans(text) : null;
   for (const move of plan.move ?? []) {
     if (!move.to) continue;
     const target = move.to;
     let current: Pose | undefined;
     let reason = "part is missing from the board";
     try {
-      const span = spans.get(move.ref);
-      if (span) current = pose(text.slice(span.start, span.end));
+      if (typeof text === "string") {
+        const span = spans!.get(move.ref);
+        if (span) current = pose(text.slice(span.start, span.end));
+      } else {
+        const fp = text.footprints.get(move.ref);
+        if (fp) current = [fp.x, fp.y, fp.rot];
+      }
     } catch (e) { reason = e instanceof Error ? e.message : String(e); }
     if (!current || !samePose(current, target))
-      stop(`FAIL ${move.ref}: plan wanted [${target.join(", ")}], board now has ${current ? `[${current.join(", ")}]` : reason}; the candidate changed after apply. Restore the candidate to its applied pose or re-apply the edit from a corrected plan.`);
+      stop(`FAIL ${move.ref}: plan wanted [${target.join(", ")}], board now has ${current ? `[${current.join(", ")}]` : reason}; the candidate changed after apply. Restore ${move.ref} with to: [${target.join(", ")}] or re-apply the edit from a corrected plan with the intended move[].to.`);
   }
 }

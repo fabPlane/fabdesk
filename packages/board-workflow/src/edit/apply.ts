@@ -24,7 +24,7 @@ import type { EditPlan } from "./plan";
 import { splitPin } from "./plan";
 import { SheetSet, addSymbol, relabel, removePinOrphans, setSymFlags, setSymProps, stop, EditStop } from "./sch";
 import { footprintSpans, refOf, removeBlocks, sideOf } from "./text";
-import { moveEntries, retargetMoveLedger } from "./move-effects";
+import { moveEntries, finalMoveLedgers, verifyRequestedMovePoses } from "./move-effects";
 import { readBoard } from "../board";
 import { parseSexpr } from "../sexpr";
 import { readProjectSettings } from "../project";
@@ -299,7 +299,7 @@ export async function applyEdit(
         // poses that link, nearest first; one that cuts no other net's copper wins at once, else the one cutting
         // fewest. Nets a pose cuts become planned (the ledger's landing cut nets): the repair routes them again.
         const own = new Set(Object.values(ad.pins));
-        let best: { text: string; log: LinkLog; cut: string[]; extra: number; moves: MoveLedger } | null = null;
+        let best: { text: string; log: LinkLog; cut: string[]; extra: number } | null = null;
         const nearerBlocked = new Set<string>(); // parts in the way of poses tried before the chosen one (nearer first)
         for (const to of tries) {
           let pm: ReturnType<typeof planMoves>;
@@ -314,12 +314,11 @@ export async function applyEdit(
           if (best && cut.length >= best.extra) continue;
           const l2 = directLink(pm.text, ad.ref, near, clearance);
           if ("skipped" in l2.log) continue;
-          best = { text: l2.text, log: { ...l2.log, placed: moveEntries(pm.led).find((m) => m.ref === ad.ref)?.to ?? to, ...(nearerBlocked.size ? { nearer_blocked_by: [...nearerBlocked].sort().slice(0, 8) } : {}) }, cut: pm.led.cut_nets, extra: cut.length, moves: pm.led };
+          best = { text: l2.text, log: { ...l2.log, placed: moveEntries(pm.led).find((m) => m.ref === ad.ref)?.to ?? to, ...(nearerBlocked.size ? { nearer_blocked_by: [...nearerBlocked].sort().slice(0, 8) } : {}) }, cut: pm.led.cut_nets, extra: cut.length };
           if (!cut.length) break;
         }
         if (best) {
           lk = { text: best.text, log: best.log };
-          if (log.landing) retargetMoveLedger(log.landing, best.moves);
           if (log.landing) log.landing.cut_nets = [...new Set([...log.landing.cut_nets, ...best.cut])].sort();
         }
       }
@@ -350,9 +349,12 @@ export async function applyEdit(
     log.copper = r.log;
     copperLedger = r.ledger;
   }
-  // Later moves can re-seat an earlier landing. Keep both records at their final written pose.
-  if (log.landing && log.moves) retargetMoveLedger(log.landing, log.moves);
   await writeFile(pcbPath, text);
+  const saved = await readFile(pcbPath, "utf8");
+  const { board: finalBoard, ledgers } = finalMoveLedgers(saved, [log.landing, log.moves]);
+  verifyRequestedMovePoses(finalBoard, plan);
+  if (log.landing) log.landing = ledgers[0]!;
+  if (log.moves) log.moves = ledgers[1]!;
   if (hole) {
     log.hole = holeRecord(plan, env.pcbText, text, hole.centre, hole.libRel);
     jsonOut(join(out, "hole-edit.json"), log.hole);
@@ -390,7 +392,6 @@ export async function applyEdit(
   for (const ad of plan.add ?? [])
     c.components.push({ reference: ad.ref, value: ad.value ?? "", footprint: ad.footprint, baseline: `edit ${plan.id}`, source_reference: null, original_footprint: null, pins: ad.pins, approved_geometry_exception: null, basis: ad.basis ?? plan.reason });
   jsonOut(join(rq, REQUIREMENT_FILES.circuit), c);
-  const finalBoard = readBoard(parseSexpr(text));
   const m = jsonIn<MechanicalRequirement>(join(rq, REQUIREMENT_FILES.mechanical));
   m.anchors = m.anchors.filter((a) => !gone.has(a.reference));
   const touched = new Set([...[log.landing, log.moves].flatMap((l) => l ? moveEntries(l).map((m) => m.ref) : []), ...(plan.move ?? []).filter((m) => m.anchor || m.to).map((m) => m.ref)]);

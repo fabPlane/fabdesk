@@ -35,16 +35,18 @@ export class KicadLibraryCatalog {
     return Boolean(kind === "footprint" ? this.roots.footprints : this.roots.symbols);
   }
 
-  async search(kind: CatalogKind, query: string, limit: number): Promise<FootprintHit[]> {
+  async search(kind: CatalogKind, query: string, limit: number, options: { nameOnly?: boolean } = {}): Promise<FootprintHit[]> {
     const index = await this.index(kind);
     const tokens = query
       .toLowerCase()
       .split(/[\s:_-]+/)
       .filter(Boolean);
-    const roleQuery = tokens.some((token) => ["power", "charging", "usb", "typec"].includes(token));
-    const seedTokens = tokens.filter(
+    // circuit_search_parts encodes its requested role as "power-only USB-C" in the query.
+    // A connector name (or a generic USB/power query) does not request that role.
+    const roleQuery = !options.nameOnly && /\b(?:power|charging)[-_ ]only\b/i.test(query);
+    const seedTokens = roleQuery ? tokens.filter(
       (token) => !["power", "only", "charging", "role"].includes(token),
-    );
+    ) : tokens;
     if (!seedTokens.length && roleQuery) seedTokens.push("usb");
     const rankingQuery = seedTokens.join(" ");
     const candidates = rankPartSearch(
@@ -55,8 +57,8 @@ export class KicadLibraryCatalog {
           libId,
           nickname: nickname!,
           name: name.join(":"),
-          description: entry.description,
-          keywords: entry.keywords,
+          description: options.nameOnly ? undefined : entry.description,
+          keywords: options.nameOnly ? undefined : entry.keywords,
         };
       }),
     ).slice(0, Math.max(50, limit * 10));
@@ -78,8 +80,8 @@ export class KicadLibraryCatalog {
         const [ranked] = rankPartSearch(rankingQuery, [
           {
             ...candidate,
-            description: `${candidate.description ?? ""} ${part?.description ?? ""}`,
-            keywords: [...(candidate.keywords ?? []), ...(part?.keywords ?? [])],
+            description: options.nameOnly ? undefined : `${candidate.description ?? ""} ${part?.description ?? ""}`,
+            keywords: options.nameOnly ? undefined : [...(candidate.keywords ?? []), ...(part?.keywords ?? [])],
           },
         ]);
         return { libId, score: (ranked?.score ?? candidate.score) + roleBoost, part };

@@ -160,8 +160,6 @@ export function setPose(body: string, x1: number, y1: number, r1: number, boardV
   if (d) for (const key of ["pad", "property", "fp_text"]) for (const child of direct(body, key)) {
     const raw = body.slice(child.start, child.end);
     const ats = direct(raw, "at");
-    // Legacy metadata properties have no text pose; keep them as key/value pairs.
-    if (!ats.length && key !== "property") edits.push({ start: child.end - 1, end: child.end - 1, text: ` (at 0 0 ${angle(d)})` });
     for (const at of ats) {
       const m = childAtPattern.exec(raw.slice(at.start, at.end));
       if (!m) throw new Error(`unsupported ${key} angle`);
