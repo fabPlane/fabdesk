@@ -165,7 +165,7 @@ export async function applyEdit(
           nets: [...new Set([...(plan.also_change?.nets ?? []), ...unnamed])].sort(),
           reason: "explain why these nets must change",
         };
-        const message = `FAIL stack.copper_source: changes require plan.also_change.nets: ${JSON.stringify(unnamed.slice(0, 12))}${unnamed.length > 12 ? ` and ${unnamed.length - 12} more (full key in structured result and proof.json)` : ""}; supply an engineering reason and re-apply before repair. Repair may change different copper.`;
+        const message = `FAIL stack.copper_source: changes require plan.also_change.nets: ${JSON.stringify(unnamed.slice(0, 12))}${unnamed.length > 12 ? ` and ${unnamed.length - 12} more (full key in the saved result and proof.json)` : ""}; supply an engineering reason and re-apply before repair. Repair may change different copper.`;
         jsonOut(join(out, "proof.json"), {
           pass: false,
           stage: "apply",

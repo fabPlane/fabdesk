@@ -17,22 +17,37 @@ export function editContractReply(
   context: EditReplyContext = {},
 ) {
   const calls = new Map<string, { tool: string; arguments: unknown }>();
-  const findings = result.violations.map((v) => ({
+  const fullFindings = result.violations.map((v) => ({
     kind: v.kind,
     subject: v.subject,
     measurement:
       v.summary ?? v.detail.split(/\. (?:Fix:|Accept:|Tune:|Restore |Re-apply |Correct )/)[0]!,
   }));
-  const lines = [
-    `${result.pass ? "PASS" : "FAIL"} edit contract: ${result.violations.length} finding(s).`,
+  const findings = groupFindings(fullFindings);
+  const lines = result.violations.length
+    ? [`${result.pass ? "Acceptance findings" : "FAIL edit contract"}: ${result.violations.length} finding(s).`]
+    : [];
+  for (const v of findings) lines.push(`${v.kind} ${v.subject}: ${v.measurement}`);
+  const accepted = [
+    ...(result.narrowing?.nets.map((n) => ({
+      kind: "accepted_width",
+      subject: n.net,
+      measurement: `${n.old} → ${n.new} mm`,
+    })) ?? []),
+    ...Object.entries(result.widening?.cost ?? {}).map(([subject, c]) => ({
+      kind: "accepted_copper",
+      subject,
+      measurement: JSON.stringify(c),
+    })),
+    ...(result.pair_changes?.pairs.map((p) => ({
+      kind: "accepted_pair",
+      subject: p.pair.join(" / "),
+      measurement: p.assessment,
+    })) ?? []),
   ];
-  for (const v of result.violations) {
-    const summary =
-      v.summary ?? v.detail.split(/\. (?:Fix:|Accept:|Tune:|Restore |Re-apply |Correct )/)[0]!;
-    lines.push(`${v.kind} ${v.subject || "(no net)"}: ${summary}`);
-  }
+  for (const v of groupFindings(accepted)) lines.push(`${v.kind} ${v.subject}: ${v.measurement}`);
   const opens = context.opens ?? [];
-  for (const o of opens.slice(0, 8))
+  for (const o of opens.filter((o) => o.net !== "?" && o.endpoints.length >= 2).slice(0, 8))
     lines.push(
       `Open ${o.net}: ${o.endpoints.map((e) => `(${e.x ?? "?"},${e.y ?? "?"} ${e.layers.join("/") || e.layer || "layer unknown"})`).join(" → ")}`,
     );
@@ -124,6 +139,8 @@ export function editContractReply(
   return {
     text: lines.join("\n"),
     findings,
+    finding_count: fullFindings.length,
+    accepted: groupFindings(accepted),
     next_calls: context.includeNextSteps === false ? [] : [...calls.values()],
     opens: opens.slice(0, 8),
     open_count: opens.length,
@@ -136,4 +153,27 @@ export function compactEditContract(
   context: EditReplyContext = {},
 ): string {
   return editContractReply(result, workspace, context).text;
+}
+
+/** Group only presentation rows; allowance calls still name every affected subject. */
+export function groupFindings<T extends { kind: string; subject: string; measurement: string }>(
+  rows: T[],
+): Array<{ kind: string; subject: string; measurement: string; count?: number }> {
+  if (rows.length <= 12) return rows;
+  const groups = new Map<string, T[]>();
+  for (const row of rows) groups.set(row.kind, [...(groups.get(row.kind) ?? []), row]);
+  const change = (r: T) => {
+    const m = /(-?[\d.]+) → (-?[\d.]+)/.exec(r.measurement);
+    return m ? Math.abs(Number(m[2]) - Number(m[1])) : 0;
+  };
+  return [...groups].map(([kind, items]) => ({
+    kind,
+    count: items.length,
+    subject:
+      items
+        .slice(0, 3)
+        .map((r) => r.subject)
+        .join(", ") + ` (+${Math.max(0, items.length - 3)} more)`,
+    measurement: `${items.length} findings; worst measured change: ${[...items].sort((a, b) => change(b) - change(a))[0]!.measurement}`,
+  }));
 }

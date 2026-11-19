@@ -87,6 +87,22 @@ export async function cleanPlan(projectDir: string, opts: { keep?: number } = {}
     for (const n of sorted.slice(0, Math.max(0, sorted.length - keep))) remove.push({ abs: join(dir, n), why: why(keep) });
   };
 
+  // Saved model replies are diagnostics, independent of candidate design evidence.
+  const replies = join(home, "replies");
+  if (await isDir(replies)) {
+    const files = await Promise.all(
+      (await readdir(replies))
+        .filter((n) => n.endsWith(".json"))
+        .map(async (name) => ({ name, mtime: (await lstat(join(replies, name))).mtimeMs })),
+    );
+    files.sort((a, b) => b.mtime - a.mtime || b.name.localeCompare(a.name));
+    for (const file of files.slice(keep))
+      remove.push({
+        abs: join(replies, file.name),
+        why: `older saved reply (newest ${keep} kept)`,
+      });
+  }
+
   // review runs beyond the newest `keep`; the latest run is always kept
   const runs = join(home, "review", "runs");
   const latest = (await readJson<{ run?: string }>(join(home, "review", "latest.json")))?.run;

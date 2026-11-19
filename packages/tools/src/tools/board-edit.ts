@@ -32,7 +32,7 @@ import type { KicadCli } from "../services";
 import { describeEditSetup, editSetupNeeded, prepareBoardForEdit } from "./board-check";
 import { ok, requireKicad, runLiveDrc } from "./common";
 import { Draw, Connect, drawCopper, connectCandidate } from "../candidate-copper";
-import { saveEditResult, editSummary } from "./edit-output";
+import { saveEditResult, editPresentation } from "./edit-output";
 import { repairEditCandidate } from "./board-lastmile-actions";
 
 /**
@@ -220,7 +220,7 @@ async function readPlan(ctx: ToolContext, plan: unknown): Promise<unknown> {
   return parsed;
 }
 
-export function describeEdit(r: EditRunResult, adopted: string | null, setUpNow = false, plan?: unknown): string {
+export function describeEdit(r: EditRunResult, adopted: string | null, setUpNow = false, plan?: unknown, nextText?: string): string {
   const lines: string[] = [];
   if (r.stage === "impact") {
     lines.push(r.verdict, ...r.impactLines.filter(l => l !== r.verdict));
@@ -229,7 +229,7 @@ export function describeEdit(r: EditRunResult, adopted: string | null, setUpNow 
     else lines.push(`${nothing} (mode impact).`);
     lines.push("Next steps", r.stop || !r.verdict.startsWith("PASS")
       ? "Resolve the reported plan issues and REVIEW choices, then rerun mode impact."
-      : plan ? `board_edit ${JSON.stringify({mode:"full",plan})}` : "Run board_edit mode full with the same plan.");
+      : nextText ?? "Run board_edit mode full with the same plan.");
     return lines.join("\n");
   }
   lines.push(`Plan ${r.planId}: ${r.impact.verdict}`);
@@ -275,7 +275,7 @@ export function describeEdit(r: EditRunResult, adopted: string | null, setUpNow 
   }
   if (r.stage === "apply") {
     if (r.churn) lines.push(`Change: ${r.diff!.removed.length} removed, ${r.diff!.added.length} added, ${r.diff!.moved.length} moved, ${Object.keys(r.diff!.copper_changed_nets).length} nets' copper changed; collateral ${r.churn.collateral_nets} nets / ${r.churn.collateral_mm} mm, unplanned parts moved ${r.churn.unplanned_moved.length}.`);
-    lines.push(`Not proven yet.\nNext steps\nboard_edit ${JSON.stringify({ mode: "proof", candidate: r.candidate?.dir, plan: {id:r.planId} })}\nFull detail: ${join(r.candidate!.dir, "edit.json")}`);
+    lines.push(`Not proven yet.\nNext steps\n${nextText ?? "Run board_edit mode proof on this candidate."}\nFull detail: ${join(r.candidate!.dir, "edit.json")}`);
     return lines.join("\n");
   }
   const p = r.proof!;
@@ -428,7 +428,7 @@ export const board_edit = defineTool({
           }
         }
         result = await runEditOutOfCore(c, { projectDir: project.dir, plan, mode, ...(input.pcb ? { pcb: input.pcb } : {}), ...(candidate ? { candidate } : {}) }, cli);
-        if (copperNote) setupLines.push("Routing notes saved in the full result.");
+        if (copperNote) setupLines.push(...new Set(copperNote.split("\n").filter(Boolean)));
         if (input.adopt) {
           if (!result.candidate || result.stage !== "proof") adopted = "adopt: nothing to adopt (no candidate was proven).";
           else if (!result.proof!.pass) adopted = "adopt refused: the proof does not pass.";
@@ -460,21 +460,23 @@ export const board_edit = defineTool({
         ...(setup ? { baseline: setup.run.entry.id } : {}),
         ...(setup?.onboarded ? { onboarding: { counts: setup.onboarded.counts, review: setup.onboarded.review } } : {}),
       };
-      const record = await saveEditResult(project.dir, full);
-      const summary = editSummary(result, project.dir, record);
+      const saved = await saveEditResult(project.dir, full);
+      let displayPlan: unknown = plan;
+      let saveError = saved.error;
+      if (saved.file && result.stage === "impact" && !result.stop && result.verdict.startsWith("PASS")) {
+        const savedPlan = await saveEditResult(project.dir,plan,".plan");
+        displayPlan = savedPlan.file ?? plan;
+        saveError ??= savedPlan.error;
+      }
+      const presentation = editPresentation(result,project.dir,saved.file,displayPlan);
+      const summary = presentation.json;
       if (result.candidate) {
-        const ledgerFile = await edit.editLedgerFile(result.candidate.dir);
+        const ledgerFile = await edit.editLedgerFile(result.candidate.dir).catch(()=>null);
         if (ledgerFile) summary.files.edit = relative(project.dir,ledgerFile);
       }
-      let displayPlan: unknown = plan;
-      if (result.stage === "impact" && !result.stop) {
-        const planFile = record.replace(/\.json$/, ".plan.json");
-        await writeFile(join(project.dir,planFile),JSON.stringify(plan));
-        displayPlan = planFile;
-        summary.next_calls.push({tool:"board_edit",arguments:{mode:"full",plan:planFile}});
-      }
-      return ok([...setupLines, describeEdit(result, adopted, !!setup, displayPlan), `Complete result: ${record}`].join("\n"), {
-        ...summary, adopted:!!adoptData, ...(adoptError ? {adoptError:{code:adoptError.code}} : {}),
+      const described = describeEdit({...result,verdict:result.stage === "proof" ? presentation.proofText : result.verdict},adopted,!!setup,displayPlan,presentation.nextText).replaceAll(project.dir+"/", "");
+      return ok([...setupLines, described, saveError ?? `Complete result: ${saved.file}`].join("\n"), {
+        ...summary, ...(copperNote ? {routing_notes:[...new Set(copperNote.split("\n").filter(Boolean))]} : {}), ...(saveError ? {save_error:saveError} : {}), adopted:!!adoptData, ...(adoptError ? {adoptError:{code:adoptError.code}} : {}),
         ...(drawn ? {drawn:drawn.slice(0,8),drawn_count:drawn.length} : {}),
       });
     }),

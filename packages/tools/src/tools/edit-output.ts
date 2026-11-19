@@ -1,28 +1,73 @@
 /** Compact external replies. Internal edit/bench results and saved evidence remain complete. */
 import { randomUUID } from "node:crypto";
-import { mkdir, writeFile } from "node:fs/promises";
+import { mkdir, writeFile, readdir, stat, rm } from "node:fs/promises";
 import { dirname, join, relative, isAbsolute } from "node:path";
 import { edit } from "@fabdesk/board-workflow";
 
-export async function saveEditResult(project: string, data: unknown): Promise<string> {
-  const file = join(".fabdesk", "board", "replies", `${randomUUID()}.json`);
-  await mkdir(dirname(join(project, file)), { recursive: true });
-  await writeFile(join(project, file), JSON.stringify(data) + "\n");
-  return file;
+export const EDIT_REPLY_LIMIT = 50;
+export async function saveEditResult(
+  project: string,
+  data: unknown,
+  suffix = "",
+): Promise<{ file: string | null; error?: string }> {
+  const folder = join(project, ".fabdesk/board/replies");
+  const file = join(".fabdesk/board/replies", `${randomUUID()}${suffix}.json`);
+  try {
+    await mkdir(folder, { recursive: true });
+    await writeFile(join(project, file), JSON.stringify(data, null, 2) + "\n");
+  } catch (e) {
+    return {
+      file: null,
+      error: `full result not saved: ${e instanceof Error ? e.message : String(e)}`,
+    };
+  }
+  // Retention is independent of saving: a cleanup error must never hide a reply.
+  try {
+    const entries = await Promise.all(
+      (await readdir(folder))
+        .filter((n) => n.endsWith(".json"))
+        .map(async (name) => ({ name, mtime: (await stat(join(folder, name))).mtimeMs })),
+    );
+    entries.sort((a, b) => b.mtime - a.mtime || b.name.localeCompare(a.name));
+    for (const entry of entries.slice(EDIT_REPLY_LIMIT))
+      await rm(join(folder, entry.name), { force: true });
+  } catch {}
+  return { file };
 }
 const local = (project: string, path: string) =>
   isAbsolute(path) ? relative(project, path) : path;
 
-export function editSummary(r: edit.EditRunResult, project: string, record: string) {
+export function editPresentation(
+  r: edit.EditRunResult,
+  project: string,
+  record: string | null,
+  plan?: unknown,
+) {
   const dir = r.candidate ? local(project, r.candidate.dir) : undefined;
   const workspace = dir ? join(dir, ".lastmile") : undefined;
-  const contract = r.proof?.contract ?? { pass: true, violations: [], widening: null };
+  const baseContract = r.proof?.contract ?? { pass: true, violations: [], widening: null };
+  const contract = {
+    ...baseContract,
+    violations: [
+      ...baseContract.violations,
+      ...(r.proof?.failing ?? [])
+        .filter((k) => k !== "edit contract")
+        .map((subject) => ({
+          kind: "acceptance",
+          subject,
+          detail: `${subject} failed; open ${r.proof?.figures.open ?? "?"}, DRC ${Object.values(r.proof?.figures.drc ?? {}).reduce((a, b) => a + b, 0)}`,
+        })),
+    ],
+  };
   const reply = edit.editContractReply(contract, workspace ?? "EDIT_WORKSPACE", {
     ...(dir ? { candidate: dir } : {}),
     planId: r.planId,
     opens: r.opens ?? [],
+    ...(!r.proof?.pass && (r.proof?.figures.open ?? 0) > 0
+      ? { repairNets: r.repair?.routeAgain ?? [] }
+      : {}),
   });
-  return {
+  const json = {
     stage: r.stage,
     verdict: r.verdict.split("\n")[0],
     pass: r.proof?.pass ?? r.verdict.startsWith("PASS"),
@@ -58,6 +103,8 @@ export function editSummary(r: edit.EditRunResult, project: string, record: stri
             },
           ]
         : []) as Array<{ tool: string; arguments: unknown }>,
+    finding_count: reply.finding_count,
+    accepted: reply.accepted,
     opens: reply.opens,
     open_count: reply.open_count,
     files: {
@@ -70,6 +117,19 @@ export function editSummary(r: edit.EditRunResult, project: string, record: stri
         : {}),
     },
   };
+  if (r.stage === "impact" && json.pass && !r.stop && plan)
+    json.next_calls.push({ tool: "board_edit", arguments: { mode: "full", plan } });
+  const nextText =
+    json.next_calls.map((c) => `${c.tool} ${JSON.stringify(c.arguments)}`).join("\n") ||
+    "Resolve the reported plan issues and REVIEW choices, then rerun mode impact.";
+  return {
+    json,
+    nextText,
+    proofText: [r.verdict.split("\n")[0], reply.text].filter(Boolean).join("\n"),
+  };
+}
+export function editSummary(r: edit.EditRunResult, project: string, record: string | null) {
+  return editPresentation(r, project, record).json;
 }
 
 export async function lastmileOutput(
@@ -82,7 +142,7 @@ export async function lastmileOutput(
   data: Record<string, unknown> = {},
   endpoints: Array<{ dir: string; opens: NonNullable<edit.EditRunResult["opens"]> }> = [],
 ) {
-  const record = await saveEditResult(project, {
+  const saved = await saveEditResult(project, {
     text,
     figures,
     ...data,
@@ -103,9 +163,9 @@ export async function lastmileOutput(
     record: join(candidate, ".lastmile/drc-run.json"),
     opens: endpoints.find((e) => e.dir === (alternative?.dir ?? dir))?.opens ?? [],
   });
-  const ledger = await edit.editLedgerFile(alternative?.dir ?? dir);
+  const ledger = await edit.editLedgerFile(alternative?.dir ?? dir).catch(() => null);
   const files = {
-    result: record,
+    result: saved.file,
     ...(ledger ? { edit: local(project, ledger) } : {}),
     ...(keep ? { keep: join(candidate, ".lastmile/keep.json") } : {}),
     drc: join(candidate, ".lastmile/drc-run.json"),
@@ -115,6 +175,8 @@ export async function lastmileOutput(
     : text.split("\n")[0];
   let remaining = 8;
   const json = {
+    ...data,
+    ...(Array.isArray(data.history) ? {history:data.history.map((h:{figures?:typeof figures})=>{const {keep,keepContext,...measured}=h.figures ?? {};return {...h,figures:measured};})} : {}),
     stage: action,
     verdict,
     pass:
@@ -145,20 +207,43 @@ export async function lastmileOutput(
     ),
     ...(candidates.length
       ? {
-          candidates: candidates
-            .slice(0, 8)
-            .map((c) => ({ name: c.name, dir: local(project, c.dir ?? ""), rejected: c.rejected })),
+          candidates: candidates.slice(0, 8).map((c) => {
+            const { keep, keepContext, ...figures } = c.figures ?? {};
+            return { ...c, dir: local(project, c.dir ?? ""), figures };
+          }),
           candidate_count: candidates.length,
         }
       : {}),
   };
   return {
     text: [
-      verdict,
-      ...(data.accepted ? [`ACCEPT ${data.accepted}`] : []),
+      stripContractBlocks(
+        (action === "validate" || action === "revalidate") && text.trimStart().startsWith("{")
+          ? JSON.stringify({ ...data, figures: counts }, null, 1)
+          : text,
+      ),
       reply.text,
-      `Complete result: ${record}`,
-    ].join("\n"),
+      saved.error ?? `Complete result: ${saved.file}`,
+    ]
+      .filter(Boolean)
+      .join("\n"),
     json,
   };
+}
+function stripContractBlocks(text: string): string {
+  let skip = false;
+  return text
+    .split("\n")
+    .filter((line) => {
+      if (/^(PASS|FAIL) edit contract:/.test(line)) {
+        skip = true;
+        return false;
+      }
+      if (skip && line.startsWith("Full detail:")) {
+        skip = false;
+        return false;
+      }
+      return !skip;
+    })
+    .join("\n");
 }

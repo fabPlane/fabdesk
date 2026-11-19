@@ -368,7 +368,7 @@ async function finish(
     record: relative(env.projectDir, join(dir, "proof.json")), opens,
     ...(!j.pass && (j.figures.open ?? 0) > 0 ? {repairNets: ledger.scope?.nets ?? []} : {}),
   }) + (guard && !guard.kept ? `\nRestoration failed: ${guard.why ?? "score worsened"}.` : "");
-  if (contract.widening || contract.narrowing || contract.pair_changes) j.verdict += `\nAccepted allowances recorded in proof.json.`;
+
   j.verdict = editReply(j.verdict, relative(env.projectDir, dir), ledger.plan.id);
   await writeJsonFile(join(dir, "diff.json"), { ...d, churn: ch, ...(guard ? { guard } : {}) });
   const proof = { ...j, contract, opens, ...(guard ? {guard} : {}), ...(exclusions ? {exclusions} : {}), detail_files: { edit: "edit.json", diff: "diff.json" }, board_sha256: boardDigest(finalText), ...(evidence ? {native_evidence:evidence} : {}), id: run.entry.id, record: run.recordPath, comparison: view(run.baseline ?? run.previous), before: beforeRec.summary as Record<string, boolean>, after: run.result.summary as Record<string, boolean> };

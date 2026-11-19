@@ -325,9 +325,9 @@ async function runPreparedLastmile(a: LastmileArgs, ctx: ToolContext, wsPath: st
     } catch (e) {
       if (e instanceof ToolError) {
         if (e.data?.edit_contract) {
-          const record = await saveEditResult(project.dir,{message:e.message,code:e.code,...e.data});
+          const saved = await saveEditResult(project.dir,{message:e.message,code:e.code,...e.data});
           const contract = e.data.edit_contract as edit.EditContractResult;
-          throw new ToolError(e.message,e.code,{pass:false,findings:contract.violations.map(v=>({kind:v.kind,subject:v.subject,measurement:v.summary ?? v.detail})),files:{result:record,proof:e.data.proof}});
+          throw new ToolError([e.message,saved.error].filter(Boolean).join("\n"),e.code,{pass:false,findings:contract.violations.map(v=>({kind:v.kind,subject:v.subject,measurement:v.summary ?? v.detail})),files:{result:saved.file,proof:e.data.proof}});
         }
         throw e;
       }

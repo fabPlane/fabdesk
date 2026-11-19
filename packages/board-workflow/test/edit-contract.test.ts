@@ -224,7 +224,7 @@ test("scope includes all pad nets of moved and rebuilt parts even without cut tr
   }
 });
 
-test("suggestion lists all findings and offers one complete call only when sufficient", async () => {
+test("suggestion groups findings and offers one complete call only when sufficient", async () => {
   const { editContractMessage } = await import("../src/edit/contract");
   const r = checkEditContract(
     board(Array.from({ length: 40 }, (_, i) => seg.replace('"N"', `"N${i}"`)).join("")),
@@ -236,7 +236,7 @@ test("suggestion lists all findings and offers one complete call only when suffi
   const message = editContractMessage(r);
   expect(message.length).toBeLessThan(4000);
   expect(message.match(/Next steps/g)).toHaveLength(1);
-  expect(message.match(/removed, 0 added/g)).toHaveLength(40);
+  expect(message).toContain("40 findings; worst measured change");
   const preview = /"also_change":(\{.*?\})/.exec(message)?.[1];
   expect(JSON.parse(preview!).nets).toHaveLength(41);
   expect(editContractMessage(r)).toContain("keeps the current drawing");

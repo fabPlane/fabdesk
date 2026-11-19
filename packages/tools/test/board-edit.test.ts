@@ -90,7 +90,7 @@ describe("board_edit", () => {
     expect(parsed.plan.displace.edge).toBe(1.5);
   });
 
-  test("impact needs no KiCad run and writes nothing", async () => {
+  test("impact needs no KiCad run and changes no design files", async () => {
     const { project, run, drcRuns } = await setup();
     const r = await run({ mode: "impact", plan: { id: "rm", remove: ["C3"] } });
     expect(r.text).toContain("PASS impact");
