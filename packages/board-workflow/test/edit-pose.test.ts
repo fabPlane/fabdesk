@@ -57,7 +57,7 @@ import { tmpdir } from "node:os";
 import { onboard, runAcceptance } from "../src/index";
 import { runEdit } from "../src/edit/pipeline";
 import { PRO, SHEET } from "./edit-fixture";
-import { verifyMoveLedgers, moveEntries } from "../src/edit/move-effects";
+import { moveEntries } from "../src/edit/move-effects";
 
 async function withProject(fn: (dir: string) => Promise<void>) {
   const dir = await mkdtemp(join(tmpdir(), "edit-pose-"));
@@ -94,7 +94,7 @@ test("near and indirect displacement anchors use final board poses; no implicit 
     expect(r.verdict).toBe('PASS apply');
     expect(r.applied!.moves!.displaced.some(m=>m.ref==='R2')).toBe(true);
     const board = await readFile(r.candidate!.pcb, 'utf8');
-    verifyMoveLedgers(board, [r.applied!.moves]);
+    expectLedgerPoses(board, [r.applied!.moves]);
     const anchors = JSON.parse(await readFile(join(r.candidate!.dir,'.fabdesk/board/requirements/mechanical.json'),'utf8')).anchors;
     for(const ref of ['R2','C3']) {
       const sp = footprintSpans(board).get(ref)!;
@@ -104,7 +104,7 @@ test("near and indirect displacement anchors use final board poses; no implicit 
       expect(a.rotation.map(Number)).toEqual([p[2]]);
     }
     expect(anchors.some((a: {reference:string})=>a.reference==='R1')).toBe(false);
-    expect(()=>verifyMoveLedgers(board.replace('(translate 20.0000 14.0000)','(translate 19 14)'),[r.applied!.moves])).toThrow(/R1.*not written/);
+
   });
 });
 
@@ -113,7 +113,7 @@ test("added part landing ledger matches final direct-link placement", async () =
     const r = await runEdit({projectDir:dir, mode:'apply',plan:{id:'landing',add:[{ref:'C9',like:'C1',pins:{'1':'VIN','2':'GND'},near:'U1.1',height_mm:1}],displace:{radius:6}},runners:{accept}});
     expect(r.verdict).toBe('PASS apply');
     const text=await readFile(r.candidate!.pcb,'utf8');
-    verifyMoveLedgers(text,[r.applied!.landing]);
+    expectLedgerPoses(text,[r.applied!.landing]);
     expect(moveEntries(r.applied!.landing!).some(m=>m.ref==='C9')).toBe(true);
   });
 });
@@ -132,8 +132,8 @@ test("a no-op pose cannot conceal a requested side change", () => {
   expect(() => planMoves(BOARD, () => false, [{ ref: 'R1', to: [20,10,0], side:'B' }], null, [])).toThrow(/side change/);
 });
 
-test("an omitted child at means absolute zero and turns with the footprint", () => {
-  expect(setPose('(footprint "x" (at 1 2 30) (pad "1" smd rect (size 1 2)))', 1,2,90)).toContain('(pad "1" smd rect (size 1 2) (at 0 0 60))');
+test("rotation does not invent a missing child at", () => {
+  expect(setPose('(footprint "x" (at 1 2 30) (pad "1" smd rect (size 1 2)))', 1,2,90)).toContain('(pad "1" smd rect (size 1 2))');
 });
 
 test("saved candidate mismatch prevents proof repair and preserves origin", async () => {
@@ -194,13 +194,14 @@ test("in-process full repair also cannot shift an explicit destination", async (
     }}});
     expect(repairs).toBe(1);
     expect(result.verdict).toMatch(/FAIL C3:.*candidate changed after apply/);
+    expect(result.verdict).toContain('Restore C3 with to: [50, 30, 90]');
     expect(result.verdict).not.toContain('no repair run');
     expect(await Bun.file(result.candidate!.origin).exists()).toBe(true);
   });
 });
 
 import { convertTransforms, samePose } from "../src/layout/text";
-import { verifyRequestedMovePoses, retargetMoveLedger } from "../src/edit/move-effects";
+import { verifyRequestedMovePoses, finalMoveLedgers } from "../src/edit/move-effects";
 import { mkdir } from "node:fs/promises";
 import { fpT, seg } from "./edit-fixture";
 
@@ -225,16 +226,16 @@ test("conflicting explicit destinations and carry cannot override intent", () =>
     [{ref:'R2',to:[10,30,0] as [number,number,number]},{ref:'R1',to:[25,30,0] as [number,number,number],carry:['R2']}]
   ]) expect(()=>planMoves(BOARD,()=>false,moves,null,[])).toThrow(/R[12].*10, 30, 0.*25, (30|34), 0|R1.*25, 30, 0.*10, 30, 0/);
 });
-test("proof checks request even if ledger has been retargeted", () => {
+test("proof checks request independently of the consequence ledger", () => {
   const moved=planMoves(BOARD,()=>false,[{ref:'R1',to:[25,30,0]}],null,[]);
-  expect(()=>verifyRequestedMovePoses(moved.text,{id:'intent',move:[{ref:'R1',to:[10,30,0]}]},{moves:moved.led})).toThrow(/R1.*10, 30, 0.*25, 30, 0/);
+  expect(()=>verifyRequestedMovePoses(moved.text,{id:'intent',move:[{ref:'R1',to:[10,30,0]}]})).toThrow(/R1.*10, 30, 0.*25, 30, 0/);
 });
-test("landing retarget never adds unrelated moves", () => {
+test("final landing ledger never adds unrelated moves", () => {
   const earlier=planMoves(BOARD,()=>false,[],null,[]).led;
   const later=planMoves(BOARD,()=>false,[{ref:'R1',to:[25,30,0]}],null,[]).led;
-  retargetMoveLedger(earlier,later);
-  expect(moveEntries(earlier)).toEqual([]);
-  expect(earlier.new_courtyards).toEqual({});
+  const result = finalMoveLedgers(BOARD,[earlier,later]).ledgers[0]!;
+  expect(moveEntries(result)).toEqual([]);
+  expect(result.new_courtyards).toEqual({});
 });
 for(const kind of ['carry','near','explicit','authorised'] as const) test(`anchor authority: ${kind}`,async()=>{
   await withProject(async dir=>{
@@ -297,7 +298,7 @@ test('saved candidate is independently checked before repair',async()=>{
     let repairs=0;
     try {
       const r=await runEdit({projectDir:dir,mode:'apply',plan:{id:'write-corruption',move:[{ref:'C3',to:[50,30,0]}]},runners:{accept,repair:async()=>{repairs++;return null;}}});
-      expect(r.verdict).toMatch(/FAIL C3:.*not written/);
+      expect(r.verdict).toMatch(/FAIL C3:.*plan wanted.*50, 30, 0.*board now has.*49, 30, 0/);
       expect(r.candidate).toBeUndefined();expect(repairs).toBe(0);
     } finally {spy.mockRestore();}
   });
@@ -432,3 +433,52 @@ test('added footprint at inserted pose clears landing copper and schedules it',a
     expect(await readFile(r.candidate!.pcb,'utf8')).not.toContain('via-under');
   });
 });
+
+for (const reverse of [false, true]) test(`conflict tells which request to remove (${reverse})`, () => {
+  const moves: import('../src/edit/move').PlacementSpec[] = [
+    { ref: 'R1', to: [25, 30, 0], carry: ['R2'] }, { ref: 'R2', to: [10, 30, 0] },
+  ];
+  expect(() => planMoves(BOARD, () => false, reverse ? moves.reverse() : moves, null, []))
+    .toThrow(/R2.*R1.*remove.*to.*R2.*carry|R2.*remove.*to.*R2.*R1.*carry/);
+});
+test('duplicate explicit poses identify both requests and a correction', () => {
+  expect(() => planMoves(BOARD, () => false, [{ref:'R1',to:[25,30,0]}, {ref:'R1',to:[10,30,0]}], null, []))
+    .toThrow(/move\[0\].*move\[1\].*remove/);
+});
+for (const kind of ['carry', 'near', 'displaced'] as const) test(`impact explains anchor authority for ${kind}`, async () => {
+  await withProject(async dir => {
+    const path = join(dir, '.fabdesk/board/requirements/mechanical.json');
+    const mechanical = JSON.parse(await readFile(path, 'utf8'));
+    const ref = kind === 'near' ? 'C3' : 'R2';
+    mechanical.anchors.push({reference:ref,at:ref==='C3'?['40','18']:['20','14'],rotation:['0'],layer:'F.Cu',basis:'owner drawing'});
+    await writeFile(path, JSON.stringify(mechanical));
+    const move = kind === 'near' ? [{ref,near:'U1'}] : [{ref:'R1',to:(kind==='carry'?[25,30,0]:[20,14,0]) as [number,number,number],...(kind==='carry'?{carry:[ref]}:{})}];
+    const r = await runEdit({projectDir:dir,mode:'impact',plan:{id:'early-anchor',move,displace:{radius:6}},runners:{accept}});
+    if (kind === 'displaced') expect(r.verdict).toMatch(/R2.*displace.fixed_allowed.*R2.*reason/);
+    else expect(r.impact.review.join('\n')).toMatch(new RegExp(`${ref}.*anchor.*anchor: true.*authority`));
+    const authorised = await runEdit({projectDir:dir,mode:'apply',plan:{id:'authorised-anchor',authority:'owner approval',move:[...move,{ref,anchor:true}] ,displace:{radius:6,...(kind==='displaced'?{fixed_allowed:{R2:'owner approval'}}:{})}},runners:{accept}});
+    expect(authorised.verdict).toBe('PASS apply');
+    expect(authorised.impact.review.some(line=>line.startsWith(`${ref} is a mechanical anchor`))).toBe(false);
+  });
+});
+test('final ledger construction reads every occurrence from the final board without adding unrelated refs', () => {
+  const first = planMoves(BOARD,()=>false,[{ref:'R1',to:[25,30,0],carry:['R2']}],null,[]);
+  const final = planMoves(first.text,()=>false,[{ref:'R2',to:[10,30,0]}],null,[]);
+  // The same part may appear in multiple records of intent, all of which need the saved pose.
+  first.led.near.push({ref:'R2',from:[20,14,0],to:[25,34,0],shift_mm:20,why:[]});
+  const result = finalMoveLedgers(final.text, [first.led, final.led]);
+  for (const ledger of result.ledgers) for (const entry of moveEntries(ledger!)) {
+    const sp = footprintSpans(final.text).get(entry.ref)!;
+    expect(entry.to).toEqual(pose(final.text.slice(sp.start, sp.end)));
+  }
+  expect(result.ledgers[0]!.near[0]!.shift_mm).toBe(18.87);
+  expect(Object.keys(result.ledgers[1]!.new_courtyards)).toEqual(['R2']);
+  expect(first.led.carried[0]!.to).toEqual([25,34,0]);
+});
+
+function expectLedgerPoses(text: string, ledgers: Array<import('../src/edit/move').MoveLedger | undefined>) {
+  for (const ledger of ledgers) for (const entry of ledger ? moveEntries(ledger) : []) {
+    const sp = footprintSpans(text).get(entry.ref)!;
+    expect(entry.to).toEqual(pose(text.slice(sp.start, sp.end)));
+  }
+}

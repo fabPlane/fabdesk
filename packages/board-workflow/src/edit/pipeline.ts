@@ -20,7 +20,7 @@ import { fillAddDefaults, impact, impactLines, type ImpactReport } from "./impac
 import { coordinatesInPlan, parsePlan, type EditPlan } from "./plan";
 import { judge, type Judgement } from "./proof";
 import { carryExclusions, exclusionsText, readDrcExclusions, violationId, withDrcExclusions, type CarriedExclusion, type DrcViolation } from "./exclusions";
-import { verifyMoveLedgers, verifyRequestedMovePoses } from "./move-effects";
+import { verifyRequestedMovePoses } from "./move-effects";
 import { EditStop } from "./sch";
 import { applyProjectRules } from "../rules";
 import { REQUIREMENT_FILES } from "../requirements";
@@ -216,11 +216,6 @@ export async function runEdit(input0: EditRunInput): Promise<EditRunResult> {
   }
   lap("apply", t);
   const pcb = join(out, env.pcbName);
-  try { verifyMoveLedgers(await readFile(pcb, "utf8"), [applied.log.landing, applied.log.moves]); }
-  catch (e) {
-    if (!(e instanceof EditStop)) throw e;
-    return { ...common, stage: "apply", verdict: e.message, stop: false };
-  }
   // files besides the board and the sheets the candidate changed (hole's library footprint, stack's acceptance.json), with
   // the project's hash of each when the candidate was computed: adopt carries them, and refuses when the project's moved on
   const extra: Record<string, string | null> = {};
@@ -280,7 +275,7 @@ async function finish(
 ): Promise<EditRunResult> {
   void t0;
   const dir = base.candidate.dir;
-  try { verifyRequestedMovePoses(await readFile(base.candidate.pcb, "utf8"), ledger.plan, ledger.applied); }
+  try { verifyRequestedMovePoses(await readFile(base.candidate.pcb, "utf8"), ledger.plan); }
   catch (e) {
     if (!(e instanceof EditStop)) throw e;
     return { ...base, stage: "apply", verdict: e.message, stop: false };
@@ -294,7 +289,7 @@ async function finish(
     repair = { available: true, ...(r ? { note: r.note } : {}), routeAgain };
   } else if (input.runners.repair) repair = { available: true, routeAgain };
   base.phases["repair"] = Math.round((Date.now() - t) / 100) / 10;
-  try { verifyRequestedMovePoses(await readFile(base.candidate.pcb, "utf8"), ledger.plan, ledger.applied); }
+  try { verifyRequestedMovePoses(await readFile(base.candidate.pcb, "utf8"), ledger.plan); }
   catch (e) {
     if (!(e instanceof EditStop)) throw e;
     return { ...base, stage: "apply", verdict: e.message, stop: false, repair };

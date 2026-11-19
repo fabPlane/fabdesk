@@ -129,7 +129,7 @@ export function parsePlan(raw: unknown): EditPlan {
   }
   for (const m of plan.move ?? []) {
     if (!isObj(m) || typeof m.ref !== "string") throw new Error("plan.move entries need a ref");
-    if (m.to === undefined && m.near === undefined && m.legalise === undefined) throw new Error(`move ${m.ref}: give "to": [x, y, rotation] or "near"`);
+    if (m.to === undefined && m.near === undefined && m.legalise === undefined && m.anchor !== true) throw new Error(`move ${m.ref}: give "to": [x, y, rotation] or "near"`);
     // carry_auto: true means this move's own part (an agent wrote it so; spreading the boolean crashed the edit child)
     const ca = (m as { carry_auto?: unknown }).carry_auto;
     if (ca === true) m.carry_auto = [m.ref];

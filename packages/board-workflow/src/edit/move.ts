@@ -164,7 +164,7 @@ export function planMoves(
   }
   const gapOf = (r: string) => moveGap.get(r) ?? gap;
   const nearMoves = movesIn.filter((m) => m.near !== undefined && m.to === undefined);
-  const moves = movesIn.filter((m) => !nearMoves.includes(m));
+  const moves = movesIn.filter((m) => m.to !== undefined);
   for (const m of nearMoves) if (!fps.has(m.ref)) return stop(`FAIL ${m.ref}: not on the board`);
   const nearRefs = new Set(nearMoves.map((m) => m.ref));
   const nearCarry = new Map<string, string[]>();
@@ -269,7 +269,7 @@ export function planMoves(
   const allow = new Set(Object.keys(displace?.fixed_allowed ?? {}));
   const blockedFixed = [...inWay.keys()].filter((o) => fixed(o) && !allow.has(o));
   for (const o of inWay.keys()) if (allow.has(o)) led.fixed_displaced_with_reason[o] = displace!.fixed_allowed![o]!;
-  if (blockedFixed.length) return stop("STOP fixed parts in the way of the new pose(s): " + blockedFixed.map((o) => `${o} (${inWay.get(o)!.join(", ")})`).join("; "));
+  if (blockedFixed.length) return stop("STOP fixed parts in the way of the new pose(s): " + blockedFixed.map((o) => `${o} (${inWay.get(o)!.join(", ")})`).join("; ") + `; authorise re-seating with displace.fixed_allowed: { ${blockedFixed.map(o => `${o}: "owner approval reason"`).join(", ")} }, or change the destination to leave these parts in place`);
   for (let i = 0; i < moving.length; i++)
     for (const o of moving.slice(i + 1)) {
       const r = moving[i]!;
@@ -504,12 +504,23 @@ export function planMoves(
   }
   for (const carried of carryTargets) {
     const planned = newPose.get(carried.ref);
-    if (!planned || !samePose(carried.to, planned)) return stop(`STOP ${carried.ref}: carry with ${carried.with} requested [${carried.to.join(", ")}], planned [${planned?.join(", ") ?? "missing"}]; conflicting destinations`);
+    if (!planned || !samePose(carried.to, planned)) {
+      const otherCarry = carryTargets.find(c => c !== carried && c.ref === carried.ref && planned && samePose(c.to, planned));
+      const other = otherCarry ? `carry with ${otherCarry.with}` : `${carried.ref}.${movesIn.some(m => m.ref === carried.ref && m.to) ? "to" : "near"}`;
+      return stop(`STOP ${carried.ref}: carry with ${carried.with} requested [${carried.to.join(", ")}], planned [${planned?.join(", ") ?? "missing"}]; conflicting destinations: carry with ${carried.with} conflicts with ${other}; remove the explicit to for ${carried.ref} or remove ${carried.ref} from ${carried.with}.carry`);
+    }
   }
   // Explicit destinations are promises, including no-ops. Consequences cannot override them.
-  for (const m of movesIn) if (m.to) {
+  for (const [index, m] of movesIn.entries()) if (m.to) {
     const planned = newPose.get(m.ref);
-    if (!planned || !samePose(m.to, planned)) return stop(`STOP ${m.ref}: requested [${m.to.join(", ")}], planned [${planned?.join(", ") ?? "missing"}]; conflicting destinations`);
+    if (!planned || !samePose(m.to, planned)) {
+      const carry = carryTargets.find(c => c.ref === m.ref && samePose(c.to, planned ?? c.to));
+      const other = movesIn.findIndex((x, i) => i !== index && x.ref === m.ref && (x.to !== undefined || x.near !== undefined));
+      const correction = carry
+        ? `move[${index}].to for ${m.ref} conflicts with ${carry.with}.carry; remove the explicit to for ${m.ref} or remove ${m.ref} from ${carry.with}.carry`
+        : `move[${index}] conflicts with move[${other}] for ${m.ref}; remove one of these requests`;
+      return stop(`STOP ${m.ref}: requested [${m.to.join(", ")}], planned [${planned?.join(", ") ?? "missing"}]; conflicting destinations: ${correction}`);
+    }
   }
   // Preview every destination before the first copper splice. Reuse these exact blocks below.
   const previews = new Map<string, string>();
