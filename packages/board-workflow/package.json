@@ -16,6 +16,7 @@
   },
   "dependencies": {
     "@fabdesk/protocol": "workspace:*",
-    "polygon-clipping": "^0.15.7"
+    "polygon-clipping": "^0.15.7",
+    "zod": "4.6.7"
   }
 }

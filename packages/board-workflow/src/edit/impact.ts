@@ -258,15 +258,19 @@ export function impact(plan: EditPlan, env: EditEnv): ImpactReport {
     try {
       let mtext = text;
       for (const sw of plan.swap ?? []) if (sw.side && sw.footprint) mtext = swapFootprint(mtext, env.projectDir, sw.ref, sw.footprint, sw.side).text;
-      const { led } = planMoves(mtext, (r) => env.fixed.has(r), plan.move, plan.displace, pairs, true);
+      const { led } = planMoves(mtext, (r) => env.fixed.has(r), plan.move, plan.displace, pairs, true, anchors);
       rep.moves = led;
       for (const entry of moveEntries(led)) {
         if (!anchors.has(entry.ref) || samePose(entry.from, entry.to)) continue;
         const directives = (plan.move ?? []).filter(m => m.ref === entry.ref);
         const carrier = led.carried.find(m => m.ref === entry.ref)?.with;
+        const displaced = led.displaced.find(m => m.ref === entry.ref);
+        const alternative = carrier ? `remove ${entry.ref} from ${carrier}.carry`
+          : displaced ? `remove ${entry.ref} from displace.fixed_allowed or change the mover's destination (${displaced.why.join("; ")})`
+          : `leave ${entry.ref} in place by changing its placement request`;
         const decision = directives.some(m => m.anchor)
           ? `anchor: true authorises the new anchor; basis: ${JSON.stringify(directives.find(m => m.basis)?.basis ?? plan.authority ?? plan.reason ?? null)} from this plan`
-          : `add { ref: "${entry.ref}", anchor: true, basis: "owner approval reason" } to move (or use plan.authority for the basis), or ${carrier ? `remove ${entry.ref} from ${carrier}.carry` : `leave ${entry.ref} in place by changing its placement request`}`;
+          : `add { ref: "${entry.ref}", anchor: true, basis: "owner approval reason" } to move (or use plan.authority for the basis), or ${alternative}`;
         rep.review.push(`${entry.ref} is a mechanical anchor and would move from [${entry.from.join(", ")}] to [${entry.to.join(", ")}]: ${decision}`);
       }
       for (const m of led.moved) if (m.fixed && !m.anchor && !anchors.has(m.ref)) rep.review.push(`${m.ref} is a fixed part: say anchor true (its new pose becomes the anchor) or why not`);

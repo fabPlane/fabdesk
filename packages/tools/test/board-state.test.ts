@@ -98,7 +98,7 @@ describe("no-regression judging", () => {
     expect(acceptanceSatisfied(a, "strict")).toBe(false);
   });
   test("a newly failing check is a regression in both modes", async () => {
-    const a = await readAcceptanceState(await project("now", [{ at: "t0", sha256: sha("first"), summary: { A1: true, A5: true } }, { at: "t1", sha256: sha("now"), summary: { A1: false, A5: true } }]));
+    const a = await readAcceptanceState(await withBaseline(await project("now", [{ at: "t0", sha256: sha("first"), summary: { A1: true, A5: true } }, { at: "t1", sha256: sha("now"), summary: { A1: false, A5: true } }])));
     expect(a.regressions).toEqual(["A1"]);
     expect(acceptanceSatisfied(a, "no-regression")).toBe(false);
   });

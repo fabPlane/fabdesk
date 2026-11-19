@@ -71,7 +71,7 @@ const PLAN = z
         edge: z.number().optional().describe("Margin from the board outline for re-seated parts, mm."),
         rotations: z.enum(["keep", "any"]).optional(),
         near: z.record(z.string(), nums(2)).optional(),
-        fixed_allowed: z.record(z.string(), z.string()).optional().describe("Fixed parts the plan lets move, each with the reason."),
+        fixed_allowed: z.record(z.string(), z.string()).optional().describe("Permits displacement of named fixed parts, each with the reason; this does not change their mechanical anchors. For an anchored part also include move: [{ref, anchor: true, basis}] to authorise its new anchor."),
       })
       .optional()
       .describe("Parts in the way of a move are re-seated nearby (without it, parts in the way stop the edit)."),

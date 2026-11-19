@@ -521,3 +521,51 @@ for (const reverse of [false,true]) test(`two carrier correction names only real
   expect(message).toContain('remove R2 from C3.carry');
   expect(message).not.toContain('explicit to');
 });
+
+for (const anchored of [false,true]) test(`fixed displacement advice is complete, anchored=${anchored}`, async () => {
+  await withProject(async dir => {
+    const mechPath=join(dir,'.fabdesk/board/requirements/mechanical.json');
+    const mechanical=JSON.parse(await readFile(mechPath,'utf8'));
+    if (anchored) {
+      mechanical.anchors.push({reference:'R2',at:['20','14'],rotation:['0'],layer:'F.Cu',basis:'owner drawing'});
+      await writeFile(mechPath,JSON.stringify(mechanical));
+    } else {
+      const recordPath=join(dir,'.fabdesk/board/onboard.json');
+      const record=JSON.parse(await readFile(recordPath,'utf8'));
+      record.fixed=[...record.fixed,'R2'];
+      await writeFile(recordPath,JSON.stringify(record));
+    }
+    const move: import('../src/edit/move').MoveSpec[]=[{ref:'R1',to:[20,14,0]}];
+    const stopped=await runEdit({projectDir:dir,mode:'impact',plan:{id:'advice',move,displace:{radius:6}},runners:{accept}});
+    expect(stopped.verdict).toContain('displace.fixed_allowed');
+    if (anchored) {
+      expect(stopped.verdict).toContain('ref: "R2", anchor: true, basis:');
+    } else {
+      expect(stopped.verdict).not.toContain('anchor: true');
+    }
+    const allowed={radius:6,fixed_allowed:{R2:'owner permits displacement'}};
+    if (anchored) {
+      const warned=await runEdit({projectDir:dir,mode:'impact',plan:{id:'allowed',move,displace:allowed},runners:{accept}});
+      const warning=warned.impact.review.find(s=>s.startsWith('R2 is a mechanical anchor'))!;
+      expect(warning).toContain('remove R2 from displace.fixed_allowed');
+      expect(warning).not.toContain('its placement request');
+    }
+    let repairs=0;
+    const corrected=await runEdit({projectDir:dir,plan:{id:'corrected',move:[...move,...(anchored?[{ref:'R2',anchor:true,basis:'owner permits new anchor'}]:[])],displace:allowed},runners:{accept,repair:async()=>{repairs++;return null;}}});
+    expect(corrected.verdict).toMatch(/^PASS all A1-A9/);
+    expect(repairs).toBe(1);
+    expect(corrected.proof?.after?.A5_anchors).toBe(true);
+  });
+});
+test('displaced anchor alternative names the displacement permission', async () => {
+  await withProject(async dir => {
+    const path=join(dir,'.fabdesk/board/requirements/mechanical.json');
+    const mechanical=JSON.parse(await readFile(path,'utf8'));
+    mechanical.anchors.push({reference:'R2',at:['20','14'],rotation:['0'],layer:'F.Cu',basis:'owner drawing'});
+    await writeFile(path,JSON.stringify(mechanical));
+    const result=await runEdit({projectDir:dir,mode:'impact',plan:{id:'alternative',move:[{ref:'R1',to:[20,14,0]}],displace:{radius:6,fixed_allowed:{R2:'owner permits displacement'}}},runners:{accept}});
+    const warning=result.impact.review.find(s=>s.startsWith('R2 is a mechanical anchor'))!;
+    expect(warning).toContain('remove R2 from displace.fixed_allowed');
+    expect(warning).not.toContain('its placement request');
+  });
+});

@@ -127,6 +127,7 @@ export function planMoves(
   displaceIn: DisplaceSpec | undefined | null,
   pairs: ReadonlyArray<readonly string[]>,
   keepPairCopper = false,
+  anchorRefs: ReadonlySet<string> = new Set(),
 ): { text: string; led: MoveLedger } {
   let text = text0;
   const root = parseSexpr(text);
@@ -268,7 +269,13 @@ export function planMoves(
   const allow = new Set(Object.keys(displace?.fixed_allowed ?? {}));
   const blockedFixed = [...inWay.keys()].filter((o) => fixed(o) && !allow.has(o));
   for (const o of inWay.keys()) if (allow.has(o)) led.fixed_displaced_with_reason[o] = displace!.fixed_allowed![o]!;
-  if (blockedFixed.length) return stop("STOP fixed parts in the way of the new pose(s): " + blockedFixed.map((o) => `${o} (${inWay.get(o)!.join(", ")})`).join("; ") + `; authorise re-seating with displace.fixed_allowed: { ${blockedFixed.map(o => `${o}: "owner approval reason"`).join(", ")} }, or change the destination to leave these parts in place`);
+  if (blockedFixed.length) {
+    const blockedAnchors = blockedFixed.filter(o => anchorRefs.has(o));
+    const anchorAdvice = blockedAnchors.length
+      ? ` and include move: [${blockedAnchors.map(o => `{ ref: "${o}", anchor: true, basis: "owner approval reason" }`).join(", ")}] to authorise the new mechanical anchors`
+      : "";
+    return stop("STOP fixed parts in the way of the new pose(s): " + blockedFixed.map((o) => `${o} (${inWay.get(o)!.join(", ")})`).join("; ") + `; authorise re-seating with displace.fixed_allowed: { ${blockedFixed.map(o => `${o}: "owner approval reason"`).join(", ")} }${anchorAdvice}, or change the destination to leave these parts in place`);
+  }
   for (let i = 0; i < moving.length; i++)
     for (const o of moving.slice(i + 1)) {
       const r = moving[i]!;

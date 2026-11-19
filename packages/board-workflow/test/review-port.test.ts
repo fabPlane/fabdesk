@@ -8,6 +8,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
   autopilot,
+  onboard,
+  readRequirements,
   classify,
   combinePlans,
   evaluate,
@@ -307,7 +309,9 @@ describe("the owner's intent file", () => {
   test("init writes a skeleton once, with constraints from the requirements", async () => {
     const dir = await project();
     const req = join(dir, ".fabdesk", "board", "requirements");
-    await writeJsonFile(join(req, "acceptance.json"), { heights: { F_max_mm: 6.5, B_max_mm: 1e9 } });
+    await onboard(dir);
+    const acc = (await readRequirements(dir))!.acceptance;
+    await writeJsonFile(join(req, "acceptance.json"), { ...acc, heights: { F_max_mm: 6.5, B_max_mm: 1e9 } });
     await writeJsonFile(join(req, "circuit.json"), { components: [], basis: "t" });
     await writeJsonFile(join(req, "mechanical.json"), { units: "mm", anchors: [{ reference: "J1", at: ["2", "15"], rotation: ["0"], layer: "F.Cu" }], basis: "t" });
     await writeJsonFile(join(req, "heights.json"), { entries: [], basis: "t" });
