@@ -213,3 +213,13 @@ describe("writeAgentDocs", () => {
     expect(extractUserSection(`${USER_START}\nno end`)).toBeUndefined();
   });
 });
+
+test('generated board instructions allow hand routing through the edit gate', () => {
+ const texts=[BOARD_WORKFLOW_MD,renderAgentsMd({...ctx,boardWorkflow:true})];
+ for(const text of texts){
+  expect(text).not.toMatch(/never splice copper by hand|not as hand edits/i);
+  expect(text).toContain('project_write_file');
+  expect(text).toContain('copper_source');
+  expect(text).toContain('"adopt":true');
+ }
+});

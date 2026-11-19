@@ -66,6 +66,10 @@ test("leftover uses native identity AND net, excluded warnings stay excluded, ev
       (v) => v.kind === "leftover",
     ),
   ).toHaveLength(2);
+  const detail=checkEditContract(before,now,ledger,evidence).violations.find(v=>v.kind==='leftover')!.detail;
+  expect(detail).toContain('board_route {');
+  expect(detail).toContain('copper_source');
+  expect(detail).toContain('copper.remove_items: ["same"]');
 });
 test("bounded cleanup keeps evidence for the accepted board at cap", async () => {
   const text = board(...Array.from({ length: 12 }, (_, i) => item(String(i))));

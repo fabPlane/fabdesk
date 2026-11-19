@@ -89,7 +89,7 @@ and basis); `inner_neck_allowance_mm: 0` on a power class makes every inner segm
   that needs it fails naming why, and `finish`, `fill:ROUTER`, `tighten` and the power steps still run. A router step can also rewrite
   nets that were not open (KRT's `finish` did on large boards); each `try` line says which other nets a candidate changed, and a candidate
   that closed opens and changed other nets gets a `NAME~scoped` sibling with those nets' copper put back, scored like any other and preferred
-  on equal figures. For a "change only this" task, accept a candidate that changed no other net (the `~scoped` one), never splice copper by hand.
+  on equal figures. For a "change only this" task, keep other nets unchanged (the `~scoped` candidate can help). Route by hand or with any router when quicker; the edit check gates adoption. Read a board copy with `project_read_file`, edit its KiCad `(segment ...)` / `(via ...)` copper while preserving the other board objects, and save the full copy with `project_write_file {"path":"edited.kicad_pcb","content":"FULL_EDITED_BOARD_TEXT"}` outside `.fabdesk/`. Prove and adopt copper-only changes with `board_edit {"plan":{"id":"hand-route","stack":{"copper_source":"edited.kicad_pcb"},"also_change":{"nets":["NET"],"reason":"hand-route repair"}},"mode":"full","adopt":true}` (replace NET with every changed net). Findings offer fixes and measured acceptance choices; opens must be connected. For an existing candidate with planned part changes, edit its board with your file editor and prove with `board_edit {"plan":"ORIGINAL_PLAN.json","candidate":"CANDIDATE_FOLDER","mode":"proof","adopt":true}`; copper_source is a standalone plan and does not authorise part changes.
   To re-route a few nets on a large board, `opens` (finish limited to the nets open now) returns in a minute or two where `finish` can take
   ten or more; try both in one `try`. New tracks can also split another net's copper pour, so that the refill islands a pad that was connected:
   the try line says `split a pour: NET on LAYER`, and the bench retries that step once as `NAME~avoid:LAYERS` with those layers out of reach
@@ -113,7 +113,7 @@ and basis); `inner_neck_allowance_mm: 0` on a power class makes every inner segm
   The owner's DRC exclusions follow the edit: when a part the owner had excluded moves with its partner, or an identical part takes its
   place (a swap), the proof re-keys that exclusion in the candidate's project file, scores again and prints one `DRC exclusion carried` line
   each (rule, parts, old -> new); anything else that the edit makes newly fail is a real violation, and `not carried` says why. Adopt writes
-  the candidate's exclusions into the project (that key only). Never copy a candidate's board or project file by hand: adopt also carries the
+  the candidate's exclusions into the project (that key only). Use adopt to install the proven result and carry its requirements; do not overwrite the project's files with candidate files. Adopt carries the
   requirements (anchors, circuit) and works when the board was saved by a newer KiCad than the app's (it writes the file and says so).
 - **Review.** One design hash covers board, schematics, project files and requirements; any change makes the review stale. Settle each finding with
   evidence: a must-fix is fixed, or accepted by the owner (or by you with evidence when intent allows); a false-positive needs a third source

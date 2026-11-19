@@ -1,3 +1,4 @@
+import { editRoutingFixes } from "./routing-help";
 import { changeFp } from "./hole";
 import { footprintSpans } from "./text";
 import { g } from "./fmt";
@@ -367,12 +368,12 @@ function checkParsedEditContract(
       add(
         "width",
         w.net,
-        `${w.old} → ${w.new} mm; repair copper is narrower than the recorded width. Re-apply with allow_narrower: { nets, reason } to accept named nets.`,
+        `${w.old} → ${w.new} mm; repair copper is narrower than the recorded width. ${editRoutingFixes([w.net])} Accept narrowing: re-apply with allow_narrower: ${JSON.stringify({nets:[w.net],reason:"accept the measured narrower repair"})}.`,
       );
   if (evidence) {
     try {
       for (const item of newDangling(before, now, scope, evidence))
-        add("leftover", item.net, `New KiCad dangling track or via: ${item.identity}. Re-apply with copper.remove_items naming this UUID, or revise the repair to connect it`);
+        add("leftover", item.net, `New KiCad dangling track or via: ${item.identity}. ${editRoutingFixes([item.net])} Accept removal of an unused item: omit it from the edited copy, or re-apply the original plan with copper.remove_items: ${JSON.stringify([item.identity.slice(item.net.length+1)])}; dangling copper cannot be kept at adoption.`);
     } catch (e) {
       add("leftover", "evidence", String(e));
     }
@@ -524,11 +525,11 @@ export function checkEditContract(
     };
   }
 }
-export function editContractMessage(result: EditContractResult): string {
+export function editContractMessage(result: EditContractResult, workspace = "EDIT_WORKSPACE"): string {
   const suggestion = result.suggested_also_change;
   return `FAIL edit contract: ${result.violations
     .slice(0, 12)
-    .map((v) => `${v.subject || "(no net)"}: ${v.detail.replace(/\.$/, "")}`)
+    .map((v) => `${v.subject || "(no net)"}: ${v.detail.replaceAll("EDIT_WORKSPACE", workspace).replace(/\.$/, "")}`)
     .join(
       "; ",
     )}${result.violations.length > 12 ? `; ${result.violations.length - 12} more` : ""}. Nothing was written to the project.${suggestion ? ` Re-apply with also_change: ${JSON.stringify({ ...suggestion, nets: suggestion.nets.slice(0, 12) })}${suggestion.nets.length > 12 ? " (preview; full key in structured result and proof.json)" : ""}. Repair runs again and may change different copper.` : " Use the next step stated for each violation in the structured result."}`;

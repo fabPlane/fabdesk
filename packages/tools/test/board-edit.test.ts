@@ -168,6 +168,9 @@ describe("board_edit", () => {
     expect(r.text).toContain("nets cut by the edit: GND, VIN. Workspace .fabdesk/board/edits/");
     expect(r.text).toMatch(/FAIL/);
     expect(r.text).toContain("adopt refused: the proof does not pass");
+    expect(r.text).toContain('board_route {"action":"try","workspace":".fabdesk/board/edits/');
+    expect(r.text).toContain('"copper_source":"edited.kicad_pcb"');
+    expect(r.text).toContain("Open connections cannot be accepted");
     expect(adopted).toEqual([]);
     expect((r.json["proof"] as { figures: { open: number } }).figures.open).toBe(2);
   });
@@ -222,4 +225,30 @@ test('board_edit exposes structured adoption failure without claiming adoption',
  const r=await run({plan:{id:'adopt-error',move:[{ref:'C3',to:[50,30,90]}],displace:{radius:3}},adopt:true});
  expect(r.json['adopted']).toBeNull();expect(r.json['adoptError']).toMatchObject({code:'precondition',edit_contract:{pass:false}});
  expect(r.text).toContain('adopt refused');expect(await readFile(join(project.dir,'board.kicad_pcb'),'utf8')).toBe(BOARD);
+});
+
+test('routing tool descriptions permit a hand-edited board through the edit check',()=>{
+ const registry=createRegistry();
+ for(const name of ['board_edit','pcb_edit_copper']) expect(registry.get(name)!.description).not.toMatch(/not as hand edits|supersedes hand-written copper edits|never splice copper by hand/i);
+ expect(registry.get('board_edit')!.description).toContain('hand-edited board');
+});
+
+test('project file tools can draw a copper copy for full proof and adoption',async()=>{
+ const {project,run,services,adopted}=await setup();
+ const {seg}=await import('../../board-workflow/test/edit-fixture');
+ const old=seg(19.5,10,10,10,'SIG'),live=seg(31,20,19.5,10,'SIG'),before=BOARD.replace(old,live);
+ await writeFile(join(project.dir,'board.kicad_pcb'),before);
+ const drawn=seg(31,20,25,15,'SIG')+seg(25,15,19.5,10,'SIG');
+ const def=createRegistry().get('project_write_file')!;
+ const ctx=await contextFactory(services,project)({def,projectRef:undefined,signal:new AbortController().signal,progress:()=>{}} as never);
+ const write=async(content:string)=>(def.handler as (a:object,c:unknown)=>Promise<unknown>)({path:'edited.kicad_pcb',content},ctx);
+ const plan={id:'hand-good',stack:{copper_source:'edited.kicad_pcb'},also_change:{nets:['SIG'],reason:'draw the signal connection by hand'}};
+ await write(before.replace(live,drawn));
+ const good=await run({plan,mode:'full',adopt:true});
+ expect(good.text).toContain('Adopted');expect(adopted).toHaveLength(1);
+ await write(before.replace(live,drawn.replaceAll('(width 0.2)','(width 0.1)')));
+ const bad=await run({plan:{...plan,id:'hand-narrow'},mode:'full',adopt:true});
+ expect(adopted).toHaveLength(1);
+ expect(bad.text).toContain('allow_narrower');expect(bad.text).toContain('board_route');expect(bad.text).toContain('copper_source');
+ expect(await readFile(join(project.dir,'board.kicad_pcb'),'utf8')).toContain(drawn);
 });

@@ -1,3 +1,4 @@
+import { editRoutingFixes } from "./routing-help";
 import { nativeCleanup, boardDigest, type NativeDrc } from "./native-cleanup";
 import { recordEditScope, checkEditContract, editContractMessage, editWideningMessage, type EditLedger, type EditContractResult } from "./contract";
 /**
@@ -9,7 +10,7 @@ import { recordEditScope, checkEditContract, editContractMessage, editWideningMe
  */
 import { createHash } from "node:crypto";
 import { cp, mkdir, readFile, readdir, rm, writeFile } from "node:fs/promises";
-import { basename, dirname, join } from "node:path";
+import { basename, dirname, join, relative } from "node:path";
 import type { AcceptRun } from "../history";
 import { figures } from "../accept";
 import { acceptDir, type AcceptIndexEntry } from "../history";
@@ -354,9 +355,12 @@ async function finish(
       ? { before: baseline, after: finalDrc, board_sha256: boardDigest(finalText) }
       : undefined;
   const contract = checkEditContract(source, finalText, ledger, evidence);
+  const workspace = relative(env.projectDir, join(dir, ".lastmile"));
+  for (const finding of contract.violations) finding.detail = finding.detail.replaceAll("EDIT_WORKSPACE", workspace);
   const j = judge(beforeRec, run.result);
-  if (!contract.pass) { j.pass = false; j.verdict = editContractMessage(contract) + (guard && !guard.kept ? ` Restoration failed: ${guard.why ?? "score worsened"}.` : ""); j.failing.push("edit contract"); }
+  if (!contract.pass) { j.pass = false; j.verdict = editContractMessage(contract, relative(env.projectDir, join(dir, ".lastmile"))) + (guard && !guard.kept ? ` Restoration failed: ${guard.why ?? "score worsened"}.` : ""); j.failing.push("edit contract"); }
   else if (contract.widening || contract.narrowing || contract.pair_changes) j.verdict += `; ${editWideningMessage(contract)}`;
+  if (!j.pass && (j.figures.open ?? 0) > 0) j.verdict += ` ${editRoutingFixes(ledger.scope?.nets ?? [], relative(env.projectDir, join(dir, ".lastmile")))} Open connections cannot be accepted for adoption; connect them and prove again.`;
   await writeJsonFile(join(dir, "diff.json"), { ...d, churn: ch, ...(guard ? { guard } : {}) });
   const proof = { ...j, contract, board_sha256: boardDigest(finalText), ...(evidence ? {native_evidence:evidence} : {}), id: run.entry.id, record: run.recordPath, comparison: view(run.baseline ?? run.previous), before: beforeRec.summary as Record<string, boolean>, after: run.result.summary as Record<string, boolean> };
   await writeJsonFile(join(dir, "proof.json"), proof);

@@ -48,8 +48,8 @@ A1-A9 are the board's own acceptance checks: connectivity, DRC, schematic/PCB pa
 
 ### Rules
 
-- For a "change only this" task, accept a candidate that changed no other net (the \`~scoped\` one), never splice copper by hand.
-- Never copy a candidate's board or project file by hand: adopt also carries the requirements.
+- For a "change only this" task, keep other nets unchanged. Route by hand or with any router when quicker. Use \`project_read_file\` / \`project_write_file\` to save a full copper-edited board copy as \`edited.kicad_pcb\` outside \`.fabdesk/\`, preserving other board objects. Prove with \`board_edit {"plan":{"id":"hand-route","stack":{"copper_source":"edited.kicad_pcb"},"also_change":{"nets":["NET"],"reason":"hand-route repair"}},"mode":"full","adopt":true}\` (substitute every changed net for NET). The edit check gates adoption and offers fix/accept choices; opens must be connected. For a candidate with planned part changes, edit its board with a file editor, then \`board_edit {"plan":"ORIGINAL_PLAN.json","candidate":"CANDIDATE_FOLDER","mode":"proof","adopt":true}\`. Full workflow below explains both paths.
+- Use adopt to install the proven result and carry its requirements; do not overwrite the project files with candidate files.
 - Starting an independent reviewer on the expert pack costs an agent run: ask first.
 - Ask the owner only for what intent does not decide, recommended option first.
 - Hard limits come only from the owner's intent and project policy: hard constraints, interconnect contracts, no powered work, purchases or supplier messages.

@@ -658,3 +658,22 @@ test('also_change can name a net created by copper_source but refuses a source t
  const r=await runEdit({projectDir:dir,plan,mode:'apply',runners:runners()});expect(r.verdict).toStartWith('PASS apply');expect(r.applied?.stack?.source_nets).toEqual(['SOURCE_ONLY']);
  const typo=await runEdit({projectDir:dir,plan:{...plan,id:'source-typo',also_change:{...plan.also_change,nets:['SOURCE_ONLY','typo']}},mode:'apply',runners:runners()});expect(typo.verdict).toContain('unknown nets typo');
 });
+
+test('hand-drawn copper_source is proven at its original width and offers fix plus accept choices if narrowed',async()=>{
+ const dir=await project();
+ const old=seg(19.5,10,10,10,'SIG'),live=seg(31,20,19.5,10,'SIG');
+ const before=BOARD.replace(old,live);
+ await writeFile(join(dir,'board.kicad_pcb'),before);
+ const plan={id:'hand-route',stack:{copper_source:'edited.kicad_pcb'},also_change:{nets:['SIG'],reason:'rebuild the signal connection by hand'}};
+ const drawn=seg(31,20,25,15,'SIG')+seg(25,15,19.5,10,'SIG');
+ await writeFile(join(dir,'edited.kicad_pcb'),before.replace(live,drawn));
+ const good=await runEdit({projectDir:dir,plan,mode:'full',runners:runners()});
+ expect(good.proof?.pass).toBe(true);
+ await writeFile(join(dir,'edited.kicad_pcb'),before.replace(live,drawn.replaceAll('(width 0.2)','(width 0.1)')));
+ const bad=await runEdit({projectDir:dir,plan:{...plan,id:'hand-narrow'},mode:'full',runners:runners()});
+ expect(bad.proof?.pass).toBe(false);
+ expect(bad.verdict).toContain('allow_narrower');
+ expect(bad.verdict).toContain('board_route');
+ expect(bad.verdict).toContain('copper_source');
+ expect(await readFile(join(dir,'board.kicad_pcb'),'utf8')).toBe(before);
+});
