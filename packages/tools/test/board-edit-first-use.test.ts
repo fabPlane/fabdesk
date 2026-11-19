@@ -89,7 +89,7 @@ describe("board_edit on a board that has not been onboarded", () => {
     expect(r.text).toContain("baseline");
     expect(r.text).not.toContain("Nothing was written");
     expect(r.text).toContain("The plan wrote nothing");
-    expect(r.json["onboarding"]).toMatchObject({ counts: expect.any(Object), review: expect.any(Array) });
+    expect((await fullResult(r,project)).onboarding).toMatchObject({ counts: expect.any(Object), review: expect.any(Array) });
 
     expect(await readRequirements(project.dir)).not.toBeNull();
     expect(drcRuns).toEqual([join(project.dir, "board.kicad_pcb")]);
@@ -123,12 +123,12 @@ describe("board_edit on a board that has not been onboarded", () => {
   });
 
   test("the second edit does not onboard or measure again", async () => {
-    const { run, drcRuns, history } = await setup();
+    const { project, run, drcRuns, history } = await setup();
     await run({ mode: "impact", plan: { id: "rm", remove: ["C3"] } });
     const again = await run({ mode: "impact", plan: { id: "rm", remove: ["C3"] } });
     expect(again.text).not.toContain("Onboarded");
     expect(again.text).toContain("Nothing was written");
-    expect(again.json["onboarding"]).toBeUndefined();
+    expect((await fullResult(again,project)).onboarding).toBeUndefined();
     expect(drcRuns).toHaveLength(1);
     expect(await history()).toHaveLength(1);
   });
@@ -205,7 +205,7 @@ describe("board_edit on a board that has not been onboarded", () => {
     faults.drc = 1;
     await run({ mode: "impact", plan: { id: "rm", remove: ["C3"] } }).catch(() => null);
     const applied = await run({ mode: "apply", plan: { id: "rm", remove: ["C3"] } });
-    const candidate = (applied.json["candidate"] as { dir: string }).dir;
+    const candidate = join(project.dir,(applied.json["candidate"] as { dir: string }).dir);
     await rm(join(project.dir, ".fabdesk/board/accept"), { recursive: true, force: true });
     drcRuns.length = 0;
     await run({ mode: "proof", plan: { id: "rm", remove: ["C3"] }, candidate });
@@ -304,3 +304,7 @@ describe("board_edit on a board that has not been onboarded", () => {
     await expect(stat(join(project.dir, ".fabdesk/board/accept/index.json"))).rejects.toThrow();
   });
 });
+
+async function fullResult(r: {json:Record<string,unknown>}, project: {dir:string}): Promise<any> {
+ return JSON.parse(await readFile(join(project.dir,(r.json.files as {result:string}).result),"utf8"));
+}

@@ -51,7 +51,11 @@ test("edit width finding participates in try, status, and step acceptance", asyn
       },
     });
     expect(line).toContain("keep 1");
-    expect(bench.statusLines().join("\n")).toContain("Accept narrowing");
+    const status = bench.statusLines().join("\n");
+    expect(status).toContain('"allow_narrower":{"nets":["SUPPLY"]');
+    expect(status).toContain("0.5 → 0.2 mm");
+    expect(status.match(/Next steps/g)).toHaveLength(1);
+    expect(status).toContain("keep.json");
     const r = await bench.try(["a7"], { budget: 10 });
     expect(r.accepted).toBe("a7");
     expect(r.lines.join("\n")).toContain("keep 0");

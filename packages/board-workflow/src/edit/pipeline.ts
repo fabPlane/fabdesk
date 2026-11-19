@@ -1,6 +1,5 @@
 import { editLedgerFile, readEditLedger } from "./ledger";
 import { updateCandidateAllowances } from "./allowances";
-import { editRoutingFixes } from "./routing-help";
 import { openConnections, nativeCleanup, boardDigest, type NativeDrc } from "./native-cleanup";
 import { recordEditScope, editReply, checkEditContract, editContractMessage, editWideningMessage, type EditLedger, type EditContractResult } from "./contract";
 /**
@@ -361,14 +360,20 @@ async function finish(
   const workspace = relative(env.projectDir, join(dir, ".lastmile"));
   for (const finding of contract.violations) finding.detail = editReply(finding.detail, relative(env.projectDir, dir), ledger.plan.id, workspace);
   const j = judge(beforeRec, run.result);
-  if (!contract.pass) { j.pass = false; j.verdict = editContractMessage(contract, relative(env.projectDir, join(dir, ".lastmile"))) + (guard && !guard.kept ? ` Restoration failed: ${guard.why ?? "score worsened"}.` : ""); j.failing.push("edit contract"); }
-  else if (contract.widening || contract.narrowing || contract.pair_changes) j.verdict += `; ${editWideningMessage(contract)}`;
-  if (!j.pass && (j.figures.open ?? 0) > 0) j.verdict += ` ${editRoutingFixes(ledger.scope?.nets ?? [], relative(env.projectDir, join(dir, ".lastmile")))} Open connections cannot be accepted for adoption; connect them and prove again.`;
+  const acceptanceVerdict = j.verdict;
+  if (!contract.pass) { j.pass = false; j.failing.push("edit contract"); }
+  const opens = finalDrc ? openConnections(finalText, finalDrc) : [];
+  j.verdict = `${contract.pass ? acceptanceVerdict : `FAIL edit contract; acceptance: ${acceptanceVerdict}`}\n` + editContractMessage(contract, workspace, {
+    candidate: relative(env.projectDir, dir), planId: ledger.plan.id,
+    record: relative(env.projectDir, join(dir, "proof.json")), opens,
+    ...(!j.pass && (j.figures.open ?? 0) > 0 ? {repairNets: ledger.scope?.nets ?? []} : {}),
+  }) + (guard && !guard.kept ? `\nRestoration failed: ${guard.why ?? "score worsened"}.` : "");
+  if (contract.widening || contract.narrowing || contract.pair_changes) j.verdict += `\nAccepted allowances recorded in proof.json.`;
   j.verdict = editReply(j.verdict, relative(env.projectDir, dir), ledger.plan.id);
   await writeJsonFile(join(dir, "diff.json"), { ...d, churn: ch, ...(guard ? { guard } : {}) });
-  const proof = { ...j, contract, board_sha256: boardDigest(finalText), ...(evidence ? {native_evidence:evidence} : {}), id: run.entry.id, record: run.recordPath, comparison: view(run.baseline ?? run.previous), before: beforeRec.summary as Record<string, boolean>, after: run.result.summary as Record<string, boolean> };
+  const proof = { ...j, contract, opens, ...(guard ? {guard} : {}), ...(exclusions ? {exclusions} : {}), detail_files: { edit: "edit.json", diff: "diff.json" }, board_sha256: boardDigest(finalText), ...(evidence ? {native_evidence:evidence} : {}), id: run.entry.id, record: run.recordPath, comparison: view(run.baseline ?? run.previous), before: beforeRec.summary as Record<string, boolean>, after: run.result.summary as Record<string, boolean> };
   await writeJsonFile(join(dir, "proof.json"), proof);
-  return { ...base, opens: finalDrc ? openConnections(finalText, finalDrc) : [], stage: "proof", verdict: j.verdict, stop: false, repair, proof, diff: d, churn: ch, ...(guard ? { guard } : {}), ...(exclusions ? { exclusions } : {}) };
+  return { ...base, opens, stage: "proof", verdict: j.verdict, stop: false, repair, proof, diff: d, churn: ch, ...(guard ? { guard } : {}), ...(exclusions ? { exclusions } : {}) };
 }
 
 /**

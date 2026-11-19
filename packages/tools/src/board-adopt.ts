@@ -270,10 +270,14 @@ export async function adoptCandidate(ctx: ToolContext, input: { candidate: strin
     if (!result.pass) {
       const proof = join(candidateRoot,"proof.json");
       const previous = await readFile(proof,"utf8").then((raw) =>JSON.parse(raw)).catch(()=>null);
-      await writeJson(proof,{...(previous && typeof previous === "object" && !Array.isArray(previous) ? previous : {}),pass:false,stage:"adoption",verdict:edit.editContractMessage(result),contract:result,
+      const message = edit.editContractMessage(result, relative(project.dir, join(dirname(candidate), ".lastmile")), {
+        candidate: relative(project.dir, dirname(candidate)), planId: contractInput.ledger.plan.id,
+        record: relative(project.dir, proof), opens: edit.openConnections(text, evidence.after),
+      });
+      await writeJson(proof,{...(previous && typeof previous === "object" && !Array.isArray(previous) ? previous : {}),pass:false,stage:"adoption",verdict:message,contract:result,
       });
       throw new ToolError(
-        `${edit.editContractMessage(result)} Full result: ${relative(project.dir, proof)}.`, "precondition", {edit_contract:result,proof:relative(project.dir,proof)},
+        message, "precondition", {edit_contract:result,proof:relative(project.dir,proof)},
       );
     }
     return result;

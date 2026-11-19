@@ -1,3 +1,4 @@
+import { compactEditContract, type EditReplyContext } from "./reply";
 import { editRoutingFixes } from "./routing-help";
 import { changeFp } from "./hole";
 import { footprintSpans } from "./text";
@@ -53,6 +54,9 @@ export interface EditViolation {
   kind: string;
   subject: string;
   detail: string;
+  /** Presentation only; complete guidance remains in detail. */
+  summary?: string;
+  next?: { narrower?: boolean; pair?: [string, string]; tune?: string; deleteId?: string };
 }
 export interface EditContractResult {
   pass: boolean;
@@ -143,8 +147,8 @@ function checkParsedEditContract(
   evidence?: NativeEvidence,
 ): EditContractResult {
   const violations: EditViolation[] = [],
-    add = (kind: string, subject: string, detail: string) =>
-      violations.push({ kind, subject, detail:
+    add = (kind: string, subject: string, detail: string, presentation: Pick<EditViolation, "summary" | "next"> = {}) =>
+      violations.push({ kind, subject, ...presentation, detail:
           detail +
           ({
             zone: " Restore this zone definition, then re-apply.",
@@ -372,11 +376,12 @@ function checkParsedEditContract(
         "width",
         w.net,
         `${w.old} → ${w.new} mm; repair copper is narrower than the recorded width. ${editRoutingFixes([w.net])} Accept narrowing: ${allowanceProofCall(plan, "allow_narrower", {nets:[w.net],reason:"accept the measured narrower repair"})}.`,
+        { summary: `${w.old} → ${w.new} mm; below recorded width`, next: { narrower: true } },
       );
   if (evidence) {
     try {
       for (const item of newDangling(before, now, scope, evidence))
-        add("leftover", item.net, `New KiCad dangling track or via: ${item.identity}. ${editRoutingFixes([item.net])} Accept removal of an unused item: omit it from the edited copy, or re-apply the original plan with copper.remove_items: ${JSON.stringify([item.identity.slice(item.net.length+1)])}; dangling copper cannot be kept at adoption.`);
+        add("leftover", item.net, `New KiCad dangling track or via: ${item.identity}. ${editRoutingFixes([item.net])} Accept removal of an unused item: omit it from the edited copy, or re-apply the original plan with copper.remove_items: ${JSON.stringify([item.identity.slice(item.net.length+1)])}; dangling copper cannot be kept at adoption.`, { summary: `New KiCad dangling track or via: ${item.identity}`, next: { deleteId: item.identity.slice(item.net.length + 1) } });
     } catch (e) {
       add("leftover", "evidence", String(e));
     }
@@ -440,7 +445,7 @@ function checkParsedEditContract(
       const accept = `Accept: ${allowanceProofCall(plan, "allow_pair_change", { pairs: [[pair.p, pair.n]], reason: "accept measured pair tradeoff" })}`;
       const choice = noTune ? `${accept}. No tune: ${noTune}`
         : `Tune: board_route ${JSON.stringify({ action: "try", workspace: "EDIT_WORKSPACE", actions: [`tighten:${rx}`] })}; or ${accept}`;
-      add("pair", `${pair.p} / ${pair.n}`, `${assessment}. ${choice}.`);
+      add("pair", `${pair.p} / ${pair.n}`, `${assessment}. ${choice}.`, { summary: assessment + (noTune ? `; no tune: ${noTune}` : ""), next: { pair: [pair.p, pair.n], ...(!noTune ? { tune: `tighten:${rx}` } : {}) } });
     }
   }
   const named = plan.also_change;
@@ -535,14 +540,8 @@ export function checkEditContract(
     };
   }
 }
-export function editContractMessage(result: EditContractResult, workspace = "EDIT_WORKSPACE"): string {
-  const suggestion = result.suggested_also_change;
-  return `FAIL edit contract: ${result.violations
-    .slice(0, 12)
-    .map((v) => `${v.subject || "(no net)"}: ${v.detail.replaceAll("EDIT_WORKSPACE", workspace).replace(/\.$/, "")}`)
-    .join(
-      "; ",
-    )}${result.violations.length > 12 ? `; ${result.violations.length - 12} more` : ""}. Nothing was written to the project.${suggestion ? ` Accept on this candidate: board_edit {"mode":"proof","candidate":"CANDIDATE_FOLDER","plan":{"id":"ORIGINAL_PLAN_ID","also_change":${JSON.stringify({ ...suggestion, nets: suggestion.nets.slice(0, 12) })}}${suggestion.nets.length > 12 ? " (preview; full key in structured result and proof.json)" : ""}. Keeps the current drawing and proves it again.` : " Use the next step stated for each violation in the structured result."}`;
+export function editContractMessage(result: EditContractResult, workspace = "EDIT_WORKSPACE", context: EditReplyContext = {}): string {
+  return compactEditContract(result, workspace, context);
 }
 export function editWideningMessage(result: EditContractResult): string {
   return [

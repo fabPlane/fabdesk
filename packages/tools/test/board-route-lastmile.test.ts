@@ -242,6 +242,14 @@ test("endpoints are edit-only and try text caps each candidate's open lines",asy
  const ordinary=await call({action:"status"}); expect(ordinary.text).not.toContain("Open USB_DP:"); expect(ordinary.json).not.toHaveProperty("opens");
  await writeFile(join(project.dir,".fabdesk/board/lastmile/edit.json"),"{}");
  const status=await call({action:"status"}); expect(status.text).toContain("Open USB_DP:");
+ expect(status.text.match(/Open USB_DP:/g)).toHaveLength(8);
+ expect((status.json as any).open_connections[0].opens).toHaveLength(8);
+ expect((status.json as any).files.result).toBeDefined();
+ const evidence=JSON.parse(await readFile(join(project.dir,(status.json as any).files.result),"utf8"));
+ expect(evidence.open_connections[0].opens).toHaveLength(25);
+ expect(evidence.figures).toBeDefined();
+ expect(status.text).toContain("17 more open connections");
+ expect(status.text).toContain("drc-run.json");
  const tried=await call({action:"try",actions:["tighten"],noAccept:true});
  const endpoints=(tried.json as any).open_connections;
  expect(endpoints).toBeDefined();

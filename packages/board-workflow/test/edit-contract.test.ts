@@ -224,7 +224,7 @@ test("scope includes all pad nets of moved and rebuilt parts even without cut tr
   }
 });
 
-test("suggestion is complete, capped, and offered only when sufficient", async () => {
+test("suggestion lists all findings and offers one complete call only when sufficient", async () => {
   const { editContractMessage } = await import("../src/edit/contract");
   const r = checkEditContract(
     board(Array.from({ length: 40 }, (_, i) => seg.replace('"N"', `"N${i}"`)).join("")),
@@ -234,12 +234,12 @@ test("suggestion is complete, capped, and offered only when sufficient", async (
   expect(r.suggested_also_change?.nets).toContain("already");
   expect(r.suggested_also_change?.nets).toHaveLength(41);
   const message = editContractMessage(r);
-  expect(message.length).toBeLessThan(1600);
-  expect(message).toContain("28 more");
-  expect(message.match(/removed, 0 added/g)).toHaveLength(12);
+  expect(message.length).toBeLessThan(4000);
+  expect(message.match(/Next steps/g)).toHaveLength(1);
+  expect(message.match(/removed, 0 added/g)).toHaveLength(40);
   const preview = /"also_change":(\{.*?\})/.exec(message)?.[1];
-  expect(JSON.parse(preview!).nets).toHaveLength(12);
-  expect(editContractMessage(r)).toContain("Keeps the current drawing");
+  expect(JSON.parse(preview!).nets).toHaveLength(41);
+  expect(editContractMessage(r)).toContain("keeps the current drawing");
   expect(
     checkEditContract(board(fp + seg), board(""), ledger()).suggested_also_change,
   ).toBeUndefined();

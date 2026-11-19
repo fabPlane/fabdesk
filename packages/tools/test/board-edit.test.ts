@@ -95,6 +95,8 @@ describe("board_edit", () => {
     const r = await run({ mode: "impact", plan: { id: "rm", remove: ["C3"] } });
     expect(r.text).toContain("PASS impact");
     expect(r.text).toContain("part  C3 '100n'");
+    expect(r.text.match(/Next steps/g)).toHaveLength(1);
+    expect(r.json.next_calls).toEqual([{tool:"board_edit",arguments:{mode:"full",plan:expect.stringContaining(".plan.json")}}]);
     expect(r.json["stage"]).toBe("impact");
     expect(drcRuns).toEqual([]);
     const stop = await run({ mode: "impact", plan: JSON.stringify({ id: "rm", remove: ["R2"] }) });
@@ -147,7 +149,7 @@ describe("board_edit", () => {
     const g = new ConstrainedGovernor(async () => ({ memTotalGiB: 4, memAvailableGiB: 4, swapUsedGiB: 0, load1: 0, cpus: 4, disk: [] }));
     setGovernor(g);
     try {
-      const { run, adopted } = await setup(async (dir) => {
+      const { project, run, adopted } = await setup(async (dir) => {
         const f = join(dir, "board.kicad_pcb");
         await writeFile(f, (await readFile(f, "utf8")).replace(/\)\s*$/, `${ROUTED_MARKER}\n)`));
       });
@@ -161,7 +163,7 @@ describe("board_edit", () => {
   });
 
   test("a candidate that opened connections is returned with them, and adopt is refused", async () => {
-    const { run, adopted } = await setup();
+    const { project, run, adopted } = await setup();
     const r = await run({ plan: { id: "mv", move: [{ ref: "C3", to: [50, 30, 90] }], displace: { radius: 3 } }, adopt: true });
     // the last-mile bench ran its chain on the candidate (finish, then the KRT steps, which need KRT); nothing closed, so the board stays as edited
     expect(r.text).toContain("Repair (route stage): last mile left the board as edited (open 2); steps: finish: nothing kept (no gain);");
@@ -169,14 +171,15 @@ describe("board_edit", () => {
     expect(r.text).toMatch(/FAIL/);
     expect(r.text).toContain("adopt refused: the proof does not pass");
     expect(r.text).toContain('board_route {"action":"try","workspace":".fabdesk/board/edits/');
-    expect(r.text).toContain('"copper_source":"edited.kicad_pcb"');
+    expect(r.text).toContain("plan.stack.copper_source");
+    expect(r.text.match(/Next steps/g)).toHaveLength(1);
     expect(r.text).toContain("Open connections cannot be accepted");
     expect(adopted).toEqual([]);
-    expect((r.json["proof"] as { figures: { open: number } }).figures.open).toBe(2);
+    expect(((await fullResult(r,project)).proof as { figures: { open: number } }).figures.open).toBe(2);
   });
 
   test("nets the edit cut are reconnected by the last-mile finish step before the proof", async () => {
-    const { run, adopted } = await setup(async (dir) => {
+    const { project, run, adopted } = await setup(async (dir) => {
       // Mark reconnection independently of footprint placement; the fake DRC recognizes this marker.
       const f = join(dir, "board.kicad_pcb");
       await writeFile(f, (await readFile(f, "utf8")).replace(/\)\s*$/, `${ROUTED_MARKER}\n)`));
@@ -184,7 +187,7 @@ describe("board_edit", () => {
     const r = await run({ plan: { id: "mv", move: [{ ref: "C3", to: [50, 30, 90] }], displace: { radius: 3 } }, adopt: true });
     expect(r.text).toContain("Repair (route stage): last mile: open 2 -> 0");
     expect(r.text).toContain("steps: finish: kept, open 0;");
-    expect((r.json["proof"] as { figures: { open: number } }).figures.open).toBe(0);
+    expect(((await fullResult(r,project)).proof as { figures: { open: number } }).figures.open).toBe(0);
     expect(r.text).not.toContain("adopt refused: the proof does not pass");
     expect(adopted).toHaveLength(1);
   });
@@ -209,7 +212,7 @@ describe("board_edit", () => {
     expect(r.text).not.toContain("no repair run");
     expect(r.text).not.toContain("Not proven yet");
     expect(adopted).toEqual([]);
-    const candidate = r.json["candidate"] as { origin: string };
+    const candidate = (await fullResult(r,project)).candidate as { origin:string };
     expect(await Bun.file(candidate.origin).exists()).toBe(true);
     expect(await readFile(join(project.dir, "board.kicad_pcb"), "utf8")).toBe(source);
     expect(await readFile(join(project.dir, "board.kicad_sch"), "utf8")).toBe(sheet);
@@ -223,7 +226,7 @@ test('board_edit exposes structured adoption failure without claiming adoption',
  const adopt=services.boardAdopt!.adopt;
  services.boardAdopt!.adopt=async input=>{const result=await adopt(input);const text=await readFile(input.target,'utf8');await writeFile(input.target,text.replace(/\)\s*$/, '(gr_line (start 1 1) (end 2 2) (layer "Edge.Cuts"))\n)'));return result;};
  const r=await run({plan:{id:'adopt-error',move:[{ref:'C3',to:[50,30,90]}],displace:{radius:3}},adopt:true});
- expect(r.json['adopted']).toBeNull();expect(r.json['adoptError']).toMatchObject({code:'precondition',edit_contract:{pass:false}});
+ expect(r.json['adopted']).toBe(false);expect((await fullResult(r,project)).adoptError).toMatchObject({code:'precondition',edit_contract:{pass:false}});
  expect(r.text).toContain('adopt refused');expect(await readFile(join(project.dir,'board.kicad_pcb'),'utf8')).toBe(BOARD);
 });
 
@@ -249,7 +252,7 @@ test('project file tools can draw a copper copy for full proof and adoption',asy
  await write(before.replace(live,drawn.replaceAll('(width 0.2)','(width 0.1)')));
  const bad=await run({plan:{...plan,id:'hand-narrow'},mode:'full',adopt:true});
  expect(adopted).toHaveLength(1);
- expect(bad.text).toContain('allow_narrower');expect(bad.text).toContain('board_route');expect(bad.text).toContain('copper_source');
+ expect(bad.text).toContain('allow_narrower');expect(bad.text).toContain('board_route');expect(bad.text).toContain('draw');
  expect(await readFile(join(project.dir,'board.kicad_pcb'),'utf8')).toContain(drawn);
 });
 
@@ -257,17 +260,17 @@ test("proof accepts narrow draw in the same candidate and returns undo UUIDs",as
  const {project,run}=await setup();
  const plan={id:"allow-draw",copper:{remove_items:["sg-19.5-10-10-10-SIG"]}};
  const applied=await run({plan,mode:"apply"});
- const candidate=(applied.json.candidate as any).dir;
+ const candidate=join(project.dir,(applied.json.candidate as any).dir);
  const result=await run({plan,mode:"proof",candidate,draw:{tracks:[{net:"SIG",layer:"F.Cu",points:[[19.5,10],[10,10]],width:0.1}]}});
- expect((result.json.proof as any).contract.violations.some((v:any)=>v.kind==="width")).toBe(true);
+ expect(((await fullResult(result,project)).proof as any).contract.violations.some((v:any)=>v.kind==="width")).toBe(true);
  const saved=await readFile(join(candidate,"board.kicad_pcb"),"utf8");
- expect((result.json.drawn as any[])).toHaveLength(1);
- expect(saved).toContain((result.json.drawn as any[])[0].uuid);
+ expect(((await fullResult(result,project)).drawn as any[])).toHaveLength(1);
+ expect(saved).toContain(((await fullResult(result,project)).drawn as any[])[0].uuid);
  const accepted=await run({plan:{...plan,allow_narrower:{nets:["SIG"],reason:"reviewed short signal"}},mode:"proof",candidate});
- expect((accepted.json.proof as any).contract.violations.some((v:any)=>v.kind==="width")).toBe(false);
+ expect(((await fullResult(accepted,project)).proof as any).contract.violations.some((v:any)=>v.kind==="width")).toBe(false);
  expect(await readFile(join(candidate,"board.kicad_pcb"),"utf8")).toBe(saved);
  expect(JSON.parse(await readFile(join(candidate,"edit.json"),"utf8")).allowance_history[0].reason).toBe("reviewed short signal");
- await expect(run({plan:{...plan,remove:["C3"]},mode:"proof",candidate,draw:{deleteIds:[(result.json.drawn as any[])[0].uuid]}})).rejects.toThrow("re-apply");
+ await expect(run({plan:{...plan,remove:["C3"]},mode:"proof",candidate,draw:{deleteIds:[((await fullResult(result,project)).drawn as any[])[0].uuid]}})).rejects.toThrow("re-apply");
  expect(await readFile(join(candidate,"board.kicad_pcb"),"utf8")).toBe(saved);
 });
 
@@ -282,24 +285,24 @@ test("connect reserves router resources and releases them when KRT is missing",a
  const g=new RecordingGovernor(async()=>({memTotalGiB:128,memAvailableGiB:128,swapUsedGiB:0,load1:0,cpus:16,disk:[]}));
  setGovernor(g);
  try {
- const {run}=await setup();
+ const {project,run}=await setup();
  const plan={id:"governed",copper:{remove_items:["sg-19.5-10-10-10-SIG"]}};
  const applied=await run({plan,mode:"apply"});
- await run({plan,mode:"proof",candidate:(applied.json.candidate as any).dir,connect:{net:"SIG"}});
+ await run({plan,mode:"proof",candidate:join(project.dir,(applied.json.candidate as any).dir),connect:{net:"SIG"}});
  expect(admissions).toContain("board_edit connect:router");
  expect(g.running.size).toBe(0);
  } finally {setGovernor(null);}
 });
 
 test("also_change in proof preserves the newly authorized net's original width check",async()=>{
- const {run}=await setup(); const plan={id:"extra-net",copper:{remove_items:["sg-19.5-10-10-10-SIG"]}};
- const applied=await run({plan,mode:"apply"}),candidate=(applied.json.candidate as any).dir;
+ const {project,run}=await setup(); const plan={id:"extra-net",copper:{remove_items:["sg-19.5-10-10-10-SIG"]}};
+ const applied=await run({plan,mode:"apply"}),candidate=join(project.dir,(applied.json.candidate as any).dir);
  const result=await run({plan:{id:plan.id,also_change:{nets:["SIG2"],reason:"new escape"}},mode:"proof",candidate,draw:{deleteIds:["sg-20.5-10-19.5-14-SIG2"],tracks:[{net:"SIG2",layer:"F.Cu",points:[[20.5,10],[19.5,14]],width:0.1}]}});
- expect((result.json.proof as any).contract.violations.some((v:any)=>v.kind==="width"&&v.subject==="SIG2")).toBe(true);
+ expect(((await fullResult(result,project)).proof as any).contract.violations.some((v:any)=>v.kind==="width"&&v.subject==="SIG2")).toBe(true);
 });
 
 test("a narrow repair reaches proof with a runnable allow_narrower choice",async()=>{
- const {run,adopted,services}=await setup(async dir=>{
+ const {project,run,adopted,services}=await setup(async dir=>{
   const file=join(dir,"board.kicad_pcb");
   const text=await readFile(file,"utf8");
   const repair='(segment (start 49.5 30) (end 53 30) (width .1) (layer "F.Cu") (net "VIN") (uuid "narrow-repair"))';
@@ -317,5 +320,24 @@ test("a narrow repair reaches proof with a runnable allow_narrower choice",async
  const result=await run({plan:{id:"narrow-repair",move:[{ref:"C3",to:[50,30,90]}]},adopt:true});
  expect(result.json["stage"]).toBe("proof");expect(result.text).toContain("allow_narrower");
  expect(result.text).toContain('"id":"narrow-repair"');expect(result.text).not.toContain("CANDIDATE_FOLDER");
- expect((result.json["proof"] as {figures:{open:number}}).figures.open).toBe(0);expect(adopted).toHaveLength(0);
+ expect(((await fullResult(result,project)).proof as {figures:{open:number}}).figures.open).toBe(0);expect(adopted).toHaveLength(0);
 });
+
+test("all edit modes return summaries and save complete evidence", async () => {
+ const {project,run}=await setup();
+ for(const mode of ["impact","apply","full","proof"]) {
+  const r=await run({mode,plan:{id:"compact-boundary",remove:["C3"]}});
+  expect(r.json).not.toHaveProperty("impact");
+  expect(r.json).not.toHaveProperty("applied");
+  expect(r.json).not.toHaveProperty("proof");
+  const file=(r.json.files as {result:string}).result;
+  const full=JSON.parse(await readFile(join(project.dir,file),"utf8"));
+  expect(full.impact).toBeDefined();
+  expect(full.stage).toBe(r.json.stage);
+  expect(r.text.length+JSON.stringify(r.json).length).toBeLessThan(6000);
+ }
+});
+
+async function fullResult(r: {json:Record<string,unknown>}, project: {dir:string}): Promise<any> {
+ return JSON.parse(await readFile(join(project.dir,(r.json.files as {result:string}).result),"utf8"));
+}

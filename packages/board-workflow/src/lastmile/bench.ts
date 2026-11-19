@@ -523,8 +523,9 @@ export class Bench {
       this.say(`now   step ${this.st.pointer}: ${figureLine(best.figures!)}   (${Math.round((Date.now() - t0) / 1000)}s)`, lines);
     } else this.say(`now   unchanged (step ${this.st.pointer})   (${Math.round((Date.now() - t0) / 1000)}s)`, lines);
     await this.save();
-    if (this.figures.keep?.violations.length) this.say(editReply(editContractMessage(this.figures.keep, this.ws), this.dir, this.figures.keepContext?.planId ?? "", this.ws), lines);
-    for (const r of recs) if (r.dir && r.figures?.keep?.violations.length && r.dir !== this.dir) this.say(editReply(editContractMessage(r.figures.keep, this.ws), r.dir, r.figures.keepContext?.planId ?? "", this.ws), lines);
+    if (this.figures.keep?.violations.length) this.say(editReply(editContractMessage(this.figures.keep, this.ws, { candidate: this.dir, planId: this.figures.keepContext?.planId ?? "", record: join(this.dir, ".lastmile", "keep.json") }), this.dir, this.figures.keepContext?.planId ?? "", this.ws), lines);
+    let adviceShown = !!this.figures.keep?.violations.length;
+    for (const r of recs) if (r.dir && r.figures?.keep?.violations.length && r.dir !== this.dir) { this.say(editReply(editContractMessage(r.figures.keep, this.ws, { candidate: r.dir, planId: r.figures.keepContext?.planId ?? "", includeNextSteps: !adviceShown, record: join(r.dir!, ".lastmile", "keep.json") }), r.dir, r.figures.keepContext?.planId ?? "", this.ws), lines); adviceShown = true; }
     return { lines, from: f0, candidates: recs, accepted: best && !o.noAccept ? best.name : null, pointer: this.st.pointer, figures: this.figures };
   }
 
@@ -611,7 +612,7 @@ export class Bench {
     this.st.pointer++;
     await this.save();
     this.say(`now   step ${this.st.pointer}: ${figureLine(f1)}`, lines);
-    if (f1.keep?.violations.length) this.say(editReply(editContractMessage(f1.keep, this.ws), this.dir, f1.keepContext?.planId ?? "", this.ws), lines);
+    if (f1.keep?.violations.length) this.say(editReply(editContractMessage(f1.keep, this.ws, { candidate: this.dir, planId: f1.keepContext?.planId ?? "", record: join(this.dir, ".lastmile", "keep.json") }), this.dir, f1.keepContext?.planId ?? "", this.ws), lines);
     return { ok: true, lines };
   }
 
@@ -673,7 +674,7 @@ export class Bench {
     const st = this.st;
     return [
       `${basename(this.ws)}  step ${st.pointer} of ${st.history.length - 1}  tries ${st.tries}  board ${this.dir}`,
-      ...(this.figures.keep?.violations.length ? [editReply(editContractMessage(this.figures.keep, this.ws), this.dir, this.figures.keepContext?.planId ?? "", this.ws)] : []),
+      ...(this.figures.keep?.violations.length ? [editReply(editContractMessage(this.figures.keep, this.ws, { candidate: this.dir, planId: this.figures.keepContext?.planId ?? "", record: join(this.dir, ".lastmile", "keep.json") }), this.dir, this.figures.keepContext?.planId ?? "", this.ws)] : []),
       ...st.history.map((h, i) => `  ${i === st.pointer ? ">" : " "} ${String(i).padStart(2)} ${h.action.padEnd(26)} ${h.wall_s.toFixed(0).padStart(5)}s  ${figureLine(h.figures)}`),
     ];
   }
