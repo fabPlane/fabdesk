@@ -19,6 +19,7 @@ import type { EditPlan } from "./plan";
 import { splitPin } from "./plan";
 import { SheetSet, addSymbol, relabel, removePinOrphans, setSymFlags, setSymProps, stop, EditStop } from "./sch";
 import { footprintSpans, refOf, removeBlocks, sideOf } from "./text";
+import { moveEntries, retargetMoveLedger, verifyMoveLedgers } from "./move-effects";
 import { readBoard } from "../board";
 import { parseSexpr } from "../sexpr";
 import { readProjectSettings } from "../project";
@@ -260,7 +261,7 @@ export async function applyEdit(
         // poses that link, nearest first; one that cuts no other net's copper wins at once, else the one cutting
         // fewest. Nets a pose cuts become planned (the ledger's landing cut nets): the repair routes them again.
         const own = new Set(Object.values(ad.pins));
-        let best: { text: string; log: LinkLog; cut: string[]; extra: number } | null = null;
+        let best: { text: string; log: LinkLog; cut: string[]; extra: number; moves: MoveLedger } | null = null;
         const nearerBlocked = new Set<string>(); // parts in the way of poses tried before the chosen one (nearer first)
         for (const to of tries) {
           let pm: ReturnType<typeof planMoves>;
@@ -275,11 +276,12 @@ export async function applyEdit(
           if (best && cut.length >= best.extra) continue;
           const l2 = directLink(pm.text, ad.ref, near, clearance);
           if ("skipped" in l2.log) continue;
-          best = { text: l2.text, log: { ...l2.log, placed: to.map((v) => Math.round(v * 1e4) / 1e4) as [number, number, number], ...(nearerBlocked.size ? { nearer_blocked_by: [...nearerBlocked].sort().slice(0, 8) } : {}) }, cut: pm.led.cut_nets, extra: cut.length };
+          best = { text: l2.text, log: { ...l2.log, placed: moveEntries(pm.led).find((m) => m.ref === ad.ref)?.to ?? to, ...(nearerBlocked.size ? { nearer_blocked_by: [...nearerBlocked].sort().slice(0, 8) } : {}) }, cut: pm.led.cut_nets, extra: cut.length, moves: pm.led };
           if (!cut.length) break;
         }
         if (best) {
           lk = { text: best.text, log: best.log };
+          if (log.landing) retargetMoveLedger(log.landing, best.moves);
           if (log.landing) log.landing.cut_nets = [...new Set([...log.landing.cut_nets, ...best.cut])].sort();
         }
       }
@@ -310,6 +312,9 @@ export async function applyEdit(
     log.copper = r.log;
     copperLedger = r.ledger;
   }
+  // Later moves can re-seat an earlier landing. Keep both records at their final written pose.
+  if (log.landing && log.moves) retargetMoveLedger(log.landing, log.moves);
+  verifyMoveLedgers(text, [log.landing, log.moves]);
   await writeFile(pcbPath, text);
   if (hole) {
     log.hole = holeRecord(plan, env.pcbText, text, hole.centre, hole.libRel);
@@ -350,11 +355,15 @@ export async function applyEdit(
   const finalBoard = readBoard(parseSexpr(text));
   const m = jsonIn<MechanicalRequirement>(join(rq, REQUIREMENT_FILES.mechanical));
   m.anchors = m.anchors.filter((a) => !gone.has(a.reference));
-  for (const mv of (plan.move ?? []).filter((x) => x.to)) {
-    const to = mv.to!;
-    const ent = { reference: mv.ref, at: [String(Number(to[0].toFixed(6))), String(Number(to[1].toFixed(6)))] as [string, string], rotation: [String(Number((((to[2] % 360) + 360) % 360).toFixed(6)))] as [string], layer: finalBoard.footprints.get(mv.ref)?.layer ?? "F.Cu", basis: mv.basis ?? plan.authority ?? null };
-    const had = m.anchors.some((a) => a.reference === mv.ref);
-    if (had || mv.anchor) m.anchors = [...m.anchors.filter((a) => a.reference !== mv.ref), ent];
+  const touched = new Set([...[log.landing, log.moves].flatMap((l) => l ? moveEntries(l).map((m) => m.ref) : []), ...(plan.move ?? []).filter((m) => m.anchor).map((m) => m.ref)]);
+  for (const ref of touched) {
+    const mv = plan.move?.find((x) => x.ref === ref);
+    const existing = m.anchors.find((a) => a.reference === ref);
+    if (!existing && !mv?.anchor) continue;
+    const fp = finalBoard.footprints.get(ref);
+    if (!fp) return stop(`FAIL ${ref}: cannot write anchor for a missing footprint`);
+    const ent = { reference: ref, at: [String(fp.x), String(fp.y)] as [string, string], rotation: [String(((fp.rot % 360) + 360) % 360)] as [string], layer: fp.layer, basis: mv?.basis ?? plan.authority ?? null };
+    m.anchors = [...m.anchors.filter((a) => a.reference !== ref), ent];
   }
   jsonOut(join(rq, REQUIREMENT_FILES.mechanical), m);
   const acc = jsonIn<Acceptance>(join(rq, REQUIREMENT_FILES.acceptance));

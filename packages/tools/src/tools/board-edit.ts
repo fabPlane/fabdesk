@@ -199,11 +199,12 @@ export function describeEdit(r: EditRunResult, adopted: string | null, setUpNow 
   }
   lines.push(`Plan ${r.planId}: ${r.impact.verdict}`);
   for (const l of r.impactLines.filter((x) => /^(part|net|move|carry|near|displace|copper|REVIEW|landing|court)/.test(x))) lines.push(l);
-  if (r.stage === "apply" && !r.candidate) {
+  if (r.candidate) lines.push(`Candidate: ${r.candidate.dir} (board ${relative(r.candidate.dir, r.candidate.pcb)}, origin.json beside it)`);
+  if (r.stage === "apply" && (!r.candidate || !r.verdict.startsWith("PASS"))) {
     lines.push(r.verdict);
+    if (r.candidate) lines.push(adopted ?? "Not adoptable: the candidate has no passing proof.");
     return lines.join("\n");
   }
-  if (r.candidate) lines.push(`Candidate: ${r.candidate.dir} (board ${relative(r.candidate.dir, r.candidate.pcb)}, origin.json beside it)`);
   const ap = r.applied;
   if (ap) {
     const bits = [
@@ -326,7 +327,7 @@ export async function runEditOutOfCore(
   if (o.mode === "impact" || o.mode === "proof") return compute(o.mode, o.candidate);
   const applied = await compute("apply");
   const routeAgain = applied.repair?.routeAgain ?? [];
-  if (o.mode === "apply" || applied.stage !== "apply" || applied.stop || !applied.candidate) return { ...applied, ...(applied.repair ? { repair: { ...applied.repair, available: true } } : {}) };
+  if (o.mode === "apply" || applied.stage !== "apply" || !applied.verdict.startsWith("PASS") || applied.stop || !applied.candidate) return { ...applied, ...(applied.repair ? { repair: { ...applied.repair, available: true } } : {}) };
   let note: string | undefined;
   if (routeAgain.length) {
     c.progress(0.55, "repair (route stage)");

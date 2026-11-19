@@ -94,7 +94,7 @@ export function boardFootprint(
   keepNodes: string[],
   fpUuid: string,
 ): string {
-  const kids = libChildren(libText).filter((c) => !/^\((version|generator|generator_version|layer|uuid)\b/.test(c));
+  const kids = libChildren(libText).filter((c) => !/^\((version|generator|generator_version|layer|uuid|transform|at)\b/.test(c));
   const out: string[] = [];
   const seen = new Set<string>();
   for (let c of kids) {

@@ -24,7 +24,9 @@ import {
 import { g, mod, round } from "./fmt";
 import { pruneDangling } from "./prune";
 import { stop } from "./sch";
-import { footprintSpans, setPose } from "./text";
+import { footprintSpans, pose, setPose } from "./text";
+import { samePose } from "../layout/text";
+import { moveEntries, verifyMovePoses } from "./move-effects";
 import { legalisePoses } from "./legalise";
 
 export type Pose = [number, number, number];
@@ -158,7 +160,7 @@ export function planMoves(
   }
   const gapOf = (r: string) => moveGap.get(r) ?? gap;
   const nearMoves = movesIn.filter((m) => m.near !== undefined && m.to === undefined);
-  const moves = movesIn.filter((m) => !nearMoves.includes(m));
+  const moves = movesIn.filter((m) => !nearMoves.includes(m) && !(m.to && fps.has(m.ref) && (!m.side || m.side[0] === side(m.ref)) && samePose([fps.get(m.ref)!.x, fps.get(m.ref)!.y, fps.get(m.ref)!.rot], m.to)));
   for (const m of nearMoves) if (!fps.has(m.ref)) return stop(`FAIL ${m.ref}: not on the board`);
   const nearRefs = new Set(nearMoves.map((m) => m.ref));
   const nearCarry = new Map<string, string[]>();
@@ -493,8 +495,33 @@ export function planMoves(
     }
     (nearRefs.has(o) ? led.near : led.displaced).push({ ref: o, from: [round(f.x, 4), round(f.y, 4), f.rot], to: [x, y, rot], shift_mm: round(Math.hypot(x - f.x, y - f.y), 2), why: whyO });
   }
+  // Preview every destination before the first copper splice. Reuse these exact blocks below.
+  const previews = new Map<string, string>();
+  const originalSpans = footprintSpans(text);
+  for (const [ref, target] of newPose) {
+    try {
+      const sp = originalSpans.get(ref);
+      if (!sp) throw new Error("part has no editable footprint");
+      const body = text.slice(sp.start, sp.end);
+      const next = setPose(body, ...target);
+      const actual = verifyMovePoses(`(kicad_pcb ${next})`, new Map([[ref, target]])).get(ref)!;
+      newPose.set(ref, actual);
+      if (next === body) newPose.delete(ref);
+      else previews.set(ref, next);
+    } catch (e) { return stop(`FAIL ${ref}: ${e instanceof Error ? e.message : String(e)}; no copper cut or repair run`); }
+  }
+  led.moved = led.moved.filter((m) => newPose.has(m.ref));
+  led.carried = led.carried.filter((m) => newPose.has(m.ref));
+  led.near = led.near.filter((m) => newPose.has(m.ref));
+  led.displaced = led.displaced.filter((m) => newPose.has(m.ref));
+  for (const entry of moveEntries(led)) {
+    const sp = originalSpans.get(entry.ref)!;
+    entry.from = pose(text.slice(sp.start, sp.end));
+    entry.to = newPose.get(entry.ref)!;
+  }
   const seated = [...newPose.keys()].sort();
   const seatedSet = new Set(seated);
+  if (!seated.length) return { text: text0, led };
   // ---- 4. copper: carried internal copper moves; fan-out of every re-seated part is cut; landings cleared
   const blockNets = new Map<string, Set<string>>();
   for (const [r, [anchor]] of groupFx) for (const net of Object.values(fps.get(r)!.pins)) if (net) (blockNets.get(net) ?? blockNets.set(net, new Set()).get(net)!).add(anchor);
@@ -622,8 +649,9 @@ export function planMoves(
   const spans = footprintSpans(text);
   for (const r of [...seated].sort((a, b) => spans.get(b)!.start - spans.get(a)!.start)) {
     const sp = spans.get(r)!;
-    text = text.slice(0, sp.start) + setPose(text.slice(sp.start, sp.end), ...newPose.get(r)!) + text.slice(sp.end);
+    text = text.slice(0, sp.start) + previews.get(r)! + text.slice(sp.end);
   }
+  verifyMovePoses(text, newPose);
   const pr = pruneDangling(text, cut);
   text = pr.text;
   led.pruned = pr.pruned;

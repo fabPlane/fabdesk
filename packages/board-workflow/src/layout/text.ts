@@ -3,7 +3,7 @@
  * the edit stays as KiCad wrote it (the toolkit's `block_pass.py` / `board_new_copper.py` / `score_route.py` did the same).
  */
 import { randomUUID } from "node:crypto";
-import { topLevelSpans } from "../sexpr";
+import { childLists, listSpanAt, splice, topLevelSpans, type TextEdit } from "../sexpr";
 
 export type Span = [number, number];
 
@@ -62,14 +62,47 @@ export function footprintSpans(text: string): Map<string, Span> {
 
 export type Pose = [number, number, number];
 
+const mod360 = (x: number) => ((x % 360) + 360) % 360;
+// KiCad board coordinates use integer nanometres (one millionth of a mm).
+export const POSE_MM_TOLERANCE = 0.50001e-6;
+// Half the angle writer step, plus floating-point error from modulo arithmetic.
+export const POSE_ANGLE_TOLERANCE = 0.5e-9 + 4 * Number.EPSILON * 360;
+const coordinate = (x: number) => String(Number(x.toFixed(6)));
+const angle = (x: number) => String(Number(mod360(x).toFixed(9)));
+const number = "([+-]?(?:\\d+(?:\\.\\d*)?|\\.\\d+)(?:[eE][+-]?\\d+)?)";
+const atPattern = new RegExp(`^\\(at\\s+${number}\\s+${number}(?:\\s+${number})?\\s*\\)$`);
+const childAtPattern = new RegExp(`^\\(at\\s+${number}\\s+${number}(?:\\s+${number})?(\\s+unlocked)?\\s*\\)$`);
+const direct = (body: string, key: string) => childLists(body, listSpanAt(body, body.indexOf("(")))
+  .filter((s) => new RegExp(`^\\(${key}(?:\\s|\\))`).test(body.slice(s.start, s.end)));
+
+function poseNode(body: string) {
+  const ts = direct(body, "transform");
+  const ats = direct(body, "at");
+  if (ts.length + ats.length !== 1) throw new Error("footprint must have exactly one direct pose");
+  const span = (ts[0] ?? ats[0])!;
+  const raw = body.slice(span.start, span.end);
+  if (ts.length) {
+    const translate = direct(raw, "translate");
+    const rotate = direct(raw, "rotate");
+    const xy = new RegExp(`^\\(translate\\s+${number}\\s+${number}\\s*\\)$`).exec(translate[0] ? raw.slice(translate[0].start, translate[0].end) : "");
+    const r = rotate[0] ? new RegExp(`^\\(rotate\\s+${number}\\s*\\)$`).exec(raw.slice(rotate[0].start, rotate[0].end)) : null;
+    if (translate.length !== 1 || rotate.length > 1 || !xy || (rotate.length && !r)) throw new Error("unsupported footprint transform pose");
+    return { span, raw, translate: translate[0]!, rotate: rotate[0], value: [Number(xy[1]), Number(xy[2]), Number(r?.[1] ?? 0)] as Pose };
+  }
+  const at = atPattern.exec(raw);
+  if (!at) throw new Error("unsupported footprint at pose");
+  return { span, raw, value: [Number(at[1]), Number(at[2]), Number(at[3] ?? 0)] as Pose };
+}
+
 export function pose(body: string): Pose {
-  // KiCad leaves `(rotate)` out of a transform at 0 degrees (C6's C18_IC201); block_pass.pose then found no pose
-  const t = /\(transform\s+\(translate ([-\d.]+) ([-\d.]+)\)(?:\s+\(rotate ([-\d.]+)\))?/.exec(body);
-  if (t) return [Number(t[1]), Number(t[2]), Number(t[3] ?? 0)];
-  const head = body.slice(0, body.indexOf("(property") < 0 ? body.length : body.indexOf("(property"));
-  const at = /\(at ([-\d.]+) ([-\d.]+)(?: ([-\d.]+))?\)/.exec(head);
-  if (!at) throw new Error("footprint without a pose");
-  return [Number(at[1]), Number(at[2]), Number(at[3] ?? 0)];
+  const p = poseNode(body).value;
+  if (!p.every(Number.isFinite)) throw new Error("footprint pose must be finite");
+  return p;
+}
+
+export function samePose(a: Pose, b: Pose): boolean {
+  return [...a, ...b].every(Number.isFinite) && Math.abs(a[0] - b[0]) <= POSE_MM_TOLERANCE && Math.abs(a[1] - b[1]) <= POSE_MM_TOLERANCE
+    && Math.abs(mod360(a[2] - b[2] + 180) - 180) <= POSE_ANGLE_TOLERANCE;
 }
 
 export function side(body: string): "F" | "B" {
@@ -79,35 +112,34 @@ export function side(body: string): "F" | "B" {
 }
 
 const f4 = (x: number) => x.toFixed(4);
-const g = (x: number) => String(Number(x.toPrecision(12)));
-const mod360 = (x: number) => ((x % 360) + 360) % 360;
-
-const AT = /\(at ([-\d.]+) ([-\d.]+)(?: ([-\d.]+))?\)/g;
-const turn = (d: number) => (_m: string, x: string, y: string, a?: string) => `(at ${x} ${y} ${g(mod360(Number(a ?? 0) + d))})`;
-
-/**
- * Footprint body moved to (x1, y1) at rotation r1; child `(at ...)` angles turn by the rotation delta (KiCad stores them
- * absolutely). Handles both pose spellings: `(transform (translate ..) (rotate ..))` and the footprint's own `(at x y r)`.
- * The toolkit's `block_pass.set_pose` handled only the transform spelling: on a board written with `(at ...)` poses its
- * transfer turned the footprint but never moved it.
- */
+/** Move the direct footprint pose; pad and text angles in either file spelling are board-absolute, on both sides. */
 export function setPose(body: string, x1: number, y1: number, r1: number): string {
-  const [x0, y0, r0] = pose(body);
-  if (x0 === x1 && y0 === y1 && mod360(r0) === mod360(r1)) return body;
-  const d = mod360(r1 - r0);
-  if (/\(transform\s+\(translate/.test(body)) {
-    let out = body.replace(/\(translate [-\d.]+ [-\d.]+\)/, `(translate ${f4(x1)} ${f4(y1)})`);
-    if (d) {
-      if (/\(transform\s+\(translate [-\d.]+ [-\d.]+\)\s+\(rotate /.test(out)) out = out.replace(/\(rotate [-\d.]+\)/, `(rotate ${g(mod360(r1))})`);
-      else out = out.replace(/(\(translate [-\d.]+ [-\d.]+\))/, `$1 (rotate ${g(mod360(r1))})`);
-      out = out.replace(AT, turn(d));
+  if (![x1, y1, r1].every(Number.isFinite)) throw new Error("target pose must be finite");
+  const node = poseNode(body);
+  const old = pose(body);
+  if (samePose(old, [x1, y1, r1])) return body;
+  const d = mod360(r1 - old[2]);
+  const edits: TextEdit[] = [];
+  if ("translate" in node) {
+    const scales = direct(node.raw, "scale");
+    if (scales.some((s) => !/^\(scale\s+1(?:\.0*)?\s+1(?:\.0*)?\s*\)$/.test(node.raw.slice(s.start, s.end)))) throw new Error("scaled footprint pose is not supported");
+    const inner: TextEdit[] = [{ ...node.translate, text: `(translate ${x1 === Number(x1.toFixed(4)) ? x1.toFixed(4) : coordinate(x1)} ${y1 === Number(y1.toFixed(4)) ? y1.toFixed(4) : coordinate(y1)})` }];
+    if (node.rotate) inner.push({ ...node.rotate, text: `(rotate ${angle(r1)})` });
+    else inner.push({ start: node.raw.length - 1, end: node.raw.length - 1, text: ` (rotate ${angle(r1)})` });
+    edits.push({ ...node.span, text: splice(node.raw, inner) });
+  } else edits.push({ ...node.span, text: `(at ${coordinate(x1)} ${coordinate(y1)} ${angle(r1)})` });
+  if (d) for (const key of ["pad", "property", "fp_text"]) for (const child of direct(body, key)) {
+    const raw = body.slice(child.start, child.end);
+    const ats = direct(raw, "at");
+    // Legacy metadata properties have no text pose; keep them as key/value pairs.
+    if (!ats.length && key !== "property") edits.push({ start: child.end - 1, end: child.end - 1, text: ` (at 0 0 ${angle(d)})` });
+    for (const at of ats) {
+      const m = childAtPattern.exec(raw.slice(at.start, at.end));
+      if (!m) throw new Error(`unsupported ${key} angle`);
+      edits.push({ start: child.start + at.start, end: child.start + at.end, text: `(at ${m[1]} ${m[2]} ${angle(Number(m[3] ?? 0) + d)}${m[4] ?? ""})` });
     }
-    return out;
   }
-  const hi = body.indexOf("(property");
-  const split = hi < 0 ? body.length : hi;
-  const head = body.slice(0, split).replace(/\(at ([-\d.]+) ([-\d.]+)(?: ([-\d.]+))?\)/, `(at ${g(x1)} ${g(y1)} ${g(mod360(r1))})`);
-  return head + (d ? body.slice(split).replace(AT, turn(d)) : body.slice(split));
+  return splice(body, edits);
 }
 
 /** Copy the placed pose of `refs` from `placed` onto `native`. Side changes are refused. */

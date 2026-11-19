@@ -7,6 +7,8 @@ import { BOARD, PRO, SHEET } from "../../board-workflow/test/edit-fixture";
 import { ResourceGovernor, setGovernor } from "../src/resources";
 import { contextFactory, mockServices, tempProject } from "./mock-services";
 
+const ROUTED_MARKER = '(gr_text "test-router-reconnected" (at 0 0) (layer "Cmts.User"))';
+
 const empty = { removed: {}, added: {}, changed: {} };
 const adoptResult = (): BoardAdoptResult => ({ delta: { removed: { KOT_PCB_FOOTPRINT: 1 }, added: {}, changed: {} }, residual: empty, targetSha256Before: "a".repeat(64), targetSha256After: "b".repeat(64), timingsMs: { commit: 5 }, kicadCli: "kicad-cli" });
 
@@ -28,7 +30,8 @@ async function setup(route?: (dir: string) => Promise<void>) {
       // a candidate whose C3 sits at 50,30 has lost its copper: two open connections; everything else is clean
       runDrc: async (_cli, o) => {
         drcRuns.push(o.board);
-        const cut = (await readFile(o.board, "utf8")).includes("(translate 50.0000 30.0000)");
+        const text = await readFile(o.board, "utf8");
+        const cut = text.includes("(translate 50.0000 30.0000)") && !text.includes(ROUTED_MARKER);
         await mkdir(join(o.outFile, ".."), { recursive: true });
         await writeFile(o.outFile, JSON.stringify({ violations: [], unconnected_items: cut ? [{}, {}] : [{ excluded: true }], schematic_parity: [] }));
         return { violations: [], unconnected: [], schematicParity: [] } as never;
@@ -109,7 +112,7 @@ describe("board_edit", () => {
     try {
       const { run, adopted } = await setup(async (dir) => {
         const f = join(dir, "board.kicad_pcb");
-        await writeFile(f, (await readFile(f, "utf8")).replace("(translate 50.0000 30.0000)", "(translate 50.0000 30.0001)"));
+        await writeFile(f, (await readFile(f, "utf8")).replace(/\)\s*$/, `${ROUTED_MARKER}\n)`));
       });
       await run({ plan: { id: "constrained", move: [{ ref: "C3", to: [50, 30, 90] }], displace: { radius: 3 } }, adopt: true });
       expect(adopted).toHaveLength(1);
@@ -134,9 +137,9 @@ describe("board_edit", () => {
 
   test("nets the edit cut are reconnected by the last-mile finish step before the proof", async () => {
     const { run, adopted } = await setup(async (dir) => {
-      // the router closes both opens: the board comes back without the marker the fake DRC reads as "copper lost"
+      // Mark reconnection independently of footprint placement; the fake DRC recognizes this drawing.
       const f = join(dir, "board.kicad_pcb");
-      await writeFile(f, (await readFile(f, "utf8")).replace("(translate 50.0000 30.0000)", "(translate 50.0000 30.0001)"));
+      await writeFile(f, (await readFile(f, "utf8")).replace(/\)\s*$/, `${ROUTED_MARKER}\n)`));
     });
     const r = await run({ plan: { id: "mv", move: [{ ref: "C3", to: [50, 30, 90] }], displace: { radius: 3 } }, adopt: true });
     expect(r.text).toContain("Repair (route stage): last mile: open 2 -> 0");
@@ -145,4 +148,31 @@ describe("board_edit", () => {
     expect(r.text).not.toContain("adopt refused: the proof does not pass");
     expect(adopted).toHaveLength(1);
   });
+  test("repair moving an explicit target fails visibly, preserves origin, and adopt writes nothing", async () => {
+    const { project, run, adopted } = await setup(async (dir) => {
+      const f = join(dir, "board.kicad_pcb");
+      const text = (await readFile(f, "utf8")).replace("(translate 50.0000 30.0000)", "(translate 50.0000 30.0001)");
+      await writeFile(f, text.replace(/\)\s*$/, `${ROUTED_MARKER}\n)`));
+    });
+    const source = await readFile(join(project.dir, "board.kicad_pcb"), "utf8");
+    const sheet = await readFile(join(project.dir, "board.kicad_sch"), "utf8");
+    const requirements = await readFile(join(project.dir, ".fabdesk/board/requirements/mechanical.json"), "utf8");
+    const r = await run({ plan: { id: "bad-repair", move: [{ ref: "C3", to: [50,30,90] }] }, adopt: true });
+    expect(r.json["stage"]).toBe("apply");
+    expect(r.text).toContain("FAIL C3:");
+    expect(r.text).toContain("50, 30, 90");
+    expect(r.text).toContain("50, 30.0001, 90");
+    expect(r.text).toContain("candidate changed after apply");
+    expect(r.text).toContain("Restore");
+    expect(r.text).toContain("corrected plan");
+    expect(r.text).not.toContain("no repair run");
+    expect(r.text).not.toContain("Not proven yet");
+    expect(adopted).toEqual([]);
+    const candidate = r.json["candidate"] as { origin: string };
+    expect(await Bun.file(candidate.origin).exists()).toBe(true);
+    expect(await readFile(join(project.dir, "board.kicad_pcb"), "utf8")).toBe(source);
+    expect(await readFile(join(project.dir, "board.kicad_sch"), "utf8")).toBe(sheet);
+    expect(await readFile(join(project.dir, ".fabdesk/board/requirements/mechanical.json"), "utf8")).toBe(requirements);
+  });
+
 });
