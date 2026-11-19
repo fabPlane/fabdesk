@@ -445,7 +445,7 @@ test("every repeated pad net and a requested side are independently enforced", (
       board(fp),
       board(fp),
       ledger({ swap: [{ ref: "R1", footprint: "X", side: "B" }] }),
-    ).violations.some((v) => v.detail === "Requested side missing."),
+    ).violations.some((v) => v.detail.startsWith("Requested side missing.")),
   ).toBe(true);
 });
 test("reference-only plans refuse ambiguous duplicate owners before allowing pose changes", async () => {

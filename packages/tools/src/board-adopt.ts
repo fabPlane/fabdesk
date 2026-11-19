@@ -57,8 +57,11 @@ async function candidateEdit(candidate: string, project: string) {
  * Put every file `before` lists back as it was (a file that did not exist is removed) and say so: the error to throw
  * after a failed adopt. When a restore fails, the message names each file that still differs and where its copy is.
  */
-async function rolledBack(e: unknown, before: Array<{ name: string; dst: string; sha: string | null }>, keep: string, projectDir: string): Promise<ToolError> {
-  const why = e instanceof Error ? e.message : String(e);
+async function rolledBack(e: unknown, before: Array<{ name: string; dst: string; sha: string | null }>, keep: string, projectDir: string,
+): Promise<ToolError> {
+  const why = (e instanceof Error ? e.message : String(e))
+    .replace(" Nothing was written to the project.", "")
+    .replace(/\.+$/, "");
   const differs: string[] = [];
   for (const b of before) {
     if ((await sha256File(b.dst)) === b.sha) continue;
@@ -163,7 +166,9 @@ async function measureEditDrc(ctx: ToolContext, cli: KicadCli, board: string): P
   const scratch = await mkdtemp(join(tmpdir(), "edit-contract-drc-"));
   try {
     const outFile = join(scratch, "drc.json");
-    const report = await runLiveDrc(ctx, cli, { board, outFile, parity: false, refill: false, signal: ctx.signal });
+    const report = await runLiveDrc(ctx, cli, { board, outFile, parity: false, refill: true,
+      allSeverities: true, signal: ctx.signal,
+    });
     try { return JSON.parse(await readFile(outFile, "utf8")) as edit.NativeDrc; }
     catch (e) {
       if ((e as NodeJS.ErrnoException).code !== "ENOENT") throw e;
@@ -179,8 +184,10 @@ export async function checkCanonicalAdoption(ctx: ToolContext, target: string, c
   const before = (await sha256File(target))!;
   const scratch = await mkdtemp(join(tmpdir(), "fabdesk-adopt-drc-"));
   try {
-    const report = await runLiveDrc(ctx, cli, { board: target, outFile: join(scratch, "drc.json"), parity: false, refill: false, signal: ctx.signal });
-    if (await sha256File(target) !== before) return { status: "stale", pcbSha256: before, pass: false, reason: "Saved target changed during post-adoption DRC" };
+    const report = await runLiveDrc(ctx, cli, { board: target, outFile: join(scratch, "drc.json"), parity: false, refill: false, signal: ctx.signal,
+    });
+    if ((await sha256File(target)) !== before) return { status: "stale", pcbSha256: before, pass: false, reason: "Saved target changed during post-adoption DRC",
+      };
     const path = basename(target) === "board.kicad_pcb" ? "reports/drc.json" : `reports/${basename(target, ".kicad_pcb")}-drc.json`;
     await writeJson(await jailPath(ctx.requireProject().dir, path), { ...report, schematicParityChecked: false, pcbRevision: { sha256: before }, checkBasis: "canonical saved board after adoption; no refill" });
     return { status: "measured", pcbSha256: before, pass: report.counts.errors === 0 && report.counts.unconnected === 0, counts: report.counts };
@@ -234,7 +241,8 @@ export async function adoptCandidate(ctx: ToolContext, input: { candidate: strin
     const text = await readFile(path, "utf8"), digest = edit.boardDigest(text);
     const proof = await readFile(join(candidateRoot, "proof.json"), "utf8").then(JSON.parse).catch(() => null);
     const recorded: edit.NativeEvidence | undefined = proof?.native_evidence?.before && proof.native_evidence.after &&
-      proof.native_evidence.board_sha256 === proof.board_sha256 ? proof.native_evidence : undefined;
+      typeof proof.native_evidence.board_sha256 === "string"
+        ? proof.native_evidence : undefined;
     let evidence = recorded?.board_sha256 === digest ? recorded :
       measuredEvidence?.board_sha256 === digest ? measuredEvidence : undefined;
     if (!evidence) {
@@ -253,21 +261,26 @@ export async function adoptCandidate(ctx: ToolContext, input: { candidate: strin
           baseline = await measureEditDrc(ctx, cli, board);
         } finally { await rm(scratch, { recursive: true, force: true }); }
       }
-      evidence = { before: baseline, after: await measureEditDrc(ctx, cli, path), board_sha256: digest };
-      if (await sha256File(path) !== digest) throw new ToolError("Board changed during native DRC; retry adoption.", "precondition");
+      evidence = { before: baseline, after: await measureEditDrc(ctx, cli, path), board_sha256: digest,
+      };
+      if ((await sha256File(path)) !== digest) throw new ToolError("Board changed during native DRC; retry adoption.", "precondition");
       measuredEvidence = evidence;
     }
     const result = edit.checkEditContract(contractInput.before, text, contractInput.ledger, evidence);
     if (!result.pass) {
       const proof = join(candidateRoot,"proof.json");
-      const previous = await readFile(proof,"utf8").then(raw=>JSON.parse(raw)).catch(()=>null);
-      await writeJson(proof,{...(previous && typeof previous === "object" && !Array.isArray(previous) ? previous : {}),pass:false,stage:"adoption",verdict:edit.editContractMessage(result),contract:result});
-      throw new ToolError(`${edit.editContractMessage(result)} Full result: ${relative(project.dir,proof)}.`, "precondition", {edit_contract:result,proof:relative(project.dir,proof)});
+      const previous = await readFile(proof,"utf8").then((raw) =>JSON.parse(raw)).catch(()=>null);
+      await writeJson(proof,{...(previous && typeof previous === "object" && !Array.isArray(previous) ? previous : {}),pass:false,stage:"adoption",verdict:edit.editContractMessage(result),contract:result,
+      });
+      throw new ToolError(
+        `${edit.editContractMessage(result)} Full result: ${relative(project.dir, proof)}.`, "precondition", {edit_contract:result,proof:relative(project.dir,proof)},
+      );
     }
     return result;
   };
   const contract = await checkContract(candidate);
-  const adoptionReason = input.reason + ((contract?.widening || contract?.narrowing || contract?.pair_changes) ? `; ${edit.editWideningMessage(contract)}` : "");
+  const adoptionReason = input.reason + (contract?.widening || contract?.narrowing || contract?.pair_changes
+      ? `; ${edit.editWideningMessage(contract)}` : "");
   const route = ctx.services.routeRuns.latest(project.id);
   if (route && ["queued", "running", "cancel_requested", "cancelling"].includes(route.state))
     throw new ToolError("adopt refused: routing is active; wait for it to finish", "precondition");
@@ -276,8 +289,9 @@ export async function adoptCandidate(ctx: ToolContext, input: { candidate: strin
   const sheets: string[] = [];
   const matchingOrigin = origin && resolve(origin.project) === resolve(project.dir) ? origin : null;
   const checkSourceBoard = async () => {
-    if (matchingOrigin && (!matchingOrigin.files[pcbRel] || await sha256File(target) !== matchingOrigin.files[pcbRel]))
-      throw new ToolError(`adopt refused: ${pcbRel} changed in the project since this candidate was computed (or its source revision is missing); compute it again`, "precondition");
+    if (matchingOrigin && (!matchingOrigin.files[pcbRel] || (await sha256File(target)) !== matchingOrigin.files[pcbRel]))
+      throw new ToolError(`adopt refused: ${pcbRel} changed in the project since this candidate was computed (or its source revision is missing); compute it again`, "precondition",
+      );
   };
   const checkDesign = async () => {
     sheets.length = 0;
@@ -303,12 +317,13 @@ export async function adoptCandidate(ctx: ToolContext, input: { candidate: strin
   // Attribute stamps from an engine are process changes, not manufacturing authorization.
   let previousVias: ReturnType<typeof release.classifyVias>, candidateVias: ReturnType<typeof release.classifyVias>;
   try { previousVias = release.classifyVias(await readFile(target,"utf8")); candidateVias = release.classifyVias(await readFile(candidate,"utf8")); }
-  catch (error) { throw new ToolError(`Via manufacturing policy could not be verified: ${String(error)}. The canonical board was kept.`,"precondition"); }
-  const identity = (v: typeof candidateVias[number]) => v.uuid ?? `${v.net}@${v.xy.join(",")}`;
-  const old = new Map(previousVias.map(v => [identity(v), v]));
+  catch (error) { throw new ToolError(`Via manufacturing policy could not be verified: ${String(error)}. The canonical board was kept.`,"precondition",
+    ); }
+  const identity = (v: (typeof candidateVias)[number]) => v.uuid ?? `${v.net}@${v.xy.join(",")}`;
+  const old = new Map(previousVias.map((v) => [identity(v), v]));
   // A via in the same pads on the same net counts as the one that was already there: a reroute that rips and recreates
   // it gives it a new uuid but adds nothing to the manufacturing process.
-  const landsKey = (v: typeof candidateVias[number]) => `${v.net}|${v.in_component_lands.join(",")}`;
+  const landsKey = (v: (typeof candidateVias)[number]) => `${v.net}|${v.in_component_lands.join(",")}`;
   const before = new Map<string, number>();
   for (const v of previousVias) if (v.in_component_lands.length) before.set(landsKey(v), (before.get(landsKey(v)) ?? 0) + 1);
   const inPad = candidateVias.filter(v => v.in_component_lands.length);
@@ -320,10 +335,14 @@ export async function adoptCandidate(ctx: ToolContext, input: { candidate: strin
     if (left > 0) { before.set(landsKey(v), left - 1); return false; }
     return true;
   });
-  const newProcess = candidateVias.filter(v =>
-    v.native_filling && !old.get(identity(v))?.native_filling ||
-    v.native_capping && !old.get(identity(v))?.native_capping);
-  const acceptance = JSON.parse(await readFile(join(project.dir, ".fabdesk/board/requirements/acceptance.json"), "utf8").catch(() => "{}"));
+  const newProcess = candidateVias.filter(
+    (v) =>
+      (v.native_filling && !old.get(identity(v))?.native_filling) ||
+      (v.native_capping && !old.get(identity(v))?.native_capping),
+  );
+  const acceptance = JSON.parse(await readFile(join(project.dir, ".fabdesk/board/requirements/acceptance.json"), "utf8").catch(() => "{}",
+    ),
+  );
   const allowed = (value: unknown) => typeof value === "object" && value !== null && (value as { allow?: boolean }).allow === true && typeof (value as { basis?: string }).basis === "string" && Boolean((value as { basis: string }).basis.trim());
   if (newInPad.length && !allowed(acceptance.manufacturing_rules?.via_in_pad))
     throw new ToolError(`Adoption refused: ${newInPad.length} new via(s) in solder pads. Move them out, or record a justified manufacturing_rules.via_in_pad {allow:true,basis} requirement before adoption.`, "precondition");
@@ -331,7 +350,8 @@ export async function adoptCandidate(ctx: ToolContext, input: { candidate: strin
     throw new ToolError(`Adoption refused: ${newProcess.length} via(s) add filled/capped fabrication attributes. Record a justified manufacturing_rules.filled_capped_vias {allow:true,basis} requirement first.`, "precondition");
   // the candidate's DRC exclusions (an edit re-keys the ones it made stale): only that key of the project file, and only
   // while the project's exclusions are still the ones the candidate started from
-  let exclusions: { path: string; rel: string; from: edit.Exclusion[]; entries: edit.Exclusion[] } | null = null;
+  let exclusions: { path: string; rel: string; from: edit.Exclusion[]; entries: edit.Exclusion[];
+  } | null = null;
   if (origin?.exclusions && resolve(origin.project) === resolve(project.dir)) {
     const name = basename(origin.exclusions.file);
     const projPro = join(dirname(target), name);
@@ -443,7 +463,8 @@ export async function adoptCandidate(ctx: ToolContext, input: { candidate: strin
           : []),
       `Zone refill before save: ${result.zoneRefill?.refilled ? "completed" : result.zoneRefill ? "no zones refilled" : "unverified by adapter"}.`,
       canonicalDrc.counts ? `Saved-board DRC: ${canonicalDrc.counts.errors} errors, ${canonicalDrc.counts.unconnected} open, ${canonicalDrc.counts.warnings} warnings (no refill; PCB ${canonicalDrc.pcbSha256.slice(0, 12)}).` : `Saved-board DRC ${canonicalDrc.status}: ${canonicalDrc.reason}. Adoption is unverified.`,
-      ...((contract?.widening || contract?.narrowing || contract?.pair_changes) ? [edit.editWideningMessage(contract)] : []),
+      ...(contract?.widening || contract?.narrowing || contract?.pair_changes
+        ? [edit.editWideningMessage(contract)] : []),
       `removed ${fmt(result.delta.removed)}; added ${fmt(result.delta.added)}; changed ${fmt(result.delta.changed)}`,
       ...(sheets.length ? [`design files written: ${sheets.join(", ")} (previous copies: ${relative(project.dir, keep)})`] : [`previous board: ${relative(project.dir, keep)}`]),
       ...(stackupWritten ? ["stackup written from the candidate (board setup; the KiCad commit carries items only)"] : []),

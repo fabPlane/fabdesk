@@ -27,7 +27,8 @@ import {
 
 const IMPEDANCE = /ohm|(^|[_\W])\d+R($|[_\W])|(^|_)SE_|IMPED|Z0/i;
 const PAIR_CLASS = /diff|pair|usb|lvds|pcie|eth|hdmi|\bdp\b|_dp|mipi|csi|dsi|sata|ddr|dqs|clk|ohm|sfi|serdes|can/i;
-export const POWER_CLASS = /pwr|power|supply|vbat|bat|vin|vbus|gnd|ground|rail|vcc|vdd|vout|motor|(?:^|[/_])v[+-]|(?:^|[/_])\d+v\d*/i;
+// Whole tokens: VIN1 is a numbered signal input, not the supply token VIN.
+export const POWER_CLASS = /(?:^|[^a-z0-9])(?:pwr|power|supply|vbat|bat|vin|vbus|gnd|ground|rail|vcc|vdd|vout|motor|led|spk|v[+-]|\d+v\d*)(?=$|[^a-z0-9])/i;
 const FIXED_REF = /^((J[A-Z]*|SW|CN|P)\d|H\d|MH|FID|FIT_)/;
 const PAIR_STYLES: ReadonlyArray<readonly [string, string]> = [
   ["DP", "DN"],

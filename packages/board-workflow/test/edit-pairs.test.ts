@@ -70,7 +70,7 @@ test("native class and rule reuse the shared detector, sidecar stem works", asyn
     await writeFile(join(dir, "custom.kicad_pro"), "{}");
     await writeFile(
       join(dir, "custom.kicad_dru"),
-      '(version 1) (rule "pairs" (constraint diff_pair_gap (min .2)))',
+      `(version 1) (rule "pairs" (condition "A.NetName == 'X_*'") (constraint diff_pair_gap (min .2)))`,
     );
     expect((await loadEditPairs(dir, board(), req, "custom"))[0]?.source).toBe(
       "native diff-pair rule",
@@ -172,13 +172,25 @@ test("circular arcs contribute their curved length", () => {
   const spec = { p: "X_P", n: "X_N", w: 0.2, gap: 0.2, neck_w: 0.2, reach: 0.5, class: "arc" };
   expect(measureEditPair(text, spec).p).toBeCloseTo(Math.PI * 5, 1);
 });
-test('a declared class with multiple pairs keeps every member and its own measured width',()=>{
- const text=board().slice(0,-1)+board().replaceAll('X_P','Y_P').replaceAll('X_N','Y_N').replaceAll('width 0.2','width 0.3').replace('(kicad_pcb','');
- const r:any={acceptance:{net_classes:{classes:{D:{pairs:[['X_P','X_N'],['Y_P','Y_N']],diff_pair_width:.2,diff_pair_gap:.2,layers:['F.Cu'],router_rules:{clearance:.18}}}}}};
- const pairs=identifyEditPairs(text,r);expect(pairs).toHaveLength(2);const overlay=pairRoutingOverlay(r,pairs);expect(overlay.acceptance.net_classes.classes[pairs[0]!.class]?.diff_pair_width).toBe(.2);expect(overlay.acceptance.net_classes.classes[pairs[1]!.class]?.diff_pair_width).toBe(.3);expect((overlay.acceptance.net_classes.classes[pairs[1]!.class] as unknown as {router_rules?:unknown}|undefined)?.router_rules).toEqual({clearance:.18});
+test("a declared class with multiple pairs keeps every member and its own measured width",()=>{
+ const text=board().slice(0,-1)+board().replaceAll("X_P", "Y_P").replaceAll("X_N", "Y_N").replaceAll("width 0.2", "width 0.3").replace("(kicad_pcb", "");
+ const r:any={acceptance:{net_classes:{classes:{D:{pairs:[["X_P", "X_N"],["Y_P", "Y_N"],
+            ],diff_pair_width: 0.2,diff_pair_gap: 0.2,layers:["F.Cu"],router_rules:{clearance: 0.18},
+          },
+        },
+      },
+    },
+  };
+ const pairs=identifyEditPairs(text,r);expect(pairs).toHaveLength(2);const overlay=pairRoutingOverlay(r,pairs);expect(overlay.acceptance.net_classes.classes[pairs[0]!.class]?.diff_pair_width).toBe(0.2);expect(overlay.acceptance.net_classes.classes[pairs[1]!.class]?.diff_pair_width).toBe(0.3);expect((overlay.acceptance.net_classes.classes[pairs[1]!.class] as unknown as
+        | {router_rules?:unknown}|undefined)?.router_rules,
+  ).toEqual({clearance: 0.18});
 });
-test('rule dimensions respect both member minima even when no coupled copper exists',()=>{
- const req:any={acceptance:{net_classes:{classes:{D:{pairs:[['X_P','X_N']],diff_pair_width:.2,diff_pair_gap:.2}}}}};
- const text=board(5).replaceAll('width 0.2','width 0.3');const pair=identifyEditPairs(text,req)[0]!;expect(pair.w).toBe(.3);const ledger:any={plan:{id:'x'},impact:{},applied:{swaps:[],adds:[],net_changes:[]}};
+test("rule dimensions respect both member minima even when no coupled copper exists",()=>{
+ const req:any={acceptance:{net_classes:{classes:{D:{pairs:[["X_P", "X_N"]],diff_pair_width: 0.2,diff_pair_gap: 0.2}},
+      },
+    },
+  };
+ const text=board(5).replaceAll("width 0.2", "width 0.3");const pair=identifyEditPairs(text,req)[0]!;expect(pair.w).toBe(0.3);const ledger:any={plan:{id: "x" },impact:{},applied:{swaps:[],adds:[],net_changes:[]},
+  };
  const scope=recordEditScope(text,text,ledger,[pair]);expect(scope.repair_widths?.X_P?.width).toBe(pair.w);expect(scope.repair_widths?.X_N?.width).toBe(pair.w);
 });

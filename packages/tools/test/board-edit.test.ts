@@ -110,7 +110,7 @@ describe("board_edit", () => {
     expect(r.json["stage"]).toBe("proof");
     expect(r.text).toMatch(/Proof \((strict|no new failure)/);
     expect(r.text).toContain("Planned vs collateral: 1 removed, 0 added");
-    expect(drcRuns).toHaveLength(6); // kept baseline, before-score, candidate proof, persisted target check
+    expect(drcRuns).toHaveLength(8); // kept baseline, before-score, candidate proof, persisted target check
     expect(drcRuns.at(-1)).toBe(join(project.dir, "board.kicad_pcb"));
     expect(adopted).toHaveLength(1);
     expect(adopted[0]!.target).toBe(join(project.dir, "board.kicad_pcb"));
@@ -123,7 +123,7 @@ describe("board_edit", () => {
     await project2.run({ plan: { id: "one", remove: ["C3"] } });
     const n = project2.drcRuns.length;
     await project2.run({ plan: { id: "two", remove: ["C2"] } });
-    expect(project2.drcRuns.length - n).toBe(3);
+    expect(project2.drcRuns.length - n).toBe(5);
   });
 
   test("adopted ECO passes A4/A5 against the live requirements", async () => {

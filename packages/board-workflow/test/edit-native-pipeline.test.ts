@@ -8,7 +8,7 @@ import { BOARD, PRO, SHEET } from "./edit-fixture";
 test("pipeline cleans native leftovers after apply and again after repair", async () => {
   const dir = await mkdtemp(join(tmpdir(), "native-pipeline-"));
   const fresh =
-    '(segment (start 80 80) (end 81 80) (width .3) (layer "F.Cu") (net "VIN") (uuid "native-new"))';
+    '(segment (start 80 80) (end 180 80) (width .8) (layer "F.Cu") (net "VIN") (uuid "native-new"))';
   try {
     await writeFile(join(dir, "board.kicad_pcb"), BOARD);
     await writeFile(join(dir, "board.kicad_pro"), PRO);
@@ -71,6 +71,8 @@ test("pipeline cleans native leftovers after apply and again after repair", asyn
       runners: { accept: afterApply },
     });
     expect(await readFile(applied.candidate!.pcb, "utf8")).not.toContain("native-new");
+    const finalLedger = JSON.parse(await readFile(join(applied.candidate!.dir, "edit.json"), "utf8"));
+    expect(finalLedger.scope.repair_widths.VIN.width).toBe(.8);
   } finally {
     await rm(dir, { recursive: true, force: true });
   }

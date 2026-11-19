@@ -38,7 +38,7 @@ export async function findEditContext(
       ).catch(() => null);
       if (before === null)
         throw new Error(
-          "FAIL edit contract: missing before board; re-apply this edit. Nothing was written to the project.",
+          "FAIL edit contract: missing before board for this candidate path. Place the candidate at its original path beside edit.json, or copy the matching immutable before board into before/ at the same relative path. Nothing was written to the project.",
         );
       return { dir, ledger, before };
     }

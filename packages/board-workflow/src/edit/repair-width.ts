@@ -110,7 +110,7 @@ export function recordRepairWidths(
   for (const net of nets) {
     const all = a.filter((t) => t.net === net && t.width > 0),
       cut = removed.filter((t) => t.net === net && t.width > 0);
-    const width = Math.max(main(all) ?? 0, main(cut) ?? 0);
+    const width = main(cut) ?? main(all) ?? 0;
     if (width > 0) out[net] = { width, minimum: Math.min(...all.map((t) => t.width)) };
   }
   return out;
@@ -303,7 +303,7 @@ export function widthViolations(
   ledger?: EditLedger,
 ) {
   const fresh = difference(tracks(now), tracks(carriedCopperBefore(before, ledger))),
-    terminals = ends(now),
+    terminals = [...ends(now).filter((p) => p.pad), ...ends(before).filter((p) => !p.pad)],
     bad: Array<{ net: string; old: number; new: number }> = [];
   for (const [name, rule] of Object.entries(widths)) {
     const added = fresh.filter((t) => t.net === name),

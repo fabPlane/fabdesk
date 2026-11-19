@@ -175,14 +175,15 @@ export function trim(s: string, max = 20_000): string {
 export async function runLiveDrc(
   ctx: ToolContext,
   cli: KicadCli,
-  opts: { board: string; outFile: string; parity: boolean; refill: boolean; signal?: AbortSignal | undefined },
+  opts: { board: string; outFile: string; parity: boolean; refill: boolean; allSeverities?: boolean; signal?: AbortSignal | undefined },
 ): Promise<DrcReport> {
   const report = await ctx.services.kicad.runDrc(cli, {
     board: opts.board,
     outFile: opts.outFile,
-    severity: "project",
+    severity: opts.allSeverities ? "all" : "project",
     schematicParity: opts.parity,
     refillZones: opts.refill,
+    ...(opts.allSeverities ? { includeDangling: true } : {}),
     ...(opts.signal ? { signal: opts.signal } : {}),
   });
   type Raw = { violations?: Array<{ excluded?: boolean }>; unconnected_items?: Array<{ excluded?: boolean }>; schematic_parity?: Array<{ excluded?: boolean }> };

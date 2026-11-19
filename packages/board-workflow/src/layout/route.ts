@@ -280,15 +280,6 @@ export async function routeKrt(host: LayoutHost, o: RouteKrtOptions): Promise<Ro
     if (editPairs.length || Object.keys(floors).length) {
       if (st.tool === "route" && !originalArgs.includes("--neckdown-length"))
         originalArgs.push("--neckdown-length", String(EDIT_NECKDOWN_LENGTH_MM));
-      const ni = originalArgs.indexOf("--neckdown-length");
-      if (ni >= 0) {
-        const file = join(o.placed, "edit.json"),
-          ledger = await readJsonOrNull<any>(file);
-        if (ledger?.scope) {
-          ledger.scope.neck_allowance_mm = Math.max(ledger.scope.neck_allowance_mm ?? 0, Number(originalArgs[ni + 1]));
-          await writeFile(file, JSON.stringify(ledger, null, 2) + "\n");
-        }
-      }
     }
     const aliasWidths = (widths: Record<string, number>) =>
       Object.fromEntries(

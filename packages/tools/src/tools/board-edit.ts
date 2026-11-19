@@ -15,7 +15,7 @@
  * remove/replace halves of the native part edits when the board is routed.
  */
 import { readFile } from "node:fs/promises";
-import { relative } from "node:path";
+import { join, relative } from "node:path";
 import { z } from "zod/v4";
 import { CHECK_NAMES, runAcceptance, edit } from "@fabdesk/board-workflow";
 type EditMode = edit.EditMode;
@@ -307,6 +307,18 @@ export function describeEdit(r: EditRunResult, adopted: string | null, setUpNow 
 export function editRunners(c: ToolContext, cli: KicadCli): EditRunners {
   return {
     progress: (p, note) => c.progress(p, note),
+    drc: async (dir, pcb) => {
+      const outFile = join(dir, "edit-native-drc.json");
+      await runLiveDrc(c, cli, {
+        board: join(dir, pcb),
+        outFile,
+        parity: false,
+        refill: true,
+        allSeverities: true,
+        signal: c.signal,
+      });
+      return JSON.parse(await readFile(outFile, "utf8"));
+    },
     // nets the edit cut are reconnected by the last-mile bench (editbench order: finish, pairs, taps, a7, leg, rip + blockers)
     repair: (r) => repairEditCandidate(c, r),
     accept: (dir, pcb) =>

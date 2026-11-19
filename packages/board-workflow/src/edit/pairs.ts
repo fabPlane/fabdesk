@@ -1,3 +1,4 @@
+import { partDefinitions } from "./meaning";
 import { arcPoints } from "../silk/shapes";
 import { parseSexpr, kids, kid } from "../sexpr";
 import { nameCopperNets } from "../layout/text";
@@ -103,13 +104,43 @@ export function identifyEditPairs(
   for (const c of candidates) {
     const key = JSON.stringify([c.p, c.n].sort());
     if (seen.has(key)) continue;
-    if (c.source === "name and topology" && (powerNet(c.p) || powerNet(c.n))) continue;
+    if (c.source !== "requirements" && (powerNet(c.p) || powerNet(c.n))) continue;
     const measured = dimensions(text, c.p, c.n);
     if (c.source === "name and topology") {
       const refs = (net: string) => new Set(b.pads.filter((p) => p.net === net).map((p) => p.ref));
       const p = refs(c.p),
         n = refs(c.n);
-      if (p.size < 2 || p.size !== n.size || [...p].some((r) => !n.has(r))) continue;
+      if (p.size < 2 || p.size !== n.size) continue;
+      const parts = partDefinitions(text);
+      // Common endpoints anchor the position of identical per-leg components.
+      // Match their pin roles and the other endpoint topology as well as library/value.
+      const twins = (ref: string, leg: string) => {
+        const part = parts.get(ref);
+        if (!part) return "";
+        // Position is the net incidence: equal numbers of pads on this leg and
+        // equal remaining terminal count. Passive twins may reverse pin numbers.
+        return JSON.stringify([
+          part.library,
+          part.value,
+          Object.values(part.pins)
+            .flat()
+            .filter((net) => net === leg).length,
+          Object.values(part.pins)
+            .flat()
+            .filter((net) => net !== leg).length,
+        ]);
+      };
+      const pending = [...n].filter((ref) => !p.has(ref)).map((ref) => twins(ref, c.n));
+      let matched = true;
+      for (const ref of [...p].filter((ref) => !n.has(ref))) {
+        const index = pending.indexOf(twins(ref, c.p));
+        if (index < 0) {
+          matched = false;
+          break;
+        }
+        pending.splice(index, 1);
+      }
+      if (!matched || pending.length) continue;
     }
     const explicit = c as PairDefinition;
     const d = measured ?? { w: explicit.widthMm ?? 0, gap: explicit.gapMm ?? 0 };
@@ -161,6 +192,8 @@ export async function loadEditPairs(
       { nets: [...new Set(b.pads.map((p) => p.net).concat(b.segments.map((s) => s.net)))] },
       [],
       stem,
+      undefined,
+      { strictIntent: true },
     ),
   );
 }

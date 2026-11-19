@@ -1,3 +1,6 @@
+import { changeFp } from "./hole";
+import { footprintSpans } from "./text";
+import { g } from "./fmt";
 import { EDIT_NECKDOWN_LENGTH_MM } from "../lastmile/plans";
 import {
   identifyEditPairs,
@@ -10,8 +13,8 @@ import {
 /** The same pure final gate is used by edit proof and every candidate adoption. */
 import {
   partDefinitions,
-  referenceOf,
   samePartDefinitions,
+  referenceOf,
   ambiguousEffectReferences,
   samePadDefinitions,
   sameBoardDefinition,
@@ -121,7 +124,7 @@ export function recordEditScope(
       for (const net of [pair.p, pair.n]) {
         const history = scope.repair_widths[net];
         scope.repair_widths[net] = {
-          width: Math.max(pair.w, history?.minimum ?? 0),
+          width: Math.max(pair.w, history?.width ?? 0),
           minimum: history?.minimum ?? pair.w,
         };
       }
@@ -136,7 +139,16 @@ function checkParsedEditContract(
 ): EditContractResult {
   const violations: EditViolation[] = [],
     add = (kind: string, subject: string, detail: string) =>
-      violations.push({ kind, subject, detail });
+      violations.push({ kind, subject, detail:
+          detail +
+          ({
+            zone: " Restore this zone definition, then re-apply.",
+            board: " Restore this board object or setup rule, then re-apply.",
+            part: " Restore this footprint or revise its move/swap/remove plan, then re-apply.",
+            ledger: " Re-apply the edit to record a valid preservation ledger.",
+            requested_effect: " Correct the named plan effect and re-apply.",
+          }[kind] ?? ""),
+      });
   const plan = ledger.plan,
     ap = ledger.applied;
   try {
@@ -171,10 +183,27 @@ function checkParsedEditContract(
     add("ledger", ref, "Ambiguous reference: this plan cannot select a unique footprint.");
   const zones = (text: string) => zoneDefinitions(text, ledger);
   if (!sameZoneDefinitions(zones(before), zones(now)))
-    add("zone", "definitions", "Zone net, layers, outline or settings changed.");
+    add("zone", objectNames(before, now, "zone"), "Zone net, layers, outline or settings changed.");
   if (!sameBoardDefinition(boardDefinition(before, ledger), boardDefinition(now, ledger)))
-    add("board", "definition", "Board graphics, outline, thickness or stackup changed.");
-  const a = parts(before),
+    add("board",
+      objectNames(before, now),
+      "Board graphics, outline, thickness or stackup changed.",
+    );
+  let comparisonBefore = before;
+  if (plan.hole) {
+    const span = footprintSpans(before).get(plan.hole.ref);
+    if (span)
+      comparisonBefore =
+        before.slice(0, span.start) +
+        changeFp(
+          before.slice(span.start, span.end),
+          plan.hole.ref,
+          plan.hole.size_mm,
+          plan.hole.clearance_mm ?? 0.25,
+        ) +
+        before.slice(span.end);
+  }
+  const a = parts(comparisonBefore),
     b = parts(now);
   // Native loading assigns new ids to missing or invalid UUIDs. Match the remaining
   // identical anonymous objects as a multiset; a changed object still fails below.
@@ -206,6 +235,8 @@ function checkParsedEditContract(
     if (!sides.has(ref) && x.side !== y.side) add("part", ref, "Unplanned side change.");
     if (
       x.locked !== y.locked ||
+      (!(plan.swap ?? []).some((s) => s.ref === ref && s.dnp !== undefined) && x.dnp !== y.dnp) ||
+      (!effects.libraries.has(ref) && (x.fabrication !== y.fabrication || !sameBoardDefinition(x.copper, y.copper))) ||
       (!effects.libraries.has(ref) && x.library !== y.library) ||
       (!effects.rebuilt.has(ref) && !samePadDefinitions(x.pads, y.pads))
     )
@@ -307,7 +338,7 @@ function checkParsedEditContract(
         [x + hx, y - hy],
         [x + hx, y + hy],
         [x - hx, y + hy],
-      ].map((p) => p.map((v) => Number(v.toFixed(4))));
+      ].map((p) => p.map((v) => Number(g(v))));
       if (JSON.stringify(points) !== JSON.stringify(expected))
         add("requested_effect", h.ref, "Requested hole keepout outline missing.");
     }
@@ -327,7 +358,7 @@ function checkParsedEditContract(
     before,
     now,
     ledger.scope?.repair_widths ?? {},
-    ledger.scope?.neck_allowance_mm ?? 0,
+        Math.min(EDIT_NECKDOWN_LENGTH_MM, ledger.scope?.neck_allowance_mm ?? 0),
     ledger,
   );
   for (const w of narrower)
@@ -340,7 +371,7 @@ function checkParsedEditContract(
   if (evidence) {
     try {
       for (const item of newDangling(before, now, scope, evidence))
-        add("leftover", item.net, "New KiCad dangling track or via: " + item.identity);
+        add("leftover", item.net, `New KiCad dangling track or via: ${item.identity}. Re-apply with copper.remove_items naming this UUID, or revise the repair to connect it`);
     } catch (e) {
       add("leftover", "evidence", String(e));
     }
@@ -352,7 +383,9 @@ function checkParsedEditContract(
   const pairChanges: Array<{ pair: [string, string]; before: PairNumbers; after: PairNumbers }> =
     [];
   // Always measure the immutable pre-edit board, never cut remnants or a later route.
-  const protectedPairs = ledger.scope?.pairs ?? identifyEditPairs(before);
+  // Frozen copper is checked item by item above. Pair discovery is only needed
+  // for scoped copper; avoid reparsing a large unchanged board once per name pair.
+  const protectedPairs = ledger.scope?.pairs ?? (scope.size ? identifyEditPairs(before) : []);
   for (const [p, n] of plan.allow_pair_change?.pairs ?? [])
     if (
       !protectedPairs.some(
@@ -380,7 +413,7 @@ function checkParsedEditContract(
         add(
           "pair_baseline",
           `${pair.p} / ${pair.n}`,
-          "Pre-edit pair connectivity is not verified. Keep the original copper or verify the pre-edit native connectivity before repairing this pair.",
+          "The pair has a pre-edit open or lacks native connectivity evidence. Restore its original copper, repair the baseline open, then re-apply the edit.",
         );
       continue;
     }
@@ -396,7 +429,7 @@ function checkParsedEditContract(
       add(
         "pair",
         `${pair.p} / ${pair.n}`,
-        `${worse.join(", ")}; before ${JSON.stringify(old)}; after ${JSON.stringify(next)}. Re-apply with allow_pair_change: ${JSON.stringify({ pairs: [[pair.p, pair.n]], reason: "explain why this pair may change" })}, or keep the original routing and revise the move.`,
+        `${worse.join(", ")}; before ${JSON.stringify(old)}; after ${JSON.stringify(next)}. Re-apply with allow_pair_change: exactly these two nets and a concrete tradeoff reason, or keep the original routing and revise the move.`,
       );
   }
   const named = plan.also_change;
@@ -440,6 +473,33 @@ function checkParsedEditContract(
       : null,
   };
 }
+/** Name changed source objects without making UUIDs part of the meaning comparison. */
+function objectNames(before: string, now: string, kind?: string) {
+  const a = parseSexpr(before),
+    b = parseSexpr(now);
+  const nodes = (root: ReturnType<typeof parseSexpr>) => [
+    ...root.filter((v): v is typeof root => Array.isArray(v) && (kind ? v[0] === kind :
+      String(v[0]).startsWith("gr_") || ["setup", "general", "dimension", "target"].includes(String(v[0])))),
+    ...(kind === "zone" ? [...kids(root, "footprint"), ...kids(root, "module")].flatMap(fp =>
+      kids(fp, "zone").map(z => [...z, ["owner", referenceOf(fp)]])) : []),
+  ];
+  const previous = new Set(nodes(a).map((v) => JSON.stringify(v)));
+  const next = new Set(nodes(b).map((v) => JSON.stringify(v)));
+  return (
+    [
+      ...nodes(a).filter((v) => !next.has(JSON.stringify(v))),
+      ...nodes(b).filter((v) => !previous.has(JSON.stringify(v))),
+    ]
+      .slice(0, 4)
+      .map(
+        (v) =>
+          `${kid(v, "owner")?.[1] ?? ""} ${v[0]} ${kid(v, "name")?.[1] ?? kid(v, "uuid")?.[1] ?? kid(v, "tstamp")?.[1] ?? kid(v, "layer")?.[1] ?? "board"}`,
+      )
+      .join(", ") ||
+    kind ||
+    "board setup"
+  );
+}
 /** Parse failures are refusals, never raw parser exceptions at an adoption door. */
 export function checkEditContract(
   before: string,
@@ -470,7 +530,7 @@ export function editContractMessage(result: EditContractResult): string {
     .map((v) => `${v.subject || "(no net)"}: ${v.detail.replace(/\.$/, "")}`)
     .join(
       "; ",
-    )}${result.violations.length > 12 ? `; ${result.violations.length - 12} more` : ""}. Nothing was written to the project.${suggestion ? ` Re-apply with also_change: ${JSON.stringify({ ...suggestion, nets: suggestion.nets.slice(0, 12) })}${suggestion.nets.length > 12 ? " (preview; full key in structured result and proof.json)" : ""}. Repair runs again and may change different copper.` : " Restore the unplanned changes or revise the owning plan key, then re-apply."}`;
+    )}${result.violations.length > 12 ? `; ${result.violations.length - 12} more` : ""}. Nothing was written to the project.${suggestion ? ` Re-apply with also_change: ${JSON.stringify({ ...suggestion, nets: suggestion.nets.slice(0, 12) })}${suggestion.nets.length > 12 ? " (preview; full key in structured result and proof.json)" : ""}. Repair runs again and may change different copper.` : " Use the next step stated for each violation in the structured result."}`;
 }
 export function editWideningMessage(result: EditContractResult): string {
   return [

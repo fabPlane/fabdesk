@@ -42,6 +42,8 @@ export interface RepairInput {
 export interface EditRunners {
   /** A1-A9 on a project folder, recorded in that folder's history (`runAcceptance` with a DRC provider). */
   accept(dir: string, pcb: string): Promise<AcceptRun>;
+  /** Native evidence only: refilled zones, dangling rules enabled, exclusions retained. */
+  drc?(dir: string, pcb: string): Promise<NativeDrc>;
   /**
    * The hook where the route stage plugs in: re-route what the edit opened, in the candidate, before the proof.
    * Absent, the candidate keeps its measured opens and the proof reports them.
@@ -157,11 +159,12 @@ async function beforeScore(env: EditEnv, copy: string, runners: EditRunners): Pr
   const hitDrc = hit ? await readFile(join(cache, "before.drc.json"), "utf8").catch(() => null) : null;
   if (hit?.result?.summary && hit.result.results && hitDrc !== null) {
     await seed(hit.entry, hit.result, hitDrc);
-    await writeFile(join(copy,"before-native-drc.json"),hitDrc);
+    await writeFile(join(copy,"before-native-drc.json"), runners.drc ? JSON.stringify(await runners.drc(copy, env.pcbName)) : hitDrc);
     return { scored: hit.result, cached: hit.entry.id };
   }
   const run = await runners.accept(copy, env.pcbName);
-  await cp(join(copy,drcOf(run.entry.file)),join(copy,"before-native-drc.json")).catch(()=>{});
+  if (runners.drc) await writeJsonFile(join(copy,"before-native-drc.json"), await runners.drc(copy, env.pcbName));
+  else await cp(join(copy,drcOf(run.entry.file)),join(copy,"before-native-drc.json")).catch(()=>{});
   await writeJsonFile(join(cache, "before.json"), { entry: run.entry, result: run.result });
   await cp(join(copy, drcOf(run.entry.file)), join(cache, "before.drc.json")).catch(() => {});
   return { scored: run.result };
@@ -346,7 +349,7 @@ async function finish(
   ledger = await readJson<EditLedger>(join(dir, "edit.json"));
   const finalText = await readFile(base.candidate.pcb, "utf8");
   const baseline = await readJson<NativeDrc>(join(dir, "before-native-drc.json")).catch(() => null);
-  const finalDrc = await readJson<NativeDrc>(
+  const finalDrc = input.runners.drc ? await input.runners.drc(dir, env.pcbName) : await readJson<NativeDrc>(
     join(dir, run.entry.file.replace(/\.json$/, ".drc.json")),
   ).catch(() => null);
   const evidence =
@@ -479,6 +482,7 @@ async function cleanupCandidate(
       baseline,
       async (text) => {
         await writeFile(file, text);
+        if (runners.drc) return runners.drc(dir, pcb);
         const run = await runners.accept(dir, pcb);
         return readJson<NativeDrc>(join(dir, run.entry.file.replace(/\.json$/, ".drc.json")));
       },

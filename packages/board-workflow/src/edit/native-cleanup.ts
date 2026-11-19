@@ -74,7 +74,14 @@ const errorCounts = (d: NativeDrc) => {
       counts.set(v.type ?? "unknown", (counts.get(v.type ?? "unknown") ?? 0) + 1);
   return counts;
 };
-/** At most eight native passes. Reject a removal as soon as any error class or opens increase. */
+/** Stable unordered endpoint identities, independent of report ordering and open count. */
+export const openIdentities = (d: NativeDrc) =>
+  new Set(
+    live(d.unconnected_items).map((v) =>
+      JSON.stringify((v.items ?? []).map((i) => i.uuid ?? i.description ?? "unknown").sort()),
+    ),
+  );
+/** At most eight discovery passes; rejected batches are retried one item at a time. */
 export async function nativeCleanup(
   before: string,
   now: string,
@@ -87,22 +94,33 @@ export async function nativeCleanup(
     removed = 0;
   const inherited = new Set(danglingItems(before, baseline, scope).map((i) => i.identity));
   const passes: Array<{ ms: number; removed: number; kept: boolean }> = [];
-  for (let i = 0; i < 8; i++) {
-    const drop = danglingItems(text, report, scope).filter((i) => !inherited.has(i.identity));
-    const spans = drop.flatMap((d) => (d.span ? [d.span] : []));
-    if (!spans.length) break;
+  const attempt = async (ids: Set<string>) => {
+    const spans = danglingItems(text, report, scope).filter((i) => ids.has(i.identity))
+      .flatMap((i) => (i.span ? [i.span] : []));
+    if (!spans.length) return false;
     const candidate = removeSpans(text, spans),
       start = Date.now(),
       next = await drc(candidate);
-    const errors = errorCounts(report);
+    const errors = errorCounts(report),
+      opens = openIdentities(report);
     const safe =
-      live(next.unconnected_items).length <= live(report.unconnected_items).length &&
+      [...openIdentities(next)].every((id) => opens.has(id)) &&
       [...errorCounts(next)].every(([k, n]) => n <= (errors.get(k) ?? 0));
     passes.push({ ms: Date.now() - start, removed: spans.length, kept: safe });
-    if (!safe) break;
-    removed += spans.length;
+    if (safe) {
+      removed += spans.length;
     text = candidate;
     report = next;
+    }
+    return safe;
+  };
+  for (let i = 0; i < 8; i++) {
+    const drop = danglingItems(text, report, scope).filter((i) => !inherited.has(i.identity));
+    if (!drop.some((i) => i.span)) break;
+    if (await attempt(new Set(drop.map((i) => i.identity)))) continue;
+    let progress = false;
+    for (const item of drop) if (await attempt(new Set([item.identity]))) progress = true;
+    if (!progress) break;
   }
   return {
     text,

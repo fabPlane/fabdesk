@@ -60,7 +60,7 @@ test("necks may enter elongated, custom and trapezoid pads, or a via annulus; ol
   const via = '(via (at 0 0) (size .6) (layers "F.Cu" "B.Cu") (net "N"))';
   expect(
     widthViolations(
-      bd(""),
+      bd(via),
       bd(via + tr("N", 0.2, 0.1, 0.5) + tr("N", 0.5, 0.5, 10)),
       { N: { width: 0.5, minimum: 0.2 } },
       0.9,
