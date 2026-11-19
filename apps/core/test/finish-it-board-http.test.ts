@@ -4,6 +4,7 @@ import { mkdir, mkdtemp, utimes, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { AgentEvent, AgentRun, AgentSession } from "@fabdesk/agents";
+import { designHash } from "@fabdesk/board-workflow";
 import type { FinishItSession } from "@fabdesk/protocol";
 import { recordReviewGate, writeDoneMode, type CoreServices } from "@fabdesk/tools";
 import { serve, type Daemon } from "../src/serve";
@@ -160,7 +161,10 @@ describe("Finish it with the board workflow on", () => {
     await mkdir(join(project.path, ".fabdesk/board/accept"), { recursive: true });
     const sha = createHash("sha256").update(pcb).digest("hex");
     const failing = { A1_connectivity: false, A2_drc: false, A3_parity: false, A5_anchors: true };
-    await writeFile(join(project.path, ".fabdesk/board/accept/index.json"), JSON.stringify([{ at: "t0", sha256: "first-board", summary: failing }, { at: "t1", sha256: sha, summary: failing }]));
+    // The inherited failures have measured onboarding evidence, as the first board_check/board_route setup records.
+    const { board: boardHash } = await designHash(project.path);
+    await writeFile(join(project.path, ".fabdesk/board/onboard.json"), JSON.stringify({ boardHash, pcb: "board.kicad_pcb", review: [], decided: [], counts: {} }));
+    await writeFile(join(project.path, ".fabdesk/board/accept/index.json"), JSON.stringify([{ at: "t0", boardHash, pcb: "board.kicad_pcb", sha256: sha, summary: failing }, { at: "t1", boardHash, pcb: "board.kicad_pcb", sha256: sha, summary: failing }]));
     await writeDoneMode(project.path, "no-regression");
     await recordReviewGate(project.path, { current: true, open: 0, mustFix: 0 });
     const session = await finish(project.id);

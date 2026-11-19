@@ -3,6 +3,7 @@ import { createHash } from "node:crypto";
 import { mkdir, mkdtemp, writeFile, realpath, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { designHash } from "@fabdesk/board-workflow";
 import { ProjectManifest } from "@fabdesk/protocol";
 import { CloudService, type CloudApi, type ProjectHandle } from "@fabdesk/tools";
 import { cloudRoutes } from "./cloud-routes";
@@ -64,13 +65,15 @@ test("saved Status is local and remains available without cloud sign-in", async 
   expect((await app.request("/projects/not-owned/status")).status).toBe(404);
 });
 test("board checks are local, additive and match the saved board", async () => {
-  const { app, dir } = await fixture({}, null);
+  const { app, dir, tokens } = await fixture({}, null);
   const none = await (await app.request("/projects/local/board-checks")).json();
   expect(none).toMatchObject({ used: false, state: "none", mode: "strict", failing: [] });
   const sha = createHash("sha256").update("native board").digest("hex");
   await mkdir(join(dir, ".fabdesk/board/accept"), { recursive: true });
+  const { board: boardHash } = await designHash(dir);
+  await writeFile(join(dir, ".fabdesk/board/onboard.json"), JSON.stringify({ boardHash, pcb: "board.kicad_pcb", review: [], decided: [], counts: {} }));
   await writeFile(join(dir, ".fabdesk/board/accept/index.json"), JSON.stringify([
-    { at: "t0", sha256: "x", summary: { A1: true, A8: false } },
+    { at: "t0", boardHash, pcb: "board.kicad_pcb", sha256: sha, summary: { A1: true, A8: false } },
     { at: "t1", sha256: sha, summary: { A1: true, A8: false } },
   ]));
   await writeFile(join(dir, ".fabdesk/board/done-mode.json"), JSON.stringify({ mode: "no-regression" }));
@@ -81,6 +84,9 @@ test("board checks are local, additive and match the saved board", async () => {
   expect(withOverview.history).toHaveLength(2);
   expect(withOverview.review).toEqual({ state: "none" });
   expect(withOverview.candidates).toEqual([]);
+  // Local board status must neither call the sharing service nor expose the project directory.
+  expect(tokens).toEqual([]);
+  expect(JSON.stringify(withOverview)).not.toContain(dir);
   expect((await app.request("/projects/not-owned/board-checks")).status).toBe(404);
 });
 const published = {
