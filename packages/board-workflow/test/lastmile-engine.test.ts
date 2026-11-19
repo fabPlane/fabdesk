@@ -682,3 +682,16 @@ test("explicit connect routes one net at requested width without adding pair sta
  expect(record.keep_notices?.join("\n")).toContain("saved width and floor remain in the edit proof");
  expect(await readFile(join(dir,"edit.json"),"utf8")).toBe(ledger);
 });
+
+test('also_change aliases connect, and dropped stages remain in the KRT record',async()=>{
+ const {dir,req}=await c6();
+ req.acceptance.net_classes.classes.USB={pairs:[['USB_P','USB_M']],diff_pair_width:.2,diff_pair_gap:.15};
+ await writeFile(join(dir,'edit.json'),JSON.stringify({plan:{id:'scope',also_change:{nets:['USB_M'],reason:'repair'}},scope:{nets:['VIN'],repair_widths:{USB_M:{width:.3,minimum:.2}}}}));
+ const krt=join(dir,'krt');await mkdir(join(krt,'src/plugins'),{recursive:true});const spawns:string[][]=[];
+ const rec=await layout.routeKrt(fakeLayout(krt,spawns),{placed:dir,out:join(await tmp(),'out'),stem:'C6',req,score:false,connect:{net:'USB_M'},plan:{stages:[{name:'empty',tool:'route',args:['--nets','ABSENT']},{name:'connect',tool:'route',args:['--nets','USB_M']}]}});
+ // connect explicitly targets one authorized net, even when its native name is aliased.
+ expect(rec.stages.some(s=>s.skipped)).toBe(false);
+ expect(spawns.flat()).toContain('USB_N');expect(spawns.flat()).not.toContain('USB_M');
+ const rec2=await layout.routeKrt(fakeLayout(krt,[]),{placed:dir,out:join(await tmp(),'skipped'),stem:'C6',req,score:false,plan:{stages:[{name:'empty',tool:'route',args:['--nets','ABSENT']}]}});
+ expect(rec2.stages).toContainEqual({name:'empty',tool:'route',skipped:'nothing selected'});
+});

@@ -44,8 +44,8 @@ test("different floors get disjoint stages and frozen nets are excluded", () => 
   expect(r.stages).toHaveLength(2);
   expect(r.stages.flatMap((s) => s.args ?? [])).not.toContain("FROZEN");
   expect(r.stages.map((s) => s.args![s.args!.indexOf("--track-width") + 1])).toEqual([
-    "0.3",
     "0.4",
+    "0.3",
   ]);
 });
 test("fill routers receive trunk rules and name unsupported constraints", () => {

@@ -71,7 +71,7 @@ export interface EditContractResult {
 /** Legacy ledgers cannot honestly reconstruct measured post-apply scope after repair. Refuse rather than infer from repaired copper. */
 export function scopeNets(ledger: EditLedger): string[] {
   return [
-    ...new Set([...(ledger.scope?.nets ?? []), ...(ledger.plan.also_change?.nets ?? [])]),
+    ...new Set([...(ledger.scope?.nets ?? []), ...(ledger.plan?.also_change?.nets ?? [])]),
   ].sort();
 }
 export function recordEditScope(

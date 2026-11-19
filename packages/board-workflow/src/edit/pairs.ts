@@ -264,7 +264,7 @@ export function pairRegressions(a: PairNumbers, b: PairNumbers): string[] {
     ...(b.coupled < a.coupled - 0.010001 ? ["coupled share"] : []),
   ];
 }
-export function pairRoutingOverlay(req: Requirements, pairs: readonly EditPair[]): Requirements {
+export function pairRoutingOverlay(req: Requirements, pairs: readonly EditPair[], padLayers: Record<string, string[]> = {}): Requirements {
   const copy = structuredClone(req);
   for (const p of pairs) {
     if (p.w <= 0 || p.gap <= 0) {
@@ -281,12 +281,16 @@ export function pairRoutingOverlay(req: Requirements, pairs: readonly EditPair[]
           ([a, b]) => !([p.p, p.n].includes(a) && [p.p, p.n].includes(b)),
         );
     }
+    const inferredLayers = [...new Set([...(p.layers ?? []), ...(padLayers[p.p] ?? []), ...(padLayers[p.n] ?? [])])];
+    const ownerLayers = inherited && ((inherited.layers?.length ?? 0) + (inherited.escape_layers?.length ?? 0) > 0);
     copy.acceptance.net_classes.classes[p.class] = {
       ...inherited,
       pairs: [[p.p, p.n]],
       diff_pair_width: p.w,
       diff_pair_gap: p.gap,
-      layers: p.layers?.length ? [...p.layers] : inherited?.layers?.length ? [...inherited.layers] : signalLayers(req.acceptance),
+      // Only owner policy restricts layers. Measured history is a preference and must
+      // include today's terminal layers after a footprint move or side swap.
+      layers: ownerLayers ? [...(inherited.layers ?? [])] : inferredLayers.length ? inferredLayers : signalLayers(req.acceptance),
     };
   }
   return copy;

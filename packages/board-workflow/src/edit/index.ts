@@ -24,3 +24,6 @@ export * from "./native-cleanup";
 export { findEditContext } from "./context";
 
 export * from "./allowances";
+
+// Shared edit pairs/requirements for routing, rip and tighten consumers.
+export { readRoutingKeep, adaptRoutingKeep, type RoutingKeep } from "./routing-keep";

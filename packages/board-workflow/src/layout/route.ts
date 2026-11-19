@@ -1,3 +1,4 @@
+import { scopeNets } from "../edit/contract";
 import { readRoutingKeep, adaptRoutingKeep } from "../edit/routing-keep";
 import { parseBoard } from "../board";
 /**
@@ -57,6 +58,7 @@ export interface RouteKrtOptions {
   /** Explicit single-net routing; proof still measures the requested width against the edit. */
   connect?: { net: string; width?: number | undefined; layers?: string[] | undefined };
   placed: string;
+  pcbName?: string;
   out: string;
   /** A plan file, `builtin:<role>`, or the plan itself (a last-mile step carries its edited copy). */
   plan: string | KrtPlan;
@@ -87,7 +89,7 @@ export interface RouteKrtRecord {
 /** Run a KRT plan on `placed`; `<out>/score` holds the scored board when `score` is set and every stage wrote a board. */
 export async function routeKrt(host: LayoutHost, o: RouteKrtOptions): Promise<RouteKrtRecord> {
   const krtRoot = await requireEngine(host, "krt");
-  const keep = await readRoutingKeep(o.placed, o.stem);
+  const keep = await readRoutingKeep(o.placed, o.pcbName ?? o.stem);
   const adapted = adaptRoutingKeep(keep, "krt", o.req, undefined, o.connect);
   const editPairs = adapted.pairs;
   const routablePairs = editPairs.filter((p) => p.w > 0 && p.gap > 0);
@@ -164,7 +166,8 @@ export async function routeKrt(host: LayoutHost, o: RouteKrtOptions): Promise<Ro
   await mkdir(o.out, { recursive: true });
   await writeFile(join(o.out, "plan.json"), JSON.stringify(plan, null, 1) + "\n");
   const k = krtPaths(plan.krt?.root ?? krtRoot);
-  const native = join(o.placed, `${o.stem}.kicad_pcb`);
+  const sourceStem = o.pcbName?.replace(/\.kicad_pcb$/, "") ?? o.stem;
+  const native = join(o.placed, o.pcbName ?? `${o.stem}.kicad_pcb`);
 
   // KRT input: (at ...) poses, aliased net names, project files beside every stage board.
   let text = applyAliases(convertTransforms(await readFile(native, "utf8")).text, plan.aliases);
@@ -190,8 +193,8 @@ export async function routeKrt(host: LayoutHost, o: RouteKrtOptions): Promise<Ro
   await writeFile(krtIn, text);
   const project = async (stem: string) => {
     for (const ext of ["kicad_pro", "kicad_dru"])
-      if (await pathExists(join(o.placed, `${o.stem}.${ext}`)))
-        await copyFile(join(o.placed, `${o.stem}.${ext}`), join(o.out, `${stem}.${ext}`));
+      if (await pathExists(join(o.placed, `${sourceStem}.${ext}`)))
+        await copyFile(join(o.placed, `${sourceStem}.${ext}`), join(o.out, `${stem}.${ext}`));
     if (fenceRules) {
       const dru = join(o.out, `${stem}.kicad_dru`);
       await writeFile(
@@ -231,9 +234,13 @@ export async function routeKrt(host: LayoutHost, o: RouteKrtOptions): Promise<Ro
     };
     const aliased = structuredClone(keep);
     if (aliased.ledger.scope) {
-      aliased.ledger.scope.nets = aliased.ledger.scope.nets.map(named);
+      aliased.ledger.scope.nets = scopeNets(keep.ledger).map(named);
+      if (aliased.ledger.scope.pairs) aliased.ledger.scope.pairs = aliased.ledger.scope.pairs.map(p => ({...p, p:named(p.p), n:named(p.n)}));
       aliased.ledger.scope.repair_widths = Object.fromEntries(Object.entries(aliased.ledger.scope.repair_widths ?? {}).map(([n, w]) => [named(n), w]));
     }
+    if (aliased.ledger.plan?.also_change) aliased.ledger.plan.also_change.nets = aliased.ledger.plan.also_change.nets.map(named);
+    if (aliased.padLayers) aliased.padLayers = Object.fromEntries(Object.entries(aliased.padLayers).map(([n,l]) => [named(n),l]));
+    if (aliased.padLayerSets) aliased.padLayerSets = Object.fromEntries(Object.entries(aliased.padLayerSets).map(([n,l]) => [named(n),l]));
     aliased.rules = Object.fromEntries(Object.entries(keep.rules).map(([n,w]) => [named(n),w]));
     if (aliased.ledger.plan?.allow_narrower) aliased.ledger.plan.allow_narrower.nets = aliased.ledger.plan.allow_narrower.nets.map(named);
     plan.stages = plan.stages.flatMap(st => {
@@ -260,6 +267,10 @@ export async function routeKrt(host: LayoutHost, o: RouteKrtOptions): Promise<Ro
     if (host.signal?.aborted) {
       record.error = `aborted before stage ${st.name}`;
       break;
+    }
+    if (st["keep_skipped"]) {
+      record.stages.push({name: st.name, tool: st.tool, skipped: st["keep_skipped"]});
+      continue;
     }
     const nxt = join(o.out, `s${i + 1}.kicad_pcb`);
     let args = expandArgs(st.args ?? [], plan, acc, sel);

@@ -113,7 +113,7 @@ async function krtRoute(h: StepEngineHost, src: string, out: string, pcb: string
   const admission = host.admit ? await host.admit("router", "lastmile krt", [src], { engine: "krt" }) : { release() {} };
   let record;
   try {
-    record = await routeKrt(host, { placed: src, out: work, plan, stem: stemOf(pcb), req: h.req, score: false, ...opts });
+    record = await routeKrt(host, { placed: src, out: work, plan, pcbName: pcb, stem: stemOf(pcb), req: h.req, score: false, ...opts });
   } finally {
     admission.release();
   }
@@ -141,7 +141,7 @@ async function krtRoute(h: StepEngineHost, src: string, out: string, pcb: string
  * the board and its project files are routed in a scratch folder under that name and the result is copied back.
  */
 async function fillRoute(h: StepEngineHost, router: string, src: string, out: string, pcb: string, signal: AbortSignal): Promise<Record<string, unknown>> {
-  const adapted = adaptRoutingKeep(await readRoutingKeep(src, stemOf(pcb)), router, h.req);
+  const adapted = adaptRoutingKeep(await readRoutingKeep(src, pcb), router, h.req);
   if (adapted.pairs.some(p=>p.w>0 && p.gap>0)) throw new Error("Pair-aware edit repair needs KiCadRoutingTools; fill would route protected pairs single-ended. Install KRT or revise the move.");
   await copyBoardFolder(src, out);
   const stem = stemOf(pcb);

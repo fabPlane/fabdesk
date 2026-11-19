@@ -1,6 +1,6 @@
 /** Explicit candidate copper writer ported from split/routing-candidates. */
 import { readFile, writeFile } from "node:fs/promises";
-import { join, basename } from "node:path";
+import { join, basename, relative } from "node:path";
 import { ToolError } from "./registry";
 import type { ToolContext } from "./registry";
 import { randomUUID } from "node:crypto";
@@ -131,7 +131,7 @@ export async function connectCandidate(ctx: ToolContext, dir: string, pcb: strin
   };
   const admission = await host.admit?.("router","board_edit connect",[dir],{engine:"krt"});
   try {
-  const r = await layout.routeKrt(host, { placed:dir, out, stem:basename(pcb,".kicad_pcb"), req, plan, score:false, budgetMs:180000, connect:c });
+  const r = await layout.routeKrt(host, { placed:dir, out, pcbName:relative(dir,pcb), stem:basename(pcb,".kicad_pcb"), req, plan, score:false, budgetMs:180000, connect:c });
   const routed = await readFile(join(out,"routed-native-names.kicad_pcb"),"utf8").catch(error=>{throw new Error(r.error ?? String(error));});
   // Native merge retains footprints, zones and all non-copper content.
   await writeFile(pcb, layout.replaceCopper(text,routed).text);
