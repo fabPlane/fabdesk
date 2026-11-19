@@ -94,7 +94,7 @@ export function compare(
 /** Only a measurement of the onboarded design and board can serve as its baseline. */
 export function pickBaseline(index: readonly AcceptIndexEntry[], onboarded: Pick<OnboardRecord, "boardHash" | "pcb"> | null, pcb?: string | null): AcceptIndexEntry | null {
   if (onboarded?.pcb && pcb && onboarded.pcb !== pcb) return null;
-  return onboarded ? index.find((e) => e.boardHash === onboarded.boardHash && (!onboarded.pcb || !e.pcb || e.pcb === onboarded.pcb)) ?? null : null;
+  return onboarded?.boardHash ? index.find((e) => e.boardHash === onboarded.boardHash && (!onboarded.pcb || !e.pcb || e.pcb === onboarded.pcb)) ?? null : null;
 }
 
 /** Measure an unmeasured board before editing; this never substitutes for a lost onboarding baseline. */
@@ -108,7 +108,7 @@ export async function baselineMissing(projectDir: string, pcb?: string): Promise
   return !(await readIndex(projectDir)).some((e) => !e.pcb || e.pcb === board);
 }
 
-export const MISSING_BASELINE = 'There is no record of the board as onboarded; restore that design and run board_check, or choose the current board as a new baseline with board_check {"onboard": "refresh"} (re-derives requirements).';
+export const MISSING_BASELINE = 'There is no record of the board as onboarded; restore that design and run board_check, or record the current board with board_check {"onboard": "keep"} (keeps owner requirements), or board_check {"onboard": "refresh"} (re-derives requirements).';
 
 export type DrcProvider = (opts: { board: string; parity: boolean; outFile: string }) => Promise<DrcInput>;
 
@@ -189,13 +189,14 @@ export async function runAcceptance(
 
 export interface AcceptanceState {
   state: "none" | "current" | "stale";
-  failing: AcceptCode[];
+  failing: string[];
   pass: boolean;
-  /** Checks that failed in the baseline run. */
-  baselineFailing: AcceptCode[];
-  /** Failing now and passing in the baseline. */
-  regressions: AcceptCode[];
+  baseline: "known" | "unknown";
+  baselineFailing: string[];
+  /** Conservative failing checks when the baseline is unknown; not evidence of a regression. */
+  regressions: string[];
   at?: string;
+  parityChecked?: false;
 }
 
 /** What a saved acceptance result is matched against: the board file measured and the full design hash now. */
@@ -240,21 +241,21 @@ export function countedSummary<T extends Record<string, boolean>>(e: { summary?:
 export async function readAcceptanceState(projectDir: string, pcb?: string): Promise<AcceptanceState> {
   const index = await readIndex(projectDir);
   const last = index[index.length - 1];
-  if (!last) return { state: "none", failing: [], pass: false, baselineFailing: [], regressions: [] };
+  if (!last) return { state: "none", baseline: "unknown", failing: [], pass: false, baselineFailing: [], regressions: [] };
   const now = await savedBoard(projectDir, pcb);
   const hit = [...index].reverse().find((e) => matchesSavedBoard(e, now));
   const entry = hit ?? last;
   const base = pickBaseline(index, await readOnboardRecord(projectDir), now.pcb);
-  const codes = CHECK_KEYS.map((k) => k.slice(0, 2) as AcceptCode);
-  const sum = countedSummary(entry);
-  const failing = codes.filter((k) => !sum[k]);
-  const baselineFailing = base ? codes.filter((k) => !base.summary[k]) : [];
+  const failing = Object.entries(countedSummary(entry)).filter(([, ok]) => !ok).map(([k]) => k);
+  const baselineFailing = Object.entries(base ? countedSummary(base) : {}).filter(([, ok]) => !ok).map(([k]) => k);
   return {
     state: hit ? "current" : "stale",
     failing,
     pass: !!hit && failing.length === 0,
+    baseline: base ? "known" : "unknown",
     baselineFailing,
-    regressions: base ? failing.filter((k) => !baselineFailing.includes(k)) : [],
-    at: entry.at,
+    regressions: base ? failing.filter((k) => !baselineFailing.includes(k)) : failing,
+    ...(entry.at ? { at: entry.at } : {}),
+    ...(entry.parityChecked === false ? { parityChecked: false as const } : {}),
   };
 }

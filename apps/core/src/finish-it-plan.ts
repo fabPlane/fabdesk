@@ -253,7 +253,7 @@ export function milestoneDone(id: FinishItMilestoneId, snap: FinishItSnapshot): 
       // a measured A1 (connectivity) on this exact board outranks an earlier route report; a board that came in with
       // opens is judged by no new failure (they were there before the work)
       const a = snap.acceptance;
-      if (a?.state === "current" && hasCheck(a.failing, "A1")) return snap.doneMode === "no-regression" && !hasCheck(a.regressions, "A1");
+      if (a?.state === "current" && hasCheck(a.failing, "A1")) return snap.doneMode === "no-regression" && a.baseline === "known" && !hasCheck(a.regressions, "A1");
       return snap.routed && (snap.routeOpen === null || snap.routeOpen === 0);
     }
     case "review":
@@ -367,7 +367,9 @@ export function snapshotNote(id: FinishItMilestoneId, snap: FinishItSnapshot): s
               : snap.acceptance.pass
                 ? "A1-A9 pass"
                 : `A1-A9 failing ${snap.acceptance.failing.join(", ")}${
-                    snap.doneMode === "no-regression"
+                    snap.acceptance.baseline === "unknown"
+                      ? '; regressions unknown: board_check {"onboard": "keep"} records the current board with owner requirements, or {"onboard": "refresh"} re-derives them'
+                      : snap.doneMode === "no-regression"
                       ? snap.acceptance.regressions.length
                         ? `; new: ${snap.acceptance.regressions.join(", ")}`
                         : " (all were failing before the work: no new failure)"

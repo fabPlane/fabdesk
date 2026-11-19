@@ -506,7 +506,10 @@ export function planMoves(
     if (!planned || !samePose(carried.to, planned)) {
       const otherCarry = carryTargets.find(c => c !== carried && c.ref === carried.ref && planned && samePose(c.to, planned));
       const other = otherCarry ? `carry with ${otherCarry.with}` : `${carried.ref}.${movesIn.some(m => m.ref === carried.ref && m.to) ? "to" : "near"}`;
-      return stop(`STOP ${carried.ref}: carry with ${carried.with} requested [${carried.to.join(", ")}], planned [${planned?.join(", ") ?? "missing"}]; conflicting destinations: carry with ${carried.with} conflicts with ${other}; remove the explicit to for ${carried.ref} or remove ${carried.ref} from ${carried.with}.carry`);
+      const correction = otherCarry
+        ? `remove ${carried.ref} from ${carried.with}.carry or remove ${carried.ref} from ${otherCarry.with}.carry`
+        : `remove the explicit to for ${carried.ref} or remove ${carried.ref} from ${carried.with}.carry`;
+      return stop(`STOP ${carried.ref}: carry with ${carried.with} requested [${carried.to.join(", ")}], planned [${planned?.join(", ") ?? "missing"}]; conflicting destinations: carry with ${carried.with} conflicts with ${other}; ${correction}`);
     }
   }
   // Explicit destinations are promises, including no-ops. Consequences cannot override them.

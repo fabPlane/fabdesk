@@ -348,8 +348,8 @@ export async function runEditOutOfCore(
   cli: KicadCli | null,
 ): Promise<EditRunResult> {
   const run = c.services.runChild;
-  const compute = async (mode: "impact" | "apply" | "proof", candidate?: string): Promise<EditRunResult> => {
-    const input: EditChildInput = { projectDir: o.projectDir, plan: o.plan, mode, ...(o.pcb ? { pcb: o.pcb } : {}), ...(candidate ? { candidate } : {}), kicadCli: cli?.path ?? null };
+  const compute = async (mode: "impact" | "apply" | "proof", candidate?: string, afterRepair = false): Promise<EditRunResult> => {
+    const input: EditChildInput = { projectDir: o.projectDir, plan: o.plan, mode, ...(o.pcb ? { pcb: o.pcb } : {}), ...(candidate ? { candidate } : {}), ...(afterRepair ? { afterRepair: true } : {}), kicadCli: cli?.path ?? null };
     const job = await governor().admit({
       cls: "light", label: "board_edit", paths: [o.projectDir], signal: c.signal,
       memGiB: await editMemGiB([o.projectDir, ...(candidate ? [candidate] : [])]),
@@ -359,7 +359,7 @@ export async function runEditOutOfCore(
       if (!run) {
         // Repair is orchestrated below, after this computation releases its reservation.
         const { repair: _repair, ...runners } = editRunners(c, cli!);
-        return await runEdit({ ...o, mode, ...(candidate ? { candidate } : {}), runners });
+        return await runEdit({ ...o, mode, ...(candidate ? { candidate } : {}), ...(afterRepair ? { afterRepair: true } : {}), runners });
       }
       return (await run("edit", input, { signal: c.signal, onProgress: (p, n) => c.progress(p, n) })) as EditRunResult;
     } catch (e) {
@@ -380,7 +380,7 @@ export async function runEditOutOfCore(
     c.progress(0.55, "repair (route stage)");
     note = (await repairEditCandidate(c, { candidateDir: applied.candidate.dir, pcb: applied.candidate.pcb, routeAgain })).note;
   }
-  const proven = await compute("proof", applied.candidate.dir);
+  const proven = await compute("proof", applied.candidate.dir, routeAgain.length > 0);
   return { ...proven, phases: { ...applied.phases, ...proven.phases }, repair: { available: true, routeAgain, ...(note ? { note } : {}) } };
 }
 

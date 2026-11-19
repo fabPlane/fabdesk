@@ -263,9 +263,11 @@ export function impact(plan: EditPlan, env: EditEnv): ImpactReport {
       for (const entry of moveEntries(led)) {
         if (!anchors.has(entry.ref) || samePose(entry.from, entry.to)) continue;
         const directives = (plan.move ?? []).filter(m => m.ref === entry.ref);
-        if (directives.some(m => m.anchor || m.to) || led.fixed_displaced_with_reason[entry.ref]) continue;
         const carrier = led.carried.find(m => m.ref === entry.ref)?.with;
-        rep.review.push(`${entry.ref} is a mechanical anchor and would move from [${entry.from.join(", ")}] to [${entry.to.join(", ")}]: add { ref: "${entry.ref}", anchor: true, basis: "owner approval reason" } to move (or use plan.authority for the basis), or ${carrier ? `remove ${entry.ref} from ${carrier}.carry` : `leave ${entry.ref} in place by changing its placement request`}`);
+        const decision = directives.some(m => m.anchor)
+          ? `anchor: true authorises the new anchor; basis: ${JSON.stringify(directives.find(m => m.basis)?.basis ?? plan.authority ?? plan.reason ?? null)} from this plan`
+          : `add { ref: "${entry.ref}", anchor: true, basis: "owner approval reason" } to move (or use plan.authority for the basis), or ${carrier ? `remove ${entry.ref} from ${carrier}.carry` : `leave ${entry.ref} in place by changing its placement request`}`;
+        rep.review.push(`${entry.ref} is a mechanical anchor and would move from [${entry.from.join(", ")}] to [${entry.to.join(", ")}]: ${decision}`);
       }
       for (const m of led.moved) if (m.fixed && !m.anchor && !anchors.has(m.ref)) rep.review.push(`${m.ref} is a fixed part: say anchor true (its new pose becomes the anchor) or why not`);
       rep.review.push(...led.review);

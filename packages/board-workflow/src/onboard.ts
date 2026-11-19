@@ -429,6 +429,22 @@ export async function readRequirements(projectDir: string): Promise<Requirements
   return { acceptance, circuit, mechanical, heights } as Requirements;
 }
 
+/** Shared owner-file rule for automatic setup in board_check and board_edit. */
+export async function requirementsForSetup(projectDir: string, mode: "auto" | "keep" | "refresh" = "auto"): Promise<Requirements | null> {
+  const req = await readRequirements(projectDir);
+  if (!req && mode === "auto" && ((await readOnboardRecord(projectDir)) || (await exists(join(requirementsDir(projectDir), REQUIREMENT_FILES.acceptance)))))
+    throw new Error('Existing requirements are incomplete or unreadable; board_check {"onboard": "keep"} keeps readable owner files and fills missing companions, or board_check {"onboard": "refresh"} re-derives them (fix unreadable owner files before keep).');
+  return req;
+}
+
+/** Automatic setup preserves a complete owner set; explicit keep also fills missing companions. */
+export async function setupBoard(projectDir: string, opts: OnboardOptions & { pcb?: string; mode?: "auto" | "keep" | "refresh" } = {}): Promise<OnboardResult | null> {
+  const mode = opts.mode ?? "auto";
+  const req = await requirementsForSetup(projectDir, mode);
+  if (mode === "auto" && req && await readOnboardRecord(projectDir)) return null;
+  return onboard(projectDir, { ...opts, refresh: mode === "refresh", keep: mode === "keep" || (mode === "auto" && !!req) });
+}
+
 export async function readOnboardRecord(projectDir: string): Promise<OnboardRecord | null> {
   return readJsonOrNull<OnboardRecord>(join(boardHome(projectDir), "onboard.json"));
 }
@@ -445,11 +461,11 @@ export interface OnboardResult extends Derived {
  */
 export async function onboard(
   projectDir: string,
-  opts: OnboardOptions & { pcb?: string; refresh?: boolean; now?: () => Date } = {},
+  opts: OnboardOptions & { pcb?: string; refresh?: boolean; keep?: boolean; now?: () => Date } = {},
 ): Promise<OnboardResult> {
   const files = await locateProject(projectDir, opts.pcb);
   const dir = requirementsDir(projectDir);
-  if (!opts.refresh && (await exists(join(dir, REQUIREMENT_FILES.acceptance))))
+  if (!opts.refresh && !opts.keep && (await exists(join(dir, REQUIREMENT_FILES.acceptance))))
     throw new Error("requirements already exist (.fabdesk/board/requirements); pass refresh to derive them again");
   const settings = files.pro ? readProjectSettings(await readFile(files.pro, "utf8")) : readProjectSettings("{}");
   const pcbName = basename(files.pcb);
@@ -458,10 +474,22 @@ export async function onboard(
     name: opts.name ?? (basename(projectDir) || "board"),
     pcbName,
   });
+  const kept = new Set<string>();
+  if (opts.keep) {
+    for (const k of ["acceptance", "circuit", "mechanical", "heights"] as const) {
+      const path = join(dir, REQUIREMENT_FILES[k]);
+      if (!(await exists(path))) continue;
+      const value = await readJsonOrNull<never>(path);
+      if (!value) throw new Error(`Cannot keep unreadable ${path}; fix it and call board_check {"onboard": "keep"}, or re-derive with board_check {"onboard": "refresh"}.`);
+      derived.requirements[k] = value;
+      kept.add(k);
+    }
+    derived.decided.push("kept existing owner requirements; derived only missing files");
+  }
   if (!files.pro) derived.review.push("no .kicad_pro: net classes and board rules are defaults");
   for (const k of ["circuit", "mechanical", "heights"] as const)
-    await writeJsonFile(join(dir, REQUIREMENT_FILES[k]), derived.requirements[k]);
-  const hash = await designHash(projectDir, { [REQUIREMENT_FILES.acceptance]: JSON.stringify(derived.requirements.acceptance, null, 1) + "\n" });
+    if (!kept.has(k)) await writeJsonFile(join(dir, REQUIREMENT_FILES[k]), derived.requirements[k]);
+  const hash = await designHash(projectDir, kept.has("acceptance") ? {} : { [REQUIREMENT_FILES.acceptance]: JSON.stringify(derived.requirements.acceptance, null, 1) + "\n" });
   const record: OnboardRecord = {
     source: files.pcb,
     pcb: relative(projectDir, files.pcb).split(sep).join("/"),
@@ -476,6 +504,6 @@ export async function onboard(
   };
   await writeJsonFile(join(boardHome(projectDir), "onboard.json"), record);
   // Publish acceptance last: an interrupted setup cannot look like a complete owner requirement set.
-  await writeJsonFile(join(dir, REQUIREMENT_FILES.acceptance), derived.requirements.acceptance);
+  if (!kept.has("acceptance")) await writeJsonFile(join(dir, REQUIREMENT_FILES.acceptance), derived.requirements.acceptance);
   return { ...derived, record, hash, dir };
 }

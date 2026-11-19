@@ -90,7 +90,7 @@ test("near and indirect displacement anchors use final board poses; no implicit 
     const mechanical = JSON.parse(await readFile(path, 'utf8'));
     mechanical.anchors.push({ reference: 'R2', at: ['20', '14'], rotation: ['0'], layer: 'F.Cu' });
     await writeFile(path, JSON.stringify(mechanical));
-    const r = await runEdit({ projectDir: dir, mode: 'apply', plan: { id: 'indirect', move: [{ ref: 'R1', to: [20,14,0] }, {ref:'C3', near:'U1', anchor:true}], displace: {radius:6, fixed_allowed:{R2:'owner permits re-seating'}} }, runners: {accept} });
+    const r = await runEdit({ projectDir: dir, mode: 'apply', plan: { id: 'indirect', move: [{ ref: 'R1', to: [20,14,0] }, {ref:'C3', near:'U1', anchor:true}, {ref:'R2',anchor:true,basis:'owner permits re-seating'}], displace: {radius:6, fixed_allowed:{R2:'owner permits re-seating'}} }, runners: {accept} });
     expect(r.verdict).toBe('PASS apply');
     expect(r.applied!.moves!.displaced.some(m=>m.ref==='R2')).toBe(true);
     const board = await readFile(r.candidate!.pcb, 'utf8');
@@ -194,7 +194,8 @@ test("in-process full repair also cannot shift an explicit destination", async (
     }}});
     expect(repairs).toBe(1);
     expect(result.verdict).toMatch(/FAIL C3:.*candidate changed after apply/);
-    expect(result.verdict).toContain('Restore C3 with to: [50, 30, 90]');
+    expect(result.verdict).toContain('repair moved C3');
+    expect(result.verdict).toContain('move[0].to: [49, 30, 90]');
     expect(result.verdict).not.toContain('no repair run');
     expect(await Bun.file(result.candidate!.origin).exists()).toBe(true);
   });
@@ -247,8 +248,8 @@ for(const kind of ['carry','near','explicit','authorised'] as const) test(`ancho
     const move=kind==='near'?[{ref,near:'U1'}]:kind==='explicit'?[{ref,to:[25,30,0] as [number,number,number]}]:[{ref:'R1',to:[25,30,0] as [number,number,number],carry:[ref]},...(kind==='authorised'?[{ref,near:'U1',anchor:true}]:[])];
     const r=await runEdit({projectDir:dir,plan:{id:'authority',move},runners:{accept}});
     const a=JSON.parse(await readFile(join(r.candidate!.dir,'.fabdesk/board/requirements/mechanical.json'),'utf8')).anchors.find((x:any)=>x.reference===ref);
-    expect(a.basis).toBe('owner drawing');
-    if(kind==='carry'||kind==='near') {expect(a).toEqual(original);expect(r.proof!.after!.A5_anchors).toBe(false);}
+    expect(a.basis).toBe(kind==='authorised'?null:'owner drawing');
+    if(kind!=='authorised') {expect(a).toEqual(original);expect(r.proof!.after!.A5_anchors).toBe(false);}
     else expect(a.at).not.toEqual(original.at);
   });
 });
@@ -339,14 +340,14 @@ test('a no-op block in a mixed plan leaves its internal copper untouched',()=>{
   expect(mixed.text).toBe(plain.text);
   expect(mixed.led).toEqual(plain.led);
 });
-test('explicit no-op authorises an existing anchor, but creates none without anchor true',async()=>{
+test('explicit no-op preserves an existing anchor and creates none without anchor true',async()=>{
   await withProject(async dir=>{
     const path=join(dir,'.fabdesk/board/requirements/mechanical.json');const m=JSON.parse(await readFile(path,'utf8'));
     m.anchors.push({reference:'R1',at:['19','10'],rotation:['0'],layer:'F.Cu',basis:'old drawing'});await writeFile(path,JSON.stringify(m));
     const r=await runEdit({projectDir:dir,mode:'apply',plan:{id:'stay-anchor',accept_before:{A5_anchors:'owner corrects the old anchor using this explicit pose'},move:[{ref:'R1',to:[20,10,0]},{ref:'R2',to:[20,14,0]}]},runners:{accept}});
     expect(r.verdict).toBe('PASS apply');
     const anchors=JSON.parse(await readFile(join(r.candidate!.dir,'.fabdesk/board/requirements/mechanical.json'),'utf8')).anchors;
-    expect(anchors.find((a:any)=>a.reference==='R1')).toEqual({reference:'R1',at:['20','10'],rotation:['0'],layer:'F.Cu',basis:'old drawing'});
+    expect(anchors.find((a:any)=>a.reference==='R1')).toEqual({reference:'R1',at:['19','10'],rotation:['0'],layer:'F.Cu',basis:'old drawing'});
     expect(anchors.some((a:any)=>a.reference==='R2')).toBe(false);
   });
 });
@@ -458,7 +459,7 @@ for (const kind of ['carry', 'near', 'displaced'] as const) test(`impact explain
     else expect(r.impact.review.join('\n')).toMatch(new RegExp(`${ref}.*anchor.*anchor: true.*authority`));
     const authorised = await runEdit({projectDir:dir,mode:'apply',plan:{id:'authorised-anchor',authority:'owner approval',move:[...move,{ref,anchor:true}] ,displace:{radius:6,...(kind==='displaced'?{fixed_allowed:{R2:'owner approval'}}:{})}},runners:{accept}});
     expect(authorised.verdict).toBe('PASS apply');
-    expect(authorised.impact.review.some(line=>line.startsWith(`${ref} is a mechanical anchor`))).toBe(false);
+    expect(authorised.impact.review.some(line=>line.startsWith(`${ref} is a mechanical anchor`) && line.includes('anchor: true authorises'))).toBe(true);
   });
 });
 test('final ledger construction reads every occurrence from the final board without adding unrelated refs', () => {
@@ -482,3 +483,41 @@ function expectLedgerPoses(text: string, ledgers: Array<import('../src/edit/move
     expect(entry.to).toEqual(pose(text.slice(sp.start, sp.end)));
   }
 }
+
+for (const kind of ['explicit','displaced'] as const) test(`owner anchor requires anchor true for ${kind}`, async () => {
+  await withProject(async dir => {
+    const path = join(dir,'.fabdesk/board/requirements/mechanical.json');
+    const mechanical = JSON.parse(await readFile(path,'utf8'));
+    const original = {reference:'R2',at:['20','14'],rotation:['0'],layer:'F.Cu',basis:'owner drawing'};
+    mechanical.anchors.push(original);
+    await writeFile(path,JSON.stringify(mechanical));
+    const move = kind === 'explicit' ? [{ref:'R2',to:[25,30,0] as [number,number,number]}] : [{ref:'R1',to:[20,14,0] as [number,number,number]}];
+    const plan = {id:'owner-constraint',authority:'plan authority',move,displace:{radius:6,fixed_allowed:{R2:'allow displacement'}}};
+    const result = await runEdit({projectDir:dir,plan,runners:{accept}});
+    expect(result.impact.review.join('\n')).toMatch(/R2.*mechanical anchor.*anchor: true.*basis/);
+    const updated = JSON.parse(await readFile(join(result.candidate!.dir,'.fabdesk/board/requirements/mechanical.json'),'utf8'));
+    expect(updated.anchors.find((a:any)=>a.reference==='R2')).toEqual(original);
+    expect(result.proof!.after!.A5_anchors).toBe(false);
+  });
+});
+for (const provenance of ['basis','authority','reason','none'] as const) test(`authorised anchor uses plan provenance: ${provenance}`, async () => {
+  await withProject(async dir => {
+    const path = join(dir,'.fabdesk/board/requirements/mechanical.json');
+    const mechanical = JSON.parse(await readFile(path,'utf8'));
+    mechanical.anchors.push({reference:'R2',at:['20','14'],rotation:['0'],layer:'F.Cu',basis:'owner drawing'});
+    await writeFile(path,JSON.stringify(mechanical));
+    const result = await runEdit({projectDir:dir,plan:{id:'authorised',...(provenance==='authority'?{authority:'ECO approval'}:{}),...(provenance==='reason'?{reason:'ECO reason'}:{}),move:[{ref:'R2',to:[25,30,0],anchor:true,...(provenance==='basis'?{basis:'new approval'}:{})}]},runners:{accept}});
+    const updated = JSON.parse(await readFile(join(result.candidate!.dir,'.fabdesk/board/requirements/mechanical.json'),'utf8'));
+    expect(updated.anchors.find((a:any)=>a.reference==='R2').basis).toBe(provenance==='basis'?'new approval':provenance==='authority'?'ECO approval':provenance==='reason'?'ECO reason':null);
+    expect(result.proof!.after!.A5_anchors).toBe(true);
+    expect(result.impact.review.some(line=>line.startsWith('R2 is a mechanical anchor'))).toBe(true);
+  });
+});
+for (const reverse of [false,true]) test(`two carrier correction names only real fields (${reverse})`, () => {
+  const moves: import('../src/edit/move').PlacementSpec[] = [{ref:'R1',to:[25,30,0],carry:['R2']},{ref:'C3',to:[45,20,0],carry:['R2']}];
+  let message='';
+  try {planMoves(BOARD,()=>false,reverse?moves.reverse():moves,null,[]);} catch(e) {message=(e as Error).message;}
+  expect(message).toContain('remove R2 from R1.carry');
+  expect(message).toContain('remove R2 from C3.carry');
+  expect(message).not.toContain('explicit to');
+});
