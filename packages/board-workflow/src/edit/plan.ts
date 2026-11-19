@@ -122,7 +122,15 @@ export function parsePlan(raw: unknown): EditPlan {
   if (typeof plan.id !== "string" || !/^[\w.-]+$/.test(plan.id)) throw new Error("plan.id is required (letters, digits, - _ .)");
   if (plan.also_change !== undefined) {
     const a = plan.also_change;
-    if (!isObj(a) || !Array.isArray(a.nets) || a.nets.some(n => typeof n !== "string") || typeof a.reason !== "string" || !a.reason.trim())
+    if (
+      !isObj(a) ||
+      !Array.isArray(a.nets) ||
+      !a.nets.length ||
+      a.nets.some((n) => typeof n !== "string" || !n.trim()) ||
+      typeof a.reason !== "string" ||
+      !a.reason.trim() ||
+      a.reason.trim() === "explain why these nets must change"
+    )
       throw new Error("plan.also_change requires nets: string[] and a non-empty reason");
   }
   if (plan.allow_pair_change !== undefined) {
@@ -159,6 +167,7 @@ export function parsePlan(raw: unknown): EditPlan {
     if (m.to !== undefined && (!Array.isArray(m.to) || m.to.length !== 3 || m.to.some((v) => typeof v !== "number")))
       throw new Error(`move ${m.ref}: "to" is [x, y, rotation]`);
   }
+  for (const s of plan.swap ?? []) if (s.side && !s.footprint) throw new Error("plan.swap.side requires footprint");
   for (const s of plan.swap ?? []) if (!isObj(s) || typeof s.ref !== "string") throw new Error("plan.swap entries need a ref");
   for (const a of plan.add ?? []) {
     if (!isObj(a) || typeof a.ref !== "string" || typeof a.like !== "string" || !isObj(a.pins)) throw new Error("plan.add entries need ref, like and pins");

@@ -1,9 +1,14 @@
-import { describe, expect, test } from "bun:test";
+import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { cp, mkdir, mkdtemp, readFile, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, relative } from "node:path";
 import { createRegistry, type CoreServices } from "../src";
 import { contextFactory, mockServices, tempProject } from "./mock-services";
+
+// These service-mock tests exercise the missing-engine path independently of host settings.
+let savedKrt: string | undefined;
+beforeEach(() => { savedKrt = process.env.FABDESK_KRT_DIR; delete process.env.FABDESK_KRT_DIR; });
+afterEach(() => { if (savedKrt !== undefined) process.env.FABDESK_KRT_DIR = savedKrt; else delete process.env.FABDESK_KRT_DIR; });
 
 const BOARD = `(kicad_pcb (version 20250114)
 	(layers (0 "F.Cu" signal) (2 "B.Cu" signal) (25 "Edge.Cuts" user))
@@ -168,6 +173,7 @@ test("edit ledger survives new workspaces from a candidate and blocks last-mile 
   await call({action:'new',workspace:'.fabdesk/board/lastmile/initial'});
   const source=join(project.dir,'.fabdesk/board/edits/test');
   await mkdir(join(source,'before'),{recursive:true});
+  await writeFile(join(source,'origin.json'),JSON.stringify({project:project.dir,files:{},marker:'preserve edit origin'}));
   await writeFile(join(source,'board.kicad_pcb'),BOARD);
   await writeFile(join(source,'before/board.kicad_pcb'),BOARD);
   await writeFile(join(source,'edit.json'),JSON.stringify({plan:{id:'test'},impact:{},applied:{swaps:[],adds:[],net_changes:[],symbols:0},scope:{version:1,nets:[]}}));
@@ -176,6 +182,8 @@ test("edit ledger survives new workspaces from a candidate and blocks last-mile 
     expect(JSON.parse(await readFile(join(project.dir,`.fabdesk/board/lastmile/${ws}/s0/edit.json`),'utf8')).scope.nets).toEqual([]);
     expect((await call({action:'try',workspace:`.fabdesk/board/lastmile/${ws}`,actions:['tighten']})).text).toContain('ACCEPT');
     await expect(call({action:'accept',workspace:`.fabdesk/board/lastmile/${ws}`})).rejects.toThrow('FAIL edit contract');
+    const state=JSON.parse(await readFile(join(project.dir,`.fabdesk/board/lastmile/${ws}/state.json`),'utf8'));
+    expect(await readFile(join(state.history.at(-1).dir,'origin.json'),'utf8')).toContain('preserve edit origin');
   }
   expect(seen).toHaveLength(0);
   expect(await readFile(join(project.dir,'board.kicad_pcb'),'utf8')).toBe(BOARD);

@@ -21,3 +21,4 @@ export * from "./copper-items";
 export { widthRuleOverlay } from "./width-args";
 
 export * from "./native-cleanup";
+export { findEditContext } from "./context";

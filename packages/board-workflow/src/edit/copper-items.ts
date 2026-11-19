@@ -1,5 +1,5 @@
 /** Semantic copper multisets, independent of item identity, serialization and net codes. */
-import { kid, kids, parseSexpr, type SNode, type SItem } from "../sexpr";
+import { kid, kids, parseSexpr, quotedAtom, type SNode, type SItem } from "../sexpr";
 export function netResolver(root: SNode): (node: SNode) => string {
   const codes = new Map(
     kids(root, "net")
@@ -8,11 +8,18 @@ export function netResolver(root: SNode): (node: SNode) => string {
   );
   return (node) => {
     const n = kid(node, "net");
+    const name = kid(node, "net_name");
+    if (name) return String(name[1] ?? "");
+    if (n?.length === 2 && quotedAtom(n, 1)) return String(n[1] ?? "");
+    if (n?.length === 2 && n[1] === "0") return "";
     return !n
       ? ""
       : n.length > 2
         ? String(n[2])
-        : (codes.get(String(n[1])) ?? (n[1] === "0" ? "" : String(n[1] ?? "")));
+        : (codes.get(String(n[1])) ??
+          (Number(kid(root, "version")?.[1] ?? 20260616) < 20251028 && n[1] === "0"
+            ? ""
+            : String(n[1] ?? "")));
   };
 }
 const ignored = new Set(["uuid", "tstamp"]);
@@ -23,7 +30,7 @@ export function canonical(node: SNode, omit: ReadonlySet<string> = ignored): str
       : JSON.stringify(/^[+-]?(?:\d+\.?\d*|\.\d+)(?:e[+-]?\d+)?$/i.test(v) ? Number(v) : v);
   const children = node.slice(1).filter((v) => !Array.isArray(v) || !omit.has(String(v[0])));
   const lists = children.filter(Array.isArray).map(atom);
-  if (node[0] !== "pts") lists.sort();
+  if (!["pts", "sublayers"].includes(String(node[0]))) lists.sort();
   return `[${JSON.stringify(node[0])},${children
     .filter((v) => !Array.isArray(v))
     .map(atom)
@@ -35,7 +42,9 @@ export function copperItems(text: string): Map<string, string[]> {
     out = new Map<string, string[]>();
   for (const kind of ["segment", "via", "arc"])
     for (const raw of kids(root, kind)) {
-      let node = raw.filter((v) => !Array.isArray(v) || v[0] !== "net");
+      let node = raw.filter(
+        (v) => !Array.isArray(v) || (v[0] !== "net" && v[0] !== "zone_layer_connections"),
+      );
       if (kind === "segment" || kind === "arc") {
         const a = kid(node, "start"),
           b = kid(node, "end");
@@ -53,10 +62,11 @@ export function copperItems(text: string): Map<string, string[]> {
         (v) =>
           !(
             Array.isArray(v) &&
-            v[1] === "no" &&
+            ["no", "none"].includes(String(v[1])) &&
             [
               "locked",
               "remove_unused_layers",
+              "keep_end_layers",
               "free",
               "tenting",
               "covering",
@@ -71,10 +81,33 @@ export function copperItems(text: string): Map<string, string[]> {
           !(
             Array.isArray(v) &&
             ["covering", "plugging", "tenting"].includes(String(v[0])) &&
-            v.slice(1).every((c) => Array.isArray(c) && c[1] === "no")
+            v.slice(1).every((c) => Array.isArray(c) && ["no", "none"].includes(String(c[1])))
           ),
       );
       node = node.map((v) => (v === "locked" ? ["locked", "yes"] : v));
+      node = node.map((v) =>
+        Array.isArray(v) &&
+        ["free", "remove_unused_layers", "keep_end_layers"].includes(String(v[0])) &&
+        v.length === 1
+          ? [String(v[0]), "yes"]
+          : v,
+      );
+      node = node.map((v) =>
+        Array.isArray(v) && v[0] === "teardrops"
+          ? v.map((c) =>
+              Array.isArray(c) && c[0] === "curve_points"
+                ? ["curved_edges", Number(c[1]) > 0 ? "yes" : "no"]
+                : c,
+            )
+          : v,
+      );
+      node = node.map((v) =>
+        Array.isArray(v) &&
+        ["tenting", "covering", "plugging"].includes(String(v[0])) &&
+        v.slice(1).some((c) => c === "front" || c === "back")
+          ? [String(v[0]), ...["front", "back"].map((c) => [c, v.includes(c) ? "yes" : "none"])]
+          : v,
+      );
       const n = net(raw);
       const items = out.get(n) ?? [];
       items.push(canonical(node));
@@ -89,7 +122,7 @@ export function copperChanges(
 ): Record<string, { removed: number; added: number }> {
   const a = copperItems(before),
     b = copperItems(after),
-    out: Record<string, { removed: number; added: number }> = {};
+    out: Record<string, { removed: number; added: number }> = Object.create(null);
   for (const net of new Set([...a.keys(), ...b.keys()])) {
     const counts = new Map<string, number>();
     for (const s of a.get(net) ?? []) counts.set(s, (counts.get(s) ?? 0) + 1);

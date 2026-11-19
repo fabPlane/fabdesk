@@ -1,5 +1,7 @@
 import { EDIT_NECKDOWN_LENGTH_MM } from "../lastmile/plans";
 import { loadEditPairs } from "./pairs";
+import { ambiguousEffectReferences } from "./meaning";
+import { copperChanges, netResolver } from "./copper-items";
 import { recordEditScope } from "./contract";
 /**
  * Apply: an isolated copy of the project with the change made on the board AND the schematic sheets, the requirements
@@ -102,6 +104,22 @@ export async function applyEdit(
 ): Promise<{ rep: ImpactReport; log: ApplyLog; pcbText: string }> {
   const identifiedPairs = env.pairs ?? await loadEditPairs(env.projectDir, env.pcbText, env.req, env.stem);
   env = { ...env, pairs: identifiedPairs };
+  const known = new Set<string>(Object.keys(copperChanges("(kicad_pcb)", env.pcbText)));
+  const root = parseSexpr(env.pcbText),
+    resolveNet = netResolver(root);
+  const collect = (node: import("../sexpr").SNode) => {
+    if (node[0] === "net" && node.length > 2) known.add(String(node[2]));
+    if (node.some((v) => Array.isArray(v) && v[0] === "net")) known.add(resolveNet(node));
+    for (const v of node) if (Array.isArray(v)) collect(v);
+  };
+  collect(root);
+  for (const a of plan.add ?? []) for (const n of Object.values(a.pins)) known.add(n);
+  for (const n of plan.net ?? []) known.add(n.to);
+  const unknown = (plan.also_change?.nets ?? []).filter((n) => !known.has(n));
+  if (unknown.length && !plan.stack?.copper_source)
+    throw new EditStop(`FAIL plan.also_change.nets: unknown nets ${unknown.join(", ")}`);
+  const ambiguous=ambiguousEffectReferences(env.pcbText,{plan,applied:{swaps:[],adds:[],net_changes:[],symbols:0}});
+  if(ambiguous.length)throw new EditStop(`FAIL ambiguous footprint references: ${ambiguous.slice(0,12).join(", ")}; assign unique references before applying this plan`);
   fillAddDefaults(plan, env.pcbText);
   const rep = impact(plan, env);
   if (!rep.verdict.startsWith("PASS")) throw new EditStop(rep.verdict);
@@ -138,6 +156,27 @@ export async function applyEdit(
   let stackLog: ReturnType<typeof applyStackBoard>["log"] | null = null;
   if (plan.stack) {
     const r = applyStackBoard(text, plan, env);
+    if (plan.stack.copper_source) {
+      const missing = unknown.filter(n => !r.source_nets.includes(n));
+      if (missing.length) throw new EditStop(`FAIL plan.also_change.nets: unknown nets ${missing.join(", ")}`);
+      const unnamed = r.source_nets.filter(
+        (n) => !plan.also_change?.nets.includes(n),
+      );
+      if (unnamed.length) {
+        const suggestion = {
+          nets: [...new Set([...(plan.also_change?.nets ?? []), ...unnamed])].sort(),
+          reason: "explain why these nets must change",
+        };
+        const message = `FAIL stack.copper_source: changes require plan.also_change.nets: ${JSON.stringify(unnamed.slice(0, 12))}${unnamed.length > 12 ? ` and ${unnamed.length - 12} more (full key in structured result and proof.json)` : ""}; supply an engineering reason and re-apply before repair. Repair may change different copper.`;
+        jsonOut(join(out, "proof.json"), {
+          pass: false,
+          stage: "apply",
+          verdict: message,
+          suggested_also_change: suggestion,
+        });
+        throw new EditStop(message, suggestion);
+      }
+    }
     text = r.text;
     stackLog = r.log;
   }
@@ -343,7 +382,8 @@ export async function applyEdit(
   c.components = c.components.filter((x) => !gone.has(x["reference"] as string));
   const comp = new Map<string, Record<string, unknown>>(c.components.map((x) => [x["reference"] as string, x as Record<string, unknown>]));
   for (const sw of plan.swap ?? []) {
-    if (sw.value !== undefined) comp.get(sw.ref)!["value"] = sw.value;
+    const value = sw.fields?.["Value"] ?? sw.value;
+    if (value !== undefined) comp.get(sw.ref)!["value"] = value;
     if (sw.footprint) comp.get(sw.ref)!["footprint"] = sw.footprint;
   }
   // the hole's new Value (fabdesk's circuit.json lists board-only parts too; the toolkit's does not)
@@ -413,6 +453,8 @@ export async function applyEdit(
   }
   if (plan.stack) {
     const r = stackAcceptance(acc as unknown as Record<string, unknown>, plan.stack);
+    const appliedChanges = copperChanges(env.pcbText,text);
+    if(stackLog?.source_nets)stackLog.source_nets=stackLog.source_nets.filter(net=>appliedChanges[net]);
     log.stack = { classes_updated: r.updated, classes_split: r.split, removed_paths: r.removed_paths, ...stackLog! };
     extra.push(join(BOARD_DIR, "requirements", REQUIREMENT_FILES.acceptance));
   }

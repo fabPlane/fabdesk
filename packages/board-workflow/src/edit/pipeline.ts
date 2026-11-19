@@ -63,6 +63,7 @@ export interface EditRunInput {
 
 export interface EditRunResult {
   mode: EditMode;
+  suggested_also_change?: { nets: string[]; reason: string };
   planId: string;
   /** PASS / STOP / FAIL line of the furthest stage reached. */
   verdict: string;
@@ -217,7 +218,7 @@ export async function runEdit(input0: EditRunInput): Promise<EditRunResult> {
     applied = await applyEdit(plan, env, out, { score: async (d) => (await input.runners.accept(d, env.pcbName)).result, beforeScored: async (d) => (await applyProjectRules(d, env.pcbName), beforeScore(env, d, input.runners)) });
   } catch (e) {
     if (!(e instanceof EditStop)) throw e;
-    return { ...common, stage: "apply", verdict: e.message, stop: /^STOP/.test(e.message) };
+    return { ...common, stage: "apply", verdict: e.message, stop: /^STOP/.test(e.message), ...(e.suggested_also_change ? { suggested_also_change: e.suggested_also_change } : {}) };
   }
   lap("apply", t);
   const pcb = join(out, env.pcbName);
