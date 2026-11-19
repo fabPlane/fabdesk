@@ -8,6 +8,7 @@ import {
   pairScope,
   measureEditPair,
   pairRegressions,
+  pairAssessment,
   type EditPair,
   type PairNumbers,
 } from "./pairs";
@@ -58,7 +59,7 @@ export interface EditContractResult {
   violations: EditViolation[];
   pair_changes?: {
     reason: string;
-    pairs: Array<{ pair: [string, string]; before: PairNumbers; after: PairNumbers }>;
+    pairs: Array<{ pair: [string, string]; before: PairNumbers; after: PairNumbers; assessment: string }>;
   };
   narrowing?: { reason: string; nets: Array<{ net: string; old: number; new: number }> };
   pair_metric_basis?: string;
@@ -383,7 +384,7 @@ function checkParsedEditContract(
   for (const net of plan.allow_narrower?.nets ?? [])
     if (!scope.has(net) || !realNets.has(net))
       add("width", net, "allow_narrower must name an existing scope net");
-  const pairChanges: Array<{ pair: [string, string]; before: PairNumbers; after: PairNumbers }> =
+  const pairChanges: NonNullable<EditContractResult["pair_changes"]>["pairs"] =
     [];
   // Always measure the immutable pre-edit board, never cut remnants or a later route.
   // Frozen copper is checked item by item above. Pair discovery is only needed
@@ -427,19 +428,25 @@ function checkParsedEditContract(
     const allowed = plan.allow_pair_change?.pairs.some(
       ([p, n]) => (p === pair.p && n === pair.n) || (p === pair.n && n === pair.p),
     );
-    if (allowed) pairChanges.push({ pair: [pair.p, pair.n], before: old, after: next });
-    else
-      add(
-        "pair",
-        `${pair.p} / ${pair.n}`,
-        `${worse.join(", ")}; before ${JSON.stringify(old)}; after ${JSON.stringify(next)}. ${allowanceProofCall(plan, "allow_pair_change", {pairs:[[pair.p,pair.n]],reason:"accept measured pair tradeoff"})}, or keep the original routing and revise the move.`,
-      );
+    const assessment = pairAssessment(pair, old, next);
+    const rx = `^${pair.p.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}$`;
+    if (allowed) pairChanges.push({ pair: [pair.p, pair.n], before: old, after: next, assessment });
+    else {
+      const noTune = pair.source !== "requirements" ? "not a requirement pair"
+        : pair.limits?.skew_max_mm === undefined ? "skew limit unavailable"
+        : (next.straight_skew ?? next.a8_skew ?? next.skew) <= pair.limits.skew_max_mm ? "straight skew within limit"
+        : null;
+      const accept = `Accept: ${allowanceProofCall(plan, "allow_pair_change", { pairs: [[pair.p, pair.n]], reason: "accept measured pair tradeoff" })}`;
+      const choice = noTune ? `${accept}. No tune: ${noTune}`
+        : `Tune: board_route ${JSON.stringify({ action: "try", workspace: "EDIT_WORKSPACE", actions: [`tighten:${rx}`] })}; or ${accept}`;
+      add("pair", `${pair.p} / ${pair.n}`, `${assessment}. ${choice}.`);
+    }
   }
   const named = plan.also_change;
   return {
     pass: !violations.length,
     violations,
-    ...(protectedPairs.length ? {pair_metric_basis:"Skew is total planar routed length difference (including stubs, excluding via barrels); via balance counts imbalance only, so equal extra vias do not change it."} : {}),
+    ...(protectedPairs.length ? {pair_metric_basis:"Edit skew sums planar segments + arcs, including stubs, excluding via barrels; A8 sums straight segments only (shown separately when different), and its pass excludes skew. Series parts / four-pad legs still use net copper sums, not a component-spanning path. Via balance counts imbalance only."} : {}),
     partner_changes: Object.keys(changes).filter(
       (n) => scope.has(n) && !(ledger.scope?.changed_nets ?? []).includes(n),
     ),

@@ -8,14 +8,56 @@ import { findPairs } from "../onboard";
 
 import type { Requirements } from "../requirements";
 import { measurePairs, type PairSpec } from "../lastmile/pairs";
+import { pyRound } from "../accept";
 export interface EditPair extends PairSpec {
+  /** Owner requirements at apply time, never inferred from pre-edit copper. */
+  limits?: PairLimits;
   rule_class?: string;
   source: "requirements" | "native netclass" | "native diff-pair rule" | "name and topology";
   dimensions: "pre-edit copper" | "requirements" | "unavailable";
   baseline: PairNumbers;
 }
+export interface PairLimits {
+  skew_max_mm?: number;
+  coupled_share_min?: number;
+  coupling_applies_from_mm?: number;
+}
+/** Short assessment for both refused and explicitly accepted regressions. */
+export function pairAssessment(pair: EditPair, a: PairNumbers, b: PairNumbers): string {
+  const f = (v: number) => Number(v.toFixed(2));
+  const limits = pair.limits;
+  const skew = limits?.skew_max_mm;
+  const share = limits?.coupled_share_min;
+  const from = limits?.coupling_applies_from_mm ?? 0;
+  const applicable = Math.max(b.p, b.n) >= from;
+  const worse = pairRegressions(a, b);
+  const unknown: string[] = [];
+  const rows: string[] = [];
+  const status = (v: number) => skew === undefined ? "" : ` (max ${skew} mm, ${pyRound(v, 2) > skew ? "over limit" : "within limit"})`;
+  if (worse.includes("skew")) {
+    rows.push(`skew ${f(a.skew)} → ${f(b.skew)} mm${status(b.skew)}`);
+    if (skew === undefined) unknown.push("skew");
+    if (a.a8_skew !== undefined && b.a8_skew !== undefined &&
+      (Math.abs(a.a8_skew - a.skew) > .005 || Math.abs(b.a8_skew - b.skew) > .005))
+      rows.push(`A8 skew (straight segments only) ${f(a.a8_skew)} → ${f(b.a8_skew)} mm${status(b.a8_skew)}`);
+  }
+  if (worse.includes("coupled share")) {
+    rows.push(`coupled share ${f(a.coupled)} → ${f(b.coupled)}${share === undefined ? "" : ` (min ${share} from ${from} mm, ${!applicable ? "limit not applicable at this length" : b.coupled < share ? "over limit (below minimum)" : "within limit"})`}`);
+    if (share === undefined) unknown.push("coupled share");
+  }
+  if (worse.includes("via imbalance")) {
+    rows.push(`via imbalance ${a.imbalance} → ${b.imbalance}`);
+    unknown.push("via imbalance");
+  }
+  if (unknown.length) rows.push(`no requirement limit${unknown.length === worse.length ? "" : ` for ${unknown.join(", ")}`}`);
+  return rows.join("; ");
+}
 export interface PairNumbers {
   skew: number;
+  /** A8 currently excludes circular tracks; report both when that changes the result. */
+  a8_skew?: number;
+  /** Unrounded straight-segment difference, as used by tighten skewPass. */
+  straight_skew?: number;
   imbalance: number;
   coupled: number;
   p: number;
@@ -67,8 +109,14 @@ function measurePairBoard(b: ReturnType<typeof pairBoard>, p: PairSpec): PairNum
   const m = measurePairs(b, [p], b.copperLayers)[`${p.p} / ${p.n}`]!;
   const viasP = b.vias.filter((v) => v.net === p.p).length,
     viasN = b.vias.filter((v) => v.net === p.n).length;
+  const straightSkew = Math.abs(
+    b.straightSegments.filter((s) => s.net === p.p).reduce((sum, s) => sum + length(s), 0) -
+    b.straightSegments.filter((s) => s.net === p.n).reduce((sum, s) => sum + length(s), 0),
+  );
   return {
     skew: Math.abs(m.p_mm - m.n_mm),
+    a8_skew: pyRound(straightSkew, 2),
+    straight_skew: straightSkew,
     imbalance: Math.abs(viasP - viasN),
     coupled: m.coupled_share,
     p: m.p_mm,
@@ -163,8 +211,16 @@ export function identifyEditPairs(text: string, req?: Requirements): EditPair[] 
       neck_w: pairWidth,
       reach: (pairWidth + d.gap) * 1.25,
     };
+    const rule = c.source === "requirements"
+      ? req?.acceptance.net_classes.classes[(c as { class: string }).class]
+      : undefined;
     out.push({
       ...spec,
+      ...(rule ? { limits: {
+        ...(rule.intra_pair_skew_max_mm !== undefined ? { skew_max_mm: rule.intra_pair_skew_max_mm } : {}),
+        ...(rule.min_coupled_share !== undefined ? { coupled_share_min: rule.min_coupled_share } : {}),
+        ...(rule.coupling_applies_from_mm !== undefined ? { coupling_applies_from_mm: rule.coupling_applies_from_mm } : {}),
+      } } : {}),
       ...(c.source === "requirements" ? { rule_class: (c as { class: string }).class } : {}),
       source: c.source as EditPair["source"],
       dimensions: measured
@@ -242,6 +298,7 @@ export async function editRoutingPairs(dir: string): Promise<EditPair[]> {
 function pairBoard(text: string) {
   const normalized = nameCopperNets(text).text,
     b = parseBoard(normalized);
+  const straightSegments = [...b.segments];
   for (const raw of kids(parseSexpr(normalized), "arc")) {
     const pt = (k: string): [number, number] => [
       Number(kid(raw, k)?.[1]),
@@ -258,5 +315,5 @@ function pairBoard(text: string) {
         net,
       });
   }
-  return b;
+  return { ...b, straightSegments };
 }

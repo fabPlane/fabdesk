@@ -1,0 +1,120 @@
+import { expect, test } from "bun:test";
+import { readFileSync } from "node:fs";
+import { checkAcceptance } from "../src/accept";
+import { parseBoard } from "../src/board";
+import { deriveRequirements } from "../src/onboard";
+import { readProjectSettings } from "../src/project";
+import { nameCopperNets } from "../src/layout/text";
+import { checkEditContract, recordEditScope } from "../src/edit/contract";
+import { identifyEditPairs, measureEditPair, pairAssessment } from "../src/edit/pairs";
+
+const synthetic = `(kicad_pcb (layers (0 "F.Cu" signal) (2 "B.Cu" signal))
+${[0, 20].map((x, i) => `(footprint "connector" (layer "F.Cu") (at ${x} 0) (property "Reference" "J${i}")
+  (pad "1" smd circle (at 0 0) (size .2 .2) (layers "F.Cu") (net "X_P"))
+  (pad "2" smd circle (at 0 .4) (size .2 .2) (layers "F.Cu") (net "X_N")))`).join("")}
+(segment (start 0 0) (end 20 0) (width .2) (layer "F.Cu") (net "X_P"))
+(segment (start 0 .4) (end 20 .4) (width .2) (layer "F.Cu") (net "X_N")))`;
+const publicBoard = nameCopperNets(readFileSync(new URL("../../../vendor/fab_pcb/e2e/fixtures/boards/stickhub/StickHub.kicad_pcb", import.meta.url), "utf8")).text.replace(/\(net \d+\)(\s*)\(net_name "([^"\n]*)"\)/g, '(net "$2")$1(net_name "$2")').trimEnd();
+const ledger: any = { plan: { id: "limits" }, impact: {}, applied: { swaps: [], adds: [], net_changes: [], before: { A1_connectivity: true } } };
+
+for (const [label, before] of [["synthetic", synthetic], ["public StickHub", publicBoard]] as const) {
+  for (const over of [false, true]) test(`${label}: growing skew ${over ? "over" : "within"} its requirement, A8 agrees`, () => {
+    const req = deriveRequirements(before, readProjectSettings("{}"), { pcbName: "board.kicad_pcb" }).requirements;
+    const pair = identifyEditPairs(before, req)[0]!;
+    expect(pair).toBeDefined();
+    const old = measureEditPair(before, pair);
+    const cls: NonNullable<typeof req.acceptance.net_classes.classes[string]> = req.acceptance.net_classes.classes.TestPair = {
+      pairs: [[pair.p, pair.n]], track_width: pair.w, diff_pair_width: pair.w, diff_pair_gap: pair.gap,
+      layers: ["F.Cu", "B.Cu"], escape_allowance_mm: 1, inner_stray_mm: 0,
+    };
+    cls.intra_pair_skew_max_mm = old.skew + 1;
+    cls.min_coupled_share = .6;
+    cls.coupling_applies_from_mm = 5;
+    const pairs = identifyEditPairs(before, req);
+    const net = old.p >= old.n ? pair.p : pair.n;
+    const delta = over ? 2 : .5;
+    // A connected tail is deliberately counted by both current segment-sum judges.
+    const s = parseBoard(before).segments.find((s) => s.net === net)!;
+    const after = before.slice(0, -1) + `(segment (start ${s.b[0]} ${s.b[1]}) (end ${s.b[0] + delta} ${s.b[1]}) (width ${s.w}) (layer "${s.layer}") (net "${net}")))`;
+    const result = checkEditContract(before, after, { ...ledger, scope: { ...recordEditScope(before, before, ledger, pairs), nets: [pair.p, pair.n] } });
+    const detail = result.violations.find((v) => v.kind === "pair" && v.subject === `${pair.p} / ${pair.n}`)?.detail;
+    expect(detail).toContain(over ? "over limit" : "within limit");
+    expect(detail).toContain("skew");
+    expect(detail).toContain("→");
+    expect(detail).not.toContain("via imbalance");
+    if (over) {
+      expect(detail).toContain('board_route {"action":"try","workspace":"EDIT_WORKSPACE"');
+      expect(detail).toContain("tighten:");
+    } else {
+      expect(detail).not.toContain("Tune:");
+      expect(detail).toContain("skew within limit");
+    }
+    expect(detail).toContain('Accept: board_edit {"mode":"proof","candidate":"CANDIDATE_FOLDER","plan":{"id":"limits"');
+    expect(detail).not.toContain("re-apply");
+    expect(detail).toContain("allow_pair_change");
+    const a8 = checkAcceptance(parseBoard(after), req, { violations: [], unconnected: 0, parity: 0 }).results.A8_pairs;
+    const row = (a8.coupling as Record<string, any>)[`${pair.p} / ${pair.n}`]!;
+    expect(row.length_difference_mm).toBe(measureEditPair(after, pair).a8_skew);
+    if (label === "public StickHub") expect(detail).toContain("A8 skew (straight segments only)");
+    expect(row.length_difference_mm > row.skew_limit_mm).toBe(over);
+    const accepted = checkEditContract(before, after, { ...ledger, scope: { ...recordEditScope(before, before, ledger, pairs), nets: [pair.p, pair.n] }, plan: { id: "limits", allow_pair_change: { pairs: [[pair.p, pair.n]], reason: "accept measured tradeoff" } } });
+    expect(accepted.violations.some((v) => v.kind === "pair" && v.subject === `${pair.p} / ${pair.n}`)).toBe(false);
+    expect(accepted.pair_changes?.pairs[0]).toHaveProperty("assessment");
+  });
+}
+
+test("missing limits stay unknown; a short pair respects the coupling applicability threshold", () => {
+  const pair = identifyEditPairs(synthetic)[0]!;
+  const before = measureEditPair(synthetic, pair);
+  const after = { ...before, coupled: .1, skew: .5 };
+  expect(pairAssessment(pair, before, after)).toContain("no requirement limit");
+  pair.limits = { skew_max_mm: .5, coupled_share_min: .6, coupling_applies_from_mm: 30 };
+  expect(pairAssessment(pair, before, after)).toContain("within limit");
+  expect(pairAssessment(pair, before, after)).toContain("limit not applicable at this length");
+  pair.limits.coupling_applies_from_mm = 20;
+  expect(pairAssessment(pair, before, after)).toContain("over limit (below minimum)");
+});
+
+test("four-pad legs retain copper sums and explain that series components are not traversed", () => {
+  const before = synthetic.slice(0, -1) + [5, 10].map((x, i) =>
+    `(footprint "resistor" (layer "F.Cu") (at ${x} 0) (property "Reference" "R${i}")
+    (pad "1" smd circle (at 0 0) (size .2 .2) (layers "F.Cu") (net "X_P"))
+    (pad "2" smd circle (at 0 .4) (size .2 .2) (layers "F.Cu") (net "X_N")))`).join("") + ")";
+  const pair = identifyEditPairs(before)[0]!;
+  expect(measureEditPair(before, pair).p).toBe(20);
+  const result = checkEditContract(before, before, { ...ledger, scope: recordEditScope(before, before, ledger, [pair]) });
+  expect(result.pair_metric_basis).toContain("Series parts / four-pad legs still use net copper sums");
+});
+
+for (const [name, text, limit] of [
+  ["undeclared", synthetic, undefined],
+  ["arc-only excess", synthetic, .5],
+] as const) test(`${name}: no ineffective tune; concise candidate-preserving acceptance`, () => {
+  const pairs = identifyEditPairs(text);
+  const pair = pairs[0]!;
+  if (limit !== undefined) {
+    pair.source = "requirements";
+    pair.rule_class = "pair";
+    pair.limits = { skew_max_mm: limit };
+  }
+  const after = text.slice(0, -1) + (limit === undefined
+    ? '(segment (start 20 0) (end 22 0) (width .2) (layer "F.Cu") (net "X_P"))'
+    : '(arc (start 0 0) (mid 5 5) (end 10 0) (width .2) (layer "F.Cu") (net "X_P"))') + ')';
+  const result = checkEditContract(text, after, { ...ledger, scope: { ...recordEditScope(text, text, ledger, pairs), nets: [pair.p, pair.n] } });
+  const detail = result.violations.find((v) => v.kind === "pair")!.detail;
+  expect(detail).not.toContain("Tune:");
+  expect(detail).toContain(limit === undefined ? "not a requirement pair" : "skew within limit");
+  expect(detail.match(/no requirement limit/g)?.length ?? 0).toBeLessThanOrEqual(1);
+  expect(detail).not.toContain("via imbalance");
+  expect(detail).toContain('Accept: board_edit {"mode":"proof","candidate":"CANDIDATE_FOLDER"');
+  if (limit === undefined) expect(detail.length).toBeLessThan(380);
+});
+
+test("only worsened metrics appear; unknown limits are stated once", () => {
+  const pair = identifyEditPairs(synthetic)[0]!;
+  const before = measureEditPair(synthetic, pair);
+  const summary = pairAssessment(pair, before, { ...before, skew: 1, coupled: .1, imbalance: 1 });
+  expect(summary.match(/no requirement limit/g)).toHaveLength(1);
+  expect(pairAssessment(pair, before, { ...before, imbalance: 1 })).not.toContain("skew");
+  expect(pairAssessment(pair, before, { ...before, skew: 1 })).not.toContain("coupled share");
+});
