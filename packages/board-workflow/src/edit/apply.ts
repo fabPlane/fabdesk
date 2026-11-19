@@ -1,3 +1,4 @@
+import { loadEditPairs } from "./pairs";
 import { recordEditScope } from "./contract";
 /**
  * Apply: an isolated copy of the project with the change made on the board AND the schematic sheets, the requirements
@@ -11,7 +12,7 @@ import type { AcceptanceResults, CheckKey } from "../accept";
 import { BOARD_DIR, exists } from "../files";
 import type { Acceptance, CircuitRequirement, HeightsRequirement, MechanicalRequirement } from "../requirements";
 import { REQUIREMENT_FILES } from "../requirements";
-import { pairsOf, type EditEnv } from "./env";
+import { type EditEnv } from "./env";
 import { fillAddDefaults, impact, boardModel, type ImpactReport } from "./impact";
 import { planMoves, cutPads, type MoveLedger } from "./move";
 import { addFootprint, ensureNetDeclared, fpInfo, setFpDnp, setPadNet, setValue, swapFootprint, type SwapLog } from "./ops";
@@ -98,6 +99,8 @@ export async function applyEdit(
   out: string,
   opts: { score: ScoreFn; beforeScored?: (dir: string) => Promise<{ scored: Scored; cached?: string }> },
 ): Promise<{ rep: ImpactReport; log: ApplyLog; pcbText: string }> {
+  const identifiedPairs = env.pairs ?? await loadEditPairs(env.projectDir, env.pcbText, env.req, env.stem);
+  env = { ...env, pairs: identifiedPairs };
   fillAddDefaults(plan, env.pcbText);
   const rep = impact(plan, env);
   if (!rep.verdict.startsWith("PASS")) throw new EditStop(rep.verdict);
@@ -150,7 +153,7 @@ export async function applyEdit(
   const pr = pruneDangling(text, new Set(rep.copper.prune_on_nets));
   text = pr.text;
   log.pruned_items = pr.pruned;
-  const pairs0 = pairsOf(env.req);
+  const pairs0 = identifiedPairs.map(p => [p.p,p.n]);
   const isFixed = (r: string) => env.fixed.has(r);
   // copper first, on the old geometry: pads whose net changes and every pad of a swapped footprint
   const fps0 = boardModel(text, env.pcbName).board.footprints;
@@ -158,7 +161,7 @@ export async function applyEdit(
   const copperPreserving = new Set((plan.swap ?? []).filter(sw => sw.footprint && swapFootprint(text, out, sw.ref, sw.footprint, sw.side).log.copper_preserved).map(sw => sw.ref));
   for (const sw of plan.swap ?? []) if (sw.footprint && !copperPreserving.has(sw.ref)) for (const p of Object.keys(fps0.get(sw.ref)!.pins)) targets.push([sw.ref, p]);
   if (targets.length) {
-    const r = cutPads(text, targets, pairs0);
+    const r = cutPads(text, targets, pairs0, true);
     text = r.text;
     log.pad_cut = r.log;
   }
@@ -238,7 +241,7 @@ export async function applyEdit(
     log.adds.push({ ref: ad.ref, footprint_file: af.src, schematic: schName, near: tgt });
   }
   if (landing.length) {
-    const r = planMoves(text, isFixed, landing, plan.displace ?? { radius: 6 }, pairs0);
+    const r = planMoves(text, isFixed, landing, plan.displace ?? { radius: 6 }, pairs0, true);
     text = r.text;
     log.landing = r.led;
   }
@@ -267,7 +270,7 @@ export async function applyEdit(
         for (const to of tries) {
           let pm: ReturnType<typeof planMoves>;
           try {
-            pm = planMoves(text, isFixed, [{ ref: ad.ref, to }], null, pairs0);
+            pm = planMoves(text, isFixed, [{ ref: ad.ref, to }], null, pairs0, true);
           } catch (e) {
             if (!(e instanceof EditStop)) throw e;
             if (!best) for (const m of e.message.matchAll(/(?:^|[:;,] )([A-Z]{1,4}\d+[A-Z]?) \(/g)) if (m[1] !== ad.ref) nearerBlocked.add(m[1]!);
@@ -292,7 +295,7 @@ export async function applyEdit(
     }
   }
   if (plan.move?.length) {
-    const r = planMoves(text, isFixed, plan.move, plan.displace, pairs0);
+    const r = planMoves(text, isFixed, plan.move, plan.displace, pairs0, true);
     text = r.text;
     log.moves = r.led;
   }
@@ -428,6 +431,6 @@ export async function applyEdit(
       copper_source: log.stack.copper_source, changed_copper: log.stack.changed_copper, removed_vias: log.stack.removed_vias,
     });
   if (extra.length) log.extra_files = extra;
-  jsonOut(join(out, "edit.json"), { plan, impact: rep, applied: log, scope: { ...recordEditScope(env.pcbText, text, { plan, impact: rep, applied: log }), neck_allowance_mm: Number(/([\d.]+) mm/.exec(env.req.acceptance.net_classes.neck_allowance)?.[1] ?? 0) } });
+  jsonOut(join(out, "edit.json"), { plan, impact: rep, applied: log, scope: { ...recordEditScope(env.pcbText, text, { plan, impact: rep, applied: log }, identifiedPairs), neck_allowance_mm: Number(/([\d.]+) mm/.exec(env.req.acceptance.net_classes.neck_allowance)?.[1] ?? 0) } });
   return { rep, log, pcbText: text };
 }

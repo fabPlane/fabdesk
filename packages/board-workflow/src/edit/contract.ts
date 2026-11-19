@@ -1,3 +1,4 @@
+import { completePairCopper, identifyEditPairs, pairScope, measureEditPair, pairRegressions, type EditPair, type PairNumbers } from "./pairs";
 /** The same pure final gate is used by edit proof and every candidate adoption. */
 import { recordRepairWidths, widthViolations, type RepairWidths } from "./repair-width";
 import { pruneDangling } from "./prune";
@@ -11,6 +12,8 @@ import { moveEntries, verifyRequestedMovePoses } from "./move-effects";
 export interface EditScope {
   version: 1;
   nets: string[];
+  pairs?: EditPair[];
+  changed_nets?: string[];
   repair_widths?: RepairWidths;
   neck_allowance_mm?: number;
 }
@@ -28,6 +31,7 @@ export interface EditViolation {
 export interface EditContractResult {
   pass: boolean;
   violations: EditViolation[];
+  pair_changes?: { reason: string; pairs: Array<{ pair: [string,string]; before: PairNumbers; after: PairNumbers }> };
   narrowing?: { reason: string; nets: Array<{ net: string; old: number; new: number }> };
   widening: { nets: string[]; reason: string; cost: ReturnType<typeof copperChanges> } | null;
 }
@@ -41,6 +45,7 @@ export function recordEditScope(
   before: string,
   appliedBoard: string,
   ledger: EditLedger,
+  pairs: EditPair[] = identifyEditPairs(before),
 ): EditScope {
   const ap = ledger.applied,
     p = ledger.plan;
@@ -61,6 +66,9 @@ export function recordEditScope(
       ]),
     ].sort(),
   };
+  scope.changed_nets = [...scope.nets];
+  scope.pairs = pairs;
+  scope.nets = pairScope(scope.nets, pairs);
   scope.repair_widths = recordRepairWidths(before, appliedBoard, scope.nets);
   return scope;
 }
@@ -249,10 +257,26 @@ export function checkEditContract(
   for (const [item, count] of dead(now))
     if (count > (oldDead.get(item) ?? 0))
       add("leftover", String(JSON.parse(item)[0]), "Dead track or via remains on an edit net.");
+  const pairChanges: Array<{pair: [string,string]; before: PairNumbers; after: PairNumbers}> = [];
+  // Always measure the immutable pre-edit board, never cut remnants or a later route.
+  const protectedPairs = ledger.scope?.pairs ?? identifyEditPairs(before);
+  for (const pair of protectedPairs) {
+    if (!ap.before?.A1_connectivity && !completePairCopper(before, pair)) {
+      if (changes[pair.p] || changes[pair.n]) add("pair_baseline", `${pair.p} / ${pair.n}`, "Pre-edit pair connectivity is not verified. Keep the original copper or verify the pre-edit native connectivity before repairing this pair.");
+      continue;
+    }
+    const old = measureEditPair(before, pair), next = measureEditPair(now, pair);
+    const worse = pairRegressions(old, next);
+    if (!worse.length) continue;
+    const allowed = plan.allow_pair_change?.pairs.some(([p,n]) => p === pair.p && n === pair.n);
+    if (allowed) pairChanges.push({pair:[pair.p,pair.n],before:old,after:next});
+    else add("pair", `${pair.p} / ${pair.n}`, `${worse.join(", ")}; before ${JSON.stringify(old)}; after ${JSON.stringify(next)}. Re-apply with allow_pair_change: ${JSON.stringify({pairs:[[pair.p,pair.n]],reason:"explain why this pair may change"})}, or keep the original routing and revise the move.`);
+  }
   const named = plan.also_change;
   return {
     pass: !violations.length,
     violations,
+    ...(pairChanges.length ? {pair_changes:{reason:plan.allow_pair_change!.reason,pairs:pairChanges}} : {}),
     ...(plan.allow_narrower
       ? {
           narrowing: {
@@ -282,6 +306,7 @@ export function editContractMessage(result: EditContractResult): string {
 export function editWideningMessage(result: EditContractResult): string {
   return [
     result.widening ? `also_change: ${JSON.stringify(result.widening)}` : "",
+    result.pair_changes ? `allow_pair_change: ${JSON.stringify(result.pair_changes)}` : "",
     result.narrowing ? `allow_narrower: ${JSON.stringify(result.narrowing)}` : "",
   ]
     .filter(Boolean)

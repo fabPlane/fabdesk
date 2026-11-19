@@ -250,7 +250,7 @@ export async function runEdit(input0: EditRunInput): Promise<EditRunResult> {
   const ledger = await readJson<EditLedger>(join(out, "edit.json"));
   const routeAgain = routeAgainOf(applied.log, plan);
   const candidate = { dir: out, pcb, origin: join(out, "origin.json") };
-  if (mode === "apply") return { ...common, stage: "apply", verdict: "PASS apply" + ((plan.also_change || plan.allow_narrower) ? `; ${editWideningMessage(checkEditContract(env.pcbText, applied.pcbText, ledger))}` : ""), stop: false, candidate, applied: applied.log, repair: { available: !!input.runners.repair, routeAgain }, ...(await diffOnly(env.pcbText, applied.pcbText, ledger)) };
+  if (mode === "apply") return { ...common, stage: "apply", verdict: "PASS apply" + ((plan.also_change || plan.allow_narrower || plan.allow_pair_change) ? `; ${editWideningMessage(checkEditContract(env.pcbText, applied.pcbText, ledger))}` : ""), stop: false, candidate, applied: applied.log, repair: { available: !!input.runners.repair, routeAgain }, ...(await diffOnly(env.pcbText, applied.pcbText, ledger)) };
   return finish({ ...common, candidate, applied: applied.log }, env, plan, ledger, routeAgain, input, t0);
 }
 
@@ -342,7 +342,7 @@ async function finish(
   const contract = checkEditContract(source, await readFile(base.candidate.pcb, "utf8"), ledger);
   const j = judge(beforeRec, run.result);
   if (!contract.pass) { j.pass = false; j.verdict = editContractMessage(contract) + (guard && !guard.kept ? ` Restoration failed: ${guard.why ?? "score worsened"}.` : ""); j.failing.push("edit contract"); }
-  else if (contract.widening || contract.narrowing) j.verdict += `; ${editWideningMessage(contract)}`;
+  else if (contract.widening || contract.narrowing || contract.pair_changes) j.verdict += `; ${editWideningMessage(contract)}`;
   await writeJsonFile(join(dir, "diff.json"), { ...d, churn: ch, ...(guard ? { guard } : {}) });
   const proof = { ...j, contract, id: run.entry.id, record: run.recordPath, comparison: view(run.baseline ?? run.previous), before: beforeRec.summary as Record<string, boolean>, after: run.result.summary as Record<string, boolean> };
   await writeJsonFile(join(dir, "proof.json"), proof);

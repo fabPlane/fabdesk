@@ -1,3 +1,4 @@
+import { editRoutingPairs } from "../edit/pairs";
 /**
  * The last-mile step engine (toolkit tools/lastmile.py `run_step`): runs one Step of an action from a board folder.
  *
@@ -141,6 +142,7 @@ async function krtRoute(h: StepEngineHost, src: string, out: string, pcb: string
  * the board and its project files are routed in a scratch folder under that name and the result is copied back.
  */
 async function fillRoute(h: StepEngineHost, router: string, src: string, out: string, pcb: string, signal: AbortSignal): Promise<Record<string, unknown>> {
+  if ((await editRoutingPairs(src)).length) throw new Error("Pair-aware edit repair needs KiCadRoutingTools; fill would route protected pairs single-ended. Install KRT or revise the move.");
   await copyBoardFolder(src, out);
   const stem = stemOf(pcb);
   // a whole project copy (the host may read more than the board), under .lastmile so router output is never copied on

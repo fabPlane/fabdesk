@@ -74,6 +74,7 @@ export function legaliseMoves(spec: string[] | LegaliseSpec, already: ReadonlySe
 
 export interface EditPlan {
   id: string;
+  allow_pair_change?: { pairs: Array<[string, string]>; reason: string };
   allow_narrower?: { nets: string[]; reason: string };
   also_change?: { nets: string[]; reason: string };
   authority?: string;
@@ -123,6 +124,11 @@ export function parsePlan(raw: unknown): EditPlan {
     const a = plan.also_change;
     if (!isObj(a) || !Array.isArray(a.nets) || a.nets.some(n => typeof n !== "string") || typeof a.reason !== "string" || !a.reason.trim())
       throw new Error("plan.also_change requires nets: string[] and a non-empty reason");
+  }
+  if (plan.allow_pair_change !== undefined) {
+    const a = plan.allow_pair_change;
+    if (!a || !Array.isArray(a.pairs) || !a.pairs.length || !a.pairs.every(p => Array.isArray(p) && p.length === 2 && p.every(n => typeof n === "string" && n.trim() && !/[*?]/.test(n)) && p[0] !== p[1]) || typeof a.reason !== "string" || !a.reason.trim())
+      throw new Error("plan.allow_pair_change requires exact pairs and a non-empty reason");
   }
   if (plan.allow_narrower !== undefined) {
     const a = plan.allow_narrower;

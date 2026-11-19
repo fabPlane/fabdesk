@@ -229,7 +229,7 @@ export async function adoptCandidate(ctx: ToolContext, input: { candidate: strin
     return result;
   };
   const contract = await checkContract(candidate);
-  const adoptionReason = input.reason + ((contract?.widening || contract?.narrowing) ? `; ${edit.editWideningMessage(contract)}` : "");
+  const adoptionReason = input.reason + ((contract?.widening || contract?.narrowing || contract?.pair_changes) ? `; ${edit.editWideningMessage(contract)}` : "");
   const cli = await ctx.services.kicad.resolveCli();
   if (!cli) throw new ToolError("no kicad-cli found (Settings → KiCad CLI)", "unavailable");
   const route = ctx.services.routeRuns.latest(project.id);
@@ -405,7 +405,7 @@ export async function adoptCandidate(ctx: ToolContext, input: { candidate: strin
           : []),
       `Zone refill before save: ${result.zoneRefill?.refilled ? "completed" : result.zoneRefill ? "no zones refilled" : "unverified by adapter"}.`,
       canonicalDrc.counts ? `Saved-board DRC: ${canonicalDrc.counts.errors} errors, ${canonicalDrc.counts.unconnected} open, ${canonicalDrc.counts.warnings} warnings (no refill; PCB ${canonicalDrc.pcbSha256.slice(0, 12)}).` : `Saved-board DRC ${canonicalDrc.status}: ${canonicalDrc.reason}. Adoption is unverified.`,
-      ...((contract?.widening || contract?.narrowing) ? [edit.editWideningMessage(contract)] : []),
+      ...((contract?.widening || contract?.narrowing || contract?.pair_changes) ? [edit.editWideningMessage(contract)] : []),
       `removed ${fmt(result.delta.removed)}; added ${fmt(result.delta.added)}; changed ${fmt(result.delta.changed)}`,
       ...(sheets.length ? [`design files written: ${sheets.join(", ")} (previous copies: ${relative(project.dir, keep)})`] : [`previous board: ${relative(project.dir, keep)}`]),
       ...(stackupWritten ? ["stackup written from the candidate (board setup; the KiCad commit carries items only)"] : []),

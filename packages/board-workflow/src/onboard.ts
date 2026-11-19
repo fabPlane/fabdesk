@@ -27,7 +27,7 @@ import {
 
 const IMPEDANCE = /ohm|(^|[_\W])\d+R($|[_\W])|(^|_)SE_|IMPED|Z0/i;
 const PAIR_CLASS = /diff|pair|usb|lvds|pcie|eth|hdmi|\bdp\b|_dp|mipi|csi|dsi|sata|ddr|dqs|clk|ohm|sfi|serdes|can/i;
-const POWER_CLASS = /pwr|power|supply|vbat|bat|vin|vbus|gnd|ground|rail/i;
+export const POWER_CLASS = /pwr|power|supply|vbat|bat|vin|vbus|gnd|ground|rail/i;
 const FIXED_REF = /^((J[A-Z]*|SW|CN|P)\d|H\d|MH|FID|FIT_)/;
 const PAIR_STYLES: ReadonlyArray<readonly [string, string]> = [
   ["DP", "DN"],

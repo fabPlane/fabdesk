@@ -533,3 +533,20 @@ test("KRT and host fallback receive the same pre-removal width intent", async ()
   await fallback.run(L.stepsFor("finish")[0]!, input(dir, join(await tmp(), "fallback")));
   expect(perNet).toEqual(expect.arrayContaining([{ net: "REMOVED", widthMm: .35 }]));
 });
+
+test("edit finish routes identified pairs with route_diff, never single-ended; overlay stays off disk", async () => {
+  const {dir,req}=await c6();
+  const {identifyEditPairs}=await import('../src/edit/pairs');
+  const pairBoard=(await readFile(join(dir,'C6.kicad_pcb'),'utf8')).replace(/\)\s*$/,`(segment (start 10 10) (end 30 10) (width .2) (layer "F.Cu") (net "P")) (segment (start 10 10.4) (end 30 10.4) (width .2) (layer "F.Cu") (net "N")))`);
+  await writeFile(join(dir,'C6.kicad_pcb'),pairBoard);
+  const pairs=identifyEditPairs(pairBoard);expect(pairs).toHaveLength(1);
+  await writeFile(join(dir,'edit.json'),JSON.stringify({scope:{nets:['P','N'],pairs}}));
+  const originalReq=JSON.stringify(req),requirements=await readFile(join(dir,'.fabdesk/board/requirements/acceptance.json'),'utf8');
+  const spawns:string[][]=[],krt=join(dir,'krt');await mkdir(join(krt,'src/plugins'),{recursive:true});
+  const out=await tmp();const e=engine(req,krt,spawns,[]);const r=await e.run(L.stepsFor('finish')[0]!,input(dir,out));
+  expect('error' in r).toBe(false);
+  const diff=spawns.find(c=>c.some(a=>a.endsWith('route_diff.py')));expect(diff).toBeDefined();expect(diff).toContain('P');expect(diff).toContain('N');
+  for(const cmd of spawns.filter(c=>c.some(a=>a.endsWith('/route.py')))){const index=cmd.indexOf('--nets'),end=cmd.findIndex((s,i)=>i>index&&s.startsWith('--'));expect(cmd.slice(index+1,end<0?undefined:end)).not.toContain('P');expect(cmd.slice(index+1,end<0?undefined:end)).not.toContain('N');}
+  expect(JSON.stringify(req)).toBe(originalReq);expect(await readFile(join(dir,'.fabdesk/board/requirements/acceptance.json'),'utf8')).toBe(requirements);
+  const fills:any[]=[];const fallback=engine(req,null,[],fills);const refused=fallback.run(L.stepsFor('finish')[0]!,input(dir,await tmp()));await expect(refused).rejects.toThrow('Pair-aware edit repair');expect(fills).toHaveLength(0);
+});

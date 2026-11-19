@@ -1,3 +1,5 @@
+import { editRoutingPairs, pairRoutingOverlay } from "../edit/pairs";
+import { parseBoard } from "../board";
 /**
  * Routing a placed board with a staged plan: KiCadRoutingTools stages (`routeKrt`, port of `route_krt.py`) and the
  * TraceMaker session + CLI pipeline (`routePipeline`, port of `route_pipeline.py`). Each ends with `scoreRoute`.
@@ -63,8 +65,29 @@ export interface RouteKrtRecord {
 /** Run a KRT plan on `placed`; `<out>/score` holds the scored board when `score` is set and every stage wrote a board. */
 export async function routeKrt(host: LayoutHost, o: RouteKrtOptions): Promise<RouteKrtRecord> {
   const krtRoot = await requireEngine(host, "krt");
-  const acc = o.req.acceptance;
+  const editPairs = await editRoutingPairs(o.placed);
+  for (const p of editPairs) if (p.w <= 0 || p.gap <= 0) throw new FlowError(`Pair ${p.p} / ${p.n} has no verified routing dimensions; revise the move or supply explicit pair dimensions before repair.`);
+  const req = editPairs.length ? pairRoutingOverlay(o.req, editPairs) : o.req;
+  const acc = req.acceptance;
   let plan = boardPlan(typeof o.plan === "string" ? await loadPlan(o.plan) : structuredClone(o.plan), acc);
+  if (editPairs.length) {
+    const pairs = editPairs.flatMap(p=>[p.p,p.n]);
+    const native = parseBoard(await readFile(join(o.placed, `${o.stem}.kicad_pcb`), "utf8"));
+    const otherNets = [...new Set([...native.pads.map(p=>p.net), ...native.segments.map(s=>s.net)])].filter(n=>n && !pairs.includes(n));
+    // Every edit KRT entry, including explicit last-mile actions, protects pair nets
+    // from the single-ended stage. The pair stage may defer; final contract refuses damage.
+    plan.stages = plan.stages.filter(st=>st.tool!=="route_diff").flatMap(st=> {
+      if(st.tool!=="route") return [st];
+      if(!otherNets.length) return [];
+      const args=st.args??[];const index=args.indexOf("--nets");
+      let end=index+1;if(index>=0)while(end<args.length&&!args[end]!.startsWith("--"))end++;
+      const requested=index>=0?args.slice(index+1,end):otherNets;
+      const chosen=requested.some(n=>n.startsWith("@")||n==="*")?otherNets:requested.filter(n=>!pairs.includes(n));
+      if(!chosen.length)return [];
+      return [{...st,args:[...(index<0?args:args.slice(0,index)),"--nets",...chosen,...(index<0?[]:args.slice(end))]}];
+    });
+    plan.stages.unshift(...editPairs.map(p=>({name:p.class,tool:"route_diff",args:["--nets",p.p,p.n,"--layers",...native.copperLayers,"--track-width",String(p.w),"--diff-pair-gap",String(p.gap),"--grid-step","0.05","--diff-pair-intra-match"]})));
+  }
   let avoided: RouteKrtRecord["avoided"];
   if (o.avoidLayers?.length) ({ plan, record: avoided } = avoidLayersInPlan(plan, o.avoidLayers));
   let pairRec: RouteKrtRecord["pair_options"];
