@@ -238,18 +238,33 @@ export function addFootprint(
   return { text: appendRaw(text, "\n  " + fresh), src: lib.src };
 }
 
-export function setPadNet(text: string, ref: string, pad: string, net: string): { text: string; was: string } {
+export function setPadNet(
+  text: string,
+  ref: string,
+  pad: string,
+  net: string,
+): { text: string; was: string } {
   const span = footprintSpans(text).get(ref);
   if (!span) return stop(`FAIL ${ref}: not on the board`);
   const b = text.slice(span.start, span.end);
-  const pm = new RegExp(`\\(pad "${pad.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}"`).exec(b);
-  if (!pm) return stop(`FAIL ${ref} has no pad ${pad}`);
-  const padSpan = listSpanAt(b, pm.index);
-  const padTxt = b.slice(padSpan.start, padSpan.end);
-  const old = /\(net (?:\d+ )?"([^"]*)"\)/.exec(padTxt);
-  const nw = old ? padTxt.replace(/\(net (?:\d+ )?"[^"]*"\)/, () => `(net "${net}")`) : padTxt.slice(0, -1) + ` (net "${net}"))`;
-  const nb = b.slice(0, padSpan.start) + nw + b.slice(padSpan.end);
-  return { text: text.slice(0, span.start) + nb + text.slice(span.end), was: old ? old[1]! : "" };
+  const pads = childLists(b, listSpanAt(b, 0)).filter((s) =>
+    new RegExp(`^\\(pad\\s+"${pad.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}"(?:\\s|\\))`).test(
+      b.slice(s.start, s.end),
+    ),
+  );
+  if (!pads.length) return stop(`FAIL ${ref} has no pad ${pad}`);
+  let nb = b,
+    was = "";
+  for (const ps of pads.reverse()) {
+    const p = b.slice(ps.start, ps.end),
+      old = /\(net (?:\d+ )?"([^"]*)"\)/.exec(p);
+    was = old?.[1] ?? "";
+    const nw = old
+      ? p.replace(/\(net (?:\d+ )?"[^"]*"\)/, () => `(net "${net}")`)
+      : p.slice(0, -1) + ` (net "${net}"))`;
+    nb = nb.slice(0, ps.start) + nw + nb.slice(ps.end);
+  }
+  return { text: text.slice(0, span.start) + nb + text.slice(span.end), was };
 }
 
 /** Older boards list nets at the top ((net N "name")); 10.99 boards name nets inline. Add a declaration when the file has the list. */

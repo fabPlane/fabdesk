@@ -19,3 +19,4 @@ export * from "./contract";
 export * from "./copper-items";
 
 export { widthRuleOverlay } from "./width-args";
+export { findEditContext } from "./context";

@@ -16,6 +16,7 @@ import { boardGridShape, routerFootprint, type RouterFootprint } from "../layout
 import { changedCopperNets, copperItems, newCopperItems } from "../layout/text";
 import { AVOID_LAYER_COST } from "../layout/plan";
 import { avoidLayersFor, boardPours, pourSplits, splitLine, trackLengthByLayer, tracksOf, type Pour, type PourSplit, type Track } from "./pours";
+import { findEditContext } from "../edit/context";
 import { revertNets } from "../edit/diff";
 
 export interface Scored {
@@ -236,11 +237,13 @@ export class Bench {
     await copyBoardFolder(srcDir, s0);
     if (board && resolve(board) !== resolve(srcDir, pcb)) {
       // A new workspace from an edit must carry its original baseline and receipt, not mint a clean history.
-      const candidateDir = dirname(resolve(board));
-      if (await stat(join(candidateDir, "edit.json")).catch(() => null)) {
+      const context = await findEditContext(board, srcDir);
+      const candidateDir = context?.dir;
+      if (context && candidateDir) {
         await copyBoardFolder(candidateDir, s0);
-        const baseline = join(s0, "before", basename(board));
-        if (basename(board) !== pcb && await stat(baseline).catch(() => null)) await copyFile(baseline, join(s0, "before", pcb));
+        const baseline = join(candidateDir, "before", relative(candidateDir, resolve(board)));
+        await mkdir(dirname(join(s0,"before",pcb)),{recursive:true});
+        await copyFile(baseline, join(s0, "before", pcb));
       }
       await copyFile(resolve(board), join(s0, pcb));
     }

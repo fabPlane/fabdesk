@@ -191,6 +191,7 @@ describe("apply, proof and the candidate", () => {
     expect(r.proof?.pass).toBe(false);
     expect(r.verdict).toContain("FAIL edit contract");
     expect(r.verdict).toContain("also_change");
+    expect(r.verdict).toContain("Restoration failed: worse on A2");
     expect(await readFile(r.candidate!.pcb, "utf8")).toContain("(end 25 10)");
   });
 
@@ -608,4 +609,59 @@ describe("editbench run (bench.ts edit-run)", () => {
     const t = bench.editTable(await bench.readEditResults([join(out, "run")]));
     expect(t.json[0]).toMatchObject({ board: "t", task: "move", tool: "abc", verdict: res["verdict"] });
   });
+});
+
+test('copper_source refuses unnamed changes at apply before any repair and preserves named source', async()=>{
+ const dir=await project();
+ // Change an existing segment position while retaining its net, rather than its aggregate length.
+ const first=topLevelSpans(BOARD,'segment')[0]!;
+ const item=BOARD.slice(first.start,first.end);
+ const alt=BOARD.slice(0,first.start)+item.replace(/\(start ([\d.]+) ([\d.]+)\)/,(_,x,y)=>`(start ${Number(x)+1} ${y})`)+BOARD.slice(first.end);
+ await writeFile(join(dir,'alternate.kicad_pcb'),alt);
+ let repairs=0;const r=await runEdit({projectDir:dir,plan:{id:'source',stack:{copper_source:'alternate.kicad_pcb'}},mode:'full',runners:runners({repair:async()=>{repairs++;return {available:true,note:'unexpected'};}})});
+ expect(r.stage).toBe('apply');expect(r.verdict).toContain('plan.also_change.nets');expect(repairs).toBe(0);
+ expect(r.suggested_also_change?.nets.length).toBeGreaterThan(0);
+ const unknown=await runEdit({projectDir:dir,plan:{id:'unknown',also_change:{nets:['not on this board'],reason:'engineering'}},mode:'apply',runners:runners()});
+ expect(unknown.verdict).toContain('unknown nets');
+});
+test('a named copper source survives the churn guard on a connected net',async()=>{
+ const dir=await project();
+ const old=seg(19.5,10,10,10,'SIG'),live=seg(31,20,19.5,10,'SIG');
+ const before=BOARD.replace(old,live),next=live.replace('(width 0.2)','(width 0.3)');
+ await writeFile(join(dir,'board.kicad_pcb'),before);
+ await writeFile(join(dir,'alternate.kicad_pcb'),before.replace(live,next));
+ const r=await runEdit({projectDir:dir,plan:{id:'named-source',stack:{copper_source:'alternate.kicad_pcb',remove_vias:[{uuid:'via1',net:'GND',reason:'remove the unused stub'}]},also_change:{nets:['SIG'],reason:'retain bench result'}},mode:'full',runners:runners()});
+ expect(r.proof?.pass).toBe(true);expect(r.guard?.nets ?? []).not.toContain('SIG');
+ expect(await readFile(r.candidate!.pcb,'utf8')).toContain(next);
+});
+test('ambiguous duplicate references stop apply before repair',async()=>{
+ const dir=await project();const sp=topLevelSpans(BOARD,'footprint').find(s=>BOARD.slice(s.start,s.end).includes('(property "Reference" "R1"'))!;
+ const block=BOARD.slice(sp.start,sp.end).replace('fp-R1','fp-R1-copy');
+ await writeFile(join(dir,'board.kicad_pcb'),BOARD.slice(0,BOARD.lastIndexOf(')'))+block+'\n)');
+ let repairs=0;const r=await runEdit({projectDir:dir,plan:{id:'duplicate',move:[{ref:'R1',to:[50,30,0]}]},mode:'full',runners:runners({repair:async()=>{repairs++;return {available:true,note:'should not run'};}})});
+ expect(r.verdict).toContain('ambiguous footprint references');expect(repairs).toBe(0);
+});
+test('proof refuses a repair that puts a requested copper source back to the baseline',async()=>{
+ const dir=await project(),old=seg(19.5,10,10,10,'SIG'),live=seg(31,20,19.5,10,'SIG');
+ const before=BOARD.replace(old,live);await writeFile(join(dir,'board.kicad_pcb'),before);
+ await writeFile(join(dir,'alternate.kicad_pcb'),before.replace(live,live.replace('(width 0.2)','(width 0.3)')));
+ const r=await runEdit({projectDir:dir,plan:{id:'reverted-source',stack:{copper_source:'alternate.kicad_pcb',remove_vias:[{uuid:'via1',net:'GND',reason:'remove the unused stub'}]},also_change:{nets:['SIG'],reason:'retain bench result'}},mode:'full',runners:runners({repair:async({pcb})=>{await writeFile(pcb,before);return {note:'put baseline back'};}})});
+ expect(r.proof?.pass).toBe(false);expect(r.verdict).toContain('copper_source change was reverted');
+});
+test('explicit apply operations can cancel imported copper before its final promise is recorded',async()=>{
+ const dir=await project();
+ const removed=[...topLevelSpans(BOARD,'segment').filter(s=>BOARD.slice(s.start,s.end).includes('(net "GND")')),...topLevelSpans(BOARD,'via')];
+ const before=removeSpans(BOARD,removed),viaSpan=topLevelSpans(BOARD,'via')[0]!,via=BOARD.slice(viaSpan.start,viaSpan.end);
+ await writeFile(join(dir,'board.kicad_pcb'),before);await writeFile(join(dir,'alternate.kicad_pcb'),before.slice(0,before.lastIndexOf(')'))+via+'\n)');
+ const r=await runEdit({projectDir:dir,plan:{id:'cancel-source',stack:{copper_source:'alternate.kicad_pcb',remove_vias:[{uuid:'via1',net:'GND',reason:'explicitly remove this imported stub'}]},also_change:{nets:['GND'],reason:'take the source then apply the named via removal'}},mode:'full',runners:runners()});
+ expect(r.proof?.pass).toBe(true);expect(r.applied?.stack?.source_nets).toEqual([]);
+});
+test('a native Value property requested through fields is a legitimate value edit',async()=>{
+ const dir=await project();const r=await runEdit({projectDir:dir,plan:{id:'field-value',swap:[{ref:'R2',fields:{Value:'2k2',MPN:'example'}}]},mode:'full',runners:runners()});expect(r.proof?.pass).toBe(true);
+});
+test('also_change can name a net created by copper_source but refuses a source typo',async()=>{
+ const dir=await project();const source=BOARD.slice(0,BOARD.lastIndexOf(')'))+' (segment (start 1 1) (end 2 1) (width 0.2) (layer "F.Cu") (net "SOURCE_ONLY"))\n)';await writeFile(join(dir,'alternate.kicad_pcb'),source);
+ const plan={id:'new-source-net',stack:{copper_source:'alternate.kicad_pcb'},also_change:{nets:['SOURCE_ONLY'],reason:'import the source copper'}};
+ const r=await runEdit({projectDir:dir,plan,mode:'apply',runners:runners()});expect(r.verdict).toStartWith('PASS apply');expect(r.applied?.stack?.source_nets).toEqual(['SOURCE_ONLY']);
+ const typo=await runEdit({projectDir:dir,plan:{...plan,id:'source-typo',also_change:{...plan.also_change,nets:['SOURCE_ONLY','typo']}},mode:'apply',runners:runners()});expect(typo.verdict).toContain('unknown nets typo');
 });

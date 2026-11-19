@@ -399,6 +399,7 @@ export const board_edit = defineTool({
       let result: EditRunResult;
       let adopted: string | null = null;
       let adoptData: unknown = null;
+      let adoptError: Record<string,unknown> | null = null;
       try {
         result = await runEditOutOfCore(c, { projectDir: project.dir, plan, mode, ...(input.pcb ? { pcb: input.pcb } : {}), ...(candidate ? { candidate } : {}) }, cli);
         if (input.adopt) {
@@ -412,6 +413,7 @@ export const board_edit = defineTool({
             } catch (e) {
               if (!(e instanceof ToolError)) throw e;
               adopted = `adopt refused: ${e.message}`;
+              if(e.data)adoptError={code:e.code,message:e.message,...e.data};
             }
           }
         }
@@ -424,6 +426,7 @@ export const board_edit = defineTool({
       return ok([...setupLines, describeEdit(result, adopted, !!setup)].join("\n"), {
         ...result,
         adopted: adoptData,
+        ...(adoptError ? {adoptError} : {}),
         adoptNote: adopted,
         ...(setup ? { baseline: setup.run.entry.id } : {}),
         ...(setup?.onboarded ? { onboarding: { counts: setup.onboarded.counts, review: setup.onboarded.review } } : {}),

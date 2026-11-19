@@ -1,13 +1,25 @@
 /** The same pure final gate is used by edit proof and every candidate adoption. */
+import {
+  partDefinitions,
+  referenceOf,
+  samePartDefinitions,
+  ambiguousEffectReferences,
+  samePadDefinitions,
+  sameBoardDefinition,
+  zoneDefinitions,
+  sameZoneDefinitions,
+  boardDefinition,
+  planEffects,
+} from "./meaning";
 import { recordRepairWidths, widthViolations, type RepairWidths } from "./repair-width";
 import { pruneDangling } from "./prune";
 import { copperItems } from "./copper-items";
 import { kid, kids, parseSexpr } from "../sexpr";
-import { canonical, copperChanges, netResolver } from "./copper-items";
+import { copperChanges } from "./copper-items";
 import type { ApplyLog } from "./apply";
 import type { ImpactReport } from "./impact";
 import { parsePlan, splitPin, type EditPlan } from "./plan";
-import { moveEntries, verifyRequestedMovePoses } from "./move-effects";
+import { verifyRequestedMovePoses } from "./move-effects";
 export interface EditScope {
   version: 1;
   nets: string[];
@@ -29,6 +41,7 @@ export interface EditContractResult {
   pass: boolean;
   violations: EditViolation[];
   narrowing?: { reason: string; nets: Array<{ net: string; old: number; new: number }> };
+  suggested_also_change?: { nets: string[]; reason: string };
   widening: { nets: string[]; reason: string; cost: ReturnType<typeof copperChanges> } | null;
 }
 /** Legacy ledgers cannot honestly reconstruct measured post-apply scope after repair. Refuse rather than infer from repaired copper. */
@@ -45,11 +58,24 @@ export function recordEditScope(
   const ap = ledger.applied,
     p = ledger.plan;
   const measured = p.stack?.copper_source ? [] : Object.keys(copperChanges(before, appliedBoard));
+  const effects = planEffects(ledger);
+  const affected = new Set([
+    ...effects.moved,
+    ...effects.rebuilt,
+    ...effects.removed,
+    ...effects.added,
+  ]);
+  const padNets = [before, appliedBoard].flatMap((t) =>
+    [...parts(t).values()]
+      .filter((p) => affected.has(p.ref))
+      .flatMap((p) => Object.values(p.pins).flat()),
+  );
   const scope: EditScope = {
     version: 1,
     nets: [
       ...new Set([
         ...measured,
+        ...padNets,
         ...(p.add ?? []).flatMap((a) => Object.values(a.pins)),
         ...ap.net_changes.flatMap((n) => [n.from, n.to]),
         ...(ap.copper?.nets ?? []),
@@ -64,34 +90,8 @@ export function recordEditScope(
   scope.repair_widths = recordRepairWidths(before, appliedBoard, scope.nets);
   return scope;
 }
-function parts(text: string) {
-  const root = parseSexpr(text),
-    net = netResolver(root);
-  return new Map(
-    kids(root, "footprint")
-      .concat(kids(root, "module"))
-      .flatMap((fp) => {
-        const ref =
-          kids(fp, "property").find((p) => p[1] === "Reference")?.[2] ??
-          kids(fp, "fp_text").find((p) => p[1] === "reference")?.[2];
-        if (typeof ref !== "string") return [];
-        const tr = kid(fp, "transform"),
-          at = kid(fp, "at");
-        const xy = tr ? kid(tr, "translate") : at;
-        const angle = tr ? kid(tr, "rotate")?.[1] : at?.[3];
-        const pose = [
-          Number(xy?.[1] ?? 0),
-          Number(xy?.[2] ?? 0),
-          ((Number(angle ?? 0) % 360) + 360) % 360,
-        ];
-        const pins: Record<string, string[]> = {};
-        for (const pad of kids(fp, "pad")) (pins[String(pad[1])] ??= []).push(net(pad));
-        for (const nets of Object.values(pins)) nets.sort();
-        return [[ref, { pose, side: String(kid(fp, "layer")?.[1] ?? "F.Cu"), pins }]] as const;
-      }),
-  );
-}
-export function checkEditContract(
+const parts = partDefinitions;
+function checkParsedEditContract(
   before: string,
   now: string,
   ledger: EditLedger,
@@ -114,64 +114,51 @@ export function checkEditContract(
     );
   const scope = new Set(scopeNets(ledger));
   const changes = copperChanges(before, now);
+  if (plan.stack?.copper_source) {
+    if (!ap.stack?.source_nets)
+      add("ledger", plan.id, "No recorded imported copper delta; re-apply this edit.");
+    else
+      for (const net of ap.stack.source_nets)
+        if (!changes[net])
+          add(
+            "requested_effect",
+            net,
+            "Requested copper_source change was reverted to the baseline.",
+          );
+  }
   for (const [net, c] of Object.entries(changes))
     if (!scope.has(net)) add("frozen_copper", net, `${c.removed} removed, ${c.added} added`);
-  const zones = (text: string) => {
-    const root = parseSexpr(text),
-      net = netResolver(root);
-    const omit = new Set([
-      "uuid",
-      "tstamp",
-      "net",
-      "net_name",
-      "filled_polygon",
-      "fill_segments",
-      "filled_areas_thickness",
-    ]);
-    const entries = kids(root, "zone").map((z) => ({ owner: "board", z }));
-    for (const fp of [...kids(root, "footprint"), ...kids(root, "module")]) {
-      const ref =
-        kids(fp, "property").find((p) => p[1] === "Reference")?.[2] ??
-        kids(fp, "fp_text").find((p) => p[1] === "reference")?.[2];
-      if (typeof ref !== "string") continue;
-      if (
-        plan.remove?.includes(ref) ||
-        plan.add?.some((p) => p.ref === ref) ||
-        plan.swap?.some((p) => p.ref === ref && p.footprint) ||
-        plan.hole?.ref === ref
-      )
-        continue;
-      entries.push(...kids(fp, "zone").map((z) => ({ owner: ref, z })));
-    }
-    return entries
-      .map(({ owner, z }) => {
-        const normalized = z.map((v) =>
-          Array.isArray(v) && v[0] === "fill"
-            ? v.filter((c) => !(Array.isArray(c) && c[0] === "island_removal_mode" && c[1] === "0"))
-            : v,
-        );
-        return `${owner}:${net(z)}:${canonical(normalized, omit)}`;
-      })
-      .sort();
-  };
-  // No plan key in this round edits zone definitions. Named copper widening never authorizes a zone edit.
-  if (JSON.stringify(zones(before)) !== JSON.stringify(zones(now)))
+  const effects = planEffects(ledger);
+  for (const ref of ambiguousEffectReferences(before, ledger))
+    add("ledger", ref, "Ambiguous reference: this plan cannot select a unique footprint.");
+  const zones = (text: string) => zoneDefinitions(text, ledger);
+  if (!sameZoneDefinitions(zones(before), zones(now)))
     add("zone", "definitions", "Zone net, layers, outline or settings changed.");
+  if (!sameBoardDefinition(boardDefinition(before, ledger), boardDefinition(now, ledger)))
+    add("board", "definition", "Board graphics, outline, thickness or stackup changed.");
   const a = parts(before),
     b = parts(now);
-  const moved = new Set([
-    ...(plan.move ?? []).map((m) => m.ref),
-    ...[ap.moves, ap.landing].flatMap((l) => (l ? moveEntries(l).map((m) => m.ref) : [])),
-  ]);
-  const removed = new Set(plan.remove ?? []),
-    added = new Set((plan.add ?? []).map((p) => p.ref));
-  const sides = new Map(
-    [...(plan.move ?? []), ...(plan.swap ?? []), ...(plan.add ?? [])]
-      .filter((p) => p.side)
-      .map((p) => [p.ref, `${p.side![0]}.Cu`]),
-  );
-  for (const [ref, x] of a) {
-    const y = b.get(ref);
+  // Native loading assigns new ids to missing or invalid UUIDs. Match the remaining
+  // identical anonymous objects as a multiset; a changed object still fails below.
+  const unmatched = [...b.keys()].filter((id) => !a.has(id));
+  for (const [id, x] of a)
+    if (!b.has(id)) {
+      const index = unmatched.findIndex((key) => samePartDefinitions(b.get(key), x));
+      if (index >= 0) {
+        const key = unmatched.splice(index, 1)[0]!;
+        const y = b.get(key)!;
+        b.delete(key);
+        b.set(id, y);
+      }
+    }
+  const moved = effects.moved;
+  const removed = effects.removed,
+    added = effects.added,
+    sides = effects.sides;
+  for (const [id, x] of a) {
+    const ref = x.ref;
+    const y = b.get(id);
+
     if (!y) {
       if (!removed.has(ref)) add("part", ref, "Unplanned removal.");
       continue;
@@ -179,18 +166,36 @@ export function checkEditContract(
     if (!moved.has(ref) && JSON.stringify(x.pose) !== JSON.stringify(y.pose))
       add("part", ref, "Unplanned pose change.");
     if (!sides.has(ref) && x.side !== y.side) add("part", ref, "Unplanned side change.");
+    if (
+      x.locked !== y.locked ||
+      (!effects.libraries.has(ref) && x.library !== y.library) ||
+      (!effects.rebuilt.has(ref) && !samePadDefinitions(x.pads, y.pads))
+    )
+      add("part", ref, "Unplanned footprint identity, lock or pad geometry change.");
+    if (!effects.value.has(ref) && x.value !== y.value) add("part", ref, "Unplanned value change.");
     for (const pin of new Set([...Object.keys(x.pins), ...Object.keys(y.pins)])) {
-      const allowed = plan.net?.some((n) => n.pin === `${ref}.${pin}`);
-      if (!allowed && JSON.stringify(x.pins[pin]) !== JSON.stringify(y.pins[pin]))
+      const allowed = effects.netPins.has(`${ref}.${pin}`);
+      const previous = new Set((x.pins[pin] ?? []).filter(Boolean));
+      if (
+        !allowed &&
+        (effects.rebuilt.has(ref)
+          ? previous.size
+            ? !y.pins[pin]?.length ||
+              y.pins[pin]?.some((n) => !previous.has(n)) ||
+              [...previous].some((n) => !y.pins[pin]?.includes(n))
+            : y.pins[pin]?.some(Boolean)
+          : JSON.stringify(x.pins[pin]) !== JSON.stringify(y.pins[pin]))
+      )
         add("part", `${ref}.${pin}`, "Unplanned pad net change.");
     }
   }
-  for (const ref of b.keys())
-    if (!a.has(ref) && !added.has(ref)) add("part", ref, "Unplanned addition.");
+  for (const [id, part] of b)
+    if (!a.has(id) && !added.has(part.ref)) add("part", part.ref, "Unplanned addition.");
+  const byRef = new Map([...b.values()].map((p) => [p.ref, p]));
   for (const ref of removed)
-    if (b.has(ref)) add("requested_effect", ref, "Requested removal missing.");
+    if (byRef.has(ref)) add("requested_effect", ref, "Requested removal missing.");
   for (const p of plan.add ?? []) {
-    const part = b.get(p.ref);
+    const part = byRef.get(p.ref);
     if (!part) add("requested_effect", p.ref, "Requested addition missing.");
     else {
       for (const [pin, net] of Object.entries(p.pins))
@@ -198,30 +203,96 @@ export function checkEditContract(
           add("requested_effect", `${p.ref}.${pin}`, "Requested added pin net missing.");
     }
   }
+  const rootNow = parseSexpr(now);
+  for (const swap of plan.swap ?? []) {
+    const part = byRef.get(swap.ref);
+    const wantedValue = swap.fields?.["Value"] ?? swap.value;
+    if (
+      !part ||
+      (swap.footprint && part.library !== swap.footprint) ||
+      (wantedValue !== undefined && part.value !== wantedValue)
+    )
+      add("requested_effect", swap.ref, "Requested footprint or value swap missing.");
+    const fp = [...kids(rootNow, "footprint"), ...kids(rootNow, "module")].find(
+      (f) => referenceOf(f) === swap.ref,
+    );
+    for (const [key, value] of Object.entries(swap.fields ?? {})) {
+      const actual =
+        key === "Value"
+          ? part?.value
+          : key === "Reference"
+            ? part?.ref
+            : kids(fp ?? [], "property").find((p) => p[1] === key)?.[2];
+      if (actual !== value)
+        add("requested_effect", `${swap.ref}.${key}`, "Requested property change missing.");
+    }
+    if (swap.dnp !== undefined && (!fp || (kid(fp, "attr")?.includes("dnp") ?? false) !== swap.dnp))
+      add("requested_effect", swap.ref, "Requested DNP state missing.");
+  }
   for (const [ref, side] of sides)
-    if (b.get(ref)?.side !== side) add("requested_effect", ref, "Requested side missing.");
+    if (byRef.get(ref)?.side !== side) add("requested_effect", ref, "Requested side missing.");
   for (const p of plan.net ?? []) {
     const [ref, pin] = splitPin(p.pin);
-    if (!b.get(ref)?.pins[pin]?.length || b.get(ref)?.pins[pin]?.some((n) => n !== p.to))
+    if (!byRef.get(ref)?.pins[pin]?.length || byRef.get(ref)?.pins[pin]?.some((n) => n !== p.to))
       add("requested_effect", p.pin, `Requested net ${p.to} missing.`);
+  }
+  for (const [name, spec] of Object.entries(plan.stack?.dielectrics ?? {})) {
+    const layer = kids(kid(kid(rootNow, "setup") ?? [], "stackup") ?? [], "layer").find(
+      (l) => l[1] === name,
+    );
+    if (Number(kid(layer ?? [], "epsilon_r")?.[1]) !== spec.er)
+      add("requested_effect", name, "Requested dielectric epsilon_r missing.");
+  }
+  if (plan.hole) {
+    const h = plan.hole;
+    const fp = kids(rootNow, "footprint").find((f) =>
+      kids(f, "property").some((p) => p[1] === "Reference" && p[2] === h.ref),
+    );
+    const pad = kids(fp ?? [], "pad").find((p) => p[2] === "np_thru_hole");
+    const size = kid(pad ?? [], "size");
+    if (!size || Number(size[1]) !== h.size_mm[0] || Number(size[2]) !== h.size_mm[1])
+      add("requested_effect", h.ref, "Requested hole dimensions missing.");
+    if (effects.zoneName) {
+      const zone = kids(rootNow, "zone").find((z) => kid(z, "name")?.[1] === effects.zoneName);
+      const points = kids(kid(kid(zone ?? [], "polygon") ?? [], "pts") ?? [], "xy").map((p) => [
+        Number(p[1]),
+        Number(p[2]),
+      ]);
+      const pose = byRef.get(h.ref)?.pose,
+        gap = h.clearance_mm ?? 0.25;
+      const x = pose?.[0] ?? NaN,
+        y = pose?.[1] ?? NaN,
+        hx = h.size_mm[0] / 2 + gap,
+        hy = h.size_mm[1] / 2 + gap;
+      const expected = [
+        [x - hx, y - hy],
+        [x + hx, y - hy],
+        [x + hx, y + hy],
+        [x - hx, y + hy],
+      ].map((p) => p.map((v) => Number(v.toFixed(4))));
+      if (JSON.stringify(points) !== JSON.stringify(expected))
+        add("requested_effect", h.ref, "Requested hole keepout outline missing.");
+    }
   }
   try {
     verifyRequestedMovePoses(now, plan, ap);
   } catch (e) {
     add("requested_effect", "move", e instanceof Error ? e.message : String(e));
   }
-  if (!ledger.scope?.repair_widths) {
+  if (scope.size && !ledger.scope?.repair_widths) {
     const history = recordRepairWidths(before, before, [...scope]);
     for (const net of Object.keys(history))
       if (changes[net]?.added)
         add("width", net, "No recorded apply width; re-apply this edit before repairing copper.");
   }
-  const narrower = widthViolations(
-    before,
-    now,
-    ledger.scope?.repair_widths ?? {},
-    ledger.scope?.neck_allowance_mm ?? 0,
-  );
+  const narrower = !scope.size
+    ? []
+    : widthViolations(
+        before,
+        now,
+        ledger.scope?.repair_widths ?? {},
+        ledger.scope?.neck_allowance_mm ?? 0,
+      );
   for (const w of narrower)
     if (!plan.allow_narrower?.nets.includes(w.net))
       add(
@@ -230,6 +301,7 @@ export function checkEditContract(
         `${w.old} → ${w.new} mm; repair copper is narrower than the recorded width. Re-apply with allow_narrower: { nets, reason } to accept named nets.`,
       );
   const dead = (text: string) => {
+    if (!scope.size) return new Map<string, number>();
     const clean = pruneDangling(text, scope).text;
     const items = copperItems(text),
       kept = copperItems(clean);
@@ -253,6 +325,16 @@ export function checkEditContract(
   return {
     pass: !violations.length,
     violations,
+    ...(violations.length && violations.every((v) => v.kind === "frozen_copper")
+      ? {
+          suggested_also_change: {
+            nets: [
+              ...new Set([...(plan.also_change?.nets ?? []), ...violations.map((v) => v.subject)]),
+            ].sort(),
+            reason: "explain why these nets must change",
+          },
+        }
+      : {}),
     ...(plan.allow_narrower
       ? {
           narrowing: {
@@ -270,14 +352,36 @@ export function checkEditContract(
       : null,
   };
 }
+/** Parse failures are refusals, never raw parser exceptions at an adoption door. */
+export function checkEditContract(
+  before: string,
+  now: string,
+  ledger: EditLedger,
+): EditContractResult {
+  try {
+    return checkParsedEditContract(before, now, ledger);
+  } catch (e) {
+    return {
+      pass: false,
+      violations: [
+        {
+          kind: "board",
+          subject: "parse",
+          detail: `Cannot verify board meaning: ${e instanceof Error ? e.message : String(e)}`,
+        },
+      ],
+      widening: null,
+    };
+  }
+}
 export function editContractMessage(result: EditContractResult): string {
-  const copper = result.violations.filter((v) => v.kind === "frozen_copper");
+  const suggestion = result.suggested_also_change;
   return `FAIL edit contract: ${result.violations
     .slice(0, 12)
-    .map((v) => `${v.subject || "(no net)"}: ${v.detail}`)
+    .map((v) => `${v.subject || "(no net)"}: ${v.detail.replace(/\.$/, "")}`)
     .join(
       "; ",
-    )}${result.violations.length > 12 ? `; ${result.violations.length - 12} more` : ""}. Nothing was written to the project.${copper.length ? ` To allow those copper changes, re-apply with also_change: ${JSON.stringify({ nets: copper.map((v) => v.subject), reason: "explain why these nets must change" })}` : ""}`;
+    )}${result.violations.length > 12 ? `; ${result.violations.length - 12} more` : ""}. Nothing was written to the project.${suggestion ? ` Re-apply with also_change: ${JSON.stringify({ ...suggestion, nets: suggestion.nets.slice(0, 12) })}${suggestion.nets.length > 12 ? " (preview; full key in structured result and proof.json)" : ""}. Repair runs again and may change different copper.` : " Restore the unplanned changes or revise the owning plan key, then re-apply."}`;
 }
 export function editWideningMessage(result: EditContractResult): string {
   return [

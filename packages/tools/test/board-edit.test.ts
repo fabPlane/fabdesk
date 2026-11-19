@@ -8,7 +8,7 @@ import { BOARD, PRO, SHEET } from "../../board-workflow/test/edit-fixture";
 import { ResourceGovernor, setGovernor } from "../src/resources";
 import { contextFactory, mockServices, tempProject } from "./mock-services";
 
-const ROUTED_MARKER = '(gr_text "test-router-reconnected" (at 0 0) (layer "Cmts.User"))';
+const ROUTED_MARKER = '(property "test-router-reconnected" "yes")';
 
 const empty = { removed: {}, added: {}, changed: {} };
 const adoptResult = (): BoardAdoptResult => ({ delta: { removed: { KOT_PCB_FOOTPRINT: 1 }, added: {}, changed: {} }, residual: empty, targetSha256Before: "a".repeat(64), targetSha256After: "b".repeat(64), timingsMs: { commit: 5 }, kicadCli: "kicad-cli" });
@@ -171,7 +171,7 @@ describe("board_edit", () => {
 
   test("nets the edit cut are reconnected by the last-mile finish step before the proof", async () => {
     const { run, adopted } = await setup(async (dir) => {
-      // Mark reconnection independently of footprint placement; the fake DRC recognizes this drawing.
+      // Mark reconnection independently of footprint placement; the fake DRC recognizes this marker.
       const f = join(dir, "board.kicad_pcb");
       await writeFile(f, (await readFile(f, "utf8")).replace(/\)\s*$/, `${ROUTED_MARKER}\n)`));
     });
@@ -209,4 +209,13 @@ describe("board_edit", () => {
     expect(await readFile(join(project.dir, ".fabdesk/board/requirements/mechanical.json"), "utf8")).toBe(requirements);
   });
 
+});
+
+test('board_edit exposes structured adoption failure without claiming adoption',async()=>{
+ const {project,run,services}=await setup(async dir=>{const f=join(dir,'board.kicad_pcb');await writeFile(f,(await readFile(f,'utf8')).replace(/\)\s*$/,`${ROUTED_MARKER}\n)`));});
+ const adopt=services.boardAdopt!.adopt;
+ services.boardAdopt!.adopt=async input=>{const result=await adopt(input);const text=await readFile(input.target,'utf8');await writeFile(input.target,text.replace(/\)\s*$/, '(gr_line (start 1 1) (end 2 2) (layer "Edge.Cuts"))\n)'));return result;};
+ const r=await run({plan:{id:'adopt-error',move:[{ref:'C3',to:[50,30,90]}],displace:{radius:3}},adopt:true});
+ expect(r.json['adopted']).toBeNull();expect(r.json['adoptError']).toMatchObject({code:'precondition',edit_contract:{pass:false}});
+ expect(r.text).toContain('adopt refused');expect(await readFile(join(project.dir,'board.kicad_pcb'),'utf8')).toBe(BOARD);
 });

@@ -48,20 +48,9 @@ export async function candidateOrigin(candidatePcb: string): Promise<{
 }
 
 /** Locate actual edit metadata; copying a bare PCB without it is outside this boundary. */
-async function candidateEdit(candidate: string): Promise<{ ledger: edit.EditLedger; before: string } | null> {
-  let dir = dirname(candidate);
-  while (true) {
-    const raw = await readFile(join(dir, "edit.json"), "utf8").catch((e: NodeJS.ErrnoException) => { if (e.code === "ENOENT") return null; throw e; });
-    if (raw !== null) {
-      const ledger = JSON.parse(raw) as edit.EditLedger;
-      const before = await readFile(join(dir, "before", relative(dir, candidate)), "utf8").catch(() => null);
-      if (before === null) throw new ToolError("FAIL edit contract: missing before board; re-apply this edit. Nothing was written to the project.", "precondition");
-      return {ledger, before};
-    }
-    const parent = dirname(dir);
-    if (parent === dir) return null;
-    dir = parent;
-  }
+async function candidateEdit(candidate: string, project: string) {
+  try { return await edit.findEditContext(candidate, project); }
+  catch(e) { throw new ToolError(e instanceof Error ? e.message : String(e), "precondition"); }
 }
 
 /**
@@ -83,8 +72,8 @@ async function rolledBack(e: unknown, before: Array<{ name: string; dst: string;
   }
   const code = e instanceof ToolError ? e.code : "internal";
   if (!differs.length)
-    return new ToolError(`adopt failed: ${why}. The project was restored: the board and design files are as they were before the adopt (copies kept in ${relative(projectDir, keep)}).`, code);
-  return new ToolError(`adopt failed: ${why}. Restoring the project also failed; these files differ from before the adopt: ${differs.join("; ")}. Copy them back before continuing.`, code);
+    return new ToolError(`adopt failed: ${why}. The project was restored: the board and design files are as they were before the adopt (copies kept in ${relative(projectDir, keep)}).`, code, e instanceof ToolError ? e.data : undefined);
+  return new ToolError(`adopt failed: ${why}. Restoring the project also failed; these files differ from before the adopt: ${differs.join("; ")}. Copy them back before continuing.`, code, e instanceof ToolError ? e.data : undefined);
 }
 
 /**
@@ -218,14 +207,20 @@ export async function adoptCandidate(ctx: ToolContext, input: { candidate: strin
   if (!target.endsWith(".kicad_pcb") || !(await stat(target).catch(() => null))?.isFile())
     throw new ToolError(`target board not found in the project: ${input.board}`, "not_found");
   if (resolve(candidate) === resolve(target)) throw new ToolError("candidate is the target board", "invalid_args");
-  const contractInput = await candidateEdit(candidate);
+  const contractInput = await candidateEdit(candidate, project.dir);
+  const candidateRoot = contractInput?.dir ?? dirname(candidate);
   const checkContract = async (path: string) => {
     if (!contractInput) return null;
     const text = await readFile(path, "utf8");
     const clean = resolve(path) === resolve(candidate) ? edit.cleanEditLeftovers(contractInput.before, text, contractInput.ledger) : text;
     if (clean !== text) await writeFile(path, clean);
     const result = edit.checkEditContract(contractInput.before, clean, contractInput.ledger);
-    if (!result.pass) throw new ToolError(edit.editContractMessage(result), "precondition");
+    if (!result.pass) {
+      const proof = join(candidateRoot,"proof.json");
+      const previous = await readFile(proof,"utf8").then(raw=>JSON.parse(raw)).catch(()=>null);
+      await writeJson(proof,{...(previous && typeof previous === "object" && !Array.isArray(previous) ? previous : {}),pass:false,stage:"adoption",verdict:edit.editContractMessage(result),contract:result});
+      throw new ToolError(`${edit.editContractMessage(result)} Full result: ${relative(project.dir,proof)}.`, "precondition", {edit_contract:result,proof:relative(project.dir,proof)});
+    }
     return result;
   };
   const contract = await checkContract(candidate);
@@ -235,7 +230,7 @@ export async function adoptCandidate(ctx: ToolContext, input: { candidate: strin
   const route = ctx.services.routeRuns.latest(project.id);
   if (route && ["queued", "running", "cancel_requested", "cancelling"].includes(route.state))
     throw new ToolError("adopt refused: routing is active; wait for it to finish", "precondition");
-  const origin = await candidateOrigin(candidate);
+  const origin = await candidateOrigin(join(candidateRoot, basename(candidate)));
   const pcbRel = relative(project.dir, target);
   const sheets: string[] = [];
   const matchingOrigin = origin && resolve(origin.project) === resolve(project.dir) ? origin : null;
@@ -247,7 +242,7 @@ export async function adoptCandidate(ctx: ToolContext, input: { candidate: strin
     sheets.length = 0;
     if (!matchingOrigin) return;
     const now = await designFileHashes(project.dir);
-    const cand = await designFileHashes(dirname(candidate));
+    const cand = await designFileHashes(candidateRoot);
     const names = Object.keys(cand).filter((n) => !n.endsWith(".kicad_pcb") && !n.endsWith(".kicad_pro"));
     const stale = [...new Set([...Object.keys(matchingOrigin.files), ...names])]
       .filter((n) => !n.endsWith(".kicad_pcb") && now[n] !== matchingOrigin.files[n] && cand[n] !== now[n]);
@@ -259,7 +254,7 @@ export async function adoptCandidate(ctx: ToolContext, input: { candidate: strin
     for (const [rel, h] of Object.entries(matchingOrigin.extra ?? {})) {
       const p = await jailPath(project.dir, rel);
       if ((await sha256File(p)) !== h) throw new ToolError(`adopt refused: ${rel} changed in the project since this candidate was computed; compute it again`, "precondition");
-      if ((await sha256File(join(dirname(candidate), rel))) !== h && !sheets.some((n) => join(n) === join(rel))) sheets.push(rel);
+      if ((await sha256File(join(candidateRoot, rel))) !== h && !sheets.some((n) => join(n) === join(rel))) sheets.push(rel);
     }
   };
   await checkSourceBoard();
@@ -333,6 +328,8 @@ export async function adoptCandidate(ctx: ToolContext, input: { candidate: strin
       const before: Array<{ name: string; dst: string; sha: string | null }> = [{ name: pcbRel, dst: target, sha: await sha256File(target) }];
       for (const n of sheets) before.push({ name: n, dst: join(project.dir, n), sha: await sha256File(join(project.dir, n)) });
       if (exclusions) before.push({ name: exclusions.rel, dst: exclusions.path, sha: await sha256File(exclusions.path) });
+      const pro = target.replace(/\.kicad_pcb$/, ".kicad_pro");
+      if (!before.some(b=>b.dst === pro)) before.push({name: relative(project.dir,pro),dst:pro,sha:await sha256File(pro)});
       for (const b of before) if (b.sha) {
         await mkdir(dirname(join(keep, b.name)), { recursive: true });
         await copyFile(b.dst, join(keep, b.name));
@@ -341,7 +338,7 @@ export async function adoptCandidate(ctx: ToolContext, input: { candidate: strin
       try {
         for (const n of sheets) {
           await mkdir(dirname(join(project.dir, n)), { recursive: true });
-          await writeAtomic(join(project.dir, n), await readFile(join(dirname(candidate), n)));
+          await writeAtomic(join(project.dir, n), await readFile(join(candidateRoot, n)));
         }
         await checkSourceBoard();
         boardStarted = true;

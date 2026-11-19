@@ -30,7 +30,7 @@ export function diffBoards(beforeText: string, afterText: string): BoardDiff {
   const out: BoardDiff = {
     removed: [...fb.keys()].filter((r) => !fa.has(r)).sort(),
     added: [...fa.keys()].filter((r) => !fb.has(r)).sort(),
-    moved: [], pin_net_changed: [], copper_changed_nets: {}, vias: [b.vias.length, a.vias.length],
+    moved: [], pin_net_changed: [], copper_changed_nets: Object.create(null), vias: [b.vias.length, a.vias.length],
   };
   for (const r of [...fb.keys()].filter((x) => fa.has(x)).sort()) {
     const x = fb.get(r)!, y = fa.get(r)!;

@@ -53,6 +53,8 @@ export interface StackLog {
   removed_vias: Array<{ uuid: string; net: string; reason: string }>;
   copper_source: string | null;
   changed_copper: boolean;
+  /** Imported nets still changed after the other explicit apply operations. */
+  source_nets?: string[];
   /** Nets whose copper the plan changes on purpose (the removed vias' nets; copper_source never widens scope). */
   nets: string[];
 }
@@ -188,7 +190,7 @@ export function keysImpactLines(k: KeysImpact): string[] {
 }
 
 /** Stack's board half, first in the candidate: copper_source, named via removals, dielectrics. */
-export function applyStackBoard(text: string, plan: EditPlan, env: EditEnv): { text: string; log: Omit<StackLog, "classes_updated" | "classes_split" | "removed_paths"> } {
+export function applyStackBoard(text: string, plan: EditPlan, env: EditEnv): { text: string; source_nets: string[]; log: Omit<StackLog, "classes_updated" | "classes_split" | "removed_paths"> } {
   const s = plan.stack!;
   let board = text;
   const nets = stackViaNets(s);
@@ -196,10 +198,12 @@ export function applyStackBoard(text: string, plan: EditPlan, env: EditEnv): { t
     board = readFileSync(projectFile(env.projectDir, s.copper_source, "stack copper_source"), "utf8");
 
   }
+  const sourceNets = s.copper_source ? Object.keys(copperChanges(text, board)) : [];
   const r = stackBoard(board, s);
   return {
+    source_nets: sourceNets,
     text: r.text,
-    log: { dielectrics: Object.fromEntries(Object.entries(s.dielectrics ?? {}).map(([k, d]) => [k, d.er])), removed_vias: r.removed_vias, copper_source: s.copper_source ?? null, changed_copper: !!(s.copper_source || s.remove_vias?.length), nets },
+    log: { source_nets: sourceNets, dielectrics: Object.fromEntries(Object.entries(s.dielectrics ?? {}).map(([k, d]) => [k, d.er])), removed_vias: r.removed_vias, copper_source: s.copper_source ?? null, changed_copper: !!(s.copper_source || s.remove_vias?.length), nets },
   };
 }
 

@@ -377,7 +377,7 @@ function registerCapabilityTools(
 export function errorResult(e: unknown): CallToolResult {
   const msg =
     e instanceof ToolError ? `${e.code}: ${e.message}` : e instanceof Error ? e.message : String(e);
-  return { isError: true, content: [{ type: "text", text: msg }] };
+  return { isError: true, content: [{ type: "text", text: msg }], ...(e instanceof ToolError && e.data ? { structuredContent: { ...e.data, code: e.code, message: msg } } : {}) };
 }
 
 /**

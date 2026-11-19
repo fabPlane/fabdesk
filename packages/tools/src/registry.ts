@@ -181,6 +181,7 @@ export class ToolError extends Error {
       | "cancelled"
       | "unavailable"
       | "internal" = "internal",
+    readonly data?: Record<string, unknown>,
   ) {
     super(message);
     this.name = "ToolError";
