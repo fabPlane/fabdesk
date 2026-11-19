@@ -1,3 +1,4 @@
+import { recordEditScope } from "./contract";
 /**
  * Apply: an isolated copy of the project with the change made on the board AND the schematic sheets, the requirements
  * copied and edited with a ledger. The unedited project is scored first so a failure after the edit can be attributed.
@@ -427,6 +428,6 @@ export async function applyEdit(
       copper_source: log.stack.copper_source, changed_copper: log.stack.changed_copper, removed_vias: log.stack.removed_vias,
     });
   if (extra.length) log.extra_files = extra;
-  jsonOut(join(out, "edit.json"), { plan, impact: rep, applied: log });
+  jsonOut(join(out, "edit.json"), { plan, impact: rep, applied: log, scope: recordEditScope(env.pcbText, text, { plan, impact: rep, applied: log }) });
   return { rep, log, pcbText: text };
 }

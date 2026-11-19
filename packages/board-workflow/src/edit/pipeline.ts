@@ -1,3 +1,4 @@
+import { checkEditContract, editContractMessage, editWideningMessage, type EditLedger, type EditContractResult } from "./contract";
 /**
  * The ECO pipeline: impact (what it touches; STOP = a decision) -> apply (score the unedited project, change board and
  * schematic, copy and edit the requirements) -> repair hook (the route stage's job; absent, the candidate keeps its
@@ -34,7 +35,7 @@ export interface RepairInput {
   pcb: string;
   /** Nets whose copper the edit cut or deleted: the connections to route again. */
   routeAgain: string[];
-  ledger: { plan: EditPlan; impact: ImpactReport; applied: ApplyLog };
+  ledger: EditLedger;
 }
 
 export interface EditRunners {
@@ -72,7 +73,7 @@ export interface EditRunResult {
   candidate?: { dir: string; pcb: string; origin: string };
   applied?: ApplyLog;
   repair?: { available: boolean; note?: string; routeAgain: string[] };
-  proof?: Judgement & { id: string; record: string; comparison: ComparisonView | null; before: Record<string, boolean>; after: Record<string, boolean> };
+  proof?: Judgement & { contract: EditContractResult; id: string; record: string; comparison: ComparisonView | null; before: Record<string, boolean>; after: Record<string, boolean> };
   diff?: BoardDiff;
   churn?: Churn;
   /** The churn guard: collateral nets given their source copper back; kept when the board scored no worse. */
@@ -246,10 +247,10 @@ export async function runEdit(input0: EditRunInput): Promise<EditRunResult> {
   await writeJsonFile(join(out, "origin.json"), { project: env.projectDir, files: projectHashes, ...(Object.keys(extra).length ? { extra } : {}), ...(exclusions ? { exclusions } : {}) });
   await mkdir(dirname(join(out, "before", env.pcbName)), { recursive: true });
   await writeFile(join(out, "before", env.pcbName), env.pcbText);
-  const ledger = { plan, impact: rep, applied: applied.log };
+  const ledger = await readJson<EditLedger>(join(out, "edit.json"));
   const routeAgain = routeAgainOf(applied.log, plan);
   const candidate = { dir: out, pcb, origin: join(out, "origin.json") };
-  if (mode === "apply") return { ...common, stage: "apply", verdict: "PASS apply", stop: false, candidate, applied: applied.log, repair: { available: !!input.runners.repair, routeAgain }, ...(await diffOnly(env.pcbText, applied.pcbText, ledger)) };
+  if (mode === "apply") return { ...common, stage: "apply", verdict: "PASS apply" + (plan.also_change ? `; ${editWideningMessage(checkEditContract(env.pcbText, applied.pcbText, ledger))}` : ""), stop: false, candidate, applied: applied.log, repair: { available: !!input.runners.repair, routeAgain }, ...(await diffOnly(env.pcbText, applied.pcbText, ledger)) };
   return finish({ ...common, candidate, applied: applied.log }, env, plan, ledger, routeAgain, input, t0);
 }
 
@@ -264,7 +265,7 @@ export function routeAgainOf(applied: ApplyLog, plan: EditPlan): string[] {
   return [...new Set([...(applied.moves?.cut_nets ?? []), ...(applied.landing?.cut_nets ?? []), ...(applied.pad_cut?.cut_nets ?? []), ...viaNets, ...added])].filter(Boolean).sort();
 }
 
-async function diffOnly(before: string, after: string, ledger: { plan: EditPlan; impact: ImpactReport; applied: ApplyLog }) {
+async function diffOnly(before: string, after: string, ledger: EditLedger) {
   const d = diffBoards(before, after);
   return { diff: d, churn: churn(d, ledger) };
 }
@@ -276,7 +277,7 @@ async function finish(
   base: Partial0,
   env: EditEnv,
   plan: EditPlan,
-  ledger: { plan: EditPlan; impact: ImpactReport; applied: ApplyLog },
+  ledger: EditLedger,
   routeAgain: string[],
   input: EditRunInput,
   t0: number,
@@ -335,9 +336,12 @@ async function finish(
     await writeJsonFile(join(dir, "drc-exclusions.json"), { carried: ex.carried, notes: ex.notes });
   }
   const exclusions = ex && (ex.carried.length || ex.notes.length) ? { carried: ex.carried, notes: ex.notes } : undefined;
+  const contract = checkEditContract(source, await readFile(base.candidate.pcb, "utf8"), ledger);
   const j = judge(beforeRec, run.result);
+  if (!contract.pass) { j.pass = false; j.verdict = editContractMessage(contract) + (guard && !guard.kept ? ` Restoration failed: ${guard.why ?? "score worsened"}.` : ""); j.failing.push("edit contract"); }
+  else if (contract.widening) j.verdict += `; ${editWideningMessage(contract)}`;
   await writeJsonFile(join(dir, "diff.json"), { ...d, churn: ch, ...(guard ? { guard } : {}) });
-  const proof = { ...j, id: run.entry.id, record: run.recordPath, comparison: view(run.baseline ?? run.previous), before: beforeRec.summary as Record<string, boolean>, after: run.result.summary as Record<string, boolean> };
+  const proof = { ...j, contract, id: run.entry.id, record: run.recordPath, comparison: view(run.baseline ?? run.previous), before: beforeRec.summary as Record<string, boolean>, after: run.result.summary as Record<string, boolean> };
   await writeJsonFile(join(dir, "proof.json"), proof);
   return { ...base, stage: "proof", verdict: j.verdict, stop: false, repair, proof, diff: d, churn: ch, ...(guard ? { guard } : {}), ...(exclusions ? { exclusions } : {}) };
 }
@@ -429,7 +433,7 @@ async function churnGuard(
 async function proofOnly(input: EditRunInput, plan: EditPlan, env: EditEnv, base: { mode: EditMode; planId: string; agentCoordinates: number; phases: Record<string, number> }): Promise<EditRunResult> {
   const dir = input.candidate ?? (await newestCandidate(env.projectDir, plan.id));
   if (!dir || !(await exists(join(dir, "edit.json")))) throw new EditStop(`FAIL proof: no candidate for plan ${plan.id} (run mode apply first, or name the candidate folder)`);
-  const ledger = await readJson<{ plan: EditPlan; impact: ImpactReport; applied: ApplyLog }>(join(dir, "edit.json"));
+  const ledger = await readJson<EditLedger>(join(dir, "edit.json"));
   const routeAgain = routeAgainOf(ledger.applied, ledger.plan);
   const candidate = { dir, pcb: join(dir, env.pcbName), origin: join(dir, "origin.json") };
   const res = await finish({ ...base, impact: ledger.impact, impactLines: impactLines(ledger.impact), candidate, applied: ledger.applied }, env, plan, ledger, routeAgain, input, Date.now());

@@ -47,6 +47,23 @@ export async function candidateOrigin(candidatePcb: string): Promise<{
   return null;
 }
 
+/** Locate actual edit metadata; copying a bare PCB without it is outside this boundary. */
+async function candidateEdit(candidate: string): Promise<{ ledger: edit.EditLedger; before: string } | null> {
+  let dir = dirname(candidate);
+  while (true) {
+    const raw = await readFile(join(dir, "edit.json"), "utf8").catch((e: NodeJS.ErrnoException) => { if (e.code === "ENOENT") return null; throw e; });
+    if (raw !== null) {
+      const ledger = JSON.parse(raw) as edit.EditLedger;
+      const before = await readFile(join(dir, "before", relative(dir, candidate)), "utf8").catch(() => null);
+      if (before === null) throw new ToolError("FAIL edit contract: missing before board; re-apply this edit. Nothing was written to the project.", "precondition");
+      return {ledger, before};
+    }
+    const parent = dirname(dir);
+    if (parent === dir) return null;
+    dir = parent;
+  }
+}
+
 /**
  * Put every file `before` lists back as it was (a file that did not exist is removed) and say so: the error to throw
  * after a failed adopt. When a restore fails, the message names each file that still differs and where its copy is.
@@ -201,6 +218,15 @@ export async function adoptCandidate(ctx: ToolContext, input: { candidate: strin
   if (!target.endsWith(".kicad_pcb") || !(await stat(target).catch(() => null))?.isFile())
     throw new ToolError(`target board not found in the project: ${input.board}`, "not_found");
   if (resolve(candidate) === resolve(target)) throw new ToolError("candidate is the target board", "invalid_args");
+  const contractInput = await candidateEdit(candidate);
+  const checkContract = async (path: string) => {
+    if (!contractInput) return null;
+    const result = edit.checkEditContract(contractInput.before, await readFile(path, "utf8"), contractInput.ledger);
+    if (!result.pass) throw new ToolError(edit.editContractMessage(result), "precondition");
+    return result;
+  };
+  const contract = await checkContract(candidate);
+  const adoptionReason = input.reason + (contract?.widening ? `; ${edit.editWideningMessage(contract)}` : "");
   const cli = await ctx.services.kicad.resolveCli();
   if (!cli) throw new ToolError("no kicad-cli found (Settings → KiCad CLI)", "unavailable");
   const route = ctx.services.routeRuns.latest(project.id);
@@ -284,7 +310,7 @@ export async function adoptCandidate(ctx: ToolContext, input: { candidate: strin
   await saveBoardPoint(project, pcbRel, "Before adopt").catch(() => null);
   const checkpoint = await retainTaskCheckpoint(
     project,
-    { name: `before-adopt-${Date.now()}`, reason: `before adopting ${candidate}: ${input.reason}`, role: "checkpoint" },
+    { name: `before-adopt-${Date.now()}`, reason: `before adopting ${candidate}: ${adoptionReason}`, role: "checkpoint" },
     ctx.services.runtimeId,
   );
   ctx.progress(0.2, sheets.length ? `writing ${sheets.length} design file(s), then the board as one KiCad commit` : "applying candidate as one KiCad commit");
@@ -299,6 +325,7 @@ export async function adoptCandidate(ctx: ToolContext, input: { candidate: strin
       // Recheck after admission and saved-file recovery, which can both wait.
       await checkSourceBoard();
       await checkDesign();
+      await checkContract(candidate);
       await mkdir(keep, { recursive: true });
       const before: Array<{ name: string; dst: string; sha: string | null }> = [{ name: pcbRel, dst: target, sha: await sha256File(target) }];
       for (const n of sheets) before.push({ name: n, dst: join(project.dir, n), sha: await sha256File(join(project.dir, n)) });
@@ -338,6 +365,7 @@ export async function adoptCandidate(ctx: ToolContext, input: { candidate: strin
         // after the commit and save: KiCad's save may write the project file too (KiCad 10.99 re-stores every exclusion in
         // its v3 form), so the edit's change is applied to the file as it is now, in the form it now uses
         if (exclusions) await writeAtomic(exclusions.path, edit.withExclusionChanges(await readFile(exclusions.path, "utf8"), exclusions.from, exclusions.entries));
+        await checkContract(target);
         return res;
       } catch (e) {
         throw await rolledBack(e, boardStarted ? before : before.filter((b) => b.dst !== target), keep, project.dir);
@@ -362,7 +390,7 @@ export async function adoptCandidate(ctx: ToolContext, input: { candidate: strin
     result.targetSha256After = (await sha256File(target))!;
     const viaNote = [bridgeWhy, fileWhy].filter(Boolean).join("; ") || null;
     const clean = !Object.values(result.residual).some((m) => Object.keys(m).length);
-    const point = await saveBoardPoint(project, pcbRel, `Adopted: ${input.reason}`.slice(0, 120)).catch(() => null);
+    const point = await saveBoardPoint(project, pcbRel, `Adopted: ${adoptionReason}`.slice(0, 120)).catch(() => null);
     const fmt = (m: Record<string, number>) =>
       Object.entries(m).map(([k, n]) => `${k.replace("KOT_PCB_", "").toLowerCase()} ${n}`).join(", ") || "none";
     const text = [
@@ -374,6 +402,7 @@ export async function adoptCandidate(ctx: ToolContext, input: { candidate: strin
           : []),
       `Zone refill before save: ${result.zoneRefill?.refilled ? "completed" : result.zoneRefill ? "no zones refilled" : "unverified by adapter"}.`,
       canonicalDrc.counts ? `Saved-board DRC: ${canonicalDrc.counts.errors} errors, ${canonicalDrc.counts.unconnected} open, ${canonicalDrc.counts.warnings} warnings (no refill; PCB ${canonicalDrc.pcbSha256.slice(0, 12)}).` : `Saved-board DRC ${canonicalDrc.status}: ${canonicalDrc.reason}. Adoption is unverified.`,
+      ...(contract?.widening ? [edit.editWideningMessage(contract)] : []),
       `removed ${fmt(result.delta.removed)}; added ${fmt(result.delta.added)}; changed ${fmt(result.delta.changed)}`,
       ...(sheets.length ? [`design files written: ${sheets.join(", ")} (previous copies: ${relative(project.dir, keep)})`] : [`previous board: ${relative(project.dir, keep)}`]),
       ...(stackupWritten ? ["stackup written from the candidate (board setup; the KiCad commit carries items only)"] : []),

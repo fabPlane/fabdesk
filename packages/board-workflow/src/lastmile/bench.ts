@@ -139,6 +139,10 @@ export async function copyBoardFolder(src: string, dst: string): Promise<void> {
   await mkdir(dst, { recursive: true });
   for (const e of await readdir(src, { withFileTypes: true }))
     if (!COPY_SKIP.test(e.name)) await cp(join(src, e.name), join(dst, e.name), { recursive: true, filter: (p) => !COPY_SKIP.test(basename(p)) });
+  // Edit requirements are adoptable design inputs; carry them without copying the project's history/workspaces.
+  const requirements = join(src, ".fabdesk", "board", "requirements");
+  if (await stat(join(src, "edit.json")).catch(() => null) && await stat(requirements).catch(() => null))
+    await cp(requirements, join(dst, ".fabdesk", "board", "requirements"), { recursive: true });
 }
 
 /**
@@ -230,7 +234,16 @@ export class Bench {
     await mkdir(ws, { recursive: true });
     const s0 = join(ws, "s0");
     await copyBoardFolder(srcDir, s0);
-    if (board && resolve(board) !== resolve(srcDir, pcb)) await copyFile(resolve(board), join(s0, pcb));
+    if (board && resolve(board) !== resolve(srcDir, pcb)) {
+      // A new workspace from an edit must carry its original baseline and receipt, not mint a clean history.
+      const candidateDir = dirname(resolve(board));
+      if (await stat(join(candidateDir, "edit.json")).catch(() => null)) {
+        await copyBoardFolder(candidateDir, s0);
+        const baseline = join(s0, "before", basename(board));
+        if (basename(board) !== pcb && await stat(baseline).catch(() => null)) await copyFile(baseline, join(s0, "before", pcb));
+      }
+      await copyFile(resolve(board), join(s0, pcb));
+    }
     const sc = await deps.scorer.score(s0, pcb, { parity: false, ...(deps.signal ? { signal: deps.signal } : {}) });
     await writeJson(join(s0, SCORE_CACHE), { ...sc, board_sha256: await sha(join(s0, pcb)), scorer_key: await scoreContextKey(s0,deps.scorer) } satisfies ScoreCache);
     const st: BenchState = {

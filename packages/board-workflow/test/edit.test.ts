@@ -181,13 +181,16 @@ describe("apply, proof and the candidate", () => {
     expect(await readFile(join(r.candidate!.dir, index.at(-1)!.file), "utf8")).toContain('"summary"'); // the guard's record moved in
     expect(existsSync(join(dir, ".fabdesk/board/edits", `.${r.candidate!.dir.split("/").pop()}.guard`))).toBe(false);
   });
-  test("churn guard: the candidate is kept as repaired when putting the copper back scores worse", async () => {
+  test("churn guard: failed restoration keeps the candidate for inspection but fails the proof", async () => {
     const dir = await project();
     const err = { violations: [{ rule: "clearance", severity: "error", description: "x" }], unconnected: 0, parity: 0 };
     const accept: EditRunners["accept"] = (d, pcb) => runAcceptance(d, { pcb, drc: async () => (d.endsWith(".guard") ? err : clean) });
     const r = await runEdit({ projectDir: dir, plan: { id: "mv", move: [{ ref: "C3", to: [50, 30, 90] }], displace: { radius: 3 } }, mode: "full", runners: runners({ accept, repair: strayRepair() }) });
     expect(r.guard).toMatchObject({ nets: ["SIG2"], kept: false, why: "worse on A2 0->1" });
     expect(r.churn?.collateral_nets).toBe(1);
+    expect(r.proof?.pass).toBe(false);
+    expect(r.verdict).toContain("FAIL edit contract");
+    expect(r.verdict).toContain("also_change");
     expect(await readFile(r.candidate!.pcb, "utf8")).toContain("(end 25 10)");
   });
 

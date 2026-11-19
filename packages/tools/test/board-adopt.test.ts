@@ -398,3 +398,22 @@ for (const added of ["filling", "capping"]) test(`adding ${added} to a partly pr
   await adoptCandidate(await ctx(), { candidate, board: "board.kicad_pcb", reason: "recorded additional process" });
   expect(seen).toHaveLength(1);
 });
+
+test("shared adoption gate refuses a ledger, preserves whole-board behavior, and checks saved output with rollback", async () => {
+  const segment='(segment (start 1 2) (end 3 2) (width 0.2) (layer "F.Cu") (net "N"))';
+  const original=`(kicad_pcb ${segment})`, changed=original.replace('(start 1 2)','(start 1 3)');
+  const {project,ctx,seen}=await setup(async ({target})=>{await writeFile(target,changed);return result();});
+  await writeFile(join(project.dir,'board.kicad_pcb'),original);
+  const dir=await mkdtemp(join(tmpdir(),'contract-adopt-')), candidate=join(dir,'board.kicad_pcb');
+  await mkdir(join(dir,'before'));await writeFile(join(dir,'before/board.kicad_pcb'),original);
+  const ledger={plan:{id:'test'},impact:{},applied:{swaps:[],adds:[],net_changes:[],symbols:0},scope:{version:1,nets:[]}};
+  await writeFile(join(dir,'edit.json'),JSON.stringify(ledger));await writeFile(candidate,changed);
+  await expect(adoptCandidate(await ctx(),{candidate,board:'board.kicad_pcb',reason:'any caller'})).rejects.toThrow('FAIL edit contract');
+  expect(seen).toHaveLength(0);
+  await writeFile(candidate,original);
+  await expect(adoptCandidate(await ctx(),{candidate,board:'board.kicad_pcb',reason:'saved mutation'})).rejects.toThrow('project was restored');
+  expect(await readFile(join(project.dir,'board.kicad_pcb'),'utf8')).toBe(original);
+  await writeFile(join(dir,'edit.json'),JSON.stringify({...ledger,plan:{id:'test',also_change:{nets:['N'],reason:'required escape'}}}));
+  const allowed=await adoptCandidate(await ctx(),{candidate:await (writeFile(candidate,changed).then(()=>candidate)),board:'board.kicad_pcb',reason:'widened'});
+  expect(allowed.text).toContain('required escape');expect(allowed.text).toContain('"removed":1');
+});

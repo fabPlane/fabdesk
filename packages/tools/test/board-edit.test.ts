@@ -25,7 +25,7 @@ async function setup(route?: (dir: string) => Promise<void>) {
   const services: CoreServices = {
     ...base,
     ...(route ? { design: { ...base.design, route: async (dir: string) => (await route(dir), { message: "routed" }) } } : {}),
-    boardAdopt: { adopt: async (i) => (adopted.push(i), adoptResult()) },
+    boardAdopt: { adopt: async (i) => { adopted.push(i); await copyFile(i.candidate, i.target); return adoptResult(); } },
     kicad: {
       ...base.kicad,
       // a candidate whose C3 sits at 50,30 has lost its copper: two open connections; everything else is clean
@@ -73,7 +73,7 @@ describe("board_edit", () => {
     await writeFile(join(project.dir, "board.kicad_pro"), PRO);
     await writeFile(join(project.dir, "board.kicad_sch"), SHEET);
     await onboard(project.dir, { name: "t" });
-    const plan = { id: "keep", move: [{ ref: "U1", to: [10, 10, 0] }], displace: { edge: 1.5 }, net: [{ pin: "U1.1", to: "VCC", tap_width: 0.6 }] };
+    const plan = { id: "keep", also_change: { nets: ["VCC"], reason: "escape routing" }, move: [{ ref: "U1", to: [10, 10, 0] }], displace: { edge: 1.5 }, net: [{ pin: "U1.1", to: "VCC", tap_width: 0.6 }] };
     const captured: unknown[] = [];
     const services = mockServices([project], { runChild: async (_task: string, input: { plan: unknown }) => { captured.push(input.plan); throw new Error("captured"); } } as never);
     const def = createRegistry().get("board_edit")!;

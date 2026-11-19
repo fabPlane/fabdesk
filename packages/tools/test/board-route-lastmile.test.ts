@@ -162,3 +162,21 @@ for (const file of ["board.kicad_pro", "board.kicad_dru"]) test(`revalidation re
  await writeFile(join(project.dir,file),file.endsWith(".kicad_pro") ? PRO.replace('0.1','0.9') : '(version 1) (rule "new" (constraint track_width (min 0.9)))');
  await expect(call({action:"revalidate"})).rejects.toThrow("native design input changed");
 });
+
+test("edit ledger survives new workspaces from a candidate and blocks last-mile accept", async () => {
+  const {project,call,seen}=await setup();
+  await call({action:'new',workspace:'.fabdesk/board/lastmile/initial'});
+  const source=join(project.dir,'.fabdesk/board/edits/test');
+  await mkdir(join(source,'before'),{recursive:true});
+  await writeFile(join(source,'board.kicad_pcb'),BOARD);
+  await writeFile(join(source,'before/board.kicad_pcb'),BOARD);
+  await writeFile(join(source,'edit.json'),JSON.stringify({plan:{id:'test'},impact:{},applied:{swaps:[],adds:[],net_changes:[],symbols:0},scope:{version:1,nets:[]}}));
+  for (const [ws,from] of [['first',relative(project.dir,join(source,'board.kicad_pcb'))],['second','.fabdesk/board/lastmile/first/s0/board.kicad_pcb']]) {
+    await call({action:'new',workspace:`.fabdesk/board/lastmile/${ws}`,pcb:from});
+    expect(JSON.parse(await readFile(join(project.dir,`.fabdesk/board/lastmile/${ws}/s0/edit.json`),'utf8')).scope.nets).toEqual([]);
+    expect((await call({action:'try',workspace:`.fabdesk/board/lastmile/${ws}`,actions:['tighten']})).text).toContain('ACCEPT');
+    await expect(call({action:'accept',workspace:`.fabdesk/board/lastmile/${ws}`})).rejects.toThrow('FAIL edit contract');
+  }
+  expect(seen).toHaveLength(0);
+  expect(await readFile(join(project.dir,'board.kicad_pcb'),'utf8')).toBe(BOARD);
+});

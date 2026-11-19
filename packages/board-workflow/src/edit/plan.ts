@@ -74,6 +74,7 @@ export function legaliseMoves(spec: string[] | LegaliseSpec, already: ReadonlySe
 
 export interface EditPlan {
   id: string;
+  also_change?: { nets: string[]; reason: string };
   authority?: string;
   reason?: string;
   /** Parts to delete (with their symbols and copper). */
@@ -117,6 +118,11 @@ export function parsePlan(raw: unknown): EditPlan {
   if (!isObj(raw)) throw new Error("plan must be a JSON object");
   const plan = JSON.parse(JSON.stringify(raw)) as EditPlan;
   if (typeof plan.id !== "string" || !/^[\w.-]+$/.test(plan.id)) throw new Error("plan.id is required (letters, digits, - _ .)");
+  if (plan.also_change !== undefined) {
+    const a = plan.also_change;
+    if (!isObj(a) || !Array.isArray(a.nets) || a.nets.some(n => typeof n !== "string") || typeof a.reason !== "string" || !a.reason.trim())
+      throw new Error("plan.also_change requires nets: string[] and a non-empty reason");
+  }
   strList(plan.remove, "remove");
   strList(plan.accept_unconnected, "accept_unconnected");
   if (plan.legalise !== undefined) {

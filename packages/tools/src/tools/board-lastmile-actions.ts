@@ -217,7 +217,9 @@ export async function runLastmile(a: LastmileArgs, ctx: ToolContext, wsPath: str
           if (!a.adopt) return ok(lines.concat(`step ${bench.pointer}: ${L.figureLine(bench.figures)}`).join("\n"), { step: bench.pointer });
           if (bench.pointer === 0) throw new ToolError("nothing accepted yet: the bench is at the start board", "precondition");
           const origin = (bench.state.meta?.["originFiles"] ?? {}) as Record<string, string>;
-          await writeFile(join(bench.dir, "origin.json"), JSON.stringify({ project: project.dir, files: origin }, null, 1) + "\n");
+          const editLedger = await readFile(join(bench.dir, "edit.json"), "utf8").catch(() => null);
+          // Preserve an edit's source/requirements hashes and extra files through later workspaces.
+          if (!editLedger) await writeFile(join(bench.dir, "origin.json"), JSON.stringify({ project: project.dir, files: origin }, null, 1) + "\n");
           // onto the board the bench started from (`new` records its file name in the project folder as state.pcb), never a default
           const r = await adoptCandidate(ctx, { candidate: bench.candidateBoard(), board: bench.state.pcb, reason: a.reason ?? `last mile: ${bench.state.history.slice(1, bench.pointer + 1).map((h) => h.action).join(", ")}`.slice(0, 190) });
           const standing = await adoptedStanding(bench, r.data.canonicalDrc).catch(() => null);
