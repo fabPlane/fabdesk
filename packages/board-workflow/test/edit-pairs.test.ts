@@ -24,10 +24,9 @@ test("every degradation fails even inherited excess; baseline stays pre-edit", (
 import { mkdtemp, writeFile, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { loadEditPairs, pairRoutingOverlay } from "../src/edit/pairs";
+import { pairRoutingOverlay } from "../src/edit/pairs";
 import { recordEditScope, checkEditContract, editWideningMessage } from "../src/edit/contract";
 import { parsePlan } from "../src/edit/plan";
-import { projectPairs } from "../src/native-pairs";
 const req: any = { acceptance: { net_classes: { classes: {} } } };
 const pads = (net: string, y: number) =>
   [0, 20]
@@ -52,32 +51,8 @@ test("requirements identify pairs even without measured coupled copper", () => {
   expect(identifyEditPairs(board(5), q)[0]?.source).toBe("requirements");
   expect(identifyEditPairs(board(5), q)[0]?.dimensions).toBe("requirements");
 });
-test("native class and rule reuse the shared detector, sidecar stem works", async () => {
-  const dir = await mkdtemp(join(tmpdir(), "edit-pair-native-"));
-  try {
-    await writeFile(
-      join(dir, "custom.kicad_pro"),
-      JSON.stringify({
-        net_settings: {
-          classes: [{ name: "diff", diff_pair_width: 0.2, diff_pair_gap: 0.2 }],
-          netclass_patterns: [{ pattern: "X_*", netclass: "diff" }],
-        },
-      }),
-    );
-    expect((await projectPairs(dir, { nets: ["X_P", "X_N"] }, [], "custom"))[0]?.source).toBe(
-      "native netclass",
-    );
-    await writeFile(join(dir, "custom.kicad_pro"), "{}");
-    await writeFile(
-      join(dir, "custom.kicad_dru"),
-      `(version 1) (rule "pairs" (condition "A.NetName == 'X_*'") (constraint diff_pair_gap (min .2)))`,
-    );
-    expect((await loadEditPairs(dir, board(), req, "custom"))[0]?.source).toBe(
-      "name and topology",
-    );
-  } finally {
-    await rm(dir, { recursive: true, force: true });
-  }
+test("edit pair identity ignores project sidecars", () => {
+ expect(identifyEditPairs(board(),req)[0]?.source).toBe("name and topology");
 });
 test("overlay leaves requirements and serialized adoption inputs untouched", () => {
   const original = JSON.stringify(req),

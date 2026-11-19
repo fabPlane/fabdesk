@@ -43,7 +43,6 @@ export interface LayoutHost {
   /** Courtyard gate: KiCad DRC, all severities, no refill, no parity. Rows are `{rule, items[].description}`. */
   courtyardDrc(board: string, report: string): Promise<Array<{ rule: string; items: Array<{ description: string }> }>>;
   /** Scoring DRC: refilled zones, optionally schematic parity. */
-  nativeDrc?: import("../edit/native-cleanup").NativeFileDrc;
   scoreDrc(board: string, outFile: string, parity: boolean): Promise<DrcInput>;
   /**
    * Resource-class admission (the governor); default: admit at once. `engine` names the program the job runs: KRT and

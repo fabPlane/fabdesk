@@ -1,5 +1,5 @@
 import { EDIT_NECKDOWN_LENGTH_MM } from "../lastmile/plans";
-import { loadEditPairs } from "./pairs";
+import { identifyEditPairs } from "./pairs";
 import { ambiguousEffectReferences } from "./meaning";
 import { copperChanges, netResolver } from "./copper-items";
 import { recordEditScope } from "./contract";
@@ -49,12 +49,10 @@ export interface ApplyLog {
   segments_deleted?: number;
   vias_deleted?: number;
   arcs_deleted?: number;
-  pruned_items?: number;
-  pad_cut?: { removed: number; pruned: number; cut_nets: string[] };
+  pad_cut?: { removed: number; cut_nets: string[] };
   swaps: SwapLog[];
   adds: Array<{ ref: string; footprint_file: string; schematic: string; near: unknown; link?: LinkLog }>;
   net_changes: Array<{ pin: string; from: string; to: string; schematic: string; label_was: string }>;
-  net_change_pruned?: number;
   net_change_padless_deleted?: number;
   net_change_padless_nets?: string[];
   landing?: MoveLedger;
@@ -102,7 +100,7 @@ export async function applyEdit(
   out: string,
   opts: { score: ScoreFn; beforeScored?: (dir: string) => Promise<{ scored: Scored; cached?: string }> },
 ): Promise<{ rep: ImpactReport; log: ApplyLog; pcbText: string }> {
-  const identifiedPairs = env.pairs ?? await loadEditPairs(env.projectDir, env.pcbText, env.req, env.stem);
+  const identifiedPairs = env.pairs ?? identifyEditPairs(env.pcbText, env.req);
   env = { ...env, pairs: identifiedPairs };
   const known = new Set<string>(Object.keys(copperChanges("(kicad_pcb)", env.pcbText)));
   const root = parseSexpr(env.pcbText),

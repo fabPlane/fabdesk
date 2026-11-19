@@ -11,7 +11,7 @@ import { measurePairs, type PairSpec } from "../lastmile/pairs";
 export interface EditPair extends PairSpec {
   rule_class?: string;
   source: "requirements" | "native netclass" | "native diff-pair rule" | "name and topology";
-  dimensions: "pre-edit copper" | "requirements" | "native rule" | "unavailable";
+  dimensions: "pre-edit copper" | "requirements" | "unavailable";
   baseline: PairNumbers;
 }
 export interface PairNumbers {
@@ -170,23 +170,13 @@ export function identifyEditPairs(text: string, req?: Requirements): EditPair[] 
       dimensions: measured
         ? "pre-edit copper"
         : d.w > 0 && d.gap > 0
-          ? c.source === "requirements"
-            ? "requirements"
-            : "native rule"
+          ? "requirements"
           : "unavailable",
       baseline: measurePairBoard(b, spec),
     });
     seen.add(key);
   }
   return out;
-}
-export async function loadEditPairs(
-  _dir: string,
-  text: string,
-  req: Requirements,
-  _stem = "board",
-): Promise<EditPair[]> {
-  return identifyEditPairs(text, req);
 }
 export const pairScope = (nets: string[], pairs: readonly EditPair[]) =>
   [

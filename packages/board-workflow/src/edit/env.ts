@@ -1,4 +1,4 @@
-import { loadEditPairs, type EditPair } from "./pairs";
+import { identifyEditPairs, type EditPair } from "./pairs";
 /** What an edit needs to know about a project: its board, its requirements, which parts are fixed. */
 import { readFile } from "node:fs/promises";
 import { join, relative } from "node:path";
@@ -34,7 +34,7 @@ export async function loadEditEnv(projectDir: string, pcb?: string): Promise<Edi
     }
   }
   const pcbText = await readFile(files.pcb, "utf8");
-  const pairs = await loadEditPairs(projectDir, pcbText, req, files.stem);
+  const pairs = identifyEditPairs(pcbText, req);
   return {
     projectDir,
     pcbName: relative(projectDir, files.pcb),

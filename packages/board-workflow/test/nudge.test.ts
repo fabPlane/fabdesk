@@ -122,14 +122,14 @@ describe("pose search", () => {
 });
 
 describe("copper", () => {
-  test("old-pad copper cut, a cut pair goes whole, dangling copper needs native evidence", () => {
+  test("old-pad copper cut, a cut pair goes whole, dangling copper of cut nets pruned", () => {
     const p = planNudge(board(), { moves: [{ ref: "R1", near: [15, 30], radius: 2 }] }, ctx());
     // SIG (19.5,10)-(10,10) and DP (20.5,10)-(25,10) touch the old pads; DN goes with DP (pair); (10,10)-(10,20) dangles
     expect(p.removed).toBe(4);
-    expect(p.pruned).toBe(0);
+    expect(p.pruned).toBe(1);
     expect(p.cut_nets).toEqual(["DN", "DP", "SIG"]);
     const b = parseBoard(p.text);
-    expect(b.segments.map((s) => s.net)).toEqual(["SIG", "VIN"]);
+    expect(b.segments.map((s) => s.net)).toEqual(["VIN"]);
   });
   test("other-net copper under the new pads is cut; same-net copper stays", () => {
     const base = board(via(15.5, 30, "GND") + via(14.5, 30, "SIG") + seg(14.5, 30, 14.5, 33, "SIG"));
@@ -142,17 +142,6 @@ describe("copper", () => {
 });
 
 describe("steps", () => {
-  test("KiCad dangling evidence removes the cut SIG stub", async () => {
-    const cur = await mk(), out = join(await mk(), "nudged");
-    await writeFile(join(cur,"b.kicad_pcb"), board());
-    const id = "sg-10-10-10-20-SIG";
-    const rec = await nudgeStep({cur,out,pcb:"b.kicad_pcb",moves:{moves:[{ref:"R1",near:[15,30]}]},req:req(),courtyardDrc:async()=>[],nativeDrc:async file=>{
-      const text=await readFile(file,"utf8");
-      return {violations: !text.includes('"sg-19.5-10-10-10-SIG"') && text.includes(`"${id}"`) ? [{type:"track_dangling",items:[{uuid:id}]}] : []};
-    }});
-    expect(rec.pruned).toBe(1);
-    expect(parseBoard(await readFile(join(out,"b.kicad_pcb"),"utf8")).segments.map(s=>s.net)).toEqual(["VIN"]);
-  });
   const project = async (text: string) => {
     const cur = await mk();
     await writeFile(join(cur, "b.kicad_pcb"), text);
@@ -171,7 +160,7 @@ describe("steps", () => {
       pcb: "b.kicad_pcb",
       moves: { clearance: 0.2, edge: 0.4, moves: [{ ref: "R1", near: [15, 30], radius: 2.5 }] },
       req: req({ ground: "GND" }),
-      nativeDrc: async () => ({}), courtyardDrc: async (b, r) => (seen.push(b, r), [{ rule: "clearance", items: [] }]),
+      courtyardDrc: async (b, r) => (seen.push(b, r), [{ rule: "clearance", items: [] }]),
     });
     expect(Object.keys(rec)).toEqual(["moves", "removed", "pruned", "native_courtyard", "cut_nets"]);
     expect(rec.native_courtyard).toEqual({});
@@ -180,7 +169,7 @@ describe("steps", () => {
     expect(seen).toEqual([join(out, "b.kicad_pcb"), join(out, "placement-drc.json")]);
     expect(parseBoard(await readFile(join(out, "b.kicad_pcb"), "utf8")).footprints.get("R1")).toMatchObject({ x: 15, y: 30 });
     await expect(readFile(join(out, "score.json"), "utf8")).rejects.toThrow();
-    await expect(nudgeStep({ cur, out, pcb: "b.kicad_pcb", moves: { moves: [] }, req: req(), nativeDrc: async () => ({}), courtyardDrc: clean })).rejects.toThrow(`${out} exists`);
+    await expect(nudgeStep({ cur, out, pcb: "b.kicad_pcb", moves: { moves: [] }, req: req(), courtyardDrc: clean })).rejects.toThrow(`${out} exists`);
   });
   test("a failed courtyard gate throws the toolkit's message after writing the record", async () => {
     const cur = await project(board());
@@ -190,7 +179,7 @@ describe("steps", () => {
       { rule: "pth_inside_courtyard", items: [] },
       { rule: "courtyards_overlap", items: [] },
     ];
-    const err = await nudgeStep({ cur, out, pcb: "b.kicad_pcb", moves: { moves: [{ ref: "R1", near: [15, 30] }] }, req: req(), nativeDrc: async () => ({}), courtyardDrc: drc }).catch((e) => e);
+    const err = await nudgeStep({ cur, out, pcb: "b.kicad_pcb", moves: { moves: [{ ref: "R1", near: [15, 30] }] }, req: req(), courtyardDrc: drc }).catch((e) => e);
     expect(err).toBeInstanceOf(NudgeError);
     expect(err.message).toBe("courtyard gate failed: {'courtyards_overlap': 2, 'pth_inside_courtyard': 1}");
     expect(err.record.native_courtyard).toEqual({ courtyards_overlap: 2, pth_inside_courtyard: 1 });
@@ -199,7 +188,7 @@ describe("steps", () => {
   test("a refused move writes nothing", async () => {
     const cur = await project(board());
     const out = join(await mk(), "s1");
-    await expect(nudgeStep({ cur, out, pcb: "b.kicad_pcb", moves: { moves: [{ ref: "J1", near: [15, 30] }] }, req: req(), nativeDrc: async () => ({}), courtyardDrc: clean })).rejects.toThrow("J1: fixed part, not movable");
+    await expect(nudgeStep({ cur, out, pcb: "b.kicad_pcb", moves: { moves: [{ ref: "J1", near: [15, 30] }] }, req: req(), courtyardDrc: clean })).rejects.toThrow("J1: fixed part, not movable");
     await expect(readFile(join(out, "b.kicad_pcb"))).rejects.toThrow();
   });
   test("fitStep: poses, copper line, window picture; NO FIT names the blocker", async () => {
@@ -213,7 +202,7 @@ describe("steps", () => {
       pcb: "b.kicad_pcb",
       moves: { clearance: 0.2, edge: 0.4, moves: [{ ref: "R1", near: [25, 30], radius: 2.5, rotations: [90] }] },
       req: req({ ground: "GND" }),
-      nativeDrc: async () => ({}), courtyardDrc: clean,
+      courtyardDrc: clean,
       render: async () => new Uint8Array([137, 80, 78, 71]),
     });
     expect(ok.fit).toBe(true);
@@ -223,7 +212,7 @@ describe("steps", () => {
     expect(ok.png).toBe(join(out, "fit.png"));
     expect(await readFile(join(out, "fit.svg"), "utf8")).toContain(">R1<");
     await expect(readFile(join(out, "stale"))).rejects.toThrow();
-    const no = await fitStep({ cur, out, pcb: "b.kicad_pcb", moves: { clearance: 0.2, edge: 0.4, moves: [{ ref: "R1", near: [15, 30], radius: 2.5 }] }, req: req(), nativeDrc: async () => ({}), courtyardDrc: clean });
+    const no = await fitStep({ cur, out, pcb: "b.kicad_pcb", moves: { clearance: 0.2, edge: 0.4, moves: [{ ref: "R1", near: [15, 30], radius: 2.5 }] }, req: req(), courtyardDrc: clean });
     expect(no.fit).toBe(false);
     expect(no.lines).toEqual(["NO FIT: R1: no legal pose within 2.5 mm of the target; at the target (courtyard 2.00 x 1.20 mm, gap 0.2) it hits: keepout"]);
   });

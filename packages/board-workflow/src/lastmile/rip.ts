@@ -1,4 +1,3 @@
-import { cleanupBoardFile, type NativeFileDrc } from "../edit/native-cleanup";
 /**
  * Connection-level rip-up (toolkit tools/rip_items.py): remove selected copper from a scored board and keep the rest of
  * each net. Selections are a union:
@@ -19,8 +18,8 @@ import { cleanupBoardFile, type NativeFileDrc } from "../edit/native-cleanup";
  *                          other net is cut
  *   --no-prune             keep the dangling copper the rip leaves
  *
- * The board's ground net is never cut by a window. At ripStep, KiCad identifies newly dangling copper on cut nets;
- * cleanup removes it only when native open identities and error classes do not regress. The selection and the edit are pure functions of board text and data;
+ * The board's ground net is never cut by a window. Dangling copper left by the rip is pruned back to the next junction,
+ * pad or via, only on the nets that were cut. The selection and the edit are pure functions of board text and data;
  * only `ripStep` touches files.
  */
 import { mkdir, readFile, readdir, stat, writeFile } from "node:fs/promises";
@@ -271,6 +270,76 @@ const segDist = (p: Pt, a: Pt, b: Pt): number => {
 };
 
 // ---------------------------------------------------------------------------------------------------------------
+// Prune (route_region.prune_dangling, with the toolkit's exact round(x, 3) end keys)
+// ---------------------------------------------------------------------------------------------------------------
+
+/**
+ * Repeatedly drop segments with a free end (not on a pad, via or another segment of the net) and vias joined to
+ * nothing; `only`: just these nets. Same as edit/prune.ts `pruneDangling` except that ends are keyed by Python's
+ * round(x, 3) (prune.ts uses Math.round(x * 1000) / 1000, which differs from the toolkit at half-way coordinates).
+ */
+// Follow-up: board_route cleanup — "KiCad decides, once after routing"; retain main behavior here.
+export function pruneDanglingExact(text: string, only?: ReadonlySet<string>): { text: string; pruned: number } {
+  const board = parseBoard(text);
+  const padAt = new Map<string, Array<[number, number, number]>>();
+  for (const p of board.pads) (padAt.get(p.net) ?? padAt.set(p.net, []).get(p.net)!).push([p.x, p.y, Math.max(p.r, 0.15)]);
+  const zoneNets = new Set([...text.matchAll(/\(zone\s+\(net "([^"]+)"\)/g)].map((m) => m[1]!));
+  let total = 0;
+  for (;;) {
+    const items: Array<{ kind: string; span: Span; net: string; pts: Pt[] }> = [];
+    for (const kind of ["segment", "via", "arc"]) {
+      for (const span of topLevelSpans(text, kind)) {
+        const it = text.slice(span.start, span.end);
+        items.push({
+          kind,
+          span,
+          net: /\(net "([^"]*)"\)/.exec(it)?.[1] ?? "",
+          pts: [...it.matchAll(/\((?:start|end|at) ([-\d.]+) ([-\d.]+)/g)].map((m) => [Number(m[1]), Number(m[2])] as Pt),
+        });
+      }
+    }
+    const key = (net: string, x: number, y: number) => `${net}\u0000${r3(x)}\u0000${r3(y)}`;
+    const ends = new Map<string, number>();
+    for (const it of items) for (const [x, y] of it.pts) ends.set(key(it.net, x, y), (ends.get(key(it.net, x, y)) ?? 0) + 1);
+    const segsByNet = new Map<string, Array<[Pt, Pt, number, number]>>();
+    for (const it of items) {
+      if (it.kind !== "via" && it.pts.length >= 2) {
+        const w = /\(width ([-\d.]+)\)/.exec(text.slice(it.span.start, it.span.end));
+        (segsByNet.get(it.net) ?? segsByNet.set(it.net, []).get(it.net)!).push([it.pts[0]!, it.pts[it.pts.length - 1]!, w ? Number(w[1]) : 0.15, it.span.start]);
+      }
+    }
+    const onPad = (net: string, x: number, y: number, own?: number): boolean => {
+      for (const [px, py, r] of padAt.get(net) ?? []) if ((x - px) ** 2 + (y - py) ** 2 <= r * r) return true;
+      for (const [[ax, ay], [bx, by], w, s] of segsByNet.get(net) ?? []) {
+        if (s === own) continue;
+        const L2 = (bx - ax) ** 2 + (by - ay) ** 2;
+        const u = L2 === 0 ? 0 : Math.max(0, Math.min(1, ((x - ax) * (bx - ax) + (y - ay) * (by - ay)) / L2));
+        if ((x - ax - u * (bx - ax)) ** 2 + (y - ay - u * (by - ay)) ** 2 <= (w / 2) ** 2) return true;
+      }
+      return false;
+    };
+    const drop: Span[] = [];
+    for (const it of items) {
+      if (zoneNets.has(it.net) || (only && !only.has(it.net))) continue;
+      if (it.kind === "via") {
+        const [x, y] = it.pts[0]!;
+        if ((ends.get(key(it.net, x, y)) ?? 0) <= 2 && !onPad(it.net, x, y)) drop.push(it.span);
+      } else {
+        for (const [x, y] of [it.pts[0]!, it.pts[it.pts.length - 1]!]) {
+          if ((ends.get(key(it.net, x, y)) ?? 0) <= 1 && !onPad(it.net, x, y, it.span.start)) {
+            drop.push(it.span);
+            break;
+          }
+        }
+      }
+    }
+    if (!drop.length) return { text, pruned: total };
+    text = cutSpans(text, drop);
+    total += drop.length;
+  }
+}
+
+// ---------------------------------------------------------------------------------------------------------------
 // Selection and edit
 // ---------------------------------------------------------------------------------------------------------------
 
@@ -487,16 +556,21 @@ export interface RipRecord {
   open_before: string[];
 }
 
-/** Rip a board: the selection and removal; native pruning follows at the file step. Pure: board text and data in, board text and record out. */
-export function ripBoard(text: string, o: RipOptions, inp: RipInputs, ctx: RipContext, src = ""): { text: string; record: RipRecord; removedItems: RipItem[]; cleanupNets: string[] } {
+/** Rip a board: the selection, the removal and the prune. Pure: board text and data in, board text and record out. */
+export function ripBoard(text: string, o: RipOptions, inp: RipInputs, ctx: RipContext, src = ""): { text: string; record: RipRecord; removedItems: RipItem[] } {
   const items = ripItems(text);
   const sel = selectRip(text, items, o, inp, ctx);
   const removedItems = sel.picked.map((i) => items[i]!);
   const nets = [...new Set(removedItems.map((it) => it.net))].sort();
-  const out = cutSpans(text, removedItems.map((it) => it.span));
-  const pruned = 0;
+  let out = cutSpans(text, removedItems.map((it) => it.span));
+  let pruned = 0;
+  if (!o.noPrune) {
+    const r = pruneDanglingExact(out, new Set(nets.filter((n) => !sel.keepUnpruned.has(n)))); // only the nets this rip touched
+    out = r.text;
+    pruned = r.pruned;
+  }
   const openBefore = [...new Set([...openNetsOf(inp.drc), ...sel.a8Nets])].sort();
-  return { text: out, removedItems, cleanupNets: nets.filter(n => !sel.keepUnpruned.has(n)), record: { src, removed: removedItems.length, by_reason: sel.byReason, pruned, nets, windows: sel.windows, open_before: openBefore } };
+  return { text: out, removedItems, record: { src, removed: removedItems.length, by_reason: sel.byReason, pruned, nets, windows: sel.windows, open_before: openBefore } };
 }
 
 // ---------------------------------------------------------------------------------------------------------------
@@ -555,7 +629,7 @@ async function readScored(dir: string): Promise<{ drc: DrcRun; acceptance: RipIn
  * rip_items.py SRC OUT ARGS: `cur` is a scored board folder (`<pcb>`, `.lastmile/drc-run.json`, `.lastmile/acceptance.json`);
  * `out` becomes a copy of it with the ripped board and `rip.json`. Returns the record.
  */
-export async function ripStep(o: { cur: string; out: string; pcb: string; args: string[]; req: Requirements; nativeDrc?: NativeFileDrc }): Promise<RipRecord> {
+export async function ripStep(o: { cur: string; out: string; pcb: string; args: string[]; req: Requirements }): Promise<RipRecord> {
   const opts = parseRipArgs(o.args);
   if ((await exists(o.out)) && (await readdir(o.out)).length) throw new Error(`rip: ${o.out} exists`);
   const { drc, acceptance } = await readScored(o.cur);
@@ -564,12 +638,7 @@ export async function ripStep(o: { cur: string; out: string; pcb: string; args: 
   const r = ripBoard(text, opts, { drc, acceptance, ...(spareDrc ? { spareDrc } : {}) }, ripContext(o.req), o.cur);
   await mkdir(o.out, { recursive: true });
   await copyBoardFolder(o.cur, o.out);
-  const file = join(o.out, o.pcb);
-  await writeFile(file, r.text);
-  if (!opts.noPrune) {
-    const cleanup = await cleanupBoardFile(text, r.text, new Set(r.cleanupNets), file, o.nativeDrc);
-    r.record.pruned = cleanup.removed;
-  }
+  await writeFile(join(o.out, o.pcb), r.text);
   await writeFile(join(o.out, "rip.json"), ripJson(r.record));
   return r.record;
 }

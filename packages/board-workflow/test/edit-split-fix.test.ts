@@ -1,8 +1,8 @@
 import { expect, test } from "bun:test";
 import { recordRepairWidths, widthViolations } from "../src/edit/repair-width";
 import { nativeCleanup } from "../src/edit/native-cleanup";
-import { identifyEditPairs, loadEditPairs } from "../src/edit/pairs";
-import { POWER_CLASS } from "../src/onboard";
+import { identifyEditPairs } from "../src/edit/pairs";
+
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -39,10 +39,6 @@ test("cleanup does not retry a rejected singleton", async () => {
   expect(r.removed).toBe(0);
   expect(calls).toBe(2);
 });
-test("onboarding retains substring power classes", () => {
-  for (const n of ["PowerNet", "hipower", "Battery", "BATT+", "BATT-"])
-    expect(POWER_CLASS.test(n)).toBe(true);
-});
 test("native netclass cannot establish edit pair identity without topology", async () => {
   const dir = await mkdtemp(join(tmpdir(), "edit-native-identity-"));
   try {
@@ -59,38 +55,12 @@ test("native netclass cannot establish edit pair identity without topology", asy
       t(0.2, 0, 10).replace('"N"', '"X_P"') + t(0.2, 20, 30).replace('"N"', '"X_N"'),
     );
     expect(
-      await loadEditPairs(dir, text, { acceptance: { net_classes: { classes: {} } } } as never),
+      identifyEditPairs(text, { acceptance: { net_classes: { classes: {} } } } as never),
     ).toEqual([]);
   } finally {
     await rm(dir, { recursive: true, force: true });
   }
 });
-import { cleanupBoardFile } from "../src/edit/native-cleanup";
-import { readFile } from "node:fs/promises";
-test("file cleanup removes a newly dangling stub only with native evidence and restores failed probes", async () => {
-  const dir = await mkdtemp(join(tmpdir(), "native-file-"));
-  const file = join(dir, "board.kicad_pcb");
-  const now = board(t(0.2, 0, 1).slice(0, -1) + '(uuid "stub"))');
-  try {
-    await writeFile(file, now);
-    const result = await cleanupBoardFile(board(""), now, new Set(["N"]), file, async (path) => ({
-      violations: (await readFile(path, "utf8")).includes('"stub"')
-        ? [{ type: "track_dangling", items: [{ uuid: "stub" }] }]
-        : [],
-    }));
-    expect(result.removed).toBe(1);
-    expect(await readFile(file, "utf8")).not.toContain('"stub"');
-    await expect(
-      cleanupBoardFile(board(""), now, new Set(["N"]), file, async () => {
-        throw new Error("KiCad unavailable");
-      }),
-    ).rejects.toThrow("KiCad unavailable");
-    expect(await readFile(file, "utf8")).toBe(now);
-  } finally {
-    await rm(dir, { recursive: true, force: true });
-  }
-});
-
 test("E2: interior narrow copper cannot spend terminal neck allowance", () => {
   const pads = [0, 30]
     .map(

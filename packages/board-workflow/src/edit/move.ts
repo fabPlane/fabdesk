@@ -7,8 +7,8 @@
  *   named parts' net-local satellites. `near` picks the pose next to a part, a REF.PAD, a point, or the centroid of the
  *   other pads on a net (`net:NAME`; `net` = the part's own single net). The plan's `legalise` moves get their poses from
  *   tp_legalise's own search (`legalise.ts`) and are then plain moves.
- * - Fan-out: every other track/via/arc touching a moved part's old pads is removed, then dangling copper of those nets is
- *   pruned: only the connections leaving the block open.
+ * - Fan-out: every other track/via/arc touching a moved part's old pads is removed. Native cleanup of those nets
+ *   follows at the edit pipeline boundary.
  * - Landing: copper of other nets crossing the new pads is removed, and through vias inside the new courtyard.
  * - Parts whose courtyard (same side) or drilled pads (any side) collide with the new courtyards are displaced: each is
  *   re-seated on a 0.1 mm spiral round its own position, its fan-out cut the same way. Fixed parts are never displaced:
@@ -82,7 +82,6 @@ export interface MoveLedger {
   inherited_overlaps?: string[];
   fixed_displaced_with_reason: Record<string, string>;
   in_way: Record<string, string[]>;
-  pruned: number;
   internal_nets_moved: string[];
   new_courtyards: Record<string, number[]>;
   /**
@@ -142,7 +141,7 @@ export function planMoves(
   const BX = boundsOf(root);
   const led: MoveLedger = {
     moved: [], carried: [], near: [], displaced: [], cut_nets: [], copper_removed: 0, copper_moved: 0, landing_removed_nets: [], review: [],
-    fixed_displaced_with_reason: {}, in_way: {}, pruned: 0, internal_nets_moved: [], new_courtyards: {},
+    fixed_displaced_with_reason: {}, in_way: {}, internal_nets_moved: [], new_courtyards: {},
   };
   const refs = [...fps.keys()];
   const sideOf = new Map(refs.map((r) => [r, fps.get(r)!.layer[0]!]));
@@ -696,7 +695,7 @@ export function cutPads(
   targets: Array<[string, string]>,
   pairs: ReadonlyArray<readonly string[]> = [],
   keepPairCopper = false,
-): { text: string; log: { removed: number; pruned: number; cut_nets: string[] } } {
+): { text: string; log: { removed: number; cut_nets: string[] } } {
   let text = text0;
   const root = parseSexpr(text);
   const fps = readBoard(root).footprints;
@@ -724,6 +723,6 @@ export function cutPads(
   for (const it of items) if (!keepPairCopper && whole.has(it.net) && !rmKeys.has(key(it.start, it.end))) (rmKeys.add(key(it.start, it.end)), rm.push([it.start, it.end]));
   text = removeSpans(text, rm.map(([start, end]) => ({ start, end })));
   const all = new Set([...cut, ...whole]);
-  return { text, log: { removed: rm.length, pruned: 0, cut_nets: [...all].sort() } };
+  return { text, log: { removed: rm.length, cut_nets: [...all].sort() } };
 }
 void g;

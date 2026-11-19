@@ -4,7 +4,7 @@
  * run, the DRC flavours (courtyard gate, refilled scoring) and admission by the resource governor. Shared by
  * `board_route`'s layout stages and its last mile.
  */
-import { readFile, statfs } from "node:fs/promises";
+import { statfs } from "node:fs/promises";
 import { layout, sysinfo } from "@fabdesk/board-workflow";
 import { boardMemGiB, governor, routerFootprintFor, sampleHost, type ResourceClass } from "../resources";
 import type { ToolContext } from "../registry";
@@ -67,10 +67,6 @@ export function layoutHost(ctx: ToolContext, kicadCli: string | null, env: NodeJ
     ...(ctx.services.routers ? { ensure: engineEnsurer(ctx, note), ensurePlacer: placerEnsurer(ctx, note) } : {}),
     spawn: nodeRun,
     courtyardDrc: async (board, report) => (await drc(board, report, { parity: false, refill: false })).violations.map((v) => ({ rule: v.rule, items: v.items.map((i) => ({ description: i.description })) })),
-    nativeDrc: async (board, report) => {
-      await drc(board, report, { parity: false, refill: true });
-      return JSON.parse(await readFile(report, "utf8"));
-    },
     scoreDrc: async (board, outFile, parity) => {
       const r = await drc(board, outFile, { parity, refill: true });
       return { violations: r.violations.map((v) => ({ rule: v.rule, severity: v.severity, description: v.description, items: v.items.map((i) => ({ description: i.description })) })), unconnected: r.unconnected.length, parity: r.schematicParity.length };

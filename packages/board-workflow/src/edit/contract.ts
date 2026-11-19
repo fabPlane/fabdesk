@@ -345,7 +345,7 @@ function checkParsedEditContract(
     }
   }
   try {
-    verifyRequestedMovePoses(now, plan, ap);
+    verifyRequestedMovePoses(now, plan);
   } catch (e) {
     add("requested_effect", "move", e instanceof Error ? e.message : String(e));
   }

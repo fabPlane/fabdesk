@@ -1,4 +1,3 @@
-import { cleanupBoardFile } from "../edit/native-cleanup";
 import { editRoutingPairs } from "../edit/pairs";
 /**
  * The last-mile step engine (toolkit tools/lastmile.py `run_step`): runs one Step of an action from a board folder.
@@ -234,12 +233,9 @@ export function createStepEngine(h: StepEngineHost): StepEngine {
           }
           const text = await readFile(join(cur, pcb), "utf8");
           const r = regionRip(text, regions);
-          await copyBoardFolder(cur, out);
-          const cleanup = await cleanupBoardFile(text, r.text, new Set(parseBoard(text).pads.map(p => p.net)), join(out, pcb), h.layout.nativeDrc);
-          r.text = cleanup.text;
-          r.removed.pruned = cleanup.removed;
           const info = { engine: "cut", boxes: regions, removed: r.removed, nets: r.nets.length };
           if (r.text === text) return { dir: cur, skipped: true, info };
+          await copyBoardFolder(cur, out);
           await writeFile(join(out, pcb), r.text);
           // rip.json as rip_items writes it: `nets` feeds @cut-pairs of a later after-cut plan
           const n = r.removed.segment + r.removed.via + r.removed.arc;
@@ -274,7 +270,7 @@ export function createStepEngine(h: StepEngineHost): StepEngine {
           if (args.includes("--spare-open-nets")) await ensureScored(h, input.start, pcb, signal);
           signal.throwIfAborted();
           const ripped = join(out, "ripped");
-          const rip = await ripStep({ cur, out: ripped, pcb, args, req: h.req, ...(h.layout.nativeDrc ? { nativeDrc: h.layout.nativeDrc } : {}) });
+          const rip = await ripStep({ cur, out: ripped, pcb, args, req: h.req });
           if (!rip.removed) return { dir: cur, skipped: true, info: { rip } }; // nothing to repair: the board is unchanged
           signal.throwIfAborted();
           const routed = join(out, "route");
@@ -287,7 +283,7 @@ export function createStepEngine(h: StepEngineHost): StepEngine {
           const plan = await stepPlan(h, step);
           const nudged = join(out, "nudged");
           const fixed = await fixedParts(h.req, join(cur, pcb));
-          const nudge = await nudgeStep({ cur, out: nudged, pcb, moves: step.moves, req: h.req, courtyardDrc: h.layout.courtyardDrc, ...(h.layout.nativeDrc ? { nativeDrc: h.layout.nativeDrc } : {}), fixed: (r) => fixed.has(r) });
+          const nudge = await nudgeStep({ cur, out: nudged, pcb, moves: step.moves, req: h.req, courtyardDrc: h.layout.courtyardDrc, fixed: (r) => fixed.has(r) });
           signal.throwIfAborted();
           const routed = join(out, "route");
           return { dir: routed, info: { nudge, ...(await krtRoute(h, nudged, routed, pcb, plan, signal, undefined, krtStepOptions(step))) } };

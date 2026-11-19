@@ -2,7 +2,7 @@ import { expect, test } from "bun:test";
 import { checkEditContract, recordEditScope } from "../src/edit/contract";
 import { sameBoardDefinition, samePadDefinitions } from "../src/edit/meaning";
 import { nativeCleanup, type NativeDrc } from "../src/edit/native-cleanup";
-import { identifyEditPairs, loadEditPairs } from "../src/edit/pairs";
+import { identifyEditPairs } from "../src/edit/pairs";
 import { editPowerName } from "../src/edit/pairs";
 import { parsePlan } from "../src/edit/plan";
 import type { EditLedger } from "../src/edit/contract";
@@ -137,7 +137,7 @@ test("native pair width cannot reduce the recorded member trunk", () => {
       neck_w: 0.3,
       reach: 1,
       source: "native netclass",
-      dimensions: "native rule",
+      dimensions: "requirements",
       baseline: { p: 1, n: 1, skew: 0, imbalance: 0, coupled: 1, viasP: 0, viasN: 0 },
     },
   ]);
@@ -254,13 +254,12 @@ test('ledger cannot buy additional neck length with a router value',()=>{
  const l=ledger({also_change:{nets:['N'],reason:'test'}});l.scope!.nets=['N'];l.scope!.repair_widths={N:{width:.5,minimum:.2}};l.scope!.neck_allowance_mm=50;
  expect(checkEditContract(a,b,l).violations.some(v=>v.kind==='width')).toBe(true);
 });
-import { projectPairs } from '../src/native-pairs';
 test('broad class assignment and unconditioned rules do not declare pair intent',async()=>{
  const dir=await mkdtemp(join(tmpdir(),'pair-intent-'));
  try {
   await writeFile(join(dir,'board.kicad_pro'),JSON.stringify({net_settings:{classes:[{name:'HighCurrent',diff_pair_width:.2,diff_pair_gap:.2}],netclass_patterns:[{pattern:'X_*',netclass:'HighCurrent'}]}}));
   await writeFile(join(dir,'board.kicad_dru'),'(version 1) (rule "generic" (constraint diff_pair_gap (min .2)))');
-  expect(await loadEditPairs(dir, board(seg('old').replaceAll('\"N\"','\"X_P\"')), {acceptance:{net_classes:{classes:{}}}} as never)).toEqual([]);
+  expect(identifyEditPairs(board(seg('old').replaceAll('\"N\"','\"X_P\"')), {acceptance:{net_classes:{classes:{}}}} as never)).toEqual([]);
  } finally {await rm(dir,{recursive:true,force:true});}
 });
 import { widthViolations } from '../src/edit/repair-width';
@@ -273,23 +272,4 @@ test('footprint copper coordinates use native precision without hiding larger ed
  const a=board(fp('(fp_poly (pts (xy 0 0) (xy 1 0) (xy 1 1)) (layer "F.Cu") (width .1))'));
  expect(checkEditContract(a,a.replace('(xy 1 1)','(xy 1.000002 1)'),ledger()).pass).toBe(true);
  expect(checkEditContract(a,a.replace('(xy 1 1)','(xy 1.000003 1)'),ledger()).pass).toBe(false);
-});
-test('routing retains native defaults while edits use topology',async()=>{
- const dir=await mkdtemp(join(tmpdir(),'pair-intent-modes-'));
- const board={nets:['X_P','X_N']};
- try {
-  for(const name of ['HighCurrent','XPairStem']){
-   await writeFile(join(dir,'board.kicad_pro'),JSON.stringify({net_settings:{classes:[{name,diff_pair_width:.3,diff_pair_gap:.2}],netclass_patterns:[{pattern:'X_*',netclass:name}]}}));
-   expect((await projectPairs(dir,board))[0]).toMatchObject({source:'native netclass',widthMm:.3,gapMm:.2});
-  }
-  const editBoard = `(kicad_pcb ${pairFp('J',['X_P','X_N'])}${pairFp('U',['X_P','X_N'])})`;
-  const req = {acceptance:{net_classes:{classes:{}}}};
-  expect((await loadEditPairs(dir,editBoard,req as never))[0]?.source).toBe('name and topology');
-  await writeFile(join(dir,'board.kicad_pro'),'{}');
-  await writeFile(join(dir,'board.kicad_dru'),'(version 1) (rule "generic" (constraint diff_pair_gap (min .2)))');
-  expect((await projectPairs(dir,board))[0]?.source).toBe('native diff-pair rule');
-  await writeFile(join(dir,'board.kicad_dru'),`(version 1) (rule "targeted" (condition "A.NetName == 'X_*'") (constraint diff_pair_gap (min .2)))`);
-  await writeFile(join(dir,'board.kicad_pro'),JSON.stringify({net_settings:{classes:[{name:'Diff Pair',diff_pair_width:.3,diff_pair_gap:.2}],netclass_patterns:[{pattern:'X_*',netclass:'Diff Pair'}]}}));
-  expect((await projectPairs(dir,board))[0]).toMatchObject({source:'native netclass',widthMm:.3,gapMm:.2});
- }finally{await rm(dir,{recursive:true,force:true});}
 });

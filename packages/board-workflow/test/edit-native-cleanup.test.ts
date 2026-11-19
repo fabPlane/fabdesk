@@ -94,3 +94,47 @@ test("excluded dangling findings never authorize removal or fail leftover", asyn
   expect(r.removed).toBe(0);
   expect(newDangling(board(), text, new Set(["N"]), r.evidence)).toEqual([]);
 });
+for (const sameNet of [false, true])
+  test(`rejections survive discovery passes; final retry only on a changed net (${sameNet})`, async () => {
+    const text = board(item("reject", "A"), item("safe", "B"), item("chain", sameNet ? "A" : "B"));
+    let rejectedCalls = 0;
+    const run = async (t: string): Promise<NativeDrc> => {
+      if (!t.includes('"reject"')) rejectedCalls++;
+      return {
+        violations: [
+          ...(t.includes('"reject"')
+            ? [{ type: "track_dangling", items: [{ uuid: "reject" }] }]
+            : []),
+          ...(t.includes('"safe"')
+            ? [{ type: "track_dangling", items: [{ uuid: "safe" }] }]
+            : t.includes('"chain"')
+              ? [{ type: "track_dangling", items: [{ uuid: "chain" }] }]
+              : []),
+        ],
+        unconnected_items: !t.includes('"reject"') ? [{ items: [{ uuid: "new-open" }] }] : [],
+      };
+    };
+    const r = await nativeCleanup(board(), text, new Set(["A", "B"]), {}, run);
+    expect(r.removed).toBe(2);
+    // The rejected mixed batch plus its individual probe, and at most one final retry.
+    expect(rejectedCalls).toBe(sameNet ? 3 : 2);
+  });
+test("the final changed-net retry may remove a candidate that has become safe", async () => {
+  const text = board(item("delayed"), item("safe"), item("chain"));
+  const r = await nativeCleanup(board(), text, new Set(["N"]), {}, async (t) => ({
+    violations: [
+      ...(t.includes('"delayed"')
+        ? [{ type: "track_dangling", items: [{ uuid: "delayed" }] }]
+        : []),
+      ...(t.includes('"safe"')
+        ? [{ type: "track_dangling", items: [{ uuid: "safe" }] }]
+        : t.includes('"chain"')
+          ? [{ type: "track_dangling", items: [{ uuid: "chain" }] }]
+          : []),
+    ],
+    unconnected_items:
+      !t.includes('"delayed"') && t.includes('"chain"') ? [{ items: [{ uuid: "new-open" }] }] : [],
+  }));
+  expect(r.removed).toBe(3);
+  expect(r.passes.at(-1)).toMatchObject({ removed: 1, kept: true });
+});
