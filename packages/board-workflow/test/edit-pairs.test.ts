@@ -73,7 +73,7 @@ test("native class and rule reuse the shared detector, sidecar stem works", asyn
       `(version 1) (rule "pairs" (condition "A.NetName == 'X_*'") (constraint diff_pair_gap (min .2)))`,
     );
     expect((await loadEditPairs(dir, board(), req, "custom"))[0]?.source).toBe(
-      "native diff-pair rule",
+      "name and topology",
     );
   } finally {
     await rm(dir, { recursive: true, force: true });

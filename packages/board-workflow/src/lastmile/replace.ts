@@ -1,3 +1,4 @@
+import { cleanupBoardFile } from "../edit/native-cleanup";
 /**
  * The per-block loop of the toolkit's `tools/route_region.py --replace GROUP`: rip every track and via with a point in
  * the floorplan groups' regions (all nets: the parts move, so nothing in the region may stay), prune what the rip left
@@ -29,13 +30,13 @@ import {
 } from "../layout/floorplan";
 import { nativeCourtyard } from "../layout/place";
 import { copyBoardFolder } from "./bench";
-import { cutSpans, pruneDanglingExact } from "./rip";
+import { cutSpans } from "./rip";
 
 const inside = (x: number, y: number, regions: Region[]) => regions.some((r) => r[0] <= x && x <= r[2] && r[1] <= y && y <= r[3]);
 
 /**
  * route_region's rip: every segment, via and arc with a point (start, end, at, mid) inside a region is removed, all
- * nets, then dangling copper is pruned on the whole board. Returns the board, the counts and the nets cut.
+ * nets. Native cleanup runs at the file step. Returns the board, the counts and the nets cut.
  */
 export function regionRip(text: string, regions: Region[]): { text: string; removed: { segment: number; via: number; arc: number; pruned: number }; nets: string[] } {
   const removed = { segment: 0, via: 0, arc: 0, pruned: 0 };
@@ -52,9 +53,7 @@ export function regionRip(text: string, regions: Region[]): { text: string; remo
       }
     }
   const cut = cutSpans(text, spans);
-  const p = pruneDanglingExact(cut);
-  removed.pruned = p.pruned;
-  return { text: p.text, removed, nets: [...nets].filter(Boolean).sort() };
+  return { text: cut, removed, nets: [...nets].filter(Boolean).sort() };
 }
 
 export interface ReplaceRecord {
@@ -93,7 +92,11 @@ export async function replaceGroups(host: LayoutHost, o: ReplaceOptions): Promis
   await mkdir(o.out, { recursive: true });
   await copyBoardFolder(o.cur, o.out);
   const board = join(o.out, o.pcb);
-  const rip = regionRip(await readFile(board, "utf8"), regions);
+  const before = await readFile(board, "utf8");
+  const rip = regionRip(before, regions);
+  const cleanup = await cleanupBoardFile(before, rip.text, new Set(parseBoard(before).pads.map(p => p.net)), board, host.nativeDrc);
+  rip.text = cleanup.text;
+  rip.removed.pruned = cleanup.removed;
   let text = rip.text;
   const single = singlePadParts(text, o.fixed);
   const claimed = claimedParts(o.floorplan);

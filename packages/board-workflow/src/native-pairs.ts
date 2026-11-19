@@ -24,9 +24,8 @@ export function netPatternMatches(pattern: string, net: string) {
     .replace(/\?/g, ".");
   return new RegExp(`^${escaped}$`).test(net);
 }
-function pairClassName(name: string, pair: PairDefinition, strictIntent: boolean) {
+function pairClassName(name: string, pair: PairDefinition) {
   if (/(?:^|[^a-z])(?:diff(?:erential)?|pairs?)(?:$|[^a-z])/i.test(name)) return true;
-  if (strictIntent) return false;
   const key = name.toLowerCase().replace(/[^a-z0-9]/g, "");
   const stem = pair.p
     .split("/")
@@ -40,17 +39,14 @@ function pairClassName(name: string, pair: PairDefinition, strictIntent: boolean
     stem.includes(key)
   );
 }
-/** Preserve routing-quality classification by default. Edits opt into explicit pair intent:
- * broad class patterns and unconditioned diff-pair rules are not edit intent. */
+/** Native pair dimensions for routing; edit identity uses requirements and topology. */
 export async function projectPairs(
   dir: string,
   board: { nets: string[] },
   declared: PairDefinition[] = [],
   stem = "board",
   namedCandidates?: Array<{ p: string; n: string }>,
-  options: { strictIntent?: boolean } = {},
 ): Promise<PairDefinition[]> {
-  const strictIntent = options.strictIntent ?? false;
   const named = namedCandidates ?? [
     ...declared,
     ...findPairs(board.nets)
@@ -108,7 +104,7 @@ export async function projectPairs(
       .filter(
         (c) =>
           assignments.includes(c.name) &&
-          (pairClassName(c.name, pair, strictIntent) || (!strictIntent && targeted.has(c.name))),
+          (pairClassName(c.name, pair) || targeted.has(c.name)),
       )
       .sort((a, b) => (a.priority ?? 0) - (b.priority ?? 0))[0];
   };
@@ -125,7 +121,7 @@ export async function projectPairs(
       if (!children(rule, "constraint").some((c) => String(c[1]).startsWith("diff_pair_")))
         return false;
       const condition = str(rule, "condition");
-      if (!condition) return !strictIntent;
+      if (!condition) return true;
       const selector = /^A\.(NetName|NetClass)\s*==\s*'([^']*)'$/.exec(condition);
       if (!selector) return false;
       if (selector[1] === "NetName")

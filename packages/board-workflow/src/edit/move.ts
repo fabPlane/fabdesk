@@ -22,7 +22,6 @@ import {
   type Box, type Pt, type RoutedItem,
 } from "./geom";
 import { g, mod, round } from "./fmt";
-import { pruneDangling } from "./prune";
 import { stop } from "./sch";
 import { footprintSpans, pose, setPose } from "./text";
 import { samePose, boardFileVersion } from "../layout/text";
@@ -669,9 +668,6 @@ export function planMoves(
     const sp = spans.get(r)!;
     text = text.slice(0, sp.start) + previews.get(r)! + text.slice(sp.end);
   }
-  const pr = pruneDangling(text, cut);
-  text = pr.text;
-  led.pruned = pr.pruned;
   led.cut_nets = [...cut].sort();
   led.landing_removed_nets = [...landed].sort();
   led.internal_nets_moved = [...internal.keys()].sort();
@@ -683,7 +679,7 @@ function occupiedList(blockers: Array<[string, Box]>, sd: string, b: Box, gap: n
   return blockers.some(([s, bb]) => s === sd && overlap(b, bb, gap));
 }
 
-/** Cut copper of a pad's own net that touches it (targets: [ref, pad]); prune what dangles. For net changes. */
+/** Cut copper of a pad's own net that touches it (targets: [ref, pad]); native cleanup follows in the pipeline. For net changes. */
 export function cutPads(
   text0: string,
   targets: Array<[string, string]>,
@@ -717,7 +713,6 @@ export function cutPads(
   for (const it of items) if (!keepPairCopper && whole.has(it.net) && !rmKeys.has(key(it.start, it.end))) (rmKeys.add(key(it.start, it.end)), rm.push([it.start, it.end]));
   text = removeSpans(text, rm.map(([start, end]) => ({ start, end })));
   const all = new Set([...cut, ...whole]);
-  const pr = pruneDangling(text, all);
-  return { text: pr.text, log: { removed: rm.length, pruned: pr.pruned, cut_nets: [...all].sort() } };
+  return { text, log: { removed: rm.length, pruned: 0, cut_nets: [...all].sort() } };
 }
 void g;

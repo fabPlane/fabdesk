@@ -4,8 +4,8 @@ import { parseSexpr, kids, kid } from "../sexpr";
 import { nameCopperNets } from "../layout/text";
 /** Edit-only pair identity and pre-edit copper measurements. No impedance claim. */
 import { parseBoard, type Segment } from "../board";
-import { findPairs, POWER_CLASS } from "../onboard";
-import { projectPairs, type PairDefinition } from "../native-pairs";
+import { findPairs } from "../onboard";
+
 import type { Requirements } from "../requirements";
 import { measurePairs, type PairSpec } from "../lastmile/pairs";
 export interface EditPair extends PairSpec {
@@ -23,12 +23,16 @@ export interface PairNumbers {
   viasP: number;
   viasN: number;
 }
+/** Edit supply tokens: split CamelCase without treating VGA VIN1 as a supply. */
+export const EDIT_POWER_CLASS =
+  /(?:^|[^a-z0-9])(?:pwr|power|supply|vbat|vbatt|bat|batt|vin|vbus|[ap]?gnd|ground|rail|vcc|vdd|vout|motor|led|spk|v[+-]|\d+v\d*)(?=$|[^a-z0-9])/i;
+export const editPowerName = (name: string) =>
+  EDIT_POWER_CLASS.test(name.replace(/([a-z])([A-Z])/g, "$1_$2"));
 const length = (s: Segment) => Math.hypot(s.b[0] - s.a[0], s.b[1] - s.a[1]);
 /** Measure dimensions from same-layer nearby parallel copper. This never decides identity.
  * Parallelism uses one degree to accommodate file rounding on nominal 45-degree tracks. */
-function dimensions(text: string, p: string, n: string) {
-  const b = pairBoard(text),
-    ps = b.segments.filter((s) => s.net === p),
+function dimensions(b: ReturnType<typeof pairBoard>, p: string, n: string) {
+  const ps = b.segments.filter((s) => s.net === p),
     ns = b.segments.filter((s) => s.net === n);
   const bins = new Map<string, { w: number; gap: number; length: number }>();
   for (const s of ps)
@@ -57,8 +61,9 @@ function dimensions(text: string, p: string, n: string) {
   return [...bins.values()].sort((a, b) => b.length - a.length)[0];
 }
 export function measureEditPair(text: string, p: PairSpec): PairNumbers {
-  const normalized = nameCopperNets(text).text;
-  const b = pairBoard(normalized);
+  return measurePairBoard(pairBoard(text), p);
+}
+function measurePairBoard(b: ReturnType<typeof pairBoard>, p: PairSpec): PairNumbers {
   const m = measurePairs(b, [p], b.copperLayers)[`${p.p} / ${p.n}`]!;
   const viasP = b.vias.filter((v) => v.net === p.p).length,
     viasN = b.vias.filter((v) => v.net === p.n).length;
@@ -72,12 +77,9 @@ export function measureEditPair(text: string, p: PairSpec): PairNumbers {
     viasN,
   };
 }
-export function identifyEditPairs(
-  text: string,
-  req?: Requirements,
-  native: PairDefinition[] = [],
-): EditPair[] {
+export function identifyEditPairs(text: string, req?: Requirements): EditPair[] {
   const b = pairBoard(text),
+    parts = partDefinitions(text),
     declared = Object.entries(req?.acceptance.net_classes.classes ?? {}).flatMap(([name, c]) =>
       (c.pairs ?? []).map(([p, n]) => ({
         p,
@@ -91,13 +93,12 @@ export function identifyEditPairs(
   const names = findPairs(new Set([...b.segments.map((s) => s.net), ...b.pads.map((p) => p.net)]));
   const candidates = [
     ...declared,
-    ...native.filter((p) => p.source !== "identified by name"),
     ...names.map(([p, n]) => ({ p, n, source: "name and topology" as const })),
   ];
   const powerNet = (net: string) =>
-    POWER_CLASS.test(net) ||
+    editPowerName(net) ||
     Object.entries(req?.acceptance.net_classes.classes ?? {}).some(
-      ([name, c]) => POWER_CLASS.test(name) && (c.nets ?? []).includes(net),
+      ([name, c]) => editPowerName(name) && (c.nets ?? []).includes(net),
     );
   const seen = new Set<string>(),
     out: EditPair[] = [];
@@ -105,13 +106,12 @@ export function identifyEditPairs(
     const key = JSON.stringify([c.p, c.n].sort());
     if (seen.has(key)) continue;
     if (c.source !== "requirements" && (powerNet(c.p) || powerNet(c.n))) continue;
-    const measured = dimensions(text, c.p, c.n);
+    const measured = dimensions(b, c.p, c.n);
     if (c.source === "name and topology") {
       const refs = (net: string) => new Set(b.pads.filter((p) => p.net === net).map((p) => p.ref));
       const p = refs(c.p),
         n = refs(c.n);
       if (p.size < 2 || p.size !== n.size) continue;
-      const parts = partDefinitions(text);
       // Common endpoints anchor the position of identical per-leg components.
       // Match their pin roles and the other endpoint topology as well as library/value.
       const twins = (ref: string, leg: string) => {
@@ -142,10 +142,13 @@ export function identifyEditPairs(
       }
       if (!matched || pending.length) continue;
     }
-    const explicit = c as PairDefinition;
+    const explicit = c as { widthMm?: number; gapMm?: number };
     const d = measured ?? { w: explicit.widthMm ?? 0, gap: explicit.gapMm ?? 0 };
-    const minimum=(net:string)=>{const widths=b.segments.filter(s=>s.net===net&&s.w>0).map(s=>s.w);return widths.length?Math.min(...widths):0;};
-    const pairWidth=d.w>0?Math.max(d.w,minimum(c.p),minimum(c.n)):0;
+    const minimum = (net: string) => {
+      const widths = b.segments.filter((s) => s.net === net && s.w > 0).map((s) => s.w);
+      return widths.length ? Math.min(...widths) : 0;
+    };
+    const pairWidth = d.w > 0 ? Math.max(d.w, minimum(c.p), minimum(c.n)) : 0;
     const spec: PairSpec = {
       p: c.p,
       n: c.n,
@@ -171,31 +174,19 @@ export function identifyEditPairs(
             ? "requirements"
             : "native rule"
           : "unavailable",
-      baseline: measureEditPair(text, spec),
+      baseline: measurePairBoard(b, spec),
     });
     seen.add(key);
   }
   return out;
 }
 export async function loadEditPairs(
-  dir: string,
+  _dir: string,
   text: string,
   req: Requirements,
-  stem = "board",
+  _stem = "board",
 ): Promise<EditPair[]> {
-  const b = parseBoard(nameCopperNets(text).text);
-  return identifyEditPairs(
-    text,
-    req,
-    await projectPairs(
-      dir,
-      { nets: [...new Set(b.pads.map((p) => p.net).concat(b.segments.map((s) => s.net)))] },
-      [],
-      stem,
-      undefined,
-      { strictIntent: true },
-    ),
-  );
+  return identifyEditPairs(text, req);
 }
 export const pairScope = (nets: string[], pairs: readonly EditPair[]) =>
   [
@@ -218,8 +209,10 @@ export function pairRegressions(a: PairNumbers, b: PairNumbers): string[] {
 export function pairRoutingOverlay(req: Requirements, pairs: readonly EditPair[]): Requirements {
   const copy = structuredClone(req);
   for (const p of pairs) {
-    if(p.w<=0 || p.gap<=0) {
-      for(const c of Object.values(copy.acceptance.net_classes.classes)) if(c.pairs) c.pairs=c.pairs.filter(([a,b])=>!([p.p,p.n].includes(a)&&[p.p,p.n].includes(b)));
+    if (p.w <= 0 || p.gap <= 0) {
+      for (const c of Object.values(copy.acceptance.net_classes.classes))
+        if (c.pairs)
+          c.pairs = c.pairs.filter(([a, b]) => !([p.p, p.n].includes(a) && [p.p, p.n].includes(b)));
       continue;
     }
     const inherited = req.acceptance.net_classes.classes[p.rule_class ?? p.class];

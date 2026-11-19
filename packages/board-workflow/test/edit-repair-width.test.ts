@@ -3,13 +3,13 @@ import { recordRepairWidths, widthViolations } from "../src/edit/repair-width";
 const board = (s: string) => `(kicad_pcb ${s})`;
 const track = (w: number, a = 0, b = 10, net = "N") =>
   `(segment (start ${a} 0) (end ${b} 0) (width ${w}) (layer "F.Cu") (net "${net}"))`;
-test("removed copper sets its own branch width; new nets have no history", () => {
+test("removed narrow copper records a budget under the trunk width; new nets have no history", () => {
   expect(
     recordRepairWidths(board(track(0.3) + track(0.5, 10, 40)), board(track(0.5, 10, 40)), [
       "N",
       "NEW",
     ]),
-  ).toEqual({ N: { width: 0.3, minimum: 0.3 } });
+  ).toEqual({ N: { width: 0.5, minimum: 0.3, removed_narrow: [{width:0.3,length:10}] } });
   expect(recordRepairWidths(board(track(0.25)), board(track(0.25)), ["N"])).toEqual({
     N: { width: 0.25, minimum: 0.25 },
   });
@@ -133,7 +133,7 @@ test("allow_narrower removes only the named router floor",async()=>{
 });
 test("a mainly wide repair still has a finite total neck budget",()=>{
  const now=board(pad+track(0.2,0,2)+track(0.5,2,20));
- expect(widthViolations(board(""),now,{N:{width: 0.5,minimum: 0.2}},1)).toHaveLength(1);
+ expect(widthViolations(board(pad),now,{N:{width: 0.5,minimum: 0.2}},1)).toHaveLength(1);
 });
 test("the final contract itself rejects unapproved narrowing",async()=>{
  const {checkEditContract}=await import("../src/edit/contract");
@@ -143,8 +143,8 @@ test("the final contract itself rejects unapproved narrowing",async()=>{
 });
 test("the explicit router neck setting accepts a 1.6 mm entry at 2 mm, and refuses it at .9 mm",()=>{
  const now=board(pad+track(0.2,0,1.6));
- expect(widthViolations(board(""),now,{N:{width: 0.5,minimum: 0.2}},2)).toEqual([]);
- expect(widthViolations(board(""),now,{N:{width: 0.5,minimum: 0.2}}, 0.9)).toHaveLength(1);
+ expect(widthViolations(board(pad),now,{N:{width: 0.5,minimum: 0.2}},2)).toEqual([]);
+ expect(widthViolations(board(pad),now,{N:{width: 0.5,minimum: 0.2}}, 0.9)).toHaveLength(1);
 });
 test("mainly wide compares aggregate lengths above the floor, independent of wider width bins",()=>{
  const via='(via (at 0 0) (size .6) (layers "F.Cu" "B.Cu") (net "N"))';

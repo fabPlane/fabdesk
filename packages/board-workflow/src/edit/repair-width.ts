@@ -9,7 +9,10 @@ import { copperItems, netResolver } from "./copper-items";
 import { arcPoints } from "../silk/shapes";
 import { carriedCopperBefore } from "./carried-copper";
 import type { EditLedger } from "./contract";
-export type RepairWidths = Record<string, { width: number; minimum: number }>;
+export type RepairWidths = Record<
+  string,
+  { width: number; minimum: number; removed_narrow?: Array<{ width: number; length: number }> }
+>;
 function tracks(text: string) {
   const root = parseSexpr(text),
     net = netResolver(root);
@@ -110,12 +113,24 @@ export function recordRepairWidths(
   for (const net of nets) {
     const all = a.filter((t) => t.net === net && t.width > 0),
       cut = removed.filter((t) => t.net === net && t.width > 0);
-    const width = main(cut) ?? main(all) ?? 0;
-    if (width > 0) out[net] = { width, minimum: Math.min(...all.map((t) => t.width)) };
+    const width = main(all) ?? 0;
+    if (width > 0)
+      out[net] = {
+        width,
+        minimum: Math.min(...all.map((t) => t.width)),
+        ...(cut.some((t) => t.width < width - 1e-6)
+          ? {
+              removed_narrow: cut
+                .filter((t) => t.width < width - 1e-6)
+                .map((t) => ({ width: t.width, length: t.length })),
+            }
+          : {}),
+      };
   }
   return out;
 }
 type End = {
+  id: string;
   pad?: boolean;
   net: string;
   layers: string[];
@@ -130,6 +145,7 @@ function ends(text: string): End[] {
     const at = kid(raw, "at"),
       r = Number(kid(raw, "size")?.[1]) / 2;
     out.push({
+      id: `via:${kid(raw, "uuid")?.[1] ?? kid(raw, "tstamp")?.[1] ?? JSON.stringify(at)}`,
       net: net(raw),
       layers: (() => {
         const ls = (kid(raw, "layers")?.slice(1) ?? []).map(String),
@@ -166,6 +182,7 @@ function ends(text: string): End[] {
       };
       out.push({
         pad: true,
+        id: `pad:${kids(fp, "property").find((p) => p[1] === "Reference")?.[2] ?? JSON.stringify(kid(fp, "at"))}:${raw[1]}`,
         net: net(raw),
         layers: (kid(raw, "layers")?.slice(1) ?? []).map(String),
         contains: (x, y) => {
@@ -294,7 +311,8 @@ function touchesEnd(t: ReturnType<typeof tracks>[number], p: End) {
     )
   );
 }
-/** Per net, narrow copper has one total budget; vias cannot reset it. At least half the added length must meet the floor; short terminal entries have no trunk to measure. */
+/** Narrow copper may replace removed narrow length at no less than its old width,
+ * plus one product neck allowance per pre-existing terminal reached by the repair. */
 export function widthViolations(
   before: string,
   now: string,
@@ -303,25 +321,32 @@ export function widthViolations(
   ledger?: EditLedger,
 ) {
   const fresh = difference(tracks(now), tracks(carriedCopperBefore(before, ledger))),
-    terminals = [...ends(now).filter((p) => p.pad), ...ends(before).filter((p) => !p.pad)],
+    existing = ends(before),
+    terminals = [
+      ...ends(now).filter((p) => p.pad && existing.some((e) => e.id === p.id)),
+      ...existing.filter((p) => !p.pad),
+    ],
     bad: Array<{ net: string; old: number; new: number }> = [];
   for (const [name, rule] of Object.entries(widths)) {
     const added = fresh.filter((t) => t.net === name),
       narrow = added.filter((t) => t.width < rule.width - 1e-6);
     if (!narrow.length) continue;
-    const endsTouched = terminals.filter(
-      (p) => p.net === name && added.some((t) => touchesEnd(t, p)),
-    ).length;
-    const padEnds = terminals.filter(
-      (p) => p.pad && p.net === name && added.some((t) => touchesEnd(t, p)),
-    ).length;
-    const narrowLength = narrow.reduce((s, t) => s + t.length, 0),
-      total = added.reduce((s, t) => s + t.length, 0);
-    // A route consisting solely of a short terminal entry has no trunk to measure.
-    const legal =
-      narrow.every((t) => t.width >= rule.minimum - 1e-6) &&
-      narrowLength <= neck * endsTouched + 1e-6 &&
-      (total - narrowLength >= narrowLength - 1e-6 || (endsTouched > 0 && total <= neck * Math.max(1,padEnds) + 1e-6));
+    // Cumulative width bands prevent a wider removed branch buying thinner replacement.
+    const legal = narrow.every(
+      (t) =>
+        t.width >= rule.minimum - 1e-6 &&
+        narrow.filter((n) => n.width <= t.width + 1e-6).reduce((sum, n) => sum + n.length, 0) <=
+          (rule.removed_narrow ?? [])
+            .filter((n) => n.width <= t.width + 1e-6)
+            .reduce((sum, n) => sum + n.length, 0) +
+            neck *
+              terminals.filter(
+                (p) =>
+                  p.net === name &&
+                  narrow.some((n) => n.width <= t.width + 1e-6 && touchesEnd(n, p)),
+              ).length +
+            1e-6,
+    );
     if (!legal)
       bad.push({ net: name, old: rule.width, new: Math.min(...narrow.map((t) => t.width)) });
   }

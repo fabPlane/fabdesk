@@ -124,6 +124,7 @@ export function recordEditScope(
       for (const net of [pair.p, pair.n]) {
         const history = scope.repair_widths[net];
         scope.repair_widths[net] = {
+          ...history,
           width: Math.max(pair.w, history?.width ?? 0),
           minimum: history?.minimum ?? pair.w,
         };

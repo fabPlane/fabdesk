@@ -24,7 +24,6 @@ import { directLink, segSegDist } from "../src/edit/link";
 import { g } from "../src/edit/fmt";
 import { planMoves } from "../src/edit/move";
 import { legalisePoses, pySum } from "../src/edit/legalise";
-import { pruneDangling } from "../src/edit/prune";
 
 const dirs: string[] = [];
 afterAll(() => Promise.all(dirs.map((d) => rm(d, { recursive: true, force: true }))));
@@ -363,12 +362,6 @@ describe("collateral, drc input and the helpers", () => {
     expect(diffBoards(BOARD, cut).copper_changed_nets).toEqual({ SIG2: [4.12, 0] });
     const back = revertNets(BOARD, cut, ["SIG2"]);
     expect(diffBoards(BOARD, back).copper_changed_nets).toEqual({});
-  });
-  test("synchronous edits keep copper until native DRC cleanup", () => {
-    expect(pruneDangling(BOARD, new Set(["SIG2"])).pruned).toBe(0); // pad to pad
-    const stub = BOARD.replace(seg(20.5, 10, 19.5, 14, "SIG2"), seg(20.5, 10, 20.5, 12, "SIG2")); // starts on R1 pad 2, ends in the air
-    expect(pruneDangling(stub, new Set(["SIG2"])).pruned).toBe(0);
-    expect(pruneDangling(stub, new Set(["VIN"])).pruned).toBe(0); // only the named nets are pruned
   });
   test("owner-excluded DRC violations are not findings", () => {
     const d = drcInputFromRaw({

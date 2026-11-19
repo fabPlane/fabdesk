@@ -19,7 +19,7 @@ import { type EditEnv } from "./env";
 import { fillAddDefaults, impact, boardModel, type ImpactReport } from "./impact";
 import { planMoves, cutPads, type MoveLedger } from "./move";
 import { addFootprint, ensureNetDeclared, fpInfo, setFpDnp, setPadNet, setValue, swapFootprint, type SwapLog } from "./ops";
-import { pruneDangling, deletePadless } from "./prune";
+import { deletePadless } from "./prune";
 import type { EditPlan } from "./plan";
 import { splitPin } from "./plan";
 import { SheetSet, addSymbol, relabel, removePinOrphans, setSymFlags, setSymProps, stop, EditStop } from "./sch";
@@ -190,9 +190,6 @@ export async function applyEdit(
     text = r.text;
     log[`${kind}s_deleted` as "segments_deleted" | "vias_deleted" | "arcs_deleted"] = r.removed;
   }
-  const pr = pruneDangling(text, new Set(rep.copper.prune_on_nets));
-  text = pr.text;
-  log.pruned_items = pr.pruned;
   const pairs0 = identifiedPairs.map(p => [p.p,p.n]);
   const isFixed = (r: string) => env.fixed.has(r);
   // copper first, on the old geometry: pads whose net changes and every pad of a swapped footprint
@@ -235,9 +232,6 @@ export async function applyEdit(
   if (plan.net?.length) {
     // the old net's stub to the pad dangles only once the pad has its new net
     const froms = new Set(log.net_changes.map((c) => c.from));
-    const p2 = pruneDangling(text, froms);
-    text = p2.text;
-    log.net_change_pruned = p2.pruned;
     const dp = deletePadless(text, froms);
     text = dp.text;
     log.net_change_padless_deleted = dp.deleted;

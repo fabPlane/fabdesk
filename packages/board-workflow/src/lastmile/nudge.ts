@@ -10,7 +10,7 @@ import { boardFileVersion } from "../layout/text";
  * every other courtyard box on its side by `clearance`, of every drilled pad, of every blocking keepout rule area (either
  * side), and inside the outline by `edge`. Fixed parts are refused. Side is kept.
  * Copper: every track/via touching the part's old pads is removed, and any other-net copper under the new pads;
- * dangling copper of the cut nets is pruned, so only the affected connections open. A differential pair that loses any
+ * new dangling copper of the cut nets is removed only with KiCad DRC evidence at the file step. A differential pair that loses any
  * copper is removed whole (both members) and listed in `cut_nets`. Gate: native courtyard DRC must be clean.
  *
  * Board facts come from the requirements: the ground net (acceptance stack_policy), the pairs (net classes) and the
@@ -21,7 +21,7 @@ import { join } from "node:path";
 import { pyRound } from "../accept";
 import { parseBoard, readBoard, type Footprint, type Pad } from "../board";
 import { localBox, overlap, worldBox, type Box, type Pt } from "../edit/geom";
-import { pruneDangling } from "../edit/prune";
+import { cleanupBoardFile, type NativeFileDrc } from "../edit/native-cleanup";
 import { footprintSpans, setPose } from "../layout/text";
 import type { Acceptance, Requirements } from "../requirements";
 import { keepoutBlocks, kid, kids, num, parseSexpr, removeSpans, topLevelSpans, type SNode, type Span } from "../sexpr";
@@ -340,8 +340,7 @@ export function cutCopper(text: string, ripBoxes: readonly Box[], newPads: Reado
       }
     }
   }
-  const pr = pruneDangling(removeSpans(text, spans), cut);
-  return { text: pr.text, removed, pruned: pr.pruned, cut_nets: [...cut].sort() };
+  return { text: removeSpans(text, spans), removed, pruned: 0, cut_nets: [...cut].sort() };
 }
 
 /** The whole board edit of a nudge (no files, no DRC): poses, then copper. */
@@ -377,6 +376,7 @@ export interface NudgeStepOptions {
   moves: NudgeMoves;
   req: Requirements;
   courtyardDrc: CourtyardDrc;
+  nativeDrc?: NativeFileDrc;
   /** Fixed-part test; default the requirements' mechanical anchors. */
   fixed?: (ref: string) => boolean;
 }
@@ -391,13 +391,15 @@ const exists = async (p: string) => stat(p).then(() => true, () => false);
 export async function nudgeStep(o: NudgeStepOptions): Promise<NudgeRecord> {
   if (await exists(o.out)) throw new NudgeError(`${o.out} exists`);
   const ctx = nudgeContext(o.req, o.fixed);
-  const plan = planNudge(await readFile(join(o.cur, o.pcb), "utf8"), o.moves, ctx);
+  const before = await readFile(join(o.cur, o.pcb), "utf8");
+  const plan = planNudge(before, o.moves, ctx);
   await copyBoardFolder(o.cur, o.out);
   await writeFile(join(o.out, "moves.json"), JSON.stringify(o.moves, null, 1) + "\n");
   const board = join(o.out, o.pcb);
   await writeFile(board, plan.text);
+  const cleanup = await cleanupBoardFile(before, plan.text, new Set(plan.cut_nets), board, o.nativeDrc);
   const court = await nativeCourtyardCounts(o.courtyardDrc, board, join(o.out, "placement-drc.json"));
-  const rec: NudgeRecord = { moves: plan.moves, removed: plan.removed, pruned: plan.pruned, native_courtyard: court, cut_nets: plan.cut_nets };
+  const rec: NudgeRecord = { moves: plan.moves, removed: plan.removed, pruned: cleanup.removed, native_courtyard: court, cut_nets: plan.cut_nets };
   await writeFile(join(o.out, "nudge.json"), JSON.stringify(rec, null, 1) + "\n");
   if (Object.keys(court).length) throw new NudgeError(`courtyard gate failed: ${pyDictRepr(court)}`, rec);
   return rec;

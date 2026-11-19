@@ -15,7 +15,7 @@ const bd = (s: string) => `(kicad_pcb ${s})`;
 const topology =
   fp("J1", pad("X_P") + pad("X_N", 0, 0.4)) + fp("J2", pad("X_P") + pad("X_N", 0, 0.4), 20);
 const pair = bd(topology + tr("X_P", 0.2, 0, 20) + tr("X_N", 0.2, 0, 20, 0.4));
-test("width uses the whole trunk when a cut contains mostly neck or only escape; wider removed wins", () => {
+test("width uses the whole trunk when a cut contains mostly neck or only escape; length-weighted main copper sets the floor", () => {
   for (const n of [0.3, 1.2]) {
     const before = bd(tr("N", 0.2, 0, n) + tr("N", 0.5, n, 50)),
       after = bd(tr("N", 0.5, n + 1, 50));
@@ -27,7 +27,7 @@ test("width uses the whole trunk when a cut contains mostly neck or only escape;
     recordRepairWidths(bd(tr("N", 0.5, 0, 10) + tr("N", 0.2, 10, 60)), bd(tr("N", 0.2, 10, 60)), [
       "N",
     ]).N?.width,
-  ).toBe(0.5);
+  ).toBe(0.2);
   expect(
     recordRepairWidths(bd(tr("N", 0.2, 0, 10) + tr("N", 0.5, 10, 20)), bd(""), ["N"]).N?.width,
   ).toBe(0.5);
@@ -50,7 +50,7 @@ test("necks may enter elongated, custom and trapezoid pads, or a via annulus; ol
     const p = fp("U", pad("N", 0, 0, shape).replace("(size", "(options (anchor rect)) (size"));
     expect(
       widthViolations(
-        bd(""),
+        bd(p),
         bd(p + tr("N", 0.2, 0, 0.4, 0.5)),
         { N: { width: 0.5, minimum: 0.2 } },
         0.9,

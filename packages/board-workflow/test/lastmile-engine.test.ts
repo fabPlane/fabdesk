@@ -38,6 +38,7 @@ function fakeLayout(krt: string | null, spawns: string[][]): layout.LayoutHost {
       return { code: 0, wallS: 0.1 };
     },
     courtyardDrc: async () => [],
+    nativeDrc: async () => ({}),
     scoreDrc: async () => ({ violations: [], unconnected: 0, parity: 0 }),
     memAvailableGiB: async () => 20,
     diskFreeGiB: async () => 100,
@@ -173,7 +174,7 @@ describe("step engine", () => {
     expect(await readFile(join(cur, "C6.kicad_pcb"), "utf8")).toContain('(uuid "krt-new")');
   });
 
-  test("cut runs without KRT; like route_region it prunes dangling copper on the whole board even when the box is empty", async () => {
+  test("cut runs without KRT; keeps inherited dangling copper when the box is empty", async () => {
     const { dir, req } = await c6();
     const e = engine(req, null, [], []);
     const r = await e.run(L.stepsFor("cut:50,30,55,35")[0]!, input(dir, join(await tmp(), "c0")));
@@ -181,7 +182,7 @@ describe("step engine", () => {
     const removed = r.info?.["removed"] as { segment: number; via: number; pruned: number };
     expect([removed.segment, removed.via]).toEqual([0, 0]);
     // the fixture's GND stub ends in a via joined to nothing: route_region's prune_dangling drops it
-    expect(removed.pruned).toBeGreaterThan(0);
+    expect(removed.pruned).toBe(0);
   });
 
   test("without KRT a KRT step fails naming KRT; finish falls back to the host router", async () => {

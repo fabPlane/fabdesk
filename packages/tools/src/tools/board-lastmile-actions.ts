@@ -192,7 +192,7 @@ export async function runLastmile(a: LastmileArgs, ctx: ToolContext, wsPath: str
             pcb: bench.state.pcb,
             moves: st.moves,
             req,
-            courtyardDrc: host.courtyardDrc,
+            courtyardDrc: host.courtyardDrc, ...(host.nativeDrc ? { nativeDrc: host.nativeDrc } : {}),
             fixed: (ref) => fixed.has(ref),
             ...(a.side !== "both" ? { side: a.side } : {}),
             ...(a.box ? { box: a.box } : {}),

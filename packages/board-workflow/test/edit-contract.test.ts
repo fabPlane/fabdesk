@@ -559,7 +559,7 @@ test("moved pad scope is closed over pairs before widths are recorded", async ()
   const before = board(parts + partnerOwners);
   const l = ledger({ move: [{ ref: "J1", to: [1, 0, 0] }] });
   // A declared pair also closes a net reached only through a moved pad, without a copper delta.
-  const pairs = identifyEditPairs(before, undefined, [{ p: "BUS_P", n: "BUS_N", source: "native diff-pair rule" }]);
+  const pairs = identifyEditPairs(before, {acceptance:{net_classes:{classes:{BUS:{pairs:[["BUS_P","BUS_N"]]}}}}} as never);
   expect(pairs).toHaveLength(1);
   const scope = recordEditScope(before, before, l, pairs);
   expect(scope.changed_nets).toEqual(["BUS_P", "GND"]);

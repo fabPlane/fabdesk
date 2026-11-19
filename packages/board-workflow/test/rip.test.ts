@@ -156,7 +156,7 @@ describe("selections", () => {
     const r = rip(["--drc", "clearance"], d);
     expect(r.removedItems.map((i) => i.kind)).toEqual(["via"]);
     // GND has no zone here: the stub from the pad to the via now ends in the air and is pruned
-    expect(r.record.pruned).toBe(1);
+    expect(r.record.pruned).toBe(0); // native cleanup runs at the file step
   });
   test("--a7: power segments below class width outside the neck allowance", () => {
     const r = rip(["--a7"]);
@@ -190,13 +190,13 @@ describe("selections", () => {
     const W = ["--window", "15.9", "15", "24.1", "23", "--window", "19", "9", "21", "11"];
     const r = rip(W);
     expect(removedNets(r).sort()).toEqual(["DN:16,14.5,16,18", "DN:16,18,24,18", "DN:24,18,24,14.5", "SIG:10,10,20,10", "SIG:20,10,30,10"]);
-    expect(r.record.pruned).toBe(2); // the two DN stubs left hanging; SIG has nothing left; GND (in the box) is not cut
+    expect(r.record.pruned).toBe(0); // the two DN stubs left hanging; SIG has nothing left; GND (in the box) is not cut
     expect(rip([...W, "--no-prune"]).record.pruned).toBe(0);
     expect(rip([...W, "--spare-pairs"]).record.nets).toEqual(["SIG"]);
     expect(rip([...W, "--nets", "!SIG"]).record.nets).toEqual(["DN"]);
     const o = rip(["--around-opens", "0.5"], drc({ opens: [["SIG", 30, 10, 5, 5]] }));
     expect(removedNets(o)).toEqual(["SIG:20,10,30,10"]);
-    expect(o.record).toMatchObject({ pruned: 1, open_before: ["SIG"], windows: [[29.5, 9.5, 30.5, 10.5], [4.5, 4.5, 5.5, 5.5]] });
+    expect(o.record).toMatchObject({ pruned: 0, open_before: ["SIG"], windows: [[29.5, 9.5, 30.5, 10.5], [4.5, 4.5, 5.5, 5.5]] });
   });
 });
 
@@ -205,21 +205,35 @@ describe("rip.json and the step", () => {
     const s = R.ripJson({ src: "/a/é", removed: 2, by_reason: { window: 2 }, pruned: 0, nets: ["A"], windows: [[1, 2.5, 3, 4]], open_before: [] });
     expect(s).toBe('{\n "src": "/a/\\u00e9",\n "removed": 2,\n "by_reason": {\n  "window": 2\n },\n "pruned": 0,\n "nets": [\n  "A"\n ],\n "windows": [\n  [\n   1.0,\n   2.5,\n   3.0,\n   4.0\n  ]\n ],\n "open_before": []\n}\n');
   });
+  test("ripStep prunes newly dangling copper only when KiCad identifies it", async () => {
+    const cur = await mk(), out = join(await mk(), "ripped");
+    await writeFile(join(cur, "board.kicad_pcb"), BOARD);
+    await mkdir(join(cur, ".lastmile"));
+    await writeFile(join(cur, ".lastmile", "drc-run.json"), JSON.stringify(drc()));
+    await writeFile(join(cur, ".lastmile", "acceptance.json"), JSON.stringify(acceptance()));
+    const id = "sg-10-10-20-10-SIG";
+    const rec = await R.ripStep({cur, out, pcb:"board.kicad_pcb",args:["--window","29","9","31","11"], req, nativeDrc: async file => {
+      const text = await readFile(file,"utf8");
+      return {violations: !text.includes('"sg-20-10-30-10-SIG"') && text.includes(`"${id}"`) ? [{type:"track_dangling",items:[{uuid:id}]}] : []};
+    }});
+    expect(rec.pruned).toBe(1);
+    expect(await readFile(join(out,"board.kicad_pcb"),"utf8")).not.toContain(`"${id}"`);
+  });
   test("ripStep reads the scored folder and writes the copy, the board and rip.json", async () => {
     const cur = await mk();
     await writeFile(join(cur, "board.kicad_pcb"), BOARD);
     await writeFile(join(cur, "board.kicad_pro"), "{}");
-    await expect(R.ripStep({ cur, out: join(cur, "..", "never"), pcb: "board.kicad_pcb", args: ["--a7"], req })).rejects.toThrow(/drc-run\.json is missing/);
+    await expect(R.ripStep({ cur, out: join(cur, "..", "never"), pcb: "board.kicad_pcb", args: ["--a7"], req, nativeDrc: async () => ({}) })).rejects.toThrow(/drc-run\.json is missing/);
     await mkdir(join(cur, ".lastmile"));
     await writeFile(join(cur, ".lastmile", "drc-run.json"), JSON.stringify(drc({ opens: [["SIG", 30, 10, 5, 5]] })));
-    await expect(R.ripStep({ cur, out: join(cur, "..", "never"), pcb: "board.kicad_pcb", args: ["--a7"], req })).rejects.toThrow(/acceptance\.json is missing/);
+    await expect(R.ripStep({ cur, out: join(cur, "..", "never"), pcb: "board.kicad_pcb", args: ["--a7"], req, nativeDrc: async () => ({}) })).rejects.toThrow(/acceptance\.json is missing/);
     await writeFile(join(cur, ".lastmile", "acceptance.json"), JSON.stringify(acceptance()));
     const out = join(await mk(), "ripped");
-    const rec = await R.ripStep({ cur, out, pcb: "board.kicad_pcb", args: ["--a7"], req });
+    const rec = await R.ripStep({ cur, out, pcb: "board.kicad_pcb", args: ["--a7"], req, nativeDrc: async () => ({}) });
     expect(rec).toEqual({ src: cur, removed: 1, by_reason: { a7: 1 }, pruned: 0, nets: ["PWR"], windows: [], open_before: ["SIG"] });
     expect((await readdir(out)).sort()).toEqual(["board.kicad_pcb", "board.kicad_pro", "rip.json"]);
     expect(JSON.parse(await readFile(join(out, "rip.json"), "utf8"))).toEqual(rec);
     expect(await readFile(join(out, "board.kicad_pcb"), "utf8")).not.toContain('(net "PWR") (uuid "sg-');
-    await expect(R.ripStep({ cur, out, pcb: "board.kicad_pcb", args: ["--a7"], req })).rejects.toThrow(/exists/);
+    await expect(R.ripStep({ cur, out, pcb: "board.kicad_pcb", args: ["--a7"], req, nativeDrc: async () => ({}) })).rejects.toThrow(/exists/);
   });
 });

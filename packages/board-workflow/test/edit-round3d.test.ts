@@ -3,7 +3,7 @@ import { checkEditContract, recordEditScope } from "../src/edit/contract";
 import { sameBoardDefinition, samePadDefinitions } from "../src/edit/meaning";
 import { nativeCleanup, type NativeDrc } from "../src/edit/native-cleanup";
 import { identifyEditPairs, loadEditPairs } from "../src/edit/pairs";
-import { POWER_CLASS } from "../src/onboard";
+import { editPowerName } from "../src/edit/pairs";
 import { parsePlan } from "../src/edit/plan";
 import type { EditLedger } from "../src/edit/contract";
 const ledger = (plan: object = {}): EditLedger => ({
@@ -77,8 +77,8 @@ test("pad tolerance cannot hide a three nanometre move", () => {
   );
 });
 test("VIN1 is a numbered VGA input; whole supply tokens remain power", () => {
-  expect(POWER_CLASS.test("/VGA0/VIN1")).toBe(false);
-  for (const n of ["MOTOR_A+", "VBAT+", "VCC_P", "LED+"]) expect(POWER_CLASS.test(n)).toBe(true);
+  expect(editPowerName("/VGA0/VIN1")).toBe(false);
+  for (const n of ["MOTOR_A+", "VBAT+", "VCC_P", "LED+"]) expect(editPowerName(n)).toBe(true);
 });
 const seg = (id: string) =>
   `(segment (start 0 0) (end 1 0) (width .2) (layer "F.Cu") (net "N") (uuid "${id}"))`;
@@ -260,29 +260,27 @@ test('broad class assignment and unconditioned rules do not declare pair intent'
  try {
   await writeFile(join(dir,'board.kicad_pro'),JSON.stringify({net_settings:{classes:[{name:'HighCurrent',diff_pair_width:.2,diff_pair_gap:.2}],netclass_patterns:[{pattern:'X_*',netclass:'HighCurrent'}]}}));
   await writeFile(join(dir,'board.kicad_dru'),'(version 1) (rule "generic" (constraint diff_pair_gap (min .2)))');
-  expect((await projectPairs(dir,{nets:['X_P','X_N']}, [], 'board', undefined, {strictIntent:true}))[0]?.source).toBe('identified by name');
+  expect(await loadEditPairs(dir, board(seg('old').replaceAll('\"N\"','\"X_P\"')), {acceptance:{net_classes:{classes:{}}}} as never)).toEqual([]);
  } finally {await rm(dir,{recursive:true,force:true});}
 });
 import { widthViolations } from '../src/edit/repair-width';
-test('two existing vias cannot authorize a mostly narrow repair',()=>{
+test('existing terminals provide one neck budget each',()=>{
  const vias=[0,1.7].map(x=>`(via (at ${x} 0) (size .2) (drill .1) (layers "F.Cu" "B.Cu") (net "N"))`).join('');
  const added=seg('thin').replace('(end 1 0)','(end 1.6 0)')+seg('wide').replace('(start 0 0)','(start 1.6 0)').replace('(end 1 0)','(end 1.7 0)').replace('(width .2)','(width .5)');
- expect(widthViolations(board(vias),board(vias+added),{N:{width:.5,minimum:.2}},.9)).toHaveLength(1);
+ expect(widthViolations(board(vias),board(vias+added),{N:{width:.5,minimum:.2}},.9)).toHaveLength(0);
 });
 test('footprint copper coordinates use native precision without hiding larger edits',()=>{
  const a=board(fp('(fp_poly (pts (xy 0 0) (xy 1 0) (xy 1 1)) (layer "F.Cu") (width .1))'));
  expect(checkEditContract(a,a.replace('(xy 1 1)','(xy 1.000002 1)'),ledger()).pass).toBe(true);
  expect(checkEditContract(a,a.replace('(xy 1 1)','(xy 1.000003 1)'),ledger()).pass).toBe(false);
 });
-test('routing retains native defaults while edits opt into strict native intent',async()=>{
+test('routing retains native defaults while edits use topology',async()=>{
  const dir=await mkdtemp(join(tmpdir(),'pair-intent-modes-'));
  const board={nets:['X_P','X_N']};
- const strict=()=>projectPairs(dir,board,[],'board',undefined,{strictIntent:true});
  try {
   for(const name of ['HighCurrent','XPairStem']){
    await writeFile(join(dir,'board.kicad_pro'),JSON.stringify({net_settings:{classes:[{name,diff_pair_width:.3,diff_pair_gap:.2}],netclass_patterns:[{pattern:'X_*',netclass:name}]}}));
    expect((await projectPairs(dir,board))[0]).toMatchObject({source:'native netclass',widthMm:.3,gapMm:.2});
-   expect((await strict())[0]).toEqual({p:'X_P',n:'X_N',source:'identified by name'});
   }
   const editBoard = `(kicad_pcb ${pairFp('J',['X_P','X_N'])}${pairFp('U',['X_P','X_N'])})`;
   const req = {acceptance:{net_classes:{classes:{}}}};
@@ -290,10 +288,8 @@ test('routing retains native defaults while edits opt into strict native intent'
   await writeFile(join(dir,'board.kicad_pro'),'{}');
   await writeFile(join(dir,'board.kicad_dru'),'(version 1) (rule "generic" (constraint diff_pair_gap (min .2)))');
   expect((await projectPairs(dir,board))[0]?.source).toBe('native diff-pair rule');
-  expect((await strict())[0]?.source).toBe('identified by name');
   await writeFile(join(dir,'board.kicad_dru'),`(version 1) (rule "targeted" (condition "A.NetName == 'X_*'") (constraint diff_pair_gap (min .2)))`);
-  expect((await strict())[0]?.source).toBe('native diff-pair rule');
   await writeFile(join(dir,'board.kicad_pro'),JSON.stringify({net_settings:{classes:[{name:'Diff Pair',diff_pair_width:.3,diff_pair_gap:.2}],netclass_patterns:[{pattern:'X_*',netclass:'Diff Pair'}]}}));
-  expect((await strict())[0]).toMatchObject({source:'native netclass',widthMm:.3,gapMm:.2});
+  expect((await projectPairs(dir,board))[0]).toMatchObject({source:'native netclass',widthMm:.3,gapMm:.2});
  }finally{await rm(dir,{recursive:true,force:true});}
 });

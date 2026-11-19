@@ -1,10 +1,6 @@
 /** Item removal requires native DRC evidence; pure placement cannot establish dangling copper. */
 import { parseBoard } from "../board";
 import { removeSpans, topLevelSpans, type Span } from "../sexpr";
-export function pruneDangling(text: string, _only?: Set<string>): { text: string; pruned: number } {
-  return { text, pruned: 0 };
-}
-
 /** Delete every item of the given nets that has no pad left on the board (the old net of a re-netted pad). */
 export function deletePadless(
   text: string,
