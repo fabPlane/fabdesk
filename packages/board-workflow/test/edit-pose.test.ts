@@ -360,3 +360,75 @@ test('preview read-back refuses a writer that drops the destination before coppe
   try {expect(()=>planMoves(BOARD,()=>false,[{ref:'R1',to:[25,30,0]}],null,[])).toThrow(/R1:.*not written.*no copper cut/);}
   finally {spy.mockRestore();}
 });
+
+import { gatherParts, pinParts } from '../src/layout/floorplan';
+import { transferPoses } from '../src/layout/text';
+import { seatParts } from '../src/lastmile/nudge';
+
+const zoneGeometry = '(zone (polygon (pts (xy 21 10))) (filled_polygon (layer "F.Cu") (pts (xy 20 11))) (fill_segments (layer "F.Cu") (pts (xy 20 12) (xy 21 12))))';
+function withZone() {
+  const sp = footprintSpans(BOARD).get('R1')!;
+  return BOARD.slice(0, sp.end - 1) + zoneGeometry + BOARD.slice(sp.end - 1);
+}
+for (const version of [20260206, 20260616]) test(`zone fills use board coordinates in ${version}`, () => {
+  const b = `(footprint "x" (at 20 10 0) ${zoneGeometry})`;
+  const moved = setPose(b, 25, 30, 90, version);
+  expect(moved).toContain('(filled_polygon (layer "F.Cu") (pts (xy 26 30)))');
+  expect(moved).toContain('(fill_segments (layer "F.Cu") (pts (xy 27 30) (xy 27 29))))');
+  expect(moved).toContain(version < 20260616 ? '(polygon (pts (xy 25 29)))' : '(polygon (pts (xy 21 10)))');
+});
+for (const caller of ['planMoves', 'transferPoses', 'gatherParts', 'pinParts', 'nudge'] as const) test(`${caller} supplies board version for zone movement`, () => {
+  const b = withZone().replace(/\(version \d+\)/, '(version 20260206)');
+  const to: [number, number, number] = [15, 30, 0];
+  const placed = pinParts(BOARD, { R1: to });
+  const t = caller === 'planMoves' ? planMoves(b, () => false, [{ref:'R1',to}], null, []).text
+    : caller === 'transferPoses' ? transferPoses(b, placed, ['R1']).text
+    : caller === 'gatherParts' ? gatherParts(b, ['R1'], [15,30,15,30])
+    : caller === 'pinParts' ? pinParts(b, {R1:to})
+    : seatParts(b, {moves:[{ref:'R1',near:[15,30],radius:1}]}, {fixed:()=>false,pairs:[],ground:'GND'}).text;
+  expect(t).toContain('(polygon (pts (xy 16 30)))');
+  expect(t).toContain('(fill_segments (layer "F.Cu") (pts (xy 15 32) (xy 16 32))))');
+});
+test('gather preserves toolkit four decimal rounding', () => {
+  const t = gatherParts(BOARD, ['R1'], [10.12345,10.12345,10.12345,10.12345]);
+  const sp = footprintSpans(t).get('R1')!;
+  expect(pose(t.slice(sp.start,sp.end))).toEqual([10.1235,10.1235,0]);
+});
+for (const reverse of [false,true]) for (const near of [false,true]) test(`carry conflict checked in either order (${reverse}, near ${near})`, () => {
+  const moves: import('../src/edit/move').PlacementSpec[] = [near ? {ref:'C3',near:[45,30],carry:['R2']} : {ref:'R1',to:[25,30,0],carry:['R2']}, {ref:'R2',to:[10,30,0]}];
+  expect(()=>planMoves(BOARD,()=>false,reverse?moves.reverse():moves,null,[])).toThrow(/R2.*conflict/);
+});
+for (const reverse of [false,true]) test(`equal explicit and carried destinations recorded (${reverse})`, () => {
+  const moves: import('../src/edit/move').PlacementSpec[] = [{ref:'R1',to:[25,30,0],carry:['R2']},{ref:'R2',to:[25,34,0]}];
+  const r = planMoves(BOARD,()=>false,reverse?moves.reverse():moves,null,[]);
+  expect(r.led.carried).toContainEqual(expect.objectContaining({ref:'R2',with:'R1',to:[25,34,0]}));
+});
+for (const reverse of [false,true]) for (const automatic of [['R1'], ['R1','R2']]) test(`carry_auto excludes separately placed parts (${reverse}, ${automatic})`, () => {
+  const moves: import('../src/edit/move').PlacementSpec[] = [{ref:'R1',to:[25,30,0],carry_auto:automatic},{ref:'R2',to:[10,30,0]}];
+  const r = planMoves(BOARD,()=>false,reverse?moves.reverse():moves,null,[]);
+  expect(r.led.carried.some(m=>m.ref==='R2')).toBe(false);
+  expect(r.led.carry_auto?.R1).not.toContain('R2');
+});
+for (const basis of [undefined,'part approval']) test(`anchor authority priority, supplied basis ${basis}`, async()=> {
+  await withProject(async dir=>{
+    const path=join(dir,'.fabdesk/board/requirements/mechanical.json');
+    const m=JSON.parse(await readFile(path,'utf8'));
+    m.anchors.push({reference:'C3',at:['40','18'],rotation:['0'],layer:'F.Cu',basis:'old drawing'});
+    await writeFile(path,JSON.stringify(m));
+    const r=await runEdit({projectDir:dir,plan:{id:'basis',authority:'ECO approval',move:[{ref:'C3',to:[50,30,0],anchor:true,...(basis?{basis}:{})}]},runners:{accept}});
+    expect(r.candidate).toBeDefined();
+    const out=JSON.parse(await readFile(join(r.candidate!.dir,'.fabdesk/board/requirements/mechanical.json'),'utf8'));
+    expect(out.anchors.find((a:any)=>a.reference==='C3').basis).toBe(basis??'ECO approval');
+  });
+});
+test('added footprint at inserted pose clears landing copper and schedules it',async()=>{
+  await withProject(async dir=>{
+    const via='(via (at 45.9 30.58) (size 0.1) (drill 0.05) (layers "F.Cu" "B.Cu") (net "SIG2") (uuid "via-under"))';
+    await writeFile(join(dir,'board.kicad_pcb'),BOARD.replace(/\)\s*$/,via+'\n)'));
+    const r=await runEdit({projectDir:dir,mode:'apply',plan:{id:'added',add:[{ref:'C9',like:'C1',pins:{'1':'VIN','2':'GND'},near:[45,30],rotations:'keep',height_mm:1}]},runners:{accept}});
+    expect(r.applied?.landing?.near.some(m=>m.ref==='C9')).toBe(true);
+    expect(r.applied?.landing?.cut_nets).toContain('SIG2');
+    expect(r.repair?.routeAgain).toContain('SIG2');
+    expect(await readFile(r.candidate!.pcb,'utf8')).not.toContain('via-under');
+  });
+});
