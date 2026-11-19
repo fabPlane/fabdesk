@@ -324,7 +324,7 @@ export function widthViolations(
       ...ends(now).filter((p) => p.pad && existing.some((e) => e.id === p.id)),
       ...existing.filter((p) => !p.pad),
     ],
-    bad: Array<{ net: string; old: number; new: number }> = [];
+    bad: Array<{ net: string; old: number; new: number; items: string[] }> = [];
   for (const [name, rule] of Object.entries(widths)) {
     const added = fresh.filter((t) => t.net === name),
       narrow = added.filter((t) => t.width < rule.width - 1e-6);
@@ -346,7 +346,7 @@ export function widthViolations(
             1e-6,
     );
     if (!legal)
-      bad.push({ net: name, old: rule.width, new: Math.min(...narrow.map((t) => t.width)) });
+      bad.push({ net: name, old: rule.width, new: Math.min(...narrow.map((t) => t.width)), items: narrow.map(t => t.signature) });
   }
   return bad;
 }

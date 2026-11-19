@@ -1,9 +1,9 @@
+/** Edit-only pair identity and pre-edit copper measurements. No impedance claim. */
 import { partDefinitions } from "./meaning";
 import { arcPoints } from "../silk/shapes";
 import { parseSexpr, kids, kid } from "../sexpr";
 import { nameCopperNets } from "../layout/text";
 import { signalLayers } from "../layout/plan";
-/** Edit-only pair identity and pre-edit copper measurements. No impedance claim. */
 import { parseBoard, type Segment } from "../board";
 import { findPairs } from "../onboard";
 
@@ -295,22 +295,6 @@ export function pairRoutingOverlay(req: Requirements, pairs: readonly EditPair[]
   }
   return copy;
 }
-/** Read edit metadata only; an overlay is never a persisted requirement. */
-export async function editRoutingPairs(dir: string): Promise<EditPair[]> {
-  const { readFile } = await import("node:fs/promises");
-  const { join } = await import("node:path");
-  try {
-    const ledger = JSON.parse(await readFile(join(dir, "edit.json"), "utf8"));
-    return (ledger.scope?.pairs ?? []).filter(
-      (p: EditPair) =>
-        (ledger.scope?.nets ?? []).includes(p.p) || (ledger.scope?.nets ?? []).includes(p.n),
-    );
-  } catch (e) {
-    if ((e as NodeJS.ErrnoException).code === "ENOENT") return [];
-    throw e;
-  }
-}
-
 /** Include circular tracks in identity, dimensions and total length metrics. */
 function pairBoard(text: string) {
   const normalized = nameCopperNets(text).text,

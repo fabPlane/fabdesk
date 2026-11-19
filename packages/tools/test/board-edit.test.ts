@@ -297,3 +297,25 @@ test("also_change in proof preserves the newly authorized net's original width c
  const result=await run({plan:{id:plan.id,also_change:{nets:["SIG2"],reason:"new escape"}},mode:"proof",candidate,draw:{deleteIds:["sg-20.5-10-19.5-14-SIG2"],tracks:[{net:"SIG2",layer:"F.Cu",points:[[20.5,10],[19.5,14]],width:0.1}]}});
  expect((result.json.proof as any).contract.violations.some((v:any)=>v.kind==="width"&&v.subject==="SIG2")).toBe(true);
 });
+
+test("a narrow repair reaches proof with a runnable allow_narrower choice",async()=>{
+ const {run,adopted,services}=await setup(async dir=>{
+  const file=join(dir,"board.kicad_pcb");
+  const text=await readFile(file,"utf8");
+  const repair='(segment (start 49.5 30) (end 53 30) (width .1) (layer "F.Cu") (net "VIN") (uuid "narrow-repair"))';
+  await writeFile(file,text.replace(/\)\s*$/,`${ROUTED_MARKER}\n${repair}\n)`));
+ });
+ const native=services.kicad.runDrc;
+ services.kicad.runDrc=async(cli,opts)=>{
+  const report=await native(cli,opts);const raw=JSON.parse(await readFile(opts.outFile,"utf8"));
+  if(raw.unconnected_items?.some((u:{excluded?:boolean})=>!u.excluded)) {
+   raw.unconnected_items=["VIN","GND"].map(net=>({items:[{description:`Pad 1 [${net}]`,pos:{x:50,y:30}},{description:`Pad 2 [${net}]`,pos:{x:29,y:20}}]}));
+   await writeFile(opts.outFile,JSON.stringify(raw));
+  }
+  return report;
+ };
+ const result=await run({plan:{id:"narrow-repair",move:[{ref:"C3",to:[50,30,90]}]},adopt:true});
+ expect(result.json["stage"]).toBe("proof");expect(result.text).toContain("allow_narrower");
+ expect(result.text).toContain('"id":"narrow-repair"');expect(result.text).not.toContain("CANDIDATE_FOLDER");
+ expect((result.json["proof"] as {figures:{open:number}}).figures.open).toBe(0);expect(adopted).toHaveLength(0);
+});

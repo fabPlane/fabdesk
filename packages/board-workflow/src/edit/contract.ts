@@ -56,6 +56,7 @@ export interface EditViolation {
 }
 export interface EditContractResult {
   pass: boolean;
+  width_items?: Record<string, string[]>;
   violations: EditViolation[];
   pair_changes?: {
     reason: string;
@@ -445,6 +446,7 @@ function checkParsedEditContract(
   const named = plan.also_change;
   return {
     pass: !violations.length,
+    width_items: Object.fromEntries(narrower.filter(w => !plan.allow_narrower?.nets.includes(w.net)).map(w => [w.net,w.items])),
     violations,
     ...(protectedPairs.length ? {pair_metric_basis:"Edit skew sums planar segments + arcs, including stubs, excluding via barrels; A8 sums straight segments only (shown separately when different), and its pass excludes skew. Series parts / four-pad legs still use net copper sums, not a component-spanning path. Via balance counts imbalance only."} : {}),
     partner_changes: Object.keys(changes).filter(
@@ -470,7 +472,7 @@ function checkParsedEditContract(
       ? {
           narrowing: {
             reason: plan.allow_narrower.reason,
-            nets: narrower.filter((w) => plan.allow_narrower!.nets.includes(w.net)),
+            nets: narrower.filter((w) => plan.allow_narrower!.nets.includes(w.net)).map(({net,old,new:width})=>({net,old,new:width})),
           },
         }
       : {}),
@@ -554,4 +556,10 @@ export function editWideningMessage(result: EditContractResult): string {
 
 function allowanceProofCall(plan: EditPlan, field: string, value: unknown): string {
   return `board_edit ${JSON.stringify({mode:"proof",candidate:"CANDIDATE_FOLDER",plan:{id:plan.id,[field]:value}})}`;
+}
+
+/** Resolve the same actionable placeholders at every edit reporting surface. */
+export function editReply(text: string, candidate: string, planId: string, workspace?: string): string {
+  return text.replaceAll("EDIT_CANDIDATE", candidate).replaceAll("CANDIDATE_FOLDER", candidate)
+    .replaceAll("ORIGINAL_PLAN_ID", planId).replaceAll('"plan":"ORIGINAL_PLAN.json"', '"plan":' + JSON.stringify({id:planId})).replaceAll("EDIT_WORKSPACE", workspace ?? "EDIT_WORKSPACE");
 }

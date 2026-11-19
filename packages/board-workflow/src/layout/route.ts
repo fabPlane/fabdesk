@@ -1,5 +1,6 @@
 import { scopeNets } from "../edit/contract";
 import { readRoutingKeep, adaptRoutingKeep } from "../edit/routing-keep";
+import { readKeep, keepNets } from "../lastmile/keep";
 import { parseBoard } from "../board";
 /**
  * Routing a placed board with a staged plan: KiCadRoutingTools stages (`routeKrt`, port of `route_krt.py`) and the
@@ -211,7 +212,11 @@ export async function routeKrt(host: LayoutHost, o: RouteKrtOptions): Promise<Ro
   const accOfPlaced =
     (await readJsonOrNull<PlacedAcc>(join(o.placed, "acceptance.json"))) ??
     (await readJsonOrNull<PlacedAcc>(join(o.placed, ".lastmile", "acceptance.json")));
-  sel.pairsToReroute = accOfPlaced?.results?.A8_pairs?.pairs_to_reroute ?? [];
+  sel.pairsToReroute = [...(accOfPlaced?.results?.A8_pairs?.pairs_to_reroute ?? [])];
+  const keepPairs = keepNets(await readKeep(o.placed), ["pair"]);
+  for (const c of Object.values(acc.net_classes.classes))
+    for (const p of c.pairs ?? []) if (p.some(n => keepPairs.has(n))) sel.pairsToReroute.push(p);
+
   const rip = await readJsonOrNull<{ nets?: string[]; open_before?: string[] }>(
     join(o.placed, "rip.json"),
   );

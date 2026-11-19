@@ -1,4 +1,5 @@
 /** Router boundary for an edit's complete keep record. No persisted rules are rewritten. */
+import { readEditLedger } from "./ledger";
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { scopeNets, type EditLedger } from "./contract";
@@ -22,13 +23,8 @@ export interface RoutingKeep {
 export async function readRoutingKeep(dir: string, pcbName: string): Promise<RoutingKeep | null> {
   const pcb = pcbName.endsWith(".kicad_pcb") ? pcbName : `${pcbName}.kicad_pcb`;
   const stem = pcb.slice(0, -".kicad_pcb".length);
-  let ledger: EditLedger;
-  try {
-    ledger = JSON.parse(await readFile(join(dir, "edit.json"), "utf8"));
-  } catch (e) {
-    if ((e as NodeJS.ErrnoException).code === "ENOENT") return null;
-    throw e;
-  }
+  const ledger = await readEditLedger(dir);
+  if (!ledger) return null;
   // Older ledgers predate recorded pair layers. Recover only from the immutable baseline;
   // the working candidate may already have been ripped or routed on different layers.
   if (ledger.scope?.pairs?.some((p) => !p.layers?.length)) {
@@ -66,7 +62,7 @@ export async function readRoutingKeep(dir: string, pcbName: string): Promise<Rou
 }
 
 /** One capability adapter for KRT and all last-mile fill engines. Unexpressible budgets stay visible.
- * Native rip/tighten consumers call without a stage: `.pairs` is hydrated and scope-filtered,
+ * Native rip/tighten consumers use router="native" without a stage: `.pairs` is hydrated and scope-filtered,
  * and `.req` carries owner-first pair rules plus current terminal layers. No ledger is persisted.
  */
 export function adaptRoutingKeep(
@@ -102,7 +98,7 @@ export function adaptRoutingKeep(
     notices.push(
       "krt: rip victims are limited to the selected floor group; other floors and frozen pre-existing copper stay fixed.",
     );
-  if (router !== "krt")
+  if (router !== "krt" && router !== "native")
     notices.push(
       `${router}: separate trunk/floor, neck allowance, pair dimensions and frozen-net selectors are not supported by the fill interface; edit proof checks the result. Use KRT or board_edit draw to control these rules.`,
     );
@@ -246,7 +242,9 @@ export function adaptRoutingKeep(
   const overlay = pairRoutingOverlay(req, pairs, keep.padLayers);
   // Owner policies may forbid a flipped terminal's layer. Explain that conflict instead
   // of generating a route_diff stage KRT cannot enter from its current pads.
-  for (const p of pairs) {
+  // Native copper operations consume the policy but construct no router stage;
+  // routing feasibility must not become a new veto on native repair/measurement.
+  for (const p of router === "native" ? [] : pairs) {
     const c = overlay.acceptance.net_classes.classes[p.class];
     if (!c || p.w <= 0 || p.gap <= 0) continue;
     const allowed = [...(c.layers ?? []), ...(c.escape_layers ?? [])].filter((l) =>

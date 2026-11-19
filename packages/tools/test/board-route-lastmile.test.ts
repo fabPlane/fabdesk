@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { cp, mkdir, mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, relative } from "node:path";
-import { onboard, readOnboardRecord, readIndex, readAcceptanceState } from "@fabdesk/board-workflow";
+import { edit, onboard, readOnboardRecord, readIndex, readAcceptanceState } from "@fabdesk/board-workflow";
 import { createRegistry, type CoreServices } from "../src";
 import { contextFactory, mockServices, tempProject } from "./mock-services";
 
@@ -198,7 +198,7 @@ test("edit ledger survives new workspaces from a candidate and blocks last-mile 
   await writeFile(join(source,'edit.json'),JSON.stringify({plan:{id:'test'},impact:{},applied:{swaps:[],adds:[],net_changes:[],symbols:0},scope:{version:1,nets:[]}}));
   for (const [ws,from] of [['first',relative(project.dir,join(source,'board.kicad_pcb'))],['second','.fabdesk/board/lastmile/first/s0/board.kicad_pcb']]) {
     await call({action:'new',workspace:`.fabdesk/board/lastmile/${ws}`,pcb:from});
-    expect(JSON.parse(await readFile(join(project.dir,`.fabdesk/board/lastmile/${ws}/s0/edit.json`),'utf8')).scope.nets).toEqual([]);
+    expect((await edit.readEditLedger(join(project.dir,`.fabdesk/board/lastmile/${ws}/s0`)))!.scope!.nets).toEqual([]);
     expect((await call({action:'try',workspace:`.fabdesk/board/lastmile/${ws}`,actions:['tighten']})).text).toContain('ACCEPT');
     await expect(call({action:'accept',workspace:`.fabdesk/board/lastmile/${ws}`})).rejects.toThrow('FAIL edit contract');
     const state=JSON.parse(await readFile(join(project.dir,`.fabdesk/board/lastmile/${ws}/state.json`),'utf8'));
@@ -247,4 +247,16 @@ test("endpoints are edit-only and try text caps each candidate's open lines",asy
  expect(endpoints).toBeDefined();
  expect(tried.text.match(/Open USB_DP:/g)?.length).toBeLessThanOrEqual(endpoints.length*12);
  expect(tried.text).toContain("more open connections");
+});
+
+for (const ignored of [false,true]) test(`native keep evidence uses an extra pass only for ignored dangling rules: ${ignored}`,async()=>{
+ const {project,call,services}=await setup();await call({action:"new",workspace:".fabdesk/board/lastmile/plain"});
+ const src=join(project.dir,".fabdesk/board/edits/evidence");await mkdir(join(src,"before"),{recursive:true});
+ await writeFile(join(src,"board.kicad_pcb"),BOARD);await writeFile(join(src,"before/board.kicad_pcb"),BOARD);
+ await writeFile(join(src,"before-native-drc.json"),JSON.stringify({violations:[],unconnected_items:[]}));
+ await writeFile(join(src,"edit.json"),JSON.stringify({plan:{id:"evidence"},impact:{},applied:{swaps:[],adds:[],net_changes:[]},scope:{version:1,nets:[]}}));
+ const pro=JSON.parse(PRO);pro.board.design_settings.rule_severities={track_dangling:ignored?"ignore":"warning"};await writeFile(join(src,"board.kicad_pro"),JSON.stringify(pro));
+ const requests:Array<{severity?:string;includeDangling?:boolean}>=[];const run=services.kicad.runDrc;services.kicad.runDrc=async(c,o)=>{requests.push(o);return run(c,o);};
+ await call({action:"new",workspace:".fabdesk/board/lastmile/evidence",pcb:relative(project.dir,join(src,"board.kicad_pcb"))});
+ expect(requests).toHaveLength(ignored?2:1);expect(requests.every(r=>r.severity==="project")).toBe(true);
 });

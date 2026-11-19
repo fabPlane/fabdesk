@@ -5,9 +5,11 @@
  * that passes the gate and leaves the board unchanged otherwise. Routers and other engines are not here: a Step is run
  * by the StepEngine the host supplies; scoring (A1-A9 plus native DRC) by the Scorer.
  */
+import { editLedgerFile, EDIT_LEDGER_REFERENCE } from "../edit/ledger";
+import { editContractMessage, editReply } from "../edit/contract";
 import { cp, mkdir, readFile, readdir, rm, stat, writeFile, copyFile } from "node:fs/promises";
 import { createHash, randomUUID } from "node:crypto";
-import { basename, dirname, join, relative, resolve } from "node:path";
+import { basename, dirname, join, relative, resolve, sep } from "node:path";
 import { isInside } from "../files";
 import { runsKrtPlan, stepsFor, type Step } from "./actions";
 import { compareKeys, figureLine, gate, keyOf, type Figures, type GateSlack, type OpenItem } from "./gate";
@@ -40,6 +42,11 @@ function scorerKey(scorer: Scorer): string {
 async function scoreContextKey(dir: string, scorer: Scorer): Promise<string> {
   const names = (await readdir(dir)).filter(name => /\.kicad_(pro|dru)$/.test(name)).sort();
   const rules = await Promise.all(names.map(async name => [name, await sha(join(dir,name))]));
+  const ledgerFile = await editLedgerFile(dir);
+  rules.push(["edit.json", ledgerFile ? await readFile(ledgerFile,"utf8") : ""]);
+  for (const name of ["before-native-drc.json"]) rules.push([name, await readFile(join(dir,name), "utf8").catch(() => "")]);
+  const baselineDir = join(dir,"before");
+  for (const name of (await readdir(baselineDir, {recursive:true}).catch(() => [])).filter(n=>n.endsWith(".kicad_pcb"))) rules.push([`before/${name}`, await sha(join(baselineDir,name))]);
   return createHash("sha256").update(JSON.stringify([scorerKey(scorer),rules])).digest("hex");
 }
 
@@ -139,10 +146,15 @@ export async function copyBoardFolder(src: string, dst: string): Promise<void> {
   // entry by entry: a workspace may live inside the project it was started from (`.fabdesk` is skipped)
   await mkdir(dst, { recursive: true });
   for (const e of await readdir(src, { withFileTypes: true }))
-    if (!COPY_SKIP.test(e.name)) await cp(join(src, e.name), join(dst, e.name), { recursive: true, filter: (p) => !COPY_SKIP.test(basename(p)) });
+    if (e.name !== "edit.json" && e.name !== EDIT_LEDGER_REFERENCE && !COPY_SKIP.test(e.name)) await cp(join(src, e.name), join(dst, e.name), { recursive: true, filter: (p) => !COPY_SKIP.test(basename(p)) });
+  const receipt = await editLedgerFile(src);
+  // Never copy a receipt or reference verbatim: the relative path is rebased at every hop.
+  await rm(join(dst,"edit.json"), {force:true});
+  await rm(join(dst,EDIT_LEDGER_REFERENCE), {force:true});
+  if (receipt) await writeJson(join(dst,EDIT_LEDGER_REFERENCE), {ledger:relative(dst,receipt).split("\\").join("/")});
   // Edit requirements are adoptable design inputs; carry them without copying the project's history/workspaces.
   const requirements = join(src, ".fabdesk", "board", "requirements");
-  if (await stat(join(src, "edit.json")).catch(() => null) && await stat(requirements).catch(() => null))
+  if (receipt && await stat(requirements).catch(() => null))
     await cp(requirements, join(dst, ".fabdesk", "board", "requirements"), { recursive: true });
 }
 
@@ -266,7 +278,11 @@ export class Bench {
     ws = resolve(ws);
     const text = await readFile(join(ws, "state.json"), "utf8").catch(() => null);
     if (!text) throw new Error(`${ws}: no workspace (board_route {action: "new"})`);
-    return new Bench(ws, JSON.parse(text) as BenchState, deps);
+    const bench = new Bench(ws, JSON.parse(text) as BenchState, deps);
+    if (await editLedgerFile(bench.dir)) {
+      bench.st.history[bench.st.pointer]!.figures = (await bench.scoreDir(bench.dir)).figures;
+    }
+    return bench;
   }
 
   get state(): BenchState {
@@ -308,7 +324,7 @@ export class Bench {
       }
     }
     const sc = await this.deps.scorer.score(dir, this.st.pcb, { parity, ...(this.deps.signal ? { signal: this.deps.signal } : {}) });
-    if (!parity) await writeJson(f, { ...sc, board_sha256: boardSha, scorer_key: await scoreContextKey(dir,this.deps.scorer) });
+    if (!parity) await writeJson(f, { ...sc, board_sha256: await sha(join(dir,this.st.pcb)), scorer_key: await scoreContextKey(dir,this.deps.scorer) });
     return sc;
   }
 
@@ -507,6 +523,8 @@ export class Bench {
       this.say(`now   step ${this.st.pointer}: ${figureLine(best.figures!)}   (${Math.round((Date.now() - t0) / 1000)}s)`, lines);
     } else this.say(`now   unchanged (step ${this.st.pointer})   (${Math.round((Date.now() - t0) / 1000)}s)`, lines);
     await this.save();
+    if (this.figures.keep?.violations.length) this.say(editReply(editContractMessage(this.figures.keep, this.ws), this.dir, this.figures.keepContext?.planId ?? "", this.ws), lines);
+    for (const r of recs) if (r.dir && r.figures?.keep?.violations.length && r.dir !== this.dir) this.say(editReply(editContractMessage(r.figures.keep, this.ws), r.dir, r.figures.keepContext?.planId ?? "", this.ws), lines);
     return { lines, from: f0, candidates: recs, accepted: best && !o.noAccept ? best.name : null, pointer: this.st.pointer, figures: this.figures };
   }
 
@@ -593,6 +611,7 @@ export class Bench {
     this.st.pointer++;
     await this.save();
     this.say(`now   step ${this.st.pointer}: ${figureLine(f1)}`, lines);
+    if (f1.keep?.violations.length) this.say(editReply(editContractMessage(f1.keep, this.ws), this.dir, f1.keepContext?.planId ?? "", this.ws), lines);
     return { ok: true, lines };
   }
 
@@ -654,6 +673,7 @@ export class Bench {
     const st = this.st;
     return [
       `${basename(this.ws)}  step ${st.pointer} of ${st.history.length - 1}  tries ${st.tries}  board ${this.dir}`,
+      ...(this.figures.keep?.violations.length ? [editReply(editContractMessage(this.figures.keep, this.ws), this.dir, this.figures.keepContext?.planId ?? "", this.ws)] : []),
       ...st.history.map((h, i) => `  ${i === st.pointer ? ">" : " "} ${String(i).padStart(2)} ${h.action.padEnd(26)} ${h.wall_s.toFixed(0).padStart(5)}s  ${figureLine(h.figures)}`),
     ];
   }
