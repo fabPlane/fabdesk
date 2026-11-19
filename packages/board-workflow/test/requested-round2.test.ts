@@ -1,3 +1,4 @@
+import { fabPcbFixture } from "./vendor-fixtures";
 import { test, expect } from "bun:test";
 import { checkEditContract, recordEditScope } from "../src/edit/contract";
 import { preEditOpenNets } from "../src/edit/open-baseline";
@@ -130,7 +131,7 @@ test("public pic_programmer connected paths retain width when another connection
   const { nameCopperNets } = await import("../src/layout/text");
   const { parseBoard } = await import("../src/board");
   const a = nameCopperNets(
-    await readFile("vendor/fab_pcb/e2e/fixtures/pic_programmer/pic_programmer.kicad_pcb", "utf8"),
+    await readFile(fabPcbFixture("pic_programmer", "pic_programmer.kicad_pcb"), "utf8"),
   ).text;
   const model = parseBoard(a);
   const net = model.pads

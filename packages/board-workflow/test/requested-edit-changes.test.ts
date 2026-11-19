@@ -1,3 +1,4 @@
+import { fabPcbFixture } from "./vendor-fixtures";
 import { expect, test } from "bun:test";
 import { checkEditContract } from "../src/edit/contract";
 import { boardDigest } from "../src/edit/native-cleanup";
@@ -63,13 +64,13 @@ test("declared thickness and fabrication settings survive the item-only IPC boun
 test("public KiCad pic_programmer: open-net widths use requirements, frozen copper and setup sections remain protected",async()=>{
  const dir=await mkdtemp(join(tmpdir(),"requested-public-"));
  try {
-  const publicBoard=readFileSync("vendor/fab_pcb/e2e/fixtures/pic_programmer/pic_programmer.kicad_pcb","utf8");
-  const named=nameCopperNets(readFileSync("vendor/fab_pcb/e2e/fixtures/boards/stickhub/StickHub.kicad_pcb","utf8")).text;
+  const publicBoard=readFileSync(fabPcbFixture("pic_programmer", "pic_programmer.kicad_pcb"),"utf8");
+  const named=nameCopperNets(readFileSync(fabPcbFixture("stickhub", "StickHub.kicad_pcb"),"utf8")).text;
   const land=parseBoard(named).pads.find(p=>p.layers.includes("F.Cu")&&!p.layers.includes("*.Cu"))!;
   expect(land).toBeDefined();
   const withVia=named.replace(/\)\s*$/,`(via (at ${land.x} ${land.y}) (size .6) (drill .3) (layers "F.Cu" "B.Cu") (net "${land.net}") (uuid "public-new-via")))`);
   expect(manufacturingChanges(named,withVia).some(f=>f.subject==="via_in_pad" && f.detail.includes("public-new-via"))).toBe(true);
-  const publicPro=readFileSync("vendor/fab_pcb/e2e/fixtures/pic_programmer/pic_programmer.kicad_pro","utf8");
+  const publicPro=readFileSync(fabPcbFixture("pic_programmer", "pic_programmer.kicad_pro"),"utf8");
   await writeFile(join(dir,"board.kicad_pcb"),publicBoard);await writeFile(join(dir,"board.kicad_pro"),publicPro);
   await onboard(dir,{name:"public"}); const req=(await readRequirements(dir))!;
   req.acceptance.net_classes.classes.PWR_TEST={track_width:.3,nets:["USB_DP"]};
