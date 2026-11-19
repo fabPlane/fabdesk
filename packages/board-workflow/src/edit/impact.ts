@@ -154,7 +154,7 @@ export function impact(plan: EditPlan, env: EditEnv): ImpactReport {
     const hits = [...names].filter((n) => t.includes(`"${n}"`)).sort();
     if (hits.length) rep.requirements[f] = hits;
   }
-  const pairsHit = pairsOf(env.req).filter((p) => p.some((n) => deadOrSingle.has(n)));
+  const pairsHit = pairsOf(env.req, env.pairs).filter((p) => p.some((n) => deadOrSingle.has(n)));
   if (pairsHit.length) rep.requirements["acceptance.json pairs to drop"] = pairsHit;
   // interconnect contracts: entries naming a removed part's identity
   const ident = new Set<string>();
@@ -252,11 +252,11 @@ export function impact(plan: EditPlan, env: EditEnv): ImpactReport {
   // moves / relocations: poses are the plan's; everything else is computed
   let moveStop: string | null = null;
   if (plan.move?.length) {
-    const pairs = pairsOf(env.req);
+    const pairs = pairsOf(env.req, env.pairs);
     try {
       let mtext = text;
       for (const sw of plan.swap ?? []) if (sw.side && sw.footprint) mtext = swapFootprint(mtext, env.projectDir, sw.ref, sw.footprint, sw.side).text;
-      const { led } = planMoves(mtext, (r) => env.fixed.has(r), plan.move, plan.displace, pairs);
+      const { led } = planMoves(mtext, (r) => env.fixed.has(r), plan.move, plan.displace, pairs, true);
       rep.moves = led;
       for (const m of led.moved) if (m.fixed && !m.anchor) rep.review.push(`${m.ref} is a fixed part: say anchor true (its new pose becomes the anchor) or why not`);
       rep.review.push(...led.review);

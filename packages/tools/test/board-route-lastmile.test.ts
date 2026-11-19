@@ -1,9 +1,14 @@
-import { describe, expect, test } from "bun:test";
+import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { cp, mkdir, mkdtemp, readFile, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, relative } from "node:path";
 import { createRegistry, type CoreServices } from "../src";
 import { contextFactory, mockServices, tempProject } from "./mock-services";
+
+// These service-mock tests exercise the missing-engine path independently of host settings.
+let savedKrt: string | undefined;
+beforeEach(() => { savedKrt = process.env.FABDESK_KRT_DIR; delete process.env.FABDESK_KRT_DIR; });
+afterEach(() => { if (savedKrt !== undefined) process.env.FABDESK_KRT_DIR = savedKrt; else delete process.env.FABDESK_KRT_DIR; });
 
 const BOARD = `(kicad_pcb (version 20250114)
 	(layers (0 "F.Cu" signal) (2 "B.Cu" signal) (25 "Edge.Cuts" user))
@@ -40,7 +45,7 @@ async function setup(stem = "board") {
     const ctx = await contextFactory(services, project)({ def, projectRef: undefined, signal: new AbortController().signal, progress: () => {} } as never);
     return def.handler({ why: true, side: "both", router: "fab_router", noAccept: false, slackA8: 0, maxRounds: 6, adopt: true, refresh: false, full: false, seeds: "0-7", all: false, until: "route", ...args } as never, ctx);
   };
-  return { project, call, seen };
+  return { project, call, seen, services };
 }
 
 describe("board_route last-mile actions", () => {
@@ -84,6 +89,9 @@ describe("board_route last-mile actions", () => {
     expect((t.json as { accepted: string | null }).accepted).toBeNull();
     const v = await call({ action: "view", box: [0, 0, 40, 30] });
     expect(String(v.text)).toMatch(/\.(svg|png)$/);
+    // no box: the whole board, not "view needs box"
+    const whole = await call({ action: "view" });
+    expect(String(whole.text)).toMatch(/-board-[a-z]+\.(svg|png)$/);
     await expect(call({ action: "try", actions: ["bogus"] })).rejects.toThrow(/unknown action 'bogus'/);
     const i = await call({ action: "info", items: ["J1", "^USB_DP$"] });
     expect(i.text).toContain("J1  x  at 5.00,5.00");
@@ -158,4 +166,48 @@ for (const file of ["board.kicad_pro", "board.kicad_dru"]) test(`revalidation re
  const {project,call}=await setup(); await call({action:"new"}); await call({action:"try",actions:["tighten"]});
  await writeFile(join(project.dir,file),file.endsWith(".kicad_pro") ? PRO.replace('0.1','0.9') : '(version 1) (rule "new" (constraint track_width (min 0.9)))');
  await expect(call({action:"revalidate"})).rejects.toThrow("native design input changed");
+});
+
+test("edit ledger survives new workspaces from a candidate and blocks last-mile accept", async () => {
+  const {project,call,seen}=await setup();
+  await call({action:'new',workspace:'.fabdesk/board/lastmile/initial'});
+  const source=join(project.dir,'.fabdesk/board/edits/test');
+  await mkdir(join(source,'before'),{recursive:true});
+  await writeFile(join(source,'origin.json'),JSON.stringify({project:project.dir,files:{},marker:'preserve edit origin'}));
+  await writeFile(join(source,'board.kicad_pcb'),BOARD);
+  await writeFile(join(source,'before/board.kicad_pcb'),BOARD);
+  await writeFile(join(source,'edit.json'),JSON.stringify({plan:{id:'test'},impact:{},applied:{swaps:[],adds:[],net_changes:[],symbols:0},scope:{version:1,nets:[]}}));
+  for (const [ws,from] of [['first',relative(project.dir,join(source,'board.kicad_pcb'))],['second','.fabdesk/board/lastmile/first/s0/board.kicad_pcb']]) {
+    await call({action:'new',workspace:`.fabdesk/board/lastmile/${ws}`,pcb:from});
+    expect(JSON.parse(await readFile(join(project.dir,`.fabdesk/board/lastmile/${ws}/s0/edit.json`),'utf8')).scope.nets).toEqual([]);
+    expect((await call({action:'try',workspace:`.fabdesk/board/lastmile/${ws}`,actions:['tighten']})).text).toContain('ACCEPT');
+    await expect(call({action:'accept',workspace:`.fabdesk/board/lastmile/${ws}`})).rejects.toThrow('FAIL edit contract');
+    const state=JSON.parse(await readFile(join(project.dir,`.fabdesk/board/lastmile/${ws}/state.json`),'utf8'));
+    expect(await readFile(join(state.history.at(-1).dir,'origin.json'),'utf8')).toContain('preserve edit origin');
+  }
+  expect(seen).toHaveLength(0);
+  expect(await readFile(join(project.dir,'board.kicad_pcb'),'utf8')).toBe(BOARD);
+});
+
+test("an in-scope edit workspace can be accepted without a board_edit proof", async () => {
+  const {project,call,seen,services}=await setup();
+  await call({action:'new',workspace:'.fabdesk/board/lastmile/initial'});
+  const source=join(project.dir,'.fabdesk/board/edits/scoped');
+  await mkdir(join(source,'before'),{recursive:true});
+  await writeFile(join(source,'board.kicad_pcb'),BOARD);
+  await writeFile(join(source,'before/board.kicad_pcb'),BOARD);
+  await writeFile(join(source,'edit.json'),JSON.stringify({plan:{id:'scoped',allow_pair_change:{pairs:[['USB_DP','USB_DN']],reason:'Accept the measured length difference from this local tightening'}},impact:{},applied:{swaps:[],adds:[],net_changes:[],symbols:0},scope:{version:1,nets:['USB_DP','USB_DN'],repair_widths:{USB_DP:{width:.15,minimum:.15},USB_DN:{width:.15,minimum:.15}}}}));
+  const nativeBoards:string[]=[];
+  const runDrc=services.kicad.runDrc;
+  services.kicad.runDrc=async(cli,opts)=>{nativeBoards.push(opts.board);return runDrc(cli,opts);};
+  const adopt=services.boardAdopt!.adopt;
+  services.boardAdopt!.adopt=async i=>{const result=await adopt(i);await cp(i.candidate,i.target);return result;};
+  await call({action:'new',workspace:'.fabdesk/board/lastmile/scoped',pcb:relative(project.dir,join(source,'board.kicad_pcb'))});
+  expect((await call({action:'try',workspace:'.fabdesk/board/lastmile/scoped',actions:['tighten']})).text).toContain('ACCEPT');
+  nativeBoards.length=0;
+  expect((await call({action:'accept',workspace:'.fabdesk/board/lastmile/scoped'})).text).toContain('Adopted');
+  expect(seen).toHaveLength(1);
+  expect(nativeBoards).toContain(seen[0]!.candidate);
+  expect(await readFile(join(project.dir,'board.kicad_pcb'),'utf8')).toBe(await readFile(seen[0]!.candidate,'utf8'));
+  expect(await readFile(join(project.dir,'board.kicad_pcb'),'utf8')).not.toBe(BOARD);
 });

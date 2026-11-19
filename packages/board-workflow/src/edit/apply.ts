@@ -1,3 +1,8 @@
+import { EDIT_NECKDOWN_LENGTH_MM } from "../lastmile/plans";
+import { loadEditPairs } from "./pairs";
+import { ambiguousEffectReferences } from "./meaning";
+import { copperChanges, netResolver } from "./copper-items";
+import { recordEditScope } from "./contract";
 /**
  * Apply: an isolated copy of the project with the change made on the board AND the schematic sheets, the requirements
  * copied and edited with a ledger. The unedited project is scored first so a failure after the edit can be attributed.
@@ -10,7 +15,7 @@ import type { AcceptanceResults, CheckKey } from "../accept";
 import { BOARD_DIR, exists } from "../files";
 import type { Acceptance, CircuitRequirement, HeightsRequirement, MechanicalRequirement } from "../requirements";
 import { REQUIREMENT_FILES } from "../requirements";
-import { pairsOf, type EditEnv } from "./env";
+import { type EditEnv } from "./env";
 import { fillAddDefaults, impact, boardModel, type ImpactReport } from "./impact";
 import { planMoves, cutPads, type MoveLedger } from "./move";
 import { addFootprint, ensureNetDeclared, fpInfo, setFpDnp, setPadNet, setValue, swapFootprint, type SwapLog } from "./ops";
@@ -97,6 +102,24 @@ export async function applyEdit(
   out: string,
   opts: { score: ScoreFn; beforeScored?: (dir: string) => Promise<{ scored: Scored; cached?: string }> },
 ): Promise<{ rep: ImpactReport; log: ApplyLog; pcbText: string }> {
+  const identifiedPairs = env.pairs ?? await loadEditPairs(env.projectDir, env.pcbText, env.req, env.stem);
+  env = { ...env, pairs: identifiedPairs };
+  const known = new Set<string>(Object.keys(copperChanges("(kicad_pcb)", env.pcbText)));
+  const root = parseSexpr(env.pcbText),
+    resolveNet = netResolver(root);
+  const collect = (node: import("../sexpr").SNode) => {
+    if (node[0] === "net" && node.length > 2) known.add(String(node[2]));
+    if (node.some((v) => Array.isArray(v) && v[0] === "net")) known.add(resolveNet(node));
+    for (const v of node) if (Array.isArray(v)) collect(v);
+  };
+  collect(root);
+  for (const a of plan.add ?? []) for (const n of Object.values(a.pins)) known.add(n);
+  for (const n of plan.net ?? []) known.add(n.to);
+  const unknown = (plan.also_change?.nets ?? []).filter((n) => !known.has(n));
+  if (unknown.length && !plan.stack?.copper_source)
+    throw new EditStop(`FAIL plan.also_change.nets: unknown nets ${unknown.join(", ")}`);
+  const ambiguous=ambiguousEffectReferences(env.pcbText,{plan,applied:{swaps:[],adds:[],net_changes:[],symbols:0}});
+  if(ambiguous.length)throw new EditStop(`FAIL ambiguous footprint references: ${ambiguous.slice(0,12).join(", ")}; assign unique references before applying this plan`);
   fillAddDefaults(plan, env.pcbText);
   const rep = impact(plan, env);
   if (!rep.verdict.startsWith("PASS")) throw new EditStop(rep.verdict);
@@ -133,6 +156,27 @@ export async function applyEdit(
   let stackLog: ReturnType<typeof applyStackBoard>["log"] | null = null;
   if (plan.stack) {
     const r = applyStackBoard(text, plan, env);
+    if (plan.stack.copper_source) {
+      const missing = unknown.filter(n => !r.source_nets.includes(n));
+      if (missing.length) throw new EditStop(`FAIL plan.also_change.nets: unknown nets ${missing.join(", ")}`);
+      const unnamed = r.source_nets.filter(
+        (n) => !plan.also_change?.nets.includes(n),
+      );
+      if (unnamed.length) {
+        const suggestion = {
+          nets: [...new Set([...(plan.also_change?.nets ?? []), ...unnamed])].sort(),
+          reason: "explain why these nets must change",
+        };
+        const message = `FAIL stack.copper_source: changes require plan.also_change.nets: ${JSON.stringify(unnamed.slice(0, 12))}${unnamed.length > 12 ? ` and ${unnamed.length - 12} more (full key in structured result and proof.json)` : ""}; supply an engineering reason and re-apply before repair. Repair may change different copper.`;
+        jsonOut(join(out, "proof.json"), {
+          pass: false,
+          stage: "apply",
+          verdict: message,
+          suggested_also_change: suggestion,
+        });
+        throw new EditStop(message, suggestion);
+      }
+    }
     text = r.text;
     stackLog = r.log;
   }
@@ -149,7 +193,7 @@ export async function applyEdit(
   const pr = pruneDangling(text, new Set(rep.copper.prune_on_nets));
   text = pr.text;
   log.pruned_items = pr.pruned;
-  const pairs0 = pairsOf(env.req);
+  const pairs0 = identifiedPairs.map(p => [p.p,p.n]);
   const isFixed = (r: string) => env.fixed.has(r);
   // copper first, on the old geometry: pads whose net changes and every pad of a swapped footprint
   const fps0 = boardModel(text, env.pcbName).board.footprints;
@@ -157,7 +201,7 @@ export async function applyEdit(
   const copperPreserving = new Set((plan.swap ?? []).filter(sw => sw.footprint && swapFootprint(text, out, sw.ref, sw.footprint, sw.side).log.copper_preserved).map(sw => sw.ref));
   for (const sw of plan.swap ?? []) if (sw.footprint && !copperPreserving.has(sw.ref)) for (const p of Object.keys(fps0.get(sw.ref)!.pins)) targets.push([sw.ref, p]);
   if (targets.length) {
-    const r = cutPads(text, targets, pairs0);
+    const r = cutPads(text, targets, pairs0, true);
     text = r.text;
     log.pad_cut = r.log;
   }
@@ -237,7 +281,7 @@ export async function applyEdit(
     log.adds.push({ ref: ad.ref, footprint_file: af.src, schematic: schName, near: tgt });
   }
   if (landing.length) {
-    const r = planMoves(text, isFixed, landing, plan.displace ?? { radius: 6 }, pairs0);
+    const r = planMoves(text, isFixed, landing, plan.displace ?? { radius: 6 }, pairs0, true);
     text = r.text;
     log.landing = r.led;
   }
@@ -266,7 +310,7 @@ export async function applyEdit(
         for (const to of tries) {
           let pm: ReturnType<typeof planMoves>;
           try {
-            pm = planMoves(text, isFixed, [{ ref: ad.ref, to }], null, pairs0);
+            pm = planMoves(text, isFixed, [{ ref: ad.ref, to }], null, pairs0, true);
           } catch (e) {
             if (!(e instanceof EditStop)) throw e;
             if (!best) for (const m of e.message.matchAll(/(?:^|[:;,] )([A-Z]{1,4}\d+[A-Z]?) \(/g)) if (m[1] !== ad.ref) nearerBlocked.add(m[1]!);
@@ -291,7 +335,7 @@ export async function applyEdit(
     }
   }
   if (plan.move?.length) {
-    const r = planMoves(text, isFixed, plan.move, plan.displace, pairs0);
+    const r = planMoves(text, isFixed, plan.move, plan.displace, pairs0, true);
     text = r.text;
     log.moves = r.led;
   }
@@ -338,7 +382,8 @@ export async function applyEdit(
   c.components = c.components.filter((x) => !gone.has(x["reference"] as string));
   const comp = new Map<string, Record<string, unknown>>(c.components.map((x) => [x["reference"] as string, x as Record<string, unknown>]));
   for (const sw of plan.swap ?? []) {
-    if (sw.value !== undefined) comp.get(sw.ref)!["value"] = sw.value;
+    const value = sw.fields?.["Value"] ?? sw.value;
+    if (value !== undefined) comp.get(sw.ref)!["value"] = value;
     if (sw.footprint) comp.get(sw.ref)!["footprint"] = sw.footprint;
   }
   // the hole's new Value (fabdesk's circuit.json lists board-only parts too; the toolkit's does not)
@@ -408,6 +453,8 @@ export async function applyEdit(
   }
   if (plan.stack) {
     const r = stackAcceptance(acc as unknown as Record<string, unknown>, plan.stack);
+    const appliedChanges = copperChanges(env.pcbText,text);
+    if(stackLog?.source_nets)stackLog.source_nets=stackLog.source_nets.filter(net=>appliedChanges[net]);
     log.stack = { classes_updated: r.updated, classes_split: r.split, removed_paths: r.removed_paths, ...stackLog! };
     extra.push(join(BOARD_DIR, "requirements", REQUIREMENT_FILES.acceptance));
   }
@@ -427,6 +474,6 @@ export async function applyEdit(
       copper_source: log.stack.copper_source, changed_copper: log.stack.changed_copper, removed_vias: log.stack.removed_vias,
     });
   if (extra.length) log.extra_files = extra;
-  jsonOut(join(out, "edit.json"), { plan, impact: rep, applied: log });
+  jsonOut(join(out, "edit.json"), { plan, impact: rep, applied: log, scope: { ...recordEditScope(env.pcbText, text, { plan, impact: rep, applied: log }, identifiedPairs), neck_allowance_mm: EDIT_NECKDOWN_LENGTH_MM } });
   return { rep, log, pcbText: text };
 }

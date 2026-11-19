@@ -1,8 +1,10 @@
 /** Planned vs collateral change: proves the edit changed what the plan said and nothing else (parts, poses, pin nets, copper). */
-import { removeSpans, topLevelSpans, type Span } from "../sexpr";
+import { parseSexpr, removeSpans, topLevelSpans, type Span } from "../sexpr";
+import { copperChanges, netResolver } from "./copper-items";
 import type { Segment } from "../board";
 import { boardModel } from "./impact";
 import { round } from "./fmt";
+import { scopeNets, type EditLedger } from "./contract";
 import type { ApplyLog } from "./apply";
 import type { ImpactReport } from "./impact";
 
@@ -28,7 +30,7 @@ export function diffBoards(beforeText: string, afterText: string): BoardDiff {
   const out: BoardDiff = {
     removed: [...fb.keys()].filter((r) => !fa.has(r)).sort(),
     added: [...fa.keys()].filter((r) => !fb.has(r)).sort(),
-    moved: [], pin_net_changed: [], copper_changed_nets: {}, vias: [b.vias.length, a.vias.length],
+    moved: [], pin_net_changed: [], copper_changed_nets: Object.create(null), vias: [b.vias.length, a.vias.length],
   };
   for (const r of [...fb.keys()].filter((x) => fa.has(x)).sort()) {
     const x = fb.get(r)!, y = fa.get(r)!;
@@ -42,7 +44,7 @@ export function diffBoards(beforeText: string, afterText: string): BoardDiff {
   const cb = new Map<string, number>(), ca = new Map<string, number>();
   for (const s of b.segments) cb.set(s.net, (cb.get(s.net) ?? 0) + length(s));
   for (const s of a.segments) ca.set(s.net, (ca.get(s.net) ?? 0) + length(s));
-  for (const n of new Set([...cb.keys(), ...ca.keys()])) if (Math.abs((cb.get(n) ?? 0) - (ca.get(n) ?? 0)) > 1e-3) out.copper_changed_nets[n] = [round(cb.get(n) ?? 0, 2), round(ca.get(n) ?? 0, 2)];
+  for (const n of Object.keys(copperChanges(beforeText, afterText))) out.copper_changed_nets[n] = [round(cb.get(n) ?? 0, 2), round(ca.get(n) ?? 0, 2)];
   return out;
 }
 
@@ -56,7 +58,7 @@ export interface Churn {
 }
 
 /** Split a diff into planned and collateral change, from an apply ledger (`edit.json`). */
-export function churn(d: BoardDiff, ledger: { applied: ApplyLog; impact: ImpactReport }): Churn {
+export function churn(d: BoardDiff, ledger: { applied: ApplyLog; impact: ImpactReport } & Partial<Pick<EditLedger, "scope" | "plan">>): Churn {
   const ap = ledger.applied;
   const mv = ap.moves;
   const imp = ledger.impact;
@@ -72,6 +74,7 @@ export function churn(d: BoardDiff, ledger: { applied: ApplyLog; impact: ImpactR
   for (const a of imp.adds ?? []) for (const n of Object.values(a["pins"] as Record<string, string>)) nets.add(n);
   for (const [n, v] of Object.entries(imp.nets)) if (v.status.startsWith("reconnect")) nets.add(n);
   for (const k of kinds) for (const m of ap.landing?.[k] ?? []) parts.add(m.ref);
+  if (ledger.scope && ledger.plan) { nets.clear(); for (const n of scopeNets(ledger as EditLedger)) nets.add(n); }
   const extra = Object.fromEntries(Object.entries(d.copper_changed_nets).filter(([n]) => !nets.has(n)));
   return {
     unplanned_moved: d.moved.filter((r) => !parts.has(r)).sort(),
@@ -86,8 +89,10 @@ export function churn(d: BoardDiff, ledger: { applied: ApplyLog; impact: ImpactR
 /** Copper of `nets` in `boardText` replaced by their copper in `sourceText` (nets the edit did not touch). */
 export function revertNets(sourceText: string, boardText: string, nets: Iterable<string>): string {
   const want = new Set(nets);
-  const pick = (txt: string): Span[] =>
-    ["segment", "via", "arc"].flatMap((k) => topLevelSpans(txt, k)).filter((s) => want.has(/\(net "([^"]*)"\)/.exec(txt.slice(s.start, s.end))?.[1] ?? ""));
+  const pick = (txt: string): Span[] => {
+    const net = netResolver(parseSexpr(txt));
+    return ["segment", "via", "arc"].flatMap((k) => topLevelSpans(txt, k)).filter(s => want.has(net(parseSexpr(txt.slice(s.start,s.end)))));
+  };
   const keep = pick(sourceText).map((s) => "\n  " + sourceText.slice(s.start, s.end).trim()).join("");
   const dst = removeSpans(boardText, pick(boardText));
   const end = dst.trimEnd().lastIndexOf(")");

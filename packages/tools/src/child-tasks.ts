@@ -9,6 +9,7 @@
  * JSON file, progress comes back as stdout lines `@@progress {"p":0.5,"n":"note"}`, the result as a JSON file
  * `{ok:true,result}` or `{ok:false,error,name}`. Tasks are named here; add one by adding a case to `runChildTask`.
  */
+import { join } from "node:path";
 import { readFile } from "node:fs/promises";
 import { runAcceptance, edit } from "@fabdesk/board-workflow";
 import { parseDrcJson, runDrc } from "@fabdesk/kicad";
@@ -68,6 +69,15 @@ export async function runChildTask(task: string, input: unknown, onProgress: (fr
       ...(i.candidate ? { candidate: i.candidate } : {}),
       runners: {
         progress: onProgress,
+        drc: async (dir, pcb) => {
+          if (!cli) throw new Error("kicad-cli is needed for native evidence");
+          const outFile = join(dir, "edit-native-drc.json");
+          await runDrc(
+            { path: cli, version: "" },
+            { board: join(dir, pcb), outFile, severity: "all", refillZones: true, includeDangling: true },
+          );
+          return JSON.parse(await readFile(outFile, "utf8"));
+        },
         accept: (dir, pcb) => {
           if (!cli) throw new Error("kicad-cli is needed to score the board");
           return runAcceptance(dir, {

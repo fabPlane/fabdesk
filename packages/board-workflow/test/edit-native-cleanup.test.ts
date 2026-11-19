@@ -1,0 +1,96 @@
+import { expect, test } from "bun:test";
+import {
+  nativeCleanup,
+  newDangling,
+  boardDigest,
+  type NativeDrc,
+} from "../src/edit/native-cleanup";
+import { checkEditContract } from "../src/edit/contract";
+const item = (id: string, net = "N") =>
+  `(segment (start 0 0) (end 1 0) (width .2) (layer "F.Cu") (net "${net}") (uuid "${id}"))`;
+const board = (...items: string[]) => `(kicad_pcb ${items.join(" ")})`;
+const report = (ids: string[], error?: string, opens = 0): NativeDrc => ({
+  violations: [
+    ...ids.map((uuid) => ({ type: "track_dangling", severity: "warning", items: [{ uuid }] })),
+    ...(error ? [{ type: error, severity: "error" }] : []),
+  ],
+  unconnected_items: Array.from({ length: opens }, () => ({})),
+});
+test("native cleanup preserves inherited identities and confines removal to scope, recursively", async () => {
+  const before = board(item("old")),
+    now = board(item("old"), item("new"), item("chain"), item("other", "OTHER"));
+  const run = async (text: string) =>
+    report([
+      "old",
+      "other",
+      text.includes('"new"') ? "new" : text.includes('"chain"') ? "chain" : "absent",
+    ]);
+  const r = await nativeCleanup(before, now, new Set(["N"]), report(["old"]), run);
+  expect(r.removed).toBe(2);
+  expect(r.text).toContain('"old"');
+  expect(r.text).toContain('"other"');
+  expect(r.text).not.toContain('"chain"');
+  expect(newDangling(before, r.text, new Set(["N"]), r.evidence)).toEqual([]);
+});
+for (const what of ["opens", "error class"])
+  test(`cleanup rolls back a removal increasing ${what}`, async () => {
+    const text = board(item("new"));
+    const r = await nativeCleanup(board(), text, new Set(["N"]), {}, async (t) =>
+      t === text
+        ? report(["new"])
+        : report([], what === "error class" ? "clearance" : undefined, what === "opens" ? 1 : 0),
+    );
+    expect(r.text).toBe(text);
+    expect(r.removed).toBe(0);
+    expect(r.passes[0]?.kept).toBe(false);
+  });
+test("leftover uses native identity AND net, excluded warnings stay excluded, evidence binds bytes", () => {
+  const before = board(item("same")),
+    now = board(item("same", "OTHER"), item("new"));
+  const evidence = {
+    before: report(["same"]),
+    after: report(["same", "new"]),
+    board_sha256: boardDigest(now),
+  };
+  expect(
+    newDangling(before, now, new Set(["N", "OTHER"]), evidence).map((i) => i.identity),
+  ).toEqual(["OTHER:same", "N:new"]);
+  expect(() => newDangling(before, now + " ", new Set(["N"]), evidence)).toThrow("candidate bytes");
+  const ledger: any = {
+    plan: { id: "native" },
+    applied: { swaps: [], adds: [], net_changes: [] },
+    scope: { version: 1, nets: ["N", "OTHER"] },
+  };
+  expect(
+    checkEditContract(before, now, ledger, evidence).violations.filter(
+      (v) => v.kind === "leftover",
+    ),
+  ).toHaveLength(2);
+});
+test("bounded cleanup keeps evidence for the accepted board at cap", async () => {
+  const text = board(...Array.from({ length: 12 }, (_, i) => item(String(i))));
+  const r = await nativeCleanup(board(), text, new Set(["N"]), {}, async (t) =>
+    report([/\(uuid "([^"]+)"/.exec(t)?.[1] ?? "missing"]),
+  );
+  expect(r.removed).toBe(8);
+  expect(r.passes).toHaveLength(8);
+  expect(newDangling(board(), r.text, new Set(["N"]), r.evidence)).toHaveLength(1);
+});
+test("unresolvable native identities still fail leftover instead of permitting geometric deletion", async () => {
+  const now = board(item("legacy"));
+  const after = {
+    violations: [
+      { type: "track_dangling", items: [{ uuid: "converted-legacy", description: "Track [N]" }] },
+    ],
+  };
+  const r = await nativeCleanup(board(), now, new Set(["N"]), {}, async () => after);
+  expect(r.removed).toBe(0);
+  expect(newDangling(board(), r.text, new Set(["N"]), r.evidence)).toHaveLength(1);
+});
+test("excluded dangling findings never authorize removal or fail leftover", async () => {
+  const text = board(item("new")),
+    report = { violations: [{ type: "track_dangling", excluded: true, items: [{ uuid: "new" }] }] };
+  const r = await nativeCleanup(board(), text, new Set(["N"]), {}, async () => report);
+  expect(r.removed).toBe(0);
+  expect(newDangling(board(), text, new Set(["N"]), r.evidence)).toEqual([]);
+});

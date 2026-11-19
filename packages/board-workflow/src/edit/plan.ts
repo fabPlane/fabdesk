@@ -74,6 +74,9 @@ export function legaliseMoves(spec: string[] | LegaliseSpec, already: ReadonlySe
 
 export interface EditPlan {
   id: string;
+  allow_pair_change?: { pairs: Array<[string, string]>; reason: string };
+  allow_narrower?: { nets: string[]; reason: string };
+  also_change?: { nets: string[]; reason: string };
   authority?: string;
   reason?: string;
   /** Parts to delete (with their symbols and copper). */
@@ -112,11 +115,41 @@ const strList = (v: unknown, what: string): string[] => {
   return v as string[];
 };
 
+const usefulReason = (value: unknown): value is string =>
+  typeof value === "string" &&
+  !!value.trim() &&
+  !/^(?:explain why|todo\b|tbd\b|placeholder\b|reason\b|because\s*$)/i.test(value.trim());
+
 /** Validate a plan read from JSON; returns a deep copy (the pipeline fills in `carry` on its moves). */
 export function parsePlan(raw: unknown): EditPlan {
   if (!isObj(raw)) throw new Error("plan must be a JSON object");
   const plan = JSON.parse(JSON.stringify(raw)) as EditPlan;
   if (typeof plan.id !== "string" || !/^[\w.-]+$/.test(plan.id)) throw new Error("plan.id is required (letters, digits, - _ .)");
+  if (plan.also_change !== undefined) {
+    const a = plan.also_change;
+    if (
+      !isObj(a) ||
+      !Array.isArray(a.nets) ||
+      !a.nets.length ||
+      a.nets.some((n) => typeof n !== "string" || !n.trim()) ||
+      typeof a.reason !== "string" ||
+      !usefulReason(a.reason) ||
+      a.reason.trim() === "explain why these nets must change"
+    )
+      throw new Error("plan.also_change requires nets: string[] and a non-empty reason");
+  }
+  if (plan.allow_pair_change !== undefined) {
+    const a = plan.allow_pair_change;
+    if (!a || !Array.isArray(a.pairs) || !a.pairs.length || !a.pairs.every(
+        (p) => Array.isArray(p) && p.length === 2 && p.every((n) => typeof n === "string" && n.trim() && !/[*?]/.test(n)) && p[0] !== p[1],
+      ) || typeof a.reason !== "string" || !usefulReason(a.reason))
+      throw new Error("plan.allow_pair_change requires exact pairs and a non-empty reason");
+  }
+  if (plan.allow_narrower !== undefined) {
+    const a = plan.allow_narrower;
+    if (!isObj(a) || !Array.isArray(a.nets) || !a.nets.length || a.nets.some((n) => typeof n !== "string" || !n.trim()) || typeof a.reason !== "string" || !usefulReason(a.reason))
+      throw new Error("plan.allow_narrower requires named nets and a non-empty reason");
+  }
   strList(plan.remove, "remove");
   strList(plan.accept_unconnected, "accept_unconnected");
   if (plan.legalise !== undefined) {
@@ -141,6 +174,7 @@ export function parsePlan(raw: unknown): EditPlan {
     if (m.to !== undefined && (!Array.isArray(m.to) || m.to.length !== 3 || m.to.some((v) => typeof v !== "number")))
       throw new Error(`move ${m.ref}: "to" is [x, y, rotation]`);
   }
+  for (const s of plan.swap ?? []) if (s.side && !s.footprint) throw new Error("plan.swap.side requires footprint");
   for (const s of plan.swap ?? []) if (!isObj(s) || typeof s.ref !== "string") throw new Error("plan.swap entries need a ref");
   for (const a of plan.add ?? []) {
     if (!isObj(a) || typeof a.ref !== "string" || typeof a.like !== "string" || !isObj(a.pins)) throw new Error("plan.add entries need ref, like and pins");

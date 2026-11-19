@@ -514,3 +514,150 @@ describe("net_forensics", () => {
     expect(out).toEqual(["USB_DP", "    end (10.0, 20.0): GND track F.Cu 0.2mm; VBUS via", "  GAP 3.2 mm between islands"]);
   });
 });
+
+test("KRT and host fallback receive the same pre-removal width intent", async () => {
+  const { dir, req } = await c6();
+  await writeFile(join(dir,"edit.json"),JSON.stringify({plan:{id:"width"},scope:{version:1,nets:["REMOVED"],repair_widths:{REMOVED:{width:.35,minimum:.35}}}}));
+  const krt = await tmp();
+  await mkdir(join(krt, "src", "plugins", "py_router"), { recursive: true });
+  const spawns: string[][] = [];
+  await engine(req, krt, spawns, []).run(L.stepsFor("finish")[0]!, input(dir, join(await tmp(), "krt")));
+  const cmd = spawns.find(c => c.some(x => x.endsWith("route.py")))!;
+  expect(cmd).toContain("--power-nets");
+  expect(cmd).toContain("REMOVED");
+  const widths = cmd.slice(cmd.indexOf("--power-nets-widths") + 1);
+  expect(widths).toContain("0.35");
+  await writeFile(join(dir,"C6.kicad_pro"),JSON.stringify({net_settings:{classes:[{name:"Default",track_width:.6}]}}));
+  let perNet: unknown;
+  const fallback = L.createStepEngine({ req, drc: async () => ({ violations: [], unconnected: [], parity: 0 }), scorer,
+    layout: fakeLayout(null, []), fallbackRouter: "fab_router", fill: async (_r, _d, o) => { perNet = o.perNet; return {}; } });
+  await fallback.run(L.stepsFor("finish")[0]!, input(dir, join(await tmp(), "fallback")));
+  expect(perNet).toEqual(expect.arrayContaining([{ net: "REMOVED", widthMm: .6 }]));
+});
+
+test("edit finish routes identified pairs with route_diff, never single-ended; overlay stays off disk", async () => {
+  const { dir, req } = await c6();
+  const { identifyEditPairs } = await import("../src/edit/pairs");
+  const pairBoard = (await readFile(join(dir, "C6.kicad_pcb"), "utf8")).replace(
+    /\)\s*$/,
+    `(segment (start 10 10) (end 30 10) (width .2) (layer "F.Cu") (net "P")) (segment (start 10 10.4) (end 30 10.4) (width .2) (layer "F.Cu") (net "N")))`,
+  );
+  await writeFile(join(dir, "C6.kicad_pcb"), pairBoard);
+  const pairReq = structuredClone(req);
+  pairReq.acceptance.net_classes.classes.TEST = {
+    pairs: [["P", "N"]],
+    diff_pair_width: 0.2,
+    diff_pair_gap: 0.2,
+  };
+  const pairs = identifyEditPairs(pairBoard, pairReq);
+  expect(pairs).toHaveLength(1);
+  await writeFile(join(dir, "edit.json"), JSON.stringify({ scope: { nets: ["P", "N"], pairs } }));
+  const originalReq = JSON.stringify(req),
+    requirements = await readFile(join(dir, ".fabdesk/board/requirements/acceptance.json"), "utf8");
+  const spawns: string[][] = [],
+    krt = join(dir, "krt");
+  await mkdir(join(krt, "src/plugins"), { recursive: true });
+  const out = await tmp();
+  const e = engine(req, krt, spawns, []);
+  const r = await e.run(L.stepsFor("finish")[0]!, input(dir, out));
+  expect("error" in r).toBe(false);
+  const diff = spawns.find((c) => c.some((a) => a.endsWith("route_diff.py")));
+  expect(diff).toBeDefined();
+  expect(diff).toContain("P");
+  expect(diff).toContain("N");
+  for (const cmd of spawns.filter((c) => c.some((a) => a.endsWith("/route.py")))) {
+    const index = cmd.indexOf("--nets"),
+      end = cmd.findIndex((s, i) => i > index && s.startsWith("--"));
+    expect(cmd.slice(index + 1, end < 0 ? undefined : end)).not.toContain("P");
+    expect(cmd.slice(index + 1, end < 0 ? undefined : end)).not.toContain("N");
+  }
+  expect(JSON.stringify(req)).toBe(originalReq);
+  expect(await readFile(join(dir, ".fabdesk/board/requirements/acceptance.json"), "utf8")).toBe(
+    requirements,
+  );
+  const fills: any[] = [];
+  const fallback = engine(req, null, [], fills);
+  const refused = fallback.run(L.stepsFor("finish")[0]!, input(dir, await tmp()));
+  await expect(refused).rejects.toThrow("Pair-aware edit repair");
+  expect(fills).toHaveLength(0);
+});
+
+test("pair edits preserve tap and open selectors, declared pair rules, aliases, and leg stages", async () => {
+  const { dir, req } = await c6();
+  const { identifyEditPairs } = await import("../src/edit/pairs");
+  req.acceptance.net_classes.classes.D = {
+    pairs: [["USB_P", "USB_M"]],
+    diff_pair_width: 0.2,
+    diff_pair_gap: 0.15,
+    layers: ["F.Cu"],
+    router_rules: { clearance: 0.18 },
+  } as never;
+  const text = (await readFile(join(dir, "C6.kicad_pcb"), "utf8")).replace(
+    /\)\s*$/,
+    `(segment (start 0 0) (end 10 0) (width .2) (layer "F.Cu") (net "USB_P")) (segment (start 0 .35) (end 10 .35) (width .2) (layer "F.Cu") (net "USB_M")))`,
+  );
+  await writeFile(join(dir, "C6.kicad_pcb"), text);
+  await writeFile(
+    join(dir, "edit.json"),
+    JSON.stringify({
+      plan: { id: "x" },
+      scope: { nets: ["USB_P", "USB_M"], pairs: identifyEditPairs(text, req), repair_widths:{USB_M:{width:.3,minimum:.2}} },
+    }),
+  );
+  const krt = join(dir, "krt");
+  await mkdir(join(krt, "src/plugins"), { recursive: true });
+  const spawns: string[][] = [],
+    host = fakeLayout(krt, spawns);
+  const run = async (plan: layout.KrtPlan) =>
+    layout.routeKrt(host, {
+      placed: dir,
+      out: join(await tmp(), "out"),
+      plan,
+      stem: "C6",
+      req,
+      score: false,
+    });
+  await run(L.LASTMILE_PLANS.taps as unknown as layout.KrtPlan);
+  expect(spawns.filter((s) => s.some((a) => a.endsWith("/route.py")))).toHaveLength(0);
+  spawns.length = 0;
+  await writeFile(join(dir, "rip.json"), JSON.stringify({ nets: ["USB_P"], open_before: ["VIN"] }));
+  await run(L.LASTMILE_PLANS["opens-first"] as unknown as layout.KrtPlan);
+  const opens = spawns.find((s) => s.some((a) => a.endsWith("/route.py")))!;
+  const ni = opens.indexOf("--nets");
+  expect(opens[ni + 1]).toBe("VIN");
+  expect(opens).not.toContain("USB_M");
+  spawns.length = 0;
+  await run(L.LASTMILE_PLANS["pairs-reroute"] as unknown as layout.KrtPlan);
+  const diffs = spawns.filter((s) => s.some((a) => a.endsWith("/route_diff.py")));
+  expect(diffs).toHaveLength(1);
+  expect(diffs[0]).toContain("USB_N");
+  expect(diffs[0]).not.toContain("USB_M");
+  expect(diffs[0]).toContain("--no-gnd-vias");
+  expect(diffs[0]).toContain("--clearance");
+  expect(diffs[0]).toContain("0.18");
+  expect(diffs[0]).not.toContain("--power-nets-widths");
+  const legs = spawns.find((s) => s.some((a) => a.endsWith("/route.py")))!;
+  expect(legs).toContain("USB_N");
+  expect(legs).toContain("USB_P");
+  expect(legs[legs.indexOf("--power-nets")+1]).toBe("USB_N");
+  expect(legs).toContain("--neckdown-length");
+  spawns.length = 0;
+  await run({
+    stages: [
+      { name: "explicit", tool: "route", args: ["--nets", "USB_P", "VIN", "--layers", "F.Cu"] },
+    ],
+  });
+  const explicit = spawns.find((s) => s.some((a) => a.endsWith("/route.py")))!;
+  expect(explicit).toContain("VIN");
+  expect(explicit).not.toContain("USB_P");
+  const addedPair=spawns.find(s=>s.some(a=>a.endsWith("/route_diff.py")))!;
+  expect(addedPair).toContain("USB_N");expect(addedPair).not.toContain("USB_M");
+});
+test('pairs without dimensions are protected but routed single-ended',async()=>{
+ const {dir,req}=await c6();const {identifyEditPairs}=await import('../src/edit/pairs');
+ const pairs=identifyEditPairs('(kicad_pcb)',{acceptance:{net_classes:{classes:{D:{pairs:[['UN_P','UN_N']]}}}}} as never);
+ req.acceptance.net_classes.classes.D={pairs:[['UN_P','UN_N']]};expect(pairs[0]?.dimensions).toBe('unavailable');await writeFile(join(dir,'edit.json'),JSON.stringify({plan:{id:'x'},scope:{nets:['UN_P','UN_N'],pairs}}));
+ const krt=await tmp();await mkdir(join(krt,'src/plugins'),{recursive:true});const spawns:string[][]=[];
+ await engine(req,krt,spawns,[]).run(L.stepsFor('pairs-all')[0]!,input(dir,await tmp()));expect(spawns.some(s=>s.some(a=>a.endsWith('/route_diff.py')))).toBe(false);
+ const fills:any[]=[];await engine(req,null,[],fills).run(L.stepsFor('finish')[0]!,input(dir,await tmp()));expect(fills).toHaveLength(1);
+});

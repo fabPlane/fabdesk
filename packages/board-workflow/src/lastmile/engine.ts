@@ -1,3 +1,4 @@
+import { editRoutingPairs } from "../edit/pairs";
 /**
  * The last-mile step engine (toolkit tools/lastmile.py `run_step`): runs one Step of an action from a board folder.
  *
@@ -17,6 +18,8 @@
  * means "route the opens; nothing is ripped", which any router can do); every other KRT step fails by name, so a step
  * never silently becomes a different one.
  */
+import { repairRoutingWidths } from "../edit/repair-width";
+import { classWidthFloors } from "../edit/width-rules";
 import { copyFile, mkdir, readFile, realpath, rm, stat, writeFile } from "node:fs/promises";
 import { basename, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { parseBoard } from "../board";
@@ -38,7 +41,7 @@ import { readFloorplan, type Blocks } from "../layout/floorplan";
 import { fixedRegex } from "../layout/spec";
 
 /** Fill the opens of `dir/board.kicad_pcb` in place with `router` (the host's routers); the board file name is fixed. */
-export type FillFn = (router: string, dir: string, o: { signal: AbortSignal; timeoutMs: number }) => Promise<{ message?: string }>;
+export type FillFn = (router: string, dir: string, o: { signal: AbortSignal; timeoutMs: number; perNet?: Array<{ net: string; widthMm: number }> }) => Promise<{ message?: string }>;
 
 export interface StepEngineHost {
   req: Requirements;
@@ -139,6 +142,7 @@ async function krtRoute(h: StepEngineHost, src: string, out: string, pcb: string
  * the board and its project files are routed in a scratch folder under that name and the result is copied back.
  */
 async function fillRoute(h: StepEngineHost, router: string, src: string, out: string, pcb: string, signal: AbortSignal): Promise<Record<string, unknown>> {
+  if ((await editRoutingPairs(src)).some(p=>p.w>0 && p.gap>0)) throw new Error("Pair-aware edit repair needs KiCadRoutingTools; fill would route protected pairs single-ended. Install KRT or revise the move.");
   await copyBoardFolder(src, out);
   const stem = stemOf(pcb);
   // a whole project copy (the host may read more than the board), under .lastmile so router output is never copied on
@@ -155,7 +159,10 @@ async function fillRoute(h: StepEngineHost, router: string, src: string, out: st
   const admission = h.layout.admit ? await h.layout.admit(cls, `lastmile fill ${router}`, [src], engine ? { engine } : {}) : { release() {} };
   let s;
   try {
-    s = await h.fill(router, scratch, { signal, timeoutMs: h.routerTimeoutMs ?? 600_000 });
+    const floors = await repairRoutingWidths(src);
+    const rules = await classWidthFloors(src, stem, Object.keys(floors));
+    const perNet = Object.entries(floors).map(([net,w])=>({net,widthMm:Math.max(w,rules[net]??0)}));
+    s = await h.fill(router, scratch, { signal, timeoutMs: h.routerTimeoutMs ?? 600_000, ...(perNet.length ? {perNet} : {}) });
   } finally {
     admission.release();
   }

@@ -6,7 +6,7 @@
  * A board saved by a newer KiCad than the PCB bridge's and the selected kicad-cli's is written as a file instead (see
  * `formatTooNew`), with the same checkpoint, copy-aside and restore.
  */
-import { copyFile, mkdir, mkdtemp, readFile, rm, stat } from "node:fs/promises";
+import { copyFile, mkdir, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { createHash } from "node:crypto";
 import { basename, dirname, join, relative, resolve } from "node:path";
 import { jailPath, writeAtomic, writeJson } from "./fs";
@@ -47,12 +47,21 @@ export async function candidateOrigin(candidatePcb: string): Promise<{
   return null;
 }
 
+/** Locate actual edit metadata; copying a bare PCB without it is outside this boundary. */
+async function candidateEdit(candidate: string, project: string) {
+  try { return await edit.findEditContext(candidate, project); }
+  catch(e) { throw new ToolError(e instanceof Error ? e.message : String(e), "precondition"); }
+}
+
 /**
  * Put every file `before` lists back as it was (a file that did not exist is removed) and say so: the error to throw
  * after a failed adopt. When a restore fails, the message names each file that still differs and where its copy is.
  */
-async function rolledBack(e: unknown, before: Array<{ name: string; dst: string; sha: string | null }>, keep: string, projectDir: string): Promise<ToolError> {
-  const why = e instanceof Error ? e.message : String(e);
+async function rolledBack(e: unknown, before: Array<{ name: string; dst: string; sha: string | null }>, keep: string, projectDir: string,
+): Promise<ToolError> {
+  const why = (e instanceof Error ? e.message : String(e))
+    .replace(" Nothing was written to the project.", "")
+    .replace(/\.+$/, "");
   const differs: string[] = [];
   for (const b of before) {
     if ((await sha256File(b.dst)) === b.sha) continue;
@@ -66,8 +75,8 @@ async function rolledBack(e: unknown, before: Array<{ name: string; dst: string;
   }
   const code = e instanceof ToolError ? e.code : "internal";
   if (!differs.length)
-    return new ToolError(`adopt failed: ${why}. The project was restored: the board and design files are as they were before the adopt (copies kept in ${relative(projectDir, keep)}).`, code);
-  return new ToolError(`adopt failed: ${why}. Restoring the project also failed; these files differ from before the adopt: ${differs.join("; ")}. Copy them back before continuing.`, code);
+    return new ToolError(`adopt failed: ${why}. The project was restored: the board and design files are as they were before the adopt (copies kept in ${relative(projectDir, keep)}).`, code, e instanceof ToolError ? e.data : undefined);
+  return new ToolError(`adopt failed: ${why}. Restoring the project also failed; these files differ from before the adopt: ${differs.join("; ")}. Copy them back before continuing.`, code, e instanceof ToolError ? e.data : undefined);
 }
 
 /**
@@ -152,13 +161,33 @@ export type CanonicalAdoptionDrc = {
   reason?: string;
 };
 
+/** One native path for edit candidates, immutable baselines and saved boards. */
+async function measureEditDrc(ctx: ToolContext, cli: KicadCli, board: string): Promise<edit.NativeDrc> {
+  const scratch = await mkdtemp(join(tmpdir(), "edit-contract-drc-"));
+  try {
+    const outFile = join(scratch, "drc.json");
+    const report = await runLiveDrc(ctx, cli, { board, outFile, parity: false, refill: true,
+      allSeverities: true, signal: ctx.signal,
+    });
+    try { return JSON.parse(await readFile(outFile, "utf8")) as edit.NativeDrc; }
+    catch (e) {
+      if ((e as NodeJS.ErrnoException).code !== "ENOENT") throw e;
+      // Some service adapters return the parsed native findings without writing JSON.
+      const finding = (v: DrcReport["violations"][number]) => ({ type: v.rule, severity: v.severity, excluded: v.severity === "exclusion", items: v.items });
+      return { violations: report.violations.map(finding), unconnected_items: report.unconnected.map(finding) };
+    }
+  } finally { await rm(scratch, { recursive: true, force: true }); }
+}
+
 /** Check the persisted target without refilling or borrowing a candidate's score. */
 export async function checkCanonicalAdoption(ctx: ToolContext, target: string, cli: KicadCli): Promise<CanonicalAdoptionDrc> {
   const before = (await sha256File(target))!;
   const scratch = await mkdtemp(join(tmpdir(), "fabdesk-adopt-drc-"));
   try {
-    const report = await runLiveDrc(ctx, cli, { board: target, outFile: join(scratch, "drc.json"), parity: false, refill: false, signal: ctx.signal });
-    if (await sha256File(target) !== before) return { status: "stale", pcbSha256: before, pass: false, reason: "Saved target changed during post-adoption DRC" };
+    const report = await runLiveDrc(ctx, cli, { board: target, outFile: join(scratch, "drc.json"), parity: false, refill: false, signal: ctx.signal,
+    });
+    if ((await sha256File(target)) !== before) return { status: "stale", pcbSha256: before, pass: false, reason: "Saved target changed during post-adoption DRC",
+      };
     const path = basename(target) === "board.kicad_pcb" ? "reports/drc.json" : `reports/${basename(target, ".kicad_pcb")}-drc.json`;
     await writeJson(await jailPath(ctx.requireProject().dir, path), { ...report, schematicParityChecked: false, pcbRevision: { sha256: before }, checkBasis: "canonical saved board after adoption; no refill" });
     return { status: "measured", pcbSha256: before, pass: report.counts.errors === 0 && report.counts.unconnected === 0, counts: report.counts };
@@ -203,22 +232,72 @@ export async function adoptCandidate(ctx: ToolContext, input: { candidate: strin
   if (resolve(candidate) === resolve(target)) throw new ToolError("candidate is the target board", "invalid_args");
   const cli = await ctx.services.kicad.resolveCli();
   if (!cli) throw new ToolError("no kicad-cli found (Settings → KiCad CLI)", "unavailable");
+  const contractInput = await candidateEdit(candidate, project.dir);
+  const candidateRoot = contractInput?.dir ?? dirname(candidate);
+  let measuredEvidence: edit.NativeEvidence | undefined;
+  let baseline: edit.NativeDrc | undefined;
+  const checkContract = async (path: string) => {
+    if (!contractInput) return null;
+    const text = await readFile(path, "utf8"), digest = edit.boardDigest(text);
+    const proof = await readFile(join(candidateRoot, "proof.json"), "utf8").then(JSON.parse).catch(() => null);
+    const recorded: edit.NativeEvidence | undefined = proof?.native_evidence?.before && proof.native_evidence.after &&
+      typeof proof.native_evidence.board_sha256 === "string"
+        ? proof.native_evidence : undefined;
+    let evidence = recorded?.board_sha256 === digest ? recorded :
+      measuredEvidence?.board_sha256 === digest ? measuredEvidence : undefined;
+    if (!evidence) {
+      baseline ??= recorded?.before;
+      if (!baseline) {
+        // The immutable board needs native rules beside it, just as the saved board does.
+        const scratch = await mkdtemp(join(tmpdir(), "edit-before-drc-"));
+        try {
+          const board = join(scratch, basename(target)), stem = basename(target, ".kicad_pcb");
+          await writeFile(board, contractInput.before);
+          for (const ext of ["kicad_pro", "kicad_dru"]) {
+            await copyFile(join(dirname(target), `${stem}.${ext}`), join(scratch, `${stem}.${ext}`)).catch((e: NodeJS.ErrnoException) => {
+              if (e.code !== "ENOENT") throw e;
+            });
+          }
+          baseline = await measureEditDrc(ctx, cli, board);
+        } finally { await rm(scratch, { recursive: true, force: true }); }
+      }
+      evidence = { before: baseline, after: await measureEditDrc(ctx, cli, path), board_sha256: digest,
+      };
+      if ((await sha256File(path)) !== digest) throw new ToolError("Board changed during native DRC; retry adoption.", "precondition");
+      measuredEvidence = evidence;
+    }
+    const result = edit.checkEditContract(contractInput.before, text, contractInput.ledger, evidence);
+    if (!result.pass) {
+      const proof = join(candidateRoot,"proof.json");
+      const previous = await readFile(proof,"utf8").then((raw) =>JSON.parse(raw)).catch(()=>null);
+      await writeJson(proof,{...(previous && typeof previous === "object" && !Array.isArray(previous) ? previous : {}),pass:false,stage:"adoption",verdict:edit.editContractMessage(result),contract:result,
+      });
+      throw new ToolError(
+        `${edit.editContractMessage(result)} Full result: ${relative(project.dir, proof)}.`, "precondition", {edit_contract:result,proof:relative(project.dir,proof)},
+      );
+    }
+    return result;
+  };
+  const contract = await checkContract(candidate);
+  const adoptionReason = input.reason + (contract?.widening || contract?.narrowing || contract?.pair_changes
+      ? `; ${edit.editWideningMessage(contract)}` : "");
   const route = ctx.services.routeRuns.latest(project.id);
   if (route && ["queued", "running", "cancel_requested", "cancelling"].includes(route.state))
     throw new ToolError("adopt refused: routing is active; wait for it to finish", "precondition");
-  const origin = await candidateOrigin(candidate);
+  const origin = await candidateOrigin(join(candidateRoot, basename(candidate)));
   const pcbRel = relative(project.dir, target);
   const sheets: string[] = [];
   const matchingOrigin = origin && resolve(origin.project) === resolve(project.dir) ? origin : null;
   const checkSourceBoard = async () => {
-    if (matchingOrigin && (!matchingOrigin.files[pcbRel] || await sha256File(target) !== matchingOrigin.files[pcbRel]))
-      throw new ToolError(`adopt refused: ${pcbRel} changed in the project since this candidate was computed (or its source revision is missing); compute it again`, "precondition");
+    if (matchingOrigin && (!matchingOrigin.files[pcbRel] || (await sha256File(target)) !== matchingOrigin.files[pcbRel]))
+      throw new ToolError(`adopt refused: ${pcbRel} changed in the project since this candidate was computed (or its source revision is missing); compute it again`, "precondition",
+      );
   };
   const checkDesign = async () => {
     sheets.length = 0;
     if (!matchingOrigin) return;
     const now = await designFileHashes(project.dir);
-    const cand = await designFileHashes(dirname(candidate));
+    const cand = await designFileHashes(candidateRoot);
     const names = Object.keys(cand).filter((n) => !n.endsWith(".kicad_pcb") && !n.endsWith(".kicad_pro"));
     const stale = [...new Set([...Object.keys(matchingOrigin.files), ...names])]
       .filter((n) => !n.endsWith(".kicad_pcb") && now[n] !== matchingOrigin.files[n] && cand[n] !== now[n]);
@@ -230,7 +309,7 @@ export async function adoptCandidate(ctx: ToolContext, input: { candidate: strin
     for (const [rel, h] of Object.entries(matchingOrigin.extra ?? {})) {
       const p = await jailPath(project.dir, rel);
       if ((await sha256File(p)) !== h) throw new ToolError(`adopt refused: ${rel} changed in the project since this candidate was computed; compute it again`, "precondition");
-      if ((await sha256File(join(dirname(candidate), rel))) !== h && !sheets.some((n) => join(n) === join(rel))) sheets.push(rel);
+      if ((await sha256File(join(candidateRoot, rel))) !== h && !sheets.some((n) => join(n) === join(rel))) sheets.push(rel);
     }
   };
   await checkSourceBoard();
@@ -238,12 +317,13 @@ export async function adoptCandidate(ctx: ToolContext, input: { candidate: strin
   // Attribute stamps from an engine are process changes, not manufacturing authorization.
   let previousVias: ReturnType<typeof release.classifyVias>, candidateVias: ReturnType<typeof release.classifyVias>;
   try { previousVias = release.classifyVias(await readFile(target,"utf8")); candidateVias = release.classifyVias(await readFile(candidate,"utf8")); }
-  catch (error) { throw new ToolError(`Via manufacturing policy could not be verified: ${String(error)}. The canonical board was kept.`,"precondition"); }
-  const identity = (v: typeof candidateVias[number]) => v.uuid ?? `${v.net}@${v.xy.join(",")}`;
-  const old = new Map(previousVias.map(v => [identity(v), v]));
+  catch (error) { throw new ToolError(`Via manufacturing policy could not be verified: ${String(error)}. The canonical board was kept.`,"precondition",
+    ); }
+  const identity = (v: (typeof candidateVias)[number]) => v.uuid ?? `${v.net}@${v.xy.join(",")}`;
+  const old = new Map(previousVias.map((v) => [identity(v), v]));
   // A via in the same pads on the same net counts as the one that was already there: a reroute that rips and recreates
   // it gives it a new uuid but adds nothing to the manufacturing process.
-  const landsKey = (v: typeof candidateVias[number]) => `${v.net}|${v.in_component_lands.join(",")}`;
+  const landsKey = (v: (typeof candidateVias)[number]) => `${v.net}|${v.in_component_lands.join(",")}`;
   const before = new Map<string, number>();
   for (const v of previousVias) if (v.in_component_lands.length) before.set(landsKey(v), (before.get(landsKey(v)) ?? 0) + 1);
   const inPad = candidateVias.filter(v => v.in_component_lands.length);
@@ -255,10 +335,14 @@ export async function adoptCandidate(ctx: ToolContext, input: { candidate: strin
     if (left > 0) { before.set(landsKey(v), left - 1); return false; }
     return true;
   });
-  const newProcess = candidateVias.filter(v =>
-    v.native_filling && !old.get(identity(v))?.native_filling ||
-    v.native_capping && !old.get(identity(v))?.native_capping);
-  const acceptance = JSON.parse(await readFile(join(project.dir, ".fabdesk/board/requirements/acceptance.json"), "utf8").catch(() => "{}"));
+  const newProcess = candidateVias.filter(
+    (v) =>
+      (v.native_filling && !old.get(identity(v))?.native_filling) ||
+      (v.native_capping && !old.get(identity(v))?.native_capping),
+  );
+  const acceptance = JSON.parse(await readFile(join(project.dir, ".fabdesk/board/requirements/acceptance.json"), "utf8").catch(() => "{}",
+    ),
+  );
   const allowed = (value: unknown) => typeof value === "object" && value !== null && (value as { allow?: boolean }).allow === true && typeof (value as { basis?: string }).basis === "string" && Boolean((value as { basis: string }).basis.trim());
   if (newInPad.length && !allowed(acceptance.manufacturing_rules?.via_in_pad))
     throw new ToolError(`Adoption refused: ${newInPad.length} new via(s) in solder pads. Move them out, or record a justified manufacturing_rules.via_in_pad {allow:true,basis} requirement before adoption.`, "precondition");
@@ -266,7 +350,8 @@ export async function adoptCandidate(ctx: ToolContext, input: { candidate: strin
     throw new ToolError(`Adoption refused: ${newProcess.length} via(s) add filled/capped fabrication attributes. Record a justified manufacturing_rules.filled_capped_vias {allow:true,basis} requirement first.`, "precondition");
   // the candidate's DRC exclusions (an edit re-keys the ones it made stale): only that key of the project file, and only
   // while the project's exclusions are still the ones the candidate started from
-  let exclusions: { path: string; rel: string; from: edit.Exclusion[]; entries: edit.Exclusion[] } | null = null;
+  let exclusions: { path: string; rel: string; from: edit.Exclusion[]; entries: edit.Exclusion[];
+  } | null = null;
   if (origin?.exclusions && resolve(origin.project) === resolve(project.dir)) {
     const name = basename(origin.exclusions.file);
     const projPro = join(dirname(target), name);
@@ -284,7 +369,7 @@ export async function adoptCandidate(ctx: ToolContext, input: { candidate: strin
   await saveBoardPoint(project, pcbRel, "Before adopt").catch(() => null);
   const checkpoint = await retainTaskCheckpoint(
     project,
-    { name: `before-adopt-${Date.now()}`, reason: `before adopting ${candidate}: ${input.reason}`, role: "checkpoint" },
+    { name: `before-adopt-${Date.now()}`, reason: `before adopting ${candidate}: ${adoptionReason}`, role: "checkpoint" },
     ctx.services.runtimeId,
   );
   ctx.progress(0.2, sheets.length ? `writing ${sheets.length} design file(s), then the board as one KiCad commit` : "applying candidate as one KiCad commit");
@@ -299,10 +384,13 @@ export async function adoptCandidate(ctx: ToolContext, input: { candidate: strin
       // Recheck after admission and saved-file recovery, which can both wait.
       await checkSourceBoard();
       await checkDesign();
+      await checkContract(candidate);
       await mkdir(keep, { recursive: true });
       const before: Array<{ name: string; dst: string; sha: string | null }> = [{ name: pcbRel, dst: target, sha: await sha256File(target) }];
       for (const n of sheets) before.push({ name: n, dst: join(project.dir, n), sha: await sha256File(join(project.dir, n)) });
       if (exclusions) before.push({ name: exclusions.rel, dst: exclusions.path, sha: await sha256File(exclusions.path) });
+      const pro = target.replace(/\.kicad_pcb$/, ".kicad_pro");
+      if (!before.some(b=>b.dst === pro)) before.push({name: relative(project.dir,pro),dst:pro,sha:await sha256File(pro)});
       for (const b of before) if (b.sha) {
         await mkdir(dirname(join(keep, b.name)), { recursive: true });
         await copyFile(b.dst, join(keep, b.name));
@@ -311,7 +399,7 @@ export async function adoptCandidate(ctx: ToolContext, input: { candidate: strin
       try {
         for (const n of sheets) {
           await mkdir(dirname(join(project.dir, n)), { recursive: true });
-          await writeAtomic(join(project.dir, n), await readFile(join(dirname(candidate), n)));
+          await writeAtomic(join(project.dir, n), await readFile(join(candidateRoot, n)));
         }
         await checkSourceBoard();
         boardStarted = true;
@@ -338,6 +426,7 @@ export async function adoptCandidate(ctx: ToolContext, input: { candidate: strin
         // after the commit and save: KiCad's save may write the project file too (KiCad 10.99 re-stores every exclusion in
         // its v3 form), so the edit's change is applied to the file as it is now, in the form it now uses
         if (exclusions) await writeAtomic(exclusions.path, edit.withExclusionChanges(await readFile(exclusions.path, "utf8"), exclusions.from, exclusions.entries));
+        await checkContract(target);
         return res;
       } catch (e) {
         throw await rolledBack(e, boardStarted ? before : before.filter((b) => b.dst !== target), keep, project.dir);
@@ -362,7 +451,7 @@ export async function adoptCandidate(ctx: ToolContext, input: { candidate: strin
     result.targetSha256After = (await sha256File(target))!;
     const viaNote = [bridgeWhy, fileWhy].filter(Boolean).join("; ") || null;
     const clean = !Object.values(result.residual).some((m) => Object.keys(m).length);
-    const point = await saveBoardPoint(project, pcbRel, `Adopted: ${input.reason}`.slice(0, 120)).catch(() => null);
+    const point = await saveBoardPoint(project, pcbRel, `Adopted: ${adoptionReason}`.slice(0, 120)).catch(() => null);
     const fmt = (m: Record<string, number>) =>
       Object.entries(m).map(([k, n]) => `${k.replace("KOT_PCB_", "").toLowerCase()} ${n}`).join(", ") || "none";
     const text = [
@@ -374,6 +463,8 @@ export async function adoptCandidate(ctx: ToolContext, input: { candidate: strin
           : []),
       `Zone refill before save: ${result.zoneRefill?.refilled ? "completed" : result.zoneRefill ? "no zones refilled" : "unverified by adapter"}.`,
       canonicalDrc.counts ? `Saved-board DRC: ${canonicalDrc.counts.errors} errors, ${canonicalDrc.counts.unconnected} open, ${canonicalDrc.counts.warnings} warnings (no refill; PCB ${canonicalDrc.pcbSha256.slice(0, 12)}).` : `Saved-board DRC ${canonicalDrc.status}: ${canonicalDrc.reason}. Adoption is unverified.`,
+      ...(contract?.widening || contract?.narrowing || contract?.pair_changes
+        ? [edit.editWideningMessage(contract)] : []),
       `removed ${fmt(result.delta.removed)}; added ${fmt(result.delta.added)}; changed ${fmt(result.delta.changed)}`,
       ...(sheets.length ? [`design files written: ${sheets.join(", ")} (previous copies: ${relative(project.dir, keep)})`] : [`previous board: ${relative(project.dir, keep)}`]),
       ...(stackupWritten ? ["stackup written from the candidate (board setup; the KiCad commit carries items only)"] : []),

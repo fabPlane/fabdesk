@@ -14,3 +14,11 @@ export type { HoleSpec } from "./hole";
 export type { StackSpec } from "./stack";
 export { carryExclusions, readDrcExclusions, withDrcExclusions, withExclusionChanges, exclusionsText, parseExclusionKey, violationId, itemIndex } from "./exclusions";
 export type { Exclusion, CarriedExclusion, CarryResult, DrcViolation } from "./exclusions";
+
+export * from "./contract";
+export * from "./copper-items";
+
+export { widthRuleOverlay } from "./width-args";
+
+export * from "./native-cleanup";
+export { findEditContext } from "./context";

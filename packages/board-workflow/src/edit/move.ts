@@ -128,6 +128,7 @@ export function planMoves(
   movesIn: PlacementSpec[],
   displaceIn: DisplaceSpec | undefined | null,
   pairs: ReadonlyArray<readonly string[]>,
+  keepPairCopper = false,
 ): { text: string; led: MoveLedger } {
   let text = text0;
   const root = parseSexpr(text);
@@ -653,7 +654,7 @@ export function planMoves(
   }
   const whole = new Set(pairs.filter((pr) => pr.some((n) => cut.has(n))).flat());
   for (const n of whole) cut.add(n);
-  for (const it of its) if (whole.has(it.net) && !rmKeys.has(key(it.start, it.end)) && !movedSpans.has(key(it.start, it.end))) addRm(it.start, it.end);
+  for (const it of its) if (!keepPairCopper && whole.has(it.net) && !rmKeys.has(key(it.start, it.end)) && !movedSpans.has(key(it.start, it.end))) addRm(it.start, it.end);
   type Edit = { s: number; e: number; fx: Fx | null };
   const edits: Edit[] = [...rm.map(([s, e]) => ({ s, e, fx: null })), ...[...movedSpans].filter(([k]) => !rmKeys.has(k)).map(([k, fx]) => ({ s: Number(k.split(":")[0]), e: Number(k.split(":")[1]), fx }))];
   for (const { s, e, fx } of edits.sort((a, b) => b.s - a.s)) {
@@ -687,6 +688,7 @@ export function cutPads(
   text0: string,
   targets: Array<[string, string]>,
   pairs: ReadonlyArray<readonly string[]> = [],
+  keepPairCopper = false,
 ): { text: string; log: { removed: number; pruned: number; cut_nets: string[] } } {
   let text = text0;
   const root = parseSexpr(text);
@@ -712,7 +714,7 @@ export function cutPads(
       }
   }
   const whole = new Set(pairs.filter((pr) => pr.some((n) => cut.has(n))).flat());
-  for (const it of items) if (whole.has(it.net) && !rmKeys.has(key(it.start, it.end))) (rmKeys.add(key(it.start, it.end)), rm.push([it.start, it.end]));
+  for (const it of items) if (!keepPairCopper && whole.has(it.net) && !rmKeys.has(key(it.start, it.end))) (rmKeys.add(key(it.start, it.end)), rm.push([it.start, it.end]));
   text = removeSpans(text, rm.map(([start, end]) => ({ start, end })));
   const all = new Set([...cut, ...whole]);
   const pr = pruneDangling(text, all);

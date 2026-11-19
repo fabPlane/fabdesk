@@ -1,13 +1,17 @@
-import { describe, expect, test } from "bun:test";
+import { describe, expect, test, beforeEach, afterEach } from "bun:test";
 import { copyFile, mkdir, readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
+import { z } from "zod/v4";
 import { onboard, runAcceptance } from "@fabdesk/board-workflow";
 import { createRegistry, type BoardAdoptResult, type CoreServices } from "../src";
 import { BOARD, PRO, SHEET } from "../../board-workflow/test/edit-fixture";
 import { ResourceGovernor, setGovernor } from "../src/resources";
 import { contextFactory, mockServices, tempProject } from "./mock-services";
 
-const ROUTED_MARKER = '(gr_text "test-router-reconnected" (at 0 0) (layer "Cmts.User"))';
+let savedKrt: string | undefined;
+beforeEach(()=>{savedKrt=process.env.FABDESK_KRT_DIR;delete process.env.FABDESK_KRT_DIR;});
+afterEach(()=>{if(savedKrt!==undefined)process.env.FABDESK_KRT_DIR=savedKrt;else delete process.env.FABDESK_KRT_DIR;});
+const ROUTED_MARKER = '(property "test-router-reconnected" "yes")';
 
 const empty = { removed: {}, added: {}, changed: {} };
 const adoptResult = (): BoardAdoptResult => ({ delta: { removed: { KOT_PCB_FOOTPRINT: 1 }, added: {}, changed: {} }, residual: empty, targetSha256Before: "a".repeat(64), targetSha256After: "b".repeat(64), timingsMs: { commit: 5 }, kicadCli: "kicad-cli" });
@@ -24,7 +28,7 @@ async function setup(route?: (dir: string) => Promise<void>) {
   const services: CoreServices = {
     ...base,
     ...(route ? { design: { ...base.design, route: async (dir: string) => (await route(dir), { message: "routed" }) } } : {}),
-    boardAdopt: { adopt: async (i) => (adopted.push(i), adoptResult()) },
+    boardAdopt: { adopt: async (i) => { adopted.push(i); await copyFile(i.candidate, i.target); return adoptResult(); } },
     kicad: {
       ...base.kicad,
       // a candidate whose C3 sits at 50,30 has lost its copper: two open connections; everything else is clean
@@ -53,6 +57,39 @@ describe("board_edit", () => {
     expect(Object.keys(def.inputSchema)).toEqual(["plan", "mode", "adopt", "candidate", "pcb"]);
   });
 
+  test("a bad nested plan field is named on every entry path, not \"Invalid input at plan\"", async () => {
+    const def = createRegistry().get("board_edit")!;
+    const plan = { id: "via", stack: { remove_vias: [{ uuid: "80bbae6c", reason: "via in U1 pad 9" }] } };
+    const parsed = z.object(def.inputSchema as z.ZodRawShape).safeParse({ plan });
+    expect(parsed.success).toBe(false);
+    expect(parsed.error!.issues.map((i) => i.message).join("\n")).toContain("plan.stack.remove_vias[0].net: expected string, received undefined");
+    const { project, run } = await setup();
+    await expect(run({ mode: "impact", plan: JSON.stringify(plan) })).rejects.toThrow("plan.stack.remove_vias[0].net: expected string");
+    await writeFile(join(project.dir, "via-plan.json"), JSON.stringify(plan));
+    await expect(run({ mode: "impact", plan: "via-plan.json" })).rejects.toThrow("plan.stack.remove_vias[0].net: expected string");
+  });
+
+  test("a plan reaches the edit whole: checked, but no field the edit reads is dropped", async () => {
+    const project = await tempProject("plan-whole");
+    // onboarded, so the plan goes straight to the edit rather than waiting for first-use setup
+    await writeFile(join(project.dir, "board.kicad_pcb"), BOARD);
+    await writeFile(join(project.dir, "board.kicad_pro"), PRO);
+    await writeFile(join(project.dir, "board.kicad_sch"), SHEET);
+    await onboard(project.dir, { name: "t" });
+    const plan = { id: "keep", also_change: { nets: ["VCC"], reason: "escape routing" }, move: [{ ref: "U1", to: [10, 10, 0] }], displace: { edge: 1.5 }, net: [{ pin: "U1.1", to: "VCC", tap_width: 0.6 }] };
+    const captured: unknown[] = [];
+    const services = mockServices([project], { runChild: async (_task: string, input: { plan: unknown }) => { captured.push(input.plan); throw new Error("captured"); } } as never);
+    const def = createRegistry().get("board_edit")!;
+    const ctx = await contextFactory(services, project)({ def, projectRef: undefined, signal: new AbortController().signal, progress: () => {} } as never);
+    await writeFile(join(project.dir, "plan.json"), JSON.stringify(plan));
+    for (const input of [JSON.stringify(plan), "plan.json"])
+      await (def.handler as unknown as (a: object, c: unknown) => Promise<unknown>)({ mode: "impact", adopt: false, plan: input }, ctx).catch(() => undefined);
+    expect(captured).toEqual([plan, plan]);
+    // an inline object keeps displace.edge through the tool's own input check too
+    const parsed = z.object(def.inputSchema as z.ZodRawShape).parse({ plan, mode: "impact" }) as { plan: { displace: { edge: number } } };
+    expect(parsed.plan.displace.edge).toBe(1.5);
+  });
+
   test("impact needs no KiCad run and writes nothing", async () => {
     const { project, run, drcRuns } = await setup();
     const r = await run({ mode: "impact", plan: { id: "rm", remove: ["C3"] } });
@@ -73,7 +110,7 @@ describe("board_edit", () => {
     expect(r.json["stage"]).toBe("proof");
     expect(r.text).toMatch(/Proof \((strict|no new failure)/);
     expect(r.text).toContain("Planned vs collateral: 1 removed, 0 added");
-    expect(drcRuns).toHaveLength(4); // kept baseline, before-score, candidate proof, persisted target check
+    expect(drcRuns).toHaveLength(8); // kept baseline, before-score, candidate proof, persisted target check
     expect(drcRuns.at(-1)).toBe(join(project.dir, "board.kicad_pcb"));
     expect(adopted).toHaveLength(1);
     expect(adopted[0]!.target).toBe(join(project.dir, "board.kicad_pcb"));
@@ -86,7 +123,7 @@ describe("board_edit", () => {
     await project2.run({ plan: { id: "one", remove: ["C3"] } });
     const n = project2.drcRuns.length;
     await project2.run({ plan: { id: "two", remove: ["C2"] } });
-    expect(project2.drcRuns.length - n).toBe(1);
+    expect(project2.drcRuns.length - n).toBe(5);
   });
 
   test("adopted ECO passes A4/A5 against the live requirements", async () => {
@@ -137,7 +174,7 @@ describe("board_edit", () => {
 
   test("nets the edit cut are reconnected by the last-mile finish step before the proof", async () => {
     const { run, adopted } = await setup(async (dir) => {
-      // Mark reconnection independently of footprint placement; the fake DRC recognizes this drawing.
+      // Mark reconnection independently of footprint placement; the fake DRC recognizes this marker.
       const f = join(dir, "board.kicad_pcb");
       await writeFile(f, (await readFile(f, "utf8")).replace(/\)\s*$/, `${ROUTED_MARKER}\n)`));
     });
@@ -175,4 +212,13 @@ describe("board_edit", () => {
     expect(await readFile(join(project.dir, ".fabdesk/board/requirements/mechanical.json"), "utf8")).toBe(requirements);
   });
 
+});
+
+test('board_edit exposes structured adoption failure without claiming adoption',async()=>{
+ const {project,run,services}=await setup(async dir=>{const f=join(dir,'board.kicad_pcb');await writeFile(f,(await readFile(f,'utf8')).replace(/\)\s*$/,`${ROUTED_MARKER}\n)`));});
+ const adopt=services.boardAdopt!.adopt;
+ services.boardAdopt!.adopt=async input=>{const result=await adopt(input);const text=await readFile(input.target,'utf8');await writeFile(input.target,text.replace(/\)\s*$/, '(gr_line (start 1 1) (end 2 2) (layer "Edge.Cuts"))\n)'));return result;};
+ const r=await run({plan:{id:'adopt-error',move:[{ref:'C3',to:[50,30,90]}],displace:{radius:3}},adopt:true});
+ expect(r.json['adopted']).toBeNull();expect(r.json['adoptError']).toMatchObject({code:'precondition',edit_contract:{pass:false}});
+ expect(r.text).toContain('adopt refused');expect(await readFile(join(project.dir,'board.kicad_pcb'),'utf8')).toBe(BOARD);
 });

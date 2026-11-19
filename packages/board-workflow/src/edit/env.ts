@@ -1,3 +1,4 @@
+import { loadEditPairs, type EditPair } from "./pairs";
 /** What an edit needs to know about a project: its board, its requirements, which parts are fixed. */
 import { readFile } from "node:fs/promises";
 import { join, relative } from "node:path";
@@ -12,6 +13,7 @@ export interface EditEnv {
   stem: string;
   pcbText: string;
   req: Requirements;
+  pairs?: EditPair[];
   /** Fixed references: the onboarded fixed parts and every mechanical anchor. */
   fixed: ReadonlySet<string>;
   /** Interconnect contract entries (`hardware/interconnect-contracts.json` or `.fabdesk/board/interconnect-contracts.json`), when the project has them. */
@@ -31,15 +33,18 @@ export async function loadEditEnv(projectDir: string, pcb?: string): Promise<Edi
       break;
     }
   }
+  const pcbText = await readFile(files.pcb, "utf8");
+  const pairs = await loadEditPairs(projectDir, pcbText, req, files.stem);
   return {
     projectDir,
     pcbName: relative(projectDir, files.pcb),
     stem: files.stem,
-    pcbText: await readFile(files.pcb, "utf8"),
+    pcbText,
+    pairs,
     req,
     fixed,
     contracts,
   };
 }
 
-export const pairsOf = (req: Requirements): Array<[string, string]> => Object.values(req.acceptance.net_classes.classes).flatMap((c) => c.pairs ?? []);
+export const pairsOf = (req: Requirements, identified?: EditPair[]): Array<[string, string]> => identified ? identified.map(p => [p.p,p.n]) : Object.values(req.acceptance.net_classes.classes).flatMap((c) => c.pairs ?? []);

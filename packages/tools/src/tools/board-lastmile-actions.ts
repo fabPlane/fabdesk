@@ -35,19 +35,39 @@ async function requirementsFor(ctx: ToolContext, pcb?: string): Promise<Requirem
 }
 
 /** The host's routers for `fill` steps (and `finish` when KiCadRoutingTools is missing), on `dir/board.kicad_pcb` in place. */
-function hostFill(ctx: ToolContext, host: layout.LayoutHost): L.FillFn {
-  return async (router, dir, { signal, timeoutMs }) => {
+export function hostFill(ctx: ToolContext, host: layout.LayoutHost): L.FillFn {
+  return async (router, dir, { signal, timeoutMs, perNet }) => {
     if (router === "tracemaker") {
       // installed on first use when it is missing (one TraceMaker install even when parallel candidates ask)
       const tm = await layout.engineReady(host, "tracemaker");
       const binary = tm.path;
-      if (!binary) throw new Error(tm.why ?? "TraceMaker is not installed (board_engines install tracemaker, or TRACEMAKER_BIN)");
-      const s = await runTraceMaker({ binary, snapshotDir: dir, timeoutMs, signal });
-      await copyFile(join(dir, "tracemaker", "routed.kicad_pcb"), join(dir, PROJECT_FILES.boardPcb));
+      if (!binary)
+        throw new Error(
+          tm.why ??
+            "TraceMaker is not installed (board_engines install tracemaker, or TRACEMAKER_BIN)",
+        );
+      const s = await runTraceMaker({
+        binary,
+        snapshotDir: dir,
+        timeoutMs,
+        signal,
+        ...(perNet ? { perNet } : {}),
+      });
+      await copyFile(
+        join(dir, "tracemaker", "routed.kicad_pcb"),
+        join(dir, PROJECT_FILES.boardPcb),
+      );
       return { message: s.message };
     }
-    if (router !== "fab_router" && router !== "freerouting") throw new Error(`router ${router} is not available here (fab_router, freerouting, tracemaker)`);
-    const s = await ctx.services.design.route(dir, { router, maxTimeMs: timeoutMs }, { signal });
+    if (router !== "fab_router" && router !== "freerouting")
+      throw new Error(
+        `router ${router} is not available here (fab_router, freerouting, tracemaker)`,
+      );
+    const s = await ctx.services.design.route(
+      dir,
+      { router, maxTimeMs: timeoutMs, ...(perNet ? { settings: { perNet } } : {}) },
+      { signal },
+    );
     return { message: s.message };
   };
 }
@@ -217,7 +237,9 @@ export async function runLastmile(a: LastmileArgs, ctx: ToolContext, wsPath: str
           if (!a.adopt) return ok(lines.concat(`step ${bench.pointer}: ${L.figureLine(bench.figures)}`).join("\n"), { step: bench.pointer });
           if (bench.pointer === 0) throw new ToolError("nothing accepted yet: the bench is at the start board", "precondition");
           const origin = (bench.state.meta?.["originFiles"] ?? {}) as Record<string, string>;
-          await writeFile(join(bench.dir, "origin.json"), JSON.stringify({ project: project.dir, files: origin }, null, 1) + "\n");
+          const editLedger = await readFile(join(bench.dir, "edit.json"), "utf8").catch(() => null);
+          // Preserve an edit's source/requirements hashes and extra files through later workspaces.
+          if (!editLedger) await writeFile(join(bench.dir, "origin.json"), JSON.stringify({ project: project.dir, files: origin }, null, 1) + "\n");
           // onto the board the bench started from (`new` records its file name in the project folder as state.pcb), never a default
           const r = await adoptCandidate(ctx, { candidate: bench.candidateBoard(), board: bench.state.pcb, reason: a.reason ?? `last mile: ${bench.state.history.slice(1, bench.pointer + 1).map((h) => h.action).join(", ")}`.slice(0, 190) });
           const standing = await adoptedStanding(bench, r.data.canonicalDrc).catch(() => null);
@@ -226,7 +248,6 @@ export async function runLastmile(a: LastmileArgs, ctx: ToolContext, wsPath: str
         case "undo":
           return ok(await bench.undo(), { step: bench.pointer });
         case "view": {
-          if (!a.box) throw new ToolError("view needs box: [X0, Y0, X1, Y1] in mm", "invalid_args");
           // the current step, or a try candidate (toolkit bench.py view --board): its board and its own DRC run
           const dir = a.candidate ? await candidateDir(a.candidate) : bench.dir;
           const tag = a.candidate ? `b-${relative(bench.ws, dir).replace(/[^A-Za-z0-9]+/g, "_").slice(-60)}` : `s${bench.pointer}`;
@@ -241,7 +262,7 @@ export async function runLastmile(a: LastmileArgs, ctx: ToolContext, wsPath: str
             drc = (await readRun()) ?? { unconnected: (sc?.opens ?? []).map((u) => ({ items: [{ description: `[${u.net}]`, pos: { x: u.a[0], y: u.a[1] } }, { description: `[${u.net}]`, pos: { x: u.b[0], y: u.b[1] } }] })) };
           }
           const svg = L.renderBoardSvg(board, {
-            window: a.box,
+            ...(a.box ? { window: a.box } : {}),
             side: a.side,
             ...(a.nets ? { nets: a.nets } : {}),
             ...(a.layers?.length ? { layers: a.layers } : {}),
@@ -249,7 +270,7 @@ export async function runLastmile(a: LastmileArgs, ctx: ToolContext, wsPath: str
             labels: true,
             title: `${basename(ws)} ${a.candidate ? tag : `step ${bench.pointer}`}`,
           });
-          const out = join(bench.ws, "views", `${tag}-${a.box.join("-")}-${a.side}.svg`);
+          const out = join(bench.ws, "views", `${tag}-${a.box ? a.box.join("-") : "board"}-${a.side}.svg`);
           await mkdir(dirname(out), { recursive: true });
           await writeFile(out, svg);
           let png: string | null = null;
