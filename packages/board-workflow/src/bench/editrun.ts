@@ -1,3 +1,4 @@
+import { readEditLedger } from "../edit/ledger";
 /**
  * `editbench run PLAN OUT [--heldout]` (toolkit flow/editbench.py `run`): one edit task through the edit stage as
  * board_edit runs it (`runEdit` mode full: impact, apply, the last-mile repair of what the edit cut, A1-A9 proof, churn
@@ -142,7 +143,7 @@ export async function runEditBench(o: EditRunBenchOptions): Promise<Record<strin
   // the toolkit's diff phase: planned vs collateral between the source board and the proven one
   const t = Date.now();
   const pcbName = r.candidate!.pcb.slice(cand.length + 1);
-  const ledger = JSON.parse(await readFile(join(cand, "edit.json"), "utf8"));
+  const ledger = (await readEditLedger(cand))!;
   const ch = churn(diffBoards(await readFile(join(cand, "before", pcbName), "utf8"), await readFile(r.candidate!.pcb, "utf8")), ledger);
   phases["diff"] = secs(t);
   const top = Object.entries(ch.collateral_detail).sort((a, b) => Math.abs(b[1][1] - b[1][0]) - Math.abs(a[1][1] - a[1][0])).slice(0, 8);

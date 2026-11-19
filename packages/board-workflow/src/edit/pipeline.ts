@@ -1,7 +1,8 @@
+import { editLedgerFile, readEditLedger } from "./ledger";
 import { updateCandidateAllowances } from "./allowances";
 import { editRoutingFixes } from "./routing-help";
 import { openConnections, nativeCleanup, boardDigest, type NativeDrc } from "./native-cleanup";
-import { recordEditScope, checkEditContract, editContractMessage, editWideningMessage, type EditLedger, type EditContractResult } from "./contract";
+import { recordEditScope, editReply, checkEditContract, editContractMessage, editWideningMessage, type EditLedger, type EditContractResult } from "./contract";
 /**
  * The ECO pipeline: impact (what it touches; STOP = a decision) -> apply (score the unedited project, change board and
  * schematic, copy and edit the requirements) -> repair hook (the route stage's job; absent, the candidate keeps its
@@ -254,7 +255,7 @@ export async function runEdit(input0: EditRunInput): Promise<EditRunResult> {
   await writeJsonFile(join(out, "origin.json"), { project: env.projectDir, files: projectHashes, ...(Object.keys(extra).length ? { extra } : {}), ...(exclusions ? { exclusions } : {}) });
   await mkdir(dirname(join(out, "before", env.pcbName)), { recursive: true });
   await writeFile(join(out, "before", env.pcbName), env.pcbText);
-  const ledger = await readJson<EditLedger>(join(out, "edit.json"));
+  const ledger = (await readEditLedger(out))!;
   await cleanupCandidate(out, env.pcbName, env.pcbText, ledger, input.runners, true);
   applied.pcbText=await readFile(pcb,"utf8");
   const routeAgain = routeAgainOf(applied.log, plan);
@@ -346,7 +347,7 @@ async function finish(
     await writeJsonFile(join(dir, "drc-exclusions.json"), { carried: ex.carried, notes: ex.notes });
   }
   const exclusions = ex && (ex.carried.length || ex.notes.length) ? { carried: ex.carried, notes: ex.notes } : undefined;
-  ledger = await readJson<EditLedger>(join(dir, "edit.json"));
+  ledger = (await readEditLedger(dir))!;
   const finalText = await readFile(base.candidate.pcb, "utf8");
   const baseline = await readJson<NativeDrc>(join(dir, "before-native-drc.json")).catch(() => null);
   const finalDrc = input.runners.drc ? await input.runners.drc(dir, env.pcbName) : await readJson<NativeDrc>(
@@ -358,16 +359,12 @@ async function finish(
       : undefined;
   const contract = checkEditContract(source, finalText, ledger, evidence);
   const workspace = relative(env.projectDir, join(dir, ".lastmile"));
-  for (const finding of contract.violations) finding.detail = finding.detail
-    .replaceAll("EDIT_WORKSPACE", workspace)
-    .replaceAll("EDIT_CANDIDATE", relative(env.projectDir, dir))
-    .replaceAll("CANDIDATE_FOLDER", relative(env.projectDir, dir))
-    .replaceAll("ORIGINAL_PLAN_ID", ledger.plan.id);
+  for (const finding of contract.violations) finding.detail = editReply(finding.detail, relative(env.projectDir, dir), ledger.plan.id, workspace);
   const j = judge(beforeRec, run.result);
   if (!contract.pass) { j.pass = false; j.verdict = editContractMessage(contract, relative(env.projectDir, join(dir, ".lastmile"))) + (guard && !guard.kept ? ` Restoration failed: ${guard.why ?? "score worsened"}.` : ""); j.failing.push("edit contract"); }
   else if (contract.widening || contract.narrowing || contract.pair_changes) j.verdict += `; ${editWideningMessage(contract)}`;
   if (!j.pass && (j.figures.open ?? 0) > 0) j.verdict += ` ${editRoutingFixes(ledger.scope?.nets ?? [], relative(env.projectDir, join(dir, ".lastmile")))} Open connections cannot be accepted for adoption; connect them and prove again.`;
-  j.verdict = j.verdict.replaceAll("EDIT_CANDIDATE", relative(env.projectDir, dir)).replaceAll("CANDIDATE_FOLDER",relative(env.projectDir,dir)).replaceAll("ORIGINAL_PLAN_ID",ledger.plan.id);
+  j.verdict = editReply(j.verdict, relative(env.projectDir, dir), ledger.plan.id);
   await writeJsonFile(join(dir, "diff.json"), { ...d, churn: ch, ...(guard ? { guard } : {}) });
   const proof = { ...j, contract, board_sha256: boardDigest(finalText), ...(evidence ? {native_evidence:evidence} : {}), id: run.entry.id, record: run.recordPath, comparison: view(run.baseline ?? run.previous), before: beforeRec.summary as Record<string, boolean>, after: run.result.summary as Record<string, boolean> };
   await writeJsonFile(join(dir, "proof.json"), proof);
@@ -460,7 +457,7 @@ async function churnGuard(
 
 async function proofOnly(input: EditRunInput, plan: EditPlan, env: EditEnv, base: { mode: EditMode; planId: string; agentCoordinates: number; phases: Record<string, number> }): Promise<EditRunResult> {
   const dir = input.candidate ?? (await newestCandidate(env.projectDir, plan.id));
-  if (!dir || !(await exists(join(dir, "edit.json")))) throw new EditStop(`FAIL proof: no candidate for plan ${plan.id} (run mode apply first, or name the candidate folder)`);
+  if (!dir || !(await editLedgerFile(dir))) throw new EditStop(`FAIL proof: no candidate for plan ${plan.id} (run mode apply first, or name the candidate folder)`);
   const ledger = await updateCandidateAllowances(dir, plan, (env.req.acceptance as unknown as {edit_policy?: {forbid_choices?:string[]}}).edit_policy, env.pcbName);
   const routeAgain = routeAgainOf(ledger.applied, ledger.plan);
   const candidate = { dir, pcb: join(dir, env.pcbName), origin: join(dir, "origin.json") };
@@ -498,7 +495,7 @@ async function cleanupCandidate(
     await writeFile(file, result.text);
     if(applying && ledger.scope) {
       ledger.scope.repair_widths=recordEditScope(before,result.text,ledger,ledger.scope.pairs??[]).repair_widths??{};
-      await writeJsonFile(join(dir,"edit.json"),ledger);
+      await writeJsonFile((await editLedgerFile(dir))!,ledger);
     }
     await writeJsonFile(join(dir, applying ? "cleanup-apply.json" : "cleanup-repair.json"), {removed:result.removed,passes:result.passes,board_sha256:result.evidence.board_sha256});
   } catch (e) {

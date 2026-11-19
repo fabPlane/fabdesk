@@ -1,4 +1,3 @@
-import { editRoutingPairs } from "../edit/pairs";
 /**
  * The last-mile step engine (toolkit tools/lastmile.py `run_step`): runs one Step of an action from a board folder.
  *
@@ -18,6 +17,8 @@ import { editRoutingPairs } from "../edit/pairs";
  * means "route the opens; nothing is ripped", which any router can do); every other KRT step fails by name, so a step
  * never silently becomes a different one.
  */
+import { editLedgerFile } from "../edit/ledger";
+import { editRoutingPairs } from "../edit/pairs";
 import { repairRoutingWidths } from "../edit/repair-width";
 import { classWidthFloors } from "../edit/width-rules";
 import { copyFile, mkdir, readFile, realpath, rm, stat, writeFile } from "node:fs/promises";
@@ -84,7 +85,7 @@ export async function fixedParts(req: Requirements, boardFile: string): Promise<
 
 /** Make sure a board folder has the scorer's records (a chain's intermediate boards are not scored by the bench). */
 async function ensureScored(h: StepEngineHost, dir: string, pcb: string, signal: AbortSignal): Promise<void> {
-  if ((await exists(join(dir, ".lastmile", "drc-run.json"))) && (await exists(join(dir, ".lastmile", "acceptance.json")))) return;
+  if (!(await editLedgerFile(dir)) && (await exists(join(dir, ".lastmile", "drc-run.json"))) && (await exists(join(dir, ".lastmile", "acceptance.json")))) return;
   await h.scorer.score(dir, pcb, { parity: false, signal });
 }
 
@@ -215,6 +216,7 @@ export function createStepEngine(h: StepEngineHost): StepEngine {
       signal.throwIfAborted(); // between the steps of a chain and inside a step, nothing starts once the budget is spent
       switch (step.type) {
         case "pairfix":
+          if (await editLedgerFile(cur)) await ensureScored(h, cur, pcb, signal);
           return runTighten({ step, input, req: h.req, drc: h.drc });
         case "escape":
         case "planes":

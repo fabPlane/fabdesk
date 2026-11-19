@@ -22,6 +22,9 @@
  * pad or via, only on the nets that were cut. The selection and the edit are pure functions of board text and data;
  * only `ripStep` touches files.
  */
+import { copperItems as semanticCopper } from "../edit/copper-items";
+import { editRoutingPairs, pairRoutingOverlay } from "../edit/pairs";
+import { keepNets, readKeep } from "./keep";
 import { mkdir, readFile, readdir, stat, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { profile, pyRound, undersizeSegments } from "../accept";
@@ -345,6 +348,7 @@ export function pruneDanglingExact(text: string, only?: ReadonlySet<string>): { 
 
 /** What a rip reads besides the board: the board's DRC run and acceptance result, and the spare board's DRC run. */
 export interface RipInputs {
+  keep?: import("../edit/contract").EditContractResult;
   drc: DrcLike;
   /** The `checkAcceptance` result of the board (only `results.A8_pairs.detail` is read). */
   acceptance: { results: { A8_pairs?: { detail?: Record<string, unknown> } } };
@@ -431,6 +435,14 @@ export function selectRip(text: string, items: readonly RipItem[], o: RipOptions
     const by = new Map<string, Pad[]>();
     for (const p of pads) (by.get(p.net) ?? by.set(p.net, []).get(p.net)!).push(p);
     if (o.a7) {
+      const narrow = new Map(Object.entries(inp.keep?.width_items ?? {}).map(([n, keys]) => [n, [...keys]]));
+      items.forEach((it,i) => {
+        const keys = narrow.get(it.net);
+        if (!keys?.length || it.kind === "via") return;
+        const key = semanticCopper(`(kicad_pcb ${text.slice(it.span.start,it.span.end)})`).get(it.net)?.[0];
+        const at = keys.indexOf(key ?? "");
+        if (at >= 0) { keys.splice(at,1); take(i,"keep-width"); }
+      });
       const bad = new Set(undersizeSegments(board.segments, board.vias, pads, acc, ctx.stack).map(([n, s]) => `${n}\u0000${s.a[0]},${s.a[1]}\u0000${s.b[0]},${s.b[1]}\u0000${s.layer}`));
       items.forEach((it, i) => {
         if (it.kind !== "segment" || !it.pts.length) return;
@@ -438,7 +450,7 @@ export function selectRip(text: string, items: readonly RipItem[], o: RipOptions
         if (bad.has(`${it.net}\u0000${a[0] + 0},${a[1] + 0}\u0000${b[0] + 0},${b[1] + 0}\u0000${it.layer}`)) take(i, "a7");
       });
     }
-    const failingAll = () => new Set(Object.keys(inp.acceptance.results.A8_pairs?.detail ?? {}));
+    const failingAll = () => new Set([...keepNets(inp.keep, ["pair", "pair_baseline"]), ...Object.keys(inp.acceptance.results.A8_pairs?.detail ?? {})]);
     if (o.a8 !== undefined) {
       let failing = failingAll();
       const span = (n: string) => {
@@ -630,12 +642,15 @@ async function readScored(dir: string): Promise<{ drc: DrcRun; acceptance: RipIn
  * `out` becomes a copy of it with the ripped board and `rip.json`. Returns the record.
  */
 export async function ripStep(o: { cur: string; out: string; pcb: string; args: string[]; req: Requirements }): Promise<RipRecord> {
+  const editPairs = await editRoutingPairs(o.cur);
+  if (editPairs.length) o = { ...o, req: pairRoutingOverlay(o.req, editPairs) };
   const opts = parseRipArgs(o.args);
   if ((await exists(o.out)) && (await readdir(o.out)).length) throw new Error(`rip: ${o.out} exists`);
   const { drc, acceptance } = await readScored(o.cur);
   const spareDrc = opts.spareOpenNets !== undefined ? (await readScored(opts.spareOpenNets)).drc : undefined;
   const text = await readFile(join(o.cur, o.pcb), "utf8");
-  const r = ripBoard(text, opts, { drc, acceptance, ...(spareDrc ? { spareDrc } : {}) }, ripContext(o.req), o.cur);
+  const keep = await readKeep(o.cur);
+  const r = ripBoard(text, opts, { drc, acceptance, ...(keep ? {keep} : {}), ...(spareDrc ? { spareDrc } : {}) }, ripContext(o.req), o.cur);
   await mkdir(o.out, { recursive: true });
   await copyBoardFolder(o.cur, o.out);
   await writeFile(join(o.out, o.pcb), r.text);

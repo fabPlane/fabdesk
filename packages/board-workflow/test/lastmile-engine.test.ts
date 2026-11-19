@@ -675,3 +675,15 @@ test("explicit connect routes one net at requested width without adding pair sta
  expect(route[route.indexOf("--power-nets-widths")+1]).toBe("0.2");
  expect(await readFile(join(dir,"edit.json"),"utf8")).toBe(ledger);
 });
+
+test("keep pairs join pairs-todo without rerouting other members of the class", async () => {
+ const {dir,req}=await c6();
+ req.acceptance.net_classes.classes.USB={pairs:[["A_P","A_N"],["B_P","B_N"],["C_P","C_N"]],diff_pair_width:.2,diff_pair_gap:.2};
+ await mkdir(join(dir,".lastmile"),{recursive:true});
+ await writeFile(join(dir,".lastmile/keep.json"),JSON.stringify({pass:false,violations:[{kind:"pair",subject:"A_P / A_N",detail:"coupling regression"}]}));
+ const krt=join(await tmp(),"krt");await mkdir(join(krt,"src/plugins"),{recursive:true});
+ const spawns:string[][]=[];
+ await layout.routeKrt(fakeLayout(krt,spawns),{placed:dir,out:join(await tmp(),"routed"),stem:"C6",req,score:false,plan:{stages:[{name:"pairs",tool:"route_diff",args:["--nets","@pairs-todo=USB","--force-reroute"]}]}});
+ const pair=spawns.find(c=>c.some(a=>/route_diff\.py$/.test(a)))!;
+ expect(pair).toBeTruthy();expect(pair).toContain("A_P");expect(pair).toContain("A_N");expect(pair).not.toContain("B_P");expect(pair).not.toContain("C_P");
+});

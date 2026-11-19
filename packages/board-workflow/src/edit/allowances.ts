@@ -1,3 +1,4 @@
+import { editLedgerFile } from "./ledger";
 import { readFile } from "node:fs/promises";
 import { basename, join } from "node:path";
 import { writeJsonFile } from "../files";
@@ -19,7 +20,8 @@ const canonical = (x: unknown): string => JSON.stringify(x, (_key,value) =>
 /** Only cost allowances can extend a candidate's plan; the engineering change stays immutable. */
 export async function updateCandidateAllowances(dir: string, input: unknown, policy?: {forbid_choices?: string[]}, pcbName?: string) {
   const plan = parsePlan(structuredClone(input));
-  const file = join(dir,"edit.json");
+  const file = await editLedgerFile(dir);
+  if (!file) throw new EditStop("FAIL proof: no candidate receipt; run mode apply first.");
   const ledger = JSON.parse(await readFile(file,"utf8")) as EditLedger;
   for (const [key,value] of Object.entries(plan)) {
     if (fields.includes(key as typeof fields[number])) continue;

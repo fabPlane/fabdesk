@@ -1,4 +1,5 @@
 /** Shared lookup for stages nested under a project. The project itself is not a stage. */
+import { editLedgerFile } from "./ledger";
 import { readFile } from "node:fs/promises";
 import { dirname, join, relative, resolve } from "node:path";
 import { parsePlan } from "./plan";
@@ -16,10 +17,8 @@ export async function findEditContext(
     boundary = parent;
   }
   while (dir !== boundary) {
-    const raw = await readFile(join(dir, "edit.json"), "utf8").catch((e: NodeJS.ErrnoException) => {
-      if (e.code === "ENOENT") return null;
-      throw e;
-    });
+    const file = await editLedgerFile(dir);
+    const raw = file ? await readFile(file, "utf8") : null;
     if (raw !== null) {
       let ledger: EditLedger;
       try {
@@ -38,7 +37,7 @@ export async function findEditContext(
       ).catch(() => null);
       if (before === null)
         throw new Error(
-          "FAIL edit contract: missing before board for this candidate path. Place the candidate at its original path beside edit.json, or copy the matching immutable before board into before/ at the same relative path. Nothing was written to the project.",
+          "FAIL edit contract: missing before board for this candidate path. Place the candidate at its original path beside its edit.json or edit-ledger.json receipt, or copy the matching immutable before board into before/ at the same relative path. Nothing was written to the project.",
         );
       return { dir, ledger, before };
     }

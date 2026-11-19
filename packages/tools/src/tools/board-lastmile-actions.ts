@@ -73,7 +73,20 @@ export async function openBench(ctx: ToolContext, ws: string, req: Requirements)
   const cli = await requireKicad(ctx);
   const drc: L.DrcFn = async ({ board, parity, outFile, signal }) => {
     const r = await runLiveDrc(ctx, cli, { board, outFile, parity, refill: true, signal });
-    return { violations: r.violations, unconnected: r.unconnected, parity: r.schematicParity.length };
+    // Keep evidence promotes only ignored dangling rules in a disposable project, preserving A1–A9's report.
+    const editBaseline = await readFile(join(dirname(board), "before-native-drc.json"), "utf8").catch(() => null);
+    let nativeEvidence: edit.NativeDrc | undefined;
+    if (editBaseline !== null) {
+      const pro = await readFile(board.replace(/\.kicad_pcb$/, ".kicad_pro"),"utf8").then(t=>JSON.parse(t),()=>null);
+      const levels = pro?.board?.design_settings?.rule_severities;
+      const ignored = ["track_dangling","via_dangling"].some(k => levels?.[k] === "ignore");
+      const evidenceFile = ignored ? outFile.replace(/\.json$/, ".keep.json") : outFile;
+      const evidence = ignored ? await runLiveDrc(ctx, cli, { board, outFile: evidenceFile, parity: false, refill: true, includeDangling: true, signal }) : r;
+      nativeEvidence = await readFile(evidenceFile,"utf8").then(t => JSON.parse(t) as edit.NativeDrc, () => ({
+        violations: evidence.violations.map(v => ({...v,type:v.rule})), unconnected_items: evidence.unconnected,
+      }));
+    }
+    return { violations: r.violations, unconnected: r.unconnected, parity: r.schematicParity.length, ...(nativeEvidence ? {nativeEvidence} : {}) };
   };
   const host = layoutHost(ctx, cli.path);
   return {
@@ -253,7 +266,7 @@ async function runPreparedLastmile(a: LastmileArgs, ctx: ToolContext, wsPath: st
           if (!a.adopt) return respond(lines.concat(`step ${bench.pointer}: ${L.figureLine(bench.figures)}`).join("\n"), { step: bench.pointer });
           if (bench.pointer === 0) throw new ToolError("nothing accepted yet: the bench is at the start board", "precondition");
           const origin = (bench.state.meta?.["originFiles"] ?? {}) as Record<string, string>;
-          const editLedger = await readFile(join(bench.dir, "edit.json"), "utf8").catch(() => null);
+          const editLedger = await edit.readEditLedger(bench.dir);
           // Preserve an edit's source/requirements hashes and extra files through later workspaces.
           if (!editLedger) await writeFile(join(bench.dir, "origin.json"), JSON.stringify({ project: project.dir, files: origin }, null, 1) + "\n");
           // onto the board the bench started from (`new` records its file name in the project folder as state.pcb), never a default
@@ -403,7 +416,7 @@ async function benchEndpoints(dir: string, pcb: string) {
 async function hasEditLedger(ws: string, project: string) {
   let dir = resolve(ws);
   while (dir !== resolve(project) && !relative(project,dir).startsWith("..")) {
-    if (await readFile(join(dir,"edit.json")).then(()=>true,()=>false)) return true;
+    if (await edit.editLedgerFile(dir)) return true;
     const parent = resolve(dir,"..");
     if (parent === dir) break;
     dir = parent;

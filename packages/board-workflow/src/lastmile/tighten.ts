@@ -15,6 +15,8 @@
  * Before the rounds, as their own DRC-guarded passes (pairops.ts): vias, mirror / mirror-force, retune; after them: skew.
  * The order and the default `--ops vias,mirror,retune,width,tighten,skew` are the toolkit's `cmd_run`.
  */
+import { editRoutingPairs, pairRoutingOverlay } from "../edit/pairs";
+import { keepNets, readKeep } from "./keep";
 import { readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { checkAcceptance, profile, pyRound } from "../accept";
@@ -472,7 +474,8 @@ export interface TightenInput {
  * `cur` when present, else A8 computed here from the base DRC. null (every pair) when neither is available.
  */
 async function failingNets(cur: string, text: string, req: Requirements, run: Awaited<ReturnType<typeof drcRun>>["run"]): Promise<Set<string> | null> {
-  const det = (acc: { results?: Record<string, Record<string, unknown>> }) => new Set(Object.keys((acc.results?.["A8_pairs"]?.["detail"] ?? {}) as object));
+  const kept = keepNets(await readKeep(cur), ["pair", "pair_baseline"]);
+  const det = (acc: { results?: Record<string, Record<string, unknown>> }) => new Set([...kept, ...Object.keys((acc.results?.["A8_pairs"]?.["detail"] ?? {}) as object)]);
   for (const f of [join(cur, ".lastmile", "acceptance.json"), join(cur, "acceptance.json")]) {
     const t = await readFile(f, "utf8").catch(() => null);
     if (t !== null) return det(JSON.parse(t));
@@ -487,6 +490,8 @@ async function failingNets(cur: string, text: string, req: Requirements, run: Aw
 /** One pairfix step: copy the board folder to `input.out`, edit the pair copper there, return the folder. */
 export async function runTighten(o: TightenInput): Promise<StepOutcome> {
   const t0 = Date.now();
+  const editPairs = await editRoutingPairs(o.input.cur);
+  if (editPairs.length) o = { ...o, req: pairRoutingOverlay(o.req, editPairs) };
   const args = o.step.args ?? [];
   const arg = (name: string) => (args.includes(name) ? args[args.indexOf(name) + 1] : undefined);
   const ops = new Set((arg("--ops") ?? DEFAULT_OPS).split(","));

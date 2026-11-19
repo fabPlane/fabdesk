@@ -1,9 +1,8 @@
 /** Edit-only width history. A length-weighted mode preserves the local trunk rather than a pad neck. */
+import { readEditLedger } from "./ledger";
 import { footprintPose } from "../review/geometry";
 import { toBoard } from "../silk/shapes";
 import { parseBoard } from "../board";
-import { readFile } from "node:fs/promises";
-import { join } from "node:path";
 import { kid, kids, parseSexpr, type SNode } from "../sexpr";
 import { copperItems, netResolver } from "./copper-items";
 import { arcPoints } from "../silk/shapes";
@@ -326,7 +325,7 @@ export function widthViolations(
       ...ends(now).filter((p) => p.pad && existing.some((e) => e.id === p.id)),
       ...existing.filter((p) => !p.pad),
     ],
-    bad: Array<{ net: string; old: number; new: number }> = [];
+    bad: Array<{ net: string; old: number; new: number; items: string[] }> = [];
   for (const [name, rule] of Object.entries(widths)) {
     const added = fresh.filter((t) => t.net === name),
       narrow = added.filter((t) => t.width < rule.width - 1e-6);
@@ -348,19 +347,14 @@ export function widthViolations(
             1e-6,
     );
     if (!legal)
-      bad.push({ net: name, old: rule.width, new: Math.min(...narrow.map((t) => t.width)) });
+      bad.push({ net: name, old: rule.width, new: Math.min(...narrow.map((t) => t.width)), items: narrow.map(t => t.signature) });
   }
   return bad;
 }
 /** Only edit stages get overlays; whole-board routing retains its current behaviour. */
 export async function repairRoutingWidths(dir: string): Promise<Record<string, number>> {
-  let ledger: EditLedger;
-  try {
-    ledger = JSON.parse(await readFile(join(dir, "edit.json"), "utf8"));
-  } catch (e) {
-    if ((e as NodeJS.ErrnoException).code === "ENOENT") return {};
-    throw e;
-  }
+  const ledger = await readEditLedger(dir);
+  if (!ledger) return {};
   return Object.fromEntries(
     Object.entries(ledger.scope?.repair_widths ?? {}).map(([n, w]) => [
       n,
