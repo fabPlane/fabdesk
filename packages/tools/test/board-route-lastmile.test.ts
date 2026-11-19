@@ -1,7 +1,8 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { cp, mkdir, mkdtemp, readFile, symlink, writeFile } from "node:fs/promises";
+import { cp, mkdir, mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, relative } from "node:path";
+import { onboard, readOnboardRecord, readIndex, readAcceptanceState } from "@fabdesk/board-workflow";
 import { createRegistry, type CoreServices } from "../src";
 import { contextFactory, mockServices, tempProject } from "./mock-services";
 
@@ -53,6 +54,24 @@ describe("board_route last-mile actions", () => {
     const def = createRegistry().get("board_route")!;
     expect(def.toolset).toBe("board");
     expect(def.name).toBe("board_route");
+  });
+
+  test("last-mile setup records and measures an imported owner board before scoring candidates", async () => {
+    const { project, call } = await setup();
+    await onboard(project.dir);
+    const file = join(project.dir, ".fabdesk/board/requirements/acceptance.json");
+    const owner = await readFile(file, "utf8");
+    await rm(join(project.dir, ".fabdesk/board/onboard.json"));
+    await call({ action: "new" });
+    const record = await readOnboardRecord(project.dir);
+    expect(record?.pcb).toBe("board.kicad_pcb");
+    expect(await readFile(file, "utf8")).toBe(owner);
+    const index = await readIndex(project.dir);
+    expect(index).toHaveLength(1);
+    expect(index[0]?.boardHash).toBe(record!.boardHash);
+    expect((await readAcceptanceState(project.dir)).baseline).toBe("known");
+    await call({ action: "status" });
+    expect(await readIndex(project.dir)).toHaveLength(1);
   });
 
   test("new, pairs --why, try tighten (pair copper only), status, accept refused at the start, undo", async () => {
