@@ -2669,7 +2669,7 @@ export function createFpPcbDesign(deps: FpPcbDesignDeps): DesignService {
   const bundledPartNotFound = async (kind: "footprint" | "symbol", libId: string, projectDir?: string) => {
     const name = libId.slice(libId.indexOf(":") + 1);
     const overridden = new Set((projectDir ? await projectRows(projectDir, kind) : []).map((row) => row.name));
-    const hits = await deps.catalog!.search(kind, name, 3 + overridden.size).catch(() => []);
+    const hits = await deps.catalog!.search(kind, name, 3 + overridden.size, { nameOnly: true }).catch(() => []);
     const closest = hits.filter((hit) => !overridden.has(hit.nickname)).slice(0, 3);
     const hint = closest.length ? `. Closest: ${closest.map((hit) => hit.libId).join(", ")}` : "";
     return new ToolError(`${kind} ${libId} was not found in the bundled KiCad libraries${hint}`, "not_found");

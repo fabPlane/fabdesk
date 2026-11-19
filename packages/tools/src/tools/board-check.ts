@@ -12,6 +12,9 @@ import { z } from "zod/v4";
 import { runKicadCli } from "@fabdesk/kicad";
 import {
   baselineMissing,
+  exists,
+  REQUIREMENT_FILES,
+  requirementsDir,
   CHECK_NAMES,
   legacyNetRefs,
   locateProject,
@@ -73,6 +76,7 @@ export function describeRun(run: AcceptRun, onboarded: OnboardResult | null): st
   }
   if (run.changedDuringRun) lines.push("WARNING: the design files changed while the check ran; run again.");
   if (run.baseline) lines.push(...changeLines(run.baseline, "the board as onboarded"));
+  else if (run.baselineUnavailable) lines.push(run.baselineUnavailable);
   else lines.push("This run is the baseline (the board as onboarded); later runs compare with it.");
   if (run.previous) lines.push(...changeLines(run.previous, "the previous run"));
   if (onboarded) lines.push(...reviewLines(onboarded));
@@ -102,7 +106,7 @@ export interface EditSetup {
 
 /**
  * What board_edit must do before a plan. Without requirements there is nothing to edit against. Without a kept result of the
- * onboarded board, later checks would take the edited board as their baseline (pickBaseline falls back to the first result),
+ * unedited board, the edit would lose that measurement,
  * so a change that writes measures it first; impact writes no board and stays free of KiCad once requirements exist.
  */
 export async function editSetupNeeded(projectDir: string, mode: "impact" | "apply" | "proof" | "full", pcb: string | undefined, adopt: boolean): Promise<boolean> {
@@ -111,8 +115,8 @@ export async function editSetupNeeded(projectDir: string, mode: "impact" | "appl
   if (!(await readRequirements(projectDir))) {
     if (mode === "proof") return false;
     // Unreadable is not absent: onboarding again would overwrite numbers the owner may have edited.
-    if (await readOnboardRecord(projectDir))
-      throw new ToolError('this board was onboarded, but .fabdesk/board/requirements cannot be read. Fix those files, or derive them again with board_check {"onboard": "refresh"}.', "precondition");
+    if ((await readOnboardRecord(projectDir)) || (await exists(join(requirementsDir(projectDir), REQUIREMENT_FILES.acceptance))))
+      throw new ToolError('Existing .fabdesk/board/requirements cannot be read as a complete set. Fix those files, or derive them again with board_check {"onboard": "refresh"}.', "precondition");
     return true;
   }
   return mode !== "impact" && (await baselineMissing(projectDir, pcb));
@@ -140,7 +144,8 @@ export function describeEditSetup({ onboarded, run }: EditSetup): string[] {
   const failing = run.entry.results.filter((r) => r.status !== "pass" && r.status !== "na").map((r) => r.code);
   return [
     ...(onboarded ? [onboardedLine(onboarded)] : []),
-    `The unedited board is the baseline: A1-A9 ${passCount(run)}/9 pass${failing.length ? `, failing ${failing.join(", ")}` : ""} (record ${run.entry.id}).`,
+    `The unedited board${run.baselineUnavailable ? " was measured" : " is the baseline"}: A1-A9 ${passCount(run)}/9 pass${failing.length ? `, failing ${failing.join(", ")}` : ""} (record ${run.entry.id}).`,
+    ...(run.baselineUnavailable ? [run.baselineUnavailable] : []),
     ...(run.changedDuringRun ? ["WARNING: the design files changed while the check ran; run board_check again."] : []),
     ...(onboarded ? reviewLines(onboarded) : []),
   ];
