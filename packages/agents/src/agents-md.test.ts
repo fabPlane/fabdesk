@@ -2,6 +2,7 @@ import { describe, expect, test } from "bun:test";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { BOARD_START_MAP_MD, BOARD_WORKFLOW_RESOURCE_URI } from "./board-start-map-md";
 import {
   extractUserSection,
   renderAgentsMd,
@@ -214,12 +215,19 @@ describe("writeAgentDocs", () => {
   });
 });
 
-test('generated board instructions allow hand routing through the edit gate', () => {
- const texts=[BOARD_WORKFLOW_MD,renderAgentsMd({...ctx,boardWorkflow:true})];
- for(const text of texts){
-  expect(text).not.toMatch(/never splice copper by hand|not as hand edits/i);
-  expect(text).toContain('project_write_file');
-  expect(text).toContain('copper_source');
-  expect(text).toContain('"adopt":true');
- }
+test("generated board instructions permit hand routing and point to full calls", () => {
+  for (const text of [BOARD_WORKFLOW_MD, renderAgentsMd({ ...ctx, boardWorkflow: true })]) {
+    expect(text).not.toMatch(/never splice copper by hand|not as hand edits/i);
+    expect(text).toContain("copper_source");
+  }
+  expect(BOARD_START_MAP_MD).toMatch(/route by hand or with any router/i);
+  expect(BOARD_START_MAP_MD).toContain("proof mode");
+  expect(BOARD_START_MAP_MD).toContain("edit check gates");
+  expect(BOARD_START_MAP_MD).toContain(BOARD_WORKFLOW_RESOURCE_URI);
+  expect(BOARD_START_MAP_MD).not.toContain('"id":"hand-route"');
+  expect(BOARD_WORKFLOW_MD).toContain("project_write_file");
+  expect(BOARD_WORKFLOW_MD).toContain('"adopt":true');
+  expect(BOARD_WORKFLOW_MD).toContain('"mode":"proof"');
+  expect(BOARD_WORKFLOW_MD).toContain('"mode":"full"');
+  expect(BOARD_WORKFLOW_MD).toContain('"candidate":"CANDIDATE_FOLDER"');
 });

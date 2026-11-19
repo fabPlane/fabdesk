@@ -48,7 +48,7 @@ A1-A9 are the board's own acceptance checks: connectivity, DRC, schematic/PCB pa
 
 ### Rules
 
-- For a "change only this" task, keep other nets unchanged. Route by hand or with any router when quicker. Use \`project_read_file\` / \`project_write_file\` to save a full copper-edited board copy as \`edited.kicad_pcb\` outside \`.fabdesk/\`, preserving other board objects. Prove with \`board_edit {"plan":{"id":"hand-route","stack":{"copper_source":"edited.kicad_pcb"},"also_change":{"nets":["NET"],"reason":"hand-route repair"}},"mode":"full","adopt":true}\` (substitute every changed net for NET). The edit check gates adoption and offers fix/accept choices; opens must be connected. For a candidate with planned part changes, edit its board with a file editor, then \`board_edit {"plan":"ORIGINAL_PLAN.json","candidate":"CANDIDATE_FOLDER","mode":"proof","adopt":true}\`. Full workflow below explains both paths.
+- Keep other nets unchanged; route by hand or with any router, then prove with \`board_edit\` using \`stack.copper_source\` or the edit's own plan in proof mode; the edit check gates adoption (calls and details: \`${BOARD_WORKFLOW_RESOURCE_URI}\`).
 - Use adopt to install the proven result and carry its requirements; do not overwrite the project files with candidate files.
 - Starting an independent reviewer on the expert pack costs an agent run: ask first.
 - Ask the owner only for what intent does not decide, recommended option first.
