@@ -1,4 +1,5 @@
-import { cleanEditLeftovers, checkEditContract, editContractMessage, editWideningMessage, type EditLedger, type EditContractResult } from "./contract";
+import { nativeCleanup, boardDigest, type NativeDrc } from "./native-cleanup";
+import { recordEditScope, checkEditContract, editContractMessage, editWideningMessage, type EditLedger, type EditContractResult } from "./contract";
 /**
  * The ECO pipeline: impact (what it touches; STOP = a decision) -> apply (score the unedited project, change board and
  * schematic, copy and edit the requirements) -> repair hook (the route stage's job; absent, the candidate keeps its
@@ -155,9 +156,11 @@ async function beforeScore(env: EditEnv, copy: string, runners: EditRunners): Pr
   const hitDrc = hit ? await readFile(join(cache, "before.drc.json"), "utf8").catch(() => null) : null;
   if (hit?.result?.summary && hit.result.results && hitDrc !== null) {
     await seed(hit.entry, hit.result, hitDrc);
+    await writeFile(join(copy,"before-native-drc.json"),hitDrc);
     return { scored: hit.result, cached: hit.entry.id };
   }
   const run = await runners.accept(copy, env.pcbName);
+  await cp(join(copy,drcOf(run.entry.file)),join(copy,"before-native-drc.json")).catch(()=>{});
   await writeJsonFile(join(cache, "before.json"), { entry: run.entry, result: run.result });
   await cp(join(copy, drcOf(run.entry.file)), join(cache, "before.drc.json")).catch(() => {});
   return { scored: run.result };
@@ -248,6 +251,8 @@ export async function runEdit(input0: EditRunInput): Promise<EditRunResult> {
   await mkdir(dirname(join(out, "before", env.pcbName)), { recursive: true });
   await writeFile(join(out, "before", env.pcbName), env.pcbText);
   const ledger = await readJson<EditLedger>(join(out, "edit.json"));
+  await cleanupCandidate(out, env.pcbName, env.pcbText, ledger, input.runners, true);
+  applied.pcbText=await readFile(pcb,"utf8");
   const routeAgain = routeAgainOf(applied.log, plan);
   const candidate = { dir: out, pcb, origin: join(out, "origin.json") };
   if (mode === "apply") return { ...common, stage: "apply", verdict: "PASS apply" + ((plan.also_change || plan.allow_narrower || plan.allow_pair_change) ? `; ${editWideningMessage(checkEditContract(env.pcbText, applied.pcbText, ledger))}` : ""), stop: false, candidate, applied: applied.log, repair: { available: !!input.runners.repair, routeAgain }, ...(await diffOnly(env.pcbText, applied.pcbText, ledger)) };
@@ -304,9 +309,7 @@ async function finish(
     return { ...base, stage: "apply", verdict: e.message, stop: false, repair };
   }
   const source = await readFile(join(dir, "before", env.pcbName), "utf8");
-  const repairText = await readFile(base.candidate.pcb, "utf8");
-  const cleanText = cleanEditLeftovers(source, repairText, ledger);
-  if (cleanText !== repairText) await writeFile(base.candidate.pcb, cleanText);
+  await cleanupCandidate(dir, env.pcbName, source, ledger, input.runners);
   say(0.7, "A1-A9 proof");
   t = Date.now();
   const beforeRec = await readJson<Scored>(join(dir, "before-acceptance.json"));
@@ -339,12 +342,22 @@ async function finish(
     await writeJsonFile(join(dir, "drc-exclusions.json"), { carried: ex.carried, notes: ex.notes });
   }
   const exclusions = ex && (ex.carried.length || ex.notes.length) ? { carried: ex.carried, notes: ex.notes } : undefined;
-  const contract = checkEditContract(source, await readFile(base.candidate.pcb, "utf8"), ledger);
+  ledger = await readJson<EditLedger>(join(dir, "edit.json"));
+  const finalText = await readFile(base.candidate.pcb, "utf8");
+  const baseline = await readJson<NativeDrc>(join(dir, "before-native-drc.json")).catch(() => null);
+  const finalDrc = await readJson<NativeDrc>(
+    join(dir, run.entry.file.replace(/\.json$/, ".drc.json")),
+  ).catch(() => null);
+  const evidence =
+    baseline && finalDrc
+      ? { before: baseline, after: finalDrc, board_sha256: boardDigest(finalText) }
+      : undefined;
+  const contract = checkEditContract(source, finalText, ledger, evidence);
   const j = judge(beforeRec, run.result);
   if (!contract.pass) { j.pass = false; j.verdict = editContractMessage(contract) + (guard && !guard.kept ? ` Restoration failed: ${guard.why ?? "score worsened"}.` : ""); j.failing.push("edit contract"); }
   else if (contract.widening || contract.narrowing || contract.pair_changes) j.verdict += `; ${editWideningMessage(contract)}`;
   await writeJsonFile(join(dir, "diff.json"), { ...d, churn: ch, ...(guard ? { guard } : {}) });
-  const proof = { ...j, contract, id: run.entry.id, record: run.recordPath, comparison: view(run.baseline ?? run.previous), before: beforeRec.summary as Record<string, boolean>, after: run.result.summary as Record<string, boolean> };
+  const proof = { ...j, contract, board_sha256: boardDigest(finalText), ...(evidence ? {native_evidence:evidence} : {}), id: run.entry.id, record: run.recordPath, comparison: view(run.baseline ?? run.previous), before: beforeRec.summary as Record<string, boolean>, after: run.result.summary as Record<string, boolean> };
   await writeJsonFile(join(dir, "proof.json"), proof);
   return { ...base, stage: "proof", verdict: j.verdict, stop: false, repair, proof, diff: d, churn: ch, ...(guard ? { guard } : {}), ...(exclusions ? { exclusions } : {}) };
 }
@@ -444,3 +457,39 @@ async function proofOnly(input: EditRunInput, plan: EditPlan, env: EditEnv, base
 }
 
 export { revertNets };
+
+async function cleanupCandidate(
+  dir: string,
+  pcb: string,
+  before: string,
+  ledger: EditLedger,
+  runners: EditRunners,
+  applying = false,
+): Promise<void> {
+  const baseline = await readJson<NativeDrc>(join(dir, "before-native-drc.json")).catch(() => null);
+  if (!baseline) return;
+  const file = join(dir, pcb),
+    initial = await readFile(file, "utf8");
+  try {
+    const result = await nativeCleanup(
+      before,
+      initial,
+      new Set(ledger.scope?.nets ?? []),
+      baseline,
+      async (text) => {
+        await writeFile(file, text);
+        const run = await runners.accept(dir, pcb);
+        return readJson<NativeDrc>(join(dir, run.entry.file.replace(/\.json$/, ".drc.json")));
+      },
+    );
+    await writeFile(file, result.text);
+    if(applying && ledger.scope) {
+      ledger.scope.repair_widths=recordEditScope(before,result.text,ledger,ledger.scope.pairs??[]).repair_widths??{};
+      await writeJsonFile(join(dir,"edit.json"),ledger);
+    }
+    await writeJsonFile(join(dir, applying ? "cleanup-apply.json" : "cleanup-repair.json"), {removed:result.removed,passes:result.passes,board_sha256:result.evidence.board_sha256});
+  } catch (e) {
+    await writeFile(file, initial);
+    throw e;
+  }
+}

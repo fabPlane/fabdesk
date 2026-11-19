@@ -276,6 +276,9 @@ export function describeEdit(r: EditRunResult, adopted: string | null, setUpNow 
     return lines.join("\n");
   }
   const p = r.proof!;
+  if(p.contract.partner_changes?.length) lines.push(`Pair partner copper changed: ${p.contract.partner_changes.join(", ")}.`);
+  if(p.contract.pair_metric_basis) lines.push(p.contract.pair_metric_basis);
+  for(const note of p.contract.routing_notes??[]) lines.push(note+".");
   const pass = Object.values(p.after).filter(Boolean).length;
   lines.push(`Proof (${p.mode === "strict" ? "strict: the source passed every check" : "no new failure: the source already fails some checks"}): ${r.verdict}`);
   lines.push(`A1-A9 after the edit: ${pass}/9 pass; open connections ${p.figures.open ?? "?"}, DRC errors ${Object.values(p.figures.drc).reduce((a, b) => a + b, 0)}, A7 nets failing ${p.figures.a7 ?? "?"}, A8 nets failing ${p.figures.a8 ?? "?"}.`);

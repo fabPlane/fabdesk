@@ -3,13 +3,13 @@ import { recordRepairWidths, widthViolations } from "../src/edit/repair-width";
 const board = (s: string) => `(kicad_pcb ${s})`;
 const track = (w: number, a = 0, b = 10, net = "N") =>
   `(segment (start ${a} 0) (end ${b} 0) (width ${w}) (layer "F.Cu") (net "${net}"))`;
-test("removed main width wins over a surviving trunk; new nets have no history", () => {
+test("whole-net and removed-copper modes choose the wider width; new nets have no history", () => {
   expect(
     recordRepairWidths(board(track(0.3) + track(0.5, 10, 40)), board(track(0.5, 10, 40)), [
       "N",
       "NEW",
     ]),
-  ).toEqual({ N: { width: 0.3, minimum: 0.3 } });
+  ).toEqual({ N: { width: 0.5, minimum: 0.3 } });
   expect(recordRepairWidths(board(track(0.25)), board(track(0.25)), ["N"])).toEqual({
     N: { width: 0.25, minimum: 0.25 },
   });
@@ -50,25 +50,6 @@ test("width exception names only the accepted net and reports measured cost", as
   const result = checkEditContract(before, now, ledger);
   expect(result.violations.some((v) => v.kind === "width")).toBe(false);
   expect(result.narrowing?.nets).toEqual([{ net: "N", old: 0.5, new: 0.2 }]);
-});
-test("leftover baseline is a multiset and cleanup is confined to scope", async () => {
-  const { checkEditContract, cleanEditLeftovers } = await import("../src/edit/contract");
-  const before = board(track(0.2)),
-    now = board(track(0.2) + track(0.2, 20, 21) + track(0.2, 30, 31, "OTHER"));
-  const ledger: any = {
-    plan: { id: "x" },
-    scope: { version: 1, nets: ["N"] },
-    applied: { swaps: [], adds: [], net_changes: [] },
-  };
-  expect(checkEditContract(before, before, ledger).violations).toEqual([]);
-  expect(checkEditContract(before, now, ledger).violations.some((v) => v.kind === "leftover")).toBe(
-    true,
-  );
-  const clean = cleanEditLeftovers(before, now, ledger);
-  expect(clean).toContain('"OTHER"');
-  expect(
-    checkEditContract(before, clean, ledger).violations.some((v) => v.kind === "leftover"),
-  ).toBe(false);
 });
 test("stronger native class and custom minimum win", async () => {
   const { mkdtemp, writeFile, rm } = await import("node:fs/promises"),
@@ -125,4 +106,44 @@ test("older edit scopes cannot silently accept new copper without width history"
       (v) => v.kind === "width",
     ),
   ).toBe(true);
+});
+test("saved-width predicates compare wildcard and backslash net names literally", async () => {
+  const { widthRuleOverlay } = await import("../src/edit/width-args");
+  const a = widthRuleOverlay([
+    { net: "BUS*?", widthMm: 0.4 },
+    { net: "A\\B", widthMm: 0.5 },
+    { net: "O'NET", widthMm: 0.6 },
+  ]);
+  expect(a).toContain("'BUS*?' == A.NetName");
+  expect(a).toContain(JSON.stringify("'A\\B' == A.NetName"));
+  expect(a).toContain(JSON.stringify("'O\\'NET' == A.NetName"));
+});
+test("true arc length decides a mode near the tessellated chord sum",()=>{
+ const arc='(arc (start 0 0) (mid 5 5) (end 10 0) (width .5) (layer "F.Cu") (net "N"))';
+ expect(recordRepairWidths(board(arc+track(.2,0,15.707)),board(''),['N']).N?.width).toBe(.5);
+});
+test("allow_narrower removes only the named router floor",async()=>{
+ const {mkdtemp,writeFile,rm}=await import('node:fs/promises'),{tmpdir}=await import('node:os'),{join}=await import('node:path');
+ const {repairRoutingWidths}=await import('../src/edit/repair-width');const dir=await mkdtemp(join(tmpdir(),'width-exception-'));
+ try{await writeFile(join(dir,'edit.json'),JSON.stringify({plan:{allow_narrower:{nets:['N']}},scope:{repair_widths:{N:{width:.5},OTHER:{width:.4}}}}));expect(await repairRoutingWidths(dir)).toEqual({N:0,OTHER:.4});}finally{await rm(dir,{recursive:true,force:true});}
+});
+test("a mainly wide repair still has a finite total neck budget",()=>{
+ const now=board(pad+track(.2,0,2)+track(.5,2,20));
+ expect(widthViolations(board(''),now,{N:{width:.5,minimum:.2}},1)).toHaveLength(1);
+});
+test("the final contract itself rejects unapproved narrowing",async()=>{
+ const {checkEditContract}=await import('../src/edit/contract');
+ const result=checkEditContract(board(track(.5)),board(track(.2)),{plan:{id:'width'},applied:{swaps:[],adds:[],net_changes:[]} as never,impact:{} as never,scope:{version:1,nets:['N'],repair_widths:{N:{width:.5,minimum:.2}}}});
+ expect(result.violations.filter(v=>v.kind==='width')).toHaveLength(1);
+});
+test('the explicit router neck setting accepts a 1.6 mm entry at 2 mm, and refuses it at .9 mm',()=>{
+ const now=board(pad+track(.2,0,1.6));
+ expect(widthViolations(board(''),now,{N:{width:.5,minimum:.2}},2)).toEqual([]);
+ expect(widthViolations(board(''),now,{N:{width:.5,minimum:.2}},.9)).toHaveLength(1);
+});
+test('mainly wide compares aggregate lengths above the floor, independent of wider width bins',()=>{
+ const via='(via (at 0 0) (size .6) (layers "F.Cu" "B.Cu") (net "N"))';
+ const now=board(via+track(.2,0,4)+track(.5,4,7)+track(.6,7,10));
+ expect(widthViolations(board(''),now,{N:{width:.5,minimum:.2}},4)).toEqual([]);
+ expect(widthViolations(board(''),board(via+track(.2,.1,.5)),{N:{width:.5,minimum:.2}},.9)).toEqual([]);
 });

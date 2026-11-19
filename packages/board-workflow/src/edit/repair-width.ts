@@ -6,16 +6,28 @@ import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { kid, kids, parseSexpr, type SNode } from "../sexpr";
 import { copperItems, netResolver } from "./copper-items";
-import { routeCopper } from "./prune-copper";
-import { copperContact } from "../copper-contact";
+import { arcPoints } from "../silk/shapes";
+import { carriedCopperBefore } from "./carried-copper";
 import type { EditLedger } from "./contract";
 export type RepairWidths = Record<string, { width: number; minimum: number }>;
 function tracks(text: string) {
   const root = parseSexpr(text),
     net = netResolver(root);
   return [...kids(root, "segment"), ...kids(root, "arc")].map((node) => {
-    const copper = routeCopper(node, []),
-      path = copper.shape.centerline?.path ?? ("path" in copper.shape ? copper.shape.path : []);
+    const pt = (key: string): [number, number] => [
+      Number(kid(node, key)?.[1]),
+      Number(kid(node, key)?.[2]),
+    ];
+    const path = (
+      node[0] === "arc"
+        ? arcPoints(pt("start"), pt("mid"), pt("end"), 0.0001)
+        : [pt("start"), pt("end")]
+    ).map(([x, y]) => ({ x, y }));
+    const copper = {
+      layers: (kid(node, "layers")?.slice(1) ?? [kid(node, "layer")?.[1]])
+        .map(String)
+        .filter((l) => l.endsWith(".Cu")),
+    };
     const chordLength = path
       .slice(1)
       .reduce((s, p, i) => s + Math.hypot(p.x - path[i]!.x, p.y - path[i]!.y), 0);
@@ -76,106 +88,242 @@ function difference(a: ReturnType<typeof tracks>, b: ReturnType<typeof tracks>) 
     return true;
   });
 }
-export function recordRepairWidths(before: string, applied: string, nets: string[]): RepairWidths {
+export function recordRepairWidths(
+  before: string,
+  applied: string,
+  nets: string[],
+  neck = 0,
+  ledger?: EditLedger,
+): RepairWidths {
   const a = tracks(before),
-    removed = difference(a, tracks(applied)),
+    removed = difference(tracks(carriedCopperBefore(before, ledger)), tracks(applied)),
     out: RepairWidths = {};
+  const terminals = ends(before);
+  const main = (ts: ReturnType<typeof tracks>) => {
+    const weights = new Map<number, number>();
+    for (const t of ts) {
+      if (t.length <= neck && terminals.some((p) => p.net === t.net && touchesEnd(t, p))) continue;
+      weights.set(t.width, (weights.get(t.width) ?? 0) + t.length);
+    }
+    return [...weights].sort((a, b) => b[1] - a[1] || b[0] - a[0])[0]?.[0];
+  };
   for (const net of nets) {
     const all = a.filter((t) => t.net === net && t.width > 0),
       cut = removed.filter((t) => t.net === net && t.width > 0);
-    const weights = new Map<number, number>();
-    for (const t of cut.length ? cut : all)
-      weights.set(t.width, (weights.get(t.width) ?? 0) + t.length);
-    // Equal-length modes choose the wider width: do not resolve ambiguity by narrowing.
-    const width = [...weights].sort((a, b) => b[1] - a[1] || b[0] - a[0])[0]?.[0];
-    if (width !== undefined) out[net] = { width, minimum: Math.min(...all.map((t) => t.width)) };
+    const width = Math.max(main(all) ?? 0, main(cut) ?? 0);
+    if (width > 0) out[net] = { width, minimum: Math.min(...all.map((t) => t.width)) };
   }
   return out;
 }
-/** Necks are connected components of NEW under-width copper, bounded in total length by acceptance's neck_allowance.
- * They must actually touch a same-net pad or via on the same layer. Splitting a long neck into segments cannot evade the check. */
-export function widthViolations(before: string, now: string, widths: RepairWidths, neck: number) {
-  const all = tracks(now),
-    fresh = difference(all, tracks(before));
-  const root = parseSexpr(now),
-    net = netResolver(root);
-  const stack = parseBoard(now).copperLayers;
-  const layers = stack.length
-    ? stack
-    : ["F.Cu", ...Array.from({ length: 30 }, (_, i) => `In${i + 1}.Cu`), "B.Cu"];
-  const names = new Map(
-    kids(root, "net")
-      .filter((n) => n.length > 2)
-      .map((n) => [String(n[1]), String(n[2])]),
-  );
-  // An outer retention envelope cannot authorize a neck. Use an inscribed
-  // disk of ordinary pads, and the centre of a via; unknown pad geometry refuses
-  // the exception rather than treating a bounding circle as actual copper.
-  const terminals: Array<{ net: string; x: number; y: number; radius: number; layers: string[] }> =
-    [];
-  for (const fp of [...kids(root, "footprint"), ...kids(root, "module")]) {
-    for (const raw of kids(fp, "pad")) {
-      if (
-        !["circle", "rect", "oval", "roundrect"].includes(String(raw[3])) ||
-        ["offset", "primitives", "padstack", "chamfer", "rect_delta"].some((k) => kid(raw, k)) ||
-        kid(kid(raw, "drill") ?? [], "offset")
-      )
-        continue;
-      const at = kid(raw, "at"),
-        [x, y] = toBoard(footprintPose(fp), Number(at?.[1] ?? 0), Number(at?.[2] ?? 0));
-      const size = kid(raw, "size"),
-        rawLayers = (kid(raw, "layers")?.slice(1) ?? []).map(String);
-      terminals.push({
-        net: net(raw),
-        x,
-        y,
-        radius: Math.min(Number(size?.[1]), Number(size?.[2])) / 2,
-        layers: rawLayers.includes("*.Cu") ? layers : rawLayers,
-      });
-    }
-  }
+type End = {
+  pad?: boolean;
+  net: string;
+  layers: string[];
+  contains(x: number, y: number): boolean;
+};
+function ends(text: string): End[] {
+  const root = parseSexpr(text),
+    net = netResolver(root),
+    out: End[] = [];
+  const stack = parseBoard(text).copperLayers;
   for (const raw of kids(root, "via")) {
-    const at = kid(raw, "at");
-    terminals.push({
+    const at = kid(raw, "at"),
+      r = Number(kid(raw, "size")?.[1]) / 2;
+    out.push({
       net: net(raw),
-      x: Number(at?.[1]),
-      y: Number(at?.[2]),
-      radius: 0,
-      layers: routeCopper(raw, layers).layers,
+      layers: (() => {
+        const ls = (kid(raw, "layers")?.slice(1) ?? []).map(String),
+          a = stack.indexOf(ls[0]!),
+          b = stack.indexOf(ls[1]!);
+        return a >= 0 && b >= 0 ? stack.slice(Math.min(a, b), Math.max(a, b) + 1) : ls;
+      })(),
+      contains: (x, y) => Math.hypot(x - Number(at?.[1]), y - Number(at?.[2])) <= r + 1e-6,
     });
   }
-  const bad: Array<{ net: string; old: number; new: number }> = [];
-  const touches = (a: ReturnType<typeof tracks>[number]["copper"], b: typeof a) =>
-    a.layers.some((l) => copperContact(a.shape, a.layers, b.shape, b.layers, l, 0.000001).mayTouch);
-  for (const [name, rule] of Object.entries(widths)) {
-    const pending = new Set(fresh.filter((t) => t.net === name && t.width < rule.width - 0.000001));
-    while (pending.size) {
-      const first = pending.values().next().value!;
-      pending.delete(first);
-      const group = [first];
-      for (let i = 0; i < group.length; i++)
-        for (const t of pending)
-          if (touches(group[i]!.copper, t.copper)) {
-            pending.delete(t);
-            group.push(t);
+  for (const fp of [...kids(root, "footprint"), ...kids(root, "module")])
+    for (const raw of kids(fp, "pad")) {
+      const at = kid(raw, "at"),
+        pose = footprintPose(fp),
+        [cx, cy] = toBoard(pose, Number(at?.[1] ?? 0), Number(at?.[2] ?? 0));
+      const angle = (Number(at?.[3] ?? 0) * Math.PI) / 180,
+        c = Math.cos(angle),
+        s = Math.sin(angle);
+      const size = kid(raw, "size"),
+        w = Number(size?.[1]) / 2,
+        h = Number(size?.[2]) / 2;
+      const polygon = (pts: number[][], x: number, y: number) => {
+        let inside = false;
+        for (let i = 0, j = pts.length - 1; i < pts.length; j = i++) {
+          const a = pts[i]!,
+            b = pts[j]!;
+          if (
+            a[1]! > y !== b[1]! > y &&
+            x < ((b[0]! - a[0]!) * (y - a[1]!)) / (b[1]! - a[1]!) + a[0]!
+          )
+            inside = !inside;
+        }
+        return inside;
+      };
+      out.push({
+        pad: true,
+        net: net(raw),
+        layers: (kid(raw, "layers")?.slice(1) ?? []).map(String),
+        contains: (x, y) => {
+          // Pad angles in KiCad are absolute; positions are footprint-local.
+          const dx = x - cx,
+            dy = y - cy,
+            px = dx * c - dy * s - Number(kid(raw, "offset")?.[1] ?? 0),
+            py = dx * s + dy * c - Number(kid(raw, "offset")?.[2] ?? 0);
+          if (raw[3] === "circle") return Math.hypot(px, py) <= Math.min(w, h) + 1e-6;
+          if (raw[3] === "oval")
+            return (
+              Math.hypot(
+                Math.max(0, Math.abs(px) - Math.max(0, w - h)),
+                Math.max(0, Math.abs(py) - Math.max(0, h - w)),
+              ) <=
+              Math.min(w, h) + 1e-6
+            );
+          if (raw[3] === "roundrect") {
+            const r = 2 * Math.min(w, h) * Number(kid(raw, "roundrect_rratio")?.[1] ?? 0);
+            return (
+              Math.hypot(Math.max(0, Math.abs(px) - w + r), Math.max(0, Math.abs(py) - h + r)) <=
+              r + 1e-6
+            );
           }
-      const legal =
-        group.every((t) => t.width >= rule.minimum - 0.000001) &&
-        group.reduce((s, t) => s + t.length, 0) <= neck + 0.000001 &&
-        group.some((t) =>
-          terminals.some(
-            (p) =>
-              p.net === name &&
-              t.copper.layers.some((l) => p.layers.includes(l)) &&
-              [kid(t.node, "start"), kid(t.node, "end")].some(
-                (at) =>
-                  Math.hypot(Number(at?.[1]) - p.x, Number(at?.[2]) - p.y) <= p.radius + 0.000001,
-              ),
-          ),
-        );
-      if (!legal)
-        bad.push({ net: name, old: rule.width, new: Math.min(...group.map((t) => t.width)) });
+          if (raw[3] === "rect") return Math.abs(px) <= w + 1e-6 && Math.abs(py) <= h + 1e-6;
+          if (raw[3] === "trapezoid") {
+            const d = kid(raw, "rect_delta"),
+              a = Number(d?.[1] ?? 0) / 2,
+              b = Number(d?.[2] ?? 0) / 2;
+            return polygon(
+              [
+                [-w - b, -h + a],
+                [w + b, -h - a],
+                [w - b, h + a],
+                [-w + b, h - a],
+              ],
+              px,
+              py,
+            );
+          }
+          if (raw[3] === "custom") {
+            const anchor = kid(kid(raw, "options") ?? [], "anchor")?.[1];
+            if (
+              anchor === "rect"
+                ? Math.abs(px) <= w && Math.abs(py) <= h
+                : Math.hypot(px, py) <= Math.min(w, h)
+            )
+              return true;
+            for (const g of (kid(raw, "primitives") ?? []).filter(Array.isArray) as SNode[]) {
+              const pt = (k: string): [number, number] => [
+                Number(kid(g, k)?.[1]),
+                Number(kid(g, k)?.[2]),
+              ];
+              const [a, b] = [pt("start"), pt("end")],
+                width = Number(kid(g, "width")?.[1] ?? 0);
+              let path: [number, number][] = [],
+                filled = false;
+              if (g[0] === "gr_line") path = [a, b];
+              else if (g[0] === "gr_arc") path = arcPoints(a, pt("mid"), b, 0.0001);
+              else if (g[0] === "gr_poly") {
+                path = kids(kid(g, "pts") ?? [], "xy").map((p) => [Number(p[1]), Number(p[2])]);
+                filled = kid(g, "fill")?.[1] !== "none";
+                if (path.length) path.push(path[0]!);
+              } else if (g[0] === "gr_rect") {
+                path = [a, [b[0], a[1]], b, [a[0], b[1]], a];
+                filled = kid(g, "fill")?.[1] !== "none";
+              } else if (g[0] === "gr_circle") {
+                const o = pt("center"),
+                  r = Math.hypot(b[0] - o[0], b[1] - o[1]),
+                  d = Math.hypot(px - o[0], py - o[1]);
+                if (
+                  kid(g, "fill")?.[1] !== "none" ? d <= r + width / 2 : Math.abs(d - r) <= width / 2
+                )
+                  return true;
+              } else if (g[0] === "gr_curve") {
+                const q = kids(kid(g, "pts") ?? [], "xy").map((p) => [Number(p[1]), Number(p[2])]);
+                if (q.length === 4)
+                  for (let i = 0; i <= 128; i++) {
+                    const t = i / 128,
+                      u = 1 - t;
+                    path.push([
+                      u * u * u * q[0]![0]! +
+                        3 * u * u * t * q[1]![0]! +
+                        3 * u * t * t * q[2]![0]! +
+                        t * t * t * q[3]![0]!,
+                      u * u * u * q[0]![1]! +
+                        3 * u * u * t * q[1]![1]! +
+                        3 * u * t * t * q[2]![1]! +
+                        t * t * t * q[3]![1]!,
+                    ]);
+                  }
+              }
+              if (filled && polygon(path, px, py)) return true;
+              for (let i = 1; i < path.length; i++) {
+                const a = path[i - 1]!,
+                  b = path[i]!,
+                  d = (b[0] - a[0]) ** 2 + (b[1] - a[1]) ** 2,
+                  t = d
+                    ? Math.max(
+                        0,
+                        Math.min(
+                          1,
+                          ((px - a[0]) * (b[0] - a[0]) + (py - a[1]) * (b[1] - a[1])) / d,
+                        ),
+                      )
+                    : 0;
+                if (
+                  Math.hypot(px - a[0] - t * (b[0] - a[0]), py - a[1] - t * (b[1] - a[1])) <=
+                  width / 2 + 1e-6
+                )
+                  return true;
+              }
+            }
+          }
+          return false;
+        },
+      });
     }
+  return out;
+}
+function touchesEnd(t: ReturnType<typeof tracks>[number], p: End) {
+  return (
+    t.copper.layers.some((l) => p.layers.includes(l) || p.layers.includes("*.Cu")) &&
+    [kid(t.node, "start"), kid(t.node, "end")].some((a) =>
+      p.contains(Number(a?.[1]), Number(a?.[2])),
+    )
+  );
+}
+/** Per net, narrow copper has one total budget; vias cannot reset it. At least half the added length must meet the floor; short terminal entries have no trunk to measure. */
+export function widthViolations(
+  before: string,
+  now: string,
+  widths: RepairWidths,
+  neck: number,
+  ledger?: EditLedger,
+) {
+  const fresh = difference(tracks(now), tracks(carriedCopperBefore(before, ledger))),
+    terminals = ends(now),
+    bad: Array<{ net: string; old: number; new: number }> = [];
+  for (const [name, rule] of Object.entries(widths)) {
+    const added = fresh.filter((t) => t.net === name),
+      narrow = added.filter((t) => t.width < rule.width - 1e-6);
+    if (!narrow.length) continue;
+    const endsTouched = terminals.filter(
+      (p) => p.net === name && added.some((t) => touchesEnd(t, p)),
+    ).length;
+    const padEnds = terminals.filter(
+      (p) => p.pad && p.net === name && added.some((t) => touchesEnd(t, p)),
+    ).length;
+    const narrowLength = narrow.reduce((s, t) => s + t.length, 0),
+      total = added.reduce((s, t) => s + t.length, 0);
+    // A route consisting solely of a short terminal entry has no trunk to measure.
+    const legal =
+      narrow.every((t) => t.width >= rule.minimum - 1e-6) &&
+      narrowLength <= neck * endsTouched + 1e-6 &&
+      (total - narrowLength >= narrowLength - 1e-6 || (endsTouched > 0 && total <= neck * Math.max(1,padEnds) + 1e-6));
+    if (!legal)
+      bad.push({ net: name, old: rule.width, new: Math.min(...narrow.map((t) => t.width)) });
   }
   return bad;
 }

@@ -363,10 +363,10 @@ describe("collateral, drc input and the helpers", () => {
     const back = revertNets(BOARD, cut, ["SIG2"]);
     expect(diffBoards(BOARD, back).copper_changed_nets).toEqual({});
   });
-  test("dangling copper is pruned, a connected stub is kept", () => {
+  test("synchronous edits keep copper until native DRC cleanup", () => {
     expect(pruneDangling(BOARD, new Set(["SIG2"])).pruned).toBe(0); // pad to pad
     const stub = BOARD.replace(seg(20.5, 10, 19.5, 14, "SIG2"), seg(20.5, 10, 20.5, 12, "SIG2")); // starts on R1 pad 2, ends in the air
-    expect(pruneDangling(stub, new Set(["SIG2"])).pruned).toBe(1);
+    expect(pruneDangling(stub, new Set(["SIG2"])).pruned).toBe(0);
     expect(pruneDangling(stub, new Set(["VIN"])).pruned).toBe(0); // only the named nets are pruned
   });
   test("owner-excluded DRC violations are not findings", () => {

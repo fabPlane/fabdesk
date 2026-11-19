@@ -35,19 +35,39 @@ async function requirementsFor(ctx: ToolContext, pcb?: string): Promise<Requirem
 }
 
 /** The host's routers for `fill` steps (and `finish` when KiCadRoutingTools is missing), on `dir/board.kicad_pcb` in place. */
-function hostFill(ctx: ToolContext, host: layout.LayoutHost): L.FillFn {
+export function hostFill(ctx: ToolContext, host: layout.LayoutHost): L.FillFn {
   return async (router, dir, { signal, timeoutMs, perNet }) => {
     if (router === "tracemaker") {
       // installed on first use when it is missing (one TraceMaker install even when parallel candidates ask)
       const tm = await layout.engineReady(host, "tracemaker");
       const binary = tm.path;
-      if (!binary) throw new Error(tm.why ?? "TraceMaker is not installed (board_engines install tracemaker, or TRACEMAKER_BIN)");
-      const s = await runTraceMaker({ binary, snapshotDir: dir, timeoutMs, signal, ...(perNet ? {perNet} : {}) });
-      await copyFile(join(dir, "tracemaker", "routed.kicad_pcb"), join(dir, PROJECT_FILES.boardPcb));
+      if (!binary)
+        throw new Error(
+          tm.why ??
+            "TraceMaker is not installed (board_engines install tracemaker, or TRACEMAKER_BIN)",
+        );
+      const s = await runTraceMaker({
+        binary,
+        snapshotDir: dir,
+        timeoutMs,
+        signal,
+        ...(perNet ? { perNet } : {}),
+      });
+      await copyFile(
+        join(dir, "tracemaker", "routed.kicad_pcb"),
+        join(dir, PROJECT_FILES.boardPcb),
+      );
       return { message: s.message };
     }
-    if (router !== "fab_router" && router !== "freerouting") throw new Error(`router ${router} is not available here (fab_router, freerouting, tracemaker)`);
-    const s = await ctx.services.design.route(dir, { router, maxTimeMs: timeoutMs, ...(perNet ? {perNet} : {}) }, { signal });
+    if (router !== "fab_router" && router !== "freerouting")
+      throw new Error(
+        `router ${router} is not available here (fab_router, freerouting, tracemaker)`,
+      );
+    const s = await ctx.services.design.route(
+      dir,
+      { router, maxTimeMs: timeoutMs, ...(perNet ? { settings: { perNet } } : {}) },
+      { signal },
+    );
     return { message: s.message };
   };
 }

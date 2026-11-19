@@ -1,3 +1,4 @@
+import { EDIT_NECKDOWN_LENGTH_MM } from "../lastmile/plans";
 import { loadEditPairs } from "./pairs";
 import { recordEditScope } from "./contract";
 /**
@@ -431,6 +432,6 @@ export async function applyEdit(
       copper_source: log.stack.copper_source, changed_copper: log.stack.changed_copper, removed_vias: log.stack.removed_vias,
     });
   if (extra.length) log.extra_files = extra;
-  jsonOut(join(out, "edit.json"), { plan, impact: rep, applied: log, scope: { ...recordEditScope(env.pcbText, text, { plan, impact: rep, applied: log }, identifiedPairs), neck_allowance_mm: Number(/([\d.]+) mm/.exec(env.req.acceptance.net_classes.neck_allowance)?.[1] ?? 0) } });
+  jsonOut(join(out, "edit.json"), { plan, impact: rep, applied: log, scope: { ...recordEditScope(env.pcbText, text, { plan, impact: rep, applied: log }, identifiedPairs), neck_allowance_mm: EDIT_NECKDOWN_LENGTH_MM } });
   return { rep, log, pcbText: text };
 }

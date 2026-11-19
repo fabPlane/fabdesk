@@ -126,10 +126,10 @@ describe("copper", () => {
     const p = planNudge(board(), { moves: [{ ref: "R1", near: [15, 30], radius: 2 }] }, ctx());
     // SIG (19.5,10)-(10,10) and DP (20.5,10)-(25,10) touch the old pads; DN goes with DP (pair); (10,10)-(10,20) dangles
     expect(p.removed).toBe(4);
-    expect(p.pruned).toBe(1);
+    expect(p.pruned).toBe(0);
     expect(p.cut_nets).toEqual(["DN", "DP", "SIG"]);
     const b = parseBoard(p.text);
-    expect(b.segments.map((s) => s.net)).toEqual(["VIN"]);
+    expect(b.segments.map((s) => s.net)).toEqual(["SIG", "VIN"]);
   });
   test("other-net copper under the new pads is cut; same-net copper stays", () => {
     const base = board(via(15.5, 30, "GND") + via(14.5, 30, "SIG") + seg(14.5, 30, 14.5, 33, "SIG"));

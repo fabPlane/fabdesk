@@ -169,6 +169,22 @@ export type CanonicalAdoptionDrc = {
   reason?: string;
 };
 
+/** One native path for edit candidates, immutable baselines and saved boards. */
+async function measureEditDrc(ctx: ToolContext, cli: KicadCli, board: string): Promise<edit.NativeDrc> {
+  const scratch = await mkdtemp(join(tmpdir(), "edit-contract-drc-"));
+  try {
+    const outFile = join(scratch, "drc.json");
+    const report = await runLiveDrc(ctx, cli, { board, outFile, parity: false, refill: false, signal: ctx.signal });
+    try { return JSON.parse(await readFile(outFile, "utf8")) as edit.NativeDrc; }
+    catch (e) {
+      if ((e as NodeJS.ErrnoException).code !== "ENOENT") throw e;
+      // Some service adapters return the parsed native findings without writing JSON.
+      const finding = (v: DrcReport["violations"][number]) => ({ type: v.rule, severity: v.severity, excluded: v.severity === "exclusion", items: v.items });
+      return { violations: report.violations.map(finding), unconnected_items: report.unconnected.map(finding) };
+    }
+  } finally { await rm(scratch, { recursive: true, force: true }); }
+}
+
 /** Check the persisted target without refilling or borrowing a candidate's score. */
 export async function checkCanonicalAdoption(ctx: ToolContext, target: string, cli: KicadCli): Promise<CanonicalAdoptionDrc> {
   const before = (await sha256File(target))!;
@@ -218,20 +234,45 @@ export async function adoptCandidate(ctx: ToolContext, input: { candidate: strin
   if (!target.endsWith(".kicad_pcb") || !(await stat(target).catch(() => null))?.isFile())
     throw new ToolError(`target board not found in the project: ${input.board}`, "not_found");
   if (resolve(candidate) === resolve(target)) throw new ToolError("candidate is the target board", "invalid_args");
+  const cli = await ctx.services.kicad.resolveCli();
+  if (!cli) throw new ToolError("no kicad-cli found (Settings → KiCad CLI)", "unavailable");
   const contractInput = await candidateEdit(candidate);
+  let measuredEvidence: edit.NativeEvidence | undefined;
+  let baseline: edit.NativeDrc | undefined;
   const checkContract = async (path: string) => {
     if (!contractInput) return null;
-    const text = await readFile(path, "utf8");
-    const clean = resolve(path) === resolve(candidate) ? edit.cleanEditLeftovers(contractInput.before, text, contractInput.ledger) : text;
-    if (clean !== text) await writeFile(path, clean);
-    const result = edit.checkEditContract(contractInput.before, clean, contractInput.ledger);
+    const text = await readFile(path, "utf8"), digest = edit.boardDigest(text);
+    const proof = await readFile(join(dirname(candidate), "proof.json"), "utf8").then(JSON.parse).catch(() => null);
+    const recorded: edit.NativeEvidence | undefined = proof?.native_evidence?.before && proof.native_evidence.after &&
+      proof.native_evidence.board_sha256 === proof.board_sha256 ? proof.native_evidence : undefined;
+    let evidence = recorded?.board_sha256 === digest ? recorded :
+      measuredEvidence?.board_sha256 === digest ? measuredEvidence : undefined;
+    if (!evidence) {
+      baseline ??= recorded?.before;
+      if (!baseline) {
+        // The immutable board needs native rules beside it, just as the saved board does.
+        const scratch = await mkdtemp(join(tmpdir(), "edit-before-drc-"));
+        try {
+          const board = join(scratch, basename(target)), stem = basename(target, ".kicad_pcb");
+          await writeFile(board, contractInput.before);
+          for (const ext of ["kicad_pro", "kicad_dru"]) {
+            await copyFile(join(dirname(target), `${stem}.${ext}`), join(scratch, `${stem}.${ext}`)).catch((e: NodeJS.ErrnoException) => {
+              if (e.code !== "ENOENT") throw e;
+            });
+          }
+          baseline = await measureEditDrc(ctx, cli, board);
+        } finally { await rm(scratch, { recursive: true, force: true }); }
+      }
+      evidence = { before: baseline, after: await measureEditDrc(ctx, cli, path), board_sha256: digest };
+      if (await sha256File(path) !== digest) throw new ToolError("Board changed during native DRC; retry adoption.", "precondition");
+      measuredEvidence = evidence;
+    }
+    const result = edit.checkEditContract(contractInput.before, text, contractInput.ledger, evidence);
     if (!result.pass) throw new ToolError(edit.editContractMessage(result), "precondition");
     return result;
   };
   const contract = await checkContract(candidate);
   const adoptionReason = input.reason + ((contract?.widening || contract?.narrowing || contract?.pair_changes) ? `; ${edit.editWideningMessage(contract)}` : "");
-  const cli = await ctx.services.kicad.resolveCli();
-  if (!cli) throw new ToolError("no kicad-cli found (Settings → KiCad CLI)", "unavailable");
   const route = ctx.services.routeRuns.latest(project.id);
   if (route && ["queued", "running", "cancel_requested", "cancelling"].includes(route.state))
     throw new ToolError("adopt refused: routing is active; wait for it to finish", "precondition");

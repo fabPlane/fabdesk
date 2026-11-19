@@ -2,12 +2,14 @@ import { expect, test } from "bun:test";
 import { identifyEditPairs, measureEditPair, pairRegressions, pairScope } from "../src/edit/pairs";
 const track = (net: string, y: number, end = 20) =>
   `(segment (start 0 ${y}) (end ${end} ${y}) (width 0.2) (layer "F.Cu") (net "${net}"))`;
-const board = (gap = 0.4) => `(kicad_pcb ${track("X_P", 0)} ${track("X_N", gap)})`;
-test("names alone are not pair evidence", () => expect(identifyEditPairs(board(5))).toEqual([]));
+const board = (gap = 0.4) =>
+  `(kicad_pcb ${track("X_P", 0)} ${track("X_N", gap)} ${[0, 20].map((x, i) => `(footprint "x" (at ${x} 0) (property "Reference" "J${i}") (pad "1" smd rect (at 0 0) (size .2 .2) (layers "F.Cu") (net "X_P")) (pad "2" smd rect (at 0 ${gap}) (size .2 .2) (layers "F.Cu") (net "X_N")))`).join("")})`;
+test("names alone are not pair evidence", () =>
+  expect(identifyEditPairs(`(kicad_pcb ${track("X_P", 0)} ${track("X_N", 5)})`)).toEqual([]));
 test("pre-edit coupled copper supplies dimensions and scope closes", () => {
   const ps = identifyEditPairs(board());
   expect(ps).toHaveLength(1);
-  expect(ps[0]).toMatchObject({ source: "measured copper", w: 0.2, gap: 0.2 });
+  expect(ps[0]).toMatchObject({ source: "name and topology", w: 0.2, gap: 0.2 });
   expect(pairScope(["X_N"], ps)).toEqual(["X_N", "X_P"]);
 });
 test("every degradation fails even inherited excess; baseline stays pre-edit", () => {
@@ -22,7 +24,7 @@ test("every degradation fails even inherited excess; baseline stays pre-edit", (
 import { mkdtemp, writeFile, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { loadEditPairs, pairRoutingOverlay, completePairCopper } from "../src/edit/pairs";
+import { loadEditPairs, pairRoutingOverlay } from "../src/edit/pairs";
 import { recordEditScope, checkEditContract, editWideningMessage } from "../src/edit/contract";
 import { parsePlan } from "../src/edit/plan";
 import { projectPairs } from "../src/native-pairs";
@@ -34,10 +36,10 @@ const pads = (net: string, y: number) =>
         `(footprint "x" (layer "F.Cu") (at ${x} ${y}) (property "Reference" "${net}${x}") (pad "1" smd circle (at 0 0) (size .2 .2) (layers "F.Cu") (net "${net}")))`,
     )
     .join("");
-const complete = () => board().slice(0, -1) + pads("X_P", 0) + pads("X_N", 0.4) + ")";
+const complete = () => board();
 const ledger: any = {
   plan: { id: "pair" },
-  applied: { swaps: [], adds: [], net_changes: [], symbols: 0 },
+  applied: { swaps: [], adds: [], net_changes: [], symbols: 0, before: { A1_connectivity: true } },
   impact: {},
 };
 test("requirements identify pairs even without measured coupled copper", () => {
@@ -95,7 +97,7 @@ test("scope records the actually cut half separately", () => {
 });
 test("pair contract uses complete source even if intermediate lost all copper", () => {
   const before = complete();
-  expect(completePairCopper(before, identifyEditPairs(before)[0]!)).toBe(true);
+
   const scope = recordEditScope(before, "(kicad_pcb)", ledger);
   const after = before.replace(track("X_N", 0.4), track("X_N", 0.4, 22));
   const result = checkEditContract(before, after, { ...ledger, scope });
@@ -117,7 +119,7 @@ test("pair contract uses complete source even if intermediate lost all copper", 
 });
 test("an incomplete pre-edit route is not a baseline", () => {
   const before = complete().replace(track("X_N", 0.4), track("X_N", 0.4, 10));
-  expect(completePairCopper(before, identifyEditPairs(before)[0]!)).toBe(false);
+
   expect(
     checkEditContract(before, complete(), {
       ...ledger,
@@ -169,4 +171,14 @@ test("circular arcs contribute their curved length", () => {
     '(kicad_pcb (arc (start 0 0) (mid 5 5) (end 10 0) (width .2) (layer "F.Cu") (net "X_P")))';
   const spec = { p: "X_P", n: "X_N", w: 0.2, gap: 0.2, neck_w: 0.2, reach: 0.5, class: "arc" };
   expect(measureEditPair(text, spec).p).toBeCloseTo(Math.PI * 5, 1);
+});
+test('a declared class with multiple pairs keeps every member and its own measured width',()=>{
+ const text=board().slice(0,-1)+board().replaceAll('X_P','Y_P').replaceAll('X_N','Y_N').replaceAll('width 0.2','width 0.3').replace('(kicad_pcb','');
+ const r:any={acceptance:{net_classes:{classes:{D:{pairs:[['X_P','X_N'],['Y_P','Y_N']],diff_pair_width:.2,diff_pair_gap:.2,layers:['F.Cu'],router_rules:{clearance:.18}}}}}};
+ const pairs=identifyEditPairs(text,r);expect(pairs).toHaveLength(2);const overlay=pairRoutingOverlay(r,pairs);expect(overlay.acceptance.net_classes.classes[pairs[0]!.class]?.diff_pair_width).toBe(.2);expect(overlay.acceptance.net_classes.classes[pairs[1]!.class]?.diff_pair_width).toBe(.3);expect((overlay.acceptance.net_classes.classes[pairs[1]!.class] as unknown as {router_rules?:unknown}|undefined)?.router_rules).toEqual({clearance:.18});
+});
+test('rule dimensions respect both member minima even when no coupled copper exists',()=>{
+ const req:any={acceptance:{net_classes:{classes:{D:{pairs:[['X_P','X_N']],diff_pair_width:.2,diff_pair_gap:.2}}}}};
+ const text=board(5).replaceAll('width 0.2','width 0.3');const pair=identifyEditPairs(text,req)[0]!;expect(pair.w).toBe(.3);const ledger:any={plan:{id:'x'},impact:{},applied:{swaps:[],adds:[],net_changes:[]}};
+ const scope=recordEditScope(text,text,ledger,[pair]);expect(scope.repair_widths?.X_P?.width).toBe(pair.w);expect(scope.repair_widths?.X_N?.width).toBe(pair.w);
 });

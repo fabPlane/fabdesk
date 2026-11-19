@@ -1,6 +1,5 @@
-import { buildCopperGraph, type CopperNode } from "../copper-graph";
-import { padCopper, routeCopper } from "./prune-copper";
-import { parseSexpr, kids } from "../sexpr";
+import { arcPoints } from "../silk/shapes";
+import { parseSexpr, kids, kid } from "../sexpr";
 import { nameCopperNets } from "../layout/text";
 /** Edit-only pair identity and pre-edit copper measurements. No impedance claim. */
 import { parseBoard, type Segment } from "../board";
@@ -9,7 +8,8 @@ import { projectPairs, type PairDefinition } from "../native-pairs";
 import type { Requirements } from "../requirements";
 import { measurePairs, type PairSpec } from "../lastmile/pairs";
 export interface EditPair extends PairSpec {
-  source: "requirements" | "native netclass" | "native diff-pair rule" | "measured copper";
+  rule_class?: string;
+  source: "requirements" | "native netclass" | "native diff-pair rule" | "name and topology";
   dimensions: "pre-edit copper" | "requirements" | "native rule" | "unavailable";
   baseline: PairNumbers;
 }
@@ -23,11 +23,10 @@ export interface PairNumbers {
   viasN: number;
 }
 const length = (s: Segment) => Math.hypot(s.b[0] - s.a[0], s.b[1] - s.a[1]);
-/** Parallel run at least twenty trace widths, separation <= four widths. The aspect
- * ratio excludes pad escapes and isolated crossings; dimensions are length weighted.
- * Parallelism uses 1 degree, allowing file rounding on nominal 45 degree tracks. */
+/** Measure dimensions from same-layer nearby parallel copper. This never decides identity.
+ * Parallelism uses one degree to accommodate file rounding on nominal 45-degree tracks. */
 function dimensions(text: string, p: string, n: string) {
-  const b = parseBoard(nameCopperNets(text).text),
+  const b = pairBoard(text),
     ps = b.segments.filter((s) => s.net === p),
     ns = b.segments.filter((s) => s.net === n);
   const bins = new Map<string, { w: number; gap: number; length: number }>();
@@ -46,7 +45,7 @@ function dimensions(text: string, p: string, n: string) {
         Math.min(l, Math.max(proj(t.a), proj(t.b))) - Math.max(0, Math.min(proj(t.a), proj(t.b))),
       );
       const d = Math.abs(a[0]! * (t.a[1] - s.a[1]) - a[1]! * (t.a[0] - s.a[0])) / l,
-        w = s.w,
+        w = Math.max(s.w, t.w),
         gap = d - (s.w + t.w) / 2;
       if (gap <= 0 || d > 4 * w || overlap <= 0) continue;
       const key = `${w.toFixed(6)}:${gap.toFixed(3)}`,
@@ -54,32 +53,11 @@ function dimensions(text: string, p: string, n: string) {
       v.length += overlap;
       bins.set(key, v);
     }
-  return [...bins.values()]
-    .filter((d) => d.length >= 20 * d.w)
-    .sort((a, b) => b.length - a.length)[0];
+  return [...bins.values()].sort((a, b) => b.length - a.length)[0];
 }
 export function measureEditPair(text: string, p: PairSpec): PairNumbers {
   const normalized = nameCopperNets(text).text;
-  const b = parseBoard(normalized);
-  // The shared board model lists straight segments only. Include sampled circular
-  // copper here so an arc cannot disappear from an edit's length/coupling proof.
-  for (const raw of kids(parseSexpr(normalized), "arc")) {
-    const copper = routeCopper(raw, b.copperLayers);
-    if (copper.net !== p.p && copper.net !== p.n) continue;
-    const center = copper.shape.centerline;
-    if (!center) continue;
-    for (let i = 1; i < center.path.length; i++) {
-      const a = center.path[i - 1]!,
-        end = center.path[i]!;
-      b.segments.push({
-        a: [a.x, a.y],
-        b: [end.x, end.y],
-        w: center.width,
-        layer: copper.layers[0]!,
-        net: copper.net,
-      });
-    }
-  }
+  const b = pairBoard(normalized);
   const m = measurePairs(b, [p], b.copperLayers)[`${p.p} / ${p.n}`]!;
   const viasP = b.vias.filter((v) => v.net === p.p).length,
     viasN = b.vias.filter((v) => v.net === p.n).length;
@@ -98,7 +76,7 @@ export function identifyEditPairs(
   req?: Requirements,
   native: PairDefinition[] = [],
 ): EditPair[] {
-  const b = parseBoard(nameCopperNets(text).text),
+  const b = pairBoard(text),
     declared = Object.entries(req?.acceptance.net_classes.classes ?? {}).flatMap(([name, c]) =>
       (c.pairs ?? []).map(([p, n]) => ({
         p,
@@ -113,34 +91,51 @@ export function identifyEditPairs(
   const candidates = [
     ...declared,
     ...native.filter((p) => p.source !== "identified by name"),
-    ...names.map(([p, n]) => ({ p, n, source: "measured copper" as const })),
+    ...names.map(([p, n]) => ({ p, n, source: "name and topology" as const })),
   ];
+  const powerNet = (net: string) =>
+    POWER_CLASS.test(net) ||
+    Object.entries(req?.acceptance.net_classes.classes ?? {}).some(
+      ([name, c]) => POWER_CLASS.test(name) && (c.nets ?? []).includes(net),
+    );
   const seen = new Set<string>(),
     out: EditPair[] = [];
   for (const c of candidates) {
-    const key = JSON.stringify([c.p, c.n]);
+    const key = JSON.stringify([c.p, c.n].sort());
     if (seen.has(key)) continue;
-    if (c.source === "measured copper" && (POWER_CLASS.test(c.p) || POWER_CLASS.test(c.n)))
-      continue;
+    if (c.source === "name and topology" && (powerNet(c.p) || powerNet(c.n))) continue;
     const measured = dimensions(text, c.p, c.n);
-    if (!measured && c.source === "measured copper") continue;
+    if (c.source === "name and topology") {
+      const refs = (net: string) => new Set(b.pads.filter((p) => p.net === net).map((p) => p.ref));
+      const p = refs(c.p),
+        n = refs(c.n);
+      if (p.size < 2 || p.size !== n.size || [...p].some((r) => !n.has(r))) continue;
+    }
     const explicit = c as PairDefinition;
     const d = measured ?? { w: explicit.widthMm ?? 0, gap: explicit.gapMm ?? 0 };
+    const minimum=(net:string)=>{const widths=b.segments.filter(s=>s.net===net&&s.w>0).map(s=>s.w);return widths.length?Math.min(...widths):0;};
+    const pairWidth=d.w>0?Math.max(d.w,minimum(c.p),minimum(c.n)):0;
     const spec: PairSpec = {
       p: c.p,
       n: c.n,
-      class: `edit_pair_${out.length}`,
-      w: d.w,
+      class:
+        c.source === "requirements" &&
+        (req?.acceptance.net_classes.classes[(c as { class: string }).class]?.pairs?.length ??
+          0) === 1
+          ? (c as { class: string }).class
+          : `edit_pair_${out.length}`,
+      w: pairWidth,
       gap: d.gap,
-      neck_w: d.w,
-      reach: (d.w + d.gap) * 1.25,
+      neck_w: pairWidth,
+      reach: (pairWidth + d.gap) * 1.25,
     };
     out.push({
       ...spec,
+      ...(c.source === "requirements" ? { rule_class: (c as { class: string }).class } : {}),
       source: c.source as EditPair["source"],
       dimensions: measured
         ? "pre-edit copper"
-        : d.w > 0
+        : d.w > 0 && d.gap > 0
           ? c.source === "requirements"
             ? "requirements"
             : "native rule"
@@ -176,7 +171,9 @@ export const pairScope = (nets: string[], pairs: readonly EditPair[]) =>
       ...pairs.filter((p) => nets.includes(p.p) || nets.includes(p.n)).flatMap((p) => [p.p, p.n]),
     ]),
   ].sort();
-/** 0.1mm skew (~0.7ps FR4); coupling is rounded to hundredths by measurePairs.
+/** Skew is total planar routed length difference, including stubs, excluding via barrels.
+ * Via balance measures imbalance only: equal extra vias on both halves do not change it.
+ * 0.1mm length tolerance; coupling is rounded to hundredths by measurePairs.
  * One hundredth permits its rounding boundary. Via counts are exact. */
 export function pairRegressions(a: PairNumbers, b: PairNumbers): string[] {
   return [
@@ -187,12 +184,26 @@ export function pairRegressions(a: PairNumbers, b: PairNumbers): string[] {
 }
 export function pairRoutingOverlay(req: Requirements, pairs: readonly EditPair[]): Requirements {
   const copy = structuredClone(req);
-  for (const p of pairs)
+  for (const p of pairs) {
+    if(p.w<=0 || p.gap<=0) {
+      for(const c of Object.values(copy.acceptance.net_classes.classes)) if(c.pairs) c.pairs=c.pairs.filter(([a,b])=>!([p.p,p.n].includes(a)&&[p.p,p.n].includes(b)));
+      continue;
+    }
+    const inherited = req.acceptance.net_classes.classes[p.rule_class ?? p.class];
+    if (p.rule_class && p.rule_class !== p.class) {
+      const original = copy.acceptance.net_classes.classes[p.rule_class];
+      if (original)
+        original.pairs = (original.pairs ?? []).filter(
+          ([a, b]) => !([p.p, p.n].includes(a) && [p.p, p.n].includes(b)),
+        );
+    }
     copy.acceptance.net_classes.classes[p.class] = {
+      ...inherited,
       pairs: [[p.p, p.n]],
       diff_pair_width: p.w,
       diff_pair_gap: p.gap,
     };
+  }
   return copy;
 }
 /** Read edit metadata only; an overlay is never a persisted requirement. */
@@ -211,39 +222,25 @@ export async function editRoutingPairs(dir: string): Promise<EditPair[]> {
   }
 }
 
-/** A baseline is complete only when every pad is joined by verified copper.
- * Unknown zone outlines never prove continuity. */
-export function completePairCopper(text: string, pair: PairSpec): boolean {
+/** Include circular tracks in identity, dimensions and total length metrics. */
+function pairBoard(text: string) {
   const normalized = nameCopperNets(text).text,
-    b = parseBoard(normalized),
-    root = parseSexpr(normalized),
-    nodes: CopperNode<string>[] = [];
-  const nets = new Set([pair.p, pair.n]);
-  for (const [i, c] of padCopper(normalized, b.copperLayers).entries())
-    if (nets.has(c.net)) nodes.push({ id: `pad:${i}`, net: c.net, kind: "pad", copper: [c] });
-  for (const kind of ["segment", "arc", "via"] as const)
-    for (const [i, raw] of kids(root, kind).entries()) {
-      const c = routeCopper(raw, b.copperLayers);
-      if (nets.has(c.net))
-        nodes.push({
-          id: `${kind}:${i}`,
-          net: c.net,
-          kind: kind === "segment" ? "track" : kind,
-          copper: [c],
-        });
-    }
-  const graph = buildCopperGraph(nodes, 0.000001);
-  return [pair.p, pair.n].every((net) => {
-    const pads = nodes.filter((n) => n.net === net && n.kind === "pad");
-    if (pads.length < 2) return false;
-    const found = new Set([pads[0]!.id]),
-      queue = [pads[0]!.id];
-    for (const id of queue)
-      for (const next of graph.sureEdges.get(id) ?? [])
-        if (!found.has(next)) {
-          found.add(next);
-          queue.push(next);
-        }
-    return pads.every((p) => found.has(p.id));
-  });
+    b = parseBoard(normalized);
+  for (const raw of kids(parseSexpr(normalized), "arc")) {
+    const pt = (k: string): [number, number] => [
+      Number(kid(raw, k)?.[1]),
+      Number(kid(raw, k)?.[2]),
+    ];
+    const path = arcPoints(pt("start"), pt("mid"), pt("end"), 0.0001),
+      net = String(kid(raw, "net")?.at(-1) ?? "");
+    for (let i = 1; i < path.length; i++)
+      b.segments.push({
+        a: path[i - 1]!,
+        b: path[i]!,
+        w: Number(kid(raw, "width")?.[1]),
+        layer: String(kid(raw, "layer")?.[1] ?? kid(raw, "layers")?.[1]),
+        net,
+      });
+  }
+  return b;
 }

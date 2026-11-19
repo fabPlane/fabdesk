@@ -1,4 +1,4 @@
-import { describe, expect, test } from "bun:test";
+import { describe, expect, test, beforeEach, afterEach } from "bun:test";
 import { copyFile, mkdir, readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { z } from "zod/v4";
@@ -8,6 +8,9 @@ import { BOARD, PRO, SHEET } from "../../board-workflow/test/edit-fixture";
 import { ResourceGovernor, setGovernor } from "../src/resources";
 import { contextFactory, mockServices, tempProject } from "./mock-services";
 
+let savedKrt: string | undefined;
+beforeEach(()=>{savedKrt=process.env.FABDESK_KRT_DIR;delete process.env.FABDESK_KRT_DIR;});
+afterEach(()=>{if(savedKrt!==undefined)process.env.FABDESK_KRT_DIR=savedKrt;else delete process.env.FABDESK_KRT_DIR;});
 const ROUTED_MARKER = '(gr_text "test-router-reconnected" (at 0 0) (layer "Cmts.User"))';
 
 const empty = { removed: {}, added: {}, changed: {} };
@@ -107,7 +110,7 @@ describe("board_edit", () => {
     expect(r.json["stage"]).toBe("proof");
     expect(r.text).toMatch(/Proof \((strict|no new failure)/);
     expect(r.text).toContain("Planned vs collateral: 1 removed, 0 added");
-    expect(drcRuns).toHaveLength(4); // kept baseline, before-score, candidate proof, persisted target check
+    expect(drcRuns).toHaveLength(6); // kept baseline, before-score, candidate proof, persisted target check
     expect(drcRuns.at(-1)).toBe(join(project.dir, "board.kicad_pcb"));
     expect(adopted).toHaveLength(1);
     expect(adopted[0]!.target).toBe(join(project.dir, "board.kicad_pcb"));
@@ -120,7 +123,7 @@ describe("board_edit", () => {
     await project2.run({ plan: { id: "one", remove: ["C3"] } });
     const n = project2.drcRuns.length;
     await project2.run({ plan: { id: "two", remove: ["C2"] } });
-    expect(project2.drcRuns.length - n).toBe(1);
+    expect(project2.drcRuns.length - n).toBe(3);
   });
 
   test("adopted ECO passes A4/A5 against the live requirements", async () => {

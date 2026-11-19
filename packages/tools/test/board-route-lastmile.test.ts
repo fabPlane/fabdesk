@@ -40,7 +40,7 @@ async function setup(stem = "board") {
     const ctx = await contextFactory(services, project)({ def, projectRef: undefined, signal: new AbortController().signal, progress: () => {} } as never);
     return def.handler({ why: true, side: "both", router: "fab_router", noAccept: false, slackA8: 0, maxRounds: 6, adopt: true, refresh: false, full: false, seeds: "0-7", all: false, until: "route", ...args } as never, ctx);
   };
-  return { project, call, seen };
+  return { project, call, seen, services };
 }
 
 describe("board_route last-mile actions", () => {
@@ -179,4 +179,27 @@ test("edit ledger survives new workspaces from a candidate and blocks last-mile 
   }
   expect(seen).toHaveLength(0);
   expect(await readFile(join(project.dir,'board.kicad_pcb'),'utf8')).toBe(BOARD);
+});
+
+test("an in-scope edit workspace can be accepted without a board_edit proof", async () => {
+  const {project,call,seen,services}=await setup();
+  await call({action:'new',workspace:'.fabdesk/board/lastmile/initial'});
+  const source=join(project.dir,'.fabdesk/board/edits/scoped');
+  await mkdir(join(source,'before'),{recursive:true});
+  await writeFile(join(source,'board.kicad_pcb'),BOARD);
+  await writeFile(join(source,'before/board.kicad_pcb'),BOARD);
+  await writeFile(join(source,'edit.json'),JSON.stringify({plan:{id:'scoped',allow_pair_change:{pairs:[['USB_DP','USB_DN']],reason:'Accept the measured length difference from this local tightening'}},impact:{},applied:{swaps:[],adds:[],net_changes:[],symbols:0},scope:{version:1,nets:['USB_DP','USB_DN'],repair_widths:{USB_DP:{width:.15,minimum:.15},USB_DN:{width:.15,minimum:.15}}}}));
+  const nativeBoards:string[]=[];
+  const runDrc=services.kicad.runDrc;
+  services.kicad.runDrc=async(cli,opts)=>{nativeBoards.push(opts.board);return runDrc(cli,opts);};
+  const adopt=services.boardAdopt!.adopt;
+  services.boardAdopt!.adopt=async i=>{const result=await adopt(i);await cp(i.candidate,i.target);return result;};
+  await call({action:'new',workspace:'.fabdesk/board/lastmile/scoped',pcb:relative(project.dir,join(source,'board.kicad_pcb'))});
+  expect((await call({action:'try',workspace:'.fabdesk/board/lastmile/scoped',actions:['tighten']})).text).toContain('ACCEPT');
+  nativeBoards.length=0;
+  expect((await call({action:'accept',workspace:'.fabdesk/board/lastmile/scoped'})).text).toContain('Adopted');
+  expect(seen).toHaveLength(1);
+  expect(nativeBoards).toContain(seen[0]!.candidate);
+  expect(await readFile(join(project.dir,'board.kicad_pcb'),'utf8')).toBe(await readFile(seen[0]!.candidate,'utf8'));
+  expect(await readFile(join(project.dir,'board.kicad_pcb'),'utf8')).not.toBe(BOARD);
 });

@@ -132,8 +132,10 @@ function parseKrtWidths(args: string[]) {
 export function widthRuleOverlay(perNet: Array<{ net: string; widthMm: number }>) {
   return perNet
     .map(({ net, widthMm }, i) => {
-      const escaped = net.replace(/\\/g, "\\\\").replace(/'/g, "\\'");
-      return `(rule "fabdesk saved width ${i}" (condition ${JSON.stringify(`A.NetName == '${escaped}'`)}) (constraint track_width (min ${widthMm}mm) (opt ${widthMm}mm)))\n`;
+      // KiCad treats only the right operand as a wildcard; its lexer escapes apostrophes only.
+      if(net.endsWith("\\")) throw new Error("Saved-width rule cannot represent a net ending in a backslash");
+      const literal = `'${net.replace(/'/g,"\\'")}'`;
+      return `(rule "fabdesk saved width ${i}" (condition ${JSON.stringify(`${literal} == A.NetName`)}) (constraint track_width (min ${widthMm}mm) (opt ${widthMm}mm)))\n`;
     })
     .join("");
 }

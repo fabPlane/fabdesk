@@ -256,7 +256,7 @@ export function impact(plan: EditPlan, env: EditEnv): ImpactReport {
     try {
       let mtext = text;
       for (const sw of plan.swap ?? []) if (sw.side && sw.footprint) mtext = swapFootprint(mtext, env.projectDir, sw.ref, sw.footprint, sw.side).text;
-      const { led } = planMoves(mtext, (r) => env.fixed.has(r), plan.move, plan.displace, pairs);
+      const { led } = planMoves(mtext, (r) => env.fixed.has(r), plan.move, plan.displace, pairs, true);
       rep.moves = led;
       for (const m of led.moved) if (m.fixed && !m.anchor) rep.review.push(`${m.ref} is a fixed part: say anchor true (its new pose becomes the anchor) or why not`);
       rep.review.push(...led.review);
