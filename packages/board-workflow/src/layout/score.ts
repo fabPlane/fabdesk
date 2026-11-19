@@ -10,7 +10,7 @@ import { parseBoard } from "../board";
 import { readJsonOrNull } from "../files";
 import type { Acceptance, Requirements } from "../requirements";
 import { REQUIREMENT_FILES } from "../requirements";
-import { addNewCopper, nameCopperNets, numericNetCopper, replaceCopper, type MergeStats } from "./text";
+import { nameCopperNets, numericNetCopper, replaceCopper, type MergeStats } from "./text";
 import { sesImport } from "./ses";
 
 export async function readRequirementsDir(dir: string): Promise<Requirements> {
@@ -89,6 +89,7 @@ export async function writeNetclasses(proPath: string, acc: Acceptance): Promise
 }
 
 export type MergeMode =
+  // source/replace are accepted for existing callers; a router board is always a complete copper result.
   | { kind: "tm"; source: string; routed: string; replace: boolean }
   | { kind: "ses"; ses: string }
   | { kind: "as-is" };
@@ -135,12 +136,12 @@ export async function scoreRoute(host: ScoreHost, req: Requirements, stem: strin
   } else {
     const native = await readFile(board, "utf8");
     const routed = nameCopperNets(await readFile(mode.routed, "utf8")).text;
-    const r = mode.replace ? replaceCopper(native, routed) : addNewCopper(native, nameCopperNets(await readFile(mode.source, "utf8")).text, routed);
+    const r = replaceCopper(native, routed);
     await writeFile(board, r.text);
     stats = r.stats;
   }
   const merged = await readFile(board, "utf8");
-  const numeric = numericNetCopper(merged);
+  const numeric = numericNetCopper(nameCopperNets(merged).text);
   if (numeric) throw new Error(`${numeric} copper items name their net by number after the merge; scoring would match none of them`);
   await writeFile(join(out, "import.json"), JSON.stringify(stats));
   await applyNetclasses(join(out, `${stem}.kicad_pro`), req.acceptance);

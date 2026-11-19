@@ -244,17 +244,6 @@ export function keepoutZone(layer: string, x0: number, y0: number, x1: number, y
 
 const UUID_NODE = /\(uuid "?[^")\s]+"?\)/g;
 
-/** Items keyed by whitespace-normalised content without uuid (a router run with one seed reuses uuids). */
-function itemsByContent(text: string): Map<string, string> {
-  const out = new Map<string, string>();
-  for (const { span } of copperItems(text, ["segment", "via"])) {
-    const item = text.slice(...span);
-    const key = item.replace(UUID_NODE, "").split(/\s+/).filter(Boolean).join(" ");
-    if (!out.has(key)) out.set(key, item);
-  }
-  return out;
-}
-
 const NET_OF = /\(net "((?:[^"\\]|\\.)*)"\)/;
 const NUMBER = /-?\d+(?:\.\d+)?(?:e-?\d+)?/gi;
 
@@ -331,40 +320,52 @@ export interface MergeStats {
   [k: string]: unknown;
 }
 
-/** Copper in `routed` that `source` lacks (segments and vias, keyed by content), appended to `native`. */
+/** Compatibility entry point: router output is a complete result, including removals, for its input nets. */
 export function addNewCopper(native: string, source: string, routed: string): { text: string; stats: MergeStats } {
-  const old = itemsByContent(source);
-  // the routed board's items once: rebuilding them inside the filter re-parsed the whole board per source item
-  // (quadratic: 25k items x an 86 MB board held the daemon at 100% CPU for over 10 min in the eval)
-  const now = itemsByContent(routed);
-  const added = [...now].filter(([k]) => !old.has(k)).map(([, s]) => s.replace(UUID_NODE, () => `(uuid "${randomUUID()}")`));
-  const removed = [...old.keys()].filter((k) => !now.has(k)).length;
-  const vias: Record<string, number> = {};
-  for (const s of added) {
-    if (!s.startsWith("(via")) continue;
-    const l = /\(layers "([^"]+)" "([^"]+)"\)/.exec(s);
-    const kind = /\(via\s+(micro|blind)?/.exec(s)?.[1] ?? "through";
-    const key = `${kind}:${l?.[1]}-${l?.[2]}`;
-    vias[key] = (vias[key] ?? 0) + 1;
-  }
-  const text = native.slice(0, native.trimEnd().lastIndexOf(")")).trimEnd() + (added.length ? "\n" + added.map((s) => "  " + s).join("\n") : "") + "\n)\n";
-  return { text, stats: { mode: "add", added_segments: added.filter((s) => s.startsWith("(segment")).length, added_vias: vias, source_items_missing_in_routed: removed } };
+  const nets = new Set([...copperByNet(nameCopperNets(source).text).keys(), ...copperByNet(nameCopperNets(routed).text).keys()]);
+  return replaceCopper(native, routed, nets);
 }
 
-/** The routed board's copper is the whole result: every native segment/via/arc is removed and all routed copper appended. */
-export function replaceCopper(native: string, routed: string): { text: string; stats: MergeStats } {
-  const count = (t: string) => {
-    const c: Record<CopperKind, number> = { segment: 0, via: 0, arc: 0 };
-    for (const { kind } of copperItems(t)) c[kind]++;
-    return c;
-  };
-  const before = count(native);
-  const bare = withoutCopper(native).text;
-  const items = copperItems(routed);
-  const cu = items.map(({ span }) => routed.slice(...span));
-  const text = bare.slice(0, bare.trimEnd().lastIndexOf(")")).trimEnd() + "\n" + cu.join("\n") + "\n)\n";
-  const routedItems = count(routed);
-  return { text, stats: { mode: "replace", native_removed: before, routed_items: routedItems } };
+/**
+ * Import a complete router result for the selected nets (all nets when omitted). Selected segments, vias and arcs
+ * are replaced, including deletions; every unselected item and all non-copper text remain native. Net numbers are
+ * resolved against each board's own table. No cleanup or UUID regeneration occurs at this boundary.
+ */
+export function replaceCopper(native: string, routed: string, nets?: ReadonlySet<string>): { text: string; stats: MergeStats } {
+  const namedNative = nameCopperNets(native).text;
+  const namedRouted = nameCopperNets(routed).text;
+  const before = copperItems(native);
+  const namedBefore = copperItems(namedNative);
+  const selected = (item: string) => !nets || nets.has(NET_OF.exec(item)?.[1] ?? "");
+  const removed: Record<CopperKind, number> = { segment: 0, via: 0, arc: 0 };
+  const imported: Record<CopperKind, number> = { segment: 0, via: 0, arc: 0 };
+  const edits: TextEdit[] = [];
+  for (let i = 0; i < before.length; i++) {
+    const { kind, span: [start, end] } = before[i]!;
+    if (selected(namedNative.slice(...namedBefore[i]!.span))) {
+      edits.push({ start, end, text: "" });
+      removed[kind]++;
+    }
+  }
+  const copper = copperItems(namedRouted).filter(({kind, span}) => {
+    if (!selected(namedRouted.slice(...span))) return false;
+    imported[kind]++;
+    return true;
+  }).map(({span}) => namedRouted.slice(...span));
+  // Preserve byte-level idempotence too: don't move already imported copper or accumulate whitespace.
+  const old = edits.map(({start, end}) => native.slice(start, end));
+  if (old.length === copper.length && old.every((item, i) => item === copper[i]))
+    return { text: native, stats: { mode: "replace", native_removed: removed, routed_items: imported } };
+  // Take preceding whitespace with removed items, but never consume another item.
+  let previousEnd = 0;
+  for (const edit of edits) {
+    const end = edit.end;
+    while (edit.start > previousEnd && /\s/.test(native[edit.start - 1]!)) edit.start--;
+    previousEnd = end;
+  }
+  const bare = splice(native, edits);
+  const text = copper.length ? appendBeforeClose(bare, "\n" + copper.join("\n")) : bare;
+  return { text, stats: { mode: "replace", native_removed: removed, routed_items: imported } };
 }
 
 /**
@@ -374,7 +375,10 @@ export function replaceCopper(native: string, routed: string): { text: string; s
  */
 export function nameCopperNets(text: string): { text: string; renamed: number } {
   const table = new Map<string, string>();
-  for (const m of text.matchAll(/^\t\(net (\d+) "((?:[^"\\]|\\.)*)"\)/gm)) table.set(m[1]!, m[2]!);
+  for (const [a, b] of topLevel(text, "net")) {
+    const m = /^\(net\s+(\d+)\s+"((?:[^"\\]|\\.)*)"\s*\)$/.exec(text.slice(a, b));
+    if (m) table.set(m[1]!, m[2]!);
+  }
   if (!table.size) return { text, renamed: 0 };
   let renamed = 0;
   const parts: string[] = [];

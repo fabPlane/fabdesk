@@ -134,7 +134,7 @@ export async function connectCandidate(ctx: ToolContext, dir: string, pcb: strin
   const r = await layout.routeKrt(host, { placed:dir, out, pcbName:relative(dir,pcb), stem:basename(pcb,".kicad_pcb"), req, plan, score:false, budgetMs:180000, connect:c });
   const routed = await readFile(join(out,"routed-native-names.kicad_pcb"),"utf8").catch(error=>{throw new Error(r.error ?? String(error));});
   // Native merge retains footprints, zones and all non-copper content.
-  await writeFile(pcb, layout.replaceCopper(text,routed).text);
+  await writeFile(pcb, layout.replaceCopper(text,routed,new Set([c.net])).text);
   return [r.error ? "KRT saved a partial result: " + r.error : "", ...(r.keep_notices ?? [])].filter(Boolean).join("\n") || undefined;
   } finally { admission?.release(); }
 }

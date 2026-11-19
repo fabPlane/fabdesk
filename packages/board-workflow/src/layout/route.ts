@@ -378,7 +378,7 @@ export async function routeKrt(host: LayoutHost, o: RouteKrtOptions): Promise<Ro
   await writeFile(routed, applyAliases(await readFile(cur, "utf8"), plan.unaliases));
   await writeFile(join(o.out, "krt.json"), JSON.stringify(record, null, 1) + "\n");
   if (o.score && !record.error) {
-    // The router input again, in native names: new copper is whatever the routed board has beyond it.
+    // Retain the source path for legacy score records; the full routed result is imported.
     const raw = join(o.out, "krt-in-native-names.kicad_pcb");
     await writeFile(raw, convertTransforms(await readFile(native, "utf8")).text);
     try {

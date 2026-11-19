@@ -109,10 +109,10 @@ describe("board text edits", () => {
     expect(convertTransforms('(footprint "x"\n\t(transform\n\t\t(translate 1.5 2)\n\t\t(rotate -90)\n\t\t(scale 1 1)\n\t))').text).toContain("(at 1.5 2 -90)");
     expect(convertTransforms(BOARD).converted).toBe(0);
   });
-  test("new copper is keyed by content and appended; replace swaps all copper", () => {
+  test("legacy import and replace both import the complete copper result", () => {
     const routed = BOARD.replace(/\)\s*$/, `\n\t(segment (start 1 1) (end 2 2) (width 0.15) (layer "F.Cu") (net "SIG") (uuid "new"))\n)`);
     const r = addNewCopper(BOARD, BOARD, routed);
-    expect(r.stats["added_segments"]).toBe(1);
+    expect(r.stats["routed_items"]).toEqual({ segment: 3, via: 1, arc: 0 });
     expect(r.text.match(/\(segment/g)).toHaveLength(3);
     const rep = replaceCopper(BOARD, routed);
     expect(rep.stats["routed_items"]).toEqual({ segment: 3, via: 1, arc: 0 });
@@ -154,7 +154,7 @@ describe("board text edits", () => {
     expect(r.text).toContain("(zone (net 7))");
     expect(nameCopperNets(BOARD).renamed).toBe(0);
   });
-  test("SES import appends only new copper; DSN policy edit", () => {
+  test("SES import replaces selected copper, reusing unchanged items; DSN policy edit", () => {
     const layers8 = `(layers (0 "F.Cu" signal) ${[1, 2, 3, 4, 5, 6].map((n) => `(${2 + 2 * n} "In${n}.Cu" signal)`).join(" ")} (2 "B.Cu" signal) (25 "Edge.Cuts" user))`;
     const board = `(kicad_pcb\n\t${layers8}\n\t(segment (start 0 0) (end 5 0) (width 0.15) (layer "F.Cu") (net "A") (uuid "x"))\n)\n`;
     const ses = `(session x (routes (resolution um 10) (network_out (net A (wire (path F.Cu 1500 0 0 50000 0)) (wire (path F.Cu 1500 50000 0 50000 -50000)) (via "Via[0-7]_500:300_um" 50000 0)))))`;

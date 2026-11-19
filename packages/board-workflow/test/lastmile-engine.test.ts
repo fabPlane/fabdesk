@@ -442,8 +442,12 @@ describe("admission names the engine", () => {
 });
 
 describe("finish changes only what was open", () => {
-  test("finish keeps new copper on the open nets only; the router's touches on other nets are counted, not kept", async () => {
+  test("finish replaces rewritten/deleted copper on the open nets only; the router's touches on other nets are counted, not kept", async () => {
     const { dir, req } = await c6();
+    const old = `(segment (start 1 1) (end 10 10) (width 0.15) (layer "F.Cu") (net "SIG") (uuid "old-long"))`;
+    const deleted = `(via (at 10 10) (size .6) (drill .3) (layers "F.Cu" "B.Cu") (net "SIG") (uuid "old-via"))`;
+    const native = BOARD.replace(/\)\s*$/, `\n${old}\n${deleted}\n)`);
+    await writeFile(join(dir, "C6.kicad_pcb"), native);
     const krt = join(dir, "krt");
     await mkdir(join(krt, "src/plugins"), { recursive: true });
     const OTHER = `(segment (start 7 7) (end 8 8) (width 0.15) (layer "F.Cu") (net "GND") (uuid "krt-gnd-stub"))`;
@@ -453,7 +457,7 @@ describe("finish changes only what was open", () => {
         const si = cmd.findIndex((c) => c.endsWith(".py"));
         if (/route(_diff)?\.py$/.test(cmd[si] ?? "")) {
           const t = await readFile(cmd[si + 1]!, "utf8");
-          await writeFile(cmd[si + 2]!, t.replace(/\)\s*$/, `\n\t${NEW_SEG}\n\t${OTHER}\n)`));
+          await writeFile(cmd[si + 2]!, t.replace(old, "").replace(deleted, "").replace(/\)\s*$/, `\n\t${NEW_SEG}\n\t${OTHER}\n)`));
         }
         await writeFile(o.log, "");
         return { code: 0, wallS: 0.1 };
@@ -472,6 +476,8 @@ describe("finish changes only what was open", () => {
     const r = await e.run(L.stepsFor("finish")[0]!, input(dir, out));
     if ("error" in r) throw new Error(r.error);
     const board = await readFile(join(out, "C6.kicad_pcb"), "utf8");
+    expect(board).not.toContain("old-long");
+    expect(board).not.toContain("old-via");
     expect(board).toContain('(net "SIG")');
     expect(board).toContain("(start 1 1) (end 2 2)");
     expect(board).not.toContain("(start 7 7) (end 8 8)");

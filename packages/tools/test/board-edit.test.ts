@@ -11,7 +11,7 @@ import { contextFactory, mockServices, tempProject } from "./mock-services";
 let savedKrt: string | undefined;
 beforeEach(()=>{savedKrt=process.env.FABDESK_KRT_DIR;delete process.env.FABDESK_KRT_DIR;});
 afterEach(()=>{if(savedKrt!==undefined)process.env.FABDESK_KRT_DIR=savedKrt;else delete process.env.FABDESK_KRT_DIR;});
-const ROUTED_MARKER = '(property "test-router-reconnected" "yes")';
+const ROUTED_MARKER = '(segment (start 49.5 30) (end 53 30) (width .25) (layer "F.Cu") (net "VIN") (uuid "test-router-reconnected"))';
 
 const empty = { removed: {}, added: {}, changed: {} };
 const adoptResult = (): BoardAdoptResult => ({ delta: { removed: { KOT_PCB_FOOTPRINT: 1 }, added: {}, changed: {} }, residual: empty, targetSha256Before: "a".repeat(64), targetSha256After: "b".repeat(64), timingsMs: { commit: 5 }, kicadCli: "kicad-cli" });
@@ -191,32 +191,18 @@ describe("board_edit", () => {
     expect(r.text).not.toContain("adopt refused: the proof does not pass");
     expect(adopted).toHaveLength(1);
   });
-  test("repair moving an explicit target fails visibly, preserves origin, and adopt writes nothing", async () => {
+  test("fill import ignores router footprint movement and retains the requested pose", async () => {
     const { project, run, adopted } = await setup(async (dir) => {
       const f = join(dir, "board.kicad_pcb");
       const text = (await readFile(f, "utf8")).replace("(translate 50.0000 30.0000)", "(translate 50.0000 30.0001)");
       await writeFile(f, text.replace(/\)\s*$/, `${ROUTED_MARKER}\n)`));
     });
-    const source = await readFile(join(project.dir, "board.kicad_pcb"), "utf8");
-    const sheet = await readFile(join(project.dir, "board.kicad_sch"), "utf8");
-    const requirements = await readFile(join(project.dir, ".fabdesk/board/requirements/mechanical.json"), "utf8");
-    const r = await run({ plan: { id: "bad-repair", move: [{ ref: "C3", to: [50,30,90] }] }, adopt: true });
-    expect(r.json["stage"]).toBe("apply");
-    expect(r.text).toContain("FAIL C3:");
-    expect(r.text).toContain("50, 30, 90");
-    expect(r.text).toContain("50, 30.0001, 90");
-    expect(r.text).toContain("candidate changed after apply");
-    expect(r.text).toContain("repair moved C3");
-    expect(r.text).toContain("move[0].to: [50, 30.0001, 90]");
-    expect(r.text).toContain("corrected plan");
-    expect(r.text).not.toContain("no repair run");
-    expect(r.text).not.toContain("Not proven yet");
-    expect(adopted).toEqual([]);
-    const candidate = (await fullResult(r,project)).candidate as { origin:string };
-    expect(await Bun.file(candidate.origin).exists()).toBe(true);
-    expect(await readFile(join(project.dir, "board.kicad_pcb"), "utf8")).toBe(source);
-    expect(await readFile(join(project.dir, "board.kicad_sch"), "utf8")).toBe(sheet);
-    expect(await readFile(join(project.dir, ".fabdesk/board/requirements/mechanical.json"), "utf8")).toBe(requirements);
+    const r = await run({ plan: { id: "repair-pose", move: [{ ref: "C3", to: [50,30,90] }] }, adopt: true });
+    expect(r.json["stage"]).toBe("proof");
+    expect(adopted).toHaveLength(1);
+    const saved = await readFile(join(project.dir, "board.kicad_pcb"), "utf8");
+    expect(saved).toContain("(translate 50.0000 30.0000)");
+    expect(saved).not.toContain("(translate 50.0000 30.0001)");
   });
 
 });

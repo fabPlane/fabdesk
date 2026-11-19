@@ -28,7 +28,7 @@ import { engineReady, type LayoutHost } from "../layout/ctx";
 import type { KrtPlan } from "../layout/plan";
 import { routeKrt, type RouteKrtOptions } from "../layout/route";
 import { hasPairStageOptions } from "../layout/krt-override";
-import { addNewCopper, changedCopperNets, convertTransforms, keepCopperOfNets, nameCopperNets, numericNetCopper, replaceCopper } from "../layout/text";
+import { changedCopperNets, convertTransforms, nameCopperNets, numericNetCopper, replaceCopper } from "../layout/text";
 import { FILL_ROUTERS, type Step } from "./actions";
 import { copyBoardFolder, type Scorer, type StepEngine, type StepInput, type StepOutcome } from "./bench";
 import { opensOf, type DrcFn, type DrcRun } from "./scoring";
@@ -90,8 +90,7 @@ async function ensureScored(h: StepEngineHost, dir: string, pcb: string, signal:
 
 /**
  * Route `src` (a board folder) with a KRT plan into the board folder `out`: `out` is a copy of `src` whose board carries
- * the routed copper (KRT's copper replaces the native copper when the plan says `merge: replace`, else only new copper
- * is added). KRT's working files stay under `out/.lastmile/krt` (skipped when a folder is copied).
+ * the routed copper (selected nets are replaced, including router removals). KRT's working files stay under `out/.lastmile/krt` (skipped when a folder is copied).
  */
 /** Nets with an open connection on a scored board folder (its `.lastmile/drc-run.json`). */
 async function openNetsOf(dir: string): Promise<Set<string>> {
@@ -127,10 +126,10 @@ async function krtRoute(h: StepEngineHost, src: string, out: string, pcb: string
   if (onlyNets) {
     const src0 = source();
     const others = changedCopperNets(src0, routed).filter((n) => !onlyNets.has(n));
-    merged = addNewCopper(native, src0, keepCopperOfNets(routed, onlyNets));
+    merged = replaceCopper(native, routed, onlyNets);
     restricted = { only_open_nets: onlyNets.size, other_nets_router_touched_not_kept: others.length, ...(others.length ? { other_nets_sample: others.slice(0, 8) } : {}) };
-  } else merged = plan.merge === "replace" ? replaceCopper(native, routed) : addNewCopper(native, source(), routed);
-  const numeric = numericNetCopper(merged.text);
+  } else merged = replaceCopper(native, routed);
+  const numeric = numericNetCopper(nameCopperNets(merged.text).text);
   if (numeric) throw new Error(`${numeric} copper items name their net by number after the merge`);
   await writeFile(join(out, pcb), merged.text);
   const stages = record.stages.map((s) => ({ name: s["name"], ...(s["skipped"] ? { skipped: s["skipped"] } : { exit: s["exit"], wall_s: s["wall_s"] }) }));
@@ -165,7 +164,8 @@ async function fillRoute(h: StepEngineHost, router: string, src: string, out: st
   } finally {
     admission.release();
   }
-  await copyFile(join(scratch, "board.kicad_pcb"), join(out, pcb));
+  const merged = replaceCopper(await readFile(join(src, pcb), "utf8"), await readFile(join(scratch, "board.kicad_pcb"), "utf8"));
+  await writeFile(join(out, pcb), merged.text);
   await rm(scratch, { recursive: true, force: true });
   return { engine: router, ...(adapted.notices.length ? { keep_notices: adapted.notices } : {}), ...(s.message ? { message: s.message } : {}) };
 }
@@ -256,7 +256,7 @@ export function createStepEngine(h: StepEngineHost): StepEngine {
           // @pairs-todo reads what the start board fails
           await ensureScored(h, cur, pcb, signal);
           signal.throwIfAborted();
-          // finish means "route the opens; nothing is ripped": only new copper on the nets that were open is kept, so the
+          // finish means "route the opens; nothing is ripped": the routed result on the nets that were open is kept, so the
           // rest of the board stays exactly as it was (KRT also adds pad-entry stubs on other nets, which a reroute must not)
           const onlyNets = step.planName === "finish" ? await openNetsOf(cur) : undefined;
           return { dir: out, info: await krtRoute(h, cur, out, pcb, plan, signal, onlyNets, krtStepOptions(step)) };

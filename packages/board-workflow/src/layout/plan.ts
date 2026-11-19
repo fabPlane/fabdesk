@@ -29,6 +29,7 @@ export interface KrtPlan {
   unaliases?: Array<[string, string]>;
   common?: string[];
   env?: Record<string, string>;
+  /** Legacy plan field; complete router output now always replaces copper at import. */
   merge?: "add" | "replace";
   fences?: Fence[];
   bundle?: string;
