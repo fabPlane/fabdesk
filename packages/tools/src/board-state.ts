@@ -9,7 +9,7 @@ import { isAbsolute, join, relative, sep } from "node:path";
 import { countedSummary, locateProject, matchesSavedBoard, reviewBasis, savedBoard, type ReviewBasis } from "@fabdesk/board-workflow";
 import { acceptSummary, type AcceptRecord } from "@fabdesk/protocol";
 
-export { readAcceptanceState, type AcceptanceState } from "@fabdesk/board-workflow";
+export { readAcceptanceState, baselineRecovery, type AcceptanceState } from "@fabdesk/board-workflow";
 import { readAcceptanceState, type AcceptanceState } from "@fabdesk/board-workflow";
 type Entry = { at?: string; sha256?: string | null; designHash?: string; pcb?: string; parityChecked?: boolean; summary?: Record<string, boolean> };
 
@@ -171,7 +171,7 @@ export async function releaseAdvisories(projectDir: string): Promise<string[]> {
   if (acc.state === "none") lines.push("A1-A9 not measured on this board: board_check");
   else if (acc.state === "stale") lines.push("A1-A9 measured on an earlier board: board_check");
   else if (acc.pass) lines.push("A1-A9 pass");
-  else if (acc.baseline === "unknown") lines.push('A1-A9 regressions unknown: no record of the board as onboarded; board_check {"onboard": "keep"} records the current board with owner requirements, or board_check {"onboard": "refresh"} re-derives them');
+  else if (acc.baseline === "unknown") lines.push(`A1-A9 regressions unknown: baseline unknown: failing now, not proven new (${acc.failing.join(", ")}); ${acc.baselineRecovery}`);
   else if (mode === "no-regression" && acc.regressions.length === 0) lines.push(`A1-A9: no new failure; ${acc.failing.join(", ")} failed before the work`);
   else lines.push(`A1-A9 failing ${acc.failing.join(", ")}${acc.regressions.length ? ` (new: ${acc.regressions.join(", ")})` : ""}`);
   lines.push(gate.state === "pass" ? "Review gate passes" : gate.state === "none" ? "Review not run: board_review run" : gate.state === "stale" ? "Review is stale (the design changed since): board_review run" : gate.state === "errors" ? "Review has check errors" : `Review: ${gate.open ?? "?"} findings open (${gate.mustFix ?? 0} must-fix)`);

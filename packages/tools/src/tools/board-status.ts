@@ -50,6 +50,7 @@ export async function workflowStatus(projectDir: string, run: AcceptRun, pcb?: s
   let next: string;
   if (failing.includes("A1")) next = `close the open connections: ${FIX.A1}`;
   else if (regressed.length) next = `fix what got worse since onboarding (${regressed.join(", ")}): ${regressed.map((c) => `${c}: ${FIX[c]}`).join("; ")}`;
+  else if (run.baselineUnavailable && failing.length) next = `baseline unknown: failing now, not proven new (${failing.join(", ")}); ${run.baselineUnavailable}`;
   else if (!reviewCurrent) next = `review this design: board_review {"action":"run"} (${rv ? `review ${rv.state}` : "no review yet"})`;
   else if (rv && rv.open) next = `settle the review's ${rv.open} open finding(s)${rv.mustFix ? ` (${rv.mustFix} must-fix)` : ""}: board_review {"action":"gate"}, then fix or record a disposition`;
   else if (failing.length) next = `${failing.join(", ")} failed at onboarding too: fix them (${failing.map((c) => `${c}: ${FIX[c]}`).join("; ")}) or record the owner's exception before release`;

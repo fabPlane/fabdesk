@@ -34,6 +34,7 @@ export const BoardChecks = z.object({
   /** none: never measured; stale: measured on an earlier board; current: measured on the saved board. */
   state: z.enum(["none", "stale", "current"]),
   failing: z.array(z.string()),
+  baseline: z.enum(["known", "unknown"]).optional(),
   baselineFailing: z.array(z.string()),
   regressions: z.array(z.string()),
   /** Strict, or "no new failure" for a board that came in already failing checks. */
@@ -53,6 +54,7 @@ export function boardChecksLabel(c: BoardChecks): string {
   if (c.state === "none") return "A1-A9 not measured yet";
   if (c.state === "stale") return "A1-A9 measured on an earlier board";
   if (c.failing.length === 0) return "A1-A9 pass";
+  if (c.baseline === "unknown") return `A1-A9 baseline unknown: failing now, not proven new (${c.failing.join(", ")})`;
   if (c.mode === "no-regression" && c.regressions.length === 0)
     return `No new failure; ${c.failing.length} check${c.failing.length === 1 ? "" : "s"} failed before the work (${c.failing.join(", ")})`;
   return c.regressions.length ? `A1-A9: newly failing ${c.regressions.join(", ")}` : `A1-A9 failing ${c.failing.join(", ")}`;

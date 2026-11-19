@@ -19,6 +19,7 @@ import {
 import { netsByClass, readProjectSettings, type ProjectSettings } from "./project";
 import {
   REQUIREMENT_FILES,
+  requirementIssues,
   type Acceptance,
   type NetClassSpec,
   type Requirements,
@@ -422,10 +423,10 @@ export async function readRequirements(projectDir: string): Promise<Requirements
   const dir = requirementsDir(projectDir);
   const [acceptance, circuit, mechanical, heights] = await Promise.all(
     (["acceptance", "circuit", "mechanical", "heights"] as const).map((k) =>
-      readJsonOrNull<never>(join(dir, REQUIREMENT_FILES[k])),
+      readJsonOrNull<unknown>(join(dir, REQUIREMENT_FILES[k])),
     ),
   );
-  if (!acceptance || !circuit || !mechanical || !heights) return null;
+  if (Object.entries({ acceptance, circuit, mechanical, heights }).some(([kind, value]) => requirementIssues(kind as keyof Requirements, value).length)) return null;
   return { acceptance, circuit, mechanical, heights } as Requirements;
 }
 
@@ -433,7 +434,7 @@ export async function readRequirements(projectDir: string): Promise<Requirements
 export async function requirementsForSetup(projectDir: string, mode: "auto" | "keep" | "refresh" = "auto"): Promise<Requirements | null> {
   const req = await readRequirements(projectDir);
   if (!req && mode === "auto" && ((await readOnboardRecord(projectDir)) || (await exists(join(requirementsDir(projectDir), REQUIREMENT_FILES.acceptance)))))
-    throw new Error('Existing requirements are incomplete or unreadable; board_check {"onboard": "keep"} keeps readable owner files and fills missing companions, or board_check {"onboard": "refresh"} re-derives them (fix unreadable owner files before keep).');
+    throw new Error('Existing requirements are incomplete or unreadable; board_check {"onboard": "keep"} keeps valid owner files, fills missing companions and resets the baseline (current failures count as existing in no-regression mode), or board_check {"onboard": "refresh"} re-derives them and resets the baseline (current failures count as existing in no-regression mode; fix invalid owner files before keep).');
   return req;
 }
 
@@ -479,9 +480,10 @@ export async function onboard(
     for (const k of ["acceptance", "circuit", "mechanical", "heights"] as const) {
       const path = join(dir, REQUIREMENT_FILES[k]);
       if (!(await exists(path))) continue;
-      const value = await readJsonOrNull<never>(path);
-      if (!value) throw new Error(`Cannot keep unreadable ${path}; fix it and call board_check {"onboard": "keep"}, or re-derive with board_check {"onboard": "refresh"}.`);
-      derived.requirements[k] = value;
+      const value = await readJsonOrNull<unknown>(path);
+      const issues = requirementIssues(k, value);
+      if (issues.length) throw new Error(`Cannot keep ${path}: ${issues.join("; ")}; fix the file then call board_check {"onboard": "keep"}, or re-derive with board_check {"onboard": "refresh"} (resets the baseline; current failures count as existing in no-regression mode).`);
+      Object.assign(derived.requirements, { [k]: value });
       kept.add(k);
     }
     derived.decided.push("kept existing owner requirements; derived only missing files");

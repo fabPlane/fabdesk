@@ -12,6 +12,7 @@ const board = (body: string, outline: [number, number, number, number] = [0, 0, 
 const acceptance = (classes: Acceptance["net_classes"]["classes"], native = false): Acceptance =>
   ({
     schema: "TEST",
+    heights: { F_max_mm: 1e9, B_max_mm: 1e9 },
     manufacturing_rules: {
       adopted: { min_track_width: 0.1, min_clearance: 0.1, default_class: { track_width: 0.2, clearance: 0.15, via_diameter: 0.5, via_drill: 0.25 } },
       scoped_rules: [],
@@ -20,7 +21,7 @@ const acceptance = (classes: Acceptance["net_classes"]["classes"], native = fals
       native_project_rules_basis: "",
     },
     stack_policy: { copper_layers: ["F.Cu", "In1.Cu", "B.Cu"], plane_layers: [], ground_net: "GND", via_spans: { through: ["F.Cu", "B.Cu"] } },
-    net_classes: { tap_rule: "", tap_pads: {}, neck_allowance: "", class_clearance: 0.15, router_width_rules: { neck_floor_mm: 0.1 }, classes },
+    net_classes: { tap_rule: "", tap_pads: {}, neck_allowance: "1 mm", class_clearance: 0.15, router_width_rules: { neck_floor_mm: 0.1 }, classes },
   }) as unknown as Acceptance;
 
 describe("acceptance rules before judging (apply_netclasses)", () => {

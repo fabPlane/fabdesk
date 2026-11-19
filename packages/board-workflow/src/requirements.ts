@@ -1,3 +1,5 @@
+import { z } from "zod/v4";
+
 /** The board's own definition of done: what onboarding derives and the acceptance checks read. */
 
 export interface PowerClass {
@@ -136,4 +138,58 @@ export const REQUIREMENT_FILES = {
 export function planeLayerNames(v: string[] | Record<string, string> | undefined | null): string[] {
   if (!v) return [];
   return Array.isArray(v) ? v : Object.keys(v);
+}
+
+// Validate the structures consumed by measurement and rule application. Unknown owner metadata is retained;
+// validation does not parse/rewrite files or require descriptive proposal text.
+const strings = z.array(z.string());
+const number = z.number();
+const numeric = z.union([number, z.string().refine(v => v.trim() !== "" && Number.isFinite(Number(v)), "expected a numeric coordinate")]);
+const netClass = z.object({
+  source_class: z.string().optional(), track_width: number.optional(), inner_track_width: number.nullable().optional(),
+  nets: strings.optional(), pairs: z.array(z.tuple([z.string(), z.string()])).optional(),
+  layers: strings.optional(), escape_layers: strings.optional(),
+  diff_pair_width: number.optional(), diff_pair_gap: number.optional(), escape_allowance_mm: number.optional(),
+  inner_stray_mm: number.optional(), intra_pair_skew_max_mm: number.optional(), min_coupled_share: number.optional(),
+  coupling_applies_from_mm: number.optional(), neck_min_width_ratio: number.optional(), neck_max_mm: number.optional(),
+  current_max_A: number.optional(), inner_neck_allowance_mm: number.optional(),
+}).superRefine((c, ctx) => {
+  const required = c.pairs?.length
+    ? ["track_width", "diff_pair_width", "diff_pair_gap", "layers", "escape_allowance_mm", "inner_stray_mm", "intra_pair_skew_max_mm", "neck_min_width_ratio", "neck_max_mm"] as const
+    : c.nets?.length ? ["track_width"] as const : [];
+  for (const key of required)
+    if (c[key] === undefined) ctx.addIssue({ code: "custom", path: [key], message: "required to measure this net class" });
+});
+const requirementShapes = {
+  acceptance: z.object({
+    heights: z.object({ F_max_mm: number, B_max_mm: number }),
+    manufacturing_rules: z.object({
+      adopted: z.object({ min_track_width: number, min_clearance: number,
+        default_class: z.object({ track_width: number, clearance: number, via_diameter: number, via_drill: number }) }),
+      scoped_rules: z.array(z.unknown()), native_project_rules: z.boolean(),
+      via_in_pad: z.object({ allow: z.boolean(), basis: z.string() }).optional(),
+      filled_capped_vias: z.object({ allow: z.boolean(), basis: z.string() }).optional(),
+    }),
+    stack_policy: z.object({ copper_layers: strings, plane_layers: z.union([strings, z.record(z.string(), z.string())]),
+      no_track_layers: strings.optional(), ground_net: z.string(),
+      via_spans: z.record(z.string(), z.union([strings, z.array(strings)])) }),
+    net_classes: z.object({ classes: z.record(z.string(), netClass),
+      neck_allowance: z.string().regex(/[\d.]+ mm/, "expected a neck distance in mm"),
+      tap_pads: z.record(z.string(), z.union([z.string(), z.record(z.string(), z.object({ width: number, basis: z.string() }))])),
+      class_clearance: number, router_width_rules: z.object({ neck_floor_mm: number }),
+      neck_scaling: z.object({ cap_mm: number, ref_width_mm: number, ref_current_A: number }).optional(),
+      net_current_A: z.record(z.string(), number).optional(),
+    }),
+    courtyard_overlap_exceptions: z.array(z.object({ refs: strings })).optional(),
+    value_exceptions: strings.optional(), lastmile: z.object({ inherited_drc: strings.optional() }).optional(),
+  }),
+  circuit: z.object({ components: z.array(z.object({ reference: z.string(), value: z.string().nullable(), pins: z.record(z.string(), z.string()) })) }),
+  mechanical: z.object({ anchors: z.array(z.object({ reference: z.string(), at: z.tuple([numeric, numeric]), rotation: z.tuple([numeric]), layer: z.string() })) }),
+  heights: z.object({ entries: z.array(z.object({ ref: z.string(), height_above_surface_mm: number.nullable().optional() })) }),
+};
+
+/** Shared by reads and keep's preflight; no owner data is changed by validation. */
+export function requirementIssues(kind: keyof Requirements, value: unknown): string[] {
+  const result = requirementShapes[kind].safeParse(value);
+  return result.success ? [] : result.error.issues.map(i => `${i.path.join(".") || "root"}: ${i.message}`);
 }

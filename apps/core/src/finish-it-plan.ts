@@ -13,7 +13,7 @@ import {
   type FinishItMilestoneId,
   type FinishItMilestoneState,
 } from "@fabdesk/protocol";
-import { acceptanceSatisfied, readAcceptanceState, readDoneMode, readReviewGate, type AcceptanceState, type DoneMode, type ReviewGate } from "@fabdesk/tools";
+import { baselineRecovery, acceptanceSatisfied, readAcceptanceState, readDoneMode, readReviewGate, type AcceptanceState, type DoneMode, type ReviewGate } from "@fabdesk/tools";
 
 export type FinishItSnapshot = {
   hasNetlist: boolean;
@@ -368,7 +368,7 @@ export function snapshotNote(id: FinishItMilestoneId, snap: FinishItSnapshot): s
                 ? "A1-A9 pass"
                 : `A1-A9 failing ${snap.acceptance.failing.join(", ")}${
                     snap.acceptance.baseline === "unknown"
-                      ? '; regressions unknown: board_check {"onboard": "keep"} records the current board with owner requirements, or {"onboard": "refresh"} re-derives them'
+                      ? `; regressions unknown: baseline unknown: failing now, not proven new; ${snap.acceptance.baselineRecovery ?? baselineRecovery(false)}`
                       : snap.doneMode === "no-regression"
                       ? snap.acceptance.regressions.length
                         ? `; new: ${snap.acceptance.regressions.join(", ")}`

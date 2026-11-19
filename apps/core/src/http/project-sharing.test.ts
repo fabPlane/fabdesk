@@ -89,6 +89,14 @@ test("board checks are local, additive and match the saved board", async () => {
   expect(JSON.stringify(withOverview)).not.toContain(dir);
   expect((await app.request("/projects/not-owned/board-checks")).status).toBe(404);
 });
+test("local board status sends unknown baseline evidence to its label consumer", async () => {
+  const { app, dir } = await fixture({}, null);
+  await mkdir(join(dir, ".fabdesk/board/accept"), { recursive: true });
+  await writeFile(join(dir, ".fabdesk/board/accept/index.json"), JSON.stringify([{ sha256: createHash("sha256").update("native board").digest("hex"), summary: { A1: false } }]));
+  const state = await (await app.request("/projects/local/board-checks")).json();
+  expect(state.baseline).toBe("unknown");
+  expect(state.regressions).toEqual([]);
+});
 const published = {
   visibility: "unlisted",
   shareId: "share_0123456789abcdef",

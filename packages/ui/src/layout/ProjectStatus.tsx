@@ -47,7 +47,7 @@ export function ProjectStatus() {
       </div>}
       {boardChecks.data?.used && <section className="fd-project-status-board" aria-label="Board acceptance checks">
         <h2>Board checks</h2>
-        <p data-warning={boardChecks.data.state !== "current" || boardChecks.data.regressions.length > 0 || (boardChecks.data.failing.length > 0 && boardChecks.data.mode === "strict")}>{boardChecksLabel(boardChecks.data)}</p>
+        <p data-warning={boardChecks.data.state !== "current" || boardChecks.data.regressions.length > 0 || (boardChecks.data.failing.length > 0 && (boardChecks.data.mode === "strict" || boardChecks.data.baseline === "unknown"))}>{boardChecksLabel(boardChecks.data)}</p>
         {boardChecks.data.review && <p data-warning={boardChecks.data.review.state !== "pass"}>{boardReviewLabel(boardChecks.data.review)}</p>}
         {boardChecks.data.onboarding && !boardChecks.data.onboarding.confirmed && boardChecks.data.onboarding.toConfirm > 0 && <p data-warning="true">{boardChecks.data.onboarding.toConfirm} derived requirement{boardChecks.data.onboarding.toConfirm === 1 ? "" : "s"} not yet confirmed against the circuit</p>}
         <small>Measured by the board workflow on the saved board{boardChecks.data.at ? ` · ${new Date(boardChecks.data.at).toLocaleString()}` : ""}. Not a manufacturing approval.</small>

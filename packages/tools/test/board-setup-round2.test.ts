@@ -1,8 +1,8 @@
 /** Reviewer probes for the PR 1 fix round. Copied into packages/tools/test/, run, removed. */
 import { expect, test } from "bun:test";
-import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdir, readFile, readdir, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import { onboard, readAcceptanceState as wfState, runAcceptance, readIndex } from "@fabdesk/board-workflow";
+import { onboard, readAcceptanceState as wfState, runAcceptance, readIndex, readRequirements } from "@fabdesk/board-workflow";
 import { BOARD, PRO, SHEET } from "../../board-workflow/test/edit-fixture";
 import { acceptanceSatisfied, createRegistry, readAcceptanceState as toolsState, type CoreServices } from "../src";
 import { contextFactory, mockServices, tempProject } from "./mock-services";
@@ -44,7 +44,9 @@ test("missing onboarding evidence is unknown to both readers and cannot satisfy 
   const state = await toolsState(project.dir);
   expect(acceptanceSatisfied(state, "no-regression")).toBe(false);
   expect(state).toEqual(await wfState(project.dir));
-  expect(state).toMatchObject({ baseline: "unknown", regressions: ["A1"] });
+  expect(state).toMatchObject({ baseline: "unknown", regressions: [] });
+  expect(state.baselineRecovery).toContain("restore the onboarded design");
+  expect(state.baselineRecovery).toContain("current failures count as existing");
 });
 
 test("owner requirements without record are measured and recorded once across writing edits", async () => {
@@ -79,4 +81,55 @@ test("both tools protect partial owner requirements and offer keep or refresh; k
   expect((await toolsState(project.dir))).toMatchObject({ baseline: "known" });
   await call("board_check", { onboard: "refresh" });
   expect(await readFile(file, "utf8")).not.toBe(owner);
+});
+
+for (const [name, value, field] of [
+  ["acceptance", { owner: "keep my numbers" }, "stack_policy"],
+  ["circuit", { components: [{}] }, "components.0.reference"],
+  ["mechanical", { anchors: [{ reference: "J1", at: ["x"], rotation: [], layer: 3 }] }, "anchors.0.at"],
+  ["heights", { entries: [{ ref: 3 }] }, "entries.0.ref"],
+] as const) test(`keep validates ${name} before writing anything`, async () => {
+  const { project, call } = await setup();
+  const dir = join(project.dir, ".fabdesk/board/requirements");
+  await mkdir(dir, { recursive: true });
+  const owner = JSON.stringify(value);
+  await writeFile(join(dir, `${name}.json`), owner);
+  const snapshot = async () => Promise.all((await readdir(join(dir, ".."), { recursive: true })).sort().map(async f => [f, await readFile(join(dir, "..", f), "utf8").catch(() => null)]));
+  const before = await snapshot();
+  let message = "";
+  try { await call("board_check", { onboard: "keep" }); } catch (e) { message = String(e); }
+  expect(message).toContain(`${name}.json`);
+  expect(message).toContain(field);
+  expect(message).toContain("fix");
+  expect(message).toContain('"onboard": "refresh"');
+  expect(await snapshot()).toEqual(before);
+  expect(await readRequirements(project.dir)).toBeNull();
+});
+
+test("keep reply discloses that current failures become existing failures", async () => {
+  const { project, call } = await setup();
+  await onboard(project.dir);
+  const result = await call("board_check", { onboard: "keep" });
+  expect(result.text).toContain("current failures count as existing");
+});
+
+test("ordinary reads reject an invalid file in an otherwise complete owner set", async () => {
+  const { project } = await setup();
+  await onboard(project.dir);
+  await writeFile(join(project.dir, ".fabdesk/board/requirements/acceptance.json"), '{"owner": "keep my numbers"}');
+  expect(await readRequirements(project.dir)).toBeNull();
+});
+
+test("keep rejects a pair class missing the fields needed to measure its copper", async () => {
+  const { project, call } = await setup();
+  await onboard(project.dir);
+  const file = join(project.dir, ".fabdesk/board/requirements/acceptance.json");
+  const acc = JSON.parse(await readFile(file, "utf8"));
+  acc.net_classes.classes.DATA = { pairs: [["D+", "D-"]] };
+  await writeFile(file, JSON.stringify(acc));
+  const recordFile = join(project.dir, ".fabdesk/board/onboard.json");
+  const record = await readFile(recordFile, "utf8");
+  await expect(call("board_check", { onboard: "keep" })).rejects.toThrow("net_classes.classes.DATA.layers");
+  expect(await readFile(recordFile, "utf8")).toBe(record);
+  expect(await readRequirements(project.dir)).toBeNull();
 });
