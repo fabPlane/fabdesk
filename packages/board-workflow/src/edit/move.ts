@@ -153,6 +153,7 @@ export function planMoves(
     boxOf.set(r, worldBox(localBox(raw.get(r)!), f.x, f.y, f.rot));
   }
   const newPose = new Map<string, Pose>();
+  const carryTargets: Array<{ ref: string; with: string; to: Pose }> = [];
   // legalise moves: their poses from tp_legalise's own search on the board as it is, in plan order, then plain moves
   const legal = movesIn.filter((m) => m.legalise && m.to === undefined && m.near === undefined);
   const moveGap = new Map<string, number>();
@@ -172,12 +173,13 @@ export function planMoves(
   for (const q of pads) (padsByNet.get(q.net) ?? padsByNet.set(q.net, new Set()).get(q.net)!).add(q.ref);
   const GND = /GND|^unconnected-|^$/i;
   const subset = (a: Set<string>, b: Set<string>) => [...a].every((x) => b.has(x));
+  const explicitRefs = new Set(movesIn.filter((m) => m.to || m.near || m.legalise).map((m) => m.ref));
   for (const m of [...moves, ...nearMoves]) {
     if (!m.carry_auto) continue;
     const anchors = new Set([...m.carry_auto, m.ref]);
     let cand = new Set(
       refs.filter(
-        (r) => !anchors.has(r) && !fixed(r) && Object.values(fps.get(r)!.pins).some((n) => n && !GND.test(n) && [...(padsByNet.get(n) ?? [])].some((x) => anchors.has(x))),
+        (r) => !anchors.has(r) && !explicitRefs.has(r) && !fixed(r) && Object.values(fps.get(r)!.pins).some((n) => n && !GND.test(n) && [...(padsByNet.get(n) ?? [])].some((x) => anchors.has(x))),
       ),
     );
     for (;;) {
@@ -186,7 +188,7 @@ export function planMoves(
       if (!drop.length) break;
       for (const r of drop) cand.delete(r);
     }
-    m.carry = [...new Set([...(m.carry ?? []), ...m.carry_auto.filter((x) => x !== m.ref), ...cand])].sort();
+    m.carry = [...new Set([...(m.carry ?? []), ...m.carry_auto.filter((x) => x !== m.ref && !explicitRefs.has(x)), ...cand])].sort();
     (led.carry_auto ??= {})[m.ref] = m.carry;
   }
   for (const m of nearMoves) {
@@ -209,6 +211,7 @@ export function planMoves(
       if (side(c) !== side(r)) led.review.push(`${c} is carried with ${r} but sits on the other side: it keeps its side`);
       const [dx, dy] = rotPt(fc.x - f.x, fc.y - f.y, d);
       const np: Pose = [x1 + dx, y1 + dy, mod(fc.rot + d, 360)];
+      carryTargets.push({ ref: c, with: r, to: np });
       newPose.set(c, np);
       led.carried.push({ ref: c, with: r, from: [round(fc.x, 4), round(fc.y, 4), fc.rot], to: num4(np) });
     }
@@ -473,6 +476,7 @@ export function planMoves(
       const fxb = rigid(f.x, f.y, x, y, d);
       groupFx.set(o, [o, fxb]);
       for (const [c, pose_] of blockPoses(x, y, rot)) {
+        carryTargets.push({ ref: c, with: o, to: pose_ });
         newPose.set(c, pose_);
         newBox.set(c, worldBox(blb.get(c)!, ...pose_));
         occupied.set(c, [side(c), newBox.get(c)!]);
@@ -497,6 +501,10 @@ export function planMoves(
       }
     }
     (nearRefs.has(o) ? led.near : led.displaced).push({ ref: o, from: [round(f.x, 4), round(f.y, 4), f.rot], to: [x, y, rot], shift_mm: round(Math.hypot(x - f.x, y - f.y), 2), why: whyO });
+  }
+  for (const carried of carryTargets) {
+    const planned = newPose.get(carried.ref);
+    if (!planned || !samePose(carried.to, planned)) return stop(`STOP ${carried.ref}: carry with ${carried.with} requested [${carried.to.join(", ")}], planned [${planned?.join(", ") ?? "missing"}]; conflicting destinations`);
   }
   // Explicit destinations are promises, including no-ops. Consequences cannot override them.
   for (const m of movesIn) if (m.to) {

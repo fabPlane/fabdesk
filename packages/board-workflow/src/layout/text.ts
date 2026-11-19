@@ -126,13 +126,14 @@ export function setPose(body: string, x1: number, y1: number, r1: number, boardV
   if (samePose(old, [x1, y1, r1])) return body;
   const d = mod360(r1 - old[2]);
   const edits: TextEdit[] = [];
-  // Before 20260616 footprint zone outlines and fills used board coordinates.
+  // Fills always use board coordinates; outlines did too before 20260616.
   const zones = direct(body, "zone");
   if (zones.length && boardVersion === undefined) throw new Error("footprint zones require the board file version before moving");
-  if (zones.length && boardVersion! < 20260616) {
+  if (zones.length) {
     const c = Math.cos(d * Math.PI / 180), s = Math.sin(d * Math.PI / 180);
     const visit = (span: { start: number; end: number }, geometry = false) => {
       const raw = body.slice(span.start, span.end);
+      if (/^\(polygon\b/.test(raw) && boardVersion! >= 20260616) return;
       geometry ||= /^\((?:polygon|filled_polygon|fill_segments)\b/.test(raw);
       if (/^\(xy\b/.test(raw)) {
         if (!geometry) throw new Error("unsupported footprint zone coordinate outside outline or fill; upgrade the board in KiCad before moving");

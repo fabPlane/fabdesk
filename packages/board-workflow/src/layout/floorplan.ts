@@ -146,7 +146,9 @@ export function gatherParts(text: string, refs: string[], region: Region, avoid:
     const sp = footprintSpans(text).get(ref);
     if (!sp) throw new FlowError(`${ref}: not on the board`);
     const body = text.slice(sp[0], sp[1]);
-    const next = setPose(body, cx, cy, pose(body)[2], boardFileVersion(text));
+    // Preserve the toolkit's four-decimal transform placement.
+    const transform = /\(transform\s+\(translate/.test(body);
+    const next = setPose(body, transform ? pyRound(cx, 4) : cx, transform ? pyRound(cy, 4) : cy, pose(body)[2], boardFileVersion(text));
     text = text.slice(0, sp[0]) + next + text.slice(sp[1]);
   }
   return text;

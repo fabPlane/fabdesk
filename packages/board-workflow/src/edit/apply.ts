@@ -233,7 +233,7 @@ export async function applyEdit(
       const b3 = text.slice(sp.start, sp.end).replace(`(layer "${side}.Cu")`, () => `(layer "${side}.Cu")\n    (path "${sheet}/${symUuid}")`);
       text = text.slice(0, sp.start) + b3 + text.slice(sp.end);
     }
-    landing.push({ ref: ad.ref, near: [tx, ty], radius: ad.radius ?? 10, rotations: ad.rotations ?? "any", basis: `added part near ${Array.isArray(tgt) ? `[${tgt.join(", ")}]` : tgt}` });
+    landing.push({ ref: ad.ref, footprintChanged: true, near: [tx, ty], radius: ad.radius ?? 10, rotations: ad.rotations ?? "any", basis: `added part near ${Array.isArray(tgt) ? `[${tgt.join(", ")}]` : tgt}` });
     log.adds.push({ ref: ad.ref, footprint_file: af.src, schematic: schName, near: tgt });
   }
   if (landing.length) {
@@ -365,7 +365,7 @@ export async function applyEdit(
     if (!anchor && !(existing && (explicit || reason))) continue;
     const fp = finalBoard.footprints.get(ref);
     if (!fp) return stop(`FAIL ${ref}: cannot write anchor for a missing footprint`);
-    const ent = { reference: ref, at: [String(fp.x), String(fp.y)] as [string, string], rotation: [String(Number((((fp.rot % 360) + 360) % 360).toPrecision(10)))] as [string], layer: fp.layer, basis: basis ?? reason ?? existing?.basis ?? null };
+    const ent = { reference: ref, at: [String(fp.x), String(fp.y)] as [string, string], rotation: [String(Number((((fp.rot % 360) + 360) % 360).toPrecision(10)))] as [string], layer: fp.layer, basis: basis ?? reason ?? plan.authority ?? existing?.basis ?? null };
     m.anchors = [...m.anchors.filter((a) => a.reference !== ref), ent];
   }
   jsonOut(join(rq, REQUIREMENT_FILES.mechanical), m);
