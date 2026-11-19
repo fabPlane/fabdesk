@@ -1,4 +1,7 @@
 /** The same pure final gate is used by edit proof and every candidate adoption. */
+import { recordRepairWidths, widthViolations, type RepairWidths } from "./repair-width";
+import { pruneDangling } from "./prune";
+import { copperItems } from "./copper-items";
 import { kid, kids, parseSexpr } from "../sexpr";
 import { canonical, copperChanges, netResolver } from "./copper-items";
 import type { ApplyLog } from "./apply";
@@ -8,6 +11,8 @@ import { moveEntries, verifyRequestedMovePoses } from "./move-effects";
 export interface EditScope {
   version: 1;
   nets: string[];
+  repair_widths?: RepairWidths;
+  neck_allowance_mm?: number;
 }
 export interface EditLedger {
   plan: EditPlan;
@@ -23,6 +28,7 @@ export interface EditViolation {
 export interface EditContractResult {
   pass: boolean;
   violations: EditViolation[];
+  narrowing?: { reason: string; nets: Array<{ net: string; old: number; new: number }> };
   widening: { nets: string[]; reason: string; cost: ReturnType<typeof copperChanges> } | null;
 }
 /** Legacy ledgers cannot honestly reconstruct measured post-apply scope after repair. Refuse rather than infer from repaired copper. */
@@ -39,7 +45,7 @@ export function recordEditScope(
   const ap = ledger.applied,
     p = ledger.plan;
   const measured = p.stack?.copper_source ? [] : Object.keys(copperChanges(before, appliedBoard));
-  return {
+  const scope: EditScope = {
     version: 1,
     nets: [
       ...new Set([
@@ -55,6 +61,8 @@ export function recordEditScope(
       ]),
     ].sort(),
   };
+  scope.repair_widths = recordRepairWidths(before, appliedBoard, scope.nets);
+  return scope;
 }
 function parts(text: string) {
   const root = parseSexpr(text),
@@ -202,10 +210,57 @@ export function checkEditContract(
   } catch (e) {
     add("requested_effect", "move", e instanceof Error ? e.message : String(e));
   }
+  if (!ledger.scope?.repair_widths) {
+    const history = recordRepairWidths(before, before, [...scope]);
+    for (const net of Object.keys(history))
+      if (changes[net]?.added)
+        add("width", net, "No recorded apply width; re-apply this edit before repairing copper.");
+  }
+  const narrower = widthViolations(
+    before,
+    now,
+    ledger.scope?.repair_widths ?? {},
+    ledger.scope?.neck_allowance_mm ?? 0,
+  );
+  for (const w of narrower)
+    if (!plan.allow_narrower?.nets.includes(w.net))
+      add(
+        "width",
+        w.net,
+        `${w.old} → ${w.new} mm; repair copper is narrower than the recorded width. Re-apply with allow_narrower: { nets, reason } to accept named nets.`,
+      );
+  const dead = (text: string) => {
+    const clean = pruneDangling(text, scope).text;
+    const items = copperItems(text),
+      kept = copperItems(clean);
+    const out = new Map<string, number>();
+    for (const [n, values] of items) {
+      const counts = new Map<string, number>();
+      for (const v of kept.get(n) ?? []) counts.set(v, (counts.get(v) ?? 0) + 1);
+      for (const v of values) {
+        const count = counts.get(v) ?? 0;
+        if (count) counts.set(v, count - 1);
+        else out.set(JSON.stringify([n, v]), (out.get(JSON.stringify([n, v])) ?? 0) + 1);
+      }
+    }
+    return out;
+  };
+  const oldDead = dead(before);
+  for (const [item, count] of dead(now))
+    if (count > (oldDead.get(item) ?? 0))
+      add("leftover", String(JSON.parse(item)[0]), "Dead track or via remains on an edit net.");
   const named = plan.also_change;
   return {
     pass: !violations.length,
     violations,
+    ...(plan.allow_narrower
+      ? {
+          narrowing: {
+            reason: plan.allow_narrower.reason,
+            nets: narrower.filter((w) => plan.allow_narrower!.nets.includes(w.net)),
+          },
+        }
+      : {}),
     widening: named
       ? {
           nets: named.nets,
@@ -225,5 +280,17 @@ export function editContractMessage(result: EditContractResult): string {
     )}${result.violations.length > 12 ? `; ${result.violations.length - 12} more` : ""}. Nothing was written to the project.${copper.length ? ` To allow those copper changes, re-apply with also_change: ${JSON.stringify({ nets: copper.map((v) => v.subject), reason: "explain why these nets must change" })}` : ""}`;
 }
 export function editWideningMessage(result: EditContractResult): string {
-  return result.widening ? `also_change: ${JSON.stringify(result.widening)}` : "";
+  return [
+    result.widening ? `also_change: ${JSON.stringify(result.widening)}` : "",
+    result.narrowing ? `allow_narrower: ${JSON.stringify(result.narrowing)}` : "",
+  ]
+    .filter(Boolean)
+    .join("; ");
+}
+
+/** One safe post-repair cleanup; the same graph is used by the final check. */
+export function cleanEditLeftovers(before: string, now: string, ledger: EditLedger): string {
+  return checkEditContract(before, now, ledger).violations.some((v) => v.kind === "leftover")
+    ? pruneDangling(now, new Set(scopeNets(ledger))).text
+    : now;
 }

@@ -1,0 +1,128 @@
+import { expect, test } from "bun:test";
+import { recordRepairWidths, widthViolations } from "../src/edit/repair-width";
+const board = (s: string) => `(kicad_pcb ${s})`;
+const track = (w: number, a = 0, b = 10, net = "N") =>
+  `(segment (start ${a} 0) (end ${b} 0) (width ${w}) (layer "F.Cu") (net "${net}"))`;
+test("removed main width wins over a surviving trunk; new nets have no history", () => {
+  expect(
+    recordRepairWidths(board(track(0.3) + track(0.5, 10, 40)), board(track(0.5, 10, 40)), [
+      "N",
+      "NEW",
+    ]),
+  ).toEqual({ N: { width: 0.3, minimum: 0.3 } });
+  expect(recordRepairWidths(board(track(0.25)), board(track(0.25)), ["N"])).toEqual({
+    N: { width: 0.25, minimum: 0.25 },
+  });
+});
+test("a trunk cannot be replaced at its neck width", () => {
+  const before = board(track(0.5) + track(0.2, 10, 10.5));
+  const widths = recordRepairWidths(before, board(""), ["N"]);
+  expect(widthViolations(before, board(track(0.2)), widths, 0)).toHaveLength(1);
+});
+test("named narrower exception requires reason", async () => {
+  const { parsePlan } = await import("../src/edit/plan");
+  expect(() => parsePlan({ id: "x", allow_narrower: true })).toThrow();
+  expect(() => parsePlan({ id: "x", allow_narrower: { nets: ["N"], reason: " " } })).toThrow();
+});
+const pad = `(footprint "x" (at 0 0) (layer "F.Cu") (pad "1" smd rect (at 0 0) (size .4 .4) (layers "F.Cu") (net "N")))`;
+test("legal pad neck passes; splitting a long narrow branch does not", () => {
+  const before = board(pad + track(0.5, 1, 10) + track(0.2, 0, 1)),
+    widths = { N: { width: 0.5, minimum: 0.2 } };
+  expect(widthViolations(before, board(pad + track(0.2, 0, 0.4)), widths, 0.5)).toEqual([]);
+  expect(
+    widthViolations(before, board(pad + track(0.2, 0, 0.4) + track(0.2, 0.4, 0.8)), widths, 0.5),
+  ).toHaveLength(1);
+  expect(widthViolations(before, board(pad + track(0.1, 0, 0.3)), widths, 0.5)).toHaveLength(1);
+});
+test("width exception names only the accepted net and reports measured cost", async () => {
+  const { checkEditContract } = await import("../src/edit/contract");
+  const before = board(track(0.5)),
+    now = board(track(0.2));
+  const ledger: any = {
+    plan: { id: "x", allow_narrower: { nets: ["OTHER"], reason: "approved" } },
+    scope: { version: 1, nets: ["N"], repair_widths: { N: { width: 0.5, minimum: 0.2 } } },
+    applied: { swaps: [], adds: [], net_changes: [] },
+  };
+  expect(checkEditContract(before, now, ledger).violations.some((v) => v.kind === "width")).toBe(
+    true,
+  );
+  ledger.plan.allow_narrower.nets = ["N"];
+  const result = checkEditContract(before, now, ledger);
+  expect(result.violations.some((v) => v.kind === "width")).toBe(false);
+  expect(result.narrowing?.nets).toEqual([{ net: "N", old: 0.5, new: 0.2 }]);
+});
+test("leftover baseline is a multiset and cleanup is confined to scope", async () => {
+  const { checkEditContract, cleanEditLeftovers } = await import("../src/edit/contract");
+  const before = board(track(0.2)),
+    now = board(track(0.2) + track(0.2, 20, 21) + track(0.2, 30, 31, "OTHER"));
+  const ledger: any = {
+    plan: { id: "x" },
+    scope: { version: 1, nets: ["N"] },
+    applied: { swaps: [], adds: [], net_changes: [] },
+  };
+  expect(checkEditContract(before, before, ledger).violations).toEqual([]);
+  expect(checkEditContract(before, now, ledger).violations.some((v) => v.kind === "leftover")).toBe(
+    true,
+  );
+  const clean = cleanEditLeftovers(before, now, ledger);
+  expect(clean).toContain('"OTHER"');
+  expect(
+    checkEditContract(before, clean, ledger).violations.some((v) => v.kind === "leftover"),
+  ).toBe(false);
+});
+test("stronger native class and custom minimum win", async () => {
+  const { mkdtemp, writeFile, rm } = await import("node:fs/promises"),
+    { tmpdir } = await import("node:os"),
+    { join } = await import("node:path");
+  const { classWidthFloors } = await import("../src/edit/width-rules"),
+    { krtWidthArgs } = await import("../src/edit/width-args");
+  const dir = await mkdtemp(join(tmpdir(), "edit-width-rule-"));
+  try {
+    await writeFile(
+      join(dir, "board.kicad_pro"),
+      JSON.stringify({ net_settings: { classes: [{ name: "Default", track_width: 0.4 }] } }),
+    );
+    expect(await classWidthFloors(dir, "board", ["N"])).toEqual({ N: 0.4 });
+    await writeFile(
+      join(dir, "board.kicad_dru"),
+      `(version 1) (rule "min" (condition "A.NetName == 'N'") (constraint track_width (min .6mm)))`,
+    );
+    const rules = await classWidthFloors(dir, "board", ["N"]);
+    expect(rules).toEqual({ N: 0.6 });
+    expect(krtWidthArgs([], { N: 0.3 }, rules)).toContain("0.6");
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+test("arc length participates in main width and cannot evade the neck length", () => {
+  const arc = `(arc (start 0 0) (mid 5 5) (end 10 0) (width .5) (layer "F.Cu") (net "N"))`;
+  expect(recordRepairWidths(board(arc + track(0.2, 0, 12)), board(""), ["N"]).N?.width).toBe(0.5);
+  expect(
+    widthViolations(
+      board(arc + track(0.2, 20, 21)),
+      board(pad + arc.replace("width .5", "width .2")),
+      { N: { width: 0.5, minimum: 0.2 } },
+      1,
+    ),
+  ).toHaveLength(1);
+});
+test("outer pad bounds cannot authorize a disconnected neck", () => {
+  const large = pad.replace("size .4 .4", "size 4 .2");
+  const narrow = `(segment (start 0 1) (end .2 1) (width .2) (layer "F.Cu") (net "N"))`;
+  expect(
+    widthViolations(board(large), board(large + narrow), { N: { width: 0.5, minimum: 0.2 } }, 1),
+  ).toHaveLength(1);
+});
+test("older edit scopes cannot silently accept new copper without width history", async () => {
+  const { checkEditContract } = await import("../src/edit/contract");
+  const ledger: any = {
+    plan: { id: "old" },
+    scope: { version: 1, nets: ["N"] },
+    applied: { swaps: [], adds: [], net_changes: [] },
+  };
+  expect(
+    checkEditContract(board(track(0.5)), board(track(0.2)), ledger).violations.some(
+      (v) => v.kind === "width",
+    ),
+  ).toBe(true);
+});

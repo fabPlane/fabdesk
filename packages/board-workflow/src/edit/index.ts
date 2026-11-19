@@ -17,3 +17,5 @@ export type { Exclusion, CarriedExclusion, CarryResult, DrcViolation } from "./e
 
 export * from "./contract";
 export * from "./copper-items";
+
+export { widthRuleOverlay } from "./width-args";

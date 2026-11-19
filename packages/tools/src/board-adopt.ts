@@ -6,7 +6,7 @@
  * A board saved by a newer KiCad than the PCB bridge's and the selected kicad-cli's is written as a file instead (see
  * `formatTooNew`), with the same checkpoint, copy-aside and restore.
  */
-import { copyFile, mkdir, mkdtemp, readFile, rm, stat } from "node:fs/promises";
+import { copyFile, mkdir, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { createHash } from "node:crypto";
 import { basename, dirname, join, relative, resolve } from "node:path";
 import { jailPath, writeAtomic, writeJson } from "./fs";
@@ -221,12 +221,15 @@ export async function adoptCandidate(ctx: ToolContext, input: { candidate: strin
   const contractInput = await candidateEdit(candidate);
   const checkContract = async (path: string) => {
     if (!contractInput) return null;
-    const result = edit.checkEditContract(contractInput.before, await readFile(path, "utf8"), contractInput.ledger);
+    const text = await readFile(path, "utf8");
+    const clean = resolve(path) === resolve(candidate) ? edit.cleanEditLeftovers(contractInput.before, text, contractInput.ledger) : text;
+    if (clean !== text) await writeFile(path, clean);
+    const result = edit.checkEditContract(contractInput.before, clean, contractInput.ledger);
     if (!result.pass) throw new ToolError(edit.editContractMessage(result), "precondition");
     return result;
   };
   const contract = await checkContract(candidate);
-  const adoptionReason = input.reason + (contract?.widening ? `; ${edit.editWideningMessage(contract)}` : "");
+  const adoptionReason = input.reason + ((contract?.widening || contract?.narrowing) ? `; ${edit.editWideningMessage(contract)}` : "");
   const cli = await ctx.services.kicad.resolveCli();
   if (!cli) throw new ToolError("no kicad-cli found (Settings → KiCad CLI)", "unavailable");
   const route = ctx.services.routeRuns.latest(project.id);
@@ -402,7 +405,7 @@ export async function adoptCandidate(ctx: ToolContext, input: { candidate: strin
           : []),
       `Zone refill before save: ${result.zoneRefill?.refilled ? "completed" : result.zoneRefill ? "no zones refilled" : "unverified by adapter"}.`,
       canonicalDrc.counts ? `Saved-board DRC: ${canonicalDrc.counts.errors} errors, ${canonicalDrc.counts.unconnected} open, ${canonicalDrc.counts.warnings} warnings (no refill; PCB ${canonicalDrc.pcbSha256.slice(0, 12)}).` : `Saved-board DRC ${canonicalDrc.status}: ${canonicalDrc.reason}. Adoption is unverified.`,
-      ...(contract?.widening ? [edit.editWideningMessage(contract)] : []),
+      ...((contract?.widening || contract?.narrowing) ? [edit.editWideningMessage(contract)] : []),
       `removed ${fmt(result.delta.removed)}; added ${fmt(result.delta.added)}; changed ${fmt(result.delta.changed)}`,
       ...(sheets.length ? [`design files written: ${sheets.join(", ")} (previous copies: ${relative(project.dir, keep)})`] : [`previous board: ${relative(project.dir, keep)}`]),
       ...(stackupWritten ? ["stackup written from the candidate (board setup; the KiCad commit carries items only)"] : []),

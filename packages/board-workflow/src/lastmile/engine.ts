@@ -17,6 +17,8 @@
  * means "route the opens; nothing is ripped", which any router can do); every other KRT step fails by name, so a step
  * never silently becomes a different one.
  */
+import { repairRoutingWidths } from "../edit/repair-width";
+import { classWidthFloors } from "../edit/width-rules";
 import { copyFile, mkdir, readFile, realpath, rm, stat, writeFile } from "node:fs/promises";
 import { basename, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { parseBoard } from "../board";
@@ -38,7 +40,7 @@ import { readFloorplan, type Blocks } from "../layout/floorplan";
 import { fixedRegex } from "../layout/spec";
 
 /** Fill the opens of `dir/board.kicad_pcb` in place with `router` (the host's routers); the board file name is fixed. */
-export type FillFn = (router: string, dir: string, o: { signal: AbortSignal; timeoutMs: number }) => Promise<{ message?: string }>;
+export type FillFn = (router: string, dir: string, o: { signal: AbortSignal; timeoutMs: number; perNet?: Array<{ net: string; widthMm: number }> }) => Promise<{ message?: string }>;
 
 export interface StepEngineHost {
   req: Requirements;
@@ -155,7 +157,10 @@ async function fillRoute(h: StepEngineHost, router: string, src: string, out: st
   const admission = h.layout.admit ? await h.layout.admit(cls, `lastmile fill ${router}`, [src], engine ? { engine } : {}) : { release() {} };
   let s;
   try {
-    s = await h.fill(router, scratch, { signal, timeoutMs: h.routerTimeoutMs ?? 600_000 });
+    const floors = await repairRoutingWidths(src);
+    const rules = await classWidthFloors(src, stem, Object.keys(floors));
+    const perNet = Object.entries(floors).map(([net,w])=>({net,widthMm:Math.max(w,rules[net]??0)}));
+    s = await h.fill(router, scratch, { signal, timeoutMs: h.routerTimeoutMs ?? 600_000, ...(perNet.length ? {perNet} : {}) });
   } finally {
     admission.release();
   }

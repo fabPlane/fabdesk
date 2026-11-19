@@ -428,6 +428,6 @@ export async function applyEdit(
       copper_source: log.stack.copper_source, changed_copper: log.stack.changed_copper, removed_vias: log.stack.removed_vias,
     });
   if (extra.length) log.extra_files = extra;
-  jsonOut(join(out, "edit.json"), { plan, impact: rep, applied: log, scope: recordEditScope(env.pcbText, text, { plan, impact: rep, applied: log }) });
+  jsonOut(join(out, "edit.json"), { plan, impact: rep, applied: log, scope: { ...recordEditScope(env.pcbText, text, { plan, impact: rep, applied: log }), neck_allowance_mm: Number(/([\d.]+) mm/.exec(env.req.acceptance.net_classes.neck_allowance)?.[1] ?? 0) } });
   return { rep, log, pcbText: text };
 }

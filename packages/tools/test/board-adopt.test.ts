@@ -401,12 +401,13 @@ for (const added of ["filling", "capping"]) test(`adding ${added} to a partly pr
 
 test("shared adoption gate refuses a ledger, preserves whole-board behavior, and checks saved output with rollback", async () => {
   const segment='(segment (start 1 2) (end 3 2) (width 0.2) (layer "F.Cu") (net "N"))';
-  const original=`(kicad_pcb ${segment})`, changed=original.replace('(start 1 2)','(start 1 3)');
+  const terminals=[1,3].map((x,i)=>`(footprint "pad" (at ${x} 2) (property "Reference" "U${i}") (pad "1" smd rect (at 0 0) (size 3 3) (layers "F.Cu") (net "N")))`).join("");
+  const original=`(kicad_pcb ${terminals} ${segment})`, changed=original.replace('(start 1 2)','(start 1 3)');
   const {project,ctx,seen}=await setup(async ({target})=>{await writeFile(target,changed);return result();});
   await writeFile(join(project.dir,'board.kicad_pcb'),original);
   const dir=await mkdtemp(join(tmpdir(),'contract-adopt-')), candidate=join(dir,'board.kicad_pcb');
   await mkdir(join(dir,'before'));await writeFile(join(dir,'before/board.kicad_pcb'),original);
-  const ledger={plan:{id:'test'},impact:{},applied:{swaps:[],adds:[],net_changes:[],symbols:0},scope:{version:1,nets:[]}};
+  const ledger={plan:{id:'test'},impact:{},applied:{swaps:[],adds:[],net_changes:[],symbols:0},scope:{version:1,nets:[],repair_widths:{N:{width:.2,minimum:.2}}}};
   await writeFile(join(dir,'edit.json'),JSON.stringify(ledger));await writeFile(candidate,changed);
   await expect(adoptCandidate(await ctx(),{candidate,board:'board.kicad_pcb',reason:'any caller'})).rejects.toThrow('FAIL edit contract');
   expect(seen).toHaveLength(0);

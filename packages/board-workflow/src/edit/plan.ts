@@ -74,6 +74,7 @@ export function legaliseMoves(spec: string[] | LegaliseSpec, already: ReadonlySe
 
 export interface EditPlan {
   id: string;
+  allow_narrower?: { nets: string[]; reason: string };
   also_change?: { nets: string[]; reason: string };
   authority?: string;
   reason?: string;
@@ -122,6 +123,11 @@ export function parsePlan(raw: unknown): EditPlan {
     const a = plan.also_change;
     if (!isObj(a) || !Array.isArray(a.nets) || a.nets.some(n => typeof n !== "string") || typeof a.reason !== "string" || !a.reason.trim())
       throw new Error("plan.also_change requires nets: string[] and a non-empty reason");
+  }
+  if (plan.allow_narrower !== undefined) {
+    const a = plan.allow_narrower;
+    if (!isObj(a) || !Array.isArray(a.nets) || !a.nets.length || a.nets.some(n => typeof n !== "string" || !n.trim()) || typeof a.reason !== "string" || !a.reason.trim())
+      throw new Error("plan.allow_narrower requires named nets and a non-empty reason");
   }
   strList(plan.remove, "remove");
   strList(plan.accept_unconnected, "accept_unconnected");
