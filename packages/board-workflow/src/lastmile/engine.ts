@@ -1,4 +1,3 @@
-import { editRoutingPairs } from "../edit/pairs";
 /**
  * The last-mile step engine (toolkit tools/lastmile.py `run_step`): runs one Step of an action from a board folder.
  *
@@ -18,8 +17,8 @@ import { editRoutingPairs } from "../edit/pairs";
  * means "route the opens; nothing is ripped", which any router can do); every other KRT step fails by name, so a step
  * never silently becomes a different one.
  */
-import { repairRoutingWidths } from "../edit/repair-width";
-import { classWidthFloors } from "../edit/width-rules";
+import { readRoutingKeep, adaptRoutingKeep } from "../edit/routing-keep";
+
 import { copyFile, mkdir, readFile, realpath, rm, stat, writeFile } from "node:fs/promises";
 import { basename, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { parseBoard } from "../board";
@@ -134,7 +133,7 @@ async function krtRoute(h: StepEngineHost, src: string, out: string, pcb: string
   if (numeric) throw new Error(`${numeric} copper items name their net by number after the merge`);
   await writeFile(join(out, pcb), merged.text);
   const stages = record.stages.map((s) => ({ name: s["name"], ...(s["skipped"] ? { skipped: s["skipped"] } : { exit: s["exit"], wall_s: s["wall_s"] }) }));
-  return { engine: "krt", wall_s: record.wall_s, stages, merge: merged.stats, ...(restricted ? { restricted } : {}), ...(record.avoided ? { avoided: record.avoided } : {}), ...(record.pair_options ? { pair_options: record.pair_options } : {}) };
+  return { engine: "krt", ...(record.keep_notices ? { keep_notices: record.keep_notices } : {}), wall_s: record.wall_s, stages, merge: merged.stats, ...(restricted ? { restricted } : {}), ...(record.avoided ? { avoided: record.avoided } : {}), ...(record.pair_options ? { pair_options: record.pair_options } : {}) };
 }
 
 /**
@@ -142,7 +141,8 @@ async function krtRoute(h: StepEngineHost, src: string, out: string, pcb: string
  * the board and its project files are routed in a scratch folder under that name and the result is copied back.
  */
 async function fillRoute(h: StepEngineHost, router: string, src: string, out: string, pcb: string, signal: AbortSignal): Promise<Record<string, unknown>> {
-  if ((await editRoutingPairs(src)).some(p=>p.w>0 && p.gap>0)) throw new Error("Pair-aware edit repair needs KiCadRoutingTools; fill would route protected pairs single-ended. Install KRT or revise the move.");
+  const adapted = adaptRoutingKeep(await readRoutingKeep(src, stemOf(pcb)), router, h.req);
+  if (adapted.pairs.some(p=>p.w>0 && p.gap>0)) throw new Error("Pair-aware edit repair needs KiCadRoutingTools; fill would route protected pairs single-ended. Install KRT or revise the move.");
   await copyBoardFolder(src, out);
   const stem = stemOf(pcb);
   // a whole project copy (the host may read more than the board), under .lastmile so router output is never copied on
@@ -159,16 +159,14 @@ async function fillRoute(h: StepEngineHost, router: string, src: string, out: st
   const admission = h.layout.admit ? await h.layout.admit(cls, `lastmile fill ${router}`, [src], engine ? { engine } : {}) : { release() {} };
   let s;
   try {
-    const floors = await repairRoutingWidths(src);
-    const rules = await classWidthFloors(src, stem, Object.keys(floors));
-    const perNet = Object.entries(floors).map(([net,w])=>({net,widthMm:Math.max(w,rules[net]??0)}));
+    const perNet = adapted.perNet;
     s = await h.fill(router, scratch, { signal, timeoutMs: h.routerTimeoutMs ?? 600_000, ...(perNet.length ? {perNet} : {}) });
   } finally {
     admission.release();
   }
   await copyFile(join(scratch, "board.kicad_pcb"), join(out, pcb));
   await rm(scratch, { recursive: true, force: true });
-  return { engine: router, ...(s.message ? { message: s.message } : {}) };
+  return { engine: router, ...(adapted.notices.length ? { keep_notices: adapted.notices } : {}), ...(s.message ? { message: s.message } : {}) };
 }
 
 /** `plan:FILE` resolved inside `root` (symlinks followed); refused by name when missing or outside it. */

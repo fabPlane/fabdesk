@@ -126,10 +126,10 @@ test("true arc length decides a mode near the tessellated chord sum",()=>{
 });
 test("allow_narrower removes only the named router floor",async()=>{
  const {mkdtemp,writeFile,rm}=await import("node:fs/promises"),{tmpdir}=await import("node:os"),{join}=await import("node:path");
- const {repairRoutingWidths}=await import("../src/edit/repair-width");const dir=await mkdtemp(join(tmpdir(), "width-exception-"));
+ const {readRoutingKeep,adaptRoutingKeep}=await import("../src/edit/routing-keep");const dir=await mkdtemp(join(tmpdir(), "width-exception-"));
  try{await writeFile(join(dir, "edit.json"),JSON.stringify({plan:{allow_narrower:{nets:["N"]}},scope:{repair_widths:{N:{width: 0.5},OTHER:{width: 0.4}}},
       }),
-    );expect(await repairRoutingWidths(dir)).toEqual({N:0,OTHER: 0.4});}finally{await rm(dir,{recursive:true,force:true});}
+    );expect(adaptRoutingKeep(await readRoutingKeep(dir,"board"),"fab_router",{acceptance:{net_classes:{classes:{}}}} as never).perNet).toEqual([{net:"N",widthMm:0},{net:"OTHER",widthMm:.4}]);}finally{await rm(dir,{recursive:true,force:true});}
 });
 test("a mainly wide repair still has a finite total neck budget",()=>{
  const now=board(pad+track(0.2,0,2)+track(0.5,2,20));

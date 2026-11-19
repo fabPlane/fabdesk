@@ -92,6 +92,16 @@ export function signalLayers(acc: Acceptance): string[] {
   return (sp.copper_layers ?? STACK8).filter((l) => !no.has(l));
 }
 
+/** Pair track/escape policy, with the router's signal-layer default for incomplete classes. */
+export function pairLayers(acc: Acceptance, classes: NetClassSpec[]): string[] {
+  const sig = signalLayers(acc);
+  const layers = new Set(classes.flatMap(c => {
+    const declared = [...(c.escape_layers ?? []), ...(c.layers ?? [])].filter(l => sig.includes(l));
+    return declared.length ? declared : sig;
+  }));
+  return layers.size ? sig.filter(l => layers.has(l)) : sig;
+}
+
 export function pairClasses(acc: Acceptance): Classes {
   return Object.fromEntries(Object.entries(acc.net_classes.classes).filter(([, c]) => c.pairs?.length));
 }
@@ -146,23 +156,31 @@ export function boardPlan(plan: KrtPlan, acc: Acceptance): ExpandedPlan {
     return n;
   };
   const order = (ls: Set<string>) => sig.filter((l) => ls.has(l));
-  const players = (cs: NetClassSpec[]) => order(new Set(cs.flatMap((c) => [...(c.escape_layers ?? []), ...(c.layers ?? [])])));
+  const declaredLayers = (c: NetClassSpec) => [...(c.escape_layers ?? []), ...(c.layers ?? [])];
+  // A synthesized class may have dimensions but no layer policy. Use the board's
+  // signal layers, just as the router would without a layer override.
+  const hasLayers = (c: NetClassSpec) => order(new Set(declaredLayers(c))).length > 0;
+  const players = (cs: NetClassSpec[]) => pairLayers(acc, cs);
   const pcosts = (cs: NetClassSpec[], n: string) => {
-    const inner = new Set(cs.flatMap((c) => c.layers ?? []));
-    return players(cs).map((l) => (inner.has(l) && l !== "F.Cu" && l !== "B.Cu" ? "1" : n));
+    const inner = new Set(cs.length ? cs.flatMap(c => hasLayers(c) ? c.layers ?? [] : sig) : sig);
+    return players(cs).map(l => inner.has(l) && l !== "F.Cu" && l !== "B.Cu" ? "1" : n);
   };
   const sub = (args: string[], c?: NetClassSpec, cname?: string): string[] => {
     const out: string[] = [];
+    const values = (flag: string, entries: string[]) => {
+      if (entries.length) out.push(...entries);
+      else if (out.at(-1) === flag) out.pop(); // omit the override and let KRT use its default
+    };
     for (let tkn of args) {
       if (cname && tkn.includes("{class}")) tkn = tkn.replaceAll("{class}", cname);
-      if (tkn === "@layers") out.push(...sig);
+      if (tkn === "@layers") values("--layers", sig);
       else if (tkn.startsWith("@outer-costs=")) {
         const [o, i] = tkn.split("=")[1]!.split(",") as [string, string];
-        out.push(...sig.map((l) => (l === "F.Cu" || l === "B.Cu" ? o : i)));
-      } else if (tkn === "@pair-layers" && c) out.push(...players([c]));
-      else if (tkn.startsWith("@pair-costs=") && c) out.push(...pcosts([c], tkn.split("=")[1]!));
-      else if (tkn === "@pair-width" && c) out.push(String(c.diff_pair_width));
-      else if (tkn === "@pair-gap" && c) out.push(String(c.diff_pair_gap));
+        values("--layer-costs", sig.map((l) => (l === "F.Cu" || l === "B.Cu" ? o : i)));
+      } else if (tkn === "@pair-layers") values("--layers", players(c ? [c] : Object.values(pcs)));
+      else if (tkn.startsWith("@pair-costs=")) values("--layer-costs", pcosts(c ? [c] : Object.values(pcs), tkn.split("=")[1]!));
+      else if (tkn === "@pair-width") values("--track-width", c?.diff_pair_width && Number.isFinite(c.diff_pair_width) ? [String(c.diff_pair_width)] : []);
+      else if (tkn === "@pair-gap") values("--diff-pair-gap", c?.diff_pair_gap && Number.isFinite(c.diff_pair_gap) ? [String(c.diff_pair_gap)] : []);
       else if (tkn === "@pair-rules" || tkn === "@pair-rules-all") {
         const cs = tkn === "@pair-rules" && c ? [c] : Object.values(pcs);
         const rr = cs.flatMap((x) => ((x as { router_rules?: RouterRules }).router_rules ? [(x as { router_rules: RouterRules }).router_rules] : []));
@@ -175,8 +193,8 @@ export function boardPlan(plan: KrtPlan, acc: Acceptance): ExpandedPlan {
             out.push("--keep-away", `${nets.map((n) => n.replaceAll(" ", "?")).join(",")}:${vic.join(",")}:${Math.max(...ka.map((k) => k.mm))}`, "--keep-away-cost", "5", "--keep-away-free", "0.8");
           }
         }
-      } else if (tkn === "@pair-layers-all") out.push(...players(Object.values(pcs)));
-      else if (tkn.startsWith("@pair-costs-all=")) out.push(...pcosts(Object.values(pcs), tkn.split("=")[1]!));
+      } else if (tkn === "@pair-layers-all") values("--layers", players(Object.values(pcs)));
+      else if (tkn.startsWith("@pair-costs-all=")) values("--layer-costs", pcosts(Object.values(pcs), tkn.split("=")[1]!));
       else if (tkn.endsWith("=*") && tkn.startsWith("@")) out.push(...Object.keys(pcs).map((k) => tkn.slice(0, -1) + k));
       else out.push(tkn);
     }

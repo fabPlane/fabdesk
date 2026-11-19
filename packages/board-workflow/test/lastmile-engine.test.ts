@@ -523,6 +523,8 @@ test("KRT and host fallback receive the same pre-removal width intent", async ()
   const spawns: string[][] = [];
   await engine(req, krt, spawns, []).run(L.stepsFor("finish")[0]!, input(dir, join(await tmp(), "krt")));
   const cmd = spawns.find(c => c.some(x => x.endsWith("route.py")))!;
+  expect(cmd).toContain("--track-width");
+  expect(cmd[cmd.indexOf("--track-width") + 1]).toBe("0.35");
   expect(cmd).toContain("--power-nets");
   expect(cmd).toContain("REMOVED");
   const widths = cmd.slice(cmd.indexOf("--power-nets-widths") + 1);
@@ -563,6 +565,9 @@ test("edit finish routes identified pairs with route_diff, never single-ended; o
   expect("error" in r).toBe(false);
   const diff = spawns.find((c) => c.some((a) => a.endsWith("route_diff.py")));
   expect(diff).toBeDefined();
+  const layerIndex = diff!.indexOf("--layers");
+  expect(diff![layerIndex + 1]).toBe("F.Cu");
+  expect(diff![layerIndex + 2]).toBe("--track-width");
   expect(diff).toContain("P");
   expect(diff).toContain("N");
   for (const cmd of spawns.filter((c) => c.some((a) => a.endsWith("/route.py")))) {
@@ -601,7 +606,7 @@ test("pair edits preserve tap and open selectors, declared pair rules, aliases, 
     join(dir, "edit.json"),
     JSON.stringify({
       plan: { id: "x" },
-      scope: { nets: ["USB_P", "USB_M"], pairs: identifyEditPairs(text, req), repair_widths:{USB_M:{width:.3,minimum:.2}} },
+      scope: { nets: ["USB_P", "USB_M", "VIN"], pairs: identifyEditPairs(text, req), repair_widths:{USB_M:{width:.3,minimum:.2}} },
     }),
   );
   const krt = join(dir, "krt");
@@ -636,11 +641,12 @@ test("pair edits preserve tap and open selectors, declared pair rules, aliases, 
   expect(diffs[0]).toContain("--clearance");
   expect(diffs[0]).toContain("0.18");
   expect(diffs[0]).not.toContain("--power-nets-widths");
-  const legs = spawns.find((s) => s.some((a) => a.endsWith("/route.py")))!;
-  expect(legs).toContain("USB_N");
-  expect(legs).toContain("USB_P");
-  expect(legs[legs.indexOf("--power-nets")+1]).toBe("USB_N");
-  expect(legs).toContain("--neckdown-length");
+  const legs = spawns.filter((s) => s.some((a) => a.endsWith("/route.py")));
+  expect(legs.flat()).toContain("USB_N");
+  expect(legs.flat()).toContain("USB_P");
+  const savedLeg = legs.find(s => s.includes("USB_N"))!;
+  expect(savedLeg[savedLeg.indexOf("--power-nets")+1]).toBe("USB_N");
+  expect(savedLeg).toContain("--neckdown-length");
   spawns.length = 0;
   await run({
     stages: [
@@ -668,10 +674,11 @@ test("explicit connect routes one net at requested width without adding pair sta
  const ledger=JSON.stringify({plan:{id:"x"},scope:{nets:["VIN","SIG"],pairs:[{p:"VIN",n:"SIG",w:0.3,gap:0.15,class:"test"}],repair_widths:{VIN:{width:0.8,minimum:0.8}}}});
  await writeFile(join(dir,"edit.json"),ledger);
  const spawns:string[][]=[];
- await layout.routeKrt(fakeLayout(krt,spawns),{placed:dir,out:join(await tmp(),"connect"),stem:"C6",req,score:false,connect:{net:"VIN",width:0.2,layers:["F.Cu"]},plan:{merge:"replace",stages:[{name:"connect-net",tool:"route",args:["--nets","VIN","--layers","F.Cu","--track-width","0.2"]}]}});
+ const record = await layout.routeKrt(fakeLayout(krt,spawns),{placed:dir,out:join(await tmp(),"connect"),stem:"C6",req,score:false,connect:{net:"VIN",width:0.2,layers:["F.Cu"]},plan:{merge:"replace",stages:[{name:"connect-net",tool:"route",args:["--nets","VIN","--layers","F.Cu","--track-width","0.2"]}]}});
  expect(spawns.some(s=>s.some(a=>a.endsWith("/route_diff.py")))).toBe(false);
  const route=spawns.find(s=>s.some(a=>a.endsWith("/route.py")))!;
  expect(route[route.indexOf("--nets")+1]).toBe("VIN");
  expect(route[route.indexOf("--power-nets-widths")+1]).toBe("0.2");
+ expect(record.keep_notices?.join("\n")).toContain("saved width and floor remain in the edit proof");
  expect(await readFile(join(dir,"edit.json"),"utf8")).toBe(ledger);
 });

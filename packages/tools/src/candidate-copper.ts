@@ -135,6 +135,6 @@ export async function connectCandidate(ctx: ToolContext, dir: string, pcb: strin
   const routed = await readFile(join(out,"routed-native-names.kicad_pcb"),"utf8").catch(error=>{throw new Error(r.error ?? String(error));});
   // Native merge retains footprints, zones and all non-copper content.
   await writeFile(pcb, layout.replaceCopper(text,routed).text);
-  return r.error ? "KRT saved a partial result: " + r.error : undefined;
+  return [r.error ? "KRT saved a partial result: " + r.error : "", ...(r.keep_notices ?? [])].filter(Boolean).join("\n") || undefined;
   } finally { admission?.release(); }
 }

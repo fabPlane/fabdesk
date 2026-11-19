@@ -2,6 +2,7 @@ import { partDefinitions } from "./meaning";
 import { arcPoints } from "../silk/shapes";
 import { parseSexpr, kids, kid } from "../sexpr";
 import { nameCopperNets } from "../layout/text";
+import { signalLayers } from "../layout/plan";
 /** Edit-only pair identity and pre-edit copper measurements. No impedance claim. */
 import { parseBoard, type Segment } from "../board";
 import { findPairs } from "../onboard";
@@ -10,6 +11,8 @@ import type { Requirements } from "../requirements";
 import { measurePairs, type PairSpec } from "../lastmile/pairs";
 import { pyRound } from "../accept";
 export interface EditPair extends PairSpec {
+  /** Track/arc layers measured before the edit; vias do not authorize tracking on plane layers. */
+  layers?: string[];
   /** Owner requirements at apply time, never inferred from pre-edit copper. */
   limits?: PairLimits;
   rule_class?: string;
@@ -125,6 +128,14 @@ function measurePairBoard(b: ReturnType<typeof pairBoard>, p: PairSpec): PairNum
     viasN,
   };
 }
+/** Track layers only, including arcs; read the immutable board when hydrating old edit ledgers. */
+function copperLayersOfPair(b: ReturnType<typeof pairBoard>, pair: Pick<EditPair, "p" | "n">): string[] {
+  const used = new Set(b.segments.filter(s => s.net === pair.p || s.net === pair.n).map(s => s.layer));
+  return [...new Set([...b.copperLayers, ...used])].filter(l => used.has(l));
+}
+export function pairCopperLayers(text: string, pair: Pick<EditPair, "p" | "n">): string[] {
+  return copperLayersOfPair(pairBoard(text), pair);
+}
 export function identifyEditPairs(text: string, req?: Requirements): EditPair[] {
   const b = pairBoard(text),
     parts = partDefinitions(text),
@@ -216,6 +227,7 @@ export function identifyEditPairs(text: string, req?: Requirements): EditPair[] 
       : undefined;
     out.push({
       ...spec,
+      layers: copperLayersOfPair(b, spec),
       ...(rule ? { limits: {
         ...(rule.intra_pair_skew_max_mm !== undefined ? { skew_max_mm: rule.intra_pair_skew_max_mm } : {}),
         ...(rule.min_coupled_share !== undefined ? { coupled_share_min: rule.min_coupled_share } : {}),
@@ -274,6 +286,7 @@ export function pairRoutingOverlay(req: Requirements, pairs: readonly EditPair[]
       pairs: [[p.p, p.n]],
       diff_pair_width: p.w,
       diff_pair_gap: p.gap,
+      layers: p.layers?.length ? [...p.layers] : inherited?.layers?.length ? [...inherited.layers] : signalLayers(req.acceptance),
     };
   }
   return copy;

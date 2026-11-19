@@ -1,14 +1,10 @@
-import { EDIT_NECKDOWN_LENGTH_MM } from "../lastmile/plans";
-import { editRoutingPairs, pairRoutingOverlay } from "../edit/pairs";
+import { readRoutingKeep, adaptRoutingKeep } from "../edit/routing-keep";
 import { parseBoard } from "../board";
 /**
  * Routing a placed board with a staged plan: KiCadRoutingTools stages (`routeKrt`, port of `route_krt.py`) and the
  * TraceMaker session + CLI pipeline (`routePipeline`, port of `route_pipeline.py`). Each ends with `scoreRoute`.
  * The engines are programs run through `host.spawn`; this file owns the plan, the working copies and the merge.
  */
-import { repairRoutingWidths } from "../edit/repair-width";
-import { classWidthFloors } from "../edit/width-rules";
-import { krtWidthArgs } from "../edit/width-args";
 import { randomUUID } from "node:crypto";
 import { copyFile, mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { dirname, join, resolve } from "node:path";
@@ -24,6 +20,7 @@ import {
   boardPlan,
   expandArgs,
   pairClasses,
+  pairLayers,
   signalLayers,
   BUILTIN_PLANS,
   type ExpandedPlan,
@@ -78,6 +75,7 @@ export interface RouteKrtOptions {
 }
 export interface RouteKrtRecord {
   stages: Array<Record<string, unknown>>;
+  keep_notices?: string[];
   /** What `avoidLayers` did, per stage. */
   avoided?: Array<{ stage: string; removed: string[]; costed: string[] }>;
   /** What `pairOptions` did, per pair stage. */
@@ -89,9 +87,11 @@ export interface RouteKrtRecord {
 /** Run a KRT plan on `placed`; `<out>/score` holds the scored board when `score` is set and every stage wrote a board. */
 export async function routeKrt(host: LayoutHost, o: RouteKrtOptions): Promise<RouteKrtRecord> {
   const krtRoot = await requireEngine(host, "krt");
-  const editPairs = await editRoutingPairs(o.placed);
+  const keep = await readRoutingKeep(o.placed, o.stem);
+  const adapted = adaptRoutingKeep(keep, "krt", o.req, undefined, o.connect);
+  const editPairs = adapted.pairs;
   const routablePairs = editPairs.filter((p) => p.w > 0 && p.gap > 0);
-  const req = editPairs.length ? pairRoutingOverlay(o.req, editPairs) : o.req;
+  const req = adapted.req;
   const acc = req.acceptance;
   const sourcePlan=typeof o.plan === "string" ? await loadPlan(o.plan) : structuredClone(o.plan);
   // A declared class can contain several pairs with different measured dimensions.
@@ -128,7 +128,7 @@ export async function routeKrt(host: LayoutHost, o: RouteKrtOptions): Promise<Ro
             applyAliases(p.p, plan.aliases),
             applyAliases(p.n, plan.aliases),
             "--layers",
-            ...signalLayers(acc),
+            ...pairLayers(acc, [acc.net_classes.classes[p.class] ?? {}]),
             "--track-width",
             String(p.w),
             "--diff-pair-gap",
@@ -150,8 +150,10 @@ export async function routeKrt(host: LayoutHost, o: RouteKrtOptions): Promise<Ro
       throw new FlowError(e instanceof Error ? e.message : String(e));
     }
   }
+  // Expand macros before the adapter partitions selected nets by global floor.
+  // Selectors dependent on the input score are resolved below before running stages.
   // every stage's overrides checked before anything runs (a plan file may carry its own)
-  const overrides = plan.stages.map((st) => {
+  plan.stages.forEach((st) => {
     try {
       return checkKrtOverrides(st["krt_overrides"], `stage ${st.name}`);
     } catch (e) {
@@ -166,10 +168,6 @@ export async function routeKrt(host: LayoutHost, o: RouteKrtOptions): Promise<Ro
 
   // KRT input: (at ...) poses, aliased net names, project files beside every stage board.
   let text = applyAliases(convertTransforms(await readFile(native, "utf8")).text, plan.aliases);
-  const floors = o.connect?.width !== undefined
-    ? { [o.connect.net]: o.connect.width }
-    : await repairRoutingWidths(o.placed);
-  const widthRules = o.connect?.width !== undefined ? {} : await classWidthFloors(o.placed, o.stem, Object.keys(floors));
   let fenceRules = "";
   for (const [i, fe] of (plan.fences ?? []).entries()) {
     const name = fe.name ?? `fence${i}`;
@@ -226,10 +224,33 @@ export async function routeKrt(host: LayoutHost, o: RouteKrtOptions): Promise<Ro
     rip?.open_before ??
     [...new Set((scored?.opens ?? []).map((x) => x.net).filter((n): n is string => !!n))].sort();
 
+  if (keep) {
+    const named = (net: string) => {
+      const text = applyAliases(`(kicad_pcb (net ${JSON.stringify(net)}))`, plan.aliases);
+      return JSON.parse(/\(net ("(?:[^"\\]|\\.)*")\)/.exec(text)?.[1] ?? JSON.stringify(net)) as string;
+    };
+    const aliased = structuredClone(keep);
+    if (aliased.ledger.scope) {
+      aliased.ledger.scope.nets = aliased.ledger.scope.nets.map(named);
+      aliased.ledger.scope.repair_widths = Object.fromEntries(Object.entries(aliased.ledger.scope.repair_widths ?? {}).map(([n, w]) => [named(n), w]));
+    }
+    aliased.rules = Object.fromEntries(Object.entries(keep.rules).map(([n,w]) => [named(n),w]));
+    if (aliased.ledger.plan?.allow_narrower) aliased.ledger.plan.allow_narrower.nets = aliased.ledger.plan.allow_narrower.nets.map(named);
+    plan.stages = plan.stages.flatMap(st => {
+      const args = expandArgs(st.args ?? [], plan, acc, sel);
+      if (args === null) return [{ ...st, args: ["--nets"] }];
+      const pairLegs = (st.args ?? []).some(a => /^@(pairs|pairs-todo|cut-pairs)=/.test(a));
+      return adaptRoutingKeep(aliased, "krt", o.req, { ...st, keep_pair_legs: pairLegs, args: [...args, ...(plan.common ?? [])] }, o.connect ? {...o.connect, net: named(o.connect.net)} : undefined).stages;
+    });
+    plan.common = [];
+  }
+  const stageOverrides = plan.stages.map(st => checkKrtOverrides(st["krt_overrides"], `stage ${st.name}`));
+  await writeFile(join(o.out, "plan.json"), JSON.stringify(plan, null, 1) + "\n");
   const wrapper = join(o.out, KRT_OVERRIDE_FILE);
-  if (overrides.some(hasKrtOverrides)) await writeFile(wrapper, KRT_OVERRIDE_SCRIPT);
+  if (stageOverrides.some(hasKrtOverrides)) await writeFile(wrapper, KRT_OVERRIDE_SCRIPT);
   const record: RouteKrtRecord = {
     stages: [],
+    ...(keep ? { keep_notices: adapted.notices } : {}),
     ...(avoided ? { avoided } : {}),
     ...(pairRec ? { pair_options: pairRec } : {}),
   };
@@ -243,7 +264,7 @@ export async function routeKrt(host: LayoutHost, o: RouteKrtOptions): Promise<Ro
     const nxt = join(o.out, `s${i + 1}.kicad_pcb`);
     let args = expandArgs(st.args ?? [], plan, acc, sel);
     if(args) {const ni=args.indexOf("--nets");if(ni>=0 && (!args[ni+1] || args[ni+1]!.startsWith("--")))args=null;}
-    if (args && !o.connect && st.tool === "route" && routablePairs.length && !(st.args??[]).some(a=>/^@(pairs|pairs-todo|cut-pairs)=/.test(a))) {
+    if (args && !o.connect && st.tool === "route" && routablePairs.length && !st["keep_pair_legs"] && !(st.args??[]).some(a=>/^@(pairs|pairs-todo|cut-pairs)=/.test(a))) {
       const pairNames = routablePairs
         .flatMap((p) => [p.p, p.n])
         .map((n) => applyAliases(n, plan.aliases));
@@ -271,7 +292,7 @@ export async function routeKrt(host: LayoutHost, o: RouteKrtOptions): Promise<Ro
       record.error = `budget exhausted before stage ${st.name}`;
       break;
     }
-    const ov = overrides[i]!;
+    const ov = stageOverrides[i]!;
     const permission = acc.manufacturing_rules.via_in_pad;
     const allowed =
       permission?.allow === true &&
@@ -280,25 +301,7 @@ export async function routeKrt(host: LayoutHost, o: RouteKrtOptions): Promise<Ro
     const viaClearance = allowed
       ? -1
       : Math.max(0.15, acc.manufacturing_rules.adopted.min_clearance);
-    const originalArgs = [...args, ...(plan.common ?? [])];
-    if (editPairs.length || Object.keys(floors).length) {
-      if (st.tool === "route" && !originalArgs.includes("--neckdown-length"))
-        originalArgs.push("--neckdown-length", String(EDIT_NECKDOWN_LENGTH_MM));
-    }
-    const aliasWidths = (widths: Record<string, number>) =>
-      Object.fromEntries(
-        Object.entries(widths).map(([net, width]) => {
-          const named = applyAliases(`(kicad_pcb (net ${JSON.stringify(net)}))`, plan.aliases);
-          return [
-            JSON.parse(/\(net ("(?:[^"\\]|\\.)*")\)/.exec(named)?.[1] ?? JSON.stringify(net)),
-            width,
-          ];
-        }),
-      );
-    const stageArgs =
-      st.tool === "route"
-        ? krtWidthArgs(originalArgs, aliasWidths(floors), aliasWidths(widthRules))
-        : originalArgs;
+    const stageArgs = [...args, ...(plan.common ?? [])];
     if (["route", "route_diff", "route_planes"].includes(st.tool)) {
       if (
         stageArgs.some(

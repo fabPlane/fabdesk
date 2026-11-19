@@ -2,8 +2,6 @@
 import { footprintPose } from "../review/geometry";
 import { toBoard } from "../silk/shapes";
 import { parseBoard } from "../board";
-import { readFile } from "node:fs/promises";
-import { join } from "node:path";
 import { kid, kids, parseSexpr, type SNode } from "../sexpr";
 import { copperItems, netResolver } from "./copper-items";
 import { arcPoints } from "../silk/shapes";
@@ -351,20 +349,4 @@ export function widthViolations(
       bad.push({ net: name, old: rule.width, new: Math.min(...narrow.map((t) => t.width)) });
   }
   return bad;
-}
-/** Only edit stages get overlays; whole-board routing retains its current behaviour. */
-export async function repairRoutingWidths(dir: string): Promise<Record<string, number>> {
-  let ledger: EditLedger;
-  try {
-    ledger = JSON.parse(await readFile(join(dir, "edit.json"), "utf8"));
-  } catch (e) {
-    if ((e as NodeJS.ErrnoException).code === "ENOENT") return {};
-    throw e;
-  }
-  return Object.fromEntries(
-    Object.entries(ledger.scope?.repair_widths ?? {}).map(([n, w]) => [
-      n,
-      ledger.plan.allow_narrower?.nets.includes(n) ? 0 : w.width,
-    ]),
-  );
 }
