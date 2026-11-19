@@ -108,7 +108,10 @@ export async function baselineMissing(projectDir: string, pcb?: string): Promise
   return !(await readIndex(projectDir)).some((e) => !e.pcb || e.pcb === board);
 }
 
-export const MISSING_BASELINE = 'There is no record of the board as onboarded; restore that design and run board_check, or record the current board with board_check {"onboard": "keep"} (keeps owner requirements), or board_check {"onboard": "refresh"} (re-derives requirements).';
+export function baselineRecovery(hasOnboarding: boolean): string {
+  return `${hasOnboarding ? "restore the onboarded design and run board_check, or " : ""}record the current board as the baseline with board_check {"onboard": "keep"} (keeps owner requirements; current failures count as existing in no-regression mode), or board_check {"onboard": "refresh"} (re-derives requirements and resets the baseline; current failures count as existing in no-regression mode).`;
+}
+export const MISSING_BASELINE = `There is no record of the board as onboarded; ${baselineRecovery(true)}`;
 
 export type DrcProvider = (opts: { board: string; parity: boolean; outFile: string }) => Promise<DrcInput>;
 
@@ -184,7 +187,7 @@ export async function runAcceptance(
   const previous =
     prevEntry && prevEntry !== baseEntry ? compare("previous", { entry: prevEntry, result: await loadResult(projectDir, prevEntry) }, now) : null;
   await writeJsonFile(join(dir, "index.json"), [...index, entry]);
-  return { entry, result, baseline, ...(!baseEntry && !isBaseline ? { baselineUnavailable: MISSING_BASELINE } : {}), previous, changedDuringRun: before.design !== after.design, recordPath };
+  return { entry, result, baseline, ...(!baseEntry && !isBaseline ? { baselineUnavailable: `There is no record of the board as onboarded; ${baselineRecovery(!!onboarded?.boardHash)}` } : {}), previous, changedDuringRun: before.design !== after.design, recordPath };
 }
 
 export interface AcceptanceState {
@@ -193,7 +196,8 @@ export interface AcceptanceState {
   pass: boolean;
   baseline: "known" | "unknown";
   baselineFailing: string[];
-  /** Conservative failing checks when the baseline is unknown; not evidence of a regression. */
+  baselineRecovery?: string;
+  /** Proven regressions only; empty when baseline is unknown. */
   regressions: string[];
   at?: string;
   parityChecked?: false;
@@ -245,7 +249,8 @@ export async function readAcceptanceState(projectDir: string, pcb?: string): Pro
   const now = await savedBoard(projectDir, pcb);
   const hit = [...index].reverse().find((e) => matchesSavedBoard(e, now));
   const entry = hit ?? last;
-  const base = pickBaseline(index, await readOnboardRecord(projectDir), now.pcb);
+  const onboarding = await readOnboardRecord(projectDir);
+  const base = pickBaseline(index, onboarding, now.pcb);
   const failing = Object.entries(countedSummary(entry)).filter(([, ok]) => !ok).map(([k]) => k);
   const baselineFailing = Object.entries(base ? countedSummary(base) : {}).filter(([, ok]) => !ok).map(([k]) => k);
   return {
@@ -254,7 +259,8 @@ export async function readAcceptanceState(projectDir: string, pcb?: string): Pro
     pass: !!hit && failing.length === 0,
     baseline: base ? "known" : "unknown",
     baselineFailing,
-    regressions: base ? failing.filter((k) => !baselineFailing.includes(k)) : failing,
+    regressions: base ? failing.filter((k) => !baselineFailing.includes(k)) : [],
+    ...(!base ? { baselineRecovery: baselineRecovery(!!onboarding?.boardHash) } : {}),
     ...(entry.at ? { at: entry.at } : {}),
     ...(entry.parityChecked === false ? { parityChecked: false as const } : {}),
   };

@@ -30,3 +30,9 @@ describe("acceptance records", () => {
     expect(AcceptRecord.safeParse({ at: "t", sha256: "x", results: [{ code: "A10", status: "pass" }] }).success).toBe(false);
   });
 });
+
+test("Status labels an unknown baseline without claiming newly failing checks", () => {
+  const state = BoardChecks.parse({ ...base, baseline: "unknown", failing: ["A1"], regressions: [], mode: "no-regression" });
+  expect(boardChecksLabel(state)).toContain("baseline unknown: failing now, not proven new");
+  expect(boardChecksLabel(state)).not.toContain("No new failure");
+});

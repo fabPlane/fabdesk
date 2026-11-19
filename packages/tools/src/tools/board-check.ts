@@ -55,7 +55,7 @@ function changeLines(c: Comparison, label: string): string[] {
 const passCount = (run: AcceptRun) => run.entry.results.filter((r) => r.status === "pass" || r.status === "na").length;
 
 const onboardedLine = (o: OnboardResult) =>
-  `Onboarded ${o.counts.footprints} parts (${o.counts.fixed} fixed), ${o.counts.nets} nets, ${o.counts.classes} net classes, planes ${JSON.stringify(o.counts.planes)}; requirements in .fabdesk/board/requirements.`;
+  `Onboarded ${o.counts.footprints} parts (${o.counts.fixed} fixed), ${o.counts.nets} nets, ${o.counts.classes} net classes, planes ${JSON.stringify(o.counts.planes)}; requirements in .fabdesk/board/requirements. Current board recorded as baseline; current failures count as existing in no-regression mode.`;
 
 const reviewLines = (o: OnboardResult) =>
   o.review.length
@@ -174,7 +174,7 @@ export const board_check = defineTool({
     onboard: z
       .enum(["auto", "keep", "refresh"])
       .default("auto")
-      .describe("auto: derive only when absent, preserving owner files. keep: record the current board with existing owner requirements, deriving only missing companions. refresh: derive them again from the board (overwrites edits to the requirements)."),
+      .describe("auto: derive only when absent, preserving owner files. keep: record the current board as baseline with existing owner requirements, deriving only missing companions; current failures count as existing in no-regression mode. refresh: re-derive requirements (overwrites owner edits) and reset the baseline; current failures count as existing in no-regression mode."),
     pcb: z.string().optional().describe("Board file, relative to the project; default board.kicad_pcb or the project's only .kicad_pcb."),
     candidate: z
       .string()
