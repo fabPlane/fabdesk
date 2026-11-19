@@ -327,7 +327,7 @@ export async function runEditOutOfCore(
   if (o.mode === "impact" || o.mode === "proof") return compute(o.mode, o.candidate);
   const applied = await compute("apply");
   const routeAgain = applied.repair?.routeAgain ?? [];
-  if (o.mode === "apply" || applied.stage !== "apply" || !applied.verdict.startsWith("PASS") || applied.stop || !applied.candidate) return { ...applied, ...(applied.repair ? { repair: { ...applied.repair, available: true } } : {}) };
+  if (o.mode === "apply" || applied.stage !== "apply" || applied.stop || !applied.candidate) return { ...applied, ...(applied.repair ? { repair: { ...applied.repair, available: true } } : {}) };
   let note: string | undefined;
   if (routeAgain.length) {
     c.progress(0.55, "repair (route stage)");

@@ -37,7 +37,7 @@ test("no-op neither cuts copper nor claims movement", () => {
 test("both spellings produce the same moved and carried poses", () => {
   for (const b of [BOARD, BOARD.replace(/\(transform\s+\(translate ([^)]+)\)\s+\(rotate ([^)]+)\)\s+\(scale 1 1\)\s*\)/g, "(at $1 $2)")]) {
     const r = planMoves(b, () => false, [{ ref: "R1", to: [15, 10, 0], carry: ["R2"] }], null, []);
-    expect(r.text).toContain("15");
+    expect(r.led.moved[0]?.to).toEqual([15, 10, 0]);
     for (const entry of [...r.led.moved, ...r.led.carried]) {
       const s = footprintSpans(r.text).get(entry.ref)!;
       expect(pose(r.text.slice(s.start, s.end))).toEqual(entry.to);
@@ -125,7 +125,7 @@ test("writer keeps nanometre coordinates and ledger records read-back precision"
     const sp=footprintSpans(r.text).get(m.ref)!;
     expect(m.to).toEqual(pose(r.text.slice(sp.start,sp.end)));
   }
-  expect(r.led.moved[0]!.to).toEqual([15.123457,10.765432,33.333333333]);
+  expect(r.led.moved[0]!.to).toEqual([15.123457,10.765432,33.33333333]);
 });
 
 test("a no-op pose cannot conceal a requested side change", () => {
@@ -197,4 +197,166 @@ test("in-process full repair also cannot shift an explicit destination", async (
     expect(result.verdict).not.toContain('no repair run');
     expect(await Bun.file(result.candidate!.origin).exists()).toBe(true);
   });
+});
+
+import { convertTransforms, samePose } from "../src/layout/text";
+import { verifyRequestedMovePoses, retargetMoveLedger } from "../src/edit/move-effects";
+import { mkdir } from "node:fs/promises";
+import { fpT, seg } from "./edit-fixture";
+
+test("small real rotation writes parent and child angles", () => {
+  const b = '(footprint "x" (at 1 2 0) (pad "1" smd rect (at 1 0 0)))';
+  expect(pose(setPose(b, 1, 2, 0.5))).toEqual([1, 2, 0.5]);
+  expect(setPose(b, 1, 2, 0.5)).toContain('(at 1 0 0.5)');
+  expect(samePose([1,2,0], [1,2,0.5])).toBe(false);
+});
+test("new transform rotation precedes scale", () => {
+  expect(convertTransforms(setPose('(footprint "x" (transform (translate 1 2) (scale 1 1)))',3,4,90)).converted).toBe(1);
+});
+test("no-op stays reserved against explicit and make_room moves", () => {
+  expect(() => planMoves(BOARD,()=>false,[{ref:'R2',to:[20,14,0]},{ref:'R1',to:[20,14,0]}],{radius:6},[])).toThrow(/overlap/);
+  const r=planMoves(BOARD,()=>false,[{ref:'R2',to:[20,14,0]},{ref:'C3',near:[20,14],make_room:true}],{radius:6},[]);
+  const sp=footprintSpans(r.text).get('R2')!;
+  expect(pose(r.text.slice(sp.start,sp.end))).toEqual([20,14,0]);
+});
+test("conflicting explicit destinations and carry cannot override intent", () => {
+  for(const moves of [
+    [{ref:'R1',to:[25,30,0] as [number,number,number]},{ref:'R1',to:[10,30,0] as [number,number,number]}],
+    [{ref:'R2',to:[10,30,0] as [number,number,number]},{ref:'R1',to:[25,30,0] as [number,number,number],carry:['R2']}]
+  ]) expect(()=>planMoves(BOARD,()=>false,moves,null,[])).toThrow(/R[12].*10, 30, 0.*25, (30|34), 0|R1.*25, 30, 0.*10, 30, 0/);
+});
+test("proof checks request even if ledger has been retargeted", () => {
+  const moved=planMoves(BOARD,()=>false,[{ref:'R1',to:[25,30,0]}],null,[]);
+  expect(()=>verifyRequestedMovePoses(moved.text,{id:'intent',move:[{ref:'R1',to:[10,30,0]}]},{moves:moved.led})).toThrow(/R1.*10, 30, 0.*25, 30, 0/);
+});
+test("landing retarget never adds unrelated moves", () => {
+  const earlier=planMoves(BOARD,()=>false,[],null,[]).led;
+  const later=planMoves(BOARD,()=>false,[{ref:'R1',to:[25,30,0]}],null,[]).led;
+  retargetMoveLedger(earlier,later);
+  expect(moveEntries(earlier)).toEqual([]);
+  expect(earlier.new_courtyards).toEqual({});
+});
+for(const kind of ['carry','near','explicit','authorised'] as const) test(`anchor authority: ${kind}`,async()=>{
+  await withProject(async dir=>{
+    const path=join(dir,'.fabdesk/board/requirements/mechanical.json');
+    const mechanical=JSON.parse(await readFile(path,'utf8'));
+    const ref=kind==='near'?'C3':'R2';
+    const original={reference:ref,at:ref==='C3'?['40','18']:['20','14'],rotation:['0'],layer:'F.Cu',basis:'owner drawing'};
+    mechanical.anchors.push(original); await writeFile(path,JSON.stringify(mechanical));
+    const move=kind==='near'?[{ref,near:'U1'}]:kind==='explicit'?[{ref,to:[25,30,0] as [number,number,number]}]:[{ref:'R1',to:[25,30,0] as [number,number,number],carry:[ref]},...(kind==='authorised'?[{ref,near:'U1',anchor:true}]:[])];
+    const r=await runEdit({projectDir:dir,plan:{id:'authority',move},runners:{accept}});
+    const a=JSON.parse(await readFile(join(r.candidate!.dir,'.fabdesk/board/requirements/mechanical.json'),'utf8')).anchors.find((x:any)=>x.reference===ref);
+    expect(a.basis).toBe('owner drawing');
+    if(kind==='carry'||kind==='near') {expect(a).toEqual(original);expect(r.proof!.after!.A5_anchors).toBe(false);}
+    else expect(a.at).not.toEqual(original.at);
+  });
+});
+for(const outside of [false,true]) test(`swap unchanged pose keeps landing checks: outside=${outside}`,async()=>{
+  await withProject(async dir=>{
+    const board=BOARD.replace(/\)\s*$/,seg(18,10.9,22,10.9,'GND')+'\n)');
+    await writeFile(join(dir,'board.kicad_pcb'),board);
+    await mkdir(join(dir,'Parts.pretty'));
+    const lib=fpT('R1',20,10,[['1','SIG',-0.5,0],['2','SIG2',0.5,outside?-12:0]],{value:'10k'}).replace(/\(transform[\s\S]*?\(scale 1 1\)\s*\)/,'').replace(/\s*\(net "[^"]*"\)/g,'').replaceAll('(size 0.6 0.6)','(size 0.9 2.4)');
+    await writeFile(join(dir,'Parts.pretty/Big.kicad_mod'),lib);
+    await writeFile(join(dir,'fp-lib-table'),`(fp_lib_table (lib (name "Parts") (type "KiCad") (uri "${dir}/Parts.pretty")))`);
+    const r=await runEdit({projectDir:dir,mode:'apply',plan:{id:'swaplanding',swap:[{ref:'R1',footprint:'Parts:Big',height_mm:1}],...(outside?{}:{move:[{ref:'R1',to:[25,30,0] as [number,number,number]},{ref:'C3',to:[50,35,0] as [number,number,number]}]})},runners:{accept}});
+    if(outside) expect(r.verdict).toMatch(/R1: pads outside/);
+    else {expect(moveEntries(r.applied!.landing!).map(m=>m.ref)).toEqual(['R1']);expect(moveEntries(r.applied!.landing!)[0]!.to).toEqual([25,30,0]);expect(r.applied!.landing!.cut_nets).toContain('GND');expect(r.repair!.routeAgain).toContain('GND');expect(await readFile(r.candidate!.pcb,'utf8')).not.toContain('(start 18 10.9) (end 22 10.9)');}
+  });
+});
+
+test("legacy footprint zones require file version and move outline and fill", () => {
+  const b='(footprint "x" (at 10 20 0) (zone (name "do not edit (xy 1 2)") (polygon (pts (xy 11 20))) (filled_polygon (layer "F.Cu") (pts (xy 10 21)))))';
+  expect(()=>setPose(b,15,23,90)).toThrow(/zone.*version/);
+  const moved=setPose(b,15,23,90,20260206);
+  expect(moved).toContain('(polygon (pts (xy 15 22)))');
+  expect(moved).toContain('(filled_polygon (layer "F.Cu") (pts (xy 16 23)))');
+  expect(moved).toContain('(name "do not edit (xy 1 2)")');
+  expect(setPose(b,15,23,90,20260616)).toContain('(polygon (pts (xy 11 20)))');
+});
+test("A5 accepts circular angular rounding after a native precision save",async()=>{
+  await withProject(async dir=>{
+    const path=join(dir,'.fabdesk/board/requirements/mechanical.json');
+    const m=JSON.parse(await readFile(path,'utf8'));
+    m.anchors.push({reference:'R1',at:['20','10'],rotation:['0.000000001'],layer:'F.Cu'});
+    await writeFile(path,JSON.stringify(m));
+    expect((await accept(dir,'board.kicad_pcb')).result.results.A5_anchors!["pass"]).toBe(true);
+  });
+});
+
+import { spyOn } from 'bun:test';
+import * as fsPromises from 'node:fs/promises';
+import * as linkModule from '../src/edit/link';
+test('saved candidate is independently checked before repair',async()=>{
+  await withProject(async dir=>{
+    const write=fsPromises.writeFile;
+    const spy=spyOn(fsPromises,'writeFile').mockImplementation(async (...args: Parameters<typeof write>)=>{
+      if(String(args[0]).endsWith('.kicad_pcb') && typeof args[1]==='string') args[1]=args[1].replace('(translate 50.0000 30.0000)','(translate 49 30)');
+      return write(...args);
+    });
+    let repairs=0;
+    try {
+      const r=await runEdit({projectDir:dir,mode:'apply',plan:{id:'write-corruption',move:[{ref:'C3',to:[50,30,0]}]},runners:{accept,repair:async()=>{repairs++;return null;}}});
+      expect(r.verdict).toMatch(/FAIL C3:.*not written/);
+      expect(r.candidate).toBeUndefined();expect(repairs).toBe(0);
+    } finally {spy.mockRestore();}
+  });
+});
+test('anchor stores board rounding rather than unrepresentable requested coordinates',async()=>{
+  await withProject(async dir=>{
+    const r=await runEdit({projectDir:dir,mode:'apply',plan:{id:'round-anchor',move:[{ref:'R1',to:[25.1234567,30,33.333333333],anchor:true}]},runners:{accept}});
+    const anchors=JSON.parse(await readFile(join(r.candidate!.dir,'.fabdesk/board/requirements/mechanical.json'),'utf8')).anchors;
+    expect(anchors.find((a:any)=>a.reference==='R1').at).toEqual(['25.123457','30']);
+    expect(anchors.find((a:any)=>a.reference==='R1').rotation).toEqual(['33.33333333']);
+  });
+});
+test('direct link retry retargets the earlier landing',async()=>{
+  await withProject(async dir=>{
+    const link=linkModule.directLink;let calls=0;
+    const spy=spyOn(linkModule,'directLink').mockImplementation((...args)=>{
+      if(calls++===0)return {text:args[0],log:{from:'C9.?',to:args[2],skipped:'injected blocked first landing'}};
+      return link(...args);
+    });
+    try {
+      const r=await runEdit({projectDir:dir,mode:'apply',plan:{id:'retry-link',add:[{ref:'C9',like:'C1',pins:{'1':'VIN','2':'GND'},near:'U1.1',height_mm:1}],displace:{radius:6}},runners:{accept}});
+      expect(r.verdict).toBe('PASS apply');
+      const log=r.applied!.adds[0]!.link!;
+      expect('placed' in log).toBe(true);
+      if('placed' in log)expect(moveEntries(r.applied!.landing!).find(m=>m.ref==='C9')!.to).toEqual(log.placed!);
+    } finally {spy.mockRestore();}
+  });
+});
+test('conflicts name both destinations before overlap checks',()=>{
+  expect(()=>planMoves(BOARD,()=>false,[{ref:'R2',to:[25,26,0]},{ref:'R1',to:[25,26,0],carry:['R2']}],null,[])).toThrow(/R2.*25, 26, 0.*25, 30, 0/);
+});
+test('near cannot override an explicit destination on the same part',()=>{
+  expect(()=>planMoves(BOARD,()=>false,[{ref:'R2',to:[10,30,0]},{ref:'C3',near:[45,30],carry:['R2']}],null,[])).toThrow(/R2.*10, 30, 0.*planned/);
+});
+test('a no-op block in a mixed plan leaves its internal copper untouched',()=>{
+  const plain=planMoves(BOARD,()=>false,[{ref:'C3',to:[50,30,0]}],null,[]);
+  const mixed=planMoves(BOARD,()=>false,[{ref:'R1',to:[20,10,0],carry:['R2']},{ref:'C3',to:[50,30,0]}],null,[]);
+  expect(mixed.text).toBe(plain.text);
+  expect(mixed.led).toEqual(plain.led);
+});
+test('explicit no-op authorises an existing anchor, but creates none without anchor true',async()=>{
+  await withProject(async dir=>{
+    const path=join(dir,'.fabdesk/board/requirements/mechanical.json');const m=JSON.parse(await readFile(path,'utf8'));
+    m.anchors.push({reference:'R1',at:['19','10'],rotation:['0'],layer:'F.Cu',basis:'old drawing'});await writeFile(path,JSON.stringify(m));
+    const r=await runEdit({projectDir:dir,mode:'apply',plan:{id:'stay-anchor',accept_before:{A5_anchors:'owner corrects the old anchor using this explicit pose'},move:[{ref:'R1',to:[20,10,0]},{ref:'R2',to:[20,14,0]}]},runners:{accept}});
+    expect(r.verdict).toBe('PASS apply');
+    const anchors=JSON.parse(await readFile(join(r.candidate!.dir,'.fabdesk/board/requirements/mechanical.json'),'utf8')).anchors;
+    expect(anchors.find((a:any)=>a.reference==='R1')).toEqual({reference:'R1',at:['20','10'],rotation:['0'],layer:'F.Cu',basis:'old drawing'});
+    expect(anchors.some((a:any)=>a.reference==='R2')).toBe(false);
+  });
+});
+test('legacy zone forms that cannot be transformed are refused',()=>{
+  for(const geometry of ['(polygon (pts (xy 1e999 2)))','(polygon (pts (xy bad 2)))','(polygon (pts (arc (start 1 2) (mid 2 3) (end 3 4))))','(property (hatch_position (xy 1 2)))'])
+    expect(()=>setPose(`(footprint "x" (at 1 2 0) (zone ${geometry}))`,3,4,90,20260206)).toThrow(/unsupported.*zone/);
+});
+
+import * as layoutText from '../src/layout/text';
+test('preview read-back refuses a writer that drops the destination before copper work',()=>{
+  const spy=spyOn(layoutText,'setPose').mockImplementation(body=>body);
+  try {expect(()=>planMoves(BOARD,()=>false,[{ref:'R1',to:[25,30,0]}],null,[])).toThrow(/R1:.*not written.*no copper cut/);}
+  finally {spy.mockRestore();}
 });

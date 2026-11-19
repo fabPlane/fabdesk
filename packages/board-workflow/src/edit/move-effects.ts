@@ -35,22 +35,18 @@ export function retargetMoveLedger(earlier: MoveLedger, later: MoveLedger): void
     if (previous) {
       previous.to = entry.to;
       if ("shift_mm" in previous) previous.shift_mm = Math.round(Math.hypot(previous.to[0] - previous.from[0], previous.to[1] - previous.from[1]) * 100) / 100;
-    } else {
-      earlier.moved.push(...later.moved.filter((m) => m.ref === entry.ref));
-    }
+    } else continue;
     const courtyard = later.new_courtyards[entry.ref];
     if (courtyard) earlier.new_courtyards[entry.ref] = courtyard;
   }
 }
 
 /** At proof time, only explicit destinations are promises; placement consequences may have changed later. */
-export function verifyRequestedMovePoses(text: string, plan: EditPlan, applied: { moves?: MoveLedger }): void {
+export function verifyRequestedMovePoses(text: string, plan: EditPlan, _applied: { moves?: MoveLedger }): void {
   const spans = footprintSpans(text);
   for (const move of plan.move ?? []) {
     if (!move.to) continue;
-    // No-op moves have no ledger entry. Their requested pose already matched the written source.
-    const recorded = applied.moves ? moveEntries(applied.moves).find((m) => m.ref === move.ref)?.to : undefined;
-    const target = recorded ?? move.to;
+    const target = move.to;
     let current: Pose | undefined;
     let reason = "part is missing from the board";
     try {

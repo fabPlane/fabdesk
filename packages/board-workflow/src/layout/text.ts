@@ -65,10 +65,10 @@ export type Pose = [number, number, number];
 const mod360 = (x: number) => ((x % 360) + 360) % 360;
 // KiCad board coordinates use integer nanometres (one millionth of a mm).
 export const POSE_MM_TOLERANCE = 0.50001e-6;
-// Half the angle writer step, plus floating-point error from modulo arithmetic.
-export const POSE_ANGLE_TOLERANCE = 0.5e-9 + 4 * Number.EPSILON * 360;
+// KiCad saves angles with 10 significant digits. On [0, 360), the largest step is 1e-7 degrees.
+export const POSE_ANGLE_TOLERANCE = 0.5e-7 + 4 * Number.EPSILON * 360;
 const coordinate = (x: number) => String(Number(x.toFixed(6)));
-const angle = (x: number) => String(Number(mod360(x).toFixed(9)));
+const angle = (x: number) => String(Number(mod360(x).toPrecision(10)));
 const number = "([+-]?(?:\\d+(?:\\.\\d*)?|\\.\\d+)(?:[eE][+-]?\\d+)?)";
 const atPattern = new RegExp(`^\\(at\\s+${number}\\s+${number}(?:\\s+${number})?\\s*\\)$`);
 const childAtPattern = new RegExp(`^\\(at\\s+${number}\\s+${number}(?:\\s+${number})?(\\s+unlocked)?\\s*\\)$`);
@@ -100,6 +100,12 @@ export function pose(body: string): Pose {
   return p;
 }
 
+/** Undefined means the caller must refuse version-dependent geometry. */
+export const boardFileVersion = (text: string): number | undefined => {
+  const version = /\(version\s+(\d+)\)/.exec(text);
+  return version ? Number(version[1]) : undefined;
+};
+
 export function samePose(a: Pose, b: Pose): boolean {
   return [...a, ...b].every(Number.isFinite) && Math.abs(a[0] - b[0]) <= POSE_MM_TOLERANCE && Math.abs(a[1] - b[1]) <= POSE_MM_TOLERANCE
     && Math.abs(mod360(a[2] - b[2] + 180) - 180) <= POSE_ANGLE_TOLERANCE;
@@ -113,19 +119,41 @@ export function side(body: string): "F" | "B" {
 
 const f4 = (x: number) => x.toFixed(4);
 /** Move the direct footprint pose; pad and text angles in either file spelling are board-absolute, on both sides. */
-export function setPose(body: string, x1: number, y1: number, r1: number): string {
+export function setPose(body: string, x1: number, y1: number, r1: number, boardVersion?: number): string {
   if (![x1, y1, r1].every(Number.isFinite)) throw new Error("target pose must be finite");
   const node = poseNode(body);
   const old = pose(body);
   if (samePose(old, [x1, y1, r1])) return body;
   const d = mod360(r1 - old[2]);
   const edits: TextEdit[] = [];
+  // Before 20260616 footprint zone outlines and fills used board coordinates.
+  const zones = direct(body, "zone");
+  if (zones.length && boardVersion === undefined) throw new Error("footprint zones require the board file version before moving");
+  if (zones.length && boardVersion! < 20260616) {
+    const c = Math.cos(d * Math.PI / 180), s = Math.sin(d * Math.PI / 180);
+    const visit = (span: { start: number; end: number }, geometry = false) => {
+      const raw = body.slice(span.start, span.end);
+      geometry ||= /^\((?:polygon|filled_polygon|fill_segments)\b/.test(raw);
+      if (/^\(xy\b/.test(raw)) {
+        if (!geometry) throw new Error("unsupported footprint zone coordinate outside outline or fill; upgrade the board in KiCad before moving");
+        const m = new RegExp(`^\\(xy\\s+${number}\\s+${number}\\s*\\)$`).exec(raw);
+        if (!m || ![Number(m[1]), Number(m[2])].every(Number.isFinite)) throw new Error("unsupported footprint zone coordinate");
+        const dx = Number(m[1]) - old[0], dy = Number(m[2]) - old[1];
+        edits.push({ ...span, text: `(xy ${coordinate(x1 + dx * c + dy * s)} ${coordinate(y1 - dx * s + dy * c)})` });
+      } else {
+        if (/^\((?:arc|start|end|center|mid|at)\b/.test(raw)) throw new Error("unsupported legacy footprint zone geometry; upgrade the board in KiCad before moving");
+        for (const child of childLists(body, span)) visit(child, geometry);
+      }
+    };
+    for (const zone of zones) visit(zone);
+  }
+
   if ("translate" in node) {
     const scales = direct(node.raw, "scale");
     if (scales.some((s) => !/^\(scale\s+1(?:\.0*)?\s+1(?:\.0*)?\s*\)$/.test(node.raw.slice(s.start, s.end)))) throw new Error("scaled footprint pose is not supported");
     const inner: TextEdit[] = [{ ...node.translate, text: `(translate ${x1 === Number(x1.toFixed(4)) ? x1.toFixed(4) : coordinate(x1)} ${y1 === Number(y1.toFixed(4)) ? y1.toFixed(4) : coordinate(y1)})` }];
     if (node.rotate) inner.push({ ...node.rotate, text: `(rotate ${angle(r1)})` });
-    else inner.push({ start: node.raw.length - 1, end: node.raw.length - 1, text: ` (rotate ${angle(r1)})` });
+    else inner.push({ start: node.translate.end, end: node.translate.end, text: ` (rotate ${angle(r1)})` });
     edits.push({ ...node.span, text: splice(node.raw, inner) });
   } else edits.push({ ...node.span, text: `(at ${coordinate(x1)} ${coordinate(y1)} ${angle(r1)})` });
   if (d) for (const key of ["pad", "property", "fp_text"]) for (const child of direct(body, key)) {
@@ -155,7 +183,7 @@ export function transferPoses(native: string, placed: string, refs: string[]): {
     const body = text.slice(nf[0], nf[1]);
     const pbody = placed.slice(pp[0], pp[1]);
     if (side(body) !== side(pbody)) throw new Error(`${ref}: side change not supported`);
-    const next = setPose(body, ...pose(pbody));
+    const next = setPose(body, ...pose(pbody), boardFileVersion(native));
     if (next !== body) changed++;
     text = text.slice(0, nf[0]) + next + text.slice(nf[1]);
   }

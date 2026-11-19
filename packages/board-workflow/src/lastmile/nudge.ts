@@ -1,3 +1,4 @@
+import { boardFileVersion } from "../layout/text";
 /**
  * Small placement moves inside the last-mile loop (port of the toolkit's tools/nudge_place.py, with the change that
  * keepout rule areas only block when they disallow footprints or tracks) and the bench's placement dry run
@@ -266,7 +267,7 @@ export function seatParts(text: string, spec: NudgeMoves, ctx: NudgeBoardContext
     for (const p of padBoxes(fp, f.x, f.y, f.rot, 0.05)) ripBoxes.push(p.box);
     for (const p of padBoxes(fp, best.x, best.y, best.rot, 0.15)) newPads.push([p.net, p.box]);
     const span = footprintSpans(text).get(ref)!;
-    text = text.slice(0, span[0]) + setPose(text.slice(span[0], span[1]), best.x, best.y, best.rot) + text.slice(span[1]);
+    text = text.slice(0, span[0]) + setPose(text.slice(span[0], span[1]), best.x, best.y, best.rot, boardFileVersion(text)) + text.slice(span[1]);
     record.push({ ref, from: [pyRound(f.x, 3), pyRound(f.y, 3), f.rot], to: [best.x, best.y, best.rot], mate_distance_mm: pyRound(best.cost, 2) });
   }
   return { text, moves: record, ripBoxes, newPads };

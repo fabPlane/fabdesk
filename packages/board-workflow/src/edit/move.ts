@@ -25,7 +25,7 @@ import { g, mod, round } from "./fmt";
 import { pruneDangling } from "./prune";
 import { stop } from "./sch";
 import { footprintSpans, pose, setPose } from "./text";
-import { samePose } from "../layout/text";
+import { samePose, boardFileVersion } from "../layout/text";
 import { moveEntries, verifyMovePoses } from "./move-effects";
 import { legalisePoses } from "./legalise";
 
@@ -55,6 +55,9 @@ export interface MoveSpec {
   /** Pose from tp_legalise's search (plan.legalise); its clearance is also this part's gap when judging what is in the way. */
   legalise?: { clearance: number; edge: number; radius: number };
 }
+
+/** Internal placement work can also re-seat a newly replaced footprint at its existing pose. */
+export type PlacementSpec = MoveSpec & { footprintChanged?: boolean };
 
 export interface DisplaceSpec {
   radius?: number;
@@ -122,7 +125,7 @@ function boundsOf(root: SNode): Box {
 export function planMoves(
   text0: string,
   fixedRef: (ref: string) => boolean,
-  movesIn: MoveSpec[],
+  movesIn: PlacementSpec[],
   displaceIn: DisplaceSpec | undefined | null,
   pairs: ReadonlyArray<readonly string[]>,
 ): { text: string; led: MoveLedger } {
@@ -160,7 +163,7 @@ export function planMoves(
   }
   const gapOf = (r: string) => moveGap.get(r) ?? gap;
   const nearMoves = movesIn.filter((m) => m.near !== undefined && m.to === undefined);
-  const moves = movesIn.filter((m) => !nearMoves.includes(m) && !(m.to && fps.has(m.ref) && (!m.side || m.side[0] === side(m.ref)) && samePose([fps.get(m.ref)!.x, fps.get(m.ref)!.y, fps.get(m.ref)!.rot], m.to)));
+  const moves = movesIn.filter((m) => !nearMoves.includes(m));
   for (const m of nearMoves) if (!fps.has(m.ref)) return stop(`FAIL ${m.ref}: not on the board`);
   const nearRefs = new Set(nearMoves.map((m) => m.ref));
   const nearCarry = new Map<string, string[]>();
@@ -495,6 +498,11 @@ export function planMoves(
     }
     (nearRefs.has(o) ? led.near : led.displaced).push({ ref: o, from: [round(f.x, 4), round(f.y, 4), f.rot], to: [x, y, rot], shift_mm: round(Math.hypot(x - f.x, y - f.y), 2), why: whyO });
   }
+  // Explicit destinations are promises, including no-ops. Consequences cannot override them.
+  for (const m of movesIn) if (m.to) {
+    const planned = newPose.get(m.ref);
+    if (!planned || !samePose(m.to, planned)) return stop(`STOP ${m.ref}: requested [${m.to.join(", ")}], planned [${planned?.join(", ") ?? "missing"}]; conflicting destinations`);
+  }
   // Preview every destination before the first copper splice. Reuse these exact blocks below.
   const previews = new Map<string, string>();
   const originalSpans = footprintSpans(text);
@@ -503,10 +511,10 @@ export function planMoves(
       const sp = originalSpans.get(ref);
       if (!sp) throw new Error("part has no editable footprint");
       const body = text.slice(sp.start, sp.end);
-      const next = setPose(body, ...target);
+      const next = setPose(body, ...target, boardFileVersion(text0));
       const actual = verifyMovePoses(`(kicad_pcb ${next})`, new Map([[ref, target]])).get(ref)!;
       newPose.set(ref, actual);
-      if (next === body) newPose.delete(ref);
+      if (samePose(pose(body), actual) && !movesIn.some((m) => m.ref === ref && m.footprintChanged)) newPose.delete(ref);
       else previews.set(ref, next);
     } catch (e) { return stop(`FAIL ${ref}: ${e instanceof Error ? e.message : String(e)}; no copper cut or repair run`); }
   }
@@ -519,6 +527,7 @@ export function planMoves(
     entry.from = pose(text.slice(sp.start, sp.end));
     entry.to = newPose.get(entry.ref)!;
   }
+  for (const ref of groupFx.keys()) if (!newPose.has(ref)) groupFx.delete(ref);
   const seated = [...newPose.keys()].sort();
   const seatedSet = new Set(seated);
   if (!seated.length) return { text: text0, led };
@@ -651,7 +660,6 @@ export function planMoves(
     const sp = spans.get(r)!;
     text = text.slice(0, sp.start) + previews.get(r)! + text.slice(sp.end);
   }
-  verifyMovePoses(text, newPose);
   const pr = pruneDangling(text, cut);
   text = pr.text;
   led.pruned = pr.pruned;

@@ -346,7 +346,7 @@ export function checkAcceptance(board: Board, req: Requirements, drc: DrcInput, 
   const badAnchor: string[] = [];
   for (const an of req.mechanical.anchors) {
     const f = fps.get(an.reference);
-    const rotDiff = f ? ((((f.rot - Number(an.rotation[0])) % 360) + 360) % 360) : 0;
+    const rotDiff = f ? (((((f.rot - Number(an.rotation[0]) + 180) % 360) + 360) % 360) - 180) : 0;
     const ok =
       f &&
       Math.abs(f.x - Number(an.at[0])) < 1e-4 &&

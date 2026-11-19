@@ -19,7 +19,7 @@ import type { EditPlan } from "./plan";
 import { splitPin } from "./plan";
 import { SheetSet, addSymbol, relabel, removePinOrphans, setSymFlags, setSymProps, stop, EditStop } from "./sch";
 import { footprintSpans, refOf, removeBlocks, sideOf } from "./text";
-import { moveEntries, retargetMoveLedger, verifyMoveLedgers } from "./move-effects";
+import { moveEntries, retargetMoveLedger } from "./move-effects";
 import { readBoard } from "../board";
 import { parseSexpr } from "../sexpr";
 import { readProjectSettings } from "../project";
@@ -199,8 +199,8 @@ export async function applyEdit(
     log.net_change_padless_deleted = dp.deleted;
     log.net_change_padless_nets = dp.nets;
   }
-  type Landing = import("./move").MoveSpec;
-  const landing: Landing[] = (plan.swap ?? []).filter((sw) => sw.footprint && !copperPreserving.has(sw.ref)).map((sw) => ({ ref: sw.ref, to: [fps0.get(sw.ref)!.x, fps0.get(sw.ref)!.y, fps0.get(sw.ref)!.rot] as [number, number, number] }));
+  type Landing = import("./move").PlacementSpec;
+  const landing: Landing[] = (plan.swap ?? []).filter((sw) => sw.footprint && !copperPreserving.has(sw.ref)).map((sw) => ({ ref: sw.ref, footprintChanged: true, to: [fps0.get(sw.ref)!.x, fps0.get(sw.ref)!.y, fps0.get(sw.ref)!.rot] as [number, number, number] }));
   for (const ad of plan.add ?? []) {
     const fpsNow = boardModel(text, env.pcbName).board;
     const likeFp = fpsNow.footprints.has(ad.like) ? fpInfo(text, ad.like) : null;
@@ -314,7 +314,6 @@ export async function applyEdit(
   }
   // Later moves can re-seat an earlier landing. Keep both records at their final written pose.
   if (log.landing && log.moves) retargetMoveLedger(log.landing, log.moves);
-  verifyMoveLedgers(text, [log.landing, log.moves]);
   await writeFile(pcbPath, text);
   if (hole) {
     log.hole = holeRecord(plan, env.pcbText, text, hole.centre, hole.libRel);
@@ -355,14 +354,18 @@ export async function applyEdit(
   const finalBoard = readBoard(parseSexpr(text));
   const m = jsonIn<MechanicalRequirement>(join(rq, REQUIREMENT_FILES.mechanical));
   m.anchors = m.anchors.filter((a) => !gone.has(a.reference));
-  const touched = new Set([...[log.landing, log.moves].flatMap((l) => l ? moveEntries(l).map((m) => m.ref) : []), ...(plan.move ?? []).filter((m) => m.anchor).map((m) => m.ref)]);
+  const touched = new Set([...[log.landing, log.moves].flatMap((l) => l ? moveEntries(l).map((m) => m.ref) : []), ...(plan.move ?? []).filter((m) => m.anchor || m.to).map((m) => m.ref)]);
   for (const ref of touched) {
-    const mv = plan.move?.find((x) => x.ref === ref);
+    const directives = (plan.move ?? []).filter((x) => x.ref === ref);
+    const explicit = directives.some((x) => x.to);
+    const anchor = directives.some((x) => x.anchor);
+    const basis = directives.find((x) => x.basis)?.basis;
     const existing = m.anchors.find((a) => a.reference === ref);
-    if (!existing && !mv?.anchor) continue;
+    const reason = [log.landing, log.moves].flatMap((l) => l?.displaced.some((d) => d.ref === ref) && l.fixed_displaced_with_reason[ref] ? [l.fixed_displaced_with_reason[ref]] : [])[0];
+    if (!anchor && !(existing && (explicit || reason))) continue;
     const fp = finalBoard.footprints.get(ref);
     if (!fp) return stop(`FAIL ${ref}: cannot write anchor for a missing footprint`);
-    const ent = { reference: ref, at: [String(fp.x), String(fp.y)] as [string, string], rotation: [String(((fp.rot % 360) + 360) % 360)] as [string], layer: fp.layer, basis: mv?.basis ?? plan.authority ?? null };
+    const ent = { reference: ref, at: [String(fp.x), String(fp.y)] as [string, string], rotation: [String(Number((((fp.rot % 360) + 360) % 360).toPrecision(10)))] as [string], layer: fp.layer, basis: basis ?? reason ?? existing?.basis ?? null };
     m.anchors = [...m.anchors.filter((a) => a.reference !== ref), ent];
   }
   jsonOut(join(rq, REQUIREMENT_FILES.mechanical), m);

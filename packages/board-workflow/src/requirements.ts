@@ -109,7 +109,7 @@ export interface CircuitRequirement {
 
 export interface MechanicalRequirement {
   units: string;
-  anchors: Array<{ reference: string; at: [string, string]; rotation: [string]; layer: string }>;
+  anchors: Array<{ reference: string; at: [string, string]; rotation: [string]; layer: string; basis?: string | null }>;
   basis: string;
 }
 
