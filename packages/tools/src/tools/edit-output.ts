@@ -25,7 +25,7 @@ export async function saveEditResult(
   try {
     const entries = await Promise.all(
       (await readdir(folder))
-        .filter((n) => n.endsWith(".json"))
+        .filter((n) => n.endsWith(".json") && !n.endsWith(".plan.json"))
         .map(async (name) => ({ name, mtime: (await stat(join(folder, name))).mtimeMs })),
     );
     entries.sort((a, b) => b.mtime - a.mtime || b.name.localeCompare(a.name));
@@ -42,6 +42,7 @@ export function editPresentation(
   project: string,
   record: string | null,
   plan?: unknown,
+  options: { adopted?: boolean } = {},
 ) {
   const dir = r.candidate ? local(project, r.candidate.dir) : undefined;
   const workspace = dir ? join(dir, ".lastmile") : undefined;
@@ -61,6 +62,7 @@ export function editPresentation(
   };
   const reply = edit.editContractReply(contract, workspace ?? "EDIT_WORKSPACE", {
     ...(dir ? { candidate: dir } : {}),
+    ...options,
     planId: r.planId,
     opens: r.opens ?? [],
     ...(!r.proof?.pass && (r.proof?.figures.open ?? 0) > 0
@@ -160,6 +162,7 @@ export async function lastmileOutput(
   const reply = edit.editContractReply(keep ?? { pass: true, violations: [], widening: null }, ws, {
     ...(context?.planId ? { candidate, planId: context.planId } : {}),
     includeNextSteps: !!context?.planId,
+    adopted: data.adopted === true,
     record: join(candidate, ".lastmile/drc-run.json"),
     opens: endpoints.find((e) => e.dir === (alternative?.dir ?? dir))?.opens ?? [],
   });
@@ -176,7 +179,14 @@ export async function lastmileOutput(
   let remaining = 8;
   const json = {
     ...data,
-    ...(Array.isArray(data.history) ? {history:data.history.map((h:{figures?:typeof figures})=>{const {keep,keepContext,...measured}=h.figures ?? {};return {...h,figures:measured};})} : {}),
+    ...(Array.isArray(data.history)
+      ? {
+          history: data.history.map((h: { figures?: typeof figures }) => {
+            const { keep, keepContext, ...measured } = h.figures ?? {};
+            return { ...h, figures: measured };
+          }),
+        }
+      : {}),
     stage: action,
     verdict,
     pass:
@@ -246,4 +256,36 @@ function stripContractBlocks(text: string): string {
       return !skip;
     })
     .join("\n");
+}
+
+/** Actionable note text stays in the text block; structured consumers get a compact signal. */
+export function routingNoteSummaries(note: string): Array<{ code: string; message: string }> {
+  const rows = new Map<string, { code: string; message: string }>();
+  for (const line of note.split("\n").filter(Boolean)) {
+    const row = /KRT connect failed/i.test(line)
+      ? { code: "connect_failed", message: "KRT connect failed; use draw or repair router setup." }
+      : /narrow.*cannot.*express/i.test(line)
+        ? {
+            code: "width_budget_not_supported",
+            message: "Router cannot express saved width budgets; proof measures them.",
+          }
+        : /rip victims/i.test(line)
+          ? {
+              code: "rip_scope_limited",
+              message: "Rip victims stay within the selected floor group.",
+            }
+          : /pair stages/i.test(line)
+            ? {
+                code: "pair_floor_limitation",
+                message: "Separate member floors unavailable; proof checks pairs.",
+              }
+            : /saved floors/i.test(line)
+              ? {
+                  code: "width_floors",
+                  message: "Saved routing floors apply; see text for values and repair choices.",
+                }
+              : { code: "routing_note", message: "See the routing outcome in the text block." };
+    rows.set(row.code, row);
+  }
+  return [...rows.values()];
 }

@@ -274,7 +274,7 @@ async function runPreparedLastmile(a: LastmileArgs, ctx: ToolContext, wsPath: st
           // onto the board the bench started from (`new` records its file name in the project folder as state.pcb), never a default
           const r = await adoptCandidate(ctx, { candidate: bench.candidateBoard(), board: bench.state.pcb, reason: a.reason ?? `last mile: ${bench.state.history.slice(1, bench.pointer + 1).map((h) => h.action).join(", ")}`.slice(0, 190) });
           const standing = await adoptedStanding(bench, r.data.canonicalDrc).catch(() => null);
-          return respond([r.text, ...(standing?.lines ?? [])].join("\n"), { ...(r.data as object), ...(standing ? { standing: standing.json } : {}) });
+          return respond([r.text, ...(standing?.lines ?? [])].join("\n"), { ...(r.data as object), adopted:true, ...(standing ? { standing: standing.json } : {}) });
         }
         case "undo":
           return respond(await bench.undo(), { step: bench.pointer });

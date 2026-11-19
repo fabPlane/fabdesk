@@ -218,3 +218,13 @@ test("last-mile compacts contract evidence and retains validation and adoption o
   expect(adopted.json.canonicalDrc).toEqual(data.canonicalDrc);
   expect(adopted.text).not.toContain("PASS edit contract");
 });
+
+test("pending impact plans survive later saves and clean",async()=>{
+ const dir=await mkdtemp(join(tmpdir(),"pending-impact-"));
+ const pending=await saveEditResult(dir,{id:"pending",remove:["C1"]},".plan");
+ expect(pending.file).not.toBeNull();
+ await utimes(join(dir,pending.file!),new Date(0),new Date(0));
+ for(let i=0;i<EDIT_REPLY_LIMIT+1;i++) await saveEditResult(dir,{id:i});
+ expect(JSON.parse(await Bun.file(join(dir,pending.file!)).text()).id).toBe("pending");
+ const plan=await cleanPlan(dir);expect(plan.remove.some(r=>r.path===pending.file)).toBe(false);
+});

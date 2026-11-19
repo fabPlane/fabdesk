@@ -96,7 +96,7 @@ describe("board_edit", () => {
     expect(r.text).toContain("PASS impact");
     expect(r.text).toContain("part  C3 '100n'");
     expect(r.text.match(/Next steps/g)).toHaveLength(1);
-    expect(r.json.next_calls).toEqual([{tool:"board_edit",arguments:{mode:"full",plan:expect.stringContaining(".plan.json")}}]);
+    expect(r.json.next_calls).toEqual([{tool:"board_edit",arguments:{mode:"full",plan:{id:"rm",remove:["C3"]}}}]);
     expect(r.json["stage"]).toBe("impact");
     expect(drcRuns).toEqual([]);
     const stop = await run({ mode: "impact", plan: JSON.stringify({ id: "rm", remove: ["R2"] }) });

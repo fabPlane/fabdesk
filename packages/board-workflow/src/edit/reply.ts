@@ -8,6 +8,7 @@ export interface EditReplyContext {
   opens?: ReturnType<typeof openConnections>;
   repairNets?: string[];
   includeNextSteps?: boolean;
+  adopted?: boolean;
 }
 
 /** Presentation only: never remove evidence or alter the preservation decision. */
@@ -130,7 +131,7 @@ export function editContractReply(
       "Hand route: draw tracks/vias on the same proof call; schema and plan.stack.copper_source guidance are saved.",
     );
   }
-  if (context.candidate)
+  if (context.candidate && !context.adopted)
     steps.add(
       `Adopt after passing: ${call("board_edit", { mode: "proof", candidate, plan, adopt: true })}`,
     );

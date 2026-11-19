@@ -189,8 +189,8 @@ describe("apply, proof and the candidate", () => {
     expect(r.churn?.collateral_nets).toBe(1);
     expect(r.proof?.pass).toBe(false);
     expect(r.verdict).toContain("FAIL edit contract");
-    expect(r.verdict).toContain("also_change");
-    expect(r.verdict).toContain("Restoration failed: worse on A2");
+    expect(r.proof?.contract.suggested_also_change?.nets).toContain("SIG2");
+    expect(r.guard?.why).toContain("worse on A2");
     expect(await readFile(r.candidate!.pcb, "utf8")).toContain("(end 25 10)");
   });
 
@@ -639,7 +639,7 @@ test('proof refuses a repair that puts a requested copper source back to the bas
  const before=BOARD.replace(old,live);await writeFile(join(dir,'board.kicad_pcb'),before);
  await writeFile(join(dir,'alternate.kicad_pcb'),before.replace(live,live.replace('(width 0.2)','(width 0.3)')));
  const r=await runEdit({projectDir:dir,plan:{id:'reverted-source',stack:{copper_source:'alternate.kicad_pcb',remove_vias:[{uuid:'via1',net:'GND',reason:'remove the unused stub'}]},also_change:{nets:['SIG'],reason:'retain bench result'}},mode:'full',runners:runners({repair:async({pcb})=>{await writeFile(pcb,before);return {note:'put baseline back'};}})});
- expect(r.proof?.pass).toBe(false);expect(r.verdict).toContain('copper_source change was reverted');
+ expect(r.proof?.pass).toBe(false);expect(r.proof?.contract.violations.some(v=>v.detail.includes('copper_source change was reverted'))).toBe(true);
 });
 test('explicit apply operations can cancel imported copper before its final promise is recorded',async()=>{
  const dir=await project();
@@ -672,8 +672,10 @@ test('hand-drawn copper_source is proven at its original width and offers fix pl
  await writeFile(join(dir,'edited.kicad_pcb'),before.replace(live,drawn.replaceAll('(width 0.2)','(width 0.1)')));
  const bad=await runEdit({projectDir:dir,plan:{...plan,id:'hand-narrow'},mode:'full',runners:runners()});
  expect(bad.proof?.pass).toBe(false);
- expect(bad.verdict).toContain('allow_narrower');
- expect(bad.verdict).toContain('board_route');
- expect(bad.verdict).toContain('copper_source');
+ expect(bad.verdict).toBe('FAIL edit contract');
+ const guidance=bad.proof!.contract.violations.map(v=>v.detail).join('\n');
+ expect(guidance).toContain('allow_narrower');
+ expect(guidance).toContain('board_route');
+ expect(guidance).toContain('copper_source');
  expect(await readFile(join(dir,'board.kicad_pcb'),'utf8')).toBe(before);
 });

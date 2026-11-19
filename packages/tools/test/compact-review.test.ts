@@ -145,7 +145,7 @@ test("P4 connect failure note visible?", async () => {
     connect: { net: "SIG" },
   });
   expect(r.text).toContain("KRT connect failed");
-  expect(JSON.stringify(r.json)).toContain("KRT connect failed");
+  expect(r.json.routing_notes).toContainEqual(expect.objectContaining({ code: "connect_failed" }));
   const full = JSON.parse(await readFile(join(project.dir, r.json.files.result), "utf8"));
   expect(full.connectNote).toContain("KRT connect failed");
 });
@@ -180,4 +180,26 @@ test("calls agree in both directions for impact, apply and repair proof", async 
     }));
     expect(calls).toEqual(r.json.next_calls);
   }
+});
+
+test("successful adoption offers no repeated adoption call", async () => {
+  const { run } = await setup();
+  const r = await run({ plan: { id: "adopt-once", remove: ["C3"] }, adopt: true });
+  expect(r.json.adopted).toBe(true);
+  expect(r.json.next_calls.some((c: any) => c.arguments.adopt === true)).toBe(false);
+  expect(r.text).not.toContain("Adopt after passing");
+});
+test("routing note summaries keep failure codes without repeating details", async () => {
+  const { project, run } = await setup();
+  const plan = { id: "notes", copper: { remove_items: ["sg-19.5-10-10-10-SIG"] } };
+  const applied = await run({ plan, mode: "apply" });
+  const r = await run({
+    plan,
+    mode: "proof",
+    candidate: join(project.dir, applied.json.candidate.dir),
+    connect: { net: "SIG" },
+  });
+  expect(r.text).toContain("KRT connect failed:");
+  expect(r.json.routing_notes).toContainEqual(expect.objectContaining({ code: "connect_failed" }));
+  expect(JSON.stringify(r.json.routing_notes)).not.toContain("draw {tracks");
 });

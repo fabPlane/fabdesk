@@ -90,9 +90,11 @@ export async function cleanPlan(projectDir: string, opts: { keep?: number } = {}
   // Saved model replies are diagnostics, independent of candidate design evidence.
   const replies = join(home, "replies");
   if (await isDir(replies)) {
+    const replyNames = await readdir(replies);
+    for(const name of replyNames.filter(n=>n.endsWith(".plan.json"))) kept.push({path:rel(join(replies,name)),why:"impact plan referenced by a returned next call"});
     const files = await Promise.all(
-      (await readdir(replies))
-        .filter((n) => n.endsWith(".json"))
+      replyNames
+        .filter((n) => n.endsWith(".json") && !n.endsWith(".plan.json"))
         .map(async (name) => ({ name, mtime: (await lstat(join(replies, name))).mtimeMs })),
     );
     files.sort((a, b) => b.mtime - a.mtime || b.name.localeCompare(a.name));

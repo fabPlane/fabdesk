@@ -32,7 +32,7 @@ import type { KicadCli } from "../services";
 import { describeEditSetup, editSetupNeeded, prepareBoardForEdit } from "./board-check";
 import { ok, requireKicad, runLiveDrc } from "./common";
 import { Draw, Connect, drawCopper, connectCandidate } from "../candidate-copper";
-import { saveEditResult, editPresentation } from "./edit-output";
+import { saveEditResult, editPresentation, routingNoteSummaries } from "./edit-output";
 import { repairEditCandidate } from "./board-lastmile-actions";
 
 /**
@@ -463,12 +463,12 @@ export const board_edit = defineTool({
       const saved = await saveEditResult(project.dir, full);
       let displayPlan: unknown = plan;
       let saveError = saved.error;
-      if (saved.file && result.stage === "impact" && !result.stop && result.verdict.startsWith("PASS")) {
+      if (saved.file && result.stage === "impact" && !result.stop && result.verdict.startsWith("PASS") && JSON.stringify(plan).length > 512) {
         const savedPlan = await saveEditResult(project.dir,plan,".plan");
         displayPlan = savedPlan.file ?? plan;
         saveError ??= savedPlan.error;
       }
-      const presentation = editPresentation(result,project.dir,saved.file,displayPlan);
+      const presentation = editPresentation(result,project.dir,saved.file,displayPlan,{adopted:!!adoptData});
       const summary = presentation.json;
       if (result.candidate) {
         const ledgerFile = await edit.editLedgerFile(result.candidate.dir).catch(()=>null);
@@ -476,7 +476,7 @@ export const board_edit = defineTool({
       }
       const described = describeEdit({...result,verdict:result.stage === "proof" ? presentation.proofText : result.verdict},adopted,!!setup,displayPlan,presentation.nextText).replaceAll(project.dir+"/", "");
       return ok([...setupLines, described, saveError ?? `Complete result: ${saved.file}`].join("\n"), {
-        ...summary, ...(copperNote ? {routing_notes:[...new Set(copperNote.split("\n").filter(Boolean))]} : {}), ...(saveError ? {save_error:saveError} : {}), adopted:!!adoptData, ...(adoptError ? {adoptError:{code:adoptError.code}} : {}),
+        ...summary, ...(copperNote ? {routing_notes:routingNoteSummaries(copperNote)} : {}), ...(saveError ? {save_error:saveError} : {}), adopted:!!adoptData, ...(adoptError ? {adoptError:{code:adoptError.code}} : {}),
         ...(drawn ? {drawn:drawn.slice(0,8),drawn_count:drawn.length} : {}),
       });
     }),

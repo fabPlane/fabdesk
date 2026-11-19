@@ -1,7 +1,7 @@
 import { editLedgerFile, readEditLedger } from "./ledger";
 import { updateCandidateAllowances } from "./allowances";
 import { openConnections, nativeCleanup, boardDigest, type NativeDrc } from "./native-cleanup";
-import { recordEditScope, editReply, checkEditContract, editContractMessage, editWideningMessage, type EditLedger, type EditContractResult } from "./contract";
+import { recordEditScope, editReply, checkEditContract, editWideningMessage, type EditLedger, type EditContractResult } from "./contract";
 /**
  * The ECO pipeline: impact (what it touches; STOP = a decision) -> apply (score the unedited project, change board and
  * schematic, copy and edit the requirements) -> repair hook (the route stage's job; absent, the candidate keeps its
@@ -363,13 +363,8 @@ async function finish(
   const acceptanceVerdict = j.verdict;
   if (!contract.pass) { j.pass = false; j.failing.push("edit contract"); }
   const opens = finalDrc ? openConnections(finalText, finalDrc) : [];
-  j.verdict = `${contract.pass ? acceptanceVerdict : `FAIL edit contract; acceptance: ${acceptanceVerdict}`}\n` + editContractMessage(contract, workspace, {
-    candidate: relative(env.projectDir, dir), planId: ledger.plan.id,
-    record: relative(env.projectDir, join(dir, "proof.json")), opens,
-    ...(!j.pass && (j.figures.open ?? 0) > 0 ? {repairNets: ledger.scope?.nets ?? []} : {}),
-  }) + (guard && !guard.kept ? `\nRestoration failed: ${guard.why ?? "score worsened"}.` : "");
-
-  j.verdict = editReply(j.verdict, relative(env.projectDir, dir), ledger.plan.id);
+  // The library returns a verdict and evidence. Calls and file pointers belong to tool presentation.
+  j.verdict = contract.pass ? acceptanceVerdict : "FAIL edit contract";
   await writeJsonFile(join(dir, "diff.json"), { ...d, churn: ch, ...(guard ? { guard } : {}) });
   const proof = { ...j, contract, opens, ...(guard ? {guard} : {}), ...(exclusions ? {exclusions} : {}), detail_files: { edit: "edit.json", diff: "diff.json" }, board_sha256: boardDigest(finalText), ...(evidence ? {native_evidence:evidence} : {}), id: run.entry.id, record: run.recordPath, comparison: view(run.baseline ?? run.previous), before: beforeRec.summary as Record<string, boolean>, after: run.result.summary as Record<string, boolean> };
   await writeJsonFile(join(dir, "proof.json"), proof);
