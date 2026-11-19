@@ -356,7 +356,7 @@ async function finish(
       : undefined;
   const contract = checkEditContract(source, finalText, ledger, evidence);
   const workspace = relative(env.projectDir, join(dir, ".lastmile"));
-  for (const finding of contract.violations) finding.detail = finding.detail.replaceAll("EDIT_WORKSPACE", workspace);
+  for (const finding of contract.violations) finding.detail = finding.detail.replaceAll("EDIT_WORKSPACE", workspace).replaceAll("EDIT_CANDIDATE", relative(env.projectDir, dir));
   const j = judge(beforeRec, run.result);
   if (!contract.pass) { j.pass = false; j.verdict = editContractMessage(contract, relative(env.projectDir, join(dir, ".lastmile"))) + (guard && !guard.kept ? ` Restoration failed: ${guard.why ?? "score worsened"}.` : ""); j.failing.push("edit contract"); }
   else if (contract.widening || contract.narrowing || contract.pair_changes) j.verdict += `; ${editWideningMessage(contract)}`;
