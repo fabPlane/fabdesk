@@ -12,9 +12,8 @@ import { z } from "zod/v4";
 import { runKicadCli } from "@fabdesk/kicad";
 import {
   baselineMissing,
-  exists,
-  REQUIREMENT_FILES,
-  requirementsDir,
+  requirementsForSetup,
+  setupBoard,
   CHECK_NAMES,
   legacyNetRefs,
   locateProject,
@@ -112,12 +111,10 @@ export interface EditSetup {
 export async function editSetupNeeded(projectDir: string, mode: "impact" | "apply" | "proof" | "full", pcb: string | undefined, adopt: boolean): Promise<boolean> {
   // A proof only reads, unless it adopts: then it is the step that changes the board.
   if (mode === "proof" && !adopt) return false;
-  if (!(await readRequirements(projectDir))) {
-    if (mode === "proof") return false;
-    // Unreadable is not absent: onboarding again would overwrite numbers the owner may have edited.
-    if ((await readOnboardRecord(projectDir)) || (await exists(join(requirementsDir(projectDir), REQUIREMENT_FILES.acceptance))))
-      throw new ToolError('Existing .fabdesk/board/requirements cannot be read as a complete set. Fix those files, or derive them again with board_check {"onboard": "refresh"}.', "precondition");
-    return true;
+  try {
+    if (!(await requirementsForSetup(projectDir))) return mode !== "proof";
+  } catch (e) {
+    throw new ToolError(e instanceof Error ? e.message : String(e), "precondition");
   }
   return mode !== "impact" && (await baselineMissing(projectDir, pcb));
 }
@@ -127,10 +124,7 @@ export async function prepareBoardForEdit(ctx: ToolContext, cli: KicadCli, proje
   let onboarded: OnboardResult | null = null;
   try {
     await rejectLegacyBoard(projectDir, pcb);
-    if (!(await readRequirements(projectDir))) {
-      ctx.progress(0.01, "onboarding the board");
-      onboarded = await onboard(projectDir, { refresh: true, ...(pcb ? { pcb } : {}), name: ctx.requireProject().name });
-    }
+    onboarded = await setupBoard(projectDir, { ...(pcb ? { pcb } : {}), name: ctx.requireProject().name });
     ctx.progress(0.02, "measuring the unedited board");
     return { onboarded, run: await runAcceptance(projectDir, { ...(pcb ? { pcb } : {}), drc: liveAcceptanceDrc(ctx, cli) }) };
   } catch (e) {
@@ -178,9 +172,9 @@ export const board_check = defineTool({
     "The board's definition of done. Derives the board's requirements on first use (fixed parts as anchors, plane layers, power/pair/impedance classes, circuit snapshot; stored in .fabdesk/board/requirements, you own the numbers) and measures nine checks: A1 connectivity, A2 drc, A3 schematic parity (one kicad-cli DRC run, zones refilled), A4 circuit unchanged, A5 anchors in place, A6 stack and via spans, A7 power widths for their current, A8 differential pairs coupled, A9 heights. A board in the pre-10 file format is refused until upgrade: true (a checked copy written over it, the previous board kept). Every result is kept by design hash and compared with the board as onboarded (per check before -> now, new failures named) and with the previous run. A completed measurement is a result, not a tool failure. confirm: true records (who, when, note) that the onboarding proposals were checked against the circuit, which clears the 'not yet confirmed' warning on the Status page and in release_build; it measures nothing, and onboarding again (refresh) needs a new confirmation.",
   inputSchema: {
     onboard: z
-      .enum(["auto", "refresh"])
+      .enum(["auto", "keep", "refresh"])
       .default("auto")
-      .describe("auto: derive the requirements only when missing. refresh: derive them again from the board (overwrites edits to the requirements)."),
+      .describe("auto: derive only when absent, preserving owner files. keep: record the current board with existing owner requirements, deriving only missing companions. refresh: derive them again from the board (overwrites edits to the requirements)."),
     pcb: z.string().optional().describe("Board file, relative to the project; default board.kicad_pcb or the project's only .kicad_pcb."),
     candidate: z
       .string()
@@ -246,14 +240,13 @@ export const board_check = defineTool({
     try {
       if (upgrade) upgraded = await upgradeBoard(ctx, cli, project.dir, pcb);
       else await rejectLegacyBoard(project.dir, pcb);
-      if (mode === "refresh" || !(await readRequirements(project.dir)))
-        onboarded = await onboard(project.dir, {
-          refresh: true,
-          ...(pcb ? { pcb } : {}),
-          ...(currents ? { currents } : {}),
-          ...(fixed ? { fixed } : {}),
-          name: project.name,
-        });
+      onboarded = await setupBoard(project.dir, {
+        mode,
+        ...(pcb ? { pcb } : {}),
+        ...(currents ? { currents } : {}),
+        ...(fixed ? { fixed } : {}),
+        name: project.name,
+      });
       ctx.progress(0.2, "running DRC with refilled zones");
       const run = await runAcceptance(project.dir, {
         ...(pcb ? { pcb } : {}),

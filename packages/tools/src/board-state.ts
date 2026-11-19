@@ -9,40 +9,9 @@ import { isAbsolute, join, relative, sep } from "node:path";
 import { countedSummary, locateProject, matchesSavedBoard, reviewBasis, savedBoard, type ReviewBasis } from "@fabdesk/board-workflow";
 import { acceptSummary, type AcceptRecord } from "@fabdesk/protocol";
 
-export type AcceptanceState = {
-  /** none: never measured; stale: measured on an earlier board; current: measured on the saved board. */
-  state: "none" | "stale" | "current";
-  /** Checks that fail in the newest result (empty when all pass). Meaningful unless state is "none". */
-  failing: string[];
-  /** All of A1-A9 pass on the current board. */
-  pass: boolean;
-  /** Checks that already failed in the project's first result (the board as onboarded). */
-  baselineFailing: string[];
-  /** Failing now but not in the first result: what the work broke. */
-  regressions: string[];
-  at?: string;
-  /** Present (false) when the result used skipped schematic parity: its A3 is not counted as passed. */
-  parityChecked?: false;
-};
-
+export { readAcceptanceState, type AcceptanceState } from "@fabdesk/board-workflow";
+import { readAcceptanceState, type AcceptanceState } from "@fabdesk/board-workflow";
 type Entry = { at?: string; sha256?: string | null; designHash?: string; pcb?: string; parityChecked?: boolean; summary?: Record<string, boolean> };
-
-/**
- * The newest A1-A9 result of the board as saved now: the board file (`pcb`, default the project's board) with the same
- * content, and the same full design hash (board, schematics, project and rule files, requirements) when the result
- * recorded one. A run that skipped schematic parity never passes A3.
- */
-export async function readAcceptanceState(projectDir: string, pcb?: string): Promise<AcceptanceState> {
-  const index = JSON.parse((await readFile(join(projectDir, ".fabdesk", "board", "accept", "index.json"), "utf8").catch(() => "")) || "[]") as Entry[];
-  if (!Array.isArray(index) || index.length === 0) return { state: "none", failing: [], pass: false, baselineFailing: [], regressions: [] };
-  const now = await savedBoard(projectDir, pcb);
-  const hit = [...index].reverse().find((e) => matchesSavedBoard(e, now));
-  const entry = hit ?? index[index.length - 1]!;
-  const failing = Object.entries(countedSummary(entry)).filter(([, ok]) => !ok).map(([k]) => k);
-  const baselineFailing = Object.entries(index[0]!.summary ?? {}).filter(([, ok]) => !ok).map(([k]) => k);
-  const regressions = failing.filter((k) => !baselineFailing.includes(k));
-  return { state: hit ? "current" : "stale", failing, pass: !!hit && failing.length === 0, baselineFailing, regressions, ...(entry.at ? { at: entry.at } : {}), ...(entry.parityChecked === false ? { parityChecked: false as const } : {}) };
-}
 
 /** The saved board already has placed parts (it is an existing board, not a blank): looks only at its first 4 MB. */
 export async function projectHasPlacedBoard(projectDir: string): Promise<boolean> {
@@ -80,7 +49,7 @@ export async function writeDoneMode(projectDir: string, mode: DoneMode): Promise
 export function acceptanceSatisfied(a: AcceptanceState, mode: DoneMode): boolean {
   if (a.state !== "current") return false;
   if (a.pass) return true;
-  return mode === "no-regression" && a.regressions.length === 0;
+  return mode === "no-regression" && a.baseline === "known" && a.regressions.length === 0;
 }
 
 /**
@@ -202,6 +171,7 @@ export async function releaseAdvisories(projectDir: string): Promise<string[]> {
   if (acc.state === "none") lines.push("A1-A9 not measured on this board: board_check");
   else if (acc.state === "stale") lines.push("A1-A9 measured on an earlier board: board_check");
   else if (acc.pass) lines.push("A1-A9 pass");
+  else if (acc.baseline === "unknown") lines.push('A1-A9 regressions unknown: no record of the board as onboarded; board_check {"onboard": "keep"} records the current board with owner requirements, or board_check {"onboard": "refresh"} re-derives them');
   else if (mode === "no-regression" && acc.regressions.length === 0) lines.push(`A1-A9: no new failure; ${acc.failing.join(", ")} failed before the work`);
   else lines.push(`A1-A9 failing ${acc.failing.join(", ")}${acc.regressions.length ? ` (new: ${acc.regressions.join(", ")})` : ""}`);
   lines.push(gate.state === "pass" ? "Review gate passes" : gate.state === "none" ? "Review not run: board_review run" : gate.state === "stale" ? "Review is stale (the design changed since): board_review run" : gate.state === "errors" ? "Review has check errors" : `Review: ${gate.open ?? "?"} findings open (${gate.mustFix ?? 0} must-fix)`);

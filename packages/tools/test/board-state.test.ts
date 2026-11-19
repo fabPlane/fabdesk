@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { createHash } from "node:crypto";
-import { mkdir, mkdtemp, rename, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rename, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { designHash, onboard } from "@fabdesk/board-workflow";
@@ -17,6 +17,14 @@ async function project(board: string, index?: unknown) {
   }
   return dir;
 }
+async function withBaseline(dir: string) {
+  const file = join(dir, ".fabdesk/board/accept/index.json");
+  const index = JSON.parse(await readFile(file, "utf8"));
+  index[0].boardHash = "onboarded-design";
+  await writeFile(file, JSON.stringify(index));
+  await writeFile(join(dir, ".fabdesk/board/onboard.json"), JSON.stringify({ boardHash: "onboarded-design", pcb: "board.kicad_pcb" }));
+  return dir;
+}
 const BOARD = `(kicad_pcb (version 20241229) (generator "pcbnew")
   (layers (0 "F.Cu" signal) (2 "B.Cu" signal))
   (footprint "R_0402" (layer "F.Cu") (at 10 10 90)
@@ -28,7 +36,7 @@ const sha = (s: string) => createHash("sha256").update(s).digest("hex");
 
 describe("readAcceptanceState", () => {
   test("none before any measurement", async () => {
-    expect(await readAcceptanceState(await project("(kicad_pcb)"))).toEqual({ state: "none", failing: [], pass: false, baselineFailing: [], regressions: [] });
+    expect(await readAcceptanceState(await project("(kicad_pcb)"))).toEqual({ state: "none", baseline: "unknown", failing: [], pass: false, baselineFailing: [], regressions: [] });
   });
   test("current and passing when the newest result is on the saved board", async () => {
     const dir = await project("(kicad_pcb a)", [{ at: "t", sha256: sha("(kicad_pcb a)"), summary: { A1: true, A2: true } }]);
@@ -84,7 +92,7 @@ describe("no-regression judging", () => {
     { at: "t1", sha256: sha(board), summary: { A1: true, A2: false, A3: false, A8: true } },
   ];
   test("pre-existing failures are the baseline; nothing new is a pass in no-regression, never in strict", async () => {
-    const a = await readAcceptanceState(await project("now", entries("now")));
+    const a = await readAcceptanceState(await withBaseline(await project("now", entries("now"))));
     expect(a).toMatchObject({ state: "current", pass: false, baselineFailing: ["A2", "A3", "A8"], failing: ["A2", "A3"], regressions: [] });
     expect(acceptanceSatisfied(a, "no-regression")).toBe(true);
     expect(acceptanceSatisfied(a, "strict")).toBe(false);
@@ -257,7 +265,9 @@ describe("releaseAdvisories", () => {
     const dir = await project("b", [{ at: "t", sha256: sha("b"), summary: { A1: true, A8: false } }]);
     await recordReviewGate(dir, { current: true, open: 3, mustFix: 1 });
     const lines = await releaseAdvisories(dir);
-    expect(lines).toEqual(["A1-A9 failing A8", "Review: 3 findings open (1 must-fix)"]);
+    expect(lines[0]).toContain("regressions unknown");
+    expect(lines[1]).toBe("Review: 3 findings open (1 must-fix)");
+    await withBaseline(dir);
     await writeDoneMode(dir, "no-regression");
     expect((await releaseAdvisories(dir))[0]).toBe("A1-A9: no new failure; A8 failed before the work");
   });
@@ -273,6 +283,7 @@ describe("recordAcceptance", () => {
     const dir = await project("b");
     await recordAcceptance(dir, { at: "t0", sha256: sha("first"), results: [{ code: "A1", status: "pass", figures: {}, evidence: [] }, { code: "A8", status: "fail", figures: { n: 2 }, evidence: ["x"] }] });
     await recordAcceptance(dir, { at: "t1", sha256: sha("b"), results: [{ code: "A1", status: "pass", figures: {}, evidence: [] }, { code: "A8", status: "pass", figures: {}, evidence: [] }] });
+    await withBaseline(dir);
     expect(await readAcceptanceState(dir)).toMatchObject({ state: "current", pass: true, baselineFailing: ["A8"], regressions: [] });
   });
 });
