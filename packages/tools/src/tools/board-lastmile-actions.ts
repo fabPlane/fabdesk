@@ -11,25 +11,22 @@
  */
 import { copyFile, mkdir, readFile, writeFile } from "node:fs/promises";
 import { basename, dirname, isAbsolute, join, relative, resolve } from "node:path";
-import { edit, lastmile as L, layout, locateProject, onboard, parseBoard, profile, readRequirements, type Requirements } from "@fabdesk/board-workflow";
+import { edit, lastmile as L, layout, locateProject, parseBoard, profile, readRequirements, type Requirements } from "@fabdesk/board-workflow";
 import { adoptCandidate, designFileHashes, type CanonicalAdoptionDrc } from "../board-adopt";
 import { jailPath, PROJECT_FILES } from "../fs";
 import { runTraceMaker } from "../routers";
 import { ToolError, type ToolContext, type ToolOutput } from "../registry";
 import { ok, requireKicad, runLiveDrc } from "./common";
 import { layoutHost } from "./board-host";
+import { editSetupNeeded, prepareBoardForEdit, describeEditSetup } from "./board-check";
 
 export const LASTMILE_ACTIONS = ["new", "try", "loop", "sweep", "why", "crossings", "fit", "pairs", "validate", "revalidate", "accept", "undo", "view", "info", "prune"] as const;
 
 export const LASTMILE_DEFAULT_WORKSPACE = ".fabdesk/board/lastmile/main";
 
-async function requirementsFor(ctx: ToolContext, pcb?: string): Promise<Requirements> {
+async function requirementsFor(ctx: ToolContext): Promise<Requirements> {
   const project = ctx.requireProject();
-  let req = await readRequirements(project.dir);
-  if (!req) {
-    await onboard(project.dir, { refresh: true, ...(pcb ? { pcb } : {}), name: project.name });
-    req = await readRequirements(project.dir);
-  }
+  const req = await readRequirements(project.dir);
   if (!req) throw new ToolError("no board requirements (board_check onboards the board first)", "precondition");
   return req;
 }
@@ -78,8 +75,18 @@ export async function openBench(ctx: ToolContext, ws: string, req: Requirements)
 }
 
 export async function runLastmile(a: LastmileArgs, ctx: ToolContext, wsPath: string): Promise<ToolOutput> {
+  const project = ctx.requireProject();
+  // Keep the imported board's evidence before any workspace can change and adopt it.
+  const setup = await editSetupNeeded(project.dir, "apply", a.pcb, false)
+    ? await prepareBoardForEdit(ctx, await requireKicad(ctx), project.dir, a.pcb)
+    : null;
+  const result = await runPreparedLastmile(a, ctx, wsPath);
+  return setup ? { ...result, text: [...describeEditSetup(setup), result.text].join("\n") } : result;
+}
+
+async function runPreparedLastmile(a: LastmileArgs, ctx: ToolContext, wsPath: string): Promise<ToolOutput> {
     const project = ctx.requireProject();
-    const req = await requirementsFor(ctx, a.pcb);
+    const req = await requirementsFor(ctx);
     const lines: string[] = [];
     const log = (l: string) => {
       lines.push(l);
