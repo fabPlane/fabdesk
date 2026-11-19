@@ -273,26 +273,29 @@ describe("Finish it with the board workflow's A1-A9", () => {
   });
   test("with the board workflow, clean DRC/ERC is not verified until A1-A9 pass on the saved board", () => {
     for (const state of ["none", "stale"] as const)
-      expect(milestoneDone("verify", { ...clean, acceptance: { state, failing: [], pass: false, baselineFailing: [], regressions: [] } })).toBe(false);
-    expect(milestoneDone("verify", { ...clean, acceptance: { state: "current", failing: ["A8"], pass: false, baselineFailing: [], regressions: ["A8"] } })).toBe(false);
-    expect(milestoneDone("verify", { ...clean, acceptance: { state: "current", failing: [], pass: true, baselineFailing: [], regressions: [] } })).toBe(true);
+      expect(milestoneDone("verify", { ...clean, acceptance: { state, failing: [], pass: false, baseline: "known" as const, baselineFailing: [], regressions: [] } })).toBe(false);
+    expect(milestoneDone("verify", { ...clean, acceptance: { state: "current", failing: ["A8"], pass: false, baseline: "known" as const, baselineFailing: [], regressions: ["A8"] } })).toBe(false);
+    expect(milestoneDone("verify", { ...clean, acceptance: { state: "current", failing: [], pass: true, baseline: "known" as const, baselineFailing: [], regressions: [] } })).toBe(true);
   });
   test("a measured connectivity failure outranks an earlier route report", () => {
-    expect(milestoneDone("route", { ...clean, acceptance: { state: "current", failing: ["A1_connectivity"], pass: false, baselineFailing: [], regressions: ["A1_connectivity"] } })).toBe(false);
-    expect(milestoneDone("route", { ...clean, acceptance: { state: "stale", failing: ["A1_connectivity"], pass: false, baselineFailing: [], regressions: ["A1_connectivity"] } })).toBe(true);
+    expect(milestoneDone("route", { ...clean, acceptance: { state: "current", failing: ["A1_connectivity"], pass: false, baseline: "known" as const, baselineFailing: [], regressions: ["A1_connectivity"] } })).toBe(false);
+    expect(milestoneDone("route", { ...clean, acceptance: { state: "stale", failing: ["A1_connectivity"], pass: false, baseline: "known" as const, baselineFailing: [], regressions: ["A1_connectivity"] } })).toBe(true);
   });
   test("verify note names what is failing; the board workflow tools count toward their milestones", () => {
-    expect(snapshotNote("verify", { ...clean, acceptance: { state: "current", failing: ["A3", "A8"], pass: false, baselineFailing: [], regressions: ["A3", "A8"] } })).toContain("A1-A9 failing A3, A8");
+    expect(snapshotNote("verify", { ...clean, acceptance: { state: "current", failing: ["A3", "A8"], pass: false, baseline: "known" as const, baselineFailing: [], regressions: ["A3", "A8"] } })).toContain("A1-A9 failing A3, A8");
     expect(milestoneForTool("mcp__fabdesk__board_route")).toBe("route");
     expect(milestoneForTool("board_check")).toBe("verify");
   });
   test("inspectProject reads the recorded acceptance only when asked", async () => {
     const dir = await tempDir();
     expect((await inspectProject(dir)).acceptance).toBeUndefined();
-    expect((await inspectProject(dir, { boardChecks: true })).acceptance).toEqual({ state: "none", failing: [], pass: false, baselineFailing: [], regressions: [] });
+    expect((await inspectProject(dir, { boardChecks: true })).acceptance).toEqual({ state: "none", failing: [], pass: false, baseline: "unknown" as const, baselineFailing: [], regressions: [] });
   });
   test("a board that came in failing checks is done on no new failure, and the note says so", () => {
-    const acc = { state: "current" as const, failing: ["A2", "A3"], pass: false, baselineFailing: ["A2", "A3", "A8"], regressions: [] };
+    const acc = { state: "current" as const, failing: ["A2", "A3"], pass: false, baseline: "known" as const, baselineFailing: ["A2", "A3", "A8"], regressions: [] };
+    const unknown = { ...acc, baseline: "unknown" as const, regressions: ["A2", "A3"] };
+    expect(milestoneDone("verify", { ...clean, doneMode: "no-regression", acceptance: unknown })).toBe(false);
+    expect(snapshotNote("verify", { ...clean, doneMode: "no-regression", acceptance: unknown })).toContain("regressions unknown");
     expect(milestoneDone("verify", { ...clean, acceptance: acc })).toBe(false);
     expect(milestoneDone("verify", { ...clean, acceptance: acc, doneMode: "no-regression" })).toBe(true);
     expect(snapshotNote("verify", { ...clean, acceptance: acc, doneMode: "no-regression" })).toContain("no new failure");
@@ -388,7 +391,7 @@ describe("Finish it on a board that came in failing checks (no new failure)", ()
     hasNetlist: true, netlistComponents: 3, hasBoard: true, hasSchematic: true,
     routed: false, routeOpen: 9, drcErrors: 3, drcUnconnected: 9, ercErrors: 4, spiceOk: null,
   };
-  const acc = (failing: string[], regressions: string[]) => ({ state: "current" as const, failing, pass: false, baselineFailing: ["A1_connectivity", "A2_drc"], regressions });
+  const acc = (failing: string[], regressions: string[]) => ({ state: "current" as const, failing, pass: false, baseline: "known" as const, baselineFailing: ["A1_connectivity", "A2_drc"], regressions });
   test("pre-existing opens and DRC/ERC findings do not keep route or verify pending", () => {
     const snap = { ...clean, doneMode: "no-regression" as const, acceptance: acc(["A1_connectivity", "A2_drc"], []) };
     expect(milestoneDone("route", snap)).toBe(true);
@@ -435,7 +438,7 @@ describe("which board Finish it judges by no new failure", () => {
     const snap = {
       hasNetlist: true, netlistComponents: 2, hasBoard: true, hasSchematic: true, routed: false, routeOpen: null,
       drcErrors: null, drcUnconnected: null, ercErrors: null, spiceOk: null, doneMode: "strict" as const,
-      acceptance: { state: "current" as const, failing: ["A1_connectivity", "A2_drc"], pass: false, baselineFailing: ["A1_connectivity", "A2_drc"], regressions: [] },
+      acceptance: { state: "current" as const, failing: ["A1_connectivity", "A2_drc"], pass: false, baseline: "known" as const, baselineFailing: ["A1_connectivity", "A2_drc"], regressions: [] },
     };
     expect(milestoneDone("route", snap)).toBe(false);
     expect(milestoneDone("verify", snap)).toBe(false);

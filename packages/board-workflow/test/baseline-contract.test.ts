@@ -39,7 +39,7 @@ test("a first measurement after a writer changed the board never becomes the onb
     const second = await runAcceptance(dir, { drc });
     expect(second.baseline).toBeNull();
     expect(second.previous).not.toBeNull();
-    expect((await readAcceptanceState(dir)).regressions).toEqual([]);
+    expect(await readAcceptanceState(dir)).toMatchObject({ baseline: "unknown", regressions: ["A1"] });
   } finally { await rm(dir, { recursive: true, force: true }); }
 });
 
