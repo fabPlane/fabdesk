@@ -151,6 +151,7 @@ export async function applyEdit(
   log.pruned_items = pr.pruned;
   const pairs0 = pairsOf(env.req);
   const isFixed = (r: string) => env.fixed.has(r);
+  const anchorRefs = new Set(env.req.mechanical.anchors.map(a => a.reference));
   // copper first, on the old geometry: pads whose net changes and every pad of a swapped footprint
   const fps0 = boardModel(text, env.pcbName).board.footprints;
   const targets: Array<[string, string]> = (plan.net ?? []).map((nc) => splitPin(nc.pin));
@@ -237,7 +238,7 @@ export async function applyEdit(
     log.adds.push({ ref: ad.ref, footprint_file: af.src, schematic: schName, near: tgt });
   }
   if (landing.length) {
-    const r = planMoves(text, isFixed, landing, plan.displace ?? { radius: 6 }, pairs0);
+    const r = planMoves(text, isFixed, landing, plan.displace ?? { radius: 6 }, pairs0, anchorRefs);
     text = r.text;
     log.landing = r.led;
   }
@@ -266,7 +267,7 @@ export async function applyEdit(
         for (const to of tries) {
           let pm: ReturnType<typeof planMoves>;
           try {
-            pm = planMoves(text, isFixed, [{ ref: ad.ref, to }], null, pairs0);
+            pm = planMoves(text, isFixed, [{ ref: ad.ref, to }], null, pairs0, anchorRefs);
           } catch (e) {
             if (!(e instanceof EditStop)) throw e;
             if (!best) for (const m of e.message.matchAll(/(?:^|[:;,] )([A-Z]{1,4}\d+[A-Z]?) \(/g)) if (m[1] !== ad.ref) nearerBlocked.add(m[1]!);
@@ -290,7 +291,7 @@ export async function applyEdit(
     }
   }
   if (plan.move?.length) {
-    const r = planMoves(text, isFixed, plan.move, plan.displace, pairs0);
+    const r = planMoves(text, isFixed, plan.move, plan.displace, pairs0, anchorRefs);
     text = r.text;
     log.moves = r.led;
   }
