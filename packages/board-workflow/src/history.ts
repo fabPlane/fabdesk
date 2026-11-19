@@ -2,7 +2,7 @@
  * Acceptance records: every A1-A9 result is kept under `.fabdesk/board/accept/`, keyed by the
  * design hash, and compared with the board as onboarded (the baseline) and with the previous result.
  */
-import { join, relative, sep } from "node:path";
+import { basename, join, relative, sep } from "node:path";
 import { createHash } from "node:crypto";
 import { mkdir, readFile } from "node:fs/promises";
 import { checkAcceptance, CHECK_KEYS, CHECK_NAMES, figures, toAcceptResults, type AcceptCode, type AcceptResult, type AcceptanceResult, type CheckCode, type CheckKey, type DrcInput } from "./accept";
@@ -91,27 +91,24 @@ export function compare(
   };
 }
 
-/** The result for the board as onboarded: the first run on the onboarded board hash, else the first run. */
-export function pickBaseline(index: readonly AcceptIndexEntry[], onboarded: Pick<OnboardRecord, "boardHash"> | null): AcceptIndexEntry | null {
-  if (onboarded) {
-    const hit = index.find((e) => e.boardHash === onboarded.boardHash);
-    if (hit) return hit;
-  }
-  return index[0] ?? null;
+/** Only a measurement of the onboarded design and board can serve as its baseline. */
+export function pickBaseline(index: readonly AcceptIndexEntry[], onboarded: Pick<OnboardRecord, "boardHash" | "pcb"> | null, pcb?: string | null): AcceptIndexEntry | null {
+  if (onboarded?.pcb && pcb && onboarded.pcb !== pcb) return null;
+  return onboarded ? index.find((e) => e.boardHash === onboarded.boardHash && (!onboarded.pcb || !e.pcb || e.pcb === onboarded.pcb)) ?? null : null;
 }
 
-/** The onboarded board has no kept result, so the first result after a change would become its baseline. */
+/** Measure an unmeasured board before editing; this never substitutes for a lost onboarding baseline. */
 export async function baselineMissing(projectDir: string, pcb?: string): Promise<boolean> {
   const onboarded = await readOnboardRecord(projectDir);
-  if (!onboarded) return false;
+  if (!onboarded) return true;
   const files = await locateProject(projectDir, pcb);
-  // A project may have moved since onboarding, so outside its current folder the recorded path is matched by its tail.
-  const source = onboarded.source.replaceAll("\\", "/");
-  const here = projectDir.replaceAll("\\", "/").replace(/\/$/, "");
   const board = relative(projectDir, files.pcb).split(sep).join("/");
-  if (source.startsWith(`${here}/`) ? source !== `${here}/${board}` : !source.endsWith(`/${board}`)) return false;
-  return (await readIndex(projectDir)).length === 0;
+  const was = onboarded.pcb ?? basename(onboarded.source.replaceAll("\\", "/"));
+  if (board !== was) return false;
+  return !(await readIndex(projectDir)).some((e) => !e.pcb || e.pcb === board);
 }
+
+export const MISSING_BASELINE = 'There is no record of the board as onboarded; restore that design and run board_check, or choose the current board as a new baseline with board_check {"onboard": "refresh"} (re-derives requirements).';
 
 export type DrcProvider = (opts: { board: string; parity: boolean; outFile: string }) => Promise<DrcInput>;
 
@@ -120,6 +117,8 @@ export interface AcceptRun {
   result: AcceptanceResult;
   /** Against the board as onboarded; null when this run is that baseline. */
   baseline: Comparison | null;
+  /** Missing historical evidence, with an explicit recovery choice. */
+  baselineUnavailable?: string;
   /** Against the run before this one; null for the first run. */
   previous: Comparison | null;
   /** True when the design files changed while the check ran (the result is for an older state). */
@@ -178,13 +177,14 @@ export async function runAcceptance(
   const index = await readIndex(projectDir);
   const now = { summary: sums, figures: figs, result };
   const onboarded = await readOnboardRecord(projectDir);
-  const baseEntry = pickBaseline(index, onboarded);
+  const baseEntry = pickBaseline(index, onboarded, entry.pcb);
+  const isBaseline = !!pickBaseline([entry], onboarded);
   const prevEntry = index[index.length - 1] ?? null;
   const baseline = baseEntry ? compare("baseline", { entry: baseEntry, result: await loadResult(projectDir, baseEntry) }, now) : null;
   const previous =
     prevEntry && prevEntry !== baseEntry ? compare("previous", { entry: prevEntry, result: await loadResult(projectDir, prevEntry) }, now) : null;
   await writeJsonFile(join(dir, "index.json"), [...index, entry]);
-  return { entry, result, baseline, previous, changedDuringRun: before.design !== after.design, recordPath };
+  return { entry, result, baseline, ...(!baseEntry && !isBaseline ? { baselineUnavailable: MISSING_BASELINE } : {}), previous, changedDuringRun: before.design !== after.design, recordPath };
 }
 
 export interface AcceptanceState {
@@ -244,17 +244,17 @@ export async function readAcceptanceState(projectDir: string, pcb?: string): Pro
   const now = await savedBoard(projectDir, pcb);
   const hit = [...index].reverse().find((e) => matchesSavedBoard(e, now));
   const entry = hit ?? last;
-  const base = pickBaseline(index, await readOnboardRecord(projectDir)) ?? index[0]!;
+  const base = pickBaseline(index, await readOnboardRecord(projectDir), now.pcb);
   const codes = CHECK_KEYS.map((k) => k.slice(0, 2) as AcceptCode);
   const sum = countedSummary(entry);
   const failing = codes.filter((k) => !sum[k]);
-  const baselineFailing = codes.filter((k) => !base.summary[k]);
+  const baselineFailing = base ? codes.filter((k) => !base.summary[k]) : [];
   return {
     state: hit ? "current" : "stale",
     failing,
     pass: !!hit && failing.length === 0,
     baselineFailing,
-    regressions: failing.filter((k) => !baselineFailing.includes(k)),
+    regressions: base ? failing.filter((k) => !baselineFailing.includes(k)) : [],
     at: entry.at,
   };
 }

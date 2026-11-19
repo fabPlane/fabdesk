@@ -4,7 +4,7 @@
  * heights, and the circuit snapshot. Everything is a first proposal with its basis recorded; the
  * agent reviews `review` and owns the numbers afterwards (currents, widths, plane layers).
  */
-import { basename, join } from "node:path";
+import { basename, join, relative, sep } from "node:path";
 import { readFile } from "node:fs/promises";
 import { legacyNetRefs, parseBoard, type Board, type Footprint, type Pad } from "./board";
 import {
@@ -151,6 +151,8 @@ export interface OnboardOptions {
 
 export interface OnboardRecord {
   source: string;
+  /** The onboarded board, project-relative with "/"; absent in old records. */
+  pcb?: string;
   at: string;
   decided: string[];
   review: string[];
@@ -457,11 +459,12 @@ export async function onboard(
     pcbName,
   });
   if (!files.pro) derived.review.push("no .kicad_pro: net classes and board rules are defaults");
-  for (const k of ["acceptance", "circuit", "mechanical", "heights"] as const)
+  for (const k of ["circuit", "mechanical", "heights"] as const)
     await writeJsonFile(join(dir, REQUIREMENT_FILES[k]), derived.requirements[k]);
-  const hash = await designHash(projectDir);
+  const hash = await designHash(projectDir, { [REQUIREMENT_FILES.acceptance]: JSON.stringify(derived.requirements.acceptance, null, 1) + "\n" });
   const record: OnboardRecord = {
     source: files.pcb,
+    pcb: relative(projectDir, files.pcb).split(sep).join("/"),
     at: (opts.now?.() ?? new Date()).toISOString(),
     decided: derived.decided,
     review: derived.review,
@@ -472,5 +475,7 @@ export async function onboard(
     confirmed: false,
   };
   await writeJsonFile(join(boardHome(projectDir), "onboard.json"), record);
+  // Publish acceptance last: an interrupted setup cannot look like a complete owner requirement set.
+  await writeJsonFile(join(dir, REQUIREMENT_FILES.acceptance), derived.requirements.acceptance);
   return { ...derived, record, hash, dir };
 }

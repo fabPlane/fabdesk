@@ -100,6 +100,28 @@ describe("board_edit on a board that has not been onboarded", () => {
     expect(await readFile(join(project.dir, "board.kicad_sch"), "utf8")).toBe(SHEET);
   });
 
+  test("owner acceptance without a record is kept when the requirement set is incomplete", async () => {
+    const { project, run, drcRuns } = await setup();
+    const dir = join(project.dir, ".fabdesk/board/requirements");
+    await mkdir(dir, { recursive: true });
+    const owner = '{"owner": "keep my numbers"}';
+    await writeFile(join(dir, "acceptance.json"), owner);
+    await expect(run({ mode: "impact", plan: { id: "rm", remove: ["C3"] } })).rejects.toThrow('board_check {"onboard": "refresh"}');
+    expect(await readFile(join(dir, "acceptance.json"), "utf8")).toBe(owner);
+    expect(drcRuns).toHaveLength(0);
+  });
+
+  test("complete owner requirements without a record are measured before adoption", async () => {
+    const { project, run, drcRuns, history } = await setup();
+    await run({ mode: "impact", plan: { id: "rm", remove: ["C3"] } });
+    await rm(join(project.dir, ".fabdesk/board/onboard.json"));
+    await rm(join(project.dir, ".fabdesk/board/accept"), { recursive: true });
+    drcRuns.length = 0;
+    await run({ plan: { id: "rm", remove: ["C3"] }, adopt: true });
+    expect(drcRuns[0]).toBe(join(project.dir, "board.kicad_pcb"));
+    expect((await history())[0]!.sha256).toBe(sha(BOARD));
+  });
+
   test("the second edit does not onboard or measure again", async () => {
     const { run, drcRuns, history } = await setup();
     await run({ mode: "impact", plan: { id: "rm", remove: ["C3"] } });
