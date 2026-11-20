@@ -1,3 +1,4 @@
+
 import { readOperationInputs, nativeFixed } from "@fabdesk/board-workflow";
 /**
  * board_route: the layout stage as one durable tool. `check` (preflight) -> `place` (KiCadRoutingTools seeds, each gated
@@ -43,7 +44,7 @@ import { layoutHost } from "./board-host";
 import { adoptCandidate } from "../board-adopt";
 
 function describe(o: StageOutcome, st: FlowState, stage: string): string {
-  return [o.verdict, ...o.lines, "", `next: ${nextStep(st).text}`, `record: ${join(st.ws, stage, "result.json")}`].join("\n");
+  return [o.verdict, ...(st.inputNotices ?? []), ...o.lines, "", `next: ${nextStep(st).text}`, `record: ${join(st.ws, stage, "result.json")}`].join("\n");
 }
 
 const LAYOUT_ACTIONS = ["check", "place", "rank", "route", "auto", "status", "courtyards", "clean", "placement", "blocks", "floorplan", "block_eval"] as const;
@@ -90,13 +91,13 @@ const ROUTE_INPUT = {
   template: z.string().max(300).optional().describe("Last-mile loop: action template with {pair}, e.g. 'tighten:{pair}'."),
   pairs: z.string().max(200).optional().describe("Last-mile pairs / loop: only pairs whose P or N net matches this regex."),
   why: z.boolean().default(true).describe("Last-mile pairs: split each uncoupled mm by cause."),
-  nets: z.array(z.string()).max(60).optional().describe("Last-mile why: nets to inspect (default every open net); view: nets to highlight."),
+  nets: z.array(z.string()).max(60).optional().describe("Power operations: selected nets replace the default set. Why: nets to inspect; view: nets to highlight."),
   refs: z.string().max(400).optional().describe("Last-mile crossings: only these references; sweep: the parts to sweep (comma separated)."),
   items: z.array(z.string()).max(30).optional().describe("Last-mile info: part references or net regexes."),
   box: z.array(z.number()).length(4).optional()  /* not a tuple: Codex drops tools with array-form `items` (board-edit.ts `nums`) */.describe("Last-mile view / fit, block_eval picture: window X0 Y0 X1 Y1 in mm (view: the whole board when omitted)."),
   side: z.enum(["F", "B", "both"]).default("both").describe("Last-mile view: board side."),
   drc: z.boolean().default(true).describe("Last-mile view: DRC markers from the shown board's DRC run (each unconnected item a magenta line through its ends with the net's name, each violation an orange cross)."),
-  layers: z.array(z.string().max(20)).max(10).optional().describe("Last-mile view: copper layers whose tracks are drawn, e.g. ['F.Cu', 'In2.Cu'] (default all signal layers; plane layers are never drawn)."),
+  layers: z.array(z.string().max(20)).max(10).optional().describe("Routing: selected copper layers replace enabled-layer defaults. View: layers to draw."),
   candidate: z.string().optional().describe("Last-mile accept: an earlier try's folder to accept after the gate re-runs on it (no re-route); view: show that try folder's board instead of the current step."),
   adopt: z.boolean().default(true).describe("Last-mile accept: also write the current board into the project."),
   replaceNewer: z.boolean().default(false).describe("Last-mile accept with adopt, courtyards: save even though project files changed since the candidate was made (the replaced version stays in history)."),
@@ -143,6 +144,7 @@ export const board_route = defineTool({
 
 const routeHandler = durable("board_route", async (args: RouteArgs, ctx: ToolContext) => {
   const project = ctx.requireProject();
+  const inputOverrides = {...(args.layers !== undefined ? {layers:args.layers} : {}),...(args.pair_specs !== undefined ? {pairs:args.pair_specs} : {}),...(args.fixed_refs !== undefined ? {fixed:args.fixed_refs} : {}),...(args.nets !== undefined ? {nets:args.nets} : {}),...(args.width !== undefined ? {width:args.width} : {}),...(args.target_mm !== undefined ? {target_mm:args.target_mm} : {})};
   const isLastmile = LASTMILE.has(args.action);
   const inProject = (rel: string) => boardWorkspace(project.dir, rel);
   if (isLastmile) return runLastmile(args as never, ctx, await inProject(args.workspace ?? LASTMILE_DEFAULT_WORKSPACE));
@@ -170,7 +172,7 @@ const routeHandler = durable("board_route", async (args: RouteArgs, ctx: ToolCon
         const s = await readJsonOrNull<LayoutSpec>(specPath);
         if (!s) throw new ToolError(`cannot read the layout spec ${args.spec}`, "invalid_args");
         spec = s;
-      } else ({ spec, specPath } = await prepareLayout(project.dir, { refresh: args.refresh, name: project.name, ...(args.fixed_refs ? {fixed:args.fixed_refs} : {}) }));
+      } else ({ spec, specPath } = await prepareLayout(project.dir, { refresh: args.refresh, name: project.name, inputs:inputOverrides, ...(args.fixed_refs ? {fixed:args.fixed_refs} : {}) }));
       if (st) {
         if (relative(layoutDir(project.dir), ws).startsWith("..")) throw new ToolError("refresh only replaces a workspace under .fabdesk/board/layout", "precondition");
         await rm(ws, { recursive: true, force: true });
@@ -178,8 +180,9 @@ const routeHandler = durable("board_route", async (args: RouteArgs, ctx: ToolCon
       await mkdir(ws, { recursive: true });
       st = await initFlow(ws, spec, specPath);
     }
+    if (st) await layout.configureFlowInputs(st,project.dir,inputOverrides);
     if (args.action === "placement" || args.action === "blocks") return await placementAction(args, ctx, st, ws);
-    if (!st) st = await loadFlow(ws);
+    if (!st) {st = await loadFlow(ws);await layout.configureFlowInputs(st,project.dir,inputOverrides);}
     if (args.action === "status") {
       const text = [...statusLines(st), "", `next: ${nextStep(st).text}`, ...(args.finish ? [await finishFlow(st, args.finish)] : [])].join("\n");
       return { text, json: { action: "status", stages: st.stages, best_seed: st.best_seed, best_board: st.best_board, finished: st.finished, next: nextStep(st).stage } };
@@ -188,7 +191,7 @@ const routeHandler = durable("board_route", async (args: RouteArgs, ctx: ToolCon
     if (args.action === "auto") {
       const r = await runAuto(host, state, { seeds: args.seeds, jobs, all: args.all, until: args.until });
       const last = r.ran[r.ran.length - 1];
-      const lines = r.ran.flatMap((x) => [`== ${x.stage}`, x.outcome.verdict, ...x.outcome.lines]);
+      const lines = [...(state.inputNotices??[]),...r.ran.flatMap((x) => [`== ${x.stage}`, x.outcome.verdict, ...x.outcome.lines])];
       return {
         text: [...lines, "", ...(last ? [`next: ${nextStep(state).text}`] : ["nothing to run: every stage up to " + args.until + " already passed"])].join("\n"),
         json: { action: "auto", ok: !r.stopped, stopped: r.stopped?.verdict ?? null, ran: r.ran.map((x) => ({ stage: x.stage, verdict: x.outcome.verdict })), best_board: state.best_board },
@@ -274,7 +277,7 @@ async function placementAction(args: RouteArgs, ctx: ToolContext, st: FlowState 
   const project = ctx.requireProject();
   const spec = st?.spec ?? (await prepareLayout(project.dir, { name: project.name, ...(args.fixed_refs ? {fixed:args.fixed_refs} : {}) })).spec;
   const reqDir = isAbsolute(spec.requirements) ? spec.requirements : resolve(spec.base, "..", spec.requirements);
-  const req = await readOperationInputs(project.dir,args.pcb);
+  const req = await readOperationInputs(project.dir,args.pcb,{...st?.inputOverrides,...(args.layers !== undefined ? {layers:args.layers} : {}),...(args.pair_specs !== undefined ? {pairs:args.pair_specs} : {})});
   const ground = req.acceptance.stack_policy.ground_net ?? "GND";
   const base = join(ws, "base", `${spec.stem}.kicad_pcb`);
   const board = args.pcb ? await jailPath(project.dir, args.pcb) : args.action === "blocks" && (await readFile(base, "utf8").then(() => true, () => false)) ? base : (await locateProject(project.dir)).pcb;

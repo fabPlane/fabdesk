@@ -80,7 +80,7 @@ export function pourOpens(text: string, acc: Acceptance, unconnected: readonly U
     if (!first || !last) continue;
     const net = /\[([^\]]+)\]/.exec(first.description)?.[1];
     if (net === undefined) continue;
-    if (!width.has(net) && !globs.some((g) => fnmatch(net, g))) continue;
+    if (o.nets !== undefined ? !globs.some(g=>fnmatch(net,g)) : !width.has(net)) continue;
     const a = layerOf(first.description), b = layerOf(last.description);
     const layers = [...a].filter((l) => b.has(l));
     if (!layers.length) {

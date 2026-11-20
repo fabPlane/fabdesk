@@ -239,7 +239,7 @@ export function createStepEngine(host: StepEngineHost): StepEngine {
         case "escape":
         case "planes":
         case "pour":
-          return powerStep(step, input, { req: h.req, ...(h.inputOverrides?.min_thickness !== undefined ? {minThickness:h.inputOverrides.min_thickness} : {}), planFile: (f) => resolvePlanFile(h.planRoot, f).catch((e: Error) => Promise.reject(new Error(e.message.replace(/^plan:/, "planes:")))), scored: () => ensureScored(h, cur, pcb, signal) });
+          return powerStep(step, input, { req: h.req, ...(h.inputOverrides?.nets !== undefined ? {nets:h.inputOverrides.nets} : {}), ...(h.inputOverrides?.min_thickness !== undefined ? {minThickness:h.inputOverrides.min_thickness} : {}), planFile: (f) => resolvePlanFile(h.planRoot, f).catch((e: Error) => Promise.reject(new Error(e.message.replace(/^plan:/, "planes:")))), scored: () => ensureScored(h, cur, pcb, signal) });
         case "cut": {
           if (!step.cut || (!step.cut.boxes.length && step.cut.aroundOpens === undefined)) return { error: "cut needs a box: cut:X0,Y0,X1,Y1 or cut:opens~MM" };
           const regions = [...step.cut.boxes] as Array<[number, number, number, number]>;

@@ -1,3 +1,4 @@
+import {parseBoard} from "../src/board";
 import { test, expect } from "bun:test";
 import { mkdtemp, writeFile, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -254,3 +255,39 @@ test("native inputs replace stale receipt pair geometry and guessed targets", as
     expect(adapted.pairs[0]?.gap).toBe(0.2);
     expect(adapted.pairs[0]?.limits?.skew_max_mm).toBeUndefined();
   }));
+
+test('fix 1: later applicable skew rule wins; uncertain applicability needs a target',async()=>fixture(async d=>{
+ const rule=(name:string,max:number,condition='')=>`(rule "${name}" ${condition ? `(condition "${condition}")` : ''} (constraint skew (max ${max}mm)))`;
+ for(const [a,b] of [[.01,50],[50,.01]]) {
+  await writeFile(join(d,'b.kicad_dru'),rule('first',a!)+rule('last',b!));
+  expect((await readProjectInputs(d)).targetFor('X_P','X_N')).toBe(b!);
+ }
+ await writeFile(join(d,'b.kicad_dru'),rule('global',.01)+rule('other',.1,"A.NetName == 'OTHER'")+rule('pair',5,"A.NetName == 'X_P'"));
+ expect((await readProjectInputs(d)).targetFor('X_P','X_N')).toBe(5);
+ await writeFile(join(d,'b.kicad_dru'),rule('global',.01)+rule('complex',50,"A.hasNetclass('USB')"));
+ expect((await readProjectInputs(d)).targetFor('X_P','X_N')).toBeUndefined();
+ expect((await readProjectInputs(d,undefined,{target_mm:2})).targetFor('X_P','X_N')).toBe(2);
+}));
+test('fix 2: unresolved native widths never regain a max-class floor; plan and agent widths win',async()=>fixture(async d=>{
+ await writeFile(join(d,'b.kicad_pro'),JSON.stringify({board:{design_settings:{rules:{min_track_width:.05}}},net_settings:{classes:[{name:'A',track_width:.3},{name:'B',track_width:.8}],netclass_assignments:{X_P:['A','B']}}}));
+ const req=(await readProjectInputs(d)).operations;
+ const ledger:any={plan:{id:'x'},scope:{nets:['X_P'],repair_widths:{X_P:{width:.8,minimum:.8}}}};
+ for(const args of [[],['--track-width','.1'],['--track-width=.1']]) {
+  const out=adaptRoutingKeep({ledger,rules:{X_P:.8}},'krt',req,{name:'x',tool:'route',args});
+  const emitted=out.stages.flatMap(s=>s.args??[]).join(' ');
+  expect(emitted).not.toContain('0.8');
+  if(args.length) expect(emitted).toContain('.1');
+  else expect(emitted).not.toContain('--track-width');
+ }
+ expect(adaptRoutingKeep({ledger,rules:{X_P:.8}},'krt',req,{name:'x',tool:'route',args:[]},{net:'X_P',width:.1}).stages.flatMap(s=>s.args??[])).toContain('0.1');
+}));
+
+test('fix 4: replacing explicit fixed refs clears only their derived locks',async()=>fixture(async d=>{
+ const {mkdir}=await import('node:fs/promises');const {configureFlowInputs}=await import('../src/layout/inputs');
+ const ws=join(d,'.fabdesk/board/layout/ws');await mkdir(join(ws,'base'),{recursive:true});
+ const {lockFootprints}=await import('../src/layout/text');
+ await writeFile(join(ws,'base/b.kicad_pcb'),nativeBoard.replace('(property "Reference" "J1")','(property "Reference" "J1") (locked yes)'));
+ const st:any={ws,spec:{base:join(ws,'base'),stem:'b',fixed:'^(J1)$',projectInputs:1},inputOverrides:{fixed:['J1']}};
+ await configureFlowInputs(st,d,{fixed:[]});
+ expect([...parseBoard(await readFile(join(ws,'base/b.kicad_pcb'),'utf8')).footprints.values()].filter(f=>f.locked).map(f=>f.ref)).toEqual(['R5']);
+}));

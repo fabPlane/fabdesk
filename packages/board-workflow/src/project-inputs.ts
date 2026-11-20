@@ -14,7 +14,7 @@ export interface OperationOverrides {
   min_thickness?: number;
   layers?: string[];
   fixed?: string[];
-  pairs?: Array<{ p: string; n: string; width?: number; gap?: number }>;
+  pairs?: Array<{ p: string; n: string; width?: number | undefined; gap?: number | undefined }>;
   target_mm?: number;
 }
 
@@ -56,6 +56,7 @@ export async function readProjectInputs(
       kids(rule, "constraint").map((expression) => ({
         rule: String(rule[1]),
         condition: kid(rule, "condition")?.[1],
+        layer: kid(rule, "layer")?.[1],
         expression,
       })),
     )
@@ -67,14 +68,20 @@ export async function readProjectInputs(
   // Only global or simple exact-net predicates can be used without evaluating KiCad's expression language.
   const targetFor = (p: string, n: string) => {
     if (overrides.target_mm !== undefined) return overrides.target_mm;
-    const limits = constraints
-      .filter(
-        (c) =>
-          c.expression[1] === "skew" &&
-          (c.condition === undefined || exactPairCondition(String(c.condition), p, n)),
-      )
-      .flatMap((c) => literalMm(kid(c.expression, "max")?.[1]));
-    return limits.length ? Math.min(...limits) : undefined;
+    let target: number | undefined;
+    for (const c of constraints) {
+      if (c.expression[1] !== "skew") continue;
+      const applies =
+        c.layer !== undefined
+          ? undefined
+          : c.condition === undefined
+            ? true
+            : exactPairCondition(String(c.condition), p, n);
+      if (applies === false) continue;
+      // Later matching rules override earlier ones. Unknown applicability may override too.
+      target = applies === undefined ? undefined : literalMm(kid(c.expression, "max")?.[1])[0];
+    }
+    return target;
   };
   const layers = overrides.layers ?? facts.copperLayers;
   const classes: Record<string, NetClassSpec> = {};
@@ -159,7 +166,7 @@ function literalMm(value: SNode[number] | undefined): number[] {
 }
 function exactPairCondition(condition: string, p: string, n: string) {
   const m = /^\s*A\.NetName\s*==\s*'([^']+)'\s*$/.exec(condition);
-  return !!m && (m[1] === p || m[1] === n);
+  return m && !/[*?\[]/.test(m[1]!) ? m[1] === p || m[1] === n : undefined;
 }
 export async function readOperationInputs(
   dir: string,

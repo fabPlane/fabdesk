@@ -117,7 +117,7 @@ describe("pour_opens", () => {
   });
   test("ends on different sides are skipped; globs without a class width name the missing input", () => {
     const r = pourOpens(board(""), acc, [open("VIN", "on F.Cu", "on B.Cu"), open("SIG_1", "on B.Cu", "on F.Cu - B.Cu")], { nets: ["SIG_?"], minWidthScale: 0.5, margin: 1 });
-    expect(r.made).toEqual([{ net: "VIN", skipped: "endpoints share no outer layer" }, { net: "SIG_1", skipped: "missing project class track_width; give minThickness" }]);
+    expect(r.made).toEqual([{ net: "SIG_1", skipped: "missing project class track_width; give minThickness" }]);
   });
   test("fnmatch and the layer parser follow the script", () => {
     expect(fnmatch("+3V3", "*3V3")).toBe(true);
@@ -177,4 +177,12 @@ describe("route pipeline pre-routing steps", () => {
     expect(kids(parseSexpr(text), "zone")).toHaveLength(2);
     expect(parseBoard(text).segments.length).toBe(3);
   });
+});
+
+test('fix 5: explicit power selectors replace defaults including wide signal nets',()=>{
+ const acc=acceptance({A:{track_width:.8,nets:['VIN']},B:{track_width:.8,nets:['OTHER']}});
+ const text=board(qfn()+qfn(['OTHER','OTHER','a','b','c','d','e','f']).replaceAll('U1','U2').replace('(at 10 5','(at 30 5'));
+ expect([...new Set(powerEscape(text,acc,{nets:['OTHER']}).segments.map(s=>s.net))]).toEqual(['OTHER']);
+ const opens=['VIN','OTHER'].map(net=>({items:[{description:`Pad [${net}] on F.Cu`,pos:{x:0,y:0}},{description:`Pad [${net}] on F.Cu`,pos:{x:4,y:0}}]}));
+ expect(pourOpens(text,acc,opens,{nets:['OTHER']}).made.map(m=>m.net)).toEqual(['OTHER']);
 });
