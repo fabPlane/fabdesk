@@ -1,3 +1,4 @@
+import { compareNativeFindings } from "../src/native-diff";
 import { test, expect } from "bun:test";
 import { mkdtemp, mkdir, writeFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -163,3 +164,12 @@ test("B5 generated pair requirements cannot gate a measured native pair; explici
       ),
     ).toBe(true);
   }));
+
+test("a finding of a type KiCad did not report before is new, even with weak item identity", () => {
+  const weak = { type: "unconnected_items", severity: "error", items: [{ description: "Pad 1 [GND]" }, { description: "Pad 2 [GND]" }] };
+  const other = { type: "clearance", severity: "error", items: [{ description: "Track [X]", pos: { x: 1, y: 1 } }] };
+  expect(compareNativeFindings([], [weak] as never)).toEqual({ added: [weak], uncertain: [] } as never);
+  expect(compareNativeFindings([other] as never, [weak] as never).added).toHaveLength(1);
+  // a weak finding of a type that was reported before still cannot be told apart
+  expect(compareNativeFindings([weak] as never, [{ ...weak, items: [{ description: "Pad 1 [VIN]" }] }] as never).uncertain).toHaveLength(1);
+});

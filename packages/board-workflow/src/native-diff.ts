@@ -41,6 +41,8 @@ export function compareNativeFindings(before: NativeFinding[], after: NativeFind
     if (yes.length === 1) available.delete(yes[0]!);
     else if (yes.length > 1 && yes.every(i=>hashSaveInput(before[i])===hashSaveInput(before[yes[0]!]))) available.delete(yes[0]!);
     else if (yes.length > 1 || [...available].some(i=>match(before[i]!,f)==="uncertain")) uncertain.push(f);
+    // nothing of this type was reported before: it is new, however weakly its items are identified
+    else if (![...available].some(i=>before[i]!.type === f.type)) added.push(f);
     else if (!f.type || !items(f).length || items(f).some(i=>!i.pos || (!i.uuid && !i.description && !i.net))) uncertain.push(f);
     else added.push(f);
   }
