@@ -159,8 +159,9 @@ test("P6 proof: text next calls vs structured next_calls", async () => {
     plan: { id: "mv", move: [{ ref: "C3", to: [50, 30, 90] }], displace: { radius: 3 } },
   });
   assertPresentedCalls(r);
-  expect(r.text).toContain("Open GND:");
-  expect(r.text).toContain("Open VIN:");
+  expect(r.text).toMatch(/KiCad DRC of the candidate: \d+ errors, 2 unconnected/);
+  expect(r.text).toMatch(/^unconnected_items: .*\[GND\]|^finding: .*\[GND\]/m);
+  expect(r.text).toMatch(/^unconnected_items: .*\[VIN\]|^finding: .*\[VIN\]/m);
   expect(r.text).toContain('"nets":["VIN"]');
   expect(editWireSize(r.text,r.json)).toBeLessThanOrEqual(6000);
   console.log("P6 round4 wire with contract", editWireSize(r.text,r.json), r.text);

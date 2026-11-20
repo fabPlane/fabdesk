@@ -38,17 +38,17 @@ async function publicDraw(realConnect = false) {
  const cut=directCut;
  const open=await run({plan,candidate:relative(project.dir,candidate)});
  expect(open.json.opens.length).toBeGreaterThan(0);
- expect(open.text).toContain("Open McNetty:"); expect(open.text).toContain("F.Cu");
+ expect(open.text).toMatch(/^unconnected_items: .*\[McNetty\]/m); expect(open.text).toContain("F.Cu");
  await writeFile(join(candidate,"board.kicad_pcb"),cut);
  const draw={tracks:[{net:"McNetty",layer:"F.Cu",points,width:0.5}]};
  const good=await run({plan,candidate:relative(project.dir,candidate),draw});
  console.log("PUBLIC GOOD",good.text);
- expect(good.json.pass).toBe(true);
+ expect((await evidence(good)).proof.figures.open).toBe(0); expect(good.text).toMatch(/KiCad DRC of the candidate: \d+ errors, 0 unconnected/);
  expect(await readFile(pcb,"utf8")).toBe(text);
  await writeFile(join(candidate,"board.kicad_pcb"),cut);
  const narrow=await run({plan,candidate:relative(project.dir,candidate),draw:{tracks:[{...draw.tracks[0],width:0.1}]}});
  console.log("PUBLIC NARROW",narrow.text);
- expect(narrow.text).toContain("Advice:");
+ expect(narrow.text).toContain("Copper changed (track length per net): McNetty");
  expect((await evidence(narrow)).proof.contract.violations.some((v:any)=>v.kind==="width")).toBe(false); // native rules can still refuse the narrow trace
  const drawnBytes=await readFile(join(candidate,"board.kicad_pcb"),"utf8");
  const accepted=await run({plan:{id:plan.id,allow_narrower:{nets:["McNetty"],reason:"short repair tradeoff"}},candidate:relative(project.dir,candidate)});
@@ -60,7 +60,7 @@ async function publicDraw(realConnect = false) {
    const connected=await run({plan,candidate:relative(project.dir,candidate),connect:{net:"McNetty",width:0.5,layers:["F.Cu"]}});
    console.log("PUBLIC CONNECT",connected.text);
    expect(connected.text).not.toContain("KRT connect failed");
-   expect(connected.json.pass).toBe(true);
+   expect((await evidence(connected)).proof.figures.open).toBe(0);
    return;
  }
  // Deterministic offline path: never install an engine in the public fixture test.

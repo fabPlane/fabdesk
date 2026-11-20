@@ -101,7 +101,7 @@ for (const [label, before] of [
     const capabilities = editPresentation({...full,opens:full.opens.map((o:any)=>({...o,endpoints:o.endpoints.map((e:any)=>({...e,layers:["F.Cu"]}))}))},"/project","record.json",undefined,{routers:[{id:"krt",installsOnFirstUse:true},{id:"freerouting",installsOnFirstUse:true},{id:"tracemaker",installsOnFirstUse:true},"fab_router"],scopeNets:nets,repairWidths:ledger.scope.repair_widths});
     const capabilityWire=JSON.stringify({content:[{type:"text",text:capabilities.proofText}],structuredContent:{...capabilities.json,_contract:createRegistry().contract()}});
     console.log(`${label} all-router wire (same-layer draw, authorized clear): ${capabilityWire.length} chars`);
-    expect(capabilities.proofText).toContain("Advice:");
+    expect(capabilities.proofText).not.toContain("Advice:");
     expect(capabilities.proofText).toContain("Draw (choose layer/width)");
     expect(capabilityWire.length).toBeLessThan(label === "synthetic" ? 6000 : 10000);
 
@@ -249,8 +249,10 @@ test("router options preserve proof findings, fixes, accepted rows and labels", 
       ]}}
   };
   const out = editPresentation(r,"/p","record.json",undefined,{scopeNets:["A"],routers:["krt","freerouting","tracemaker","fab_router"]});
-  for (const line of ["frozen_copper FROZ: 1 removed, 1 added", "width A: 0.4 → 0.2 mm", "Restore frozen copper or add the named nets to plan.also_change with a reason.", "Accept measured changes (keeps the current drawing):", "accepted_width B:", "Save: board_edit"])
-    expect(out.proofText).toContain(line);
+  // a proof presents measurements and options, never the tool's findings, allowance offers or restore instructions
+  expect(out.proofText).toContain("Save: board_edit");
+  for (const line of ["frozen_copper FROZ", "width A: 0.4", "Restore frozen copper", "Accept measured changes", "accepted_width B:", "FAIL"])
+    expect(out.proofText).not.toContain(line);
   expect(JSON.stringify({content:[{type:"text",text:out.proofText}],structuredContent:{...out.json,_contract:createRegistry().contract()}}).length).toBeLessThan(6000);
   r.opens=[]; r.proof.figures.open=0;
   const closed=editPresentation(r,"/p","record.json",undefined,{routers:["fab_router"]});
@@ -299,7 +301,8 @@ test("shortened proof measures attempts and final envelope and keeps evidence", 
  const wire=JSON.stringify({content:[{type:"text",text:out.proofText}],structuredContent:{...out.json,_contract:createRegistry().contract()}});
  expect(out.proofText).toContain("Same connect call with router:");
  expect(out.proofText).toContain("KRT pair: same");
- for(const line of ["frozen_copper FROZ:","Restore frozen copper", "accepted_width B:","Accept measured changes", "fill (freerouting):"]) expect(out.proofText).toContain(line);
+ expect(out.proofText).toContain("fill (freerouting):");
+ for(const line of ["frozen_copper FROZ:","Restore frozen copper", "accepted_width B:","Accept measured changes"]) expect(out.proofText).not.toContain(line);
  expect(wire.length).toBeLessThan(10000);
  expect(out.proofText.split("\n").find(l=>l.startsWith("fab_router"))).not.toContain('"nets":[');
  expect((out.json.next_calls as any[]).find(c=>c.arguments.connect?.router)?.arguments.connect.nets).toHaveLength(7);

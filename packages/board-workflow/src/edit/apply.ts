@@ -85,8 +85,6 @@ export async function copyProject(src: string, dest: string): Promise<void> {
   }
 }
 
-const BAD_BEFORE: CheckKey[] = ["A3_parity", "A4_circuit", "A5_anchors", "A9_heights"];
-
 const jsonIn = <T>(p: string): T => JSON.parse(readFileSync(p, "utf8")) as T;
 const jsonOut = (p: string, v: unknown) => writeFileSync(p, JSON.stringify(v, null, 1) + "\n");
 
@@ -131,22 +129,13 @@ export async function applyEdit(
   if (await exists(join(env.projectDir, BOARD_DIR, "onboard.json"))) await cp(join(env.projectDir, BOARD_DIR, "onboard.json"), join(home, "onboard.json"));
   const gone = new Set(plan.remove ?? []);
   const log: ApplyLog = { swaps: [], adds: [], net_changes: [], symbols: 0 };
-  // Fail fast on inherited mismatches: the assembled project must pass parity/circuit/anchors/heights BEFORE the edit, or
-  // after-edit failures cannot be attributed.
+  // The unedited project is measured first: the "before" every later comparison shows. What it already fails is a fact
+  // about the board, not a reason to stop the edit.
   const b = opts.beforeScored ? await opts.beforeScored(out) : { scored: await opts.score(out) };
   const before = b.scored;
   if (b.cached) log.before_cached = b.cached;
   log.before = before.summary;
   jsonOut(join(out, "before-acceptance.json"), { summary: before.summary, results: before.results });
-  let bad = BAD_BEFORE.filter((k) => !before.summary[k]);
-  // a board that already fails a check can be edited when the plan names the failure with a reason; the judgement is then "no new failure"
-  const accepted = Object.fromEntries(Object.entries(plan.accept_before ?? {}).filter(([k]) => bad.includes(k as CheckKey)));
-  if (Object.keys(accepted).length) {
-    log.accepted_before = accepted;
-    bad = bad.filter((k) => !(k in accepted));
-  }
-  if (bad.length)
-    throw new EditStop(`STOP the source project fails [${bad.map((k) => `'${k}'`).join(", ")}] before the edit (see ${join(home, "accept")}): name each in plan.accept_before with the reason, or fix the source first so an after-edit failure can be attributed`);
   const sheets = new SheetSet(out);
   const pcbPath = join(out, env.pcbName);
   let text = await readFile(pcbPath, "utf8");

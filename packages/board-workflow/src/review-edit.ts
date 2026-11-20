@@ -34,14 +34,7 @@ type Run = Awaited<ReturnType<typeof runEdit>>;
 export function createEditCandidateBuilder(o: EditBridgeOptions): EditCandidateBuilder {
   /** One plan through the edit pipeline (full: apply, repair, A1-A9 proof, collateral diff). */
   const edit = async (p: EditPlan): Promise<Run> => {
-    let res = await runEdit({ projectDir: o.project.dir, plan: p, mode: "full", runners: o.runners });
-    // a source that already fails checks is judged by "no new failure" (the toolkit's --heldout when its review's acceptance fails)
-    const inherited = /^STOP the source project fails \[([^\]]*)\] before the edit/.exec(res.verdict)?.[1];
-    if (inherited) {
-      p.accept_before = { ...(p.accept_before ?? {}), ...Object.fromEntries([...inherited.matchAll(/'(\w+)'/g)].map((m) => [m[1]!, "inherited: the source already fails this check; judged by no new failure"])) };
-      res = await runEdit({ projectDir: o.project.dir, plan: p, mode: "full", runners: o.runners });
-    }
-    return res;
+    return runEdit({ projectDir: o.project.dir, plan: p, mode: "full", runners: o.runners });
   };
 
   /** The candidate an edit produced, reviewed: READY only when every targeted finding is gone and nothing else changed. */

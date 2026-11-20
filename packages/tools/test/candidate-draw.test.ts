@@ -75,6 +75,8 @@ test("candidate clear records removed narrow budget, leaves the baseline and fro
  expect(saved.scope.repair_widths.N.removed_narrow.length).toBeGreaterThan(0);
  expect(saved.copper_clear_history[0].nets).toEqual(["N"]);
  expect(await fs.readFile(join(dir,"before/board.kicad_pcb"),"utf8")).toBe(source);
- await expect(drawCandidate(dir,join(dir,"board.kicad_pcb"),{clear_nets:["FROZEN"]})).rejects.toThrow(/frozen/);
+ // any net can be cleared: the agent decides, the proof measures what changed
+ await drawCandidate(dir,join(dir,"board.kicad_pcb"),{clear_nets:["FROZEN"]});
+ expect(edit.copperItems(await fs.readFile(join(dir,"board.kicad_pcb"),"utf8")).get("FROZEN")??[]).toHaveLength(0);
  }finally{await fs.rm(dir,{recursive:true,force:true});}
 });

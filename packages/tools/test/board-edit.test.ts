@@ -183,7 +183,7 @@ describe("board_edit", () => {
       await writeFile(f, (await readFile(f, "utf8")).replace(/\)\s*$/, `${ROUTED_MARKER}\n)`));
     });
     const r = await run({ plan: { id: "mv", move: [{ ref: "C3", to: [50, 30, 90] }], displace: { radius: 3 } }, adopt: true });
-    expect(((await fullResult(r,project)).repair as { note: string }).note).toContain("last mile: open 2 -> 0");
+    expect(((await fullResult(r,project)).repair as { note: string }).note).toContain("open connections 2 → 0");
     expect(((await fullResult(r,project)).proof as { figures: { open: number } }).figures.open).toBe(0);
     expect(r.text).not.toContain("adopt refused:");
     expect(adopted).toHaveLength(1);
@@ -389,4 +389,10 @@ test("full adoption saves the selected router output, reports its dangling stub,
  expect(JSON.stringify((full.proof as any).contract.advice)).toContain("VIN");
  expect(result.text).not.toContain("cannot be kept");
  expect((full.proof as any).contract.cleanup?.candidate).toBeDefined();
+});
+
+test("a proof reply offers the save call once",async()=>{
+ const {run}=await setup();
+ const r=await run({plan:{id:"save-once",remove:["C3"]},adopt:false});
+ expect(r.text.match(/^Save: board_edit /gm)).toHaveLength(1);
 });

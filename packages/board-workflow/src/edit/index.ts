@@ -35,3 +35,4 @@ export * from "./manufacturing";
 export * from "./open-baseline";
 
 export { recordRepairWidths } from "./repair-width";
+export * from "./facts";

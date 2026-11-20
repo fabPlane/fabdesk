@@ -637,14 +637,14 @@ describe("repairCandidate (board_edit repair hook)", () => {
   test("finish on the candidate reconnects what the edit cut and writes the board back", async () => {
     const src = await project(4);
     const r = await L.repairCandidate({ scorer, engine: engine({ finish: "(kicad_pcb) ;; opens=1" }), availableGiB: async () => 30 }, { candidateDir: src, pcb: "board.kicad_pcb", routeAgain: ["N1", "N2"] });
-    expect(r.note).toContain("open 4 -> 1");
+    expect(r.note).toContain("open connections 4 → 1");
     expect(await readFile(join(src, "board.kicad_pcb"), "utf8")).toBe("(kicad_pcb) ;; opens=1");
   });
   test("a finish with a new DRC class stays retained without replacing the edit", async () => {
     const src = await project(4);
     const r = await L.repairCandidate({ scorer, engine: engine({ finish: "(kicad_pcb) ;; opens=2 drc=clearance" }), availableGiB: async () => 30 }, { candidateDir: src, pcb: "board.kicad_pcb", routeAgain: ["N1"] });
-    expect(r.note).toContain("left the board as edited");
-    expect(r.note).toContain("new DRC class");
+    expect(r.note).toContain("the candidate is as edited");
+    expect(r.steps.flatMap((x) => x.attempts ?? []).some((a) => a.reasons.join(" ").includes("new DRC class") && a.applied === false)).toBe(true);
     expect(await readFile(join(src, "board.kicad_pcb"), "utf8")).toBe("(kicad_pcb) ;; opens=4");
   });
   test("opens left after finish go through editbench's chain (taps, leg, rip + blockers); the workspace is kept", async () => {
@@ -655,7 +655,7 @@ describe("repairCandidate (board_edit repair hook)", () => {
     );
     expect(r.steps.map((s) => s.try.join("+"))).toEqual(["finish", "taps", "leg", "rip+blockers:1.0"]);
     expect(r.steps.map((s) => !!s.accepted)).toEqual([true, false, false, true]);
-    expect(r.note).toContain("open 4 -> 0");
+    expect(r.note).toContain("open connections 4 → 0");
     expect(r.workspace).toBe(".lastmile");
     expect(await readFile(join(src, "board.kicad_pcb"), "utf8")).toBe("(kicad_pcb) ;; opens=0");
     expect(await stat(join(src, ".lastmile", "state.json")).then(() => true, () => false)).toBe(true);
@@ -673,13 +673,13 @@ describe("repairCandidate (board_edit repair hook)", () => {
     const src = await project(4);
     await writeFile(join(src, "before-acceptance.json"), JSON.stringify({ results: { A1_connectivity: { unconnected: 1 } } }));
     const r = await L.repairCandidate({ scorer, engine: engine({ finish: "(kicad_pcb) ;; opens=1" }), availableGiB: async () => 30 }, { candidateDir: src, pcb: "board.kicad_pcb", routeAgain: ["N1"] });
-    expect(r.note).toContain("open 4 -> 1");
+    expect(r.note).toContain("open connections 4 → 1");
   });
   test("nothing to repair runs no step", async () => {
     const src = await project(0);
     const r = await L.repairCandidate({ scorer, engine: engine({}), availableGiB: async () => 30 }, { candidateDir: src, pcb: "board.kicad_pcb", routeAgain: [] });
     expect(r.steps).toEqual([]);
-    expect(r.note).toContain("none needed");
+    expect(r.note).toContain("nothing to reconnect");
   });
   test("repairStages follows editbench: taps and leg only with opens, a7 only with A7 failures", () => {
     const f = (open: number, a7: number) => ({ open, a7, a7_mm: 0, a8: 0, drc: {}, pairs_todo: 0, pairs: {} });

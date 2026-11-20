@@ -113,10 +113,6 @@ export async function drawCandidate(dir: string, pcb: string, input: z.input<typ
   const beforeDraw = await readFile(pcb,"utf8");
   const clear = input.clear_nets ?? [];
   const ledger = await edit.readEditLedger(dir);
-  if (clear.length && ledger) {
-    const frozen = clear.filter(n => !edit.scopeNets(ledger).includes(n));
-    if (frozen.length) throw new ToolError(`Clear names frozen nets ${frozen.join(", ")}; add plan.also_change {nets:${JSON.stringify(frozen)},reason:"repair"} on this proof call first.`,"invalid_args");
-  }
   const drawing = drawCopper(beforeDraw,input);
   if (clear.length && ledger?.scope) {
     const original = await readFile(join(dir,"before",relative(dir,pcb)),"utf8");
@@ -157,8 +153,6 @@ export async function connectCandidate(ctx: ToolContext, dir: string, pcb: strin
   if ((!c.router || c.router === "krt") && c.nets?.length) throw new Error("KRT connect takes one net per call; omit nets or choose a fill router");
   if (c.router && c.router!=="krt" && (c.width!==undefined || c.layers || c.paired)) throw new Error("Fill routers use the saved widths and their supported layers; choose router krt or draw to request explicit width/layers/pair routing");
   const ledger = await edit.readEditLedger(dir);
-  const frozen = ledger ? [c.net,...(c.nets ?? [])].filter(n=>!edit.scopeNets(ledger).includes(n)) : [];
-  if (frozen.length) throw new Error(`Connect names frozen nets ${frozen.join(", ")}; add plan.also_change with these nets and a reason on the proof call first`);
   const known = new Set([...board.pads,...board.segments,...board.vias].map(p=>p.net));
   for(const n of c.nets ?? []) if(!known.has(n)) throw new Error(`Unknown connect net ${n}`);
   const req = await readRequirements(dir);
@@ -172,7 +166,8 @@ export async function connectCandidate(ctx: ToolContext, dir: string, pcb: strin
     if ("error" in result) throw new Error(result.error);
     await writeFile(pcb,await readFile(join(result.dir,relative(dir,pcb)),"utf8"));
     await writeFile(join(out,"route-result.json"),JSON.stringify(result.info,null,2)+"\n");
-    return `${c.router}: candidate retained; routing measurements in ${relative(dir,join(out,"route-result.json"))}.`;
+    const said = typeof (result.info as {message?:unknown}|undefined)?.message === "string" ? (result.info as {message:string}).message.replaceAll("\n"," ").slice(0,600) : "";
+    return `${c.router}: ${said || "finished without a message"} (its result: ${relative(dir,join(out,"route-result.json"))}).`;
   }
   const plan: layout.KrtPlan = {
     merge: "replace", common: ["--escalation", "off", "--no-fix-drc-settings"],
@@ -184,6 +179,19 @@ export async function connectCandidate(ctx: ToolContext, dir: string, pcb: strin
   const routed = await readFile(join(out,"routed-native-names.kicad_pcb"),"utf8").catch(error=>{throw new Error(r.error ?? String(error));});
   // Native merge retains footprints, zones and all non-copper content.
   await writeFile(pcb, layout.replaceCopper(text,routed,new Set(c.paired ? [c.net,...(ledger?.scope?.pairs ?? []).filter(p=>p.p===c.net || p.n===c.net).flatMap(p=>[p.p,p.n]).filter(n=>!ledger || edit.scopeNets(ledger).includes(n))] : [c.net])).text);
-  return [r.error ? "KRT saved a partial result: " + r.error : "", ...(r.keep_notices ?? [])].filter(Boolean).join("\n") || undefined;
+  return [r.error ? "KRT saved a partial result: " + r.error : "KRT finished.", ...(r.keep_notices ?? []), ...(await krtLogTail(out))].filter(Boolean).join("\n");
   } finally { admission?.release(); }
+}
+
+/** KRT's own words: the last lines of the logs it wrote for this connect (what it routed, what failed and why). */
+async function krtLogTail(out: string, lines = 6): Promise<string[]> {
+  const { readdir } = await import("node:fs/promises");
+  const logs = (await readdir(out).catch(() => [] as string[])).filter((n) => n.endsWith(".log")).sort();
+  const tail: string[] = [];
+  for (const name of logs) {
+    const text = await readFile(join(out, name), "utf8").catch(() => "");
+    const kept = text.split("\n").map((l) => l.trim()).filter(Boolean).slice(-lines);
+    if (kept.length) tail.push(`KRT ${name}: ${kept.join(" | ").slice(0, 600)}`);
+  }
+  return tail;
 }

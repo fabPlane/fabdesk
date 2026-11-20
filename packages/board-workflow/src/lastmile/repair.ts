@@ -38,7 +38,8 @@ async function before(candidateDir: string): Promise<{ a8: number; open: number 
 
 export interface RepairStep {
   try: string[];
-  attempts?: Array<{action:string;engines?:string[];reasons:string[]}>;
+  /** One per router result: what it said, the open connections before and after, and whether the repair applied it. */
+  attempts?: Array<{action:string;engines?:string[];reasons:string[];message?:string;from?:number;open?:number;applied?:boolean}>;
   accepted: string | null;
   open: number;
   /** First rejection reason when nothing was kept. */
@@ -70,11 +71,18 @@ export async function repairCandidate(
   const steps: RepairStep[] = [];
   const run = async (actions: string[]) => {
     const t = Date.now();
+    const from = bench.figures.open;
     const r = await bench.try(actions, { budget: STEP_BUDGET_S });
     const why = r.accepted ? undefined : r.candidates.flatMap((c) => c.rejected)[0];
-    steps.push({ try: actions, attempts:r.candidates.map(c=>({action:c.name,engines:[...new Set(c.steps.flatMap(s=>typeof s.engine === "string" ? [s.engine] : []))],reasons:c.rejected})), accepted: r.accepted, open: bench.figures.open, ...(why ? { why: why.slice(0, 120) } : {}), wall_s: secs(t), out: r.lines.slice(-1) });
+    steps.push({ try: actions, attempts:r.candidates.map(c=>({action:c.name,engines:[...new Set(c.steps.flatMap(s=>typeof s.engine === "string" ? [s.engine] : []))],reasons:c.rejected,
+      ...(said(c) ? {message:said(c)!.replaceAll("\n"," ").slice(0,400)} : {}),
+      from, ...(c.figures ? {open:c.figures.open} : {}), applied:r.accepted === c.name})), accepted: r.accepted, open: bench.figures.open, ...(why ? { why: why.slice(0, 120) } : {}), wall_s: secs(t), out: r.lines.slice(-1) });
   };
   const needs = (f: Figures) => f.open > 0 || f.a7 > 0;
+  // what the router (or the step that could not run) said, in its own words
+  function said(c: { steps: Array<Record<string, unknown>>; error?: string }): string | undefined {
+    return c.steps.flatMap(s => [s["message"], s["error"]].filter((x): x is string => typeof x === "string")).join("; ") || c.error;
+  }
   if (o.actions) await run(o.actions);
   else if (needs(start) || start.a8 > a8b) {
     await run(["finish"]);
@@ -86,8 +94,7 @@ export async function repairCandidate(
   const end = bench.figures;
   const shown = o.projectDir ? relative(o.projectDir, ws).split("\\").join("/") : ws;
   const nets = o.routeAgain.length > 6 ? `${o.routeAgain.slice(0, 6).join(", ")} and ${o.routeAgain.length - 6} more` : o.routeAgain.join(", ");
-  const trail = steps.map((s) => `${s.try.join("+")}: ${s.accepted ? `kept, open ${s.open}` : `nothing kept${s.why ? ` (${s.why})` : ""}`}`).join("; ");
-  const head = kept ? `last mile: open ${start.open} -> ${end.open} (${figureLine(end)})` : `last mile left the board as edited (open ${start.open})`;
-  const note = `${head}; steps: ${trail || "none needed"}; nets cut by the edit: ${nets || "none"}. Workspace ${shown} (board_route info/view/why with workspace=${shown}).`;
+  const head = !steps.length ? `nothing to reconnect (open ${start.open})` : kept ? `open connections ${start.open} → ${end.open}` : `no router result reduced the open connections (open ${start.open}); the candidate is as edited`;
+  const note = `${head}; nets cut by the edit: ${nets || "none"}. Router results are in ${shown} (board_route view/why with workspace=${shown}).`;
   return { note, workspace: shown, steps, start: startRec };
 }

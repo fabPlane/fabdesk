@@ -22,6 +22,11 @@ export interface EditReplyContext {
   netLimit?: number;
   includeNextSteps?: boolean;
   adopted?: boolean;
+  /**
+   * board_edit proof: the caller shows KiCad's report and the measured changes itself, so this reply carries only the
+   * options (one call each): no findings, verdict, advice or allowance offers.
+   */
+  factsOnly?: boolean;
 }
 
 /** Presentation only: never remove evidence or alter the preservation decision. */
@@ -38,10 +43,13 @@ export function editContractReply(
       v.summary ?? v.detail.split(/\. (?:Fix:|Accept:|Tune:|Restore |Re-apply |Correct )/)[0]!,
   }));
   const findings = groupFindings(fullFindings);
-  const lines = result.violations.length
+  const lines: string[] = context.factsOnly ? [] : result.violations.length
     ? [`${result.pass ? "Acceptance findings" : "FAIL edit contract"}: ${result.violations.length} finding(s).`]
     : [];
-  for (const v of findings) lines.push(`${v.kind} ${v.subject}: ${v.measurement}`);
+  const opens = context.opens ?? [];
+  const routers = context.routers?.map(r => typeof r === "string" ? r : r.id);
+  const routerLabel = (id: string) => context.routers?.some(r => typeof r !== "string" && r.id === id && r.installsOnFirstUse)
+    ? `${id} (installs on first use)` : id === "freerouting" ? `${id} (PCB bridge jar)` : id === "fab_router" ? `${id} (PCB bridge)` : id;
   const accepted = [
     ...(result.narrowing?.nets.map((n) => ({
       kind: "accepted_width",
@@ -59,6 +67,8 @@ export function editContractReply(
       measurement: p.assessment,
     })) ?? []),
   ];
+  if (!context.factsOnly) {
+  for (const v of findings) lines.push(`${v.kind} ${v.subject}: ${v.measurement}`);
   for (const v of groupFindings(accepted)) lines.push(`${v.kind} ${v.subject}: ${v.measurement}`);
   const dangling = (result.advice ?? []).filter(v => v.kind === "leftover");
   // Over-limit measurements first: they must survive shortening (e.g. pair skew far beyond its limit).
@@ -81,16 +91,13 @@ export function editContractReply(
   const adviceText = (v: (typeof general)[number]) => `${v.subject}: ${v.summary ?? v.detail.split(/\. (?:Fix:|Accept:|Tune:)/)[0]} (source: ${v.kind === "pair" ? "pre-edit pair history / Fabdesk guidance" : "recorded copper / inferred edit scope"})`;
   if (general.length && !adviceLimit) lines.push(`Advice: ${general.length} measurement(s) in the saved proof.`);
   else if (general.length) lines.push("Advice: " + general.slice(0, adviceLimit).map(adviceText).join("; ") + (general.length > adviceLimit ? `; +${general.length - adviceLimit} in evidence` : ""));
-  const opens = context.opens ?? [];
-  const routers = context.routers?.map(r => typeof r === "string" ? r : r.id);
-  const routerLabel = (id: string) => context.routers?.some(r => typeof r !== "string" && r.id === id && r.installsOnFirstUse)
-    ? `${id} (installs on first use)` : id === "freerouting" ? `${id} (PCB bridge jar)` : id === "fab_router" ? `${id} (PCB bridge)` : id;
   const shownOpens = opens.filter((o) => o.net !== "?").slice(0, context.openLimit ?? 8);
   for (const o of shownOpens)
     lines.push(
       `Open ${o.net}: ${o.endpoints.length ? o.endpoints.map((e) => `(${e.x ?? "?"},${e.y ?? "?"} ${e.layers.join("/") || e.layer || "layer unknown"})`).join(" → ") : "endpoints unavailable (see saved proof)"}`,
     );
   if (opens.length > shownOpens.length) lines.push(`+${opens.length - shownOpens.length} more open connections (see saved proof).`);
+  }
   const hasCandidate = context.candidate !== undefined && !!context.planId;
   // Omitted scope means the caller did not supply it, not that the ledger is absent.
   const unreadableScope = context.hasLedger === false || result.violations.some(v => v.kind === "ledger" || v.kind === "scope");
@@ -182,7 +189,7 @@ export function editContractReply(
       : {}),
     ...(result.suggested_also_change ? { also_change: result.suggested_also_change } : {}),
   };
-  if (Object.keys(allowances).length)
+  if (Object.keys(allowances).length && !context.factsOnly)
     steps.add(`Accept measured changes (keeps the current drawing): ${proof(allowances)}`);
   const restores: Record<string, string> = {
     zone: "Restore the named zone definitions, then re-apply.",
@@ -194,7 +201,7 @@ export function editContractReply(
     pair_baseline: "Restore original pair copper, repair baseline opens, then re-apply.",
     frozen_copper: "Restore frozen copper or add the named nets to plan.also_change with a reason.",
   };
-  for (const v of result.violations)
+  if (!context.factsOnly) for (const v of result.violations)
     if (restores[v.kind] && !(v.kind === "frozen_copper" && result.suggested_also_change))
       steps.add(restores[v.kind]!);
   if (repair && showScopedCalls) {

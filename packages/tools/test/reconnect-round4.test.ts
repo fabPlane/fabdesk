@@ -7,14 +7,14 @@ const contract = {pass:false,violations:[],widening:null};
 test("shortening keeps every open when there are few; options shrink instead", () => {
  const r:any={stage:"proof",planId:"move",verdict:"FAIL",stop:false,candidate:{dir:"/p/edit"},opens,proof:{pass:false,figures:{open:2,drc:{},a7:0,a8:0},contract}};
  const out=editPresentation(r,"/p",null,undefined,{scopeNets:["GND","VIN"],routers:["fab_router"]},{measure:()=>7000});
- expect(out.proofText).toContain("Open GND:");
- expect(out.proofText).toContain("Open VIN:");
+ // the opens are KiCad's unconnected items (in the KiCad report); shortening trims options, never the opens
+ expect(out.json.opens).toHaveLength(2);
  expect(out.proofText).not.toContain("more open connections");
 });
 test("round4: wire below 6000 keeps both opens and net selections", () => {
  const r:any={stage:"proof",planId:"move",verdict:"FAIL",stop:false,candidate:{dir:"/p/edit"},opens,proof:{pass:false,figures:{open:2,drc:{},a7:0,a8:0},contract}};
  const out=editPresentation(r,"/p",null,undefined,{scopeNets:["GND","VIN"],routers:["fab_router"]},{measure:()=>5900});
- expect(out.proofText).toContain("Open VIN:");
+ expect(out.proofText).toContain('"clear_nets":["GND","VIN"]');
  expect(out.proofText).toContain('"nets":["VIN"]');
 });
 test("round4: count every hidden row including unknown endpoints", () => {

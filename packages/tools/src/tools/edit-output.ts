@@ -78,16 +78,19 @@ export function editPresentation(
     ...options,
     planId: r.planId,
     opens: r.opens ?? [],
-    ...(!r.proof?.pass && (r.proof?.figures.open ?? 0) > 0
+    ...((r.opens?.length ?? 0) > 0 || (r.proof?.figures.open ?? 0) > 0
       ? { repairNets: r.repair?.routeAgain ?? [] }
       : {}),
+    ...(r.stage === "proof" ? { factsOnly: true } : {}),
   };
   const reply = edit.editContractReply(contract, workspace ?? "EDIT_WORKSPACE", replyContext);
   let displayedReply = reply.text;
+  const evidence = r.proof?.native_evidence;
+  const kicad = evidence ? edit.kicadFacts(evidence.after, evidence.before) : [];
   const json = {
     stage: r.stage,
-    verdict: r.verdict.split("\n")[0],
-    pass: r.proof?.pass ?? r.verdict.startsWith("PASS"),
+    verdict: r.stage === "proof" ? (kicad[0] ?? "KiCad DRC of the candidate did not run") : r.verdict.split("\n")[0],
+    ...(r.stage === "proof" ? {} : { pass: r.verdict.startsWith("PASS") }),
     stop: r.stop,
     planId: r.planId,
     ...(r.candidate ? { candidate: { dir }, workspace } : {}),
@@ -138,11 +141,32 @@ export function editPresentation(
   if (r.stage === "impact" && json.pass && !r.stop && plan)
     json.next_calls.push({ tool: "board_edit", arguments: { mode: "full", plan } });
   let showAttempts = true;
-  const proofText = (display: string) => [r.verdict.split("\n")[0], ...((r.proof?.contract.routing_notes?.length ?? 0) ? [ `${r.proof!.contract.requirement_nets?.length ?? 0} nets with pre-edit opens use requirements for open connections; connected paths retain preservation. Details in files.result.`] : []), ...(r.proof?.contract.setup_changes ? [`Declared setup change: ${r.proof.contract.setup_changes.reason}; before/after measurements in files.result.`] : []), display, ...(r.repair?.attempts?.slice(0,8).map(a=>`${a.action}${a.engines?.length ? ` (${a.engines.join(", ")})` : ""}: ${showAttempts ? a.reasons.join("; ").slice(0,160) || "kept" : "details in files.result"}`) ?? [])].filter(Boolean).join("\n");
+  let kicadLimit = 20;
+  // Each router result in the router's own words, with KiCad's open count before and after and whether the repair applied it.
+  const attempts = (r.repair?.attempts ?? []).slice(0, 8);
+  const attemptLines = () => attempts.length ? [
+    "Router results (the repair applies one only when KiCad counts fewer open connections; the others stay in the candidate's .lastmile workspace):",
+    ...attempts.map(a => `${a.action}${a.engines?.length ? ` (${a.engines.join(", ")})` : ""}: ${[
+      showAttempts && a.message ? a.message.slice(0, 240) : "",
+      a.from !== undefined && a.open !== undefined ? `open ${a.from} → ${a.open}` : "",
+      a.applied === undefined ? (showAttempts ? a.reasons.join("; ").slice(0, 160) : "") : a.applied ? "applied" : "not applied",
+    ].filter(Boolean).join("; ") || "no message"}`),
+  ] : [];
+  const factLines = () => r.stage !== "proof" ? [] : [
+    ...(evidence ? edit.kicadFacts(evidence.after, evidence.before, { limit: kicadLimit }) : ["KiCad DRC of the candidate did not run."]),
+    ...(r.diff ? edit.changeFacts(r.diff) : []),
+  ];
+  const proofText = (display: string) => (r.stage === "proof" ? [
+    ...attemptLines(),
+    ...factLines(),
+    ...(r.proof?.contract.setup_changes ? [`Declared setup change: ${r.proof.contract.setup_changes.reason}; before/after measurements in files.result.`] : []),
+    display,
+  ] : [r.verdict.split("\n")[0], display]).filter(Boolean).join("\n");
   // Measure the assembled reply. Reduce optional text progressively; structured calls
   // and measured evidence remain complete even when evidence alone exceeds the target.
   // Preserve opens and recovery calls before optional duplicate attempt narration.
   if (budget.measure(proofText(displayedReply), json) > (budget.limit ?? 6000)) showAttempts = false;
+  if (budget.measure(proofText(displayedReply), json) > (budget.limit ?? 6000)) kicadLimit = 8;
   for (const limits of [{reconnectLimit:1,danglingCompact:true}, {reconnectLimit:1,danglingCompact:true,adviceLimit:0,openLimit:8,netLimit:1}]) {
     if (!options.routers || budget.measure(proofText(displayedReply), json) <= (budget.limit ?? 6000)) break;
     displayedReply = edit.editContractReply(contract, workspace ?? "EDIT_WORKSPACE", {...replyContext,...limits}).text;
