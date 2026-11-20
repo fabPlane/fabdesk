@@ -112,7 +112,7 @@ describe("board_edit", () => {
     expect(r.json["stage"]).toBe("proof");
     expect(r.text).toMatch(/Proof \((strict|no new failure)/);
     expect(r.text).toContain("Planned vs collateral: 1 removed, 0 added");
-    expect(drcRuns).toHaveLength(8); // kept baseline, before-score, candidate proof, persisted target check
+    expect(drcRuns).toHaveLength(10); // save uses the filled, project-severity profile; proof uses all severities
     expect(drcRuns.at(-1)).toBe(join(project.dir, "board.kicad_pcb"));
     expect(adopted).toHaveLength(1);
     expect(adopted[0]!.target).toBe(join(project.dir, "board.kicad_pcb"));
@@ -125,7 +125,7 @@ describe("board_edit", () => {
     await project2.run({ plan: { id: "one", remove: ["C3"] } });
     const n = project2.drcRuns.length;
     await project2.run({ plan: { id: "two", remove: ["C2"] } });
-    expect(project2.drcRuns.length - n).toBe(5);
+    expect(project2.drcRuns.length - n).toBe(6); // one extra filled save measurement; saved baseline stays cached
   });
 
   test("adopted ECO passes A4/A5 against the live requirements", async () => {
@@ -334,6 +334,6 @@ test('failed proof does not embed its contract again as an adoption finding',asy
  const r=await run({plan:{id:'failed-once',move:[{ref:'C3',to:[50,30,90]}]},adopt:false});
  const saved:any=await fullResult(r,project);
  expect(saved.proof.pass).toBe(false);
- expect(cliLookups).toBe(2);
+ expect(cliLookups).toBe(3); // includes the informational save evaluation
  expect(saved.proof.contract.violations.filter((v:any)=>v.kind==='adoption')).toEqual([]);
 });

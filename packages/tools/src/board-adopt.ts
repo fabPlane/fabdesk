@@ -13,12 +13,13 @@ import { jailPath, writeAtomic, writeJson } from "./fs";
 import { tmpdir } from "node:os";
 import { runLiveDrc } from "./tools/common";
 import type { KicadCli, DrcReport } from "./services";
+import { reportSaveCheck, saveCheckLine, prepareSaveCheck, storeSaveCheck } from "./save-check";
 import { saveBoardPoint } from "./board-history";
 import { governor } from "./resources";
 import { ToolError, type ToolContext } from "./registry";
 import type { BoardAdoptResult } from "./services";
 import { retainTaskCheckpoint } from "./task-checkpoints";
-import { readRequirements, childLists, edit, release, listSpanAt, parseSexpr } from "@fabdesk/board-workflow";
+import { evaluateSave, type SaveEvaluation, readRequirements, childLists, edit, release, listSpanAt, parseSexpr } from "@fabdesk/board-workflow";
 
 const sha256File = async (path: string) => {
   const b = await readFile(path).catch(() => null);
@@ -235,6 +236,7 @@ export async function adoptCandidate(ctx: ToolContext, input: AdoptInput & {chec
   if (resolve(candidate) === resolve(target)) throw new ToolError("candidate is the target board", "invalid_args");
   const cli = await ctx.services.kicad.resolveCli();
   if (!cli) throw new ToolError("no kicad-cli found (Settings → KiCad CLI)", "unavailable");
+  const saveInputs = !input.checkOnly ? await prepareSaveCheck(ctx,candidate,input.board).catch(e=>{if(ctx.signal?.aborted) throw e;return null;}) : null;
   const contractInput = await candidateEdit(candidate, project.dir);
   const candidateRoot = contractInput?.dir ?? dirname(candidate);
   let measuredEvidence: edit.NativeEvidence | undefined;
@@ -375,11 +377,13 @@ export async function adoptCandidate(ctx: ToolContext, input: AdoptInput & {chec
       }
       let boardStarted = false;
       try {
+        ctx.signal?.throwIfAborted();
         for (const n of sheets) {
           await mkdir(dirname(join(project.dir, n)), { recursive: true });
           await writeAtomic(join(project.dir, n), await readFile(join(candidateRoot, n)));
         }
         await checkSourceBoard();
+        ctx.signal?.throwIfAborted();
         boardStarted = true;
         let res: BoardAdoptResult;
         try {
@@ -431,11 +435,23 @@ export async function adoptCandidate(ctx: ToolContext, input: AdoptInput & {chec
       bridgeWhy = `the PCB bridge's KiCad cannot open this board (${why}), so no live KiCad session holds it`;
       result = await run();
     }
-    const canonicalDrc = await checkCanonicalAdoption(ctx, target, cli);
     result.targetSha256After = (await sha256File(target))!;
     const viaNote = [bridgeWhy, fileWhy].filter(Boolean).join("; ") || null;
     const clean = !Object.values(result.residual).some((m) => Object.keys(m).length);
-    const point = await saveBoardPoint(project, pcbRel, `Adopted: ${adoptionReason}`.slice(0, 120)).catch(() => null);
+    let saveReceipt: string | undefined;
+    let saveStatus: {verdict:string;unfinishedCount:number} | undefined;
+    // Report the actual persisted native bytes against the pre-adoption saved snapshot.
+    // Receipt failures remain informational in piece 1, just like the existing post-save DRC.
+    try {
+      if (saveInputs) {
+        const persisted = await prepareSaveCheck(ctx,target,pcbRel);
+        const evaluation = await evaluateSave(persisted.bundle,saveInputs.baseline,saveInputs.policy,saveInputs.runtime);
+        saveReceipt = await storeSaveCheck(ctx,evaluation);
+        saveStatus = {verdict:evaluation.verdict,unfinishedCount:evaluation.unfinishedCount};
+      }
+    } catch { /* Committed: informational measurement cancellation must not lose the reply/history point. */ }
+    const canonicalDrc = await checkCanonicalAdoption(ctx, target, cli);
+    const point = await saveBoardPoint(project, pcbRel, `Adopted: ${adoptionReason}`.slice(0, 120),saveReceipt,saveStatus).catch(() => null);
     const fmt = (m: Record<string, number>) =>
       Object.entries(m).map(([k, n]) => `${k.replace("KOT_PCB_", "").toLowerCase()} ${n}`).join(", ") || "none";
     const text = [
@@ -506,7 +522,10 @@ export async function replaceBoardFile(ctx: ToolContext, input: { candidate: str
 }
 
 /** Read-only adoption preparation. Rechecked when adoption runs, since the project may change. */
-export async function adoptionPreflight(ctx:ToolContext,input:AdoptInput) {
-  try { await adoptCandidate(ctx,{...input,checkOnly:true}); return {pass:true,available:true,findings:[] as string[]}; }
-  catch(e) { return {pass:false,available:!(e instanceof ToolError && e.code === "unavailable"),findings:[`${e instanceof Error ? e.message : String(e)} Fix: resolve the named requirement or refresh the candidate, then rerun proof/validate before adoption.`]}; }
+export async function adoptionPreflight(ctx:ToolContext,input:AdoptInput,measured?:SaveEvaluation) {
+  const evaluation = measured ?? await reportSaveCheck(ctx,input.candidate,input.board);
+  const saveCheck = {verdict:evaluation.verdict,unfinishedCount:evaluation.unfinishedCount,inputHash:evaluation.inputHash};
+  const saveCheckText = saveCheckLine(evaluation);
+  try { await adoptCandidate(ctx,{...input,checkOnly:true}); return {pass:true,available:true,findings:[] as string[],saveCheck,saveCheckText}; }
+  catch(e) { if(ctx.signal?.aborted || (e instanceof Error && e.name==="AbortError")) throw e; return {pass:false,available:!(e instanceof ToolError && e.code === "unavailable"),saveCheck,saveCheckText,findings:[`${e instanceof Error ? e.message : String(e)} Fix: resolve the named requirement or refresh the candidate, then rerun proof/validate before adoption.`]}; }
 }

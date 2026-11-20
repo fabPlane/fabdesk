@@ -1,0 +1,211 @@
+{
+  "$schema": "https://schemas.kicad.org/drc.v1.json",
+  "coordinate_units": "mm",
+  "date": "2026-11-20T10:48:37",
+  "ignored_checks": [
+    {
+      "description": "Courtyards overlap",
+      "key": "courtyards_overlap"
+    },
+    {
+      "description": "Footprint has no courtyard defined",
+      "key": "missing_courtyard"
+    },
+    {
+      "description": "Track endpoint not centered on via",
+      "key": "track_not_centered_on_via"
+    },
+    {
+      "description": "Tuning profile track geometries",
+      "key": "tuning_profile_track_geometries"
+    },
+    {
+      "description": "Footprint doesn't match symbol's footprint filters",
+      "key": "footprint_filters_mismatch"
+    },
+    {
+      "description": "Silkscreen clearance",
+      "key": "silk_overlap"
+    },
+    {
+      "description": "Silkscreen clipped by solder mask",
+      "key": "silk_over_copper"
+    },
+    {
+      "description": "NPTH inside courtyard",
+      "key": "npth_inside_courtyard"
+    }
+  ],
+  "included_severities": [
+    "error",
+    "warning"
+  ],
+  "kicad_version": "10.99.0",
+  "schematic_parity": [],
+  "source": "Perturbed StickHub (added short), native KiCad 10.99.0; full raw report native-27.json in piece-1; violations subset restricted to native errors",
+  "unconnected_items": [
+    {
+      "description": "Missing connection between items",
+      "items": [
+        {
+          "description": "Track [+5V] on F.Cu, length 0.8692 mm",
+          "pos": {
+            "x": 147.809298,
+            "y": 89.25
+          },
+          "uuid": "10de3704-1c47-4d26-b767-7434fe0db7bc"
+        },
+        {
+          "description": "Track [+5V] on F.Cu, length 0.1697 mm",
+          "pos": {
+            "x": 143.69,
+            "y": 85.34
+          },
+          "uuid": "8dcc8b3d-b442-4079-baf2-014084ce9f34"
+        }
+      ],
+      "severity": "error",
+      "type": "unconnected_items"
+    }
+  ],
+  "violations": [
+    {
+      "description": "Tracks crossing",
+      "items": [
+        {
+          "description": "Track [GND] on F.Cu, length 0.1697 mm",
+          "pos": {
+            "x": 143.69,
+            "y": 85.34
+          },
+          "uuid": "00a04fe8-6f8f-4077-864c-7740ef9cf243"
+        },
+        {
+          "description": "Track [+5V] on F.Cu, length 0.1697 mm",
+          "pos": {
+            "x": 143.69,
+            "y": 85.34
+          },
+          "uuid": "8dcc8b3d-b442-4079-baf2-014084ce9f34"
+        }
+      ],
+      "severity": "error",
+      "type": "tracks_crossing"
+    },
+    {
+      "description": "Tracks crossing",
+      "items": [
+        {
+          "description": "Track [GND] on F.Cu, length 1.4400 mm",
+          "pos": {
+            "x": 142.25,
+            "y": 85.34
+          },
+          "uuid": "097bb996-9cf2-4593-a6a6-bd1129ff7813"
+        },
+        {
+          "description": "Track [+5V] on F.Cu, length 0.1697 mm",
+          "pos": {
+            "x": 143.69,
+            "y": 85.34
+          },
+          "uuid": "8dcc8b3d-b442-4079-baf2-014084ce9f34"
+        }
+      ],
+      "severity": "error",
+      "type": "tracks_crossing"
+    },
+    {
+      "description": "Items shorting two nets (nets +5V and GND)",
+      "items": [
+        {
+          "description": "Track [+5V] on F.Cu, length 0.1697 mm",
+          "pos": {
+            "x": 143.69,
+            "y": 85.34
+          },
+          "uuid": "8dcc8b3d-b442-4079-baf2-014084ce9f34"
+        },
+        {
+          "description": "Via [GND] on F.Cu - B.Cu",
+          "pos": {
+            "x": 143.81,
+            "y": 85.22
+          },
+          "uuid": "a8a12234-ba67-4514-bbde-9c444fa70329"
+        }
+      ],
+      "severity": "error",
+      "type": "shorting_items"
+    },
+    {
+      "description": "Clearance violation (netclass 'Default' clearance 0.1500 mm; actual 0.1071 mm)",
+      "items": [
+        {
+          "description": "Via [Net-(D20-1)] on F.Cu - B.Cu",
+          "pos": {
+            "x": 143.7,
+            "y": 84.37
+          },
+          "uuid": "5bb8587a-a4f5-459e-bb4e-96e8ba80f202"
+        },
+        {
+          "description": "Track [+5V] on F.Cu, length 0.1697 mm",
+          "pos": {
+            "x": 143.69,
+            "y": 85.34
+          },
+          "uuid": "8dcc8b3d-b442-4079-baf2-014084ce9f34"
+        }
+      ],
+      "severity": "error",
+      "type": "clearance"
+    },
+    {
+      "description": "Clearance violation (netclass 'Default' clearance 0.1500 mm; actual 0.1143 mm)",
+      "items": [
+        {
+          "description": "Track [Net-(D19-1)] on F.Cu, length 0.5328 mm",
+          "pos": {
+            "x": 144.126777,
+            "y": 85.873223
+          },
+          "uuid": "5409dd59-0e72-4792-b4a9-a0dfcddc3ac6"
+        },
+        {
+          "description": "Track [+5V] on F.Cu, length 0.1697 mm",
+          "pos": {
+            "x": 143.69,
+            "y": 85.34
+          },
+          "uuid": "8dcc8b3d-b442-4079-baf2-014084ce9f34"
+        }
+      ],
+      "severity": "error",
+      "type": "clearance"
+    },
+    {
+      "description": "Front solder mask aperture bridges items with different nets",
+      "items": [
+        {
+          "description": "Track [+5V] on F.Cu, length 0.1697 mm",
+          "pos": {
+            "x": 143.69,
+            "y": 85.34
+          },
+          "uuid": "8dcc8b3d-b442-4079-baf2-014084ce9f34"
+        },
+        {
+          "description": "Pad GK [/LC] of D20 on F.Cu",
+          "pos": {
+            "x": 144.552792,
+            "y": 85.1
+          },
+          "uuid": "ad84b475-1391-4ab0-b279-1ff00d003faa"
+        }
+      ],
+      "severity": "error",
+      "type": "solder_mask_bridge"
+    }
+  ]
+}

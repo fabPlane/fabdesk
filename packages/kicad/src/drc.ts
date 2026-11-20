@@ -129,6 +129,8 @@ export async function runDrc(
     severity?: "error" | "all" | "project";
     schematicParity?: boolean;
     refillZones?: boolean;
+    /** Save only a disposable measurement board, retaining KiCad filled copper as evidence. */
+    saveBoard?: boolean;
     /** Include ignored dangling types as evidence without changing the project. */
     includeDangling?: boolean;
     signal?: AbortSignal;
@@ -139,11 +141,17 @@ export async function runDrc(
   const args = ["pcb", "drc", "--format", "json", "--units", "mm", ...severityArg(opts.severity)];
   if (opts.schematicParity) args.push("--schematic-parity");
   if (opts.refillZones) args.push("--refill-zones");
+  if (opts.saveBoard) args.push("--save-board");
   args.push("-o", opts.outFile, opts.board);
   await runKicadCli(cli, args, { ...(opts.signal ? { signal: opts.signal } : {}) });
   const file = Bun.file(opts.outFile);
   if (!(await file.exists())) throw new Error(`kicad-cli pcb drc did not write ${opts.outFile}`);
-  return parseDrcJson((await file.json()) as RawDrc);
+  const raw = (await file.json()) as RawDrc;
+  if (opts.saveBoard) {
+    Object.assign(raw, { filledBoard: await readFile(opts.board, "utf8") });
+    await writeFile(opts.outFile, JSON.stringify(raw));
+  }
+  return parseDrcJson(raw);
 }
 
 export function parseDrcJson(raw: RawDrc): DrcReport {

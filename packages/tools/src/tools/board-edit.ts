@@ -22,6 +22,8 @@ type EditMode = edit.EditMode;
 type EditRunResult = edit.EditRunResult;
 type EditRunners = edit.EditRunners;
 const { runEdit } = edit;
+import { nativeSaveKey, rememberNative } from "../save-native-cache";
+import { reportSaveCheck, saveCheckLine } from "../save-check";
 import { adoptionPreflight, adoptCandidate } from "../board-adopt";
 import { runDurable } from "../durable";
 import { jailPath } from "../fs";
@@ -299,6 +301,7 @@ export function editRunners(c: ToolContext, cli: KicadCli): EditRunners {
     progress: (p, note) => c.progress(p, note),
     drc: async (dir, pcb) => {
       const outFile = join(dir, "edit-native-drc.json");
+      const saveInputKey = await nativeSaveKey(cli,join(dir,pcb),{parity:false,refill:true,allSeverities:true,includeDangling:true,saveBoard:false});
       await runLiveDrc(c, cli, {
         board: join(dir, pcb),
         outFile,
@@ -307,7 +310,7 @@ export function editRunners(c: ToolContext, cli: KicadCli): EditRunners {
         allSeverities: true,
         signal: c.signal,
       });
-      return JSON.parse(await readFile(outFile, "utf8"));
+      return {...JSON.parse(await readFile(outFile, "utf8")),saveInputKey};
     },
     // nets the edit cut are reconnected by the last-mile bench (editbench order: finish, pairs, taps, a7, leg, rip + blockers)
     repair: (r) => repairEditCandidate(c, r),
@@ -406,6 +409,7 @@ export const board_edit = defineTool({
       const setup = needsSetup ? await prepareBoardForEdit(c, cli!, project.dir, input.pcb) : null;
       const setupLines = setup ? describeEditSetup(setup) : [];
       let result: EditRunResult;
+      let saveCheck: Awaited<ReturnType<typeof reportSaveCheck>> | null = null;
       let adopted: string | null = null;
       let adoptData: unknown = null;
       let adoptError: Record<string,unknown> | null = null;
@@ -429,8 +433,15 @@ export const board_edit = defineTool({
         }
         result = await runEditOutOfCore(c, { projectDir: project.dir, plan, mode, ...(input.pcb ? { pcb: input.pcb } : {}), ...(candidate ? { candidate } : {}) }, cli);
         if (copperNote) setupLines.push(...new Set(copperNote.split("\n").filter(Boolean)));
+        if(result.stage === "proof" && result.candidate && cli) {
+          const native=result.proof?.native_evidence?.after as (edit.NativeDrc & {saveInputKey?:string}) | undefined;
+          const key=await nativeSaveKey(cli,result.candidate.pcb,{parity:false,refill:true,allSeverities:true,includeDangling:true,saveBoard:false});
+          if(native?.saveInputKey===key) rememberNative(c.services.kicad,key,native);
+        }
+        saveCheck = result.stage === "proof" && result.candidate ? await reportSaveCheck(c,result.candidate.pcb,relative(project.dir,result.impact.board)) : null;
+        if(saveCheck && result.candidate) await writeFile(join(result.candidate.dir,"save-check.json"),JSON.stringify(saveCheck,null,2)+"\n").catch(()=>{});
         if (result.stage === "proof" && result.candidate && result.proof?.pass) {
-          const adoption = await adoptionPreflight(c,{candidate:result.candidate.pcb,board:relative(project.dir,result.impact.board),reason:`board_edit ${result.planId}`});
+          const adoption = await adoptionPreflight(c,{candidate:result.candidate.pcb,board:relative(project.dir,result.impact.board),reason:`board_edit ${result.planId}`},saveCheck ?? undefined);
           if (!adoption.pass && adoption.available) {
             result.proof.pass=false;
             result.proof.failing.push("adoption preconditions");
@@ -463,6 +474,7 @@ export const board_edit = defineTool({
         throw new ToolError([...setupLines, e instanceof Error ? e.message : String(e)].join("\n"), code);
       }
       const full = {
+        ...(saveCheck ? {saveCheck} : {}),
         ...result, plan,
         ...(drawn ? {drawn} : {}),
         adopted: adoptData,
@@ -483,11 +495,12 @@ export const board_edit = defineTool({
       const replyLedger = result.candidate ? await edit.readEditLedger(result.candidate.dir) : null;
       const ledgerFile = result.candidate ? await edit.editLedgerFile(result.candidate.dir).catch(()=>null) : null;
       const decorate = (summary: object) => ({
-        ...summary, ...(copperNote ? {routing_notes:routingNoteSummaries(copperNote)} : {}), ...(saveError ? {save_error:saveError} : {}), adopted:!!adoptData, ...(adoptError ? {adoptError:{code:adoptError.code}} : {}),
+        ...summary, ...(saveCheck ? {saveCheck:{verdict:saveCheck.verdict,unfinishedCount:saveCheck.unfinishedCount,inputHash:saveCheck.inputHash}} : {}), ...(copperNote ? {routing_notes:routingNoteSummaries(copperNote)} : {}), ...(saveError ? {save_error:saveError} : {}), adopted:!!adoptData, ...(adoptError ? {adoptError:{code:adoptError.code}} : {}),
         ...(drawn ? {drawn:drawn.slice(0,8),drawn_count:drawn.length} : {}),
       });
       const describe = (proofText: string, nextText?: string) => [...setupLines,
         describeEdit({...result,verdict:result.stage === "proof" ? proofText : result.verdict},adopted,!!setup,displayPlan,nextText).replaceAll(project.dir+"/", ""),
+        ...(saveCheck ? [saveCheckLine(saveCheck)] : []),
         saveError ?? `Complete result: ${saved.file}`].join("\n");
       const presentation = editPresentation(result,project.dir,saved.file,displayPlan,{
         adopted:!!adoptData,routers:await reconnectRouters(c),

@@ -9,6 +9,8 @@ export interface NativeFinding {
   items?: Array<{ uuid?: string; description?: string; pos?: { x: number; y: number }; layer?: string | number; layers?: Array<string | number>; net?: string }>;
 }
 export interface NativeDrc {
+  /** KiCad-saved private board, with filled zone polygons. Never canonical input bytes. */
+  filledBoard?: string;
   violations?: NativeFinding[];
   unconnected_items?: NativeFinding[];
 }

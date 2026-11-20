@@ -687,6 +687,7 @@ export interface KicadService {
       severity?: "error" | "all" | "project";
       schematicParity?: boolean;
       refillZones?: boolean;
+      saveBoard?: boolean;
       includeDangling?: boolean;
       signal?: AbortSignal;
     },

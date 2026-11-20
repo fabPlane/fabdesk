@@ -1,4 +1,5 @@
 /** Helpers shared by tool handlers. */
+import { nativeSaveKey, rememberNative } from "../save-native-cache";
 import { join } from "node:path";
 import { NetlistFile, ProjectPartsFile, emptyProjectParts } from "@fabdesk/protocol";
 import { PROJECT_FILES, exists, readJsonIfPresent, readJsonOrNull, writeJson } from "../fs";
@@ -175,14 +176,16 @@ export function trim(s: string, max = 20_000): string {
 export async function runLiveDrc(
   ctx: ToolContext,
   cli: KicadCli,
-  opts: { board: string; outFile: string; parity: boolean; refill: boolean; allSeverities?: boolean; includeDangling?: boolean; signal?: AbortSignal | undefined },
+  opts: { board: string; outFile: string; parity: boolean; refill: boolean; allSeverities?: boolean; includeDangling?: boolean; saveBoard?: boolean; nativeRoot?: string; signal?: AbortSignal | undefined },
 ): Promise<DrcReport> {
+  const saveKey = opts.includeDangling || opts.allSeverities ? await nativeSaveKey(cli,opts.board,{parity:opts.parity,refill:opts.refill,allSeverities:!!opts.allSeverities,includeDangling:!!(opts.allSeverities || opts.includeDangling),saveBoard:!!opts.saveBoard},opts.nativeRoot) : null;
   const report = await ctx.services.kicad.runDrc(cli, {
     board: opts.board,
     outFile: opts.outFile,
     severity: opts.allSeverities ? "all" : "project",
     schematicParity: opts.parity,
     refillZones: opts.refill,
+    ...(opts.saveBoard ? {saveBoard:true} : {}),
     ...(opts.allSeverities || opts.includeDangling ? { includeDangling: true } : {}),
     ...(opts.signal ? { signal: opts.signal } : {}),
   });
@@ -193,6 +196,7 @@ export async function runLiveDrc(
   } catch {
     return report; // a service that did not write the file (test doubles): its own report
   }
+  if(saveKey && !ctx.signal?.aborted) rememberNative(ctx.services.kicad,saveKey,raw);
   const live = <T extends { excluded?: boolean }>(l: T[] | undefined) => (l ?? []).filter((v) => !v.excluded);
   return parseDrcJson({ ...raw, violations: live(raw.violations), unconnected_items: live(raw.unconnected_items), schematic_parity: live(raw.schematic_parity) } as never) as DrcReport;
 }

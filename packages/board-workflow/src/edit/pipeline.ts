@@ -85,7 +85,7 @@ export interface EditRunResult {
   candidate?: { dir: string; pcb: string; origin: string };
   applied?: ApplyLog;
   repair?: { available: boolean; note?: string; attempts?: Array<{action:string;engines?:string[];reasons:string[]}>; routeAgain: string[] };
-  proof?: Judgement & { contract: EditContractResult; id: string; record: string; comparison: ComparisonView | null; before: Record<string, boolean>; after: Record<string, boolean> };
+  proof?: Judgement & { native_evidence?: import("./native-cleanup").NativeEvidence; contract: EditContractResult; id: string; record: string; comparison: ComparisonView | null; before: Record<string, boolean>; after: Record<string, boolean> };
   diff?: BoardDiff;
   churn?: Churn;
   /** The churn guard: collateral nets given their source copper back; kept when the board scored no worse. */
