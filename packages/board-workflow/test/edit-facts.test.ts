@@ -14,7 +14,7 @@ const f = (type: string, severity: string, n: number, description?: string): Nat
 test("every error and unconnected item is listed, with KiCad's own description", () => {
   const errors = Array.from({ length: 21 }, (_, n) => f("clearance", "error", n, `Clearance violation (netclass 'Default' clearance 0.2000 mm; actual 0.${n}00 mm)`));
   const opens = [f("unconnected_items", "error", 100, "Missing connection between items"), f("unconnected_items", "error", 101, "Missing connection between items")];
-  const lines = kicadFacts({ violations: errors, unconnected_items: opens }, { violations: [], unconnected_items: [] });
+  const lines = kicadFacts({ schematic_parity:[],violations: errors, unconnected_items: opens }, { violations: [], schematic_parity:[],unconnected_items: [] });
   expect(lines[0]).toBe("KiCad DRC of the candidate: 21 errors, 2 unconnected, 0 warnings; before the edit: 0 errors, 0 unconnected, 0 warnings");
   expect(lines.filter((l) => l.startsWith("clearance: Clearance violation (netclass 'Default' clearance 0.2000 mm; actual "))).toHaveLength(21);
   expect(lines.filter((l) => l.startsWith("unconnected_items: Missing connection between items: Track [N10"))).toHaveLength(2);
@@ -22,18 +22,18 @@ test("every error and unconnected item is listed, with KiCad's own description",
 });
 
 test("a finding KiCad also reported before the edit is marked; an unmatched one is not; uncertain warnings are listed", () => {
-  const before = { violations: [f("clearance", "error", 1), f("silk_overlap", "warning", 2)], unconnected_items: [] };
+  const before = { violations: [f("clearance", "error", 1), f("silk_overlap", "warning", 2)], schematic_parity:[],unconnected_items: [] };
   const vague: NativeFinding = { type: "track_dangling", severity: "warning", items: [{ description: "Track [X]" }] };
-  const after = { violations: [f("clearance", "error", 1), f("clearance", "error", 3), f("silk_overlap", "warning", 2), vague], unconnected_items: [] };
+  const after = { violations: [f("clearance", "error", 1), f("clearance", "error", 3), f("silk_overlap", "warning", 2), vague], schematic_parity:[],unconnected_items: [] };
   const lines = kicadFacts(after, before);
-  expect(lines).toContain("clearance: Track [N1] on F.Cu @(1, 0) / Pad 1 [N1] of U1 @(1, 5) (also before the edit)");
-  expect(lines).toContain("clearance: Track [N3] on F.Cu @(3, 0) / Pad 1 [N3] of U3 @(3, 5)");
+  expect(lines).toContain("present before: clearance 1, silk_overlap 1");
+  expect(lines).toContain("clearance: Track [N3] on F.Cu @(3, 0) / Pad 1 [N3] of U3 @(3, 5) (new)");
   expect(lines.some((l) => l.startsWith("track_dangling: Track [X]"))).toBe(true);
   expect(lines.some((l) => l.startsWith("silk_overlap"))).toBe(false);
 });
 
 test("excluded findings are left out", () => {
-  const lines = kicadFacts({ violations: [{ ...f("clearance", "error", 1), excluded: true }, { ...f("clearance", "exclusion", 2) }], unconnected_items: [] }, null);
+  const lines = kicadFacts({ violations: [{ ...f("clearance", "error", 1), excluded: true }, { ...f("clearance", "exclusion", 2) }], schematic_parity:[],unconnected_items: [] }, null);
   expect(lines).toEqual(["KiCad DRC of the candidate: 0 errors, 0 unconnected, 0 warnings"]);
 });
 
@@ -76,9 +76,9 @@ test("cleaning keeps a removal that introduces a different KiCad error of the sa
   const board = `(kicad_pcb (net 0 "") (net 1 "N") (segment (start 0 0) (end 1 0) (width 0.2) (layer "F.Cu") (net 1) (uuid "stub")))`;
   const err = (uuid: string) => ({ type: "clearance", severity: "error", items: [{ uuid, description: `Track ${uuid}`, pos: { x: 1, y: 1 } }] });
   const drc = async (text: string) => text.includes('"stub"')
-    ? { violations: [{ type: "track_dangling", severity: "warning", items: [{ uuid: "stub", description: "Track [N]" }] }, err("old-error")], unconnected_items: [] }
-    : { violations: [err("new-error")], unconnected_items: [] };
-  const r = await nativeCleanup(board, board, new Set(["N"]), { violations: [], unconnected_items: [] }, drc);
+    ? { violations: [{ type: "track_dangling", severity: "warning", items: [{ uuid: "stub", description: "Track [N]" }] }, err("old-error")], schematic_parity:[],unconnected_items: [] }
+    : { violations: [err("new-error")], schematic_parity:[],unconnected_items: [] };
+  const r = await nativeCleanup(board, board, new Set(["N"]), { violations: [], schematic_parity:[],unconnected_items: [] }, drc);
   expect(r.text).toContain('"stub"');
   expect(r.removed).toBe(0);
 });

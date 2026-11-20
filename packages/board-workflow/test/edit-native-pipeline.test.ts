@@ -23,7 +23,7 @@ test("the pipeline cleans nothing and copies nothing by itself: KiCad-dangling c
             violations: text.includes("native-new")
               ? [{ type: "track_dangling", severity: "warning", items: [{ uuid: "native-new", description:"Track [VIN]" }] }]
               : [],
-            unconnected_items: [],
+            unconnected_items: [], schematic_parity: [],
           };
           await writeFile(outFile, JSON.stringify(raw));
           return drcInputFromRaw(raw);
@@ -62,7 +62,7 @@ test("the pipeline cleans nothing and copies nothing by itself: KiCad-dangling c
               moved && text.includes("native-new")
                 ? [{ type: "track_dangling", severity: "warning", items: [{ uuid: "native-new", description:"Track [VIN]" }] }]
                 : [],
-            unconnected_items: [],
+            unconnected_items: [], schematic_parity: [],
           };
           await writeFile(outFile, JSON.stringify(raw));
           return drcInputFromRaw(raw);
@@ -72,7 +72,7 @@ test("the pipeline cleans nothing and copies nothing by itself: KiCad-dangling c
       projectDir: dir,
       mode: "apply",
       plan: { id: "clean-apply", move: [{ ref: "C3", to: [50, 30, 90] }] },
-      runners: { drc:async()=>({}), accept: afterApply },
+      runners: { drc:async()=>({violations:[],unconnected_items:[],schematic_parity:[]}), accept: afterApply },
     });
     expect(await readFile(applied.candidate!.pcb, "utf8")).toContain("native-new");
   } finally {

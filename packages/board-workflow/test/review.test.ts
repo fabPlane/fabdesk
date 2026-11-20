@@ -153,7 +153,7 @@ describe("closed-form figures", () => {
   });
   test("target comes from the class text, the name, then the interface profiles", () => {
     const profs = { usb2: { match: "USB2", zdiff: 90, tol_pct: 15 } };
-    expect(impedance.targetOf("USB2_HS", {}, profs)).toEqual([90, 15, "usb2"]);
+    expect(impedance.targetOf("USB2_HS", {}, profs)).toEqual([null, 10, null]);
     expect(impedance.targetOf("PAIR_100R", { target: "85 ohm +/-10 %" }, profs)).toEqual([85, 10, null]);
   });
   test("trace heating inverts the IPC-2152 fit; voltages, values and capacitor ratings parse", () => {

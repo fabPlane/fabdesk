@@ -88,9 +88,10 @@ async function cleanProject(name: string, pcb: string): Promise<{ id: string; pa
   return project;
 }
 
-const accept = (path: string, pcb: string, summary: Record<string, boolean>) =>
-  mkdir(join(path, ".fabdesk/board/accept"), { recursive: true }).then(() =>
-    writeFile(join(path, ".fabdesk/board/accept/index.json"), JSON.stringify([{ at: "t", sha256: createHash("sha256").update(pcb).digest("hex"), summary }])));
+const accept = async(path:string,pcb:string,summary:Record<string,boolean>)=>{
+ const {runMeasurement}=await import("@fabdesk/board-workflow");
+ await runMeasurement(path,{drc:async()=>({violations:[],unconnected_items:[],schematic_parity:[]})});
+};
 
 async function finish(id: string) {
   const res = await api(`/projects/${id}/finish-it`, { method: "POST", body: JSON.stringify({ agentId: "claude" }) });
@@ -99,7 +100,7 @@ async function finish(id: string) {
 }
 
 describe("Finish it with the board workflow on", () => {
-  test("clean DRC/route reports are not finished until A1-A9 and the review gate say so; the agent is told the board stages", async () => {
+  test("clean DRC/route reports are not finished until native measurement and the review gate say so; the agent is told the board stages", async () => {
     lastPrompt = null;
     const pcb = "(kicad_pcb (footprint \"R\") (segment (start 0 0) (end 1 0)) board-open)\n";
     const project = await cleanProject("Needs Acceptance", pcb);
@@ -141,7 +142,7 @@ describe("Finish it with the board workflow on", () => {
       }
   });
 
-  test("passing A1-A9 plus a passing review gate on the saved board complete it without an agent", async () => {
+  test("current clean KiCad evidence plus a passing review gate on the saved board complete it without an agent", async () => {
     const pcb = "(kicad_pcb (footprint \"R\") board-done)\n";
     const project = await cleanProject("Accepted Board", pcb);
     await accept(project.path, pcb, { A1_connectivity: true, A2_drc: true });
@@ -153,23 +154,16 @@ describe("Finish it with the board workflow on", () => {
     expect(runsIn(project.path)).toBe(0);
   });
 
-  test("a board that came in with opens and DRC findings completes on no new failure, without an agent", async () => {
+  test("inherited native errors and opens still require an agent", async () => {
     const pcb = "(kicad_pcb (footprint \"R\") board-inherited-failures)\n";
     const project = await cleanProject("Inherited Failures", pcb);
-    // DRC says 3 errors and 9 unconnected: the board's own state from before the work
-    await writeFile(join(project.path, "reports/drc.json"), JSON.stringify({ counts: { errors: 3, warnings: 0, unconnected: 9 }, pcbRevision: { sha256: createHash("sha256").update(pcb).digest("hex") }, schematicParityChecked: true }));
-    await mkdir(join(project.path, ".fabdesk/board/accept"), { recursive: true });
-    const sha = createHash("sha256").update(pcb).digest("hex");
-    const failing = { A1_connectivity: false, A2_drc: false, A3_parity: false, A5_anchors: true };
-    // The inherited failures have measured onboarding evidence, as the first board_check/board_route setup records.
-    const { board: boardHash } = await designHash(project.path);
-    await writeFile(join(project.path, ".fabdesk/board/onboard.json"), JSON.stringify({ boardHash, pcb: "board.kicad_pcb", review: [], decided: [], counts: {} }));
-    await writeFile(join(project.path, ".fabdesk/board/accept/index.json"), JSON.stringify([{ at: "t0", boardHash, pcb: "board.kicad_pcb", sha256: sha, summary: failing }, { at: "t1", boardHash, pcb: "board.kicad_pcb", sha256: sha, summary: failing }]));
+    const {runMeasurement}=await import("@fabdesk/board-workflow");
+    await runMeasurement(project.path,{drc:async()=>({violations:[{type:"clearance",severity:"error",items:[{uuid:"a",pos:{x:1,y:2}}]}],unconnected_items:[{type:"unconnected",items:[{uuid:"b",pos:{x:2,y:2}}]}],schematic_parity:[]})});
     await writeDoneMode(project.path, "no-regression");
     await recordReviewGate(project.path, { current: true, open: 0, mustFix: 0 });
     const session = await finish(project.id);
-    expect(session.status).toBe("completed");
-    expect(runsIn(project.path)).toBe(0);
+    expect(session.status).not.toBe("completed");
+    expect(session.milestones.find(m=>m.id==="verify")?.status).not.toBe("skipped");
   });
 
   test("a review gate recorded for an earlier board does not count", async () => {

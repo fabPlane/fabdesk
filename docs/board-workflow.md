@@ -61,7 +61,7 @@ ahead. A set override (`FABDESK_KRT_DIR`, `TRACEMAKER_BIN`, `ATLC_BIN`) is used 
   rebuilds only the named footprints' courtyards round pads and datasheet body (body drawn on Fab); nothing else changes.
 - **Last mile.** Order: rip, taps, pairs-all, leg | blockers:1.0 (try both in parallel), a7, bundle per pair bundle, pairs, validate. What is left
   after that is placement: crossings, then `fit` (dry run of one nudge), then nudge or `sweep`. A step that does not improve the whole-board gate is
-  undone. Do not rip whole wide power nets. `why` names what walls each open end. A pair counts only when coupled; `pairs` splits each uncoupled mm
+  undone. Do not rip whole wide power nets. `why` names what walls each open end. Pair coupling is measured; targets come from readable project rules or explicit input, including `target_mm` for skew. Pair members are candidates or explicit `pair_specs`; `pairs` splits each uncoupled mm
   by cause (`loose` is fixable in place; `on_pad`, `between`, `escape` come from pads, pinout and vias; `apart` needs a re-route). Pairs on a routed
   board: `tighten` first (vias, mirror, retune, width, tighten, skew, no router), then `loop` with `reroute:{pair}+shorts+blockers:1.0+tighten`.
   Pairs routed apart (coupled share near 0) need `bundle:REGEX` instead. Through a tight connector fan-out (0.5 mm pitch, ESD parts in line)
@@ -86,7 +86,7 @@ ahead. A set override (`FABDESK_KRT_DIR`, `TRACEMAKER_BIN`, `ATLC_BIN`) is used 
   the try line says `split a pour: NET on LAYER`, and the bench retries that step once as `NAME~avoid:LAYERS` with those layers out of reach
   of its router plans (inner layers left out, F/B at layer cost 10). The layers are the split ones, outer layers with pours near the new
   tracks, and inner layers that carry pours but little track. A candidate that split a pour ranks after every passing one that split none;
-  take the `~avoid` result rather than writing a router plan by hand. Power copper without a router: `escape` (pad-width bridges and stubs at fine-pitch
+  take the `~avoid` result rather than writing a router plan by hand. Power operations use nets and widths from native classes or explicit `width`/nets and `min_thickness`, with no fallback thickness. Power copper without a router: `escape` (pad-width bridges and stubs at fine-pitch
   power pins narrower than their class, within the 1 mm neck rule; chain a router, `escape+finish`), `planes:FILE` (a split power plane on an
   inner layer from a plan JSON) and `pour` (net zones over open power connections, never thinner than class width; it closes an open only where
   the copper fits, not a structural one). The TraceMaker route plan takes the same as `planes` / `escape` before routing.
@@ -137,7 +137,7 @@ ahead. A set override (`FABDESK_KRT_DIR`, `TRACEMAKER_BIN`, `ATLC_BIN`) is used 
 
 | Where | Default | Why |
 | --- | --- | --- |
-| After onboarding | review planes, fixed parts, power widths from current, pair width/gap from the stack | onboarding guesses; you know the circuit |
+| Project inputs | native locked flags, classes and layers provide operation defaults; unset or ambiguous values remain explicit | zones are not routing vetoes |
 | Before place | pass-through parts of pairs (series R, filters, ESD) seated on their chip pins: `.fabdesk/board/layout/templates/`, written by the layout check (edit or drop rows); add datasheet templates for switchers and dense serializers | placers do not read datasheets |
 | Place / route STOP | treat many opens as a placement problem | placement was the bigger lever when measured |
 | Last mile | the step order above; check placement moves with `fit` first | a step that does not help is undone anyway |
@@ -149,6 +149,6 @@ Housekeeping: board copies (seeds, candidates, tries, review runs, adopt backups
 ones with size and reason (`apply: true` deletes them; candidates that can still be adopted and accepted steps stay), `board_route prune`
 deletes one workspace's unused last-mile candidates, and the layout check refuses below 10 GiB free.
 
-`board_route {"action":"revalidate"}` explicitly rechecks retained last-mile geometry after a requirements refresh, including native DRC and schematic parity. It refuses changed native design inputs and does not adopt. A passing revalidation updates the workspace source receipt; a failed revalidation retains the geometry and writes its failed proof. Router via-in-pad and filled/capped attributes require separately justified `manufacturing_rules.via_in_pad` and `filled_capped_vias` decisions before adoption. Omitted decisions mean avoid these processes. Review gate PASS is a disposition gate; its independent-review evidence remains separately labelled.
+`board_route {"action":"revalidate"}` remeasures retained geometry using native KiCad DRC and schematic parity. It preserves the newer-native-input integrity check and does not adopt. No requirement pass/fail or injected manufacturing policy controls saving.
 
-Pre-edit native opens have no copper-quality baseline: newly routed nets and pairs use A7 widths and A8 pair limits, including skew; connected baseline nets retain preservation checks. A requested setup import uses `stack:{copper_source:"supplier.kicad_pcb",board_setup:{sections:["stackup","thickness","fabrication"],reason:"requested supplier setup"}}` (select only the sections needed). `copper_source` alone authorizes copper, not setup. Proof records the setup before/after and checks its effects against requirements. Edit proof and `board_route validate` report adoption preconditions and manufacturing fixes before adoption; adoption rechecks current project state. A start-board workspace needs `board_route {action:"accept",candidate:"TRY_FOLDER",adopt:true}` naming a candidate returned by try.
+Pre-edit native opens have no copper-quality baseline: newly routed nets use native class dimensions and pairs use readable project or explicit targets; no skew limit is invented. A requested setup import uses `stack:{copper_source:"supplier.kicad_pcb",board_setup:{sections:["stackup","thickness","fabrication"],reason:"requested supplier setup"}}`. `copper_source` alone authorizes copper, not setup. Proof records before/after facts; the agent judges the request. Adoption rechecks current project state. A start-board workspace needs `board_route {action:"accept",candidate:"TRY_FOLDER",adopt:true}` naming a candidate returned by try.

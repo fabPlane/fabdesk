@@ -1,3 +1,4 @@
+import {createHash} from "node:crypto";
 /**
  * board_review's looking-and-fit actions, kept apart from the review record (none of them reads or changes it):
  *
@@ -130,7 +131,10 @@ export async function pageAction(ctx: ToolContext, dir: string, input: PageInput
       if (input.drc) {
         drcFile = join(reviewDir(dir), "page", `${e.label.replace(/[^\w.-]+/g, "_")}.drc.json`);
         await mkdir(dirname(drcFile), { recursive: true });
+        const measuredSha=createHash("sha256").update(await readFile(files[i]!)).digest("hex");
         await runLiveDrc(ctx, cli, { board: files[i]!, outFile: drcFile, parity: false, refill: false, signal: ctx.signal });
+        const raw=JSON.parse(await readFile(drcFile,"utf8"));
+        await writeFile(drcFile,JSON.stringify({...raw,pcbRevision:{sha256:measuredSha}}));
       }
       const b = await boardPage.boardPageData(e.label, e.path, { kicad, no3d: !input.render3d, ...(drcFile ? { drc: drcFile } : {}), signal: ctx.signal, progress: (n) => ctx.progress(Math.min(0.95, (i + 0.5) / entries.length), `${e.label}: ${n}`) });
       notes.push(...b.notes.map((n) => `${e.label}: ${n}`));
@@ -140,7 +144,7 @@ export async function pageAction(ctx: ToolContext, dir: string, input: PageInput
     await mkdir(dirname(out), { recursive: true });
     await writeFile(out, html);
     const lines = [
-      ...boards.map((b) => `${b.label}: ${b.layers.length} layers, ${b.opens.length} open, ${b.viol.length} DRC errors${Object.keys(b.r3).length ? ", 3D top/bottom" : ""}`),
+      ...boards.map((b) => `${b.label}: ${b.layers.length} layers, ${b.evidence==="current"?`${b.opens.length} open, ${b.viol.length} DRC errors`:`KiCad evidence ${b.evidence??"unavailable"}`}${Object.keys(b.r3).length ? ", 3D top/bottom" : ""}`),
       ...notes,
       `Page: ${out} (${(html.length / 1e6).toFixed(2)} MB)`,
     ];

@@ -29,7 +29,7 @@ test('saved consequences define final ledger poses while explicit destinations r
     });
     try {
       const result = await runEdit({ projectDir: dir, mode: 'apply', plan: { id: 'final', move: [{ref:'R1',to:[25,30,0],carry:['R2']}] },
-        runners: { drc: async () => ({}), accept: (d, pcb) => runAcceptance(d, { pcb, drc: async () => ({violations:[],unconnected:0,parity:0}) }) } });
+        runners: { drc:async()=>({violations:[],unconnected_items:[],schematic_parity:[]}), accept: (d, pcb) => runAcceptance(d, { pcb, drc: async () => ({violations:[],unconnected:0,parity:0}) }) } });
       expect(result.verdict).toBe('PASS apply');
       expect(moveEntries(result.applied!.moves!).find(m => m.ref === 'R2')!.to).toEqual([25.01,34,0]);
       expect(moveEntries(result.applied!.moves!).find(m => m.ref === 'R1')!.to).toEqual([25,30,0]);

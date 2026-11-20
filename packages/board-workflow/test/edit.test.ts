@@ -41,7 +41,7 @@ async function project(): Promise<string> {
 }
 
 const clean = { violations: [], unconnected: 0, parity: 0 };
-const runners = (over: Partial<EditRunners> = {}): EditRunners => ({ drc: async () => ({}), accept: (dir, pcb) => runAcceptance(dir, { pcb, drc: async () => clean }), ...over });
+const runners = (over: Partial<EditRunners> = {}): EditRunners => ({ drc:async()=>({violations:[],unconnected_items:[],schematic_parity:[]}), accept: (dir, pcb) => runAcceptance(dir, { pcb, drc: async () => clean }), ...over });
 
 describe("round-trip-safe writing", () => {
   test("a lossless parse prints the input byte for byte, strings with parentheses and escapes included", () => {
@@ -268,7 +268,7 @@ describe("DRC exclusions follow an edit", () => {
         const at = /\(uuid "([^"]+)"\)\s*\(transform\s*\(translate 40(?:\.0+)? 10(?:\.0+)?\)/.exec(text)?.[1] ?? "none";
         const keys = (JSON.parse(await readFile(board.replace(/\.kicad_pcb$/, ".kicad_pro"), "utf8")).board?.design_settings?.drc_exclusions ?? []).map((e: string[]) => e[0]);
         const v = { type: "courtyards_overlap", severity: "error", description: "Courtyards overlap", items: [{ uuid: at, description: "Footprint" }, { uuid: UC(3), description: "Footprint C3" }] };
-        const raw = { violations: keys.some((k: string) => k === KEY(at, UC(3)) && matches(k, at)) ? [] : [v] };
+        const raw = { unconnected_items:[],schematic_parity:[],violations: keys.some((k: string) => k === KEY(at, UC(3)) && matches(k, at)) ? [] : [v] };
         await writeFile(outFile, JSON.stringify(raw));
         return { ...drcInputFromRaw(raw), unconnected: 0 };
       },
@@ -303,9 +303,9 @@ describe("DRC exclusions follow an edit", () => {
 describe("native judging", () => {
  const open=(id:string)=>({type:"unconnected_items",items:[{uuid:id,pos:{x:1,y:2}}]});
  test("reports existing opens without a threshold",()=>{
-  const before={unconnected_items:Array.from({length:19},(_,i)=>open(String(i)))};
-  expect(judge(before,{unconnected_items:[open("0")]}).pass).toBe(true);
-  expect(judge(before,{unconnected_items:[open("new")]}).pass).toBe(false);
+  const before={violations:[],schematic_parity:[],unconnected_items:Array.from({length:19},(_,i)=>open(String(i)))};
+  expect(judge(before,{violations:[],schematic_parity:[],unconnected_items:[open("0")]}).pass).toBe(true);
+  expect(judge(before,{violations:[],schematic_parity:[],unconnected_items:[open("new")]}).pass).toBe(false);
  });
  test("missing evidence is never a pass",()=>expect(judge(null,null).pass).toBe(false));
 });
@@ -470,7 +470,7 @@ describe("review -> edit bridge (EditCandidateBuilder)", () => {
     expect(res.notes.join(" ")).toContain("check errors (decoupling)");
   });
   test("not ready when the proof fails (opens left by the edit)", async () => {
-    const { res } = await build([], { drc: async (dir) => ({unconnected_items:!dir.includes(".before") && (await readFile(join(dir,"board.kicad_pcb"),"utf8")).includes("50.0000") ? [{type:"unconnected",items:[{uuid:"new",pos:{x:1,y:1}}]}] : []}) });
+    const { res } = await build([], { drc: async (dir) => ({violations:[],schematic_parity:[],unconnected_items:!dir.includes(".before") && (await readFile(join(dir,"board.kicad_pcb"),"utf8")).includes("50.0000") ? [{type:"unconnected",items:[{uuid:"new",pos:{x:1,y:1}}]}] : []}) });
     expect(res.ready).toBe(false);
     expect(res.notes.join(" ")).toContain("new errors or unconnected items");
   });
