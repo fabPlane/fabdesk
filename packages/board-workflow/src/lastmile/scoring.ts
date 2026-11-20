@@ -1,23 +1,21 @@
+import { operationScore } from "../operation-score";
+import { readOperationInputs } from "../project-inputs";
 /**
- * The bench's scorer: the acceptance rules applied to the folder's project file, then A1-A9 on a native DRC (refilled
- * zones) for one board folder, plus the open connections.
+ * The bench scorer measures native KiCad DRC with refilled zones and per-net copper.
  */
 import { cachedScore } from "./score-cache";
-import { scopeNets } from "../edit/contract";
 import { findEditContext } from "../edit/context";
 import { basename, dirname } from "node:path";
-import {tmpdir} from "node:os";
-import { nativeCleanup, type NativeDrc } from "../edit/native-cleanup";
-import { keepNets, scoreKeep } from "./keep";
+import { tmpdir } from "node:os";
+import { type NativeDrc } from "../edit/native-cleanup";
 import { createHash } from "node:crypto";
 import { cp, mkdtemp, rm, mkdir, readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import { checkAcceptance, type DrcInput } from "../accept";
-import { parseBoard } from "../board";
+import { type DrcInput } from "../accept";
 import type { Requirements } from "../requirements";
 import { applyProjectRules } from "../rules";
 import type { Scored, Scorer } from "./bench";
-import { boardNets, figuresOf, type OpenItem } from "./gate";
+import { type OpenItem } from "./gate";
 
 export interface DrcRun {
   /** Optional native connectivity evidence, separate from the project-severity A1–A9 result. */
@@ -58,25 +56,32 @@ export function opensOf(unconnected: DrcRun["unconnected"]): OpenItem[] {
 }
 
 export function createScorer(req: Requirements, drc: DrcFn): Scorer {
-  const nets = boardNets(req);
   // Refresh saved scores once so existing edit workspaces gain compact-reply metadata.
-  const model = JSON.stringify(["keep-v9-no-cleanup-siblings", req]);
+  const model = JSON.stringify(["native-operation-v1"]);
   return {
     cacheKey: createHash("sha256").update(model).digest("hex"),
     async score(dir, pcb, o) {
-      const origin=await readFile(join(dir,"origin.json"),"utf8").then(JSON.parse,()=>null);
-      const owner=origin?.project ? await (await import("../save/provenance")).readSaveRuleContext(origin.project) : null;
-      return cachedScore(dir, pcb, model+JSON.stringify(owner), o.parity, async () => {
+      return cachedScore(dir, pcb, model, o.parity, async () => {
         await mkdir(join(dir, ".lastmile"), { recursive: true });
         const board = join(dir, pcb);
         // the toolkit's bench scored after apply_netclasses (score_dir, validate): DRC reads the project's classes and rules
-        const scratch=await mkdtemp(join(tmpdir(),"bench-measure-"));
-        await cp(dir,scratch,{recursive:true,filter:src=>![".lastmile",".git"].includes(basename(src))});
-        let run:DrcRun;
+        const scratch = await mkdtemp(join(tmpdir(), "bench-measure-"));
+        await cp(dir, scratch, {
+          recursive: true,
+          filter: (src) => ![".lastmile", ".git"].includes(basename(src)),
+        });
+        let run: DrcRun;
         try {
-        await applyProjectRules(scratch, pcb, req);
-        run = await drc({board:join(scratch,pcb),parity:o.parity,outFile:join(dir,".lastmile","drc.json"),...(o.signal ? {signal:o.signal} : {})});
-        } finally {await rm(scratch,{recursive:true,force:true});}
+          await applyProjectRules(scratch, pcb, req);
+          run = await drc({
+            board: join(scratch, pcb),
+            parity: o.parity,
+            outFile: join(dir, ".lastmile", "drc.json"),
+            ...(o.signal ? { signal: o.signal } : {}),
+          });
+        } finally {
+          await rm(scratch, { recursive: true, force: true });
+        }
         let text = await readFile(board, "utf8");
         const context = await findEditContext(board, dirname(dir));
         const baseline = context
@@ -85,18 +90,34 @@ export function createScorer(req: Requirements, drc: DrcFn): Scorer {
               () => null,
             )
           : null;
-        const keep = await scoreKeep(dir, pcb, text, run, req);
-        if (keep)
-          await writeFile(
-            join(dir, ".lastmile", "keep.json"),
-            JSON.stringify(keep, null, 1) + "\n",
-          );
-        const acc = checkAcceptance(
-          parseBoard(text),
-          req,
-          { violations: run.violations, unconnected: run.unconnected.length, parity: run.parity },
-          { parityChecked: o.parity, boardPath: board },
+        const inputs = await readOperationInputs(dir, pcb);
+        const acc = operationScore(
+          text,
+          inputs,
+          {
+            violations: run.violations,
+            unconnected: run.unconnected.length,
+            parity: run.parity,
+          },
+          opensOf(run.unconnected).map((o) => o.net),
         );
+        const signatures = new Set(
+          (baseline?.violations ?? []).map((v) => JSON.stringify([v.type, v.description, v.items])),
+        );
+        const findings = run.violations.map((v) => ({
+          ...v,
+          present_before: baseline
+            ? signatures.has(JSON.stringify([v.rule, v.description, v.items]))
+            : null,
+        }));
+        const priorOpens = new Set(
+          (baseline?.unconnected_items ?? []).map((u) => JSON.stringify(u.items)),
+        );
+        const unconnected_findings = run.unconnected.map((u) => ({
+          ...u,
+          present_before: baseline ? priorOpens.has(JSON.stringify(u.items)) : null,
+        }));
+        Object.assign(acc, { findings, unconnected_findings });
         const opens = opensOf(run.unconnected);
         // kept beside the DRC report: later steps of a chain (repair rips, @pairs-todo) read what this board fails
         await writeFile(
@@ -107,34 +128,24 @@ export function createScorer(req: Requirements, drc: DrcFn): Scorer {
         const a8 = acc.results.A8_pairs;
         const sc: Scored = {
           figures: {
-            ...figuresOf(acc, opens, nets),
-            ...(keep && context
-              ? { keep, keepContext: { candidate: dir, planId: context.ledger.plan.id, scopeNets: scopeNets(context.ledger) } }
-              : {}),
+            open: run.unconnected.length,
+            drc: acc.results.A2_drc.errors,
+            a7: 0,
+            a7_mm: 0,
+            a8: 0,
+            pairs_todo: 0,
+            pairs: {},
           },
           opens,
-          summary: Object.fromEntries(Object.entries(acc.summary)),
-          pairsOverSkewLimit:
-            typeof a8["pairs_over_skew_limit"] === "number" ? a8["pairs_over_skew_limit"] : null,
+          summary: {},
+          pairsOverSkewLimit: null,
           parityChecked: o.parity,
+          parityCount: run.parity,
           a8: {
             toReroute: [...((a8["pairs_to_reroute"] ?? []) as Array<[string, string]>)],
             failing: Object.keys((a8["detail"] ?? {}) as object),
           },
         };
-        const preserved = keepNets(keep, ["pair", "pair_baseline"]);
-        if (preserved.size) {
-          sc.a8.failing = [...new Set([...sc.a8.failing, ...preserved])];
-          for (const v of [...(keep?.violations ?? []),...(keep?.advice ?? [])])
-            if (["pair", "pair_baseline"].includes(v.kind)) {
-              const ns = v.subject.split(" / ");
-              if (
-                ns.length === 2 &&
-                !sc.a8.toReroute.some((p) => p.includes(ns[0]!) && p.includes(ns[1]!))
-              )
-                sc.a8.toReroute.push([ns[0]!, ns[1]!]);
-            }
-        }
         return sc;
       });
     },

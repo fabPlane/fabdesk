@@ -309,9 +309,9 @@ describe("step engine: plan files and aborts", () => {
     expect("error" in r).toBe(false);
     const route = spawns.find((c) => c.some((x) => /route\.py$/.test(x)))!;
     const at = route.indexOf("--layers");
-    expect(route.slice(at + 1, at + 6)).toEqual(["F.Cu", "In2.Cu", "In5.Cu", "In7.Cu", "B.Cu"]);
-    expect(route[at + 6]).toBe("--layer-costs");
-    expect(route.slice(at + 7, at + 12)).toEqual(["10", "1", "1", "1", "10"]);
+    const costsAt=route.indexOf("--layer-costs");
+    expect(route.slice(at+1,costsAt)).toEqual(ten.filter(l=>l!=="In4.Cu"));
+    expect(route.slice(costsAt+1,costsAt+10)).toEqual(["10","1","1","1","1","1","1","1","10"]);
     expect(route).toContain("--keep-input-copper");
     expect((r as { info: Record<string, unknown> }).info["avoided"]).toEqual([{ stage: "finish", removed: ["In4.Cu"], costed: ["F.Cu", "B.Cu"] }]);
     // the plan KRT ran is written with the change and says so
@@ -321,7 +321,7 @@ describe("step engine: plan files and aborts", () => {
     const plain: string[][] = [];
     await engine(req, krt, plain, []).run(L.stepsFor("opens")[0]!, input(dir, join(await tmp(), "p")));
     const r2 = plain.find((c) => c.some((x) => /route\.py$/.test(x)))!;
-    expect(r2.slice(r2.indexOf("--layers") + 1, r2.indexOf("--layers") + 7)).toEqual(["F.Cu", "In2.Cu", "In4.Cu", "In5.Cu", "In7.Cu", "B.Cu"]);
+    expect(r2.slice(r2.indexOf("--layers") + 1, r2.indexOf("--layers") + 11)).toEqual(ten);
     expect(r2).not.toContain("--layer-costs");
   });
 

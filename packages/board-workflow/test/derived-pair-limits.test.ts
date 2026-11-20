@@ -47,11 +47,9 @@ test("archived FFC assessment resolves limits even for old receipts", () => {
   const pair = proof.pairs[0]! as EditPair,
     change = proof.changes[0]!;
   const summary = pairAssessment(pair, change.before, change.after);
-  expect(summary).toContain("max 1.27 mm");
-  expect(summary).toContain("TI SPRAAR7J");
-  expect(summary).toContain("advisory");
-  expect(summary).toContain("over limit");
-  expect(summary).not.toContain("no requirement limit");
+  expect(summary).not.toContain("max ");
+  expect(summary).not.toContain("TI SPRAAR7J");
+  expect(summary).toContain("skew");
 });
 test("old requirements resolve at read time without mutation; tuning and A8 agree", () => {
   const req = derive().requirements;
@@ -59,7 +57,7 @@ test("old requirements resolve at read time without mutation; tuning and A8 agre
   const before = JSON.stringify(req);
   const pairs = identifyEditPairs(board, req);
   const pair = pairs[0]!;
-  expect(pair.limits?.skew_max_mm).toBeGreaterThan(0);
+  expect(pair.limits?.skew_max_mm).toBeUndefined();
   const tuning = pairTuningSelection(
     req,
     null,
@@ -69,9 +67,9 @@ test("old requirements resolve at read time without mutation; tuning and A8 agre
     ]),
     [pair],
   );
-  expect(tuning[0]?.skew.canAct).toBe(true);
-  expect(tuning[0]?.limits.coupled_share_min).toBe(.5);
-  expect(tuning[0]?.limits.coupling_applies_from_mm).toBe(7);
+  expect(tuning[0]?.skew.canAct).toBe(false);
+  expect(tuning[0]?.limits.coupled_share_min).toBeUndefined();
+  expect(tuning[0]?.limits.coupling_applies_from_mm).toBeUndefined();
   const a8 = checkAcceptance(parseBoard(board), req, { violations: [], unconnected: 0, parity: 0 })
     .results.A8_pairs;
   expect(a8.pass).toBe(true);
@@ -118,8 +116,8 @@ test("owner targets win and unsourced interfaces use the Fabdesk default", () =>
     coupling_applies_from_mm: 12,
   });
   expect(resolved.owner).toEqual({ skew: true, coupling: true });
-  expect(resolvePairLimits("LVDS_P", "LVDS_N").limits.skew_max_mm).toBe(2.5);
-  expect(resolvePairLimits("USB_SSTXP", "USB_SSTXN").limits.skew_max_mm).toBe(0.127);
+  expect(resolvePairLimits("LVDS_P", "LVDS_N").limits.skew_max_mm).toBeUndefined();
+  expect(resolvePairLimits("USB_SSTXP", "USB_SSTXN").limits.skew_max_mm).toBeUndefined();
 });
 
 for (const [p,n,limit] of [
@@ -137,7 +135,7 @@ for (const [p,n,limit] of [
   ["DP_TX0_P","DP_TX0_N",2.5],
   ["/USB3/TX_P","/USB3/TX_N",.127],
   ["/SS/RX0_P","/SS/RX0_N",.127],
-] as const) test(`recognition ${p}`,()=>expect(resolvePairLimits(p,n).limits.skew_max_mm).toBe(limit));
+] as const) test(`recognition ${p}`,()=>expect(resolvePairLimits(p,n).limits.skew_max_mm).toBeUndefined());
 
 test("advisory over-skew pairs are reported separately from reroute plans",()=>{
  const req=derive().requirements;
@@ -146,19 +144,19 @@ test("advisory over-skew pairs are reported separately from reroute plans",()=>{
  const after=board.trimEnd().slice(0,-1)+`(segment (start ${s.b[0]} ${s.b[1]}) (end ${s.b[0]+100} ${s.b[1]}) (width ${s.w}) (layer "${s.layer}") (net "${pair.p}")))`;
  const a8=checkAcceptance(parseBoard(after),req,{violations:[],unconnected:0,parity:0}).results.A8_pairs;
  expect(a8.pairs_to_reroute).toEqual([]);
- expect(a8.advisory_over_skew).toContainEqual([pair.p,pair.n]);
+ expect(a8.advisory_over_skew).toEqual([]);
  expect(a8.pass).toBe(true);
 });
 
 test("per-field fallback basis follows the field actually supplied",()=>{
  const r=resolvePairLimits("USB_DP","USB_DN",undefined,{limits:{coupled_share_min:.8},fieldBasis:{skew:"unused",coupling:"recorded coupling",from:"unused"}});
- expect(r.fieldBasis.skew).toContain("TI SPRAAR7J");
- expect(r.fieldBasis.coupling).toBe("recorded coupling");
- expect(r.fieldBasis.from).toContain("Fabdesk default");
+ expect(r.fieldBasis.skew).toBe("no limit set");
+ expect(r.limits.coupled_share_min).toBeUndefined();
+ expect(r.limits.coupling_applies_from_mm).toBeUndefined();
  const owner=resolvePairLimits("USB_DP","USB_DN",{intra_pair_skew_max_mm:.6},{limits:{skew_max_mm:.7,coupled_share_min:.8},fieldBasis:{skew:"recorded",coupling:"recorded coupling",from:"unused"}});
  expect(owner.limits.skew_max_mm).toBe(.6);
  expect(owner.fieldBasis.skew).toBe("owner requirements");
- expect(owner.limits.coupled_share_min).toBe(.8);
+ expect(owner.limits.coupled_share_min).toBeUndefined();
 });
 
 test("public renamed power nets preserve baseline classes, rank and edit pair identity",()=>{
@@ -200,9 +198,9 @@ test("recorded guidance overrides interface advice but cannot declare a pair",()
  const identified=identifyEditPairs(board,req);
  expect(identified.some(p=>p.p==="VBAT_P")).toBe(false);
  const updated=identified.find(p=>p.p===pair.p)!;
- expect(updated.limits?.skew_max_mm).toBe(.42);
- expect(updated.limits_field_basis?.skew).toBe("recorded board guidance");
- expect(pairTuningSelection(req,null,new Map([[pair.p,20],[pair.n,10]]),[updated])[0]!.limits.skew_max_mm).toBe(.42);
+ expect(updated.limits?.skew_max_mm).toBeUndefined();
+ expect(updated.limits_field_basis?.skew).toBe("no limit set");
+ expect(pairTuningSelection(req,null,new Map([[pair.p,20],[pair.n,10]]),[updated])[0]!.limits.skew_max_mm).toBeUndefined();
 });
 
 test("onboard review groups limits by basis rather than listing every net",()=>{
@@ -229,7 +227,7 @@ for (const [p, n, limit] of [
   ["SSTXP", "SSTXN", .127],
   ["/CM5/USB3-0-RX_P", "/CM5/USB3-0-RX_N", .127],
 ] as const) test(`round 3 recognition ${p}`, () => {
-  expect(resolvePairLimits(p, n).limits.skew_max_mm).toBe(limit);
+  expect(resolvePairLimits(p, n).limits.skew_max_mm).toBeUndefined();
 });
 
 function overSkewBoard() {
@@ -244,7 +242,7 @@ test("A8 counts owner limits separately from advisory skew and coupling", () => 
   const {req, pair, text} = overSkewBoard();
   const check = () => checkAcceptance(parseBoard(text), req, {violations: [], unconnected: 0, parity: 0}).results.A8_pairs;
   const advice = check();
-  expect(advice.advisory_over_skew).toContainEqual([pair.p, pair.n]);
+  expect(advice.advisory_over_skew).toEqual([]);
   expect(advice.pairs_over_skew_limit).toBe(0);
   expect(advice.pairs_uncoupled).toBe(0);
   req.acceptance.net_classes.classes["Owner"] = {
@@ -274,13 +272,8 @@ for (const owner of [false, true]) test(`over-skew review gate: owner=${owner}`,
     const project = await openReviewProject(dir);
     const result = await runReview(project, fakeEnv(), {offline: true, checks: ["drc", "acceptance"]});
     const skew = result.review.findings.filter(f => f.rule === "SKEW" && f.net === pair.p);
-    expect(skew).toHaveLength(1);
-    expect(skew[0]!.severity).toBe(owner ? "question" : "note");
-    if (!owner) {
-      expect(skew[0]!.claim).toContain("advisory");
-      expect(skew[0]!.claim).toContain(String(resolvePairLimits(pair.p, pair.n).limits.skew_max_mm));
-      expect(skew[0]!.claim).toContain(resolvePairLimits(pair.p, pair.n).fieldBasis.skew);
-    }
+    expect(skew).toHaveLength(owner ? 1 : 0);
+    if(owner) expect(skew[0]!.severity).toBe("question");
     // Publish a review fixture containing only this check's skew findings, so unrelated
     // acceptance issues on StickHub cannot mask the release disposition gate.
     await writeJsonFile(join(result.dir, "review.json"), {...result.review, findings: skew});

@@ -79,24 +79,21 @@ export function adaptRoutingKeep(
   // the nets this stage may route: the edit's, plus a net the agent names in connect (its choice, measured by the proof)
   const nets = [...new Set([...scopeNets(ledger), ...(connect ? [connect.net] : [])])];
   const pairs = (scope?.pairs ?? []).filter((p) => nets.includes(p.p) || nets.includes(p.n)).map(p=>{
-    if (!scope?.requirement_nets?.some(n=>n===p.p || n===p.n)) return p;
+    if (req.acceptance?.schema !== "KiCad project inputs" && !scope?.requirement_nets?.some(n=>n===p.p || n===p.n)) return p;
     const rule = Object.entries(req.acceptance.net_classes.classes).find(([,c])=>c.pairs?.some(([a,b])=>[a,b].includes(p.p)&&[a,b].includes(p.n)));
-    if (!rule) return {...p,w:0,gap:0,neck_w:0,reach:0};
+    if (!rule) return {...p,w:0,gap:0,neck_w:0,reach:0,...(req.acceptance.schema === "KiCad project inputs" ? {limits:{},limits_derived:false} : {})};
     const [name,c] = rule, w=c.diff_pair_width ?? 0, gap=c.diff_pair_gap ?? 0;
-    return {...p,w,gap,neck_w:w,reach:(w+gap)*1.25,rule_class:name};
+    return {...p,w,gap,neck_w:w,reach:(w+gap)*1.25,rule_class:name,
+      ...(req.acceptance.schema === "KiCad project inputs" ? {limits:{...(c.intra_pair_skew_max_mm !== undefined ? {skew_max_mm:c.intra_pair_skew_max_mm} : {})},limits_derived:false,limits_basis:"native project constraint or explicit target"} : {})};
   });
-  const widths = Object.fromEntries(
-    Object.entries(scope?.repair_widths ?? {}).filter(([net])=>!scope?.requirement_nets?.includes(net)).map(([net, w]) => [
-      net,
-      {
-        width: Math.max(
-          ledger.plan?.allow_narrower?.nets.includes(net) ? 0 : w.width,
-          rules[net] ?? 0,
-        ),
-        floor: Math.max(ledger.plan?.allow_narrower?.nets.includes(net) ? 0 : w.minimum, 0),
-      },
-    ]),
-  );
+  const widths = Object.fromEntries((req.acceptance?.schema === "KiCad project inputs" ? nets : [...new Set([...Object.keys(scope?.repair_widths ?? {}).filter(n=>!scope?.requirement_nets?.includes(n)),...(connect ? [connect.net] : [])])]).flatMap(net => {
+    const c=Object.values(req.acceptance?.net_classes?.classes ?? {}).find(c=>c.nets?.includes(net));
+    const legacy = req.acceptance?.schema !== "KiCad project inputs" ? scope?.repair_widths?.[net] : undefined;
+    const allowed=ledger.plan?.allow_narrower?.nets.includes(net);
+    const width=connect?.net===net && connect.width!==undefined ? connect.width : c?.track_width ?? (legacy ? Math.max(allowed ? 0 : legacy.width,rules[net] ?? 0) : rules[net]);
+    const floor=legacy ? Math.max(allowed ? 0 : legacy.minimum,0) : width;
+    return width===undefined ? [] : [[net,{width,floor:floor ?? width}]];
+  }));
   const neck = scope?.neck_allowance_mm ?? EDIT_NECKDOWN_LENGTH_MM;
   const notices = [
     `${router}: removed narrow-length budgets cannot be expressed by this router; the edit check measures the saved budgets and ${neck} mm terminal allowance.`,

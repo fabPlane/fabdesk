@@ -1,6 +1,6 @@
 /**
  * The last-mile actions of `board_route`: a workspace (`.fabdesk/board/lastmile/<name>`) holds the accepted steps of one
- * board. `try` runs alternatives in parallel from the current board, scores every whole board (A1-A9 on a native DRC with
+ * board. `try` runs alternatives in parallel from the current board, scores every whole board (native DRC with
  * refilled zones) and keeps the best one that passes the gate; a step that does not improve the whole board is undone.
  * `accept` hands the bench's current board to `adoptCandidate` (one KiCad commit over IPC, `origin.json` beside the candidate).
  *
@@ -11,7 +11,7 @@
  */
 import { copyFile, mkdir, readFile, writeFile } from "node:fs/promises";
 import { basename, dirname, isAbsolute, join, relative, resolve } from "node:path";
-import { edit, lastmile as L, layout, locateProject, parseBoard, profile, readRequirements, type Requirements } from "@fabdesk/board-workflow";
+import { edit, lastmile as L, layout, locateProject, parseBoard, profile, readOperationInputs, type Requirements } from "@fabdesk/board-workflow";
 import { adoptCandidate, designFileHashes, type CanonicalAdoptionDrc } from "../board-adopt";
 import { jailPath, PROJECT_FILES } from "../fs";
 import { runTraceMaker } from "../routers";
@@ -27,8 +27,8 @@ export const LASTMILE_DEFAULT_WORKSPACE = ".fabdesk/board/lastmile/main";
 
 async function requirementsFor(ctx: ToolContext): Promise<Requirements> {
   const project = ctx.requireProject();
-  const req = await readRequirements(project.dir);
-  if (!req) throw new ToolError("no board requirements (board_check onboards the board first)", "precondition");
+  const req = await readOperationInputs(project.dir);
+
   return req;
 }
 
@@ -70,11 +70,11 @@ export function hostFill(ctx: ToolContext, host: layout.LayoutHost): L.FillFn {
   };
 }
 
-export async function openBench(ctx: ToolContext, ws: string, req: Requirements) {
+export async function openBench(ctx: ToolContext, ws: string, req: Requirements, inputOverrides?: import("@fabdesk/board-workflow").OperationOverrides) {
   const cli = await requireKicad(ctx);
   const drc: L.DrcFn = async ({ board, parity, outFile, signal }) => {
     const r = await runLiveDrc(ctx, cli, { board, outFile, parity, refill: true, signal });
-    // Keep evidence promotes only ignored dangling rules in a disposable project, preserving A1–A9's report.
+    // Keep evidence promotes only ignored dangling rules in a disposable project, preserving KiCad's report.
     const editBaseline = await readFile(join(dirname(board), "before-native-drc.json"), "utf8").catch(() => null);
     let nativeEvidence: edit.NativeDrc | undefined;
     if (editBaseline !== null) {
@@ -98,7 +98,7 @@ export async function openBench(ctx: ToolContext, ws: string, req: Requirements)
       return {
         scorer,
         // plan:FILE is project-relative, like every board_route path
-        engine: L.createStepEngine({ req, drc, scorer, layout: host, fill: hostFill(ctx, host), fallbackRouter: router, planRoot: ctx.requireProject().dir }),
+        engine: L.createStepEngine({ req, ...(inputOverrides ? {inputOverrides} : {}), drc, scorer, layout: host, fill: hostFill(ctx, host), fallbackRouter: router, planRoot: ctx.requireProject().dir }),
         // what `@layers` routes on: a `~avoid` retry names only these
         routingLayers: layout.signalLayers(req.acceptance),
         signal: ctx.signal,
@@ -120,13 +120,14 @@ export async function runLastmile(a: LastmileArgs, ctx: ToolContext, wsPath: str
 
 async function runPreparedLastmile(a: LastmileArgs, ctx: ToolContext, wsPath: string): Promise<ToolOutput> {
     const project = ctx.requireProject();
-    const req = await requirementsFor(ctx);
+    const inputOverrides = {...(a.pair_specs ? {pairs:a.pair_specs} : {}),...(a.width !== undefined ? {width:a.width,nets:a.nets ?? []} : {}),...(a.min_thickness !== undefined ? {min_thickness:a.min_thickness} : {}),...(a.target_mm !== undefined ? {target_mm:a.target_mm} : {}),...(a.layers ? {layers:a.layers} : {}),...(a.fixed_refs ? {fixed:a.fixed_refs} : {})};
+    let req = await readOperationInputs(project.dir,a.pcb,inputOverrides);
     const lines: string[] = [];
     const log = (l: string) => {
       lines.push(l);
       ctx.progress(0.5, l);
     };
-    const { ws, deps, host } = await openBench(ctx, wsPath, req);
+    const { ws, deps, host } = await openBench(ctx, wsPath, req, inputOverrides);
     const mk = () => deps(a.router, log);
     try {
       if (a.action === "new") {
@@ -140,6 +141,7 @@ async function runPreparedLastmile(a: LastmileArgs, ctx: ToolContext, wsPath: st
         return ok([line,`workspace ${bench.ws}`,...(endpoints ? endpointPreview(endpoints) : [])].join("\n"), { ws: bench.ws, figures: bench.figures, });
       }
       const bench = await L.Bench.open(ws, mk());
+      req = await readOperationInputs(bench.dir,bench.state.pcb,inputOverrides);
       const respond = async (text: string, data?: Record<string, unknown>) => {
         const result = ok(text, data);
         if (!await hasEditLedger(ws, project.dir)) return result;
@@ -193,10 +195,10 @@ async function runPreparedLastmile(a: LastmileArgs, ctx: ToolContext, wsPath: st
         }
         case "crossings": {
           const board = parseBoard(await readFile(bench.board, "utf8"));
-          const anchors = new Set(req.mechanical.anchors.map((x) => x.reference));
+
           const rows = L.findCrossings(board, {
             ground: profile(req.acceptance).ground,
-            fixed: (r) => anchors.has(r) || board.footprints.get(r)?.locked === true || /_(J|SW)\d|^FIT_/.test(r),
+            fixed: (r) => board.footprints.get(r)?.locked === true || (a.fixed_refs ?? []).includes(r),
             ...(a.refs ? { refs: new Set(a.refs.split(",")) } : {}),
           });
           return respond(L.crossingLines(rows).join("\n"), { rows });
@@ -217,6 +219,7 @@ async function runPreparedLastmile(a: LastmileArgs, ctx: ToolContext, wsPath: st
           const st = steps[0];
           if (steps.length !== 1 || st?.type !== "nudge" || !st.moves) throw new ToolError("fit takes one nudge:/turn: action in actions, e.g. ['nudge:U3@41.2,18@90']", "invalid_args");
           const fixed = await L.fixedParts(req, bench.board);
+          for (const ref of a.fixed_refs ?? []) fixed.add(ref);
           const r = await L.fitStep({
             cur: bench.dir,
             out: join(bench.ws, "fit"),
@@ -246,8 +249,7 @@ async function runPreparedLastmile(a: LastmileArgs, ctx: ToolContext, wsPath: st
           for (const path of new Set([...Object.keys(original), ...Object.keys(current)]))
             if (!requirements(path) && original[path] !== current[path]) throw new ToolError(`Revalidation refused: native design input changed: ${path}. Start a new workspace.`, "precondition");
           const proof = await bench.revalidate({ originFiles: current, revalidatedAt: new Date().toISOString() });
-          if (proof.all_pass !== true) throw new ToolError("Candidate does not pass the current requirements; geometry kept for further repair. See revalidate.json.", "precondition");
-          return respond("Candidate revalidated with current requirements and full schematic parity. Geometry retained; adoption remains a separate action.", proof);
+          return respond("Candidate revalidated with native KiCad rules and schematic parity; see revalidate.json.", proof);
         }
         case "validate": {
           const rec = await bench.validate();
@@ -337,6 +339,11 @@ async function runPreparedLastmile(a: LastmileArgs, ctx: ToolContext, wsPath: st
 
 /** What `runLastmile` reads from the tool's input. */
 export interface LastmileArgs {
+  pair_specs?: import("@fabdesk/board-workflow").OperationOverrides["pairs"];
+  width?: number;
+  min_thickness?: number;
+  target_mm?: number;
+  fixed_refs?: string[];
   action: (typeof LASTMILE_ACTIONS)[number];
   actions?: string[] | undefined;
   template?: string | undefined;

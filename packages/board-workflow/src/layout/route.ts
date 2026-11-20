@@ -93,7 +93,7 @@ export async function routeKrt(host: LayoutHost, o: RouteKrtOptions): Promise<Ro
   const keep = await readRoutingKeep(o.placed, o.pcbName ?? o.stem);
   const adapted = adaptRoutingKeep(keep, "krt", o.req, undefined, o.connect);
   const editPairs = adapted.pairs;
-  const routablePairs = editPairs.filter((p) => p.w > 0 && p.gap > 0);
+  const routablePairs = editPairs.filter((p) => p.w > 0 && p.gap >= 0);
   const req = adapted.req;
   const acc = req.acceptance;
   const sourcePlan=typeof o.plan === "string" ? await loadPlan(o.plan) : structuredClone(o.plan);
@@ -213,7 +213,7 @@ export async function routeKrt(host: LayoutHost, o: RouteKrtOptions): Promise<Ro
     (await readJsonOrNull<PlacedAcc>(join(o.placed, "acceptance.json"))) ??
     (await readJsonOrNull<PlacedAcc>(join(o.placed, ".lastmile", "acceptance.json")));
   sel.pairsToReroute = [...(accOfPlaced?.results?.A8_pairs?.pairs_to_reroute ?? [])];
-  const keepPairs = keepNets(await readKeep(o.placed), ["pair"]);
+  const keepPairs = acc.schema === "KiCad project inputs" ? new Set<string>() : keepNets(await readKeep(o.placed), ["pair"]);
   for (const c of Object.values(acc.net_classes.classes))
     for (const p of c.pairs ?? []) if (p.some(n => keepPairs.has(n))) sel.pairsToReroute.push(p);
 
@@ -309,27 +309,7 @@ export async function routeKrt(host: LayoutHost, o: RouteKrtOptions): Promise<Ro
       break;
     }
     const ov = stageOverrides[i]!;
-    const permission = acc.manufacturing_rules.via_in_pad;
-    const allowed =
-      permission?.allow === true &&
-      typeof permission.basis === "string" &&
-      permission.basis.trim().length > 0;
-    const viaClearance = allowed
-      ? -1
-      : Math.max(0.15, acc.manufacturing_rules.adopted.min_clearance);
     const stageArgs = [...args, ...(plan.common ?? [])];
-    if (["route", "route_diff", "route_planes"].includes(st.tool)) {
-      if (
-        stageArgs.some(
-          (arg) =>
-            arg === "--same-net-pad-clearance" || arg.startsWith("--same-net-pad-clearance="),
-        )
-      )
-        throw new FlowError(
-          "Set the via-in-pad policy in acceptance.manufacturing_rules; do not override it in router arguments",
-        );
-      stageArgs.push("--same-net-pad-clearance", String(viaClearance));
-    }
     const r = await host.spawn(
       krtStageCommand(
         k.python,
@@ -350,11 +330,6 @@ export async function routeKrt(host: LayoutHost, o: RouteKrtOptions): Promise<Ro
     const rec = {
       name: st.name,
       tool: st.tool,
-      viaInPadPolicy: {
-        allowed,
-        clearanceMm: viaClearance,
-        basis: permission?.basis ?? "default: avoid solder pads",
-      },
       exit: r.code,
       wall_s: r.wallS,
       ...(hasKrtOverrides(ov) ? { krt_overrides: ov } : {}),

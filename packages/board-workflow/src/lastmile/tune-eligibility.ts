@@ -11,6 +11,7 @@ export function pairTuningSelection(
   pattern?: string | null,
   lengths: ReadonlyMap<string, number> = new Map(),
   candidates?: readonly PairSpec[],
+  target_mm?: number,
 ) {
   const classes = req.acceptance.net_classes.classes;
   const selected = classesAndPairs(req, pattern);
@@ -26,7 +27,8 @@ export function pairTuningSelection(
       classes[pair.class] ??
       Object.values(classes).find((c) => c.pairs?.some(([p, n]) => p === pair.p && n === pair.n));
     const { limits } = resolvePairLimits(pair.p, pair.n, rule, recordedPairGuidance(req,pair.p,pair.n));
-    const limit = limits.skew_max_mm;
+    const limit = target_mm ?? limits.skew_max_mm;
+    if (target_mm !== undefined) limits.skew_max_mm=target_mm;
     const skew = Math.abs((lengths.get(pair.p) ?? 0) - (lengths.get(pair.n) ?? 0));
     return {
       pair,
@@ -37,7 +39,7 @@ export function pairTuningSelection(
           skew > (limit ?? 9e9)
             ? null
             : limit === undefined
-              ? "no skew target"
+              ? "no skew / length limit set in this project; give target_mm"
               : "within its limit",
       },
     };

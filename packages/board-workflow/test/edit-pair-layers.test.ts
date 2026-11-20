@@ -131,7 +131,7 @@ test("pair layer/cost fallbacks also omit overrides when no signal layer exists"
   const a = acc({ D: { pairs: [["X_P", "X_N"]] } });
   a.stack_policy!.no_track_layers = ["F.Cu", "In1.Cu", "B.Cu"];
   const args = boardPlan(observed, a).stages[0]!.args!;
-  for (const flag of ["--layers", "--layer-costs", "--track-width", "--diff-pair-gap"])
+  for (const flag of ["--track-width", "--diff-pair-gap"])
     expect(args).not.toContain(flag);
 });
 
@@ -150,7 +150,7 @@ test("board layer macros omit empty value overrides too", () => {
     },
     a,
   ).stages[0]!.args!;
-  expect(args).toEqual([]);
+  expect(args).toEqual(["--layers","F.Cu","In1.Cu","B.Cu","--layer-costs","20","1","20"]);
 });
 
 test("original layers include arcs but not via-only plane spans", () => {

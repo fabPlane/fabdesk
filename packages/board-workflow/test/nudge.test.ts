@@ -62,9 +62,9 @@ describe("nudge context from the requirements", () => {
     expect(groundNet(req({ schema: "C6_ACCEPTANCE_V1" }).acceptance)).toBe("IO_GND");
     expect(groundNet(req().acceptance)).toBe("GND");
   });
-  test("fixed parts are the mechanical anchors; pairs from the net classes", () => {
+  test("legacy mechanical anchors do not fix parts; pairs are explicit class inputs", () => {
     const c = ctx();
-    expect(c.fixed("J1")).toBe(true);
+    expect(c.fixed("J1")).toBe(false);
     expect(c.fixed("R1")).toBe(false);
     expect(c.pairs).toEqual([["DP", "DN"]]);
   });
@@ -98,7 +98,7 @@ describe("pose search", () => {
     expect(r.moves[0]!.to[2]).toBe(270); // pin 1 at local (-0.5, 0) -> (0, -0.5) world: toward U1
   });
   test("a fixed part is refused; an unknown part is named", () => {
-    expect(() => seatParts(board(), { moves: [{ ref: "J1", near: [30, 30] }] }, ctx())).toThrow("J1: fixed part, not movable");
+    expect(() => seatParts(board(), { moves: [{ ref: "J1", near: [30, 30] }] }, {...ctx(),fixed:r=>r==="J1"})).toThrow("J1: fixed part, not movable");
     expect(() => seatParts(board(), { moves: [{ ref: "X9", near: [30, 30] }] }, ctx())).toThrow("X9: not on the board");
   });
   test("a blocking keepout refuses with what is in the way; an allow-all rule area blocks nothing", () => {
@@ -186,7 +186,7 @@ describe("steps", () => {
     expect(JSON.parse(await readFile(join(out, "nudge.json"), "utf8")).native_courtyard).toEqual({ courtyards_overlap: 2, pth_inside_courtyard: 1 });
   });
   test("a refused move writes nothing", async () => {
-    const cur = await project(board());
+    const cur = await project(board().replace('(property "Reference" "J1"','(locked yes) (property "Reference" "J1"'));
     const out = join(await mk(), "s1");
     await expect(nudgeStep({ cur, out, pcb: "b.kicad_pcb", moves: { moves: [{ ref: "J1", near: [15, 30] }] }, req: req(), courtyardDrc: clean })).rejects.toThrow("J1: fixed part, not movable");
     await expect(readFile(join(out, "b.kicad_pcb"))).rejects.toThrow();

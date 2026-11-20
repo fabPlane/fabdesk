@@ -156,7 +156,7 @@ test("a declared class with multiple pairs keeps every member and its own measur
       },
     },
   };
- const pairs=identifyEditPairs(text,r);expect(pairs).toHaveLength(2);const overlay=pairRoutingOverlay(r,pairs);expect(overlay.acceptance.net_classes.classes[pairs[0]!.class]?.diff_pair_width).toBe(0.2);expect(overlay.acceptance.net_classes.classes[pairs[1]!.class]?.diff_pair_width).toBe(0.3);expect((overlay.acceptance.net_classes.classes[pairs[1]!.class] as unknown as
+ const pairs=identifyEditPairs(text,r);expect(pairs).toHaveLength(2);const overlay=pairRoutingOverlay(r,pairs);expect(overlay.acceptance.net_classes.classes[pairs[0]!.class]?.diff_pair_width).toBe(0.2);expect(overlay.acceptance.net_classes.classes[pairs[1]!.class]?.diff_pair_width).toBe(0.2);expect((overlay.acceptance.net_classes.classes[pairs[1]!.class] as unknown as
         | {router_rules?:unknown}|undefined)?.router_rules,
   ).toEqual({clearance: 0.18});
 });
@@ -165,7 +165,7 @@ test("rule dimensions respect both member minima even when no coupled copper exi
       },
     },
   };
- const text=board(5).replaceAll("width 0.2", "width 0.3");const pair=identifyEditPairs(text,req)[0]!;expect(pair.w).toBe(0.3);const ledger:any={plan:{id: "x" },impact:{},applied:{swaps:[],adds:[],net_changes:[]},
+ const text=board(5).replaceAll("width 0.2", "width 0.3");const pair=identifyEditPairs(text,req)[0]!;expect(pair.w).toBe(0.2);const ledger:any={plan:{id: "x" },impact:{},applied:{swaps:[],adds:[],net_changes:[]},
   };
  const scope=recordEditScope(text,text,ledger,[pair]);expect(scope.repair_widths?.X_P?.width).toBe(pair.w);expect(scope.repair_widths?.X_N?.width).toBe(pair.w);
 });

@@ -88,9 +88,7 @@ export function profilePlanes(acc: Acceptance): string[] {
 
 /** Copper layers tracks may use: the acceptance's copper layers minus its no-track layers (default: the plane layers). */
 export function signalLayers(acc: Acceptance): string[] {
-  const sp = acc.stack_policy ?? ({} as Acceptance["stack_policy"]);
-  const no = new Set(sp.no_track_layers ?? profilePlanes(acc));
-  return (sp.copper_layers ?? STACK8).filter((l) => !no.has(l));
+  return [...(acc.stack_policy?.copper_layers ?? [])];
 }
 
 /** Pair track/escape policy, with the router's signal-layer default for incomplete classes. */
@@ -108,7 +106,7 @@ export function pairClasses(acc: Acceptance): Classes {
 }
 
 export function powerClasses(acc: Acceptance): Classes {
-  return Object.fromEntries(Object.entries(acc.net_classes.classes).filter(([k]) => k.startsWith("PWR_")));
+  return Object.fromEntries(Object.entries(acc.net_classes.classes).filter(([, c]) => c.nets?.length && c.track_width !== undefined));
 }
 
 /** Python's `re.escape`. */

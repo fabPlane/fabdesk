@@ -22,6 +22,7 @@ import { revertNets } from "../edit/diff";
 export interface Scored {
   figures: Figures;
   opens: OpenItem[];
+  parityCount?: number;
   /** The checks' verdicts (A1_connectivity ... A9_heights) and the A8 pair counts, for validate. */
   summary: Record<string, boolean>;
   pairsOverSkewLimit: number | null;
@@ -645,7 +646,7 @@ export class Bench {
   /** Explicit requalification under new requirements; never borrows an earlier score. */
   async revalidate(meta: Record<string, unknown>): Promise<Record<string, unknown>> {
     const sc = await this.deps.scorer.score(this.dir, this.st.pcb, { parity: true, ...(this.deps.signal ? { signal: this.deps.signal } : {}) });
-    const allPass = sc.parityChecked && Object.values(sc.summary).every(Boolean);
+    const allPass = sc.parityChecked && sc.figures.open === 0 && !Object.values(sc.figures.drc).some(Boolean) && (sc.parityCount ?? 0) === 0;
     const record = { all_pass: allPass, parity_checked: sc.parityChecked, summary: sc.summary, figures: sc.figures };
     await writeJson(join(this.ws, "revalidate.json"), record);
     if (!allPass) return record;
@@ -667,7 +668,7 @@ export class Bench {
       board: join(v, this.st.pcb),
       sha256: await sha(join(v, this.st.pcb)),
       summary: sc.summary,
-      all_pass: Object.values(sc.summary).every(Boolean),
+      all_pass: sc.figures.open === 0 && !Object.values(sc.figures.drc).some(Boolean) && (sc.parityCount ?? 0) === 0,
       parity_checked: sc.parityChecked,
       pairs_over_length_limit: sc.pairsOverSkewLimit,
       figures: sc.figures,

@@ -94,7 +94,7 @@ export function nudgeContext(req: Requirements, fixed?: (ref: string) => boolean
   const anchors = new Set(req.mechanical.anchors.map((a) => a.reference));
   const pairs: Array<[string, string]> = [];
   for (const c of Object.values(req.acceptance.net_classes.classes)) for (const p of c.pairs ?? []) pairs.push([p[0], p[1]]);
-  return { ground: groundNet(req.acceptance), fixed: fixed ?? ((r) => anchors.has(r)), pairs };
+  return { ground: groundNet(req.acceptance), fixed: fixed ?? (() => false), pairs };
 }
 
 // ---------------------------------------------------------------- geometry (pure)
@@ -181,7 +181,7 @@ export function seatParts(text: string, spec: NudgeMoves, ctx: NudgeBoardContext
   const moving = spec.moves.map((m) => m.ref);
   for (const r of moving) {
     if (!fps.has(r)) throw new NudgeError(`${r}: not on the board`);
-    if (ctx.fixed(r)) throw new NudgeError(`${r}: fixed part, not movable`);
+    if (ctx.fixed(r) || fps.get(r)?.locked) throw new NudgeError(`${r}: fixed part, not movable`);
   }
   const boxes = new Map<string, [string, Box]>();
   for (const [r, f] of fps) if (!moving.includes(r)) boxes.set(r, [f.layer[0]!, worldBox(localBox(raw.get(r)!), f.x, f.y, f.rot)]);

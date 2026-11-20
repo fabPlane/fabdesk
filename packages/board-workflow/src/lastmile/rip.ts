@@ -434,7 +434,10 @@ export function selectRip(text: string, items: readonly RipItem[], o: RipOptions
     const pads = board.pads;
     const by = new Map<string, Pad[]>();
     for (const p of pads) (by.get(p.net) ?? by.set(p.net, []).get(p.net)!).push(p);
-    if (o.a7) {
+    if (o.a7 && acc.schema === "KiCad project inputs") {
+      const widths = new Map(Object.values(classes).flatMap(c=>(c.nets ?? []).flatMap(n=>c.track_width === undefined ? [] : [[n,c.track_width] as const])));
+      items.forEach((it,i)=>{const width=/\(width ([-\d.]+)\)/.exec(text.slice(it.span.start,it.span.end)); if (it.kind !== "via" && width && Number(width[1]) < (widths.get(it.net) ?? 0)) take(i,"project-class-width");});
+    } else if (o.a7) {
       const narrow = new Map(Object.entries(inp.keep?.width_items ?? {}).map(([n, keys]) => [n, [...keys]]));
       items.forEach((it,i) => {
         const keys = narrow.get(it.net);
@@ -450,9 +453,12 @@ export function selectRip(text: string, items: readonly RipItem[], o: RipOptions
         if (bad.has(`${it.net}\u0000${a[0] + 0},${a[1] + 0}\u0000${b[0] + 0},${b[1] + 0}\u0000${it.layer}`)) take(i, "a7");
       });
     }
-    const failingAll = () => new Set([...keepNets(inp.keep, ["pair", "pair_baseline"]), ...Object.keys(inp.acceptance.results.A8_pairs?.detail ?? {})]);
+    const failingAll = () => acc.schema === "KiCad project inputs"
+      ? new Set([...openNetsOf(inp.drc),...inp.drc.violations.filter(v=>/diff_pair|skew|length/.test(v.rule ?? v.type ?? "")).flatMap(v=>(v.items ?? []).flatMap(i=>firstBracket(i.description) ?? []))])
+      : new Set([...keepNets(inp.keep, ["pair", "pair_baseline"]), ...Object.keys(inp.acceptance.results.A8_pairs?.detail ?? {})]);
     if (o.a8 !== undefined) {
       let failing = failingAll();
+      if (acc.schema === "KiCad project inputs") { const members=new Set(Object.values(classes).flatMap(c=>(c.pairs??[]).flat())); failing=new Set([...failing].filter(n=>members.has(n))); }
       const span = (n: string) => {
         let m = 0;
         const ps = by.get(n) ?? [];
@@ -460,8 +466,8 @@ export function selectRip(text: string, items: readonly RipItem[], o: RipOptions
         return m;
       };
       const limit = new Map<string, number>();
-      for (const c of Object.values(classes)) for (const pr of c.pairs ?? []) for (const n of pr) limit.set(n, c.coupling_applies_from_mm ?? 7.0);
-      if (o.a8 !== "all") failing = new Set([...failing].filter((n) => (span(n) < (limit.get(n) ?? 7.0)) === (o.a8 === "short")));
+      for (const c of Object.values(classes)) for (const pr of c.pairs ?? []) for (const n of pr) { if(c.coupling_applies_from_mm !== undefined || acc.schema !== "KiCad project inputs") limit.set(n, c.coupling_applies_from_mm ?? 7.0); };
+      if (o.a8 !== "all") failing = new Set([...failing].filter((n) => limit.has(n) && (span(n) < limit.get(n)!) === (o.a8 === "short")));
       a8Nets = [...failing].sort();
       items.forEach((it, i) => {
         if (failing.has(it.net)) take(i, "a8");

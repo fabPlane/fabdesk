@@ -1,3 +1,4 @@
+import { readOperationInputs } from "../project-inputs";
 /**
  * The last-mile step engine (toolkit tools/lastmile.py `run_step`): runs one Step of an action from a board folder.
  *
@@ -47,6 +48,7 @@ export type FillFn = (router: string, dir: string, o: { signal: AbortSignal; tim
 
 export interface StepEngineHost {
   req: Requirements;
+  inputOverrides?: import("../project-inputs").OperationOverrides;
   /** Native DRC for the pair steps (refilled zones, project severity). */
   drc: DrcFn;
   /** Scores a board folder; a repair reads what its start board fails (`.lastmile/drc-run.json`, `.lastmile/acceptance.json`). */
@@ -79,7 +81,7 @@ const isFinish = (step: Step) => step.type === "krt" && step.planName === "finis
 
 /** Parts a nudge may not move: the board's mechanical anchors and every locked footprint. */
 export async function fixedParts(req: Requirements, boardFile: string): Promise<Set<string>> {
-  const out = new Set(req.mechanical.anchors.map((a) => a.reference));
+  const out = new Set<string>();
   for (const [ref, fp] of parseBoard(await readFile(boardFile, "utf8")).footprints) if (fp.locked) out.add(ref);
   return out;
 }
@@ -222,12 +224,13 @@ export const needsKrt = (what: string, why?: string) =>
     ? `${what}: KRT did not install (${why.length > 100 ? `…${why.slice(-100)}` : why})`
     : `${what} needs KiCadRoutingTools (board_engines install krt); without it: finish, fill:ROUTER, tighten, escape, planes, pour, cut`;
 
-export function createStepEngine(h: StepEngineHost): StepEngine {
+export function createStepEngine(host: StepEngineHost): StepEngine {
   /** KRT's root, installed on first use when the host can; `why` says what stopped that. */
-  const krt = () => engineReady(h.layout, "krt");
+  const krt = () => engineReady(host.layout, "krt");
   return {
     async run(step: Step, input: StepInput): Promise<StepOutcome> {
       const { cur, out, pcb, signal } = input;
+      const h = {...host,req:host.req.acceptance.schema === "KiCad project inputs" ? await readOperationInputs(cur,pcb,host.inputOverrides) : host.req};
       signal.throwIfAborted(); // between the steps of a chain and inside a step, nothing starts once the budget is spent
       switch (step.type) {
         case "pairfix":
@@ -236,7 +239,7 @@ export function createStepEngine(h: StepEngineHost): StepEngine {
         case "escape":
         case "planes":
         case "pour":
-          return powerStep(step, input, { req: h.req, planFile: (f) => resolvePlanFile(h.planRoot, f).catch((e: Error) => Promise.reject(new Error(e.message.replace(/^plan:/, "planes:")))), scored: () => ensureScored(h, cur, pcb, signal) });
+          return powerStep(step, input, { req: h.req, ...(h.inputOverrides?.min_thickness !== undefined ? {minThickness:h.inputOverrides.min_thickness} : {}), planFile: (f) => resolvePlanFile(h.planRoot, f).catch((e: Error) => Promise.reject(new Error(e.message.replace(/^plan:/, "planes:")))), scored: () => ensureScored(h, cur, pcb, signal) });
         case "cut": {
           if (!step.cut || (!step.cut.boxes.length && step.cut.aroundOpens === undefined)) return { error: "cut needs a box: cut:X0,Y0,X1,Y1 or cut:opens~MM" };
           const regions = [...step.cut.boxes] as Array<[number, number, number, number]>;
@@ -300,6 +303,7 @@ export function createStepEngine(h: StepEngineHost): StepEngine {
           const plan = await stepPlan(h, step);
           const nudged = join(out, "nudged");
           const fixed = await fixedParts(h.req, join(cur, pcb));
+          for (const ref of h.inputOverrides?.fixed ?? []) fixed.add(ref);
           const nudge = await nudgeStep({ cur, out: nudged, pcb, moves: step.moves, req: h.req, courtyardDrc: h.layout.courtyardDrc, fixed: (r) => fixed.has(r) });
           signal.throwIfAborted();
           const routed = join(out, "route");
@@ -317,6 +321,7 @@ export function createStepEngine(h: StepEngineHost): StepEngine {
           const blocks = JSON.parse(await readFile(blocksFile, "utf8")) as Blocks;
           const floorplan = readFloorplan(JSON.parse(await readFile(fpFile, "utf8")), blocks);
           const fixed = await fixedParts(h.req, join(cur, pcb));
+          for (const ref of h.inputOverrides?.fixed ?? []) fixed.add(ref);
           const replaced = join(out, "replaced");
           const admission = h.layout.admit ? await h.layout.admit("tracemaker", "lastmile replace", [cur]) : { release() {} };
           let rec;

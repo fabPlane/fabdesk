@@ -1,3 +1,4 @@
+import { nativeFixed } from "../project-inputs";
 import { boardFileVersion } from "./text";
 /**
  * Floorplan block passes (port of the toolkit's `tools/floorplan_run.py` and `tools/block_pass.py`): the agent writes a
@@ -386,6 +387,7 @@ export async function floorplanRun(host: LayoutHost, o: FloorplanRunOptions): Pr
     return { ok: !stop, board, log, ...(stop ? { stop } : {}) };
   };
   let text = await readFile(board, "utf8");
+  o = {...o,fixed:nativeFixed(text,o.fixed.source)};
   const single = singlePadParts(text, o.fixed);
   const claimed = claimedParts(o.floorplan);
   const movable = floorplanParts(o.floorplan, o.blocks, o.fixed);

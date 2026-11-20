@@ -214,12 +214,12 @@ export function identifyBoardPairs(
       if (!matched || pending.length) continue;
     }
     const explicit = c as { widthMm?: number; gapMm?: number };
-    const d = measured ?? { w: explicit.widthMm ?? 0, gap: explicit.gapMm ?? 0 };
+    const d = explicit.widthMm !== undefined && explicit.gapMm !== undefined ? {w:explicit.widthMm,gap:explicit.gapMm} : measured ?? {w:0,gap:0};
     const minimum = (net: string) => {
       const widths = b.segments.filter((s) => s.net === net && s.w > 0).map((s) => s.w);
       return widths.length ? Math.min(...widths) : 0;
     };
-    const pairWidth = d.w > 0 ? Math.max(d.w, minimum(c.p), minimum(c.n)) : 0;
+    const pairWidth = d.w;
     const spec: PairSpec = {
       p: c.p,
       n: c.n,
@@ -249,7 +249,7 @@ export function identifyBoardPairs(
       source: c.source as EditPair["source"],
       dimensions: measured
         ? "pre-edit copper"
-        : d.w > 0 && d.gap > 0
+        : d.w > 0 && d.gap >= 0
           ? "requirements"
           : "unavailable",
       baseline: measurePairBoard(b, spec),
@@ -279,13 +279,13 @@ export function pairRegressions(a: PairNumbers, b: PairNumbers): string[] {
 export function pairRoutingOverlay(req: Requirements, pairs: readonly EditPair[], padLayers: Record<string, string[]> = {}): Requirements {
   const copy = structuredClone(req);
   for (const p of pairs) {
-    if (p.w <= 0 || p.gap <= 0) {
+    if (p.w <= 0 || p.gap < 0) {
       for (const c of Object.values(copy.acceptance.net_classes.classes))
         if (c.pairs)
           c.pairs = c.pairs.filter(([a, b]) => !([p.p, p.n].includes(a) && [p.p, p.n].includes(b)));
       continue;
     }
-    const inherited = req.acceptance.net_classes.classes[p.rule_class ?? p.class];
+    const inherited = (req.acceptance.schema === "KiCad project inputs" ? Object.values(req.acceptance.net_classes.classes).find(c=>c.pairs?.some(([a,b])=>a===p.p && b===p.n)) : undefined) ?? req.acceptance.net_classes.classes[p.rule_class ?? p.class];
     if (p.rule_class && p.rule_class !== p.class) {
       const original = copy.acceptance.net_classes.classes[p.rule_class];
       if (original)
@@ -298,11 +298,11 @@ export function pairRoutingOverlay(req: Requirements, pairs: readonly EditPair[]
     copy.acceptance.net_classes.classes[p.class] = {
       ...inherited,
       pairs: [[p.p, p.n]],
-      diff_pair_width: p.w,
-      diff_pair_gap: p.gap,
+      diff_pair_width: inherited?.diff_pair_width ?? p.w,
+      diff_pair_gap: inherited?.diff_pair_gap ?? p.gap,
       // Only owner policy restricts layers. Measured history is a preference and must
       // include today's terminal layers after a footprint move or side swap.
-      layers: ownerLayers ? [...(inherited.layers ?? [])] : inferredLayers.length ? inferredLayers : signalLayers(req.acceptance),
+      layers: ownerLayers ? [...(inherited.layers ?? [])] : req.acceptance.schema === "KiCad project inputs" ? signalLayers(req.acceptance) : inferredLayers.length ? inferredLayers : signalLayers(req.acceptance),
     };
   }
   return copy;
