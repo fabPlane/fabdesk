@@ -57,6 +57,8 @@ export interface Measurement {
   designHash: string;
   report: MeasurementDrc;
   before: MeasurementDrc;
+  /** When the board used as "before" was recorded (ISO date). */
+  beforeAt?: string;
   beforeContext?: string;
   counts: ReturnType<typeof measurementCounts>;
   comparison: ReturnType<typeof compareMeasurement>;
@@ -141,9 +143,16 @@ export async function runMeasurement(
     parity,
   );
   let before = o.before ? requireReport(o.before, parity) : undefined;
+  // "before" for the board itself is the oldest record of it: the board as Fabdesk first saw it (its first KiCad
+  // measurement or its oldest saved history point), never its latest save, which is usually this very board.
+  let beforeAt: string | undefined;
+  let beforeSource = "given by the caller";
   if (!before) {
+    const firstMeasured = index.find(
+      (e) => e.pcb === pcb && !e.changedDuringRun && completeNativeReport(e.report, parity),
+    );
     const points = await readdir(join(dir, ".fabdesk/board-history")).catch(() => [] as string[]);
-    const saved = (
+    const valid = (
       await Promise.all(
         points
           .filter((n) => n.endsWith(".json"))
@@ -160,8 +169,21 @@ export async function runMeasurement(
           typeof p.kicadPcb === "string" &&
           createHash("sha256").update(p.kicadPcb.replace(/\r\n/g, "\n")).digest("hex") === p.sha256,
       )
-      .sort((a, b) => b!.date.localeCompare(a!.date))[0];
-    if (saved) {
+      .sort((a, b) => a!.date.localeCompare(b!.date));
+    const oldestPoint = valid[0];
+    // the first measurement's board bytes, when history kept them: measured again with today's project files
+    const firstBytes = firstMeasured && valid.find((p) => p!.sha256 === firstMeasured.sha256);
+    const firstIsOlder = !!firstMeasured && (!oldestPoint || firstMeasured.at <= oldestPoint.date);
+    const saved = firstIsOlder ? firstBytes : oldestPoint;
+    if (firstIsOlder && !firstBytes) {
+      before = firstMeasured!.report;
+      beforeAt = firstMeasured!.at;
+      beforeSource = "the first KiCad measurement of this board, with the project files of that time";
+    } else if (saved) {
+      beforeAt = firstIsOlder ? firstMeasured!.at : saved.date;
+      beforeSource = firstIsOlder
+        ? "the board as first measured (its saved copy), measured with the current project, custom rules and schematic"
+        : "the oldest saved history point of this board, measured with the current project, custom rules and schematic";
       const basis = await measurementHash(dir, pcb, saved.kicadPcb);
       const hit = [...index]
         .reverse()
@@ -195,11 +217,10 @@ export async function runMeasurement(
           await rm(scratch, { recursive: true, force: true });
         }
       }
-    } else
-      before =
-        index.find(
-          (e) => e.pcb === pcb && !e.changedDuringRun && completeNativeReport(e.report, parity),
-        )?.report ?? report;
+    } else {
+      before = report;
+      beforeSource = "this measurement (no earlier record of this board)";
+    }
   }
   const entry: Measurement = {
     kind: "kicad",
@@ -210,8 +231,8 @@ export async function runMeasurement(
     designHash: hash,
     report,
     before,
-    beforeContext:
-      "History PCB bytes measured with current project, custom rules and schematic context; otherwise the first complete measurement of this PCB.",
+    ...(beforeAt ? { beforeAt } : {}),
+    beforeContext: `Before is ${beforeSource}${beforeAt ? ` (${beforeAt})` : ""}.`,
     counts: measurementCounts(report),
     comparison: compareMeasurement(before, report),
     parityChecked: parity,
@@ -225,7 +246,7 @@ export async function runMeasurement(
 export function measurementLines(m: Measurement): string[] {
   const c = m.counts;
   const lines = [
-    `KiCad DRC: ${c.errors} errors, ${c.unconnected} unconnected, ${c.warnings} warnings; before: ${measurementCounts(m.before).errors} errors, ${measurementCounts(m.before).unconnected} unconnected.`,
+    `KiCad DRC: ${c.errors} errors, ${c.unconnected} unconnected, ${c.warnings} warnings; before${m.beforeAt ? ` (board as of ${m.beforeAt})` : ""}: ${measurementCounts(m.before).errors} errors, ${measurementCounts(m.before).unconnected} unconnected, ${measurementCounts(m.before).warnings} warnings.`,
   ];
   lines.push(`Schematic parity: ${m.parityChecked ? c.parity : "not checked"} items.`);
   const groups = Object.values(m.comparison),
