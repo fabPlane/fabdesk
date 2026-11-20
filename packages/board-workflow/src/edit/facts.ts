@@ -9,9 +9,14 @@ import { compareNativeFindings } from "../native-diff";
 
 const live = (xs: NativeFinding[] | undefined) => (xs ?? []).filter((x) => !x.excluded && x.severity !== "exclusion");
 const at = (p?: { x: number; y: number }) => (p ? ` @(${p.x}, ${p.y})` : "");
-/** `unconnected_items: Track [USB_A2_DP] on F.Cu @(83.0875, 59.8017) / PTH pad 3 [USB_A2_DP] of J8 @(110.9, 72.6)` */
+/**
+ * `clearance: Clearance violation (netclass 'Default' clearance 0.2000 mm; actual 0.1000 mm): Track [A] on F.Cu @(1, 2) / ...`:
+ * KiCad's rule, its own description of the finding (when it says more than the rule) and every item with its position.
+ */
 export function nativeFindingLine(f: NativeFinding): string {
-  return `${f.type ?? "finding"}: ${(f.items ?? []).map((i) => `${i.description ?? i.uuid ?? "item"}${at(i.pos)}`).join(" / ") || "(no items)"}`;
+  const items = (f.items ?? []).map((i) => `${i.description ?? i.uuid ?? "item"}${at(i.pos)}`).join(" / ");
+  const said = f.description && f.description !== f.type ? f.description : "";
+  return `${f.type ?? "finding"}: ${[said, items].filter(Boolean).join(": ") || "(no items)"}`;
 }
 const byRule = (xs: NativeFinding[]) => {
   const n = new Map<string, number>();
@@ -27,27 +32,27 @@ const head = (c: ReturnType<typeof counts>) =>
   `${c.errors.length} errors, ${c.unconnected.length} unconnected, ${c.warnings.length} warnings${c.warnings.length ? ` (${byRule(c.warnings)})` : ""}`;
 
 /**
- * KiCad's DRC of the candidate against the board before the edit: every error and unconnected item (marked
- * "also before the edit" when KiCad reported the same finding there) and every warning KiCad did not report before;
- * the other warnings counted by rule. `limit` caps the listed lines; the rest are counted.
+ * KiCad's DRC of the candidate against the board before the edit, all of it: every error and unconnected item (marked
+ * "also before the edit" only when the KiCad finding diff matched it), every warning KiCad did not report before (and
+ * those it cannot tell apart), and the other warnings counted by rule. Without a "before", every warning is listed.
  */
-export function kicadFacts(after: NativeDrc, before: NativeDrc | null, o: { limit?: number; title?: string } = {}): string[] {
+export function kicadFacts(after: NativeDrc, before: NativeDrc | null, o: { title?: string } = {}): string[] {
   const a = counts(after);
   const b = before ? counts(before) : null;
   const lines = [`${o.title ?? "KiCad DRC of the candidate"}: ${head(a)}${b ? `; before the edit: ${head(b)}` : ""}`];
-  const listed: string[] = [];
+  const unsureNote = " (KiCad's items cannot tell whether it was there before the edit)";
   for (const [now, was] of [[a.errors, b?.errors], [a.unconnected, b?.unconnected]] as const) {
     // nothing of this kind before the edit: every finding is new
     const cmp = was?.length ? compareNativeFindings(was, now) : null;
     const added = new Set(cmp?.added), unsure = new Set(cmp?.uncertain);
-    for (const f of now)
-      listed.push(nativeFindingLine(f) + (!cmp || added.has(f) ? "" : unsure.has(f) ? " (KiCad's items cannot tell whether it was there before the edit)" : " (also before the edit)"));
+    for (const f of now) lines.push(nativeFindingLine(f) + (!cmp || added.has(f) ? "" : unsure.has(f) ? unsureNote : " (also before the edit)"));
   }
-  const newWarnings = b ? compareNativeFindings(b.warnings, a.warnings).added : [];
-  for (const f of newWarnings) listed.push(`${nativeFindingLine(f)} (new warning)`);
-  const limit = o.limit ?? 20;
-  lines.push(...listed.slice(0, limit));
-  if (listed.length > limit) lines.push(`(+${listed.length - limit} more in the saved proof)`);
+  if (!b) for (const f of a.warnings) lines.push(nativeFindingLine(f));
+  else {
+    const cmp = b.warnings.length ? compareNativeFindings(b.warnings, a.warnings) : { added: a.warnings, uncertain: [] as NativeFinding[] };
+    for (const f of cmp.added) lines.push(`${nativeFindingLine(f)} (new warning)`);
+    for (const f of cmp.uncertain) lines.push(`${nativeFindingLine(f)}${unsureNote}`);
+  }
   return lines;
 }
 

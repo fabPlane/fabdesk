@@ -660,14 +660,12 @@ describe("repairCandidate (board_edit repair hook)", () => {
     expect(await readFile(join(src, "board.kicad_pcb"), "utf8")).toBe("(kicad_pcb) ;; opens=0");
     expect(await stat(join(src, ".lastmile", "state.json")).then(() => true, () => false)).toBe(true);
   });
-  test("a board that was not routed before the edit is left to board_route (no whole-board routing inside the edit)", async () => {
+  test("a board with many opens before the edit is repaired like any other (no 20-open cutoff)", async () => {
     const src = await project(212);
     await writeFile(join(src, "before-acceptance.json"), JSON.stringify({ results: { A1_connectivity: { unconnected: 210 } } }));
     const r = await L.repairCandidate({ scorer, engine: engine({ finish: "(kicad_pcb) ;; opens=0" }), availableGiB: async () => 30 }, { candidateDir: src, pcb: "board.kicad_pcb", routeAgain: ["+5V", "GND"] });
-    expect(r.steps).toEqual([]);
-    expect(r.note).toContain("210 open connections before the edit");
-    expect(r.note).toContain("board_route");
-    expect(await readFile(join(src, "board.kicad_pcb"), "utf8")).toBe("(kicad_pcb) ;; opens=212");
+    expect(r.steps[0]?.try).toEqual(["finish"]);
+    expect(r.note).not.toContain("board_route's job");
   });
   test("a routed board with a few opens before the edit is still repaired", async () => {
     const src = await project(4);

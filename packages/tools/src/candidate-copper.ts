@@ -166,7 +166,7 @@ export async function connectCandidate(ctx: ToolContext, dir: string, pcb: strin
     if ("error" in result) throw new Error(result.error);
     await writeFile(pcb,await readFile(join(result.dir,relative(dir,pcb)),"utf8"));
     await writeFile(join(out,"route-result.json"),JSON.stringify(result.info,null,2)+"\n");
-    const said = typeof (result.info as {message?:unknown}|undefined)?.message === "string" ? (result.info as {message:string}).message.replaceAll("\n"," ").slice(0,600) : "";
+    const said = typeof (result.info as {message?:unknown}|undefined)?.message === "string" ? (result.info as {message:string}).message.trim() : "";
     return `${c.router}: ${said || "finished without a message"} (its result: ${relative(dir,join(out,"route-result.json"))}).`;
   }
   const plan: layout.KrtPlan = {
@@ -178,20 +178,19 @@ export async function connectCandidate(ctx: ToolContext, dir: string, pcb: strin
   const r = await layout.routeKrt(host, { placed:dir, out, pcbName:relative(dir,pcb), stem:basename(pcb,".kicad_pcb"), req, plan, score:false, budgetMs:180000, ...(c.paired ? {} : {connect:c}) });
   const routed = await readFile(join(out,"routed-native-names.kicad_pcb"),"utf8").catch(error=>{throw new Error(r.error ?? String(error));});
   // Native merge retains footprints, zones and all non-copper content.
-  await writeFile(pcb, layout.replaceCopper(text,routed,new Set(c.paired ? [c.net,...(ledger?.scope?.pairs ?? []).filter(p=>p.p===c.net || p.n===c.net).flatMap(p=>[p.p,p.n]).filter(n=>!ledger || edit.scopeNets(ledger).includes(n))] : [c.net])).text);
+  await writeFile(pcb, layout.replaceCopper(text,routed,new Set(c.paired ? [c.net,...(ledger?.scope?.pairs ?? []).filter(p=>p.p===c.net || p.n===c.net).flatMap(p=>[p.p,p.n])] : [c.net])).text);
   return [r.error ? "KRT saved a partial result: " + r.error : "KRT finished.", ...(r.keep_notices ?? []), ...(await krtLogTail(out))].filter(Boolean).join("\n");
   } finally { admission?.release(); }
 }
 
-/** KRT's own words: the last lines of the logs it wrote for this connect (what it routed, what failed and why). */
-async function krtLogTail(out: string, lines = 6): Promise<string[]> {
+/** KRT's own words: the last lines of each log it wrote for this connect (what it routed, what failed and why), whole lines. */
+async function krtLogTail(out: string, lines = 8): Promise<string[]> {
   const { readdir } = await import("node:fs/promises");
   const logs = (await readdir(out).catch(() => [] as string[])).filter((n) => n.endsWith(".log")).sort();
   const tail: string[] = [];
   for (const name of logs) {
-    const text = await readFile(join(out, name), "utf8").catch(() => "");
-    const kept = text.split("\n").map((l) => l.trim()).filter(Boolean).slice(-lines);
-    if (kept.length) tail.push(`KRT ${name}: ${kept.join(" | ").slice(0, 600)}`);
+    const kept = (await readFile(join(out, name), "utf8").catch(() => "")).split("\n").map((l) => l.trimEnd()).filter((l) => l.trim()).slice(-lines);
+    if (kept.length) tail.push(`KRT ${name} (last ${kept.length} lines):`, ...kept.map((l) => `  ${l}`));
   }
   return tail;
 }

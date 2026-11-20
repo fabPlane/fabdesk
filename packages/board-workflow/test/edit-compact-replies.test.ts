@@ -130,9 +130,10 @@ for (const check of ["width", "layer", "clear"] as const) test(`reconnect ${chec
  }
  if(check === "layer") expect(args.some((a:any)=>a.draw?.tracks)).toBe(false);
  if(check === "clear") {
-   expect(args.find((a:any)=>a.draw?.clear_nets).draw.clear_nets).toEqual(["P"]);
+   expect(args.find((a:any)=>a.draw?.clear_nets).draw.clear_nets).toContain("P");
    context.scopeNets=[];
-   expect(editContractReply(result,"ws",context).next_calls.some((c:any)=>c.arguments.draw?.clear_nets)).toBe(false);
+   // clearing is offered for the open nets whatever the edit's scope
+   expect(editContractReply(result,"ws",context).next_calls.some((c:any)=>c.arguments.draw?.clear_nets)).toBe(true);
  }
 });
 
@@ -145,12 +146,12 @@ for (const scope of [["P"], ["P", "FROZEN"], undefined]) test(`all reconnect cal
   });
   for (const {arguments:a} of reply.next_calls as any[]) {
     const named = [...(a.connect ? [a.connect.net,...(a.connect.nets ?? [])] : []), ...(a.draw?.clear_nets ?? []), ...(a.draw?.tracks?.map((t:any)=>t.net) ?? [])];
-    expect(named.every(n=>scope?.includes(n))).toBe(true);
+    // every open net is offered, whatever the edit's scope
+    expect(named.every(n=>["FROZEN","P"].includes(n))).toBe(true);
   }
   if (scope?.length === 1) {
-    expect(reply.text).toContain("FROZEN is outside this edit");
-    expect(reply.text).toContain('"also_change":{"nets":["FROZEN"],"reason":');
-    expect((reply.next_calls as any[]).some(c=>c.arguments.connect?.net==="P")).toBe(true);
+    expect(reply.text).not.toContain("outside this edit");
+    expect((reply.next_calls as any[]).some(c=>["FROZEN","P"].includes(c.arguments.connect?.net))).toBe(true);
   }
 });
 

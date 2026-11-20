@@ -135,7 +135,15 @@ async function krtRoute(h: StepEngineHost, src: string, out: string, pcb: string
   if (numeric) throw new Error(`${numeric} copper items name their net by number after the merge`);
   await writeFile(join(out, pcb), merged.text);
   const stages = record.stages.map((s) => ({ name: s["name"], ...(s["skipped"] ? { skipped: s["skipped"] } : { exit: s["exit"], wall_s: s["wall_s"] }) }));
-  return { engine: "krt", ...(record.keep_notices ? { keep_notices: record.keep_notices } : {}), wall_s: record.wall_s, stages, merge: merged.stats, ...(restricted ? { restricted } : {}), ...(record.avoided ? { avoided: record.avoided } : {}), ...(record.pair_options ? { pair_options: record.pair_options } : {}) };
+  // KRT's own words: the last lines of each stage log (what it routed, what failed and why)
+  const said: string[] = [];
+  for (const st of record.stages as Array<Record<string, unknown>>) {
+    const i = (record.stages as unknown[]).indexOf(st);
+    const text = await readFile(join(work, `s${i + 1}-${String(st["name"])}.log`), "utf8").catch(() => "");
+    const tail = text.split("\n").map((l) => l.trim()).filter(Boolean).slice(-6);
+    if (tail.length) said.push(`${String(st["name"])}: ${tail.join(" | ")}`);
+  }
+  return { engine: "krt", ...(said.length ? { message: said.join(" || ") } : {}), ...(record.keep_notices ? { keep_notices: record.keep_notices } : {}), wall_s: record.wall_s, stages, merge: merged.stats, ...(restricted ? { restricted } : {}), ...(record.avoided ? { avoided: record.avoided } : {}), ...(record.pair_options ? { pair_options: record.pair_options } : {}) };
 }
 
 /**

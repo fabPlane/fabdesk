@@ -135,10 +135,10 @@ export async function prepareBoardForEdit(ctx: ToolContext, cli: KicadCli, proje
 }
 
 export function describeEditSetup({ onboarded, run }: EditSetup): string[] {
-  const failing = run.entry.results.filter((r) => r.status !== "pass" && r.status !== "na").map((r) => r.code);
   return [
     ...(onboarded ? [onboardedLine(onboarded)] : []),
-    `The unedited board${run.baselineUnavailable ? " was measured" : " is the baseline"}: A1-A9 ${passCount(run)}/9 pass${failing.length ? `, failing ${failing.join(", ")}` : ""} (record ${run.entry.id}).`,
+    // a measurement, not a judgement: the proof shows KiCad's report of the candidate against this board
+    `The unedited board was measured first (record ${run.entry.id}); KiCad's report of it is the "before" in each proof.`,
     ...(run.baselineUnavailable ? [run.baselineUnavailable] : []),
     ...(run.changedDuringRun ? ["WARNING: the design files changed while the check ran; run board_check again."] : []),
     ...(onboarded ? reviewLines(onboarded) : []),

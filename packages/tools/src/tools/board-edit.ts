@@ -306,7 +306,7 @@ export function editRunners(c: ToolContext, cli: KicadCli): EditRunners {
         outFile,
         parity: false,
         refill: true,
-        allSeverities: true,
+        // the project's own rule severities: the report the agent reads is KiCad's report for this project
         signal: c.signal,
       });
       return JSON.parse(await readFile(outFile, "utf8"));

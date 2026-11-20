@@ -4,6 +4,8 @@ import { kid, parseSexpr, removeSpans, topLevelSpans } from "../sexpr";
 import { netResolver } from "./copper-items";
 export interface NativeFinding {
   type?: string;
+  /** KiCad's own description of the finding (e.g. the required and actual clearance). */
+  description?: string;
   severity?: string;
   excluded?: boolean;
   items?: Array<{ uuid?: string; description?: string; pos?: { x: number; y: number }; layer?: string | number; layers?: Array<string | number>; net?: string }>;

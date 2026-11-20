@@ -688,7 +688,7 @@ test("explicit connect routes one net at requested width without adding pair sta
  const route=spawns.find(s=>s.some(a=>a.endsWith("/route.py")))!;
  expect(route[route.indexOf("--nets")+1]).toBe("VIN");
  expect(route[route.indexOf("--power-nets-widths")+1]).toBe("0.2");
- expect(record.keep_notices?.join("\n")).toContain("saved width and floor remain in the edit proof");
+ expect(record.keep_notices?.join("\n")).toContain("krt: connect requests 0.2 mm on VIN.");
  expect(await readFile(join(dir,"edit.json"),"utf8")).toBe(ledger);
 });
 

@@ -31,11 +31,10 @@ test("round4: missing ledger gives reapply guidance without calls or placeholder
  expect(out.next_calls).toEqual([]);
  }
 });
-test("round4: skipped authorization call is structured and hidden with next steps", () => {
+test("round4: no authorization homework for nets outside the edit; they are offered like any other", () => {
  const out=edit.editContractReply(contract,"ws",{...base,scopeNets:["GND"]});
- const call=out.next_calls.find(c=>(c.arguments as any).plan?.also_change);
- expect(call).toBeDefined();
- expect(out.text).toContain(`${call!.tool} ${JSON.stringify(call!.arguments)}`);
+ expect(out.next_calls.find(c=>(c.arguments as any).plan?.also_change)).toBeUndefined();
+ expect(out.next_calls.some(c=>(c.arguments as any).draw?.clear_nets?.includes("VIN"))).toBe(true);
  const hidden=edit.editContractReply(contract,"ws",{...base,scopeNets:["GND"],includeNextSteps:false});
  expect(hidden.text).not.toContain("outside this edit");
  expect(hidden.text).not.toContain("also_change");

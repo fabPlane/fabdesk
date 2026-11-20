@@ -1,5 +1,5 @@
 /** Planned vs collateral change: proves the edit changed what the plan said and nothing else (parts, poses, pin nets, copper). */
-import { parseSexpr, removeSpans, topLevelSpans, type Span } from "../sexpr";
+import { kid, kids, parseSexpr, removeSpans, topLevelSpans, type SNode, type Span } from "../sexpr";
 import { copperChanges, netResolver } from "./copper-items";
 import type { Segment } from "../board";
 import { boardModel } from "./impact";
@@ -18,6 +18,30 @@ export interface BoardDiff {
 }
 
 const length = (s: Segment) => Math.hypot(s.a[0] - s.b[0], s.a[1] - s.b[1]);
+/** Length of a copper arc through start, mid and end (the circle through the three points; a straight line if collinear). */
+export function arcLength(a: [number, number], m: [number, number], b: [number, number]): number {
+  const d = 2 * (a[0] * (m[1] - b[1]) + m[0] * (b[1] - a[1]) + b[0] * (a[1] - m[1]));
+  if (Math.abs(d) < 1e-12) return Math.hypot(b[0] - a[0], b[1] - a[1]);
+  const sq = (p: [number, number]) => p[0] * p[0] + p[1] * p[1];
+  const cx = (sq(a) * (m[1] - b[1]) + sq(m) * (b[1] - a[1]) + sq(b) * (a[1] - m[1])) / d;
+  const cy = (sq(a) * (b[0] - m[0]) + sq(m) * (a[0] - b[0]) + sq(b) * (m[0] - a[0])) / d;
+  const r = Math.hypot(a[0] - cx, a[1] - cy);
+  const ang = (p: [number, number]) => Math.atan2(p[1] - cy, p[0] - cx);
+  const tau = 2 * Math.PI, norm = (x: number) => ((x % tau) + tau) % tau;
+  const toEnd = norm(ang(b) - ang(a)), toMid = norm(ang(m) - ang(a));
+  return r * (toMid <= toEnd ? toEnd : tau - toEnd);
+}
+/** Track length per net from the file's copper arcs. */
+function arcLengths(text: string): Map<string, number> {
+  const root = parseSexpr(text) as SNode;
+  const net = netResolver(root), out = new Map<string, number>();
+  const pt = (n: SNode, k: string) => { const v = kid(n, k); return [Number(v?.[1]), Number(v?.[2])] as [number, number]; };
+  for (const arc of kids(root, "arc")) {
+    const len = arcLength(pt(arc, "start"), pt(arc, "mid"), pt(arc, "end"));
+    if (Number.isFinite(len)) out.set(net(arc), (out.get(net(arc)) ?? 0) + len);
+  }
+  return out;
+}
 const sameKeys = (a: Record<string, string>, b: Record<string, string>) => {
   const ka = Object.keys(a), kb = Object.keys(b);
   return ka.length === kb.length && ka.every((k) => a[k] === b[k]);
@@ -44,6 +68,8 @@ export function diffBoards(beforeText: string, afterText: string): BoardDiff {
   const cb = new Map<string, number>(), ca = new Map<string, number>();
   for (const s of b.segments) cb.set(s.net, (cb.get(s.net) ?? 0) + length(s));
   for (const s of a.segments) ca.set(s.net, (ca.get(s.net) ?? 0) + length(s));
+  for (const [n, mm] of arcLengths(beforeText)) cb.set(n, (cb.get(n) ?? 0) + mm);
+  for (const [n, mm] of arcLengths(afterText)) ca.set(n, (ca.get(n) ?? 0) + mm);
   for (const n of Object.keys(copperChanges(beforeText, afterText))) out.copper_changed_nets[n] = [round(cb.get(n) ?? 0, 2), round(ca.get(n) ?? 0, 2)];
   return out;
 }

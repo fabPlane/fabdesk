@@ -76,7 +76,8 @@ export function adaptRoutingKeep(
     return { req, pairs: [], stages: stage ? [stage] : [], perNet: [], notices: [] as string[] };
   const { ledger, rules } = keep;
   const scope = ledger.scope;
-  const nets = scopeNets(ledger);
+  // the nets this stage may route: the edit's, plus a net the agent names in connect (its choice, measured by the proof)
+  const nets = [...new Set([...scopeNets(ledger), ...(connect ? [connect.net] : [])])];
   const pairs = (scope?.pairs ?? []).filter((p) => nets.includes(p.p) || nets.includes(p.n)).map(p=>{
     if (!scope?.requirement_nets?.some(n=>n===p.p || n===p.n)) return p;
     const rule = Object.entries(req.acceptance.net_classes.classes).find(([,c])=>c.pairs?.some(([a,b])=>[a,b].includes(p.p)&&[a,b].includes(p.n)));
@@ -110,7 +111,7 @@ export function adaptRoutingKeep(
     );
   if (connect?.width !== undefined)
     notices.push(
-      `krt: connect requests ${connect.width} mm on ${connect.net}; saved width and floor remain in the edit proof (use allow_narrower with reason to accept narrowing).`,
+      `krt: connect requests ${connect.width} mm on ${connect.net}.`,
     );
   if (router === "krt" && pairs.length)
     notices.push(
@@ -122,11 +123,7 @@ export function adaptRoutingKeep(
         Object.entries(widths)
           .map(([n, w]) => `${n} >= ${w.floor} mm`)
           .join(", ") || "project defaults"
-      }; if connections remain blocked at these floors, use board_edit mode proof draw {tracks:[{net,layer,points,width}]} or allow_narrower {nets:[names],reason:"..."} on the candidate.`,
-    );
-  if (connect && !nets.includes(connect.net))
-    notices.push(
-      `krt: ${connect.net} is frozen outside this edit scope; add also_change {nets:["${connect.net}"],reason:"..."} in board_edit mode proof to authorize it before connecting.`,
+      }; narrower copper: board_edit mode proof connect with width, or draw {tracks:[{net,layer,points,width}]} on the candidate.`,
     );
   const perNet = Object.entries(widths).map(([net, w]) => ({ net, widthMm: w.width }));
   let stages = stage ? [stage] : [];

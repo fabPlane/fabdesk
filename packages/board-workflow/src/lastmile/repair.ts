@@ -21,11 +21,7 @@ export function repairStages(f: Figures): string[][] {
   return [f.open ? ["taps"] : [], f.a7 ? ["a7"] : [], f.open ? ["leg"] : [], ["rip", "blockers:1.0"]].filter((s) => s.length);
 }
 
-/**
- * A source board with this many open connections before the edit was not routed yet (a placed board on its way to
- * layout): the edit's repair would route the whole board inside the edit (an s7-whole run spent 16 minutes there and
- * the agent cancelled it). editbench only ever repairs routed boards; routing a placed board is board_route's job.
- */
+/** board_review's acceptance judge (edit/proof.ts) treats a board with this many opens before an edit as not routed yet. */
 export const UNROUTED_OPENS = 20;
 
 async function before(candidateDir: string): Promise<{ a8: number; open: number | null }> {
@@ -55,11 +51,6 @@ export async function repairCandidate(
 ): Promise<{ note: string; workspace: string; steps: RepairStep[]; start: { line: string; wall_s: number } }> {
   const pcb = isAbsolute(o.pcb) ? relative(o.candidateDir, o.pcb) : o.pcb;
   const prior = await before(o.candidateDir);
-  if (!o.actions && prior.open !== null && prior.open >= UNROUTED_OPENS) {
-    const nets = o.routeAgain.length > 6 ? `${o.routeAgain.slice(0, 6).join(", ")} and ${o.routeAgain.length - 6} more` : o.routeAgain.join(", ");
-    const note = `last mile skipped: the board had ${prior.open} open connections before the edit (not routed yet), so routing it is board_route's job (layout check/route, then the last mile), not the edit's; the edit's nets (${nets || "none"}) are among the opens it will route.`;
-    return { note, workspace: "", steps: [], start: { line: `not routed before the edit (open ${prior.open})`, wall_s: 0 } };
-  }
   const ws = join(o.candidateDir, ".lastmile"); // skipped by the bench's folder copy
   await rm(ws, { recursive: true, force: true });
   const t0 = Date.now();
@@ -75,7 +66,7 @@ export async function repairCandidate(
     const r = await bench.try(actions, { budget: STEP_BUDGET_S });
     const why = r.accepted ? undefined : r.candidates.flatMap((c) => c.rejected)[0];
     steps.push({ try: actions, attempts:r.candidates.map(c=>({action:c.name,engines:[...new Set(c.steps.flatMap(s=>typeof s.engine === "string" ? [s.engine] : []))],reasons:c.rejected,
-      ...(said(c) ? {message:said(c)!.replaceAll("\n"," ").slice(0,400)} : {}),
+      ...(said(c) ? {message:said(c)!.trim()} : {}),
       from, ...(c.figures ? {open:c.figures.open} : {}), applied:r.accepted === c.name})), accepted: r.accepted, open: bench.figures.open, ...(why ? { why: why.slice(0, 120) } : {}), wall_s: secs(t), out: r.lines.slice(-1) });
   };
   const needs = (f: Figures) => f.open > 0 || f.a7 > 0;
@@ -94,7 +85,7 @@ export async function repairCandidate(
   const end = bench.figures;
   const shown = o.projectDir ? relative(o.projectDir, ws).split("\\").join("/") : ws;
   const nets = o.routeAgain.length > 6 ? `${o.routeAgain.slice(0, 6).join(", ")} and ${o.routeAgain.length - 6} more` : o.routeAgain.join(", ");
-  const head = !steps.length ? `nothing to reconnect (open ${start.open})` : kept ? `open connections ${start.open} → ${end.open}` : `no router result reduced the open connections (open ${start.open}); the candidate is as edited`;
+  const head = !steps.length ? `nothing to reconnect (open ${start.open})` : kept ? `a router result was applied: open connections ${start.open} → ${end.open}` : `no router result was applied (open ${start.open}); the candidate is as edited`;
   const note = `${head}; nets cut by the edit: ${nets || "none"}. Router results are in ${shown} (board_route view/why with workspace=${shown}).`;
   return { note, workspace: shown, steps, start: startRec };
 }

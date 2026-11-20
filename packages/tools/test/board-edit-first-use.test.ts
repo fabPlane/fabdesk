@@ -164,7 +164,7 @@ describe("board_edit on a board that has not been onboarded", () => {
     expect(drcRuns).toEqual([]);
 
     const full = await run({ plan: { id: "rm", remove: ["C3"] }, adopt: true });
-    expect(full.text).toContain("The unedited board is the baseline");
+    expect(full.text).toContain("The unedited board was measured first");
     expect(full.text).not.toContain("Onboarded");
     expect(drcRuns[0]).toBe(join(project.dir, "board.kicad_pcb"));
     expect((await history())[0]!.sha256).toBe(sha(BOARD));

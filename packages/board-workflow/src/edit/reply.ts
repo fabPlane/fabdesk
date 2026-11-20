@@ -139,9 +139,8 @@ export function editContractReply(
       ]),
     ];
     steps.add(call("board_route", { action: "try", workspace, actions: ["finish"] }));
-    const editable = (n: string) => !!n && n !== "?" && !!context.scopeNets?.includes(n);
-    const skipped = [...new Set(opens.map(o => o.net))].filter(n => n && n !== "?" && !editable(n));
-    if (showScopedCalls && skipped.length) lines.push(`Open ${skipped.join(", ")} is outside this edit; left as is. Include it with ${proof({also_change:{nets:skipped,reason:"repair these pre-existing opens"}})}`);
+    // any named net can be connected, drawn or cleared; the proof measures what changed
+    const editable = (n: string) => !!n && n !== "?";
     const net = nets.find(editable);
     if (showScopedCalls && net && (!routers || routers.includes("krt")))
       steps.add(
@@ -149,7 +148,7 @@ export function editContractReply(
       );
     const named = [...new Set([...(opens.map(o=>o.net)), ...(context.repairNets ?? [])])].filter(editable).slice(0,context.netLimit ?? 8);
     if (showScopedCalls && named.length && routers) {
-      const clear = named.filter(n => context.scopeNets?.includes(n));
+      const clear = named;
       if (clear.length) steps.add(`Clear: ${call("board_edit",{mode:"proof",candidate,plan,draw:{clear_nets:clear}})}`);
       const fillRouters = routers.filter(r => r !== "krt");
       for (const [index, router] of fillRouters.entries()) {

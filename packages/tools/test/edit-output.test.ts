@@ -97,18 +97,18 @@ for (const [label, before] of [
       `${label} findings ${contract.violations.length}, simulated opens 30, complete wire: ${previousWire.length} -> ${wire.length} chars`,
     );
     expect(previousWire.length).toBeGreaterThan(wire.length);
-    expect(wire.length).toBeLessThan(label === "synthetic" ? 6000 : 10000);
+    // KiCad's report is never shortened (30 simulated opens all listed); the options shrink instead
+    expect(wire.length).toBeLessThan(10000);
     const capabilities = editPresentation({...full,opens:full.opens.map((o:any)=>({...o,endpoints:o.endpoints.map((e:any)=>({...e,layers:["F.Cu"]}))}))},"/project","record.json",undefined,{routers:[{id:"krt",installsOnFirstUse:true},{id:"freerouting",installsOnFirstUse:true},{id:"tracemaker",installsOnFirstUse:true},"fab_router"],scopeNets:nets,repairWidths:ledger.scope.repair_widths});
     const capabilityWire=JSON.stringify({content:[{type:"text",text:capabilities.proofText}],structuredContent:{...capabilities.json,_contract:createRegistry().contract()}});
     console.log(`${label} all-router wire (same-layer draw, authorized clear): ${capabilityWire.length} chars`);
     expect(capabilities.proofText).not.toContain("Advice:");
     expect(capabilities.proofText).toContain("Draw (choose layer/width)");
-    expect(capabilityWire.length).toBeLessThan(label === "synthetic" ? 6000 : 10000);
+    expect(capabilityWire.length).toBeLessThan(10000);
 
-    expect(summary.finding_count).toBe(contract.violations.length);
-    expect(summary.findings.length).toBeLessThanOrEqual(12);
-    if (contract.violations.length > 12)
-      expect(summary.findings[0]?.measurement).toContain("worst measured change");
+    // a proof's structured findings are KiCad's lines, not the edit contract's verdicts
+    expect(summary.findings.every((f: any) => f.kind === "kicad")).toBe(true);
+    expect(summary.finding_count).toBe(summary.findings.length);
     expect(
       summary.next_calls.every((c) =>
         presentation.proofText.includes(`${c.tool} ${JSON.stringify(c.arguments)}`),
@@ -171,9 +171,9 @@ test("acceptance-only findings and accepted widths/costs stay visible", () => {
     },
   };
   const s = editPresentation(r, "/p", "result.json", undefined, {scopeNets:["GND"]}).json;
-  expect(s.findings[0]?.subject).toBe("A1_connectivity");
-  expect(s.accepted.some((a) => a.measurement.includes("0.4 → 0.2"))).toBe(true);
-  expect(s.accepted.some((a) => a.measurement.includes('"removed":2'))).toBe(true);
+  // a proof's structured result is measurement too: no acceptance verdicts, no accepted-allowance rows
+  expect(JSON.stringify(s)).not.toContain("A1_connectivity");
+  expect((s as any).accepted).toBeUndefined();
   expect(s.next_calls.some((c) => (c.arguments as any).connect?.net === "GND")).toBe(true);
 });
 
@@ -326,11 +326,12 @@ for (const withLedger of [true,false]) test(`last-mile reconnect scope with ledg
  const figures:any={open:2,drc:{},a7:0,a8:0,keep:{pass:false,violations:[],widening:null},keepContext:{planId:"scope"}};
  const out=await lastmileOutput(dir,"status",dir,dir,figures,"Remaining opens",{},[{dir,opens:["FROZEN","P"].map(net=>({net,endpoints:[{x:1,y:2,layers:["F.Cu"]},{x:3,y:4,layers:["F.Cu"]}]}))}],["krt","fab_router","freerouting","tracemaker"]);
  expect(out.text).toContain("FROZEN");
- expect(out.text).toContain(withLedger ? "outside this edit" : "No edit ledger");
- for(const {arguments:a} of out.json.next_calls as any[]) {
-   const nets=[...(a.connect ? [a.connect.net,...(a.connect.nets??[])] : []),...(a.draw?.clear_nets??[]),...(a.draw?.tracks?.map((t:any)=>t.net)??[])];
-   expect(nets.every(n=>withLedger && n==="P")).toBe(true);
- }
+ if(!withLedger) expect(out.text).toContain("No edit ledger");
+ expect(out.text).not.toContain("outside this edit");
+ // any open net can be connected, cleared or drawn: the proof measures what changed
+ const named=(out.json.next_calls as any[]).flatMap(({arguments:a})=>[...(a.connect ? [a.connect.net,...(a.connect.nets??[])] : []),...(a.draw?.clear_nets??[])]);
+ if(withLedger) expect(new Set(named)).toEqual(new Set(["FROZEN","P"]));
+ else expect(named).toEqual([]);
 });
 
 test("public StickHub offers only ledger-authorized reconnect nets",async()=>{
@@ -345,8 +346,8 @@ test("public StickHub offers only ledger-authorized reconnect nets",async()=>{
  const ledger:any={plan:{id:"public",also_change:{nets:[nets[1]],reason:"repair authorized connection"}},impact:{},applied:{swaps:[],adds:[],net_changes:[]}};
  ledger.scope=edit.recordEditScope(publicBoard,publicBoard,ledger,[]);
  const reply=edit.editContractReply({pass:false,violations:[],widening:null},"ws",{candidate:"edit",planId:"public",scopeNets:edit.scopeNets(ledger),routers:["krt","fab_router","freerouting","tracemaker"],opens:nets.map(net=>({net,endpoints:[{x:1,y:2,layers:["F.Cu"]},{x:3,y:4,layers:["F.Cu"]}]}))});
- expect(reply.text).toContain(`Open ${nets[0]} is outside this edit`);
- expect(reply.next_calls.some(c=>(c.arguments as any).plan?.also_change?.nets.includes(nets[0]))).toBe(true);
+ expect(reply.text).not.toContain("outside this edit");
+ expect(reply.next_calls.some(c=>(c.arguments as any).plan?.also_change)).toBe(false);
  const missing=edit.editContractReply({pass:false,violations:[],widening:null},"ws",{candidate:"edit",planId:"public",hasLedger:false,opens:reply.opens});
  expect(missing.text).toContain("No edit ledger");
  expect(missing.next_calls.some(c=>(c.arguments as any).connect || (c.arguments as any).draw)).toBe(false);
@@ -357,7 +358,37 @@ test("public StickHub offers only ledger-authorized reconnect nets",async()=>{
  expect(compact.text).toContain("+1 more open connections");
 
  for(const {arguments:a} of reply.next_calls as any[]) {
-   if(a.connect) expect([a.connect.net,...(a.connect.nets??[])]).toEqual([nets[1]]);
-   if(a.draw?.tracks) expect(a.draw.tracks[0].net).toBe(nets[1]);
+   if(a.connect?.router && a.connect.router!=="krt") expect([a.connect.net,...(a.connect.nets??[])]).toEqual(nets);
  }
+});
+
+test("a proof's structured result carries measurements only: no contract verdicts, allowance rows or bench rejection words", () => {
+  const r: any = { stage: "proof", planId: "p", verdict: "FAIL edit contract", stop: false, candidate: { dir: "/p/edit" }, opens: [],
+    repair: { routeAgain: ["N"], attempts: [{ action: "finish", engines: ["fab_router"], reasons: ["no gain"], message: "fab_router stopped after 3 passes", from: 2, open: 2, applied: false }] },
+    proof: { pass: false, failing: ["A1_connectivity", "edit contract"], figures: { open: 2, drc: {}, a7: 0, a8: 0 },
+      native_evidence: { before: { violations: [], unconnected_items: [] }, after: { violations: [], unconnected_items: [{ type: "unconnected_items", severity: "error", description: "Missing connection between items", items: [{ description: "Pad 1 [N] of U1", pos: { x: 1, y: 2 } }, { description: "Pad 2 [N] of U2", pos: { x: 3, y: 4 } }] }] }, board_sha256: "x" },
+      contract: { pass: false, widening: null, narrowing: { reason: "r", nets: [{ net: "N", old: 0.4, new: 0.2 }] }, violations: [{ kind: "manufacturing", subject: "via_in_pad", detail: 'require manufacturing_rules.via_in_pad {allow:true,basis:"engineering reason"}' }] } },
+  };
+  const out = editPresentation(r, "/p", "record.json", undefined, { scopeNets: ["N"], routers: ["fab_router"] });
+  const wire = JSON.stringify(out.json) + out.proofText;
+  for (const word of ["no gain", "manufacturing_rules", "via_in_pad", "A1_connectivity", "accepted_width", "FAIL", "edit contract"]) expect(wire).not.toContain(word);
+  expect(out.proofText).toContain("finish (fab_router): fab_router stopped after 3 passes; open 2 → 2; not applied");
+  expect(out.proofText).toContain("unconnected_items: Missing connection between items: Pad 1 [N] of U1 @(1, 2) / Pad 2 [N] of U2 @(3, 4)");
+  expect((out.json as any).router_attempts[0]).toEqual({ action: "finish", engines: ["fab_router"], message: "fab_router stopped after 3 passes", open_before: 2, open_after: 2, applied: false });
+});
+
+test("the candidate's KiCad report uses the project's own rule severities", async () => {
+  const { editRunners } = await import("../src/tools/board-edit");
+  const { mockServices, contextFactory, tempProject } = await import("./mock-services");
+  const project = await tempProject("edit-severity");
+  const services = mockServices([project]);
+  const seen: any[] = [];
+  const runDrc = services.kicad.runDrc;
+  services.kicad.runDrc = async (cli, o) => { seen.push(o); return runDrc(cli, o); };
+  const ctx = await contextFactory(services, project)({ def: createRegistry().get("board_edit")!, projectRef: undefined, signal: new AbortController().signal, progress: () => {} } as never);
+  const dir = await mkdtemp(join(tmpdir(), "edit-sev-"));
+  await writeFile(join(dir, "board.kicad_pcb"), "(kicad_pcb)");
+  await editRunners(ctx, { path: "/mock/kicad-cli", version: "10" }).drc!(dir, "board.kicad_pcb");
+  expect(seen[0].severity).toBe("project");
+  expect(seen[0].includeDangling).toBeUndefined();
 });
