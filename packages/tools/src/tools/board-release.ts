@@ -43,7 +43,7 @@ const Input = {
   boards: z.number().int().min(1).max(10000).default(5).describe("bom: boards to cover with stock (+10 % and 2 spare)."),
   fMax: z.number().positive().optional().describe("bom: height limit above the top surface in mm (explicit input)."),
   bMax: z.number().positive().optional().describe("bom: height limit below the bottom surface in mm."),
-  heights: z.string().optional().describe("bom: a height screen JSON in the project (entries[].ref, height_above_surface_mm); only used when explicitly supplied."),
+  heights: z.string().optional().describe("bom: an explicit height screen JSON (entries[].ref, height_above_surface_mm, basis, source). Defaults to component-height-screens.json when present; swap/add height_mm inputs are kept there."),
   ordering: z.string().optional().describe("bom: a CSV in the project (Reference, LCSC, MPN, AssemblyMPN) that names parts the footprints do not."),
   overrides: z.record(z.string(), z.object({ lcsc: z.string().regex(/^C\d{3,}$/), mpn: z.string().optional(), reason: z.string().optional() })).optional().describe("bom: your part choice for lines without identity {REF: {lcsc, reason}}; PROPOSED until written into the schematic."),
   offline: z.boolean().default(false).describe("bom: use only the evidence cache (no lookups)."),

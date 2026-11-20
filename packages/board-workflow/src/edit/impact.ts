@@ -200,7 +200,6 @@ export function impact(plan: EditPlan, env: EditEnv): ImpactReport {
       ent["copper_preserved"] = copperPreserved;
       for (const n of copperPreserved ? [] : [...new Set(Object.values(f.pins).filter(Boolean))].sort())
         rep.nets[n] = { status: "reconnect (swap)", pads_before: (byNet.get(n) ?? []).length, pads_after: (byNet.get(n) ?? []).length, copper_mm: 0, vias: 0 };
-      if (sw.height_mm === undefined) rep.review.push(`swap ${r}: give height_mm (datasheet/3D model) for the height screen, or it is reported unscreened`);
     }
     (rep.swaps ??= []).push(ent);
   }
@@ -230,7 +229,6 @@ export function impact(plan: EditPlan, env: EditEnv): ImpactReport {
     }
     const newNets = [...new Set(Object.values(ad.pins))].filter((n) => !boardNets.has(n)).sort();
     if (newNets.length) rep.review.push(`add ${r}: new nets [${newNets.map((n) => `'${n}'`).join(", ")}] (classes/rules apply by name patterns only)`);
-    if (ad.height_mm === undefined) rep.review.push(`add ${r}: give height_mm (datasheet/3D model) for the height screen`);
     (rep.adds ??= []).push({ ref: r, like: ad.like, footprint: ad.footprint, pins: ad.pins, near: ad.near ?? null });
   }
   for (const nc of plan.net ?? []) {

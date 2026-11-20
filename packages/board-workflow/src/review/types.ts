@@ -146,6 +146,8 @@ export type Dispositions = Record<string, Disposition>;
 
 /** The owner's intent file: decisions that settle findings, and how far the agent's own judgement goes. */
 export interface Intent {
+  /** Explicit review data, attributed to an owner statement or document. Never inferred from legacy requirements. */
+  review_inputs?: { source: string; data: Partial<import("../operation-input-types").OperationRules> };
   schema?: "INTENT_V1";
   board?: string;
   goal?: string;

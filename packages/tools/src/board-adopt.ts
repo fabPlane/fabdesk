@@ -263,6 +263,7 @@ export async function adoptCandidate(ctx: ToolContext, input: AdoptInput): Promi
   let exclusionsSource: string | null = null;
   let targetSha: string | null = null;
   const conflict = () => new ToolError(`${newer.join(", ")} changed in the project ${since} (newer work, e.g. an edit in KiCad); saving would replace it. Nothing was written. To save anyway, repeat the same call with ${input.replaceNewerArg ?? "replace_newer"}: true (the replaced version stays in history).`, "precondition", { newer: [...newer], candidate });
+  const legacyOmitted = new Set<string>();
   const survey = async () => {
     sheets.length = 0;
     newer.length = 0;
@@ -281,6 +282,13 @@ export async function adoptCandidate(ctx: ToolContext, input: AdoptInput): Promi
     for (const n of names) if (now[n] !== cand[n]) sheets.push(n);
     // other project files the candidate changed (an edit's library footprint)
     for (const [rel, h] of Object.entries(recorded?.extra ?? {})) {
+      // Legacy receipts must never re-publish retired generated artifacts; native/library extras retain their checks.
+      const normalized = relative(project.dir, resolve(project.dir, rel.replaceAll("\\", "/"))).replaceAll("\\", "/");
+      if (normalized === ".fabdesk/board/requirements" || normalized.startsWith(".fabdesk/board/requirements/") ||
+          [".fabdesk/board/onboard.json", ".fabdesk/board/onboard-confirmed.json"].includes(normalized)) {
+        legacyOmitted.add(rel);
+        continue;
+      }
       const p = await jailPath(project.dir, rel);
       const candHash = await sha256File(join(candidateRoot, rel));
       if ((await sha256File(p)) !== h && candHash !== (await sha256File(p))) newer.push(rel);
@@ -430,6 +438,7 @@ export async function adoptCandidate(ctx: ToolContext, input: AdoptInput): Promi
         : [`KiCad DRC of the saved board did not run: ${canonicalDrc.reason}.`]),
       `Changed: removed ${fmt(result.delta.removed)}; added ${fmt(result.delta.added)}; changed ${fmt(result.delta.changed)}.`,
       ...(clean ? [] : [`After KiCad's save the board still differs from the candidate: ${JSON.stringify(result.residual)}.`]),
+      ...(legacyOmitted.size ? [`Legacy files left out: ${[...legacyOmitted].join(", ")}.`] : []),
       ...(sheets.length ? [`Design files written: ${sheets.join(", ")} (previous copies: ${relative(project.dir, keep)}).`] : [`Previous board kept: ${relative(project.dir, keep)}.`]),
       ...(fileWhy
         ? [`Written as a file, not as a KiCad commit: ${viaNote}. Read back: sha256 equal to the candidate's and it parses as a kicad_pcb; no KiCad load check is possible here (configure a kicad-cli that opens this format in Settings → KiCad CLI for one).`]

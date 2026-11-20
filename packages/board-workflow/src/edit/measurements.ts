@@ -252,6 +252,7 @@ export function measureEdit(before: string, now: string, ledger: EditLedger, evi
   }
  return {violations:[],advice,request_readback,
   copper:changes, native:evidence,
+  ...(ledger.plan.allow_narrower ? {narrowing:{reason:ledger.plan.allow_narrower.reason,nets:narrower.filter(w=>ledger.plan.allow_narrower!.nets.includes(w.net)).map(w=>({net:w.net,old:w.old,new:w.new}))}} : {}),
   width_items:Object.fromEntries(narrower.map(w=>[w.net,w.items])),
   ...(ledger.plan.stack?.board_setup ? {setup_changes:{reason:ledger.plan.stack.board_setup.reason,before:boardDefinition(before,{...ledger,plan:{...ledger.plan,stack:{}}}),after:boardDefinition(now,{...ledger,plan:{...ledger.plan,stack:{}}})}} : {}),
   partner_changes:Object.keys(changes).filter(n=>scope.has(n)&&!ledger.scope?.changed_nets?.includes(n)),

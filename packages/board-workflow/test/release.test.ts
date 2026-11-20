@@ -525,3 +525,14 @@ describe("gated BOM completeness", () => {
     expect(() => release.assertReleaseBom(bom, board())).toThrow("R2 (missing)");
   });
 });
+
+test('explicit edit height reaches the release screen with its basis and source',async()=>{
+ const {loadEditEnv,applyEdit,parsePlan}=await import('../src/edit');
+ const dir=await mkdtemp(join(tmpdir(),'height-edit-'));
+ await writeFile(join(dir,'b.kicad_pcb'),board());await writeFile(join(dir,'b.kicad_pro'),'{}');
+ const candidate=join(dir,'.fabdesk/board/edits/height');
+ const applied=await applyEdit(parsePlan({id:'height',swap:[{ref:'R1',height_mm:17,height_basis:'owner datasheet page 9'}]}),await loadEditEnv(dir),candidate,{score:async()=>({summary:{},results:{}} as any)});
+ expect(applied.log.extra_files).toContain('component-height-screens.json');
+ const checked=await release.bomCheck({project:candidate,stem:'b',out:join(dir,'bom'),fetch:{transport:transport([]),shared:null,paceMs:0}});
+ expect(checked.records.find(r=>r.refs.includes('R1'))!.checks.height).toMatchObject({mm:17,basis:'owner datasheet page 9',source:expect.stringContaining('board_edit height swap R1')});
+});

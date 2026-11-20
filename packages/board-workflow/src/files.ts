@@ -1,3 +1,4 @@
+import { HEIGHT_INPUT_FILE } from "./height-inputs";
 /** Where the workflow keeps its records, and how it finds a project's KiCad files. */
 import { createHash, randomUUID } from "node:crypto";
 import { mkdir, readdir, readFile, realpath, rename, stat, writeFile } from "node:fs/promises";
@@ -121,6 +122,7 @@ export async function designHash(projectDir: string): Promise<DesignHash> {
   const files: Record<string, string> = {};
   const keyOf = (abs: string) => relative(projectDir, abs).split(sep).join("/");
   const names = await topLevel(projectDir, [".kicad_pcb", ".kicad_sch", ".kicad_pro", ".kicad_dru"]);
+  if (await exists(join(projectDir, HEIGHT_INPUT_FILE))) names.push(HEIGHT_INPUT_FILE);
   for (const n of names) files[n] = await sha256(join(projectDir, n));
   const sheets = names.filter((n) => n.endsWith(".kicad_sch")).map((n) => join(projectDir, n));
   // sheets in sub-folders: one level, which is where KiCad projects usually keep them

@@ -312,3 +312,27 @@ test("declared setup imports survive an IPC adopter that only carries board item
  const saved=await readFile(join(project.dir,"board.kicad_pcb"),"utf8");
  expect(saved).toContain("(thickness 1)");expect(saved).toContain("(pad_to_mask_clearance .05)");expect(saved).toContain("(epsilon_r 4.5)");
 });
+
+test('legacy receipt extras cannot save retired files; native extras still save',async()=>{
+ const {project,ctx}=await setup(async({target,candidate})=>{await writeFile(target,await readFile(candidate));return result();});
+ await writeFile(join(project.dir,'board.kicad_pcb'),'(kicad_pcb)');
+ const cand=await mkdtemp(join(tmpdir(),'legacy-receipt-'));
+ try{
+ const retired=['.fabdesk/board/requirements/acceptance.json','.fabdesk/board/onboard.json','.fabdesk/board/onboard-confirmed.json'];
+ const extra:Record<string,string|null>={};
+ for(const file of [...retired,'Parts.pretty/item.kicad_mod']){
+  await mkdir(join(project.dir,file,'..'),{recursive:true});await mkdir(join(cand,file,'..'),{recursive:true});
+  await writeFile(join(project.dir,file),'{}');await writeFile(join(cand,file),'{"legacy-candidate":true}');
+  extra[file]=await Bun.CryptoHasher.hash('sha256','{}','hex');
+ }
+ extra['.fabdesk/board/requirements/../onboard.json']=extra['.fabdesk/board/onboard.json']!;
+ await writeFile(join(cand,'board.kicad_pcb'),'(kicad_pcb)');
+ await writeFile(join(cand,'origin.json'),JSON.stringify({project:project.dir,files:await designFileHashes(project.dir),extra}));
+ await writeFile(join(project.dir,'Parts.pretty/item.kicad_mod'),'newer work');
+ await expect(adoptCandidate(await ctx(),{candidate:join(cand,'board.kicad_pcb'),board:'board.kicad_pcb',reason:'legacy receipt'})).rejects.toThrow('changed in the project');
+ await writeFile(join(project.dir,'Parts.pretty/item.kicad_mod'),'{}');
+ const saved=await adoptCandidate(await ctx(),{candidate:join(cand,'board.kicad_pcb'),board:'board.kicad_pcb',reason:'legacy receipt'});
+ for(const file of retired){expect(await readFile(join(project.dir,file),'utf8')).toBe('{}');expect(saved.text).toContain(file);}
+ expect(await readFile(join(project.dir,'Parts.pretty/item.kicad_mod'),'utf8')).toContain('legacy-candidate');
+ }finally{await rm(cand,{recursive:true,force:true});}
+});

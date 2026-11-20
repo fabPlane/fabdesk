@@ -97,7 +97,7 @@ ahead. A set override (`FABDESK_KRT_DIR`, `TRACEMAKER_BIN`, `ATLC_BIN`) is used 
   Three keys are local fixes on the routed copper, never routing: `copper` (a filled/capped via at a pad with `via_at_pad`, dead ends pruned
   with `prune_signal_leaves` / `prune_track_leaves`, copper removed by uuid with `remove_items`, `source_sha256` pins the board you read);
   `hole` (resize an NPTH locating hole to `size_mm`, round or oval, with its courtyards, keep-out and library footprint); `stack` (a
-  supplier stack-up and rule plan: class updates and `split_classes`, an `acceptance` merge, `dielectrics` epsilon_r, `remove_vias` each
+  native stackup plan: `dielectrics` epsilon_r, `remove_vias` each
   with a reason (each removed via's net goes to the repair), or `copper_source` to take a bench result's board). Each is proved like any other edit; repair what a tighter rule fails
   with the last mile, not with coordinates in the plan.
   When an edit displaces a dense region, stop editing and re-place with the moved parts as anchors.
@@ -117,7 +117,7 @@ ahead. A set override (`FABDESK_KRT_DIR`, `TRACEMAKER_BIN`, `ATLC_BIN`) is used 
   passes, the finding is gone, no new finding appears and 0 nets are collateral. `fix` with `apply` also proves every READY edit applied together
   (the combined candidate: one change per board) and writes a change picture beside each READY candidate; `try` puts your own plan
   through the same proof for the finding ids it should fix; `autopilot` is review if stale, then `fix` with `apply`, then only what needs
-  the owner. Starting an independent reviewer on the expert pack costs an agent run: ask first. On a board whose acceptance records a
+  the owner. Starting an independent reviewer on the expert pack costs an agent run: ask first. When the intent's `review_inputs.data` records a
   `supplier_stack` (or with `review.inner_power`), the `inner_power` check audits every current-declared inner net completely: terminals
   by pin type, track and via resistance with no pour credit, the supplier's etch taken off every width, IPC-2221 heat on every inner
   segment and a 2 % drop; a missing or disconnected terminal is a must-fix, not a pass.
@@ -152,3 +152,5 @@ deletes one workspace's unused last-mile candidates, and the layout check refuse
 `board_route {"action":"revalidate"}` remeasures retained geometry using native KiCad DRC and schematic parity. It preserves the newer-native-input integrity check and does not adopt.
 
 Pre-edit native opens have no copper-quality baseline: newly routed nets use native class dimensions and pairs use readable project or explicit targets; no skew limit is invented. A requested setup import uses `stack:{copper_source:"supplier.kicad_pcb",board_setup:{sections:["stackup","thickness","fabrication"],reason:"requested supplier setup"}}`. `copper_source` alone authorizes copper, not setup. Proof records before/after facts; the agent judges the request. Adoption rechecks current project state. A start-board workspace needs `board_route {action:"accept",candidate:"TRY_FOLDER",adopt:true}` naming a candidate returned by try.
+
+Explicit review inputs live in `.fabdesk/board/review/intent.json` as `review_inputs: {source: "owner document or statement", data: {...}}`. The data supports `manual_review`, declarations, `supplier_stack` and current data in `net_classes`; the intent and review config are part of the review hash. Legacy requirement files are not read. Swap/add `height_mm` and `height_basis` are saved in `component-height-screens.json` as entries with a source; release BOM reads that explicit screen by default, or the file supplied through `heights`.

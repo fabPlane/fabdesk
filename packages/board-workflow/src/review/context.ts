@@ -86,6 +86,8 @@ export class ReviewCtx {
   board!: Board;
   requirements: OperationInputs | null = null;
   acceptance: OperationRules | null = null;
+  ownerInputSource: string | null = null;
+  inputNotes: string[] = [];
   private _parts: Part[] | null = null;
 
   constructor(
@@ -96,12 +98,23 @@ export class ReviewCtx {
   ) {}
 
   async load(): Promise<void> {
+    this.acceptance = null;
+    this.ownerInputSource = null;
+    this.inputNotes = [];
     this.pcbText = await readFile(this.project.pcb, "utf8");
     this.root = parseSexpr(this.pcbText);
     this.board = readBoard(this.root);
-    // Native review always runs. Optional owner data (supplier stack, currents, manual notes)
-    // does not depend on the generated circuit/mechanical/height companion files.
-    this.acceptance = await readJsonOrNull<OperationRules>(join(boardHome(this.project.dir),"requirements","acceptance.json"));
+    const intentFile = join(boardHome(this.project.dir), "review", "intent.json");
+    const intent = await readJsonOrNull<import("./types").Intent>(intentFile);
+    const input = intent?.review_inputs;
+    if (input?.source?.trim()) {
+      this.acceptance = input.data as OperationRules;
+      this.ownerInputSource = `${intentFile}#review_inputs: ${input.source}`;
+    }
+    const legacy = join(boardHome(this.project.dir), "requirements");
+    if ((await readdir(legacy).catch(() => [])).some(n => n.endsWith(".json")))
+      this.inputNotes.push("legacy requirement file present, not read");
+
   }
 
   parts(): Part[] {
@@ -116,7 +129,7 @@ export class ReviewCtx {
 /** The one design hash: board, schematics, project files, rule files, plus `review.hash_extra` files. */
 export async function reviewHash(project: Pick<ReviewProject, "dir" | "cfg">): Promise<{ hash: string; files: Record<string, string> }> {
   const d = await designHash(project.dir);
-  const extra = project.cfg.hash_extra ?? [];
+  const extra = [...new Set([".fabdesk/board/review/intent.json", ".fabdesk/board/review/config.json", ...(project.cfg.hash_extra ?? [])])];
   const files = { ...d.files };
   for (const rel of extra) {
     const p = isAbsolute(rel) ? rel : join(project.dir, rel);

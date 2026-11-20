@@ -1,3 +1,4 @@
+import { HEIGHT_INPUT_FILE, type HeightScreen } from "../height-inputs";
 import { EDIT_NECKDOWN_LENGTH_MM } from "../lastmile/plans";
 import { identifyEditPairs } from "./pairs";
 import { ambiguousEffectReferences } from "./meaning";
@@ -358,6 +359,17 @@ export async function applyEdit(
       plan: plan.id, source: env.projectDir, out, source_pcb_sha256: sha256(env.pcbText), pcb_sha256: sha256(text),
       copper_source: log.stack.copper_source, changed_copper: log.stack.changed_copper, removed_vias: log.stack.removed_vias,
     });
+  const heights = [...(plan.swap ?? []).map(x=>({...x,operation:"swap"})), ...(plan.add ?? []).map(x=>({...x,operation:"add"}))].filter(x=>x.height_mm !== undefined);
+  if (heights.length) {
+    const path = join(out, HEIGHT_INPUT_FILE);
+    const screen = await readFile(path,"utf8").then(t=>JSON.parse(t) as HeightScreen,(e:NodeJS.ErrnoException)=>{if(e.code!=="ENOENT") throw e;return {entries:[]};});
+    for (const x of heights) screen.entries = [...screen.entries.filter(e=>e.ref!==x.ref), {
+      ref:x.ref,height_above_surface_mm:x.height_mm!,basis:x.height_basis ?? "height explicitly supplied in edit plan",
+      source:`board_edit ${plan.id} ${x.operation} ${x.ref}`,
+    }];
+    await writeFile(path,JSON.stringify(screen,null,2)+"\n");
+    extra.push(HEIGHT_INPUT_FILE);
+  }
   if (extra.length) log.extra_files = extra;
   jsonOut(join(out, "edit.json"), { plan, impact: rep, applied: log, scope: { ...recordEditScope(env.pcbText, text, { plan, impact: rep, applied: log }, identifiedPairs), neck_allowance_mm: EDIT_NECKDOWN_LENGTH_MM } });
   return { rep, log, pcbText: text };

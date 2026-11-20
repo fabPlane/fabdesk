@@ -420,6 +420,7 @@ describe("an added part placed next to a pad gets a direct track to it", () => {
     const dir = await project();
     const r = await runEdit({ projectDir: dir, mode: "apply", plan: { id: "dec", add: [{ ref: "C9", like: "C1", pins: { "1": "VIN", "2": "GND" }, near: "U1.1", height_mm: 1 }], displace: { radius: 6 } }, runners: runners() });
     expect(r.verdict).toBe("PASS apply");
+    expect(JSON.parse(await readFile(join(r.candidate!.dir,"component-height-screens.json"),"utf8")).entries).toContainEqual({ref:"C9",height_above_surface_mm:1,basis:"height explicitly supplied in edit plan",source:"board_edit dec add C9"});
     const link = (r.applied as { adds: Array<{ link?: Record<string, unknown> }> }).adds[0]!.link!;
     expect(link).toMatchObject({ from: "C9.1", to: "U1.1", layer: "F.Cu" });
     expect(link["skipped"]).toBeUndefined();

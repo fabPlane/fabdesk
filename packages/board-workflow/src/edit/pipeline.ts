@@ -92,7 +92,7 @@ export interface ComparisonView {
   changes: Array<{ code: string; name: string; before: string; now: string; change: string }>;
 }
 
-const DESIGN_FILE = /\.(kicad_pcb|kicad_sch|kicad_sym|kicad_mod|kicad_pro|kicad_dru)$|^(sym|fp)-lib-table$/;
+const DESIGN_FILE = /\.(kicad_pcb|kicad_sch|kicad_sym|kicad_mod|kicad_pro|kicad_dru)$|^(sym|fp)-lib-table$|^component-height-screens\.json$/;
 
 /** Source revision and adoptable native design files (project-relative paths). */
 export async function designFileHashes(dir: string): Promise<Record<string, string>> {
