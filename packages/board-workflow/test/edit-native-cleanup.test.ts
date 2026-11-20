@@ -61,15 +61,14 @@ test("leftover uses native identity AND net, excluded warnings stay excluded, ev
     applied: { swaps: [], adds: [], net_changes: [] },
     scope: { version: 1, nets: ["N", "OTHER"] },
   };
-  expect(
-    checkEditContract(before, now, ledger, evidence).violations.filter(
-      (v) => v.kind === "leftover",
-    ),
-  ).toHaveLength(2);
-  const detail=checkEditContract(before,now,ledger,evidence).violations.find(v=>v.kind==='leftover')!.detail;
-  expect(detail).toContain('board_route {');
-  expect(detail).toContain('copper_source');
-  expect(detail).toContain('copper.remove_items: ["same"]');
+  const result = checkEditContract(before, now, ledger, evidence);
+  // Dangling copper is reported with what is established, never a veto and never labelled unused.
+  expect(result.violations.filter((v) => v.kind === "leftover")).toHaveLength(0);
+  const dangling = (result.advice ?? []).filter((v) => v.kind === "leftover");
+  expect(dangling).toHaveLength(2);
+  expect(dangling.find(v=>v.subject==="OTHER")!.detail).toContain("original");
+  expect(dangling.find(v=>v.subject==="N")!.detail).toContain("new");
+  for (const v of dangling) { expect(v.detail).toContain("purpose not established"); expect(v.detail).toMatch(/\[board [0-9a-f]{12}\]/); expect(v.detail).not.toMatch(/unused|cannot be kept/); }
 });
 test("bounded cleanup keeps evidence for the accepted board at cap", async () => {
   const text = board(...Array.from({ length: 12 }, (_, i) => item(String(i))));
@@ -80,7 +79,7 @@ test("bounded cleanup keeps evidence for the accepted board at cap", async () =>
   expect(r.passes).toHaveLength(8);
   expect(newDangling(board(), r.text, new Set(["N"]), r.evidence)).toHaveLength(1);
 });
-test("unresolvable native identities still fail leftover instead of permitting geometric deletion", async () => {
+test("unresolvable native identities are never removed geometrically", async () => {
   const now = board(item("legacy"));
   const after = {
     violations: [
@@ -141,4 +140,37 @@ test("the final changed-net retry may remove a candidate that has become safe", 
   }));
   expect(r.removed).toBe(3);
   expect(r.passes.at(-1)).toMatchObject({ removed: 1, kept: true });
+});
+test("a dangling end on a measured open endpoint is a routed end: retained, explained, never offered for deletion", async () => {
+  const { editContractReply } = await import("../src/edit/reply");
+  // Original copper cut by the edit: its free end (83.0875,60.2681) is where the measured open connection starts.
+  const routed = `(segment (start 83.0875 59.8017) (end 83.0875 60.2681) (width .2) (layer "F.Cu") (net "USB_DP") (uuid "route-end"))`;
+  const stray = `(segment (start 10 10) (end 12 10) (width .2) (layer "B.Cu") (net "GND") (uuid "stray"))`;
+  const pad = `(footprint "J" (at 110.9 72.6) (pad "3" thru_hole circle (at 0 0) (size 1.6 1.6) (layers "*.Cu") (net "USB_DP") (uuid "pad-3")))`;
+  const before = board(routed, stray), now = board(routed, stray, pad);
+  const evidence = {
+    before: { violations: [], unconnected_items: [] },
+    after: {
+      violations: ["route-end", "stray"].map((uuid) => ({ type: "track_dangling", severity: "warning", items: [{ uuid }] })),
+      unconnected_items: [{ items: [{ uuid: "route-end", pos: { x: 83.0875, y: 60.2681 } }, { uuid: "pad-3", pos: { x: 110.9, y: 72.6 } }] }],
+    },
+    board_sha256: boardDigest(now),
+  };
+  const ledger: any = { plan: { id: "swap" }, applied: { swaps: [], adds: [], net_changes: [] }, scope: { version: 1, nets: ["USB_DP", "GND"] } };
+  const result = checkEditContract(before, now, ledger, evidence);
+  expect(result.violations.filter((v) => v.kind === "leftover")).toEqual([]);
+  const end = result.advice!.find((v) => v.kind === "leftover" && v.subject === "USB_DP")!;
+  expect(end.detail).toContain("original segment route-en");
+  expect(end.detail).toContain("ends at the measured open endpoint (83.0875,60.2681)");
+  expect(end.detail).toContain("deleting it would retreat the routed end (expected). Retained");
+  expect(end.next).toEqual({ routeEnd: "route-end" });
+  const other = result.advice!.find((v) => v.kind === "leftover" && v.subject === "GND")!;
+  expect(other.detail).toContain("purpose not established");
+  const reply = editContractReply(result, "ws", { candidate: "edit", planId: "swap", scopeNets: ["USB_DP", "GND"], repairNets: ["USB_DP"],
+    opens: [{ net: "USB_DP", endpoints: [{ x: 83.0875, y: 60.2681, layers: ["F.Cu"] }, { x: 110.9, y: 72.6, layers: ["F.Cu"] }] }] });
+  expect(reply.text).toContain("Dangling USB_DP: original segment");
+  expect(reply.text).not.toMatch(/unused copper|cannot be kept/);
+  // Only the item whose purpose is not established may be offered for deletion, with its stated consequence.
+  const deletes = reply.next_calls.filter((c) => (c.arguments as any).draw?.deleteIds);
+  for (const c of deletes) expect((c.arguments as any).draw.deleteIds).not.toContain("route-end");
 });

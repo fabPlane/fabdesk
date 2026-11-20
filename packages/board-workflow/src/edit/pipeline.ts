@@ -398,8 +398,12 @@ async function finish(
   if (cleaned) {
     const candidate={dir:cleaned,pcb:join(cleaned,env.pcbName),origin:join(cleaned,"origin.json")};
     const proposed=await finish({...base,candidate,originalCandidate:dir,cleanupCandidate:cleaned},env,plan,ledger,routeAgain,input,Date.now(),true);
-    if (proposed.proof?.pass && contract.violations.every(v=>v.kind==="leftover") &&
-        j.failing.every(k=>k==="edit contract" || /^A[12](?:_|\s|$)/.test(k))) return proposed;
+    // An explicit choice with its measured effect; the selected candidate is never replaced automatically.
+    const cleanedText = await readFile(candidate.pcb, "utf8").catch(() => "");
+    const routeEnds = (contract.advice ?? []).flatMap(v => v.kind === "leftover" && v.next?.routeEnd ? [v.next.routeEnd] : []);
+    contract.cleanup = { candidate: relative(env.projectDir, cleaned), opens_before: j.figures.open ?? null, opens_after: proposed.proof?.figures.open ?? null,
+      route_ends_removed: routeEnds.filter(id => !cleanedText.includes(id)).length, pass: !!proposed.proof?.pass };
+    await writeJsonFile(join(dir, "proof.json"), proof);
   }
   return { ...base, opens, stage: "proof", verdict: j.verdict, stop: false, repair, proof, diff: d, churn: ch, ...(guard ? { guard } : {}), ...(exclusions ? { exclusions } : {}) };
 }

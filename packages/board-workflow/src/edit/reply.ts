@@ -15,6 +15,8 @@ export interface EditReplyContext {
   /** Presentation budget: reduce reconnect choices before measured evidence. */
   reconnectLimit?: number;
   openLimit?: number;
+  /** Presentation budget for general advice items. */
+  adviceLimit?: number;
   netLimit?: number;
   includeNextSteps?: boolean;
   adopted?: boolean;
@@ -56,7 +58,14 @@ export function editContractReply(
     })) ?? []),
   ];
   for (const v of groupFindings(accepted)) lines.push(`${v.kind} ${v.subject}: ${v.measurement}`);
-  if (result.advice?.length) lines.push("Advice: " + result.advice.slice(0,3).map(v=>`${v.subject}: ${v.summary ?? v.detail.split(/\. (?:Fix:|Accept:|Tune:)/)[0]} (source: ${v.kind === "pair" ? "pre-edit pair history / Fabdesk guidance" : "recorded copper / inferred edit scope"})`).join("; ") + (result.advice.length>3 ? `; +${result.advice.length-3} in evidence` : ""));
+  const dangling = (result.advice ?? []).filter(v => v.kind === "leftover");
+  const general = (result.advice ?? []).filter(v => v.kind !== "leftover");
+  // Established facts about dangling copper, one line each: never a veto, never labelled unused without evidence.
+  for (const v of dangling.slice(0, 8)) lines.push(`Dangling ${v.subject}: ${v.summary ?? v.detail}`);
+  if (dangling.length > 8) lines.push(`+${dangling.length - 8} more dangling items in the saved proof.`);
+  const adviceLimit = context.adviceLimit ?? 3;
+  if (general.length && !adviceLimit) lines.push(`Advice: ${general.length} measurement(s) in the saved proof.`);
+  else if (general.length) lines.push("Advice: " + general.slice(0,adviceLimit).map(v=>`${v.subject}: ${v.summary ?? v.detail.split(/\. (?:Fix:|Accept:|Tune:)/)[0]} (source: ${v.kind === "pair" ? "pre-edit pair history / Fabdesk guidance" : "recorded copper / inferred edit scope"})`).join("; ") + (general.length>adviceLimit ? `; +${general.length-adviceLimit} in evidence` : ""));
   const opens = context.opens ?? [];
   const routers = context.routers?.map(r => typeof r === "string" ? r : r.id);
   const routerLabel = (id: string) => context.routers?.some(r => typeof r !== "string" && r.id === id && r.installsOnFirstUse)
@@ -85,7 +94,12 @@ export function editContractReply(
   };
   const candidate = context.candidate ?? "CANDIDATE_FOLDER";
   const plan = { id: context.planId ?? "ORIGINAL_PLAN_ID" };
-  for(const sibling of result.siblings ?? []) steps.add(`Measured sibling (add adopt:true to save): ${call("board_edit",{mode:"proof",candidate:sibling,plan})}`);
+  for(const sibling of result.siblings ?? []) {
+    const c = result.cleanup && result.cleanup.candidate === sibling ? result.cleanup : null;
+    steps.add(c
+      ? `Cleanup copy (measured: opens ${c.opens_before ?? "?"} → ${c.opens_after ?? "?"}${c.route_ends_removed ? `; removes ${c.route_ends_removed} routed end(s) at open endpoints` : ""}${(c.opens_after ?? 0) > (c.opens_before ?? 0) ? "; loses connections" : ""}; original kept): ${call("board_edit",{mode:"proof",candidate:sibling,plan})}`
+      : `Other candidate (not measured in this reply; proof shows its save check): ${call("board_edit",{mode:"proof",candidate:sibling,plan})}`);
+  }
   const proof = (fields: object) =>
     call("board_edit", { mode: "proof", candidate, plan: { ...plan, ...fields } });
   const repair =
@@ -165,19 +179,14 @@ export function editContractReply(
     ledger: "Re-apply the edit to record a valid preservation ledger.",
     scope: "Re-apply the edit to record scope before repair.",
     pair_baseline: "Restore original pair copper, repair baseline opens, then re-apply.",
-    leftover:
-      "Connect or remove unused copper with draw.deleteIds; dangling copper cannot be kept.",
     frozen_copper: "Restore frozen copper or add the named nets to plan.also_change with a reason.",
   };
   for (const v of result.violations)
     if (restores[v.kind] && !(v.kind === "frozen_copper" && result.suggested_also_change))
       steps.add(restores[v.kind]!);
   if (repair && showScopedCalls) {
-    const ids = result.violations.flatMap((v) => (v.next?.deleteId ? [v.next.deleteId] : []));
-    if (ids.length)
-      steps.add(
-        `Remove unused copper: ${call("board_edit", { mode: "proof", candidate, plan, draw: { deleteIds: [...new Set(ids)] } })}`,
-      );
+    // No tip-by-tip delete offer: removing one dangling end exposes the next and can retreat routing. Whole-branch removal is
+    // the measured cleanup copy above, which keeps the original.
     steps.add(
       "Hand route: draw tracks/vias on the same proof call; schema and plan.stack.copper_source guidance are saved.",
     );

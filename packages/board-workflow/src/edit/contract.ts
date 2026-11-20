@@ -39,7 +39,7 @@ import {
   planEffects,
 } from "./meaning";
 import { recordRepairWidths, widthViolations, type RepairWidths } from "./repair-width";
-import { newDangling, type NativeEvidence } from "./native-cleanup";
+import { newDangling, openConnections, boardDigest, type NativeEvidence } from "./native-cleanup";
 import { copperItems } from "./copper-items";
 import { kid, kids, parseSexpr } from "../sexpr";
 import { copperChanges } from "./copper-items";
@@ -70,7 +70,7 @@ export interface EditViolation {
   detail: string;
   /** Presentation only; complete guidance remains in detail. */
   summary?: string;
-  next?: { narrower?: boolean; pair?: [string, string]; tune?: string; deleteId?: string };
+  next?: { narrower?: boolean; pair?: [string, string]; tune?: string; deleteId?: string; routeEnd?: string };
 }
 export interface EditContractResult {
   pass: boolean;
@@ -79,6 +79,8 @@ export interface EditContractResult {
   violations: EditViolation[];
   advice?: EditViolation[];
   siblings?: string[];
+  /** Explicit cleanup copy: measured, never promoted automatically. */
+  cleanup?: { candidate: string; opens_before: number | null; opens_after: number | null; route_ends_removed: number; pass: boolean };
   pair_changes?: {
     reason: string;
     pairs: Array<{ pair: [string, string]; before: PairNumbers; after: PairNumbers; assessment: string }>;
@@ -408,11 +410,23 @@ function checkParsedEditContract(
         { summary: `${w.old} → ${w.new} mm; below recorded width`, next: { narrower: true } },
       );
   if (evidence) {
+    // Dangling copper is a native warning, not a save rule: report what is established about each item (bound to this
+    // candidate's bytes) and let the save check decide saving. An end on a measured open endpoint means the item carries
+    // routed copper toward that open; deleting it would retreat the routed end.
     try {
-      for (const item of newDangling(before, now, scope, evidence))
-        add("leftover", item.net, `New KiCad dangling track or via: ${item.identity}. ${editRoutingFixes([item.net])} Accept removal of an unused item: omit it from the edited copy, or re-apply the original plan with copper.remove_items: ${JSON.stringify([item.identity.slice(item.net.length+1)])}; dangling copper cannot be kept at adoption.`, { summary: `New KiCad dangling track or via: ${item.identity}`, next: { deleteId: item.identity.slice(item.net.length + 1) } });
+      const boardId = boardDigest(now).slice(0, 12);
+      const opens = openConnections(now, evidence.after);
+      for (const item of newDangling(before, now, scope, evidence)) {
+        const uuid = item.identity.slice(item.net.length + 1);
+        const facts = danglingFacts(now, before, item, uuid, opens);
+        const what = `${facts.original ? "original" : "new"} ${facts.kind ?? "item"} ${uuid.slice(0, 8)}${facts.layer ? ` on ${facts.layer}` : ""}`;
+        const detail = facts.atOpen
+          ? `${what} ends at the measured open endpoint (${facts.atOpen.x},${facts.atOpen.y}); deleting it would retreat the routed end (expected). Retained; continue routing from that end. [board ${boardId}]`
+          : `${what} has a free end; no measured open endpoint on it; purpose not established. Retained (KiCad warning). [board ${boardId}]`;
+        advise("leftover", item.net, detail, { summary: detail, next: facts.atOpen ? { routeEnd: uuid } : { deleteId: uuid } });
+      }
     } catch (e) {
-      add("leftover", "evidence", String(e));
+      advise("leftover", "evidence", `dangling-copper evidence unavailable: ${String(e)}`);
     }
   }
   const realNets = new Set([...copperItems(before).keys(), ...copperItems(now).keys(), ...Array.from(parts(before).values()).flatMap(p=>Object.values(p.pins).flat()), ...Array.from(parts(now).values()).flatMap(p=>Object.values(p.pins).flat())]);
@@ -620,4 +634,19 @@ function recordedPairRequirements(pairs:readonly EditPair[]):Requirements {
   ...(p.limits?.coupling_applies_from_mm !== undefined ? {coupling_applies_from_mm:p.limits.coupling_applies_from_mm} : {}),
  }]));
  return {acceptance:{net_classes:{classes},stack_policy:{copper_layers:[...new Set(pairs.flatMap(p=>p.layers ?? ["F.Cu","B.Cu"]))],plane_layers:[]}}} as unknown as Requirements;
+}
+
+/** Established facts about one dangling item: its geometry, whether it existed before the edit, and whether one of its
+ *  ends coincides (within 0.01 mm) with a measured open-connection endpoint of the same net. */
+function danglingFacts(now: string, before: string, item: {net: string; span?: {start: number; end: number}}, uuid: string,
+  opens: Array<{net: string; endpoints: Array<{x: number | null; y: number | null}>}>) {
+  const raw = item.span ? now.slice(item.span.start, item.span.end) : "";
+  const kind = /^\(\s*(segment|arc|via)/.exec(raw)?.[1];
+  const point = (tag: string) => { const m = new RegExp(`\\(${tag}\\s+(-?[\\d.]+)\\s+(-?[\\d.]+)`).exec(raw); return m ? {x: Number(m[1]), y: Number(m[2])} : null; };
+  const ends = (kind === "via" ? [point("at")] : [point("start"), point("end")]).filter((p): p is {x: number; y: number} => !!p);
+  const layer = /\(layer\s+"?([^"\s)]+)/.exec(raw)?.[1];
+  const near = (a: {x: number; y: number}, b: {x: number | null; y: number | null}) => b.x !== null && b.y !== null && Math.hypot(a.x - b.x, a.y - b.y) <= 0.01;
+  let atOpen: {x: number; y: number} | undefined;
+  for (const o of opens) if (o.net === item.net) for (const e of o.endpoints) for (const p of ends) if (!atOpen && near(p, e)) atOpen = p;
+  return { kind, layer, atOpen, original: before.includes(uuid) };
 }

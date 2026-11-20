@@ -368,7 +368,7 @@ test("adoption saves unfinished when only request-net opens fail the proof",asyn
  expect(adopted).toHaveLength(1);
 });
 
-test("full adoption proposes cleaned router output and retains the stub experiment",async()=>{
+test("full adoption saves the selected router output, reports its dangling stub, and offers the measured cleanup copy",async()=>{
  const stub='(segment (start 80 80) (end 90 80) (width .2) (layer "F.Cu") (net "VIN") (uuid "cleanup-stub"))';
  const {project,run,adopted,services}=await setup(async dir=>{
   const file=join(dir,"board.kicad_pcb");
@@ -384,12 +384,11 @@ test("full adoption proposes cleaned router output and retains the stub experime
  };
  const result=await run({plan:{id:"clean-full",move:[{ref:"C3",to:[50,30,90]}]},adopt:true});
  expect(adopted).toHaveLength(1);
- expect(await readFile(join(project.dir,"board.kicad_pcb"),"utf8")).not.toContain('"cleanup-stub"');
+ // The candidate the agent inspected is what is saved; nothing is transformed at save.
+ expect(await readFile(join(project.dir,"board.kicad_pcb"),"utf8")).toContain('"cleanup-stub"');
  const full=await fullResult(result,project);
  expect((full.proof as any).pass).toBe(true);
- const dir=join(project.dir,(result.json.candidate as any).dir);
- const {readdir}=await import("node:fs/promises");
- const retained=await readdir(join(dir,".lastmile"),{recursive:true});
- const boards=retained.filter(p=>p.endsWith("board.kicad_pcb"));
- expect((await Promise.all(boards.map(p=>readFile(join(dir,".lastmile",p),"utf8")))).some(t=>t.includes('"cleanup-stub"'))).toBe(true);
+ expect(result.text).toContain("Dangling VIN:");
+ expect(result.text).not.toContain("cannot be kept");
+ expect((full.proof as any).contract.cleanup?.candidate).toBeDefined();
 });

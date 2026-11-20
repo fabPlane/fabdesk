@@ -4,11 +4,12 @@ import { editPresentation, reconnectRouters } from "../src/tools/edit-output";
 const opens = ["GND", "VIN"].map(net => ({net, endpoints:[{x:1,y:2,layers:["F.Cu"]},{x:3,y:4,layers:["F.Cu"]}]}));
 const base = {candidate:"edit", planId:"move", routers:["fab_router"], opens};
 const contract = {pass:false,violations:[],widening:null};
-test("round4: second shortening retains one open and accurate hidden count", () => {
+test("shortening keeps every open when there are few; options shrink instead", () => {
  const r:any={stage:"proof",planId:"move",verdict:"FAIL",stop:false,candidate:{dir:"/p/edit"},opens,proof:{pass:false,figures:{open:2,drc:{},a7:0,a8:0},contract}};
  const out=editPresentation(r,"/p",null,undefined,{scopeNets:["GND","VIN"],routers:["fab_router"]},{measure:()=>7000});
  expect(out.proofText).toContain("Open GND:");
- expect(out.proofText).toContain("+1 more open connections");
+ expect(out.proofText).toContain("Open VIN:");
+ expect(out.proofText).not.toContain("more open connections");
 });
 test("round4: wire below 6000 keeps both opens and net selections", () => {
  const r:any={stage:"proof",planId:"move",verdict:"FAIL",stop:false,candidate:{dir:"/p/edit"},opens,proof:{pass:false,figures:{open:2,drc:{},a7:0,a8:0},contract}};

@@ -409,7 +409,7 @@ test("inferred copper scope stays advice at the shared adoption contract",()=>{
  expect(edit.editContractMessage(contract)).toContain("Advice:");
 });
 
-for (const nested of [false, true]) for (const staleProof of [false, true]) test(`fresh candidate DRC rejects new native leftovers with ${staleProof ? "stale" : "no"} proof${nested ? " in a subfolder" : ""}`, async () => {
+for (const nested of [false, true]) for (const staleProof of [false, true]) test(`fresh candidate DRC measures new native leftovers as evidence, not a refusal, with ${staleProof ? "stale" : "no"} proof${nested ? " in a subfolder" : ""}`, async () => {
   const {project,services,ctx,seen}=await setup();
   const original='(kicad_pcb (segment (start 0 0) (end 10 0) (width .2) (layer "F.Cu") (net "N") (uuid "old")))';
   const changed=original.slice(0,-1)+'(segment (start 20 0) (end 30 0) (width .2) (layer "F.Cu") (net "N") (uuid "new")))';
@@ -439,7 +439,7 @@ for (const nested of [false, true]) for (const staleProof of [false, true]) test
     };
     await expect(adoptCandidate(await ctx(),{candidate,board: "board.kicad_pcb",reason: "workspace result",
           }),
-        ).rejects.toThrow("New KiCad dangling track or via");
+        ).rejects.toThrow(/^(?![\s\S]*dangling)[\s\S]*Save refused/);
     expect(measured).toContain(candidate);expect(seen).toHaveLength(0);expect(await readFile(join(project.dir, "board.kicad_pcb"), "utf8")).toBe(original);
   } finally {await rm(dir,{recursive:true,force:true});}
 });
@@ -489,12 +489,14 @@ test("nested adoption reads exact native evidence from the discovered stage root
         },
       }),
     );
+    // The dangling item from the stage root's exact evidence is reported, never a refusal; saving is the save check's call.
+    const contract=edit.checkEditContract(original,changed,{plan:{id:"test"},impact:{} as never,applied:{swaps:[],adds:[],net_changes:[]} as never,scope:{version:1,nets:["N"]}},
+      {before:{},after:{violations:[{type:"track_dangling",severity:"warning",items:[{uuid:"new",description:"Track [N]"}]}]},board_sha256:digest} as never);
+    expect(contract.violations.some(v=>v.kind==="leftover")).toBe(false);
+    expect(contract.advice).toContainEqual(expect.objectContaining({kind:"leftover",subject:"N"}));
     await expect(adoptCandidate(await ctx(),{candidate,board: "board.kicad_pcb",reason: "nested proof" }),
-    ).rejects.toThrow("New KiCad dangling track or via");
+    ).rejects.toThrow(/^(?![\s\S]*dangling)[\s\S]*Save refused/);
     expect(seen).toHaveLength(0);
-    const proof=JSON.parse(await readFile(join(dir, "proof.json"), "utf8"));
-    expect(proof.contract.violations).toContainEqual(expect.objectContaining({kind: "leftover",subject: "N" }),
-    );
   } finally {await rm(dir,{recursive:true,force:true});}
 });
 for (const race of [false, true]) test(`native evidence copies baseline rules and rejects DRC races ${race}`, async () => {

@@ -170,7 +170,7 @@ test("native keep findings use the same baseline and evidence as proof", async (
       }).violations,
     );
     expect(
-      (await scoreKeep(d, "board.kicad_pcb", after, run))?.violations.some(
+      (await scoreKeep(d, "board.kicad_pcb", after, run))?.advice?.some(
         (v) => v.kind === "leftover",
       ),
     ).toBe(true);
@@ -468,7 +468,8 @@ test("scoring removes only native dangling copper that proof cleanup would remov
         },
       };
     }).score(d, "board.kicad_pcb", { parity: false });
-    expect(scored.figures.keep?.violations.some(v=>v.kind==="leftover")).toBe(true);
+    expect(scored.figures.keep?.advice?.some(v=>v.kind==="leftover")).toBe(true);
+    expect(scored.figures.keep?.violations.some(v=>v.kind==="leftover")).toBe(false);
     expect(await readFile(join(d,"board.kicad_pcb"),"utf8")).toContain('"stray"');
     expect(scored.cleanupCandidate).toBeDefined();
     expect(await readFile(join(scored.cleanupCandidate!,"board.kicad_pcb"),"utf8")).not.toContain('"stray"');
