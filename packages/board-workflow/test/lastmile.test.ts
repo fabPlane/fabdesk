@@ -261,6 +261,33 @@ async function project(openCount = 5) {
 }
 
 describe("bench", () => {
+  test("new native DRC class prevents auto-selection but permits manual continuation",async()=>{
+    const src=await project(4),ws=join(await mk(),"ws");
+    const {bench}=await L.Bench.create(ws,src,"board.kicad_pcb",{scorer,engine:engine({finish:"(kicad_pcb) ;; opens=2 drc=clearance"}),availableGiB:async()=>30});
+    const r=await bench.try(["finish"]);
+    expect(r.accepted).toBeNull();
+    expect(bench.figures.open).toBe(4);
+    const c=r.candidates[0]!;
+    expect(c.figures?.open).toBe(2);
+    expect(c.rejected).toContain("new DRC class ['clearance']");
+    expect((await bench.acceptDir(c.dir!)).ok).toBe(true);
+    expect(bench.figures.open).toBe(2);
+  });
+  test("equal opens with different copper is retained, named and continuable", async () => {
+    const src = await project(2), ws = join(await mk(), "ws");
+    const {bench} = await L.Bench.create(ws, src, "board.kicad_pcb", {scorer, engine:engine({finish:'(kicad_pcb (segment (start 0 0) (end 2 0) (width 0.2) (layer "F.Cu") (net "N0"))) ;; opens=2 changed-copper'}), availableGiB:async()=>30});
+    const r = await bench.try(["finish"], {noAccept:true});
+    const c = r.candidates[0]!;
+    expect(c.figures?.open).toBe(2);
+    expect(c.rejected).toContain("no gain");
+    expect(r.lines.join("\n")).toContain(c.dir!);
+    expect((await bench.acceptDir(c.dir!)).ok).toBe(true);
+    expect(bench.dir).toBe(c.dir!);
+    await bench.undo();
+    await bench.try(["finish"]);
+    await bench.prune();
+    expect(await readFile(join(c.dir!,"board.kicad_pcb"),"utf8")).toContain("changed-copper");
+  });
   test("new from a named board (the layout route stage's result) scores that board, with the project's design files", async () => {
     const src = await project(209);
     const routed = join(src, ".fabdesk", "ws", "route", "board.kicad_pcb");
@@ -320,9 +347,9 @@ describe("bench", () => {
     const a = await bench.acceptDir(dir);
     expect(a.ok).toBe(true);
     expect(bench.pointer).toBe(1);
-    expect((await bench.acceptDir(dir)).ok).toBe(false); // no gain on itself
+    expect((await bench.acceptDir(dir)).ok).toBe(true); // selecting a retained board is always allowed
     await bench.try(["finish"], { noAccept: true });
-    expect(await bench.prune()).toBe("pruned 1 candidate dirs; kept 2 accepted steps");
+    expect(await bench.prune()).toBe("pruned 1 candidate dirs; kept 3 accepted steps");
   });
 
   test("prune preserves an accepted step nested inside a chained candidate", async () => {
@@ -469,7 +496,9 @@ describe("bench", () => {
     const r = await bench.try(["finish"], { budget: 0.05 });
     expect(r.candidates[0]!.rejected).toEqual(["over the time budget"]);
     expect(r.accepted).toBeNull();
-    expect(scored).toBe(before);
+    expect(scored).toBeGreaterThan(before);
+    expect(r.candidates[0]!.dir).toBeDefined();
+    expect(r.candidates[0]!.figures?.open).toBe(0);
   });
 
   test("loop: one candidate per failing pair from the template", async () => {
@@ -611,7 +640,7 @@ describe("repairCandidate (board_edit repair hook)", () => {
     expect(r.note).toContain("open 4 -> 1");
     expect(await readFile(join(src, "board.kicad_pcb"), "utf8")).toBe("(kicad_pcb) ;; opens=1");
   });
-  test("a finish that does not pass the gate leaves the candidate as edited and says why", async () => {
+  test("a finish with a new DRC class stays retained without replacing the edit", async () => {
     const src = await project(4);
     const r = await L.repairCandidate({ scorer, engine: engine({ finish: "(kicad_pcb) ;; opens=2 drc=clearance" }), availableGiB: async () => 30 }, { candidateDir: src, pcb: "board.kicad_pcb", routeAgain: ["N1"] });
     expect(r.note).toContain("left the board as edited");

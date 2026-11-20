@@ -37,7 +37,7 @@ for (const [label, before] of [["synthetic", synthetic], ["public StickHub", pub
     const s = parseBoard(before).segments.find((s) => s.net === net)!;
     const after = before.slice(0, -1) + `(segment (start ${s.b[0]} ${s.b[1]}) (end ${s.b[0] + delta} ${s.b[1]}) (width ${s.w}) (layer "${s.layer}") (net "${net}")))`;
     const result = checkEditContract(before, after, { ...ledger, scope: { ...recordEditScope(before, before, ledger, pairs), nets: [pair.p, pair.n] } });
-    const detail = result.violations.find((v) => v.kind === "pair" && v.subject === `${pair.p} / ${pair.n}`)?.detail;
+    const detail = result.advice!.find((v) => v.kind === "pair" && v.subject === `${pair.p} / ${pair.n}`)?.detail;
     expect(detail).toContain(over ? "over limit" : "within limit");
     expect(detail).toContain("skew");
     expect(detail).toContain("→");
@@ -102,7 +102,7 @@ for (const [name, text, limit] of [
     ? '(segment (start 20 0) (end 22 0) (width .2) (layer "F.Cu") (net "X_P"))'
     : '(arc (start 0 0) (mid 5 5) (end 10 0) (width .2) (layer "F.Cu") (net "X_P"))') + ')';
   const result = checkEditContract(text, after, { ...ledger, scope: { ...recordEditScope(text, text, ledger, pairs), nets: [pair.p, pair.n] } });
-  const detail = result.violations.find((v) => v.kind === "pair")!.detail;
+  const detail = result.advice!.find((v) => v.kind === "pair")!.detail;
   expect(detail).toContain("Tune:");
   expect(detail).not.toContain("not a requirement pair");
   expect(detail.match(/no requirement limit/g)?.length ?? 0).toBeLessThanOrEqual(1);
@@ -127,7 +127,7 @@ for(const [label,board] of [["inferred USB",synthetic.replaceAll("X_P","USB_DP")
  const track=parseBoard(board).segments.find(s=>s.net===pair.p)!;
  const after=board.trimEnd().slice(0,-1)+`(segment (start ${track.b[0]} ${track.b[1]}) (end ${track.b[0]+4} ${track.b[1]}) (width ${track.w}) (layer "${track.layer}") (net "${pair.p}")))`;
  const result=checkEditContract(board,after,{...ledger,scope:{...recordEditScope(board,board,ledger,pairs),nets:[pair.p,pair.n]}});
- const finding=result.violations.find(v=>v.kind==="pair"&&v.subject===`${pair.p} / ${pair.n}`)!;
+ const finding=result.advice!.find(v=>v.kind==="pair"&&v.subject===`${pair.p} / ${pair.n}`)!;
  expect(finding.detail).toContain("skew");expect(finding.detail).toContain("Tune: board_route");
  expect(finding.detail).not.toContain("not a requirement pair");
  expect(finding.next?.tune).toStartWith("tighten:");

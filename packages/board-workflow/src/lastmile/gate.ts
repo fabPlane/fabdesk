@@ -1,9 +1,4 @@
-/**
- * The whole-board gate of the last-mile bench (toolkit tools/lastmile.py: figures, key, gate).
- * A step is kept only when the whole board improves: fewer (open, other DRC errors, A7 nets, A8 nets, pairs to
- * re-route, A7 mm) in that order, no new DRC error class, A7/A8 nets not worse than the slack, and no failing pair
- * getting worse.
- */
+/** Search ranking and descriptive labels only; no label prevents continuation. */
 import type { EditContractResult } from "../edit/contract";
 import { pyRound, type AcceptanceResult } from "../accept";
 import type { Requirements } from "../requirements";
@@ -155,7 +150,7 @@ export interface GateSlack {
   a8_slack?: number;
 }
 
-/** Reasons a step is rejected; empty = it passes. */
+/** Measured search labels. Never use these as an authorization veto. */
 export function gate(next: Figures, cur: Figures, acc: GateSlack = {}): string[] {
   const why: string[] = [];
   const fresh = Object.keys(next.drc)

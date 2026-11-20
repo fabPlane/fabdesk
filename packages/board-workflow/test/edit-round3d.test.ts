@@ -252,7 +252,7 @@ test('ledger cannot buy additional neck length with a router value',()=>{
  const a=board(pairFp('J',['N'])+seg('old').replace('(end 1 0)','(end 10 0)').replace('(width .2)','(width .5)'));
  const b=board(pairFp('J',['N'])+seg('new').replace('(end 1 0)','(end 4 0)')+seg('wide').replace('(start 0 0)','(start 4 0)').replace('(end 1 0)','(end 10 0)').replace('(width .2)','(width .5)'));
  const l=ledger({also_change:{nets:['N'],reason:'test'}});l.scope!.nets=['N'];l.scope!.repair_widths={N:{width:.5,minimum:.2}};l.scope!.neck_allowance_mm=50;
- expect(checkEditContract(a,b,l).violations.some(v=>v.kind==='width')).toBe(true);
+ expect(checkEditContract(a,b,l).advice?.some(v=>v.kind==='width')).toBe(true);
 });
 test('broad class assignment and unconditioned rules do not declare pair intent',async()=>{
  const dir=await mkdtemp(join(tmpdir(),'pair-intent-'));

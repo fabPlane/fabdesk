@@ -140,7 +140,7 @@ export function editPresentation(
   const proofText = (display: string) => [r.verdict.split("\n")[0], ...((r.proof?.contract.routing_notes?.length ?? 0) ? [ `${r.proof!.contract.requirement_nets?.length ?? 0} nets with pre-edit opens use requirements for open connections; connected paths retain preservation. Details in files.result.`] : []), ...(r.proof?.contract.setup_changes ? [`Declared setup change: ${r.proof.contract.setup_changes.reason}; before/after measurements in files.result.`] : []), display, ...(r.repair?.attempts?.slice(0,8).map(a=>`${a.action}${a.engines?.length ? ` (${a.engines.join(", ")})` : ""}: ${a.reasons.join("; ").slice(0,160) || "kept"}`) ?? [])].filter(Boolean).join("\n");
   // Measure the assembled reply. Reduce optional text progressively; structured calls
   // and measured evidence remain complete even when evidence alone exceeds the target.
-  for (const limits of [{reconnectLimit:1,openLimit:1}, {reconnectLimit:1,openLimit:0,netLimit:1}]) {
+  for (const limits of [{reconnectLimit:1,openLimit:1}, {reconnectLimit:1,openLimit:1,netLimit:1}]) {
     if (!options.routers || budget.measure(proofText(displayedReply), json) < (budget.limit ?? 5600)) break;
     displayedReply = edit.editContractReply(contract, workspace ?? "EDIT_WORKSPACE", {...replyContext,...limits}).text;
   }

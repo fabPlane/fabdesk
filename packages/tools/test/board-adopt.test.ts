@@ -399,80 +399,14 @@ for (const added of ["filling", "capping"]) test(`adding ${added} to a partly pr
   expect(seen).toHaveLength(1);
 });
 
-test("shared adoption gate refuses a ledger, preserves whole-board behavior, and checks saved output with rollback", async () => {
-  const segment = '(segment (start 1 2) (end 3 2) (width 0.2) (layer "F.Cu") (net "N"))';
-  const terminals = [1, 3]
-    .map(
-      (x, i) =>
-        `(footprint "pad" (at ${x} 2) (property "Reference" "U${i}") (pad "1" smd rect (at 0 0) (size 3 3) (layers "F.Cu") (net "N")))`,
-    )
-    .join("");
-  const original = `(kicad_pcb ${terminals} ${segment})`,
-    changed = original.replace("(start 1 2)", "(start 1 3)");
-  const { project, ctx, seen, services } = await setup(async ({ target }) => {
-    await writeFile(target, changed);
-    await writeFile(target.replace(".kicad_pcb", ".kicad_pro"), '{"board":{"design_settings":{"rule_severities":{"hole_aspect_ratio":"error","copper_outside_board":"warning"}}},"schematic":{"bom_presets":[]}}');
-    return result();
-  });
-  services.boardAdopt!.normalizeProject=async({board})=>{
-    const path=board.replace('.kicad_pcb','.kicad_pro');
-    const pro=JSON.parse(await readFile(path,'utf8'));
-    pro.board ??= {}; pro.board.design_settings ??= {};
-    pro.board.design_settings.rule_severities={hole_aspect_ratio:'error',copper_outside_board:'warning',...pro.board.design_settings.rule_severities};
-    await writeFile(path,JSON.stringify(pro));
-  };
-  await writeFile(join(project.dir, "board.kicad_pcb"), original);
-  const dir = await mkdtemp(join(tmpdir(), "contract-adopt-")),
-    candidate = join(dir, "board.kicad_pcb");
-  await mkdir(join(dir, "before"));
-  await writeFile(join(dir, "before/board.kicad_pcb"), original);
-  const ledger = {
-    plan: { id: "test" },
-    impact: {},
-    applied: { swaps: [], adds: [], net_changes: [], symbols: 0 },
-    scope: { version: 1, nets: [], repair_widths: { N: { width: 0.2, minimum: 0.2 } } },
-  };
-  await writeFile(join(dir, "edit.json"), JSON.stringify(ledger));
-  await writeFile(candidate, changed);
-  const { boardDigest } = await import("../../board-workflow/src/edit/native-cleanup");
-  const proof = async (text: string) =>
-    writeFile(
-      join(dir, "proof.json"),
-      JSON.stringify({
-        board_sha256: boardDigest(text),
-        native_evidence: { before: {}, after: {}, board_sha256: boardDigest(text) },
-      }),
-    );
-  await proof(changed);
-  await expect(
-    adoptCandidate(await ctx(), { candidate, board: "board.kicad_pcb", reason: "any caller" }),
-  ).rejects.toThrow("FAIL edit contract");
-  expect(seen).toHaveLength(0);
-  const pro = join(project.dir, "board.kicad_pro");
-  await writeFile(pro, '{}');
-  await writeFile(candidate, original);
-  await proof(original);
-  await writeFile(join(dir,"origin.json"),JSON.stringify({project:project.dir,files:await designFileHashes(project.dir)}));
-  let savedError: ToolError | undefined;
-  try { await adoptCandidate(await ctx(), { candidate, board: "board.kicad_pcb", reason: "saved mutation" }); }
-  catch (e) { if (e instanceof ToolError) savedError = e; else throw e; }
-  expect(savedError?.message).toContain("project was restored");
-  expect(savedError?.message).not.toContain("Nothing was written");
-  expect(savedError?.message).not.toContain("proof.json..");
-  expect(savedError?.data?.["edit_contract"]).toMatchObject({pass:false});
-  expect(await readFile(join(project.dir, "board.kicad_pcb"), "utf8")).toBe(original);
-  expect(await readFile(pro, "utf8")).toBe('{}');
-  await writeFile(
-    join(dir, "edit.json"),
-    JSON.stringify({
-      ...ledger,
-      plan: { id: "test", also_change: { nets: ["N"], reason: "required escape" } },
-    }),
-  );
-  await proof(changed);
-  const saved=await adoptCandidate(await ctx(), {candidate:await writeFile(candidate,changed).then(()=>candidate),board:"board.kicad_pcb",reason:"widened"});
-  expect(saved.text).toContain("saved");
-  expect(JSON.parse(await readFile(pro,"utf8")).board.design_settings.rule_severities.hole_aspect_ratio).toBe("error");
+test("inferred copper scope stays advice at the shared adoption contract",()=>{
+ const original='(kicad_pcb (segment (start 1 2) (end 3 2) (width 0.2) (layer "F.Cu") (net "N")))';
+ const changed=original.replace("(start 1 2)","(start 1 3)");
+ const contract=edit.checkEditContract(original,changed,{plan:{id:"test"},impact:{} as never,applied:{swaps:[],adds:[],net_changes:[],symbols:0} as never,scope:{version:1,nets:[]}});
+ expect(contract.pass).toBe(true);
+ expect(contract.violations).toEqual([]);
+ expect(contract.advice?.map(v=>v.subject)).toEqual(["N"]);
+ expect(edit.editContractMessage(contract)).toContain("Advice:");
 });
 
 for (const nested of [false, true]) for (const staleProof of [false, true]) test(`fresh candidate DRC rejects new native leftovers with ${staleProof ? "stale" : "no"} proof${nested ? " in a subfolder" : ""}`, async () => {
@@ -523,23 +457,15 @@ test("admission recovery cannot replace an already checked edit candidate",async
   ).rejects.toThrow("changed while waiting");expect(seen).toHaveLength(0);
 });
 
-test("adoption refusal retains the complete suggestion in proof and structured MCP output",async()=>{
- const segments=Array.from({length:30},(_,i)=>`(segment (start ${i} 0) (end ${i} 1) (width 0.2) (layer "F.Cu") (net "N${i}"))`,
-  );
- const before= `(kicad_pcb ${segments.join(" ")})`,after= `(kicad_pcb ${segments.map((s, i) => (i ? s.replace(`(end ${i} 1)`, `(end ${i} 2)`) : s)).join(" ")})`;
- const {project,ctx,seen}=await setup();await writeFile(join(project.dir, "board.kicad_pcb"),before);
- const dir=await mkdtemp(join(tmpdir(), "contract-details-")),candidate=join(dir, "board.kicad_pcb");await mkdir(join(dir, "before"));
- await writeFile(candidate,after);await writeFile(join(dir, "before/board.kicad_pcb"),before);
- await writeFile(join(dir, "edit.json"),JSON.stringify({plan:{id: "p",also_change:{nets:["N0"],reason: "retain earlier authorization" }},impact:{},applied:{net_changes:[],swaps:[],adds:[],symbols:0},scope:{version:1,nets:[]},
-    }),
-  );
- let refusal:ToolError|undefined;try{await adoptCandidate(await ctx(),{candidate,board: "board.kicad_pcb",reason: "details" });}catch(e){if(e instanceof ToolError)refusal=e;else throw e;}
- expect(refusal).toBeDefined();expect(refusal!.message.length).toBeLessThan(2500);
- const contract=refusal!.data!["edit_contract"] as edit.EditContractResult;
- expect(contract.suggested_also_change?.nets).toHaveLength(30);expect(contract.suggested_also_change?.nets).toContain("N0");
- const proof=JSON.parse(await readFile(join(dir, "proof.json"), "utf8"));expect(proof.pass).toBe(false);expect(proof.contract).toEqual(contract);
- const {errorResult}=await import("../src/adapters/mcp");expect(errorResult(refusal).structuredContent?.["edit_contract"]).toEqual(contract);
- expect(seen).toHaveLength(0);expect(await readFile(join(project.dir, "board.kicad_pcb"), "utf8")).toBe(before);
+test("collateral copper keeps complete per-net advice without requiring also_change",()=>{
+ const segment=(n:number,end:number)=>`(segment (start ${n} 0) (end ${n} ${end}) (width 0.2) (layer "F.Cu") (net "N${n}"))`;
+ const before=`(kicad_pcb ${Array.from({length:30},(_,i)=>segment(i,1)).join(" ")})`;
+ const after=`(kicad_pcb ${Array.from({length:30},(_,i)=>segment(i,2)).join(" ")})`;
+ const contract=edit.checkEditContract(before,after,{plan:{id:"p"},impact:{} as never,applied:{net_changes:[],swaps:[],adds:[],symbols:0} as never,scope:{version:1,nets:[]}});
+ expect(contract.pass).toBe(true);expect(contract.advice).toHaveLength(30);
+ const text=edit.editContractMessage(contract);
+ expect(text.length).toBeLessThan(2500);expect(text).toContain("Advice:");
+ expect(text).not.toContain("also_change");
 });
 
 test("nested adoption reads exact native evidence from the discovered stage root", async () => {

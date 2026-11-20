@@ -56,7 +56,7 @@ test("one missing connection preserves the connected branch width", () => {
   const a = board(pad("J1", 0) + pad("J2", 10) + pad("J3", 20) + tr(0, 10));
   const b = a.replace(tr(0, 10), tr(0, 10, 0.2)) + "";
   expect(
-    checkEditContract(a, b, ledger(a, a), ev(b)).violations.some((v) => v.kind === "width"),
+    checkEditContract(a, b, ledger(a, a), ev(b)).advice?.some((v) => v.kind === "width"),
   ).toBe(true);
 });
 test("a cut pair needs native baseline evidence even when the ledger claims opens", () => {
@@ -71,7 +71,7 @@ test("a cut pair needs native baseline evidence even when the ledger claims open
   const b = a.replace(tr(0, 20), tr(0, 12));
   const l = ledger(a, b);
   l.scope.requirement_nets = ["X_P"];
-  expect(checkEditContract(a, b, l).pass).toBe(false);
+  expect(checkEditContract(a, b, l).advice?.some(v=>v.kind==="pair_baseline")).toBe(true);
 });
 test("plain bench manufacturing fixes are bench calls", () => {
   const a = board(pad("J1", 0));
@@ -123,7 +123,7 @@ test("connected partner cannot gain copper length merely because its mate was op
   );
   const b = a.replace(tr(0, 20, 0.4, "X_N", 0.6), tr(0, 22, 0.4, "X_N", 0.6));
   expect(
-    checkEditContract(a, b, ledger(a, a), ev(b)).violations.some((v) => v.kind === "pair"),
+    checkEditContract(a, b, ledger(a, a), ev(b)).advice?.some((v) => v.kind === "pair"),
   ).toBe(true);
 });
 test("public pic_programmer connected paths retain width when another connection is reported open", async () => {
@@ -153,7 +153,7 @@ test("public pic_programmer connected paths retain width when another connection
   const l = ledger(a, b);
   l.scope.nets = [net];
   const evidence = { ...ev(b), before: { unconnected_items: [{ items: [{ net }] }] } };
-  expect(checkEditContract(a, b, l, evidence).violations.some((v) => v.kind === "width")).toBe(
+  expect(checkEditContract(a, b, l, evidence).advice?.some((v) => v.kind === "width")).toBe(
     true,
   );
 });

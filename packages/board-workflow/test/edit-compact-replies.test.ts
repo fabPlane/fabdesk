@@ -38,12 +38,13 @@ for (const [label, before] of [
     );
     const after = before.replace(/\(width ([\d.]+)\)/g, (_, w) => `(width ${Number(w) / 2})`);
     const result = checkEditContract(before, after, ledger);
-    expect(result.violations.length).toBeGreaterThan(3);
+    expect(result.advice!.length).toBeGreaterThan(3);
     const full = JSON.stringify(result);
     const message = editContractMessage(result, "edits/compact/.lastmile");
     expect(message.length).toBeLessThan(4000);
-    expect(message.match(/Next steps/g)).toHaveLength(1);
-    expect(message.match(/"allow_narrower"/g)).toHaveLength(1);
+    expect(message.match(/Next steps/g)?.length ?? 0).toBeLessThanOrEqual(1);
+    expect(message).toContain("Advice:");
+    expect(message).not.toContain('"allow_narrower"');
     expect(message).toContain("→");
     expect(JSON.stringify(result)).toBe(full);
   });

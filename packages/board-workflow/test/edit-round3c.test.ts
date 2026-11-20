@@ -98,7 +98,7 @@ test("carried internal copper is compared in its applied pose", () => {
   };
   ledger.scope = recordEditScope(before, moved.text, ledger, []);
   expect(
-    checkEditContract(before, moved.text, ledger).violations.filter((v) => v.kind === "width"),
+    checkEditContract(before, moved.text, ledger).advice!.filter((v) => v.kind === "width"),
   ).toEqual([]);
 });
 test("pair identity uses endpoint topology without a parallel overlap threshold", () => {
@@ -150,7 +150,7 @@ test("unrelated baseline open preserves pairs; pre-edit pair opens use requireme
   };
   const result = checkEditContract(pair, after, ledger, evidence);
   expect(result.violations.some((v) => v.kind === "pair_baseline")).toBe(false);
-  expect(result.violations.some((v) => v.kind === "pair")).toBe(true);
+  expect(result.advice?.some((v) => v.kind === "pair")).toBe(true);
   expect(result.partner_changes).toContain("X_N");
   evidence.before.unconnected_items[0]!.items[0]!.description = "Pad [X_P]";
   expect(
@@ -221,11 +221,11 @@ test("pair exceptions authorize only the identified named pair and accept revers
   ledger.scope.nets = ["X_P", "X_N", "Y_P", "Y_N"];
   expect(
     checkEditContract(before, after, ledger)
-      .violations.filter((v) => v.kind === "pair")
+      .advice!.filter((v) => v.kind === "pair")
       .some((v) => v.subject === "X_P / X_N"),
   ).toBe(true);
   ledger.plan.allow_pair_change.pairs = [["X_N", "X_P"]];
   expect(
-    checkEditContract(before, after, ledger).violations.filter((v) => v.kind === "pair"),
+    checkEditContract(before, after, ledger).advice!.filter((v) => v.kind === "pair"),
   ).toEqual([]);
 });

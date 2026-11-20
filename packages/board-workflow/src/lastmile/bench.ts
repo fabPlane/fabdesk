@@ -1,9 +1,7 @@
 /**
- * The last-mile bench (toolkit tools/bench.py + lastmile.py): parallel alternatives judged by the whole-board gate and
- * undone when they do not help. A workspace holds the accepted steps (s0 = the start board, each accepted candidate a
- * folder), `try` runs several actions from the current board at once, scores every whole board, accepts the best one
- * that passes the gate and leaves the board unchanged otherwise. Routers and other engines are not here: a Step is run
- * by the StepEngine the host supplies; scoring (A1-A9 plus native DRC) by the Scorer.
+ * Last-mile search bench: every experiment is retained and measured.
+ * Ranking proposes the best improvement; accept can continue any named board.
+ * Saving is a separate host transaction.
  */
 import { editLedgerFile, EDIT_LEDGER_REFERENCE } from "../edit/ledger";
 import { editContractMessage, editReply } from "../edit/contract";
@@ -22,6 +20,8 @@ import { findEditContext } from "../edit/context";
 import { revertNets } from "../edit/diff";
 
 export interface Scored {
+  cleanupCandidate?: string;
+  cleanupScore?: Scored;
   figures: Figures;
   opens: OpenItem[];
   /** The checks' verdicts (A1_connectivity ... A9_heights) and the A8 pair counts, for validate. */
@@ -44,6 +44,11 @@ async function scoreContextKey(dir: string, scorer: Scorer): Promise<string> {
   const rules = await Promise.all(names.map(async name => [name, await sha(join(dir,name))]));
   const ledgerFile = await editLedgerFile(dir);
   rules.push(["edit.json", ledgerFile ? await readFile(ledgerFile,"utf8") : ""]);
+  const origin=await readFile(join(dir,"origin.json"),"utf8").then(JSON.parse,()=>null);
+  if(origin?.project) {
+    const {readSaveRuleContext}=await import("../save/provenance");
+    rules.push(["owner",JSON.stringify(await readSaveRuleContext(origin.project))]);
+  }
   for (const name of ["before-native-drc.json"]) rules.push([name, await readFile(join(dir,name), "utf8").catch(() => "")]);
   const baselineDir = join(dir,"before");
   for (const name of (await readdir(baselineDir, {recursive:true}).catch(() => [])).filter(n=>n.endsWith(".kicad_pcb"))) rules.push([`before/${name}`, await sha(join(baselineDir,name))]);
@@ -102,6 +107,7 @@ export interface BenchState {
   tries: number;
   history: HistoryEntry[];
   log?: TryLog[];
+  retainedHistory?: HistoryEntry[];
   /** Free-form data the host keeps with the workspace (project, design-file hashes at `new`). */
   meta?: Record<string, unknown>;
 }
@@ -338,6 +344,7 @@ export class Bench {
     const signal = AbortSignal.any([...(this.deps.signal ? [this.deps.signal] : []), AbortSignal.timeout(budget * 1000)]);
     let dir = cur;
     let i = 0;
+    let partial: string | undefined;
     for (const st of c.steps) {
       i++;
       const stepOut = c.steps.length > 1 ? join(out, `s${i}`) : out;
@@ -348,6 +355,7 @@ export class Bench {
       } catch (e) {
         r = { error: signal.aborted && !this.deps.signal?.aborted ? "over the time budget" : e instanceof Error ? e.message : String(e) };
       }
+      if (await stat(join(stepOut, this.st.pcb)).catch(() => null)) partial = stepOut;
       if ("error" in r) {
         rec.steps.push({ type: st.type, error: r.error });
         rec.error = r.error;
@@ -355,26 +363,24 @@ export class Bench {
       }
       rec.steps.push({ type: st.type, ...(r.skipped ? { skipped: true } : {}), ...(r.info ?? {}) });
       dir = r.dir;
+      partial = dir;
     }
     rec.wall_s = Math.round((Date.now() - t0) / 100) / 10;
-    // a step that ran past the budget may still have left a (partial) board: it is over budget, not a candidate; scoring
-    // it would spend a whole-board DRC on a result the gate must not take (vme-wren: ~9 min after a stopped KRT run)
     if (!rec.error && signal.aborted && !this.deps.signal?.aborted) rec.error = "over the time budget";
-    if (!rec.error) {
-      try {
-        const sc = await this.scoreDir(dir);
-        rec.dir = dir;
-        rec.figures = sc.figures;
-      } catch (e) {
-        rec.error = e instanceof Error ? e.message : String(e);
+    // Keep loadable partial output, including an engine error after writing a board.
+    const measured = partial ?? (!rec.error ? dir : undefined);
+    if (measured) {
+      rec.dir = measured;
+      if (!this.deps.signal?.aborted) {
+        try { const score=await this.scoreDir(measured); rec.figures=score.figures; if(score.cleanupCandidate) rec.steps.push({cleanupCandidate:score.cleanupCandidate}); }
+        catch (e) { rec.error ??= e instanceof Error ? e.message : String(e); }
       }
     }
     return rec;
   }
 
   /**
-   * Run the actions in parallel from the current board, score each whole board, accept the best one that passes the
-   * gate (unless `noAccept`), print one line each.
+   * Run alternatives under resource limits, retain scores and labels, and propose the best improvement.
    */
   async try(actions: string[], o: { noAccept?: boolean; jobs?: number; slackA8?: number; budget?: number; noScoped?: boolean; noAvoid?: boolean } = {}): Promise<TryResult> {
     const lines: string[] = [];
@@ -483,14 +489,22 @@ export class Bench {
       }
       recs.push(r);
     }
+    for (const r of [...recs]) if (r.dir && r.figures) {
+      const score = await this.scoreDir(r.dir);
+      if (score.cleanupCandidate && score.cleanupScore) recs.push({
+        name:r.name+"~cleanup",dir:score.cleanupCandidate,figures:score.cleanupScore.figures,
+        wall_s:r.wall_s,rejected:[],steps:[],...(r.error ? {error:r.error} : {}),
+      });
+    }
     this.say(`from  ${figureLine(f0)}`, lines);
-    for (const r of recs) r.rejected = r.error ? [r.error.slice(-160).replaceAll("\n", " ")] : gate(r.figures!, f0, slack);
-    // fabdesk: among passing candidates, one that split a pour ranks after every one that split none (the toolkit's key
-    // alone took open 40 -> 1 with a power pad newly islanded over a retry that kept every pour whole); it is still
-    // accepted when it is the only one that passes, as the toolkit's gate would
+    for (const r of recs) r.rejected = [...(r.error ? [r.error.slice(-160).replaceAll("\n", " ")] : []), ...(r.figures ? gate(r.figures, f0, slack) : [])];
+    // Pour splits and regression labels affect rank only; every scored result remains selectable.
     const splitRank = (r: CandidateRecord) => (r.pourSplits?.length ? 1 : 0);
-    const ok = recs.filter((r) => !r.rejected.length).sort((a, b) => splitRank(a) - splitRank(b) || compareKeys(keyOf(a.figures!), keyOf(b.figures!)));
+    const nativeLabel = (r:CandidateRecord) => !!r.error || r.rejected.some(label=>label.startsWith("new DRC class"));
+    const cost = (r:CandidateRecord) => r.rejected.filter(label=>/^(A7 worse|A8 worse|pair worse)/.test(label)).length;
+    const ok = recs.filter((r) => r.figures).sort((a, b) => Number(nativeLabel(a))-Number(nativeLabel(b)) || splitRank(a) - splitRank(b) || compareKeys(keyOf(a.figures!), keyOf(b.figures!)) || cost(a)-cost(b));
     for (const r of recs) {
+      for(const step of r.steps) if(step["cleanupCandidate"]) this.say(`Cleanup sibling: ${step["cleanupCandidate"]}; board_route ${JSON.stringify({action:"accept",workspace:this.ws,candidate:step["cleanupCandidate"]})}`,lines);
       if (!r.figures) {
         this.say(`  ${r.name.padEnd(28)} ${r.wall_s.toFixed(0).padStart(5)}s  FAILED: ${r.rejected[0]}`, lines);
         continue;
@@ -507,8 +521,9 @@ export class Bench {
         ? `also changed ${r.otherNetsChanged.length} other net(s): ${r.otherNetsChanged.slice(0, 6).join(", ")}${r.otherNetsChanged.length > 6 ? ", ..." : ""}`
         : "";
       const delta = [closed.length ? `closed ${closed.join(", ")}` : "", fresh.length ? `NEW open ${fresh.join(", ")}` : "", splitLine(r.pourSplits ?? []), others].filter(Boolean).join("; ");
-      const verdict = ok[0] === r && !o.noAccept ? "ACCEPT" : r.rejected.length ? r.rejected.join("; ") : splitRank(r) && ok.some((x) => !splitRank(x)) ? "passes gate (ranked after those that split no pour)" : "passes gate";
+      const verdict = [ok[0] === r ? (!o.noAccept && !nativeLabel(r) && compareKeys(keyOf(r.figures),keyOf(f0))<0 ? "BEST; ACCEPT" : "BEST") : "retained", ...r.rejected].join("; ");
       this.say(`  ${r.name.padEnd(28)} ${r.wall_s.toFixed(0).padStart(5)}s  ${figureLine(r.figures)}  -> ${verdict}${delta ? `  [${delta}]` : ""}`, lines);
+      this.say(`    folder ${r.dir}; Continue/accept: board_route ${JSON.stringify({action:"accept",workspace:this.ws,candidate:r.dir})}; Save: board_route ${JSON.stringify({action:"accept",workspace:this.ws,candidate:r.dir,adopt:true})}`, lines);
     }
     (this.st.log ??= []).push({
       try: this.st.tries,
@@ -517,16 +532,17 @@ export class Bench {
       results: recs.map((r) => ({ name: r.name, wall_s: r.wall_s, ...(r.figures ? { figures: r.figures } : {}), rejected: r.rejected, ...(r.dir ? { dir: r.dir } : {}), ...(r.otherNetsChanged ? { other_nets_changed: r.otherNetsChanged } : {}), ...(r.pourSplits?.length ? { pour_splits: r.pourSplits } : {}), ...(r.avoidFrom ? { avoid_from: r.avoidFrom } : {}) })),
     });
     const best = ok[0];
-    if (best && !o.noAccept) {
+    if (best && !o.noAccept && !nativeLabel(best) && !this.deps.signal?.aborted && compareKeys(keyOf(best.figures!), keyOf(f0)) < 0) {
+      this.st.retainedHistory = [...(this.st.retainedHistory ?? []), ...this.st.history.slice(this.st.pointer + 1)];
       this.st.history = [...this.st.history.slice(0, this.st.pointer + 1), { action: best.name, dir: best.dir!, figures: best.figures!, wall_s: best.wall_s }];
       this.st.pointer++;
       this.say(`now   step ${this.st.pointer}: ${figureLine(best.figures!)}   (${Math.round((Date.now() - t0) / 1000)}s)`, lines);
     } else this.say(`now   unchanged (step ${this.st.pointer})   (${Math.round((Date.now() - t0) / 1000)}s)`, lines);
     await this.save();
-    if (this.figures.keep?.violations.length) this.say(editReply(editContractMessage(this.figures.keep, this.ws, { candidate: this.dir, planId: this.figures.keepContext?.planId ?? "", record: join(this.dir, ".lastmile", "keep.json") }), this.dir, this.figures.keepContext?.planId ?? "", this.ws), lines);
-    let adviceShown = !!this.figures.keep?.violations.length;
-    for (const r of recs) if (r.dir && r.figures?.keep?.violations.length && r.dir !== this.dir) { this.say(editReply(editContractMessage(r.figures.keep, this.ws, { candidate: r.dir, planId: r.figures.keepContext?.planId ?? "", includeNextSteps: !adviceShown, record: join(r.dir!, ".lastmile", "keep.json") }), r.dir, r.figures.keepContext?.planId ?? "", this.ws), lines); adviceShown = true; }
-    return { lines, from: f0, candidates: recs, accepted: best && !o.noAccept ? best.name : null, pointer: this.st.pointer, figures: this.figures };
+    if ((this.figures.keep && (this.figures.keep.violations.length || this.figures.keep.advice?.length))) this.say(editReply(editContractMessage(this.figures.keep, this.ws, { candidate: this.dir, planId: this.figures.keepContext?.planId ?? "", record: join(this.dir, ".lastmile", "keep.json") }), this.dir, this.figures.keepContext?.planId ?? "", this.ws), lines);
+    let adviceShown = !!(this.figures.keep && (this.figures.keep.violations.length || this.figures.keep.advice?.length));
+    for (const r of recs) if (r.dir && (r.figures?.keep && (r.figures.keep.violations.length || r.figures.keep.advice?.length)) && r.dir !== this.dir) { this.say(editReply(editContractMessage(r.figures.keep, this.ws, { candidate: r.dir, planId: r.figures.keepContext?.planId ?? "", includeNextSteps: !adviceShown, record: join(r.dir!, ".lastmile", "keep.json") }), r.dir, r.figures.keepContext?.planId ?? "", this.ws), lines); adviceShown = true; }
+    return { lines, from: f0, candidates: recs, accepted: best && !o.noAccept && this.dir === best.dir ? best.name : null, pointer: this.st.pointer, figures: this.figures };
   }
 
   /**
@@ -598,7 +614,7 @@ export class Bench {
     return `step ${this.st.pointer}: ${figureLine(this.figures)}`;
   }
 
-  /** Accept an earlier try's scored board after re-running the gate against the current board (no re-route). */
+  /** Select any named scored board. Search labels never veto selection. */
   async acceptDir(dir: string, o: { slackA8?: number } = {}): Promise<{ ok: boolean; lines: string[] }> {
     const d = resolve(dir);
     const lines: string[] = [];
@@ -606,19 +622,21 @@ export class Bench {
     const f1 = (await this.scoreDir(d)).figures;
     const why = gate(f1, f0, { a8_slack: o.slackA8 ?? 0 });
     this.say(`from  ${figureLine(f0)}\nthis  ${figureLine(f1)}  -> ${why.length ? why.join("; ") : "ACCEPT"}`, lines);
-    if (why.length) return { ok: false, lines };
+
     const rel = relative(this.ws, d);
-    this.st.history = [...this.st.history.slice(0, this.st.pointer + 1), { action: `accept ${rel.startsWith("..") ? d : rel}`, dir: d, figures: f1, wall_s: 0 }];
+    this.st.retainedHistory = [...(this.st.retainedHistory ?? []), ...this.st.history.slice(this.st.pointer + 1)];
+      this.st.history = [...this.st.history.slice(0, this.st.pointer + 1), { action: `accept ${rel.startsWith("..") ? d : rel}`, dir: d, figures: f1, wall_s: 0 }];
     this.st.pointer++;
     await this.save();
     this.say(`now   step ${this.st.pointer}: ${figureLine(f1)}`, lines);
-    if (f1.keep?.violations.length) this.say(editReply(editContractMessage(f1.keep, this.ws, { candidate: this.dir, planId: f1.keepContext?.planId ?? "", record: join(this.dir, ".lastmile", "keep.json") }), this.dir, f1.keepContext?.planId ?? "", this.ws), lines);
+    if (f1.keep && (f1.keep.violations.length || f1.keep.advice?.length)) this.say(editReply(editContractMessage(f1.keep, this.ws, { candidate: this.dir, planId: f1.keepContext?.planId ?? "", record: join(this.dir, ".lastmile", "keep.json") }), this.dir, f1.keepContext?.planId ?? "", this.ws), lines);
     return { ok: true, lines };
   }
 
   /** Delete try candidates no accepted step uses (each try copies the whole project). */
   async prune(): Promise<string> {
-    const keep = this.st.history.map((h) => resolve(h.dir));
+    const best = (this.st.log ?? []).flatMap(l=>l.results).filter(r=>r.dir && r.figures).sort((a,b)=>Number(Array.isArray(a["pour_splits"]) && a["pour_splits"].length>0)-Number(Array.isArray(b["pour_splits"]) && b["pour_splits"].length>0) || a.rejected.filter(l=>l!=="no gain").length-b.rejected.filter(l=>l!=="no gain").length || compareKeys(keyOf(a.figures!),keyOf(b.figures!)))[0];
+    const keep = [...this.st.history, ...(this.st.retainedHistory ?? []), ...(best?.dir ? [{dir:best.dir}] : [])].map(h=>resolve(h.dir));
     let gone = 0;
     for (const t of await readdir(this.ws)) {
       if (!/^t\d+$/.test(t)) continue;
@@ -631,7 +649,7 @@ export class Bench {
       }
     }
     for (const x of ["cache", "views"]) await rm(join(this.ws, x), { recursive: true, force: true });
-    return `pruned ${gone} candidate dirs; kept ${keep.length} accepted steps`;
+    return `pruned ${gone} candidate dirs; kept ${this.st.history.length + (this.st.retainedHistory?.length ?? 0)} accepted steps`;
   }
 
   /** Explicit requalification under new requirements; never borrows an earlier score. */
@@ -674,7 +692,7 @@ export class Bench {
     const st = this.st;
     return [
       `${basename(this.ws)}  step ${st.pointer} of ${st.history.length - 1}  tries ${st.tries}  board ${this.dir}`,
-      ...(this.figures.keep?.violations.length ? [editReply(editContractMessage(this.figures.keep, this.ws, { candidate: this.dir, planId: this.figures.keepContext?.planId ?? "", record: join(this.dir, ".lastmile", "keep.json") }), this.dir, this.figures.keepContext?.planId ?? "", this.ws)] : []),
+      ...((this.figures.keep && (this.figures.keep.violations.length || this.figures.keep.advice?.length)) ? [editReply(editContractMessage(this.figures.keep, this.ws, { candidate: this.dir, planId: this.figures.keepContext?.planId ?? "", record: join(this.dir, ".lastmile", "keep.json") }), this.dir, this.figures.keepContext?.planId ?? "", this.ws)] : []),
       ...st.history.map((h, i) => `  ${i === st.pointer ? ">" : " "} ${String(i).padStart(2)} ${h.action.padEnd(26)} ${h.wall_s.toFixed(0).padStart(5)}s  ${figureLine(h.figures)}`),
     ];
   }

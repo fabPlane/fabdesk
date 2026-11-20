@@ -58,9 +58,9 @@ for (const [label, before] of [
     if (label !== "synthetic")
       after = before!.replace(/\(width ([\d.]+)\)/g, (_, w) => `(width ${Number(w) / 2})`);
     const contract = edit.checkEditContract(before!, after, ledger);
-    expect(contract.violations.length).toBeGreaterThan(3);
-    if (label === "public StickHub") expect(contract.violations.length).toBe(45);
-    if (label === "public interf_u") expect(contract.violations.length).toBe(111);
+    expect(contract.advice!.length).toBeGreaterThan(3);
+    if (label === "public StickHub") expect(contract.advice!.length+contract.violations.length).toBe(45);
+    if (label === "public interf_u") expect(contract.advice!.length+contract.violations.length).toBe(111);
     const dir = ".fabdesk/board/edits/compact";
     const verdict = edit.editContractMessage(contract, dir + "/.lastmile", {
       candidate: dir,
@@ -101,7 +101,7 @@ for (const [label, before] of [
     const capabilities = editPresentation({...full,opens:full.opens.map((o:any)=>({...o,endpoints:o.endpoints.map((e:any)=>({...e,layers:["F.Cu"]}))}))},"/project","record.json",undefined,{routers:[{id:"krt",installsOnFirstUse:true},{id:"freerouting",installsOnFirstUse:true},{id:"tracemaker",installsOnFirstUse:true},"fab_router"],scopeNets:nets,repairWidths:ledger.scope.repair_widths});
     const capabilityWire=JSON.stringify({content:[{type:"text",text:capabilities.proofText}],structuredContent:{...capabilities.json,_contract:createRegistry().contract()}});
     console.log(`${label} all-router wire (same-layer draw, authorized clear): ${capabilityWire.length} chars`);
-    expect(capabilities.proofText).toContain(`${capabilities.json.findings[0]!.kind} ${capabilities.json.findings[0]!.subject}:`);
+    expect(capabilities.proofText).toContain("Advice:");
     expect(capabilities.proofText).toContain("Draw (choose layer/width)");
     expect(capabilityWire.length).toBeLessThan(label === "synthetic" ? 6000 : 10000);
 

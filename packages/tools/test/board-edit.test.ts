@@ -237,9 +237,9 @@ test('project file tools can draw a copper copy for full proof and adoption',asy
  expect(good.text).toContain('Adopted');expect(adopted).toHaveLength(1);
  await write(before.replace(live,drawn.replaceAll('(width 0.2)','(width 0.1)')));
  const bad=await run({plan:{...plan,id:'hand-narrow'},mode:'full',adopt:true});
- expect(adopted).toHaveLength(1);
- expect(bad.text).toContain('allow_narrower');expect(bad.text).toContain('board_route');expect(bad.text).toContain('draw');
- expect(await readFile(join(project.dir,'board.kicad_pcb'),'utf8')).toContain(drawn);
+ expect(adopted).toHaveLength(2);
+ expect(bad.text).toContain('Advice:');
+ expect(await readFile(join(project.dir,'board.kicad_pcb'),'utf8')).toContain('(width 0.1)');
 });
 
 test("proof accepts narrow draw in the same candidate and returns undo UUIDs",async()=>{
@@ -248,12 +248,12 @@ test("proof accepts narrow draw in the same candidate and returns undo UUIDs",as
  const applied=await run({plan,mode:"apply"});
  const candidate=join(project.dir,(applied.json.candidate as any).dir);
  const result=await run({plan,mode:"proof",candidate,draw:{tracks:[{net:"SIG",layer:"F.Cu",points:[[19.5,10],[10,10]],width:0.1}]}});
- expect(((await fullResult(result,project)).proof as any).contract.violations.some((v:any)=>v.kind==="width")).toBe(true);
+ expect(((await fullResult(result,project)).proof as any).contract.advice?.some((v:any)=>v.kind==="width")).toBe(true);
  const saved=await readFile(join(candidate,"board.kicad_pcb"),"utf8");
  expect(((await fullResult(result,project)).drawn as any[])).toHaveLength(1);
  expect(saved).toContain(((await fullResult(result,project)).drawn as any[])[0].uuid);
  const accepted=await run({plan:{...plan,allow_narrower:{nets:["SIG"],reason:"reviewed short signal"}},mode:"proof",candidate});
- expect(((await fullResult(accepted,project)).proof as any).contract.violations.some((v:any)=>v.kind==="width")).toBe(false);
+ expect(((await fullResult(accepted,project)).proof as any).contract.advice?.some((v:any)=>v.kind==="width")).toBe(false);
  expect(await readFile(join(candidate,"board.kicad_pcb"),"utf8")).toBe(saved);
  expect(JSON.parse(await readFile(join(candidate,"edit.json"),"utf8")).allowance_history[0].reason).toBe("reviewed short signal");
  await expect(run({plan:{...plan,remove:["C3"]},mode:"proof",candidate,draw:{deleteIds:[((await fullResult(result,project)).drawn as any[])[0].uuid]}})).rejects.toThrow("re-apply");
@@ -284,10 +284,10 @@ test("also_change in proof preserves the newly authorized net's original width c
  const {project,run}=await setup(); const plan={id:"extra-net",copper:{remove_items:["sg-19.5-10-10-10-SIG"]}};
  const applied=await run({plan,mode:"apply"}),candidate=join(project.dir,(applied.json.candidate as any).dir);
  const result=await run({plan:{id:plan.id,also_change:{nets:["SIG2"],reason:"new escape"}},mode:"proof",candidate,draw:{deleteIds:["sg-20.5-10-19.5-14-SIG2"],tracks:[{net:"SIG2",layer:"F.Cu",points:[[20.5,10],[19.5,14]],width:0.1}]}});
- expect(((await fullResult(result,project)).proof as any).contract.violations.some((v:any)=>v.kind==="width"&&v.subject==="SIG2")).toBe(true);
+ expect(((await fullResult(result,project)).proof as any).contract.advice?.some((v:any)=>v.kind==="width"&&v.subject==="SIG2")).toBe(true);
 });
 
-test("a narrow repair reaches proof with a runnable allow_narrower choice",async()=>{
+test("a narrow repair saves with advice and no required allowance",async()=>{
  const {project,run,adopted,services}=await setup(async dir=>{
   const file=join(dir,"board.kicad_pcb");
   const text=await readFile(file,"utf8");
@@ -304,9 +304,9 @@ test("a narrow repair reaches proof with a runnable allow_narrower choice",async
   return report;
  };
  const result=await run({plan:{id:"narrow-repair",move:[{ref:"C3",to:[50,30,90]}]},adopt:true});
- expect(result.json["stage"]).toBe("proof");expect(result.text).toContain("allow_narrower");
- expect(result.text).toContain('"id":"narrow-repair"');expect(result.text).not.toContain("CANDIDATE_FOLDER");
- expect(((await fullResult(result,project)).proof as {figures:{open:number}}).figures.open).toBe(0);expect(adopted).toHaveLength(0);
+ expect(result.json["stage"]).toBe("proof");expect(result.text).toContain("Advice:");
+ expect(result.json.planId).toBe("narrow-repair");expect(result.text).not.toContain("CANDIDATE_FOLDER");
+ expect(((await fullResult(result,project)).proof as {figures:{open:number}}).figures.open).toBe(0);expect(adopted).toHaveLength(1);
 });
 
 test("all edit modes return summaries and save complete evidence", async () => {
@@ -361,4 +361,30 @@ test("adoption saves unfinished when only request-net opens fail the proof",asyn
  const result=await run({plan:{id:'progress-only-opens',move:[{ref:'C3',to:[50,30,0]}]},adopt:true});
  expect(result.text).toContain('saved, unfinished: 1 to go');
  expect(adopted).toHaveLength(1);
+});
+
+test("full adoption proposes cleaned router output and retains the stub experiment",async()=>{
+ const stub='(segment (start 80 80) (end 90 80) (width .2) (layer "F.Cu") (net "VIN") (uuid "cleanup-stub"))';
+ const {project,run,adopted,services}=await setup(async dir=>{
+  const file=join(dir,"board.kicad_pcb");
+  await writeFile(file,(await readFile(file,"utf8")).replace(/\)\s*$/,ROUTED_MARKER+"\n"+stub+"\n)"));
+ });
+ const native=services.kicad.runDrc;
+ services.kicad.runDrc=async(cli,o)=>{
+  const report=await native(cli,o),text=await readFile(o.board,"utf8");
+  const raw=JSON.parse(await readFile(o.outFile,"utf8"));
+  if(text.includes('"cleanup-stub"')) raw.violations=[{type:"track_dangling",severity:"warning",items:[{uuid:"cleanup-stub",description:"Track [VIN]"}]}];
+  await writeFile(o.outFile,JSON.stringify(raw));
+  return report;
+ };
+ const result=await run({plan:{id:"clean-full",move:[{ref:"C3",to:[50,30,90]}]},adopt:true});
+ expect(adopted).toHaveLength(1);
+ expect(await readFile(join(project.dir,"board.kicad_pcb"),"utf8")).not.toContain('"cleanup-stub"');
+ const full=await fullResult(result,project);
+ expect((full.proof as any).pass).toBe(true);
+ const dir=join(project.dir,(result.json.candidate as any).dir);
+ const {readdir}=await import("node:fs/promises");
+ const retained=await readdir(join(dir,".lastmile"),{recursive:true});
+ const boards=retained.filter(p=>p.endsWith("board.kicad_pcb"));
+ expect((await Promise.all(boards.map(p=>readFile(join(dir,".lastmile",p),"utf8")))).some(t=>t.includes('"cleanup-stub"'))).toBe(true);
 });

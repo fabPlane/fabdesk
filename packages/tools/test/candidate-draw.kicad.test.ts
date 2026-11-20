@@ -48,8 +48,8 @@ async function publicDraw(realConnect = false) {
  await writeFile(join(candidate,"board.kicad_pcb"),cut);
  const narrow=await run({plan,candidate:relative(project.dir,candidate),draw:{tracks:[{...draw.tracks[0],width:0.1}]}});
  console.log("PUBLIC NARROW",narrow.text);
- expect(narrow.text).toContain("allow_narrower");
- expect(narrow.json.pass).toBe(false);
+ expect(narrow.text).toContain("Advice:");
+ expect((await evidence(narrow)).proof.contract.violations.some((v:any)=>v.kind==="width")).toBe(false); // native rules can still refuse the narrow trace
  const drawnBytes=await readFile(join(candidate,"board.kicad_pcb"),"utf8");
  const accepted=await run({plan:{id:plan.id,allow_narrower:{nets:["McNetty"],reason:"short repair tradeoff"}},candidate:relative(project.dir,candidate)});
  expect((await evidence(accepted)).proof.contract.violations.some((v:any)=>v.kind==="width")).toBe(false);

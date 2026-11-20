@@ -50,14 +50,15 @@ test("edit width finding participates in try, status, and step acceptance", asyn
         },
       },
     });
-    expect(line).toContain("keep 1");
+    expect(line).toContain("keep 0");
     const status = bench.statusLines().join("\n");
-    expect(status).toContain('"allow_narrower":{"nets":["SUPPLY"]');
+    expect(status).toContain("Advice:");
     expect(status).toContain("0.5 → 0.2 mm");
     expect(status.match(/Next steps/g)).toHaveLength(1);
     expect(status).toContain("keep.json");
     const r = await bench.try(["a7"], { budget: 10 });
-    expect(r.accepted).toBe("a7");
+    expect(r.accepted).toBeNull(); // width history alone does not force a step
+    await bench.acceptDir(r.candidates[0]!.dir!);
     expect(r.lines.join("\n")).toContain("keep 0");
     const fixed = await scorer.score(bench.dir, "board.kicad_pcb", { parity: false });
     await writeFile(join(bench.dir, "board.kicad_pcb"), board(0.2));
@@ -113,7 +114,7 @@ test("edit allowances invalidate cached scores on reopen", async () => {
     };
     const ws = join(d, "ws");
     const { bench } = await Bench.create(ws, src, "board.kicad_pcb", deps);
-    expect(bench.figures.keep?.violations).toHaveLength(1);
+    expect(bench.figures.keep?.advice).toHaveLength(1);
     await writeFile(
       (await editLedgerFile(bench.dir))!,
       JSON.stringify({
@@ -203,8 +204,8 @@ test("inferred preserved pairs are reported and targeted by tighten without an A
     const scored = await createScorer(req, drc).score(src, "board.kicad_pcb", { parity: false });
     expect(scored.figures.a8).toBe(0);
     expect(measureEditPair(now,pairs[0]!).skew).toBeGreaterThan(measureEditPair(before,pairs[0]!).skew);
-    expect(scored.figures.keep?.violations.find(v=>v.kind==="pair")?.next?.tune).toBe("tighten:^X_P$");
-    expect(scored.figures.keep?.violations.some((v) => v.kind === "pair")).toBe(true);
+    expect(scored.figures.keep?.advice?.find(v=>v.kind==="pair")?.next?.tune).toBe("tighten:^X_P$");
+    expect(scored.figures.keep?.advice?.some((v) => v.kind === "pair")).toBe(true);
     expect(scored.a8.toReroute).toContainEqual(["X_P", "X_N"]);
     const result = await runTighten({
       step: { type: "pairfix", args: ["--pairs", "^X_P$"] },
@@ -467,8 +468,10 @@ test("scoring removes only native dangling copper that proof cleanup would remov
         },
       };
     }).score(d, "board.kicad_pcb", { parity: false });
-    expect(scored.figures.keep?.violations).toEqual([]);
-    expect(await readFile(join(d, "board.kicad_pcb"), "utf8")).not.toContain('"stray"');
+    expect(scored.figures.keep?.violations.some(v=>v.kind==="leftover")).toBe(true);
+    expect(await readFile(join(d,"board.kicad_pcb"),"utf8")).toContain('"stray"');
+    expect(scored.cleanupCandidate).toBeDefined();
+    expect(await readFile(join(scored.cleanupCandidate!,"board.kicad_pcb"),"utf8")).not.toContain('"stray"');
   } finally {
     await rm(d, { recursive: true, force: true });
   }

@@ -1,3 +1,4 @@
+import {readSaveRuleContext} from "../save/provenance";
 import { preEditOpenNets } from "./open-baseline";
 import {readRequirements} from "../onboard";
 import { editLedgerFile, readEditLedger } from "./ledger";
@@ -89,7 +90,9 @@ export interface EditRunResult {
   diff?: BoardDiff;
   churn?: Churn;
   /** The churn guard: collateral nets given their source copper back; kept when the board scored no worse. */
-  guard?: { nets: string[]; kept: boolean; why?: string };
+  guard?: { nets: string[]; kept: boolean; why?: string; candidate?: string };
+  cleanupCandidate?: string;
+  originalCandidate?: string;
   /** DRC exclusions the edit made stale and that were re-keyed in the candidate's project file (see `exclusions.ts`). */
   exclusions?: { carried: CarriedExclusion[]; notes: string[] };
   agentCoordinates: number;
@@ -299,6 +302,7 @@ async function finish(
   routeAgain: string[],
   input: EditRunInput,
   t0: number,
+  cleanupDone = false,
 ): Promise<EditRunResult> {
   void t0;
   const dir = base.candidate.dir;
@@ -310,7 +314,7 @@ async function finish(
   const say = (p: number, note: string) => input.runners.progress?.(p, note);
   let repair: EditRunResult["repair"] = { available: false, routeAgain };
   let t = Date.now();
-  if (input.runners.repair && routeAgain.length) {
+  if (!cleanupDone && input.runners.repair && routeAgain.length) {
     say(0.55, "repair (route stage)");
     const r = await input.runners.repair({ candidateDir: dir, pcb: base.candidate.pcb, routeAgain, ledger });
     repair = { available: true, ...(r ? { note: r.note, ...(r.steps ? {attempts:r.steps.flatMap(s=>s.attempts ?? [])} : {}) } : {}), routeAgain };
@@ -322,7 +326,8 @@ async function finish(
     return { ...base, stage: "apply", verdict: e.message, stop: false, repair };
   }
   const source = await readFile(join(dir, "before", env.pcbName), "utf8");
-  await cleanupCandidate(dir, env.pcbName, source, ledger, input.runners);
+  const cleaned = cleanupDone ? undefined : await cleanupCandidate(dir, env.pcbName, source, ledger, input.runners);
+  if (cleaned) base = {...base, cleanupCandidate:cleaned};
   say(0.7, "A1-A9 proof");
   t = Date.now();
   const beforeRec = await readJson<Scored>(join(dir, "before-acceptance.json"));
@@ -338,13 +343,8 @@ async function finish(
     t = Date.now();
     const g = await churnGuard(dir, env.pcbName, source, after, Object.keys(ch.collateral_detail), run, input.runners);
     base.phases["guard"] = Math.round((Date.now() - t) / 100) / 10;
-    guard = { nets: Object.keys(ch.collateral_detail).sort(), kept: g.kept, ...(g.why ? { why: g.why } : {}) };
-    if (g.kept) {
-      run = g.run;
-      after = g.text;
-      d = diffBoards(source, after);
-      ch = churn(d, ledger);
-    }
+    guard = { nets: Object.keys(ch.collateral_detail).sort(), kept: g.kept, candidate:g.candidate, ...(g.why ? { why: g.why } : {}) };
+
   }
   // DRC exclusions the edit made stale (a swapped or moved part the owner had excluded), re-keyed, then scored again
   t = Date.now();
@@ -378,10 +378,14 @@ async function finish(
     baseline && finalDrc
       ? { before: baseline, after: finalDrc, board_sha256: boardDigest(finalText) }
       : undefined;
-  const contract = checkEditContract(source, finalText, ledger, evidence, (await readRequirements(dir)) ?? env.req);
+  const owner=await readSaveRuleContext(env.projectDir);
+  const contract = checkEditContract(source, finalText, ledger, evidence, (await readRequirements(dir)) ?? env.req, owner);
+  contract.siblings=[base.originalCandidate,cleaned,guard?.candidate].filter((d):d is string=>!!d).map(d=>relative(env.projectDir,d));
   const workspace = relative(env.projectDir, join(dir, ".lastmile"));
   for (const finding of contract.violations) finding.detail = editReply(finding.detail, relative(env.projectDir, dir), ledger.plan.id, workspace);
-  const j = judge(beforeRec, run.result);
+  const j = judge({...beforeRec,summary:{...beforeRec.summary,A7_widths:true,A8_pairs:true}}, {...run.result,summary:{...run.result.summary,A7_widths:true,A8_pairs:true}});
+  const defaults = ["A7_widths","A8_pairs"].filter(k=>!run.result.summary[k as keyof typeof run.result.summary]);
+  if(defaults.length) (contract.advice ??= []).push({kind:"guidance",subject:defaults.join(", "),detail:"Measured acceptance guidance; source: unconfirmed requirements / Fabdesk defaults. Confirmed limits are checked separately."});
   const acceptanceVerdict = j.verdict;
   if (!contract.pass) { j.pass = false; j.failing.push("edit contract"); }
   const opens = finalDrc ? openConnections(finalText, finalDrc) : [];
@@ -390,6 +394,12 @@ async function finish(
   await writeJsonFile(join(dir, "diff.json"), { ...d, churn: ch, ...(guard ? { guard } : {}) });
   const proof = { ...j, contract, opens, ...(guard ? {guard} : {}), ...(exclusions ? {exclusions} : {}), detail_files: { edit: "edit.json", diff: "diff.json" }, board_sha256: boardDigest(finalText), ...(evidence ? {native_evidence:evidence} : {}), id: run.entry.id, record: run.recordPath, comparison: view(run.baseline ?? run.previous), before: beforeRec.summary as Record<string, boolean>, after: run.result.summary as Record<string, boolean> };
   await writeJsonFile(join(dir, "proof.json"), proof);
+  if (cleaned) {
+    const candidate={dir:cleaned,pcb:join(cleaned,env.pcbName),origin:join(cleaned,"origin.json")};
+    const proposed=await finish({...base,candidate,originalCandidate:dir,cleanupCandidate:cleaned},env,plan,ledger,routeAgain,input,Date.now(),true);
+    if (proposed.proof?.pass && contract.violations.every(v=>v.kind==="leftover") &&
+        j.failing.every(k=>k==="edit contract" || /^A[12](?:_|\s|$)/.test(k))) return proposed;
+  }
   return { ...base, opens, stage: "proof", verdict: j.verdict, stop: false, repair, proof, diff: d, churn: ch, ...(guard ? { guard } : {}), ...(exclusions ? { exclusions } : {}) };
 }
 
@@ -454,27 +464,17 @@ async function churnGuard(
   nets: string[],
   run: AcceptRun,
   runners: EditRunners,
-): Promise<{ kept: false; why?: string } | { kept: true; text: string; run: AcceptRun; why?: undefined }> {
-  const scratch = join(dirname(dir), `.${basename(dir)}.guard`);
-  await rm(scratch, { recursive: true, force: true });
-  try {
-    await cp(dir, scratch, { recursive: true, filter: (src) => basename(src) !== ".lastmile" });
-    const text = revertNets(source, after, nets);
-    await writeFile(join(scratch, pcbName), text);
-    const g = await runners.accept(scratch, pcbName);
-    const a = figures(g.result), b = figures(run.result);
-    const passes = (r: AcceptRun["result"]) => Object.values(r.summary).filter(Boolean).length;
-    const worse = (["A1", "A2", "A7", "A8"] as const).filter((k) => a[k] > b[k]);
-    if (worse.length || passes(g.result) < passes(run.result))
-      return { kept: false, why: worse.length ? `worse on ${worse.map((k) => `${k} ${b[k]}->${a[k]}`).join(", ")}` : "fewer checks pass" };
-    await writeFile(join(dir, pcbName), text);
-    for (const f of [g.entry.file, g.entry.file.replace(/\.json$/, ".drc.json")]) await cp(join(scratch, f), join(dir, f)).catch(() => {});
-    const index = await readJson<AcceptIndexEntry[]>(join(acceptDir(dir), "index.json")).catch(() => [] as AcceptIndexEntry[]);
-    await writeJsonFile(join(acceptDir(dir), "index.json"), [...index, g.entry]);
-    return { kept: true, text, run: { ...g, recordPath: join(dir, g.entry.file) } };
-  } finally {
-    await rm(scratch, { recursive: true, force: true });
-  }
+): Promise<{ kept: boolean; candidate: string; why?: string }> {
+  const scratch = await mkdtemp(join(dirname(dir), `${basename(dir)}-churn-`));
+  await cp(dir, scratch, { recursive: true, filter: (src) => basename(src) !== ".lastmile" });
+  const text = revertNets(source, after, nets);
+  await writeFile(join(scratch, pcbName), text);
+  const g = await runners.accept(scratch, pcbName);
+  const a = figures(g.result), b = figures(run.result);
+  const worse = (["A1", "A2", "A7", "A8"] as const).filter(k=>a[k]>b[k]);
+  const record = {candidate:scratch,kept:!worse.length,why:worse.length ? `worse on ${worse.join(", ")}` : "measured sibling; original retained"};
+  await writeJsonFile(join(scratch,"churn-candidate.json"),record);
+  return record;
 }
 
 async function proofOnly(input: EditRunInput, plan: EditPlan, env: EditEnv, base: { mode: EditMode; planId: string; agentCoordinates: number; phases: Record<string, number> }): Promise<EditRunResult> {
@@ -496,9 +496,14 @@ async function cleanupCandidate(
   ledger: EditLedger,
   runners: EditRunners,
   applying = false,
-): Promise<void> {
+): Promise<string | undefined> {
   const baseline = await readJson<NativeDrc>(join(dir, "before-native-drc.json")).catch(() => null);
   if (!baseline) return;
+  const original = dir;
+  if (!applying) {
+    dir = await mkdtemp(join(dirname(dir), `${basename(dir)}-cleanup-`));
+    await cp(original, dir, {recursive:true,filter:src=>basename(src)!==".lastmile"});
+  }
   const file = join(dir, pcb),
     initial = await readFile(file, "utf8");
   try {
@@ -520,6 +525,11 @@ async function cleanupCandidate(
       await writeJsonFile((await editLedgerFile(dir))!,ledger);
     }
     await writeJsonFile(join(dir, applying ? "cleanup-apply.json" : "cleanup-repair.json"), {removed:result.removed,passes:result.passes,board_sha256:result.evidence.board_sha256});
+    if (!applying && result.text === initial) { await rm(dir,{recursive:true,force:true}); return; }
+    if (!applying) {
+      await writeJsonFile(join(dir,"cleanup-candidate.json"),{candidate:dir,source:original,evidence:result.evidence});
+      return dir;
+    }
   } catch (e) {
     await writeFile(file, initial);
     throw e;

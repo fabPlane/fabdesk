@@ -48,7 +48,7 @@ A1-A9 are the board's own acceptance checks: connectivity, DRC, schematic/PCB pa
 
 ### Rules
 
-- Keep other nets unchanged; route by hand or with any router, then prove with \`board_edit\` using \`stack.copper_source\` or the edit's own plan in proof mode; the edit check gates adoption (calls and details: \`${BOARD_WORKFLOW_RESOURCE_URI}\`).
+- Other copper may change when that helps finish; report the changes. Keep other nets unchanged only when the owner requests that scope; route by hand or with any router, then prove with \`board_edit\` using \`stack.copper_source\` or the edit's own plan in proof mode; the edit check gates adoption (calls and details: \`${BOARD_WORKFLOW_RESOURCE_URI}\`).
 - Use adopt to install the proven result and carry its requirements; do not overwrite the project files with candidate files.
 - Starting an independent reviewer on the expert pack costs an agent run: ask first.
 - Ask the owner only for what intent does not decide, recommended option first.

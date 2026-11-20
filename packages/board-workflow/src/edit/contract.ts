@@ -1,3 +1,5 @@
+import {measureOwnerRules} from "../save/measure-owner";
+import type {OwnerRule} from "../save/evaluate";
 import {enforceEditPolicy} from "./allowances";
 import {connectedPathPreservation} from "./connection-preservation";
 import { manufacturingChanges } from "./manufacturing";
@@ -75,6 +77,8 @@ export interface EditContractResult {
   setup_changes?: { reason: string; before: string; after: string };
   width_items?: Record<string, string[]>;
   violations: EditViolation[];
+  advice?: EditViolation[];
+  siblings?: string[];
   pair_changes?: {
     reason: string;
     pairs: Array<{ pair: [string, string]; before: PairNumbers; after: PairNumbers; assessment: string }>;
@@ -160,7 +164,10 @@ function checkParsedEditContract(
   ledger: EditLedger,
   evidence?: NativeEvidence,
   requirements?: Requirements,
+  owner?: {rules:OwnerRule[];sources:Record<string,unknown>},
 ): EditContractResult {
+  const advice: EditViolation[] = [];
+  const advise = (kind:string, subject:string, detail:string, presentation: Pick<EditViolation,"summary"|"next"> = {}) => advice.push({kind,subject,detail,...presentation});
   const violations: EditViolation[] = [],
     add = (kind: string, subject: string, detail: string, presentation: Pick<EditViolation, "summary" | "next"> = {}) =>
       violations.push({ kind, subject, ...presentation, detail:
@@ -194,7 +201,7 @@ function checkParsedEditContract(
   const changes = copperChanges(before, now);
   const partial = new Set([...openNets].filter(n=>scope.has(n)));
   for(const pair of ledger.scope?.pairs??[]) if(openNets.has(pair.p)||openNets.has(pair.n)) {if(scope.has(pair.p))partial.add(pair.p);if(scope.has(pair.n))partial.add(pair.n);}
-  if(partial.size && Object.keys(changes).some(n=>partial.has(n))) violations.push(...connectedPathPreservation(before,now,partial,plan,ledger.scope?.pairs??[]));
+  if(partial.size && Object.keys(changes).some(n=>partial.has(n))) { for (const v of connectedPathPreservation(before,now,partial,plan,ledger.scope?.pairs??[])) (["width","pair"].includes(v.kind) ? advice : violations).push(v); }
   if (plan.stack?.copper_source) {
     if (!ap.stack?.source_nets)
       add("ledger", plan.id, "No recorded imported copper delta; re-apply this edit.");
@@ -208,7 +215,7 @@ function checkParsedEditContract(
           );
   }
   for (const [net, c] of Object.entries(changes))
-    if (!scope.has(net)) add("frozen_copper", net, `${c.removed} removed, ${c.added} added`);
+    if (!scope.has(net)) advise("frozen_copper", net, `other nets changed: ${c.removed} removed, ${c.added} added (source: inferred edit scope)`);
   const effects = planEffects(ledger);
   for (const ref of ambiguousEffectReferences(before, ledger))
     add("ledger", ref, "Ambiguous reference: this plan cannot select a unique footprint.");
@@ -383,7 +390,7 @@ function checkParsedEditContract(
     const history = recordRepairWidths(before, before, [...scope]);
     for (const net of Object.keys(history))
       if (changes[net]?.added)
-        add("width", net, "No recorded apply width; re-apply this edit before repairing copper.");
+        advise("width", net, "No recorded apply width; re-apply this edit before repairing copper.");
   }
   const narrower = !scope.size ? [] : widthViolations(
     before,
@@ -394,7 +401,7 @@ function checkParsedEditContract(
   );
   for (const w of narrower)
     if (!plan.allow_narrower?.nets.includes(w.net))
-      add(
+      advise(
         "width",
         w.net,
         `${w.old} → ${w.new} mm; repair copper is narrower than the recorded width. ${editRoutingFixes([w.net])} Accept narrowing: ${allowanceProofCall(plan, "allow_narrower", {nets:[w.net],reason:"accept the measured narrower repair"})}.`,
@@ -435,12 +442,12 @@ function checkParsedEditContract(
     if (openNets.has(pair.p) || openNets.has(pair.n)) {
       for(const net of [pair.p,pair.n].filter(n=>!openNets.has(n))) {
         const member={...pair,p:net,n:""};
-        if(pairRegressions(measureEditPair(before,member),measureEditPair(now,member)).length && !plan.allow_pair_change?.pairs.some(ns=>ns.includes(pair.p)&&ns.includes(pair.n))) add("pair",`${pair.p} / ${pair.n}`,`Connected member ${net} regressed while its partner had an open. Fix: restore that member or use board_edit mode proof with allow_pair_change {pairs:[[${JSON.stringify(pair.p)},${JSON.stringify(pair.n)}]],reason:"measured member tradeoff"}.`);
+        if(pairRegressions(measureEditPair(before,member),measureEditPair(now,member)).length && !plan.allow_pair_change?.pairs.some(ns=>ns.includes(pair.p)&&ns.includes(pair.n))) advise("pair",`${pair.p} / ${pair.n}`,`Connected member ${net} regressed while its partner had an open. Fix: restore that member or use board_edit mode proof with allow_pair_change {pairs:[[${JSON.stringify(pair.p)},${JSON.stringify(pair.n)}]],reason:"measured member tradeoff"}.`);
       }
       continue;
     }
     if (!evidence && !ap.before?.A1_connectivity) {
-      if(changes[pair.p] || changes[pair.n]) add("pair_baseline",`${pair.p} / ${pair.n}`,"Native pre-edit connectivity evidence is missing. Run board_edit mode proof on this candidate with native DRC available (Settings → KiCad CLI), or re-apply the plan to measure the immutable baseline before repair.");
+      if(changes[pair.p] || changes[pair.n]) advise("pair_baseline",`${pair.p} / ${pair.n}`,"Native pre-edit connectivity evidence is missing. Run board_edit mode proof on this candidate with native DRC available (Settings → KiCad CLI), or re-apply the plan to measure the immutable baseline before repair.");
       continue;
     }
     const old = measureEditPair(before, pair),
@@ -450,7 +457,7 @@ function checkParsedEditContract(
     const allowed = plan.allow_pair_change?.pairs.some(
       ([p, n]) => (p === pair.p && n === pair.n) || (p === pair.n && n === pair.p),
     );
-    const assessment = pairAssessment(pair, old, next);
+    const assessment = pairAssessment(pair, old, next).replaceAll("owner requirements","unconfirmed requirements");
     const rx = `^${pair.p.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}$`;
     if (allowed) pairChanges.push({ pair: [pair.p, pair.n], before: old, after: next, assessment });
     else {
@@ -459,7 +466,7 @@ function checkParsedEditContract(
       const accept = `Accept: ${allowanceProofCall(plan, "allow_pair_change", { pairs: [[pair.p, pair.n]], reason: "accept measured pair tradeoff" })}`;
       const choice = noTune ? `${accept}. No tune: ${noTune}`
         : `Tune: board_route ${JSON.stringify({ action: "try", workspace: "EDIT_WORKSPACE", actions: [`tighten:${rx}`] })}; or ${accept}`;
-      add("pair", `${pair.p} / ${pair.n}`, `${assessment}. ${choice}.`, { summary: assessment + (noTune ? `; no tune: ${noTune}` : ""), next: { pair: [pair.p, pair.n], ...(!noTune ? { tune: `tighten:${rx}` } : {}) } });
+      advise("pair", `${pair.p} / ${pair.n}`, `${assessment}. ${choice}.`, { summary: assessment + (noTune ? `; no tune: ${noTune}` : ""), next: { pair: [pair.p, pair.n], ...(!noTune ? { tune: `tighten:${rx}` } : {}) } });
     }
   }
   if (requirements && openNets.size) {
@@ -471,10 +478,17 @@ function checkParsedEditContract(
     for (const c of Object.values(requirements.acceptance.net_classes.classes))
       for (const [p,n] of c.pairs ?? []) if (openNets.has(p) || openNets.has(n)) {requirementNets.add(p);requirementNets.add(n);}
     for (const net of requirementNets) if (scope.has(net) && (widths[net] || pairs[net]))
-      add("requirements", net, `Newly routed net fails A7 widths or A8 pair requirements. ${editRoutingFixes([net])}`);
+      advise("requirements", net, `Newly routed net fails A7 widths or A8 pair requirements. ${editRoutingFixes([net])}`);
     for (const [pair, metrics] of Object.entries(coupling))
       if (pair.split(" / ").some(n => openNets.has(n) && scope.has(n)) && metrics.owner_skew_limit && metrics.length_difference_mm > metrics.skew_limit_mm)
-        add("requirements", pair, `Newly routed pair skew ${metrics.length_difference_mm} mm exceeds A8 limit ${metrics.skew_limit_mm} mm. ${editRoutingFixes(pair.split(" / "))}`);
+        advise("requirements", pair, `Newly routed pair skew ${metrics.length_difference_mm} mm exceeds A8 limit ${metrics.skew_limit_mm} mm. ${editRoutingFixes(pair.split(" / "))}`);
+  }
+  if(owner) {
+    const measurements=measureOwnerRules(before,now,owner.rules,owner.sources);
+    for(const rule of owner.rules.filter(r=>r.provenance==="owner-confirmed" && r.kind!=="recorded-decision")) {
+      const m=measurements[rule.id];
+      if(!m || m.pass!==true) add("owner_rule",rule.source,`${rule.id}: ${m ? JSON.stringify(m.after) : "measurement unavailable"}; confirmed owner limit ${JSON.stringify(rule.value)} (source: ${rule.source})`);
+    }
   }
   const named = plan.also_change;
   return {
@@ -485,6 +499,7 @@ function checkParsedEditContract(
     requirement_nets:[...openNets].filter(n=>scope.has(n)),
     width_items: Object.fromEntries(narrower.filter(w => !plan.allow_narrower?.nets.includes(w.net)).map(w => [w.net,w.items])),
     violations,
+    advice,
     ...(protectedPairs.length ? {pair_metric_basis:"Edit skew sums planar segments + arcs, including stubs, excluding via barrels; A8 sums straight segments only (shown separately when different), and its pass excludes skew. Series parts / four-pad legs still use net copper sums, not a component-spanning path. Via balance counts imbalance only."} : {}),
     partner_changes: Object.keys(changes).filter(
       (n) => scope.has(n) && !(ledger.scope?.changed_nets ?? []).includes(n),
@@ -556,9 +571,10 @@ export function checkEditContract(
   ledger: EditLedger,
   evidence?: NativeEvidence,
   requirements?: Requirements,
+  owner?: {rules:OwnerRule[];sources:Record<string,unknown>},
 ): EditContractResult {
   try {
-    return checkParsedEditContract(before, now, ledger, evidence,requirements);
+    return checkParsedEditContract(before, now, ledger, evidence,requirements,owner);
   } catch (e) {
     return {
       pass: false,

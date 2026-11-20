@@ -2,7 +2,7 @@
 import { readFile, stat } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { createHash } from "node:crypto";
-import { edit, evaluateSave, resolveSaveRules, saveCheckLine, type SaveBundle, type SavePolicy, type SaveEvaluation, type SaveRuntime } from "@fabdesk/board-workflow";
+import { edit, measureOwnerRules, evaluateSave, resolveSaveRules, saveCheckLine, type SaveBundle, type SavePolicy, type SaveEvaluation, type SaveRuntime } from "@fabdesk/board-workflow";
 import type { ToolContext } from "./registry";
 import { jailPath, writeJson } from "./fs";
 import { cachedNative, nativeSaveKey, SAVE_DRC_PROFILE } from "./save-native-cache";
@@ -53,7 +53,8 @@ export async function prepareSaveCheck(ctx:ToolContext,candidate:string,board:st
   const prior = await readFile(join(project.dir,".fabdesk/board/save-check",`${digest(baseline.files[board] ?? "")}.json`),"utf8").then(JSON.parse,()=>null) as SaveEvaluation|null;
   const ledger = await edit.readEditLedger(root);
   if (ledger) bundle.files[".fabdesk/save-input/edit-ledger.json"]=JSON.stringify(ledger);
-  const policy:SavePolicy = {requestedNets:ledger?edit.scopeNets(ledger):[],sourceFresh,rules:resolveSaveRules(sources,confirmations),
+  const rules=resolveSaveRules(sources,confirmations);
+  const policy:SavePolicy = {requestedNets:ledger?edit.scopeNets(ledger):[],sourceFresh,rules,measurements:measureOwnerRules(baseline.files[board] ?? "",bundle.files[board] ?? "",rules,sources),
     ...(prior?.unfinishedCount && prior.inputs.candidate[board]===digest(baseline.files[board] ?? "")?{previousToFinish:prior.toFinish}:{}),taskComplete:null};
   const cli = await ctx.services.kicad.resolveCli().catch(()=>null);
   const adopter = ctx.services.boardAdopt;

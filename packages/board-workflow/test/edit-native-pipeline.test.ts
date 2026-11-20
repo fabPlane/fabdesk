@@ -41,8 +41,12 @@ test("pipeline cleans native leftovers after apply and again after repair", asyn
       },
     });
     expect(result.stage).toBe("proof");
+    expect(result.proof?.pass).toBe(true);
     expect(await readFile(result.candidate!.pcb, "utf8")).not.toContain("native-new");
-    expect(result.proof?.contract.violations.filter((v) => v.kind === "leftover")).toEqual([]);
+    expect(await readFile(join(result.originalCandidate!,"board.kicad_pcb"),"utf8")).toContain("native-new");
+    expect(result.cleanupCandidate).toBeDefined();
+    expect(await readFile(join(result.cleanupCandidate!,"board.kicad_pcb"),"utf8")).not.toContain("native-new");
+    expect(result.proof?.contract.violations.filter(v=>v.kind==="leftover")).toEqual([]);
     // Apply-only also runs native cleanup. Re-netting changes scope; use a scorer that reports an existing scoped item dangling only after the move.
     const original = await readFile(join(dir, "board.kicad_pcb"), "utf8");
     const tagged = original.replace(/\)\s*$/, fresh + ")");

@@ -25,3 +25,18 @@ export function resolveSaveRules(sources: Record<string,unknown>, confirmations:
   }
   return rules;
 }
+
+/** Read confirmed authority from the saved project, never from a candidate's editable ledger. */
+export async function readSaveRuleContext(project:string) {
+  const {readFile,readdir}=await import("node:fs/promises");
+  const {join}=await import("node:path");
+  const sources:Record<string,unknown>={};
+  const directory=".fabdesk/board/requirements";
+  for(const file of await readdir(join(project,directory)).catch(()=>[]))
+    if(file.endsWith(".json")) sources[`${directory}/${file}`]=JSON.parse(await readFile(join(project,directory,file),"utf8"));
+  const intent=".fabdesk/board/review/intent.json";
+  const text=await readFile(join(project,intent),"utf8").catch((e:NodeJS.ErrnoException)=>{if(e.code!=="ENOENT")throw e;return null;});
+  if(text!==null) sources[intent]=JSON.parse(text);
+  const confirmations=await readFile(join(project,".fabdesk/board/save-rule-provenance.json"),"utf8").then(JSON.parse,(e:NodeJS.ErrnoException)=>{if(e.code!=="ENOENT")throw e;return {};});
+  return {sources,rules:resolveSaveRules(sources,confirmations)};
+}

@@ -1,3 +1,4 @@
+import {readSaveRuleContext} from "../save/provenance";
 import type {Requirements} from "../requirements";
 /** Edit preservation uses the proof's judge, including native dangling evidence when recorded. */
 import { readFile } from "node:fs/promises";
@@ -23,6 +24,8 @@ export async function scoreKeep(
       throw e;
     },
   );
+  const origin=await readFile(join(context.dir,"origin.json"),"utf8").then(JSON.parse,()=>null);
+  const owner=origin?.project ? await readSaveRuleContext(origin.project) : undefined;
   return checkEditContract(
     context.before,
     text,
@@ -35,6 +38,7 @@ export async function scoreKeep(
         }
       : undefined,
     requirements,
+    owner,
   );
 }
 
@@ -49,7 +53,7 @@ export async function readKeep(dir: string): Promise<EditContractResult | undefi
 }
 export const keepNets = (keep: EditContractResult | undefined, kinds: string[]) =>
   new Set(
-    (keep?.violations ?? [])
+    [...(keep?.violations ?? []),...(keep?.advice ?? [])]
       .filter((v) => kinds.includes(v.kind))
       .flatMap((v) => v.subject.split(" / ")),
   );

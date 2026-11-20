@@ -54,6 +54,7 @@ export function editContractReply(
     })) ?? []),
   ];
   for (const v of groupFindings(accepted)) lines.push(`${v.kind} ${v.subject}: ${v.measurement}`);
+  if (result.advice?.length) lines.push("Advice: " + result.advice.slice(0,3).map(v=>`${v.subject}: ${v.summary ?? v.detail.split(/\. (?:Fix:|Accept:|Tune:)/)[0]} (source: ${v.kind === "pair" ? "pre-edit pair history / Fabdesk guidance" : "recorded copper / inferred edit scope"})`).join("; ") + (result.advice.length>3 ? `; +${result.advice.length-3} in evidence` : ""));
   const opens = context.opens ?? [];
   const routers = context.routers?.map(r => typeof r === "string" ? r : r.id);
   const routerLabel = (id: string) => context.routers?.some(r => typeof r !== "string" && r.id === id && r.installsOnFirstUse)
@@ -75,6 +76,7 @@ export function editContractReply(
   };
   const candidate = context.candidate ?? "CANDIDATE_FOLDER";
   const plan = { id: context.planId ?? "ORIGINAL_PLAN_ID" };
+  for(const sibling of result.siblings ?? []) steps.add(`Measured sibling (add adopt:true to save): ${call("board_edit",{mode:"proof",candidate:sibling,plan})}`);
   const proof = (fields: object) =>
     call("board_edit", { mode: "proof", candidate, plan: { ...plan, ...fields } });
   const repair =

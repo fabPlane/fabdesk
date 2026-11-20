@@ -4,11 +4,12 @@
  */
 import { cachedScore } from "./score-cache";
 import { findEditContext } from "../edit/context";
-import { dirname } from "node:path";
+import { basename, dirname } from "node:path";
+import {tmpdir} from "node:os";
 import { nativeCleanup, type NativeDrc } from "../edit/native-cleanup";
 import { keepNets, scoreKeep } from "./keep";
 import { createHash } from "node:crypto";
-import { mkdir, readFile, writeFile } from "node:fs/promises";
+import { cp, mkdtemp, rm, mkdir, readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { checkAcceptance, type DrcInput } from "../accept";
 import { parseBoard } from "../board";
@@ -58,21 +59,23 @@ export function opensOf(unconnected: DrcRun["unconnected"]): OpenItem[] {
 export function createScorer(req: Requirements, drc: DrcFn): Scorer {
   const nets = boardNets(req);
   // Refresh saved scores once so existing edit workspaces gain compact-reply metadata.
-  const model = JSON.stringify(["keep-v4", req]);
+  const model = JSON.stringify(["keep-v5-advice", req]);
   return {
     cacheKey: createHash("sha256").update(model).digest("hex"),
     async score(dir, pcb, o) {
-      return cachedScore(dir, pcb, model, o.parity, async () => {
+      const origin=await readFile(join(dir,"origin.json"),"utf8").then(JSON.parse,()=>null);
+      const owner=origin?.project ? await (await import("../save/provenance")).readSaveRuleContext(origin.project) : null;
+      return cachedScore(dir, pcb, model+JSON.stringify(owner), o.parity, async () => {
         await mkdir(join(dir, ".lastmile"), { recursive: true });
         const board = join(dir, pcb);
         // the toolkit's bench scored after apply_netclasses (score_dir, validate): DRC reads the project's classes and rules
-        await applyProjectRules(dir, pcb, req);
-        let run = await drc({
-          board,
-          parity: o.parity,
-          outFile: join(dir, ".lastmile", "drc.json"),
-          ...(o.signal ? { signal: o.signal } : {}),
-        });
+        const scratch=await mkdtemp(join(tmpdir(),"bench-measure-"));
+        await cp(dir,scratch,{recursive:true,filter:src=>![".lastmile",".git"].includes(basename(src))});
+        let run:DrcRun;
+        try {
+        await applyProjectRules(scratch, pcb, req);
+        run = await drc({board:join(scratch,pcb),parity:o.parity,outFile:join(dir,".lastmile","drc.json"),...(o.signal ? {signal:o.signal} : {})});
+        } finally {await rm(scratch,{recursive:true,force:true});}
         let text = await readFile(board, "utf8");
         const context = await findEditContext(board, dirname(dir));
         const baseline = context
@@ -81,49 +84,25 @@ export function createScorer(req: Requirements, drc: DrcFn): Scorer {
               () => null,
             )
           : null;
+        let cleanupCandidate:string|undefined;
         if (context && baseline) {
-          const initial = text;
-          const native = (r: DrcRun): NativeDrc =>
-            r.nativeEvidence ?? {
-              violations: r.violations.map((v) => ({ ...v, type: v.rule })),
-              unconnected_items: r.unconnected,
-            };
-          let lastText = text,
-            lastRun = run;
-          try {
-            const cleaned = await nativeCleanup(
-              context.before,
-              text,
-              new Set(context.ledger.scope?.nets ?? []),
-              baseline,
-              async (candidate) => {
-                if (candidate !== lastText) {
-                  await writeFile(board, candidate);
-                  lastRun = await drc({
-                    board,
-                    parity: o.parity,
-                    outFile: join(dir, ".lastmile", "cleanup.drc.json"),
-                    ...(o.signal ? { signal: o.signal } : {}),
-                  });
-                  lastText = candidate;
-                }
-                return native(lastRun);
-              },
-            );
-            text = cleaned.text;
-            await writeFile(board, text);
-            run =
-              text === lastText
-                ? lastRun
-                : await drc({
-                    board,
-                    parity: o.parity,
-                    outFile: join(dir, ".lastmile", "drc.json"),
-                    ...(o.signal ? { signal: o.signal } : {}),
-                  });
-          } catch (e) {
-            await writeFile(board, initial);
-            throw e;
+          const native=(r:DrcRun):NativeDrc=>r.nativeEvidence ?? {violations:r.violations.map(v=>({...v,type:v.rule})),unconnected_items:r.unconnected};
+          let measured=run;
+          const cleaned=await nativeCleanup(context.before,text,new Set(context.ledger.scope?.nets ?? []),baseline,async candidate=>{
+            if(candidate===text && !cleanupCandidate) return native(run);
+            if(!cleanupCandidate) {
+              cleanupCandidate=await mkdtemp(join(dirname(dir),`${basename(dir)}-cleanup-`));
+              await cp(dir,cleanupCandidate,{recursive:true,filter:src=>basename(src)!==".lastmile"});
+            }
+            const target=join(cleanupCandidate,pcb);
+            await writeFile(target,candidate);
+            measured=await drc({board:target,parity:o.parity,outFile:join(cleanupCandidate,"cleanup.drc.json"),...(o.signal ? {signal:o.signal} : {})});
+            return native(measured);
+          });
+          if(cleanupCandidate) {
+            await writeFile(join(cleanupCandidate,pcb),cleaned.text);
+            await writeFile(join(cleanupCandidate,"cleanup.json"),JSON.stringify({source:dir,removed:cleaned.removed,evidence:cleaned.evidence}));
+            await writeFile(join(cleanupCandidate,"acceptance.json"),JSON.stringify(checkAcceptance(parseBoard(cleaned.text),req,{violations:measured.violations,unconnected:measured.unconnected.length,parity:measured.parity})));
           }
         }
         const keep = await scoreKeep(dir, pcb, text, run, req);
@@ -147,6 +126,7 @@ export function createScorer(req: Requirements, drc: DrcFn): Scorer {
         await writeFile(join(dir, ".lastmile", "drc-run.json"), JSON.stringify(run) + "\n");
         const a8 = acc.results.A8_pairs;
         const sc: Scored = {
+          ...(cleanupCandidate ? {cleanupCandidate, cleanupScore:await this.score(cleanupCandidate,pcb,o)} : {}),
           figures: {
             ...figuresOf(acc, opens, nets),
             ...(keep && context
@@ -166,7 +146,7 @@ export function createScorer(req: Requirements, drc: DrcFn): Scorer {
         const preserved = keepNets(keep, ["pair", "pair_baseline"]);
         if (preserved.size) {
           sc.a8.failing = [...new Set([...sc.a8.failing, ...preserved])];
-          for (const v of keep?.violations ?? [])
+          for (const v of [...(keep?.violations ?? []),...(keep?.advice ?? [])])
             if (["pair", "pair_baseline"].includes(v.kind)) {
               const ns = v.subject.split(" / ");
               if (

@@ -76,9 +76,9 @@ test("pair contract uses complete source even if intermediate lost all copper", 
   const scope = recordEditScope(before, "(kicad_pcb)", ledger);
   const after = before.replace(track("X_N", 0.4), track("X_N", 0.4, 22));
   const result = checkEditContract(before, after, { ...ledger, scope });
-  expect(result.violations.some((v) => v.kind === "pair" && v.detail.includes("skew"))).toBe(true);
+  expect(result.advice?.some((v) => v.kind === "pair" && v.detail.includes("skew"))).toBe(true);
   expect(
-    result.violations.some((v) => v.kind === "pair" && v.detail.includes("allow_pair_change")),
+    result.advice?.some((v) => v.kind === "pair" && v.detail.includes("allow_pair_change")),
   ).toBe(true);
   const allowed = checkEditContract(before, after, {
     ...ledger,
@@ -127,7 +127,7 @@ for (const [name, modify] of [
     const before = complete(),
       scope = recordEditScope(before, before, ledger),
       result = checkEditContract(before, modify(before), { ...ledger, scope });
-    expect(result.violations.some((v) => v.kind === "pair" && v.detail.includes(name))).toBe(true);
+    expect(result.advice?.some((v) => v.kind === "pair" && v.detail.includes(name))).toBe(true);
   });
 test("an exception for another exact pair does not authorize this pair", () => {
   const before = complete(),

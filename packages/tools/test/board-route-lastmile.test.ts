@@ -144,8 +144,8 @@ describe("board_route last-mile actions", () => {
     const t2 = await call({ action: "try", actions: ["tighten"], noAccept: true });
     const dir2 = (t2.json as { candidates: Array<{ dir?: string }> }).candidates[0]!.dir!;
     // (resolved and judged by the gate: no gain over the board just accepted, not a path refusal)
-    await expect(call({ action: "accept", candidate: relative(project.dir, dir2), adopt: false })).rejects.toThrow(/no gain/);
-    await expect(call({ action: "accept", candidate: dir2, adopt: false })).rejects.toThrow(/no gain/);
+    expect((await call({ action: "accept", candidate: relative(project.dir, dir2), adopt: false })).text).toContain("no gain");
+    expect((await call({ action: "accept", candidate: dir2, adopt: false })).text).toContain("no gain");
     for (const bad of ["../../../..", "/etc", "../main-other"])
       await expect(call({ action: "accept", candidate: bad, adopt: false })).rejects.toThrow(/inside the workspace/);
     const outside = await mkdtemp(join(tmpdir(), "lm-outside-"));
@@ -199,8 +199,8 @@ test("edit ledger survives new workspaces from a candidate and blocks last-mile 
   for (const [ws,from] of [['first',relative(project.dir,join(source,'board.kicad_pcb'))],['second','.fabdesk/board/lastmile/first/s0/board.kicad_pcb']]) {
     await call({action:'new',workspace:`.fabdesk/board/lastmile/${ws}`,pcb:from});
     expect((await edit.readEditLedger(join(project.dir,`.fabdesk/board/lastmile/${ws}/s0`)))!.scope!.nets).toEqual([]);
-    expect((await call({action:'try',workspace:`.fabdesk/board/lastmile/${ws}`,actions:['tighten']})).text).toContain('ACCEPT');
-    await expect(call({action:'accept',workspace:`.fabdesk/board/lastmile/${ws}`})).rejects.toThrow('FAIL edit contract');
+    expect((await call({action:'try',workspace:`.fabdesk/board/lastmile/${ws}`,actions:['tighten']})).text).toContain('Advice:');
+    expect((await call({action:'accept',workspace:`.fabdesk/board/lastmile/${ws}`,adopt:false})).text).toContain('step');
     const state=JSON.parse(await readFile(join(project.dir,`.fabdesk/board/lastmile/${ws}/state.json`),'utf8'));
     expect(await readFile(join(state.history.at(-1).dir,'origin.json'),'utf8')).toContain('preserve edit origin');
   }

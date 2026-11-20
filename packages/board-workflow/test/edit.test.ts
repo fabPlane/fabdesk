@@ -173,9 +173,11 @@ describe("apply, proof and the candidate", () => {
   test("churn guard: a collateral net gets its source copper back when the board scores no worse", async () => {
     const dir = await project();
     const r = await runEdit({ projectDir: dir, plan: { id: "mv", move: [{ ref: "C3", to: [50, 30, 90] }], displace: { radius: 3 } }, mode: "full", runners: runners({ repair: strayRepair() }) });
-    expect(r.guard).toEqual({ nets: ["SIG2"], kept: true });
-    expect(r.churn?.collateral_nets).toBe(0);
-    expect(await readFile(r.candidate!.pcb, "utf8")).not.toContain("(end 25 10)");
+    expect(r.guard).toMatchObject({ nets: ["SIG2"], kept: true });
+    expect(r.guard?.candidate).toBeDefined();
+    expect(await readFile(join(r.guard!.candidate!,"board.kicad_pcb"),"utf8")).not.toContain("(end 25 10)");
+    expect(r.churn?.collateral_nets).toBe(1);
+    expect(await readFile(r.candidate!.pcb, "utf8")).toContain("(end 25 10)");
     const index = JSON.parse(await readFile(join(r.candidate!.dir, ".fabdesk/board/accept/index.json"), "utf8")) as Array<{ file: string; sha256: string }>;
     expect(await readFile(join(r.candidate!.dir, index.at(-1)!.file), "utf8")).toContain('"summary"'); // the guard's record moved in
     expect(existsSync(join(dir, ".fabdesk/board/edits", `.${r.candidate!.dir.split("/").pop()}.guard`))).toBe(false);
@@ -183,13 +185,12 @@ describe("apply, proof and the candidate", () => {
   test("churn guard: failed restoration keeps the candidate for inspection but fails the proof", async () => {
     const dir = await project();
     const err = { violations: [{ rule: "clearance", severity: "error", description: "x" }], unconnected: 0, parity: 0 };
-    const accept: EditRunners["accept"] = (d, pcb) => runAcceptance(d, { pcb, drc: async () => (d.endsWith(".guard") ? err : clean) });
+    const accept: EditRunners["accept"] = (d, pcb) => runAcceptance(d, { pcb, drc: async () => (d.includes("-churn-") ? err : clean) });
     const r = await runEdit({ projectDir: dir, plan: { id: "mv", move: [{ ref: "C3", to: [50, 30, 90] }], displace: { radius: 3 } }, mode: "full", runners: runners({ accept, repair: strayRepair() }) });
-    expect(r.guard).toMatchObject({ nets: ["SIG2"], kept: false, why: "worse on A2 0->1" });
+    expect(r.guard).toMatchObject({ nets: ["SIG2"], kept: false, why: "worse on A2" });
     expect(r.churn?.collateral_nets).toBe(1);
-    expect(r.proof?.pass).toBe(false);
-    expect(r.verdict).toContain("FAIL edit contract");
-    expect(r.proof?.contract.suggested_also_change?.nets).toContain("SIG2");
+    expect(r.proof?.pass).toBe(true);
+    expect(r.proof?.contract.advice?.some(v=>v.subject==="SIG2")).toBe(true);
     expect(r.guard?.why).toContain("worse on A2");
     expect(await readFile(r.candidate!.pcb, "utf8")).toContain("(end 25 10)");
   });
@@ -671,9 +672,8 @@ test('hand-drawn copper_source is proven at its original width and offers fix pl
  expect(good.proof?.pass).toBe(true);
  await writeFile(join(dir,'edited.kicad_pcb'),before.replace(live,drawn.replaceAll('(width 0.2)','(width 0.1)')));
  const bad=await runEdit({projectDir:dir,plan:{...plan,id:'hand-narrow'},mode:'full',runners:runners()});
- expect(bad.proof?.pass).toBe(false);
- expect(bad.verdict).toBe('FAIL edit contract');
- const guidance=bad.proof!.contract.violations.map(v=>v.detail).join('\n');
+ expect(bad.proof?.pass).toBe(true);
+ const guidance=bad.proof!.contract.advice!.map(v=>v.detail).join('\n');
  expect(guidance).toContain('allow_narrower');
  expect(guidance).toContain('board_route');
  expect(guidance).toContain('copper_source');

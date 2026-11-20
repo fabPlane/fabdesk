@@ -43,12 +43,12 @@ test("width exception names only the accepted net and reports measured cost", as
     scope: { version: 1, nets: ["N"], repair_widths: { N: { width: 0.5, minimum: 0.2 } } },
     applied: { swaps: [], adds: [], net_changes: [] },
   };
-  expect(checkEditContract(before, now, ledger).violations.some((v) => v.kind === "width")).toBe(
+  expect(checkEditContract(before, now, ledger).advice?.some((v) => v.kind === "width")).toBe(
     true,
   );
   ledger.plan.allow_narrower.nets = ["N"];
   const result = checkEditContract(before, now, ledger);
-  expect(result.violations.some((v) => v.kind === "width")).toBe(false);
+  expect(result.advice?.some((v) => v.kind === "width")).toBe(false);
   expect(result.narrowing?.nets).toEqual([{ net: "N", old: 0.5, new: 0.2 }]);
 });
 test("stronger native class and custom minimum win", async () => {
@@ -102,7 +102,7 @@ test("older edit scopes cannot silently accept new copper without width history"
     applied: { swaps: [], adds: [], net_changes: [] },
   };
   expect(
-    checkEditContract(board(track(0.5)), board(track(0.2)), ledger).violations.some(
+    checkEditContract(board(track(0.5)), board(track(0.2)), ledger).advice?.some(
       (v) => v.kind === "width",
     ),
   ).toBe(true);
@@ -139,7 +139,7 @@ test("the final contract itself rejects unapproved narrowing",async()=>{
  const {checkEditContract}=await import("../src/edit/contract");
  const result=checkEditContract(board(track(0.5)),board(track(0.2)),{plan:{id: "width" },applied:{swaps:[],adds:[],net_changes:[]} as never,impact:{} as never,scope:{version:1,nets:["N"],repair_widths:{N:{width: 0.5,minimum: 0.2}}},
   });
- expect(result.violations.filter((v) =>v.kind=== "width")).toHaveLength(1);
+ expect(result.advice?.filter((v) =>v.kind=== "width")).toHaveLength(1);
 });
 test("the explicit router neck setting accepts a 1.6 mm entry at 2 mm, and refuses it at .9 mm",()=>{
  const now=board(pad+track(0.2,0,1.6));
