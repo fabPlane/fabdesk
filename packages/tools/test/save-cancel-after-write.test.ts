@@ -1,4 +1,4 @@
-// Cancellation during persisted verification rolls back before publication.
+// Stopping after the board is written keeps the completed save; the report says the saved-board DRC did not run.
 import { expect, test } from "bun:test";
 import { mkdtemp, readFile, writeFile, readdir } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -32,7 +32,8 @@ test("cancel after the board is written", async () => {
   const points = await readdir(join(project.dir, ".fabdesk/board-history")).catch(() => []);
   const pts = await Promise.all(points.map(async (p:string)=>JSON.parse(await readFile(join(project.dir,".fabdesk/board-history",p),"utf8")).title)).catch(()=>[]);
   console.log(JSON.stringify({ pts, outcome, boardReplaced: board.includes("gr_text"), historyPoints: points.length, drc }));
-  expect(outcome).toStartWith("threw: adopt failed:");
-  expect(pts).not.toContain("Adopted: cancel probe");
-  expect(board.includes("gr_text")).toBe(false);
+  // The save is complete once the board is written and read back; stopping during the report keeps it (history can undo it).
+  expect(outcome).toStartWith("returned: Saved board.kicad_pcb");
+  expect(pts).toContain("Saved: cancel probe");
+  expect(board.includes("gr_text")).toBe(true);
 });

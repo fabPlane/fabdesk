@@ -1,5 +1,5 @@
 import {measureOwnerRules} from "../save/measure-owner";
-import type {OwnerRule} from "../save/evaluate";
+import type {OwnerRule} from "../save/provenance";
 import {enforceEditPolicy} from "./allowances";
 import {connectedPathPreservation} from "./connection-preservation";
 import { manufacturingChanges } from "./manufacturing";

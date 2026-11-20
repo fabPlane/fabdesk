@@ -249,7 +249,7 @@ test("router options preserve proof findings, fixes, accepted rows and labels", 
       ]}}
   };
   const out = editPresentation(r,"/p","record.json",undefined,{scopeNets:["A"],routers:["krt","freerouting","tracemaker","fab_router"]});
-  for (const line of ["frozen_copper FROZ: 1 removed, 1 added", "width A: 0.4 → 0.2 mm", "Restore frozen copper or add the named nets to plan.also_change with a reason.", "Accept measured changes (keeps the current drawing):", "accepted_width B:", "Adopt after passing:"])
+  for (const line of ["frozen_copper FROZ: 1 removed, 1 added", "width A: 0.4 → 0.2 mm", "Restore frozen copper or add the named nets to plan.also_change with a reason.", "Accept measured changes (keeps the current drawing):", "accepted_width B:", "Save: board_edit"])
     expect(out.proofText).toContain(line);
   expect(JSON.stringify({content:[{type:"text",text:out.proofText}],structuredContent:{...out.json,_contract:createRegistry().contract()}}).length).toBeLessThan(6000);
   r.opens=[]; r.proof.figures.open=0;

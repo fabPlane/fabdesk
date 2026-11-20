@@ -118,8 +118,12 @@ and basis); \`inner_neck_allowance_mm: 0\` on a power class makes every inner se
   The owner's DRC exclusions follow the edit: when a part the owner had excluded moves with its partner, or an identical part takes its
   place (a swap), the proof re-keys that exclusion in the candidate's project file, scores again and prints one \`DRC exclusion carried\` line
   each (rule, parts, old -> new); anything else that the edit makes newly fail is a real violation, and \`not carried\` says why. Adopt writes
-  the candidate's exclusions into the project (that key only). Use adopt to install the proven result and carry its requirements; do not overwrite the project's files with candidate files. Adopt carries the
-  requirements (anchors, circuit) and works when the board was saved by a newer KiCad than the app's (it writes the file and says so).
+  the candidate's exclusions into the project (that key only). Saving (\`adopt: true\`) writes the candidate as it is, with a checkpoint and a
+  history point, and replies with KiCad's DRC of the saved board (every error and unconnected item, in KiCad's words); it does not judge the
+  board, so decide from that report and the request. It stops only when project files changed since the candidate was made (newer work, e.g.
+  an edit in KiCad); \`replace_newer: true\` saves anyway and history keeps the replaced version. To undo a save, compare and restore the
+  checkpoint its reply names. Do not overwrite the project's files with candidate files. Saving carries the candidate's sheets and
+  libraries and works when the board was saved by a newer KiCad than the app's (it writes the file and says so).
 - **Review.** One design hash covers board, schematics, project files and requirements; any change makes the review stale. Settle each finding with
   evidence: a must-fix is fixed, or accepted by the owner (or by you with evidence when intent allows); a false-positive needs a third source
   (neither the design nor the check); a question closes when the owner settles it, or when you accept it citing a third source (or intent

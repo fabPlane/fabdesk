@@ -1,5 +1,5 @@
 /** Measurements for explicitly confirmed copper limits. Unsupported rules remain unknown. */
-import type { OwnerRule, RuleMeasurement } from "./evaluate";
+import type { OwnerRule, RuleMeasurement } from "./provenance";
 import type { Requirements } from "../requirements";
 import { kid, kids, parseSexpr } from "../sexpr";
 import { netResolver } from "../edit/copper-items";

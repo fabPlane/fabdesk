@@ -52,7 +52,7 @@ describe.skipIf(!cli)("board_silk (kicad-cli)", () => {
     const a = await call({ action: "place", pictures: false, adopt: true, reason: "labels" });
     expect(seen).toHaveLength(1);
     expect(seen[0]!.target).toBe(join(project.dir, "board.kicad_pcb"));
-    expect(a.text).toContain("residual none");
+    expect(a.text).toContain("Undo: project_checkpoint");
   });
 
   test("adopt targets the board that was placed: a named pcb, or a sole board not called board.kicad_pcb", async () => {
@@ -66,7 +66,7 @@ describe.skipIf(!cli)("board_silk (kicad-cli)", () => {
     await rm(join(project.dir, "panel.kicad_pcb"));
     await writeFile(join(project.dir, "foo.kicad_pcb"), FIXTURE_BOARD);
     const r = await call({ action: "place", pictures: false, adopt: true });
-    expect(r.text).toContain("residual none");
+    expect(r.text).toContain("Undo: project_checkpoint");
     expect(seen.map((s) => s.target)).toEqual([join(project.dir, "panel.kicad_pcb"), join(project.dir, "foo.kicad_pcb")]);
   });
 

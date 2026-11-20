@@ -166,8 +166,6 @@ export function editContractReply(
     }
     steps.add(call("board_route",{action:"view",workspace}));
     steps.add(proof({}));
-    if (opens.length)
-      steps.add("Save checks decide whether these opens are allowed progress; a saved unfinished version keeps its to-finish list.");
   }
   if (tune.length) steps.add(call("board_route", { action: "try", workspace, actions: tune }));
   const allowances = {
@@ -207,9 +205,7 @@ export function editContractReply(
     );
   }
   if (context.candidate && !context.adopted)
-    steps.add(
-      `Adopt after passing: ${call("board_edit", { mode: "proof", candidate, plan, adopt: true })}`,
-    );
+    steps.add(`Save: ${call("board_edit", { mode: "proof", candidate, plan, adopt: true })}`);
   if (steps.size && showCalls) lines.push("Next steps", ...steps);
   if (context.record) lines.push(`Full detail: ${context.record}`);
   return {

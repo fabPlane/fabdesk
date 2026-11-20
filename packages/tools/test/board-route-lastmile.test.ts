@@ -125,7 +125,7 @@ describe("board_route last-mile actions", () => {
     expect(seen.map((s) => s.target)).toEqual([join(project.dir, "foo.kicad_pcb")]);
     expect(r.text).toContain("foo.kicad_pcb");
     // where the adopted board stands against the workspace's start, so no hand DRC/diff is needed
-    expect(r.text).toMatch(/Saved board now: open \d+ drc \d+.*Candidate score before adoption: open \d+/);
+    expect(r.text).toMatch(/Saved board now: open \d+ drc \d+.*Candidate score before saving: open \d+/);
     expect(r.text).toContain("parts moved: none");
     expect((r.json as any).canonicalDrc.status).toBe("measured");
   });
@@ -225,9 +225,9 @@ test("an in-scope edit workspace can be accepted without a board_edit proof", as
   await call({action:'new',workspace:'.fabdesk/board/lastmile/scoped',pcb:relative(project.dir,join(source,'board.kicad_pcb'))});
   expect((await call({action:'try',workspace:'.fabdesk/board/lastmile/scoped',actions:['tighten']})).text).toContain('ACCEPT');
   nativeBoards.length=0;
-  expect((await call({action:'accept',workspace:'.fabdesk/board/lastmile/scoped'})).text).toContain('Adopted');
+  expect((await call({action:'accept',workspace:'.fabdesk/board/lastmile/scoped'})).text).toContain('Saved board.kicad_pcb');
   expect(seen).toHaveLength(1);
-  expect(nativeBoards.some(p=>p.includes("fabplane-save-"))).toBe(true);
+  expect(nativeBoards).toContain(join(project.dir,'board.kicad_pcb')); // KiCad DRC of the saved board
   expect(await readFile(join(project.dir,'board.kicad_pcb'),'utf8')).not.toBe(BOARD);
 });
 
@@ -273,7 +273,6 @@ test("validate permits a valid start board",async()=>{
  const {project,call,seen}=await setup();
  await call({action:"new"});
  const validated=await call({action:"validate"});
- expect((validated.json as any).adoption.pass).toBe(true);
- expect((validated.json as any).adoption.findings).toEqual([]);
+ expect((validated.json as any).adoption).toBeUndefined();
  expect(seen).toHaveLength(0);
 });

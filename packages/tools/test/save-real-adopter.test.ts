@@ -13,7 +13,7 @@ const cli=process.env.SAVE_NATIVE_CLI;
 const seeds=process.env.SAVE_NATIVE_SEEDS ?? '/home/shane/fabdesk-evals/runs/diagnostics/check-alignment-2026-11-20/piece-2/frozen';
 for(const seed of ['555-move-led','555-second-led','ffc-rotate','io-swap-usba','stickhub']) for(const text of [false,true]) {
  (cli?test:test.skip)(`real adoptBoard saves ${seed}, comment text ${text}`,async()=>{
-  const {adoptBoard,normalizeBoardProject}=await import('../../../apps/core/src/workflow-adopt');
+  const {adoptBoard}=await import('../../../apps/core/src/workflow-adopt');
   const {runDrc}=await import('../../kicad/src');
   const project=await tempProject('save-real-adopter');
   const candidateDir=await mkdtemp(join(tmpdir(),'save-real-candidate-'));
@@ -28,10 +28,12 @@ for(const seed of ['555-move-led','555-second-led','ffc-rotate','io-swap-usba','
    const services=mockServices([project]);
    services.kicad.resolveCli=async()=>({path:resolve(cli!),version:'native-save-integration'});
    services.kicad.runDrc=runDrc;
-   services.boardAdopt={adopt:adoptBoard,normalizeProject:normalizeBoardProject};
+   services.boardAdopt={adopt:adoptBoard};
    const ctx=await contextFactory(services,project)({def:createRegistry().get('board_job')!,projectRef:undefined,signal:new AbortController().signal,progress:()=>{}} as never);
    const saved=await adoptCandidate(ctx,{candidate,board:pcb,reason:'real adopter integration'});
-   expect(saved.data.saveStatus.verdict).toMatch(/^saveable/);
+   expect(saved.text).toStartWith(`Saved ${pcb}`);
+   expect(saved.data.canonicalDrc.status).toBe('measured');
+   expect(saved.text).toContain('KiCad DRC of the saved board:');
    if(text) expect(await readFile(join(project.dir,pcb),'utf8')).toContain('save check');
   } finally {await rm(candidateDir,{recursive:true,force:true});}
  },180_000);

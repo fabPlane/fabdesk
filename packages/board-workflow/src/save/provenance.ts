@@ -1,4 +1,5 @@
-import type { OwnerRule } from "./evaluate";
+export interface OwnerRule { kind?: "recorded-decision"; id: string; source: string; provenance: "owner-confirmed" | "inferred" | "product-default" | "unresolved"; value: unknown }
+export interface RuleMeasurement { before: unknown; after: unknown; pass: boolean | null; reason?: string }
 /** Field presence and onboarding's confirmed:false never establish owner authority.
  * Confirmation must name the exact field and value, in an explicit provenance record.
  */

@@ -108,7 +108,7 @@ test("P1 save failure after adoption: does the reply survive?", async () => {
   const sch = await readFile(join(project.dir, "board.kicad_sch"), "utf8");
   expect(adopted).toHaveLength(1);
   expect(sch).not.toContain('"C3"');
-  expect(r.text).toContain("Adopted");
+  expect(r.text).toContain("Saved board.kicad_pcb");
 });
 
 test("P1b impact with replies unwritable", async () => {

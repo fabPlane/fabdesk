@@ -12,8 +12,7 @@
 import { copyFile, mkdir, readFile, writeFile } from "node:fs/promises";
 import { basename, dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { edit, lastmile as L, layout, locateProject, parseBoard, profile, readRequirements, type Requirements } from "@fabdesk/board-workflow";
-import { reportSaveCheck, saveCheckLine } from "../save-check";
-import { adoptionPreflight, adoptCandidate, designFileHashes, type CanonicalAdoptionDrc } from "../board-adopt";
+import { adoptCandidate, designFileHashes, type CanonicalAdoptionDrc } from "../board-adopt";
 import { jailPath, PROJECT_FILES } from "../fs";
 import { runTraceMaker } from "../routers";
 import { ToolError, type ToolContext, type ToolOutput } from "../registry";
@@ -141,19 +140,7 @@ async function runPreparedLastmile(a: LastmileArgs, ctx: ToolContext, wsPath: st
         return ok([line,`workspace ${bench.ws}`,...(endpoints ? endpointPreview(endpoints) : [])].join("\n"), { ws: bench.ws, figures: bench.figures, });
       }
       const bench = await L.Bench.open(ws, mk());
-      let validatedSaveCheck: Awaited<ReturnType<typeof reportSaveCheck>> | undefined;
       const respond = async (text: string, data?: Record<string, unknown>) => {
-        if (a.action === "try" || a.action === "validate") {
-          const dirs = a.action === "try" && Array.isArray(data?.candidates) ? data.candidates.flatMap((c:{dir?:string})=>c.dir?[c.dir]:[]) : [bench.dir];
-          const checks = [];
-          for (const dir of dirs) {
-            const evaluation = validatedSaveCheck ?? await reportSaveCheck(ctx,join(dir,bench.state.pcb),bench.state.pcb,bench.state.meta?.["originFiles"] as Record<string,string>|undefined);
-            await writeFile(join(dir,"save-check.json"),JSON.stringify(evaluation,null,2)+"\n").catch(()=>{});
-            checks.push({candidate:dir,evaluation});
-          }
-          text += "\n" + checks.slice(0,8).map(c=>`${saveCheckLine(c.evaluation)} ${relative(project.dir,c.candidate)}`).join("\n");
-          data = {...data,saveCheckCount:checks.length,saveChecks:checks.slice(0,8).map(c=>({candidate:c.candidate,verdict:c.evaluation.verdict,unfinishedCount:c.evaluation.unfinishedCount,byCount:c.evaluation.rules.some(r=>r.id==="open-connections" && r.reason?.startsWith("by count:")),inputHash:c.evaluation.inputHash}))};
-        }
         const result = ok(text, data);
         if (!await hasEditLedger(ws, project.dir)) return result;
         const dirs = [bench.dir, ...((data?.candidates && Array.isArray(data.candidates)) ? data.candidates.flatMap((c: {dir?:string}) => c.dir ? [c.dir] : []) : [])];
@@ -267,10 +254,7 @@ async function runPreparedLastmile(a: LastmileArgs, ctx: ToolContext, wsPath: st
           const v = join(bench.ws, "validate");
           await layout.engineReady(host, "tracemaker");
           const audit = await L.tmPairAudit(host, await L.routerBoard(join(v, bench.state.pcb), join(v, "tm"), bench.state.pcb.replace(/\.kicad_pcb$/, "")), v, L.declaredPairNets(req.acceptance));
-          const saveCheck = await reportSaveCheck(ctx,bench.candidateBoard(),bench.state.pcb,bench.state.meta?.["originFiles"] as Record<string,string>|undefined);
-          validatedSaveCheck = saveCheck;
-          const adoption = await adoptionPreflight(ctx,{candidate:bench.candidateBoard(),board:bench.state.pcb,reason:"last-mile validation"},saveCheck);
-          const full = { ...rec, adoption, ...(audit ? { return_path_warnings: audit.returnPathWarnings, tm_pairs: join(v, "tm-pairs.json") } : { tracemaker: "not installed: no pair or return-path audit" }) };
+          const full = { ...rec, ...(audit ? { return_path_warnings: audit.returnPathWarnings, tm_pairs: join(v, "tm-pairs.json") } : { tracemaker: "not installed: no pair or return-path audit" }) };
           await writeFile(join(v, "validate.json"), JSON.stringify(full, null, 1) + "\n");
           return respond(JSON.stringify(full, null, 1), full);
         }
@@ -288,7 +272,7 @@ async function runPreparedLastmile(a: LastmileArgs, ctx: ToolContext, wsPath: st
           // Preserve an edit's source/requirements hashes and extra files through later workspaces.
           if (!editLedger) await writeFile(join(saveDir, "origin.json"), JSON.stringify({ project: project.dir, files: origin }, null, 1) + "\n");
           // onto the board the bench started from (`new` records its file name in the project folder as state.pcb), never a default
-          const r = await adoptCandidate(ctx, { candidate: a.candidate ? join(saveDir,bench.state.pcb) : bench.candidateBoard(), board: bench.state.pcb, reason: a.reason ?? `last mile: ${bench.state.history.slice(1, bench.pointer + 1).map((h) => h.action).join(", ")}`.slice(0, 190) });
+          const r = await adoptCandidate(ctx, { candidate: a.candidate ? join(saveDir,bench.state.pcb) : bench.candidateBoard(), board: bench.state.pcb, reason: a.reason ?? `last mile: ${bench.state.history.slice(1, bench.pointer + 1).map((h) => h.action).join(", ")}`.slice(0, 190), replaceNewer: !!a.replaceNewer, replaceNewerArg: "replaceNewer" });
           const standing = await adoptedStanding(bench, r.data.canonicalDrc, a.candidate ? join(saveDir,bench.state.pcb) : undefined).catch(() => null);
           return respond([r.text, ...(standing?.lines ?? [])].join("\n"), { ...(r.data as object), adopted:true, ...(standing ? { standing: standing.json } : {}) });
         }
@@ -367,6 +351,8 @@ export interface LastmileArgs {
   layers?: string[] | undefined;
   candidate?: string | undefined;
   adopt: boolean;
+  /** Accept with adopt: save even though project files changed since the workspace started. */
+  replaceNewer?: boolean | undefined;
   reason?: string | undefined;
   router: string;
   span?: number | undefined;
@@ -425,7 +411,7 @@ async function adoptedStanding(bench: L.Bench, canonical: CanonicalAdoptionDrc, 
   const list = (xs: string[]) => (xs.length ? `${xs.length} (${xs.slice(0, 8).join(", ")}${xs.length > 8 ? ", ..." : ""})` : "none");
   return {
     lines: [
-      `Saved board now: ${canonical.counts ? `open ${canonical.counts.unconnected} drc ${canonical.counts.errors}` : `DRC ${canonical.status}`}. Candidate score before adoption: ${L.figureLine(candidateFigures)} (start: ${L.figureLine(s0.figures)}).`,
+      `Saved board now: ${canonical.counts ? `open ${canonical.counts.unconnected} drc ${canonical.counts.errors}` : `DRC ${canonical.status}`}. Candidate score before saving: ${L.figureLine(candidateFigures)} (start: ${L.figureLine(s0.figures)}).`,
       `Copper changed on nets that were open: ${list(routed)}; on other nets: ${list(others)}; parts moved: ${list(moved)}.`,
     ],
     json: { canonicalDrc: canonical, candidateFigures, start: s0.figures, routedNets: routed, otherNetsChanged: others, partsMoved: moved },

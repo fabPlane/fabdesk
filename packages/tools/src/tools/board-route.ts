@@ -93,6 +93,7 @@ const ROUTE_INPUT = {
   layers: z.array(z.string().max(20)).max(10).optional().describe("Last-mile view: copper layers whose tracks are drawn, e.g. ['F.Cu', 'In2.Cu'] (default all signal layers; plane layers are never drawn)."),
   candidate: z.string().optional().describe("Last-mile accept: an earlier try's folder to accept after the gate re-runs on it (no re-route); view: show that try folder's board instead of the current step."),
   adopt: z.boolean().default(true).describe("Last-mile accept: also write the current board into the project."),
+  replaceNewer: z.boolean().default(false).describe("Last-mile accept with adopt: save even though project files changed since the workspace started (the replaced version stays in history)."),
   reason: z.string().max(200).optional().describe("Last-mile accept: what the change is, for the checkpoint."),
   router: z.string().default("fab_router").describe("Last-mile router for `finish` when KiCadRoutingTools is not configured: fab_router, freerouting or tracemaker (fill:ROUTER names its own)."),
   span: z.number().positive().max(10).optional().describe("Last-mile sweep: half-width of the pose grid round each part, mm (default 1)."),
