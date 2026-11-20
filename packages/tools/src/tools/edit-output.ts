@@ -7,8 +7,8 @@ import { TOOL_CONTRACT_VERSION } from "../registry";
 
 /** Read capabilities without starting installs. fab_router is supplied by the PCB bridge. */
 export async function reconnectRouters(ctx: import("../registry").ToolContext): Promise<NonNullable<edit.EditReplyContext["routers"]>> {
-  const bridge = await ctx.services.design?.status().catch(() => null);
-  return ["fab_router", ...(bridge?.ok && bridge.routers?.freerouting?.ok ? ["freerouting"] : []),
+  const bridge = await Promise.resolve().then(() => ctx.services.design?.status()).catch(() => null);
+  return [...(bridge?.ok && bridge.routers?.fab_router?.ok ? ["fab_router"] : []), ...(bridge?.ok && bridge.routers?.freerouting?.ok ? ["freerouting"] : []),
     ...(ctx.services.routers?.list?.().routers.filter(r => ["krt","tracemaker"].includes(r.id) && (r.ready || ctx.services.routers?.canAutoInstall?.(r.id))).map(r => r.ready ? r.id : {id:r.id,installsOnFirstUse:true}) ?? [])];
 }
 
@@ -137,11 +137,14 @@ export function editPresentation(
   };
   if (r.stage === "impact" && json.pass && !r.stop && plan)
     json.next_calls.push({ tool: "board_edit", arguments: { mode: "full", plan } });
-  const proofText = (display: string) => [r.verdict.split("\n")[0], ...((r.proof?.contract.routing_notes?.length ?? 0) ? [ `${r.proof!.contract.requirement_nets?.length ?? 0} nets with pre-edit opens use requirements for open connections; connected paths retain preservation. Details in files.result.`] : []), ...(r.proof?.contract.setup_changes ? [`Declared setup change: ${r.proof.contract.setup_changes.reason}; before/after measurements in files.result.`] : []), display, ...(r.repair?.attempts?.slice(0,8).map(a=>`${a.action}${a.engines?.length ? ` (${a.engines.join(", ")})` : ""}: ${a.reasons.join("; ").slice(0,160) || "kept"}`) ?? [])].filter(Boolean).join("\n");
+  let showAttempts = true;
+  const proofText = (display: string) => [r.verdict.split("\n")[0], ...((r.proof?.contract.routing_notes?.length ?? 0) ? [ `${r.proof!.contract.requirement_nets?.length ?? 0} nets with pre-edit opens use requirements for open connections; connected paths retain preservation. Details in files.result.`] : []), ...(r.proof?.contract.setup_changes ? [`Declared setup change: ${r.proof.contract.setup_changes.reason}; before/after measurements in files.result.`] : []), display, ...(r.repair?.attempts?.slice(0,8).map(a=>`${a.action}${a.engines?.length ? ` (${a.engines.join(", ")})` : ""}: ${showAttempts ? a.reasons.join("; ").slice(0,160) || "kept" : "details in files.result"}`) ?? [])].filter(Boolean).join("\n");
   // Measure the assembled reply. Reduce optional text progressively; structured calls
   // and measured evidence remain complete even when evidence alone exceeds the target.
+  // Preserve opens and recovery calls before optional duplicate attempt narration.
+  if (budget.measure(proofText(displayedReply), json) > (budget.limit ?? 6000)) showAttempts = false;
   for (const limits of [{reconnectLimit:1,openLimit:1}, {reconnectLimit:1,openLimit:1,netLimit:1}]) {
-    if (!options.routers || budget.measure(proofText(displayedReply), json) < (budget.limit ?? 5600)) break;
+    if (!options.routers || budget.measure(proofText(displayedReply), json) <= (budget.limit ?? 6000)) break;
     displayedReply = edit.editContractReply(contract, workspace ?? "EDIT_WORKSPACE", {...replyContext,...limits}).text;
   }
   const nextText =
@@ -187,6 +190,7 @@ export async function lastmileOutput(
   const reply = edit.editContractReply(keep ?? { pass: true, violations: [], widening: null }, ws, {
     ...(context?.planId ? { candidate, planId: context.planId } : {}),
     includeNextSteps: !!context?.planId,
+    hasLedger: !!ledgerContext,
     ...(routers ? {routers} : {}),
     ...(ledgerContext ? {scopeNets:edit.scopeNets(ledgerContext), ...(ledgerContext.scope?.repair_widths ? {repairWidths:ledgerContext.scope.repair_widths} : {})} : {}),
     adopted: data.adopted === true,

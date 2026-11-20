@@ -15,7 +15,7 @@ export type PairFigure = [number, number, number, boolean];
 
 export interface Figures {
   keep?: EditContractResult;
-  keepContext?: { candidate: string; planId: string };
+  keepContext?: { candidate: string; planId: string; scopeNets?: string[] };
   open: number;
   drc: Record<string, number>;
   a7: number;

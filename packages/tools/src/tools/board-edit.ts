@@ -503,7 +503,7 @@ export const board_edit = defineTool({
         ...(saveCheck ? [saveCheckLine(saveCheck)] : []),
         saveError ?? `Complete result: ${saved.file}`].join("\n");
       const presentation = editPresentation(result,project.dir,saved.file,displayPlan,{
-        adopted:!!adoptData,routers:await reconnectRouters(c),
+        adopted:!!adoptData,routers:await reconnectRouters(c),hasLedger:!!replyLedger,
         ...(replyLedger ? {scopeNets:edit.scopeNets(replyLedger)} : {}),
         ...(replyLedger?.scope?.repair_widths ? {repairWidths:replyLedger.scope.repair_widths} : {}),
       }, {measure:(text, summary) => editWireSize(describe(text), decorate({

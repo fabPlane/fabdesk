@@ -248,7 +248,7 @@ test("router options preserve proof findings, fixes, accepted rows and labels", 
         {kind:"width",subject:"A",detail:"0.4 → 0.2 mm; below recorded width",next:{narrower:true}}
       ]}}
   };
-  const out = editPresentation(r,"/p","record.json",undefined,{routers:["krt","freerouting","tracemaker","fab_router"]});
+  const out = editPresentation(r,"/p","record.json",undefined,{scopeNets:["A"],routers:["krt","freerouting","tracemaker","fab_router"]});
   for (const line of ["frozen_copper FROZ: 1 removed, 1 added", "width A: 0.4 → 0.2 mm", "Restore frozen copper or add the named nets to plan.also_change with a reason.", "Accept measured changes (keeps the current drawing):", "accepted_width B:", "Adopt after passing:"])
     expect(out.proofText).toContain(line);
   expect(JSON.stringify({content:[{type:"text",text:out.proofText}],structuredContent:{...out.json,_contract:createRegistry().contract()}}).length).toBeLessThan(6000);
@@ -266,11 +266,11 @@ test("fresh desktop offers first-use routers and honours opt-out and broken over
   const ctx:any={services:{routers:registry}};
   const options=await reconnectRouters(ctx);
   expect(options).toContainEqual({id:"krt",installsOnFirstUse:true});
-  const reply=edit.editContractReply({pass:false,violations:[],widening:null},"ws",{routers:options,scopeNets:["A"],repairNets:["A"]});
+  const reply=edit.editContractReply({pass:false,violations:[],widening:null},"ws",{candidate:"edit",planId:"repair",routers:options,scopeNets:["A"],repairNets:["A"]});
   expect(reply.text).toContain("installs on first use");
   expect(reply.text).toContain("KRT pair");
   enabled=false;
-  expect(await reconnectRouters(ctx)).toEqual(["fab_router"]);
+  expect(await reconnectRouters(ctx)).toEqual([]);
   const broken=createRouterRegistry({home,env:{FABDESK_KRT_DIR:join(home,"missing")}});
   expect((await reconnectRouters({services:{routers:broken}} as any)).some(r=>typeof r==="string" ? r==="krt" : r.id==="krt")).toBe(false);
 });
@@ -323,20 +323,36 @@ for (const withLedger of [true,false]) test(`last-mile reconnect scope with ledg
  const figures:any={open:2,drc:{},a7:0,a8:0,keep:{pass:false,violations:[],widening:null},keepContext:{planId:"scope"}};
  const out=await lastmileOutput(dir,"status",dir,dir,figures,"Remaining opens",{},[{dir,opens:["FROZEN","P"].map(net=>({net,endpoints:[{x:1,y:2,layers:["F.Cu"]},{x:3,y:4,layers:["F.Cu"]}]}))}],["krt","fab_router","freerouting","tracemaker"]);
  expect(out.text).toContain("FROZEN");
- expect(out.text).toContain("outside this edit");
+ expect(out.text).toContain(withLedger ? "outside this edit" : "No edit ledger");
  for(const {arguments:a} of out.json.next_calls as any[]) {
    const nets=[...(a.connect ? [a.connect.net,...(a.connect.nets??[])] : []),...(a.draw?.clear_nets??[]),...(a.draw?.tracks?.map((t:any)=>t.net)??[])];
    expect(nets.every(n=>withLedger && n==="P")).toBe(true);
  }
 });
 
-test("public StickHub offers only ledger-authorized reconnect nets",()=>{
+test("public StickHub offers only ledger-authorized reconnect nets",async()=>{
  const nets=[...new Set(parseBoard(publicBoard).segments.map(s=>s.net))].slice(0,2);
  expect(nets).toHaveLength(2);
+ for (const ready of [false,true]) {
+   const routers=await reconnectRouters({services:{design:{status:async()=>({ok:true,routers:{fab_router:{ok:ready}}})}}} as any);
+   const out=edit.editContractReply({pass:false,violations:[],widening:null},"ws",{candidate:"edit",planId:"public",scopeNets:nets,repairNets:nets,routers});
+   expect(out.next_calls.some(c=>(c.arguments as any).connect?.router==="fab_router")).toBe(ready);
+ }
+
  const ledger:any={plan:{id:"public",also_change:{nets:[nets[1]],reason:"repair authorized connection"}},impact:{},applied:{swaps:[],adds:[],net_changes:[]}};
  ledger.scope=edit.recordEditScope(publicBoard,publicBoard,ledger,[]);
  const reply=edit.editContractReply({pass:false,violations:[],widening:null},"ws",{candidate:"edit",planId:"public",scopeNets:edit.scopeNets(ledger),routers:["krt","fab_router","freerouting","tracemaker"],opens:nets.map(net=>({net,endpoints:[{x:1,y:2,layers:["F.Cu"]},{x:3,y:4,layers:["F.Cu"]}]}))});
  expect(reply.text).toContain(`Open ${nets[0]} is outside this edit`);
+ expect(reply.next_calls.some(c=>(c.arguments as any).plan?.also_change?.nets.includes(nets[0]))).toBe(true);
+ const missing=edit.editContractReply({pass:false,violations:[],widening:null},"ws",{candidate:"edit",planId:"public",hasLedger:false,opens:reply.opens});
+ expect(missing.text).toContain("No edit ledger");
+ expect(missing.next_calls.some(c=>(c.arguments as any).connect || (c.arguments as any).draw)).toBe(false);
+ const hidden=edit.editContractReply({pass:false,violations:[],widening:null},"ws",{candidate:"edit",planId:"public",scopeNets:[],opens:reply.opens,includeNextSteps:false});
+ expect(hidden.text).not.toContain("also_change");
+ const compact=edit.editContractReply({pass:false,violations:[],widening:null},"ws",{candidate:"edit",planId:"public",scopeNets:[],opens:reply.opens,openLimit:1});
+ expect(compact.text).toContain(`Open ${nets[0]}:`);
+ expect(compact.text).toContain("+1 more open connections");
+
  for(const {arguments:a} of reply.next_calls as any[]) {
    if(a.connect) expect([a.connect.net,...(a.connect.nets??[])]).toEqual([nets[1]]);
    if(a.draw?.tracks) expect(a.draw.tracks[0].net).toBe(nets[1]);

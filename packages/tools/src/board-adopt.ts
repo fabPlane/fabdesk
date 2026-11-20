@@ -310,6 +310,8 @@ async function adoptManagedCandidate(ctx: ToolContext, input: AdoptInput & {chec
       const message = edit.editContractMessage(result, relative(project.dir, join(dirname(candidate), ".lastmile")), {
         candidate: relative(project.dir, dirname(candidate)), planId: contractInput.ledger.plan.id,
         record: relative(project.dir, proof), opens: edit.openConnections(text, evidence.after),
+        scopeNets: edit.scopeNets(contractInput.ledger),
+        ...(contractInput.ledger.scope?.repair_widths ? {repairWidths:contractInput.ledger.scope.repair_widths} : {}),
       });
       if (!input.checkOnly) await writeJson(proof,{...(previous && typeof previous === "object" && !Array.isArray(previous) ? previous : {}),pass:false,stage:"adoption",verdict:message,contract:result,
       });

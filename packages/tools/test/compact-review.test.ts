@@ -5,6 +5,7 @@ import { join } from "node:path";
 import { onboard } from "@fabdesk/board-workflow";
 import { createRegistry, type BoardAdoptResult, type CoreServices } from "../src";
 import { BOARD, PRO, SHEET } from "../../board-workflow/test/edit-fixture";
+import { editWireSize } from "../src/tools/edit-output";
 import { contextFactory, mockServices, tempProject } from "./mock-services";
 
 let savedKrt: string | undefined;
@@ -34,6 +35,7 @@ async function setup(route?: (dir: string) => Promise<void>) {
   await onboard(project.dir, { name: "t" });
   const adopted: Array<{ target: string; candidate: string }> = [];
   const base = mockServices([project]);
+  base.design.status = async () => ({ok:true, routers:{fab_router:{ok:true}}}) as any;
   const services: CoreServices = {
     ...base,
     ...(route
@@ -61,8 +63,9 @@ async function setup(route?: (dir: string) => Promise<void>) {
           o.outFile,
           JSON.stringify({
             violations: [],
-            unconnected_items: cut ? [{}, {}] : [{ excluded: true }],
+            unconnected_items: cut ? ["GND","VIN"].map(net=>({items:[{description:`Pad 1 [${net}]`,pos:{x:50,y:30}},{description:`Pad 2 [${net}]`,pos:{x:29,y:20}}]})) : [{ excluded: true }],
             schematic_parity: [],
+            filledBoard:text,
           }),
         );
         return { violations: [], unconnected: [], schematicParity: [] } as never;
@@ -156,7 +159,11 @@ test("P6 proof: text next calls vs structured next_calls", async () => {
     plan: { id: "mv", move: [{ ref: "C3", to: [50, 30, 90] }], displace: { radius: 3 } },
   });
   assertPresentedCalls(r);
-
+  expect(r.text).toContain("Open GND:");
+  expect(r.text).toContain("Open VIN:");
+  expect(r.text).toContain('"nets":["VIN"]');
+  expect(editWireSize(r.text,r.json)).toBeLessThanOrEqual(6000);
+  console.log("P6 round4 wire with contract", editWireSize(r.text,r.json), r.text);
 });
 
 test("calls agree in both directions for impact, apply and repair proof", async () => {

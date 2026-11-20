@@ -40,7 +40,7 @@ for (const [label, before] of [
     const result = checkEditContract(before, after, ledger);
     expect(result.advice!.length).toBeGreaterThan(3);
     const full = JSON.stringify(result);
-    const message = editContractMessage(result, "edits/compact/.lastmile");
+    const message = editContractMessage(result, "edits/compact/.lastmile", {candidate:"edits/compact",planId:"compact",scopeNets:ledger.scope.nets});
     expect(message.length).toBeLessThan(4000);
     expect(message.match(/Next steps/g)?.length ?? 0).toBeLessThanOrEqual(1);
     expect(message).toContain("Advice:");
@@ -75,6 +75,7 @@ test("one allowance call groups pairs and widths; calls have real context and op
     candidate: 'edit/"quoted"',
     planId: 'plan"id',
     record: "edit/proof.json",
+    scopeNets:["POWER"],
     opens: Array.from({ length: 30 }, () => ({
       net: "POWER",
       endpoints: [
@@ -150,5 +151,33 @@ for (const scope of [["P"], ["P", "FROZEN"], undefined]) test(`all reconnect cal
     expect(reply.text).toContain("FROZEN is outside this edit");
     expect(reply.text).toContain('"also_change":{"nets":["FROZEN"],"reason":');
     expect((reply.next_calls as any[]).some(c=>c.arguments.connect?.net==="P")).toBe(true);
+  }
+});
+
+const pairFinding = {pass:false,widening:null,violations:[{kind:"pair",subject:"BUS_P / BUS_N",detail:"skew 0 → 2 mm",next:{pair:["BUS_P","BUS_N"] as [string,string]}}]};
+test("recovery without supplied scope retains acceptance and general calls only", () => {
+  const {editContractReply} = require("../src/edit/reply");
+  const reply = editContractReply({...pairFinding,violations:[...pairFinding.violations,{kind:"width",subject:"BUS_P",detail:"0.65 → 0.2 mm",next:{narrower:true}},{kind:"frozen_copper",subject:"FROZEN",detail:"changed"}]},"ws",{candidate:"edit",planId:"pair",routers:["krt","fab_router"],opens:[{net:"BUS_P",endpoints:[]}]});
+  expect(reply.text).toContain("Accept measured changes");
+  expect(reply.text).not.toContain("No edit ledger");
+  expect(reply.text).toContain("Restore frozen copper");
+  expect(reply.text).toContain("allow_narrower");
+  const args = reply.next_calls.map((c:any)=>c.arguments);
+  expect(args.some((a:any)=>a.plan?.allow_pair_change)).toBe(true);
+  expect(args.some((a:any)=>a.adopt)).toBe(true);
+  expect(args.some((a:any)=>a.action === "finish" || a.actions?.includes("finish"))).toBe(true);
+  expect(args.some((a:any)=>a.action === "view")).toBe(true);
+  expect(args.some((a:any)=>a.mode === "proof" && Object.keys(a.plan).length === 1 && !a.adopt)).toBe(true);
+  expect(args.some((a:any)=>a.connect || a.draw || a.plan?.also_change)).toBe(false);
+  expect(reply.text).not.toContain("outside this edit");
+  expect(reply.text).not.toContain("Hand route");
+});
+test("genuinely absent or unreadable ledger reports reapply without scoped calls", () => {
+  const {editContractReply} = require("../src/edit/reply");
+  for (const context of [{}, {candidate:"edit",planId:"pair",scopeNets:["BUS_P"],routers:["krt","fab_router"],opens:[{net:"BUS_P",endpoints:[]}]}]) {
+    const reply = editContractReply({...pairFinding,violations:[...pairFinding.violations,{kind:"scope",subject:"pair",detail:"scope unreadable"}]},"ws",context);
+    expect(reply.text).toContain("No edit ledger");
+    expect(reply.next_calls.some((c:any)=>c.arguments.connect || c.arguments.draw)).toBe(false);
+    if (!context.candidate) expect(reply.next_calls).toEqual([]);
   }
 });

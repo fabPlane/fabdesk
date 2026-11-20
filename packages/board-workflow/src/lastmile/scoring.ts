@@ -3,6 +3,7 @@
  * zones) for one board folder, plus the open connections.
  */
 import { cachedScore } from "./score-cache";
+import { scopeNets } from "../edit/contract";
 import { findEditContext } from "../edit/context";
 import { basename, dirname } from "node:path";
 import {tmpdir} from "node:os";
@@ -59,7 +60,7 @@ export function opensOf(unconnected: DrcRun["unconnected"]): OpenItem[] {
 export function createScorer(req: Requirements, drc: DrcFn): Scorer {
   const nets = boardNets(req);
   // Refresh saved scores once so existing edit workspaces gain compact-reply metadata.
-  const model = JSON.stringify(["keep-v5-advice", req]);
+  const model = JSON.stringify(["keep-v6-advice-reconnect", req]);
   return {
     cacheKey: createHash("sha256").update(model).digest("hex"),
     async score(dir, pcb, o) {
@@ -130,7 +131,7 @@ export function createScorer(req: Requirements, drc: DrcFn): Scorer {
           figures: {
             ...figuresOf(acc, opens, nets),
             ...(keep && context
-              ? { keep, keepContext: { candidate: dir, planId: context.ledger.plan.id } }
+              ? { keep, keepContext: { candidate: dir, planId: context.ledger.plan.id, scopeNets: scopeNets(context.ledger) } }
               : {}),
           },
           opens,

@@ -9,6 +9,8 @@ export interface EditReplyContext {
   repairNets?: string[];
   routers?: Array<string | { id: string; installsOnFirstUse: boolean }>;
   scopeNets?: string[];
+  /** False only when the caller actually checked and could not read a ledger. */
+  hasLedger?: boolean;
   repairWidths?: import("./repair-width").RepairWidths;
   /** Presentation budget: reduce reconnect choices before measured evidence. */
   reconnectLimit?: number;
@@ -59,12 +61,19 @@ export function editContractReply(
   const routers = context.routers?.map(r => typeof r === "string" ? r : r.id);
   const routerLabel = (id: string) => context.routers?.some(r => typeof r !== "string" && r.id === id && r.installsOnFirstUse)
     ? `${id} (installs on first use)` : id === "freerouting" ? `${id} (PCB bridge jar)` : id === "fab_router" ? `${id} (PCB bridge)` : id;
-  const openLimit = context.openLimit ?? 8;
-  for (const o of opens.filter((o) => o.net !== "?" && o.endpoints.length >= 2).slice(0, openLimit))
+  const shownOpens = opens.filter((o) => o.net !== "?").slice(0, context.openLimit ?? 8);
+  for (const o of shownOpens)
     lines.push(
-      `Open ${o.net}: ${o.endpoints.map((e) => `(${e.x ?? "?"},${e.y ?? "?"} ${e.layers.join("/") || e.layer || "layer unknown"})`).join(" → ")}`,
+      `Open ${o.net}: ${o.endpoints.length ? o.endpoints.map((e) => `(${e.x ?? "?"},${e.y ?? "?"} ${e.layers.join("/") || e.layer || "layer unknown"})`).join(" → ") : "endpoints unavailable (see saved proof)"}`,
     );
-  if (opens.length > openLimit) lines.push(`+${opens.length - openLimit} more open connections (see saved proof).`);
+  if (opens.length > shownOpens.length) lines.push(`+${opens.length - shownOpens.length} more open connections (see saved proof).`);
+  const hasCandidate = context.candidate !== undefined && !!context.planId;
+  // Omitted scope means the caller did not supply it, not that the ledger is absent.
+  const unreadableScope = context.hasLedger === false || result.violations.some(v => v.kind === "ledger" || v.kind === "scope");
+  const showCalls = context.includeNextSteps !== false && hasCandidate;
+  const showScopedCalls = showCalls && context.scopeNets !== undefined && !unreadableScope;
+  if (!hasCandidate || unreadableScope)
+    lines.push("No edit ledger: re-apply the edit with board_edit mode apply and the original plan to record scope, then prove the new candidate.");
   const steps = new Set<string>();
   const width = result.violations.filter((v) => v.next?.narrower).map((v) => v.subject);
   const pairs = result.violations.flatMap((v) => (v.next?.pair ? [v.next.pair] : []));
@@ -96,14 +105,14 @@ export function editContractReply(
     steps.add(call("board_route", { action: "try", workspace, actions: ["finish"] }));
     const editable = (n: string) => !!n && n !== "?" && !!context.scopeNets?.includes(n);
     const skipped = [...new Set(opens.map(o => o.net))].filter(n => n && n !== "?" && !editable(n));
-    if (skipped.length) lines.push(`Open ${skipped.join(", ")} is outside this edit; left as is. Include it with board_edit ${JSON.stringify({mode:"proof",candidate,plan:{...plan,also_change:{nets:skipped,reason:"repair these pre-existing opens"}}})}.`);
+    if (showScopedCalls && skipped.length) lines.push(`Open ${skipped.join(", ")} is outside this edit; left as is. Include it with ${proof({also_change:{nets:skipped,reason:"repair these pre-existing opens"}})}`);
     const net = nets.find(editable);
-    if (net && (!routers || routers.includes("krt")))
+    if (showScopedCalls && net && (!routers || routers.includes("krt")))
       steps.add(
         `Connect ${routerLabel("krt")} (repeat per net): ${call("board_edit", { mode: "proof", candidate, plan, connect: { net } })}`,
       );
     const named = [...new Set([...(opens.map(o=>o.net)), ...(context.repairNets ?? [])])].filter(editable).slice(0,context.netLimit ?? 8);
-    if (named.length && routers) {
+    if (showScopedCalls && named.length && routers) {
       const clear = named.filter(n => context.scopeNets?.includes(n));
       if (clear.length) steps.add(`Clear: ${call("board_edit",{mode:"proof",candidate,plan,draw:{clear_nets:clear}})}`);
       const fillRouters = routers.filter(r => r !== "krt");
@@ -125,9 +134,9 @@ export function editContractReply(
       const layer = a && b ? layers(a).find(l => layers(b).includes(l)) : undefined;
       if (layer && a?.x !== undefined && a?.y !== undefined && b?.x !== undefined && b?.y !== undefined)
         steps.add(`Draw (choose layer/width): ${call("board_edit",{mode:"proof",candidate,plan,draw:{tracks:[{net:named[0],layer,points:[[a.x,a.y],[b.x,b.y]],width:context.repairWidths?.[named[0]!]?.width ?? 0.2}]}})}`);
-      steps.add(call("board_route",{action:"view",workspace}));
-      steps.add(proof({}));
     }
+    steps.add(call("board_route",{action:"view",workspace}));
+    steps.add(proof({}));
     if (opens.length)
       steps.add("Save checks decide whether these opens are allowed progress; a saved unfinished version keeps its to-finish list.");
   }
@@ -163,7 +172,7 @@ export function editContractReply(
   for (const v of result.violations)
     if (restores[v.kind] && !(v.kind === "frozen_copper" && result.suggested_also_change))
       steps.add(restores[v.kind]!);
-  if (repair) {
+  if (repair && showScopedCalls) {
     const ids = result.violations.flatMap((v) => (v.next?.deleteId ? [v.next.deleteId] : []));
     if (ids.length)
       steps.add(
@@ -177,14 +186,14 @@ export function editContractReply(
     steps.add(
       `Adopt after passing: ${call("board_edit", { mode: "proof", candidate, plan, adopt: true })}`,
     );
-  if (steps.size && context.includeNextSteps !== false) lines.push("Next steps", ...steps);
+  if (steps.size && showCalls) lines.push("Next steps", ...steps);
   if (context.record) lines.push(`Full detail: ${context.record}`);
   return {
     text: lines.join("\n"),
     findings,
     finding_count: fullFindings.length,
     accepted: groupFindings(accepted),
-    next_calls: context.includeNextSteps === false ? [] : [...calls.values()],
+    next_calls: showCalls ? [...calls.values()] : [],
     opens: opens.slice(0, 8),
     open_count: opens.length,
   };

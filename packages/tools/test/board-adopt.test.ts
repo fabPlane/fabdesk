@@ -553,3 +553,33 @@ test("declared setup imports survive an IPC adopter that only carries board item
  const saved=await readFile(join(project.dir,"board.kicad_pcb"),"utf8");
  expect(saved).toContain("(thickness 1)");expect(saved).toContain("(pad_to_mask_clearance .05)");expect(saved).toContain("(epsilon_r 4.5)");
 });
+
+test("recognised edit adoption refusal keeps pair advice and scoped reconnect", async () => {
+  const track = (net:string,y:number,end=20) => `(segment (start 0 ${y}) (end ${end} ${y}) (width 0.65) (layer "F.Cu") (net "${net}"))`;
+  const before = `(kicad_pcb ${track("BUS_P",0)} ${track("BUS_N",1)} ${[0,20].map((x,i)=>`(footprint "x" (at ${x} 0) (property "Reference" "J${i}") (pad "1" smd rect (at 0 0) (size .2 .2) (layers "F.Cu") (net "BUS_P")) (pad "2" smd rect (at 0 1) (size .2 .2) (layers "F.Cu") (net "BUS_N")))`).join("")})`;
+  const after = before.replace(track("BUS_N",1),track("BUS_N",1,22)).replace(/\)$/,'(gr_line (start 0 0) (end 1 1) (layer "Edge.Cuts")))');
+  const ledger: edit.EditLedger = {plan:{id:"pair"},impact:{} as any,applied:{swaps:[],adds:[],net_changes:[],symbols:0,before:{A1_connectivity:true}} as any};
+  ledger.scope = edit.recordEditScope(before,before,ledger);
+  ledger.scope.nets = ["BUS_P","BUS_N"];
+  const {project,ctx,seen} = await setup();
+  await writeFile(join(project.dir,"board.kicad_pcb"),before);
+  const dir = await mkdtemp(join(tmpdir(),"adopt-pair-recovery-")), candidate = join(dir,"board.kicad_pcb");
+  await mkdir(join(dir,"before"));
+  await writeFile(join(dir,"before/board.kicad_pcb"),before);
+  await writeFile(join(dir,"edit.json"),JSON.stringify(ledger));
+  await writeFile(candidate,after);
+  await writeFile(join(project.dir,"board.kicad_pro"),"{}");
+  await writeFile(join(dir,"origin.json"),JSON.stringify({project:project.dir,files:await designFileHashes(project.dir)}));
+  const open = {items:[{description:"Pad 1 [BUS_P]",pos:{x:0,y:0}},{description:"Pad 2 [BUS_P]",pos:{x:20,y:0}}]};
+  await writeFile(join(dir,"proof.json"),JSON.stringify({native_evidence:{before:{},after:{unconnected_items:[open]},board_sha256:edit.boardDigest(after)}}));
+  const refusal = await adoptCandidate(await ctx(),{candidate,board:"board.kicad_pcb",reason:"pair recovery"}).then(()=>null,(e:Error)=>e);
+  expect(refusal?.message).toContain("Advice: BUS_P / BUS_N");
+  expect(refusal?.message).toContain("skew");
+  expect(refusal?.message).toContain("Open BUS_P:");
+  expect(refusal?.message).toContain("Restore");
+  expect(refusal?.message).not.toContain('"allow_pair_change"');
+  expect(refusal?.message).toContain('"connect":{"net":"BUS_P"}');
+  expect(refusal?.message).not.toContain("No edit ledger");
+  expect(seen).toHaveLength(0);
+  expect(await readFile(join(project.dir,"board.kicad_pcb"),"utf8")).toBe(before);
+});
