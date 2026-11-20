@@ -270,8 +270,11 @@ export function deriveRequirements(
   const ncls = netsByClass(settings, nets);
   const pcls = new Map(settings.classes.map((c) => [c.name, c]));
   const dflt = pcls.get("Default") ?? { name: "Default" };
-  const minW = settings.minTrackWidth ?? 0.1;
-  const minC = settings.minClearance ?? 0.1;
+  // Generated files feed other tools' routing and project-rule writes: a stated 0 (KiCad's "no minimum") keeps the
+  // former 0.1 mm here, exactly as before the reader kept zeros. Piece 3b replaces these files with project facts;
+  // board_edit's project facts report the project's own value.
+  const minW = settings.minTrackWidth || 0.1;
+  const minC = settings.minClearance || 0.1;
   const dw = dflt.track_width ?? 0.15;
   const classes: Record<string, NetClassSpec> = {};
   const pairsAll = findPairs(nets);
@@ -383,9 +386,7 @@ export function deriveRequirements(
       neck_allowance: "Power tracks may neck to the board minimum within 1.0 mm of a pad.",
       ...(opts.currents && Object.keys(opts.currents).length ? { net_current_A: opts.currents } : {}),
       class_clearance: dflt.clearance ?? minC,
-      // A stated 0 minimum (KiCad's "no minimum") keeps the former 0.1 mm neck floor for the routers that still read this
-      // generated file: 3a changes facts, not router parameters; piece 3b replaces this file with project facts.
-      router_width_rules: { neck_floor_mm: minW || 0.1 },
+      router_width_rules: { neck_floor_mm: minW },
       classes,
     },
     automatic_checks: {

@@ -19,14 +19,18 @@ async function project(fn: (dir: string) => Promise<void>, board = BOARD, pro = 
   } finally { await rm(dir,{recursive:true,force:true}); }
 }
 const runners = {accept:(dir:string,pcb:string)=>runAcceptance(dir,{pcb,drc:async()=>({violations:[],unconnected:0,parity:0})})};
-test('zero project minima survive reading and onboarding; absent stays null', async()=>{
+test('zero project minima: facts keep 0, generated files keep their former values; absent stays null', async()=>{
   const pro = JSON.stringify({board:{design_settings:{rules:{min_clearance:0,min_track_width:0}}}});
   expect(readProjectSettings(pro)).toMatchObject({minClearance:0,minTrackWidth:0});
   expect(readProjectSettings('{}')).toMatchObject({minClearance:null,minTrackWidth:null});
   await project(async dir=>{
     const acc=JSON.parse(await readFile(join(dir,'.fabdesk/board/requirements/acceptance.json'),'utf8'));
-    expect(acc.manufacturing_rules.adopted.min_clearance).toBe(0);
-    expect(acc.net_classes.router_width_rules.neck_floor_mm).toBe(0.1); // router parameter unchanged until 3b
+    // generated files feed other tools' routing and rule writes: their values are unchanged until 3b
+    expect(acc.manufacturing_rules.adopted).toMatchObject({min_clearance:0.1,min_track_width:0.1});
+    expect(acc.net_classes.class_clearance).toBe(0.1);
+    expect(acc.net_classes.router_width_rules.neck_floor_mm).toBe(0.1);
+    const {readEditProjectFacts,projectFactsLines}=await import('../src/edit/project-facts');
+    expect(projectFactsLines(await readEditProjectFacts(dir)).join('\n')).toContain('Board minimum track width/clearance: 0/0.');
   },BOARD,pro);
 });
 for (const flag of ['', 'locked', '(locked yes)', '(locked no)']) test(`only KiCad lock decides fixed: ${flag}`,async()=>{
@@ -75,3 +79,20 @@ test('a footprint without a courtyard is labelled estimated',async()=>project(as
   expect(r.candidate).toBeDefined();
   expect(r.impactLines.join('\n')).toContain('estimated footprint bounding box J1');
 },BOARD.replace(/\(fp_rect[^\n]+\n/g,'')));
+
+test('native project facts: every class a net is given, explicit and by pattern',async()=>project(async dir=>{
+  const {readEditProjectFacts}=await import('../src/edit/project-facts');
+  const facts=await readEditProjectFacts(dir);
+  expect(facts.netClasses['SIG']).toEqual(['A','B','P']);
+  expect(facts.netClasses['SIG2']).toEqual(['P','Q']);
+},BOARD,JSON.stringify({net_settings:{classes:[{name:'Default'},{name:'A'},{name:'B'},{name:'P'},{name:'Q'}],netclass_assignments:{SIG:['A','B']},netclass_patterns:[{pattern:'SIG*',netclass:'P'},{pattern:'SIG2',netclass:'Q'}]}})));
+test('native project facts: a keepout rule area is not a copper zone',async()=>project(async dir=>{
+  const {readEditProjectFacts,projectFactsLines}=await import('../src/edit/project-facts');
+  const facts=await readEditProjectFacts(dir);
+  expect(facts.zones['F.Cu']).toEqual(['GND']);
+  expect(facts.zones['B.Cu']).toEqual(['GND']);
+  expect(facts.ruleAreas).toMatchObject({'F.Cu':1,'B.Cu':1});
+  const text=projectFactsLines(facts).join('\n');
+  expect(text).toContain('Rule areas (keepouts): F.Cu: 1; B.Cu: 1.');
+  expect(text).not.toContain('()');
+},BOARD.replace(/\)\s*$/,'(zone (net "") (net_name "") (layers "F.Cu" "B.Cu") (keepout (tracks not_allowed) (vias not_allowed) (pads allowed) (copperpour not_allowed) (footprints allowed)))\n(zone (net "GND") (layers "F.Cu" "B.Cu")))')));
