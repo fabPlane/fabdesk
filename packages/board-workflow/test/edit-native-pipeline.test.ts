@@ -31,7 +31,7 @@ test("pipeline cleans native leftovers after apply and again after repair", asyn
       });
     const result = await runEdit({
       projectDir: dir,
-      plan: { id: "clean", move: [{ ref: "C3", to: [50, 30, 90] }] },
+      plan: { id: "clean-cleanup-old-cleanup-older", move: [{ ref: "C3", to: [50, 30, 90] }] },
       runners: {
         accept,
         repair: async ({ pcb }) => {
@@ -47,6 +47,11 @@ test("pipeline cleans native leftovers after apply and again after repair", asyn
     expect(result.cleanupCandidate).toBeDefined();
     expect(await readFile(join(result.cleanupCandidate!,"board.kicad_pcb"),"utf8")).not.toContain("native-new");
     expect(result.proof?.contract.violations.filter(v=>v.kind==="leftover")).toEqual([]);
+    expect(result.candidate!.dir.split("/").at(-1)!.match(/-cleanup-/g)).toHaveLength(1);
+    const repeated=await runEdit({projectDir:dir,mode:"proof",candidate:result.candidate!.dir,plan:{id:"clean-cleanup-old-cleanup-older"},runners:{accept}});
+    expect(repeated.proof?.pass).toBe(true);
+    expect(repeated.cleanupCandidate).toBeUndefined();
+    expect(repeated.candidate!.dir).toBe(result.candidate!.dir);
     // Apply-only also runs native cleanup. Re-netting changes scope; use a scorer that reports an existing scoped item dangling only after the move.
     const original = await readFile(join(dir, "board.kicad_pcb"), "utf8");
     const tagged = original.replace(/\)\s*$/, fresh + ")");

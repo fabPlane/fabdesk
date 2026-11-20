@@ -1,3 +1,4 @@
+import {isCleanupSibling,siblingPrefix} from "./siblings";
 import {readSaveRuleContext} from "../save/provenance";
 import { preEditOpenNets } from "./open-baseline";
 import {readRequirements} from "../onboard";
@@ -14,7 +15,7 @@ import { recordEditScope, editReply, checkEditContract, editWideningMessage, typ
  */
 import { createHash } from "node:crypto";
 import {tmpdir} from "node:os";
-import { cp, mkdtemp, mkdir, readFile, readdir, rm, writeFile } from "node:fs/promises";
+import { cp, mkdtemp, mkdir, readFile, readdir, rename, rm, writeFile } from "node:fs/promises";
 import { basename, dirname, join, relative } from "node:path";
 import type { AcceptRun } from "../history";
 import { figures } from "../accept";
@@ -465,7 +466,7 @@ async function churnGuard(
   run: AcceptRun,
   runners: EditRunners,
 ): Promise<{ kept: boolean; candidate: string; why?: string }> {
-  const scratch = await mkdtemp(join(dirname(dir), `${basename(dir)}-churn-`));
+  const scratch = await mkdtemp(siblingPrefix(dir,"churn"));
   await cp(dir, scratch, { recursive: true, filter: (src) => basename(src) !== ".lastmile" });
   const text = revertNets(source, after, nets);
   await writeFile(join(scratch, pcbName), text);
@@ -497,11 +498,12 @@ async function cleanupCandidate(
   runners: EditRunners,
   applying = false,
 ): Promise<string | undefined> {
+  if (!applying && await isCleanupSibling(dir)) return;
   const baseline = await readJson<NativeDrc>(join(dir, "before-native-drc.json")).catch(() => null);
   if (!baseline) return;
   const original = dir;
   if (!applying) {
-    dir = await mkdtemp(join(dirname(dir), `${basename(dir)}-cleanup-`));
+    dir = await mkdtemp(join(dirname(dir), ".cleanup-measure-"));
     await cp(original, dir, {recursive:true,filter:src=>basename(src)!==".lastmile"});
   }
   const file = join(dir, pcb),
@@ -527,6 +529,9 @@ async function cleanupCandidate(
     await writeJsonFile(join(dir, applying ? "cleanup-apply.json" : "cleanup-repair.json"), {removed:result.removed,passes:result.passes,board_sha256:result.evidence.board_sha256});
     if (!applying && result.text === initial) { await rm(dir,{recursive:true,force:true}); return; }
     if (!applying) {
+      const target=await mkdtemp(siblingPrefix(original,"cleanup"));
+      await rename(dir,target);
+      dir=target;
       await writeJsonFile(join(dir,"cleanup-candidate.json"),{candidate:dir,source:original,evidence:result.evidence});
       return dir;
     }

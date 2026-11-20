@@ -345,20 +345,25 @@ test("adoption still refuses an A5 anchor regression with no opens",async()=>{
  req.anchors=[{reference:'U1',at:['30','20'],rotation:['0'],layer:'F.Cu'}];
  await writeFile(path,JSON.stringify(req));
  const result=await run({plan:{id:'anchor-regression',move:[{ref:'U1',to:[11,10,0]}]},adopt:true});
- expect(result.text).toContain('adopt refused: the proof does not pass');
+ expect(result.text).toContain('Not saveable: A5');
  expect(result.text).toContain('A5');
  expect(adopted).toHaveLength(0);
 });
 
 test("adoption saves unfinished when only request-net opens fail the proof",async()=>{
- const {run,services,adopted}=await setup();
+ const {project,run,services,adopted}=await setup();
  services.kicad.runDrc=async(_,o)=>{
   const text=await readFile(o.board,'utf8');
   const unconnected_items=text.includes('(translate 50.0000 30.0000)') ? [{type:'unconnected_items',severity:'error',items:[{uuid:'open-vin',net:'VIN',description:'Pad [VIN]',pos:{x:50,y:30}}]}] : [];
   await writeFile(o.outFile,JSON.stringify({violations:[],unconnected_items,schematic_parity:[],filledBoard:text}));
   return {violations:[],unconnected:[],schematicParity:[],counts:{errors:0,warnings:0,unconnected:unconnected_items.length}};
  };
- const result=await run({plan:{id:'progress-only-opens',move:[{ref:'C3',to:[50,30,0]}]},adopt:true});
+ const plan={id:'progress-only-opens',move:[{ref:'C3',to:[50,30,0]}]};
+ const proof=await run({plan,adopt:false});
+ expect(proof.text).toContain('Can be saved as unfinished (1 to go): board_edit');
+ expect(proof.text).toContain('"adopt":true');
+ expect(proof.text).not.toContain('Not adoptable');
+ const result=await run({plan,mode:"proof",candidate:join(project.dir,(proof.json.candidate as any).dir),adopt:true});
  expect(result.text).toContain('saved, unfinished: 1 to go');
  expect(adopted).toHaveLength(1);
 });

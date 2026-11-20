@@ -476,3 +476,38 @@ test("scoring removes only native dangling copper that proof cleanup would remov
     await rm(d, { recursive: true, force: true });
   }
 });
+
+test("cleanup siblings are terminal even when native scoring reports a leftover again",async()=>{
+ const {readdir}=await import("node:fs/promises");
+ const {basename}=await import("node:path");
+ const parent=await mkdtemp(join(tmpdir(),"cleanup-once-")),src=join(parent,"source-cleanup-old-cleanup-older");
+ const before=board(.5),stub='(segment (start 20 0) (end 21 0) (width .5) (layer "F.Cu") (net "SUPPLY") (uuid "stray"))';
+ const dirty=before.replace(/\)$/,stub+")");
+ let calls=0;
+ const scorer=createScorer(req,async()=>{
+  if(++calls>24) throw Error("unbounded cleanup measurement");
+  return {violations:[],unconnected:[],parity:0,nativeEvidence:{violations:[{type:"track_dangling",severity:"warning",items:[{uuid:"stray",description:"Track [SUPPLY]"}]}],unconnected_items:[]}};
+ });
+ try {
+  await mkdir(join(src,"before"),{recursive:true});
+  await writeFile(join(src,"before/board.kicad_pcb"),before);
+  await writeFile(join(src,"board.kicad_pcb"),dirty);
+  await writeFile(join(src,"edit.json"),JSON.stringify(ledger));
+  await writeFile(join(src,"before-native-drc.json"),JSON.stringify({violations:[],unconnected_items:[]}));
+  const start=Date.now(),sc=await scorer.score(src,"board.kicad_pcb",{parity:false});
+  expect(sc.cleanupCandidate).toBeDefined();
+  expect(basename(sc.cleanupCandidate!).match(/-cleanup-/g)).toHaveLength(1);
+  await writeFile(join(sc.cleanupCandidate!,"board.kicad_pcb"),dirty);
+  expect((await scorer.score(sc.cleanupCandidate!,"board.kicad_pcb",{parity:true})).cleanupCandidate).toBeUndefined();
+  expect((await readdir(parent)).filter(n=>n!==basename(src))).toHaveLength(1);
+  const {bench}=await Bench.create(join(parent,"ws"),src,"board.kicad_pcb",{scorer,engine:{run:async(_s,i)=>{await copyBoardFolder(i.cur,i.out);return {dir:i.out};}}});
+  for(let attempt=0;attempt<3;attempt++) {
+    const result=await bench.try(["finish"],{noAccept:true});
+    for(const c of result.candidates) if(c.dir?.includes("-cleanup-")) {
+      expect(basename(c.dir).match(/-cleanup-/g)).toHaveLength(1);
+      expect(Buffer.byteLength(basename(c.dir))).toBeLessThan(220);
+    }
+  }
+  expect(Date.now()-start).toBeLessThan(3000);
+ } finally {await rm(parent,{recursive:true,force:true});}
+});

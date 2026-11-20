@@ -17,7 +17,7 @@
 import { readFile, writeFile } from "node:fs/promises";
 import { join, relative } from "node:path";
 import { z } from "zod/v4";
-import { runAcceptance, edit } from "@fabdesk/board-workflow";
+import { runAcceptance, edit, type SaveEvaluation } from "@fabdesk/board-workflow";
 type EditMode = edit.EditMode;
 type EditRunResult = edit.EditRunResult;
 type EditRunners = edit.EditRunners;
@@ -223,7 +223,25 @@ async function readPlan(ctx: ToolContext, plan: unknown): Promise<unknown> {
   return parsed;
 }
 
-export function describeEdit(r: EditRunResult, adopted: string | null, setUpNow = false, plan?: unknown, nextText?: string): string {
+/** A1/A2 proof failures defer to the save evaluator; other proof failures remain binding. */
+function proofSaveBlockers(r: EditRunResult): string[] {
+  if (!r.proof) return ["Missing proof"];
+  return r.proof.pass ? [] : r.proof.failing.filter(k=>!/^A[12](?:_|\s|$)/.test(k));
+}
+function adoptabilityLine(r: EditRunResult, check?: SaveEvaluation | null): string {
+  if (!check) return "Not saveable: save check unavailable.";
+  if (!["saveable","saveable-unfinished"].includes(check.verdict)) {
+    const rules=check.rules.filter(rule=>rule.status==="fail" || rule.status==="unknown");
+    return "Not saveable: "+(rules.slice(0,3).map(rule=>rule.id+(rule.reason ? `: ${rule.reason.replaceAll("\n"," ").slice(0,140)}` : "")).join("; ") || check.verdict);
+  }
+  const blockers=proofSaveBlockers(r);
+  if (blockers.length) return "Not saveable: "+blockers.join(", ");
+  if (!r.candidate) return "Not saveable: candidate unavailable.";
+  const call="board_edit "+JSON.stringify({mode:"proof",candidate:r.candidate.dir,plan:{id:r.planId},adopt:true});
+  return (check.verdict==="saveable-unfinished" ? `Can be saved as unfinished (${check.unfinishedCount} to go): ` : "Can be saved: ")+call;
+}
+
+export function describeEdit(r: EditRunResult, adopted: string | null, setUpNow = false, plan?: unknown, nextText?: string, saveCheck?: SaveEvaluation | null): string {
   const lines: string[] = [];
   if (r.stage === "impact") {
     lines.push(r.verdict, ...r.impactLines.filter(l => l !== r.verdict));
@@ -290,7 +308,7 @@ export function describeEdit(r: EditRunResult, adopted: string | null, setUpNow 
     ...(r.repair?.note ? [`Repair (route stage): ${r.repair.note}.`] : []),
     r.verdict,
     `Planned vs collateral: ${r.diff!.removed.length} removed, ${r.diff!.added.length} added, ${ch.planned_parts_moved.length} planned parts moved; collateral copper ${ch.collateral_nets} nets / ${ch.collateral_mm} mm.`,
-    adopted ?? (p.pass ? "Passes: board_edit with adopt true writes it into the project." : "Not adoptable as it stands: the proof does not pass."),
+    adopted ?? adoptabilityLine(r,saveCheck),
   ];
   return proofLines.join("\n");
 }
@@ -454,7 +472,7 @@ export const board_edit = defineTool({
         }
         if (input.adopt) {
           if (!result.candidate || result.stage !== "proof") adopted = "adopt: nothing to adopt (no candidate was proven).";
-          else if (!result.proof || (!result.proof.pass && result.proof.failing.some(k=>!/^A[12](?:_|\s|$)/.test(k)))) adopted = "adopt refused: the proof does not pass. " + (result.proof?.failing.join(", ") ?? "Missing proof");
+          else if (proofSaveBlockers(result).length) adopted = adoptabilityLine(result,saveCheck);
           else {
             try {
               const a = await adoptCandidate(c, { candidate: result.candidate.pcb, board: relative(project.dir, result.impact.board), reason: `board_edit ${result.planId}` });
@@ -499,7 +517,7 @@ export const board_edit = defineTool({
         ...(drawn ? {drawn:drawn.slice(0,8),drawn_count:drawn.length} : {}),
       });
       const describe = (proofText: string, nextText?: string) => [...setupLines,
-        describeEdit({...result,verdict:result.stage === "proof" ? proofText : result.verdict},adopted,!!setup,displayPlan,nextText).replaceAll(project.dir+"/", ""),
+        describeEdit({...result,verdict:result.stage === "proof" ? proofText : result.verdict},adopted,!!setup,displayPlan,nextText,saveCheck).replaceAll(project.dir+"/", ""),
         ...(saveCheck ? [saveCheckLine(saveCheck)] : []),
         saveError ?? `Complete result: ${saved.file}`].join("\n");
       const presentation = editPresentation(result,project.dir,saved.file,displayPlan,{
