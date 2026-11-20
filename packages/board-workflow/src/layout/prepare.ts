@@ -32,7 +32,7 @@ export interface PrepareResult {
 
 export async function prepareLayout(
   projectDir: string,
-  opts: { pcb?: string; name?: string; refresh?: boolean; fixed?: string[] } = {},
+  opts: { pcb?: string; name?: string; refresh?: boolean; fixed?: string[]; inputs?: import("../project-inputs").OperationOverrides } = {},
 ): Promise<PrepareResult> {
   const files = await locateProject(projectDir, opts.pcb);
   const out = layoutDir(projectDir);
@@ -118,7 +118,7 @@ export async function prepareLayout(
 
   let groups = deriveGroups(board, new Set(fixed));
   // pass-through parts of pairs seated on their chip's pins (the toolkit's flow/pairseat.py); members join the chip's group
-  const req = await readOperationInputs(projectDir, opts.pcb);
+  const req = await readOperationInputs(projectDir, opts.pcb, opts.inputs);
   const rows = req ? pairSeat(board, req.acceptance, new RegExp(fixedRegex(fixed))) : {};
   const templates: string[] = [];
   await rm(join(out, "templates"), { recursive: true, force: true });

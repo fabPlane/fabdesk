@@ -120,7 +120,7 @@ export async function runLastmile(a: LastmileArgs, ctx: ToolContext, wsPath: str
 
 async function runPreparedLastmile(a: LastmileArgs, ctx: ToolContext, wsPath: string): Promise<ToolOutput> {
     const project = ctx.requireProject();
-    const inputOverrides = {...(a.pair_specs ? {pairs:a.pair_specs} : {}),...(a.width !== undefined ? {width:a.width,nets:a.nets ?? []} : {}),...(a.min_thickness !== undefined ? {min_thickness:a.min_thickness} : {}),...(a.target_mm !== undefined ? {target_mm:a.target_mm} : {}),...(a.layers ? {layers:a.layers} : {}),...(a.fixed_refs ? {fixed:a.fixed_refs} : {})};
+    const inputOverrides = {...(a.nets !== undefined ? {nets:a.nets} : {}),...(a.pair_specs ? {pairs:a.pair_specs} : {}),...(a.width !== undefined ? {width:a.width,nets:a.nets ?? []} : {}),...(a.min_thickness !== undefined ? {min_thickness:a.min_thickness} : {}),...(a.target_mm !== undefined ? {target_mm:a.target_mm} : {}),...(a.layers ? {layers:a.layers} : {}),...(a.fixed_refs ? {fixed:a.fixed_refs} : {})};
     let req = await readOperationInputs(project.dir,a.pcb,inputOverrides);
     const lines: string[] = [];
     const log = (l: string) => {

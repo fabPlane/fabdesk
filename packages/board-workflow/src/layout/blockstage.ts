@@ -53,7 +53,7 @@ export async function stageFloorplan(host: LayoutHost, st: FlowState, o: Floorpl
   );
   let report: PlacementReport | null = null;
   if (r.ok) {
-    const acc = (await readOperationInputs(join(st.ws, "base"))).acceptance;
+    const acc = (await readOperationInputs(join(st.ws, "base"),undefined,st.inputOverrides)).acceptance;
     report = placementCheck(await readFile(r.board, "utf8"), { fixed, ground: profile(acc).ground, blocks, board: r.board });
     await writeFile(join(out, "placement.json"), JSON.stringify(report, null, 1) + "\n");
     lines.push(...placementLines(report));
@@ -89,7 +89,7 @@ export async function stageBlockEval(host: LayoutHost, st: FlowState, o: BlockEv
   const out = join(st.ws, "block_eval", name);
   await rm(out, { recursive: true, force: true });
   await mkdir(join(st.ws, "block_eval"), { recursive: true });
-  const req = await readOperationInputs(join(st.ws, "base"));
+  const req = await readOperationInputs(join(st.ws, "base"),undefined,st.inputOverrides);
   const rec: BlockEvalRecord = await admitted(host, "tracemaker", `block_eval ${name}`, [o.placed ?? join(st.ws, "base")], async () => {
     for (let noted = false; host.tracemakerBusy && !host.signal?.aborted && (await host.tracemakerBusy()); noted = true) {
       if (!noted) host.log?.("waiting: a TraceMaker outside this job is running (one per machine)");

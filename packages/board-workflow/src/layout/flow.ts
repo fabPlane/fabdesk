@@ -57,6 +57,9 @@ export interface RankedSeed {
   kept: boolean;
 }
 export interface FlowState {
+  inputOverrides?: import("../project-inputs").OperationOverrides;
+  inputNotices?: string[];
+  inputUnclearLocks?: string[];
   ws: string;
   spec_path: string;
   spec: LayoutSpec;
@@ -205,7 +208,7 @@ export async function stageCheck(host: LayoutHost, st: FlowState, opts: LayoutCh
     need(!bad.length, `template ${basename(t)}: refs not on board ${pyList(bad)}`, "refit the template to this board");
   }
 
-  const req = await readOperationInputs(base);
+  const req = await readOperationInputs(base,undefined,st.inputOverrides);
   const acc = req.acceptance;
   // route plans: expand each plan for this board; every literal net glob must hit a board net (catches another board's plan)
   for (const role of ["rank", "finish", "finish_fine"] as const) {
@@ -290,7 +293,7 @@ export async function stagePlace(host: LayoutHost, st: FlowState, opts: PlaceOpt
     if (!(e instanceof FlowError)) throw e;
     return stageEnd(host, st, "place", `FAIL placer produced no place.json (${e.message}) -> ${d}`, {}, lines);
   }
-  const acc = (await readOperationInputs(join(st.ws, "base"))).acceptance;
+  const acc = (await readOperationInputs(join(st.ws, "base"),undefined,st.inputOverrides)).acceptance;
   const seedList: PoolSeed[] = [];
   for (const [sd, r] of Object.entries(rec.seeds)) {
     const pl = (r.placer ?? {}) as Record<string, unknown>;
@@ -349,7 +352,7 @@ export async function stageRank(host: LayoutHost, st: FlowState, opts: RankOpts 
   if (!pool.length) throw new FlowError("no kept seeds: run place first");
   const d = await stageBegin(host, st, "rank");
   const budget = (sp.budgets_min?.rank_seed ?? 25) * 60_000;
-  const req = await readOperationInputs(join(st.ws, "base"));
+  const req = await readOperationInputs(join(st.ws, "base"),undefined,st.inputOverrides);
   const lines: string[] = [];
   const one = async (s: PoolSeed): Promise<RankedSeed> => {
     const out = join(d, `s${s.seed}`);
@@ -393,7 +396,7 @@ export async function stageRoute(host: LayoutHost, st: FlowState): Promise<Stage
   const best = st.best_seed;
   if (!best?.score) throw new FlowError("run rank first");
   const d = await stageBegin(host, st, "route");
-  const req = await readOperationInputs(join(st.ws, "base"));
+  const req = await readOperationInputs(join(st.ws, "base"),undefined,st.inputOverrides);
   const B = sp.budgets_min ?? {};
   const results: Record<string, ScoreFigures | string | number | null> = {};
   const lines: string[] = [];
@@ -434,7 +437,7 @@ export async function stageRoute(host: LayoutHost, st: FlowState): Promise<Stage
       }
       results["tm_lock_wait_s"] = round1((Date.now() - t0) / 1000);
       await rm(tm, { recursive: true, force: true });
-      await routePipeline(host, { placed: best.placed, out: tm, plan: rel(sp, sp.plans.tm), stem: sp.stem, req, budgetMs: (B.tm ?? 20) * 60_000, planRoot: resolve(sp.base, "..") }).catch((e) => {
+      await routePipeline(host, { placed: best.placed, out: tm, plan: rel(sp, sp.plans.tm), stem: sp.stem, req, ...(st.inputOverrides ? {inputOverrides:st.inputOverrides} : {}), ...(st.inputOverrides?.nets !== undefined ? {powerNets:st.inputOverrides.nets} : {}), budgetMs: (B.tm ?? 20) * 60_000, planRoot: resolve(sp.base, "..") }).catch((e) => {
         if (!(e instanceof FlowError)) throw e;
         lines.push(`TraceMaker: ${e.message}`);
       });
@@ -446,7 +449,7 @@ export async function stageRoute(host: LayoutHost, st: FlowState): Promise<Stage
   // Hedge: a KRT finish of the rank route runs beside the TraceMaker branch; the better result is kept.
   await Promise.all([tmBranch(), krtFinish(best.score.dir, "rank-f")]);
   for (const [k, v] of Object.entries(results)) {
-    if (v && typeof v === "object") lines.push(`${k.padEnd(10)} open ${v.open}  drc ${JSON.stringify(v.drc)}  drc ${JSON.stringify(v.drc)}`);
+    if (v && typeof v === "object") lines.push(`${k.padEnd(10)} open ${v.open}  drc ${JSON.stringify(v.drc)}`);
     else if (v !== null) lines.push(`${k.padEnd(10)} ${v}`);
   }
   const cands = Object.values(results).filter((v): v is ScoreFigures => !!v && typeof v === "object");

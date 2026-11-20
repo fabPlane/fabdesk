@@ -74,7 +74,9 @@ export function adaptRoutingKeep(
 ) {
   if (!keep)
     return { req, pairs: [], stages: stage ? [stage] : [], perNet: [], notices: [] as string[] };
-  const { ledger, rules } = keep;
+  const { ledger } = keep;
+  const native = req.acceptance?.schema === "KiCad project inputs";
+  const rules = native ? {} as Record<string,number> : keep.rules;
   const scope = ledger.scope;
   // the nets this stage may route: the edit's, plus a net the agent names in connect (its choice, measured by the proof)
   const nets = [...new Set([...scopeNets(ledger), ...(connect ? [connect.net] : [])])];
@@ -91,7 +93,7 @@ export function adaptRoutingKeep(
     const legacy = req.acceptance?.schema !== "KiCad project inputs" ? scope?.repair_widths?.[net] : undefined;
     const allowed=ledger.plan?.allow_narrower?.nets.includes(net);
     const width=connect?.net===net && connect.width!==undefined ? connect.width : c?.track_width ?? (legacy ? Math.max(allowed ? 0 : legacy.width,rules[net] ?? 0) : rules[net]);
-    const floor=legacy ? Math.max(allowed ? 0 : legacy.minimum,0) : width;
+    const floor=connect?.net===net && connect.width!==undefined ? connect.width : legacy ? Math.max(allowed ? 0 : legacy.minimum,0) : native ? (req.acceptance.manufacturing_rules.adopted.min_track_width ?? 0) : width;
     return width===undefined ? [] : [[net,{width,floor:floor ?? width}]];
   }));
   const neck = scope?.neck_allowance_mm ?? EDIT_NECKDOWN_LENGTH_MM;
@@ -128,6 +130,7 @@ export function adaptRoutingKeep(
     // Resolve the stage's selectors first, then partition only those nets. Every partition is disjoint:
     // a global KRT floor can never widen another net or leave a saved net in an unrestricted stage.
     const args = stage.args ?? [];
+    const explicitWidth = args.some(a=>/^--(?:track-width|power-nets-widths)(?:=|$)/.test(a));
     const base: string[] = [];
     let selectors = ["*"];
     for (let i = 0; i < args.length; i++) {
@@ -200,8 +203,10 @@ export function adaptRoutingKeep(
               ])
               .filter(([, w]) => Number(w) > 0),
           );
-          a = krtWidthArgs(a, trunk, connect?.width !== undefined ? {} : rules);
-          if (floor > 0) a = set(a, "--track-width", floor);
+          if (!native || !explicitWidth || connect?.width !== undefined) {
+            a = krtWidthArgs(a, trunk, connect?.width !== undefined ? {} : rules);
+            if (floor > 0) a = set(a, "--track-width", floor);
+          }
           return {
             ...stage,
             name: `${stage.name}-keep-${floor}`,

@@ -124,6 +124,7 @@ export function powerEscape(text: string, acc: Acceptance, o: EscapeOptions = {}
   if (o.width !== undefined) for (const net of o.nets ?? []) width.set(net,o.width);
   for (const net of o.nets ?? []) if (!width.has(net)) throw new Error(`${net}: missing project class track_width; give width`);
   if (!width.size) throw new Error("missing project class track_width; give nets and width");
+  if (o.nets !== undefined) for (const net of width.keys()) if (!o.nets.includes(net)) width.delete(net);
   const root = parseSexpr(text);
   const board = parseBoard(text);
   const pads = escapePads(root, board.footprints);

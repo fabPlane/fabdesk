@@ -1,3 +1,4 @@
+import { quote } from "../sexpr";
 import { scopeNets } from "../edit/contract";
 import { readRoutingKeep, adaptRoutingKeep } from "../edit/routing-keep";
 import { readKeep, keepNets } from "../lastmile/keep";
@@ -376,7 +377,7 @@ interface TmPlan {
   /** A power-planes plan file (power/planes.ts), relative to `planRoot`: split plane zones written before routing. */
   planes?: string;
   /** Fine-pitch power escapes (power/escape.ts) before routing; an object sets the stub reach and clearance, mm. */
-  escape?: boolean | { max_stub?: number; clearance?: number };
+  escape?: boolean | { max_stub?: number; clearance?: number; nets?: string[] };
   session?: Array<{
     name: string;
     nets: string | string[];
@@ -405,6 +406,8 @@ function tmNets(spec: string | string[], acc: Acceptance): string[] {
 }
 
 export interface RoutePipelineOptions {
+  inputOverrides?: import("../project-inputs").OperationOverrides;
+  powerNets?: string[];
   placed: string;
   out: string;
   plan: string;
@@ -425,6 +428,7 @@ export async function prepareRouteBase(
   acc: Acceptance,
   plan: Pick<TmPlan, "planes" | "escape">,
   planRoot: string,
+  powerNets?: string[],
 ): Promise<Record<string, unknown>> {
   const log: Record<string, unknown> = {};
   const board = join(base, `${stem}.kicad_pcb`);
@@ -444,6 +448,7 @@ export async function prepareRouteBase(
   if (plan.escape) {
     const e = typeof plan.escape === "object" ? plan.escape : {};
     const r = powerEscape(await readFile(board, "utf8"), acc, {
+      ...(powerNets !== undefined ? {nets:powerNets} : e.nets !== undefined ? {nets:e.nets} : {}),
       ...(e.max_stub !== undefined ? { maxStub: e.max_stub } : {}),
       ...(e.clearance !== undefined ? { clearance: e.clearance } : {}),
     });
@@ -462,7 +467,7 @@ export async function routePipeline(
   const acc = o.req.acceptance;
   const plan = (await loadPlan(o.plan)) as unknown as TmPlan;
   if (await pathExists(o.out)) throw new FlowError(`${o.out} exists`);
-  const noTrack = acc.stack_policy.no_track_layers ?? [];
+  const noTrack = [...(acc.stack_policy.no_track_layers ?? []),...(acc.schema === "KiCad project inputs" ? parseBoard(await readFile(join(o.placed,`${o.stem}.kicad_pcb`),"utf8")).copperLayers.filter(l=>!acc.stack_policy.copper_layers.includes(l)) : [])];
   const log: {
     placed: string;
     plan: string;
@@ -484,8 +489,23 @@ export async function routePipeline(
       acc,
       plan,
       o.planRoot ?? (o.plan.startsWith("builtin:") ? base : dirname(o.plan)),
+      o.powerNets,
     ),
   );
+  // Explicit routing dimensions live only in the disposable engine copy. Native project files stay untouched.
+  const overrides=o.inputOverrides;
+  const routingRules: string[]=[];
+  const condition=(nets:string[])=>nets.map(n=>{
+    if(n.endsWith("\\")) throw new FlowError("Cannot express an explicit routing rule for a net ending in a backslash");
+    // KiCad's right operand is a wildcard; put the literal on the left for exact identity.
+    return `'${n.replace(/'/g,"\\'")}' == A.NetName`;
+  }).join(' || ');
+  for(const pair of overrides?.pairs ?? []) {
+    const constraints=[...(pair.width !== undefined ? [`(constraint track_width (opt ${pair.width}mm))`] : []),...(pair.gap !== undefined ? [`(constraint diff_pair_gap (opt ${pair.gap}mm))`] : [])];
+    if(constraints.length) routingRules.push(`(rule "explicit routing pair" (condition ${quote(condition([pair.p,pair.n]))}) ${constraints.join(' ')})`);
+  }
+  if(overrides?.width !== undefined && overrides.nets?.length) routingRules.push(`(rule "explicit routing width" (condition ${quote(condition(overrides.nets))}) (constraint track_width (opt ${overrides.width}mm)))`);
+  if(routingRules.length) {const file=join(base,`${o.stem}.kicad_dru`);await writeFile(file,(await readFile(file,"utf8").catch(()=>'(version 1)\n'))+'\n'+routingRules.join('\n')+'\n');}
   await applyNetclasses(join(base, `${o.stem}.kicad_pro`), acc);
   const tm = join(o.out, "tm");
   await mkdir(tm, { recursive: true });

@@ -279,3 +279,68 @@ test("validate permits a valid start board",async()=>{
  expect((validated.json as any).adoption).toBeUndefined();
  expect(seen).toHaveLength(0);
 });
+
+import {spyOn} from 'bun:test';
+import * as boardHostModule from '../src/tools/board-host';
+import {layout,parseBoard,nativeFixed} from '@fabdesk/board-workflow';
+test('fix 3/4: resumed layout flow migrates generated locks and threads explicit inputs through auto/rank/route',async()=>{
+ const {project,call}=await setup();
+ const pcb=join(project.dir,'board.kicad_pcb');
+ await writeFile(pcb,BOARD.replace('(2 "B.Cu" signal)','(2 "In1.Cu" signal) (4 "In2.Cu" signal) (31 "B.Cu" signal)').replaceAll('(property "Reference"','(fp_rect (start -1 -1) (end 1 1) (layer "F.CrtYd")) (property "Reference"'));
+ await onboard(project.dir);
+ const prep=await layout.prepareLayout(project.dir);
+ const old=await readOnboardRecord(project.dir);
+ const spec={...prep.spec,fixed:layout.fixedRegex(old!.fixed)};delete spec.projectInputs;
+ const ws=join(project.dir,'.fabdesk/board/layout/ws');
+ await writeFile(join(spec.base,'board.kicad_pcb'),layout.lockFootprints(await readFile(join(spec.base,'board.kicad_pcb'),'utf8'),old!.fixed));
+ await writeFile(join(spec.base,'board.kicad_pcb'),layout.lockFootprints(await readFile(join(spec.base,'board.kicad_pcb'),'utf8'),['U1']));
+ await layout.initFlow(ws,spec,prep.specPath);
+ await layout.prepareLayout(project.dir); // top-level migration must not hide stale embedded flow metadata
+ const krt=join(project.dir,'krt');await mkdir(join(krt,'src/plugins'),{recursive:true});
+ const tm=join(project.dir,'tracemaker');await writeFile(tm,'fake');
+ const commands:string[][]=[];
+ const spy=spyOn(boardHostModule,'layoutHost').mockImplementation(()=>({
+  tools:{krt,tracemaker:tm,kicadCli:'fake'},diskFreeGiB:async()=>100,memAvailableGiB:async()=>100,availableGiB:async()=>100,
+  courtyardDrc:async()=>[],scoreDrc:async()=>({violations:[],unconnected:0,parity:0}),
+  spawn:async(cmd:any,o:any)=>{
+   commands.push(cmd);const si=cmd.findIndex((s:string)=>s.endsWith('.py'));const script=String(cmd[si]);
+   if(script.endsWith('make_unplaced.py')) await writeFile(cmd.at(-2),await readFile(cmd.at(-3),'utf8'));
+   else if(script.endsWith('check_floorplan.py')) await writeFile(cmd.at(-1),'{}');
+   else if(script.endsWith('place_simple.py')) {const text=await readFile(cmd[si+1],'utf8');await writeFile(cmd[si+2].replace('{seed}','0'),text);}
+   else if(cmd[0]===tm) {const out=cmd[1]==='session'?cmd[cmd.indexOf('--out')+1]:cmd[cmd.indexOf('-o')+1];await writeFile(out,await readFile(cmd[2],'utf8'));if(o.stdout)await writeFile(o.stdout,'{}\n{}\n{}\n{}\n');}
+   else if(/route(_diff)?\.py$/.test(script)) await writeFile(cmd[si+2],await readFile(cmd[si+1],'utf8'));
+   await writeFile(o.log,'');return {code:0,wallS:0};
+  }
+ } as any));
+ try {
+  const inputs={layers:['F.Cu','B.Cu'],pair_specs:[{p:'USB_DP',n:'USB_DN',width:.33,gap:.11}],fixed_refs:['U1']};
+  await call({action:'check',...inputs});
+  const loaded=await layout.loadFlow(ws);
+  expect(nativeFixed(await readFile(join(ws,'base/board.kicad_pcb'),'utf8'),loaded.spec.fixed).test('J1')).toBe(false);
+  expect(loaded.inputNotices?.join(' ')).toContain('U1');
+  const run=await call({action:'auto',until:'route',seeds:'0',all:true,...inputs});
+  expect(run.text).not.toMatch(/drc[^\n]+ drc/);
+  const place=JSON.parse(await readFile(join(ws,'place/seeds-0/place.json'),'utf8'));
+  expect(place.locked_fixed).toEqual(['U1']);
+  const routes=commands.filter(c=>c.some(s=>/route(_diff)?\.py$/.test(s)));
+  expect(routes.length).toBeGreaterThan(0);
+  for(const c of routes) {const i=c.indexOf('--layers');if(i>=0){expect(c.slice(i+1,i+3)).toEqual(['F.Cu','B.Cu']);expect(c).not.toContain('In1.Cu');}}
+  const pair=routes.find(c=>c.some(s=>s.endsWith('route_diff.py')))!;
+  expect(pair[pair.indexOf('--track-width')+1]).toBe('0.33');expect(pair[pair.indexOf('--diff-pair-gap')+1]).toBe('0.11');
+  const scratch=await readFile(join(ws,'route/tm/base/board.kicad_dru'),'utf8');expect(scratch).toContain('(opt 0.33mm)');expect(scratch).toContain('(opt 0.11mm)');
+  const requests=(await readFile(join(ws,'route/tm/tm/requests.jsonl'),'utf8')).trim().split('\n').map(line=>JSON.parse(line));
+  expect(requests.find(r=>r.tool==='route').args.hints.layers.no_tracks).toEqual(['In1.Cu','In2.Cu']);
+ } finally {spy.mockRestore();}
+});
+
+test('fix 5 tool: explicit power nets restrict escape copper',async()=>{
+ const {project,call}=await setup();
+ const chip=(ref:string,net:string,x:number)=>`(footprint "QFN" (layer "F.Cu") (at ${x} 5) (property "Reference" "${ref}") ${Array.from({length:8},(_,i)=>`(pad "${i+1}" smd rect (at ${i<4?-1.5:1.5} ${-.75+(i%4)*.5}) (size .6 .25) (layers "F.Cu") (net "${i<2?net:ref+i}"))`).join(' ')})`;
+ await writeFile(join(project.dir,'board.kicad_pcb'),`(kicad_pcb (version 20250114) (layers (0 "F.Cu" signal) (31 "B.Cu" signal)) ${chip('U1','A',5)} ${chip('U2','B',25)})`);
+ await writeFile(join(project.dir,'board.kicad_pro'),JSON.stringify({net_settings:{classes:[{name:'Default',track_width:.8,clearance:.1}]}}));
+ await call({action:'new'});
+ const result=await call({action:'try',actions:['escape'],nets:['B']});
+ const candidate=(result.json as any).candidates[0].dir;
+ const record=JSON.parse(await readFile(join(candidate,'.lastmile/escape.json'),'utf8'));
+ expect([...new Set(record.segments.map((s:any)=>s.net))]).toEqual(['B']);
+});
