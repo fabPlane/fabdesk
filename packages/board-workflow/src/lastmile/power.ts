@@ -14,6 +14,7 @@ import type { DrcRun } from "./scoring";
 
 export interface PowerStepHost {
   req: Requirements;
+  minThickness?: number;
   /** A `planes:FILE` path resolved inside the project (refused outside it). */
   planFile(file: string): Promise<string>;
   /** Make sure the start board has its DRC record (`.lastmile/drc-run.json`): `pour` reads its open connections. */
@@ -27,7 +28,7 @@ export async function powerStep(step: Step, input: StepInput, h: PowerStepHost):
   let info: Record<string, unknown>;
   let record: unknown;
   if (step.type === "escape") {
-    const o = step.escape ?? { maxStub: 0.9, clearance: 0.1 };
+    const o = {...step.escape, clearance:step.escape?.clearance ?? h.req.acceptance.net_classes.class_clearance ?? 0};
     const r = powerEscape(text, h.req.acceptance, o);
     next = r.text;
     info = { engine: "power_escape", ...r.stats };
@@ -48,7 +49,7 @@ export async function powerStep(step: Step, input: StepInput, h: PowerStepHost):
   } else {
     await h.scored();
     const run = JSON.parse(await readFile(join(cur, ".lastmile", "drc-run.json"), "utf8")) as DrcRun;
-    const o = step.pour ?? { nets: [], margin: 1.5, minWidthScale: 1.0 };
+    const o = {...(step.pour ?? { nets: [], margin: 1.5, minWidthScale: 1.0 }),...(h.minThickness !== undefined ? {minThickness:h.minThickness} : {})};
     const r = pourOpens(text, h.req.acceptance, run.unconnected, o);
     next = r.text;
     const made = r.made.filter((m) => "layer" in m);

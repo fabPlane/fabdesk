@@ -68,7 +68,8 @@ test("missing limits use Fabdesk guidance; a short pair respects the coupling ap
   const pair = identifyEditPairs(synthetic)[0]!;
   const before = measureEditPair(synthetic, pair);
   const after = { ...before, coupled: .1, skew: .5 };
-  expect(pairAssessment(pair, before, after)).toContain("Fabdesk default");
+  expect(pairAssessment(pair, before, after)).not.toContain("max ");
+  pair.limits_derived = false;
   pair.limits = { skew_max_mm: .5, coupled_share_min: .6, coupling_applies_from_mm: 30 };
   expect(pairAssessment(pair, before, after)).toContain("within limit");
   expect(pairAssessment(pair, before, after)).toContain("limit not applicable at this length");

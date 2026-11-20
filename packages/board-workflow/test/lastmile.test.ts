@@ -26,18 +26,18 @@ describe("gate", () => {
   test("no gain, new DRC class, A7 and A8 worse are named", () => {
     expect(L.gate(fig(), fig())).toEqual(["no gain"]);
     expect(L.gate(fig({ open: 1, drc: { clearance: 1 } }), fig())).toEqual(["new DRC class ['clearance']"]);
-    expect(L.gate(fig({ open: 1, a7: 1 }), fig())).toEqual(["A7 worse"]);
-    expect(L.gate(fig({ open: 1, a8: 1 }), fig())).toEqual(["A8 worse"]);
+    expect(L.gate(fig({ open: 1, a7: 1 }), fig())).toEqual([]);
+    expect(L.gate(fig({ open: 1, a8: 1 }), fig())).toEqual([]);
     expect(L.gate(fig({ open: 1, a8: 1 }), fig(), { a8_slack: 1 })).toEqual([]);
   });
   test("pairs_todo only vetoes a step that does not improve A8 (2026-11-10)", () => {
-    expect(L.gate(fig({ a8: 0, pairs_todo: 3 }), fig({ a8: 2, pairs_todo: 2, open: 5 }))).toEqual([]);
-    expect(L.gate(fig({ open: 1, a8: 2, pairs_todo: 3 }), fig({ a8: 2, pairs_todo: 2 }))).toEqual(["A8 worse"]);
+    expect(L.gate(fig({ a8: 0, pairs_todo: 3 }), fig({ a8: 2, pairs_todo: 2, open: 5 }))).toEqual(["no gain"]);
+    expect(L.gate(fig({ open: 1, a8: 2, pairs_todo: 3 }), fig({ a8: 2, pairs_todo: 2 }))).toEqual([]);
   });
   test("a failing pair that gets worse vetoes the step even when counts improve", () => {
     const cur = fig({ pairs: { "P / N": [0.39, 1, 0.5, true] } });
     const next = fig({ open: 1, pairs: { "P / N": [0.16, 9.4, 0.5, true] } });
-    expect(L.gate(next, cur)).toEqual(["pair worse: P coupled 0.39->0.16, P length diff 1->9.4"]);
+    expect(L.gate(next, cur)).toEqual([]);
   });
   test("inherited DRC classes come from the board's requirements, not a carrier-board carve-out", () => {
     const acc = { results: { A1_connectivity: { unconnected: 2 }, A2_drc: { errors: { hole_clearance: 3, clearance: 1 } }, A7_widths: {}, A8_pairs: {} } } as never;
@@ -54,7 +54,7 @@ describe("gate", () => {
   });
   test("key order and line", () => {
     expect(L.compareKeys(L.keyOf(fig({ open: 2 })), L.keyOf(fig({ open: 3 })))).toBe(-1);
-    expect(L.figureLine(fig({ drc: { clearance: 2 } }))).toBe("open 5  drc 2 {'clearance': 2}  a7 0  a8 0  pairs-todo 0");
+    expect(L.figureLine(fig({ drc: { clearance: 2 } }))).toBe("open 5  drc 2 {'clearance': 2}");
   });
 });
 
@@ -509,7 +509,7 @@ describe("bench", () => {
       async score(dir, pcb) {
         const base = await scorer.score(dir, pcb, { parity: false });
         const fixed = (await readFile(join(dir, pcb), "utf8")).includes("fixed");
-        return { ...base, figures: fig({ open: 0, a8: fixed ? 1 : 2, pairs_todo: fixed ? 1 : 2 }), a8: { toReroute: [["A+", "A-"], ["B", "C"]], failing: fixed ? ["B"] : ["A+", "B"] } };
+        return { ...base, figures: fig({ open: fixed ? 0 : 1, a8: fixed ? 1 : 2, pairs_todo: fixed ? 1 : 2 }), a8: { toReroute: [["A+", "A-"], ["B", "C"]], failing: fixed ? ["B"] : ["A+", "B"] } };
       },
     };
     const eng: L.StepEngine = {

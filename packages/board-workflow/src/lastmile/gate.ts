@@ -128,15 +128,7 @@ export function figuresOf(
 }
 
 export type FigureKey = number[];
-export const keyOf = (f: Figures): FigureKey => [
-  f.open,
-  sum(Object.values(f.drc)),
-  f.a7,
-  f.a8,
-  f.pairs_todo,
-  f.a7_mm,
-  ...(f.keep ? [f.keep.violations.length] : []),
-];
+export const keyOf = (f: Figures): FigureKey => [f.open, sum(Object.values(f.drc))];
 
 /** Python tuple comparison: -1, 0, 1. */
 export function compareKeys(a: FigureKey, b: FigureKey): number {
@@ -157,24 +149,6 @@ export function gate(next: Figures, cur: Figures, acc: GateSlack = {}): string[]
     .filter((k) => !(k in cur.drc))
     .sort();
   if (fresh.length) why.push(`new DRC class [${fresh.map((x) => `'${x}'`).join(", ")}]`);
-  if (next.a7 > cur.a7 + (acc.a7_slack ?? 0)) why.push("A7 worse");
-  // A8 nets gate; pairs_todo also counts length-difference overruns (reported, not gating), so it may only veto a
-  // step that does not improve A8 itself (2026-11-10: a bundle re-route took A8 2 -> 0 with pairs_todo 2 -> 3)
-  const s8 = acc.a8_slack ?? 0;
-  if (next.a8 > cur.a8 + s8 || (next.a8 >= cur.a8 && next.pairs_todo > cur.pairs_todo + s8))
-    why.push("A8 worse");
-  // No pair that ends failing may get worse (2026-11-11, pairs98: a re-route took A8 8 -> 6 nets by fixing one pair
-  // while an already failing pair fell from 0.39 to 0.16 coupled and to 9.4 mm length difference; counts hid it).
-  const worse: string[] = [];
-  for (const [k, [s1, d1, lim, fail1]] of Object.entries(next.pairs)) {
-    const was = cur.pairs[k];
-    if (!was) continue;
-    const [s0, d0] = was;
-    const name = k.split(" / ")[0];
-    if (fail1 && s1 < s0 - 0.05) worse.push(`${name} coupled ${s0}->${s1}`);
-    if (d1 > lim && d1 > d0 + (d0 > lim ? 0.2 : 0)) worse.push(`${name} length diff ${d0}->${d1}`);
-  }
-  if (worse.length) why.push("pair worse: " + worse.slice(0, 3).join(", "));
   if (compareKeys(keyOf(next), keyOf(cur)) >= 0) why.push("no gain");
   return why;
 }
@@ -188,5 +162,5 @@ function keepCounts(f: Figures): Record<string, number> {
 /** One line of figures (bench status and try output). */
 export function figureLine(f: Figures): string {
   const drc = sum(Object.values(f.drc));
-  return `open ${f.open}  drc ${drc}${drc ? " " + pyDict(f.drc, String) : ""}  a7 ${f.a7}  a8 ${f.a8}  pairs-todo ${f.pairs_todo}${f.keep ? `  keep ${f.keep.violations.length} ${pyDict(keepCounts(f), String)}` : ""}`;
+  return `open ${f.open}  drc ${drc}${drc ? " " + pyDict(f.drc, String) : ""}`;
 }

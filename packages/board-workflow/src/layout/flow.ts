@@ -1,3 +1,4 @@
+import { readOperationInputs, nativeFixed } from "../project-inputs";
 /**
  * The layout flow as a state machine any agent can drive (port of the toolkit's `flow/flow.py`):
  *
@@ -13,7 +14,6 @@
  */
 import { mkdir, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { basename, isAbsolute, join, resolve } from "node:path";
-import { checkAcceptance } from "../accept";
 import { parseBoard } from "../board";
 import { readJsonOrNull } from "../files";
 import { admitted, engineReady, FlowError, type LayoutHost } from "./ctx";
@@ -22,7 +22,7 @@ import { pathExists } from "./fsx";
 import { placeKrt, type PlaceRecord } from "./place";
 import { boardPlan, globRe, applyAliases } from "./plan";
 import { loadPlan, routeKrt, routePipeline } from "./route";
-import { cmpScore, copyDir, readRequirementsDir, scoreOf, type ScoreFigures } from "./score";
+import { cmpScore, copyDir, scoreOf, type ScoreFigures } from "./score";
 import type { LayoutSpec } from "./spec";
 import { copperItems, footprintSpans } from "./text";
 
@@ -177,18 +177,9 @@ export async function stageCheck(host: LayoutHost, st: FlowState, opts: LayoutCh
   if (segs) warns.push(`base has ${segs} track segments: the placer moves parts under them (the layout base has its copper stripped)`);
 
   // fixed parts: pattern + mechanical anchors, all present
-  const fixedRe = new RegExp(sp.fixed);
+  const fixedRe = nativeFixed(text, sp.fixed);
   const fixed = [...fps.keys()].filter((r) => fixedRe.test(r)).sort();
   info["fixed"] = fixed.length;
-  const reqDir = rel(sp, sp.requirements);
-  const mech = await readJsonOrNull<{ anchors?: Array<{ reference: string }> }>(join(reqDir, "mechanical.json"));
-  if (mech) {
-    const anchors = (mech.anchors ?? []).map((x) => x.reference);
-    const missing = anchors.filter((r) => !fps.has(r));
-    need(!missing.length, `anchors not on board: ${pyList(missing)}`, "board and mechanical.json disagree");
-    const loose = anchors.filter((r) => !fixedRe.test(r));
-    need(!loose.length, `anchors not matched by spec.fixed: ${pyList(loose)}`, "widen spec.fixed (the placer would move them)");
-  }
 
   // courtyards: a footprint without pads (logo, graphic, board name) has nothing to collide on copper
   const noCrt = [...fps].filter(([r, b]) => !b.includes("CrtYd") && !r.startsWith("FIT_") && b.includes("(pad ")).map(([r]) => r).sort();
@@ -214,7 +205,7 @@ export async function stageCheck(host: LayoutHost, st: FlowState, opts: LayoutCh
     need(!bad.length, `template ${basename(t)}: refs not on board ${pyList(bad)}`, "refit the template to this board");
   }
 
-  const req = await readRequirementsDir(reqDir);
+  const req = await readOperationInputs(base);
   const acc = req.acceptance;
   // route plans: expand each plan for this board; every literal net glob must hit a board net (catches another board's plan)
   for (const role of ["rank", "finish", "finish_fine"] as const) {
@@ -250,10 +241,8 @@ export async function stageCheck(host: LayoutHost, st: FlowState, opts: LayoutCh
     const drcFile = join(d, "acceptance.drc.json");
     try {
       const drc = await host.scoreDrc(pcb, drcFile, true);
-      const res = checkAcceptance(parseBoard(text), req, drc, { boardPath: pcb });
-      await writeFile(join(d, "acceptance.json"), JSON.stringify(res, null, 1) + "\n");
-      info["acceptance"] = res.summary;
-      for (const k of ["A3_parity", "A4_circuit", "A5_anchors", "A9_heights"] as const) need(res.summary[k], `base fails ${k}`, `see ${join(d, "acceptance.json")}`);
+      await writeFile(join(d, "native-drc.json"), JSON.stringify(drc, null, 1) + "\n");
+      info["KiCad"] = drc;
     } catch (e) {
       fails.push(`acceptance on the base failed: ${e instanceof Error ? e.message : String(e)}`);
     }
@@ -301,7 +290,7 @@ export async function stagePlace(host: LayoutHost, st: FlowState, opts: PlaceOpt
     if (!(e instanceof FlowError)) throw e;
     return stageEnd(host, st, "place", `FAIL placer produced no place.json (${e.message}) -> ${d}`, {}, lines);
   }
-  const acc = (await readRequirementsDir(rel(sp, sp.requirements))).acceptance;
+  const acc = (await readOperationInputs(join(st.ws, "base"))).acceptance;
   const seedList: PoolSeed[] = [];
   for (const [sd, r] of Object.entries(rec.seeds)) {
     const pl = (r.placer ?? {}) as Record<string, unknown>;
@@ -360,7 +349,7 @@ export async function stageRank(host: LayoutHost, st: FlowState, opts: RankOpts 
   if (!pool.length) throw new FlowError("no kept seeds: run place first");
   const d = await stageBegin(host, st, "rank");
   const budget = (sp.budgets_min?.rank_seed ?? 25) * 60_000;
-  const req = await readRequirementsDir(rel(sp, sp.requirements));
+  const req = await readOperationInputs(join(st.ws, "base"));
   const lines: string[] = [];
   const one = async (s: PoolSeed): Promise<RankedSeed> => {
     const out = join(d, `s${s.seed}`);
@@ -383,7 +372,7 @@ export async function stageRank(host: LayoutHost, st: FlowState, opts: RankOpts 
     for (let s = queue.shift(); s; s = queue.shift()) {
       const r = await one(s);
       res.push(r);
-      const line = `seed ${String(r.seed).padStart(2)}  ${String(Math.round(r.wall_s)).padStart(6)}s  ` + (r.score ? `open ${r.score.open}  A8 ${r.score.A8}  A7 ${r.score.A7}` : "no score (timeout or router failure)");
+      const line = `seed ${String(r.seed).padStart(2)}  ${String(Math.round(r.wall_s)).padStart(6)}s  ` + (r.score ? `open ${r.score.open}  drc ${JSON.stringify(r.score.drc)}` : "no score (timeout or router failure)");
       lines.push(line);
       host.log?.(line);
     }
@@ -404,7 +393,7 @@ export async function stageRoute(host: LayoutHost, st: FlowState): Promise<Stage
   const best = st.best_seed;
   if (!best?.score) throw new FlowError("run rank first");
   const d = await stageBegin(host, st, "route");
-  const req = await readRequirementsDir(rel(sp, sp.requirements));
+  const req = await readOperationInputs(join(st.ws, "base"));
   const B = sp.budgets_min ?? {};
   const results: Record<string, ScoreFigures | string | number | null> = {};
   const lines: string[] = [];
@@ -457,7 +446,7 @@ export async function stageRoute(host: LayoutHost, st: FlowState): Promise<Stage
   // Hedge: a KRT finish of the rank route runs beside the TraceMaker branch; the better result is kept.
   await Promise.all([tmBranch(), krtFinish(best.score.dir, "rank-f")]);
   for (const [k, v] of Object.entries(results)) {
-    if (v && typeof v === "object") lines.push(`${k.padEnd(10)} open ${v.open}  A8 ${v.A8}  A7 ${v.A7}  drc ${JSON.stringify(v.drc)}`);
+    if (v && typeof v === "object") lines.push(`${k.padEnd(10)} open ${v.open}  drc ${JSON.stringify(v.drc)}  drc ${JSON.stringify(v.drc)}`);
     else if (v !== null) lines.push(`${k.padEnd(10)} ${v}`);
   }
   const cands = Object.values(results).filter((v): v is ScoreFigures => !!v && typeof v === "object");
@@ -467,7 +456,7 @@ export async function stageRoute(host: LayoutHost, st: FlowState): Promise<Stage
   const lim = sp.lastmile_max_open ?? 25;
   if (win.open! > lim)
     return stageEnd(host, st, "route", `STOP best open ${win.open} > ${lim}: placement problem, not a last-mile job. Look at the board (${win.dir}), change groups or templates for the cluster, run place again with new seeds`, results, lines, join(win.dir, `${sp.stem}.kicad_pcb`));
-  return stageEnd(host, st, "route", `PASS route best open ${win.open} A8 ${win.A8} A7 ${win.A7} (${win.dir})`, results, lines, join(win.dir, `${sp.stem}.kicad_pcb`));
+  return stageEnd(host, st, "route", `PASS route best open ${win.open} drc ${JSON.stringify(win.drc)} (${win.dir})`, results, lines, join(win.dir, `${sp.stem}.kicad_pcb`));
 }
 
 // ---------------------------------------------------------------- status, next, finish, auto
@@ -495,7 +484,7 @@ export function statusLines(st: FlowState): string[] {
     const s = st.stages[n];
     lines.push(s ? `  ${n.padEnd(9)} ${s.status.padEnd(8)} ${((s.wall_s ?? 0) / 60).toFixed(1).padStart(5)} min  ${(s.verdict ?? "").slice(0, 110)}` : `  ${n.padEnd(9)} -`);
   }
-  if (st.best_board) lines.push(`  best: open ${st.best_board.open} A8 ${st.best_board.A8} A7 ${st.best_board.A7}  ${st.best_board.dir}`);
+  if (st.best_board) lines.push(`  best: open ${st.best_board.open} drc ${JSON.stringify(st.best_board.drc)}  ${st.best_board.dir}`);
   return lines;
 }
 

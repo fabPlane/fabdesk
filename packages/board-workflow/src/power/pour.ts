@@ -28,6 +28,7 @@ export interface PourOptions {
   /** min_thickness = class width x this (default 1.0); nets outside a power class count 0.3 mm. */
   minWidthScale?: number;
   uuid?: () => string;
+  minThickness?: number;
 }
 
 export type PourRecord = { net: string; layer: string; box: [number, number, number, number]; min_thickness: number } | { net: string; skipped: string };
@@ -88,7 +89,9 @@ export function pourOpens(text: string, acc: Acceptance, unconnected: readonly U
     }
     const layer = layers.includes("B.Cu") ? "B.Cu" : "F.Cu";
     const xs = it.map((i) => i.pos?.x ?? 0), ys = it.map((i) => i.pos?.y ?? 0);
-    const w = pyRound((width.get(net) ?? 0.3) * scale, 3);
+    const nativeWidth = o.minThickness ?? width.get(net);
+    if (nativeWidth === undefined) { made.push({net,skipped:"missing project class track_width; give minThickness"}); continue; }
+    const w = pyRound(nativeWidth * scale, 3);
     const box: [number, number, number, number] = [Math.min(...xs) - margin, Math.min(...ys) - margin, Math.max(...xs) + margin, Math.max(...ys) + margin];
     zones += pourZone(net, layer, box, w, `pour_opens ${net}`, uuid());
     made.push({ net, layer, box: box.map((v) => pyRound(v, 3)) as [number, number, number, number], min_thickness: w });

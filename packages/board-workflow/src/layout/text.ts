@@ -1,3 +1,4 @@
+import { parseBoard } from "../board";
 /**
  * Text-level board edits for the layout stage. Boards are edited as text, not re-serialised, so every byte outside
  * the edit stays as KiCad wrote it (the toolkit's `block_pass.py` / `board_new_copper.py` / `score_route.py` did the same).
@@ -210,9 +211,7 @@ export function lockFootprints(text: string, refs: Iterable<string>): string {
 
 /** Locked footprints of a board (the toolkit's test: `(locked` within the first 400 characters). */
 export function lockedRefs(text: string): Set<string> {
-  const out = new Set<string>();
-  for (const [ref, [s]] of footprintSpans(text)) if (/\(locked( yes)?\)/.test(text.slice(s, s + 400))) out.add(ref);
-  return out;
+  return new Set([...parseBoard(text).footprints.values()].filter(f=>f.locked).map(f=>f.ref));
 }
 
 const ATOM_TRANSFORM = /\(transform\s+\(translate ([-\d.]+) ([-\d.]+)\)(?:\s*\(rotate ([-\d.]+)\))?(?:\s*\(scale 1(?:\.0*)? 1(?:\.0*)?\))?\s*\)/g;

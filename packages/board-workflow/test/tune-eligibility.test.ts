@@ -39,7 +39,7 @@ test("one selection serves default tightening and raw straight skew thresholds",
   expect(pairTuningSelection(req, "^OTHER$")).toEqual([]);
   expect(pairTuningSelection(req, null, new Map(), [])).toEqual([]);
 });
-test("missing declared skew uses interface guidance for tuning", () => {
+test("missing declared skew requests an explicit target", () => {
   const copy = structuredClone(req);
   delete copy.acceptance.net_classes.classes.USB!.intra_pair_skew_max_mm;
   const selection = pairTuningSelection(
@@ -51,5 +51,5 @@ test("missing declared skew uses interface guidance for tuning", () => {
     ]),
   );
   expect(selection).toHaveLength(1);
-  expect(selection[0]?.skew).toEqual({ canAct: true, reason: null });
+  expect(selection[0]?.skew).toEqual({ canAct: false, reason: "no skew / length limit set in this project; give target_mm" });
 });

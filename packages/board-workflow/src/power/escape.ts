@@ -27,6 +27,8 @@ export interface EscapeOptions {
   clearance?: number;
   /** Track uuids (tests pass a deterministic source). */
   uuid?: () => string;
+  nets?: string[];
+  width?: number;
 }
 
 export interface EscapeStats {
@@ -107,7 +109,7 @@ function escapePads(root: SNode, fps: Map<string, { x: number; y: number; rot: n
 export function powerWidths(acc: Acceptance): Map<string, number> {
   const width = new Map<string, number>();
   for (const [k, c] of Object.entries(acc.net_classes.classes)) {
-    if (!k.startsWith("PWR_")) continue;
+    if (c.track_width === undefined) continue;
     const nets = (typeof c.nets === "string" ? JSON.parse(c.nets) : (c.nets ?? [])) as string[];
     for (const n of nets) width.set(n, c.track_width!);
   }
@@ -117,8 +119,11 @@ export function powerWidths(acc: Acceptance): Map<string, number> {
 /** Add the escapes to a board's text; the tracks go before the board's closing parenthesis. */
 export function powerEscape(text: string, acc: Acceptance, o: EscapeOptions = {}): { text: string; stats: EscapeStats; segments: EscapeSegment[] } {
   const maxStub = o.maxStub ?? 0.9;
-  const clearance = o.clearance ?? 0.1;
+  const clearance = o.clearance ?? acc.net_classes.class_clearance ?? 0;
   const width = powerWidths(acc);
+  if (o.width !== undefined) for (const net of o.nets ?? []) width.set(net,o.width);
+  for (const net of o.nets ?? []) if (!width.has(net)) throw new Error(`${net}: missing project class track_width; give width`);
+  if (!width.size) throw new Error("missing project class track_width; give nets and width");
   const root = parseSexpr(text);
   const board = parseBoard(text);
   const pads = escapePads(root, board.footprints);

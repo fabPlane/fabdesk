@@ -20,7 +20,7 @@ import { readRoutingKeep, adaptRoutingKeep } from "../edit/routing-keep";
 import { keepNets, readKeep } from "./keep";
 import { readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import { checkAcceptance, profile, pyRound } from "../accept";
+import { profile, pyRound } from "../accept";
 import { parseBoard, viaSpan, type Board, type Pad } from "../board";
 import type { Requirements } from "../requirements";
 import type { Step } from "./actions";
@@ -475,17 +475,8 @@ export interface TightenInput {
  * `cur` when present, else A8 computed here from the base DRC. null (every pair) when neither is available.
  */
 async function failingNets(cur: string, text: string, req: Requirements, run: Awaited<ReturnType<typeof drcRun>>["run"]): Promise<Set<string> | null> {
-  const kept = keepNets(await readKeep(cur), ["pair", "pair_baseline"]);
-  const det = (acc: { results?: Record<string, Record<string, unknown>> }) => new Set([...kept, ...Object.keys((acc.results?.["A8_pairs"]?.["detail"] ?? {}) as object)]);
-  for (const f of [join(cur, ".lastmile", "acceptance.json"), join(cur, "acceptance.json")]) {
-    const t = await readFile(f, "utf8").catch(() => null);
-    if (t !== null) return det(JSON.parse(t));
-  }
-  try {
-    return det(checkAcceptance(parseBoard(text), req, { violations: run.violations, unconnected: run.unconnected.length, parity: 0 }) as never);
-  } catch {
-    return null;
-  }
+  return null; // Explicit pair operations apply to the selected pairs; no requirement verdict selects them.
+
 }
 
 /** One pairfix step: copy the board folder to `input.out`, edit the pair copper there, return the folder. */
@@ -636,7 +627,7 @@ export async function runTighten(o: TightenInput): Promise<StepOutcome> {
   passS["width_tighten"] = Math.round((Date.now() - tTight) / 100) / 10;
   if (ops.has("skew")) {
     const cur = await readFile(boardFile, "utf8");
-    ({ rep: skewRep } = await timed("skew", () => skewPass(cur, pairs, ctx)));
+    ({ rep: skewRep } = await timed("skew", () => skewPass(cur, pairs, ctx, arg("--target-mm") !== undefined ? Number(arg("--target-mm")) : undefined)));
   }
   const finalText = await readFile(boardFile, "utf8");
   const after = measurePairs(parseBoard(finalText), pairs, stack);
@@ -661,6 +652,7 @@ export async function runTighten(o: TightenInput): Promise<StepOutcome> {
   return {
     dir: input.out,
     info: {
+      ...(skewRep && typeof skewRep === "object" && "message" in skewRep ? {message:String(skewRep.message)} : {}),
       pairfix: {
         pairs: arg("--pairs") ?? null,
         ops: [...ops].sort(),

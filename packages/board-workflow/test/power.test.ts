@@ -115,9 +115,9 @@ describe("pour_opens", () => {
     expect(kid(z, "min_thickness")![1]).toBe("0.500");
     expect(kid(z, "name")![1]).toBe("pour_opens VIN");
   });
-  test("ends on different sides are skipped; globs add nets at 0.3 mm x scale", () => {
+  test("ends on different sides are skipped; globs without a class width name the missing input", () => {
     const r = pourOpens(board(""), acc, [open("VIN", "on F.Cu", "on B.Cu"), open("SIG_1", "on B.Cu", "on F.Cu - B.Cu")], { nets: ["SIG_?"], minWidthScale: 0.5, margin: 1 });
-    expect(r.made).toEqual([{ net: "VIN", skipped: "endpoints share no outer layer" }, { net: "SIG_1", layer: "B.Cu", box: [0, 1, 6, 4], min_thickness: 0.15 }]);
+    expect(r.made).toEqual([{ net: "VIN", skipped: "endpoints share no outer layer" }, { net: "SIG_1", skipped: "missing project class track_width; give minThickness" }]);
   });
   test("fnmatch and the layer parser follow the script", () => {
     expect(fnmatch("+3V3", "*3V3")).toBe(true);
@@ -132,7 +132,7 @@ describe("pour_opens", () => {
 
 describe("last-mile power actions", () => {
   test("escape, planes and pour parse into their steps; bad arguments are refused by name", () => {
-    expect(stepsFor("escape")).toEqual([{ type: "escape", escape: { maxStub: 0.9, clearance: 0.1 } }]);
+    expect(stepsFor("escape")).toEqual([{ type: "escape", escape: { maxStub: 0.9 } }]);
     expect(stepsFor("escape:0.5,0.12+finish")[0]).toEqual({ type: "escape", escape: { maxStub: 0.5, clearance: 0.12 } });
     expect(stepsFor("planes:plans/in1.json")).toEqual([{ type: "planes", planFile: "plans/in1.json" }]);
     expect(stepsFor("pour")).toEqual([{ type: "pour", pour: { nets: [], margin: 1.5, minWidthScale: 1 } }]);
@@ -149,7 +149,7 @@ describe("last-mile power actions", () => {
     const req = { acceptance: acceptance({ PWR_600: { track_width: 0.6, nets: ["VIN"] } }) } as never;
     const host = { req, planFile: async (f: string) => join(dir, f), scored: async () => {} };
     const input = { cur, out: join(dir, "out"), start: cur, pcb: "b.kicad_pcb", signal: new AbortController().signal };
-    const r = await powerStep({ type: "escape", escape: { maxStub: 0.9, clearance: 0.1 } }, input, host);
+    const r = await powerStep({ type: "escape", escape: { maxStub: 0.9 } }, input, host);
     expect(r).toMatchObject({ dir: join(dir, "out"), info: { engine: "power_escape", bridges: 1, stubs: 2 } });
     expect(segs(await readFile(join(dir, "out", "b.kicad_pcb"), "utf8"))).toHaveLength(3);
     expect(JSON.parse(await readFile(join(dir, "out", ".lastmile", "escape.json"), "utf8")).bridges).toBe(1);

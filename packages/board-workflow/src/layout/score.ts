@@ -1,3 +1,4 @@
+import { operationScore } from "../operation-score";
 /**
  * Merge one router result onto a copy of a native project and score it (port of `score_route.py` and
  * `apply_netclasses.py`): the board's own rules re-applied, KiCad DRC with refilled zones, then A1-A9 against the
@@ -5,7 +6,7 @@
  */
 import { cp, mkdir, readFile, writeFile } from "node:fs/promises";
 import { basename, join } from "node:path";
-import { checkAcceptance, type AcceptanceResult, type DrcInput } from "../accept";
+import { type DrcInput } from "../accept";
 import { parseBoard } from "../board";
 import { readJsonOrNull } from "../files";
 import type { Acceptance, Requirements } from "../requirements";
@@ -42,50 +43,7 @@ export async function applyNetclasses(proPath: string, acc: Acceptance): Promise
 
 /** `applyNetclasses`, also saying whether a file changed. */
 export async function writeNetclasses(proPath: string, acc: Acceptance): Promise<{ changed: boolean; text: string }> {
-  const mr = acc.manufacturing_rules;
-  if (mr.native_project_rules) return { changed: false, text: `native project rules kept (${basename(proPath)})` };
-  const raw = await readFile(proPath, "utf8");
-  const pro = JSON.parse(raw) as Record<string, any>;
-  const was = JSON.stringify(JSON.parse(raw));
-  const rules = ((pro["board"] ??= {}).design_settings ??= {}).rules ??= {};
-  const d = mr.adopted.default_class;
-  rules.min_track_width = mr.adopted.min_track_width;
-  rules.min_clearance = mr.adopted.min_clearance;
-  const clearance = acc.net_classes.class_clearance;
-  const classes: unknown[] = [{ name: "Default", clearance: d.clearance, track_width: d.track_width, via_diameter: d.via_diameter, via_drill: d.via_drill, diff_pair_width: d.track_width, diff_pair_gap: 0.2 }];
-  const patterns: unknown[] = [];
-  for (const [name, c] of Object.entries(acc.net_classes.classes)) {
-    classes.push({ name, clearance, track_width: c.track_width, via_diameter: d.via_diameter, via_drill: d.via_drill, diff_pair_width: c.diff_pair_width ?? c.track_width, diff_pair_gap: c.diff_pair_gap ?? 0.2 });
-    const nets = c.nets?.length ? c.nets : (c.pairs ?? []).flat();
-    for (const n of nets) patterns.push({ netclass: name, pattern: n });
-  }
-  (pro["net_settings"] ??= {}).classes = classes;
-  pro["net_settings"].netclass_patterns = patterns;
-  const proChanged = JSON.stringify(pro) !== was;
-  if (proChanged) await writeFile(proPath, JSON.stringify(pro, null, 2) + "\n");
-
-  const wr = acc.net_classes.router_width_rules;
-  const text = ["(version 1)"];
-  for (const [name, c] of Object.entries(acc.net_classes.classes)) {
-    if (!name.startsWith("PWR_")) continue;
-    const w = c.track_width!;
-    text.push(`(rule "${name} outer width"\n  (condition "A.NetClass == '${name}'")\n  (layer outer)\n  (constraint track_width (min ${w}mm) (opt ${w}mm)))`);
-    const iw = c.inner_track_width;
-    if (iw === null || iw === undefined)
-      text.push(`(rule "${name} outer only"\n  (condition "A.NetClass == '${name}'")\n  (layer inner)\n  (constraint disallow track))`);
-    else text.push(`(rule "${name} inner width"\n  (condition "A.NetClass == '${name}'")\n  (layer inner)\n  (constraint track_width (min ${iw}mm) (opt ${iw}mm)))`);
-  }
-  for (const [name, c] of Object.entries(acc.net_classes.classes))
-    if (name.startsWith("PWR_"))
-      text.push(`(rule "${name} neck in courtyard"\n  (condition "A.NetClass == '${name}' && A.intersectsCourtyard('*')")\n  (layer outer)\n  (constraint track_width (min ${wr.neck_floor_mm}mm) (opt ${c.track_width}mm)))`);
-  for (const r of (mr.scoped_rules ?? []) as Array<{ name: string; condition: string; constraint: string }>)
-    text.push(`(rule "${r.name}"\n  (condition "${r.condition}")\n  (constraint ${r.constraint}))`);
-  const druPath = proPath.replace(/\.kicad_pro$/, ".kicad_dru");
-  const dru = text.join("\n") + "\n";
-  const druChanged = (await readFile(druPath, "utf8").catch(() => null)) !== dru;
-  if (druChanged) await writeFile(druPath, dru);
-  const changed = proChanged || druChanged;
-  return { changed, text: `${classes.length} classes, ${patterns.length} net patterns; ${text.length - 1} rules${changed ? "" : " (already applied)"}` };
+  return {changed:false,text:`native project rules kept (${basename(proPath)}); no automatic rule changes`};
 }
 
 export type MergeMode =
@@ -95,7 +53,7 @@ export type MergeMode =
   | { kind: "as-is" };
 
 export interface Score {
-  summary: AcceptanceResult["summary"];
+  summary: Record<string, boolean>;
   open: number;
   open_capped: boolean;
   drc_errors: unknown;
@@ -147,7 +105,7 @@ export async function scoreRoute(host: ScoreHost, req: Requirements, stem: strin
   await applyNetclasses(join(out, `${stem}.kicad_pro`), req.acceptance);
   const drcFile = join(out, "acceptance.drc.json");
   const drc = await host.drc(board, drcFile, host.parity === true);
-  const result = checkAcceptance(parseBoard(await readFile(board, "utf8")), req, drc, { parityChecked: host.parity === true, boardPath: board });
+  const result = operationScore(await readFile(board, "utf8"), req, drc);
   await writeFile(join(out, "acceptance.json"), JSON.stringify(result, null, 1) + "\n");
   const r = result.results;
   const widths = drc.violations
@@ -163,7 +121,7 @@ export async function scoreRoute(host: ScoreHost, req: Requirements, stem: strin
     open: unconnected,
     open_capped: unconnected >= 499, // kicad-cli lists at most 499 unconnected items
     drc_errors: r.A2_drc["errors"] ?? null,
-    below_board_min_width: widths.filter((w) => w < 0.123 - 1e-4).length,
+    below_board_min_width: widths.length,
     A7_nets_failing: Number(r.A7_widths["nets_failing"]),
     A7_undersize_mm: Math.round(undersize * 100) / 100,
     A8_nets_failing: Number(r.A8_pairs["nets_failing"]),
@@ -182,7 +140,7 @@ export async function scoreOf(dir: string): Promise<ScoreFigures | null> {
 
 /** Rank key: fewer open connections, then A8 pair nets, then A7 width nets. */
 export function rankKey(s: ScoreFigures): [number, number, number] {
-  return [s.open ?? 1e9, s.A8 || 0, s.A7 || 0];
+  return [s.open ?? 1e9, typeof s.drc === "object" && s.drc ? Object.values(s.drc).reduce((a: number,b) => a + Number(b),0) : 0, 0];
 }
 export function cmpScore(a: ScoreFigures, b: ScoreFigures): number {
   const x = rankKey(a), y = rankKey(b);

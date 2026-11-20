@@ -5,7 +5,7 @@ import { ToolError } from "./registry";
 import type { ToolContext } from "./registry";
 import { randomUUID } from "node:crypto";
 import { z } from "zod/v4";
-import { edit, layout, parseBoard, parseSexpr, kid, kids, readRequirements } from "@fabdesk/board-workflow";
+import { edit, layout, parseBoard, parseSexpr, kid, kids, readOperationInputs } from "@fabdesk/board-workflow";
 export const Draw = z.object({
   tracks: z
     .array(
@@ -177,8 +177,8 @@ export async function connectCandidate(ctx: ToolContext, dir: string, pcb: strin
   const ledger = await edit.readEditLedger(dir);
   const known = new Set([...board.pads,...board.segments,...board.vias].map(p=>p.net));
   for(const n of c.nets ?? []) if(!known.has(n)) throw new Error(`Unknown connect net ${n}`);
-  const req = await readRequirements(dir);
-  if (!req) throw new Error("Candidate requirements missing; re-apply the edit");
+  const req = await readOperationInputs(dir);
+
   const { openBench } = await import("./tools/board-lastmile-actions");
   const { host, deps } = await openBench(ctx, join(dir, ".lastmile"), req);
   const out = join(dir, ".lastmile", "connect-" + randomUUID());

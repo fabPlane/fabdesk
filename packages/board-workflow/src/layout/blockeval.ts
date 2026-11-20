@@ -1,3 +1,4 @@
+import { nativeFixed } from "../project-inputs";
 /**
  * One block's placement judged in isolation (port of the toolkit's `tools/block_eval.py`): optionally re-place the
  * block's floorplan groups in their regions (the floorplan passes and gates), then a TraceMaker session routes only the
@@ -106,6 +107,7 @@ export async function blockEval(host: LayoutHost, o: BlockEvalOptions): Promise<
     const tm = join(placed, "tm");
     await mkdir(tm, { recursive: true });
     let text = await readFile(board, "utf8");
+    o = {...o,fixed:nativeFixed(text,o.fixed.source)};
     const single = singlePadParts(text, o.fixed);
     const claimed = claimedParts(o.floorplan);
     const beyond = beyondBox(text);

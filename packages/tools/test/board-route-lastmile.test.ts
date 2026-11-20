@@ -82,8 +82,9 @@ describe("board_route last-mile actions", () => {
     expect(m.text).toContain("USB_DP / USB_DN");
     expect(m.text).toContain("share 0.00");
     const t = await call({ action: "try", actions: ["tighten"] });
-    expect(t.text).toContain("ACCEPT");
-    expect((t.json as { accepted: string }).accepted).toBe("tighten");
+    expect((t.json as { accepted: string | null }).accepted).toBeNull();
+    const candidate=(t.json as any).candidates[0].dir;
+    await call({action:"accept",candidate,adopt:false});
     const after = await call({ action: "pairs", why: false });
     expect(after.text).toMatch(/share (0\.9\d|1\.00)/); // tightened to the class spacing (jogs at the pads stay uncoupled)
     const st = await call({ action: "status" });
@@ -120,7 +121,8 @@ describe("board_route last-mile actions", () => {
   test("accept adopts onto the board the bench started from, not board.kicad_pcb", async () => {
     const { project, call, seen } = await setup("foo");
     await call({ action: "new" });
-    expect((await call({ action: "try", actions: ["tighten"] })).text).toContain("ACCEPT");
+    const tried=await call({ action: "try", actions: ["tighten"] });
+    await call({action:"accept",candidate:(tried.json as any).candidates[0].dir,adopt:false});
     const r = await call({ action: "accept", reason: "tightened" });
     expect(seen.map((s) => s.target)).toEqual([join(project.dir, "foo.kicad_pcb")]);
     expect(r.text).toContain("foo.kicad_pcb");
@@ -139,7 +141,7 @@ describe("board_route last-mile actions", () => {
     const rel = relative(ws, dir);
     expect(rel.startsWith("..")).toBe(false);
     const a = await call({ action: "accept", candidate: rel, adopt: false });
-    expect(a.text).toContain("ACCEPT");
+    expect(a.text).toContain("step 1");
     // the path a try reports (project-relative or absolute) names the same folder
     const t2 = await call({ action: "try", actions: ["tighten"], noAccept: true });
     const dir2 = (t2.json as { candidates: Array<{ dir?: string }> }).candidates[0]!.dir!;
@@ -199,7 +201,7 @@ test("edit ledger survives new workspaces from a candidate and blocks last-mile 
   for (const [ws,from] of [['first',relative(project.dir,join(source,'board.kicad_pcb'))],['second','.fabdesk/board/lastmile/first/s0/board.kicad_pcb']]) {
     await call({action:'new',workspace:`.fabdesk/board/lastmile/${ws}`,pcb:from});
     expect((await edit.readEditLedger(join(project.dir,`.fabdesk/board/lastmile/${ws}/s0`)))!.scope!.nets).toEqual([]);
-    expect((await call({action:'try',workspace:`.fabdesk/board/lastmile/${ws}`,actions:['tighten']})).text).toContain('Advice:');
+    expect((await call({action:'try',workspace:`.fabdesk/board/lastmile/${ws}`,actions:['tighten']})).text).toContain('folder ');
     expect((await call({action:'accept',workspace:`.fabdesk/board/lastmile/${ws}`,adopt:false})).text).toContain('step');
     const state=JSON.parse(await readFile(join(project.dir,`.fabdesk/board/lastmile/${ws}/state.json`),'utf8'));
     expect(await readFile(join(state.history.at(-1).dir,'origin.json'),'utf8')).toContain('preserve edit origin');
@@ -223,7 +225,8 @@ test("an in-scope edit workspace can be accepted without a board_edit proof", as
   const adopt=services.boardAdopt!.adopt;
   services.boardAdopt!.adopt=async i=>{const result=await adopt(i);await cp(i.candidate,i.target);return result;};
   await call({action:'new',workspace:'.fabdesk/board/lastmile/scoped',pcb:relative(project.dir,join(source,'board.kicad_pcb'))});
-  expect((await call({action:'try',workspace:'.fabdesk/board/lastmile/scoped',actions:['tighten']})).text).toContain('ACCEPT');
+  const tried=await call({action:'try',workspace:'.fabdesk/board/lastmile/scoped',actions:['tighten']});
+  await call({action:'accept',workspace:'.fabdesk/board/lastmile/scoped',candidate:(tried.json as any).candidates[0].dir,adopt:false});
   nativeBoards.length=0;
   expect((await call({action:'accept',workspace:'.fabdesk/board/lastmile/scoped'})).text).toContain('Saved board.kicad_pcb');
   expect(seen).toHaveLength(1);

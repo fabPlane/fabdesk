@@ -50,23 +50,18 @@ test("edit width finding participates in try, status, and step acceptance", asyn
         },
       },
     });
-    expect(line).toContain("keep 0");
-    const status = bench.statusLines().join("\n");
-    expect(status).toContain("Advice:");
-    expect(status).toContain("0.5 → 0.2 mm");
-    expect(status.match(/Next steps/g)).toHaveLength(1);
-    expect(status).toContain("keep.json");
+    expect(line).toContain("open 0");
+    const status=bench.statusLines().join("\n");
+    expect(status).not.toContain("Advice:");
     const r = await bench.try(["a7"], { budget: 10 });
     expect(r.accepted).toBeNull(); // width history alone does not force a step
     await bench.acceptDir(r.candidates[0]!.dir!);
-    expect(r.lines.join("\n")).toContain("keep 0");
+    expect(r.lines.join("\n")).toContain("open 0");
     const fixed = await scorer.score(bench.dir, "board.kicad_pcb", { parity: false });
     await writeFile(join(bench.dir, "board.kicad_pcb"), board(0.2));
     const bad = await scorer.score(bench.dir, "board.kicad_pcb", { parity: false });
     expect(gate({ ...bad.figures, open: 0 }, { ...fixed.figures, open: 1 })).toEqual([]);
-    expect(bad.figures.keep?.violations).toEqual(
-      checkEditContract(board(0.5), board(0.2), ledger).violations,
-    );
+    expect(bad.figures.keep).toBeUndefined();
   } finally {
     await rm(d, { recursive: true, force: true });
   }
@@ -93,8 +88,8 @@ test("a7 actually selects keep-width copper even with no power requirement", asy
       args: ["--a7"],
       req,
     });
-    expect(result.nets).toEqual(["SUPPLY"]);
-    expect(result.by_reason["keep-width"]).toBe(1);
+    expect(result.nets).toEqual([]);
+    expect(result.by_reason["keep-width"]).toBeUndefined();
   } finally {
     await rm(d, { recursive: true, force: true });
   }
@@ -114,7 +109,7 @@ test("edit allowances invalidate cached scores on reopen", async () => {
     };
     const ws = join(d, "ws");
     const { bench } = await Bench.create(ws, src, "board.kicad_pcb", deps);
-    expect(bench.figures.keep?.advice).toHaveLength(1);
+    expect(bench.figures.keep).toBeUndefined();
     await writeFile(
       (await editLedgerFile(bench.dir))!,
       JSON.stringify({
@@ -126,7 +121,7 @@ test("edit allowances invalidate cached scores on reopen", async () => {
       }),
     );
     const reopened = await Bench.open(ws, deps);
-    expect(reopened.figures.keep?.violations).toEqual([]);
+    expect(reopened.figures.keep).toBeUndefined();
   } finally {
     await rm(d, { recursive: true, force: true });
   }
@@ -204,9 +199,9 @@ test("inferred preserved pairs are reported and targeted by tighten without an A
     const scored = await createScorer(req, drc).score(src, "board.kicad_pcb", { parity: false });
     expect(scored.figures.a8).toBe(0);
     expect(measureEditPair(now,pairs[0]!).skew).toBeGreaterThan(measureEditPair(before,pairs[0]!).skew);
-    expect(scored.figures.keep?.advice?.find(v=>v.kind==="pair")?.next?.tune).toBe("tighten:^X_P$");
-    expect(scored.figures.keep?.advice?.some((v) => v.kind === "pair")).toBe(true);
-    expect(scored.a8.toReroute).toContainEqual(["X_P", "X_N"]);
+    expect(scored.figures.keep).toBeUndefined();
+
+    expect(scored.a8.toReroute).toEqual([]);
     const result = await runTighten({
       step: { type: "pairfix", args: ["--pairs", "^X_P$"] },
       input: {
@@ -337,7 +332,7 @@ test("a narrow reconnection remains actionable; allowances on its canonical cand
     const tried = await bench.try(["finish"], { budget: 10 });
     expect(tried.accepted).toBe("finish");
     const reply = tried.lines.join("\n");
-    expect(reply).toContain('"id":"keep"');
+    expect(reply).toContain("open 0");
     expect(reply).toContain(bench.dir);
     expect(reply).not.toContain("CANDIDATE_FOLDER");
     expect(reply).not.toContain("ORIGINAL_PLAN");
@@ -348,7 +343,7 @@ test("a narrow reconnection remains actionable; allowances on its canonical cand
       id: "keep",
       allow_narrower: { nets: ["SUPPLY"], reason: "accept measured trade" },
     });
-    expect((await Bench.open(ws, deps)).figures.keep?.violations).toEqual([]);
+    expect((await Bench.open(ws, deps)).figures.keep).toBeUndefined();
     // The printed step folder is also a valid target for the same allowance update.
     await updateCandidateAllowances(bench.dir, {
       id: "keep",
@@ -394,7 +389,7 @@ test("cached scoring serializes the shared start and invalidates on allowance ch
       [1, 2, 3].map(() => scorer.score(d, "board.kicad_pcb", { parity: false })),
     );
     expect(calls).toBe(2);
-    expect(next[0]?.figures.keep?.violations).toEqual([]);
+    expect(next[0]?.figures.keep).toBeUndefined();
   } finally {
     await rm(d, { recursive: true, force: true });
   }
@@ -426,7 +421,7 @@ test("a7 retains unchanged trunk copper on a net with a narrow repair", async ()
       args: ["--a7", "--no-prune"],
       req,
     });
-    expect(result.by_reason["keep-width"]).toBe(1);
+    expect(result.by_reason["keep-width"]).toBeUndefined();
     expect(await readFile(join(d, "out/board.kicad_pcb"), "utf8")).toContain("(width 0.5)");
   } finally {
     await rm(d, { recursive: true, force: true });

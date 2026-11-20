@@ -1130,23 +1130,23 @@ export function measureOne(segs: readonly PSeg[], pr: PairSpec): [number, number
 }
 
 /** Pairs over their class length-difference limit get bumps on the shorter member (skewPlan), DRC-guarded: segments named in a new DRC item are banned and the pair planned again. */
-export async function skewPass(text: string, pairs: readonly PairSpec[], ctx: PassCtx, target = 0.1): Promise<PassResult> {
+export async function skewPass(text: string, pairs: readonly PairSpec[], ctx: PassCtx, target_mm?: number): Promise<PassResult> {
   const segs = readSegments(text);
   const model = parseBoard(text);
   const grid = new SoftGrid(segs, model.pads, model.vias, ctx.stack);
-  type W = { pair: string; pr: PairSpec; extra: number; banned: Set<string>; cov: [number, number, number, number]; plan?: SkewPlanned[]; placed?: number };
+  type W = { pair: string; pr: PairSpec; extra: number; banned: Set<string>; cov: [number, number, number, number] | null; plan?: SkewPlanned[]; placed?: number };
   let work: W[] = [];
   const lengths = new Map<string,number>();
   for(const seg of segs) lengths.set(seg.net,(lengths.get(seg.net) ?? 0)+slen(seg));
-  for (const selection of pairTuningSelection(ctx.req,null,lengths,pairs)) {
+  for (const selection of pairTuningSelection(ctx.req,null,lengths,pairs,target_mm)) {
     if(!selection.skew.canAct) continue;
     const pr=selection.pair, limits=selection.limits;
     const delta=Math.abs((lengths.get(pr.p) ?? 0)-(lengths.get(pr.n) ?? 0));
     const m=measureOne(segs,pr);
-    work.push({pair:`${pr.p} / ${pr.n}`,pr,extra:pyRound(delta-target,3),banned:new Set(),cov:[m[0],m[1],limits.coupled_share_min,limits.coupling_applies_from_mm]});
+    work.push({pair:`${pr.p} / ${pr.n}`,pr,extra:pyRound(delta-(selection.limits.skew_max_mm ?? delta),3),banned:new Set(),cov:limits.coupled_share_min === undefined ? null : [m[0],m[1],limits.coupled_share_min,limits.coupling_applies_from_mm ?? 0]});
   }
   const rounds: Array<Record<string, unknown>> = [];
-  const rep: Record<string, unknown> = { pairs_over_limit: work.length, rounds };
+  const rep: Record<string, unknown> = { pairs_over_limit: work.length, rounds, measurements: Object.fromEntries(lengths), ...(target_mm===undefined && !pairTuningSelection(ctx.req,null,lengths,pairs).some(s=>s.limits.skew_max_mm!==undefined) ? {message:"no skew / length limit set in this project; give target_mm"} : {}) };
   let newText = text;
   let broke = false;
   for (let rnd = 1; rnd <= ctx.rounds; rnd++) {

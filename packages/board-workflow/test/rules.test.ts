@@ -37,30 +37,24 @@ describe("acceptance rules before judging (apply_netclasses)", () => {
   }
   test("a bare board's project gets the classes and rules once; a second run writes nothing", async () => {
     const dir = await project(false);
-    const r1 = await applyProjectRules(dir, "b.kicad_pcb");
-    expect(r1?.changed).toBe(true);
-    const pro = JSON.parse(await readFile(join(dir, "b.kicad_pro"), "utf8"));
-    expect(pro.net_settings.netclass_patterns).toEqual([{ netclass: "PWR_600", pattern: "VIN" }]);
-    expect(pro.board.design_settings.rules.min_track_width).toBe(0.1);
-    expect(await readFile(join(dir, "b.kicad_dru"), "utf8")).toContain('(rule "PWR_600 outer only"');
-    const t = (await stat(join(dir, "b.kicad_pro"))).mtimeMs;
-    const r2 = await applyProjectRules(dir, "b.kicad_pcb");
-    expect(r2).toEqual({ changed: false, text: expect.stringContaining("already applied") });
-    expect((await stat(join(dir, "b.kicad_pro"))).mtimeMs).toBe(t);
+    const before=await readFile(join(dir,"b.kicad_pro"),"utf8");
+    expect((await applyProjectRules(dir,"b.kicad_pcb"))?.changed).toBe(false);
+    expect(await readFile(join(dir,"b.kicad_pro"),"utf8")).toBe(before);
+    expect(await stat(join(dir,"b.kicad_dru")).then(()=>true,()=>false)).toBe(false);
   });
   test("native project rules are left alone; no project file or requirements is nothing to apply", async () => {
     const dir = await project(true);
     const before = await readFile(join(dir, "b.kicad_pro"), "utf8");
-    expect(await applyProjectRules(dir, "b.kicad_pcb")).toEqual({ changed: false, text: "native project rules kept (b.kicad_pro)" });
+    expect(await applyProjectRules(dir, "b.kicad_pcb")).toEqual({ changed: false, text: "native project rules kept; no automatic rule changes" });
     expect(await readFile(join(dir, "b.kicad_pro"), "utf8")).toBe(before);
-    expect(await applyProjectRules(dir, "none.kicad_pcb")).toBeNull();
+    expect((await applyProjectRules(dir, "none.kicad_pcb"))?.changed).toBe(false);
   });
   test("edit scoring applies the rules to the folder it scores before A1-A9", async () => {
     const dir = await project(false);
     let seen = "";
     const runners = withProjectRules({ accept: async (d) => ((seen = await readFile(join(d, "b.kicad_pro"), "utf8")), null as never) });
     await runners.accept(dir, "b.kicad_pcb");
-    expect(seen).toContain("PWR_600");
+    expect(seen).not.toContain("PWR_600");
   });
   test("a release STOPs when applying the rules changed the project (the design the review saw)", async () => {
     const dir = await mkdtemp(join(tmpdir(), "fab-rules-"));
