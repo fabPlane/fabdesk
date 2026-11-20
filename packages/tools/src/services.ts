@@ -1239,6 +1239,8 @@ export type BoardAdoptResult = {
 
 /** Adopting a candidate board writes it into the project's saved board as one KiCad commit (see `adoptCandidate`). */
 export interface BoardAdoptService {
+  /** Load and save a private board/project copy through the adopter's selected KiCad API. */
+  normalizeProject?(input: { board: string; cli: KicadCli; signal?: AbortSignal | undefined }): Promise<void>;
   /** Apply the candidate board's items to the target board file in one IPC commit, then save. */
   adopt(input: {
     target: string;

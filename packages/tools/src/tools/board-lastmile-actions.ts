@@ -152,7 +152,7 @@ async function runPreparedLastmile(a: LastmileArgs, ctx: ToolContext, wsPath: st
             checks.push({candidate:dir,evaluation});
           }
           text += "\n" + checks.slice(0,8).map(c=>`${saveCheckLine(c.evaluation)} ${relative(project.dir,c.candidate)}`).join("\n");
-          data = {...data,saveCheckCount:checks.length,saveChecks:checks.slice(0,8).map(c=>({candidate:c.candidate,verdict:c.evaluation.verdict,unfinishedCount:c.evaluation.unfinishedCount,inputHash:c.evaluation.inputHash}))};
+          data = {...data,saveCheckCount:checks.length,saveChecks:checks.slice(0,8).map(c=>({candidate:c.candidate,verdict:c.evaluation.verdict,unfinishedCount:c.evaluation.unfinishedCount,byCount:c.evaluation.rules.some(r=>r.id==="open-connections" && r.reason?.startsWith("by count:")),inputHash:c.evaluation.inputHash}))};
         }
         const result = ok(text, data);
         if (!await hasEditLedger(ws, project.dir)) return result;
@@ -270,27 +270,26 @@ async function runPreparedLastmile(a: LastmileArgs, ctx: ToolContext, wsPath: st
           const saveCheck = await reportSaveCheck(ctx,bench.candidateBoard(),bench.state.pcb,bench.state.meta?.["originFiles"] as Record<string,string>|undefined);
           validatedSaveCheck = saveCheck;
           const adoption = await adoptionPreflight(ctx,{candidate:bench.candidateBoard(),board:bench.state.pcb,reason:"last-mile validation"},saveCheck);
-          if (bench.pointer === 0) { adoption.pass=false; adoption.findings.push(`The bench is at its start board. Fix: board_route ${JSON.stringify({action:"accept",workspace:relative(project.dir,bench.ws),candidate:"TRY_FOLDER",adopt:true})}; choose the candidate folder returned by try first.`); }
           const full = { ...rec, adoption, ...(audit ? { return_path_warnings: audit.returnPathWarnings, tm_pairs: join(v, "tm-pairs.json") } : { tracemaker: "not installed: no pair or return-path audit" }) };
           await writeFile(join(v, "validate.json"), JSON.stringify(full, null, 1) + "\n");
           return respond(JSON.stringify(full, null, 1), full);
         }
         case "accept": {
-          if (a.candidate) {
+          if (a.candidate && !a.adopt) {
             const dir = await candidateDir(a.candidate);
             const r = await bench.acceptDir(dir, { slackA8: a.slackA8 });
             lines.push(...r.lines);
             if (!r.ok) throw new ToolError(lines.join("\n"), "precondition");
           }
           if (!a.adopt) return respond(lines.concat(`step ${bench.pointer}: ${L.figureLine(bench.figures)}`).join("\n"), { step: bench.pointer });
-          if (bench.pointer === 0) throw new ToolError(`nothing accepted yet: the bench is at the start board; use board_route ${JSON.stringify({action:"accept",workspace:relative(project.dir,bench.ws),candidate:"TRY_FOLDER",adopt:true})} with the candidate folder returned by try, then validate`, "precondition");
           const origin = (bench.state.meta?.["originFiles"] ?? {}) as Record<string, string>;
-          const editLedger = await edit.readEditLedger(bench.dir);
+          const saveDir = a.candidate ? await candidateDir(a.candidate) : bench.dir;
+          const editLedger = await edit.readEditLedger(saveDir);
           // Preserve an edit's source/requirements hashes and extra files through later workspaces.
-          if (!editLedger) await writeFile(join(bench.dir, "origin.json"), JSON.stringify({ project: project.dir, files: origin }, null, 1) + "\n");
+          if (!editLedger) await writeFile(join(saveDir, "origin.json"), JSON.stringify({ project: project.dir, files: origin }, null, 1) + "\n");
           // onto the board the bench started from (`new` records its file name in the project folder as state.pcb), never a default
-          const r = await adoptCandidate(ctx, { candidate: bench.candidateBoard(), board: bench.state.pcb, reason: a.reason ?? `last mile: ${bench.state.history.slice(1, bench.pointer + 1).map((h) => h.action).join(", ")}`.slice(0, 190) });
-          const standing = await adoptedStanding(bench, r.data.canonicalDrc).catch(() => null);
+          const r = await adoptCandidate(ctx, { candidate: a.candidate ? join(saveDir,bench.state.pcb) : bench.candidateBoard(), board: bench.state.pcb, reason: a.reason ?? `last mile: ${bench.state.history.slice(1, bench.pointer + 1).map((h) => h.action).join(", ")}`.slice(0, 190) });
+          const standing = await adoptedStanding(bench, r.data.canonicalDrc, a.candidate ? join(saveDir,bench.state.pcb) : undefined).catch(() => null);
           return respond([r.text, ...(standing?.lines ?? [])].join("\n"), { ...(r.data as object), adopted:true, ...(standing ? { standing: standing.json } : {}) });
         }
         case "undo":
@@ -413,10 +412,11 @@ export async function repairEditCandidate(
  * nets whose copper changed (split into the ones that were open and the others) and parts moved, so the agent does not
  * have to re-derive it with its own DRC run and diff.
  */
-async function adoptedStanding(bench: L.Bench, canonical: CanonicalAdoptionDrc): Promise<{ lines: string[]; json: Record<string, unknown> }> {
+async function adoptedStanding(bench: L.Bench, canonical: CanonicalAdoptionDrc, selected?: string): Promise<{ lines: string[]; json: Record<string, unknown> }> {
   const s0 = bench.state.history[0]!;
   const startText = await readFile(join(s0.dir, bench.state.pcb), "utf8");
-  const nowText = await readFile(bench.candidateBoard(), "utf8");
+  const nowText = await readFile(selected ?? bench.candidateBoard(), "utf8");
+  const candidateFigures = selected ? (await bench.scoreDir(dirname(selected))).figures : bench.figures;
   const wasOpen = new Set((await bench.scoreDir(s0.dir)).opens.map((o) => o.net));
   const changed = layout.changedCopperNets(startText, nowText);
   const routed = changed.filter((n) => wasOpen.has(n));
@@ -425,10 +425,10 @@ async function adoptedStanding(bench: L.Bench, canonical: CanonicalAdoptionDrc):
   const list = (xs: string[]) => (xs.length ? `${xs.length} (${xs.slice(0, 8).join(", ")}${xs.length > 8 ? ", ..." : ""})` : "none");
   return {
     lines: [
-      `Saved board now: ${canonical.counts ? `open ${canonical.counts.unconnected} drc ${canonical.counts.errors}` : `DRC ${canonical.status}`}. Candidate score before adoption: ${L.figureLine(bench.figures)} (start: ${L.figureLine(s0.figures)}).`,
+      `Saved board now: ${canonical.counts ? `open ${canonical.counts.unconnected} drc ${canonical.counts.errors}` : `DRC ${canonical.status}`}. Candidate score before adoption: ${L.figureLine(candidateFigures)} (start: ${L.figureLine(s0.figures)}).`,
       `Copper changed on nets that were open: ${list(routed)}; on other nets: ${list(others)}; parts moved: ${list(moved)}.`,
     ],
-    json: { canonicalDrc: canonical, candidateFigures: bench.figures, start: s0.figures, routedNets: routed, otherNetsChanged: others, partsMoved: moved },
+    json: { canonicalDrc: canonical, candidateFigures, start: s0.figures, routedNets: routed, otherNetsChanged: others, partsMoved: moved },
   };
 }
 

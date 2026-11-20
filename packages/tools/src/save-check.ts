@@ -1,5 +1,5 @@
-/** Shared reporting adapter for edit candidates, router folders and adoption. No save gate. */
-import { readFile } from "node:fs/promises";
+/** Shared frozen input adapter for save reporting and managed adoption enforcement. */
+import { readFile, stat } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { createHash } from "node:crypto";
 import { edit, evaluateSave, resolveSaveRules, saveCheckLine, type SaveBundle, type SavePolicy, type SaveEvaluation, type SaveRuntime } from "@fabdesk/board-workflow";
@@ -9,7 +9,7 @@ import { cachedNative, nativeSaveKey, SAVE_DRC_PROFILE } from "./save-native-cac
 import { runLiveDrc } from "./tools/common";
 const digest = (s:string) => createHash("sha256").update(s).digest("hex");
 export { saveCheckLine };
-export async function prepareSaveCheck(ctx:ToolContext,candidate:string,board:string,originFiles?:Record<string,string>) {
+export async function prepareSaveCheck(ctx:ToolContext,candidate:string,board:string,originFiles?:Record<string,string>,persisted=false) {
   const project = ctx.requireProject();
   const files = await edit.designFileHashes(project.dir);
   const baseline:SaveBundle = {pcb:board,files:{}};
@@ -27,7 +27,7 @@ export async function prepareSaveCheck(ctx:ToolContext,candidate:string,board:st
   }
   const context = await edit.findEditContext(candidate,project.dir);
   const root = context?.dir ?? dirname(candidate);
-  for (const path of Object.keys(files)) {
+  for (const path of new Set([...Object.keys(files),...Object.keys(await edit.designFileHashes(root)),...Object.keys(receipt?.extra ?? {})])) {
     if (path.endsWith(".kicad_pcb")) continue;
     const bytes = await readFile(join(root,path),"utf8").catch(()=>null);
     if (bytes!==null) bundle.files[path] = bytes;
@@ -40,7 +40,7 @@ export async function prepareSaveCheck(ctx:ToolContext,candidate:string,board:st
     if (bytes!==null) bundle.files[dst] = bytes;
   }
   const origin = originFiles ?? (receipt?.project===project.dir ? receipt.files : undefined);
-  let sourceFresh:boolean|null = origin?.[board] ? Object.entries(origin).every(([k,v])=>files[k]===v) && Object.keys(files).every(k=>Object.hasOwn(origin,k)) : null;
+  let sourceFresh:boolean|null = origin?.[board] ? Object.entries(origin).every(([k,v])=>files[k]===v) && Object.keys(files).every(k=>Object.hasOwn(origin,k)) : !receipt && !context ? true : null;
   if (receipt?.extra) for (const [path,hash] of Object.entries(receipt.extra)) {
     const bytes = await readFile(await jailPath(project.dir,path),"utf8").catch(()=>null);
     if ((bytes===null?null:digest(bytes))!==hash) sourceFresh=false;
@@ -52,17 +52,25 @@ export async function prepareSaveCheck(ctx:ToolContext,candidate:string,board:st
   const confirmations = await readFile(join(project.dir,".fabdesk/board/save-rule-provenance.json"),"utf8").then(JSON.parse,()=>({}));
   const prior = await readFile(join(project.dir,".fabdesk/board/save-check",`${digest(baseline.files[board] ?? "")}.json`),"utf8").then(JSON.parse,()=>null) as SaveEvaluation|null;
   const ledger = await edit.readEditLedger(root);
+  if (ledger) bundle.files[".fabdesk/save-input/edit-ledger.json"]=JSON.stringify(ledger);
   const policy:SavePolicy = {requestedNets:ledger?edit.scopeNets(ledger):[],sourceFresh,rules:resolveSaveRules(sources,confirmations),
     ...(prior?.unfinishedCount && prior.inputs.candidate[board]===digest(baseline.files[board] ?? "")?{previousToFinish:prior.toFinish}:{}),taskComplete:null};
   const cli = await ctx.services.kicad.resolveCli().catch(()=>null);
-  const runtime:SaveRuntime|null = cli ? {version:cli.version,signal:ctx.signal,measure:async (pcb,dir)=>{
+  const adopter = ctx.services.boardAdopt;
+  const executable = cli ? await stat(cli.path).then(s=>({size:s.size,mtimeMs:s.mtimeMs,ino:s.ino}),()=>null) : null;
+  const runtime:SaveRuntime|null = cli ? {version:cli.version+(persisted?"/persisted":""),signal:ctx.signal,
+    ...(adopter?.normalizeProject ? {
+      policyCacheOwner:adopter,policyRuntime:JSON.stringify({cli,executable}),
+      normalizeProject:(board:string)=>adopter.normalizeProject!({board,cli,signal:ctx.signal}),
+    } : {}),measure:async (pcb,dir)=>{
     ctx.signal?.throwIfAborted();
-    const cached=cachedNative(ctx.services.kicad,await nativeSaveKey(cli,pcb,SAVE_DRC_PROFILE,dir));
+    const profile = {...SAVE_DRC_PROFILE,refill:!persisted,saveBoard:!persisted};
+    const cached=cachedNative(ctx.services.kicad,await nativeSaveKey(cli,pcb,profile,dir));
     if(cached) return cached;
     const outFile = join(dir,"save-drc.json");
-    await runLiveDrc(ctx,cli,{board:pcb,outFile,parity:false,refill:true,includeDangling:true,saveBoard:true,nativeRoot:dir,signal:ctx.signal});
+    await runLiveDrc(ctx,cli,{board:pcb,outFile,parity:false,refill:!persisted,includeDangling:true,saveBoard:!persisted,nativeRoot:dir,signal:ctx.signal});
     // Counts-only service doubles cannot certify native identities.
-    return JSON.parse(await readFile(outFile,"utf8"));
+    return {...JSON.parse(await readFile(outFile,"utf8")),...(persisted?{filledBoard:await readFile(pcb,"utf8")}:{})};
   }}:null;
   return {bundle,baseline,policy,runtime};
 }

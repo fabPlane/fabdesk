@@ -209,6 +209,16 @@ export async function releaseHeld(held: Held): Promise<void> {
   await Promise.all(held.dirs.map((d) => rm(d, { recursive: true, force: true })));
 }
 
+/** Materialize native project defaults with exactly the load/save path used by adoption. */
+export async function normalizeBoardProject(input: {board:string;cli:KicadCli;signal?:AbortSignal | undefined}):Promise<void> {
+  const held: Held = {procs:[],dirs:[],transports:[]};
+  try {
+    const {doc} = await serve(input.cli.path,input.board,held,input.signal);
+    input.signal?.throwIfAborted();
+    await doc.save();
+  } finally { await releaseHeld(held); }
+}
+
 export async function adoptBoard(input: {
   target: string;
   candidate: string;

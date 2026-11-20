@@ -51,18 +51,45 @@ export function openPadPartitions(text: string, opens: NativeFinding[]): Map<str
         const p = board.pads.filter((p) => p.ref === ref && p.pad === number)[index];
         if (!p) continue;
         const size = point(kid(pad, "size"));
-        // A custom primitive's extent is not proof of copper contact.
-        const r = ["circle", "rect", "oval", "roundrect"].includes(String(pad[3]))
-          ? Math.min(...size) / 2
-          : -Infinity;
-        copper.push({
-          uuid: uuid(pad),
-          a: [p.x, p.y],
-          b: [p.x, p.y],
-          r,
-          layers: p.layers.filter((l) => l.endsWith("Cu")),
-          pad: `${ref}/${number}/${index}`,
-        });
+        const layers = p.layers.filter(l=>l.endsWith("Cu"));
+        const padKey = `${ref}/${number}/${index}`;
+        const angle = num(kid(pad,"at")?.[3]) * Math.PI / 180;
+        const transform = ([x,y]:Pt):Pt => [p.x+x*Math.cos(angle)+y*Math.sin(angle),p.y-x*Math.sin(angle)+y*Math.cos(angle)];
+        const push = (a:Pt,b:Pt,r:number,polygon?:Pt[]) => copper.push({uuid:uuid(pad),a:transform(a),b:transform(b),r,layers,pad:padKey,...(polygon?{polygon:polygon.map(transform)}:{})});
+        const offset = point(kid(pad,"offset"));
+        const shape = String(pad[3]);
+        const [w,h] = size;
+        if(shape==="rect") push(offset,offset,0,[[-w/2,-h/2],[w/2,-h/2],[w/2,h/2],[-w/2,h/2]].map(([x,y])=>[x!+offset[0],y!+offset[1]] as Pt));
+        else if(shape==="oval") {
+          const dx=Math.max(0,(w-h)/2),dy=Math.max(0,(h-w)/2);
+          push([offset[0]-dx,offset[1]-dy],[offset[0]+dx,offset[1]+dy],Math.min(w,h)/2);
+        } else if(shape==="roundrect") {
+          const r=Math.min(w,h)*num(kid(pad,"roundrect_rratio")?.[1]);
+          const poly:Pt[]=[];
+          for(let corner=0;corner<4;corner++) for(let j=0;j<=12;j++) {
+            const t=(corner*90+j*90/12)*Math.PI/180;
+            const cx=(corner===0||corner===3?1:-1)*(w/2-r),cy=(corner<2?1:-1)*(h/2-r);
+            poly.push([offset[0]+cx+r*Math.cos(t),offset[1]+cy+r*Math.sin(t)]);
+          }
+          push(offset,offset,0,poly);
+        } else if(shape==="circle") push(offset,offset,Math.min(w,h)/2);
+        else if(shape==="custom") {
+          // The anchor and each filled primitive are copper, never their bounding box.
+          const anchor=String(kid(kid(pad,"options")??[],"anchor")?.[1]??"circle");
+          if(anchor==="rect") push([0,0],[0,0],0,[[-w/2,-h/2],[w/2,-h/2],[w/2,h/2],[-w/2,h/2]]);
+          else push([0,0],[0,0],Math.min(w,h)/2);
+          for(const g of (kid(pad,"primitives")??[]).slice(1)) if(Array.isArray(g)) {
+            const width=num(kid(g,"width")?.[1]);
+            if(g[0]==="gr_poly" && kid(g,"fill")?.[1]==="yes") {
+              const poly=kids(kid(g,"pts")??[],"xy").map(point);
+              if(poly.length>=3) push(poly[0]!,poly[0]!,0,poly);
+            } else if(g[0]==="gr_line") push(point(kid(g,"start")),point(kid(g,"end")),width/2);
+            else if(g[0]==="gr_circle") {
+              const c=point(kid(g,"center")),e=point(kid(g,"end"));
+              if(kid(g,"fill")?.[1]==="yes") push(c,c,Math.hypot(c[0]-e[0],c[1]-e[1]));
+            }
+          }
+        } else push([0,0],[0,0],-Infinity);
       }
     }
     for (const s of kids(root, "segment"))
@@ -125,7 +152,7 @@ export function openPadPartitions(text: string, opens: NativeFinding[]): Map<str
         const a = copper[i]!, b = copper[j]!, ab=bounds[i]!, bb=bounds[j]!;
         if(ab[0]!>bb[2]!+1e-7 || bb[0]!>ab[2]!+1e-7 || ab[1]!>bb[3]!+1e-7 || bb[1]!>ab[3]!+1e-7) continue;
         // Distinct fills of the same zone on one layer are native-disconnected regions.
-        if(a.polygon && b.polygon && a.uuid===b.uuid && a.layers[0]===b.layers[0]) continue;
+        if(!a.pad && !b.pad && a.polygon && b.polygon && a.uuid===b.uuid && a.layers[0]===b.layers[0]) continue;
         if (
           !a.layers.some((l) => b.layers.includes(l) || l === "*.Cu" || b.layers.includes("*.Cu"))
         )
@@ -174,7 +201,7 @@ export function openPadPartitions(text: string, opens: NativeFinding[]): Map<str
       result.set(name, {
         net: name,
         islands: [...groups.values()].filter(g=>g.length)
-          .map((g) => g.sort())
+          .map((g) => [...new Set(g)].sort())
           .sort((a, b) => a.join().localeCompare(b.join())),
       });
   }

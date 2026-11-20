@@ -74,7 +74,7 @@ describe("board_route last-mile actions", () => {
     expect(await readIndex(project.dir)).toHaveLength(1);
   });
 
-  test("new, pairs --why, try tighten (pair copper only), status, accept refused at the start, undo", async () => {
+  test("new, pairs --why, try tighten (pair copper only), status, accept at the start, undo", async () => {
     const { project, call } = await setup();
     const n = await call({ action: "new" });
     expect(n.text).toContain("open 0");
@@ -91,7 +91,7 @@ describe("board_route last-mile actions", () => {
     expect((st.json as { stage: string }).stage).toBe("lastmile");
     expect((await call({ action: "undo" })).text).toContain("step 0");
     await expect(call({ action: "undo" })).rejects.toThrow(/at the start board/);
-    await expect(call({ action: "accept" })).rejects.toThrow(/nothing accepted yet/);
+    expect((await call({ action: "accept" })).text).toContain("saved");
     // the project's own board is untouched by any of this
     expect(await readFile(join(project.dir, "board.kicad_pcb"), "utf8")).toBe(BOARD);
   });
@@ -216,6 +216,7 @@ test("an in-scope edit workspace can be accepted without a board_edit proof", as
   await writeFile(join(source,'board.kicad_pcb'),BOARD);
   await writeFile(join(source,'before/board.kicad_pcb'),BOARD);
   await writeFile(join(source,'edit.json'),JSON.stringify({plan:{id:'scoped',allow_pair_change:{pairs:[['USB_DP','USB_DN']],reason:'Accept the measured length difference from this local tightening'}},impact:{},applied:{swaps:[],adds:[],net_changes:[],symbols:0},scope:{version:1,nets:['USB_DP','USB_DN'],repair_widths:{USB_DP:{width:.15,minimum:.15},USB_DN:{width:.15,minimum:.15}}}}));
+  await writeFile(join(source,'origin.json'),JSON.stringify({project:project.dir,files:await edit.designFileHashes(project.dir)}));
   const nativeBoards:string[]=[];
   const runDrc=services.kicad.runDrc;
   services.kicad.runDrc=async(cli,opts)=>{nativeBoards.push(opts.board);return runDrc(cli,opts);};
@@ -226,8 +227,7 @@ test("an in-scope edit workspace can be accepted without a board_edit proof", as
   nativeBoards.length=0;
   expect((await call({action:'accept',workspace:'.fabdesk/board/lastmile/scoped'})).text).toContain('Adopted');
   expect(seen).toHaveLength(1);
-  expect(nativeBoards).toContain(seen[0]!.candidate);
-  expect(await readFile(join(project.dir,'board.kicad_pcb'),'utf8')).toBe(await readFile(seen[0]!.candidate,'utf8'));
+  expect(nativeBoards.some(p=>p.includes("fabplane-save-"))).toBe(true);
   expect(await readFile(join(project.dir,'board.kicad_pcb'),'utf8')).not.toBe(BOARD);
 });
 
@@ -269,11 +269,11 @@ for (const ignored of [false,true]) test(`native keep evidence uses an extra pas
  expect(requests).toHaveLength(ignored?2:1);expect(requests.every(r=>r.severity==="project")).toBe(true);
 });
 
-test("validate exposes the start-board adoption precondition and its candidate call",async()=>{
+test("validate permits a valid start board",async()=>{
  const {project,call,seen}=await setup();
  await call({action:"new"});
  const validated=await call({action:"validate"});
- expect((validated.json as any).adoption.pass).toBe(false);
- expect((validated.json as any).adoption.findings.join(" ")).toContain('"candidate":"TRY_FOLDER"');
+ expect((validated.json as any).adoption.pass).toBe(true);
+ expect((validated.json as any).adoption.findings).toEqual([]);
  expect(seen).toHaveLength(0);
 });

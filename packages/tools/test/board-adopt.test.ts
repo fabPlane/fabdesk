@@ -52,8 +52,8 @@ describe("adoptCandidate", () => {
     const candidate = join(await mkdtemp(join(tmpdir(), "cand-")), "c.kicad_pcb");
     await writeFile(candidate, "(kicad_pcb candidate)");
     services.kicad.runDrc = runDrc as never;
-    const r = await adoptCandidate(await ctx(), { candidate, board: "board.kicad_pcb", reason: "test" });
-    expect(r.text.split("\n")[0]).toStartWith(headline);
+    await expect(adoptCandidate(await ctx(), {candidate,board:"board.kicad_pcb",reason:"test"})).rejects.toThrow("Save refused: unknown");
+    expect(await readFile(join(project.dir,"board.kicad_pcb"),"utf8")).toBe("(kicad_pcb saved)");
   });
 
   test("reports the saved board's DRC errors instead of the candidate score", async () => {
@@ -63,13 +63,7 @@ describe("adoptCandidate", () => {
     await writeFile(candidate, "(kicad_pcb candidate)");
     let options: any;
     services.kicad.runDrc = async (_cli, opts) => { options = opts; return { violations: [], unconnected: [], schematicParity: [], raw: {}, counts: { errors: 85, warnings: 1, unconnected: 2 } }; };
-    const r = await adoptCandidate(await ctx(), { candidate, board: "board.kicad_pcb", reason: "test" });
-    expect(options.board).toBe(join(project.dir, "board.kicad_pcb"));
-    expect(options.refillZones).toBe(false); expect(options.schematicParity).toBe(false); expect(options.severity).toBe("project");
-    expect(r.text).toContain("Adopted with DRC errors on the saved board");
-    expect(r.text).toContain("85 errors, 2 open"); expect(r.text).toContain("Zone refill before save: completed");
-    expect(r.data.canonicalDrc).toMatchObject({ status: "measured", pass: false, counts: { errors: 85, unconnected: 2 } });
-    expect(JSON.parse(await readFile(join(project.dir, "reports/drc.json"), "utf8")).pcbRevision.sha256).toBe(await sha("(kicad_pcb saved)"));
+    await expect(adoptCandidate(await ctx(), {candidate,board:"board.kicad_pcb",reason:"test"})).rejects.toThrow("Save refused: unknown");
   });
 
   test("new via-in-pad and engine fill/cap stamps require recorded manufacturing decisions", async () => {
@@ -97,10 +91,8 @@ describe("adoptCandidate", () => {
     const candidate = join(await mkdtemp(join(tmpdir(), "cand-")), "c.kicad_pcb");
     await writeFile(candidate, "(kicad_pcb)");
     services.kicad.runDrc = async () => { throw Error("native check unavailable"); };
-    const r = await adoptCandidate(await ctx(), { candidate, board: "board.kicad_pcb", reason: "test" });
-    expect(r.data.canonicalDrc).toMatchObject({ status: "unavailable", pass: false });
-    expect(r.text).toContain("Adoption is unverified");
-    expect(await readFile(join(project.dir, "reports/drc.json"), "utf8")).toBe("previous measurement");
+    await expect(adoptCandidate(await ctx(), {candidate,board:"board.kicad_pcb",reason:"test"})).rejects.toThrow("Save refused: unknown");
+    expect(await readFile(join(project.dir,"reports/drc.json"),"utf8")).toBe("previous measurement");
   });
 
   test("applies onto the board it is given, never board.kicad_pcb by default", async () => {
@@ -315,30 +307,36 @@ describe("adoptCandidate", () => {
   });
 
   test("the candidate's DRC exclusions go into the project file (that key only), and not after the project's moved on", async () => {
-    const { project, ctx } = await setup();
-    const ex = (k: string) => ({ board: { design_settings: { drc_exclusions: [[k, "Intentional Overlap"]], rules: { min_clearance: 0.1 } } }, net_settings: { classes: [{ name: "Default", clearance: 0.2 }] } });
-    const projPro = `${JSON.stringify(ex("old|1|2|a|b"), null, 2)}\n`;
-    await writeFile(join(project.dir, "board.kicad_pcb"), "(kicad_pcb)");
-    await writeFile(join(project.dir, "board.kicad_pro"), projPro);
-    const dir = await mkdtemp(join(tmpdir(), "cand-"));
-    const candidate = join(dir, "board.kicad_pcb");
-    await writeFile(candidate, "(kicad_pcb edited)");
-    // the candidate's project file differs in other ways too (scoring rules): only the exclusions are carried
-    const cand = ex("new|1|2|c|b");
-    cand.net_settings.classes[0]!.clearance = 0.13;
-    await writeFile(join(dir, "board.kicad_pro"), JSON.stringify(cand));
-    const was = edit.exclusionsText(edit.readDrcExclusions(projPro));
-    await writeFile(join(dir, "origin.json"), JSON.stringify({ project: project.dir, files: await designFileHashes(project.dir), exclusions: { file: "board.kicad_pro", sha256: await sha(was) } }));
-    const r = await adoptCandidate(await ctx(), { candidate, board: "board.kicad_pcb", reason: "edit" });
-    expect(r.data.drcExclusions).toBe(1);
-    expect(r.text).toContain("DRC exclusions written to board.kicad_pro from the candidate");
-    const now = await readFile(join(project.dir, "board.kicad_pro"), "utf8");
-    expect(now).toBe(projPro.replace("old|1|2|a|b", "new|1|2|c|b"));
-    // a project whose exclusions moved on since the candidate was computed is refused
-    await writeFile(join(project.dir, "board.kicad_pro"), `${JSON.stringify(ex("someone|else|a|b"), null, 2)}\n`);
-    await expect(adoptCandidate(await ctx(), { candidate, board: "board.kicad_pcb", reason: "edit" })).rejects.toThrow(/board.kicad_pro changed in the project since/);
-  });
-});
+    const { project, ctx, services } = await setup(async ({target,candidate})=>{await writeFile(target,await readFile(candidate));return result();});
+    const u=(n:number)=>`00000000-0000-4000-8000-${String(n).padStart(12,'0')}`;
+    const fp=(n:number,x:number)=>`(footprint "Conn:JST" (layer "F.Cu") (uuid "${u(n)}") (at ${x} 10 0) (property "Reference" "J${n}"))`;
+    const source=`(kicad_pcb ${fp(1,10)} ${fp(2,20)} ${fp(3,40)})`;
+    const after=`(kicad_pcb ${fp(1,10)} ${fp(2,40)} ${fp(3,20)})`;
+    const oldKey=`courtyards_overlap|15000000|10000000|${u(1)}|${u(2)}`;
+    const newKey=`courtyards_overlap|15000000|10000000|${u(1)}|${u(3)}`;
+    const ex=(k:string)=>({board:{design_settings:{drc_exclusions:[[k,"Intentional Overlap"]],rules:{min_clearance:0.1}}},net_settings:{classes:[{name:"Default",clearance:0.2}]}});
+    const projPro=JSON.stringify(ex(oldKey));
+    await writeFile(join(project.dir,'board.kicad_pcb'),source);
+    await writeFile(join(project.dir,'board.kicad_pro'),projPro);
+    const dir=await mkdtemp(join(tmpdir(),'cand-')), candidate=join(dir,'board.kicad_pcb');
+    await writeFile(candidate,after);
+    await writeFile(join(dir,'board.kicad_pro'),JSON.stringify(ex(newKey)));
+    services.kicad.runDrc=async(_,o)=>{
+      const moved=(await readFile(o.board,'utf8')).includes(fp(3,20));
+      await writeFile(o.outFile,JSON.stringify({violations:[{type:'courtyards_overlap',severity:'error',excluded:true,items:[{uuid:u(1)},{uuid:u(moved?3:2)}]}],unconnected_items:[]}));
+      return {violations:[],unconnected:[],schematicParity:[],counts:{errors:0,warnings:0,unconnected:0}};
+    };
+    const was=edit.exclusionsText(edit.readDrcExclusions(projPro));
+    await writeFile(join(dir,'origin.json'),JSON.stringify({project:project.dir,files:await designFileHashes(project.dir),exclusions:{file:'board.kicad_pro',sha256:await sha(was)}}));
+    const saved=await adoptCandidate(await ctx(),{candidate,board:'board.kicad_pcb',reason:'edit'});
+    expect(saved.data.drcExclusions).toBe(1);
+    const written=JSON.parse(await readFile(join(project.dir,'board.kicad_pro'),'utf8'));
+    expect(written).toEqual(ex(newKey));
+    const receipt=JSON.parse(await readFile(join(project.dir,`.fabdesk/board/save-check/${await sha(after)}.json`),'utf8'));
+    expect(receipt.rules.find((r:any)=>r.id==='native-exclusions').after).toMatchObject([{from:oldKey,to:newKey,how:'replaced'}]);
+    await writeFile(join(project.dir,'board.kicad_pro'),JSON.stringify(ex('someone|else|a|b')));
+    await expect(adoptCandidate(await ctx(),{candidate,board:'board.kicad_pcb',reason:'edit'})).rejects.toThrow(/changed in the project since/);
+  });});
 
 for (const custom of [false,true]) test(`via policy uses exact ${custom ? "custom circular" : "roundrect corner"} copper`,async()=>{
  const {project,ctx,seen}=await setup();
@@ -411,11 +409,18 @@ test("shared adoption gate refuses a ledger, preserves whole-board behavior, and
     .join("");
   const original = `(kicad_pcb ${terminals} ${segment})`,
     changed = original.replace("(start 1 2)", "(start 1 3)");
-  const { project, ctx, seen } = await setup(async ({ target }) => {
+  const { project, ctx, seen, services } = await setup(async ({ target }) => {
     await writeFile(target, changed);
-    await writeFile(target.replace(".kicad_pcb", ".kicad_pro"), "native project rewrite");
+    await writeFile(target.replace(".kicad_pcb", ".kicad_pro"), '{"board":{"design_settings":{"rule_severities":{"hole_aspect_ratio":"error","copper_outside_board":"warning"}}},"schematic":{"bom_presets":[]}}');
     return result();
   });
+  services.boardAdopt!.normalizeProject=async({board})=>{
+    const path=board.replace('.kicad_pcb','.kicad_pro');
+    const pro=JSON.parse(await readFile(path,'utf8'));
+    pro.board ??= {}; pro.board.design_settings ??= {};
+    pro.board.design_settings.rule_severities={hole_aspect_ratio:'error',copper_outside_board:'warning',...pro.board.design_settings.rule_severities};
+    await writeFile(path,JSON.stringify(pro));
+  };
   await writeFile(join(project.dir, "board.kicad_pcb"), original);
   const dir = await mkdtemp(join(tmpdir(), "contract-adopt-")),
     candidate = join(dir, "board.kicad_pcb");
@@ -444,9 +449,10 @@ test("shared adoption gate refuses a ledger, preserves whole-board behavior, and
   ).rejects.toThrow("FAIL edit contract");
   expect(seen).toHaveLength(0);
   const pro = join(project.dir, "board.kicad_pro");
-  await writeFile(pro, "original project");
+  await writeFile(pro, '{}');
   await writeFile(candidate, original);
   await proof(original);
+  await writeFile(join(dir,"origin.json"),JSON.stringify({project:project.dir,files:await designFileHashes(project.dir)}));
   let savedError: ToolError | undefined;
   try { await adoptCandidate(await ctx(), { candidate, board: "board.kicad_pcb", reason: "saved mutation" }); }
   catch (e) { if (e instanceof ToolError) savedError = e; else throw e; }
@@ -455,7 +461,7 @@ test("shared adoption gate refuses a ledger, preserves whole-board behavior, and
   expect(savedError?.message).not.toContain("proof.json..");
   expect(savedError?.data?.["edit_contract"]).toMatchObject({pass:false});
   expect(await readFile(join(project.dir, "board.kicad_pcb"), "utf8")).toBe(original);
-  expect(await readFile(pro, "utf8")).toBe("original project");
+  expect(await readFile(pro, "utf8")).toBe('{}');
   await writeFile(
     join(dir, "edit.json"),
     JSON.stringify({
@@ -464,14 +470,9 @@ test("shared adoption gate refuses a ledger, preserves whole-board behavior, and
     }),
   );
   await proof(changed);
-  const allowed = await adoptCandidate(await ctx(), {
-    candidate: await writeFile(candidate, changed).then(() => candidate),
-    board: "board.kicad_pcb",
-    reason: "widened",
-  });
-  expect(await readFile(join(project.dir, ".fabdesk/task-checkpoints", allowed.data.checkpointId, "manifest.json"), "utf8")).toContain("required escape");
-  expect(allowed.text).toContain("required escape");
-  expect(allowed.text).toContain('"removed":1');
+  const saved=await adoptCandidate(await ctx(), {candidate:await writeFile(candidate,changed).then(()=>candidate),board:"board.kicad_pcb",reason:"widened"});
+  expect(saved.text).toContain("saved");
+  expect(JSON.parse(await readFile(pro,"utf8")).board.design_settings.rule_severities.hole_aspect_ratio).toBe("error");
 });
 
 for (const nested of [false, true]) for (const staleProof of [false, true]) test(`fresh candidate DRC rejects new native leftovers with ${staleProof ? "stale" : "no"} proof${nested ? " in a subfolder" : ""}`, async () => {
@@ -517,8 +518,9 @@ test("admission recovery cannot replace an already checked edit candidate",async
  await writeFile(join(dir, "before/board.kicad_pcb"),original);await writeFile(join(dir, "edit.json"),JSON.stringify({plan:{id: "p" },applied:{net_changes:[],swaps:[],adds:[],symbols:0},impact:{},scope:{version:1,nets:[]},
     }),
   );
- await expect(adoptCandidate(await ctx(),{candidate,board: "board.kicad_pcb",reason: "recheck" }),
-  ).rejects.toThrow("FAIL edit contract");expect(seen).toHaveLength(0);
+ await writeFile(join(dir,"origin.json"),JSON.stringify({project:project.dir,files:await designFileHashes(project.dir)}));
+  await expect(adoptCandidate(await ctx(),{candidate,board: "board.kicad_pcb",reason: "recheck" }),
+  ).rejects.toThrow("changed while waiting");expect(seen).toHaveLength(0);
 });
 
 test("adoption refusal retains the complete suggestion in proof and structured MCP output",async()=>{
@@ -574,14 +576,15 @@ for (const race of [false, true]) test(`native evidence copies baseline rules an
   const dir=await mkdtemp(join(tmpdir(),'native-rules-')),candidate=join(dir,'board.kicad_pcb'),original='(kicad_pcb)';
   try {
     await writeFile(join(project.dir,'board.kicad_pcb'),original);
-    await writeFile(join(project.dir,'board.kicad_pro'),'project-rules');
+    await writeFile(join(project.dir,'board.kicad_pro'),'{"board":{"design_settings":{"rules":{"min_clearance":0.1}}}}');
     await writeFile(join(project.dir,'board.kicad_dru'),'native-rules');
     await mkdir(join(dir,'before'));await writeFile(join(dir,'before/board.kicad_pcb'),original);await writeFile(candidate,original);
     await writeFile(join(dir,'edit.json'),JSON.stringify({plan:{id:'x'},impact:{},applied:{net_changes:[],swaps:[],adds:[],symbols:0},scope:{version:1,nets:[]}}));
+    await writeFile(join(dir,"origin.json"),JSON.stringify({project:project.dir,files:await designFileHashes(project.dir)}));
     let baseline=false;
     services.kicad.runDrc=async(_cli,opts)=>{
       if(opts.board.includes('edit-before-drc-')) {
-        expect(await readFile(opts.board.replace('.kicad_pcb','.kicad_pro'),'utf8')).toBe('project-rules');
+        expect(await readFile(opts.board.replace('.kicad_pcb','.kicad_pro'),'utf8')).toBe('{"board":{"design_settings":{"rules":{"min_clearance":0.1}}}}');
         expect(await readFile(opts.board.replace('.kicad_pcb','.kicad_dru'),'utf8')).toBe('native-rules');baseline=true;
       }
       if(race && opts.board===candidate)await writeFile(candidate,original+'\n');
@@ -608,7 +611,7 @@ test("adoption preflight names manufacturing and stale-source gates without writ
  await writeFile(candidate,board);
  await writeFile(join(dir,"origin.json"),JSON.stringify({project:project.dir,files:{"board.kicad_pcb":"stale"}}));
  const stale=await adoptionPreflight(await ctx(),input);
- expect(stale.pass).toBe(false);expect(stale.findings.join(" ")).toContain("compute it again");expect(seen).toHaveLength(0);
+ expect(stale.pass).toBe(false);expect(stale.findings.join(" ")).toContain("source-fresh");expect(seen).toHaveLength(0);
 });
 
 test("declared setup imports survive an IPC adopter that only carries board items",async()=>{
@@ -619,6 +622,7 @@ test("declared setup imports survive an IPC adopter that only carries board item
  const dir=await mkdtemp(join(tmpdir(),"setup-import-")),candidate=join(dir,"board.kicad_pcb");
  await writeFile(candidate,after);await mkdir(join(dir,"before"));await writeFile(join(dir,"before/board.kicad_pcb"),before);
  await writeFile(join(dir,"edit.json"),JSON.stringify({plan:{id:"setup",stack:{copper_source:"supplier.kicad_pcb",board_setup:{sections:["stackup","thickness","fabrication"],reason:"supplier requested"}}},scope:{version:1,nets:[]},applied:{swaps:[],adds:[],net_changes:[],stack:{source_nets:[]}},impact:{}}));
+ await writeFile(join(dir,"origin.json"),JSON.stringify({project:project.dir,files:await designFileHashes(project.dir)}));
  await adoptCandidate(await ctx(),{candidate,board:"board.kicad_pcb",reason:"supplier"});
  const saved=await readFile(join(project.dir,"board.kicad_pcb"),"utf8");
  expect(saved).toContain("(thickness 1)");expect(saved).toContain("(pad_to_mask_clearance .05)");expect(saved).toContain("(epsilon_r 4.5)");

@@ -19,7 +19,8 @@ const MAX_PCB_BYTES = 64 * 1024 * 1024;
 const SavedPoint = z.object({
   contract: z.literal("fabplane.board-history-point.v1"),
   saveCheck: z.string().optional(),
-  saveStatus: z.object({verdict:z.string(),unfinishedCount:z.number()}).optional(),
+  toFinish: z.array(z.unknown()).optional(),
+  saveStatus: z.object({verdict:z.string(),unfinishedCount:z.number(),byCount:z.boolean().optional()}).optional(),
   path: z.string(), title: z.string(), date: z.string(), sha256: z.string(), kicadPcb: z.string(),
 });
 
@@ -135,7 +136,7 @@ async function readSavedPoint(project: ProjectHandle, hash: string) {
 // simultaneous retry cannot replace the first saved label for the same bytes.
 const saveLocks = new Map<string, Promise<unknown>>();
 
-export async function saveBoardPoint(project: ProjectHandle, pcbPath: string, label: string, saveCheck?: string, saveStatus?: {verdict:string;unfinishedCount:number}): Promise<{ ref: string; sha256: string; title: string; date: string; created: boolean }> {
+export async function saveBoardPoint(project: ProjectHandle, pcbPath: string, label: string, saveCheck?: string, saveStatus?: {verdict:string;unfinishedCount:number;byCount?:boolean}, toFinish?: unknown[]): Promise<{ ref: string; sha256: string; title: string; date: string; created: boolean }> {
   const path = assertPcbPath(pcbPath);
   const key = await jailPath(project.dir, path);
   const run = (saveLocks.get(key) ?? Promise.resolve()).catch(() => {}).then(async () => {
@@ -143,12 +144,12 @@ export async function saveBoardPoint(project: ProjectHandle, pcbPath: string, la
     assertBoardText(text);
     const id = pointId(path, hash);
     const existing = await readSavedPoint(project, id);
-    if (existing && saveCheck) await writeJson(await jailPath(project.dir,`${SAVED_DIRECTORY}/${id}.json`),{...existing,saveCheck,...(saveStatus ? {saveStatus} : {})});
+    if (existing && saveCheck) await writeJson(await jailPath(project.dir,`${SAVED_DIRECTORY}/${id}.json`),{...existing,...(toFinish ? {toFinish} : {}),saveCheck,...(saveStatus ? {saveStatus} : {})});
     if (existing) return { ref: `saved:${id}`, sha256: hash, title: existing.title, date: existing.date, created: false };
     const date = new Date().toISOString();
     const file = await jailPath(project.dir, `${SAVED_DIRECTORY}/${id}.json`);
     await mkdir(dirname(file), { recursive: true });
-    await writeJson(file, { contract: "fabplane.board-history-point.v1", path, title: label, date, sha256: hash, kicadPcb: text, ...(saveCheck ? {saveCheck} : {}), ...(saveStatus ? {saveStatus} : {}) });
+    await writeJson(file, { contract: "fabplane.board-history-point.v1", ...(toFinish ? {toFinish} : {}), path, title: label, date, sha256: hash, kicadPcb: text, ...(saveCheck ? {saveCheck} : {}), ...(saveStatus ? {saveStatus} : {}) });
     return { ref: `saved:${id}`, sha256: hash, title: label, date, created: true };
   });
   saveLocks.set(key, run);

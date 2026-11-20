@@ -454,7 +454,7 @@ export const board_edit = defineTool({
         }
         if (input.adopt) {
           if (!result.candidate || result.stage !== "proof") adopted = "adopt: nothing to adopt (no candidate was proven).";
-          else if (!result.proof!.pass) adopted = "adopt refused: the proof does not pass.";
+          else if (!result.proof || (!result.proof.pass && result.proof.failing.some(k=>!/^A[12](?:_|\s|$)/.test(k)))) adopted = "adopt refused: the proof does not pass. " + (result.proof?.failing.join(", ") ?? "Missing proof");
           else {
             try {
               const a = await adoptCandidate(c, { candidate: result.candidate.pcb, board: relative(project.dir, result.impact.board), reason: `board_edit ${result.planId}` });
@@ -495,7 +495,7 @@ export const board_edit = defineTool({
       const replyLedger = result.candidate ? await edit.readEditLedger(result.candidate.dir) : null;
       const ledgerFile = result.candidate ? await edit.editLedgerFile(result.candidate.dir).catch(()=>null) : null;
       const decorate = (summary: object) => ({
-        ...summary, ...(saveCheck ? {saveCheck:{verdict:saveCheck.verdict,unfinishedCount:saveCheck.unfinishedCount,inputHash:saveCheck.inputHash}} : {}), ...(copperNote ? {routing_notes:routingNoteSummaries(copperNote)} : {}), ...(saveError ? {save_error:saveError} : {}), adopted:!!adoptData, ...(adoptError ? {adoptError:{code:adoptError.code}} : {}),
+        ...summary, ...(saveCheck ? {saveCheck:{verdict:saveCheck.verdict,unfinishedCount:saveCheck.unfinishedCount,byCount:saveCheck.rules.some(r=>r.id==="open-connections" && r.reason?.startsWith("by count:")),inputHash:saveCheck.inputHash}} : {}), ...(copperNote ? {routing_notes:routingNoteSummaries(copperNote)} : {}), ...(saveError ? {save_error:saveError} : {}), adopted:!!adoptData, ...(adoptError ? {adoptError:{code:adoptError.code}} : {}),
         ...(drawn ? {drawn:drawn.slice(0,8),drawn_count:drawn.length} : {}),
       });
       const describe = (proofText: string, nextText?: string) => [...setupLines,

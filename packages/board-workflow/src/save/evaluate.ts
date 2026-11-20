@@ -1,12 +1,14 @@
-/** Save measurements only. This module never adopts or authorizes a write. */
+/** Shared save rule evaluation. Callers enforce its verdict at the managed write boundary. */
+import { nativePolicy, exclusionPolicy } from "./native-policy";
 import { createHash } from "node:crypto";
-import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { dirname, isAbsolute, join } from "node:path";
 import { tmpdir } from "node:os";
 import type { NativeDrc, NativeFinding } from "../edit/native-cleanup";
 import { openConnections } from "../edit/native-cleanup";
+import { parseBoard } from "../board";
 import { openPadPartitions, partitionGrew, type SaveOpen } from "./islands";
-export const SAVE_EVALUATOR_VERSION = "fabplane.save-evaluation.v3";
+export const SAVE_EVALUATOR_VERSION = "fabplane.save-evaluation.v5";
 export const hashSaveInput = (value: unknown): string => createHash("sha256").update(JSON.stringify(canonical(value))).digest("hex");
 function canonical(v: unknown): unknown {
   if (Array.isArray(v)) return v.map(canonical);
@@ -24,7 +26,12 @@ export interface SavePolicy {
   measurements?: Record<string,RuleMeasurement>;
   taskComplete?: boolean | null;
 }
-export interface SaveRuntime { version: string; signal?: AbortSignal | undefined; measure(board: string, dir: string): Promise<NativeDrc> }
+export interface SaveRuntime { version: string; signal?: AbortSignal | undefined; measure(board: string, dir: string): Promise<NativeDrc>;
+  /** Load and save using the same native API as adoption; receives only a private copy. */
+  normalizeProject?(board: string): Promise<void>;
+  policyCacheOwner?: object;
+  policyRuntime?: string;
+}
 export interface SaveRuleResult {
   id: string; authority: string; source: string; status: "pass" | "fail" | "unknown" | "measurement";
   before: unknown; after: unknown; threshold: string; findings: NativeFinding[]; reason?: string;
@@ -75,14 +82,45 @@ export function compareNativeFindings(before: NativeFinding[], after: NativeFind
   return { added, uncertain };
 }
 function hashes(b: SaveBundle) { return Object.fromEntries(Object.entries(b.files).map(([k,v])=>[k,createHash("sha256").update(v).digest("hex")])); }
+const policyCaches = new WeakMap<object, Map<string, ReturnType<typeof nativePolicy>>>();
+async function normalizedPolicy(bundle: SaveBundle, runtime: SaveRuntime) {
+  // Exact raw equality remains useful for services without a native save adapter.
+  if (!runtime.normalizeProject) return nativePolicy(bundle);
+  const owner = runtime.policyCacheOwner ?? runtime.normalizeProject;
+  let cache = policyCaches.get(owner);
+  if (!cache) { cache = new Map(); policyCaches.set(owner,cache); }
+  const key = hashSaveInput({bundle,runtime:runtime.policyRuntime ?? runtime.version});
+  const cached = cache.get(key);
+  if (cached) return structuredClone(cached);
+  const dir = await mkdtemp(join(tmpdir(),"fabplane-save-policy-"));
+  try {
+    await writePrivateBundle(bundle,dir);
+    await runtime.normalizeProject(join(dir,bundle.pcb));
+    runtime.signal?.throwIfAborted();
+    const normalized = structuredClone(bundle);
+    const paths = new Set([...Object.keys(bundle.files).filter(p=>p.endsWith('.kicad_pro')),bundle.pcb.replace(/\.kicad_pcb$/,'.kicad_pro')]);
+    for (const path of paths) {
+      const text = await readFile(join(dir,path),'utf8').catch((error:NodeJS.ErrnoException)=>{if(error.code==='ENOENT' && !Object.hasOwn(bundle.files,path)) return null; throw error;});
+      if(text!==null) normalized.files[path]=text;
+    }
+    // Custom rule bytes stay binding even if a native writer ignores an unsupported rule.
+    const policy = nativePolicy(normalized);
+    cache.set(key,structuredClone(policy));
+    if(cache.size>32) cache.delete(cache.keys().next().value!);
+    return policy;
+  } finally { await rm(dir,{recursive:true,force:true}); }
+}
+async function writePrivateBundle(bundle: SaveBundle, dir: string) {
+  for (const [path,bytes] of Object.entries(bundle.files)) {
+    if (isAbsolute(path) || path.split(/[\\/]/).includes("..")) throw new Error("Save input path escapes private copy");
+    await mkdir(dirname(join(dir,path)),{recursive:true}); await writeFile(join(dir,path),bytes);
+  }
+  if (!Object.hasOwn(bundle.files,bundle.pcb)) throw new Error("Save input has no PCB bytes");
+}
 async function privateMeasurement(bundle: SaveBundle, runtime: SaveRuntime): Promise<NativeDrc> {
   const dir = await mkdtemp(join(tmpdir(),"fabplane-save-"));
   try {
-    for (const [path,bytes] of Object.entries(bundle.files)) {
-      if (isAbsolute(path) || path.split(/[\\/]/).includes("..")) throw new Error("Save input path escapes private copy");
-      await mkdir(dirname(join(dir,path)),{recursive:true}); await writeFile(join(dir,path),bytes);
-    }
-    if (!Object.hasOwn(bundle.files,bundle.pcb)) throw new Error("Save input has no PCB bytes");
+    await writePrivateBundle(bundle,dir);
     const raw = await runtime.measure(join(dir,bundle.pcb),dir);
     if ((raw as NativeDrc & {coordinate_units?:string}).coordinate_units && (raw as NativeDrc & {coordinate_units?:string}).coordinate_units!=="mm") throw new Error("Native locations must use millimetres");
     if (!Array.isArray(raw.violations) || !Array.isArray(raw.unconnected_items)) throw new Error("Native evidence lacks findings arrays");
@@ -101,19 +139,25 @@ export async function evaluateSave(bundle: SaveBundle, savedBaseline: SaveBundle
     nextCalls:[{tool:"board_check",arguments:{}}] };
   const add = (id:string,authority:string,source:string,status:SaveRuleResult["status"],before:unknown,after:unknown,threshold:string,findings:NativeFinding[]=[],reason?:string) => result.rules.push({id,authority,source,status,before,after,threshold,findings,...(reason ? {reason} : {})});
   add("source-fresh","integrity","candidate source receipt",policy.sourceFresh===null?"unknown":policy.sourceFresh?"pass":"fail",true,policy.sourceFresh,"source unchanged since candidate creation");
-  // Policy weakening is not a way to inherit or hide errors. Candidate native rules must match the saved profile.
-  const nativePolicy = (b:SaveBundle) => Object.fromEntries(Object.entries(b.files).filter(([k])=>/\.kicad_(pro|dru)$/.test(k)));
-  const samePolicy = hashSaveInput(nativePolicy(bundle))===hashSaveInput(nativePolicy(savedBaseline));
-  add("native-policy","native validity","saved .kicad_pro/.kicad_dru",samePolicy?"pass":"unknown",hashSaveInput(nativePolicy(savedBaseline)),hashSaveInput(nativePolicy(bundle)),"same severities, exclusions and rules; policy edits need reviewed provenance",[],samePolicy?undefined:"Native rules changed; no automatic permission to weaken the saved policy");
+  let samePolicy=false, policyError:string|undefined;
+  try { samePolicy=runtime ? hashSaveInput(await normalizedPolicy(savedBaseline,runtime))===hashSaveInput(await normalizedPolicy(bundle,runtime)) : hashSaveInput(nativePolicy(bundle))===hashSaveInput(nativePolicy(savedBaseline)); }
+  catch(e) {
+    if(runtime?.signal?.aborted || (e instanceof Error && e.name==='AbortError')) throw e;
+    policyError=(e instanceof Error?e.message:String(e))+". Configure a compatible kicad-cli in Settings → KiCad CLI (upgrade KiCad for newer board formats), then rerun board_check and retry saving";
+  }
+  add("native-policy","native validity","saved .kicad_pro/.kicad_dru",samePolicy?"pass":"unknown",null,null,"same effective severities and rules; one-to-one exclusions with native provenance",[],samePolicy?undefined:policyError ?? "Effective native policy differs or could not be read; refresh the candidate under the saved policy");
   try {
     if (!runtime?.version) throw new Error("Native runtime/version unavailable");
     const before = await privateMeasurement(savedBaseline,runtime), after = await privateMeasurement(bundle,runtime);
+    const exclusions=exclusionPolicy(savedBaseline,bundle,before,after);
+    add("native-exclusions","native validity","native finding identity and edit geometry",exclusions.pass?"pass":"unknown",null,exclusions.carried,"unchanged exclusions or one-to-one re-keys of the same finding",[],exclusions.pass?undefined:"Exclusion change has no one-to-one native provenance");
     const errors = (r:NativeDrc) => live(r.violations!).filter(f=>f.severity==="error");
     const observations = (r:NativeDrc) => ({violations:r.violations,unconnected_items:r.unconnected_items});
     add("native-measurements","measurement","KiCad project profile","measurement",observations(before),observations(after),"warnings and excluded findings remain measurements");
     const b = errors(before), a = errors(after), delta = compareNativeFindings(b,a);
     add("no-new-native-errors","native validity","KiCad project severities and exclusions",delta.added.length?"fail":delta.uncertain.length?"unknown":"pass",b,a,"no new error identities; position tolerance 0.01 mm",[...delta.added,...delta.uncertain]);
     const bo = live(before.unconnected_items!), ao = live(after.unconnected_items!);
+    if ((bo.length && !before.filledBoard) || (ao.length && !after.filledBoard)) throw new Error("Filled board missing: open-net pad partitions are unknown");
     const bp = openPadPartitions(before.filledBoard ?? savedBaseline.files[savedBaseline.pcb]!,bo), ap = openPadPartitions(after.filledBoard ?? bundle.files[bundle.pcb]!,ao);
     const bc = openConnections(savedBaseline.files[savedBaseline.pcb]!,{unconnected_items:bo});
     const ac = openConnections(bundle.files[bundle.pcb]!,{unconnected_items:ao});
@@ -121,7 +165,12 @@ export async function evaluateSave(bundle: SaveBundle, savedBaseline: SaveBundle
     const added:NativeFinding[]=[], byCount:string[]=[], uncertain:NativeFinding[]=[];
     for(const net of new Set(ac.map(c=>c.net))) {
       if(net==="?") { uncertain.push(...ao.filter((_,i)=>ac[i]?.net===net)); continue; }
-      const current=ap.get(net), old=bp.get(net);
+      const current=ap.get(net);
+      const seen = new Map<string,number>();
+      const savedPads = parseBoard(savedBaseline.files[savedBaseline.pcb]!).pads.filter(p=>p.net===net).map(p=>{
+        const key=`${p.ref}/${p.pad}`, index=seen.get(key)??0; seen.set(key,index+1); return `${key}/${index}`;
+      });
+      const old=bp.get(net) ?? (!bc.some(c=>c.net===net) && savedPads.length ? {net,islands:[savedPads]} : undefined);
       const afterNet=ao.filter((_,i)=>ac[i]?.net===net), beforeNet=bo.filter((_,i)=>bc[i]?.net===net);
       const prior=policy.previousToFinish?.find(f=>f.padPartition?.net===net)?.padPartition;
 
@@ -139,7 +188,7 @@ export async function evaluateSave(bundle: SaveBundle, savedBaseline: SaveBundle
     result.toFinish=ao.map((f,i)=>{const p=ap.get(ac[i]?.net??"");return {...f,...(p?{padPartition:p}:{})};});
     result.unfinishedCount=ao.length;
     add("open-connections","native validity","KiCad connectivity + pad islands + saved to-finish receipt",outside.length?"fail":uncertain.length?"unknown":"pass",bo,result.toFinish,"new opens only on requested nets; saved pad islands may only merge; unresolved partitions by count",[...outside,...uncertain],byCount.length?`by count: ${byCount.join(", ")} (native opens must not exceed saved / previous to-finish per net)`:undefined);
-  } catch(e) { if(runtime?.signal?.aborted || (e instanceof Error && e.name==="AbortError")) throw e; add("native-evidence","native validity","KiCad runtime","unknown",null,null,"complete native evidence required",[],e instanceof Error?e.message:String(e)); }
+  } catch(e) { if(runtime?.signal?.aborted || (e instanceof Error && e.name==="AbortError")) throw e; add("native-evidence","native validity","KiCad runtime","unknown",null,null,"complete native evidence required",[],(e instanceof Error?e.message:String(e))+". Configure a compatible kicad-cli in Settings → KiCad CLI (upgrade KiCad for newer board formats), then rerun board_check and retry saving"); }
   for (const rule of policy.rules ?? []) {
     if(rule.kind==="recorded-decision") continue;
     const m = policy.measurements?.[rule.id];
@@ -151,5 +200,5 @@ export async function evaluateSave(bundle: SaveBundle, savedBaseline: SaveBundle
 export function saveCheckLine(e: SaveEvaluation): string {
   const first = e.rules.find(r=>r.status==="fail" || r.status==="unknown");
   const count = e.rules.find(r=>r.id==="open-connections" && r.reason?.startsWith("by count:"));
-  return `Save check: ${e.verdict}${e.unfinishedCount?` (${e.unfinishedCount} to finish)`:""}${count?`; by count`:""}${first?`; ${first.id}${first.reason && first!==count?`: ${first.reason.slice(0,140)}`:""}`:""}. Measurement only.`;
+  return `Save check: ${e.verdict}${e.unfinishedCount?` (${e.unfinishedCount} to finish)`:""}${count?`; by count`:""}${first?`; ${first.id}${first.reason && first!==count?`: ${first.reason.slice(0,140)}`:""}`:""}.`;
 }

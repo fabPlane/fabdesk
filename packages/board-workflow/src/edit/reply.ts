@@ -127,7 +127,7 @@ export function editContractReply(
       steps.add(proof({}));
     }
     if (opens.length)
-      steps.add("Open connections cannot be accepted for adoption; connect them and prove again.");
+      steps.add("Save checks decide whether these opens are allowed progress; a saved unfinished version keeps its to-finish list.");
   }
   if (tune.length) steps.add(call("board_route", { action: "try", workspace, actions: tune }));
   const allowances = {

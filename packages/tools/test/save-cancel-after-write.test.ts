@@ -1,6 +1,4 @@
-// Review probe (not product code): cancel during the post-write save measurement inside adoptCandidate.
-// Base 336ae024d swallows a cancel after the board is written (canonical DRC becomes "unavailable") and records
-// the history point; this checks what the round-2 change does.
+// Cancellation during persisted verification rolls back before publication.
 import { expect, test } from "bun:test";
 import { mkdtemp, readFile, writeFile, readdir } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -34,7 +32,7 @@ test("cancel after the board is written", async () => {
   const points = await readdir(join(project.dir, ".fabdesk/board-history")).catch(() => []);
   const pts = await Promise.all(points.map(async (p:string)=>JSON.parse(await readFile(join(project.dir,".fabdesk/board-history",p),"utf8")).title)).catch(()=>[]);
   console.log(JSON.stringify({ pts, outcome, boardReplaced: board.includes("gr_text"), historyPoints: points.length, drc }));
-  expect(outcome).toStartWith("returned: Adopted (saved board not verified)");
-  expect(pts).toContain("Adopted: cancel probe");
-  expect(board.includes("gr_text")).toBe(true);
+  expect(outcome).toStartWith("threw: adopt failed:");
+  expect(pts).not.toContain("Adopted: cancel probe");
+  expect(board.includes("gr_text")).toBe(false);
 });

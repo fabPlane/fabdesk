@@ -106,3 +106,13 @@ test.skipIf(!cli)("KiCad saved pours certify pad connectivity on an open net",as
  const changed={...saved,files:{...saved.files,[base.pcb]:saved.files[base.pcb]+"\n"}};
  expect((await evaluateSave(changed,saved,{...policy,previousToFinish:initial.toFinish},runtime)).verdict).toBe("saveable-unfinished");
 },60000);
+
+test.skipIf(!cli)('complete saved net is one certified pad island; floating copper does not split its pads',async()=>{
+ const tracks=segment(1,10,20)+segment(2,20,30)+segment(3,10,20,'B',30)+segment(4,20,30,'B',30);
+ const saved=bundle(tracks);
+ const candidate=bundle(tracks+segment(5,12,13,'A',15));
+ const e=await evaluateSave(candidate,saved,{sourceFresh:true,requestedNets:[]},runtime);
+ expect(e.verdict).toBe('saveable-unfinished');expect(e.unfinishedCount).toBe(1);
+ expect(e.toFinish[0]?.padPartition?.islands).toHaveLength(1);
+ expect(e.rules.find(r=>r.id==='open-connections')?.reason).toBeUndefined();
+});

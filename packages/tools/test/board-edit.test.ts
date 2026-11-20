@@ -112,11 +112,11 @@ describe("board_edit", () => {
     expect(r.json["stage"]).toBe("proof");
     expect(r.text).toMatch(/Proof \((strict|no new failure)/);
     expect(r.text).toContain("Planned vs collateral: 1 removed, 0 added");
-    expect(drcRuns).toHaveLength(10); // save uses the filled, project-severity profile; proof uses all severities
+    expect(drcRuns).toHaveLength(11); // save uses the filled, project-severity profile; proof uses all severities
     expect(drcRuns.at(-1)).toBe(join(project.dir, "board.kicad_pcb"));
     expect(adopted).toHaveLength(1);
     expect(adopted[0]!.target).toBe(join(project.dir, "board.kicad_pcb"));
-    expect(adopted[0]!.candidate).toContain(".fabdesk/board/edits/rm-");
+    expect(adopted[0]!.candidate).toContain("fabplane-adopt-");
     // the sheets the candidate changed were written (the PCB goes over IPC, mocked here)
     expect(await readFile(join(project.dir, "board.kicad_sch"), "utf8")).not.toContain('"C3"');
     expect(r.text).toMatch(/Adopted/);
@@ -169,11 +169,11 @@ describe("board_edit", () => {
     expect(r.text).toContain("Repair (route stage): last mile left the board as edited (open 2); steps: finish: nothing kept (no gain);");
     expect(r.text).toContain("nets cut by the edit: GND, VIN. Workspace .fabdesk/board/edits/");
     expect(r.text).toMatch(/FAIL/);
-    expect(r.text).toContain("adopt refused: the proof does not pass");
+    expect(r.text).toContain("adopt refused:");
     expect(r.text).toContain('board_route {"action":"try","workspace":".fabdesk/board/edits/');
     expect(r.text).toContain("plan.stack.copper_source");
     expect(r.text.match(/Next steps/g)).toHaveLength(1);
-    expect(r.text).toContain("Open connections cannot be accepted");
+    expect(r.text).toContain("Save checks decide whether these opens are allowed progress");
     expect(adopted).toEqual([]);
     expect(((await fullResult(r,project)).proof as { figures: { open: number } }).figures.open).toBe(2);
   });
@@ -188,7 +188,7 @@ describe("board_edit", () => {
     expect(r.text).toContain("Repair (route stage): last mile: open 2 -> 0");
     expect(r.text).toContain("steps: finish: kept, open 0;");
     expect(((await fullResult(r,project)).proof as { figures: { open: number } }).figures.open).toBe(0);
-    expect(r.text).not.toContain("adopt refused: the proof does not pass");
+    expect(r.text).not.toContain("adopt refused:");
     expect(adopted).toHaveLength(1);
   });
   test("fill import ignores router footprint movement and retains the requested pose", async () => {
@@ -336,4 +336,29 @@ test('failed proof does not embed its contract again as an adoption finding',asy
  expect(saved.proof.pass).toBe(false);
  expect(cliLookups).toBe(3); // includes the informational save evaluation
  expect(saved.proof.contract.violations.filter((v:any)=>v.kind==='adoption')).toEqual([]);
+});
+
+test("adoption still refuses an A5 anchor regression with no opens",async()=>{
+ const {project,run,adopted}=await setup();
+ const path=join(project.dir,'.fabdesk/board/requirements/mechanical.json');
+ const req=JSON.parse(await readFile(path,'utf8'));
+ req.anchors=[{reference:'U1',at:['30','20'],rotation:['0'],layer:'F.Cu'}];
+ await writeFile(path,JSON.stringify(req));
+ const result=await run({plan:{id:'anchor-regression',move:[{ref:'U1',to:[11,10,0]}]},adopt:true});
+ expect(result.text).toContain('adopt refused: the proof does not pass');
+ expect(result.text).toContain('A5');
+ expect(adopted).toHaveLength(0);
+});
+
+test("adoption saves unfinished when only request-net opens fail the proof",async()=>{
+ const {run,services,adopted}=await setup();
+ services.kicad.runDrc=async(_,o)=>{
+  const text=await readFile(o.board,'utf8');
+  const unconnected_items=text.includes('(translate 50.0000 30.0000)') ? [{type:'unconnected_items',severity:'error',items:[{uuid:'open-vin',net:'VIN',description:'Pad [VIN]',pos:{x:50,y:30}}]}] : [];
+  await writeFile(o.outFile,JSON.stringify({violations:[],unconnected_items,schematic_parity:[],filledBoard:text}));
+  return {violations:[],unconnected:[],schematicParity:[],counts:{errors:0,warnings:0,unconnected:unconnected_items.length}};
+ };
+ const result=await run({plan:{id:'progress-only-opens',move:[{ref:'C3',to:[50,30,0]}]},adopt:true});
+ expect(result.text).toContain('saved, unfinished: 1 to go');
+ expect(adopted).toHaveLength(1);
 });

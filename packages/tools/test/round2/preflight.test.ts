@@ -45,6 +45,7 @@ test("P3 preflight of an edit candidate whose contract fails: writes?", async ()
   await writeFile(join(dir, "before/board.kicad_pcb"), before);
   await writeFile(join(dir, "edit.json"), JSON.stringify({ plan: { id: "e" }, scope: { version: 1, nets: ["A"],repair_widths:{A:{width:.2,minimum:.2}} }, applied: { swaps: [], adds: [], net_changes: [] }, impact: {} }));
   await writeFile(join(dir, "proof.json"), JSON.stringify({ pass: true, verdict: "PASS" }));
+  await writeFile(join(dir,"origin.json"),JSON.stringify({project:project.dir,files:await designFileHashes(project.dir)}));
   const s0 = await snap(project.dir);
   const r = await adoptionPreflight(await ctx(), { candidate, board: "board.kicad_pcb", reason: "proof" });
   const s1 = await snap(project.dir);
@@ -63,6 +64,7 @@ test("P3b preflight passing edit candidate: writes?", async () => {
   await writeFile(candidate, before.replace("(end 5 0)", "(end 6 0)"));
   await writeFile(join(dir, "before/board.kicad_pcb"), before);
   await writeFile(join(dir, "edit.json"), JSON.stringify({ plan: { id: "e" }, scope: { version: 1, nets: ["A"],repair_widths:{A:{width:.2,minimum:.2}} }, applied: { swaps: [], adds: [], net_changes: [] }, impact: {} }));
+  await writeFile(join(dir,"origin.json"),JSON.stringify({project:project.dir,files:await designFileHashes(project.dir)}));
   const s0 = await snap(project.dir);
   const r = await adoptionPreflight(await ctx(), { candidate, board: "board.kicad_pcb", reason: "proof" });
   const s1 = await snap(project.dir);
