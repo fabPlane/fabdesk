@@ -100,21 +100,22 @@ describe("impact", () => {
     expect(r.impact.schematic).toEqual(["board.kicad_sch: C3"]);
     expect(r.impactLines.some((l) => l.startsWith("part  C3 '100n' side F anchor False fixed False pads 2"))).toBe(true);
   });
-  test("a pin left alone is a STOP until the plan accepts it; an unknown part fails", async () => {
+  test("a pin left alone is a fact; legacy acceptance is ignored and an unknown part fails", async () => {
     const dir = await project();
     const stopR = await runEdit({ projectDir: dir, plan: { id: "rm", remove: ["R2"] }, mode: "impact", runners: runners() });
-    expect(stopR.stop).toBe(true);
-    expect(stopR.verdict).toMatch(/^STOP review: unconnected pins not accepted/);
+    expect(stopR.stop).toBe(false);
+    expect(stopR.verdict).toBe("PASS impact");
+    expect(stopR.impact.unconnected_pins).toContain("R1.2 (SIG2)");
     const ok = await runEdit({ projectDir: dir, plan: { id: "rm", remove: ["R2"], accept_unconnected: ["R1.2"] }, mode: "impact", runners: runners() });
     expect(ok.verdict).toBe("PASS impact");
     const bad = await runEdit({ projectDir: dir, plan: { id: "rm", remove: ["ZZ9"] }, mode: "impact", runners: runners() });
     expect(bad.verdict).toBe("FAIL refs not on board: ZZ9");
   });
-  test("a fixed part in the way of a move is a STOP naming it", async () => {
+  test("a generated fixed part in the way is reported and may be displaced", async () => {
     const dir = await project();
     const r = await runEdit({ projectDir: dir, plan: { id: "mv", move: [{ ref: "R1", to: [5.5, 5, 0] }], displace: { radius: 3 } }, mode: "impact", runners: runners() });
-    expect(r.stop).toBe(true);
-    expect(r.verdict).toMatch(/^STOP fixed parts in the way of the new pose\(s\): J1/);
+    expect(r.stop).toBe(false);
+    expect(r.impact.moves?.in_way.J1).toBeDefined();
   });
 });
 
@@ -506,9 +507,9 @@ describe("review -> edit bridge (EditCandidateBuilder)", () => {
   test("an unsolvable stop is reported, not built", async () => {
     const dir = await project();
     const b = createEditCandidateBuilder({ project: await openReviewProject(dir), runners: runners(), reviewEnv: {} as ReviewEnv, reviewCandidate: fakeReview([]) });
-    const res = await b.build({ id: "bad", remove: ["R2"] } as never, finding);
+    const res = await b.build({ id: "bad", remove: ["ZZ9"] } as never, finding);
     expect(res.ready).toBe(false);
-    expect(res.notes.join(" ")).toContain("STOP");
+    expect(res.notes.join(" ")).toContain("FAIL refs not on board: ZZ9");
   });
 });
 

@@ -383,7 +383,9 @@ export function deriveRequirements(
       neck_allowance: "Power tracks may neck to the board minimum within 1.0 mm of a pad.",
       ...(opts.currents && Object.keys(opts.currents).length ? { net_current_A: opts.currents } : {}),
       class_clearance: dflt.clearance ?? minC,
-      router_width_rules: { neck_floor_mm: minW },
+      // A stated 0 minimum (KiCad's "no minimum") keeps the former 0.1 mm neck floor for the routers that still read this
+      // generated file: 3a changes facts, not router parameters; piece 3b replaces this file with project facts.
+      router_width_rules: { neck_floor_mm: minW || 0.1 },
       classes,
     },
     automatic_checks: {

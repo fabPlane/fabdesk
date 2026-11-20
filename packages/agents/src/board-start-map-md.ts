@@ -8,7 +8,7 @@ Use the path that fits the request. If a Fabdesk tool is not listed directly, us
 
 ### New-board inputs
 
-Before a new board's first \`board_check\`, it needs its parts, an outline, and connectors and other fixed parts at their intended position, rotation and side, because \`board_check\` records them as anchors.
+Before a new board's first \`board_check\`, it needs its parts and an outline. In \`board_edit\`, fixed means KiCad locked: explicit moves run, automatic displacement leaves locked footprints in place, and overlaps and pads left alone are reported as facts.
 
 - \`circuit_build\`: creates the schematic and board, including an outline when none exists and board dimensions or outline points are supplied. Outside template projects, \`board.placements\` sets x and y only.
 - \`schematic_edit\`: edits the schematic only; \`pcb_update_from_schematic\` \`{"apply": true}\` brings parts to the board and \`pcb_define_outline\` sets the outline.

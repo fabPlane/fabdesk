@@ -216,7 +216,7 @@ test("new transform rotation precedes scale", () => {
   expect(convertTransforms(setPose('(footprint "x" (transform (translate 1 2) (scale 1 1)))',3,4,90)).converted).toBe(1);
 });
 test("no-op stays reserved against explicit and make_room moves", () => {
-  expect(() => planMoves(BOARD,()=>false,[{ref:'R2',to:[20,14,0]},{ref:'R1',to:[20,14,0]}],{radius:6},[])).toThrow(/overlap/);
+  expect(planMoves(BOARD,()=>false,[{ref:'R2',to:[20,14,0]},{ref:'R1',to:[20,14,0]}],{radius:6},[]).led.review.join(' ')).toMatch(/overlap/);
   const r=planMoves(BOARD,()=>false,[{ref:'R2',to:[20,14,0]},{ref:'C3',near:[20,14],make_room:true}],{radius:6},[]);
   const sp=footprintSpans(r.text).get('R2')!;
   expect(pose(r.text.slice(sp.start,sp.end))).toEqual([20,14,0]);
@@ -446,7 +446,7 @@ test('duplicate explicit poses identify both requests and a correction', () => {
   expect(() => planMoves(BOARD, () => false, [{ref:'R1',to:[25,30,0]}, {ref:'R1',to:[10,30,0]}], null, []))
     .toThrow(/move\[0\].*move\[1\].*remove/);
 });
-for (const kind of ['carry', 'near', 'displaced'] as const) test(`impact explains anchor authority for ${kind}`, async () => {
+for (const kind of ['carry', 'near', 'displaced'] as const) test(`generated anchors do not gate ${kind}`, async () => {
   await withProject(async dir => {
     const path = join(dir, '.fabdesk/board/requirements/mechanical.json');
     const mechanical = JSON.parse(await readFile(path, 'utf8'));
@@ -455,11 +455,11 @@ for (const kind of ['carry', 'near', 'displaced'] as const) test(`impact explain
     await writeFile(path, JSON.stringify(mechanical));
     const move = kind === 'near' ? [{ref,near:'U1'}] : [{ref:'R1',to:(kind==='carry'?[25,30,0]:[20,14,0]) as [number,number,number],...(kind==='carry'?{carry:[ref]}:{})}];
     const r = await runEdit({projectDir:dir,mode:'impact',plan:{id:'early-anchor',move,displace:{radius:6}},runners:{accept}});
-    if (kind === 'displaced') expect(r.verdict).toMatch(/R2.*displace.fixed_allowed.*R2.*reason/);
-    else expect(r.impact.review.join('\n')).toMatch(new RegExp(`${ref}.*anchor.*anchor: true.*authority`));
+    expect(r.verdict).toBe('PASS impact');
+    expect(r.impact.review.join('\n')).not.toContain('anchor: true');
     const authorised = await runEdit({projectDir:dir,mode:'apply',plan:{id:'authorised-anchor',authority:'owner approval',move:[...move,{ref,anchor:true}] ,displace:{radius:6,...(kind==='displaced'?{fixed_allowed:{R2:'owner approval'}}:{})}},runners:{accept}});
     expect(authorised.verdict).toBe('PASS apply');
-    expect(authorised.impact.review.some(line=>line.startsWith(`${ref} is a mechanical anchor`) && line.includes('anchor: true authorises'))).toBe(true);
+    expect(authorised.impact.review.join('\n')).not.toContain('owner approval reason');
   });
 });
 test('final ledger construction reads every occurrence from the final board without adding unrelated refs', () => {
@@ -484,7 +484,7 @@ function expectLedgerPoses(text: string, ledgers: Array<import('../src/edit/move
   }
 }
 
-for (const kind of ['explicit','displaced'] as const) test(`owner anchor requires anchor true for ${kind}`, async () => {
+for (const kind of ['explicit','displaced'] as const) test(`existing anchor record stays until explicitly updated for ${kind}`, async () => {
   await withProject(async dir => {
     const path = join(dir,'.fabdesk/board/requirements/mechanical.json');
     const mechanical = JSON.parse(await readFile(path,'utf8'));
@@ -494,7 +494,7 @@ for (const kind of ['explicit','displaced'] as const) test(`owner anchor require
     const move = kind === 'explicit' ? [{ref:'R2',to:[25,30,0] as [number,number,number]}] : [{ref:'R1',to:[20,14,0] as [number,number,number]}];
     const plan = {id:'owner-constraint',authority:'plan authority',move,displace:{radius:6,fixed_allowed:{R2:'allow displacement'}}};
     const result = await runEdit({projectDir:dir,plan,runners:{accept}});
-    expect(result.impact.review.join('\n')).toMatch(/R2.*mechanical anchor.*anchor: true.*basis/);
+    expect(result.impact.review.join('\n')).not.toContain('anchor: true');
     const updated = JSON.parse(await readFile(join(result.candidate!.dir,'.fabdesk/board/requirements/mechanical.json'),'utf8'));
     expect(updated.anchors.find((a:any)=>a.reference==='R2')).toEqual(original);
     expect(result.proof!.after!.A5_anchors).toBe(false);
@@ -510,7 +510,7 @@ for (const provenance of ['basis','authority','reason','none'] as const) test(`a
     const updated = JSON.parse(await readFile(join(result.candidate!.dir,'.fabdesk/board/requirements/mechanical.json'),'utf8'));
     expect(updated.anchors.find((a:any)=>a.reference==='R2').basis).toBe(provenance==='basis'?'new approval':provenance==='authority'?'ECO approval':provenance==='reason'?'ECO reason':null);
     expect(result.proof!.after!.A5_anchors).toBe(true);
-    expect(result.impact.review.some(line=>line.startsWith('R2 is a mechanical anchor'))).toBe(true);
+    expect(result.impact.review.join('\n')).not.toContain('owner approval reason');
   });
 });
 for (const reverse of [false,true]) test(`two carrier correction names only real fields (${reverse})`, () => {
@@ -522,50 +522,17 @@ for (const reverse of [false,true]) test(`two carrier correction names only real
   expect(message).not.toContain('explicit to');
 });
 
-for (const anchored of [false,true]) test(`fixed displacement advice is complete, anchored=${anchored}`, async () => {
+for (const locked of [false,true]) test(`automatic displacement respects native lock=${locked}`, async () => {
   await withProject(async dir => {
-    const mechPath=join(dir,'.fabdesk/board/requirements/mechanical.json');
-    const mechanical=JSON.parse(await readFile(mechPath,'utf8'));
-    if (anchored) {
-      mechanical.anchors.push({reference:'R2',at:['20','14'],rotation:['0'],layer:'F.Cu',basis:'owner drawing'});
-      await writeFile(mechPath,JSON.stringify(mechanical));
-    } else {
-      const recordPath=join(dir,'.fabdesk/board/onboard.json');
-      const record=JSON.parse(await readFile(recordPath,'utf8'));
-      record.fixed=[...record.fixed,'R2'];
-      await writeFile(recordPath,JSON.stringify(record));
+    if (locked) await writeFile(join(dir,'board.kicad_pcb'),BOARD.replace('(uuid "fp-R2")','(locked yes) (uuid "fp-R2")'));
+    const result=await runEdit({projectDir:dir,mode:'apply',plan:{id:'native-lock',move:[{ref:'R1',to:[20,14,0]}],displace:{radius:6,fixed_allowed:{R2:'legacy permission'}}},runners:{accept}});
+    expect(result.candidate).toBeDefined();
+    expect(result.impact.review.join(' ')).toContain('overlap R1');
+    expect(result.applied?.moves?.displaced.some(m=>m.ref==='R2')).toBe(!locked);
+    if (locked) {
+      const text=await readFile(result.candidate!.pcb,'utf8');
+      const sp=footprintSpans(text).get('R2')!;
+      expect(pose(text.slice(sp.start,sp.end))).toEqual([20,14,0]);
     }
-    const move: import('../src/edit/move').MoveSpec[]=[{ref:'R1',to:[20,14,0]}];
-    const stopped=await runEdit({projectDir:dir,mode:'impact',plan:{id:'advice',move,displace:{radius:6}},runners:{accept}});
-    expect(stopped.verdict).toContain('displace.fixed_allowed');
-    if (anchored) {
-      expect(stopped.verdict).toContain('ref: "R2", anchor: true, basis:');
-    } else {
-      expect(stopped.verdict).not.toContain('anchor: true');
-    }
-    const allowed={radius:6,fixed_allowed:{R2:'owner permits displacement'}};
-    if (anchored) {
-      const warned=await runEdit({projectDir:dir,mode:'impact',plan:{id:'allowed',move,displace:allowed},runners:{accept}});
-      const warning=warned.impact.review.find(s=>s.startsWith('R2 is a mechanical anchor'))!;
-      expect(warning).toContain('remove R2 from displace.fixed_allowed');
-      expect(warning).not.toContain('its placement request');
-    }
-    let repairs=0;
-    const corrected=await runEdit({projectDir:dir,plan:{id:'corrected',move:[...move,...(anchored?[{ref:'R2',anchor:true,basis:'owner permits new anchor'}]:[])],displace:allowed},runners:{accept,repair:async()=>{repairs++;return null;}}});
-    expect(corrected.verdict).toMatch(/^PASS all A1-A9/);
-    expect(repairs).toBe(1);
-    expect(corrected.proof?.after?.A5_anchors).toBe(true);
-  });
-});
-test('displaced anchor alternative names the displacement permission', async () => {
-  await withProject(async dir => {
-    const path=join(dir,'.fabdesk/board/requirements/mechanical.json');
-    const mechanical=JSON.parse(await readFile(path,'utf8'));
-    mechanical.anchors.push({reference:'R2',at:['20','14'],rotation:['0'],layer:'F.Cu',basis:'owner drawing'});
-    await writeFile(path,JSON.stringify(mechanical));
-    const result=await runEdit({projectDir:dir,mode:'impact',plan:{id:'alternative',move:[{ref:'R1',to:[20,14,0]}],displace:{radius:6,fixed_allowed:{R2:'owner permits displacement'}}},runners:{accept}});
-    const warning=result.impact.review.find(s=>s.startsWith('R2 is a mechanical anchor'))!;
-    expect(warning).toContain('remove R2 from displace.fixed_allowed');
-    expect(warning).not.toContain('its placement request');
   });
 });

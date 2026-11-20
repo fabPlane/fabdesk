@@ -272,7 +272,7 @@ export async function applyEdit(
   const linkAdds = (plan.add ?? []).filter((ad) => typeof ad.near === "string" && ad.near.includes(".") && ad.link !== false);
   if (linkAdds.length) {
     const ps = readProjectSettings(await readFile(join(env.projectDir, `${env.stem}.kicad_pro`), "utf8").catch(() => "{}"));
-    const clearance = Math.max(ps.classes.find((c) => c.name === "Default")?.clearance ?? 0, ps.minClearance ?? 0) || 0.2;
+    const clearance = Math.max(ps.classes.find((c) => c.name === "Default")?.clearance ?? ps.minClearance ?? 0.2, ps.minClearance ?? 0);
     for (const ad of linkAdds) {
       let lk = directLink(text, ad.ref, ad.near as string, clearance);
       // blocked where the landing put it: try poses round the target pad, nearest first, each through the same

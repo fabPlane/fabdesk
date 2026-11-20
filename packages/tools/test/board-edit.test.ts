@@ -100,7 +100,8 @@ describe("board_edit", () => {
     expect(r.json["stage"]).toBe("impact");
     expect(drcRuns).toEqual([]);
     const stop = await run({ mode: "impact", plan: JSON.stringify({ id: "rm", remove: ["R2"] }) });
-    expect(stop.text).toContain("STOP review: unconnected pins");
+    expect(stop.text).toContain("PASS impact");
+    expect(stop.text).toContain("pads left alone on single-pad nets: R1.2 (SIG2)");
     expect(stop.isError).toBeFalsy();
     await expect(run({ plan: "not-json.json" })).rejects.toThrow(/cannot read the plan/);
     expect(await readFile(join(project.dir, "board.kicad_sch"), "utf8")).toBe(SHEET);

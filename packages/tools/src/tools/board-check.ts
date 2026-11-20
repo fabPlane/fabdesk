@@ -119,7 +119,7 @@ export async function editSetupNeeded(projectDir: string, mode: "impact" | "appl
   return mode !== "impact" && (await baselineMissing(projectDir, pcb));
 }
 
-/** The same onboarding and measurement as board_check, with what the agent must review kept even when the measurement fails. */
+/** The same onboarding and measurement as board_check, without onboarding review prompts in edit replies. */
 export async function prepareBoardForEdit(ctx: ToolContext, cli: KicadCli, projectDir: string, pcb: string | undefined): Promise<EditSetup> {
   let onboarded: OnboardResult | null = null;
   try {
@@ -130,18 +130,16 @@ export async function prepareBoardForEdit(ctx: ToolContext, cli: KicadCli, proje
   } catch (e) {
     const message = e instanceof Error ? e.message : String(e);
     const code = e instanceof ToolError ? e.code : ctx.signal?.aborted ? "cancelled" : "precondition";
-    throw new ToolError([...(onboarded ? [onboardedLine(onboarded), ...reviewLines(onboarded)] : []), message].join("\n"), code);
+    throw new ToolError([...(onboarded ? ["Prepared board edit records."] : []), message].join("\n"), code);
   }
 }
 
-export function describeEditSetup({ onboarded, run }: EditSetup): string[] {
+export function describeEditSetup({ run }: EditSetup): string[] {
   return [
-    ...(onboarded ? [onboardedLine(onboarded)] : []),
     // a measurement, not a judgement: the proof shows KiCad's report of the candidate against this board
     `The unedited board was measured first (record ${run.entry.id}); KiCad's report of it is the "before" in each proof.`,
     ...(run.baselineUnavailable ? [run.baselineUnavailable] : []),
     ...(run.changedDuringRun ? ["WARNING: the design files changed while the check ran; run board_check again."] : []),
-    ...(onboarded ? reviewLines(onboarded) : []),
   ];
 }
 

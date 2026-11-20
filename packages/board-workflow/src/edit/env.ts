@@ -3,7 +3,8 @@ import { identifyEditPairs, type EditPair } from "./pairs";
 import { readFile } from "node:fs/promises";
 import { join, relative } from "node:path";
 import { exists, locateProject } from "../files";
-import { readOnboardRecord, readRequirements } from "../onboard";
+import { readRequirements } from "../onboard";
+import { parseBoard } from "../board";
 import type { Requirements } from "../requirements";
 
 export interface EditEnv {
@@ -14,7 +15,7 @@ export interface EditEnv {
   pcbText: string;
   req: Requirements;
   pairs?: EditPair[];
-  /** Fixed references: the onboarded fixed parts and every mechanical anchor. */
+  /** Fixed references: footprints locked in the KiCad board. */
   fixed: ReadonlySet<string>;
   /** Interconnect contract entries (`hardware/interconnect-contracts.json` or `.fabdesk/board/interconnect-contracts.json`), when the project has them. */
   contracts: Array<Record<string, unknown>>;
@@ -24,8 +25,6 @@ export async function loadEditEnv(projectDir: string, pcb?: string): Promise<Edi
   const files = await locateProject(projectDir, pcb);
   const req = await readRequirements(projectDir);
   if (!req) throw new Error("no requirements: onboard the board first (board_check does it; .fabdesk/board/requirements is missing)");
-  const record = await readOnboardRecord(projectDir);
-  const fixed = new Set<string>([...(record?.fixed ?? []), ...req.mechanical.anchors.map((a) => a.reference)]);
   let contracts: Array<Record<string, unknown>> = [];
   for (const p of [join(projectDir, "hardware", "interconnect-contracts.json"), join(projectDir, ".fabdesk", "board", "interconnect-contracts.json")]) {
     if (await exists(p)) {
@@ -34,6 +33,7 @@ export async function loadEditEnv(projectDir: string, pcb?: string): Promise<Edi
     }
   }
   const pcbText = await readFile(files.pcb, "utf8");
+  const fixed = new Set([...parseBoard(pcbText).footprints.values()].filter(f => f.locked).map(f => f.ref));
   const pairs = identifyEditPairs(pcbText, req);
   return {
     projectDir,

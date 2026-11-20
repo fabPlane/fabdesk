@@ -8,6 +8,7 @@ export interface NetClass {
   via_drill?: number;
   diff_pair_width?: number;
   diff_pair_gap?: number;
+  diff_pair_via_gap?: number;
 }
 
 export interface ProjectSettings {
@@ -29,7 +30,7 @@ export function readProjectSettings(text: string): ProjectSettings {
   const assignments: Record<string, string> = {};
   for (const [n, c] of Object.entries((ns["netclass_assignments"] ?? {}) as Json))
     assignments[n] = Array.isArray(c) ? String(c[0]) : String(c);
-  const orNull = (v: unknown) => (typeof v === "number" && v ? v : null);
+  const orNull = (v: unknown) => (typeof v === "number" && Number.isFinite(v) ? v : null);
   return {
     classes: ((ns["classes"] ?? []) as NetClass[]).filter((c) => c && typeof c.name === "string"),
     patterns: ((ns["netclass_patterns"] ?? []) as Array<{ pattern: string; netclass: string }>).filter(

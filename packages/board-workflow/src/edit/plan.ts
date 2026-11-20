@@ -101,7 +101,7 @@ export interface EditPlan {
   hole?: HoleSpec;
   /** A supplier-stack / rule plan (flow/stack_plan.py): acceptance classes and keys, dielectric epsilon_r, named via removals, copper_source. */
   stack?: StackSpec;
-  /** Pins left on single-pad nets, reviewed (impact lists them). */
+  /** Legacy acknowledgment field, accepted and ignored; impact lists pads left on single-pad nets. */
   accept_unconnected?: string[];
   /** Checks that already fail on the source, with the reason: the judgement is then "no new failure". */
   accept_before?: Record<string, string>;

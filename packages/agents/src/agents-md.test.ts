@@ -79,7 +79,7 @@ describe("renderAgentsMd", () => {
     // Keep the whole section factual: additions to the prerequisite, shared step,
     // or other bullets must receive the same review as the two path descriptions.
     expect(inputs.trim().split("\n").filter(Boolean)).toEqual([
-      "Before a new board's first `board_check`, it needs its parts, an outline, and connectors and other fixed parts at their intended position, rotation and side, because `board_check` records them as anchors.",
+      "Before a new board's first `board_check`, it needs its parts and an outline. In `board_edit`, fixed means KiCad locked: explicit moves run, automatic displacement leaves locked footprints in place, and overlaps and pads left alone are reported as facts.",
       '- `circuit_build`: creates the schematic and board, including an outline when none exists and board dimensions or outline points are supplied. Outside template projects, `board.placements` sets x and y only.',
       '- `schematic_edit`: edits the schematic only; `pcb_update_from_schematic` `{"apply": true}` brings parts to the board and `pcb_define_outline` sets the outline.',
       '- For either path, `pcb_place` sets position, rotation and side (`flip`).',
@@ -99,8 +99,8 @@ describe("renderAgentsMd", () => {
     const md = renderAgentsMd({ ...ctx, boardWorkflow: true });
     const ready = md.match(/Before a new board's first `board_check`,[^\n]+/);
     expect(ready).not.toBeNull();
-    expect(ready![0]).toMatch(/parts, an outline, and connectors and other fixed parts at their intended position, rotation and side/);
-    expect(ready![0]).toMatch(/because `board_check` records them as anchors/);
+    expect(ready![0]).toMatch(/parts and an outline.*fixed means KiCad locked/);
+    expect(ready![0]).toMatch(/automatic displacement leaves locked footprints in place/);
     expect(ready!.index).toBe(md.indexOf("`board_check`") - "Before a new board's first ".length);
     expect(md.indexOf("### New-board inputs")).toBeLessThan(ready!.index!);
   });

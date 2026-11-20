@@ -198,7 +198,7 @@ export function boardWorkflowInstructions(opts: { listed?: boolean } = {}): stri
     .join(" · ");
   return [
     ` Board workflow (a placed board to a releasable one): ${stages}.`,
-    "Done is the board's own acceptance checks A1-A9 passing, as board_check measures them against the requirements written at onboarding.",
+    "board_check measures A1-A9 against generated requirements. board_edit reports KiCad project facts; explicit moves run, automatic displacement leaves locked footprints in place, and overlaps and pads left alone are facts for the agent to assess against the request.",
     "Engines a stage needs (routers, KiCadRoutingTools) install on demand; a call that cannot get one names it.",
     "A long call returns a job id; board_job waits for it, reports it or cancels it.",
     opts.listed

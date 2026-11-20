@@ -9,10 +9,10 @@
  *   tp_legalise's own search (`legalise.ts`) and are then plain moves.
  * - Fan-out: every other track/via/arc touching a moved part's old pads is removed. Native cleanup of those nets
  *   follows at the edit pipeline boundary.
- * - Landing: copper of other nets crossing the new pads is removed, and through vias inside the new courtyard.
+ * - Copper of other nets crossing the new pads is removed, and through vias inside the new courtyard.
  * - Parts whose courtyard (same side) or drilled pads (any side) collide with the new courtyards are displaced: each is
- *   re-seated on a 0.1 mm spiral round its own position, its fan-out cut the same way. Fixed parts are never displaced:
- *   the move stops (a STOP is a decision for the owner, not an error).
+ *   re-seated on a 0.1 mm spiral round its own position when displacement is requested, its fan-out cut the same way.
+ *   Locked footprints stay in place; explicit destination overlaps are reported.
  * - A differential pair that loses any copper loses all of it so it is routed again as a pair.
  */
 import { readBoard } from "../board";
@@ -208,7 +208,7 @@ export function planMoves(
     for (const c of m.carry ?? []) {
       const fc = fps.get(c);
       if (!fc) return stop(`FAIL carry ${c}: not on the board`);
-      if (side(c) !== side(r)) led.review.push(`${c} is carried with ${r} but sits on the other side: it keeps its side`);
+      if (side(c) !== side(r)) led.review.push(`${c} moves with ${r} but sits on the other side: it keeps its side`);
       const [dx, dy] = rotPt(fc.x - f.x, fc.y - f.y, d);
       const np: Pose = [x1 + dx, y1 + dy, mod(fc.rot + d, 360)];
       carryTargets.push({ ref: c, with: r, to: np });
@@ -266,25 +266,25 @@ export function planMoves(
       if (why.length) (inWay.get(o) ?? inWay.set(o, []).get(o)!).push(`${r}: ${why.join(", ")}`);
     }
   }
-  const allow = new Set(Object.keys(displace?.fixed_allowed ?? {}));
-  const blockedFixed = [...inWay.keys()].filter((o) => fixed(o) && !allow.has(o));
-  for (const o of inWay.keys()) if (allow.has(o)) led.fixed_displaced_with_reason[o] = displace!.fixed_allowed![o]!;
-  if (blockedFixed.length) {
-    const blockedAnchors = blockedFixed.filter(o => anchorRefs.has(o));
-    const anchorAdvice = blockedAnchors.length
-      ? ` and include move: [${blockedAnchors.map(o => `{ ref: "${o}", anchor: true, basis: "owner approval reason" }`).join(", ")}] to authorise the new mechanical anchors`
-      : "";
-    return stop("STOP fixed parts in the way of the new pose(s): " + blockedFixed.map((o) => `${o} (${inWay.get(o)!.join(", ")})`).join("; ") + `; authorise re-seating with displace.fixed_allowed: { ${blockedFixed.map(o => `${o}: "owner approval reason"`).join(", ")} }${anchorAdvice}, or change the destination to leave these parts in place`);
+  // Explicit poses are applied even when their footprint boxes overlap. Report the geometry;
+  // only unlocked obstructions may be automatically displaced when requested.
+  const boxLabel = (r: string) => {
+    const layer = [...kids(raw.get(r)!, "fp_rect"), ...kids(raw.get(r)!, "fp_line"), ...kids(raw.get(r)!, "fp_poly"), ...kids(raw.get(r)!, "fp_circle")]
+      .map(n => String(kid(n, "layer")?.[1] ?? "")).find(l => l.endsWith(".CrtYd"));
+    return layer ? `${layer} bounding box` : "estimated footprint bounding box";
+  };
+  for (const [o, why] of inWay) {
+    led.review.push(`overlap ${why.join("; ")} with ${o}; ${why.map(w => w.split(":")[0]).map(r => `${r} ${boxLabel(r!)} ${JSON.stringify(newBox.get(r!))}`).join("; ")}; ${boxLabel(o)} ${JSON.stringify(boxOf.get(o))}; locked: ${fixed(o) ? "yes" : "no"}`);
   }
   for (let i = 0; i < moving.length; i++)
     for (const o of moving.slice(i + 1)) {
       const r = moving[i]!;
-      if (groupFx.get(r)![0] === groupFx.get(o)![0]) continue; // one rigid block keeps its own spacing
-      if (side(o) === side(r) && overlap(newBox.get(r)!, newBox.get(o)!, Math.min(gapOf(r), gapOf(o)))) return stop(`STOP moved parts ${r} and ${o} overlap at their new poses`);
+      if (groupFx.get(r)![0] === groupFx.get(o)![0]) continue;
+      if (side(o) === side(r) && overlap(newBox.get(r)!, newBox.get(o)!, Math.min(gapOf(r), gapOf(o))))
+        led.review.push(`overlap ${r} and ${o} at their new poses; ${boxLabel(r)} ${JSON.stringify(newBox.get(r))}; ${boxLabel(o)} ${JSON.stringify(newBox.get(o))}`);
     }
   led.in_way = Object.fromEntries(inWay);
-  if (inWay.size && !displace)
-    return stop("STOP parts in the way (set plan.displace to re-seat them nearby, or carry/move them): " + [...inWay].map(([o, w]) => `${o} (${w.join(", ")})`).join("; "));
+  for (const o of inWay.keys()) if (!displace || fixed(o)) inWay.delete(o);
   // ---- 3. re-seat displaced parts (spiral round their own position)
   const mates = new Map<string, Array<[number, number, string]>>();
   for (const q of pads) (mates.get(q.net) ?? mates.set(q.net, []).get(q.net)!).push([q.x, q.y, q.ref]);
@@ -499,7 +499,7 @@ export function planMoves(
         if (newPose.has(r_) || r_ === o || block.includes(r_)) continue;
         const hit = boxesNow.some(([sb, bb]) => s_ === sb && overlap(bb, b_, gapO)) || drillsNow.some((dd) => overlap(dd, b_, 0));
         if (hit) {
-          if (fixed(r_)) return stop(`STOP make_room for ${o} would displace fixed part ${r_}`);
+          if (fixed(r_)) return stop(`STOP make_room for ${o} would displace locked footprint ${r_}`);
           occupied.delete(r_);
           inWay.set(r_, [`${o} block: courtyard`]);
           reseat.push([r_, null, displace?.rotations ?? "keep", inWay.get(r_)!, null]);

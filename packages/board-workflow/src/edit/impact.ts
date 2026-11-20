@@ -2,7 +2,7 @@ import {enforceEditPolicy} from "./allowances";
 /**
  * Impact: what an ECO touches, before anything is written. Removed parts, every net they touch, pins left alone,
  * parts that would serve nothing, copper to delete or prune, requirement and contract entries naming them, schematic
- * symbols, the moves' computed poses, and a verdict. A STOP verdict is a decision for the owner.
+ * symbols and the moves' computed poses. STOP means the operation cannot run under its parameters.
  */
 import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
@@ -13,10 +13,10 @@ import type { AddSpec, EditPlan } from "./plan";
 import { splitPin } from "./plan";
 import { EditStop, SheetSet, projectLibSymbol } from "./sch";
 import { planMoves, type MoveLedger } from "./move";
+import { kid, parseSexpr } from "../sexpr";
+import { rawFootprints } from "./move";
 import { footprintSpans } from "./text";
 import { round } from "./fmt";
-import { moveEntries } from "./move-effects";
-import { samePose } from "../layout/text";
 import { impactKeys, keysImpactLines, type KeysImpact } from "./keys";
 
 export const RAIL = /GND|VBUS|V\d|\dV\d|3V3|5V|1V8|1V1|2V5|VCC|VDD|SYS$|PWR|^unconnected-/i;
@@ -47,6 +47,8 @@ export interface ImpactReport {
   adds?: Array<Record<string, unknown>>;
   net_changes?: Array<{ pin: string; from: string; to: string; old_net_pads_left: number }>;
   moves?: MoveLedger;
+  locked_refs?: string[];
+  box_labels?: Record<string, string>;
   /** The candidate-flow keys: copper (copper_plan), hole (mechanical_hole), stack (stack_plan). */
   keys?: KeysImpact;
   verdict: string;
@@ -112,6 +114,11 @@ export function impact(plan: EditPlan, env: EditEnv): ImpactReport {
   const isFixed = (r: string) => env.fixed.has(r);
   const sheets = new SheetSet(env.projectDir);
   const rep: ImpactReport = {
+    box_labels: Object.fromEntries([...rawFootprints(parseSexpr(text))].map(([r, fp]) => {
+      const layer = fp.filter(Array.isArray).map(n => String(kid(n, "layer")?.[1] ?? "")).find(l => l.endsWith(".CrtYd"));
+      return [r, layer ? `${layer} bounding box` : "estimated footprint bounding box"];
+    })),
+    locked_refs: [...fps.values()].filter(f => f.locked).map(f => f.ref),
     id: plan.id, board: join(env.projectDir, env.pcbName), missing_refs: missing, parts: {}, nets: {}, unconnected_pins: [], cascade_candidates: [],
     copper: { delete_on_nets: [], delete_mm: 0, delete_vias: 0, prune_on_nets: [] }, requirements: {}, contracts: [], schematic: [], review: [], identity: [], verdict: "",
   };
@@ -174,7 +181,6 @@ export function impact(plan: EditPlan, env: EditEnv): ImpactReport {
   for (const [name, t] of [...sheets.texts].sort(([a], [b]) => (a < b ? -1 : 1))) for (const r of gone) if (t.includes(`(property "Reference" "${r}"`) || t.includes(`(reference "${r}")`)) rep.schematic.push(`${name}: ${r}`);
   // review list (decisions the agent/owner must make, each with what to look at)
   for (const [r, p] of Object.entries(rep.parts)) if (p.anchor) rep.review.push(`${r} is a mechanical anchor: removing it frees the anchor; mechanical.json loses it`);
-  if (rep.unconnected_pins.length) rep.review.push("pins left on single-pad nets (accept in plan.accept_unconnected after checking the datasheet): " + rep.unconnected_pins.join(", "));
   if (rep.cascade_candidates.length) rep.review.push("parts that would serve nothing; add to remove or keep with a reason");
   for (const [n, v] of Object.entries(rep.nets)) if (v.status === "reduced" && RAIL.test(n)) rep.review.push(`${n} keeps ${v.pads_after} pads: its design current/width may now be lower (rules)`);
   if (rep.contracts.length) rep.review.push("interconnect contract entries name this connector: update the contracts (release check) or record why not");
@@ -253,6 +259,7 @@ export function impact(plan: EditPlan, env: EditEnv): ImpactReport {
     if (!boardNets.has(nc.to)) rep.review.push(`net ${nc.pin}: ${nc.to} is a new net`);
     (rep.net_changes ??= []).push({ pin: nc.pin, from: oldN, to: nc.to, old_net_pads_left: left.length });
   }
+  if (rep.unconnected_pins.length) rep.review.push("pads left alone on single-pad nets: " + rep.unconnected_pins.join(", "));
   // moves / relocations: poses are the plan's; everything else is computed
   let moveStop: string | null = null;
   if (plan.move?.length) {
@@ -262,20 +269,6 @@ export function impact(plan: EditPlan, env: EditEnv): ImpactReport {
       for (const sw of plan.swap ?? []) if (sw.side && sw.footprint) mtext = swapFootprint(mtext, env.projectDir, sw.ref, sw.footprint, sw.side).text;
       const { led } = planMoves(mtext, (r) => env.fixed.has(r), plan.move, plan.displace, pairs, true, anchors);
       rep.moves = led;
-      for (const entry of moveEntries(led)) {
-        if (!anchors.has(entry.ref) || samePose(entry.from, entry.to)) continue;
-        const directives = (plan.move ?? []).filter(m => m.ref === entry.ref);
-        const carrier = led.carried.find(m => m.ref === entry.ref)?.with;
-        const displaced = led.displaced.find(m => m.ref === entry.ref);
-        const alternative = carrier ? `remove ${entry.ref} from ${carrier}.carry`
-          : displaced ? `remove ${entry.ref} from displace.fixed_allowed or change the mover's destination (${displaced.why.join("; ")})`
-          : `leave ${entry.ref} in place by changing its placement request`;
-        const decision = directives.some(m => m.anchor)
-          ? `anchor: true authorises the new anchor; basis: ${JSON.stringify(directives.find(m => m.basis)?.basis ?? plan.authority ?? plan.reason ?? null)} from this plan`
-          : `add { ref: "${entry.ref}", anchor: true, basis: "owner approval reason" } to move (or use plan.authority for the basis), or ${alternative}`;
-        rep.review.push(`${entry.ref} is a mechanical anchor and would move from [${entry.from.join(", ")}] to [${entry.to.join(", ")}]: ${decision}`);
-      }
-      for (const m of led.moved) if (m.fixed && !m.anchor && !anchors.has(m.ref)) rep.review.push(`${m.ref} is a fixed part: say anchor true (its new pose becomes the anchor) or why not`);
       rep.review.push(...led.review);
       if (led.displaced.length) {
         rep.review.push("displaced parts re-seated nearby: " + led.displaced.map((d) => `${d.ref} ${d.shift_mm} mm`).join(", "));
@@ -299,12 +292,10 @@ export function impact(plan: EditPlan, env: EditEnv): ImpactReport {
     }
   }
   if (plan.copper || plan.hole || plan.stack) rep.keys = impactKeys(plan, env, rep.review);
-  const accepted = new Set(plan.accept_unconnected ?? []);
-  const unacked = rep.unconnected_pins.filter((u) => !accepted.has(u.split(" ")[0]!));
   const fails = rep.review.filter((x) => x.startsWith("FAIL"));
   if (fails.length) rep.verdict = fails[0]!;
   else if (moveStop) rep.verdict = /^(STOP|FAIL)/.test(moveStop) ? moveStop : "FAIL " + moveStop;
-  else rep.verdict = missing.length ? "FAIL refs not on board: " + missing.join(", ") : unacked.length ? "STOP review: unconnected pins not accepted in the plan: " + unacked.join(", ") : "PASS impact";
+  else rep.verdict = missing.length ? "FAIL refs not on board: " + missing.join(", ") : "PASS impact";
   return rep;
 }
 
@@ -320,8 +311,9 @@ export function impactLines(rep: ImpactReport): string[] {
   for (const c of rep.cascade_candidates) out.push(`cascade ${c}`);
   const mv = rep.moves;
   if (mv) {
-    for (const m of mv.moved) out.push(`move  ${m.ref} ${pyAny(m.from)} -> ${pyAny(m.to)}  fixed ${py(m.fixed)} anchor ${py(m.anchor)}`);
-    for (const m of mv.carried) out.push(`carry ${m.ref} with ${m.with} -> ${pyAny(m.to)}`);
+    for (const m of mv.moved) out.push(`move  ${m.ref} ${pyAny(m.from)} -> ${pyAny(m.to)}  locked: ${m.fixed ? "yes" : "no"} anchor ${py(m.anchor)}`);
+    for (const m of [...mv.carried, ...mv.near, ...mv.displaced]) out.push(`locked ${m.ref}: ${rep.locked_refs?.includes(m.ref) ? "yes" : "no"}`);
+    for (const m of mv.carried) out.push(`moved with footprint ${m.with}: ${m.ref} -> ${pyAny(m.to)}`);
     for (const m of mv.near) out.push(`near  ${m.ref} ${pyAny(m.from)} -> ${pyAny(m.to)} (${pyNum(m.shift_mm)} mm): ${m.why.join("; ")}`);
     for (const c of mv.near_clear ?? [])
       out.push(
@@ -330,9 +322,9 @@ export function impactLines(rep: ImpactReport): string[] {
           : `near  ${c.ref}: that pose lands on other nets' copper (${c.chosen_cuts} cut) and no pose within the radius + 4 mm cuts none: keep it (the repair routes the cut nets again) or move what is in the way`,
       );
     for (const m of mv.displaced) out.push(`displace ${m.ref} ${pyAny(m.from)} -> ${pyAny(m.to)} (${pyNum(m.shift_mm)} mm): ${m.why.join("; ")}`);
-    out.push(`copper: fan-out/landing cut ${mv.copper_removed} items, ${mv.copper_moved} carried; nets to route again ${mv.cut_nets.length}: ${pyList(mv.cut_nets)}`);
-    if (mv.landing_removed_nets.length) out.push(`landing: other nets cut under the new footprints: ${pyList(mv.landing_removed_nets)}`);
-    for (const [r, b] of Object.entries(mv.new_courtyards)) out.push(`court ${r} ${pyAny(b)}`);
+    out.push(`copper: ${mv.copper_removed} tracks/vias/arcs removed, ${mv.copper_moved} moved with the footprint; nets to route again ${mv.cut_nets.length}: ${pyList(mv.cut_nets)}`);
+    if (mv.landing_removed_nets.length) out.push(`copper removed at new pad positions on other nets: ${pyList(mv.landing_removed_nets)}`);
+    for (const [r, b] of Object.entries(mv.new_courtyards)) out.push(`${rep.box_labels?.[r] ?? "estimated footprint bounding box"} ${r} ${pyAny(b)}`);
   }
   if (rep.keys) out.push(...keysImpactLines(rep.keys));
   for (const r of rep.review) out.push(`REVIEW ${r}`);
