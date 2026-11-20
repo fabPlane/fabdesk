@@ -120,7 +120,7 @@ export function cloudRoutes<E extends object>(deps: Deps): Hono<{ Variables: E }
   app.get("/projects/:id/board-checks", run(async c => {
     const handle = await project(param(c, "id"));
     const [acc, mode, dir, overview] = await Promise.all([readAcceptanceState(handle.dir), readDoneMode(handle.dir), stat(join(handle.dir, ".fabdesk", "board")).catch(() => null), readBoardOverview(handle.dir)]);
-    return c.json({ used: !!dir || acc.state !== "none", state: acc.state, baseline: acc.baseline, failing: acc.failing, baselineFailing: acc.baselineFailing, regressions: acc.regressions, mode, ...(acc.at ? { at: acc.at } : {}), ...overview });
+    return c.json({ used: !!dir || acc.state !== "none", ...(acc.kicad?{kicad:acc.kicad,beforeKicad:acc.beforeKicad,newItems:acc.newItems}:{}), state: acc.state, baseline: acc.baseline, failing: acc.failing, baselineFailing: acc.baselineFailing, regressions: acc.regressions, mode, ...(acc.at ? { at: acc.at } : {}), ...overview });
   }));
   app.get("/projects/:id/share", run(async c => {
     const handle = await project(param(c, "id")), api = cloud().client();

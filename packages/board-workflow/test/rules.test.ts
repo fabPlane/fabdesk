@@ -76,7 +76,7 @@ describe("acceptance rules before judging (apply_netclasses)", () => {
     } as Parameters<typeof release.releaseFab>[0];
     const e = (await release.releaseFab(inp).catch((x) => x)) as release.ReleaseStop;
     expect(e.gate).toBe("acceptance");
-    expect(e.message).toContain("run board_review again");
-    expect(calls).toEqual(["review", "rules"]);
+    expect(e.message).toContain("KiCad measurement not ready");
+    expect(calls).toEqual(["review", "acceptance"]);
   });
 });

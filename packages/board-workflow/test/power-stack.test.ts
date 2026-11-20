@@ -145,7 +145,7 @@ describe("inner_power check", () => {
 
   test("skipped without a supplier stack unless the review config asks", async () => {
     expect((await runCheck(VIA(1) + VIA(9), ACC({}))).r.status).toBe("skipped");
-    expect((await runCheck(VIA(1) + VIA(9), ACC({}), { inner_power: true })).r.status).toBe("ok");
+    expect((await runCheck(VIA(1) + VIA(9), ACC({}), { inner_power: true })).r.detail).toContain("unknown");
     expect((await runCheck(VIA(1) + VIA(9), ACC({ supplier_stack: {} }), { inner_power: false })).r.status).toBe("skipped");
   });
 

@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { cp, mkdir, mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, relative } from "node:path";
-import { edit, onboard, readOnboardRecord, readIndex, readAcceptanceState } from "@fabdesk/board-workflow";
+import { edit, onboard, readOnboardRecord, readMeasurements as readIndex, readAcceptanceState } from "@fabdesk/board-workflow";
 import { createRegistry, type CoreServices } from "../src";
 import { contextFactory, mockServices, tempProject } from "./mock-services";
 
@@ -68,8 +68,8 @@ describe("board_route last-mile actions", () => {
     expect(await readFile(file, "utf8")).toBe(owner);
     const index = await readIndex(project.dir);
     expect(index).toHaveLength(1);
-    expect(index[0]?.boardHash).toBe(record!.boardHash);
-    expect((await readAcceptanceState(project.dir)).baseline).toBe("known");
+    expect(index[0]?.pcb).toBe(record!.pcb);
+    expect((await import("../src/board-state").then(m=>m.readAcceptanceState(project.dir))).baseline).toBe("known");
     await call({ action: "status" });
     expect(await readIndex(project.dir)).toHaveLength(1);
   });
@@ -266,7 +266,7 @@ for (const ignored of [false,true]) test(`native keep evidence uses an extra pas
  const pro=JSON.parse(PRO);pro.board.design_settings.rule_severities={track_dangling:ignored?"ignore":"warning"};await writeFile(join(src,"board.kicad_pro"),JSON.stringify(pro));
  const requests:Array<{severity?:string;includeDangling?:boolean}>=[];const run=services.kicad.runDrc;services.kicad.runDrc=async(c,o)=>{requests.push(o);return run(c,o);};
  await call({action:"new",workspace:".fabdesk/board/lastmile/evidence",pcb:relative(project.dir,join(src,"board.kicad_pcb"))});
- expect(requests).toHaveLength(ignored?2:1);expect(requests.every(r=>r.severity==="project")).toBe(true);
+ expect(requests).toHaveLength(ignored?3:2);expect(requests.every(r=>r.severity==="project")).toBe(true);
 });
 
 test("validate permits a valid start board",async()=>{

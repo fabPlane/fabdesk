@@ -33,6 +33,7 @@ test("the pipeline cleans nothing and copies nothing by itself: KiCad-dangling c
       projectDir: dir,
       plan: { id: "clean-cleanup-old-cleanup-older", move: [{ ref: "C3", to: [50, 30, 90] }] },
       runners: {
+        drc: async(d,p)=>{const r=await accept(d,p);return JSON.parse(await readFile(join(d,r.entry.file.replace(/\.json$/, ".drc.json")),"utf8"));},
         accept,
         repair: async ({ pcb }) => {
           await writeFile(pcb, (await readFile(pcb, "utf8")).replace(/\)\s*$/, fresh + ")"));
@@ -71,7 +72,7 @@ test("the pipeline cleans nothing and copies nothing by itself: KiCad-dangling c
       projectDir: dir,
       mode: "apply",
       plan: { id: "clean-apply", move: [{ ref: "C3", to: [50, 30, 90] }] },
-      runners: { accept: afterApply },
+      runners: { drc:async()=>({}), accept: afterApply },
     });
     expect(await readFile(applied.candidate!.pcb, "utf8")).toContain("native-new");
   } finally {

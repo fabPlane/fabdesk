@@ -318,13 +318,13 @@ export async function bomCheck(o: BomOptions): Promise<BomResult> {
       hsrc = "STEP Z extent (approximate)";
     }
     const lim = p0.side === "F" ? o.fMax : o.bMax;
-    rec.checks["height"] = { mm: h ?? null, source: hsrc, side: p0.side, limit: lim ?? null };
+    rec.checks["height"] = { mm: h ?? null, source: hsrc, side: p0.side, limit: lim ?? null, limit_source: lim === undefined ? "height limit not supplied" : `explicit input ${p0.side === "F" ? "fMax" : "bMax"}` };
     if ((h === null || h === undefined) && lim !== undefined) rec.risks.push("height not verified (no height screen and no 3D model)");
     if (h !== null && h !== undefined && lim !== undefined && h > lim + 1e-6) rec.owner.push(`height ${h} mm > ${p0.side} limit ${lim}`);
     rec.status = rec.owner.length ? "OWNER" : rec.risks.length ? "RISK" : "RESOLVED";
     if (String(rec.code_source ?? "").startsWith("agent decision") && rec.status !== "OWNER") rec.status = "PROPOSED"; // becomes RESOLVED once written into the schematic
     rec.choice = `${code} ${mpnL ?? L.mpn} (${d["brandNameEn"]}, ${d["encapStandard"]}, JLC ${rec.checks["stock"].jlc_library || d["smtLabel"]})`;
-    rec.reason = [...rec.owner, ...rec.risks].join("; ") || "identity, stock, lifecycle, JLC footprint, model and height checked";
+    rec.reason = [...rec.owner, ...rec.risks].join("; ") || `identity, stock, lifecycle, JLC footprint and model checked; ${lim === undefined ? "height limit not supplied" : "height checked against explicit input"}`;
     recs.push(rec);
   }
   // proposals for lines without identity: a resolved line on this board with the same value and package

@@ -68,7 +68,7 @@ describe("board_check upgrade (pcb upgrade)", () => {
     expect(r.text).toContain("UPGRADED board.kicad_pcb from the pre-10 KiCad format (1 copper items named their net by number)");
     expect(r.text).toContain("version 20241229 -> 20260206");
     expect(r.text).toContain("previous board: .fabdesk/board/adopt/");
-    expect(r.text).toContain("A1-A9:");
+    expect(r.text).toContain("KiCad DRC:");
     const now = await readFile(join(project.dir, "board.kicad_pcb"), "utf8");
     expect(now).toContain("(version 20260206)");
     expect(now).toContain('(net "A")');

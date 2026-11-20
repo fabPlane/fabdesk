@@ -70,6 +70,7 @@ describe("board_release", () => {
     const { project, call } = await setup();
     await seedCache(project);
     const r = await call("board_release", { action: "bom", offline: true });
+    expect(r.text).toContain("height limit not supplied");
     expect(r.text).toContain("BOM check: 1 lines / 1 placements: RESOLVED 1");
     expect(r.json.summary).toEqual({ RESOLVED: 1 });
     expect((await readBomState(project.dir, join(project.dir, "board.kicad_pcb"))).state).toBe("current");
@@ -87,18 +88,20 @@ describe("board_release", () => {
     let r = await call("board_release", { action: "check" });
     expect(r.json.ready).toBe(false);
     expect(r.text).toContain("2 review gate: not run");
-    expect(r.text).toContain("3 acceptance: not measured");
+    expect(r.text).toContain("3 KiCad measurement: not measured");
     expect(r.text).toContain("1 need fill+cap, 1 missing natively");
     const sha = (await import("node:crypto")).createHash("sha256").update(await readFile(join(project.dir, "board.kicad_pcb"))).digest("hex");
     await recordReviewGate(project.dir, { current: true, open: 0, mustFix: 0 });
+    await call("board_check",{});
     await recordAcceptance(project.dir, { at: new Date().toISOString(), sha256: sha, results: ["A1", "A2", "A3", "A4", "A5", "A6", "A7", "A8", "A9"].map((code) => ({ code, status: "pass", figures: {}, evidence: [] })) as never });
     r = await call("board_release", { action: "check" });
     expect(r.text).toContain("2 review gate: passes");
-    expect(r.text).toContain("3 acceptance: A1-A9 pass");
+    expect(r.text).toContain("3 KiCad measurement: KiCad 0 errors, 0 unconnected");
     expect(r.json.ready).toBe(false); // the microvia is still unfilled
     await writeFile(join(project.dir, "board.kicad_pcb"), BOARD());
     const sha2 = (await import("node:crypto")).createHash("sha256").update(await readFile(join(project.dir, "board.kicad_pcb"))).digest("hex");
     await recordReviewGate(project.dir, { current: true, open: 0, mustFix: 0 });
+    await call("board_check",{});
     await recordAcceptance(project.dir, { at: new Date().toISOString(), sha256: sha2, results: ["A1", "A2", "A3", "A4", "A5", "A6", "A7", "A8", "A9"].map((code) => ({ code, status: "pass", figures: {}, evidence: [] })) as never });
     r = await call("board_release", { action: "check" });
     expect(r.json.ready).toBe(false); // a current BOM is still required

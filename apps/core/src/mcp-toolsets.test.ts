@@ -184,10 +184,10 @@ describe("board workflow instructions, resource and prompt come from BOARD_WORKF
     for (const tool of ["board_check", "board_route", "board_edit", "board_review", "board_silk", "board_release"])
       expect(stages.map((r) => r.tool)).toContain(tool);
   });
-  test("the instructions name every stage tool, A1-A9, board_job and where the full text is", () => {
+  test("the instructions name every stage tool, KiCad DRC, board_job and where the full text is", () => {
     const text = boardWorkflowInstructions();
     for (const r of boardWorkflowStages()) expect(text).toContain(`${r.stage} \`${r.tool}\``);
-    for (const s of ["A1-A9", "board_job", "install on demand", BOARD_WORKFLOW_RESOURCE_URI, BOARD_WORKFLOW_PROMPT, "load_toolset"]) expect(text).toContain(s);
+    for (const s of ["KiCad DRC", "board_job", "install on demand", BOARD_WORKFLOW_RESOURCE_URI, BOARD_WORKFLOW_PROMPT, "load_toolset"]) expect(text).toContain(s);
     expect(boardWorkflowInstructions({ listed: true })).toContain("listed from the start");
     expect(text.length).toBeLessThan(1500);
   });
@@ -202,6 +202,6 @@ describe("board workflow instructions, resource and prompt come from BOARD_WORKF
 test("the plugin skill's board section names every stage tool, board_job and the workflow resource and prompt", async () => {
   const { readFileSync } = await import("node:fs");
   const skill = readFileSync(new URL("../../../plugins/fabplane/skills/fabplane/SKILL.md", import.meta.url), "utf8");
-  for (const r of boardWorkflowStages()) expect(skill).toContain(`| ${r.stage} | \`${r.tool}\``);
+  for (const r of boardWorkflowStages()) expect(skill).toContain(`| ${r.stage === "1 check" ? "1 onboard + check" : r.stage} | \`${r.tool}\``);
   for (const s of ["board_job", "A1-A9", BOARD_WORKFLOW_RESOURCE_URI, BOARD_WORKFLOW_PROMPT]) expect(skill).toContain(s);
 });

@@ -191,6 +191,9 @@ export async function runAcceptance(
 }
 
 export interface AcceptanceState {
+  kicad?: { errors:number; warnings:number; unconnected:number; parity:number };
+  beforeKicad?: { errors:number; warnings:number; unconnected:number; parity:number };
+  newItems?: { errors:number; unconnected:number; parity:number };
   state: "none" | "current" | "stale";
   failing: string[];
   pass: boolean;

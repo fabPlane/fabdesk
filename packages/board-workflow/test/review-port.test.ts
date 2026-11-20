@@ -319,14 +319,11 @@ describe("the owner's intent file", () => {
     expect((await intentShow(p)).intent).toBeNull();
     const r = await intentInit(p);
     expect(r.intent.goal).toContain("TODO (owner)");
-    expect(r.intent.constraints).toEqual([
-      { id: "fixed", kind: "hard", text: 'fixed parts keep pose and face (requirements fixed: ["J1"])', source: join(req, "mechanical.json") },
-      { id: "heights", kind: "hard", text: "top <= 6.5 mm, bottom <= 1000000000 mm", source: join(req, "acceptance.json") },
-    ]);
+    expect(r.intent.constraints).toEqual([]);
     expect(r.intent.preferences?.ask_owner_for).toContain("accepting a must-fix");
     expect(JSON.parse(await readFile(r.path, "utf8")).schema).toBe("INTENT_V1");
     await expect(intentInit(p)).rejects.toThrow("exists");
-    expect((await intentShow(p)).lines).toContain("  hard  heights: top <= 6.5 mm, bottom <= 1000000000 mm");
+    expect((await intentShow(p)).intent?.constraints).toEqual([]);
   });
 
   test("decide records an owner answer that settles the findings it covers, in this and every later review", async () => {

@@ -1,7 +1,8 @@
+import { nativeProof } from "./measurement";
 /**
  * The review -> edit bridge: `board_review fix apply` turns an edit proposal (a decoupling capacitor moved next to its
  * pin, one added) into a candidate board with `runEdit`, then reviews the candidate and reports READY only when
- *   - the edit proof passes (A1-A9 against the source, planned versus collateral diff),
+ *   - KiCad evidence shows no new errors or unconnected items,
  *   - the finding that asked for it is gone from the candidate's review,
  *   - the candidate's review has no must-fix or question finding the source's review did not have, and
  *   - nothing outside the plan moved or lost copper (0 collateral nets, 0 unplanned parts moved), and
@@ -32,7 +33,7 @@ export interface EditBridgeOptions {
 type Run = Awaited<ReturnType<typeof runEdit>>;
 
 export function createEditCandidateBuilder(o: EditBridgeOptions): EditCandidateBuilder {
-  /** One plan through the edit pipeline (full: apply, repair, A1-A9 proof, collateral diff). */
+  /** One plan through the edit pipeline (full: apply, repair, KiCad measurement, collateral diff). */
   const edit = async (p: EditPlan): Promise<Run> => {
     return runEdit({ projectDir: o.project.dir, plan: p, mode: "full", runners: o.runners });
   };
@@ -51,17 +52,19 @@ export function createEditCandidateBuilder(o: EditBridgeOptions): EditCandidateB
     const added = after.filter((f) => !before.has(f.id)).map((f) => f.id);
     const collateral = res.churn?.collateral_nets ?? 0;
     const unplanned = res.churn?.unplanned_moved.length ?? 0;
-    const proofPass = res.proof.pass;
+    const evidence = res.proof.native_evidence;
+    const native = nativeProof(evidence?.before ?? null, evidence?.after ?? null);
+    const nativePass = !!evidence && evidence.board_sha256 === res.proof.board_sha256 && native.pass;
     // a finding that vanished because its check errored is not gone: a candidate review with check errors is never READY
     const checkErrors = (review.review.checks ?? []).filter((c) => c.status === "error").map((c) => c.name);
     for (const f of findings) notes.push(left.includes(f.id) ? `finding ${f.id} still present` : `finding ${f.id} gone`);
     if (added.length) notes.push(`new findings: ${added.slice(0, 5).join(", ")}${added.length > 5 ? ` and ${added.length - 5} more` : ""}`);
     if (collateral || unplanned) notes.push(`collateral: ${collateral} nets, ${unplanned} unplanned parts moved`);
-    if (!proofPass) notes.push("the A1-A9 proof does not pass");
+    if (!nativePass) notes.push(evidence ? native.verdict : "not READY: KiCad DRC of the candidate missing");
     if (checkErrors.length) notes.push(`the candidate's review had check errors (${checkErrors.join(", ")}): its findings cannot be trusted`);
-    const ready = proofPass && left.length === 0 && added.length === 0 && collateral === 0 && unplanned === 0 && checkErrors.length === 0;
-    await writeJsonFile(join(dir, "review-bridge.json"), { finding: findings[0]?.id ?? null, findings: findings.map((f) => f.id), ready, gone: left.length === 0, stillOpen: left, checkErrors, newFindings: added, collateralNets: collateral, unplannedMoved: unplanned, proofPass, reviewRun: review.dir });
-    return { ...base, dir, ready, notes, stillOpen: left, newFindings: added, collateralNets: collateral, unplannedMoved: unplanned, proofPass };
+    const ready = nativePass && left.length === 0 && added.length === 0 && collateral === 0 && unplanned === 0 && checkErrors.length === 0;
+    await writeJsonFile(join(dir, "review-bridge.json"), { finding: findings[0]?.id ?? null, findings: findings.map((f) => f.id), ready, gone: left.length === 0, stillOpen: left, checkErrors, newFindings: added, collateralNets: collateral, unplannedMoved: unplanned, nativePass, reviewRun: review.dir });
+    return { ...base, dir, ready, notes, stillOpen: left, newFindings: added, collateralNets: collateral, unplannedMoved: unplanned, nativePass };
   };
 
   return {

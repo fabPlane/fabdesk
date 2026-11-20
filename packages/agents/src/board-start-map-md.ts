@@ -37,14 +37,14 @@ onboard ─► layout ─► last mile ─► review ─► release
 
 | Stage | Tool | Move on when |
 | --- | --- | --- |
-| Onboard and check | \`board_check\`; after reviewing its proposals, \`{"confirm": true}\` | Requirements are confirmed |
+| Check | \`board_check\` | KiCad report assessed against the request |
 | Layout | \`board_route\` \`check\`; \`place\`, \`rank\`, \`route\` when placement or first routing is needed | Few enough nets remain open |
-| Last mile | \`board_route\` \`new\`, \`try\` with \`actions: ["finish"]\` (or \`["opens"]\` for a few nets), \`why\`, \`validate\`, \`accept\` | A1-A9 pass |
+| Last mile | \`board_route\` \`new\`, \`try\` with \`actions: ["finish"]\` (or \`["opens"]\` for a few nets), \`why\`, \`validate\`, \`accept\` | KiCad report assessed against the request |
 | Edit | \`board_edit\`: \`plan\`, \`mode: "impact"\`, then \`mode: "full", adopt: true\` (repair and proof included) | No collateral changes |
 | Review and silkscreen | \`board_review\`, \`board_silk\` | Every finding is settled; no label problems |
 | Release | \`board_release\` | Its gates pass |
 
-A1-A9 are the board's own acceptance checks: connectivity, DRC, schematic/PCB parity, circuit, anchors, stack, power widths, differential pairs and heights. A board that arrived failing is judged by no new failure.
+board_check reports KiCad DRC, unconnected items and schematic parity. The agent judges whether the user’s request is met with KiCad’s report in front of it.
 
 ### Rules
 

@@ -272,14 +272,14 @@ export async function checkInnerPower(ctx: ReviewCtx): Promise<CheckResult> {
   const r = newResult("inner_power", "L3");
   const cfg = ctx.project.cfg.inner_power;
   const acc = ctx.acceptance;
-  if (cfg === false || (!cfg && !supplierStack(acc))) {
+  if (cfg === false || !supplierStack(acc)) {
     r.status = "skipped";
-    r.detail = cfg === false ? "turned off (review.inner_power: false)" : "no supplier_stack in the acceptance and review.inner_power not set";
+    r.detail = cfg === false ? "turned off (review.inner_power: false)" : "unknown: supplier stack and current data not supplied";
     return r;
   }
   if (!acc) {
-    r.status = "error";
-    r.detail = "no acceptance.json: the audit needs the declared currents";
+    r.status = "skipped";
+    r.detail = "unknown: declared currents not supplied";
     return r;
   }
   if (!ctx.comps) {
@@ -295,6 +295,9 @@ export async function checkInnerPower(ctx: ReviewCtx): Promise<CheckResult> {
     r.status = "error";
     r.detail = `inner-power audit failed: ${e instanceof Error ? e.message : String(e)}`;
     return r;
+  }
+  if(!audit.rows.length) {
+    r.status="skipped"; r.detail="unknown: no current-declared inner power nets"; return r;
   }
   const out = join(ctx.out, "inner-power-complete.json");
   await writeFile(out, JSON.stringify(audit, null, 2) + "\n");

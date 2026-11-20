@@ -24,3 +24,5 @@ export * from "./native-diff";
 export * from "./save/provenance";
 
 export { measureOwnerRules } from "./save/measure-owner";
+
+export * from "./measurement";

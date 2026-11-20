@@ -51,6 +51,7 @@ interface RawItem {
   pos?: { x?: number; y?: number };
 }
 interface RawViolation {
+  excluded?: boolean;
   type: string;
   severity: string;
   description?: string;
@@ -76,6 +77,7 @@ function group(violations: RawViolation[], source: string, layer: string, rule: 
   const groups = new Map<string, { sev: string; typ: string; vs: RawViolation[] }>();
   const notes: Array<[RawViolation, Judged]> = [];
   for (const v of violations) {
+    if(v.excluded) continue;
     const why = judged.find((j) => v.type === j.type && new RegExp(j.match).test(v.description ?? "") && (!j.accept || j.accept(v)));
     if (why) {
       notes.push([v, why]);
@@ -170,7 +172,7 @@ export async function checkNetlist(ctx: ReviewCtx): Promise<CheckResult> {
 export async function checkErc(ctx: ReviewCtx): Promise<CheckResult> {
   const r = newResult("erc", "L1");
   const out = join(ctx.out, "erc.json");
-  await ctx.env.kicad(["sch", "erc", "--format", "json", "--severity-all", "-o", out, ctx.project.sch]);
+  await ctx.env.kicad(["sch", "erc", "--format", "json", "-o", out, ctx.project.sch]);
   const d = await readJson<{ sheets?: Array<{ violations?: RawViolation[] }> }>(out);
   if (!d) {
     r.status = "error";
@@ -193,7 +195,7 @@ export async function checkErc(ctx: ReviewCtx): Promise<CheckResult> {
 export async function checkDrc(ctx: ReviewCtx): Promise<CheckResult> {
   const r = newResult("drc", "L1");
   const out = join(ctx.out, "drc.json");
-  await ctx.env.kicad(["pcb", "drc", "--format", "json", "--severity-all", "--schematic-parity", "--refill-zones", "-o", out, ctx.project.pcb]);
+  await ctx.env.kicad(["pcb", "drc", "--format", "json", "--schematic-parity", "--refill-zones", "-o", out, ctx.project.pcb]);
   const d = await readJson<{ violations?: RawViolation[]; unconnected_items?: RawViolation[]; schematic_parity?: RawViolation[] }>(out);
   if (!d) {
     r.status = "error";
@@ -201,19 +203,6 @@ export async function checkDrc(ctx: ReviewCtx): Promise<CheckResult> {
     return r;
   }
   const judged: Judged[] = [...(ctx.project.cfg.native?.judged_elsewhere ?? [])];
-  if (ctx.acceptance && !judged.some((j) => j.type === "track_width"))
-    // a board with requirements: its acceptance (A7) owns the PWR_* proxy findings
-    judged.push({ type: "track_width", match: PWR_PROXY, by: "A7", reason: "generated PWR_* class-width rules are a courtyard proxy for the neck rule; A7 judges power widths" });
-  const acc = ctx.acceptance;
-  if (acc?.courtyard_overlap_exceptions?.length)
-    // courtyard overlaps the board's acceptance.json accepts by name (pair + measured gaps)
-    judged.push({
-      type: "courtyards_overlap",
-      match: "",
-      by: "A2-named-exceptions",
-      accept: (v) => courtyardException(v, acc) !== null,
-      reason: "courtyard overlap accepted by name in acceptance.json courtyard_overlap_exceptions (measured copper/body gaps recorded there)",
-    });
   const sev = (sv: string, t: string): Severity | null => {
     if (sv === "exclusion") return null;
     if (sv === "error") return "must-fix";
@@ -221,9 +210,9 @@ export async function checkDrc(ctx: ReviewCtx): Promise<CheckResult> {
     return DRC_QUESTION.has(t) ? "question" : "note";
   };
   r.findings = group(d.violations ?? [], "DRC", "L1", "DRC", sev, judged);
-  const un = d.unconnected_items ?? [];
+  const un = (d.unconnected_items ?? []).filter(v=>!v.excluded);
   if (un.length) r.findings.push(FIND({ layer: "L1", rule: "OPEN", severity: "must-fix", claim: `${un.length} unconnected item(s)`, key: "unconnected", evidence: un.slice(0, EXAMPLES).map((v) => ({ source: "drc", detail: items(v) })) }));
-  const par = d.schematic_parity ?? [];
+  const par = (d.schematic_parity ?? []).filter(v=>!v.excluded);
   r.findings.push(...group(par, "PARITY", "L1", "PARITY", (sv) => (sv !== "exclusion" ? "must-fix" : null)));
   r.artifacts["drc"] = out;
   ctx.drc = out;
@@ -232,46 +221,9 @@ export async function checkDrc(ctx: ReviewCtx): Promise<CheckResult> {
   return r;
 }
 
+/** Legacy exported entry point; native checks carry the evidence. */
 export async function checkAcceptanceLayer(ctx: ReviewCtx): Promise<CheckResult> {
-  const r = newResult("acceptance", "L1");
-  if (!ctx.requirements || !ctx.drc) {
-    r.status = "skipped";
-    r.detail = ctx.acceptance ? "no DRC report to read" : "no requirements (board_check onboards them)";
-    return r;
-  }
-  const raw = await readJson<{ violations?: RawViolation[]; unconnected_items?: unknown[]; schematic_parity?: unknown[] }>(ctx.drc);
-  const drc: DrcInput = {
-    violations: (raw?.violations ?? []).map((v) => ({ rule: v.type, severity: v.severity, description: v.description ?? "", items: (v.items ?? []).map((i) => ({ description: i.description ?? "" })) })),
-    unconnected: (raw?.unconnected_items ?? []).length,
-    parity: (raw?.schematic_parity ?? []).length,
-  };
-  const req = ctx.requirements!;
-  const d = checkAcceptance(ctx.board, req, drc, { boardPath: ctx.project.pcb });
-  await writeFile(join(ctx.out, "acceptance.json"), JSON.stringify(d, null, 1) + "\n");
-  const layer: Record<string, string> = { A1: "L1", A2: "L1", A3: "L1", A4: "L2", A5: "L4", A6: "L3", A7: "L3", A8: "L3", A9: "L4" };
-  const names = d.names as Record<string, string>;
-  for (const [k, ok] of Object.entries(d.summary)) {
-    const a = k.split("_")[0]!;
-    if (!ok) {
-      const det = cut(pyDumps((d.results as Record<string, unknown>)[k]), 400);
-      r.findings.push(FIND({ layer: layer[a] ?? "L1", rule: a, severity: "must-fix", claim: `acceptance ${names[a] ?? k} (${a}) fails`, key: k, evidence: [{ source: "check_acceptance", detail: det }] }));
-    }
-  }
-  // reported-but-not-gating numbers: pair skew over the class limit
-  const coupling = ((d.results.A8_pairs as unknown as { coupling?: Record<string, Record<string, unknown>> }).coupling ?? {}) as Record<string, Record<string, unknown>>;
-  for (const [pair, c] of Object.entries(coupling)) {
-    const lim = c["skew_limit_mm"] as number | undefined, diff = c["length_difference_mm"] as number | undefined;
-    const advisory = c["advisory"] === true || c["owner_skew_limit"] === false;
-    if (lim !== undefined && diff !== undefined && diff > lim)
-      r.findings.push(FIND({ layer: "L3", rule: "SKEW", severity: advisory ? "note" : "question", claim: advisory
-        ? `pair ${pair}: advisory length difference ${s(diff)} mm > ${s(lim)} mm (${c["limits_basis"]}); A8 reports it, does not gate`
-        : `pair ${pair}: length difference ${s(diff)} mm > ${s(lim)} mm (${c["class"]}, coupled ${c["coupled_share"]}); A8 reports it, does not gate`, net: pair.split(" / ")[0]!, key: pair, suggest: "tune the pair, or record why this skew is acceptable at its data rate" }));
-  }
-  r.artifacts["acceptance"] = join(ctx.out, "acceptance.json");
-  r.detail = Object.entries(d.summary)
-    .map(([k, v]) => `${names[k.split("_")[0]!] ?? k}${v ? "" : " FAIL"}${(d.results as Record<string, { applies?: boolean }>)[k]?.applies === false ? " (not set)" : ""}`)
-    .join(", ");
-  return r;
+ const r=newResult("acceptance","L1"); r.status="skipped"; r.detail="Legacy acceptance checks retired; see KiCad DRC."; return r;
 }
 
 // ---------------------------------------------------------------- L2 semantics
@@ -1310,7 +1262,6 @@ export const REGISTRY: Array<[string, (ctx: ReviewCtx) => Promise<CheckResult>]>
   ["netlist", checkNetlist],
   ["erc", checkErc],
   ["drc", checkDrc],
-  ["acceptance", checkAcceptanceLayer],
   ["pinsense", checkPinsense],
   ["cards", checkCards],
   ["decoupling", checkDecoupling],

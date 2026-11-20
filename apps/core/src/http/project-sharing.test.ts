@@ -3,7 +3,7 @@ import { createHash } from "node:crypto";
 import { mkdir, mkdtemp, writeFile, realpath, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { designHash } from "@fabdesk/board-workflow";
+import { designHash, runMeasurement } from "@fabdesk/board-workflow";
 import { ProjectManifest } from "@fabdesk/protocol";
 import { CloudService, type CloudApi, type ProjectHandle } from "@fabdesk/tools";
 import { cloudRoutes } from "./cloud-routes";
@@ -77,11 +77,12 @@ test("board checks are local, additive and match the saved board", async () => {
     { at: "t1", sha256: sha, summary: { A1: true, A8: false } },
   ]));
   await writeFile(join(dir, ".fabdesk/board/done-mode.json"), JSON.stringify({ mode: "no-regression" }));
+  await runMeasurement(dir,{drc:async()=>({violations:[],unconnected_items:[],schematic_parity:[]})});
   expect(await (await app.request("/projects/local/board-checks")).json()).toMatchObject({
-    used: true, state: "current", failing: ["A8"], baselineFailing: ["A8"], regressions: [], mode: "no-regression", at: "t1",
+    used:true,state:"current",failing:[],regressions:[],kicad:{errors:0,unconnected:0},newItems:{errors:0,unconnected:0,parity:0},mode:"no-regression",
   });
   const withOverview = await (await app.request("/projects/local/board-checks")).json();
-  expect(withOverview.history).toHaveLength(2);
+  expect(withOverview.history).toHaveLength(3);
   expect(withOverview.review).toEqual({ state: "none" });
   expect(withOverview.candidates).toEqual([]);
   // Local board status must neither call the sharing service nor expose the project directory.

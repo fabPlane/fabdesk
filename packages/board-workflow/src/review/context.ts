@@ -3,9 +3,8 @@ import { isAbsolute, join } from "node:path";
 import { readdir, readFile } from "node:fs/promises";
 import { readBoard, type Board } from "../board";
 import { parseSexpr, type SNode } from "../sexpr";
-import { readRequirements } from "../onboard";
 import type { Acceptance, Requirements } from "../requirements";
-import { boardHome, designHash, exists, type ProjectFiles } from "../files";
+import { boardHome, designHash, exists, readJsonOrNull, type ProjectFiles } from "../files";
 import { boardParts, type Part } from "./geometry";
 import type { Comp } from "./netlist";
 import type { CheckResult, ReviewConfig } from "./types";
@@ -100,8 +99,9 @@ export class ReviewCtx {
     this.pcbText = await readFile(this.project.pcb, "utf8");
     this.root = parseSexpr(this.pcbText);
     this.board = readBoard(this.root);
-    this.requirements = await readRequirements(this.project.dir);
-    this.acceptance = this.requirements?.acceptance ?? null;
+    // Native review always runs. Optional owner data (supplier stack, currents, manual notes)
+    // does not depend on the generated circuit/mechanical/height companion files.
+    this.acceptance = await readJsonOrNull<Acceptance>(join(boardHome(this.project.dir),"requirements","acceptance.json"));
   }
 
   parts(): Part[] {

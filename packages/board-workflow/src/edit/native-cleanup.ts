@@ -15,6 +15,7 @@ export interface NativeDrc {
   filledBoard?: string;
   violations?: NativeFinding[];
   unconnected_items?: NativeFinding[];
+  schematic_parity?: NativeFinding[];
 }
 export const boardDigest = (text: string) => createHash("sha256").update(text).digest("hex");
 export interface NativeEvidence {

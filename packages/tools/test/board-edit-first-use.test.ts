@@ -74,7 +74,7 @@ async function setup(board = BOARD, opts: { editFails?: boolean } = {}) {
     return (def.handler as unknown as (a: object, c: unknown) => Promise<{ text: string; json: Record<string, unknown> }>)({ mode: "full", adopt: false, ...args }, ctx);
   };
   const history = async () =>
-    JSON.parse(await readFile(join(project.dir, ".fabdesk/board/accept/index.json"), "utf8")) as Array<{ boardHash: string; sha256: string }>;
+    JSON.parse(await readFile(join(project.dir, ".fabdesk/board/kicad/index.json"), "utf8")) as Array<{ pcb: string; sha256: string }>;
   return { project, run, context, drcRuns, history, faults, adopted };
 }
 
@@ -101,7 +101,7 @@ describe("board_edit on a board that has not been onboarded", () => {
     expect(drcRuns).toEqual([join(project.dir, "board.kicad_pcb")]);
     const [entry] = await history();
     expect(entry!.sha256).toBe(sha(BOARD));
-    expect(entry!.boardHash).toBe((await readOnboardRecord(project.dir))!.boardHash);
+    expect(entry!.pcb).toBe("board.kicad_pcb");
     expect(await readFile(join(project.dir, "board.kicad_pcb"), "utf8")).toBe(BOARD);
     expect(await readFile(join(project.dir, "board.kicad_sch"), "utf8")).toBe(SHEET);
   });
@@ -121,7 +121,7 @@ describe("board_edit on a board that has not been onboarded", () => {
     const { project, run, drcRuns, history } = await setup();
     await run({ mode: "impact", plan: { id: "rm", remove: ["C3"] } });
     await rm(join(project.dir, ".fabdesk/board/onboard.json"));
-    await rm(join(project.dir, ".fabdesk/board/accept"), { recursive: true });
+    await rm(join(project.dir, ".fabdesk/board/kicad"), { recursive: true });
     drcRuns.length = 0;
     await run({ plan: { id: "rm", remove: ["C3"] }, adopt: true });
     expect(drcRuns[0]).toBe(join(project.dir, "board.kicad_pcb"));
@@ -213,7 +213,7 @@ describe("board_edit on a board that has not been onboarded", () => {
     await run({ mode: "impact", plan: { id: "rm", remove: ["C3"] } }).catch(() => null);
     const applied = await run({ mode: "apply", plan: { id: "rm", remove: ["C3"] } });
     const candidate = join(project.dir,(applied.json["candidate"] as { dir: string }).dir);
-    await rm(join(project.dir, ".fabdesk/board/accept"), { recursive: true, force: true });
+    await rm(join(project.dir, ".fabdesk/board/kicad"), { recursive: true, force: true });
     drcRuns.length = 0;
     await run({ mode: "proof", plan: { id: "rm", remove: ["C3"] }, candidate });
     expect(drcRuns).not.toContain(join(project.dir, "board.kicad_pcb"));
@@ -308,7 +308,7 @@ describe("board_edit on a board that has not been onboarded", () => {
     await expect(run({ mode: "impact", plan: { id: "rm", remove: ["R1"] } })).rejects.toThrow(/"upgrade": true/);
     expect(await readRequirements(project.dir)).toBeNull();
     expect(drcRuns).toEqual([]);
-    await expect(stat(join(project.dir, ".fabdesk/board/accept/index.json"))).rejects.toThrow();
+    await expect(stat(join(project.dir, ".fabdesk/board/kicad/index.json"))).rejects.toThrow();
   });
 });
 

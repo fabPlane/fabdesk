@@ -429,7 +429,8 @@ export interface Candidate {
   newFindings?: string[];
   collateralNets?: number;
   unplannedMoved?: number;
-  proofPass?: boolean;
+  proofPass?: boolean; // legacy
+  nativePass?: boolean;
 }
 
 /**

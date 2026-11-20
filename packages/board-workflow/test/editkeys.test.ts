@@ -15,7 +15,7 @@ import { BOARD, PRO, SHEET, fpT, seg } from "./edit-fixture";
 const dirs: string[] = [];
 afterAll(() => Promise.all(dirs.map((d) => rm(d, { recursive: true, force: true }))));
 const clean = { violations: [], unconnected: 0, parity: 0 };
-const runners = (): EditRunners => ({ accept: (dir, pcb) => runAcceptance(dir, { pcb, drc: async () => clean }) });
+const runners = (): EditRunners => ({ drc: async () => ({}), accept: (dir, pcb) => runAcceptance(dir, { pcb, drc: async () => clean }) });
 const seq = () => {
   let i = 0;
   return () => `00000000-0000-4000-8000-${String(++i).padStart(12, "0")}`;

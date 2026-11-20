@@ -18,7 +18,7 @@ async function project(fn: (dir: string) => Promise<void>, board = BOARD, pro = 
     await fn(dir);
   } finally { await rm(dir,{recursive:true,force:true}); }
 }
-const runners = {accept:(dir:string,pcb:string)=>runAcceptance(dir,{pcb,drc:async()=>({violations:[],unconnected:0,parity:0})})};
+const runners = {drc:async()=>({}),accept:(dir:string,pcb:string)=>runAcceptance(dir,{pcb,drc:async()=>({violations:[],unconnected:0,parity:0})})};
 test('zero project minima: facts keep 0, generated files keep their former values; absent stays null', async()=>{
   const pro = JSON.stringify({board:{design_settings:{rules:{min_clearance:0,min_track_width:0}}}});
   expect(readProjectSettings(pro)).toMatchObject({minClearance:0,minTrackWidth:0});

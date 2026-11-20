@@ -11,7 +11,7 @@
  */
 import { join } from "node:path";
 import { readFile } from "node:fs/promises";
-import { runAcceptance, edit } from "@fabdesk/board-workflow";
+import { edit } from "@fabdesk/board-workflow";
 import { parseDrcJson, runDrc } from "@fabdesk/kicad";
 
 export type ChildTaskName = "edit";
@@ -76,20 +76,9 @@ export async function runChildTask(task: string, input: unknown, onProgress: (fr
           const outFile = join(dir, "edit-native-drc.json");
           await runDrc(
             { path: cli, version: "" },
-            { board: join(dir, pcb), outFile, severity: "all", refillZones: true, includeDangling: true },
+            { board: join(dir, pcb), outFile, severity: "project", schematicParity: true, refillZones: true, includeDangling: true },
           );
           return JSON.parse(await readFile(outFile, "utf8"));
-        },
-        accept: (dir, pcb) => {
-          if (!cli) throw new Error("kicad-cli is needed to score the board");
-          return runAcceptance(dir, {
-            pcb,
-            parity: true,
-            drc: async ({ board, parity, outFile }) => {
-              const r = await liveDrc(cli, { board, outFile, parity });
-              return { violations: r.violations, unconnected: r.unconnected.length, parity: r.schematicParity.length };
-            },
-          });
         },
         // repair (the last-mile bench) runs in the parent between apply and proof
       },

@@ -6,11 +6,18 @@
 import { createHash } from "node:crypto";
 import { mkdir, open, readdir, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { isAbsolute, join, relative, sep } from "node:path";
-import { countedSummary, locateProject, matchesSavedBoard, reviewBasis, savedBoard, type ReviewBasis } from "@fabdesk/board-workflow";
+import { locateProject, reviewBasis, savedBoard, type ReviewBasis } from "@fabdesk/board-workflow";
 import { acceptSummary, type AcceptRecord } from "@fabdesk/protocol";
 
-export { readAcceptanceState, baselineRecovery, type AcceptanceState } from "@fabdesk/board-workflow";
-import { readAcceptanceState, type AcceptanceState } from "@fabdesk/board-workflow";
+export { baselineRecovery, type AcceptanceState } from "@fabdesk/board-workflow";
+import { readMeasurementState, readMeasurements, measurementHash, measurementCounts, type AcceptanceState } from "@fabdesk/board-workflow";
+/** Native measurement state; legacy acceptance records remain readable through board-workflow/history. */
+export async function readAcceptanceState(projectDir:string,pcb?:string):Promise<AcceptanceState> {
+ const s=await readMeasurementState(projectDir,pcb), m=s.measurement;
+ const newItems=m ? {errors:m.comparison.errors.added.length+m.comparison.errors.uncertain.length,unconnected:m.comparison.unconnected.added.length+m.comparison.unconnected.uncertain.length,parity:m.comparison.parity.added.length+m.comparison.parity.uncertain.length}:undefined;
+ return {state:s.state,pass:s.pass,baseline:m?"known":"unknown",baselineFailing:[],failing:m?[...(m.counts.errors?["KiCad errors"]:[]),...(m.counts.unconnected?["unconnected items"]:[]),...(!m.parityChecked?["parity not checked"]:[]),...(newItems?.parity?["new parity items"]:[])]:[],regressions:newItems?Object.entries(newItems).filter(([,n])=>n>0).map(([k])=>k):[],...(m?{at:m.at,kicad:m.counts,beforeKicad:measurementCounts(m.before),newItems:newItems!}:{})};
+}
+
 type Entry = { at?: string; sha256?: string | null; designHash?: string; pcb?: string; parityChecked?: boolean; summary?: Record<string, boolean> };
 
 /** The saved board already has placed parts (it is an existing board, not a blank): looks only at its first 4 MB. */
@@ -45,11 +52,9 @@ export async function writeDoneMode(projectDir: string, mode: DoneMode): Promise
   await writeFile(modeFile(projectDir), JSON.stringify({ mode, at: new Date().toISOString() }) + "\n");
 }
 
-/** A1-A9 count as passed: all pass, or (no-regression) nothing newly failing while some failure was already there. */
+/** Native verification requires zero errors and unconnected items, with no new parity items. Legacy mode is ignored. */
 export function acceptanceSatisfied(a: AcceptanceState, mode: DoneMode): boolean {
-  if (a.state !== "current") return false;
-  if (a.pass) return true;
-  return mode === "no-regression" && a.baseline === "known" && a.regressions.length === 0;
+  return a.state === "current" && a.pass;
 }
 
 /**
@@ -142,12 +147,11 @@ export type BoardOverview = {
 
 /** What the Status page shows beyond the current A1-A9 line: recent results, edit candidates, review gate, onboarding. */
 export async function readBoardOverview(projectDir: string, limit = 8): Promise<BoardOverview> {
-  const now = await savedBoard(projectDir);
-  const index = JSON.parse((await readFile(join(projectDir, ".fabdesk", "board", "accept", "index.json"), "utf8").catch(() => "")) || "[]") as Entry[];
-  const history = (Array.isArray(index) ? index : []).slice(-limit).reverse().map((e) => {
-    const failing = Object.entries(countedSummary(e)).filter(([, ok]) => !ok).map(([k]) => k);
-    return { at: e.at ?? "", failing, pass: failing.length === 0, current: matchesSavedBoard(e, now) };
-  });
+  const hash=await measurementHash(projectDir);
+  const pcb=await locateProject(projectDir).then(f=>relative(projectDir,f.pcb),()=>null);
+  const legacy=JSON.parse(await readFile(join(projectDir,".fabdesk/board/accept/index.json"),"utf8").catch(()=>"[]")) as Entry[];
+  const legacyHistory=(Array.isArray(legacy)?legacy:[]).map(e=>({at:e.at??"",failing:["legacy acceptance record; KiCad evidence unavailable"],pass:false,current:false}));
+  const history=(await readMeasurements(projectDir)).slice(-limit).reverse().map(e=>({at:e.at,failing:[...(e.counts.errors?[`${e.counts.errors} errors`]:[]),...(e.counts.unconnected?[`${e.counts.unconnected} unconnected`]:[])],pass:e.counts.errors===0&&e.counts.unconnected===0,current:e.designHash===hash&&e.pcb===pcb&&!e.changedDuringRun}));
   const editsDir = join(projectDir, ".fabdesk", "board", "edits");
   const names = await readdir(editsDir).catch(() => [] as string[]);
   const cands = await Promise.all(names.map(async (n) => {
@@ -155,8 +159,7 @@ export async function readBoardOverview(projectDir: string, limit = 8): Promise<
     return r ? { id: r.id ?? n, verdict: String(r.verdict ?? "unknown"), startedAt: r.started ?? "", seconds: Math.round(r.total_s ?? 0), collateralNets: r.churn?.collateral_nets ?? 0 } : null;
   }));
   const candidates = cands.filter((c): c is NonNullable<typeof c> => !!c).sort((a, b) => b.startedAt.localeCompare(a.startedAt)).slice(0, limit);
-  const ob = await readOnboardingCheck(projectDir);
-  return { history, candidates, review: await readReviewGate(projectDir), onboarding: ob ? { toConfirm: ob.toConfirm.length, confirmed: ob.confirmed, ...(ob.by ? { by: ob.by } : {}), ...(ob.at ? { at: ob.at } : {}) } : null };
+  return { history:[...history,...legacyHistory].sort((a,b)=>b.at.localeCompare(a.at)).slice(0,limit), candidates, review: await readReviewGate(projectDir), onboarding: null };
 }
 
 /**
@@ -166,16 +169,12 @@ export async function readBoardOverview(projectDir: string, limit = 8): Promise<
 export async function releaseAdvisories(projectDir: string): Promise<string[]> {
   const used = await stat(join(projectDir, ".fabdesk", "board")).then(() => true, () => false);
   if (!used) return [];
-  const [acc, mode, gate, ob] = await Promise.all([readAcceptanceState(projectDir), readDoneMode(projectDir), readReviewGate(projectDir), readOnboardingCheck(projectDir)]);
-  const lines: string[] = [];
-  if (acc.state === "none") lines.push("A1-A9 not measured on this board: board_check");
-  else if (acc.state === "stale") lines.push("A1-A9 measured on an earlier board: board_check");
-  else if (acc.pass) lines.push("A1-A9 pass");
-  else if (acc.baseline === "unknown") lines.push(`A1-A9 regressions unknown: baseline unknown: failing now, not proven new (${acc.failing.join(", ")}); ${acc.baselineRecovery}`);
-  else if (mode === "no-regression" && acc.regressions.length === 0) lines.push(`A1-A9: no new failure; ${acc.failing.join(", ")} failed before the work`);
-  else lines.push(`A1-A9 failing ${acc.failing.join(", ")}${acc.regressions.length ? ` (new: ${acc.regressions.join(", ")})` : ""}`);
-  lines.push(gate.state === "pass" ? "Review gate passes" : gate.state === "none" ? "Review not run: board_review run" : gate.state === "stale" ? "Review is stale (the design changed since): board_review run" : gate.state === "errors" ? "Review has check errors" : `Review: ${gate.open ?? "?"} findings open (${gate.mustFix ?? 0} must-fix)`);
-  if (ob && !ob.confirmed && ob.toConfirm.length) lines.push(`Onboarding: ${ob.toConfirm.length} derived requirements not yet confirmed against the circuit: check them, then board_check {"confirm": true}`);
+  const [acc,gate]=await Promise.all([readAcceptanceState(projectDir),readReviewGate(projectDir)]);
+  const lines:string[]=[];
+  if(acc.state!=="current") lines.push(`KiCad measurement ${acc.state}: board_check`);
+  else if(acc.kicad) lines.push(`KiCad: ${acc.kicad.errors} errors, ${acc.kicad.unconnected} unconnected, ${acc.kicad.warnings} warnings; new: ${acc.newItems?.errors??0} errors, ${acc.newItems?.unconnected??0} unconnected, ${acc.newItems?.parity??0} parity items`);
+  lines.push(gate.state==="pass"?"Review: every finding settled":`Review: ${gate.state}`);
+
   return lines;
 }
 

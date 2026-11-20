@@ -41,7 +41,7 @@ async function project(): Promise<string> {
 }
 
 const clean = { violations: [], unconnected: 0, parity: 0 };
-const runners = (over: Partial<EditRunners> = {}): EditRunners => ({ accept: (dir, pcb) => runAcceptance(dir, { pcb, drc: async () => clean }), ...over });
+const runners = (over: Partial<EditRunners> = {}): EditRunners => ({ drc: async () => ({}), accept: (dir, pcb) => runAcceptance(dir, { pcb, drc: async () => clean }), ...over });
 
 describe("round-trip-safe writing", () => {
   test("a lossless parse prints the input byte for byte, strings with parentheses and escapes included", () => {
@@ -147,7 +147,7 @@ describe("apply, proof and the candidate", () => {
     expect(r.diff?.removed).toEqual(["C3"]);
     expect(r.churn).toMatchObject({ collateral_nets: 0, unplanned_moved: [] });
     // A4 (circuit) judged on the candidate's own, edited requirements
-    expect(r.proof?.after["A4_circuit"]).toBe(true);
+    expect(r.proof?.after).toEqual({});
   });
 
   test("a move cuts the fan-out, keeps everything else, and reports the nets to route again", async () => {
@@ -242,7 +242,7 @@ describe("apply, proof and the candidate", () => {
     const proof = await runEdit({ projectDir: dir, plan: { id: "mv2", move: [{ ref: "C3", to: [50, 30, 0] }], displace: { radius: 3 } }, mode: "proof", candidate: first.candidate!.dir, runners: rn });
     expect(calls).toEqual([["GND", "VIN"]]);
     expect(proof.repair).toMatchObject({ available: true, note: "routed" });
-    expect(proof.proof?.comparison?.label).toBe("baseline");
+    expect(proof.proof?.native_evidence).toBeDefined();
   });
 });
 
@@ -260,7 +260,7 @@ describe("DRC exclusions follow an edit", () => {
     return dir;
   }
   /** A KiCad stand-in: whatever sits at (40, 10) overlaps C3; the marker is excluded when the project holds its exact key (`matches` decides). */
-  const fakeDrc = (matches: (key: string, at: string) => boolean): EditRunners["accept"] => (d, pcb) =>
+  const fakeDrc = (matches: (key: string, at: string) => boolean): NonNullable<EditRunners["accept"]> => (d, pcb) =>
     runAcceptance(d, {
       pcb,
       drc: async ({ board, outFile }) => {
@@ -277,10 +277,10 @@ describe("DRC exclusions follow an edit", () => {
 
   test("a swap carries the owner's exclusion to the part now in its place; the proof does not regress and adopt is told", async () => {
     const dir = await swapProject();
-    const r = await runEdit({ projectDir: dir, plan, mode: "full", runners: runners({ accept: fakeDrc(() => true) }) });
+    const r = await runEdit({ projectDir: dir, plan, mode: "full", runners: runners({ drc:async(d,p)=>{const r=await fakeDrc(() => true)(d,p);return JSON.parse(await readFile(join(d,r.entry.file.replace(/\.json$/, ".drc.json")),"utf8"));} }) });
     expect(r.exclusions?.carried.map((c) => c.line)).toEqual(["courtyards_overlap C1 + C3 at (41, 10) -> C2 + C3 at (41, 10) (C2 took C1's place)"]);
-    expect(r.proof?.figures.drc).toEqual({});
-    expect(r.verdict).toStartWith("PASS");
+    expect(r.proof?.figures.drc).toEqual({errors:0});
+    expect(r.verdict).toContain("no new errors or unconnected items");
     const pro = JSON.parse(await readFile(join(r.candidate!.dir, "board.kicad_pro"), "utf8"));
     expect(pro.board.design_settings.drc_exclusions).toEqual([[KEY(UC(2), UC(3)), "Intentional Overlap [carried by edit swap-c]"]]);
     // the project's own file is untouched; origin.json records its exclusions so adopt can tell if they moved on
@@ -291,53 +291,23 @@ describe("DRC exclusions follow an edit", () => {
 
   test("a re-keyed exclusion KiCad does not match is put back, said so, and the violation counts", async () => {
     const dir = await swapProject();
-    const r = await runEdit({ projectDir: dir, plan, mode: "full", runners: runners({ accept: fakeDrc((_k, at) => at !== UC(2)) }) });
+    const r = await runEdit({ projectDir: dir, plan, mode: "full", runners: runners({ drc:async(d,p)=>{const r=await fakeDrc((_k, at) => at !== UC(2))(d,p);return JSON.parse(await readFile(join(d,r.entry.file.replace(/\.json$/, ".drc.json")),"utf8"));} }) });
     expect(r.exclusions?.carried).toEqual([]);
     expect(r.exclusions?.notes[0]).toContain("KiCad did not match the re-keyed exclusion");
-    expect(r.verdict).toBe("FAIL A2_drc"); // strict: the source passed every check
+    expect(r.verdict).toContain("new errors or unconnected items"); // strict: the source passed every check
     const pro = JSON.parse(await readFile(join(r.candidate!.dir, "board.kicad_pro"), "utf8"));
     expect(pro.board.design_settings.drc_exclusions).toEqual([[KEY(UC(1), UC(3)), "Intentional Overlap"]]);
   });
 });
 
-describe("judging", () => {
-  const res = (over: Record<string, unknown> = {}) => ({
-    A1_connectivity: { pass: true, unconnected: 0 },
-    A2_drc: { pass: true, errors: {} },
-    A3_parity: { pass: true, items: 0 },
-    A4_circuit: { pass: true }, A5_anchors: { pass: true }, A6_stack: { pass: true }, A7_widths: { pass: true, nets_failing: 0 }, A8_pairs: { pass: true, nets_failing: 0 }, A9_heights: { pass: true },
-    ...over,
-  });
-  const sum = (r: ReturnType<typeof res>) => Object.fromEntries(Object.entries(r).map(([k, v]) => [k, (v as { pass: boolean }).pass])) as never;
-  const J = (r: ReturnType<typeof res>) => ({ summary: sum(r), results: r as never });
-  test("strict when the source passed", () => {
-    expect(judge(J(res()), J(res())).verdict).toBe("PASS all A1-A9 with parity");
-    const j = judge(J(res()), J(res({ A1_connectivity: { pass: false, unconnected: 3 } })));
-    expect(j).toMatchObject({ mode: "strict", verdict: "FAIL A1_connectivity", pass: false });
-    expect(j.figures.open).toBe(3);
-  });
-  test("no new failure when the source already failed", () => {
-    const b = res({ A2_drc: { pass: false, errors: { courtyards_overlap: 3 } }, A8_pairs: { pass: false, nets_failing: 2 } });
-    expect(judge(J(b), J(b)).verdict).toBe("PASS (no regression)");
-    expect(judge(J(b), J(res({ ...b, A2_drc: { pass: false, errors: { courtyards_overlap: 4 } } }))).verdict).toBe("FAIL regress ['A2 errors 3->4']");
-    expect(judge(J(b), J(res({ ...b, A8_pairs: { pass: false, nets_failing: 3 } }))).verdict).toBe("FAIL regress ['A8 2->3']");
-    expect(judge(J(b), J(res({ ...b, A6_stack: { pass: false } }))).verdict).toBe("FAIL regress ['A6_stack']");
-  });
-  test("a source that already had opens (placed, unrouted): A1 judged by count, not required to pass", () => {
-    const b = res({ A1_connectivity: { pass: false, unconnected: 208 }, A2_drc: { pass: false, errors: { courtyards_overlap: 7 } } });
-    expect(judge(J(b), J(b)).verdict).toBe("PASS (no regression)");
-    expect(judge(J(b), J(res({ ...b, A1_connectivity: { pass: false, unconnected: 209 } }))).verdict).toBe("FAIL regress ['A1 opens 208->209']");
-    // a connected source must stay connected (unchanged)
-    const c = res({ A2_drc: { pass: false, errors: { courtyards_overlap: 3 } } });
-    expect(judge(J(c), J(res({ ...c, A1_connectivity: { pass: false, unconnected: 1 } }))).verdict).toBe("FAIL regress ['A1_connectivity']");
-    // a routed source with a few opens (under UNROUTED_OPENS) that the edit improved but did not close: the reason is the
-    // open left, not an empty regression list
-    const few = res({ A1_connectivity: { pass: false, unconnected: 19 } });
-    const j = judge(J(few), J(res({ ...few, A1_connectivity: { pass: false, unconnected: 1 } })));
-    expect(j.verdict).toBe("FAIL A1 connectivity: 1 open connection left (19 before); a board with fewer than 20 opens before the edit has to end connected");
-    expect(j.failing).toEqual(["A1_connectivity"]);
-    expect(j.pass).toBe(false);
-  });
+describe("native judging", () => {
+ const open=(id:string)=>({type:"unconnected_items",items:[{uuid:id,pos:{x:1,y:2}}]});
+ test("reports existing opens without a threshold",()=>{
+  const before={unconnected_items:Array.from({length:19},(_,i)=>open(String(i)))};
+  expect(judge(before,{unconnected_items:[open("0")]}).pass).toBe(true);
+  expect(judge(before,{unconnected_items:[open("new")]}).pass).toBe(false);
+ });
+ test("missing evidence is never a pass",()=>expect(judge(null,null).pass).toBe(false));
 });
 
 describe("collateral, drc input and the helpers", () => {
@@ -500,9 +470,14 @@ describe("review -> edit bridge (EditCandidateBuilder)", () => {
     expect(res.notes.join(" ")).toContain("check errors (decoupling)");
   });
   test("not ready when the proof fails (opens left by the edit)", async () => {
-    const { res } = await build([], { accept: (dir, pcb) => runAcceptance(dir, { pcb, drc: async () => ({ violations: [], unconnected: 2, parity: 0 }) }) });
+    const { res } = await build([], { drc: async (dir) => ({unconnected_items:!dir.includes(".before") && (await readFile(join(dir,"board.kicad_pcb"),"utf8")).includes("50.0000") ? [{type:"unconnected",items:[{uuid:"new",pos:{x:1,y:1}}]}] : []}) });
     expect(res.ready).toBe(false);
-    expect(res.notes.join(" ")).toContain("proof does not pass");
+    expect(res.notes.join(" ")).toContain("new errors or unconnected items");
+  });
+  test("missing KiCad evidence is not READY",async()=>{
+    const {res}=await build([],{drc:undefined});
+    expect(res.ready).toBe(false);
+    expect(res.notes.join(" ")).toContain("KiCad DRC of the candidate missing");
   });
   test("an unsolvable stop is reported, not built", async () => {
     const dir = await project();
@@ -621,12 +596,12 @@ test('ambiguous duplicate references stop apply before repair',async()=>{
  let repairs=0;const r=await runEdit({projectDir:dir,plan:{id:'duplicate',move:[{ref:'R1',to:[50,30,0]}]},mode:'full',runners:runners({repair:async()=>{repairs++;return {available:true,note:'should not run'};}})});
  expect(r.verdict).toContain('ambiguous footprint references');expect(repairs).toBe(0);
 });
-test('proof refuses a repair that puts a requested copper source back to the baseline',async()=>{
+test('proof reports a reverted copper source as contract advice',async()=>{
  const dir=await project(),old=seg(19.5,10,10,10,'SIG'),live=seg(31,20,19.5,10,'SIG');
  const before=BOARD.replace(old,live);await writeFile(join(dir,'board.kicad_pcb'),before);
  await writeFile(join(dir,'alternate.kicad_pcb'),before.replace(live,live.replace('(width 0.2)','(width 0.3)')));
  const r=await runEdit({projectDir:dir,plan:{id:'reverted-source',stack:{copper_source:'alternate.kicad_pcb',remove_vias:[{uuid:'via1',net:'GND',reason:'remove the unused stub'}]},also_change:{nets:['SIG'],reason:'retain bench result'}},mode:'full',runners:runners({repair:async({pcb})=>{await writeFile(pcb,before);return {note:'put baseline back'};}})});
- expect(r.proof?.pass).toBe(false);expect(r.proof?.contract.violations.some(v=>v.detail.includes('copper_source change was reverted'))).toBe(true);
+ expect(r.proof?.pass).toBe(true);expect(r.proof?.contract.violations.some(v=>v.detail.includes('copper_source change was reverted'))).toBe(true);
 });
 test('explicit apply operations can cancel imported copper before its final promise is recorded',async()=>{
  const dir=await project();
