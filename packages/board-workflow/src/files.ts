@@ -115,10 +115,9 @@ export function sheetRefs(text: string): string[] {
 /**
  * Content hash of the design: every `.kicad_pcb`, `.kicad_sch`, `.kicad_pro` and `.kicad_dru` in the project folder,
  * schematic sheets one folder down, and every sheet the schematics reference (followed from sheet to sheet, at any depth
- * and outside the folder too; a referenced sheet that is missing hashes as "MISSING"), plus the requirements files for
- * the full hash. Keys are project-relative paths with "/" so the hash does not depend on where the project lives.
+ * and outside the folder too; a referenced sheet that is missing hashes as "MISSING"). Keys are project-relative paths with "/" so the hash does not depend on where the project lives.
  */
-export async function designHash(projectDir: string, pendingRequirements: Record<string, string> = {}): Promise<DesignHash> {
+export async function designHash(projectDir: string): Promise<DesignHash> {
   const files: Record<string, string> = {};
   const keyOf = (abs: string) => relative(projectDir, abs).split(sep).join("/");
   const names = await topLevel(projectDir, [".kicad_pcb", ".kicad_sch", ".kicad_pro", ".kicad_dru"]);
@@ -156,12 +155,5 @@ export async function designHash(projectDir: string, pendingRequirements: Record
       .update(JSON.stringify(Object.fromEntries(Object.entries(m).sort(([a], [b]) => (a < b ? -1 : 1)))))
       .digest("hex");
   const board = digest(files);
-  const reqDir = join(boardHome(projectDir), "requirements");
-  const all = { ...files };
-  if (await exists(reqDir))
-    for (const n of await topLevel(reqDir, [".json"])) all[`${BOARD_DIR}/requirements/${n}`] = await sha256(join(reqDir, n));
-  // Onboarding hashes the complete requirement set before publishing acceptance.json last.
-  for (const [name, text] of Object.entries(pendingRequirements))
-    all[`${BOARD_DIR}/requirements/${name}`] = createHash("sha256").update(text).digest("hex");
-  return { board, design: digest(all), files };
+  return { board, design: board, files };
 }

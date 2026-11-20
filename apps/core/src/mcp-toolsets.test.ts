@@ -202,6 +202,6 @@ describe("board workflow instructions, resource and prompt come from BOARD_WORKF
 test("the plugin skill's board section names every stage tool, board_job and the workflow resource and prompt", async () => {
   const { readFileSync } = await import("node:fs");
   const skill = readFileSync(new URL("../../../plugins/fabplane/skills/fabplane/SKILL.md", import.meta.url), "utf8");
-  for (const r of boardWorkflowStages()) expect(skill).toContain(`| ${r.stage === "1 check" ? "1 onboard + check" : r.stage} | \`${r.tool}\``);
-  for (const s of ["board_job", "A1-A9", BOARD_WORKFLOW_RESOURCE_URI, BOARD_WORKFLOW_PROMPT]) expect(skill).toContain(s);
+  for (const r of boardWorkflowStages()) expect(skill).toContain(`| ${r.stage} | \`${r.tool}\``);
+  for (const s of ["board_job", "KiCad DRC", BOARD_WORKFLOW_RESOURCE_URI, BOARD_WORKFLOW_PROMPT]) expect(skill).toContain(s);
 });

@@ -13,7 +13,7 @@ import type { EditEnv } from "./env";
 import { holeEdit, projectLibFile, type HoleRecord } from "./hole";
 import type { EditPlan } from "./plan";
 import { EditStop } from "./sch";
-import { dielectricsOf, stackAcceptance, stackBoard, stackViaNets } from "./stack";
+import { dielectricsOf, stackBoard, stackViaNets } from "./stack";
 import { footprintSpans } from "./text";
 
 export interface CopperImpact {
@@ -31,10 +31,6 @@ export interface HoleImpact {
   library_file: string;
 }
 export interface StackImpact {
-  classes_updated: string[];
-  classes_split: Record<string, { from: string; nets?: string[]; pairs?: string[][] }>;
-  acceptance_keys: string[];
-  removed_paths: string[];
   dielectrics: Record<string, [string | null, number]>;
   remove_vias: Array<{ uuid: string; net: string; reason: string }>;
   copper_source: string | null;
@@ -46,9 +42,6 @@ export interface KeysImpact {
 }
 
 export interface StackLog {
-  classes_updated: string[];
-  classes_split: string[];
-  removed_paths: string[];
   dielectrics: Record<string, number>;
   removed_vias: Array<{ uuid: string; net: string; reason: string }>;
   copper_source: string | null;
@@ -117,20 +110,14 @@ export function impactKeys(plan: EditPlan, env: EditEnv, review: string[]): Keys
       if (s.copper_source) board = readFileSync(projectFile(env.projectDir, s.copper_source, "stack copper_source"), "utf8");
       const before = dielectricsOf(board);
       stackBoard(board, s);
-      const acc = JSON.parse(JSON.stringify(env.req.acceptance)) as Record<string, unknown>;
-      const r = stackAcceptance(acc, s);
       out.stack = {
-        classes_updated: r.updated,
-        classes_split: Object.fromEntries(Object.entries(s.split_classes ?? {}).map(([n, c]) => [n, { from: c.from, ...(c.nets ? { nets: c.nets } : {}), ...(c.pairs ? { pairs: c.pairs } : {}) }])),
-        acceptance_keys: Object.keys(s.acceptance ?? {}),
-        removed_paths: r.removed_paths,
-        dielectrics: Object.fromEntries(Object.entries(s.dielectrics ?? {}).map(([k, d]) => [k, [before[k] ?? null, d.er]])),
+              dielectrics: Object.fromEntries(Object.entries(s.dielectrics ?? {}).map(([k, d]) => [k, [before[k] ?? null, d.er]])),
         remove_vias: s.remove_vias ?? [],
         copper_source: s.copper_source ?? null,
       };
       for (const v of s.remove_vias ?? []) review.push(`stack: via ${v.uuid} on ${v.net} removed: ${v.reason}`);
-      if (s.copper_source && !s.board_setup) review.push('stack.copper_source permits copper only. For a requested setup change add stack.board_setup {sections:["stackup"],reason:"engineering reason"} (also thickness/fabrication when needed), then re-apply; proof reports before/after and requirement effects.');
-      if (s.board_setup) review.push(`stack: declared setup sections ${s.board_setup.sections.join(", ")}: ${s.board_setup.reason}; proof measures setup before/after and requirements`);
+      if (s.copper_source && !s.board_setup) review.push('stack.copper_source permits copper only. For a requested setup change add stack.board_setup {sections:["stackup"],reason:"engineering reason"} (also thickness/fabrication when needed), then re-apply; proof reports before/after .');
+      if (s.board_setup) review.push(`stack: declared setup sections ${s.board_setup.sections.join(", ")}: ${s.board_setup.reason}; proof measures setup before/after `);
       if (s.copper_source) review.push(`stack: the board is taken from ${s.copper_source} (its copper changes ${changedNets(text, board).length} net(s)); the proof judges that board`);
     });
   if (plan.hole)
@@ -173,10 +160,6 @@ export function keysImpactLines(k: KeysImpact): string[] {
   if (k.stack) {
     const s = k.stack;
     if (s.copper_source) out.push(`stack copper_source ${s.copper_source}`);
-    for (const c of s.classes_updated) out.push(`stack class ${c} updated`);
-    for (const [n, c] of Object.entries(s.classes_split)) out.push(`stack class ${n} split from ${c.from}: ${JSON.stringify(c.nets ?? c.pairs)}`);
-    if (s.acceptance_keys.length) out.push(`stack acceptance merge: ${s.acceptance_keys.join(", ")}`);
-    for (const p of s.removed_paths) out.push(`stack acceptance remove ${p}`);
     for (const [l, [a, b]] of Object.entries(s.dielectrics)) out.push(`stack ${l} epsilon_r ${a ?? "?"} -> ${b}`);
   }
   if (k.hole) {
@@ -192,7 +175,7 @@ export function keysImpactLines(k: KeysImpact): string[] {
 }
 
 /** Stack's board half, first in the candidate: copper_source, named via removals, dielectrics. */
-export function applyStackBoard(text: string, plan: EditPlan, env: EditEnv): { text: string; source_nets: string[]; log: Omit<StackLog, "classes_updated" | "classes_split" | "removed_paths"> } {
+export function applyStackBoard(text: string, plan: EditPlan, env: EditEnv): { text: string; source_nets: string[]; log: StackLog } {
   const s = plan.stack!;
   let board = text;
   const nets = stackViaNets(s);
@@ -227,5 +210,3 @@ export function applyCopper(text: string, plan: EditPlan, env: EditEnv): { text:
   const r = copperPlan(text, spec);
   return { text: r.text, ledger: r.ledger, log: { added_vias: r.ledger.added_vias.length, removed: counts(r.ledger), nets: copperNets(text, spec, r.ledger) } };
 }
-
-export { stackAcceptance };

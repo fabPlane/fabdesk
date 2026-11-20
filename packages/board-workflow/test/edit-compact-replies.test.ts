@@ -2,7 +2,7 @@ import { expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { nameCopperNets } from "../src/layout/text";
 import { parseBoard } from "../src/board";
-import { checkEditContract, editContractMessage, recordEditScope } from "../src/edit/contract";
+import { editContractMessage, recordEditScope } from "../src/edit/measurements";
 
 const synthetic = `(kicad_pcb ${Array.from({ length: 18 }, (_, i) => `(segment (start 0 ${i}) (end 20 ${i}) (width .4) (layer "F.Cu") (net "SIGNAL_${i}"))`).join("")})`;
 const publicBoard = nameCopperNets(
@@ -18,36 +18,6 @@ for (const [label, before] of [
   ["synthetic", synthetic],
   ["public StickHub", publicBoard],
 ] as const) {
-  test(`${label}: multi-finding proof is compact and keeps full evidence`, () => {
-    const ledger: any = {
-      plan: { id: "compact" },
-      impact: {},
-      applied: { swaps: [], adds: [], net_changes: [], before: { A1_connectivity: true } },
-    };
-    ledger.scope = recordEditScope(before, before, ledger, []);
-    ledger.scope.nets = [...new Set(parseBoard(before).segments.map((s) => s.net))];
-    // Record actual source widths for all nets, then narrow the routed copy.
-    ledger.scope = recordEditScope(
-      before,
-      before,
-      {
-        ...ledger,
-        plan: { id: "compact", also_change: { nets: ledger.scope.nets, reason: "repair" } },
-      },
-      [],
-    );
-    const after = before.replace(/\(width ([\d.]+)\)/g, (_, w) => `(width ${Number(w) / 2})`);
-    const result = checkEditContract(before, after, ledger);
-    expect(result.advice!.length).toBeGreaterThan(3);
-    const full = JSON.stringify(result);
-    const message = editContractMessage(result, "edits/compact/.lastmile", {candidate:"edits/compact",planId:"compact",scopeNets:ledger.scope.nets});
-    expect(message.length).toBeLessThan(4000);
-    expect(message.match(/Next steps/g)?.length ?? 0).toBeLessThanOrEqual(1);
-    expect(message).toContain("Advice:");
-    expect(message).not.toContain('"allow_narrower"');
-    expect(message).toContain("→");
-    expect(JSON.stringify(result)).toBe(full);
-  });
 }
 
 test("one allowance call groups pairs and widths; calls have real context and opens are capped", () => {

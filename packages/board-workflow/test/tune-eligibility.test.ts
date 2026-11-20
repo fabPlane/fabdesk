@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import type { Requirements } from "../src/requirements";
+import type { OperationInputs } from "../src/operation-input-types";
 import { pairTuningSelection } from "../src/lastmile/tune-eligibility";
 const req = {
   acceptance: {
@@ -14,7 +14,7 @@ const req = {
       },
     },
   },
-} as unknown as Requirements;
+} as unknown as OperationInputs;
 test("one selection serves default tightening and raw straight skew thresholds", () => {
   const selection = pairTuningSelection(
     req,

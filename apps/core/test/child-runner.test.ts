@@ -6,7 +6,6 @@ import { afterAll, describe, expect, test } from "bun:test";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { onboard } from "@fabdesk/board-workflow";
 import { ChildTaskError } from "@fabdesk/tools";
 import { createRunChild, selfCommand } from "../src/child-runner";
 import { BOARD, PRO } from "../../../packages/board-workflow/test/edit-fixture";
@@ -22,7 +21,6 @@ async function project() {
   dirs.push(d);
   await writeFile(join(d, "board.kicad_pcb"), BOARD);
   await writeFile(join(d, "board.kicad_pro"), PRO);
-  await onboard(d, { name: "t" });
   return d;
 }
 

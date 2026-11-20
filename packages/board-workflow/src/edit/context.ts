@@ -3,7 +3,7 @@ import { editLedgerFile } from "./ledger";
 import { readFile } from "node:fs/promises";
 import { dirname, join, relative, resolve } from "node:path";
 import { parsePlan } from "./plan";
-import type { EditLedger } from "./contract";
+import type { EditLedger } from "./measurements";
 export async function findEditContext(
   board: string,
   project: string,

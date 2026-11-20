@@ -6,9 +6,9 @@ import { tmpdir } from "node:os";
 import { Bench, copyBoardFolder } from "../src/lastmile/bench";
 import { createScorer } from "../src/lastmile/scoring";
 import { gate } from "../src/lastmile/gate";
-import { checkEditContract } from "../src/edit/contract";
-import type { EditLedger } from "../src/edit/contract";
-import type { Requirements } from "../src/requirements";
+
+import type { EditLedger } from "../src/edit/measurements";
+import type { OperationInputs } from "../src/operation-input-types";
 const board = (w: number) =>
   `(kicad_pcb (version 20260101) (layers (0 "F.Cu" signal) (31 "B.Cu" signal)) (segment (start 0 0) (end 10 0) (width ${w}) (layer "F.Cu") (net "SUPPLY")))`;
 const ledger: EditLedger = {
@@ -30,7 +30,7 @@ const req = {
   mechanical: { anchors: [] },
   circuit: { components: [] },
   heights: {},
-} as unknown as Requirements;
+} as unknown as OperationInputs;
 test("edit width finding participates in try, status, and step acceptance", async () => {
   const d = await mkdtemp(join(tmpdir(), "lastmile-keep-"));
   try {
@@ -127,53 +127,6 @@ test("edit allowances invalidate cached scores on reopen", async () => {
   }
 });
 
-test("native keep findings use the same baseline and evidence as proof", async () => {
-  const d = await mkdtemp(join(tmpdir(), "keep-native-"));
-  try {
-    await mkdir(join(d, "before"));
-    const original = board(0.5),
-      after = board(0.5)
-        .replace("(end 10 0)", "(end 12 0)")
-        .replace('(net "SUPPLY"))', '(net "SUPPLY") (uuid "dangling"))');
-    await writeFile(join(d, "board.kicad_pcb"), after);
-    await writeFile(join(d, "before/board.kicad_pcb"), original);
-    await writeFile(
-      join(d, "before-native-drc.json"),
-      JSON.stringify({ violations: [], unconnected_items: [] }),
-    );
-    await writeFile(join(d, "edit.json"), JSON.stringify(ledger));
-    const run = {
-      violations: [
-        {
-          rule: "track_dangling",
-          type: "track_dangling",
-          description: "dangling",
-          severity: "warning",
-          items: [{ uuid: "dangling", description: "Track [SUPPLY]" }],
-        },
-      ],
-      unconnected: [],
-      parity: 0,
-    };
-    const { scoreKeep } = await import("../src/lastmile/keep");
-    const { boardDigest } = await import("../src/edit/native-cleanup");
-    expect((await scoreKeep(d, "board.kicad_pcb", after, run))?.violations).toEqual(
-      checkEditContract(original, after, ledger, {
-        before: { violations: [], unconnected_items: [] },
-        after: { violations: run.violations, unconnected_items: [] },
-        board_sha256: boardDigest(after),
-      }).violations,
-    );
-    expect(
-      (await scoreKeep(d, "board.kicad_pcb", after, run))?.advice?.some(
-        (v) => v.kind === "leftover",
-      ),
-    ).toBe(true);
-  } finally {
-    await rm(d, { recursive: true, force: true });
-  }
-});
-
 test("inferred preserved pairs are reported and targeted by tighten without an A8 requirement", async () => {
   const { identifyEditPairs, measureEditPair } = await import("../src/edit/pairs");
   const { runTighten } = await import("../src/lastmile/tighten");
@@ -223,76 +176,6 @@ test("inferred preserved pairs are reported and targeted by tighten without an A
     await rm(d, { recursive: true, force: true });
   }
 });
-
-test.skipIf(!process.env.FABDESK_KICAD_QA_BOARD)(
-  "public KiCad QA copper: same keep finding, width selection, repair gain",
-  async () => {
-    const { nameCopperNets } = await import("../src/layout/text");
-    const { topLevelSpans } = await import("../src/sexpr");
-    const { parseBoard } = await import("../src/board");
-    const { recordRepairWidths } = await import("../src/edit/repair-width");
-    const { ripStep } = await import("../src/lastmile/rip");
-    const original = nameCopperNets(
-      (await readFile(process.env.FABDESK_KICAD_QA_BOARD!, "utf8")).replace(
-        /^  \(net /gm,
-        "\t(net ",
-      ),
-    ).text;
-    const net = parseBoard(original).segments.find((s) => s.net)?.net;
-    expect(net).toBeTruthy();
-    let narrow = original;
-    for (const span of topLevelSpans(original, "segment").reverse()) {
-      const raw = original.slice(span.start, span.end);
-      if (raw.includes(`(net ${JSON.stringify(net)})`))
-        narrow =
-          narrow.slice(0, span.start) +
-          raw.replace(/\(width [^)]+\)/, "(width 0.1)") +
-          narrow.slice(span.end);
-    }
-    expect(narrow).not.toBe(original);
-    const receipt: EditLedger = {
-      ...ledger,
-      scope: {
-        version: 1,
-        nets: [net!],
-        repair_widths: recordRepairWidths(original, "(kicad_pcb)", [net!]),
-      },
-    };
-    const d = await mkdtemp(join(tmpdir(), "keep-public-qa-"));
-    try {
-      const src = join(d, "src");
-      await mkdir(join(src, "before"), { recursive: true });
-      await writeFile(join(src, "before/board.kicad_pcb"), original);
-      await writeFile(join(src, "board.kicad_pcb"), narrow);
-      await writeFile(join(src, "edit.json"), JSON.stringify(receipt));
-      const scorer = createScorer(req, async () => ({
-        violations: [],
-        unconnected: [],
-        parity: 0,
-      }));
-      const bad = await scorer.score(src, "board.kicad_pcb", { parity: false });
-      expect(bad.figures.a7).toBe(0);
-      expect(bad.figures.keep?.violations).toEqual(
-        checkEditContract(original, narrow, receipt).violations,
-      );
-      expect(bad.figures.keep?.violations.some((v) => v.kind === "width")).toBe(true);
-      const ripped = await ripStep({
-        cur: src,
-        out: join(d, "ripped"),
-        pcb: "board.kicad_pcb",
-        args: ["--a7"],
-        req,
-      });
-      expect(ripped.nets).toContain(net!);
-      await writeFile(join(src, "board.kicad_pcb"), original);
-      const fixed = await scorer.score(src, "board.kicad_pcb", { parity: false });
-      expect(fixed.figures.keep?.violations).toEqual([]);
-      expect(gate(fixed.figures, bad.figures)).toEqual([]);
-    } finally {
-      await rm(d, { recursive: true, force: true });
-    }
-  },
-);
 
 test("a narrow reconnection remains actionable; allowances on its canonical candidate refresh the workspace", async () => {
   const { updateCandidateAllowances } = await import("../src/edit/allowances");

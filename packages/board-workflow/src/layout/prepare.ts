@@ -9,7 +9,7 @@ import { copyFile, cp, mkdir, readdir, readFile, rm, writeFile } from "node:fs/p
 import { basename, join } from "node:path";
 import { parseBoard } from "../board";
 import { boardHome, locateProject, writeJsonFile } from "../files";
-import { readOnboardRecord, requirementsDir } from "../onboard";
+import { readOnboardRecord } from "../onboard";
 import { pathExists } from "./fsx";
 import { pairSeat, seatGroups } from "./pairseat";
 import {
@@ -155,7 +155,7 @@ export async function prepareLayout(
     name: opts.name ?? (basename(projectDir) || "board"),
     stem: files.stem,
     base,
-    requirements: requirementsDir(projectDir),
+    requirements: "",
     fixed: fixedRegex(fixed),
     groups: join(out, "groups.json"),
     templates,

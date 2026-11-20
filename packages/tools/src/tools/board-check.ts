@@ -12,12 +12,9 @@ import { join, relative } from "node:path";
 import { z } from "zod/v4";
 import { runKicadCli } from "@fabdesk/kicad";
 import {
-  requirementsForSetup,
-  setupBoard,
   legacyNetRefs,
   locateProject,
   upgradeCopy,
-  type OnboardResult,
 } from "@fabdesk/board-workflow";
 import { replaceBoardFile } from "../board-adopt";
 import { durable } from "../durable";
@@ -44,16 +41,10 @@ const liveMeasurementDrc =
   };
 
 export interface EditSetup {
-  /** Set when this call derived the requirements. */
-  onboarded: OnboardResult | null;
   run: { entry: Measurement; changedDuringRun: boolean; baselineUnavailable?: string };
 }
 
-/**
- * What board_edit must do before a plan. Without requirements there is nothing to edit against. Without a kept result of the
- * unedited board, the edit would lose that measurement,
- * so a change that writes measures it first; impact writes no board and stays free of KiCad once requirements exist.
- */
+/** Measure a saved board before a writing edit; impact stays read-only. */
 export async function editSetupNeeded(
   projectDir: string,
   mode: "impact" | "apply" | "proof" | "full",
@@ -62,11 +53,6 @@ export async function editSetupNeeded(
 ): Promise<boolean> {
   // A proof only reads, unless it adopts: then it is the step that changes the board.
   if (mode === "proof" && !adopt) return false;
-  try {
-    if (!(await requirementsForSetup(projectDir))) return mode !== "proof";
-  } catch (e) {
-    throw new ToolError(e instanceof Error ? e.message : String(e), "precondition");
-  }
   if (mode === "impact") return false;
   const files = await locateProject(projectDir, pcb);
   return !(await readMeasurements(projectDir)).some(
@@ -74,32 +60,27 @@ export async function editSetupNeeded(
   );
 }
 
-/** The same onboarding and measurement as board_check, without onboarding review prompts in edit replies. */
+/** Measure the saved board before an edit. */
 export async function prepareBoardForEdit(
   ctx: ToolContext,
   cli: KicadCli,
   projectDir: string,
   pcb: string | undefined,
 ): Promise<EditSetup> {
-  let onboarded: OnboardResult | null = null;
   try {
     await rejectLegacyBoard(projectDir, pcb);
-    onboarded = await setupBoard(projectDir, {
-      ...(pcb ? { pcb } : {}),
-      name: ctx.requireProject().name,
-    });
     ctx.progress(0.02, "measuring the unedited board");
     const entry = await runMeasurement(projectDir, {
       ...(pcb ? { pcb } : {}),
       drc: liveMeasurementDrc(ctx, cli),
     });
-    return { onboarded, run: { entry, changedDuringRun: entry.changedDuringRun } };
+    return { run: { entry, changedDuringRun: entry.changedDuringRun } };
   } catch (e) {
     const message = e instanceof Error ? e.message : String(e);
     const code =
       e instanceof ToolError ? e.code : ctx.signal?.aborted ? "cancelled" : "precondition";
     throw new ToolError(
-      [...(onboarded ? ["Prepared board edit records."] : []), message].join("\n"),
+      message,
       code,
     );
   }
@@ -190,7 +171,7 @@ export const board_check = defineTool({
     idempotentHint: true,
   },
   longRunning: true,
-  // onboarding plus a DRC with refilled zones and parity can outlast a client's tool timeout: a board job past the wait
+  // native measurement with DRC with refilled zones and parity can outlast a client's tool timeout: a board job past the wait
   handler: durable("board_check", async ({ pcb, candidate, parity, upgrade }, ctx) => {
     const project = ctx.requireProject(),
       cli = await requireKicad(ctx);

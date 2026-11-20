@@ -15,7 +15,7 @@ import { shortSection } from "../src/review/impedance";
 import { loadNetlist } from "../src/review/netlist";
 import { auditPower, checkInnerPower, riseEcss2152Vac, stackCensus, terminal } from "../src/review/power-stack";
 import type { ReviewCtx } from "../src/review/context";
-import type { Acceptance } from "../src/requirements";
+import type { OperationRules } from "../src/operation-input-types";
 
 describe("stack regression (toolkit test_stack_resolution.py)", () => {
   test("exported power types, not the name heuristic", () => {
@@ -110,9 +110,9 @@ const VIA = (x: number) => `(via (at ${x} 0) (size 0.5) (drill 0.2) (layers "F.C
 const NETLIST = `<export><components><comp ref="J1"><value>CONN</value></comp><comp ref="U1"><value>MCU</value></comp></components>
 <nets><net code="1" name="+3V3"><node ref="J1" pin="1" pinfunction="1" pintype="passive"/><node ref="U1" pin="1" pinfunction="VDD" pintype="power_in"/></net></nets></export>`;
 const ACC = (extra: Record<string, unknown>) =>
-  ({ stack_policy: { copper_layers: ["F.Cu", "In1.Cu", "B.Cu"] }, net_classes: { classes: {}, net_current_A: { "+3V3": 0.3 } }, ...extra }) as unknown as Acceptance;
+  ({ stack_policy: { copper_layers: ["F.Cu", "In1.Cu", "B.Cu"] }, net_classes: { classes: {}, net_current_A: { "+3V3": 0.3 } }, ...extra }) as unknown as OperationRules;
 
-async function runCheck(vias: string, acc: Acceptance, cfg: Record<string, unknown> = {}) {
+async function runCheck(vias: string, acc: OperationRules, cfg: Record<string, unknown> = {}) {
   const out = await mkdtemp(join(tmpdir(), "inner-power-"));
   const text = PCB(vias);
   const root = parseSexpr(text);

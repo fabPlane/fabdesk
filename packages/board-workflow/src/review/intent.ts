@@ -10,7 +10,6 @@
  */
 import { join } from "node:path";
 import { exists, readJsonOrNull, writeJsonFile } from "../files";
-import { readRequirements, requirementsDir } from "../onboard";
 import { coveringDecision } from "./proposals";
 import { intentPath, loadCurrent } from "./store";
 import type { ReviewProject } from "./context";

@@ -5,12 +5,12 @@ import { join } from "node:path";
 import { boardPlan, type KrtPlan } from "../src/layout/plan";
 import { identifyEditPairs, pairCopperLayers } from "../src/edit/pairs";
 import { readRoutingKeep, adaptRoutingKeep } from "../src/edit/routing-keep";
-import type { Requirements, Acceptance } from "../src/requirements";
+import type { OperationInputs, OperationRules } from "../src/operation-input-types";
 const acc = (classes: object = {}) =>
   ({
     stack_policy: { copper_layers: ["F.Cu", "In1.Cu", "B.Cu"], no_track_layers: [] },
     net_classes: { classes },
-  }) as unknown as Acceptance;
+  }) as unknown as OperationRules;
 const observed: KrtPlan = {
   stages: [
     {
@@ -84,7 +84,7 @@ test("legacy edit layers come from immutable before, never the routed candidate"
   try {
     const req = {
       acceptance: acc({ D: { pairs: [["X_P", "X_N"]], diff_pair_width: 0.2, diff_pair_gap: 0.2 } }),
-    } as Requirements;
+    } as OperationInputs;
     const pairs = identifyEditPairs(board("In1.Cu"), req);
     expect(pairs[0]).toHaveProperty("layers", ["In1.Cu"]);
     for (const p of pairs) delete (p as { layers?: string[] }).layers;
@@ -106,7 +106,7 @@ test("legacy edit layers come from immutable before, never the routed candidate"
 test("legacy edit without before copper falls back to the board signal layers", async () => {
   const dir = await mkdtemp(join(tmpdir(), "pair-layer-fallback-"));
   try {
-    const req = { acceptance: acc() } as Requirements;
+    const req = { acceptance: acc() } as OperationInputs;
     await writeFile(
       join(dir, "edit.json"),
       JSON.stringify({

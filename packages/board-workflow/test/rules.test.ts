@@ -3,13 +3,13 @@ import { describe, expect, test } from "bun:test";
 import { mkdir, mkdtemp, readFile, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { release, applyProjectRules, type Acceptance } from "../src/index";
-import { withProjectRules } from "../src/edit/index";
+import { release, applyProjectRules, type OperationRules } from "../src/index";
+
 
 const board = (body: string, outline: [number, number, number, number] = [0, 0, 20, 10]) =>
   `(kicad_pcb (version 20250114) (generator "test")\n  (layers (0 "F.Cu" signal) (4 "In1.Cu" signal) (2 "B.Cu" signal) (25 "Edge.Cuts" user))${body}\n  (gr_rect (start ${outline[0]} ${outline[1]}) (end ${outline[2]} ${outline[3]}) (layer "Edge.Cuts"))\n)\n`;
 
-const acceptance = (classes: Acceptance["net_classes"]["classes"], native = false): Acceptance =>
+const acceptance = (classes: OperationRules["net_classes"]["classes"], native = false): OperationRules =>
   ({
     schema: "TEST",
     heights: { F_max_mm: 1e9, B_max_mm: 1e9 },
@@ -22,7 +22,7 @@ const acceptance = (classes: Acceptance["net_classes"]["classes"], native = fals
     },
     stack_policy: { copper_layers: ["F.Cu", "In1.Cu", "B.Cu"], plane_layers: [], ground_net: "GND", via_spans: { through: ["F.Cu", "B.Cu"] } },
     net_classes: { tap_rule: "", tap_pads: {}, neck_allowance: "1 mm", class_clearance: 0.15, router_width_rules: { neck_floor_mm: 0.1 }, classes },
-  }) as unknown as Acceptance;
+  }) as unknown as OperationRules;
 
 describe("acceptance rules before judging (apply_netclasses)", () => {
   async function project(native: boolean) {
@@ -48,13 +48,6 @@ describe("acceptance rules before judging (apply_netclasses)", () => {
     expect(await applyProjectRules(dir, "b.kicad_pcb")).toEqual({ changed: false, text: "native project rules kept; no automatic rule changes" });
     expect(await readFile(join(dir, "b.kicad_pro"), "utf8")).toBe(before);
     expect((await applyProjectRules(dir, "none.kicad_pcb"))?.changed).toBe(false);
-  });
-  test("edit scoring applies the rules to the folder it scores before A1-A9", async () => {
-    const dir = await project(false);
-    let seen = "";
-    const runners = withProjectRules({ accept: async (d) => ((seen = await readFile(join(d, "b.kicad_pro"), "utf8")), null as never) });
-    await runners.accept(dir, "b.kicad_pcb");
-    expect(seen).not.toContain("PWR_600");
   });
   test("a release STOPs when applying the rules changed the project (the design the review saw)", async () => {
     const dir = await mkdtemp(join(tmpdir(), "fab-rules-"));

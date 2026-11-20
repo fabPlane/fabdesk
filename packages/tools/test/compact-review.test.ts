@@ -2,7 +2,8 @@
 import { expect, test, beforeEach, afterEach } from "bun:test";
 import { copyFile, mkdir, readFile, writeFile, rm, readdir } from "node:fs/promises";
 import { join } from "node:path";
-import { onboard } from "@fabdesk/board-workflow";
+
+import { onboard } from "../../board-workflow/test/native-fixture";
 import { createRegistry, type BoardAdoptResult, type CoreServices } from "../src";
 import { BOARD, PRO, SHEET } from "../../board-workflow/test/edit-fixture";
 import { editWireSize } from "../src/tools/edit-output";

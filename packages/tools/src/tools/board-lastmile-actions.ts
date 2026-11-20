@@ -11,7 +11,7 @@
  */
 import { copyFile, mkdir, readFile, writeFile } from "node:fs/promises";
 import { basename, dirname, isAbsolute, join, relative, resolve } from "node:path";
-import { edit, lastmile as L, layout, locateProject, parseBoard, profile, readOperationInputs, type Requirements } from "@fabdesk/board-workflow";
+import { edit, lastmile as L, layout, locateProject, parseBoard, profile, readOperationInputs, type OperationInputs } from "@fabdesk/board-workflow";
 import { adoptCandidate, designFileHashes, type CanonicalAdoptionDrc } from "../board-adopt";
 import { jailPath, PROJECT_FILES } from "../fs";
 import { runTraceMaker } from "../routers";
@@ -25,7 +25,7 @@ export const LASTMILE_ACTIONS = ["new", "try", "loop", "sweep", "why", "crossing
 
 export const LASTMILE_DEFAULT_WORKSPACE = ".fabdesk/board/lastmile/main";
 
-async function requirementsFor(ctx: ToolContext): Promise<Requirements> {
+async function requirementsFor(ctx: ToolContext): Promise<OperationInputs> {
   const project = ctx.requireProject();
   const req = await readOperationInputs(project.dir);
 
@@ -70,7 +70,7 @@ export function hostFill(ctx: ToolContext, host: layout.LayoutHost): L.FillFn {
   };
 }
 
-export async function openBench(ctx: ToolContext, ws: string, req: Requirements, inputOverrides?: import("@fabdesk/board-workflow").OperationOverrides) {
+export async function openBench(ctx: ToolContext, ws: string, req: OperationInputs, inputOverrides?: import("@fabdesk/board-workflow").OperationOverrides) {
   const cli = await requireKicad(ctx);
   const drc: L.DrcFn = async ({ board, parity, outFile, signal }) => {
     const r = await runLiveDrc(ctx, cli, { board, outFile, parity, refill: true, signal });
@@ -328,7 +328,7 @@ async function runPreparedLastmile(a: LastmileArgs, ctx: ToolContext, wsPath: st
       if (e instanceof ToolError) {
         if (e.data?.edit_contract) {
           const saved = await saveEditResult(project.dir,{message:e.message,code:e.code,...e.data});
-          const contract = e.data.edit_contract as edit.EditContractResult;
+          const contract = e.data.edit_contract as edit.EditMeasurements;
           throw new ToolError([e.message,saved.error].filter(Boolean).join("\n"),e.code,{pass:false,findings:contract.violations.map(v=>({kind:v.kind,subject:v.subject,measurement:v.summary ?? v.detail})),files:{result:saved.file,proof:e.data.proof}});
         }
         throw e;

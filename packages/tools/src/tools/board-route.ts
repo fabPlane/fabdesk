@@ -287,7 +287,7 @@ async function placementAction(args: RouteArgs, ctx: ToolContext, st: FlowState 
   const dir = layoutDir(project.dir);
   await mkdir(dir, { recursive: true });
   if (args.action === "blocks") {
-    const r = layout.blocksFor(text, { split: (args.split ?? "").split(",").map((x) => x.trim()).filter(Boolean), ground, heights: req.heights.entries ?? [] });
+    const r = layout.blocksFor(text, { split: (args.split ?? "").split(",").map((x) => x.trim()).filter(Boolean), ground, heights: [] });
     const target = args.blocks ? await jailPath(project.dir, args.blocks) : join(dir, "blocks.json");
     await writeFile(target, JSON.stringify(r.blocks, null, 1) + "\n");
     return { text: [`${Object.keys(r.blocks).length} blocks of ${relative(project.dir, board)} -> ${relative(project.dir, target)} (a floorplan group names them in \`blocks\`):`, ...r.lines].join("\n"), json: { action: "blocks", file: relative(project.dir, target), blocks: r.blocks } };

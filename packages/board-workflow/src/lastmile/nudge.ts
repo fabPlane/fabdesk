@@ -23,7 +23,7 @@ import { parseBoard, readBoard, type Footprint, type Pad } from "../board";
 import { localBox, overlap, worldBox, type Box, type Pt } from "../edit/geom";
 import { pruneDangling } from "../edit/prune";
 import { footprintSpans, setPose } from "../layout/text";
-import type { Acceptance, Requirements } from "../requirements";
+import type { OperationRules, OperationInputs } from "../operation-input-types";
 import { keepoutBlocks, kid, kids, num, parseSexpr, removeSpans, topLevelSpans, type SNode, type Span } from "../sexpr";
 import { copyBoardFolder } from "./bench";
 import { renderBoardSvg } from "./view";
@@ -85,13 +85,12 @@ export interface NudgeBoardContext {
 export type CourtyardDrc = (board: string, report: string) => Promise<Array<{ rule: string; items: Array<{ description: string }> }>>;
 
 /** Ground net as the toolkit's boardctx: stack_policy.ground_net, else IO_GND for the legacy C6 schema, else GND. */
-export function groundNet(acc: Acceptance): string {
+export function groundNet(acc: OperationRules): string {
   return acc.stack_policy?.ground_net ?? (acc.schema === "C6_ACCEPTANCE_V1" ? "IO_GND" : "GND");
 }
 
 /** Board context from the requirements; `fixed` overrides the mechanical anchors (a spec's fixed pattern, for instance). */
-export function nudgeContext(req: Requirements, fixed?: (ref: string) => boolean): NudgeBoardContext {
-  const anchors = new Set(req.mechanical.anchors.map((a) => a.reference));
+export function nudgeContext(req: OperationInputs, fixed?: (ref: string) => boolean): NudgeBoardContext {
   const pairs: Array<[string, string]> = [];
   for (const c of Object.values(req.acceptance.net_classes.classes)) for (const p of c.pairs ?? []) pairs.push([p[0], p[1]]);
   return { ground: groundNet(req.acceptance), fixed: fixed ?? (() => false), pairs };
@@ -375,7 +374,7 @@ export interface NudgeStepOptions {
   /** Board file name inside the folders. */
   pcb: string;
   moves: NudgeMoves;
-  req: Requirements;
+  req: OperationInputs;
   courtyardDrc: CourtyardDrc;
   /** Fixed-part test; default the requirements' mechanical anchors. */
   fixed?: (ref: string) => boolean;

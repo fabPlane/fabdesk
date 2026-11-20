@@ -1,5 +1,5 @@
 import type { openConnections } from "./native-cleanup";
-import type { EditContractResult } from "./contract";
+import type { EditMeasurements } from "./measurements";
 
 export interface EditReplyContext {
   candidate?: string;
@@ -31,7 +31,7 @@ export interface EditReplyContext {
 
 /** Presentation only: never remove evidence or alter the preservation decision. */
 export function editContractReply(
-  result: EditContractResult,
+  result: EditMeasurements,
   workspace: string,
   context: EditReplyContext = {},
 ) {
@@ -44,7 +44,7 @@ export function editContractReply(
   }));
   const findings = groupFindings(fullFindings);
   const lines: string[] = context.factsOnly ? [] : result.violations.length
-    ? [`${result.pass ? "Acceptance findings" : "FAIL edit contract"}: ${result.violations.length} finding(s).`]
+    ? [`Edit measurements: ${result.violations.length} finding(s).`]
     : [];
   const opens = context.opens ?? [];
   const routers = context.routers?.map(r => typeof r === "string" ? r : r.id);
@@ -226,7 +226,7 @@ export function editContractReply(
 }
 
 export function compactEditContract(
-  result: EditContractResult,
+  result: EditMeasurements,
   workspace: string,
   context: EditReplyContext = {},
 ): string {

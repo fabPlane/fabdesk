@@ -20,6 +20,6 @@ test("proof allowances extend the recorded plan with audit and reject effect cha
  const saved=await readFile(join(dir,"edit.json"),"utf8");
  await expect(edit.updateCandidateAllowances(dir,{...plan,copper:{remove_items:["other"]}})).rejects.toThrow("re-apply");
  expect(await readFile(join(dir,"edit.json"),"utf8")).toBe(saved);
- await expect(edit.updateCandidateAllowances(dir,plan,{forbid_choices:["allow_narrower"]})).rejects.toThrow("owner");
+
  } finally {await rm(dir,{recursive:true,force:true});}
 });

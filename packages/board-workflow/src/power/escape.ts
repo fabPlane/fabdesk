@@ -16,7 +16,7 @@
 import { randomUUID } from "node:crypto";
 import { pyRound } from "../accept";
 import { parseBoard } from "../board";
-import type { Acceptance } from "../requirements";
+import type { OperationRules } from "../operation-input-types";
 import { appendBeforeClose } from "../layout/text";
 import { kid, kids, num, parseSexpr, quote, type SNode } from "../sexpr";
 
@@ -106,7 +106,7 @@ function escapePads(root: SNode, fps: Map<string, { x: number; y: number; rot: n
 }
 
 /** The power nets and their class widths (`PWR_*` classes of the acceptance). */
-export function powerWidths(acc: Acceptance): Map<string, number> {
+export function powerWidths(acc: OperationRules): Map<string, number> {
   const width = new Map<string, number>();
   for (const [k, c] of Object.entries(acc.net_classes.classes)) {
     if (c.track_width === undefined) continue;
@@ -117,7 +117,7 @@ export function powerWidths(acc: Acceptance): Map<string, number> {
 }
 
 /** Add the escapes to a board's text; the tracks go before the board's closing parenthesis. */
-export function powerEscape(text: string, acc: Acceptance, o: EscapeOptions = {}): { text: string; stats: EscapeStats; segments: EscapeSegment[] } {
+export function powerEscape(text: string, acc: OperationRules, o: EscapeOptions = {}): { text: string; stats: EscapeStats; segments: EscapeSegment[] } {
   const maxStub = o.maxStub ?? 0.9;
   const clearance = o.clearance ?? acc.net_classes.class_clearance ?? 0;
   const width = powerWidths(acc);

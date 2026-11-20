@@ -2,7 +2,7 @@ import { afterAll, describe, expect, test } from "bun:test";
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { lastmile as L, parseBoard, type Requirements } from "../src/index";
+import { lastmile as L, parseBoard, type OperationInputs } from "../src/index";
 import * as P from "../src/lastmile/pairops";
 
 const tmp: string[] = [];
@@ -26,7 +26,7 @@ const req = {
       },
     },
   },
-} as unknown as Requirements;
+} as unknown as OperationInputs;
 const pairs = L.classesAndPairs(req);
 const pr = pairs[0]!;
 

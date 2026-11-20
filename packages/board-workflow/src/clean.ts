@@ -14,7 +14,7 @@
  * - one-shot adopt inputs (`upgrade/`, `layout/courtyards/`, `release/vias/` boards) and Gerber check pictures
  *   (`release/gerb-*`, `release/cam-*`) beyond the newest `keep`.
  *
- * Kept always: requirements, onboarding, A1-A9 history, review records, dispositions and intent, layout specs, bases and
+ * Kept always: legacy records and native measurement history, review records, dispositions and intent, layout specs, bases and
  * groups, BOM evidence, every accepted last-mile step, candidates that can still be adopted. Nothing outside
  * `.fabdesk/board/` is touched.
  */
@@ -133,6 +133,7 @@ export async function cleanPlan(projectDir: string, opts: { keep?: number } = {}
     const origin = await readJson<{ files?: Record<string, string> }>(join(dir, "origin.json"));
     const sheetMoved: string[] = [];
     for (const [n, h] of Object.entries(origin?.files ?? {})) {
+      if (n.replaceAll("\\", "/").startsWith(".fabdesk/board/requirements/")) continue;
       const cur = await sha(join(projectDir, n));
       if (cur !== h && cur !== (await sha(join(dir, n)))) sheetMoved.push(n);
     }

@@ -34,7 +34,11 @@ import {
   type LayoutHost,
   type ResourceKind,
 } from "../src/layout/index";
-import { onboard, parseBoard, readRequirements } from "../src/index";
+import { parseBoard } from "../src/index";
+
+
+
+import { onboard, readRequirements } from "./native-fixture";
 import { SEAT_BOARD } from "./fixtures";
 
 const fp = (ref: string, x: number, y: number, pads: Array<[string, string, number, number]>, rot = 0, crt = true) => `
@@ -437,11 +441,11 @@ describe("layout flow", () => {
   });
 
   test("a stage's records are plain files an agent can read", async () => {
-    const { krt, st } = await project();
+    const { dir, krt, st } = await project();
     await stageCheck(fakeHost(krt, { tm: true }), st);
     const names = await readdir(join(st.ws, "check"));
     expect(names).toContain("result.json");
-    expect((await readRequirements(st.spec.requirements.replace(/\/\.fabdesk.*/, "")))?.acceptance.schema).toBeTruthy();
+    expect((await readRequirements(dir))?.acceptance.schema).toBeTruthy();
   });
 });
 
@@ -489,18 +493,4 @@ test("native router arguments use every copper layer and project pair geometry",
  expect(layers(all)).toEqual(['F.Cu','In1.Cu','In2.Cu','B.Cu']);
  expect(pair[pair.indexOf('--track-width')+1]).toBe('.15'.replace(/^\./,'0.'));
  expect(pair[pair.indexOf('--diff-pair-gap')+1]).toBe('0.2');
-});
-
-test('cached generated locks migrate without changing native project files',async()=>{
- const {dir,prep}=await project();
- const {readOnboardRecord}=await import('../src/onboard');
- const old=await readOnboardRecord(dir);
- const spec={...prep.spec};delete spec.projectInputs;spec.fixed=fixedRegex(old!.fixed);
- await writeFile(prep.specPath,JSON.stringify(spec));
- const base=join(spec.base,'board.kicad_pcb');
- await writeFile(base,lockFootprints(await readFile(base,'utf8'),old!.fixed));
- const original=await readFile(join(dir,'board.kicad_pcb'),'utf8');
- await prepareLayout(dir);
- expect([...parseBoard(await readFile(base,'utf8')).footprints.values()].some(f=>f.locked)).toBe(false);
- expect(await readFile(join(dir,'board.kicad_pcb'),'utf8')).toBe(original);
 });

@@ -29,7 +29,7 @@ import { mkdir, readFile, readdir, stat, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { profile, pyRound, undersizeSegments } from "../accept";
 import { parseBoard, viaSpan, type Pad, type Segment, type Via } from "../board";
-import type { Acceptance, NetClassSpec, Requirements } from "../requirements";
+import type { OperationRules, NetClassSpec, OperationInputs } from "../operation-input-types";
 import { topLevelSpans, type Span } from "../sexpr";
 import { copyBoardFolder } from "./bench";
 import type { DrcRun } from "./scoring";
@@ -348,7 +348,7 @@ export function pruneDanglingExact(text: string, only?: ReadonlySet<string>): { 
 
 /** What a rip reads besides the board: the board's DRC run and acceptance result, and the spare board's DRC run. */
 export interface RipInputs {
-  keep?: import("../edit/contract").EditContractResult;
+  keep?: import("../edit/measurements").EditMeasurements;
   drc: DrcLike;
   /** The `checkAcceptance` result of the board (only `results.A8_pairs.detail` is read). */
   acceptance: { results: { A8_pairs?: { detail?: Record<string, unknown> } } };
@@ -358,12 +358,12 @@ export interface RipInputs {
 
 /** The board facts the toolkit took from boardctx: ground net (never cut by a window) and copper stack. */
 export interface RipContext {
-  acceptance: Acceptance;
+  acceptance: OperationRules;
   ground: string;
   stack: readonly string[];
 }
 
-export function ripContext(req: Requirements): RipContext {
+export function ripContext(req: OperationInputs): RipContext {
   const p = profile(req.acceptance);
   return { acceptance: req.acceptance, ground: p.ground, stack: p.copper };
 }
@@ -647,7 +647,7 @@ async function readScored(dir: string): Promise<{ drc: DrcRun; acceptance: RipIn
  * rip_items.py SRC OUT ARGS: `cur` is a scored board folder (`<pcb>`, `.lastmile/drc-run.json`, `.lastmile/acceptance.json`);
  * `out` becomes a copy of it with the ripped board and `rip.json`. Returns the record.
  */
-export async function ripStep(o: { cur: string; out: string; pcb: string; args: string[]; req: Requirements }): Promise<RipRecord> {
+export async function ripStep(o: { cur: string; out: string; pcb: string; args: string[]; req: OperationInputs }): Promise<RipRecord> {
   const adapted = adaptRoutingKeep(await readRoutingKeep(o.cur, o.pcb), "native", o.req);
   o = { ...o, req: adapted.req };
   const opts = parseRipArgs(o.args);

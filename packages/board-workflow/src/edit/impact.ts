@@ -1,10 +1,8 @@
-import {enforceEditPolicy} from "./allowances";
 /**
  * Impact: what an ECO touches, before anything is written. Removed parts, every net they touch, pins left alone,
  * parts that would serve nothing, copper to delete or prune, requirement and contract entries naming them, schematic
  * symbols and the moves' computed poses. STOP means the operation cannot run under its parameters.
  */
-import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { legacyNetRefs, parseBoard, type Board, type Pad } from "../board";
 import { pairsOf, type EditEnv } from "./env";
@@ -38,7 +36,6 @@ export interface ImpactReport {
   unconnected_pins: string[];
   cascade_candidates: string[];
   copper: { delete_on_nets: string[]; delete_mm: number; delete_vias: number; prune_on_nets: string[] };
-  requirements: Record<string, unknown>;
   contracts: Array<Record<string, unknown>>;
   schematic: string[];
   review: string[];
@@ -103,14 +100,14 @@ function identityOf(sheets: SheetSet, ref: string, value: string | null): string
 const refPat = (r: string) => new RegExp("\\b" + r.replace(/[.*+?^${}()|[\]\\]/g, "\\$&") + "\\b");
 
 export function impact(plan: EditPlan, env: EditEnv): ImpactReport {
-  enforceEditPolicy(plan,(env.req.acceptance as unknown as {edit_policy?:{forbid_choices?:string[]}}).edit_policy);
+
   const { board, byNet } = boardModel(env.pcbText, env.pcbName);
   const text = env.pcbText;
   const fps = board.footprints;
   const gone = new Set(plan.remove ?? []);
   const missing = [...gone].filter((r) => !fps.has(r)).sort();
   const acc = env.req.acceptance;
-  const anchors = new Set(env.req.mechanical.anchors.map((a) => a.reference));
+  const anchors = env.fixed;
   const isFixed = (r: string) => env.fixed.has(r);
   const sheets = new SheetSet(env.projectDir);
   const rep: ImpactReport = {
@@ -120,7 +117,7 @@ export function impact(plan: EditPlan, env: EditEnv): ImpactReport {
     })),
     locked_refs: [...fps.values()].filter(f => f.locked).map(f => f.ref),
     id: plan.id, board: join(env.projectDir, env.pcbName), missing_refs: missing, parts: {}, nets: {}, unconnected_pins: [], cascade_candidates: [],
-    copper: { delete_on_nets: [], delete_mm: 0, delete_vias: 0, prune_on_nets: [] }, requirements: {}, contracts: [], schematic: [], review: [], identity: [], verdict: "",
+    copper: { delete_on_nets: [], delete_mm: 0, delete_vias: 0, prune_on_nets: [] }, contracts: [], schematic: [], review: [], identity: [], verdict: "",
   };
   const goneHere = [...gone].filter((r) => fps.has(r)).sort();
   for (const r of goneHere) {
@@ -157,16 +154,6 @@ export function impact(plan: EditPlan, env: EditEnv): ImpactReport {
     const sig = new Set(Object.values(f.pins).filter((n) => n && !RAIL.test(n)));
     if (sig.size && [...sig].every((n) => deadOrSingle.has(n)) && !/^(U|IC)\d/.test(r)) rep.cascade_candidates.push(`${r} (${f.value}): all its signal nets lose their other end`);
   }
-  // requirements naming the parts or nets
-  const names = new Set([...gone, ...nets.filter((n) => !(rep.nets[n]!.status === "reduced" && RAIL.test(n)))]);
-  const rqDir = join(env.projectDir, ".fabdesk", "board", "requirements");
-  for (const f of readdirSync(rqDir).filter((n) => n.endsWith(".json")).sort()) {
-    const t = readFileSync(join(rqDir, f), "utf8");
-    const hits = [...names].filter((n) => t.includes(`"${n}"`)).sort();
-    if (hits.length) rep.requirements[f] = hits;
-  }
-  const pairsHit = pairsOf(env.req, env.pairs).filter((p) => p.some((n) => deadOrSingle.has(n)));
-  if (pairsHit.length) rep.requirements["acceptance.json pairs to drop"] = pairsHit;
   // interconnect contracts: entries naming a removed part's identity
   const ident = new Set<string>();
   for (const r of goneHere) for (const i of identityOf(sheets, r, fps.get(r)!.value)) ident.add(i);
@@ -305,7 +292,6 @@ export function impactLines(rep: ImpactReport): string[] {
   for (const [r, p] of Object.entries(rep.parts)) out.push(`part  ${r} '${p.value}' side ${p.side} anchor ${py(p.anchor)} fixed ${py(p.fixed)} pads ${p.pads}`);
   for (const [n, v] of Object.entries(rep.nets)) out.push(`net   ${v.status.padEnd(8)} ${n.padEnd(30)} pads ${v.pads_before}->${v.pads_after}  copper ${pyNum0(v.copper_mm)} mm, ${v.vias} vias`);
   out.push(`copper delete ${pyNum0(rep.copper.delete_mm)} mm + ${rep.copper.delete_vias} vias; prune on ${pyList(rep.copper.prune_on_nets)}`);
-  for (const [k, v] of Object.entries(rep.requirements)) out.push(`req   ${k}: ${pyAny(v)}`);
   for (const c of rep.contracts) out.push(`contract ${pyAny(c)}`);
   for (const s of rep.schematic) out.push(`sch   ${s}`);
   for (const c of rep.cascade_candidates) out.push(`cascade ${c}`);

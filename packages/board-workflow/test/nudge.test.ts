@@ -2,7 +2,7 @@ import { afterAll, describe, expect, test } from "bun:test";
 import { mkdtemp, mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { parseBoard, type Requirements } from "../src/index";
+import { parseBoard, type OperationInputs } from "../src/index";
 import { cutCopper, fitStep, groundNet, NudgeError, nudgeContext, nudgeStep, planNudge, seatParts, type NudgeBoardContext } from "../src/lastmile/nudge";
 import { fpT, seg } from "./edit-fixture";
 
@@ -52,7 +52,7 @@ const req = (o: { anchors?: string[]; pairs?: Array<[string, string]>; ground?: 
       net_classes: { classes: { USB: { pairs: o.pairs ?? [["DP", "DN"]] }, PWR_X: { nets: ["VIN"] } } },
     },
     mechanical: { anchors: (o.anchors ?? ["J1"]).map((reference) => ({ reference, at: ["0", "0"], rotation: ["0"], layer: "F.Cu" })) },
-  }) as unknown as Requirements;
+  }) as unknown as OperationInputs;
 
 const ctx = (r = req({ ground: "GND" })): NudgeBoardContext => nudgeContext(r);
 

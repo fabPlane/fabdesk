@@ -103,7 +103,7 @@ describe("Finish it with the board workflow on", () => {
   test("clean DRC/route reports are not finished until native measurement and the review gate say so; the agent is told the board stages", async () => {
     lastPrompt = null;
     const pcb = "(kicad_pcb (footprint \"R\") (segment (start 0 0) (end 1 0)) board-open)\n";
-    const project = await cleanProject("Needs Acceptance", pcb);
+    const project = await cleanProject("Needs OperationRules", pcb);
     const session = await finish(project.id);
     const ids = session.milestones.map((m) => m.id);
     expect(ids).toEqual(["schematic", "build", "route", "verify", "review"]);

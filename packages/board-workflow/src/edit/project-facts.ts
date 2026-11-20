@@ -4,7 +4,7 @@ import { join, dirname } from 'node:path';
 import { parseBoard } from '../board';
 import { locateProject } from '../files';
 import { readProjectSettings, netsByClass } from '../project';
-import { findPairs } from '../onboard';
+import { findPairs } from '../net-names';
 import { kid, kids, parseSexpr, type SNode } from '../sexpr';
 
 async function optionalText(path: string): Promise<string | null> {

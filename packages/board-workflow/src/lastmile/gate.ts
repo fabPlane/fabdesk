@@ -1,7 +1,7 @@
 /** Search ranking and descriptive labels only; no label prevents continuation. */
-import type { EditContractResult } from "../edit/contract";
+import type { EditMeasurements } from "../edit/measurements";
 import { pyRound, type AcceptanceResult } from "../accept";
-import type { Requirements } from "../requirements";
+import type { OperationInputs } from "../operation-input-types";
 import { pyDict } from "./geometry";
 
 export interface OpenItem {
@@ -14,7 +14,7 @@ export interface OpenItem {
 export type PairFigure = [number, number, number, boolean];
 
 export interface Figures {
-  keep?: EditContractResult;
+  keep?: EditMeasurements;
   keepContext?: { candidate: string; planId: string; scopeNets?: string[] };
   open: number;
   drc: Record<string, number>;
@@ -37,7 +37,7 @@ export interface BoardNets {
 }
 
 /** DRC classes a board's requirements declare inherited (`acceptance.lastmile.inherited_drc`); refuses a malformed entry by name. */
-export function inheritedDrc(req: Requirements): Set<string> {
+export function inheritedDrc(req: OperationInputs): Set<string> {
   const v = req.acceptance.lastmile?.inherited_drc;
   if (v === undefined) return new Set();
   if (!Array.isArray(v) || v.some((x) => typeof x !== "string" || !x))
@@ -48,7 +48,7 @@ export function inheritedDrc(req: Requirements): Set<string> {
 }
 
 /** Pair list and power nets from the board's own requirements (every class that lists pairs; classes named PWR*), and its inherited DRC classes. */
-export function boardNets(req: Requirements): BoardNets {
+export function boardNets(req: OperationInputs): BoardNets {
   const classes = req.acceptance.net_classes.classes;
   return {
     pairs: Object.values(classes).flatMap((c) =>

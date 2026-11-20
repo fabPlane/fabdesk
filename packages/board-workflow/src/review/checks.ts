@@ -9,7 +9,7 @@ import { isFittedPurchasedPart } from "@fabdesk/protocol";
 import { createHash } from "node:crypto";
 import { copyFile, mkdir, readFile, readdir, writeFile } from "node:fs/promises";
 import { basename, isAbsolute, join } from "node:path";
-import { checkAcceptance, courtyardException, profile, PWR_PROXY, pyRound, type DrcInput } from "../accept";
+import { profile, pyRound, type DrcInput } from "../accept";
 import { kids, type SNode } from "../sexpr";
 import { BUILTIN_CARDS, INTERFACE_PROFILES } from "./data";
 import { Fetch, EDA_URL, edaPinNames, fetchCacheDir } from "./fetch";
@@ -220,11 +220,6 @@ export async function checkDrc(ctx: ReviewCtx): Promise<CheckResult> {
   const nerr = (d.violations ?? []).filter((v) => v.severity === "error").length;
   r.detail = `${nerr} errors (${r.findings.filter((x) => x.key.startsWith("judged")).length} groups judged elsewhere), ${un.length} unconnected, ${par.length} parity`;
   return r;
-}
-
-/** Legacy exported entry point; native checks carry the evidence. */
-export async function checkAcceptanceLayer(ctx: ReviewCtx): Promise<CheckResult> {
- const r=newResult("acceptance","L1"); r.status="skipped"; r.detail="Legacy acceptance checks retired; see KiCad DRC."; return r;
 }
 
 // ---------------------------------------------------------------- L2 semantics
@@ -1216,7 +1211,7 @@ Then the agent imports it: \`board_review {"action": "import_expert", "file": "e
 - project: \`${o.project}\`
 - parts: ${o.nparts}; nets: ${o.nnets}
 - files here: \`renders/*.png\`, \`findings.json\` (tool findings so far), \`parts.json\` (ref, value, LCSC, datasheet,
-  pins/nets), \`netlist.xml\`, \`acceptance.json\` / \`drc.json\` / \`erc.json\` if present, \`requirements/\` (copied).
+  pins/nets), \`netlist.xml\`, \`acceptance.json\` / \`drc.json\` / \`erc.json\` if present, native project files.
 ${o.manual}
 `;
 
@@ -1240,11 +1235,6 @@ export async function checkPack(ctx: ReviewCtx): Promise<CheckResult> {
   await writeFile(join(pack, "parts.json"), JSON.stringify(parts, null, 0));
   await writeFile(join(pack, "findings.json"), JSON.stringify(ctx.findingsSoFar().map((x) => ({ ...x, id: findingId(x) })), null, 1));
   for (const name of ["netlist.xml", "drc.json", "erc.json", "acceptance.json"]) if (await exists(join(ctx.out, name))) await copyFile(join(ctx.out, name), join(pack, name));
-  const reqDir = join(ctx.project.dir, ".fabdesk", "board", "requirements");
-  if (await exists(reqDir)) {
-    await mkdir(join(pack, "requirements"), { recursive: true });
-    for (const n of await readdir(reqDir)) await copyFile(join(reqDir, n), join(pack, "requirements", n)).catch(() => {});
-  }
   const manual = ((ctx.acceptance as { manual_review?: string[] } | null)?.manual_review) ?? [];
   const nets = new Set([...(ctx.comps ?? new Map<string, Comp>()).values()].flatMap((c) => [...c.pins.values()].map((v) => v.net)));
   await writeFile(join(pack, "EXPERT-BRIEF.md"), EXPERT_BRIEF({ name: ctx.project.name, hash: ctx.hash, project: ctx.project.dir, nparts: parts.length, nnets: nets.size, manual: manual.length ? "\n## Manual review items the owner tracks\n" + manual.map((m) => `- ${m}`).join("\n") : "" }));

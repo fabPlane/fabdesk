@@ -2,7 +2,11 @@
 import { mkdtemp, mkdir, readFile, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { layout, onboard, readRequirements } from "../src/index";
+import { layout } from "../src/index";
+
+
+
+import { onboard, readRequirements } from "./native-fixture";
 import { identifyEditPairs } from "../src/edit/pairs";
 if (!process.env.KICAD_QA_DIR || !process.env.FABDESK_KRT_DIR)
   throw new Error("Set KICAD_QA_DIR and FABDESK_KRT_DIR for this manual public-board probe");

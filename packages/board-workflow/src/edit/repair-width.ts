@@ -6,7 +6,7 @@ import { kid, kids, parseSexpr, type SNode } from "../sexpr";
 import { copperItems, netResolver } from "./copper-items";
 import { arcPoints } from "../silk/shapes";
 import { carriedCopperBefore } from "./carried-copper";
-import type { EditLedger } from "./contract";
+import type { EditLedger } from "./measurements";
 export type RepairWidths = Record<
   string,
   { width: number; minimum: number; removed_narrow?: Array<{ width: number; length: number }> }

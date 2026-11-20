@@ -2,13 +2,8 @@
 import { expect, test } from "bun:test";
 import { mkdir, readFile, readdir, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import {
-  onboard,
-  readAcceptanceState as wfState,
-  runAcceptance,
-  readIndex,
-  readRequirements,
-} from "@fabdesk/board-workflow";
+import { readAcceptanceState as wfState, readIndex } from "@fabdesk/board-workflow";
+import { onboard, runAcceptance, readRequirements } from "../../board-workflow/test/native-fixture";
 import { BOARD, PRO, SHEET } from "../../board-workflow/test/edit-fixture";
 import {
   acceptanceSatisfied,
@@ -95,16 +90,6 @@ test("board_check ignores all legacy owner-setup fields and leaves requirement b
     false,
   );
   expect((await toolsState(project.dir)).state).toBe("current");
-});
-test("legacy acceptance evidence remains readable but cannot satisfy native verification", async () => {
-  const { project } = await setup();
-  await onboard(project.dir);
-  await runAcceptance(project.dir, {
-    drc: async () => ({ violations: [], unconnected: 0, parity: 0 }),
-  });
-  expect((await wfState(project.dir)).state).toBe("current");
-  expect((await toolsState(project.dir)).state).toBe("none");
-  expect(acceptanceSatisfied(await toolsState(project.dir), "no-regression")).toBe(false);
 });
 
 test("moving an unlocked J5 reports old and new KiCad errors without anchor regressions", async () => {

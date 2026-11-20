@@ -18,7 +18,7 @@ import { join } from "node:path";
 import { parseArgs } from "node:util";
 import { runDrc } from "../../kicad/src/index";
 import { lastmile as L } from "../src/index";
-import type { Requirements } from "../src/requirements";
+import type { OperationInputs } from "../src/operation-input-types";
 
 const { values: a } = parseArgs({
   options: {
@@ -63,7 +63,7 @@ const untimed = (x: unknown): unknown =>
 // ---- requirements as the oracle reads them (the spec's folder)
 const rd = spec.requirements as string;
 const [acceptance, circuit, mechanical, heights] = await Promise.all(["acceptance", "circuit", "mechanical", "heights"].map(async (k) => JSON.parse(await readFile(join(rd, `${k}.json`), "utf8"))));
-const req = { acceptance, circuit, mechanical, heights } as Requirements;
+const req = { acceptance, circuit, mechanical, heights } as OperationInputs;
 // the toolkit leaves hole_clearance out of every board's figures (the carrier's USB-C shell pads); a board declares that
 req.acceptance.lastmile = { ...req.acceptance.lastmile, inherited_drc: ["hole_clearance"] };
 const drc: L.DrcFn = async ({ board, parity, outFile }) => {

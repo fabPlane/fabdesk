@@ -15,7 +15,11 @@ import { cp, mkdir, readFile, readdir, rename, rm, writeFile } from "node:fs/pro
 import { join } from "node:path";
 import { parseArgs } from "node:util";
 import { runDrc } from "../../kicad/src/index";
-import { lastmile as L, layout, onboard, readRequirements } from "../src/index";
+import { lastmile as L, layout } from "../src/index";
+
+
+
+import { onboard, readRequirements } from "./native-fixture";
 
 const { values: a } = parseArgs({
   options: {

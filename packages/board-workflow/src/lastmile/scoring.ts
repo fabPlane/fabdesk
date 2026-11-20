@@ -12,7 +12,7 @@ import { createHash } from "node:crypto";
 import { cp, mkdtemp, rm, mkdir, readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { type DrcInput } from "../accept";
-import type { Requirements } from "../requirements";
+import type { OperationInputs } from "../operation-input-types";
 import { applyProjectRules } from "../rules";
 import type { Scored, Scorer } from "./bench";
 import { type OpenItem } from "./gate";
@@ -55,7 +55,7 @@ export function opensOf(unconnected: DrcRun["unconnected"]): OpenItem[] {
   return out;
 }
 
-export function createScorer(req: Requirements, drc: DrcFn): Scorer {
+export function createScorer(req: OperationInputs, drc: DrcFn): Scorer {
   // Refresh saved scores once so existing edit workspaces gain compact-reply metadata.
   const model = JSON.stringify(["native-operation-v1"]);
   return {

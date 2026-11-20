@@ -3,7 +3,7 @@ import { kids, parseSexpr, topLevelSpans } from "../sexpr";
 import { netResolver } from "./copper-items";
 import { transformItem, rotPt } from "./geom";
 import { moveEntries } from "./move-effects";
-import type { EditLedger } from "./contract";
+import type { EditLedger } from "./measurements";
 export function carriedCopperBefore(text: string, ledger?: EditLedger): string {
   for (const moves of [ledger?.applied.landing, ledger?.applied.moves]) {
     if (!moves?.internal_nets_moved?.length) continue;

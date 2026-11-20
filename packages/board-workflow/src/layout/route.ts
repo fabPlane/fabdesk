@@ -1,5 +1,5 @@
 import { quote } from "../sexpr";
-import { scopeNets } from "../edit/contract";
+import { scopeNets } from "../edit/measurements";
 import { readRoutingKeep, adaptRoutingKeep } from "../edit/routing-keep";
 import { readKeep, keepNets } from "../lastmile/keep";
 import { parseBoard } from "../board";
@@ -11,7 +11,7 @@ import { parseBoard } from "../board";
 import { randomUUID } from "node:crypto";
 import { copyFile, mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { dirname, join, resolve } from "node:path";
-import type { Acceptance, Requirements } from "../requirements";
+import type { OperationRules, OperationInputs } from "../operation-input-types";
 import { checkPlanesPlan, powerEscape, powerPlanes } from "../power/index";
 import { readJsonOrNull } from "../files";
 import { FlowError, requireEngine, type LayoutHost } from "./ctx";
@@ -65,7 +65,7 @@ export interface RouteKrtOptions {
   /** A plan file, `builtin:<role>`, or the plan itself (a last-mile step carries its edited copy). */
   plan: string | KrtPlan;
   stem: string;
-  req: Requirements;
+  req: OperationInputs;
   score: boolean;
   /** Wall-clock budget for the whole run (the toolkit killed the process at its budget). */
   budgetMs?: number;
@@ -391,7 +391,7 @@ interface TmPlan {
   cli?: { work?: number; no_neck?: string | string[] | null; extra?: string[] };
 }
 
-function tmNets(spec: string | string[], acc: Acceptance): string[] {
+function tmNets(spec: string | string[], acc: OperationRules): string[] {
   const classes = acc.net_classes.classes;
   if (spec === "@pairs")
     return Object.values(pairClasses(acc)).flatMap((c) => (c.pairs ?? []).flat());
@@ -412,7 +412,7 @@ export interface RoutePipelineOptions {
   out: string;
   plan: string;
   stem: string;
-  req: Requirements;
+  req: OperationInputs;
   budgetMs?: number;
   /** Where a relative `planes` file resolves (the layout folder, like the spec's plan paths); default the plan's folder. */
   planRoot?: string;
@@ -425,7 +425,7 @@ export interface RoutePipelineOptions {
 export async function prepareRouteBase(
   base: string,
   stem: string,
-  acc: Acceptance,
+  acc: OperationRules,
   plan: Pick<TmPlan, "planes" | "escape">,
   planRoot: string,
   powerNets?: string[],

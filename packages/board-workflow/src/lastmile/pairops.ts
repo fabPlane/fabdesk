@@ -21,7 +21,7 @@ import { mkdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { pyRound } from "../accept";
 import { parseBoard, type Pad, type Segment, type Via } from "../board";
-import type { Requirements } from "../requirements";
+import type { OperationInputs } from "../operation-input-types";
 import { add, cross2, dot, mul, norm, segDist, sub, type Pt } from "./geometry";
 import { classesAndPairs, padLayers, type PairSpec } from "./pairs";
 import type { DrcFn, DrcRun } from "./scoring";
@@ -194,7 +194,7 @@ export interface PassCtx {
   rounds: number;
   drc: DrcFn;
   signal: AbortSignal;
-  req: Requirements;
+  req: OperationInputs;
   stack: readonly string[];
   ground: string;
   log?: (line: string) => void;
@@ -602,7 +602,7 @@ export function mirrorOptions(segs: readonly PSeg[], pads: readonly Pad[], vias:
 }
 
 /** Signal nets whose tracks a forced pair path may displace: not ground, not a power class (PWR*), not a pair. */
-export function softNets(segs: readonly PSeg[], pairNets: ReadonlySet<string>, req: Requirements, ground: string): Set<string> {
+export function softNets(segs: readonly PSeg[], pairNets: ReadonlySet<string>, req: OperationInputs, ground: string): Set<string> {
   const power = new Set<string>();
   for (const [k, c] of Object.entries(req.acceptance.net_classes.classes)) if (k.startsWith("PWR")) for (const n of c.nets ?? []) power.add(n);
   const out = new Set<string>();
@@ -621,7 +621,7 @@ export interface NewChain {
  * new paths and pair tracks by keep, of other copper by 0.2 mm). Quirks kept: the moved-via obstacles take the size, net and
  * layers of the via being placed, and vias already moved still stand at their old spot too.
  */
-export function shoveVias(text: string, chains: readonly NewChain[], movable: readonly RVia[], owner: Map<string, string>, req: Requirements, stack: readonly string[], keep = 0.5): { moved: Map<string, Pt>; refuse: Set<string> } {
+export function shoveVias(text: string, chains: readonly NewChain[], movable: readonly RVia[], owner: Map<string, string>, req: OperationInputs, stack: readonly string[], keep = 0.5): { moved: Map<string, Pt>; refuse: Set<string> } {
   const segs = readSegments(text);
   const model = parseBoard(text);
   const pairNets = new Set(classesAndPairs(req, null).flatMap((pr) => [pr.p, pr.n]));

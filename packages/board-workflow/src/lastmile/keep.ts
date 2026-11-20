@@ -1,10 +1,8 @@
-import {readSaveRuleContext} from "../save/provenance";
-import type {Requirements} from "../requirements";
-/** Edit preservation uses the proof's judge, including native dangling evidence when recorded. */
+/** Legacy keep records remain readable; new results are edit measurements. */
 import { readFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { findEditContext } from "../edit/context";
-import { checkEditContract, type EditContractResult } from "../edit/contract";
+import { measureEdit, type EditMeasurements } from "../edit/measurements";
 import { boardDigest, type NativeDrc } from "../edit/native-cleanup";
 import type { DrcRun } from "./scoring";
 
@@ -13,8 +11,7 @@ export async function scoreKeep(
   pcb: string,
   text: string,
   run: DrcRun,
-  requirements?:Requirements,
-): Promise<EditContractResult | undefined> {
+): Promise<EditMeasurements | undefined> {
   const context = await findEditContext(join(dir, pcb), dirname(dir));
   if (!context) return undefined;
   const baseline = await readFile(join(context.dir, "before-native-drc.json"), "utf8").then(
@@ -24,9 +21,7 @@ export async function scoreKeep(
       throw e;
     },
   );
-  const origin=await readFile(join(context.dir,"origin.json"),"utf8").then(JSON.parse,()=>null);
-  const owner=origin?.project ? await readSaveRuleContext(origin.project) : undefined;
-  return checkEditContract(
+  return measureEdit(
     context.before,
     text,
     context.ledger,
@@ -37,21 +32,19 @@ export async function scoreKeep(
           board_sha256: boardDigest(text),
         }
       : undefined,
-    requirements,
-    owner,
   );
 }
 
-export async function readKeep(dir: string): Promise<EditContractResult | undefined> {
+export async function readKeep(dir: string): Promise<EditMeasurements | undefined> {
   return readFile(join(dir, ".lastmile", "keep.json"), "utf8").then(
-    (t) => JSON.parse(t) as EditContractResult,
+    (t) => JSON.parse(t) as EditMeasurements,
     (e: NodeJS.ErrnoException) => {
       if (e.code === "ENOENT") return undefined;
       throw e;
     },
   );
 }
-export const keepNets = (keep: EditContractResult | undefined, kinds: string[]) =>
+export const keepNets = (keep: EditMeasurements | undefined, kinds: string[]) =>
   new Set(
     [...(keep?.violations ?? []),...(keep?.advice ?? [])]
       .filter((v) => kinds.includes(v.kind))

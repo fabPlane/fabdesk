@@ -2,7 +2,11 @@ import { expect, test } from 'bun:test';
 import { mkdtemp, writeFile, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { onboard, runAcceptance } from '../src/index';
+
+
+
+
+import { onboard, runAcceptance } from "./native-fixture";
 import { readProjectSettings } from '../src/project';
 import { loadEditEnv } from '../src/edit/env';
 import { runEdit } from '../src/edit/pipeline';
@@ -18,21 +22,7 @@ async function project(fn: (dir: string) => Promise<void>, board = BOARD, pro = 
     await fn(dir);
   } finally { await rm(dir,{recursive:true,force:true}); }
 }
-const runners = {drc:async()=>({violations:[],unconnected_items:[],schematic_parity:[]}),accept:(dir:string,pcb:string)=>runAcceptance(dir,{pcb,drc:async()=>({violations:[],unconnected:0,parity:0})})};
-test('zero project minima: facts keep 0, generated files keep their former values; absent stays null', async()=>{
-  const pro = JSON.stringify({board:{design_settings:{rules:{min_clearance:0,min_track_width:0}}}});
-  expect(readProjectSettings(pro)).toMatchObject({minClearance:0,minTrackWidth:0});
-  expect(readProjectSettings('{}')).toMatchObject({minClearance:null,minTrackWidth:null});
-  await project(async dir=>{
-    const acc=JSON.parse(await readFile(join(dir,'.fabdesk/board/requirements/acceptance.json'),'utf8'));
-    // generated files feed other tools' routing and rule writes: their values are unchanged until 3b
-    expect(acc.manufacturing_rules.adopted).toMatchObject({min_clearance:0.1,min_track_width:0.1});
-    expect(acc.net_classes.class_clearance).toBe(0.1);
-    expect(acc.net_classes.router_width_rules.neck_floor_mm).toBe(0.1);
-    const {readEditProjectFacts,projectFactsLines}=await import('../src/edit/project-facts');
-    expect(projectFactsLines(await readEditProjectFacts(dir)).join('\n')).toContain('Board minimum track width/clearance: 0/0.');
-  },BOARD,pro);
-});
+const runners = {drc:async()=>({violations:[],unconnected_items:[],schematic_parity:[]}),};
 for (const flag of ['', 'locked', '(locked yes)', '(locked no)']) test(`only KiCad lock decides fixed: ${flag}`,async()=>{
   const board=BOARD.replace('(footprint "Lib:JX"',`(footprint "Lib:JX" (property "Long metadata" "${'x'.repeat(500)}") ${flag}`);
   await project(async dir=>{

@@ -11,14 +11,6 @@ import { EditStop } from "./sch";
 export interface StackSpec {
   /** Setup sections imported from copper_source; outline and graphics remain protected. */
   board_setup?: {sections: Array<"stackup" | "thickness" | "fabrication">; reason: string};
-  /** Class name -> keys merged into that acceptance class (nested objects merge). */
-  classes?: Record<string, Record<string, unknown>>;
-  /** New class -> {from, nets | pairs, updates}: a copy of `from` holding just these nets (or pairs), which `from` loses. */
-  split_classes?: Record<string, { from: string; nets?: string[]; pairs?: string[][]; updates: Record<string, unknown> }>;
-  /** Merged into acceptance.json (nested objects merge), e.g. a `supplier_stack` record. */
-  acceptance?: Record<string, unknown>;
-  /** Dotted acceptance.json paths removed after the merge. */
-  remove_acceptance_paths?: string[];
   /** Stackup layer name ("dielectric 1") -> {er}: its epsilon_r. */
   dielectrics?: Record<string, { er: number }>;
   /** A project board file whose copper (the whole file) replaces the board first: a bench result to adopt. */
@@ -30,59 +22,6 @@ export interface StackSpec {
 const fail = (m: string): never => {
   throw new EditStop(`FAIL stack: ${m}`);
 };
-
-type Obj = Record<string, unknown>;
-const isObj = (v: unknown): v is Obj => !!v && typeof v === "object" && !Array.isArray(v);
-const clone = <T>(v: T): T => JSON.parse(JSON.stringify(v)) as T;
-
-/** stack_plan.merge: nested objects merge, anything else replaces. */
-export function merge(a: Obj, b: Obj): void {
-  for (const [k, v] of Object.entries(b)) {
-    if (isObj(v) && isObj(a[k])) merge(a[k] as Obj, v);
-    else a[k] = clone(v);
-  }
-}
-
-const samePair = (x: unknown, y: unknown) => JSON.stringify(x) === JSON.stringify(y);
-
-/** The acceptance half of stack_plan.main, on `acc` (mutated). Returns the class names it changed or added. */
-export function stackAcceptance(acc: Obj, spec: StackSpec): { updated: string[]; split: string[]; removed_paths: string[] } {
-  const nc = acc["net_classes"];
-  const classes = isObj(nc) && isObj(nc["classes"]) ? (nc["classes"] as Record<string, Obj>) : fail("acceptance.json has no net_classes.classes");
-  for (const [n, updates] of Object.entries(spec.classes ?? {})) {
-    if (!isObj(classes[n])) fail(`class ${n} is not in acceptance.json`);
-    merge(classes[n]!, updates);
-  }
-  for (const [n, c] of Object.entries(spec.split_classes ?? {})) {
-    const base = classes[c.from];
-    if (!isObj(base)) return fail(`split_classes ${n}: class ${c.from} is not in acceptance.json`);
-    const nw = clone(base);
-    if ("pairs" in c) {
-      if (!Array.isArray(base["pairs"])) fail(`split_classes ${n}: class ${c.from} has no pairs`);
-      nw["pairs"] = clone(c.pairs);
-      delete nw["nets"];
-      base["pairs"] = (base["pairs"] as unknown[]).filter((x) => !(c.pairs ?? []).some((p) => samePair(p, x)));
-    } else {
-      if (!Array.isArray(base["nets"])) fail(`split_classes ${n}: class ${c.from} has no nets`);
-      nw["nets"] = clone(c.nets);
-      base["nets"] = (base["nets"] as unknown[]).filter((x) => !(c.nets ?? []).includes(x as string));
-    }
-    if (!isObj(c.updates)) fail(`split_classes ${n}: updates is required`);
-    merge(nw, c.updates);
-    classes[n] = nw;
-  }
-  merge(acc, spec.acceptance ?? {});
-  for (const path of spec.remove_acceptance_paths ?? []) {
-    const keys = path.split(".");
-    let obj: unknown = acc;
-    for (const key of keys.slice(0, -1)) {
-      if (!isObj(obj) || !(key in obj)) return fail(`remove_acceptance_paths ${path}: ${key} is not there`);
-      obj = obj[key];
-    }
-    if (isObj(obj)) delete obj[keys[keys.length - 1]!];
-  }
-  return { updated: Object.keys(spec.classes ?? {}), split: Object.keys(spec.split_classes ?? {}), removed_paths: spec.remove_acceptance_paths ?? [] };
-}
 
 const reEsc = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 

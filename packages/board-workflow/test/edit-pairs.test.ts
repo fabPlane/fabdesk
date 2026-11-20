@@ -25,7 +25,7 @@ import { mkdtemp, writeFile, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { pairRoutingOverlay } from "../src/edit/pairs";
-import { recordEditScope, checkEditContract, editWideningMessage } from "../src/edit/contract";
+import { recordEditScope, editWideningMessage } from "../src/edit/measurements";
 import { parsePlan } from "../src/edit/plan";
 const req: any = { acceptance: { net_classes: { classes: {} } } };
 const pads = (net: string, y: number) =>
@@ -70,38 +70,6 @@ test("scope records the actually cut half separately", () => {
   expect(s.nets).toEqual(["X_N", "X_P"]);
   expect(s.pairs?.[0]?.baseline.skew).toBe(0);
 });
-test("pair contract uses complete source even if intermediate lost all copper", () => {
-  const before = complete();
-
-  const scope = recordEditScope(before, "(kicad_pcb)", ledger);
-  const after = before.replace(track("X_N", 0.4), track("X_N", 0.4, 22));
-  const result = checkEditContract(before, after, { ...ledger, scope });
-  expect(result.advice?.some((v) => v.kind === "pair" && v.detail.includes("skew"))).toBe(true);
-  expect(
-    result.advice?.some((v) => v.kind === "pair" && v.detail.includes("allow_pair_change")),
-  ).toBe(true);
-  const allowed = checkEditContract(before, after, {
-    ...ledger,
-    scope,
-    plan: {
-      id: "pair",
-      allow_pair_change: { pairs: [["X_P", "X_N"]], reason: "approved timing change" },
-    },
-  });
-  expect(allowed.violations.some((v) => v.kind === "pair")).toBe(false);
-  expect(editWideningMessage(allowed)).toContain("approved timing change");
-  expect(allowed.pair_changes?.pairs[0]?.before.skew).toBe(0);
-});
-test("an incomplete pre-edit route is not a baseline", () => {
-  const before = complete().replace(track("X_N", 0.4), track("X_N", 0.4, 10));
-
-  expect(
-    checkEditContract(before, complete(), {
-      ...ledger,
-      scope: recordEditScope(before, before, ledger),
-    }).violations.filter((v) => v.kind === "pair"),
-  ).toEqual([]);
-});
 for (const a of [
   { pairs: [["X_P", "X_N"]], reason: "" },
   { pairs: [["X_*", "X_N"]], reason: "x" },
@@ -115,32 +83,6 @@ test("power rail lookalikes are rejected even with parallel copper", () =>
   expect(identifyEditPairs(board().replaceAll("X_P", "BAT_P").replaceAll("X_N", "BAT_N"))).toEqual(
     [],
   ));
-for (const [name, modify] of [
-  [
-    "via imbalance",
-    (s: string) =>
-      s.slice(0, -1) + '(via (at 1 0) (size .5) (drill .2) (layers "F.Cu" "B.Cu") (net "X_P")))',
-  ],
-  ["coupled share", (s: string) => s.replace(track("X_N", 0.4), track("X_N", 5))],
-] as const)
-  test("contract pair " + name, () => {
-    const before = complete(),
-      scope = recordEditScope(before, before, ledger),
-      result = checkEditContract(before, modify(before), { ...ledger, scope });
-    expect(result.advice?.some((v) => v.kind === "pair" && v.detail.includes(name))).toBe(true);
-  });
-test("an exception for another exact pair does not authorize this pair", () => {
-  const before = complete(),
-    scope = recordEditScope(before, before, ledger),
-    after = before.replace(track("X_N", 0.4), track("X_N", 0.4, 22));
-  expect(
-    checkEditContract(before, after, {
-      ...ledger,
-      scope,
-      plan: { id: "pair", allow_pair_change: { pairs: [["OTHER_P", "OTHER_N"]], reason: "x" } },
-    }).violations.some((v) => v.kind === "pair"),
-  ).toBe(true);
-});
 test("circular arcs contribute their curved length", () => {
   const text =
     '(kicad_pcb (arc (start 0 0) (mid 5 5) (end 10 0) (width .2) (layer "F.Cu") (net "X_P")))';

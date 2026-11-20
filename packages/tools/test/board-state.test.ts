@@ -3,10 +3,11 @@ import { createHash } from "node:crypto";
 import { mkdir, mkdtemp, readFile, rename, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { runMeasurement, readAcceptanceState as legacyState, readIndex, designHash, onboard } from "@fabdesk/board-workflow";
+import { runMeasurement, readAcceptanceState as legacyState, readIndex, designHash } from "@fabdesk/board-workflow";
+import { onboard } from "../../board-workflow/test/native-fixture";
 import { createRegistry } from "../src";
 import { contextFactory, mockServices, tempProject } from "./mock-services";
-import { acceptanceSatisfied, projectHasPlacedBoard, readAcceptanceState, initDoneMode, readDoneMode, readOnboardingCheck, readBoardOverview, releaseAdvisories, confirmOnboarding, readReviewGate, recordAcceptance, recordReviewGate, writeDoneMode } from "../src/board-state";
+import { acceptanceSatisfied, projectHasPlacedBoard, readAcceptanceState, initDoneMode, readDoneMode, readOnboardingCheck, readBoardOverview, releaseAdvisories, readReviewGate, recordAcceptance, recordReviewGate, writeDoneMode } from "../src/board-state";
 
 async function project(board: string, index?: unknown) {
   const dir = await mkdtemp(join(tmpdir(), "acc-"));
@@ -66,7 +67,7 @@ describe("review gate record", () => {
     await writeFile(join(dir, "board.kicad_pcb"), "board-2");
     expect((await readReviewGate(dir)).state).toBe("stale");
   });
-  test("the gate follows the review's one design hash: a schematic or requirements change makes a pass stale, an unrelated file does not", async () => {
+  test("the gate follows the review's one design hash: a native source change makes a pass stale, an unrelated file does not", async () => {
     const pass = async () => {
       const dir = await project("board-1");
       await writeFile(join(dir, "board.kicad_sch"), "(kicad_sch a)");
@@ -85,7 +86,7 @@ describe("review gate record", () => {
     expect((await readReviewGate(sheet)).state).toBe("stale");
     const req = await pass();
     await writeFile(join(req, ".fabdesk/board/requirements/requirements.json"), "{\"a\":2}");
-    expect((await readReviewGate(req)).state).toBe("stale");
+    expect((await readReviewGate(req)).state).toBe("pass");
     const other = await pass();
     await writeFile(join(other, "notes.txt"), "bench notes");
     await mkdir(join(other, ".fabdesk/board/accept"), { recursive: true });
@@ -122,16 +123,6 @@ describe("native measurement state",()=>{
   await writeFile(join(dir,".fabdesk/board/requirements/acceptance.json"),"{}");
   expect((await readAcceptanceState(dir)).pass).toBe(true);
   expect((await readBoardOverview(dir)).history).toHaveLength(2);
- });
- test("old accept and confirmed records remain readable without confirmation homework",async()=>{
-  const dir=await project(BOARD,[{at:"old",sha256:sha(BOARD),summary:{A1:true}}]);
-  expect(await readIndex(dir)).toHaveLength(1);
-  await onboard(dir);
-  await confirmOnboarding(dir,"old decision","owner");
-  expect((await readOnboardingCheck(dir))?.confirmed).toBe(true);
-  expect((await readBoardOverview(dir)).onboarding).toBeNull();
-  expect((await releaseAdvisories(dir)).join(" ")).not.toMatch(/A1|confirm/);
-  expect((await readAcceptanceState(dir)).state).toBe("none");
  });
  test("no native evidence is unknown, not passing",async()=>{
   const dir=await project(BOARD);

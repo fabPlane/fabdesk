@@ -1,5 +1,5 @@
 /** Pair guidance is advisory unless a field was supplied by the owner. */
-import type { NetClassSpec, PairGuidance, Requirements } from "./requirements";
+import type { NetClassSpec, PairGuidance, OperationInputs } from "./operation-input-types";
 
 export interface PairLimits {
   skew_max_mm?: number;
@@ -42,7 +42,7 @@ export function resolvePairLimits(
 
 /** Advisory lookup never adds pair identity or geometry. */
 export function recordedPairGuidance(
-  req: Requirements | undefined,
+  req: OperationInputs | undefined,
   p: string,
   n: string,
 ): PairGuidance | undefined {

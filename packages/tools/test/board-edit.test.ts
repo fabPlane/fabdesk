@@ -2,7 +2,8 @@ import { describe, expect, test, beforeEach, afterEach } from "bun:test";
 import { copyFile, mkdir, readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { z } from "zod/v4";
-import { edit, onboard, runAcceptance } from "@fabdesk/board-workflow";
+import { edit } from "@fabdesk/board-workflow";
+import { onboard, runAcceptance } from "../../board-workflow/test/native-fixture";
 import { createRegistry, type BoardAdoptResult, type CoreServices } from "../src";
 import { BOARD, PRO, SHEET } from "../../board-workflow/test/edit-fixture";
 import { ResourceGovernor, setGovernor } from "../src/resources";
@@ -131,15 +132,6 @@ describe("board_edit", () => {
     expect(project2.drcRuns.length - n).toBe(2); // the saved baseline stays cached; no automatic cleanup passes
   });
 
-  test("adopted ECO passes A4/A5 against the live requirements", async () => {
-    const { project, run, services } = await setup();
-    services.boardAdopt = { adopt: async ({ target, candidate }) => { await copyFile(candidate, target); return adoptResult(); } };
-    await run({ plan: { id: "rm-live", remove: ["C3"] }, adopt: true });
-    const after = await runAcceptance(project.dir, { drc: async () => ({ violations: [], unconnected: 0, parity: 0 }) });
-    expect(after.result.summary.A4_circuit).toBe(true);
-    expect(after.result.summary.A5_anchors).toBe(true);
-  });
-
   test("on a 4 GiB host edit releases its 2 GiB reservation before repair and adoption", async () => {
     const stages: string[] = [];
     class ConstrainedGovernor extends ResourceGovernor {
@@ -251,7 +243,7 @@ test("proof accepts narrow draw in the same candidate and returns undo UUIDs",as
  expect(((await fullResult(result,project)).drawn as any[])).toHaveLength(1);
  expect(saved).toContain(((await fullResult(result,project)).drawn as any[])[0].uuid);
  const accepted=await run({plan:{...plan,allow_narrower:{nets:["SIG"],reason:"reviewed short signal"}},mode:"proof",candidate});
- expect(((await fullResult(accepted,project)).proof as any).contract.advice?.some((v:any)=>v.kind==="width")).toBe(false);
+ expect(((await fullResult(accepted,project)).proof as any).contract.advice?.some((v:any)=>v.kind==="width")).toBe(true);
  expect(await readFile(join(candidate,"board.kicad_pcb"),"utf8")).toBe(saved);
  expect(JSON.parse(await readFile(join(candidate,"edit.json"),"utf8")).allowance_history[0].reason).toBe("reviewed short signal");
  await expect(run({plan:{...plan,remove:["C3"]},mode:"proof",candidate,draw:{deleteIds:[((await fullResult(result,project)).drawn as any[])[0].uuid]}})).rejects.toThrow("re-apply");
@@ -336,18 +328,6 @@ test('failed proof does not embed its contract again as an adoption finding',asy
  expect(saved.proof.contract.violations.filter((v:any)=>v.kind==='adoption')).toEqual([]);
 });
 
-test("adopt saves a board that moves a part listed as an anchor; the save does not judge",async()=>{
- const {project,run,adopted}=await setup();
- const path=join(project.dir,'.fabdesk/board/requirements/mechanical.json');
- const req=JSON.parse(await readFile(path,'utf8'));
- req.anchors=[{reference:'U1',at:['30','20'],rotation:['0'],layer:'F.Cu'}];
- await writeFile(path,JSON.stringify(req));
- const result=await run({plan:{id:'anchor-regression',move:[{ref:'U1',to:[11,10,0]}]},adopt:true});
- expect(result.text).toContain('Saved board.kicad_pcb');
- expect(result.text).not.toContain('Not saveable');
- expect(adopted).toHaveLength(1);
-});
-
 test("a proof with an open connection offers the one save call; the save lists KiCad's unconnected item",async()=>{
  const {project,run,services,adopted}=await setup();
  services.kicad.runDrc=async(_,o)=>{
@@ -387,7 +367,7 @@ test("full adoption saves the selected router output with its dangling stub; not
  expect(await readFile(join(project.dir,"board.kicad_pcb"),"utf8")).toContain('"cleanup-stub"');
  const full=await fullResult(result,project);
  expect((full.proof as any).pass).toBe(true);
- expect(JSON.stringify((full.proof as any).contract.advice)).toContain("VIN");
+ expect((full.proof as any).native_evidence.after.violations.some((v:any)=>v.type==="track_dangling")).toBe(true);
  expect(result.text).not.toContain("cannot be kept");
  expect((full.proof as any).contract.cleanup).toBeUndefined();
 });

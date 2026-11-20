@@ -2,7 +2,7 @@
 import { readEditLedger } from "./ledger";
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
-import { scopeNets, type EditLedger } from "./contract";
+import { scopeNets, type EditLedger } from "./measurements";
 import { classWidthFloors } from "./width-rules";
 import { krtPatternMatches, krtWidthArgs } from "./width-args";
 import { EDIT_NECKDOWN_LENGTH_MM } from "../lastmile/plans";
@@ -10,7 +10,7 @@ import type { PlanStage } from "../layout/plan";
 import { pairRoutingOverlay, pairCopperLayers } from "./pairs";
 import { parseBoard } from "../board";
 import { signalLayers } from "../layout/plan";
-import type { Requirements } from "../requirements";
+import type { OperationInputs } from "../operation-input-types";
 
 export interface RoutingKeep {
   ledger: EditLedger;
@@ -68,7 +68,7 @@ export async function readRoutingKeep(dir: string, pcbName: string): Promise<Rou
 export function adaptRoutingKeep(
   keep: RoutingKeep | null,
   router: string,
-  req: Requirements,
+  req: OperationInputs,
   stage?: PlanStage,
   connect?: { net: string; width?: number | undefined },
 ) {

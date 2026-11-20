@@ -4,7 +4,7 @@ import { copperChanges, netResolver } from "./copper-items";
 import type { Segment } from "../board";
 import { boardModel } from "./impact";
 import { round } from "./fmt";
-import { scopeNets, type EditLedger } from "./contract";
+import { scopeNets, type EditLedger } from "./measurements";
 import type { ApplyLog } from "./apply";
 import type { ImpactReport } from "./impact";
 

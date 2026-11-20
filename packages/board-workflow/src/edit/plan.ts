@@ -196,10 +196,8 @@ export function parsePlan(raw: unknown): EditPlan {
   if (plan.stack !== undefined) {
     const s = plan.stack as unknown;
     if (!isObj(s)) throw new Error("plan.stack is an object");
-    for (const k of ["classes", "split_classes", "acceptance", "dielectrics"]) if (s[k] !== undefined && !isObj(s[k])) throw new Error(`plan.stack.${k} is an object`);
-    for (const [n, c] of Object.entries((s["split_classes"] ?? {}) as Record<string, unknown>))
-      if (!isObj(c) || typeof c["from"] !== "string" || !isObj(c["updates"]) || (c["nets"] === undefined) === (c["pairs"] === undefined))
-        throw new Error(`plan.stack.split_classes.${n} is {"from", "nets" | "pairs", "updates"}`);
+    for (const field of ["classes", "split_classes", "acceptance", "remove_acceptance_paths"])
+      if (field in s) throw new Error(`plan.stack.${field} is retired; edit native .kicad_pro net classes or use plan.stack.dielectrics / copper_source with board_setup for native stackup edits`);
     for (const [n, d] of Object.entries((s["dielectrics"] ?? {}) as Record<string, unknown>))
       if (!isObj(d) || typeof d["er"] !== "number") throw new Error(`plan.stack.dielectrics["${n}"] is {"er": number}`);
     if (s["board_setup"] !== undefined) {
@@ -207,7 +205,6 @@ export function parsePlan(raw: unknown): EditPlan {
       if (!isObj(b) || !Array.isArray(b["sections"]) || !b["sections"].length || b["sections"].some(v=>!["stackup","thickness","fabrication"].includes(String(v))) || typeof b["reason"] !== "string" || !b["reason"].trim() || !s["copper_source"])
         throw new Error('plan.stack.board_setup requires copper_source, sections ["stackup"|"thickness"|"fabrication"] and a nonempty reason');
     }
-    strList(s["remove_acceptance_paths"], "stack.remove_acceptance_paths");
     for (const v of (s["remove_vias"] ?? []) as unknown[])
       if (!isObj(v) || typeof v["uuid"] !== "string" || typeof v["net"] !== "string") throw new Error('plan.stack.remove_vias entries are {"uuid", "net", "reason"}');
     if (s["copper_source"] !== undefined) {

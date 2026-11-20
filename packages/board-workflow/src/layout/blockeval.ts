@@ -15,7 +15,7 @@ import { cp, mkdir, readFile, writeFile } from "node:fs/promises";
 import { basename, join } from "node:path";
 import { profile } from "../accept";
 import { parseBoard } from "../board";
-import type { Requirements } from "../requirements";
+import type { OperationInputs } from "../operation-input-types";
 import { renderBoardSvg } from "../lastmile/view";
 import { FlowError, type LayoutHost } from "./ctx";
 import { claimedParts, gatherParts, groupRefs, pinParts, placeGroup, beyondBox, selectGroups, singlePadParts, stagingRegion, tracemakerPlacer, type Blocks, type Floorplan, type FloorplanGroup, type GroupPassRecord } from "./floorplan";
@@ -33,7 +33,7 @@ interface TmStage {
 }
 
 /** The base plan's session stages restricted to `nets` (empty ones dropped), then the rest in calls of <= 60 nets. */
-export function blockPlan(base: { session?: TmStage[] }, nets: string[], req: Requirements, names: string[], gndFirst = false, ground = profile(req.acceptance).ground): { note: string; session: TmStage[]; cli: null } {
+export function blockPlan(base: { session?: TmStage[] }, nets: string[], req: OperationInputs, names: string[], gndFirst = false, ground = profile(req.acceptance).ground): { note: string; session: TmStage[]; cli: null } {
   const acc = req.acceptance;
   const noTracks = acc.stack_policy.no_track_layers ?? [];
   const pairs = Object.values(pairClasses(acc)).flatMap((c) => (c.pairs ?? []).flat());
@@ -72,7 +72,7 @@ export interface BlockEvalOptions {
   seed?: number;
   /** The layout spec's TraceMaker plan (a file or `builtin:tm`). */
   basePlan: string;
-  req: Requirements;
+  req: OperationInputs;
   fixed: RegExp;
   window?: [number, number, number, number];
   gndFirst?: boolean;

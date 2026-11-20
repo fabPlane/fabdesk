@@ -2,7 +2,8 @@ import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { cp, mkdir, mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, relative } from "node:path";
-import { edit, onboard, readOnboardRecord, readMeasurements as readIndex, readAcceptanceState } from "@fabdesk/board-workflow";
+import { edit, readOnboardRecord, readMeasurements as readIndex, readAcceptanceState } from "@fabdesk/board-workflow";
+import { onboard } from "../../board-workflow/test/native-fixture";
 import { createRegistry, type CoreServices } from "../src";
 import { contextFactory, mockServices, tempProject } from "./mock-services";
 
@@ -59,16 +60,18 @@ describe("board_route last-mile actions", () => {
   test("last-mile setup records and measures an imported owner board before scoring candidates", async () => {
     const { project, call } = await setup();
     await onboard(project.dir);
+  await mkdir(join(project.dir,".fabdesk/board/requirements"),{recursive:true});
+  await writeFile(join(project.dir,".fabdesk/board/requirements/acceptance.json"),'{"legacy":true}');
     const file = join(project.dir, ".fabdesk/board/requirements/acceptance.json");
     const owner = await readFile(file, "utf8");
-    await rm(join(project.dir, ".fabdesk/board/onboard.json"));
+    await rm(join(project.dir, ".fabdesk/board/onboard.json"),{force:true});
     await call({ action: "new" });
     const record = await readOnboardRecord(project.dir);
-    expect(record?.pcb).toBe("board.kicad_pcb");
+    expect(record).toBeNull();
     expect(await readFile(file, "utf8")).toBe(owner);
     const index = await readIndex(project.dir);
     expect(index).toHaveLength(1);
-    expect(index[0]?.pcb).toBe(record!.pcb);
+    expect(index[0]?.pcb).toBe("board.kicad_pcb");
     expect((await import("../src/board-state").then(m=>m.readAcceptanceState(project.dir))).baseline).toBe("known");
     await call({ action: "status" });
     expect(await readIndex(project.dir)).toHaveLength(1);
@@ -174,7 +177,8 @@ test("explicit revalidation keeps geometry across requirement refresh and refuse
   await call({ action: "new" });
   await call({ action: "try", actions: ["tighten"] });
   const path = join(project.dir, ".fabdesk/board/requirements/acceptance.json");
-  const acceptance = JSON.parse(await readFile(path,"utf8")); acceptance.purpose = "rechecked requirements";
+  await mkdir(join(project.dir,".fabdesk/board/requirements"),{recursive:true});
+  const acceptance = {purpose:"legacy fixture"}; acceptance.purpose = "rechecked requirements";
   await writeFile(path,JSON.stringify(acceptance));
   const validated = await call({ action: "revalidate" });
   expect(validated.text).toContain("revalidated");
@@ -289,6 +293,8 @@ test('fix 3/4: resumed layout flow migrates generated locks and threads explicit
  await writeFile(pcb,BOARD.replace('(2 "B.Cu" signal)','(2 "In1.Cu" signal) (4 "In2.Cu" signal) (31 "B.Cu" signal)').replaceAll('(property "Reference"','(fp_rect (start -1 -1) (end 1 1) (layer "F.CrtYd")) (property "Reference"'));
  await onboard(project.dir);
  const prep=await layout.prepareLayout(project.dir);
+ await mkdir(join(project.dir,".fabdesk/board"),{recursive:true});
+ await writeFile(join(project.dir,".fabdesk/board/onboard.json"),JSON.stringify({fixed:["J1","H1"]}));
  const old=await readOnboardRecord(project.dir);
  const spec={...prep.spec,fixed:layout.fixedRegex(old!.fixed)};delete spec.projectInputs;
  const ws=join(project.dir,'.fabdesk/board/layout/ws');

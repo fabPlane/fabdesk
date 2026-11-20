@@ -2,8 +2,8 @@
  * KiCadRoutingTools plans: the generic plan templates, and their expansion against one board (net classes, pairs,
  * layers, aliases from the board's acceptance). Port of `route_krt.board_plan` / `expand`, `boardctx` helpers.
  */
-import type { Acceptance, NetClassSpec } from "../requirements";
-import { planeLayerNames } from "../requirements";
+import type { OperationRules, NetClassSpec } from "../operation-input-types";
+import { planeLayerNames } from "../operation-input-types";
 
 const STACK8 = ["F.Cu", "In1.Cu", "In2.Cu", "In3.Cu", "In4.Cu", "In5.Cu", "In6.Cu", "B.Cu"];
 const LEGACY_PLANES = ["In1.Cu", "In6.Cu"];
@@ -80,19 +80,19 @@ export const BUILTIN_PLANS: Record<string, unknown> = {
 
 type Classes = Record<string, NetClassSpec>;
 
-export function profilePlanes(acc: Acceptance): string[] {
-  const sp = acc.stack_policy ?? ({} as Acceptance["stack_policy"]);
+export function profilePlanes(acc: OperationRules): string[] {
+  const sp = acc.stack_policy ?? ({} as OperationRules["stack_policy"]);
   const legacy = acc.schema === "C6_ACCEPTANCE_V1";
   return sp.plane_layers ? planeLayerNames(sp.plane_layers) : legacy ? LEGACY_PLANES : [];
 }
 
 /** Copper layers tracks may use: the acceptance's copper layers minus its no-track layers (default: the plane layers). */
-export function signalLayers(acc: Acceptance): string[] {
+export function signalLayers(acc: OperationRules): string[] {
   return [...(acc.stack_policy?.copper_layers ?? [])];
 }
 
 /** Pair track/escape policy, with the router's signal-layer default for incomplete classes. */
-export function pairLayers(acc: Acceptance, classes: NetClassSpec[]): string[] {
+export function pairLayers(acc: OperationRules, classes: NetClassSpec[]): string[] {
   const sig = signalLayers(acc);
   const layers = new Set(classes.flatMap(c => {
     const declared = [...(c.escape_layers ?? []), ...(c.layers ?? [])].filter(l => sig.includes(l));
@@ -101,11 +101,11 @@ export function pairLayers(acc: Acceptance, classes: NetClassSpec[]): string[] {
   return layers.size ? sig.filter(l => layers.has(l)) : sig;
 }
 
-export function pairClasses(acc: Acceptance): Classes {
+export function pairClasses(acc: OperationRules): Classes {
   return Object.fromEntries(Object.entries(acc.net_classes.classes).filter(([, c]) => c.pairs?.length));
 }
 
-export function powerClasses(acc: Acceptance): Classes {
+export function powerClasses(acc: OperationRules): Classes {
   return Object.fromEntries(Object.entries(acc.net_classes.classes).filter(([, c]) => c.nets?.length && c.track_width !== undefined));
 }
 
@@ -115,7 +115,7 @@ export function pyReEscape(s: string): string {
 }
 
 /** (aliases, unaliases) for pairs KRT cannot pair by suffix: `...P / ...M` becomes `...P / ...N` in its copy. */
-export function autoAliases(acc: Acceptance): { aliases: Array<[string, string]>; unaliases: Array<[string, string]> } {
+export function autoAliases(acc: OperationRules): { aliases: Array<[string, string]>; unaliases: Array<[string, string]> } {
   const aliases: Array<[string, string]> = [];
   const unaliases: Array<[string, string]> = [];
   const exact = (name: string) => String.raw`(?:(?<=")|^)` + pyReEscape(name) + String.raw`(?="|$)`;
@@ -145,7 +145,7 @@ export function globRe(g: string): RegExp {
 // ---------------------------------------------------------------- expansion (route_krt.board_plan)
 
 /** Resolve the board-context macros so one plan serves every board. */
-export function boardPlan(plan: KrtPlan, acc: Acceptance): ExpandedPlan {
+export function boardPlan(plan: KrtPlan, acc: OperationRules): ExpandedPlan {
   const sig = signalLayers(acc);
   const pcs = pairClasses(acc);
   const auto = (plan.aliases ?? "@auto") === "@auto";
@@ -302,7 +302,7 @@ export interface Selectors {
  * Expand the stage-level selectors (`@not-pairs`, `@pairs=CLASS`, `@bundle=CLASS` ...) to net names in KRT's naming.
  * Returns null when every selector asked for nets and none was found (the stage is skipped).
  */
-export function expandArgs(args: string[], plan: ExpandedPlan, acc: Acceptance, sel: Selectors): string[] | null {
+export function expandArgs(args: string[], plan: ExpandedPlan, acc: OperationRules, sel: Selectors): string[] | null {
   const classes = acc.net_classes.classes;
   const al = plan.aliases;
   const ren = (n: string) => {

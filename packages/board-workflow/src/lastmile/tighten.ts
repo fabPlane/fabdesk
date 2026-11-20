@@ -22,7 +22,7 @@ import { readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { profile, pyRound } from "../accept";
 import { parseBoard, viaSpan, type Board, type Pad } from "../board";
-import type { Requirements } from "../requirements";
+import type { OperationInputs } from "../operation-input-types";
 import type { Step } from "./actions";
 import type { StepInput, StepOutcome } from "./bench";
 import { copyBoardFolder } from "./bench";
@@ -464,7 +464,7 @@ export const DEFAULT_OPS = "vias,mirror,retune,width,tighten,skew";
 export interface TightenInput {
   step: Step;
   input: StepInput;
-  req: Requirements;
+  req: OperationInputs;
   drc: DrcFn;
   /** Rounds of DRC-guarded edits per pass (default 12; `--rounds N` in the step's args wins). */
   rounds?: number;
@@ -474,7 +474,7 @@ export interface TightenInput {
  * Nets failing A8 on the source board (pairfix.py reads SRC/acceptance.json): the scorer's `.lastmile/acceptance.json` in
  * `cur` when present, else A8 computed here from the base DRC. null (every pair) when neither is available.
  */
-async function failingNets(cur: string, text: string, req: Requirements, run: Awaited<ReturnType<typeof drcRun>>["run"]): Promise<Set<string> | null> {
+async function failingNets(cur: string, text: string, req: OperationInputs, run: Awaited<ReturnType<typeof drcRun>>["run"]): Promise<Set<string> | null> {
   return null; // Explicit pair operations apply to the selected pairs; no requirement verdict selects them.
 
 }

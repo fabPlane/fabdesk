@@ -1,9 +1,9 @@
 import { parseBoard } from "./board";
-/** Operation inputs from native files. The compatibility Requirements shape is never persisted.
+/** Operation inputs from native files. The compatibility OperationInputs shape is never persisted.
  * Class assignments are reported in full; conflicting settings are left unresolved for KiCad.
  */
 import { readEditProjectFacts } from "./edit/project-facts";
-import type { Requirements, NetClassSpec } from "./requirements";
+import type { OperationInputs, NetClassSpec } from "./operation-input-types";
 import type { NetClass } from "./project";
 import { kid, kids, type SNode } from "./sexpr";
 
@@ -153,10 +153,7 @@ export async function readProjectInputs(
         neck_allowance: "0 mm",
       },
     },
-    circuit: { components: [], basis: "not an operation input" },
-    mechanical: { anchors: [], basis: "native locked flag" },
-    heights: { entries: [], basis: "unknown" },
-  } as unknown as Requirements;
+  } as unknown as OperationInputs;
   return { ...facts, lockedFootprints, perNet, constraints, unresolved, operations, targetFor };
 }
 function literalMm(value: SNode[number] | undefined): number[] {
@@ -172,7 +169,7 @@ export async function readOperationInputs(
   dir: string,
   pcb?: string,
   overrides?: OperationOverrides,
-): Promise<Requirements> {
+): Promise<OperationInputs> {
   return (await readProjectInputs(dir, pcb, overrides)).operations;
 }
 

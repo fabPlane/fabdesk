@@ -7,9 +7,9 @@ import { parseSexpr, kids, kid } from "../sexpr";
 import { nameCopperNets } from "../layout/text";
 import { signalLayers } from "../layout/plan";
 import { parseBoard, type Board, type Segment } from "../board";
-import { findPairs } from "../onboard";
+import { findPairs } from "../net-names";
 
-import type { Requirements } from "../requirements";
+import type { OperationInputs } from "../operation-input-types";
 import { measurePairs, type PairSpec } from "../lastmile/pairs";
 import { pyRound } from "../accept";
 export interface EditPair extends PairSpec {
@@ -138,13 +138,13 @@ function copperLayersOfPair(b: ReturnType<typeof pairBoard>, pair: Pick<EditPair
 export function pairCopperLayers(text: string, pair: Pick<EditPair, "p" | "n">): string[] {
   return copperLayersOfPair(pairBoard(text), pair);
 }
-export function identifyEditPairs(text: string, req?: Requirements): EditPair[] {
+export function identifyEditPairs(text: string, req?: OperationInputs): EditPair[] {
   return identifyBoardPairs(pairBoard(text), req, partDefinitions(text));
 }
 /** Shared identity filters for onboarding, A8 and edit checks. */
 export function identifyBoardPairs(
   board: Board,
-  req?: Requirements,
+  req?: OperationInputs,
   parts: ReadonlyMap<string, {library: string; value: unknown; pins: Record<string, string[]>}> = new Map([...board.footprints].map(([ref, f]) => [ref, {library:f.lib, value:f.value, pins:Object.fromEntries(Object.entries(f.pins).map(([k,v])=>[k,[v]]))}])),
   // A8 already measured declared pairs; it supplies only the remaining name
   // candidates to avoid repeating owner geometry and pair measurements.
@@ -276,7 +276,7 @@ export function pairRegressions(a: PairNumbers, b: PairNumbers): string[] {
     ...(b.coupled < a.coupled - 0.010001 ? ["coupled share"] : []),
   ];
 }
-export function pairRoutingOverlay(req: Requirements, pairs: readonly EditPair[], padLayers: Record<string, string[]> = {}): Requirements {
+export function pairRoutingOverlay(req: OperationInputs, pairs: readonly EditPair[], padLayers: Record<string, string[]> = {}): OperationInputs {
   const copy = structuredClone(req);
   for (const p of pairs) {
     if (p.w <= 0 || p.gap < 0) {

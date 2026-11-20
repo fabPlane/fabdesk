@@ -7,7 +7,7 @@
  */
 import { padOnLayer, type Board, type Pad, type Segment, type Via } from "../board";
 import { pyRound } from "../accept";
-import type { Requirements } from "../requirements";
+import type { OperationInputs } from "../operation-input-types";
 import { add, dot, dist, mul, norm, pyDict, pyFloat, segDist, sub, type Pt } from "./geometry";
 
 export interface PairSpec {
@@ -21,7 +21,7 @@ export interface PairSpec {
 }
 
 /** Pairs of every class that lists pairs, optionally only those whose P or N net matches `rx`. */
-export function classesAndPairs(req: Requirements, rx?: string | null): PairSpec[] {
+export function classesAndPairs(req: OperationInputs, rx?: string | null): PairSpec[] {
   const re = rx ? new RegExp(rx) : null;
   const out: PairSpec[] = [];
   for (const [name, c] of Object.entries(req.acceptance.net_classes.classes)) {

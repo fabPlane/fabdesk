@@ -3,7 +3,7 @@ import { describe, expect, test } from "bun:test";
 import { mkdir, mkdtemp, readFile, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { parseBoard, kid, kids, parseSexpr, type Acceptance } from "../src/index";
+import { parseBoard, kid, kids, parseSexpr, type OperationRules } from "../src/index";
 import { stepsFor, ActionError, powerStep } from "../src/lastmile/index";
 import { prepareRouteBase } from "../src/layout/index";
 import { checkPlanesPlan, fnmatch, label, layerOf, mst, powerEscape, powerPlanes, pourOpens, rects, PlanesError } from "../src/power/index";
@@ -15,7 +15,7 @@ const fp = (ref: string, x: number, y: number, pads: string[], rot = 0) =>
 const board = (body: string, outline: [number, number, number, number] = [0, 0, 20, 10]) =>
   `(kicad_pcb (version 20250114) (generator "test")\n  (layers (0 "F.Cu" signal) (4 "In1.Cu" signal) (2 "B.Cu" signal) (25 "Edge.Cuts" user))${body}\n  (gr_rect (start ${outline[0]} ${outline[1]}) (end ${outline[2]} ${outline[3]}) (layer "Edge.Cuts"))\n)\n`;
 
-const acceptance = (classes: Acceptance["net_classes"]["classes"], native = false): Acceptance =>
+const acceptance = (classes: OperationRules["net_classes"]["classes"], native = false): OperationRules =>
   ({
     schema: "TEST",
     manufacturing_rules: {
@@ -27,7 +27,7 @@ const acceptance = (classes: Acceptance["net_classes"]["classes"], native = fals
     },
     stack_policy: { copper_layers: ["F.Cu", "In1.Cu", "B.Cu"], plane_layers: [], ground_net: "GND", via_spans: { through: ["F.Cu", "B.Cu"] } },
     net_classes: { tap_rule: "", tap_pads: {}, neck_allowance: "", class_clearance: 0.15, router_width_rules: { neck_floor_mm: 0.1 }, classes },
-  }) as unknown as Acceptance;
+  }) as unknown as OperationRules;
 
 /** An 8-pin part at (10, 5): pins 1-4 down the left at 0.5 mm pitch, 5-8 down the right; pins 1 and 2 are VIN. */
 const qfn = (nets = ["VIN", "VIN", "A", "B", "C", "D", "E", "F"]) =>

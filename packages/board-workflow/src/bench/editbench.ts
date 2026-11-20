@@ -17,6 +17,7 @@ import { createHash } from "node:crypto";
 import { mkdir, readFile, readdir, writeFile } from "node:fs/promises";
 import { isAbsolute, join, relative, resolve } from "node:path";
 import { parseBoard, type Board, type Footprint, type Pad } from "../board";
+import { readOperationInputs } from "../project-inputs";
 import { pyRound } from "../accept";
 
 export const RAIL = /(^|::|_)(\+?\d+V\d*|\d+V\d+|3V3|1V8|1V1|2V5|5V0|VCC|VDD\w*|VBUS\w*|VSYS|V\d\w*)$/i;
@@ -161,7 +162,7 @@ export interface EditTaskFiles {
   src: string;
   stem: string;
   /** Folder holding acceptance.json (the project's `.fabdesk/board/requirements`). */
-  requirements: string;
+  requirements?: string;
   fixed?: string | null;
   /** The spec file the plans name (the toolkit's flow spec); recorded as given. */
   spec?: string;
@@ -173,7 +174,7 @@ export interface EditTaskFiles {
 /** `editbench tasks`: write the suite's plans (`<task>.json`) into `out`; returns them. */
 export async function writeEditTasks(o: EditTaskFiles): Promise<Record<string, EditTask>> {
   const board = parseBoard(await readFile(join(o.src, `${o.stem}.kicad_pcb`), "utf8"));
-  const acceptance = JSON.parse(await readFile(join(o.requirements, "acceptance.json"), "utf8")) as AcceptanceLike;
+  const acceptance = (await readOperationInputs(o.src, `${o.stem}.kicad_pcb`)).acceptance;
   const src = resolve(o.src);
   const rel = o.root && !relative(resolve(o.root), src).startsWith("..") && !isAbsolute(relative(resolve(o.root), src)) ? relative(resolve(o.root), src) || "." : src;
   const base = { board: rel, project: rel, ...(o.spec ? { spec: resolve(o.spec) } : {}), authority: "edit benchmark (eco95): synthetic task, never adopted" };

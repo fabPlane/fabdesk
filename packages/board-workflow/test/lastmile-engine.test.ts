@@ -7,7 +7,11 @@ import { afterAll, describe, expect, test } from "bun:test";
 import { mkdtemp, mkdir, readFile, readdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
-import { lastmile as L, layout, onboard, readRequirements, type Requirements } from "../src/index";
+import { lastmile as L, layout, type OperationInputs } from "../src/index";
+
+
+
+import { onboard, readRequirements } from "./native-fixture";
 import { BOARD, PRO } from "./edit-fixture";
 
 const dirs: string[] = [];
@@ -54,15 +58,17 @@ const scorer: L.Scorer = {
 };
 
 /** A project whose board is not called board.kicad_pcb (the toolkit's boards are C6.kicad_pcb, R1N...). */
-async function c6(): Promise<{ dir: string; req: Requirements }> {
+async function c6(): Promise<{ dir: string; req: OperationInputs }> {
   const dir = await tmp();
   await writeFile(join(dir, "C6.kicad_pcb"), BOARD);
   await writeFile(join(dir, "C6.kicad_pro"), PRO);
   await onboard(dir, { name: "t", pcb: "C6.kicad_pcb" });
-  return { dir, req: (await readRequirements(dir))! };
+  const req = (await readRequirements(dir))!;
+  req.acceptance.schema = "explicit test operation inputs";
+  return { dir, req };
 }
 
-function engine(req: Requirements, krt: string | null, spawns: string[][], fills: Array<{ router: string; dir: string; files: string[] }>) {
+function engine(req: OperationInputs, krt: string | null, spawns: string[][], fills: Array<{ router: string; dir: string; files: string[] }>) {
   return L.createStepEngine({
     req,
     drc: async () => ({ violations: [], unconnected: [], parity: 0 }),
@@ -561,7 +567,7 @@ test("edit finish routes identified pairs with route_diff, never single-ended; o
   expect(pairs).toHaveLength(1);
   await writeFile(join(dir, "edit.json"), JSON.stringify({ scope: { nets: ["P", "N"], pairs } }));
   const originalReq = JSON.stringify(req),
-    requirements = await readFile(join(dir, ".fabdesk/board/requirements/acceptance.json"), "utf8");
+    requirements = await Bun.file(join(dir, ".fabdesk/board/requirements/acceptance.json")).exists();
   const spawns: string[][] = [],
     krt = join(dir, "krt");
   await mkdir(join(krt, "src/plugins"), { recursive: true });
@@ -583,7 +589,7 @@ test("edit finish routes identified pairs with route_diff, never single-ended; o
     expect(cmd.slice(index + 1, end < 0 ? undefined : end)).not.toContain("N");
   }
   expect(JSON.stringify(req)).toBe(originalReq);
-  expect(await readFile(join(dir, ".fabdesk/board/requirements/acceptance.json"), "utf8")).toBe(
+  expect(await Bun.file(join(dir, ".fabdesk/board/requirements/acceptance.json")).exists()).toBe(
     requirements,
   );
   const fills: any[] = [];

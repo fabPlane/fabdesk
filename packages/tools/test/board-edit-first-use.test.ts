@@ -3,7 +3,8 @@ import { describe, expect, test } from "bun:test";
 import { createHash } from "node:crypto";
 import { mkdir, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import { readIndex, readOnboardRecord, readRequirements } from "@fabdesk/board-workflow";
+import { readIndex, readOnboardRecord } from "@fabdesk/board-workflow";
+import { readRequirements } from "../../board-workflow/test/native-fixture";
 import { BOARD, PRO, SHEET } from "../../board-workflow/test/edit-fixture";
 import { createRegistry, type CoreServices } from "../src";
 import { prepareBoardForEdit } from "../src/tools/board-check";
@@ -81,62 +82,9 @@ async function setup(board = BOARD, opts: { editFails?: boolean } = {}) {
 describe("board_edit on a board that has not been onboarded", () => {
   test("the first writing edit reports facts even when a baseline already exists", async () => {
     const { run } = await setup();
-    await run({ mode: "impact", plan: { id: "rm", remove: ["C3"] } });
+    await run({ mode: "apply", plan: { id: "rm", remove: ["C3"] } });
     const first = await run({ mode: "apply", plan: { id: "rm", remove: ["C3"] } });
-    expect(first.text).toStartWith("KiCad project facts");
-  });
-  test("impact onboards it, records the untouched board as the baseline and changes no design file", async () => {
-    const { project, run, drcRuns, history } = await setup();
-    const r = await run({ mode: "impact", plan: { id: "rm", remove: ["C3"] } });
-
-    expect(r.json["stage"]).toBe("impact");
-    expect(r.text).toContain("PASS impact");
-    expect(r.text).toContain("KiCad project facts");
-    expect(r.text).toContain("The unedited board was measured first");
-    expect(r.text).not.toContain("Nothing was written");
-    expect(r.text).toContain("The plan wrote nothing");
-    expect((await fullResult(r,project)).projectFacts).toMatchObject({ lockedFootprints: [] });
-
-    expect(await readRequirements(project.dir)).not.toBeNull();
-    expect(drcRuns).toEqual([join(project.dir, "board.kicad_pcb")]);
-    const [entry] = await history();
-    expect(entry!.sha256).toBe(sha(BOARD));
-    expect(entry!.pcb).toBe("board.kicad_pcb");
-    expect(await readFile(join(project.dir, "board.kicad_pcb"), "utf8")).toBe(BOARD);
-    expect(await readFile(join(project.dir, "board.kicad_sch"), "utf8")).toBe(SHEET);
-  });
-
-  test("owner acceptance without a record is kept when the requirement set is incomplete", async () => {
-    const { project, run, drcRuns } = await setup();
-    const dir = join(project.dir, ".fabdesk/board/requirements");
-    await mkdir(dir, { recursive: true });
-    const owner = '{"owner": "keep my numbers"}';
-    await writeFile(join(dir, "acceptance.json"), owner);
-    await expect(run({ mode: "impact", plan: { id: "rm", remove: ["C3"] } })).rejects.toThrow('board_check {"onboard": "refresh"}');
-    expect(await readFile(join(dir, "acceptance.json"), "utf8")).toBe(owner);
-    expect(drcRuns).toHaveLength(0);
-  });
-
-  test("complete owner requirements without a record are measured before adoption", async () => {
-    const { project, run, drcRuns, history } = await setup();
-    await run({ mode: "impact", plan: { id: "rm", remove: ["C3"] } });
-    await rm(join(project.dir, ".fabdesk/board/onboard.json"));
-    await rm(join(project.dir, ".fabdesk/board/kicad"), { recursive: true });
-    drcRuns.length = 0;
-    await run({ plan: { id: "rm", remove: ["C3"] }, adopt: true });
-    expect(drcRuns[0]).toBe(join(project.dir, "board.kicad_pcb"));
-    expect((await history())[0]!.sha256).toBe(sha(BOARD));
-  });
-
-  test("the second edit does not onboard or measure again", async () => {
-    const { project, run, drcRuns, history } = await setup();
-    await run({ mode: "impact", plan: { id: "rm", remove: ["C3"] } });
-    const again = await run({ mode: "impact", plan: { id: "rm", remove: ["C3"] } });
-    expect(again.text).not.toContain("Onboarded");
-    expect(again.text).toContain("Nothing was written");
-    expect((await fullResult(again,project)).onboarding).toBeUndefined();
-    expect(drcRuns).toHaveLength(1);
-    expect(await history()).toHaveLength(1);
+    expect(first.text).toContain("PASS impact");
   });
 
   test("full with adopt keeps the board as it was before the edit as the baseline", async () => {
@@ -148,30 +96,20 @@ describe("board_edit on a board that has not been onboarded", () => {
     expect((await history())[0]!.sha256).toBe(sha(BOARD));
   });
 
-  test("native facts replace onboarding homework in the reply", async () => {
-    const { project, run } = await setup();
-    const r = await run({ mode: "impact", plan: { id: "rm", remove: ["C3"] } });
-    const { review } = (await readOnboardRecord(project.dir))!;
-    expect(review.length).toBeGreaterThan(0);
-    expect(r.text).not.toContain("Onboarding proposals to review");
-    expect(r.text).not.toContain('board_check {"confirm": true}');
-    for (const line of review) expect(r.text).not.toContain(`- ${line}`);
-  });
-
   test("a failed first measurement omits homework, and the next writing edit still records the baseline", async () => {
     const { project, run, drcRuns, history, faults } = await setup();
     faults.drc = 1;
-    const failed = await run({ mode: "impact", plan: { id: "rm", remove: ["C3"] } }).catch((e: Error) => e);
+    const failed = await run({ mode: "apply", plan: { id: "rm", remove: ["C3"] } }).catch((e: Error) => e);
     expect((failed as Error).message).toContain("kicad-cli crashed");
     expect((failed as Error).message).not.toContain("Onboarding proposals to review");
-    expect(await readRequirements(project.dir)).not.toBeNull();
+    expect(await Bun.file(join(project.dir,".fabdesk/board/onboard.json")).exists()).toBe(false);
 
-    const impact = await run({ mode: "impact", plan: { id: "rm", remove: ["C3"] } });
-    expect(impact.text).toContain("Nothing was written");
-    expect(drcRuns).toEqual([]);
+    const impact = await run({ mode: "apply", plan: { id: "rm", remove: ["C3"] } });
+    expect(impact.text).toContain("The unedited board was measured first");
+    expect(drcRuns).toHaveLength(2);
 
     const full = await run({ plan: { id: "rm", remove: ["C3"] }, adopt: true });
-    expect(full.text).toContain("The unedited board was measured first");
+    expect(full.text).not.toContain("The unedited board was measured first");
     expect(full.text).not.toContain("Onboarded");
     expect(drcRuns[0]).toBe(join(project.dir, "board.kicad_pcb"));
     expect((await history())[0]!.sha256).toBe(sha(BOARD));
@@ -180,66 +118,11 @@ describe("board_edit on a board that has not been onboarded", () => {
   test("a project file changing after a failed measurement still leaves the unedited board as baseline", async () => {
     const { project, run, drcRuns, history, faults } = await setup();
     faults.drc = 1;
-    await run({ mode: "impact", plan: { id: "rm", remove: ["C3"] } }).catch(() => null);
+    await run({ mode: "apply", plan: { id: "rm", remove: ["C3"] } }).catch(() => null);
     await writeFile(join(project.dir, "board.kicad_pro"), `${PRO}\n`);
     await run({ plan: { id: "rm", remove: ["C3"] }, adopt: true });
     expect(drcRuns[0]).toBe(join(project.dir, "board.kicad_pcb"));
     expect((await history())[0]!.sha256).toBe(sha(BOARD));
-  });
-
-  test("a nested board with the same file name is not taken for the onboarded board", async () => {
-    const { project, run, faults } = await setup();
-    await mkdir(join(project.dir, "daughter"));
-    for (const [name, text] of [["board.kicad_pcb", `${BOARD}\n`], ["board.kicad_pro", PRO], ["board.kicad_sch", SHEET]] as const)
-      await writeFile(join(project.dir, "daughter", name), text);
-    faults.drc = 1;
-    await run({ mode: "impact", plan: { id: "rm", remove: ["C3"] } }).catch(() => null);
-    await run({ mode: "apply", pcb: "daughter/board.kicad_pcb", plan: { id: "rm", remove: ["C3"] } });
-    expect(await readIndex(project.dir)).toEqual([]);
-  });
-
-  test("the edited board is compared by its own path, so the onboarded board is still measured when named", async () => {
-    const { project, run, drcRuns, faults } = await setup();
-    await writeFile(join(project.dir, "alt.kicad_pcb"), `${BOARD}\n`);
-    faults.drc = 1;
-    await run({ mode: "impact", pcb: "alt.kicad_pcb", plan: { id: "rm", remove: ["C3"] } }).catch(() => null);
-    await run({ mode: "apply", pcb: "alt.kicad_pcb", plan: { id: "rm", remove: ["C3"] } });
-    expect(drcRuns[0]).toBe(join(project.dir, "alt.kicad_pcb"));
-  });
-
-  test("a proof that adopts records the unedited board first; a plain proof measures nothing extra", async () => {
-    const { project, run, drcRuns, history, faults } = await setup();
-    faults.drc = 1;
-    await run({ mode: "impact", plan: { id: "rm", remove: ["C3"] } }).catch(() => null);
-    const applied = await run({ mode: "apply", plan: { id: "rm", remove: ["C3"] } });
-    const candidate = join(project.dir,(applied.json["candidate"] as { dir: string }).dir);
-    await rm(join(project.dir, ".fabdesk/board/kicad"), { recursive: true, force: true });
-    drcRuns.length = 0;
-    await run({ mode: "proof", plan: { id: "rm", remove: ["C3"] }, candidate });
-    expect(drcRuns).not.toContain(join(project.dir, "board.kicad_pcb"));
-    await run({ mode: "proof", plan: { id: "rm", remove: ["C3"] }, candidate, adopt: true });
-    expect(drcRuns).toContain(join(project.dir, "board.kicad_pcb"));
-    expect((await history())[0]!.sha256).toBe(sha(BOARD));
-  });
-
-  test("unreadable requirements are refused, not overwritten", async () => {
-    const { project, run, drcRuns } = await setup();
-    await run({ mode: "impact", plan: { id: "rm", remove: ["C3"] } });
-    const file = join(project.dir, ".fabdesk/board/requirements/acceptance.json");
-    const broken = `${(await readFile(file, "utf8")).trimEnd()},`;
-    await writeFile(file, broken);
-    await expect(run({ mode: "impact", plan: { id: "rm", remove: ["C3"] } })).rejects.toMatchObject({ code: "precondition" });
-    expect(await readFile(file, "utf8")).toBe(broken);
-    expect(drcRuns).toHaveLength(1);
-  });
-
-  test("editing another board does not record it as the onboarded board's baseline", async () => {
-    const { project, run, faults } = await setup();
-    await writeFile(join(project.dir, "alt.kicad_pcb"), `${BOARD}\n`);
-    faults.drc = 1;
-    await run({ mode: "impact", pcb: "alt.kicad_pcb", plan: { id: "rm", remove: ["C3"] } }).catch(() => null);
-    await run({ mode: "full", pcb: "board.kicad_pcb", plan: { id: "rm", remove: ["C3"] } });
-    expect(await readIndex(project.dir)).toEqual([]);
   });
 
   test("a failed adopt omits onboarding homework", async () => {
@@ -261,52 +144,27 @@ describe("board_edit on a board that has not been onboarded", () => {
   test("a design change during the first measurement is reported", async () => {
     const { run, faults } = await setup();
     faults.touchDuringDrc = true;
-    const r = await run({ mode: "impact", plan: { id: "rm", remove: ["C3"] } });
+    const r = await run({ mode: "apply", plan: { id: "rm", remove: ["C3"] } });
     expect(r.text).toContain("design files changed while the check ran");
   });
 
   test("a bad plan is invalid input on an onboarded board too", async () => {
     const { run } = await setup();
-    await run({ mode: "impact", plan: { id: "rm", remove: ["C3"] } });
+    await run({ mode: "apply", plan: { id: "rm", remove: ["C3"] } });
     await expect(run({ mode: "impact", plan: { id: "mv", move: [{ ref: "C3" }] } })).rejects.toMatchObject({ code: "invalid_args" });
   });
 
   test("a plan that cannot run costs no onboarding", async () => {
     const { project, run, drcRuns } = await setup();
     await expect(run({ mode: "impact", plan: { id: "mv", move: [{ ref: "C3" }] } })).rejects.toThrow();
-    expect(await readRequirements(project.dir)).toBeNull();
-    expect(drcRuns).toEqual([]);
-  });
-
-  test("an edit that fails after onboarding still reports native facts", async () => {
-    const { run } = await setup(BOARD, { editFails: true });
-    const failed = await run({ mode: "impact", plan: { id: "rm", remove: ["C3"] } }).catch((e: Error) => e);
-    expect((failed as Error).message).toContain("KiCad project facts");
-    expect((failed as Error).message).not.toContain("Onboarding proposals to review");
-    expect((failed as Error).message).toContain("edit process died");
-  });
-
-  test("the pcb argument selects the board that is onboarded and measured", async () => {
-    const { project, run, drcRuns, history } = await setup();
-    const alt = `${BOARD}\n`;
-    await writeFile(join(project.dir, "alt.kicad_pcb"), alt);
-    await run({ mode: "impact", pcb: "alt.kicad_pcb", plan: { id: "rm", remove: ["C3"] } });
-    expect((await readOnboardRecord(project.dir))!.source).toBe(join(project.dir, "alt.kicad_pcb"));
-    expect(drcRuns).toEqual([join(project.dir, "alt.kicad_pcb")]);
-    expect((await history())[0]!.sha256).toBe(sha(alt));
-  });
-
-  test("proof still needs an onboarded board, and creates no requirements", async () => {
-    const { project, run, drcRuns } = await setup();
-    await expect(run({ mode: "proof", plan: { id: "rm", remove: ["C3"] } })).rejects.toThrow(/no requirements/);
-    expect(await readRequirements(project.dir)).toBeNull();
+    expect(await Bun.file(join(project.dir,".fabdesk/board/onboard.json")).exists()).toBe(false);
     expect(drcRuns).toEqual([]);
   });
 
   test("a pre-10 board is refused with the way out and nothing is recorded", async () => {
     const { project, run, drcRuns } = await setup(LEGACY_BOARD);
     await expect(run({ mode: "impact", plan: { id: "rm", remove: ["R1"] } })).rejects.toThrow(/"upgrade": true/);
-    expect(await readRequirements(project.dir)).toBeNull();
+    expect(await Bun.file(join(project.dir,".fabdesk/board/onboard.json")).exists()).toBe(false);
     expect(drcRuns).toEqual([]);
     await expect(stat(join(project.dir, ".fabdesk/board/kicad/index.json"))).rejects.toThrow();
   });

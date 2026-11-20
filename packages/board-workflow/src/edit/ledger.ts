@@ -1,7 +1,7 @@
 /** Board copies refer to one candidate receipt; paths are relative to the copy so projects remain portable. */
 import { readFile, realpath } from "node:fs/promises";
 import { basename, isAbsolute, join, resolve } from "node:path";
-import type { EditLedger } from "./contract";
+import type { EditLedger } from "./measurements";
 
 export const EDIT_LEDGER_REFERENCE = "edit-ledger.json";
 const missing = (e: NodeJS.ErrnoException): null => {

@@ -20,7 +20,7 @@ import { createHash } from "node:crypto";
 import { writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import type { Board, Segment, Via } from "../board";
-import type { Acceptance } from "../requirements";
+import type { OperationRules } from "../operation-input-types";
 import { kid, kids, num, type SNode } from "../sexpr";
 import { pyDumps, rise2221, traceRiseC } from "./checks";
 import type { ReviewCtx } from "./context";
@@ -72,13 +72,13 @@ export interface StackCensus {
 
 const OUTER = new Set(["F.Cu", "B.Cu"]);
 
-export const supplierStack = (acc: Acceptance | null): SupplierStack | null => ((acc?.["supplier_stack"] as SupplierStack | undefined) ?? null);
+export const supplierStack = (acc: OperationRules | null): SupplierStack | null => ((acc?.["supplier_stack"] as SupplierStack | undefined) ?? null);
 
 /**
  * stack_audit `inspect`: the read-only census. `copper` is the stack a `*.Cu` pad spans (the acceptance's
  * `stack_policy.copper_layers`, else the board's copper layers).
  */
-export function stackCensus(text: string, root: SNode, board: Board, acc: Acceptance, comps: Map<string, Comp>, boardPath = ""): StackCensus {
+export function stackCensus(text: string, root: SNode, board: Board, acc: OperationRules, comps: Map<string, Comp>, boardPath = ""): StackCensus {
   const copper = acc.stack_policy?.copper_layers ?? board.copperLayers;
   const radii = new Map<string, number>();
   const shapes = new Map<string, ContactShape>();

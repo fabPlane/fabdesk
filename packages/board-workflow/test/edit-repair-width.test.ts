@@ -34,23 +34,6 @@ test("legal pad neck passes; splitting a long narrow branch does not", () => {
   ).toHaveLength(1);
   expect(widthViolations(before, board(pad + track(0.1, 0, 0.3)), widths, 0.5)).toHaveLength(1);
 });
-test("width exception names only the accepted net and reports measured cost", async () => {
-  const { checkEditContract } = await import("../src/edit/contract");
-  const before = board(track(0.5)),
-    now = board(track(0.2));
-  const ledger: any = {
-    plan: { id: "x", allow_narrower: { nets: ["OTHER"], reason: "approved" } },
-    scope: { version: 1, nets: ["N"], repair_widths: { N: { width: 0.5, minimum: 0.2 } } },
-    applied: { swaps: [], adds: [], net_changes: [] },
-  };
-  expect(checkEditContract(before, now, ledger).advice?.some((v) => v.kind === "width")).toBe(
-    true,
-  );
-  ledger.plan.allow_narrower.nets = ["N"];
-  const result = checkEditContract(before, now, ledger);
-  expect(result.advice?.some((v) => v.kind === "width")).toBe(false);
-  expect(result.narrowing?.nets).toEqual([{ net: "N", old: 0.5, new: 0.2 }]);
-});
 test("stronger native class and custom minimum win", async () => {
   const { mkdtemp, writeFile, rm } = await import("node:fs/promises"),
     { tmpdir } = await import("node:os"),
@@ -94,19 +77,6 @@ test("outer pad bounds cannot authorize a disconnected neck", () => {
     widthViolations(board(large), board(large + narrow), { N: { width: 0.5, minimum: 0.2 } }, 1),
   ).toHaveLength(1);
 });
-test("older edit scopes cannot silently accept new copper without width history", async () => {
-  const { checkEditContract } = await import("../src/edit/contract");
-  const ledger: any = {
-    plan: { id: "old" },
-    scope: { version: 1, nets: ["N"] },
-    applied: { swaps: [], adds: [], net_changes: [] },
-  };
-  expect(
-    checkEditContract(board(track(0.5)), board(track(0.2)), ledger).advice?.some(
-      (v) => v.kind === "width",
-    ),
-  ).toBe(true);
-});
 test("saved-width predicates compare wildcard and backslash net names literally", async () => {
   const { widthRuleOverlay } = await import("../src/edit/width-args");
   const a = widthRuleOverlay([
@@ -134,12 +104,6 @@ test("allow_narrower removes only the named router floor",async()=>{
 test("a mainly wide repair still has a finite total neck budget",()=>{
  const now=board(pad+track(0.2,0,2)+track(0.5,2,20));
  expect(widthViolations(board(pad),now,{N:{width: 0.5,minimum: 0.2}},1)).toHaveLength(1);
-});
-test("the final contract itself rejects unapproved narrowing",async()=>{
- const {checkEditContract}=await import("../src/edit/contract");
- const result=checkEditContract(board(track(0.5)),board(track(0.2)),{plan:{id: "width" },applied:{swaps:[],adds:[],net_changes:[]} as never,impact:{} as never,scope:{version:1,nets:["N"],repair_widths:{N:{width: 0.5,minimum: 0.2}}},
-  });
- expect(result.advice?.filter((v) =>v.kind=== "width")).toHaveLength(1);
 });
 test("the explicit router neck setting accepts a 1.6 mm entry at 2 mm, and refuses it at .9 mm",()=>{
  const now=board(pad+track(0.2,0,1.6));

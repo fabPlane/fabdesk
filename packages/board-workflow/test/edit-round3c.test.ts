@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
 import { identifyEditPairs } from "../src/edit/pairs";
 import { recordRepairWidths, widthViolations } from "../src/edit/repair-width";
-import { recordEditScope, checkEditContract } from "../src/edit/contract";
+import { recordEditScope } from "../src/edit/measurements";
 import { boardDigest } from "../src/edit/native-cleanup";
 import { planMoves } from "../src/edit/move";
 import { BOARD } from "./edit-fixture";
@@ -75,32 +75,6 @@ test("necks may enter elongated, custom and trapezoid pads, or a via annulus; ol
     ),
   ).toHaveLength(1);
 });
-test("carried internal copper is compared in its applied pose", () => {
-  const before = BOARD.replace(
-    '(width 0.2) (layer "F.Cu") (net "SIG2")',
-    '(width 0.1) (layer "F.Cu") (net "SIG2")',
-  ).replace(
-    /\)\s*$/,
-    `(segment (start 20.5 10) (end 23 10) (width .5) (layer "F.Cu") (net "SIG2") (uuid "w1")) (segment (start 23 10) (end 23 14) (width .5) (layer "F.Cu") (net "SIG2") (uuid "w2")) (segment (start 23 14) (end 19.5 14) (width .5) (layer "F.Cu") (net "SIG2") (uuid "w3")))`,
-  );
-  const moved = planMoves(
-    before,
-    () => false,
-    [{ ref: "R1", to: [24, 20, 0], carry: ["R2"] }],
-    { radius: 0 },
-    [],
-    true,
-  );
-  const ledger: any = {
-    plan: { id: "carry", move: [{ ref: "R1", to: [24, 20, 0], carry: ["R2"] }] },
-    applied: { swaps: [], adds: [], net_changes: [], moves: moved.led },
-    impact: {},
-  };
-  ledger.scope = recordEditScope(before, moved.text, ledger, []);
-  expect(
-    checkEditContract(before, moved.text, ledger).advice!.filter((v) => v.kind === "width"),
-  ).toEqual([]);
-});
 test("pair identity uses endpoint topology without a parallel overlap threshold", () => {
   expect(
     identifyEditPairs(bd(topology + tr("X_P", 0.2, 0, 20) + tr("X_N", 0.2, 0, 20, 10))),
@@ -135,36 +109,11 @@ test("arc-only topology is identified and measured", () => {
   expect(p).toBeDefined();
   expect(p?.baseline.p).toBeCloseTo(Math.PI * 5, 1);
 });
-test("unrelated baseline open preserves pairs; pre-edit pair opens use requirements; partner churn is reported", () => {
-  const after = pair.replace(tr("X_N", 0.2, 0, 20, 0.4), tr("X_N", 0.2, 0, 22, 0.4));
-  const ledger: any = {
-    plan: { id: "pair" },
-    applied: { swaps: [], adds: [], net_changes: [] },
-    impact: {},
-  };
-  ledger.scope = recordEditScope(pair, pair.replace(tr("X_P", 0.2, 0, 20), ""), ledger);
-  const evidence = {
-    before: { unconnected_items: [{ items: [{ description: "Pad [OTHER]" }] }] },
-    after: {},
-    board_sha256: boardDigest(after),
-  };
-  const result = checkEditContract(pair, after, ledger, evidence);
-  expect(result.violations.some((v) => v.kind === "pair_baseline")).toBe(false);
-  expect(result.advice?.some((v) => v.kind === "pair")).toBe(true);
-  expect(result.partner_changes).toContain("X_N");
-  evidence.before.unconnected_items[0]!.items[0]!.description = "Pad [X_P]";
-  expect(
-    checkEditContract(pair, after, ledger, evidence).violations.some(
-      (v) => v.kind === "pair_baseline",
-    ),
-  ).toBe(false);
-  expect(checkEditContract(pair,after,ledger,evidence).routing_notes?.join(" ")).toContain("requirements");
-});
 test("impact and apply keep the same surviving partner copper", async () => {
   const { mkdtemp, writeFile, rm } = await import("node:fs/promises"),
     { tmpdir } = await import("node:os"),
     { join } = await import("node:path");
-  const { onboard } = await import("../src/index"),
+  const { onboard } = await import("./native-fixture"),
     { loadEditEnv } = await import("../src/edit/env"),
     { impact } = await import("../src/edit/impact");
   const { PRO, SHEET } = await import("./edit-fixture");
@@ -203,29 +152,4 @@ test("pad cuts preserve surviving pair copper", async () => {
     '(segment (start 80 80) (end 81 80) (width .2) (layer "F.Cu") (net "SIG2") (uuid "pair-survivor")))',
   );
   expect(cutPads(text, [["R1", "1"]], [["SIG", "SIG2"]], true).text).toContain("pair-survivor");
-});
-test("pair exceptions authorize only the identified named pair and accept reversed order", () => {
-  const extra = pair
-    .replaceAll("X_P", "Y_P")
-    .replaceAll("X_N", "Y_N")
-    .replaceAll("J1", "J3")
-    .replaceAll("J2", "J4");
-  const before = pair.slice(0, -1) + extra.replace("(kicad_pcb", "");
-  const after = before.replace(tr("X_N", 0.2, 0, 20, 0.4), tr("X_N", 0.2, 0, 22, 0.4));
-  const ledger: any = {
-    plan: { id: "pair", allow_pair_change: { pairs: [["Y_P", "Y_N"]], reason: "only Y" } },
-    impact: {},
-    applied: { swaps: [], adds: [], net_changes: [], before: { A1_connectivity: true } },
-  };
-  ledger.scope = recordEditScope(before, before, ledger);
-  ledger.scope.nets = ["X_P", "X_N", "Y_P", "Y_N"];
-  expect(
-    checkEditContract(before, after, ledger)
-      .advice!.filter((v) => v.kind === "pair")
-      .some((v) => v.subject === "X_P / X_N"),
-  ).toBe(true);
-  ledger.plan.allow_pair_change.pairs = [["X_N", "X_P"]];
-  expect(
-    checkEditContract(before, after, ledger).advice!.filter((v) => v.kind === "pair"),
-  ).toEqual([]);
 });

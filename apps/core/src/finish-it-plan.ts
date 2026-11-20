@@ -240,7 +240,7 @@ export async function boardPlacedByOwner(dir: string): Promise<boolean> {
   return !(await fabdeskBuiltBoard(dir));
 }
 
-/** Acceptance results are keyed `A1_connectivity`, `A2_drc`, ...: match a check by its code. */
+/** OperationRules results are keyed `A1_connectivity`, `A2_drc`, ...: match a check by its code. */
 const hasCheck = (list: string[], code: string) => list.some((k) => k === code || k.startsWith(`${code}_`));
 
 export function milestoneDone(id: FinishItMilestoneId, snap: FinishItSnapshot): boolean {

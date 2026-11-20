@@ -7,13 +7,13 @@
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { checkPlanesPlan, powerEscape, powerPlanes, pourOpens } from "../power/index";
-import type { Requirements } from "../requirements";
+import type { OperationInputs } from "../operation-input-types";
 import type { Step } from "./actions";
 import { copyBoardFolder, type StepInput, type StepOutcome } from "./bench";
 import type { DrcRun } from "./scoring";
 
 export interface PowerStepHost {
-  req: Requirements;
+  req: OperationInputs;
   minThickness?: number;
   nets?: string[];
   /** A `planes:FILE` path resolved inside the project (refused outside it). */

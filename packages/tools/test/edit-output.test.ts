@@ -57,10 +57,10 @@ for (const [label, before] of [
     }
     if (label !== "synthetic")
       after = before!.replace(/\(width ([\d.]+)\)/g, (_, w) => `(width ${Number(w) / 2})`);
-    const contract = edit.checkEditContract(before!, after, ledger);
+    const contract = edit.measureEdit(before!, after, ledger);
     expect(contract.advice!.length).toBeGreaterThan(3);
-    if (label === "public StickHub") expect(contract.advice!.length+contract.violations.length).toBe(45);
-    if (label === "public interf_u") expect(contract.advice!.length+contract.violations.length).toBe(111);
+    if (label === "public StickHub") expect(contract.advice!.length+contract.violations.length).toBe(44);
+    if (label === "public interf_u") expect(contract.advice!.length+contract.violations.length).toBe(110);
     const dir = ".fabdesk/board/edits/compact";
     const verdict = edit.editContractMessage(contract, dir + "/.lastmile", {
       candidate: dir,

@@ -5,7 +5,7 @@
 import { kid, kids, parseSexpr, type SNode } from "../sexpr";
 import { canonical, netResolver } from "./copper-items";
 import { moveEntries } from "./move-effects";
-import type { EditLedger } from "./contract";
+import type { EditLedger } from "./measurements";
 function normalizeGraphic(g: SNode, root: SNode = []): SNode {
   const n = structuredClone(g).map((v) => (v === "locked" ? ["locked", "yes"] : v));
   if (n[0] === "gr_arc") {

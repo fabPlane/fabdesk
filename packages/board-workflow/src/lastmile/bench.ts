@@ -4,7 +4,7 @@
  * Saving is a separate host transaction.
  */
 import { editLedgerFile, EDIT_LEDGER_REFERENCE } from "../edit/ledger";
-import { editContractMessage, editReply } from "../edit/contract";
+import { editContractMessage, editReply } from "../edit/measurements";
 import { cp, mkdir, readFile, readdir, rm, stat, writeFile, copyFile } from "node:fs/promises";
 import { createHash, randomUUID } from "node:crypto";
 import { basename, dirname, join, relative, resolve, sep } from "node:path";
@@ -43,11 +43,6 @@ async function scoreContextKey(dir: string, scorer: Scorer): Promise<string> {
   const rules = await Promise.all(names.map(async name => [name, await sha(join(dir,name))]));
   const ledgerFile = await editLedgerFile(dir);
   rules.push(["edit.json", ledgerFile ? await readFile(ledgerFile,"utf8") : ""]);
-  const origin=await readFile(join(dir,"origin.json"),"utf8").then(JSON.parse,()=>null);
-  if(origin?.project) {
-    const {readSaveRuleContext}=await import("../save/provenance");
-    rules.push(["owner",JSON.stringify(await readSaveRuleContext(origin.project))]);
-  }
   for (const name of ["before-native-drc.json"]) rules.push([name, await readFile(join(dir,name), "utf8").catch(() => "")]);
   const baselineDir = join(dir,"before");
   for (const name of (await readdir(baselineDir, {recursive:true}).catch(() => [])).filter(n=>n.endsWith(".kicad_pcb"))) rules.push([`before/${name}`, await sha(join(baselineDir,name))]);
@@ -157,10 +152,7 @@ export async function copyBoardFolder(src: string, dst: string): Promise<void> {
   await rm(join(dst,"edit.json"), {force:true});
   await rm(join(dst,EDIT_LEDGER_REFERENCE), {force:true});
   if (receipt) await writeJson(join(dst,EDIT_LEDGER_REFERENCE), {ledger:relative(dst,receipt).split("\\").join("/")});
-  // Edit requirements are adoptable design inputs; carry them without copying the project's history/workspaces.
-  const requirements = join(src, ".fabdesk", "board", "requirements");
-  if (receipt && await stat(requirements).catch(() => null))
-    await cp(requirements, join(dst, ".fabdesk", "board", "requirements"), { recursive: true });
+
 }
 
 /**

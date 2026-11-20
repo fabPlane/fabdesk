@@ -4,7 +4,7 @@ import { nameCopperNets } from "../layout/text";
 import { measureNetPath } from "../lastmile/netpath";
 import { kid, kids, parseSexpr } from "../sexpr";
 import { arcPoints } from "../silk/shapes";
-import type { EditViolation } from "./contract";
+import type { EditViolation } from "./measurements";
 import { recordRepairWidths, widthViolations } from "./repair-width";
 import { measureEditPair, pairRegressions, type EditPair } from "./pairs";
 import type { EditPlan } from "./plan";

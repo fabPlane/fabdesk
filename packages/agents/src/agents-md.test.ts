@@ -92,7 +92,7 @@ describe("renderAgentsMd", () => {
   test("an edit starts at board_edit, which sets up a board that needs it", () => {
     const md = renderAgentsMd({ ...ctx, boardWorkflow: true });
     const row = md.split("\n").find((line) => line.startsWith("| Change an existing board |"))!;
-    expect(row.split("|")[2]?.trim()).toBe('`board_edit` `mode: "impact"` (onboards it if needed)');
+    expect(row.split("|")[2]?.trim()).toBe('`board_edit` `mode: "impact"`');
   });
 
   test("board-ready requirement precedes the first board_check in reading order", () => {
@@ -222,7 +222,7 @@ test("generated board instructions permit hand routing and point to full calls",
   }
   expect(BOARD_START_MAP_MD).toMatch(/route by hand or with any router/i);
   expect(BOARD_START_MAP_MD).toContain("proof mode");
-  expect(BOARD_START_MAP_MD).toContain("edit check gates");
+  expect(BOARD_START_MAP_MD).toContain("proof reports KiCad");
   expect(BOARD_START_MAP_MD).toContain(BOARD_WORKFLOW_RESOURCE_URI);
   expect(BOARD_START_MAP_MD).not.toContain('"id":"hand-route"');
   expect(BOARD_WORKFLOW_MD).toContain("project_write_file");

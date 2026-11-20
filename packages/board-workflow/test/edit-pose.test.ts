@@ -54,7 +54,11 @@ test("unlocked child angles keep their flag and unrelated at nodes stay unchange
 import { mkdtemp, readFile, writeFile, rm } from "node:fs/promises";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
-import { onboard, runAcceptance } from "../src/index";
+
+
+
+
+import { onboard, runAcceptance } from "./native-fixture";
 import { runEdit } from "../src/edit/pipeline";
 import { PRO, SHEET } from "./edit-fixture";
 import { moveEntries } from "../src/edit/move-effects";
@@ -76,7 +80,7 @@ test("unsupported pose stops before cutting, creating a candidate or running rep
     const bad = BOARD.replace('(scale 1 1)', '(scale 2 1)');
     await writeFile(join(dir, "board.kicad_pcb"), bad);
     let repairs = 0;
-    const r = await runEdit({ projectDir: dir, plan: { id: "bad", move: [{ ref: "J1", to: [8, 5, 0] }] }, runners: { drc:async()=>({violations:[],unconnected_items:[],schematic_parity:[]}), accept, repair: async () => { repairs++; return null; } } });
+    const r = await runEdit({ projectDir: dir, plan: { id: "bad", move: [{ ref: "J1", to: [8, 5, 0] }] }, runners: { drc:async()=>({violations:[],unconnected_items:[],schematic_parity:[]}), repair: async () => { repairs++; return null; } } });
     expect(r.verdict).toMatch(/FAIL J1:.*scaled footprint/);
     expect(r.candidate).toBeUndefined();
     expect(repairs).toBe(0);
@@ -84,33 +88,9 @@ test("unsupported pose stops before cutting, creating a candidate or running rep
   });
 });
 
-test("near and indirect displacement anchors use final board poses; no implicit anchors", async () => {
-  await withProject(async (dir) => {
-    const path = join(dir, '.fabdesk/board/requirements/mechanical.json');
-    const mechanical = JSON.parse(await readFile(path, 'utf8'));
-    mechanical.anchors.push({ reference: 'R2', at: ['20', '14'], rotation: ['0'], layer: 'F.Cu' });
-    await writeFile(path, JSON.stringify(mechanical));
-    const r = await runEdit({ projectDir: dir, mode: 'apply', plan: { id: 'indirect', move: [{ ref: 'R1', to: [20,14,0] }, {ref:'C3', near:'U1', anchor:true}, {ref:'R2',anchor:true,basis:'owner permits re-seating'}], displace: {radius:6, fixed_allowed:{R2:'owner permits re-seating'}} }, runners: {drc:async()=>({violations:[],unconnected_items:[],schematic_parity:[]}),accept} });
-    expect(r.verdict).toBe('PASS apply');
-    expect(r.applied!.moves!.displaced.some(m=>m.ref==='R2')).toBe(true);
-    const board = await readFile(r.candidate!.pcb, 'utf8');
-    expectLedgerPoses(board, [r.applied!.moves]);
-    const anchors = JSON.parse(await readFile(join(r.candidate!.dir,'.fabdesk/board/requirements/mechanical.json'),'utf8')).anchors;
-    for(const ref of ['R2','C3']) {
-      const sp = footprintSpans(board).get(ref)!;
-      const p = pose(board.slice(sp.start,sp.end));
-      const a = anchors.find((a: {reference:string})=>a.reference===ref);
-      expect(a.at.map(Number)).toEqual(p.slice(0,2));
-      expect(a.rotation.map(Number)).toEqual([p[2]]);
-    }
-    expect(anchors.some((a: {reference:string})=>a.reference==='R1')).toBe(false);
-
-  });
-});
-
 test("added part landing ledger matches final direct-link placement", async () => {
   await withProject(async (dir) => {
-    const r = await runEdit({projectDir:dir, mode:'apply',plan:{id:'landing',add:[{ref:'C9',like:'C1',pins:{'1':'VIN','2':'GND'},near:'U1.1',height_mm:1}],displace:{radius:6}},runners:{drc:async()=>({violations:[],unconnected_items:[],schematic_parity:[]}),accept}});
+    const r = await runEdit({projectDir:dir, mode:'apply',plan:{id:'landing',add:[{ref:'C9',like:'C1',pins:{'1':'VIN','2':'GND'},near:'U1.1',height_mm:1}],displace:{radius:6}},runners:{drc:async()=>({violations:[],unconnected_items:[],schematic_parity:[]}),}});
     expect(r.verdict).toBe('PASS apply');
     const text=await readFile(r.candidate!.pcb,'utf8');
     expectLedgerPoses(text,[r.applied!.landing]);
@@ -139,14 +119,14 @@ test("rotation does not invent a missing child at", () => {
 test("saved candidate mismatch prevents proof repair and preserves origin", async () => {
   await withProject(async (dir) => {
     const plan={id:'saved',move:[{ref:'C3',to:[50,30,0]}]};
-    const first=await runEdit({projectDir:dir,plan,mode:'apply',runners:{drc:async()=>({violations:[],unconnected_items:[],schematic_parity:[]}),accept}});
+    const first=await runEdit({projectDir:dir,plan,mode:'apply',runners:{drc:async()=>({violations:[],unconnected_items:[],schematic_parity:[]}),}});
     expect(first.verdict).toBe('PASS apply');
     const candidate=first.candidate!;
     const origin=await readFile(candidate.origin,'utf8');
     const text=await readFile(candidate.pcb,'utf8');
     await writeFile(candidate.pcb,text.replace('(translate 50.0000 30.0000)','(translate 49 30)'));
     let repairs=0;
-    const result=await runEdit({projectDir:dir,plan,mode:'proof',candidate:candidate.dir,runners:{drc:async()=>({violations:[],unconnected_items:[],schematic_parity:[]}),accept,repair:async()=>{repairs++;return null;}}});
+    const result=await runEdit({projectDir:dir,plan,mode:'proof',candidate:candidate.dir,runners:{drc:async()=>({violations:[],unconnected_items:[],schematic_parity:[]}),repair:async()=>{repairs++;return null;}}});
     expect(result.verdict).toMatch(/FAIL C3:.*candidate changed after apply/);
     expect(repairs).toBe(0);
     expect(await readFile(candidate.origin,'utf8')).toBe(origin);
@@ -162,7 +142,7 @@ test("legacy metadata properties remain key/value pairs during rotation", () => 
 test("proof accepts later movement of consequences and still reports their diff", async () => {
   await withProject(async (dir) => {
     const plan={id:'consequences',move:[{ref:'R1',to:[20,14,0],carry:['C1']},{ref:'C3',near:'U1'}],displace:{radius:6}};
-    const first=await runEdit({projectDir:dir,plan,mode:'apply',runners:{drc:async()=>({violations:[],unconnected_items:[],schematic_parity:[]}),accept}});
+    const first=await runEdit({projectDir:dir,plan,mode:'apply',runners:{drc:async()=>({violations:[],unconnected_items:[],schematic_parity:[]}),}});
     expect(first.verdict).toBe('PASS apply');
     const candidate=first.candidate!;
     const text=await readFile(candidate.pcb,'utf8');
@@ -176,7 +156,7 @@ test("proof accepts later movement of consequences and still reports their diff"
       changed=changed.slice(0,span.start)+setPose(changed.slice(span.start,span.end),entry.to[0]+0.0001,entry.to[1],entry.to[2])+changed.slice(span.end);
     }
     await writeFile(candidate.pcb,changed);
-    const proof=await runEdit({projectDir:dir,plan,mode:'proof',candidate:candidate.dir,runners:{drc:async()=>({violations:[],unconnected_items:[],schematic_parity:[]}),accept}});
+    const proof=await runEdit({projectDir:dir,plan,mode:'proof',candidate:candidate.dir,runners:{drc:async()=>({violations:[],unconnected_items:[],schematic_parity:[]}),}});
     expect(proof.stage).toBe('proof');
     expect(proof.diff!.moved).toContain('R2');
     expect(await Bun.file(candidate.origin).exists()).toBe(true);
@@ -187,7 +167,7 @@ test("proof accepts later movement of consequences and still reports their diff"
 test("in-process full repair also cannot shift an explicit destination", async () => {
   await withProject(async (dir) => {
     let repairs=0;
-    const result=await runEdit({projectDir:dir,plan:{id:'repair-shift',move:[{ref:'C3',to:[50,30,90]}]},runners:{drc:async()=>({violations:[],unconnected_items:[],schematic_parity:[]}),accept,repair:async ({pcb})=>{
+    const result=await runEdit({projectDir:dir,plan:{id:'repair-shift',move:[{ref:'C3',to:[50,30,90]}]},runners:{drc:async()=>({violations:[],unconnected_items:[],schematic_parity:[]}),repair:async ({pcb})=>{
       repairs++;
       await writeFile(pcb,(await readFile(pcb,'utf8')).replace('(translate 50.0000 30.0000)','(translate 49 30)'));
       return {note:'repair ran'};
@@ -238,21 +218,6 @@ test("final landing ledger never adds unrelated moves", () => {
   expect(moveEntries(result)).toEqual([]);
   expect(result.new_courtyards).toEqual({});
 });
-for(const kind of ['carry','near','explicit','authorised'] as const) test(`anchor authority: ${kind}`,async()=>{
-  await withProject(async dir=>{
-    const path=join(dir,'.fabdesk/board/requirements/mechanical.json');
-    const mechanical=JSON.parse(await readFile(path,'utf8'));
-    const ref=kind==='near'?'C3':'R2';
-    const original={reference:ref,at:ref==='C3'?['40','18']:['20','14'],rotation:['0'],layer:'F.Cu',basis:'owner drawing'};
-    mechanical.anchors.push(original); await writeFile(path,JSON.stringify(mechanical));
-    const move=kind==='near'?[{ref,near:'U1'}]:kind==='explicit'?[{ref,to:[25,30,0] as [number,number,number]}]:[{ref:'R1',to:[25,30,0] as [number,number,number],carry:[ref]},...(kind==='authorised'?[{ref,near:'U1',anchor:true}]:[])];
-    const r=await runEdit({projectDir:dir,plan:{id:'authority',move},runners:{drc:async()=>({violations:[],unconnected_items:[],schematic_parity:[]}),accept}});
-    const a=JSON.parse(await readFile(join(r.candidate!.dir,'.fabdesk/board/requirements/mechanical.json'),'utf8')).anchors.find((x:any)=>x.reference===ref);
-    expect(a.basis).toBe(kind==='authorised'?null:'owner drawing');
-    if(kind!=='authorised') {expect(a).toEqual(original);expect(r.proof!.after).toEqual({});}
-    else expect(a.at).not.toEqual(original.at);
-  });
-});
 for(const outside of [false,true]) test(`swap unchanged pose keeps landing checks: outside=${outside}`,async()=>{
   await withProject(async dir=>{
     const board=BOARD.replace(/\)\s*$/,seg(18,10.9,22,10.9,'GND')+'\n)');
@@ -261,7 +226,7 @@ for(const outside of [false,true]) test(`swap unchanged pose keeps landing check
     const lib=fpT('R1',20,10,[['1','SIG',-0.5,0],['2','SIG2',0.5,outside?-12:0]],{value:'10k'}).replace(/\(transform[\s\S]*?\(scale 1 1\)\s*\)/,'').replace(/\s*\(net "[^"]*"\)/g,'').replaceAll('(size 0.6 0.6)','(size 0.9 2.4)');
     await writeFile(join(dir,'Parts.pretty/Big.kicad_mod'),lib);
     await writeFile(join(dir,'fp-lib-table'),`(fp_lib_table (lib (name "Parts") (type "KiCad") (uri "${dir}/Parts.pretty")))`);
-    const r=await runEdit({projectDir:dir,mode:'apply',plan:{id:'swaplanding',swap:[{ref:'R1',footprint:'Parts:Big',height_mm:1}],...(outside?{}:{move:[{ref:'R1',to:[25,30,0] as [number,number,number]},{ref:'C3',to:[50,35,0] as [number,number,number]}]})},runners:{drc:async()=>({violations:[],unconnected_items:[],schematic_parity:[]}),accept}});
+    const r=await runEdit({projectDir:dir,mode:'apply',plan:{id:'swaplanding',swap:[{ref:'R1',footprint:'Parts:Big',height_mm:1}],...(outside?{}:{move:[{ref:'R1',to:[25,30,0] as [number,number,number]},{ref:'C3',to:[50,35,0] as [number,number,number]}]})},runners:{drc:async()=>({violations:[],unconnected_items:[],schematic_parity:[]}),}});
     if(outside) expect(r.verdict).toMatch(/R1: pads outside/);
     else {expect(moveEntries(r.applied!.landing!).map(m=>m.ref)).toEqual(['R1']);expect(moveEntries(r.applied!.landing!)[0]!.to).toEqual([25,30,0]);expect(r.applied!.landing!.cut_nets).toContain('GND');expect(r.repair!.routeAgain).toContain('GND');expect(await readFile(r.candidate!.pcb,'utf8')).not.toContain('(start 18 10.9) (end 22 10.9)');}
   });
@@ -276,15 +241,6 @@ test("legacy footprint zones require file version and move outline and fill", ()
   expect(moved).toContain('(name "do not edit (xy 1 2)")');
   expect(setPose(b,15,23,90,20260616)).toContain('(polygon (pts (xy 11 20)))');
 });
-test("A5 accepts circular angular rounding after a native precision save",async()=>{
-  await withProject(async dir=>{
-    const path=join(dir,'.fabdesk/board/requirements/mechanical.json');
-    const m=JSON.parse(await readFile(path,'utf8'));
-    m.anchors.push({reference:'R1',at:['20','10'],rotation:['0.000000001'],layer:'F.Cu'});
-    await writeFile(path,JSON.stringify(m));
-    expect((await accept(dir,'board.kicad_pcb')).result.results.A5_anchors!["pass"]).toBe(true);
-  });
-});
 
 import { spyOn } from 'bun:test';
 import * as fsPromises from 'node:fs/promises';
@@ -298,18 +254,10 @@ test('saved candidate is independently checked before repair',async()=>{
     });
     let repairs=0;
     try {
-      const r=await runEdit({projectDir:dir,mode:'apply',plan:{id:'write-corruption',move:[{ref:'C3',to:[50,30,0]}]},runners:{drc:async()=>({violations:[],unconnected_items:[],schematic_parity:[]}),accept,repair:async()=>{repairs++;return null;}}});
+      const r=await runEdit({projectDir:dir,mode:'apply',plan:{id:'write-corruption',move:[{ref:'C3',to:[50,30,0]}]},runners:{drc:async()=>({violations:[],unconnected_items:[],schematic_parity:[]}),repair:async()=>{repairs++;return null;}}});
       expect(r.verdict).toMatch(/FAIL C3:.*plan wanted.*50, 30, 0.*board now has.*49, 30, 0/);
       expect(r.candidate).toBeUndefined();expect(repairs).toBe(0);
     } finally {spy.mockRestore();}
-  });
-});
-test('anchor stores board rounding rather than unrepresentable requested coordinates',async()=>{
-  await withProject(async dir=>{
-    const r=await runEdit({projectDir:dir,mode:'apply',plan:{id:'round-anchor',move:[{ref:'R1',to:[25.1234567,30,33.333333333],anchor:true}]},runners:{drc:async()=>({violations:[],unconnected_items:[],schematic_parity:[]}),accept}});
-    const anchors=JSON.parse(await readFile(join(r.candidate!.dir,'.fabdesk/board/requirements/mechanical.json'),'utf8')).anchors;
-    expect(anchors.find((a:any)=>a.reference==='R1').at).toEqual(['25.123457','30']);
-    expect(anchors.find((a:any)=>a.reference==='R1').rotation).toEqual(['33.33333333']);
   });
 });
 test('direct link retry retargets the earlier landing',async()=>{
@@ -320,7 +268,7 @@ test('direct link retry retargets the earlier landing',async()=>{
       return link(...args);
     });
     try {
-      const r=await runEdit({projectDir:dir,mode:'apply',plan:{id:'retry-link',add:[{ref:'C9',like:'C1',pins:{'1':'VIN','2':'GND'},near:'U1.1',height_mm:1}],displace:{radius:6}},runners:{drc:async()=>({violations:[],unconnected_items:[],schematic_parity:[]}),accept}});
+      const r=await runEdit({projectDir:dir,mode:'apply',plan:{id:'retry-link',add:[{ref:'C9',like:'C1',pins:{'1':'VIN','2':'GND'},near:'U1.1',height_mm:1}],displace:{radius:6}},runners:{drc:async()=>({violations:[],unconnected_items:[],schematic_parity:[]}),}});
       expect(r.verdict).toBe('PASS apply');
       const log=r.applied!.adds[0]!.link!;
       expect('placed' in log).toBe(true);
@@ -339,17 +287,6 @@ test('a no-op block in a mixed plan leaves its internal copper untouched',()=>{
   const mixed=planMoves(BOARD,()=>false,[{ref:'R1',to:[20,10,0],carry:['R2']},{ref:'C3',to:[50,30,0]}],null,[]);
   expect(mixed.text).toBe(plain.text);
   expect(mixed.led).toEqual(plain.led);
-});
-test('explicit no-op preserves an existing anchor and creates none without anchor true',async()=>{
-  await withProject(async dir=>{
-    const path=join(dir,'.fabdesk/board/requirements/mechanical.json');const m=JSON.parse(await readFile(path,'utf8'));
-    m.anchors.push({reference:'R1',at:['19','10'],rotation:['0'],layer:'F.Cu',basis:'old drawing'});await writeFile(path,JSON.stringify(m));
-    const r=await runEdit({projectDir:dir,mode:'apply',plan:{id:'stay-anchor',accept_before:{A5_anchors:'owner corrects the old anchor using this explicit pose'},move:[{ref:'R1',to:[20,10,0]},{ref:'R2',to:[20,14,0]}]},runners:{drc:async()=>({violations:[],unconnected_items:[],schematic_parity:[]}),accept}});
-    expect(r.verdict).toBe('PASS apply');
-    const anchors=JSON.parse(await readFile(join(r.candidate!.dir,'.fabdesk/board/requirements/mechanical.json'),'utf8')).anchors;
-    expect(anchors.find((a:any)=>a.reference==='R1')).toEqual({reference:'R1',at:['19','10'],rotation:['0'],layer:'F.Cu',basis:'old drawing'});
-    expect(anchors.some((a:any)=>a.reference==='R2')).toBe(false);
-  });
 });
 test('legacy zone forms that cannot be transformed are refused',()=>{
   for(const geometry of ['(polygon (pts (xy 1e999 2)))','(polygon (pts (xy bad 2)))','(polygon (pts (arc (start 1 2) (mid 2 3) (end 3 4))))','(property (hatch_position (xy 1 2)))'])
@@ -411,23 +348,11 @@ for (const reverse of [false,true]) for (const automatic of [['R1'], ['R1','R2']
   expect(r.led.carried.some(m=>m.ref==='R2')).toBe(false);
   expect(r.led.carry_auto?.R1).not.toContain('R2');
 });
-for (const basis of [undefined,'part approval']) test(`anchor authority priority, supplied basis ${basis}`, async()=> {
-  await withProject(async dir=>{
-    const path=join(dir,'.fabdesk/board/requirements/mechanical.json');
-    const m=JSON.parse(await readFile(path,'utf8'));
-    m.anchors.push({reference:'C3',at:['40','18'],rotation:['0'],layer:'F.Cu',basis:'old drawing'});
-    await writeFile(path,JSON.stringify(m));
-    const r=await runEdit({projectDir:dir,plan:{id:'basis',authority:'ECO approval',move:[{ref:'C3',to:[50,30,0],anchor:true,...(basis?{basis}:{})}]},runners:{drc:async()=>({violations:[],unconnected_items:[],schematic_parity:[]}),accept}});
-    expect(r.candidate).toBeDefined();
-    const out=JSON.parse(await readFile(join(r.candidate!.dir,'.fabdesk/board/requirements/mechanical.json'),'utf8'));
-    expect(out.anchors.find((a:any)=>a.reference==='C3').basis).toBe(basis??'ECO approval');
-  });
-});
 test('added footprint at inserted pose clears landing copper and schedules it',async()=>{
   await withProject(async dir=>{
     const via='(via (at 45.9 30.58) (size 0.1) (drill 0.05) (layers "F.Cu" "B.Cu") (net "SIG2") (uuid "via-under"))';
     await writeFile(join(dir,'board.kicad_pcb'),BOARD.replace(/\)\s*$/,via+'\n)'));
-    const r=await runEdit({projectDir:dir,mode:'apply',plan:{id:'added',add:[{ref:'C9',like:'C1',pins:{'1':'VIN','2':'GND'},near:[45,30],rotations:'keep',height_mm:1}]},runners:{drc:async()=>({violations:[],unconnected_items:[],schematic_parity:[]}),accept}});
+    const r=await runEdit({projectDir:dir,mode:'apply',plan:{id:'added',add:[{ref:'C9',like:'C1',pins:{'1':'VIN','2':'GND'},near:[45,30],rotations:'keep',height_mm:1}]},runners:{drc:async()=>({violations:[],unconnected_items:[],schematic_parity:[]}),}});
     expect(r.applied?.landing?.near.some(m=>m.ref==='C9')).toBe(true);
     expect(r.applied?.landing?.cut_nets).toContain('SIG2');
     expect(r.repair?.routeAgain).toContain('SIG2');
@@ -445,22 +370,6 @@ for (const reverse of [false, true]) test(`conflict tells which request to remov
 test('duplicate explicit poses identify both requests and a correction', () => {
   expect(() => planMoves(BOARD, () => false, [{ref:'R1',to:[25,30,0]}, {ref:'R1',to:[10,30,0]}], null, []))
     .toThrow(/move\[0\].*move\[1\].*remove/);
-});
-for (const kind of ['carry', 'near', 'displaced'] as const) test(`generated anchors do not gate ${kind}`, async () => {
-  await withProject(async dir => {
-    const path = join(dir, '.fabdesk/board/requirements/mechanical.json');
-    const mechanical = JSON.parse(await readFile(path, 'utf8'));
-    const ref = kind === 'near' ? 'C3' : 'R2';
-    mechanical.anchors.push({reference:ref,at:ref==='C3'?['40','18']:['20','14'],rotation:['0'],layer:'F.Cu',basis:'owner drawing'});
-    await writeFile(path, JSON.stringify(mechanical));
-    const move = kind === 'near' ? [{ref,near:'U1'}] : [{ref:'R1',to:(kind==='carry'?[25,30,0]:[20,14,0]) as [number,number,number],...(kind==='carry'?{carry:[ref]}:{})}];
-    const r = await runEdit({projectDir:dir,mode:'impact',plan:{id:'early-anchor',move,displace:{radius:6}},runners:{drc:async()=>({violations:[],unconnected_items:[],schematic_parity:[]}),accept}});
-    expect(r.verdict).toBe('PASS impact');
-    expect(r.impact.review.join('\n')).not.toContain('anchor: true');
-    const authorised = await runEdit({projectDir:dir,mode:'apply',plan:{id:'authorised-anchor',authority:'owner approval',move:[...move,{ref,anchor:true}] ,displace:{radius:6,...(kind==='displaced'?{fixed_allowed:{R2:'owner approval'}}:{})}},runners:{drc:async()=>({violations:[],unconnected_items:[],schematic_parity:[]}),accept}});
-    expect(authorised.verdict).toBe('PASS apply');
-    expect(authorised.impact.review.join('\n')).not.toContain('owner approval reason');
-  });
 });
 test('final ledger construction reads every occurrence from the final board without adding unrelated refs', () => {
   const first = planMoves(BOARD,()=>false,[{ref:'R1',to:[25,30,0],carry:['R2']}],null,[]);
@@ -484,35 +393,6 @@ function expectLedgerPoses(text: string, ledgers: Array<import('../src/edit/move
   }
 }
 
-for (const kind of ['explicit','displaced'] as const) test(`existing anchor record stays until explicitly updated for ${kind}`, async () => {
-  await withProject(async dir => {
-    const path = join(dir,'.fabdesk/board/requirements/mechanical.json');
-    const mechanical = JSON.parse(await readFile(path,'utf8'));
-    const original = {reference:'R2',at:['20','14'],rotation:['0'],layer:'F.Cu',basis:'owner drawing'};
-    mechanical.anchors.push(original);
-    await writeFile(path,JSON.stringify(mechanical));
-    const move = kind === 'explicit' ? [{ref:'R2',to:[25,30,0] as [number,number,number]}] : [{ref:'R1',to:[20,14,0] as [number,number,number]}];
-    const plan = {id:'owner-constraint',authority:'plan authority',move,displace:{radius:6,fixed_allowed:{R2:'allow displacement'}}};
-    const result = await runEdit({projectDir:dir,plan,runners:{drc:async()=>({violations:[],unconnected_items:[],schematic_parity:[]}),accept}});
-    expect(result.impact.review.join('\n')).not.toContain('anchor: true');
-    const updated = JSON.parse(await readFile(join(result.candidate!.dir,'.fabdesk/board/requirements/mechanical.json'),'utf8'));
-    expect(updated.anchors.find((a:any)=>a.reference==='R2')).toEqual(original);
-    expect(result.proof!.after).toEqual({});
-  });
-});
-for (const provenance of ['basis','authority','reason','none'] as const) test(`authorised anchor uses plan provenance: ${provenance}`, async () => {
-  await withProject(async dir => {
-    const path = join(dir,'.fabdesk/board/requirements/mechanical.json');
-    const mechanical = JSON.parse(await readFile(path,'utf8'));
-    mechanical.anchors.push({reference:'R2',at:['20','14'],rotation:['0'],layer:'F.Cu',basis:'owner drawing'});
-    await writeFile(path,JSON.stringify(mechanical));
-    const result = await runEdit({projectDir:dir,plan:{id:'authorised',...(provenance==='authority'?{authority:'ECO approval'}:{}),...(provenance==='reason'?{reason:'ECO reason'}:{}),move:[{ref:'R2',to:[25,30,0],anchor:true,...(provenance==='basis'?{basis:'new approval'}:{})}]},runners:{drc:async()=>({violations:[],unconnected_items:[],schematic_parity:[]}),accept}});
-    const updated = JSON.parse(await readFile(join(result.candidate!.dir,'.fabdesk/board/requirements/mechanical.json'),'utf8'));
-    expect(updated.anchors.find((a:any)=>a.reference==='R2').basis).toBe(provenance==='basis'?'new approval':provenance==='authority'?'ECO approval':provenance==='reason'?'ECO reason':null);
-    expect(result.proof!.after).toEqual({});
-    expect(result.impact.review.join('\n')).not.toContain('owner approval reason');
-  });
-});
 for (const reverse of [false,true]) test(`two carrier correction names only real fields (${reverse})`, () => {
   const moves: import('../src/edit/move').PlacementSpec[] = [{ref:'R1',to:[25,30,0],carry:['R2']},{ref:'C3',to:[45,20,0],carry:['R2']}];
   let message='';
@@ -525,7 +405,7 @@ for (const reverse of [false,true]) test(`two carrier correction names only real
 for (const locked of [false,true]) test(`automatic displacement respects native lock=${locked}`, async () => {
   await withProject(async dir => {
     if (locked) await writeFile(join(dir,'board.kicad_pcb'),BOARD.replace('(uuid "fp-R2")','(locked yes) (uuid "fp-R2")'));
-    const result=await runEdit({projectDir:dir,mode:'apply',plan:{id:'native-lock',move:[{ref:'R1',to:[20,14,0]}],displace:{radius:6,fixed_allowed:{R2:'legacy permission'}}},runners:{drc:async()=>({violations:[],unconnected_items:[],schematic_parity:[]}),accept}});
+    const result=await runEdit({projectDir:dir,mode:'apply',plan:{id:'native-lock',move:[{ref:'R1',to:[20,14,0]}],displace:{radius:6,fixed_allowed:{R2:'legacy permission'}}},runners:{drc:async()=>({violations:[],unconnected_items:[],schematic_parity:[]}),}});
     expect(result.candidate).toBeDefined();
     expect(result.impact.review.join(' ')).toContain('overlap R1');
     expect(result.applied?.moves?.displaced.some(m=>m.ref==='R2')).toBe(!locked);

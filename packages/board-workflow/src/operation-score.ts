@@ -5,10 +5,10 @@ import { nameCopperNets } from "./layout/text";
 import { parseBoard } from "./board";
 import type { DrcInput } from "./accept";
 import { classesAndPairs, measurePairs } from "./lastmile/pairs";
-import type { Requirements } from "./requirements";
+import type { OperationInputs } from "./operation-input-types";
 export function operationScore(
   text: string,
-  req: Requirements,
+  req: OperationInputs,
   drc: DrcInput,
   openNets: readonly string[] = [],
 ) {

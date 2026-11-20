@@ -9,18 +9,9 @@ import { basename, join } from "node:path";
 import { type DrcInput } from "../accept";
 import { parseBoard } from "../board";
 import { readJsonOrNull } from "../files";
-import type { Acceptance, Requirements } from "../requirements";
-import { REQUIREMENT_FILES } from "../requirements";
+import type { OperationRules, OperationInputs } from "../operation-input-types";
 import { nameCopperNets, numericNetCopper, replaceCopper, type MergeStats } from "./text";
 import { sesImport } from "./ses";
-
-export async function readRequirementsDir(dir: string): Promise<Requirements> {
-  const [acceptance, circuit, mechanical, heights] = await Promise.all(
-    (["acceptance", "circuit", "mechanical", "heights"] as const).map((k) => readJsonOrNull<never>(join(dir, REQUIREMENT_FILES[k]))),
-  );
-  if (!acceptance || !circuit || !mechanical || !heights) throw new Error(`requirements incomplete in ${dir} (acceptance, circuit, mechanical, heights .json)`);
-  return { acceptance, circuit, mechanical, heights } as Requirements;
-}
 
 const SKIP = new Set(["tm", "acceptance.json", "import.json", "score.json"]);
 /** Names a board copy leaves out (the toolkit's `ignore_patterns('tm', 'acceptance*.json', 'import.json', 'score.json')`). */
@@ -37,12 +28,12 @@ export async function copyDir(src: string, dst: string, keep: (name: string) => 
  * proxy, scoped rules). A board whose acceptance keeps its native rules is left alone. A file already holding what would
  * be written is not rewritten (the release applies these to the project itself; an unchanged project stays untouched).
  */
-export async function applyNetclasses(proPath: string, acc: Acceptance): Promise<string> {
+export async function applyNetclasses(proPath: string, acc: OperationRules): Promise<string> {
   return (await writeNetclasses(proPath, acc)).text;
 }
 
 /** `applyNetclasses`, also saying whether a file changed. */
-export async function writeNetclasses(proPath: string, acc: Acceptance): Promise<{ changed: boolean; text: string }> {
+export async function writeNetclasses(proPath: string, acc: OperationRules): Promise<{ changed: boolean; text: string }> {
   return {changed:false,text:`native project rules kept (${basename(proPath)}); no automatic rule changes`};
 }
 
@@ -82,7 +73,7 @@ export interface ScoreFigures {
   dir: string;
 }
 
-export async function scoreRoute(host: ScoreHost, req: Requirements, stem: string, base: string, out: string, mode: MergeMode): Promise<Score> {
+export async function scoreRoute(host: ScoreHost, req: OperationInputs, stem: string, base: string, out: string, mode: MergeMode): Promise<Score> {
   await copyDir(base, out, scoreCopyFilter);
   const board = join(out, `${stem}.kicad_pcb`);
   let stats: MergeStats;

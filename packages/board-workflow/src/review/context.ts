@@ -3,7 +3,7 @@ import { isAbsolute, join } from "node:path";
 import { readdir, readFile } from "node:fs/promises";
 import { readBoard, type Board } from "../board";
 import { parseSexpr, type SNode } from "../sexpr";
-import type { Acceptance, Requirements } from "../requirements";
+import type { OperationRules, OperationInputs } from "../operation-input-types";
 import { boardHome, designHash, exists, readJsonOrNull, type ProjectFiles } from "../files";
 import { boardParts, type Part } from "./geometry";
 import type { Comp } from "./netlist";
@@ -84,8 +84,8 @@ export class ReviewCtx {
   pcbText = "";
   root!: SNode;
   board!: Board;
-  requirements: Requirements | null = null;
-  acceptance: Acceptance | null = null;
+  requirements: OperationInputs | null = null;
+  acceptance: OperationRules | null = null;
   private _parts: Part[] | null = null;
 
   constructor(
@@ -101,7 +101,7 @@ export class ReviewCtx {
     this.board = readBoard(this.root);
     // Native review always runs. Optional owner data (supplier stack, currents, manual notes)
     // does not depend on the generated circuit/mechanical/height companion files.
-    this.acceptance = await readJsonOrNull<Acceptance>(join(boardHome(this.project.dir),"requirements","acceptance.json"));
+    this.acceptance = await readJsonOrNull<OperationRules>(join(boardHome(this.project.dir),"requirements","acceptance.json"));
   }
 
   parts(): Part[] {
@@ -113,15 +113,11 @@ export class ReviewCtx {
   }
 }
 
-/** The one design hash: board, schematics, project files, rule files and requirements, plus `review.hash_extra` files. */
+/** The one design hash: board, schematics, project files, rule files, plus `review.hash_extra` files. */
 export async function reviewHash(project: Pick<ReviewProject, "dir" | "cfg">): Promise<{ hash: string; files: Record<string, string> }> {
   const d = await designHash(project.dir);
   const extra = project.cfg.hash_extra ?? [];
   const files = { ...d.files };
-  const reqDir = join(boardHome(project.dir), "requirements");
-  if (await exists(reqDir))
-    for (const n of (await readdir(reqDir)).filter((x) => x.endsWith(".json") && !x.startsWith("~")).sort())
-      files[`.fabdesk/board/requirements/${n}`] = createHash("sha256").update(await readFile(join(reqDir, n))).digest("hex");
   for (const rel of extra) {
     const p = isAbsolute(rel) ? rel : join(project.dir, rel);
     files[rel] = (await exists(p)) ? createHash("sha256").update(await readFile(p)).digest("hex") : "MISSING";

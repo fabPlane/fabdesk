@@ -1,7 +1,11 @@
 import { mkdtemp, readFile, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { layout, onboard, readRequirements, parseBoard } from "../src/index";
+import { layout, parseBoard } from "../src/index";
+
+
+
+import { onboard, readRequirements } from "./native-fixture";
 import { topLevelSpans, removeSpans } from "../src/sexpr";
 import { recordRepairWidths, widthViolations } from "../src/edit/repair-width";
 const dir = await mkdtemp(join(tmpdir(), "keep-real-"));

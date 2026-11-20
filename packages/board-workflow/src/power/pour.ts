@@ -11,7 +11,7 @@
  */
 import { randomUUID } from "node:crypto";
 import { pyRound } from "../accept";
-import type { Acceptance } from "../requirements";
+import type { OperationRules } from "../operation-input-types";
 import { appendBeforeClose } from "../layout/text";
 import { quote } from "../sexpr";
 import { powerWidths } from "./escape";
@@ -66,7 +66,7 @@ export function layerOf(desc: string): Set<string> {
 }
 
 /** Add the pours to a board's text for the open connections `unconnected` (native DRC `unconnected_items`). */
-export function pourOpens(text: string, acc: Acceptance, unconnected: readonly UnconnectedItem[], o: PourOptions = {}): { text: string; made: PourRecord[] } {
+export function pourOpens(text: string, acc: OperationRules, unconnected: readonly UnconnectedItem[], o: PourOptions = {}): { text: string; made: PourRecord[] } {
   const margin = o.margin ?? 1.5;
   const scale = o.minWidthScale ?? 1.0;
   const globs = o.nets ?? [];

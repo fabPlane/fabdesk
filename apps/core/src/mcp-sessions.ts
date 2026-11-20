@@ -177,7 +177,7 @@ export function durableWaitForClient(
 export { BOARD_WORKFLOW_RESOURCE_URI };
 export const BOARD_WORKFLOW_PROMPT = "board_workflow";
 
-/** The stage table of the workflow text: `| 1 onboard + check | \`board_check\` | ...`. */
+/** The stage table of the workflow text: `| 1 check | \`board_check\` | ...`. */
 export function boardWorkflowStages(md: string = BOARD_WORKFLOW_MD): Array<{ stage: string; tool: string }> {
   const rows: Array<{ stage: string; tool: string }> = [];
   for (const line of md.split("\n")) {

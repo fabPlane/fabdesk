@@ -21,7 +21,7 @@ Before a new board's first \`board_check\`, it needs its parts and an outline. I
 | Request | First step | Then |
 | --- | --- | --- |
 | New board | Choose \`circuit_build\` or \`schematic_edit\`; get the board ready | \`board_check\` → layout → review → \`render_publish\` |
-| Change an existing board | \`board_edit\` \`mode: "impact"\` (onboards it if needed) | \`mode: "full", adopt: true\` → \`board_check\` → \`render_publish\` |
+| Change an existing board | \`board_edit\` \`mode: "impact"\` | \`mode: "full", adopt: true\` → \`board_check\` → \`render_publish\` |
 | Connect open nets, fix DRC | \`board_check\` | \`board_route\` \`new\` → \`try\` → \`validate\` → \`accept\` |
 | Review a board | \`board_review {"action": "run"}\` | Settle findings; \`autopilot\` applies proven fixes and leaves the owner's questions |
 | Say where a board stands | \`board_check\` | Report its result and next step |
@@ -30,7 +30,7 @@ Before a new board's first \`board_check\`, it needs its parts and an outline. I
 ### Board stages
 
 \`\`\`
-onboard ─► layout ─► last mile ─► review ─► release
+check ─► layout ─► last mile ─► review ─► release
               ▲                      │
               └──── edit ◄───────────┘   every edit makes the review stale
 \`\`\`
@@ -48,8 +48,8 @@ board_check reports KiCad DRC, unconnected items and schematic parity. The agent
 
 ### Rules
 
-- Other copper may change when that helps finish; report the changes. Keep other nets unchanged only when the owner requests that scope; route by hand or with any router, then prove with \`board_edit\` using \`stack.copper_source\` or the edit's own plan in proof mode; the edit check gates adoption (calls and details: \`${BOARD_WORKFLOW_RESOURCE_URI}\`).
-- Use adopt to install the proven result and carry its requirements; do not overwrite the project files with candidate files.
+- Other copper may change when that helps finish; report the changes. Keep other nets unchanged only when the owner requests that scope; route by hand or with any router, then prove with \`board_edit\` using \`stack.copper_source\` or the edit's own plan in proof mode; proof reports KiCad and measured changes before saving (calls and details: \`${BOARD_WORKFLOW_RESOURCE_URI}\`).
+- Use adopt to install the proven result and carry its native design files; do not overwrite the project files with candidate files.
 - Starting an independent reviewer on the expert pack costs an agent run: ask first.
 - Ask the owner only for what intent does not decide, recommended option first.
 - Hard limits come only from the owner's intent and project policy: hard constraints, interconnect contracts, no powered work, purchases or supplier messages.

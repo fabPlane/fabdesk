@@ -167,27 +167,6 @@ describe("adoptCandidate", () => {
     return join(dir, "c.kicad_pcb");
   }
 
-  test("adopts edited and new requirements along with the sheets", async () => {
-    const { project, ctx } = await setup();
-    const candidate = await withSheetCandidate(project);
-    const r = await adoptCandidate(await ctx(), { candidate, board: "board.kicad_pcb", reason: "ECO" });
-    expect(r.data.designFiles).toContain(join(".fabdesk", "board", "requirements", "circuit.json"));
-    expect(await readFile(join(project.dir, ".fabdesk/board/requirements/circuit.json"), "utf8")).toBe("edited circuit");
-    expect(await readFile(join(project.dir, ".fabdesk/board/requirements/mechanical.json"), "utf8")).toBe("new anchors");
-  });
-
-  test("refuses stale requirements, including a concurrently created requirement", async () => {
-    for (const name of ["circuit.json", "mechanical.json"]) {
-      const { project, ctx, seen } = await setup();
-      const candidate = await withSheetCandidate(project);
-      await writeFile(join(project.dir, ".fabdesk/board/requirements", name), "newer requirement");
-      await expect(adoptCandidate(await ctx(), { candidate, board: "board.kicad_pcb", reason: "ECO" })).rejects.toThrow(/changed in the project since/);
-      expect(seen).toHaveLength(0);
-      expect(await readFile(join(project.dir, ".fabdesk/board/requirements", name), "utf8")).toBe("newer requirement");
-      expect(await readFile(join(project.dir, "board.kicad_sch"), "utf8")).toBe("original sheet");
-    }
-  });
-
   test("refuses a newer PCB both before admission and after saved-file recovery", async () => {
     for (const duringRecovery of [false, true]) {
       const { project, ctx, services, seen } = await setup();
@@ -200,22 +179,6 @@ describe("adoptCandidate", () => {
       expect(await readFile(join(project.dir, "board.kicad_pcb"), "utf8")).toBe("(kicad_pcb newer)");
       expect(await readFile(join(project.dir, "board.kicad_sch"), "utf8")).toBe("original sheet");
     }
-  });
-
-  test("all or nothing: a failing KiCad commit puts the sheets (and a half-written board) back and says so", async () => {
-    const { project, ctx } = await setup(async (i) => {
-      await writeFile(i.target, "(kicad_pcb half written)");
-      throw new Error("IPC commit refused");
-    });
-    const candidate = await withSheetCandidate(project);
-    const err = await adoptCandidate(await ctx(), { candidate, board: "board.kicad_pcb", reason: "edit" }).then(() => null, (e: Error) => e);
-    expect(err?.message).toContain("IPC commit refused");
-    expect(err?.message).toContain("The project was restored");
-    expect(await readFile(join(project.dir, "board.kicad_sch"), "utf8")).toBe("original sheet");
-    expect(await readFile(join(project.dir, "board.kicad_pcb"), "utf8")).toBe("(kicad_pcb original)");
-    expect(await readFile(join(project.dir, "power.kicad_sch")).catch(() => null)).toBeNull();
-    expect(await readFile(join(project.dir, ".fabdesk/board/requirements/circuit.json"), "utf8")).toBe("old circuit");
-    expect(await readFile(join(project.dir, ".fabdesk/board/requirements/mechanical.json")).catch(() => null)).toBeNull();
   });
 
   test("when the restore itself fails, the error names each file that differs and where its copy was", async () => {
@@ -323,16 +286,6 @@ describe("adoptCandidate", () => {
     await expect(adoptCandidate(await ctx(),{candidate,board:'board.kicad_pcb',reason:'edit'})).rejects.toThrow(/changed in the project since/);
   });});
 
-test("inferred copper scope stays advice at the shared adoption contract",()=>{
- const original='(kicad_pcb (segment (start 1 2) (end 3 2) (width 0.2) (layer "F.Cu") (net "N")))';
- const changed=original.replace("(start 1 2)","(start 1 3)");
- const contract=edit.checkEditContract(original,changed,{plan:{id:"test"},impact:{} as never,applied:{swaps:[],adds:[],net_changes:[],symbols:0} as never,scope:{version:1,nets:[]}});
- expect(contract.pass).toBe(true);
- expect(contract.violations).toEqual([]);
- expect(contract.advice?.map(v=>v.subject)).toEqual(["N"]);
- expect(edit.editContractMessage(contract)).toContain("Advice:");
-});
-
 test("admission recovery cannot replace an already checked edit candidate",async()=>{
  const dir=await mkdtemp(join(tmpdir(), "contract-recovery-")), candidate=join(dir, "board.kicad_pcb");
  const original= "(kicad_pcb)",changed='(kicad_pcb (gr_line (start 0 0) (end 1 1) (layer "Edge.Cuts")))';
@@ -344,17 +297,6 @@ test("admission recovery cannot replace an already checked edit candidate",async
  await writeFile(join(dir,"origin.json"),JSON.stringify({project:project.dir,files:await designFileHashes(project.dir)}));
   await expect(adoptCandidate(await ctx(),{candidate,board: "board.kicad_pcb",reason: "recheck" }),
   ).rejects.toThrow("changed while waiting");expect(seen).toHaveLength(0);
-});
-
-test("collateral copper keeps complete per-net advice without requiring also_change",()=>{
- const segment=(n:number,end:number)=>`(segment (start ${n} 0) (end ${n} ${end}) (width 0.2) (layer "F.Cu") (net "N${n}"))`;
- const before=`(kicad_pcb ${Array.from({length:30},(_,i)=>segment(i,1)).join(" ")})`;
- const after=`(kicad_pcb ${Array.from({length:30},(_,i)=>segment(i,2)).join(" ")})`;
- const contract=edit.checkEditContract(before,after,{plan:{id:"p"},impact:{} as never,applied:{net_changes:[],swaps:[],adds:[],symbols:0} as never,scope:{version:1,nets:[]}});
- expect(contract.pass).toBe(true);expect(contract.advice).toHaveLength(30);
- const text=edit.editContractMessage(contract);
- expect(text.length).toBeLessThan(2500);expect(text).toContain("Advice:");
- expect(text).not.toContain("also_change");
 });
 
 test("declared setup imports survive an IPC adopter that only carries board items",async()=>{

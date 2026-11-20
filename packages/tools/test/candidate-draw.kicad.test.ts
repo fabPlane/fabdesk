@@ -1,7 +1,8 @@
 import { test, expect } from "bun:test";
 import { readFile, writeFile, copyFile, mkdir } from "node:fs/promises";
 import { join, relative } from "node:path";
-import { onboard, edit, parseBoard, parseSexpr, kids, kid, topLevelSpans } from "@fabdesk/board-workflow";
+import { edit, parseBoard, parseSexpr, kids, kid, topLevelSpans } from "@fabdesk/board-workflow";
+import { onboard } from "../../board-workflow/test/native-fixture";
 import { runDrc } from "@fabdesk/kicad";
 import { createRegistry } from "../src";
 import { contextFactory, mockServices, tempProject } from "./mock-services";

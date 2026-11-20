@@ -1,5 +1,5 @@
 import { recordedPairGuidance, resolvePairLimits } from "../pair-limits";
-import type { Requirements } from "../requirements";
+import type { OperationInputs } from "../operation-input-types";
 import { classesAndPairs, type PairSpec } from "./pairs";
 
 /** Shared selection for in-place pair passes and their advice. Selection permits a
@@ -7,7 +7,7 @@ import { classesAndPairs, type PairSpec } from "./pairs";
  * Skew adds length only above the resolved target, using straight-segment sums.
  */
 export function pairTuningSelection(
-  req: Requirements,
+  req: OperationInputs,
   pattern?: string | null,
   lengths: ReadonlyMap<string, number> = new Map(),
   candidates?: readonly PairSpec[],

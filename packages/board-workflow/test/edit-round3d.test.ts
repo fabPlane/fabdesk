@@ -1,11 +1,11 @@
 import { expect, test } from "bun:test";
-import { checkEditContract, recordEditScope } from "../src/edit/contract";
+import { recordEditScope } from "../src/edit/measurements";
 import { sameBoardDefinition, samePadDefinitions } from "../src/edit/meaning";
 import { nativeCleanup, type NativeDrc } from "../src/edit/native-cleanup";
 import { identifyEditPairs } from "../src/edit/pairs";
 import { editPowerName } from "../src/edit/pairs";
 import { parsePlan } from "../src/edit/plan";
-import type { EditLedger } from "../src/edit/contract";
+import type { EditLedger } from "../src/edit/measurements";
 const ledger = (plan: object = {}): EditLedger => ({
   plan: { id: "test", ...plan },
   applied: { swaps: [], adds: [], net_changes: [], symbols: 0 },
@@ -16,44 +16,6 @@ const board = (s: string) => `(kicad_pcb ${s})`;
 const pad = '(pad "1" smd rect (at 0 0) (size 1 1) (layers "F.Cu") (net "N"))';
 const fp = (s = pad) =>
   `(footprint "Test:X" (property "Reference" "U1") (property "Value" "test") ${s})`;
-for (const field of [
-  '(padstack (mode custom) (layer "Inner" (shape oval) (size 1 1)))',
-  "(clearance .2)",
-  "(zone_connect 1)",
-  "(thermal_bridge_width .2)",
-  "(solder_mask_margin .2)",
-  "(solder_paste_margin .2)",
-  "(remove_unused_layers yes)",
-])
-  test(`pad meaning protects ${field}`, () =>
-    expect(
-      checkEditContract(board(fp()), board(fp(pad.slice(0, -1) + field + ")")), ledger()).pass,
-    ).toBe(false));
-for (const field of [
-  "(attr dnp)",
-  "(attr exclude_from_bom)",
-  "(attr board_only)",
-  "(attr smd)",
-  '(net_tie_pad_groups "1,2")',
-  '(fp_poly (pts (xy 0 0) (xy 1 0) (xy 1 1)) (layer "F.Cu") (width .1))',
-])
-  test(`footprint meaning protects ${field}`, () =>
-    expect(
-      checkEditContract(
-        board(fp()),
-        board(fp() + "").replace('Test:X"', 'Test:X" ' + field),
-        ledger(),
-      ).pass,
-    ).toBe(false));
-for (const field of [
-  "(pad_to_mask_clearance .2)",
-  "(tenting (front no) (back yes))",
-  "(allow_soldermask_bridges_in_footprints yes)",
-])
-  test(`setup meaning protects ${field}`, () =>
-    expect(checkEditContract(board("(setup)"), board(`(setup ${field})`), ledger()).pass).toBe(
-      false,
-    ));
 for (const key of ["also_change", "allow_narrower", "allow_pair_change"] as const) {
   for (const reason of ["explain why this pair may change", "explain why these nets must change", "TODO", "TBD", "placeholder", "reason: owner asked", "because", "  TODO  "])
     test(`${key} preserves reason ${JSON.stringify(reason)}`, () => {
@@ -156,64 +118,6 @@ import { mkdtemp, mkdir, writeFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 const zone = '(zone (net "N") (layer "F.Cu") (polygon (pts (xy 0 0) (xy 5 0) (xy 5 5))))';
-for (const field of [
-  "(connect_pads (clearance .3))",
-  "(min_thickness .2)",
-  "(fill yes (thermal_gap .7))",
-])
-  test(`zone meaning ${field}`, () => {
-    const a = board(zone.slice(0, -1) + field + ")");
-    expect(checkEditContract(a, board(zone), ledger()).pass).toBe(false);
-  });
-for (const field of [
-  "(options (anchor rect))",
-  "(primitives (gr_line (start 0 0) (end 1 1) (width .1)))",
-])
-  test(`custom pad ${field}`, () => {
-    const a = board(fp(pad.replace("smd rect", "smd custom").slice(0, -1) + field + ")"));
-    expect(
-      checkEditContract(a, board(fp(pad.replace("smd rect", "smd custom"))), ledger()).pass,
-    ).toBe(false);
-  });
-test("hole default keepout uses writer precision and protects the expected outline", () => {
-  const f =
-    '(footprint "X" (at 123.47081 87.65432) (property "Reference" "H1") (property "Value" "old") (pad "" np_thru_hole circle (at 0 0) (size 1 1) (drill 1) (layers "*.Cu" "*.Mask")))';
-  const z = zone.replace(
-    '(net "N")',
-    '(net "") (name "Mechanical H1 surface copper and via clearance") (keepout (tracks not_allowed))',
-  );
-  const a = board(f + z),
-    h = { ref: "H1", size_mm: [2, 2] as [number, number] },
-    b = holeEdit(a, h, f).text,
-    l = ledger({ hole: h });
-  expect(checkEditContract(a, b, l).pass).toBe(true);
-  expect(checkEditContract(a, b.replace("(xy 122.221", "(xy 122.22"), l).pass).toBe(false);
-  expect(
-    checkEditContract(
-      a,
-      b.replace('(property "Value" "Locator_H1_2x2mm_NPTH")', '(property "Value" "other")'),
-      l,
-    ).pass,
-  ).toBe(false);
-});
-test("requested dielectric value must be present", () => {
-  const a = board('(setup (stackup (layer "dielectric 1" (type "core") (epsilon_r 4)))))');
-  expect(
-    checkEditContract(
-      a,
-      a,
-      ledger({ stack: { dielectrics: { "dielectric 1": { er: 3 } } } }),
-    ).violations.some((v) => v.kind === "requested_effect"),
-  ).toBe(true);
-});
-test("exception nets and pairs must exist within scope", () => {
-  const a = board(fp());
-  expect(
-    checkEditContract(a, a, ledger({ allow_narrower: { nets: ["N"], reason: "test" } })).pass,
-  ).toBe(false);
-  const l = ledger({ allow_pair_change: { pairs: [["X_P", "X_N"]], reason: "test" } });
-  expect(checkEditContract(a, a, l).pass).toBe(false);
-});
 for (const bad of [
   { plan: { id: "x" } },
   { plan: { id: "x" }, applied: {}, impact: {} },
@@ -234,33 +138,6 @@ for (const bad of [
       await rm(d, { recursive: true, force: true });
     }
   });
-
-test("ordinary zone attr does not suppress outline protection", () => {
-  const a = board(zone.slice(0, -1) + "(attr (test yes)))");
-  expect(checkEditContract(a, a.replace("(xy 5 5)", "(xy 6 5)"), ledger()).pass).toBe(false);
-});
-test('zone coordinates accept two nm and reject three nm',()=>{
- const a=board(zone);
- expect(checkEditContract(a,a.replace('(xy 5 5)','(xy 5.000002 5)'),ledger()).pass).toBe(true);
- expect(checkEditContract(a,a.replace('(xy 5 5)','(xy 5.000003 5)'),ledger()).pass).toBe(false);
-});
-test('custom primitive arcs compare winding independent of endpoints',()=>{
- const a=board(fp(pad.replace('smd rect','smd custom').slice(0,-1)+'(primitives (gr_arc (start 1 0) (mid .70710678 .70710678) (end 0 1) (width .1))))'));
- const b=a.replace('(start 1 0)','(start 0 1)').replace('(end 0 1)','(end 1 0)');
- expect(checkEditContract(a,b,ledger()).pass).toBe(true);
-});
-test('an identified pair outside edit scope cannot take an exception',()=>{
- const a=board(pairFp('J',['X_P','X_N'])+pairFp('U',['X_P','X_N']));
- const l=ledger({allow_pair_change:{pairs:[['X_P','X_N']],reason:'test'}});
- l.scope!.pairs=identifyEditPairs(a);
- expect(checkEditContract(a,a,l).violations.some(v=>v.kind==='pair')).toBe(true);
-});
-test('ledger cannot buy additional neck length with a router value',()=>{
- const a=board(pairFp('J',['N'])+seg('old').replace('(end 1 0)','(end 10 0)').replace('(width .2)','(width .5)'));
- const b=board(pairFp('J',['N'])+seg('new').replace('(end 1 0)','(end 4 0)')+seg('wide').replace('(start 0 0)','(start 4 0)').replace('(end 1 0)','(end 10 0)').replace('(width .2)','(width .5)'));
- const l=ledger({also_change:{nets:['N'],reason:'test'}});l.scope!.nets=['N'];l.scope!.repair_widths={N:{width:.5,minimum:.2}};l.scope!.neck_allowance_mm=50;
- expect(checkEditContract(a,b,l).advice?.some(v=>v.kind==='width')).toBe(true);
-});
 test('broad class assignment and unconditioned rules do not declare pair intent',async()=>{
  const dir=await mkdtemp(join(tmpdir(),'pair-intent-'));
  try {
@@ -274,9 +151,4 @@ test('existing terminals provide one neck budget each',()=>{
  const vias=[0,1.7].map(x=>`(via (at ${x} 0) (size .2) (drill .1) (layers "F.Cu" "B.Cu") (net "N"))`).join('');
  const added=seg('thin').replace('(end 1 0)','(end 1.6 0)')+seg('wide').replace('(start 0 0)','(start 1.6 0)').replace('(end 1 0)','(end 1.7 0)').replace('(width .2)','(width .5)');
  expect(widthViolations(board(vias),board(vias+added),{N:{width:.5,minimum:.2}},.9)).toHaveLength(0);
-});
-test('footprint copper coordinates use native precision without hiding larger edits',()=>{
- const a=board(fp('(fp_poly (pts (xy 0 0) (xy 1 0) (xy 1 1)) (layer "F.Cu") (width .1))'));
- expect(checkEditContract(a,a.replace('(xy 1 1)','(xy 1.000002 1)'),ledger()).pass).toBe(true);
- expect(checkEditContract(a,a.replace('(xy 1 1)','(xy 1.000003 1)'),ledger()).pass).toBe(false);
 });

@@ -130,14 +130,6 @@ export async function readOnboardingCheck(projectDir: string): Promise<Onboardin
   return { toConfirm: raw.review ?? [], decided: raw.decided ?? [], counts: raw.counts ?? {}, confirmed, ...(confirmed && mark?.by ? { by: mark.by } : {}), ...(confirmed && mark?.at ? { at: mark.at } : {}) };
 }
 
-/** Record that the current onboarding proposals were checked against the circuit (false when nothing was onboarded). */
-export async function confirmOnboarding(projectDir: string, note?: string, by: OnboardingConfirmer = "agent"): Promise<boolean> {
-  const sha = await shaOf(onboardFile(projectDir));
-  if (!sha) return false;
-  await writeFile(confirmFile(projectDir), JSON.stringify({ onboardSha256: sha, by, at: new Date().toISOString(), ...(note ? { note } : {}) }) + "\n");
-  return true;
-}
-
 export type BoardOverview = {
   history: Array<{ at: string; failing: string[]; pass: boolean; current: boolean }>;
   candidates: Array<{ id: string; verdict: string; startedAt: string; seconds: number; collateralNets: number }>;

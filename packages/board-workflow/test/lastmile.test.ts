@@ -6,7 +6,7 @@ import {
   lastmile as L,
   layout,
   parseBoard,
-  type Requirements,
+  type OperationInputs,
 } from "../src/index";
 
 const tmp: string[] = [];
@@ -41,7 +41,7 @@ describe("gate", () => {
   });
   test("inherited DRC classes come from the board's requirements, not a carrier-board carve-out", () => {
     const acc = { results: { A1_connectivity: { unconnected: 2 }, A2_drc: { errors: { hole_clearance: 3, clearance: 1 } }, A7_widths: {}, A8_pairs: {} } } as never;
-    const req = (lastmile?: unknown) => ({ acceptance: { net_classes: { classes: {} }, ...(lastmile ? { lastmile } : {}) } }) as unknown as Requirements;
+    const req = (lastmile?: unknown) => ({ acceptance: { net_classes: { classes: {} }, ...(lastmile ? { lastmile } : {}) } }) as unknown as OperationInputs;
     // default: every class counts, so a step that adds hole_clearance is a new DRC class
     const plain = L.figuresOf(acc, [], L.boardNets(req()));
     expect(plain.drc).toEqual({ hole_clearance: 3, clearance: 1 });
@@ -544,7 +544,7 @@ describe("pairs measure", () => {
       stack_policy: { copper_layers: ["F.Cu", "B.Cu"], plane_layers: [], ground_net: "GND", via_spans: { through: ["F.Cu", "B.Cu"] } },
       net_classes: { classes: { USB: { diff_pair_width: 0.15, diff_pair_gap: 0.2, pairs: [["P", "N"]], neck_min_width_ratio: 1.0 } } },
     },
-  } as unknown as Requirements;
+  } as unknown as OperationInputs;
   const stack = ["F.Cu", "B.Cu"];
 
   test("coupled share and the cause of each uncoupled mm (loose: side by side, nothing between)", () => {

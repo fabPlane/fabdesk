@@ -18,7 +18,7 @@ import { readOperationInputs } from "../project-inputs";
  * means "route the opens; nothing is ripped", which any router can do); every other KRT step fails by name, so a step
  * never silently becomes a different one.
  */
-import { scopeNets } from "../edit/contract";
+import { scopeNets } from "../edit/measurements";
 import { measureEditPair, pairAssessment } from "../edit/pairs";
 import { readRoutingKeep, adaptRoutingKeep } from "../edit/routing-keep";
 
@@ -26,7 +26,7 @@ import { editLedgerFile } from "../edit/ledger";
 import { copyFile, mkdir, readFile, realpath, rm, stat, writeFile } from "node:fs/promises";
 import { basename, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { parseBoard } from "../board";
-import type { Requirements } from "../requirements";
+import type { OperationInputs } from "../operation-input-types";
 import { engineReady, type LayoutHost } from "../layout/ctx";
 import type { KrtPlan } from "../layout/plan";
 import { routeKrt, type RouteKrtOptions } from "../layout/route";
@@ -47,7 +47,7 @@ import { fixedRegex } from "../layout/spec";
 export type FillFn = (router: string, dir: string, o: { signal: AbortSignal; timeoutMs: number; perNet?: Array<{ net: string; widthMm: number }> }) => Promise<{ message?: string }>;
 
 export interface StepEngineHost {
-  req: Requirements;
+  req: OperationInputs;
   inputOverrides?: import("../project-inputs").OperationOverrides;
   /** Native DRC for the pair steps (refilled zones, project severity). */
   drc: DrcFn;
@@ -80,7 +80,7 @@ const planName = (step: Step) => (step.planFile ? `plan:${step.planFile}` : (ste
 const isFinish = (step: Step) => step.type === "krt" && step.planName === "finish" && !step.plan?.["fences"] && !step.avoidLayers?.length && !hasPairStageOptions(step.pairOptions);
 
 /** Parts a nudge may not move: the board's mechanical anchors and every locked footprint. */
-export async function fixedParts(req: Requirements, boardFile: string): Promise<Set<string>> {
+export async function fixedParts(req: OperationInputs, boardFile: string): Promise<Set<string>> {
   const out = new Set<string>();
   for (const [ref, fp] of parseBoard(await readFile(boardFile, "utf8")).footprints) if (fp.locked) out.add(ref);
   return out;
