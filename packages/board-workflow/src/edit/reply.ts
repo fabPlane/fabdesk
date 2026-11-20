@@ -7,6 +7,13 @@ export interface EditReplyContext {
   record?: string;
   opens?: ReturnType<typeof openConnections>;
   repairNets?: string[];
+  routers?: Array<string | { id: string; installsOnFirstUse: boolean }>;
+  scopeNets?: string[];
+  repairWidths?: import("./repair-width").RepairWidths;
+  /** Presentation budget: reduce reconnect choices before measured evidence. */
+  reconnectLimit?: number;
+  openLimit?: number;
+  netLimit?: number;
   includeNextSteps?: boolean;
   adopted?: boolean;
 }
@@ -48,11 +55,15 @@ export function editContractReply(
   ];
   for (const v of groupFindings(accepted)) lines.push(`${v.kind} ${v.subject}: ${v.measurement}`);
   const opens = context.opens ?? [];
-  for (const o of opens.filter((o) => o.net !== "?" && o.endpoints.length >= 2).slice(0, 8))
+  const routers = context.routers?.map(r => typeof r === "string" ? r : r.id);
+  const routerLabel = (id: string) => context.routers?.some(r => typeof r !== "string" && r.id === id && r.installsOnFirstUse)
+    ? `${id} (installs on first use)` : id === "freerouting" ? `${id} (PCB bridge jar)` : id === "fab_router" ? `${id} (PCB bridge)` : id;
+  const openLimit = context.openLimit ?? 8;
+  for (const o of opens.filter((o) => o.net !== "?" && o.endpoints.length >= 2).slice(0, openLimit))
     lines.push(
       `Open ${o.net}: ${o.endpoints.map((e) => `(${e.x ?? "?"},${e.y ?? "?"} ${e.layers.join("/") || e.layer || "layer unknown"})`).join(" → ")}`,
     );
-  if (opens.length > 8) lines.push(`+${opens.length - 8} more open connections (see saved proof).`);
+  if (opens.length > openLimit) lines.push(`+${opens.length - openLimit} more open connections (see saved proof).`);
   const steps = new Set<string>();
   const width = result.violations.filter((v) => v.next?.narrower).map((v) => v.subject);
   const pairs = result.violations.flatMap((v) => (v.next?.pair ? [v.next.pair] : []));
@@ -81,11 +92,40 @@ export function editContractReply(
       ]),
     ];
     steps.add(call("board_route", { action: "try", workspace, actions: ["finish"] }));
-    const net = nets.find((n) => n && n !== "?");
-    if (net)
+    const editable = (n: string) => !!n && n !== "?" && !!context.scopeNets?.includes(n);
+    const skipped = [...new Set(opens.map(o => o.net))].filter(n => n && n !== "?" && !editable(n));
+    if (skipped.length) lines.push(`Open ${skipped.join(", ")} is outside this edit; left as is. Include it with board_edit ${JSON.stringify({mode:"proof",candidate,plan:{...plan,also_change:{nets:skipped,reason:"repair these pre-existing opens"}}})}.`);
+    const net = nets.find(editable);
+    if (net && (!routers || routers.includes("krt")))
       steps.add(
-        `Connect (repeat per net): ${call("board_edit", { mode: "proof", candidate, plan, connect: { net } })}`,
+        `Connect ${routerLabel("krt")} (repeat per net): ${call("board_edit", { mode: "proof", candidate, plan, connect: { net } })}`,
       );
+    const named = [...new Set([...(opens.map(o=>o.net)), ...(context.repairNets ?? [])])].filter(editable).slice(0,context.netLimit ?? 8);
+    if (named.length && routers) {
+      const clear = named.filter(n => context.scopeNets?.includes(n));
+      if (clear.length) steps.add(`Clear: ${call("board_edit",{mode:"proof",candidate,plan,draw:{clear_nets:clear}})}`);
+      const fillRouters = routers.filter(r => r !== "krt");
+      for (const [index, router] of fillRouters.entries()) {
+        const routeCall = call("board_edit", {mode:"proof",candidate,plan,connect:{net:named[0],...(named.length>1 ? {nets:named.slice(1)} : {}),router}});
+        if (index < (context.reconnectLimit ?? Infinity)) steps.add(`${routerLabel(router)}: ${routeCall}`);
+      }
+      const remainingRouters = fillRouters.slice(context.reconnectLimit ?? fillRouters.length);
+      if (remainingRouters.length) steps.add(`Same connect call with router: ${remainingRouters.map(routerLabel).join(", ")}.`);
+      if (routers.includes("krt")) {
+        const pairCall = call("board_edit",{mode:"proof",candidate,plan,connect:{net:named[0],paired:true}});
+        steps.add(context.reconnectLimit === undefined
+          ? `KRT pair ${routerLabel("krt")}: ${pairCall}`
+          : `KRT pair: same ${routerLabel("krt")} connect call with paired:true.`);
+      }
+      const end = opens.find(o=>o.net===named[0] && o.endpoints.length>=2);
+      const [a,b] = end?.endpoints ?? [];
+      const layers = (e: NonNullable<typeof a>) => e.layers.length ? e.layers : e.layer ? [e.layer] : [];
+      const layer = a && b ? layers(a).find(l => layers(b).includes(l)) : undefined;
+      if (layer && a?.x !== undefined && a?.y !== undefined && b?.x !== undefined && b?.y !== undefined)
+        steps.add(`Draw (choose layer/width): ${call("board_edit",{mode:"proof",candidate,plan,draw:{tracks:[{net:named[0],layer,points:[[a.x,a.y],[b.x,b.y]],width:context.repairWidths?.[named[0]!]?.width ?? 0.2}]}})}`);
+      steps.add(call("board_route",{action:"view",workspace}));
+      steps.add(proof({}));
+    }
     if (opens.length)
       steps.add("Open connections cannot be accepted for adoption; connect them and prove again.");
   }

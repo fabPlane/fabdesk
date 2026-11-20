@@ -133,3 +133,27 @@ for(const [label,board] of [["inferred USB",synthetic.replaceAll("X_P","USB_DP")
  expect(finding.next?.tune).toStartWith("tighten:");
  expect(finding.detail).toContain("allow_pair_change");
 });
+
+test("fill keeps a measured candidate while the owner still prohibits accepting its pair change",async()=>{
+ const fs=await import("node:fs/promises"),{tmpdir}=await import("node:os"),{join}=await import("node:path");
+ const {createStepEngine}=await import("../src/lastmile/engine");
+ const dir=await fs.mkdtemp(join(tmpdir(),"pair-fill-owner-"));
+ try {
+ const req=deriveRequirements(synthetic,readProjectSettings("{}"),{pcbName:"board.kicad_pcb"}).requirements;
+ req.acceptance.net_classes.classes.Pair={pairs:[["X_P","X_N"]],diff_pair_width:.2,diff_pair_gap:.2,intra_pair_skew_max_mm:.1};
+ (req.acceptance as any).edit_policy={forbid_choices:["allow_pair_change"]};
+ const saved:any={...ledger,plan:{id:"limits",allow_pair_change:{pairs:[["X_P","X_N"]],reason:"measured tradeoff"}}};
+ saved.scope={...recordEditScope(synthetic,synthetic,saved,identifyEditPairs(synthetic,req)),nets:["X_P","X_N"]};
+ await fs.writeFile(join(dir,"board.kicad_pcb"),synthetic);await fs.writeFile(join(dir,"edit.json"),JSON.stringify(saved));
+ const engine=createStepEngine({req,layout:{tools:{krt:null,tracemaker:null,kicadCli:null}} as any,scorer:{} as any,drc:async()=>{throw new Error("unused")},fallbackRouter:"freerouting",fill:async(_r,d)=>{await fs.writeFile(join(d,"board.kicad_pcb"),synthetic.slice(0,-1)+'(segment (start 20 0) (end 22 0) (width .2) (layer "F.Cu") (net "X_P")))');return{};}});
+ const out=join(dir,".lastmile/candidate");const r=await engine.run({type:"fill",router:"freerouting"},{cur:dir,out,start:dir,pcb:"board.kicad_pcb",signal:new AbortController().signal});
+ if("error" in r)throw new Error(r.error);
+ expect(r.info?.pair_measurements).toHaveLength(1);
+ const after=await fs.readFile(join(out,"board.kicad_pcb"),"utf8");
+ expect(after).toContain('(end 22 0)');
+ const proof=checkEditContract(synthetic,after,saved,undefined,req);
+ expect(proof.pass).toBe(false);
+ expect(proof.violations.some(v=>v.kind==="owner_policy" && v.detail.includes("allow_pair_change"))).toBe(true);
+ expect(await fs.readFile(join(dir,"board.kicad_pcb"),"utf8")).toBe(synthetic);
+ }finally{await fs.rm(dir,{recursive:true,force:true});}
+});

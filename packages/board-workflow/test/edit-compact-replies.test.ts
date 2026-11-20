@@ -102,3 +102,52 @@ test("one allowance call groups pairs and widths; calls have real context and op
   expect(message).not.toContain("CANDIDATE_FOLDER");
   expect(message.length).toBeLessThan(4000);
 });
+
+test("reconnect names open ends and offers exact general copper calls",()=>{
+ const {next_calls,text}=require("../src/edit/reply").editContractReply({pass:false,violations:[],widening:null},"edit/.lastmile",{candidate:"edit",planId:"move",scopeNets:["P"],routers:["krt","freerouting","fab_router","tracemaker"],opens:[{net:"P",endpoints:[{x:1,y:2,layers:["F.Cu"]},{x:3,y:4,layers:["F.Cu"]}]}]});
+ expect(text).toContain("Open P:");
+ expect(next_calls.some((c:any)=>c.arguments.draw?.clear_nets?.includes("P"))).toBe(true);
+ for(const router of ["freerouting","fab_router","tracemaker"]) expect(next_calls.some((c:any)=>c.arguments.connect?.router===router)).toBe(true);
+ expect(next_calls.some((c:any)=>c.arguments.draw?.tracks)).toBe(true);
+ expect(next_calls.some((c:any)=>c.arguments.action==="view")).toBe(true);
+});
+
+
+for (const check of ["width", "layer", "clear"] as const) test(`reconnect ${check} respects the saved edit`,()=>{
+ const {editContractReply}=require("../src/edit/reply");
+ const context:any={candidate:"edit",planId:"move",routers:["fab_router"],scopeNets:["P"],repairWidths:{P:{width:.65,minimum:.4}},opens:[
+   {net:"P",endpoints:[{x:1,y:2,layers:["F.Cu"]},{x:3,y:4,layers:[check === "layer" ? "B.Cu" : "F.Cu"]}]},
+   {net:"FROZEN",endpoints:[{x:5,y:6,layers:["B.Cu"]},{x:7,y:8,layers:["B.Cu"]}]}
+ ]};
+ const result={pass:false,violations:[],widening:null};
+ const reply=editContractReply(result,"ws",context);
+ const args=reply.next_calls.map((c:any)=>c.arguments);
+ if(check === "width") {
+   expect(args.find((a:any)=>a.draw?.tracks).draw.tracks[0].width).toBe(.65);
+   expect(reply.text).toContain("Draw (choose layer/width)");
+ }
+ if(check === "layer") expect(args.some((a:any)=>a.draw?.tracks)).toBe(false);
+ if(check === "clear") {
+   expect(args.find((a:any)=>a.draw?.clear_nets).draw.clear_nets).toEqual(["P"]);
+   context.scopeNets=[];
+   expect(editContractReply(result,"ws",context).next_calls.some((c:any)=>c.arguments.draw?.clear_nets)).toBe(false);
+ }
+});
+
+for (const scope of [["P"], ["P", "FROZEN"], undefined]) test(`all reconnect calls respect scope ${JSON.stringify(scope)}`, () => {
+  const {editContractReply} = require("../src/edit/reply");
+  const reply = editContractReply({pass:false,violations:[],widening:null}, "ws", {
+    candidate:"edit", planId:"move", routers:["krt","fab_router","freerouting","tracemaker"],
+    ...(scope ? {scopeNets:scope} : {}),
+    opens:["FROZEN","P"].map(net=>({net,endpoints:[{x:1,y:2,layers:["F.Cu"]},{x:3,y:4,layers:["F.Cu"]}]})),
+  });
+  for (const {arguments:a} of reply.next_calls as any[]) {
+    const named = [...(a.connect ? [a.connect.net,...(a.connect.nets ?? [])] : []), ...(a.draw?.clear_nets ?? []), ...(a.draw?.tracks?.map((t:any)=>t.net) ?? [])];
+    expect(named.every(n=>scope?.includes(n))).toBe(true);
+  }
+  if (scope?.length === 1) {
+    expect(reply.text).toContain("FROZEN is outside this edit");
+    expect(reply.text).toContain('"also_change":{"nets":["FROZEN"],"reason":');
+    expect((reply.next_calls as any[]).some(c=>c.arguments.connect?.net==="P")).toBe(true);
+  }
+});

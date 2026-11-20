@@ -155,14 +155,8 @@ test("P6 proof: text next calls vs structured next_calls", async () => {
   const r = await run({
     plan: { id: "mv", move: [{ ref: "C3", to: [50, 30, 90] }], displace: { radius: 3 } },
   });
-  const missing = r.json.next_calls.filter(
-    (c: any) => !r.text.includes(`${c.tool} ${JSON.stringify(c.arguments)}`),
-  );
-  const textCalls = r.text
-    .split("\n")
-    .filter((l: string) => /board_(edit|route) \{/.test(l)).length;
-  expect(missing).toEqual([]);
-  expect(textCalls).toBe(r.json.next_calls.length);
+  assertPresentedCalls(r);
+
 });
 
 test("calls agree in both directions for impact, apply and repair proof", async () => {
@@ -174,11 +168,7 @@ test("calls agree in both directions for impact, apply and repair proof", async 
     { plan: { id: "mv", move: [{ ref: "C3", to: [50, 30, 90] }], displace: { radius: 3 } } },
   ]) {
     const r = await run(args);
-    const calls = [...r.text.matchAll(/(board_edit|board_route) (\{[^\n]+\})/g)].map((m) => ({
-      tool: m[1],
-      arguments: JSON.parse(m[2]!),
-    }));
-    expect(calls).toEqual(r.json.next_calls);
+    assertPresentedCalls(r);
   }
 });
 
@@ -203,3 +193,24 @@ test("routing note summaries keep failure codes without repeating details", asyn
   expect(r.json.routing_notes).toContainEqual(expect.objectContaining({ code: "connect_failed" }));
   expect(JSON.stringify(r.json.routing_notes)).not.toContain("draw {tracks");
 });
+
+/** Budgeted text may select fewer nets; full structured calls retain the complete selection. */
+function assertPresentedCalls(r: any) {
+  const calls = [...r.text.matchAll(/(board_edit|board_route) (\{[^\n]+\})/g)].map((m: any) => ({tool:m[1],arguments:JSON.parse(m[2])}));
+  const matches = (shown: any, full: any) => {
+    const a = structuredClone(shown), b = structuredClone(full);
+    if (a.arguments.connect && b.arguments.connect) {
+      const selected = [a.arguments.connect.net,...(a.arguments.connect.nets ?? [])];
+      const all = [b.arguments.connect.net,...(b.arguments.connect.nets ?? [])];
+      if (!selected.every(n => all.includes(n))) return false;
+      delete a.arguments.connect.nets; delete b.arguments.connect.nets;
+    }
+    if (a.arguments.draw?.clear_nets && b.arguments.draw?.clear_nets) {
+      if (!a.arguments.draw.clear_nets.every((n: string) => b.arguments.draw.clear_nets.includes(n))) return false;
+      a.arguments.draw.clear_nets = []; b.arguments.draw.clear_nets = [];
+    }
+    return JSON.stringify(a) === JSON.stringify(b);
+  };
+  for (const call of calls) expect(r.json.next_calls.some((full: any) => matches(call,full))).toBe(true);
+  for (const full of r.json.next_calls) expect(calls.some(call => matches(call,full))).toBe(true);
+}

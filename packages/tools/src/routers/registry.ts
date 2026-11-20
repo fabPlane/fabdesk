@@ -130,6 +130,7 @@ export interface RouterRegistry {
    * FABDESK_KRT_DIR, TRACEMAKER_BIN, FREEROUTING_JAR): that is reported instead. Automatic calls honour
    * `autoInstallEngines` and do not retry an install that already failed in this process.
    */
+  canAutoInstall?(id: RouterCatalogId): boolean;
   ensure(id: RouterCatalogId, opts?: EngineEnsureOptions): Promise<EngineEnsureResult>;
   /**
    * TraceMaker's placer (`tracemaker-place`): TRACEMAKER_PLACE_BIN when set (never installed over when broken), else
@@ -217,6 +218,12 @@ class FileRouterRegistry implements RouterRegistry {
   executable(id: RouterCatalogId): string | null {
     const snap = this.get(id);
     return snap.ready && snap.path ? snap.path : null;
+  }
+
+  canAutoInstall(id: RouterCatalogId): boolean {
+    return this.entry(id).install !== "bundled" &&
+      this.deps.settings?.().autoInstallEngines !== false &&
+      !this.overrideProblem(id) && !this.autoFailed.has(id);
   }
 
   async ensure(id: RouterCatalogId, opts: EngineEnsureOptions = {}): Promise<EngineEnsureResult> {

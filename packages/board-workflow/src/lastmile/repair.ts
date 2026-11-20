@@ -38,6 +38,7 @@ async function before(candidateDir: string): Promise<{ a8: number; open: number 
 
 export interface RepairStep {
   try: string[];
+  attempts?: Array<{action:string;engines?:string[];reasons:string[]}>;
   accepted: string | null;
   open: number;
   /** First rejection reason when nothing was kept. */
@@ -71,7 +72,7 @@ export async function repairCandidate(
     const t = Date.now();
     const r = await bench.try(actions, { budget: STEP_BUDGET_S });
     const why = r.accepted ? undefined : r.candidates.flatMap((c) => c.rejected)[0];
-    steps.push({ try: actions, accepted: r.accepted, open: bench.figures.open, ...(why ? { why: why.slice(0, 120) } : {}), wall_s: secs(t), out: r.lines.slice(-1) });
+    steps.push({ try: actions, attempts:r.candidates.map(c=>({action:c.name,engines:[...new Set(c.steps.flatMap(s=>typeof s.engine === "string" ? [s.engine] : []))],reasons:c.rejected})), accepted: r.accepted, open: bench.figures.open, ...(why ? { why: why.slice(0, 120) } : {}), wall_s: secs(t), out: r.lines.slice(-1) });
   };
   const needs = (f: Figures) => f.open > 0 || f.a7 > 0;
   if (o.actions) await run(o.actions);

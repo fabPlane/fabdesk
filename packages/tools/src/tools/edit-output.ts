@@ -3,7 +3,19 @@ import { randomUUID } from "node:crypto";
 import { mkdir, writeFile, readdir, stat, rm } from "node:fs/promises";
 import { dirname, join, relative, isAbsolute } from "node:path";
 import { edit } from "@fabdesk/board-workflow";
+import { TOOL_CONTRACT_VERSION } from "../registry";
 
+/** Read capabilities without starting installs. fab_router is supplied by the PCB bridge. */
+export async function reconnectRouters(ctx: import("../registry").ToolContext): Promise<NonNullable<edit.EditReplyContext["routers"]>> {
+  const bridge = await ctx.services.design?.status().catch(() => null);
+  return ["fab_router", ...(bridge?.ok && bridge.routers?.freerouting?.ok ? ["freerouting"] : []),
+    ...(ctx.services.routers?.list?.().routers.filter(r => ["krt","tracemaker"].includes(r.id) && (r.ready || ctx.services.routers?.canAutoInstall?.(r.id))).map(r => r.ready ? r.id : {id:r.id,installsOnFirstUse:true}) ?? [])];
+}
+
+/** Count the MCP envelope too; a SHA-256 digest always has 64 hex characters. */
+export function editWireSize(text: string, json: object, board?: unknown): number {
+  return JSON.stringify({content:[{type:"text",text}],structuredContent:{...json,...(board ? {_board:board} : {}),_contract:{version:TOOL_CONTRACT_VERSION,sha256:"x".repeat(64)}}}).length;
+}
 export const EDIT_REPLY_LIMIT = 50;
 export async function saveEditResult(
   project: string,
@@ -42,7 +54,8 @@ export function editPresentation(
   project: string,
   record: string | null,
   plan?: unknown,
-  options: { adopted?: boolean } = {},
+  options: edit.EditReplyContext = {},
+  budget: { measure: (text: string, json: object) => number; limit?: number } = {measure:editWireSize},
 ) {
   const dir = r.candidate ? local(project, r.candidate.dir) : undefined;
   const workspace = dir ? join(dir, ".lastmile") : undefined;
@@ -60,7 +73,7 @@ export function editPresentation(
         })),
     ],
   };
-  const reply = edit.editContractReply(contract, workspace ?? "EDIT_WORKSPACE", {
+  const replyContext: edit.EditReplyContext = {
     ...(dir ? { candidate: dir } : {}),
     ...options,
     planId: r.planId,
@@ -68,7 +81,9 @@ export function editPresentation(
     ...(!r.proof?.pass && (r.proof?.figures.open ?? 0) > 0
       ? { repairNets: r.repair?.routeAgain ?? [] }
       : {}),
-  });
+  };
+  const reply = edit.editContractReply(contract, workspace ?? "EDIT_WORKSPACE", replyContext);
+  let displayedReply = reply.text;
   const json = {
     stage: r.stage,
     verdict: r.verdict.split("\n")[0],
@@ -76,6 +91,7 @@ export function editPresentation(
     stop: r.stop,
     planId: r.planId,
     ...(r.candidate ? { candidate: { dir }, workspace } : {}),
+    ...(r.repair?.attempts ? {router_attempts:r.repair.attempts.slice(0,8)} : {}),
     counts: r.proof?.figures ?? {
       parts: Object.keys(r.impact.parts).length,
       nets: Object.keys(r.impact.nets).length,
@@ -107,7 +123,7 @@ export function editPresentation(
         : []) as Array<{ tool: string; arguments: unknown }>,
     finding_count: reply.finding_count,
     accepted: reply.accepted,
-    opens: reply.opens,
+    opens: options.routers ? [...new Map(reply.opens.map(o=>[JSON.stringify(o),o])).values()] : reply.opens,
     open_count: reply.open_count,
     files: {
       result: record,
@@ -121,13 +137,20 @@ export function editPresentation(
   };
   if (r.stage === "impact" && json.pass && !r.stop && plan)
     json.next_calls.push({ tool: "board_edit", arguments: { mode: "full", plan } });
+  const proofText = (display: string) => [r.verdict.split("\n")[0], ...((r.proof?.contract.routing_notes?.length ?? 0) ? [ `${r.proof!.contract.requirement_nets?.length ?? 0} nets with pre-edit opens use requirements for open connections; connected paths retain preservation. Details in files.result.`] : []), ...(r.proof?.contract.setup_changes ? [`Declared setup change: ${r.proof.contract.setup_changes.reason}; before/after measurements in files.result.`] : []), display, ...(r.repair?.attempts?.slice(0,8).map(a=>`${a.action}${a.engines?.length ? ` (${a.engines.join(", ")})` : ""}: ${a.reasons.join("; ").slice(0,160) || "kept"}`) ?? [])].filter(Boolean).join("\n");
+  // Measure the assembled reply. Reduce optional text progressively; structured calls
+  // and measured evidence remain complete even when evidence alone exceeds the target.
+  for (const limits of [{reconnectLimit:1,openLimit:1}, {reconnectLimit:1,openLimit:0,netLimit:1}]) {
+    if (!options.routers || budget.measure(proofText(displayedReply), json) < (budget.limit ?? 5600)) break;
+    displayedReply = edit.editContractReply(contract, workspace ?? "EDIT_WORKSPACE", {...replyContext,...limits}).text;
+  }
   const nextText =
     json.next_calls.map((c) => `${c.tool} ${JSON.stringify(c.arguments)}`).join("\n") ||
     "Resolve the reported plan issues and REVIEW choices, then rerun mode impact.";
   return {
     json,
     nextText,
-    proofText: [r.verdict.split("\n")[0], ...((r.proof?.contract.routing_notes?.length ?? 0) ? [ `${r.proof!.contract.requirement_nets?.length ?? 0} nets with pre-edit opens use requirements for open connections; connected paths retain preservation. Details in files.result.`] : []), ...(r.proof?.contract.setup_changes ? [`Declared setup change: ${r.proof.contract.setup_changes.reason}; before/after measurements in files.result.`] : []), reply.text].filter(Boolean).join("\n"),
+    proofText: proofText(displayedReply),
   };
 }
 export function editSummary(r: edit.EditRunResult, project: string, record: string | null) {
@@ -143,6 +166,7 @@ export async function lastmileOutput(
   text: string,
   data: Record<string, unknown> = {},
   endpoints: Array<{ dir: string; opens: NonNullable<edit.EditRunResult["opens"]> }> = [],
+  routers?: edit.EditReplyContext["routers"],
 ) {
   const saved = await saveEditResult(project, {
     text,
@@ -159,9 +183,12 @@ export async function lastmileOutput(
   const { keep, keepContext: context, ...counts } = alternative?.figures ?? figures;
   const candidate = local(project, alternative?.dir ?? dir),
     ws = local(project, workspace);
+  const ledgerContext = await edit.readEditLedger(alternative?.dir ?? dir).catch(() => null);
   const reply = edit.editContractReply(keep ?? { pass: true, violations: [], widening: null }, ws, {
     ...(context?.planId ? { candidate, planId: context.planId } : {}),
     includeNextSteps: !!context?.planId,
+    ...(routers ? {routers} : {}),
+    ...(ledgerContext ? {scopeNets:edit.scopeNets(ledgerContext), ...(ledgerContext.scope?.repair_widths ? {repairWidths:ledgerContext.scope.repair_widths} : {})} : {}),
     adopted: data.adopted === true,
     record: join(candidate, ".lastmile/drc-run.json"),
     opens: endpoints.find((e) => e.dir === (alternative?.dir ?? dir))?.opens ?? [],
@@ -262,8 +289,8 @@ function stripContractBlocks(text: string): string {
 export function routingNoteSummaries(note: string): Array<{ code: string; message: string }> {
   const rows = new Map<string, { code: string; message: string }>();
   for (const line of note.split("\n").filter(Boolean)) {
-    const row = /KRT connect failed/i.test(line)
-      ? { code: "connect_failed", message: "KRT connect failed; use draw or repair router setup." }
+    const row = /(?:KRT|freerouting|fab_router|tracemaker) connect failed/i.test(line)
+      ? { code: "connect_failed", message: "Connect failed; use draw or repair router setup." }
       : /narrow.*cannot.*express/i.test(line)
         ? {
             code: "width_budget_not_supported",

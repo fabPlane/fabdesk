@@ -16,7 +16,7 @@ import { adoptionPreflight, adoptCandidate, designFileHashes, type CanonicalAdop
 import { jailPath, PROJECT_FILES } from "../fs";
 import { runTraceMaker } from "../routers";
 import { ToolError, type ToolContext, type ToolOutput } from "../registry";
-import { lastmileOutput, saveEditResult } from "./edit-output";
+import { reconnectRouters, lastmileOutput, saveEditResult } from "./edit-output";
 import { ok, requireKicad, runLiveDrc } from "./common";
 import { layoutHost } from "./board-host";
 import { editSetupNeeded, prepareBoardForEdit, describeEditSetup } from "./board-check";
@@ -136,7 +136,7 @@ async function runPreparedLastmile(a: LastmileArgs, ctx: ToolContext, wsPath: st
         const from = a.pcb && resolve(files.pcb) !== resolve(own) ? files.pcb : undefined;
         const { bench, line } = await L.Bench.create(ws, project.dir, basename(own), mk(), { project: project.dir, originFiles: origin, ...(from ? { from: relative(project.dir, from).split("\\").join("/") } : {}) }, from);
         const endpoints = await hasEditLedger(ws,project.dir) ? await benchEndpoints(bench.dir,bench.state.pcb) : null;
-        if (endpoints) return lastmileOutput(project.dir,a.action,bench.ws,bench.dir,bench.figures,line,{ws:bench.ws,figures:bench.figures,opens:endpoints.opens},[endpoints]);
+        if (endpoints) return lastmileOutput(project.dir,a.action,bench.ws,bench.dir,bench.figures,line,{ws:bench.ws,figures:bench.figures,opens:endpoints.opens},[endpoints],await reconnectRouters(ctx));
         return ok([line,`workspace ${bench.ws}`,...(endpoints ? endpointPreview(endpoints) : [])].join("\n"), { ws: bench.ws, figures: bench.figures, });
       }
       const bench = await L.Bench.open(ws, mk());
@@ -145,7 +145,7 @@ async function runPreparedLastmile(a: LastmileArgs, ctx: ToolContext, wsPath: st
         if (!await hasEditLedger(ws, project.dir)) return result;
         const dirs = [bench.dir, ...((data?.candidates && Array.isArray(data.candidates)) ? data.candidates.flatMap((c: {dir?:string}) => c.dir ? [c.dir] : []) : [])];
         const endpoints = await Promise.all([...new Set(dirs)].map(dir => benchEndpoints(dir, bench.state.pcb)));
-        return lastmileOutput(project.dir,a.action,bench.ws,bench.dir,bench.figures,text,data,endpoints);
+        return lastmileOutput(project.dir,a.action,bench.ws,bench.dir,bench.figures,text,data,endpoints,await reconnectRouters(ctx));
       };
 
       /**
@@ -375,7 +375,7 @@ export async function lastmileStatus(ctx: ToolContext, wsPath: string): Promise<
   const sc = await bench.scoreDir(bench.dir);
   const endpoints = await hasEditLedger(ws,ctx.requireProject().dir) ? await benchEndpoints(bench.dir, bench.state.pcb) : null;
   const left = [...(endpoints ? endpointPreview(endpoints) : []), `open nets: ${bench.openNets(sc).join(", ") || "none"}`, `DRC: ${JSON.stringify(sc.figures.drc)}`];
-  if (endpoints) return lastmileOutput(ctx.requireProject().dir,"status",ws,bench.dir,bench.figures,bench.statusLines().join("\n"),{step:bench.pointer,figures:bench.figures,history:bench.state.history},[endpoints]);
+  if (endpoints) return lastmileOutput(ctx.requireProject().dir,"status",ws,bench.dir,bench.figures,bench.statusLines().join("\n"),{step:bench.pointer,figures:bench.figures,history:bench.state.history},[endpoints],await reconnectRouters(ctx));
   return {
     text: [...bench.statusLines(), ...left].join("\n"),
     json: { step: bench.pointer, figures: bench.figures, history: bench.state.history.map((h) => ({ action: h.action, figures: h.figures })) },
@@ -387,7 +387,7 @@ export async function repairEditCandidate(
   ctx: ToolContext,
   input: { candidateDir: string; pcb: string; routeAgain: string[] },
   router = "fab_router",
-): Promise<{ note: string }> {
+): Promise<Awaited<ReturnType<typeof L.repairCandidate>>> {
   const req = await requirementsFor(ctx);
   const { deps } = await openBench(ctx, join(input.candidateDir, ".lastmile"), req);
   return L.repairCandidate(deps(router, (l) => ctx.progress(0.6, l)), { ...input, projectDir: ctx.requireProject().dir });

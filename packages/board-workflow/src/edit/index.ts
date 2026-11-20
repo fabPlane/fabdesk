@@ -29,7 +29,9 @@ export * from "./allowances";
 export { readRoutingKeep, adaptRoutingKeep, type RoutingKeep } from "./routing-keep";
 export * from "./ledger";
 
-export { editContractReply } from "./reply";
+export { type EditReplyContext, editContractReply } from "./reply";
 
 export * from "./manufacturing";
 export * from "./open-baseline";
+
+export { recordRepairWidths } from "./repair-width";

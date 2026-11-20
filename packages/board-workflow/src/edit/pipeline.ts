@@ -53,7 +53,7 @@ export interface EditRunners {
    * The hook where the route stage plugs in: re-route what the edit opened, in the candidate, before the proof.
    * Absent, the candidate keeps its measured opens and the proof reports them.
    */
-  repair?(input: RepairInput): Promise<{ note: string } | null>;
+  repair?(input: RepairInput): Promise<{ note: string; steps?: import("../lastmile/repair").RepairStep[] } | null>;
   progress?(fraction: number, note: string): void;
 }
 
@@ -84,7 +84,7 @@ export interface EditRunResult {
   impactLines: string[];
   candidate?: { dir: string; pcb: string; origin: string };
   applied?: ApplyLog;
-  repair?: { available: boolean; note?: string; routeAgain: string[] };
+  repair?: { available: boolean; note?: string; attempts?: Array<{action:string;engines?:string[];reasons:string[]}>; routeAgain: string[] };
   proof?: Judgement & { contract: EditContractResult; id: string; record: string; comparison: ComparisonView | null; before: Record<string, boolean>; after: Record<string, boolean> };
   diff?: BoardDiff;
   churn?: Churn;
@@ -313,7 +313,7 @@ async function finish(
   if (input.runners.repair && routeAgain.length) {
     say(0.55, "repair (route stage)");
     const r = await input.runners.repair({ candidateDir: dir, pcb: base.candidate.pcb, routeAgain, ledger });
-    repair = { available: true, ...(r ? { note: r.note } : {}), routeAgain };
+    repair = { available: true, ...(r ? { note: r.note, ...(r.steps ? {attempts:r.steps.flatMap(s=>s.attempts ?? [])} : {}) } : {}), routeAgain };
   } else if (input.runners.repair) repair = { available: true, routeAgain };
   base.phases["repair"] = Math.round((Date.now() - t) / 100) / 10;
   try { verifyRequestedMovePoses(await readFile(base.candidate.pcb, "utf8"), ledger.plan, input.afterRepair || (input.runners.repair && routeAgain.length) ? "repair" : "apply"); }

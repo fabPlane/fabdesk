@@ -28,10 +28,14 @@ export const Draw = z.object({
       }),
     )
     .default([]),
+  clear_nets: z.array(z.string().min(1)).default([]).describe("Remove every segment, arc and via of these nets on this candidate; frozen nets require also_change first."),
   deleteIds: z.array(z.string().min(1)).default([]),
 });
 export const Connect = z.object({
   net: z.string().min(1),
+  nets: z.array(z.string().min(1)).optional().describe("Additional nets for a fill router; native copper on other nets is retained."),
+  router: z.enum(["krt", "freerouting", "fab_router", "tracemaker"]).optional(),
+  paired: z.boolean().optional().describe("KRT: use the saved pair stages for this net (default false: single-net route)."),
   layers: z.array(z.string().min(1)).min(1).optional(),
   width: z.number().positive().optional(),
 });
@@ -91,6 +95,9 @@ export function drawCopper(text: string, input: z.input<typeof Draw>) {
       `(via ${v.layers.includes(board.copperLayers[0]!) && v.layers.includes(board.copperLayers.at(-1)!) ? "" : v.layers.some(l => l===board.copperLayers[0] || l===board.copperLayers.at(-1)) ? "blind " : "buried "}(at ${v.position.join(" ")}) (size ${v.diameter}) (drill ${v.drill}) (layers ${v.layers.map((l) => JSON.stringify(l)).join(" ")}) (net ${net(v.net)}) (uuid "${uid("via")}"))`,
     );
   }
+  for (const n of m.clear_nets) net(n);
+  for (const item of copperSpans(out).filter(i => m.clear_nets.includes(i.net)).reverse())
+    out = out.slice(0,item.start) + out.slice(item.end);
   // Native copper spans include arcs; an ID must select exactly one item.
   for (const id of m.deleteIds) {
     const matches = copperSpans(out).filter((x) => x.uuid === id);
@@ -100,6 +107,33 @@ export function drawCopper(text: string, input: z.input<typeof Draw>) {
     out = out.slice(0, item.start) + out.slice(item.end);
   }
   return {text:out.slice(0, out.lastIndexOf(")")) + "\n" + additions.join("\n") + "\n)\n", added};
+}
+/** Clear accounting is based on immutable copper, never on a newly routed width. */
+export async function drawCandidate(dir: string, pcb: string, input: z.input<typeof Draw>) {
+  const beforeDraw = await readFile(pcb,"utf8");
+  const clear = input.clear_nets ?? [];
+  const ledger = await edit.readEditLedger(dir);
+  if (clear.length && ledger) {
+    const frozen = clear.filter(n => !edit.scopeNets(ledger).includes(n));
+    if (frozen.length) throw new ToolError(`Clear names frozen nets ${frozen.join(", ")}; add plan.also_change {nets:${JSON.stringify(frozen)},reason:"repair"} on this proof call first.`,"invalid_args");
+  }
+  const drawing = drawCopper(beforeDraw,input);
+  if (clear.length && ledger?.scope) {
+    const original = await readFile(join(dir,"before",relative(dir,pcb)),"utf8");
+    const measured = edit.recordRepairWidths(original,drawing.text,clear,ledger.scope.neck_allowance_mm ?? 0,ledger);
+    for (const n of clear) {
+      const saved = ledger.scope.repair_widths?.[n];
+      if (saved && measured[n]) {
+        const {removed_narrow, ...base} = saved;
+        ledger.scope.repair_widths![n] = {...base,...(measured[n]!.removed_narrow ? {removed_narrow:measured[n]!.removed_narrow} : {})};
+      }
+    }
+    (ledger.copper_clear_history ??= []).push({nets:clear,removed:copperSpans(beforeDraw).filter(i=>clear.includes(i.net)).length});
+    const file = await edit.editLedgerFile(dir);
+    await writeFile(file!,JSON.stringify(ledger,null,2)+"\n");
+  }
+  await writeFile(pcb,drawing.text);
+  return drawing;
 }
 function copperSpans(text: string) {
   const resolve = edit.netResolver(parseSexpr(text));
@@ -120,21 +154,36 @@ export async function connectCandidate(ctx: ToolContext, dir: string, pcb: strin
   const text = await readFile(pcb, "utf8"), board = parseBoard(text);
   if (![...board.pads, ...board.segments, ...board.vias].some(p => p.net === c.net)) throw new Error("Unknown connect net " + c.net);
   if (c.layers?.some(l => !board.copperLayers.includes(l))) throw new Error("Unknown connect copper layer");
+  if ((!c.router || c.router === "krt") && c.nets?.length) throw new Error("KRT connect takes one net per call; omit nets or choose a fill router");
+  if (c.router && c.router!=="krt" && (c.width!==undefined || c.layers || c.paired)) throw new Error("Fill routers use the saved widths and their supported layers; choose router krt or draw to request explicit width/layers/pair routing");
+  const ledger = await edit.readEditLedger(dir);
+  const frozen = ledger ? [c.net,...(c.nets ?? [])].filter(n=>!edit.scopeNets(ledger).includes(n)) : [];
+  if (frozen.length) throw new Error(`Connect names frozen nets ${frozen.join(", ")}; add plan.also_change with these nets and a reason on the proof call first`);
+  const known = new Set([...board.pads,...board.segments,...board.vias].map(p=>p.net));
+  for(const n of c.nets ?? []) if(!known.has(n)) throw new Error(`Unknown connect net ${n}`);
   const req = await readRequirements(dir);
   if (!req) throw new Error("Candidate requirements missing; re-apply the edit");
   const { openBench } = await import("./tools/board-lastmile-actions");
-  const { host } = await openBench(ctx, join(dir, ".lastmile"), req);
+  const { host, deps } = await openBench(ctx, join(dir, ".lastmile"), req);
   const out = join(dir, ".lastmile", "connect-" + randomUUID());
+  if (c.router && c.router !== "krt") {
+    const engine = deps(c.router).engine;
+    const result = await engine.run({type:"fill",router:c.router,nets:[c.net,...(c.nets ?? [])]},{cur:dir,out,start:dir,pcb:relative(dir,pcb),signal:ctx.signal ?? new AbortController().signal});
+    if ("error" in result) throw new Error(result.error);
+    await writeFile(pcb,await readFile(join(result.dir,relative(dir,pcb)),"utf8"));
+    await writeFile(join(out,"route-result.json"),JSON.stringify(result.info,null,2)+"\n");
+    return `${c.router}: candidate retained; routing measurements in ${relative(dir,join(out,"route-result.json"))}.`;
+  }
   const plan: layout.KrtPlan = {
     merge: "replace", common: ["--escalation", "off", "--no-fix-drc-settings"],
     stages: [{name:"connect-net",tool:"route",args:["--nets",c.net,"--layers",...(c.layers ?? layout.signalLayers(req.acceptance)),...(c.width ? ["--track-width",String(c.width)] : []),"--neckdown-length","0.9","--neckdown-taper-length","0"]}]
   };
   const admission = await host.admit?.("router","board_edit connect",[dir],{engine:"krt"});
   try {
-  const r = await layout.routeKrt(host, { placed:dir, out, pcbName:relative(dir,pcb), stem:basename(pcb,".kicad_pcb"), req, plan, score:false, budgetMs:180000, connect:c });
+  const r = await layout.routeKrt(host, { placed:dir, out, pcbName:relative(dir,pcb), stem:basename(pcb,".kicad_pcb"), req, plan, score:false, budgetMs:180000, ...(c.paired ? {} : {connect:c}) });
   const routed = await readFile(join(out,"routed-native-names.kicad_pcb"),"utf8").catch(error=>{throw new Error(r.error ?? String(error));});
   // Native merge retains footprints, zones and all non-copper content.
-  await writeFile(pcb, layout.replaceCopper(text,routed,new Set([c.net])).text);
+  await writeFile(pcb, layout.replaceCopper(text,routed,new Set(c.paired ? [c.net,...(ledger?.scope?.pairs ?? []).filter(p=>p.p===c.net || p.n===c.net).flatMap(p=>[p.p,p.n]).filter(n=>!ledger || edit.scopeNets(ledger).includes(n))] : [c.net])).text);
   return [r.error ? "KRT saved a partial result: " + r.error : "", ...(r.keep_notices ?? [])].filter(Boolean).join("\n") || undefined;
   } finally { admission?.release(); }
 }

@@ -56,6 +56,7 @@ export interface EditScope {
 }
 export interface EditLedger {
   plan: EditPlan;
+  copper_clear_history?: Array<{ nets: string[]; removed: number }>;
   allowance_history?: import("./allowances").AllowanceAddition[];
   impact: ImpactReport;
   applied: ApplyLog;

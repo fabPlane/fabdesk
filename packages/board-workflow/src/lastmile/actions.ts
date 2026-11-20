@@ -23,6 +23,8 @@ export interface Step {
   moves?: { clearance: number; edge: number; moves: NudgeMove[] };
   /** `fill`: which router fills the opens. */
   router?: string;
+  /** Explicit fill output selection; all other native copper stays byte-identical. */
+  nets?: string[];
   /** `pairfix`: arguments (`--pairs REGEX`, `--ops mirror-force`). */
   args?: string[];
   /** `escape`: how far a stub reaches beyond the pad edge and the clearance it keeps, mm. */

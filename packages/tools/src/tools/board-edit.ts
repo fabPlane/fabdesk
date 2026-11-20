@@ -31,8 +31,8 @@ import { ChildTaskError, type EditChildInput } from "../child-tasks";
 import type { KicadCli } from "../services";
 import { describeEditSetup, editSetupNeeded, prepareBoardForEdit } from "./board-check";
 import { ok, requireKicad, runLiveDrc } from "./common";
-import { Draw, Connect, drawCopper, connectCandidate } from "../candidate-copper";
-import { saveEditResult, editPresentation, routingNoteSummaries } from "./edit-output";
+import { Draw, Connect, drawCandidate, connectCandidate } from "../candidate-copper";
+import { saveEditResult, editPresentation, routingNoteSummaries, reconnectRouters, editWireSize } from "./edit-output";
 import { repairEditCandidate } from "./board-lastmile-actions";
 
 /**
@@ -365,13 +365,13 @@ export async function runEditOutOfCore(
   const applied = await compute("apply");
   const routeAgain = applied.repair?.routeAgain ?? [];
   if (o.mode === "apply" || applied.stage !== "apply" || applied.stop || !applied.candidate) return { ...applied, ...(applied.repair ? { repair: { ...applied.repair, available: true } } : {}) };
-  let note: string | undefined;
+  let repairResult: Awaited<ReturnType<typeof repairEditCandidate>> | undefined;
   if (routeAgain.length) {
     c.progress(0.55, "repair (route stage)");
-    note = (await repairEditCandidate(c, { candidateDir: applied.candidate.dir, pcb: applied.candidate.pcb, routeAgain })).note;
+    repairResult = await repairEditCandidate(c, { candidateDir: applied.candidate.dir, pcb: applied.candidate.pcb, routeAgain });
   }
   const proven = await compute("proof", applied.candidate.dir, routeAgain.length > 0);
-  return { ...proven, phases: { ...applied.phases, ...proven.phases }, repair: { available: true, routeAgain, ...(note ? { note } : {}) } };
+  return { ...proven, phases: { ...applied.phases, ...proven.phases }, repair: { available: true, routeAgain, ...(repairResult ? { note:repairResult.note, attempts:repairResult.steps?.flatMap(s=>s.attempts ?? []) ?? [] } : {}) } };
 }
 
 export const board_edit = defineTool({
@@ -379,15 +379,15 @@ export const board_edit = defineTool({
   toolset: "board",
   title: "Engineering change on a routed board (impact, apply, proof)",
   description:
-    "Replies summarize evidence; read files.result for the complete result, and resolve files.candidate_relative under candidate.dir. An ECO on a routed board: a plan or a hand-edited board (stack.copper_source) is proven by the same edit check. On an existing candidate use mode proof, candidate folder, original plan and draw {tracks:[{net,layer,points:[[x,y],...],width}],vias:[{net,position,diameter,drill,layers}],deleteIds:[uuid]}, or connect {net,width?,layers?} for KRT single-net routing; both return the edit proof and choices. A board with no requirements yet is onboarded first, as board_check would, with the unedited board measured as the baseline; Impact and STOP may save baseline and diagnostic records but change no design files. Plan keys: allow_narrower {nets:[names], reason:nonempty} accepts narrower repair copper only on named nets and reports old/new widths; also_change {nets:[names], reason:nonempty} authorizes additional copper nets and reports item costs; remove [refs]; move [{ref, to:[x,y,rot] | near:REF|REF.PAD|[x,y], carry, carry_auto, anchor, basis}] with displace {radius, ...} (parts in the way are re-seated nearby, fixed parts stop it); near: net:NAME seats a part at the free spot nearest the centroid of that net's other pads; legalise [refs] or {refs, clearance, edge, radius} does that for many test points at once (each at its own net's centroid, rotation kept); swap [{ref, value, fields, footprint:LIB:NAME, side, dnp}] (a position swap of two parts is two moves); add [{ref, like, pins:{pad:net}, near, value, footprint}] (copies the template symbol and footprint, one label per pin); net [{pin:REF.PAD, to:NET}] (pad, schematic label and dangling copper); copper {via_at_pad [{ref, pad, diameter, drill}], prune_signal_leaves, prune_track_leaves, remove_items [uuid], source_sha256} (the toolkit's copper_plan: a filled/capped via at a pad, dead-end pruning, named copper removal; never routes); hole {ref, size_mm:[x,y], clearance_mm} (mechanical_hole: resize an NPTH locating hole with its courtyards, keep-out and library footprint); stack {classes, split_classes, acceptance, remove_acceptance_paths, dielectrics, remove_vias, copper_source} (stack_plan: supplier stack-up and class plan). mode impact: what it touches (parts, nets, copper, requirement entries, contracts, schematic symbols) and a verdict; STOP means a decision (pins left alone, fixed part in the way, anchor) and writes no design files. mode apply: scores the unedited project, makes the change on board AND schematic sheets in a candidate folder (.fabdesk/board/edits/<id>-<time>) with edited requirements and an origin.json, and lists the nets to route again. mode proof: add allow_narrower, allow_pair_change or also_change with reason to the recorded candidate plan (audited; other plan changes require re-apply), then A1-A9 on the candidate against the project before the edit (strict if it passed, no new failure if it already failed) and the planned-versus-collateral diff. full (default) = impact, apply, proof. adopt: true writes a PASSING candidate into the project (sheets, the board as one KiCad commit, the DRC exclusions the proof re-keyed). In full/apply, nets the edit cut are reconnected in the candidate by board_route's last-mile steps in order (finish; pairs if a pair got worse; then while opens remain taps, a7, leg, rip+blockers:1.0; each kept only if the whole board improves under its gate) before the proof; the candidate's last-mile workspace stays at <candidate>/.lastmile for board_route info/view/why/try (pass it as workspace). After the proof a churn guard gives nets the plan did not touch their original copper back when the board scores no worse. Repair widths follow the net's length-weighted main non-neck width; new nets use project rules. Narrow copper has the removed length budget at no less than its old width, plus the product neck allowance per pre-existing terminal, never below the net's original minimum. Safe cleanup runs on edit nets and the edit contract refuses new dead copper, narrower repair copper, changed frozen copper, zone definitions, unplanned parts or missing requested effects at proof and adoption, including adoption through board_route. A candidate that still has opens is not adopted. A completed measurement is a result, not a tool failure.",
+    "Replies summarize evidence; read files.result for the complete result, and resolve files.candidate_relative under candidate.dir. An ECO on a routed board: a plan or a hand-edited board (stack.copper_source) is proven by the same edit check. On an existing candidate use mode proof, candidate folder, original plan and draw {tracks:[{net,layer,points:[[x,y],...],width}],vias:[{net,position,diameter,drill,layers}],deleteIds:[uuid],clear_nets:[names]}, or connect {net,router?,nets?,paired?,width?,layers?} (router krt for pair/single-net routing; freerouting, fab_router or tracemaker for selected-net fill); both return the edit proof and choices. A board with no requirements yet is onboarded first, as board_check would, with the unedited board measured as the baseline; Impact and STOP may save baseline and diagnostic records but change no design files. Plan keys: allow_narrower {nets:[names], reason:nonempty} accepts narrower repair copper only on named nets and reports old/new widths; also_change {nets:[names], reason:nonempty} authorizes additional copper nets and reports item costs; remove [refs]; move [{ref, to:[x,y,rot] | near:REF|REF.PAD|[x,y], carry, carry_auto, anchor, basis}] with displace {radius, ...} (parts in the way are re-seated nearby, fixed parts stop it); near: net:NAME seats a part at the free spot nearest the centroid of that net's other pads; legalise [refs] or {refs, clearance, edge, radius} does that for many test points at once (each at its own net's centroid, rotation kept); swap [{ref, value, fields, footprint:LIB:NAME, side, dnp}] (a position swap of two parts is two moves); add [{ref, like, pins:{pad:net}, near, value, footprint}] (copies the template symbol and footprint, one label per pin); net [{pin:REF.PAD, to:NET}] (pad, schematic label and dangling copper); copper {via_at_pad [{ref, pad, diameter, drill}], prune_signal_leaves, prune_track_leaves, remove_items [uuid], source_sha256} (the toolkit's copper_plan: a filled/capped via at a pad, dead-end pruning, named copper removal; never routes); hole {ref, size_mm:[x,y], clearance_mm} (mechanical_hole: resize an NPTH locating hole with its courtyards, keep-out and library footprint); stack {classes, split_classes, acceptance, remove_acceptance_paths, dielectrics, remove_vias, copper_source} (stack_plan: supplier stack-up and class plan). mode impact: what it touches (parts, nets, copper, requirement entries, contracts, schematic symbols) and a verdict; STOP means a decision (pins left alone, fixed part in the way, anchor) and writes no design files. mode apply: scores the unedited project, makes the change on board AND schematic sheets in a candidate folder (.fabdesk/board/edits/<id>-<time>) with edited requirements and an origin.json, and lists the nets to route again. mode proof: add allow_narrower, allow_pair_change or also_change with reason to the recorded candidate plan (audited; other plan changes require re-apply), then A1-A9 on the candidate against the project before the edit (strict if it passed, no new failure if it already failed) and the planned-versus-collateral diff. full (default) = impact, apply, proof. adopt: true writes a PASSING candidate into the project (sheets, the board as one KiCad commit, the DRC exclusions the proof re-keyed). In full/apply, nets the edit cut are reconnected in the candidate by board_route's last-mile steps in order (finish; pairs if a pair got worse; then while opens remain taps, a7, leg, rip+blockers:1.0; each kept only if the whole board improves under its gate) before the proof; the candidate's last-mile workspace stays at <candidate>/.lastmile for board_route info/view/why/try (pass it as workspace). After the proof a churn guard gives nets the plan did not touch their original copper back when the board scores no worse. Repair widths follow the net's length-weighted main non-neck width; new nets use project rules. Narrow copper has the removed length budget at no less than its old width, plus the product neck allowance per pre-existing terminal, never below the net's original minimum. Safe cleanup runs on edit nets and the edit contract refuses new dead copper, narrower repair copper, changed frozen copper, zone definitions, unplanned parts or missing requested effects at proof and adoption, including adoption through board_route. A candidate that still has opens is not adopted. A completed measurement is a result, not a tool failure.",
   inputSchema: {
     plan: PLAN_ARG.describe("The plan: an object, inline JSON text, or a project-relative path to a JSON file."),
     mode: z.enum(["impact", "apply", "proof", "full"]).default("full"),
     adopt: z.boolean().default(false).describe("After a passing proof, write the candidate into the project."),
     candidate: z.string().optional().describe("mode proof: the candidate folder (default: the newest of this plan id)."),
     pcb: z.string().optional().describe("Board file, relative to the project; default board.kicad_pcb or the only .kicad_pcb."),
-    draw: Draw.optional().describe("With mode proof and candidate: add tracks/vias and delete copper UUIDs in board mm, then return the edit proof and choices. Any known net; unrelated changes are measured by the edit check."),
-    connect: Connect.optional().describe("With mode proof and candidate: KRT connects this one net at optional width and layers, then returns the edit proof. If unavailable use draw."),
+    draw: Draw.optional().describe("With mode proof and candidate: clear named nets with clear_nets, add tracks/vias and delete copper UUIDs in board mm, then return the edit proof and choices. Any known net; unrelated changes are measured by the edit check."),
+    connect: Connect.optional().describe("With mode proof and candidate: Connect this one net with router krt (paired true for pair stages), freerouting, fab_router or tracemaker, at optional width and layers, then returns the edit proof. If unavailable use draw."),
   },
   annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: false, idempotentHint: false },
   longRunning: true,
@@ -410,7 +410,7 @@ export const board_edit = defineTool({
       let adoptData: unknown = null;
       let adoptError: Record<string,unknown> | null = null;
       let copperNote: string | undefined;
-      let drawn: ReturnType<typeof drawCopper>["added"] | undefined;
+      let drawn: Awaited<ReturnType<typeof drawCandidate>>["added"] | undefined;
       try {
         if (candidate && (input.draw || input.connect)) {
           const files = await import("@fabdesk/board-workflow").then(m => m.locateProject(project.dir, input.pcb));
@@ -419,13 +419,12 @@ export const board_edit = defineTool({
           const ledger = await edit.updateCandidateAllowances(candidate,plan,(req?.acceptance as unknown as {edit_policy?: {forbid_choices?:string[]}})?.edit_policy);
           if (ledger.plan.id !== edit.parsePlan(plan).id) throw new ToolError("Candidate belongs to plan " + ledger.plan.id + "; use that original plan", "invalid_args");
           if (input.draw) {
-            const drawing = drawCopper(await readFile(target,"utf8"), input.draw);
-            await writeFile(target,drawing.text);
+            const drawing = await drawCandidate(candidate,target,input.draw);
             drawn = drawing.added;
           }
           if (input.connect) {
             try { copperNote = await connectCandidate(c, candidate, target, input.connect); }
-            catch (e) { copperNote = `KRT connect failed: ${e instanceof Error ? e.message : String(e)}. Alternative: board_edit mode proof, candidate same folder, draw {tracks:[{net,layer,points:[[x,y],[x,y]],width}]}.`; }
+            catch (e) { copperNote = `${!input.connect.router || input.connect.router === "krt" ? "KRT" : input.connect.router} connect failed: ${e instanceof Error ? e.message : String(e)}. Alternative: board_edit mode proof, candidate same folder, draw {tracks:[{net,layer,points:[[x,y],[x,y]],width}]}.`; }
           }
         }
         result = await runEditOutOfCore(c, { projectDir: project.dir, plan, mode, ...(input.pcb ? { pcb: input.pcb } : {}), ...(candidate ? { candidate } : {}) }, cli);
@@ -481,17 +480,25 @@ export const board_edit = defineTool({
         displayPlan = savedPlan.file ?? plan;
         saveError ??= savedPlan.error;
       }
-      const presentation = editPresentation(result,project.dir,saved.file,displayPlan,{adopted:!!adoptData});
-      const summary = presentation.json;
-      if (result.candidate) {
-        const ledgerFile = await edit.editLedgerFile(result.candidate.dir).catch(()=>null);
-        if (ledgerFile) summary.files.edit = relative(project.dir,ledgerFile);
-      }
-      const described = describeEdit({...result,verdict:result.stage === "proof" ? presentation.proofText : result.verdict},adopted,!!setup,displayPlan,presentation.nextText).replaceAll(project.dir+"/", "");
-      return ok([...setupLines, described, saveError ?? `Complete result: ${saved.file}`].join("\n"), {
+      const replyLedger = result.candidate ? await edit.readEditLedger(result.candidate.dir) : null;
+      const ledgerFile = result.candidate ? await edit.editLedgerFile(result.candidate.dir).catch(()=>null) : null;
+      const decorate = (summary: object) => ({
         ...summary, ...(copperNote ? {routing_notes:routingNoteSummaries(copperNote)} : {}), ...(saveError ? {save_error:saveError} : {}), adopted:!!adoptData, ...(adoptError ? {adoptError:{code:adoptError.code}} : {}),
         ...(drawn ? {drawn:drawn.slice(0,8),drawn_count:drawn.length} : {}),
       });
+      const describe = (proofText: string, nextText?: string) => [...setupLines,
+        describeEdit({...result,verdict:result.stage === "proof" ? proofText : result.verdict},adopted,!!setup,displayPlan,nextText).replaceAll(project.dir+"/", ""),
+        saveError ?? `Complete result: ${saved.file}`].join("\n");
+      const presentation = editPresentation(result,project.dir,saved.file,displayPlan,{
+        adopted:!!adoptData,routers:await reconnectRouters(c),
+        ...(replyLedger ? {scopeNets:edit.scopeNets(replyLedger)} : {}),
+        ...(replyLedger?.scope?.repair_widths ? {repairWidths:replyLedger.scope.repair_widths} : {}),
+      }, {measure:(text, summary) => editWireSize(describe(text), decorate({
+        ...summary, files:{...(summary as {files:object}).files,...(ledgerFile ? {edit:relative(project.dir,ledgerFile)} : {})},
+      }), c.board)});
+      const summary = presentation.json;
+      if (ledgerFile) summary.files.edit = relative(project.dir,ledgerFile);
+      return ok(describe(presentation.proofText,presentation.nextText), decorate(summary));
     }),
 });
 

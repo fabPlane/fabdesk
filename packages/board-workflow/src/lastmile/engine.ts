@@ -17,6 +17,8 @@
  * means "route the opens; nothing is ripped", which any router can do); every other KRT step fails by name, so a step
  * never silently becomes a different one.
  */
+import { scopeNets } from "../edit/contract";
+import { measureEditPair, pairAssessment } from "../edit/pairs";
 import { readRoutingKeep, adaptRoutingKeep } from "../edit/routing-keep";
 
 import { editLedgerFile } from "../edit/ledger";
@@ -140,9 +142,9 @@ async function krtRoute(h: StepEngineHost, src: string, out: string, pcb: string
  * Run a host router on a board folder whose board may have any name: the host's routers work on `board.kicad_pcb`, so
  * the board and its project files are routed in a scratch folder under that name and the result is copied back.
  */
-async function fillRoute(h: StepEngineHost, router: string, src: string, out: string, pcb: string, signal: AbortSignal): Promise<Record<string, unknown>> {
-  const adapted = adaptRoutingKeep(await readRoutingKeep(src, pcb), router, h.req);
-  if (adapted.pairs.some(p=>p.w>0 && p.gap>0)) throw new Error("Pair-aware edit repair needs KiCadRoutingTools; fill would route protected pairs single-ended. Install KRT or revise the move.");
+async function fillRoute(h: StepEngineHost, router: string, src: string, out: string, pcb: string, signal: AbortSignal, nets?: string[]): Promise<Record<string, unknown>> {
+  const keep = await readRoutingKeep(src, pcb);
+  const adapted = adaptRoutingKeep(keep, router, h.req);
   await copyBoardFolder(src, out);
   const stem = stemOf(pcb);
   // a whole project copy (the host may read more than the board), under .lastmile so router output is never copied on
@@ -160,14 +162,21 @@ async function fillRoute(h: StepEngineHost, router: string, src: string, out: st
   let s;
   try {
     const perNet = adapted.perNet;
-    s = await h.fill(router, scratch, { signal, timeoutMs: h.routerTimeoutMs ?? 600_000, ...(perNet.length ? {perNet} : {}) });
+    s = await h.fill(router, scratch, { signal, timeoutMs: h.routerTimeoutMs ?? 600_000, ...(perNet.length ? {perNet} : {}) }).catch(e => { throw new Error(`${router}: ${e instanceof Error ? e.message : String(e)}`); });
   } finally {
     admission.release();
   }
-  const merged = replaceCopper(await readFile(join(src, pcb), "utf8"), await readFile(join(scratch, "board.kicad_pcb"), "utf8"));
+  const native = await readFile(join(src, pcb), "utf8");
+  const selected = nets ?? (keep ? scopeNets(keep.ledger) : undefined);
+  const merged = replaceCopper(native, await readFile(join(scratch, "board.kicad_pcb"), "utf8"), selected ? new Set(selected) : undefined);
+  const baseline = await readFile(join(src,"before",pcb),"utf8").catch(()=>native);
+  const pair_measurements = adapted.pairs.map(pair => {
+    const before = pair.baseline ?? measureEditPair(baseline,pair), after = measureEditPair(merged.text, pair);
+    return { pair: [pair.p, pair.n], before, after, assessment: pairAssessment(pair, before, after) };
+  });
   await writeFile(join(out, pcb), merged.text);
   await rm(scratch, { recursive: true, force: true });
-  return { engine: router, ...(adapted.notices.length ? { keep_notices: adapted.notices } : {}), ...(s.message ? { message: s.message } : {}) };
+  return { engine: router, pair_measurements, ...(adapted.notices.length ? { keep_notices: adapted.notices } : {}), ...(s.message ? { message: s.message } : {}) };
 }
 
 /** `plan:FILE` resolved inside `root` (symlinks followed); refused by name when missing or outside it. */
@@ -244,7 +253,7 @@ export function createStepEngine(h: StepEngineHost): StepEngine {
         }
         case "fill": {
           if (!step.router) return { error: `fill needs a router: ${FILL_ROUTERS.map((r) => `fill:${r}`).join(", ")}` };
-          return { dir: out, info: await fillRoute(h, step.router, cur, out, pcb, signal) };
+          return { dir: out, info: await fillRoute(h, step.router, cur, out, pcb, signal, step.nets) };
         }
         case "krt": {
           const k = await krt();

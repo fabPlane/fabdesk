@@ -98,6 +98,13 @@ for (const [label, before] of [
     );
     expect(previousWire.length).toBeGreaterThan(wire.length);
     expect(wire.length).toBeLessThan(label === "synthetic" ? 6000 : 10000);
+    const capabilities = editPresentation({...full,opens:full.opens.map((o:any)=>({...o,endpoints:o.endpoints.map((e:any)=>({...e,layers:["F.Cu"]}))}))},"/project","record.json",undefined,{routers:[{id:"krt",installsOnFirstUse:true},{id:"freerouting",installsOnFirstUse:true},{id:"tracemaker",installsOnFirstUse:true},"fab_router"],scopeNets:nets,repairWidths:ledger.scope.repair_widths});
+    const capabilityWire=JSON.stringify({content:[{type:"text",text:capabilities.proofText}],structuredContent:{...capabilities.json,_contract:createRegistry().contract()}});
+    console.log(`${label} all-router wire (same-layer draw, authorized clear): ${capabilityWire.length} chars`);
+    expect(capabilities.proofText).toContain(`${capabilities.json.findings[0]!.kind} ${capabilities.json.findings[0]!.subject}:`);
+    expect(capabilities.proofText).toContain("Draw (choose layer/width)");
+    expect(capabilityWire.length).toBeLessThan(label === "synthetic" ? 6000 : 10000);
+
     expect(summary.finding_count).toBe(contract.violations.length);
     expect(summary.findings.length).toBeLessThanOrEqual(12);
     if (contract.violations.length > 12)
@@ -163,7 +170,7 @@ test("acceptance-only findings and accepted widths/costs stay visible", () => {
       },
     },
   };
-  const s = editSummary(r, "/p", "result.json");
+  const s = editPresentation(r, "/p", "result.json", undefined, {scopeNets:["GND"]}).json;
   expect(s.findings[0]?.subject).toBe("A1_connectivity");
   expect(s.accepted.some((a) => a.measurement.includes("0.4 → 0.2"))).toBe(true);
   expect(s.accepted.some((a) => a.measurement.includes('"removed":2'))).toBe(true);
@@ -227,4 +234,111 @@ test("pending impact plans survive later saves and clean",async()=>{
  for(let i=0;i<EDIT_REPLY_LIMIT+1;i++) await saveEditResult(dir,{id:i});
  expect(JSON.parse(await Bun.file(join(dir,pending.file!)).text()).id).toBe("pending");
  const plan=await cleanPlan(dir);expect(plan.remove.some(r=>r.path===pending.file)).toBe(false);
+});
+
+
+test("router options preserve proof findings, fixes, accepted rows and labels", () => {
+  const r: any = {
+    stage: "proof", planId: "repair", verdict: "FAIL proof", stop: false,
+    candidate: {dir: "/p/edit"},
+    opens: [{net: "A", endpoints: [{x:1,y:2,layers:["F.Cu"]},{x:3,y:4,layers:["F.Cu"]}]}],
+    proof: {pass:false, figures:{open:1,drc:{},a7:0,a8:0}, contract:{pass:false,widening:null,
+      narrowing:{reason:"reviewed",nets:[{net:"B",old:.4,new:.3}]}, violations:[
+        {kind:"frozen_copper",subject:"FROZ",detail:"1 removed, 1 added"},
+        {kind:"width",subject:"A",detail:"0.4 → 0.2 mm; below recorded width",next:{narrower:true}}
+      ]}}
+  };
+  const out = editPresentation(r,"/p","record.json",undefined,{routers:["krt","freerouting","tracemaker","fab_router"]});
+  for (const line of ["frozen_copper FROZ: 1 removed, 1 added", "width A: 0.4 → 0.2 mm", "Restore frozen copper or add the named nets to plan.also_change with a reason.", "Accept measured changes (keeps the current drawing):", "accepted_width B:", "Adopt after passing:"])
+    expect(out.proofText).toContain(line);
+  expect(JSON.stringify({content:[{type:"text",text:out.proofText}],structuredContent:{...out.json,_contract:createRegistry().contract()}}).length).toBeLessThan(6000);
+  r.opens=[]; r.proof.figures.open=0;
+  const closed=editPresentation(r,"/p","record.json",undefined,{routers:["fab_router"]});
+  expect(closed.json.next_calls.some(c=>(c.arguments as any).connect?.router)).toBe(false);
+});
+
+import { reconnectRouters } from "../src/tools/edit-output";
+import { createRouterRegistry } from "../src/routers/registry";
+test("fresh desktop offers first-use routers and honours opt-out and broken overrides", async () => {
+  const home=await mkdtemp(join(tmpdir(),"reconnect-catalog-"));
+  let enabled=true;
+  const registry=createRouterRegistry({home,env:{},settings:()=>({autoInstallEngines:enabled})});
+  const ctx:any={services:{routers:registry}};
+  const options=await reconnectRouters(ctx);
+  expect(options).toContainEqual({id:"krt",installsOnFirstUse:true});
+  const reply=edit.editContractReply({pass:false,violations:[],widening:null},"ws",{routers:options,scopeNets:["A"],repairNets:["A"]});
+  expect(reply.text).toContain("installs on first use");
+  expect(reply.text).toContain("KRT pair");
+  enabled=false;
+  expect(await reconnectRouters(ctx)).toEqual(["fab_router"]);
+  const broken=createRouterRegistry({home,env:{FABDESK_KRT_DIR:join(home,"missing")}});
+  expect((await reconnectRouters({services:{routers:broken}} as any)).some(r=>typeof r==="string" ? r==="krt" : r.id==="krt")).toBe(false);
+});
+
+test("connect router capabilities use bridge health for Freerouting", async () => {
+ const home=await mkdtemp(join(tmpdir(),"bridge-router-catalog-"));
+ const registry=createRouterRegistry({home,env:{}});
+ const ctx:any={services:{routers:registry,design:{status:async()=>({ok:true,routers:{freerouting:{ok:true}}})}}};
+ const options=await reconnectRouters(ctx);
+ expect(options).toContain("freerouting");
+ expect(options).not.toContainEqual({id:"freerouting",installsOnFirstUse:true});
+ ctx.services.design.status=async()=>({ok:true,routers:{freerouting:{ok:false}}});
+ expect((await reconnectRouters(ctx)).some(r=>(typeof r==="string" ? r : r.id)==="freerouting")).toBe(false);
+});
+
+test("shortened proof measures attempts and final envelope and keeps evidence", () => {
+ const nets=Array.from({length:8},(_,i)=>`LONG_SIGNAL_NAME_${i}_REPAIR`);
+ const r:any={stage:"proof",planId:"budget",verdict:"FAIL proof",stop:false,candidate:{dir:"/p/edit"},
+ opens:nets.map(net=>({net,endpoints:[{x:1,y:2,layers:["F.Cu"]},{x:3,y:4,layers:["F.Cu"]}]})),
+ repair:{attempts:Array.from({length:8},()=>({action:"fill",engines:["freerouting"],reasons:["routing attempt failed: "+"x".repeat(140)]}))},
+ proof:{pass:false,figures:{open:8,drc:{},a7:0,a8:0},contract:{pass:false,widening:null,
+ narrowing:{reason:"reviewed",nets:[{net:"B",old:.4,new:.3}]},violations:[
+ {kind:"frozen_copper",subject:"FROZ",detail:"1 removed, 1 added"},
+ {kind:"width",subject:nets[0],detail:"0.4 → 0.2 mm",next:{narrower:true}}]}}};
+ const out=editPresentation(r,"/p","record.json",undefined,{scopeNets:nets,routers:["krt","fab_router","freerouting","tracemaker"]});
+ const wire=JSON.stringify({content:[{type:"text",text:out.proofText}],structuredContent:{...out.json,_contract:createRegistry().contract()}});
+ expect(out.proofText).toContain("Same connect call with router:");
+ expect(out.proofText).toContain("KRT pair: same");
+ for(const line of ["frozen_copper FROZ:","Restore frozen copper", "accepted_width B:","Accept measured changes", "fill (freerouting):"]) expect(out.proofText).toContain(line);
+ expect(wire.length).toBeLessThan(10000);
+ expect(out.proofText.split("\n").find(l=>l.startsWith("fab_router"))).not.toContain('"nets":[');
+ expect((out.json.next_calls as any[]).find(c=>c.arguments.connect?.router)?.arguments.connect.nets).toHaveLength(7);
+});
+
+test("shortening sees outer proof summary and contract envelope", () => {
+ const r:any={stage:"proof",planId:"outer",verdict:"FAIL",stop:false,candidate:{dir:"/p/edit"},
+ opens:[{net:"A",endpoints:[{x:1,y:2,layers:["F.Cu"]},{x:3,y:4,layers:["F.Cu"]}]}],
+ proof:{pass:false,figures:{open:1,drc:{},a7:0,a8:0},contract:{pass:false,widening:null,violations:[]}}};
+ let measured=false;
+ const out=editPresentation(r,"/p","record.json",undefined,{scopeNets:["A"],routers:["krt","fab_router","freerouting"]}, {
+   measure:(text:string,json:unknown)=>{measured=true;return JSON.stringify({content:[{type:"text",text:"outer proof summary "+"x".repeat(2800)+text}],structuredContent:{...json as object,_contract:createRegistry().contract()}}).length;}
+ });
+ expect(measured).toBe(true);
+ expect(out.proofText).toContain("Same connect call with router:");
+});
+
+for (const withLedger of [true,false]) test(`last-mile reconnect scope with ledger ${withLedger}`,async()=>{
+ const dir=await mkdtemp(join(tmpdir(),"lastmile-scope-"));
+ if(withLedger) await writeFile(join(dir,"edit.json"),JSON.stringify({scope:{nets:["P"]},plan:{id:"scope"}}));
+ const figures:any={open:2,drc:{},a7:0,a8:0,keep:{pass:false,violations:[],widening:null},keepContext:{planId:"scope"}};
+ const out=await lastmileOutput(dir,"status",dir,dir,figures,"Remaining opens",{},[{dir,opens:["FROZEN","P"].map(net=>({net,endpoints:[{x:1,y:2,layers:["F.Cu"]},{x:3,y:4,layers:["F.Cu"]}]}))}],["krt","fab_router","freerouting","tracemaker"]);
+ expect(out.text).toContain("FROZEN");
+ expect(out.text).toContain("outside this edit");
+ for(const {arguments:a} of out.json.next_calls as any[]) {
+   const nets=[...(a.connect ? [a.connect.net,...(a.connect.nets??[])] : []),...(a.draw?.clear_nets??[]),...(a.draw?.tracks?.map((t:any)=>t.net)??[])];
+   expect(nets.every(n=>withLedger && n==="P")).toBe(true);
+ }
+});
+
+test("public StickHub offers only ledger-authorized reconnect nets",()=>{
+ const nets=[...new Set(parseBoard(publicBoard).segments.map(s=>s.net))].slice(0,2);
+ expect(nets).toHaveLength(2);
+ const ledger:any={plan:{id:"public",also_change:{nets:[nets[1]],reason:"repair authorized connection"}},impact:{},applied:{swaps:[],adds:[],net_changes:[]}};
+ ledger.scope=edit.recordEditScope(publicBoard,publicBoard,ledger,[]);
+ const reply=edit.editContractReply({pass:false,violations:[],widening:null},"ws",{candidate:"edit",planId:"public",scopeNets:edit.scopeNets(ledger),routers:["krt","fab_router","freerouting","tracemaker"],opens:nets.map(net=>({net,endpoints:[{x:1,y:2,layers:["F.Cu"]},{x:3,y:4,layers:["F.Cu"]}]}))});
+ expect(reply.text).toContain(`Open ${nets[0]} is outside this edit`);
+ for(const {arguments:a} of reply.next_calls as any[]) {
+   if(a.connect) expect([a.connect.net,...(a.connect.nets??[])]).toEqual([nets[1]]);
+   if(a.draw?.tracks) expect(a.draw.tracks[0].net).toBe(nets[1]);
+ }
 });

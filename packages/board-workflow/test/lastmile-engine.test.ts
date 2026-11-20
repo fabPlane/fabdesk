@@ -588,9 +588,12 @@ test("edit finish routes identified pairs with route_diff, never single-ended; o
   );
   const fills: any[] = [];
   const fallback = engine(req, null, [], fills);
-  const refused = fallback.run(L.stepsFor("finish")[0]!, input(dir, await tmp()));
-  await expect(refused).rejects.toThrow("Pair-aware edit repair");
-  expect(fills).toHaveLength(0);
+  const candidate = await tmp();
+  const filled = await fallback.run(L.stepsFor("fill:freerouting")[0]!, input(dir, candidate));
+  expect(fills).toHaveLength(1);
+  expect(await readFile(join(candidate,"C6.kicad_pcb"),"utf8")).not.toContain("fill-freerouting");
+  if ("error" in filled) throw new Error(filled.error);
+  expect(filled.info?.["pair_measurements"]).toHaveLength(1);
 });
 
 test("pair edits preserve tap and open selectors, declared pair rules, aliases, and leg stages", async () => {
@@ -712,4 +715,37 @@ test("keep pairs join pairs-todo without rerouting other members of the class", 
  await layout.routeKrt(fakeLayout(krt,spawns),{placed:dir,out:join(await tmp(),"routed"),stem:"C6",req,score:false,plan:{stages:[{name:"pairs",tool:"route_diff",args:["--nets","@pairs-todo=USB","--force-reroute"]}]}});
  const pair=spawns.find(c=>c.some(a=>/route_diff\.py$/.test(a)))!;
  expect(pair).toBeTruthy();expect(pair).toContain("A_P");expect(pair).toContain("A_N");expect(pair).not.toContain("B_P");expect(pair).not.toContain("C_P");
+});
+
+
+test("fill drops out-of-scope router copper and preserves rewritten foreign native items byte-identically",async()=>{
+  const {topLevelSpans}=await import("../src/sexpr");
+  const {dir,req}=await c6();
+  const before=(await readFile(join(dir,"C6.kicad_pcb"),"utf8")).replace(/\)\s*$/,`
+    (segment (start 0 0) (end 2 0) (width .4) (layer "F.Cu") (net "FOREIGN") (uuid "foreign-segment"))
+    (arc (start 2 0) (mid 3 1) (end 4 0) (width .4) (layer "F.Cu") (net "FOREIGN") (uuid "foreign-arc"))
+    (via (at 4 0) (size .6) (drill .3) (layers "F.Cu" "B.Cu") (net "FOREIGN") (uuid "foreign-via")))`);
+  await writeFile(join(dir,"C6.kicad_pcb"),before);
+  await writeFile(join(dir,"edit.json"),JSON.stringify({plan:{id:"selective"},scope:{version:1,nets:["SIG"]}}));
+  const host=L.createStepEngine({req,drc:async()=>({violations:[],unconnected:[],parity:0}),scorer,layout:fakeLayout(null,[]),fallbackRouter:"fab_router",
+    fill:async(_router,folder)=>{
+      const file=join(folder,"board.kicad_pcb");
+      let text=await readFile(file,"utf8");
+      for(const span of [ ...topLevelSpans(text,"segment"),...topLevelSpans(text,"arc"),...topLevelSpans(text,"via")].sort((a,b)=>b.start-a.start)){
+        const raw=text.slice(span.start,span.end);
+        if(raw.includes('(net "FOREIGN")')) text=text.slice(0,span.start)+raw.replace(/\(width .4\)/,'(width .1)').replace('(at 4 0)','(at 40 0)')+text.slice(span.end);
+      }
+      text=text.replace(/\)\s*$/,`${NEW_SEG} (segment (start 8 8) (end 9 9) (width .2) (layer "F.Cu") (net "UNSCOPED") (uuid "router-foreign")))`);
+      await writeFile(file,text);return {};
+    }});
+  const out=await tmp();
+  const result=await host.run(L.stepsFor("fill:freerouting")[0]!,input(dir,out));
+  expect("error" in result).toBe(false);
+  const after=await readFile(join(out,"C6.kicad_pcb"),"utf8");
+  const foreign=(text:string)=>["segment","arc","via"].flatMap(kind=>topLevelSpans(text,kind).map(span=>text.slice(span.start,span.end))).filter(raw=>raw.includes('(net "FOREIGN")'));
+  expect(foreign(before)).toHaveLength(3);
+  expect(foreign(after)).toEqual(foreign(before));
+  expect(after).not.toContain("router-foreign");
+  expect(after).toContain("krt-new");
+  expect(await readFile(join(dir,"C6.kicad_pcb"),"utf8")).toBe(before);
 });
