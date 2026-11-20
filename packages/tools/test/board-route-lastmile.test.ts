@@ -148,9 +148,9 @@ describe("board_route last-mile actions", () => {
     // the path a try reports (project-relative or absolute) names the same folder
     const t2 = await call({ action: "try", actions: ["tighten"], noAccept: true });
     const dir2 = (t2.json as { candidates: Array<{ dir?: string }> }).candidates[0]!.dir!;
-    // (resolved and judged by the gate: no gain over the board just accepted, not a path refusal)
-    expect((await call({ action: "accept", candidate: relative(project.dir, dir2), adopt: false })).text).toContain("no gain");
-    expect((await call({ action: "accept", candidate: dir2, adopt: false })).text).toContain("no gain");
+    // (resolved and measured: not fewer open connections / DRC errors than the board just accepted, not a path refusal)
+    expect((await call({ action: "accept", candidate: relative(project.dir, dir2), adopt: false })).text).toContain("not fewer open connections or DRC errors");
+    expect((await call({ action: "accept", candidate: dir2, adopt: false })).text).toContain("not fewer open connections or DRC errors");
     for (const bad of ["../../../..", "/etc", "../main-other"])
       await expect(call({ action: "accept", candidate: bad, adopt: false })).rejects.toThrow(/inside the workspace/);
     const outside = await mkdtemp(join(tmpdir(), "lm-outside-"));

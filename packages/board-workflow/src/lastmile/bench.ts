@@ -10,7 +10,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { basename, dirname, join, relative, resolve, sep } from "node:path";
 import { isInside } from "../files";
 import { runsKrtPlan, stepsFor, type Step } from "./actions";
-import { compareKeys, figureLine, gate, keyOf, type Figures, type GateSlack, type OpenItem } from "./gate";
+import { compareKeys, figureLine, gate, keyOf, NOT_FEWER, type Figures, type GateSlack, type OpenItem } from "./gate";
 import { hostMemory } from "../sysinfo";
 import { boardGridShape, routerFootprint, type RouterFootprint } from "../layout/footprint";
 import { changedCopperNets, copperItems, newCopperItems } from "../layout/text";
@@ -504,7 +504,7 @@ export class Bench {
         ? `also changed ${r.otherNetsChanged.length} other net(s): ${r.otherNetsChanged.slice(0, 6).join(", ")}${r.otherNetsChanged.length > 6 ? ", ..." : ""}`
         : "";
       const delta = [closed.length ? `closed ${closed.join(", ")}` : "", fresh.length ? `NEW open ${fresh.join(", ")}` : "", splitLine(r.pourSplits ?? []), others].filter(Boolean).join("; ");
-      const verdict = [ok[0] === r ? (!o.noAccept && !nativeLabel(r) && compareKeys(keyOf(r.figures),keyOf(f0))<0 ? "BEST; ACCEPT" : "BEST") : "retained", ...r.rejected].join("; ");
+      const verdict = [ok[0] === r && !o.noAccept && !nativeLabel(r) && compareKeys(keyOf(r.figures),keyOf(f0))<0 ? "applied" : "not applied", ...r.rejected].join("; ");
       this.say(`  ${r.name.padEnd(28)} ${r.wall_s.toFixed(0).padStart(5)}s  ${figureLine(r.figures)}  -> ${verdict}${delta ? `  [${delta}]` : ""}`, lines);
       this.say(`    folder ${r.dir}; Continue/accept: board_route ${JSON.stringify({action:"accept",workspace:this.ws,candidate:r.dir})}; Save: board_route ${JSON.stringify({action:"accept",workspace:this.ws,candidate:r.dir,adopt:true})}`, lines);
     }
@@ -618,7 +618,7 @@ export class Bench {
 
   /** Delete try candidates no accepted step uses (each try copies the whole project). */
   async prune(): Promise<string> {
-    const best = (this.st.log ?? []).flatMap(l=>l.results).filter(r=>r.dir && r.figures).sort((a,b)=>Number(Array.isArray(a["pour_splits"]) && a["pour_splits"].length>0)-Number(Array.isArray(b["pour_splits"]) && b["pour_splits"].length>0) || a.rejected.filter(l=>l!=="no gain").length-b.rejected.filter(l=>l!=="no gain").length || compareKeys(keyOf(a.figures!),keyOf(b.figures!)))[0];
+    const best = (this.st.log ?? []).flatMap(l=>l.results).filter(r=>r.dir && r.figures).sort((a,b)=>Number(Array.isArray(a["pour_splits"]) && a["pour_splits"].length>0)-Number(Array.isArray(b["pour_splits"]) && b["pour_splits"].length>0) || a.rejected.filter(l=>!l.startsWith(NOT_FEWER)).length-b.rejected.filter(l=>!l.startsWith(NOT_FEWER)).length || compareKeys(keyOf(a.figures!),keyOf(b.figures!)))[0];
     const keep = [...this.st.history, ...(this.st.retainedHistory ?? []), ...(best?.dir ? [{dir:best.dir}] : [])].map(h=>resolve(h.dir));
     let gone = 0;
     for (const t of await readdir(this.ws)) {

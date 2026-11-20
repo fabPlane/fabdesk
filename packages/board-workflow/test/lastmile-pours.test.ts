@@ -182,7 +182,7 @@ describe("bench: a candidate that splits a pour", () => {
     const r = await bench.try(["opens"]);
     expect(r.accepted).toBe("opens~avoid:In1.Cu,B.Cu");
     expect(bench.figures.open).toBe(2);
-    expect(r.lines.find((l) => l.trimStart().startsWith("opens "))).toContain("retained");
+    expect(r.lines.find((l) => l.trimStart().startsWith("opens "))).toContain("not applied");
     // noAvoid: no retry; the split candidate is the only one that passes, and the toolkit's gate takes it
     const src2 = await project(start);
     const { bench: b2 } = await L.Bench.create(join(await mk(), "ws"), src2, "board.kicad_pcb", { scorer, engine: engine({ split, retry, seen: [] }), availableGiB: async () => 30 });

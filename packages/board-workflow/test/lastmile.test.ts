@@ -23,15 +23,15 @@ const fig = (o: Partial<L.Figures> = {}): L.Figures => ({ open: 5, drc: {}, a7: 
 
 describe("gate", () => {
   test("accepts a step with fewer opens", () => expect(L.gate(fig({ open: 3 }), fig())).toEqual([]));
-  test("no gain, new DRC class, A7 and A8 worse are named", () => {
-    expect(L.gate(fig(), fig())).toEqual(["no gain"]);
+  test("not fewer (in figures), new DRC class, A7 and A8 worse are named", () => {
+    expect(L.gate(fig(), fig())).toEqual([expect.stringMatching(/^not fewer open connections or DRC errors: open \d+ → \d+, DRC errors \d+ → \d+$/)]);
     expect(L.gate(fig({ open: 1, drc: { clearance: 1 } }), fig())).toEqual(["new DRC class ['clearance']"]);
     expect(L.gate(fig({ open: 1, a7: 1 }), fig())).toEqual([]);
     expect(L.gate(fig({ open: 1, a8: 1 }), fig())).toEqual([]);
     expect(L.gate(fig({ open: 1, a8: 1 }), fig(), { a8_slack: 1 })).toEqual([]);
   });
   test("pairs_todo only vetoes a step that does not improve A8 (2026-11-10)", () => {
-    expect(L.gate(fig({ a8: 0, pairs_todo: 3 }), fig({ a8: 2, pairs_todo: 2, open: 5 }))).toEqual(["no gain"]);
+    expect(L.gate(fig({ a8: 0, pairs_todo: 3 }), fig({ a8: 2, pairs_todo: 2, open: 5 }))).toEqual([expect.stringMatching(/^not fewer open connections or DRC errors/)]);
     expect(L.gate(fig({ open: 1, a8: 2, pairs_todo: 3 }), fig({ a8: 2, pairs_todo: 2 }))).toEqual([]);
   });
   test("a failing pair that gets worse vetoes the step even when counts improve", () => {
@@ -279,7 +279,7 @@ describe("bench", () => {
     const r = await bench.try(["finish"], {noAccept:true});
     const c = r.candidates[0]!;
     expect(c.figures?.open).toBe(2);
-    expect(c.rejected).toContain("no gain");
+    expect(c.rejected.some((l: string) => l.startsWith("not fewer open connections or DRC errors"))).toBe(true);
     expect(r.lines.join("\n")).toContain(c.dir!);
     expect((await bench.acceptDir(c.dir!)).ok).toBe(true);
     expect(bench.dir).toBe(c.dir!);
@@ -323,7 +323,7 @@ describe("bench", () => {
     // a step that does not improve the whole board leaves it unchanged
     const r2 = await bench.try(["taps"]);
     expect(r2.accepted).toBeNull();
-    expect(r2.candidates[0]!.rejected).toEqual(["no gain"]);
+    expect(r2.candidates[0]!.rejected).toEqual([expect.stringMatching(/^not fewer open connections or DRC errors/)]);
     expect(bench.pointer).toBe(1);
     expect(bench.figures.open).toBe(3);
     // --no-accept: judged, kept aside

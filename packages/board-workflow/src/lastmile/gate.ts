@@ -142,6 +142,9 @@ export interface GateSlack {
   a8_slack?: number;
 }
 
+/** Label prefix of a result with no fewer open connections / DRC errors than its start. */
+export const NOT_FEWER = "not fewer open connections or DRC errors";
+
 /** Measured search labels. Never use these as an authorization veto. */
 export function gate(next: Figures, cur: Figures, acc: GateSlack = {}): string[] {
   const why: string[] = [];
@@ -149,7 +152,9 @@ export function gate(next: Figures, cur: Figures, acc: GateSlack = {}): string[]
     .filter((k) => !(k in cur.drc))
     .sort();
   if (fresh.length) why.push(`new DRC class [${fresh.map((x) => `'${x}'`).join(", ")}]`);
-  if (compareKeys(keyOf(next), keyOf(cur)) >= 0) why.push("no gain");
+  // measured, in figures: the result does not have fewer open connections / DRC errors than the board it started from
+  if (compareKeys(keyOf(next), keyOf(cur)) >= 0)
+    why.push(`${NOT_FEWER}: open ${cur.open} → ${next.open}, DRC errors ${sum(Object.values(cur.drc))} → ${sum(Object.values(next.drc))}`);
   return why;
 }
 
