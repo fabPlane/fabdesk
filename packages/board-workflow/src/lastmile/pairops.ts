@@ -1131,7 +1131,6 @@ export function measureOne(segs: readonly PSeg[], pr: PairSpec): [number, number
 
 /** Pairs over their class length-difference limit get bumps on the shorter member (skewPlan), DRC-guarded: segments named in a new DRC item are banned and the pair planned again. */
 export async function skewPass(text: string, pairs: readonly PairSpec[], ctx: PassCtx, target = 0.1): Promise<PassResult> {
-  const acc = ctx.req.acceptance.net_classes.classes;
   const segs = readSegments(text);
   const model = parseBoard(text);
   const grid = new SoftGrid(segs, model.pads, model.vias, ctx.stack);
@@ -1141,10 +1140,10 @@ export async function skewPass(text: string, pairs: readonly PairSpec[], ctx: Pa
   for(const seg of segs) lengths.set(seg.net,(lengths.get(seg.net) ?? 0)+slen(seg));
   for (const selection of pairTuningSelection(ctx.req,null,lengths,pairs)) {
     if(!selection.skew.canAct) continue;
-    const pr=selection.pair, c=acc[pr.class] ?? {};
+    const pr=selection.pair, limits=selection.limits;
     const delta=Math.abs((lengths.get(pr.p) ?? 0)-(lengths.get(pr.n) ?? 0));
     const m=measureOne(segs,pr);
-    work.push({pair:`${pr.p} / ${pr.n}`,pr,extra:pyRound(delta-target,3),banned:new Set(),cov:[m[0],m[1],c.min_coupled_share ?? 0,c.coupling_applies_from_mm ?? 0]});
+    work.push({pair:`${pr.p} / ${pr.n}`,pr,extra:pyRound(delta-target,3),banned:new Set(),cov:[m[0],m[1],limits.coupled_share_min,limits.coupling_applies_from_mm]});
   }
   const rounds: Array<Record<string, unknown>> = [];
   const rep: Record<string, unknown> = { pairs_over_limit: work.length, rounds };

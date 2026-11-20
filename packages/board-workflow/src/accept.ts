@@ -4,6 +4,9 @@
  * A4-A9 are measured here from the board file. Verdicts and figures follow the toolkit's
  * `check_acceptance.py` field for field.
  */
+import { findPairs } from "./onboard";
+import { identifyBoardPairs } from "./edit/pairs";
+import { recordedPairGuidance, resolvePairLimits } from "./pair-limits";
 import { padOnLayer, viaSpan, type Board, type Pad, type Segment, type Via } from "./board";
 import type { Acceptance, NetClassSpec, Requirements, TapPad } from "./requirements";
 import { planeLayerNames } from "./requirements";
@@ -421,6 +424,7 @@ export function checkAcceptance(board: Board, req: Requirements, drc: DrcInput, 
     const esc = new Set(c.escape_layers ?? stack);
     const reach = (c.diff_pair_width! + c.diff_pair_gap!) * 1.25;
     for (const [pNet, nNet] of c.pairs) {
+      const resolved = resolvePairLimits(pNet, nNet, c, recordedPairGuidance(req,pNet,nNet));
       const ps = segsByNet.get(pNet) ?? [];
       const ns = segsByNet.get(nNet) ?? [];
       const total = sum(ps.map(length));
@@ -444,10 +448,14 @@ export function checkAcceptance(board: Board, req: Requirements, drc: DrcInput, 
         n_mm: pyRound(nTotal, 2),
         coupled_share: cs,
         length_difference_mm: pyRound(Math.abs(total - nTotal), 2),
-        skew_limit_mm: c.intra_pair_skew_max_mm!,
+        skew_limit_mm: resolved.limits.skew_max_mm,
+        limits_basis: resolved.basis,
+        owner_skew_limit: resolved.owner.skew,
+        owner_coupling_limit: resolved.owner.coupling,
+        advisory: false,
         uncoupled: false,
       };
-      cp.uncoupled = Math.max(total, nTotal) >= (c.coupling_applies_from_mm ?? 0) && cs < (c.min_coupled_share ?? 0);
+      cp.uncoupled = Math.max(total, nTotal) >= resolved.limits.coupling_applies_from_mm && cs < resolved.limits.coupled_share_min;
       coupling[`${pNet} / ${nNet}`] = cp;
       for (const [net, ss] of [[pNet, ps], [nNet, ns]] as const) {
         const off = sum(ss.filter((s) => !c.layers!.includes(s.layer) && esc.has(s.layer)).map(length));
@@ -459,18 +467,35 @@ export function checkAcceptance(board: Board, req: Requirements, drc: DrcInput, 
         const necks = new Set(ss.filter((s) => s.w < dpw - 1e-3 && s.w >= ratio * dpw - 1e-4));
         const neckMm = sum([...necks].map(length));
         const wrongW = ss.filter((s) => Math.abs(s.w - dpw) > 1e-3 && !(necks.has(s) && neckMm <= neckMax + 1e-6)).length;
-        if (off > allow || stray > (c.inner_stray_mm ?? 0) || wrongW || cp.uncoupled)
+        if (off > allow || stray > (c.inner_stray_mm ?? 0) || wrongW || (cp.uncoupled && resolved.owner.coupling))
           pairFail[net] = { class: name, off_layer_mm: pyRound(off, 2), allowed_mm: allow, inner_stray_mm: pyRound(stray, 2), wrong_width_segments: wrongW, uncoupled: cp.uncoupled };
       }
     }
   }
+  // Identity passes the same power/topology filters as editing. Advice supplies no geometry.
+  const ownerPairs = new Set(Object.values(classes).flatMap(c => (c.pairs ?? []).map(p => JSON.stringify([...p].sort()))));
+  const namePairs = findPairs(new Set([...segsByNet.keys(), ...padsByNet.keys()]))
+    .filter(p => !ownerPairs.has(JSON.stringify([...p].sort())));
+  for (const pair of namePairs.length ? identifyBoardPairs(board, req, undefined, namePairs) : []) {
+    if (pair.source === "requirements") continue;
+    const r = resolvePairLimits(pair.p, pair.n, undefined, recordedPairGuidance(req,pair.p,pair.n));
+    const p = sum((segsByNet.get(pair.p) ?? []).map(length));
+    const n = sum((segsByNet.get(pair.n) ?? []).map(length));
+    coupling[`${pair.p} / ${pair.n}`] = {
+      class: pair.class, p_mm: pyRound(p,2), n_mm: pyRound(n,2),
+      coupled_share: pair.baseline.coupled, length_difference_mm: pyRound(Math.abs(p-n),2),
+      skew_limit_mm: r.limits.skew_max_mm, limits_basis: r.basis,
+      owner_skew_limit: false, owner_coupling_limit: false, advisory: true,
+      uncoupled: Math.max(p,n) >= r.limits.coupling_applies_from_mm && pair.baseline.coupled < r.limits.coupled_share_min,
+    };
+  }
   // a pair with no copper on a board whose pair pads are routed elsewhere cannot pass by measuring nothing
   for (const [k, v] of Object.entries(coupling)) {
-    if (v.p_mm === 0 && v.n_mm === 0 && R.A1_connectivity.pass)
+    if (!v.advisory && v.p_mm === 0 && v.n_mm === 0 && R.A1_connectivity.pass)
       for (const net of k.split(" / ")) if ((padsByNet.get(net) ?? []).length > 1 && !(net in pairFail)) pairFail[net] = { class: v.class, no_copper_found: true };
   }
   const todo = Object.entries(coupling)
-    .filter(([k, v]) => k.split(" / ").some((n) => n in pairFail) || v.length_difference_mm > v.skew_limit_mm)
+    .filter(([k, v]) => !v.advisory && (k.split(" / ").some((n) => n in pairFail) || (v.owner_skew_limit && v.length_difference_mm > v.skew_limit_mm)))
     .map(([k]) => k.split(" / "));
   R.A8_pairs = {
     pass: !Object.keys(pairFail).length,
@@ -478,11 +503,12 @@ export function checkAcceptance(board: Board, req: Requirements, drc: DrcInput, 
     detail: pairFail,
     pairs_to_reroute: todo,
     coupling,
-    pairs_uncoupled: Object.values(coupling).filter((v) => v.uncoupled).length,
-    pairs_over_skew_limit: Object.values(coupling).filter((v) => v.length_difference_mm > v.skew_limit_mm).length,
+    advisory_over_skew: Object.entries(coupling).filter(([,v])=>!v.owner_skew_limit && v.length_difference_mm > v.skew_limit_mm).map(([k])=>k.split(" / ")),
+    pairs_uncoupled: Object.values(coupling).filter((v) => !v.advisory && v.owner_coupling_limit && v.uncoupled).length,
+    pairs_over_skew_limit: Object.values(coupling).filter((v) => !v.advisory && v.owner_skew_limit && v.length_difference_mm > v.skew_limit_mm).length,
     note:
-      "pass covers width, layers and coupling (acceptance.json A8). Length difference is reported and feeds pairs_to_reroute, " +
-      "not the pass; gap and skew detail with a pair measurement tool.",
+      "pass covers owner width, layers and coupling (acceptance.json A8). Owner skew feeds pairs_to_reroute, not the pass. " +
+      "Advisory skew is reported separately in advisory_over_skew and never requests rerouting; gap and skew detail with a pair measurement tool.",
   };
 
   // A9 heights

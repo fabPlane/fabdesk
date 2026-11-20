@@ -261,8 +261,11 @@ export async function checkAcceptanceLayer(ctx: ReviewCtx): Promise<CheckResult>
   const coupling = ((d.results.A8_pairs as unknown as { coupling?: Record<string, Record<string, unknown>> }).coupling ?? {}) as Record<string, Record<string, unknown>>;
   for (const [pair, c] of Object.entries(coupling)) {
     const lim = c["skew_limit_mm"] as number | undefined, diff = c["length_difference_mm"] as number | undefined;
+    const advisory = c["advisory"] === true || c["owner_skew_limit"] === false;
     if (lim !== undefined && diff !== undefined && diff > lim)
-      r.findings.push(FIND({ layer: "L3", rule: "SKEW", severity: "question", claim: `pair ${pair}: length difference ${s(diff)} mm > ${s(lim)} mm (${c["class"]}, coupled ${c["coupled_share"]}); A8 reports it, does not gate`, net: pair.split(" / ")[0]!, key: pair, suggest: "tune the pair, or record why this skew is acceptable at its data rate" }));
+      r.findings.push(FIND({ layer: "L3", rule: "SKEW", severity: advisory ? "note" : "question", claim: advisory
+        ? `pair ${pair}: advisory length difference ${s(diff)} mm > ${s(lim)} mm (${c["limits_basis"]}); A8 reports it, does not gate`
+        : `pair ${pair}: length difference ${s(diff)} mm > ${s(lim)} mm (${c["class"]}, coupled ${c["coupled_share"]}); A8 reports it, does not gate`, net: pair.split(" / ")[0]!, key: pair, suggest: "tune the pair, or record why this skew is acceptable at its data rate" }));
   }
   r.artifacts["acceptance"] = join(ctx.out, "acceptance.json");
   r.detail = Object.entries(d.summary)

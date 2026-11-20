@@ -64,11 +64,11 @@ for (const [label, before] of [["synthetic", synthetic], ["public StickHub", pub
   });
 }
 
-test("missing limits stay unknown; a short pair respects the coupling applicability threshold", () => {
+test("missing limits use Fabdesk guidance; a short pair respects the coupling applicability threshold", () => {
   const pair = identifyEditPairs(synthetic)[0]!;
   const before = measureEditPair(synthetic, pair);
   const after = { ...before, coupled: .1, skew: .5 };
-  expect(pairAssessment(pair, before, after)).toContain("no requirement limit");
+  expect(pairAssessment(pair, before, after)).toContain("Fabdesk default");
   pair.limits = { skew_max_mm: .5, coupled_share_min: .6, coupling_applies_from_mm: 30 };
   expect(pairAssessment(pair, before, after)).toContain("within limit");
   expect(pairAssessment(pair, before, after)).toContain("limit not applicable at this length");
@@ -111,11 +111,12 @@ for (const [name, text, limit] of [
   if (limit === undefined) expect(detail.length).toBeLessThan(600);
 });
 
-test("only worsened metrics appear; unknown limits are stated once", () => {
+test("only worsened metrics appear; via balance is measured only", () => {
   const pair = identifyEditPairs(synthetic)[0]!;
   const before = measureEditPair(synthetic, pair);
   const summary = pairAssessment(pair, before, { ...before, skew: 1, coupled: .1, imbalance: 1 });
-  expect(summary.match(/no requirement limit/g)).toHaveLength(1);
+  expect(summary).not.toContain("no requirement limit");
+  expect(summary).toContain("via balance: measured only");
   expect(pairAssessment(pair, before, { ...before, imbalance: 1 })).not.toContain("skew");
   expect(pairAssessment(pair, before, { ...before, skew: 1 })).not.toContain("coupled share");
 });

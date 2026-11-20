@@ -46,7 +46,14 @@ export interface TapPad {
   basis: string;
 }
 
+export interface PairGuidance {
+  limits: { skew_max_mm?: number; coupled_share_min?: number; coupling_applies_from_mm?: number };
+  fieldBasis: { skew: string; coupling: string; from: string };
+}
+
 export interface Acceptance {
+  /** Limits only; these entries never declare pair identity or geometry. */
+  pair_guidance?: Record<string, PairGuidance>;
   schema: string;
   status: string;
   purpose: string;
@@ -162,6 +169,10 @@ const netClass = z.object({
 });
 const requirementShapes = {
   acceptance: z.object({
+    pair_guidance: z.record(z.string(), z.object({
+      limits: z.object({skew_max_mm: number.optional(), coupled_share_min: number.optional(), coupling_applies_from_mm: number.optional()}),
+      fieldBasis: z.object({skew: z.string(), coupling: z.string(), from: z.string()}),
+    })).optional(),
     heights: z.object({ F_max_mm: number, B_max_mm: number }),
     manufacturing_rules: z.object({
       adopted: z.object({ min_track_width: number, min_clearance: number,

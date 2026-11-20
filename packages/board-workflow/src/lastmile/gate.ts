@@ -88,9 +88,12 @@ export function figuresOf(
   const pairNets = new Set(nets.pairs.flat());
   const a8d = r.A8_pairs;
   const a8 = new Set(Object.keys((a8d["detail"] ?? {}) as object));
+  // Advisory measurements must not become lastmile acceptance floors. The edit
+  // keep record still measures regressions and offers tune / allow_pair_change.
+  const coupling = (a8d["coupling"] ?? {}) as Record<string, { advisory?: boolean; owner_skew_limit?: boolean }>;
   const todo = new Map<string, [string, string]>();
   for (const p of (a8d["pairs_to_reroute"] ?? []) as Array<[string, string]>)
-    todo.set(p.join("\u0000"), [p[0], p[1]]);
+    if (!coupling[p.join(" / ")]?.advisory && (coupling[p.join(" / ")]?.owner_skew_limit !== false || p.some(n => a8.has(n)))) todo.set(p.join("\u0000"), [p[0], p[1]]);
   for (const n of openNets) if (pairNets.has(n)) a8.add(n);
   for (const p of nets.pairs)
     if (openNets.has(p[0]) || openNets.has(p[1])) todo.set(p.join("\u0000"), p);
@@ -104,15 +107,18 @@ export function figuresOf(
       length_difference_mm: number;
       skew_limit_mm: number;
       uncoupled?: boolean;
+      advisory?: boolean;
+      owner_skew_limit?: boolean;
+      owner_coupling_limit?: boolean;
     }
   >;
   const pairs: Record<string, PairFigure> = {};
   for (const [k, v] of Object.entries(cp))
-    pairs[k] = [
+    if (!v.advisory) pairs[k] = [
       v.coupled_share,
       v.length_difference_mm,
-      v.skew_limit_mm,
-      Boolean(v.uncoupled) || a8.has(k.split(" / ")[0]!) || a8.has(k.split(" / ").at(-1)!),
+      v.owner_skew_limit === false ? 9e9 : v.skew_limit_mm,
+      (v.owner_coupling_limit !== false && Boolean(v.uncoupled)) || a8.has(k.split(" / ")[0]!) || a8.has(k.split(" / ").at(-1)!),
     ];
   const errors = (r.A2_drc["errors"] ?? {}) as Record<string, number>;
   return {

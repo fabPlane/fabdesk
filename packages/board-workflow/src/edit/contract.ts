@@ -465,14 +465,14 @@ function checkParsedEditContract(
     const measured = checkAcceptance(parseBoard(nameCopperNets(now).text), requirements, {violations: [], unconnected: 0, parity: 0});
     const widths = measured.results.A7_widths.undersize_length_mm as Record<string, number>;
     const pairs = measured.results.A8_pairs.detail as Record<string, unknown>;
-    const coupling = measured.results.A8_pairs.coupling as Record<string, {length_difference_mm:number;skew_limit_mm:number}>;
+    const coupling = measured.results.A8_pairs.coupling as Record<string, {length_difference_mm:number;skew_limit_mm:number;owner_skew_limit:boolean}>;
     const requirementNets = new Set(openNets);
     for (const c of Object.values(requirements.acceptance.net_classes.classes))
       for (const [p,n] of c.pairs ?? []) if (openNets.has(p) || openNets.has(n)) {requirementNets.add(p);requirementNets.add(n);}
     for (const net of requirementNets) if (scope.has(net) && (widths[net] || pairs[net]))
       add("requirements", net, `Newly routed net fails A7 widths or A8 pair requirements. ${editRoutingFixes([net])}`);
     for (const [pair, metrics] of Object.entries(coupling))
-      if (pair.split(" / ").some(n => openNets.has(n) && scope.has(n)) && metrics.length_difference_mm > metrics.skew_limit_mm)
+      if (pair.split(" / ").some(n => openNets.has(n) && scope.has(n)) && metrics.owner_skew_limit && metrics.length_difference_mm > metrics.skew_limit_mm)
         add("requirements", pair, `Newly routed pair skew ${metrics.length_difference_mm} mm exceeds A8 limit ${metrics.skew_limit_mm} mm. ${editRoutingFixes(pair.split(" / "))}`);
   }
   const named = plan.also_change;

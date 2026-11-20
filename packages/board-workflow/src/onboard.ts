@@ -4,6 +4,8 @@
  * heights, and the circuit snapshot. Everything is a first proposal with its basis recorded; the
  * agent reviews `review` and owns the numbers afterwards (currents, widths, plane layers).
  */
+import { resolvePairLimits } from "./pair-limits";
+import { identifyEditPairs } from "./edit/pairs";
 import { basename, join, relative, sep } from "node:path";
 import { readFile } from "node:fs/promises";
 import { legacyNetRefs, parseBoard, type Board, type Footprint, type Pad } from "./board";
@@ -396,6 +398,19 @@ export function deriveRequirements(
       A9_heights: "heights.json",
     },
   };
+  const requirements = { acceptance, circuit, mechanical, heights };
+  const guidance: NonNullable<Acceptance["pair_guidance"]> = {};
+  const groups = new Map<string, number>();
+  for (const pair of identifyEditPairs(boardText, requirements)) {
+    if (pair.source === "requirements") continue;
+    const r = resolvePairLimits(pair.p, pair.n);
+    guidance[JSON.stringify([pair.p,pair.n])] = {limits:r.limits, fieldBasis:r.fieldBasis};
+    groups.set(r.basis, (groups.get(r.basis) ?? 0) + 1);
+  }
+  if (Object.keys(guidance).length) {
+    acceptance.pair_guidance = guidance;
+    review.push(`pair limits derived for ${Object.keys(guidance).length} pairs: ${[...groups].map(([basis,n])=>`${n} pairs (${basis})`).join("; ")}; confirm or edit`);
+  }
   const pairCount = Object.values(classes).reduce((n, c) => n + (c.pairs?.length ?? 0), 0);
   return {
     requirements: { acceptance, circuit, mechanical, heights },
