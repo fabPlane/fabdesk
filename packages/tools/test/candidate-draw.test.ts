@@ -80,3 +80,21 @@ test("candidate clear records removed narrow budget, leaves the baseline and fro
  expect(edit.copperItems(await fs.readFile(join(dir,"board.kicad_pcb"),"utf8")).get("FROZEN")??[]).toHaveLength(0);
  }finally{await fs.rm(dir,{recursive:true,force:true});}
 });
+
+test("restore after clear removes the narrow budget the clear recorded; the copper is back",async()=>{
+ const fs=await import("node:fs/promises"),{tmpdir}=await import("node:os"),{join}=await import("node:path");
+ const dir=await fs.mkdtemp(join(tmpdir(),"restore-candidate-"));
+ try {
+ const source=board.replace(/\)\s*$/,'(segment (start 1 0) (end 10 0) (width .4) (layer "F.Cu") (net "N")) (via (at 4 0) (size .6) (drill .3) (layers "F.Cu" "B.Cu") (net "N")) (arc (start 0 0) (mid 1 1) (end 2 0) (width .2) (layer "F.Cu") (net "N")))');
+ await fs.mkdir(join(dir,"before"));await fs.writeFile(join(dir,"before/board.kicad_pcb"),source);await fs.writeFile(join(dir,"board.kicad_pcb"),source);
+ const ledger:any={plan:{id:"restore",also_change:{nets:["N"],reason:"repair"}},applied:{net_changes:[]},impact:{}};ledger.scope=edit.recordEditScope(source,source,ledger,[]);
+ await fs.writeFile(join(dir,"edit.json"),JSON.stringify(ledger));
+ const {drawCandidate}=await import("../src/candidate-copper");
+ await drawCandidate(dir,join(dir,"board.kicad_pcb"),{clear_nets:["N"]});
+ expect(JSON.parse(await fs.readFile(join(dir,"edit.json"),"utf8")).scope.repair_widths.N.removed_narrow?.length).toBeGreaterThan(0);
+ await drawCandidate(dir,join(dir,"board.kicad_pcb"),{restore_nets:["N"]});
+ const saved=JSON.parse(await fs.readFile(join(dir,"edit.json"),"utf8"));
+ expect(saved.scope.repair_widths.N.removed_narrow).toBeUndefined();
+ expect(edit.copperItems(await fs.readFile(join(dir,"board.kicad_pcb"),"utf8")).get("N")).toEqual(edit.copperItems(source).get("N"));
+ }finally{await fs.rm(dir,{recursive:true,force:true});}
+});

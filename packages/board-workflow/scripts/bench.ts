@@ -4,7 +4,7 @@
  *   bun packages/board-workflow/scripts/bench.ts edit-tasks NAME PROJECT_DIR OUT_DIR [--stem S] [--fixed RX] [--root DIR]
  *       the edit suite's plans for one board (rules, not hand picks); PROJECT_DIR must be onboarded (requirements)
  *   bun packages/board-workflow/scripts/bench.ts edit-run PLAN.json OUT_DIR [--heldout] [--root DIR] [--kicad-cli P] [--krt DIR]
- *       one edit task through the edit stage (runEdit full: impact, apply, last-mile repair, A1-A9 proof, churn guard),
+ *       one edit task through the edit stage (runEdit full: impact, apply, last-mile repair, A1-A9 proof),
  *       timed, written as editbench's OUT_DIR/result.json; the plan's project (relative to --root, default the current
  *       folder) is copied to OUT_DIR/project first. Without --krt only the repair's finish runs, on no router.
  *   bun packages/board-workflow/scripts/bench.ts edit-table RESULTS_DIR... [--md FILE]

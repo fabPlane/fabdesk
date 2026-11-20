@@ -63,7 +63,8 @@ export async function repairCandidate(
   const run = async (actions: string[]) => {
     const t = Date.now();
     const from = bench.figures.open;
-    const r = await bench.try(actions, { budget: STEP_BUDGET_S });
+    // the edit's repair takes router results as they are: no restored "~scoped" copies, no automatic "~avoid" retries
+    const r = await bench.try(actions, { budget: STEP_BUDGET_S, noScoped: true, noAvoid: true });
     const why = r.accepted ? undefined : r.candidates.flatMap((c) => c.rejected)[0];
     steps.push({ try: actions, attempts:r.candidates.map(c=>({action:c.name,engines:[...new Set(c.steps.flatMap(s=>typeof s.engine === "string" ? [s.engine] : []))],reasons:c.rejected,
       ...(said(c) ? {message:said(c)!.trim()} : {}),

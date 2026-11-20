@@ -2,7 +2,7 @@
  * The edit suite (the toolkit's `flow/editbench.py` `tasks` and `table`): a fixed set of edit tasks per board, chosen by
  * rules from the board so a held-out board gets the same kinds of edits without hand tuning, and the table that compares
  * results across boards, tasks and tool versions. `run` is the edit stage itself (`runEdit` mode full with the bench
- * repair and the churn guard); these are for measuring it.
+ * repair); these are for measuring it.
  *
  * Tasks:
  *   remove   a 2-pad decoupling capacitor whose nets keep >= 3 pads (no pins left alone)

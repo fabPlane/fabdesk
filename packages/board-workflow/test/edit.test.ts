@@ -163,7 +163,7 @@ describe("apply, proof and the candidate", () => {
     expect(text).toContain("(rotate 90)");
   });
 
-  // a repair that also changes a net the plan never touched (SIG2): the churn guard puts SIG2's copper back
+  // a repair that also changes a net the plan never touched (SIG2): SIG2 stays as the router made it
   const strayRepair = (): NonNullable<EditRunners["repair"]> => async ({ pcb }) => {
     const t = await readFile(pcb, "utf8");
     const end = t.trimEnd().lastIndexOf(")");
@@ -603,7 +603,7 @@ test('copper_source refuses unnamed changes at apply before any repair and prese
  const unknown=await runEdit({projectDir:dir,plan:{id:'unknown',also_change:{nets:['not on this board'],reason:'engineering'}},mode:'apply',runners:runners()});
  expect(unknown.verdict).toContain('unknown nets');
 });
-test('a named copper source survives the churn guard on a connected net',async()=>{
+test('a named copper source keeps its copper on a connected net',async()=>{
  const dir=await project();
  const old=seg(19.5,10,10,10,'SIG'),live=seg(31,20,19.5,10,'SIG');
  const before=BOARD.replace(old,live),next=live.replace('(width 0.2)','(width 0.3)');

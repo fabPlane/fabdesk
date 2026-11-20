@@ -133,17 +133,20 @@ export async function drawCandidate(dir: string, pcb: string, input: z.input<typ
     drawing.cleaned = copperSpans(drawing.text).filter((i) => clean.includes(i.net) && i.uuid && !kept.has(i.uuid)).map((i) => ({ uuid: i.uuid, net: i.net }));
     drawing.text = result.text;
   }
-  if (clear.length && ledger?.scope) {
+  // removal accounting against the immutable board before the edit, for every net whose original copper this call
+  // removed or put back (clear, restore, clean)
+  const accounted = [...new Set([...clear, ...restore, ...(drawing.cleaned ?? []).map((i) => i.net)])];
+  if (accounted.length && ledger?.scope) {
     const original = await readFile(join(dir,"before",relative(dir,pcb)),"utf8");
-    const measured = edit.recordRepairWidths(original,drawing.text,clear,ledger.scope.neck_allowance_mm ?? 0,ledger);
-    for (const n of clear) {
+    const measured = edit.recordRepairWidths(original,drawing.text,accounted,ledger.scope.neck_allowance_mm ?? 0,ledger);
+    for (const n of accounted) {
       const saved = ledger.scope.repair_widths?.[n];
-      if (saved && measured[n]) {
+      if (saved) {
         const {removed_narrow, ...base} = saved;
-        ledger.scope.repair_widths![n] = {...base,...(measured[n]!.removed_narrow ? {removed_narrow:measured[n]!.removed_narrow} : {})};
+        ledger.scope.repair_widths![n] = {...base,...(measured[n]?.removed_narrow ? {removed_narrow:measured[n]!.removed_narrow} : {})};
       }
     }
-    (ledger.copper_clear_history ??= []).push({nets:clear,removed:copperSpans(beforeDraw).filter(i=>clear.includes(i.net)).length});
+    if (clear.length) (ledger.copper_clear_history ??= []).push({nets:clear,removed:copperSpans(beforeDraw).filter(i=>clear.includes(i.net)).length});
     const file = await edit.editLedgerFile(dir);
     await writeFile(file!,JSON.stringify(ledger,null,2)+"\n");
   }

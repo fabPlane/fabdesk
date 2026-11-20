@@ -54,3 +54,31 @@ test("KRT connect routes a net the agent names even outside the edit's nets", ()
   expect(JSON.stringify(adapted.stages)).toContain("OUTSIDE");
   expect(adapted.notices.join("\n")).not.toMatch(/also_change|authorize/);
 });
+
+test("restoring copper writes it with the destination board's own net codes", async () => {
+  const { revertNets, copperItems } = await import("../src/edit");
+  const seg = (code: string, uuid: string) => `(segment (start 0 0) (end 1 0) (width 0.2) (layer "F.Cu") (net ${code}) (uuid "${uuid}"))`;
+  const arc = (code: string, uuid: string) => `(arc (start 0 0) (mid 1 1) (end 2 0) (width 0.2) (layer "F.Cu") (net ${code}) (uuid "${uuid}"))`;
+  const via = (code: string, uuid: string) => `(via (at 5 5) (size 0.6) (drill 0.3) (layers "F.Cu" "B.Cu") (net ${code}) (uuid "${uuid}"))`;
+  const source = `(kicad_pcb (net 0 "") (net 1 "N") (net 2 "OTHER") ${seg("1", "s1")} ${arc("1", "a1")} ${via("1", "v1")} ${seg("2", "o1")})`;
+  const candidate = `(kicad_pcb (net 0 "") (net 2 "N") (net 1 "OTHER") ${seg("1", "o1")})`;
+  const restored = revertNets(source, candidate, ["N"]);
+  const items = copperItems(restored);
+  expect((items.get("N") ?? []).length).toBe(3);
+  expect((items.get("OTHER") ?? []).length).toBe(1);
+  const named = revertNets(source, `(kicad_pcb ${seg('"OTHER"', "o1")})`, ["N"]);
+  expect((copperItems(named).get("N") ?? []).length).toBe(3);
+  expect(named).toContain('(net "N")');
+});
+
+test("cleaning keeps a removal that introduces a different KiCad error of the same rule", async () => {
+  const { nativeCleanup } = await import("../src/edit");
+  const board = `(kicad_pcb (net 0 "") (net 1 "N") (segment (start 0 0) (end 1 0) (width 0.2) (layer "F.Cu") (net 1) (uuid "stub")))`;
+  const err = (uuid: string) => ({ type: "clearance", severity: "error", items: [{ uuid, description: `Track ${uuid}`, pos: { x: 1, y: 1 } }] });
+  const drc = async (text: string) => text.includes('"stub"')
+    ? { violations: [{ type: "track_dangling", severity: "warning", items: [{ uuid: "stub", description: "Track [N]" }] }, err("old-error")], unconnected_items: [] }
+    : { violations: [err("new-error")], unconnected_items: [] };
+  const r = await nativeCleanup(board, board, new Set(["N"]), { violations: [], unconnected_items: [] }, drc);
+  expect(r.text).toContain('"stub"');
+  expect(r.removed).toBe(0);
+});

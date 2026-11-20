@@ -119,7 +119,23 @@ export function revertNets(sourceText: string, boardText: string, nets: Iterable
     const net = netResolver(parseSexpr(txt));
     return ["segment", "via", "arc"].flatMap((k) => topLevelSpans(txt, k)).filter(s => want.has(net(parseSexpr(txt.slice(s.start,s.end)))));
   };
-  const keep = pick(sourceText).map((s) => "\n  " + sourceText.slice(s.start, s.end).trim()).join("");
+  // Items are written in the destination's net form: its numeric code when it keeps a net table (codes may differ from
+  // the source's), else the net's name.
+  const srcNet = netResolver(parseSexpr(sourceText));
+  const dstRoot = parseSexpr(boardText) as SNode;
+  const codes = new Map(kids(dstRoot, "net").filter((n) => n.length > 2).map((n) => [String(n[2]), String(n[1])]));
+  const quote = (x: string) => `"${x.replaceAll("\\", "\\\\").replaceAll('"', '\\"')}"`;
+  const netForm = (name: string) => {
+    if (!codes.size) return `(net ${quote(name)})`;
+    const code = codes.get(name);
+    if (code === undefined) throw new Error(`net ${name} is not declared on this board; it cannot be restored here`);
+    return `(net ${code})`;
+  };
+  const keep = pick(sourceText).map((s) => {
+    const raw = sourceText.slice(s.start, s.end).trim();
+    const name = srcNet(parseSexpr(raw));
+    return "\n  " + raw.replace(/\(net\s+(?:"(?:[^"\\]|\\.)*"|[^\s()]+)(?:\s+"(?:[^"\\]|\\.)*")?\)/, netForm(name));
+  }).join("");
   const dst = removeSpans(boardText, pick(boardText));
   const end = dst.trimEnd().lastIndexOf(")");
   return dst.slice(0, end).trimEnd() + keep + "\n)\n";

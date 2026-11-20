@@ -673,6 +673,18 @@ describe("repairCandidate (board_edit repair hook)", () => {
     const r = await L.repairCandidate({ scorer, engine: engine({ finish: "(kicad_pcb) ;; opens=1" }), availableGiB: async () => 30 }, { candidateDir: src, pcb: "board.kicad_pcb", routeAgain: ["N1"] });
     expect(r.note).toContain("open connections 4 → 1");
   });
+  test("the edit's repair takes router results as they are: no restored ~scoped copies, no ~avoid retries", async () => {
+    const { spyOn } = await import("bun:test");
+    const seen: Array<Record<string, unknown>> = [];
+    const original = L.Bench.prototype.try;
+    const spy = spyOn(L.Bench.prototype, "try").mockImplementation(function (this: any, actions: string[], o: Record<string, unknown> = {}) { seen.push(o); return original.call(this, actions, o); });
+    try {
+      const src = await project(4);
+      await L.repairCandidate({ scorer, engine: engine({ finish: "(kicad_pcb) ;; opens=1" }), availableGiB: async () => 30 }, { candidateDir: src, pcb: "board.kicad_pcb", routeAgain: ["N1"] });
+    } finally { spy.mockRestore(); }
+    expect(seen.length).toBeGreaterThan(0);
+    expect(seen.every((o) => o["noScoped"] === true && o["noAvoid"] === true)).toBe(true);
+  });
   test("nothing to repair runs no step", async () => {
     const src = await project(0);
     const r = await L.repairCandidate({ scorer, engine: engine({}), availableGiB: async () => 30 }, { candidateDir: src, pcb: "board.kicad_pcb", routeAgain: [] });

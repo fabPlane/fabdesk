@@ -71,12 +71,15 @@ export function newDangling(
   const inherited = new Set(danglingItems(before, evidence.before, scope).map((i) => i.identity));
   return danglingItems(now, evidence.after, scope).filter((i) => !inherited.has(i.identity));
 }
-const errorCounts = (d: NativeDrc) => {
-  const counts = new Map<string, number>();
+/** Each live KiCad error by identity (rule plus its items), counted: a removal may not add one, whatever happens to others of its rule. */
+const errorIdentities = (d: NativeDrc) => {
+  const ids = new Map<string, number>();
   for (const v of live(d.violations))
-    if (v.severity === "error")
-      counts.set(v.type ?? "unknown", (counts.get(v.type ?? "unknown") ?? 0) + 1);
-  return counts;
+    if (v.severity === "error") {
+      const id = JSON.stringify([v.type ?? "unknown", (v.items ?? []).map((i) => i.uuid ?? `${i.description ?? ""}@${i.pos?.x ?? ""},${i.pos?.y ?? ""}`).sort()]);
+      ids.set(id, (ids.get(id) ?? 0) + 1);
+    }
+  return ids;
 };
 /** Stable unordered endpoint identities, independent of report ordering and open count. */
 export const openIdentities = (d: NativeDrc) =>
@@ -108,11 +111,11 @@ export async function nativeCleanup(
     const candidate = removeSpans(text, spans),
       start = Date.now(),
       next = await drc(candidate);
-    const errors = errorCounts(report),
+    const errors = errorIdentities(report),
       opens = openIdentities(report);
     const safe =
       [...openIdentities(next)].every((id) => opens.has(id)) &&
-      [...errorCounts(next)].every(([k, n]) => n <= (errors.get(k) ?? 0));
+      [...errorIdentities(next)].every(([id, n]) => n <= (errors.get(id) ?? 0));
     passes.push({ ms: Date.now() - start, removed: spans.length, kept: safe });
     if (safe) {
       for (const net of new Set(items.filter((i) => i.span).map((i) => i.net)))
