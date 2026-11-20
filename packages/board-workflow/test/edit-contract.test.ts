@@ -241,11 +241,10 @@ test("literal net zero and no-net are different", () =>
       ledger(),
     ).advice?.length ?? 0,
   ).toBeGreaterThan(0));
-test("impossible swap and placeholder widening refuse at parsing", () => {
+test("impossible swap and empty widening nets refuse at parsing", () => {
   expect(() => parsePlan({ id: "p", swap: [{ ref: "R1", side: "B" }] })).toThrow("footprint");
   for (const a of [
     { nets: [], reason: "engineering" },
-    { nets: ["N"], reason: "explain why these nets must change" },
   ])
     expect(() => parsePlan({ id: "p", also_change: a })).toThrow();
 });

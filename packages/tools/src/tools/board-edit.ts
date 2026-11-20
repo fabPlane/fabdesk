@@ -401,7 +401,6 @@ export const board_edit = defineTool({
       const plan = await readPlan(c, input.plan);
       const candidate = input.candidate ? await jailPath(project.dir, input.candidate) : undefined;
       if ((input.draw || input.connect) && (mode !== "proof" || !candidate)) throw new ToolError("draw/connect requires mode proof and an explicit edit candidate folder", "invalid_args");
-      if (input.draw && input.connect) throw new ToolError("Use draw or connect in a proof call", "invalid_args");
       // A plan that cannot run must not cost an onboarding and a DRC first.
       checkPlan(plan);
       const needsSetup = await editSetupNeeded(project.dir, mode, input.pcb, input.adopt);

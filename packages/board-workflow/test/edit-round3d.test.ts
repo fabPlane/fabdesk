@@ -54,12 +54,19 @@ for (const field of [
     expect(checkEditContract(board("(setup)"), board(`(setup ${field})`), ledger()).pass).toBe(
       false,
     ));
-for (const key of ["also_change", "allow_narrower", "allow_pair_change"])
-  for (const reason of ["explain why this pair may change", "TODO", "placeholder"])
-    test(`${key} rejects ${reason}`, () =>
-      expect(() =>
-        parsePlan({ id: "x", [key]: { nets: ["N"], pairs: [["P", "N"]], reason } }),
-      ).toThrow());
+for (const key of ["also_change", "allow_narrower", "allow_pair_change"] as const) {
+  for (const reason of ["explain why this pair may change", "explain why these nets must change", "TODO", "TBD", "placeholder", "reason: owner asked", "because", "  TODO  "])
+    test(`${key} preserves reason ${JSON.stringify(reason)}`, () => {
+      const allowance = key === "allow_pair_change" ? { pairs: [["P", "N"]], reason } : { nets: ["N"], reason };
+      expect(parsePlan({ id: "x", [key]: allowance })[key]?.reason).toBe(reason);
+    });
+  for (const reason of ["", "   ", undefined, null, 42, {}, []])
+    test(`${key} rejects missing, empty or non-string reason ${JSON.stringify(reason)}`, () => {
+      const allowance = key === "allow_pair_change" ? { pairs: [["P", "N"]], reason } : { nets: ["N"], reason };
+      const field = key === "also_change" ? "nets: string[]" : key === "allow_narrower" ? "named nets" : "exact pairs";
+      expect(() => parsePlan({ id: "x", [key]: allowance })).toThrow(`plan.${key} requires ${field} and a non-empty reason`);
+    });
+}
 for (const key of ["start", "end", "xy", "at", "mid"])
   test(`${key} tolerance stays at native precision`, () => {
     const a = `["${key}",1,2|]`;

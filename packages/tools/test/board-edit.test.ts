@@ -396,3 +396,50 @@ test("a proof reply offers the save call once",async()=>{
  const r=await run({plan:{id:"save-once",remove:["C3"]},adopt:false});
  expect(r.text.match(/^Save: board_edit /gm)).toHaveLength(1);
 });
+
+test("one proof draws then connects the updated candidate and measures both changes", async () => {
+  const drawnTrack = '(start 10 10) (end 12 10) (width 0.23)';
+  const routedTrack = '(segment (start 12 10) (end 19.5 10) (width 0.23) (layer "F.Cu") (net "SIG") (uuid "combined-connect"))';
+  const routerInputs: string[] = [];
+  const { project, run, services } = await setup(async (dir) => {
+    const pcb = join(dir, "board.kicad_pcb");
+    const text = await readFile(pcb, "utf8");
+    routerInputs.push(text);
+    await writeFile(pcb, text.replace(/\)\s*$/, routedTrack + "\n)"));
+  });
+  const plan = { id: "combined", copper: { remove_items: ["sg-19.5-10-10-10-SIG"] } };
+  const applied = await run({ plan, mode: "apply" });
+  const candidate = join(project.dir, (applied.json.candidate as { dir: string }).dir);
+  const proofBoards: string[] = [];
+  const runDrc = services.kicad.runDrc;
+  services.kicad.runDrc = async (cli, options) => {
+    proofBoards.push(await readFile(options.board, "utf8"));
+    return runDrc(cli, options);
+  };
+  const result = await run({
+    plan, mode: "proof", candidate,
+    draw: { tracks: [{ net: "SIG", layer: "F.Cu", points: [[10, 10], [12, 10]], width: 0.23 }] },
+    connect: { net: "SIG", router: "fab_router" },
+  });
+  expect(routerInputs).toHaveLength(1);
+  expect(routerInputs[0]).toContain(drawnTrack);
+  expect(result.json.stage).toBe("proof");
+  expect(result.text).not.toContain("connect failed");
+  const evidence = await fullResult(result, project);
+  const drawn = evidence.drawn as Array<{ uuid: string }>;
+  expect(drawn).toHaveLength(1);
+  const saved = await readFile(join(candidate, "board.kicad_pcb"), "utf8");
+  expect(saved).toContain(drawn[0]!.uuid);
+  expect(saved).toContain("combined-connect");
+  expect(proofBoards.some(text => text.includes(drawn[0]!.uuid) && text.includes("combined-connect"))).toBe(true);
+  expect(await readFile(join(project.dir, "board.kicad_pcb"), "utf8")).toBe(BOARD);
+});
+
+test("draw and connect still require proof and an explicit candidate", async () => {
+  const { run } = await setup();
+  const plan = { id: "requires-candidate" };
+  for (const operation of [{ draw: { tracks: [] } }, { connect: { net: "SIG" } }, { draw: { tracks: [] }, connect: { net: "SIG" } }]) {
+    await expect(run({ plan, mode: "proof", ...operation })).rejects.toThrow("draw/connect requires mode proof and an explicit edit candidate folder");
+    await expect(run({ plan, mode: "apply", candidate: "candidate", ...operation })).rejects.toThrow("draw/connect requires mode proof and an explicit edit candidate folder");
+  }
+});

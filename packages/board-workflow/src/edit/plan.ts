@@ -115,11 +115,6 @@ const strList = (v: unknown, what: string): string[] => {
   return v as string[];
 };
 
-const usefulReason = (value: unknown): value is string =>
-  typeof value === "string" &&
-  !!value.trim() &&
-  !/^(?:explain why|todo\b|tbd\b|placeholder\b|reason\b|because\s*$)/i.test(value.trim());
-
 /** Validate a plan read from JSON; returns a deep copy (the pipeline fills in `carry` on its moves). */
 export function parsePlan(raw: unknown): EditPlan {
   if (!isObj(raw)) throw new Error("plan must be a JSON object");
@@ -133,8 +128,7 @@ export function parsePlan(raw: unknown): EditPlan {
       !a.nets.length ||
       a.nets.some((n) => typeof n !== "string" || !n.trim()) ||
       typeof a.reason !== "string" ||
-      !usefulReason(a.reason) ||
-      a.reason.trim() === "explain why these nets must change"
+      !a.reason.trim()
     )
       throw new Error("plan.also_change requires nets: string[] and a non-empty reason");
   }
@@ -142,12 +136,12 @@ export function parsePlan(raw: unknown): EditPlan {
     const a = plan.allow_pair_change;
     if (!a || !Array.isArray(a.pairs) || !a.pairs.length || !a.pairs.every(
         (p) => Array.isArray(p) && p.length === 2 && p.every((n) => typeof n === "string" && n.trim() && !/[*?]/.test(n)) && p[0] !== p[1],
-      ) || typeof a.reason !== "string" || !usefulReason(a.reason))
+      ) || typeof a.reason !== "string" || !a.reason.trim())
       throw new Error("plan.allow_pair_change requires exact pairs and a non-empty reason");
   }
   if (plan.allow_narrower !== undefined) {
     const a = plan.allow_narrower;
-    if (!isObj(a) || !Array.isArray(a.nets) || !a.nets.length || a.nets.some((n) => typeof n !== "string" || !n.trim()) || typeof a.reason !== "string" || !usefulReason(a.reason))
+    if (!isObj(a) || !Array.isArray(a.nets) || !a.nets.length || a.nets.some((n) => typeof n !== "string" || !n.trim()) || typeof a.reason !== "string" || !a.reason.trim())
       throw new Error("plan.allow_narrower requires named nets and a non-empty reason");
   }
   strList(plan.remove, "remove");
