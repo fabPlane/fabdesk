@@ -481,7 +481,9 @@ export const board_edit = defineTool({
         ...summary, ...(copperNote ? {routing_notes:routingNoteSummaries(copperNote)} : {}), ...(saveError ? {save_error:saveError} : {}), adopted:!!adoptData, ...(adoptError ? {adoptError:{code:adoptError.code}} : {}),
         ...(drawn ? {drawn:drawn.slice(0,8),drawn_count:drawn.length} : {}),
       });
-      const describe = (proofText: string, nextText?: string) => [...setupLines,
+      // A completed save replies with the save: saved, KiCad's report of the saved board, what changed, how to undo.
+      // The candidate's proof stays in the complete result.
+      const describe = (proofText: string, nextText?: string) => adoptData && adopted ? [...setupLines, adopted.replaceAll(project.dir+"/", ""), saveError ?? `Complete result: ${saved.file}`].join("\n") : [...setupLines,
         describeEdit({...result,verdict:result.stage === "proof" ? proofText : result.verdict},adopted,!!setup,displayPlan,nextText).replaceAll(project.dir+"/", ""),
         saveError ?? `Complete result: ${saved.file}`].join("\n");
       const presentation = editPresentation(result,project.dir,saved.file,displayPlan,{

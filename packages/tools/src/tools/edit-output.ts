@@ -263,7 +263,6 @@ export async function lastmileOutput(
           ? JSON.stringify({ ...data, figures: counts }, null, 1)
           : text,
       ),
-      ...((action === "validate" || action === "revalidate") && text.trimStart().startsWith("{") ? text.split("\n").filter(line=>line.startsWith("Save check:")) : []),
       reply.text,
       saved.error ?? `Complete result: ${saved.file}`,
     ]

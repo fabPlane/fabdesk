@@ -93,7 +93,7 @@ const ROUTE_INPUT = {
   layers: z.array(z.string().max(20)).max(10).optional().describe("Last-mile view: copper layers whose tracks are drawn, e.g. ['F.Cu', 'In2.Cu'] (default all signal layers; plane layers are never drawn)."),
   candidate: z.string().optional().describe("Last-mile accept: an earlier try's folder to accept after the gate re-runs on it (no re-route); view: show that try folder's board instead of the current step."),
   adopt: z.boolean().default(true).describe("Last-mile accept: also write the current board into the project."),
-  replaceNewer: z.boolean().default(false).describe("Last-mile accept with adopt: save even though project files changed since the workspace started (the replaced version stays in history)."),
+  replaceNewer: z.boolean().default(false).describe("Last-mile accept with adopt, courtyards: save even though project files changed since the candidate was made (the replaced version stays in history)."),
   reason: z.string().max(200).optional().describe("Last-mile accept: what the change is, for the checkpoint."),
   router: z.string().default("fab_router").describe("Last-mile router for `finish` when KiCadRoutingTools is not configured: fab_router, freerouting or tracemaker (fill:ROUTER names its own)."),
   span: z.number().positive().max(10).optional().describe("Last-mile sweep: half-width of the pose grid round each part, mm (default 1)."),
@@ -300,7 +300,7 @@ async function placementAction(args: RouteArgs, ctx: ToolContext, st: FlowState 
  * with `halo`, escape halos on the layout workspace's base board instead (placement only, the fab board untouched).
  */
 async function courtyardsAction(
-  args: { pcb?: string | undefined; workspace?: string | undefined; margin: number; halo?: string | undefined; haloMm: number; refit?: string | undefined; bodies?: string | undefined },
+  args: { pcb?: string | undefined; workspace?: string | undefined; margin: number; halo?: string | undefined; haloMm: number; refit?: string | undefined; bodies?: string | undefined; replaceNewer?: boolean | undefined },
   ctx: ToolContext,
   inProject: (rel: string) => Promise<string>,
 ) {
@@ -333,7 +333,7 @@ async function courtyardsAction(
       return `${k}: courtyard ${v.courtyard.length === 4 ? "rectangle" : `${v.courtyard.length}-corner outline`} ${box} (pads ${v.pads.join(", ")}${v.body ? `; body ${v.body.join(", ")}` : ""})`;
     });
     const reason = `courtyards refit ${Object.keys(r.refitted).join(", ")}: pads${Object.values(r.refitted).some((v) => v.body) ? " and datasheet body" : ""} + ${args.margin} mm`;
-    const ad = await adoptCandidate(ctx, { candidate: cand, board: relative(project.dir, files.pcb), reason });
+    const ad = await adoptCandidate(ctx, { candidate: cand, board: relative(project.dir, files.pcb), reason, replaceNewer: !!args.replaceNewer, replaceNewerArg: "replaceNewer" });
     return { text: [`${reason}.`, ...lines, ad.text].join("\n"), json: { refitted: r.refitted, adopt: ad.data } };
   }
   if (args.halo) {
@@ -355,7 +355,7 @@ async function courtyardsAction(
   const cand = join(dir, `${files.stem}.kicad_pcb`);
   await writeFile(cand, r.text);
   const reason = `courtyards: ${n} added (pad extent + ${args.margin} mm), ${r.inverted_rects_fixed} inverted rectangle(s) fixed`;
-  const ad = await adoptCandidate(ctx, { candidate: cand, board: relative(project.dir, files.pcb), reason });
+  const ad = await adoptCandidate(ctx, { candidate: cand, board: relative(project.dir, files.pcb), reason, replaceNewer: !!args.replaceNewer, replaceNewerArg: "replaceNewer" });
   const list = Object.entries(r.added).slice(0, 12).map(([k, [w, h, l]]) => `${k} ${w} x ${h} ${l}`);
   return {
     text: [`${reason}.`, ...(n ? [`Added: ${list.join("; ")}${n > 12 ? `; ... ${n - 12} more` : ""}`] : []), ad.text].join("\n"),

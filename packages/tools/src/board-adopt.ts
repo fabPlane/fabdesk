@@ -77,8 +77,8 @@ async function rolledBack(e: unknown, before: Array<{ name: string; dst: string;
   }
   const code = e instanceof ToolError ? e.code : "internal";
   if (!differs.length)
-    return new ToolError(`adopt failed: ${why}. The project was restored: the board and design files are as they were before the adopt (copies kept in ${relative(projectDir, keep)}).`, code, {...(e instanceof ToolError ? e.data : {}),rollback:{restored:true,backup:relative(projectDir,keep),files:before.map(b=>({path:b.name,sha256:b.sha}))}});
-  return new ToolError(`adopt failed: ${why}. Restoring the project also failed; these files differ from before the adopt: ${differs.join("; ")}. Copy them back before continuing.`, code, e instanceof ToolError ? e.data : undefined);
+    return new ToolError(`save failed: ${why}. The project was restored: the board and design files are as they were before the adopt (copies kept in ${relative(projectDir, keep)}).`, code, {...(e instanceof ToolError ? e.data : {}),rollback:{restored:true,backup:relative(projectDir,keep),files:before.map(b=>({path:b.name,sha256:b.sha}))}});
+  return new ToolError(`save failed: ${why}. Restoring the project also failed; these files differ from before the adopt: ${differs.join("; ")}. Copy them back before continuing.`, code, e instanceof ToolError ? e.data : undefined);
 }
 
 /**
@@ -260,17 +260,22 @@ export async function adoptCandidate(ctx: ToolContext, input: AdoptInput): Promi
   const newer: string[] = [];
   type Exclusions = { path: string; rel: string; from: edit.Exclusion[]; entries: edit.Exclusion[] };
   let exclusions = null as Exclusions | null;
+  let exclusionsSource: string | null = null;
+  let targetSha: string | null = null;
+  const conflict = () => new ToolError(`${newer.join(", ")} changed in the project ${since} (newer work, e.g. an edit in KiCad); saving would replace it. Nothing was written. To save anyway, repeat the same call with ${input.replaceNewerArg ?? "replace_newer"}: true (the replaced version stays in history).`, "precondition", { newer: [...newer], candidate });
   const survey = async () => {
     sheets.length = 0;
     newer.length = 0;
     exclusions = null;
-    if ((await sha256File(candidate)) !== candidateSha) throw new ToolError(`the candidate changed while waiting to save; nothing was written. Save again: ${candidate}`, "precondition");
-    if (!madeFrom[pcbRel] || (await sha256File(target)) !== madeFrom[pcbRel]) newer.push(pcbRel);
+    exclusionsSource = null;
+    targetSha = await sha256File(target);
+    if (!madeFrom[pcbRel] || targetSha !== madeFrom[pcbRel]) newer.push(pcbRel);
     const now = await designFileHashes(project.dir);
     // Only a candidate that records what it was made from carries design files (sheets, libraries) into the project.
     const cand = recorded ? await designFileHashes(candidateRoot) : {};
     const names = Object.keys(cand).filter((n) => !n.endsWith(".kicad_pcb") && !n.endsWith(".kicad_pro"));
-    // A candidate without that record writes only the board, so only the board can be newer work.
+    // A candidate without that record carries no design files; its board (and the project file KiCad may re-save beside
+    // it, always copied aside first) is what the save replaces.
     if (recorded) for (const n of new Set([...Object.keys(madeFrom), ...names]))
       if (!n.endsWith(".kicad_pcb") && now[n] !== madeFrom[n] && cand[n] !== now[n]) newer.push(n);
     for (const n of names) if (now[n] !== cand[n]) sheets.push(n);
@@ -285,7 +290,8 @@ export async function adoptCandidate(ctx: ToolContext, input: AdoptInput): Promi
     if (recorded?.exclusions) {
       const name = basename(recorded.exclusions.file);
       const projPro = join(dirname(target), name);
-      const want = edit.readDrcExclusions((await readFile(join(dirname(candidate), name), "utf8").catch(() => "")) || "null");
+      exclusionsSource = join(dirname(candidate), name);
+      const want = edit.readDrcExclusions((await readFile(exclusionsSource, "utf8").catch(() => "")) || "null");
       const haveText = await readFile(projPro, "utf8").catch(() => null);
       const have = haveText !== null ? edit.readDrcExclusions(haveText) : null;
       if (want && haveText !== null && edit.exclusionsText(want) !== edit.exclusionsText(have)) {
@@ -293,12 +299,24 @@ export async function adoptCandidate(ctx: ToolContext, input: AdoptInput): Promi
         exclusions = { path: projPro, rel: relative(project.dir, projPro), from: have ?? [], entries: want };
       }
     }
-    if (newer.length && !input.replaceNewer)
-      throw new ToolError(`${newer.join(", ")} changed in the project ${since} (newer work, e.g. an edit in KiCad); saving would replace it. Nothing was written. To save anyway, repeat the same call with ${input.replaceNewerArg ?? "replace_newer"}: true (the replaced version stays in history).`, "precondition", { newer: [...newer], candidate });
+    if (newer.length && !input.replaceNewer) throw conflict();
   };
+  // Everything the save writes from the candidate, by hash: frozen once, so a candidate file changed while the save waits
+  // (lock, admission, saved-file recovery) stops the save instead of mixing two candidate versions.
+  const snapshot = async () => JSON.stringify([[candidate, await sha256File(candidate)], ...await Promise.all(sheets.map(async (n) => [n, await sha256File(join(candidateRoot, n))])),
+    ...(exclusionsSource ? [[exclusionsSource, await sha256File(exclusionsSource)]] : [])]);
   await survey();
   const frozenDir = await mkdtemp(join(tmpdir(), "fabplane-adopt-"));
   const frozenBoard = join(frozenDir, input.board);
+  await mkdir(dirname(frozenBoard), { recursive: true });
+  await copyFile(candidate, frozenBoard);
+  for (const n of sheets) {
+    await mkdir(dirname(join(frozenDir, n)), { recursive: true });
+    await copyFile(join(candidateRoot, n), join(frozenDir, n));
+  }
+  const frozen = await snapshot();
+  if ((await sha256File(frozenBoard)) !== candidateSha || JSON.parse(frozen)[0][1] !== candidateSha)
+    throw new ToolError(`the candidate changed while waiting to save; nothing was written. Save again: ${candidate}`, "precondition");
   const unlock = await lockSave(resolve(project.dir));
   try {
   ctx.progress(0.05, "retaining checkpoint");
@@ -318,15 +336,10 @@ export async function adoptCandidate(ctx: ToolContext, input: AdoptInput): Promi
     // all or nothing: the board and every design file are copied aside first; any failure after the first write puts
     // them back, so the project never keeps new sheets beside the old board (or the reverse)
     const apply = async () => {
-      // Recheck after admission and saved-file recovery, which can both wait; then freeze what will be written.
+      // Recheck after admission and saved-file recovery, which can both wait: the project for newer work, the candidate
+      // for the frozen version.
       await survey();
-      await mkdir(dirname(frozenBoard), { recursive: true });
-      await copyFile(candidate, frozenBoard);
-      for (const n of sheets) {
-        await mkdir(dirname(join(frozenDir, n)), { recursive: true });
-        await copyFile(join(candidateRoot, n), join(frozenDir, n));
-      }
-      if ((await sha256File(frozenBoard)) !== candidateSha) throw new ToolError(`the candidate changed while waiting to save; nothing was written. Save again: ${candidate}`, "precondition");
+      if ((await snapshot()) !== frozen) throw new ToolError(`the candidate changed while waiting to save; nothing was written. Save again: ${candidate}`, "precondition");
       await mkdir(keep, { recursive: true });
       const before: Array<{ name: string; dst: string; sha: string | null }> = [{ name: pcbRel, dst: target, sha: await sha256File(target) }];
       for (const n of sheets) before.push({ name: n, dst: join(project.dir, n), sha: await sha256File(join(project.dir, n)) });
@@ -345,6 +358,12 @@ export async function adoptCandidate(ctx: ToolContext, input: AdoptInput): Promi
           await writeAtomic(join(project.dir, n), await readFile(join(frozenDir, n)));
         }
         ctx.signal?.throwIfAborted();
+        // last look before the board is replaced: a board saved meanwhile (e.g. in KiCad while the sheets were written) is
+        // newer work too; the sheets just written are put back with the rest
+        if ((await sha256File(target)) !== targetSha) {
+          if (!newer.includes(pcbRel)) newer.push(pcbRel);
+          if (!input.replaceNewer) throw conflict();
+        }
         boardStarted = true;
         let res: BoardAdoptResult;
         try {
@@ -399,7 +418,7 @@ export async function adoptCandidate(ctx: ToolContext, input: AdoptInput): Promi
     const viaNote = [bridgeWhy, fileWhy].filter(Boolean).join("; ") || null;
     const clean = !Object.values(result.residual).some((m) => Object.keys(m).length);
     const canonicalDrc = await checkCanonicalAdoption(ctx, target, cli);
-    const point = await saveBoardPoint(project, pcbRel, `Saved: ${input.reason}`.slice(0, 120)).catch(() => null);
+    const point = await saveBoardPoint(project, pcbRel, `Saved: ${input.reason}`.slice(0, 120), canonicalDrc.counts).catch(() => null);
     const fmt = (m: Record<string, number>) =>
       Object.entries(m).map(([k, n]) => `${k.replace("KOT_PCB_", "").toLowerCase()} ${n}`).join(", ") || "none";
     const replaced = [...newer];
@@ -419,7 +438,7 @@ export async function adoptCandidate(ctx: ToolContext, input: AdoptInput): Promi
           : []),
       ...(stackupWritten ? ["Stackup written from the candidate (board setup; the KiCad commit carries items only)."] : []),
       ...(exclusions ? [`DRC exclusions written to ${exclusions.rel} from the candidate (that key only; ${exclusions.entries.length} entries).`] : []),
-      `Undo: project_checkpoint ${JSON.stringify({ action: "compare", checkpointId: checkpoint.id })}, then restore with the expectedRevision it returns.`,
+      `Undo: project_checkpoint ${JSON.stringify({ action: "compare", checkpointId: checkpoint.id })}, then project_checkpoint ${JSON.stringify({ action: "restore", checkpointId: checkpoint.id, expectedRevision: "<currentRevision from compare>", reason: "undo this save" })}.`,
     ].join("\n");
     return {
       text,

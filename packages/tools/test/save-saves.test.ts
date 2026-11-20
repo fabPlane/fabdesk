@@ -90,3 +90,75 @@ test("newer work on the saved board stops the save, names it, and saves with rep
   expect(await readFile(join(project.dir, "board.kicad_pcb"), "utf8")).toBe("(kicad_pcb candidate)");
   expect(r.text).toContain("Replaced newer work: board.kicad_pcb");
 });
+
+test("a candidate sheet changed while the save waits stops the save; nothing from either version is written", async () => {
+  const { project, services, writes, ctx } = await setup();
+  await writeFile(join(project.dir, "board.kicad_pcb"), "(kicad_pcb original)");
+  await writeFile(join(project.dir, "board.kicad_sch"), "sheet v0");
+  const dir = await mkdtemp(join(tmpdir(), "cand-")), candidate = join(dir, "board.kicad_pcb");
+  await writeFile(candidate, "(kicad_pcb candidate)");
+  await writeFile(join(dir, "board.kicad_sch"), "sheet v1");
+  const { designFileHashes } = await import("../src/board-adopt");
+  await writeFile(join(dir, "origin.json"), JSON.stringify({ project: project.dir, files: await designFileHashes(project.dir) }));
+  services.design.withSavedFilesRecovery = async (_p, run) => { await writeFile(join(dir, "board.kicad_sch"), "sheet v2"); return run(); };
+  await expect(adoptCandidate(await ctx(), { candidate, board: "board.kicad_pcb", reason: "race" })).rejects.toThrow("the candidate changed while waiting to save");
+  expect(writes).toHaveLength(0);
+  expect(await readFile(join(project.dir, "board.kicad_sch"), "utf8")).toBe("sheet v0");
+});
+
+test("a board saved in KiCad while the sheets are written stops before the board is replaced; the sheets are put back", async () => {
+  const { project, services, writes, ctx } = await setup();
+  await writeFile(join(project.dir, "board.kicad_pcb"), "(kicad_pcb original)");
+  await writeFile(join(project.dir, "board.kicad_sch"), "sheet v0");
+  const dir = await mkdtemp(join(tmpdir(), "cand-")), candidate = join(dir, "board.kicad_pcb");
+  await writeFile(candidate, "(kicad_pcb candidate)");
+  await writeFile(join(dir, "board.kicad_sch"), "sheet v1");
+  const fsMod = await import("../src/fs");
+  const { designFileHashes } = await import("../src/board-adopt");
+  await writeFile(join(dir, "origin.json"), JSON.stringify({ project: project.dir, files: await designFileHashes(project.dir) }));
+  const { spyOn } = await import("bun:test");
+  const real = fsMod.writeAtomic;
+  const spy = spyOn(fsMod, "writeAtomic").mockImplementation(async (path, bytes) => {
+    await real(path, bytes);
+    if (String(path).endsWith("board.kicad_sch")) await writeFile(join(project.dir, "board.kicad_pcb"), "(kicad_pcb user edit)");
+  });
+  try {
+    await expect(adoptCandidate(await ctx(), { candidate, board: "board.kicad_pcb", reason: "race" })).rejects.toThrow("board.kicad_pcb changed in the project");
+  } finally { spy.mockRestore(); }
+  expect(writes).toHaveLength(0);
+  expect(await readFile(join(project.dir, "board.kicad_pcb"), "utf8")).toBe("(kicad_pcb user edit)");
+  expect(await readFile(join(project.dir, "board.kicad_sch"), "utf8")).toBe("sheet v0");
+  void services;
+});
+
+test("the saved-board report lists every finding with KiCad's own description", async () => {
+  const { project, services, ctx } = await setup();
+  await writeFile(join(project.dir, "board.kicad_pcb"), "(kicad_pcb saved)");
+  const candidate = join(await mkdtemp(join(tmpdir(), "cand-")), "board.kicad_pcb");
+  await writeFile(candidate, "(kicad_pcb candidate)");
+  const opens = Array.from({ length: 25 }, (_, n) => ({ ...finding("unconnected_items", "error", [[`Pad ${n} [N${n}] of U1`, n, 0], [`Pad ${n} [N${n}] of U2`, n, 5]]), description: "Missing connection between items" }));
+  const clearance = { ...finding("clearance", "error", [["Track [A] on F.Cu", 1, 2], ["Track [B] on F.Cu", 1, 2.15]]), description: "Clearance violation (netclass 'Default' clearance 0.2000 mm; actual 0.1000 mm)" };
+  services.kicad.runDrc = async () => ({ violations: [clearance], unconnected: opens, schematicParity: [], counts: { errors: 1, warnings: 0, unconnected: 25 } });
+  const r = await adoptCandidate(await ctx(), { candidate, board: "board.kicad_pcb", reason: "many" });
+  expect(r.text.match(/^unconnected_items: Missing connection between items: Pad \d+/gm)).toHaveLength(25);
+  expect(r.text).toContain("clearance: Clearance violation (netclass 'Default' clearance 0.2000 mm; actual 0.1000 mm): Track [A] on F.Cu @(1, 2) / Track [B] on F.Cu @(1, 2.15)");
+  expect(r.text).not.toContain("more");
+});
+
+test("the undo text is two valid project_checkpoint calls", async () => {
+  const { project, ctx } = await setup();
+  await writeFile(join(project.dir, "board.kicad_pcb"), "(kicad_pcb saved)");
+  const candidate = join(await mkdtemp(join(tmpdir(), "cand-")), "board.kicad_pcb");
+  await writeFile(candidate, "(kicad_pcb candidate)");
+  const r = await adoptCandidate(await ctx(), { candidate, board: "board.kicad_pcb", reason: "undo" });
+  const calls = [...r.text.matchAll(/project_checkpoint (\{[^}]*\})/g)].map((m) => JSON.parse(m[1]!));
+  expect(calls[0]).toEqual({ action: "compare", checkpointId: r.data.checkpointId });
+  expect(calls[1]).toMatchObject({ action: "restore", checkpointId: r.data.checkpointId, reason: "undo this save" });
+  expect(calls[1].expectedRevision).toContain("currentRevision");
+});
+
+test("every tool that saves takes the newer-work override, under its own spelling", () => {
+  const registry = createRegistry();
+  expect(Object.keys(registry.get("board_edit")!.inputSchema)).toContain("replace_newer");
+  for (const name of ["board_route", "board_silk", "board_release"]) expect(Object.keys(registry.get(name)!.inputSchema)).toContain("replaceNewer");
+});

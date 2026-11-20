@@ -110,8 +110,10 @@ describe("board_edit", () => {
     const { project, run, adopted, drcRuns } = await setup();
     const r = await run({ plan: { id: "rm", remove: ["C3"] }, adopt: true });
     expect(r.json["stage"]).toBe("proof");
-    expect(r.text).toMatch(/Proof \((strict|no new failure)/);
-    expect(r.text).toContain("Planned vs collateral: 1 removed, 0 added");
+    // a completed save replies with the save; the proof stays in the complete result
+    expect(r.text).toContain("Saved board.kicad_pcb");
+    expect(r.text).not.toMatch(/Proof \(|FAIL|Next steps/);
+    expect(((await fullResult(r,project)).diff as { removed: string[] }).removed).toEqual(["C3"]);
     expect(drcRuns).toHaveLength(8); // proof uses all severities; the save runs one KiCad DRC of the saved board
     expect(drcRuns.at(-1)).toBe(join(project.dir, "board.kicad_pcb"));
     expect(adopted).toHaveLength(1);
@@ -166,15 +168,10 @@ describe("board_edit", () => {
     const { project, run, adopted } = await setup();
     const r = await run({ plan: { id: "mv", move: [{ ref: "C3", to: [50, 30, 90] }], displace: { radius: 3 } }, adopt: true });
     // the last-mile bench ran its chain on the candidate (finish, then the KRT steps, which need KRT); nothing closed, so the board stays as edited
-    expect(r.text).toContain("Repair (route stage): last mile left the board as edited (open 2); steps: finish: nothing kept (no gain);");
-    expect(r.text).toContain("nets cut by the edit: GND, VIN. Workspace .fabdesk/board/edits/");
-    expect(r.text).toMatch(/FAIL/);
     expect(r.text).toContain("Saved board.kicad_pcb");
     expect(r.text).toContain("KiCad DRC of the saved board: 0 errors, 2 unconnected");
-    expect(r.text).toContain('board_route {"action":"try","workspace":".fabdesk/board/edits/');
-    expect(r.text).toContain("plan.stack.copper_source");
-    expect(r.text.match(/Next steps/g)).toHaveLength(1);
-    expect(r.text).not.toContain("Save check");
+    expect(r.text).not.toMatch(/FAIL|Next steps|Save check/);
+    expect(((await fullResult(r,project)).repair as { note: string }).note).toContain("nets cut by the edit: GND, VIN");
     expect(adopted).toHaveLength(1);
     expect(((await fullResult(r,project)).proof as { figures: { open: number } }).figures.open).toBe(2);
   });
@@ -186,8 +183,7 @@ describe("board_edit", () => {
       await writeFile(f, (await readFile(f, "utf8")).replace(/\)\s*$/, `${ROUTED_MARKER}\n)`));
     });
     const r = await run({ plan: { id: "mv", move: [{ ref: "C3", to: [50, 30, 90] }], displace: { radius: 3 } }, adopt: true });
-    expect(r.text).toContain("Repair (route stage): last mile: open 2 -> 0");
-    expect(r.text).toContain("steps: finish: kept, open 0;");
+    expect(((await fullResult(r,project)).repair as { note: string }).note).toContain("last mile: open 2 -> 0");
     expect(((await fullResult(r,project)).proof as { figures: { open: number } }).figures.open).toBe(0);
     expect(r.text).not.toContain("adopt refused:");
     expect(adopted).toHaveLength(1);
@@ -214,7 +210,7 @@ test('board_edit exposes structured adoption failure without claiming adoption',
  void adopt;services.boardAdopt!.adopt=async input=>{await writeFile(input.target,'(kicad_pcb half written)');throw new Error('KiCad commit failed');};
  const r=await run({plan:{id:'adopt-error',move:[{ref:'C3',to:[50,30,90]}],displace:{radius:3}},adopt:true});
  expect(r.json['adopted']).toBe(false);expect((await fullResult(r,project)).adoptError).toMatchObject({code:'internal',rollback:{restored:true}});
- expect(r.text).toContain('Not saved: adopt failed: KiCad commit failed');expect(await readFile(join(project.dir,'board.kicad_pcb'),'utf8')).toBe(BOARD);
+ expect(r.text).toContain('Not saved: save failed: KiCad commit failed');expect(await readFile(join(project.dir,'board.kicad_pcb'),'utf8')).toBe(BOARD);
 });
 
 test('routing tool descriptions permit a hand-edited board through the edit check',()=>{
@@ -239,7 +235,7 @@ test('project file tools can draw a copper copy for full proof and adoption',asy
  await write(before.replace(live,drawn.replaceAll('(width 0.2)','(width 0.1)')));
  const bad=await run({plan:{...plan,id:'hand-narrow'},mode:'full',adopt:true});
  expect(adopted).toHaveLength(2);
- expect(bad.text).toContain('Advice:');
+ expect(bad.text).toContain('Saved board.kicad_pcb');
  expect(await readFile(join(project.dir,'board.kicad_pcb'),'utf8')).toContain('(width 0.1)');
 });
 
@@ -305,7 +301,7 @@ test("a narrow repair saves with advice and no required allowance",async()=>{
   return report;
  };
  const result=await run({plan:{id:"narrow-repair",move:[{ref:"C3",to:[50,30,90]}]},adopt:true});
- expect(result.json["stage"]).toBe("proof");expect(result.text).toContain("Advice:");
+ expect(result.json["stage"]).toBe("proof");expect(result.text).toContain("Saved board.kicad_pcb");
  expect(result.json.planId).toBe("narrow-repair");expect(result.text).not.toContain("CANDIDATE_FOLDER");
  expect(((await fullResult(result,project)).proof as {figures:{open:number}}).figures.open).toBe(0);expect(adopted).toHaveLength(1);
 });
@@ -390,7 +386,7 @@ test("full adoption saves the selected router output, reports its dangling stub,
  expect(await readFile(join(project.dir,"board.kicad_pcb"),"utf8")).toContain('"cleanup-stub"');
  const full=await fullResult(result,project);
  expect((full.proof as any).pass).toBe(true);
- expect(result.text).toContain("Dangling VIN:");
+ expect(JSON.stringify((full.proof as any).contract.advice)).toContain("VIN");
  expect(result.text).not.toContain("cannot be kept");
  expect((full.proof as any).contract.cleanup?.candidate).toBeDefined();
 });

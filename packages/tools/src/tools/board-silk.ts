@@ -29,7 +29,8 @@ const Input = {
     .optional()
     .describe('Your rules, all optional: {"heights":[1.0,0.8], "stroke":0.16, "min_height":0.8, "min_stroke":0.15, "clear":{"copper":0.15,"silk":0.12,"label":0.15,"edge":0.3,"body":0.1}, "labels":"all"|"visible", "mode":"fix"|"all", "texts":"keep"|"move", "skip":["FIT_*"], "keep":["U1"], "pin":{"U1":{"at":[x,y],"angle":0,"height":1.0}}, "hide":["TP*"], "inside_ok":["J1"], "max_gap":1.5}. Defaults are JLC-minded (0.15 mm from exposed copper, 0.8 mm text at 0.16 mm stroke).'),
   dryRun: z.boolean().default(false).describe("place: solve and report only; write nothing."),
-  adopt: z.boolean().default(false).describe("place: adopt the candidate into the project's board (checkpoint first) when only labels changed."),
+  replaceNewer: z.boolean().default(false).describe("place with adopt: save even though the board changed while saving (the replaced version stays in history)."),
+  adopt: z.boolean().default(false).describe("place: save the candidate into the project's board (checkpoint first) when only labels changed; the label measurements before and after are in the reply."),
   reason: z.string().max(300).default("silk labels placed").describe("place with adopt: the checkpoint's reason."),
   pictures: z.boolean().default(true).describe("place: before/after pictures of both sides."),
   side: z.enum(["F", "B", "both"]).default("both").describe("show: which side."),
@@ -87,11 +88,12 @@ async function run(a: Args, ctx: ToolContext): Promise<ToolOutput> {
     ];
     let adoption: Awaited<ReturnType<typeof adoptCandidate>> | undefined;
     if (a.adopt) {
-      if (!r.only_labels_changed || r.after.bad > r.before.bad) {
-        text.push(`Not adopted: ${r.only_labels_changed ? "the candidate has more labels with problems than the board" : "something other than labels changed"}.`);
+      // the solver's own operation is labels only; a candidate that changed anything else is not what was asked for
+      if (!r.only_labels_changed) {
+        text.push("Not saved: the solver changed something other than labels; the candidate is kept for inspection.");
       } else {
         // onto the board this run placed labels on (a named `pcb`, or the project's only board), never a default
-        const ad = await adoptCandidate(ctx, { candidate: r.board, board: relative(project.dir, files.pcb), reason: a.reason });
+        const ad = await adoptCandidate(ctx, { candidate: r.board, board: relative(project.dir, files.pcb), reason: a.reason, replaceNewer: a.replaceNewer, replaceNewerArg: "replaceNewer" });
         adoption = ad;
         text.push(ad.text);
       }
