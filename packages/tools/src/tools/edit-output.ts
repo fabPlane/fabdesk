@@ -143,7 +143,7 @@ export function editPresentation(
   // and measured evidence remain complete even when evidence alone exceeds the target.
   // Preserve opens and recovery calls before optional duplicate attempt narration.
   if (budget.measure(proofText(displayedReply), json) > (budget.limit ?? 6000)) showAttempts = false;
-  for (const limits of [{reconnectLimit:1,adviceLimit:1}, {reconnectLimit:1,adviceLimit:0,openLimit:8,netLimit:1}]) {
+  for (const limits of [{reconnectLimit:1,danglingCompact:true}, {reconnectLimit:1,danglingCompact:true,adviceLimit:0,openLimit:8,netLimit:1}]) {
     if (!options.routers || budget.measure(proofText(displayedReply), json) <= (budget.limit ?? 6000)) break;
     displayedReply = edit.editContractReply(contract, workspace ?? "EDIT_WORKSPACE", {...replyContext,...limits}).text;
   }

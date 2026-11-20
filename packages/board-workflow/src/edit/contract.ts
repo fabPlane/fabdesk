@@ -39,7 +39,7 @@ import {
   planEffects,
 } from "./meaning";
 import { recordRepairWidths, widthViolations, type RepairWidths } from "./repair-width";
-import { newDangling, openConnections, boardDigest, type NativeEvidence } from "./native-cleanup";
+import { newDangling, boardDigest, type NativeEvidence } from "./native-cleanup";
 import { copperItems } from "./copper-items";
 import { kid, kids, parseSexpr } from "../sexpr";
 import { copperChanges } from "./copper-items";
@@ -415,11 +415,11 @@ function checkParsedEditContract(
     // routed copper toward that open; deleting it would retreat the routed end.
     try {
       const boardId = boardDigest(now).slice(0, 12);
-      const opens = openConnections(now, evidence.after);
+      const unconnected = (evidence.after.unconnected_items ?? []).filter(u => !(u as {excluded?: boolean}).excluded);
       for (const item of newDangling(before, now, scope, evidence)) {
         const uuid = item.identity.slice(item.net.length + 1);
-        const facts = danglingFacts(now, before, item, uuid, opens);
-        const what = `${facts.original ? "original" : "new"} ${facts.kind ?? "item"} ${uuid.slice(0, 8)}${facts.layer ? ` on ${facts.layer}` : ""}`;
+        const facts = danglingFacts(now, before, item, uuid, unconnected);
+        const what = `${facts.original ? "original" : "new"} ${facts.kind ?? "item"} ${uuid}${facts.layer ? ` on ${facts.layer}` : ""}`;
         const detail = facts.atOpen
           ? `${what} ends at the measured open endpoint (${facts.atOpen.x},${facts.atOpen.y}); deleting it would retreat the routed end (expected). Retained; continue routing from that end. [board ${boardId}]`
           : `${what} has a free end; no measured open endpoint on it; purpose not established. Retained (KiCad warning). [board ${boardId}]`;
@@ -636,17 +636,37 @@ function recordedPairRequirements(pairs:readonly EditPair[]):Requirements {
  return {acceptance:{net_classes:{classes},stack_policy:{copper_layers:[...new Set(pairs.flatMap(p=>p.layers ?? ["F.Cu","B.Cu"]))],plane_layers:[]}}} as unknown as Requirements;
 }
 
-/** Established facts about one dangling item: its geometry, whether it existed before the edit, and whether one of its
- *  ends coincides (within 0.01 mm) with a measured open-connection endpoint of the same net. */
+/** Established facts about one dangling item: geometry, whether it existed before the edit, and whether its free end is
+ *  the anchor KiCad names for a measured open connection. The anchor must reference this item itself and the matching end
+ *  must touch no other copper of the net on the item's layers (a junction end is not free). Position alone is not enough. */
 function danglingFacts(now: string, before: string, item: {net: string; span?: {start: number; end: number}}, uuid: string,
-  opens: Array<{net: string; endpoints: Array<{x: number | null; y: number | null}>}>) {
+  unconnected: Array<{items?: Array<{uuid?: string; pos?: {x: number; y: number}}>}>) {
   const raw = item.span ? now.slice(item.span.start, item.span.end) : "";
   const kind = /^\(\s*(segment|arc|via)/.exec(raw)?.[1];
-  const point = (tag: string) => { const m = new RegExp(`\\(${tag}\\s+(-?[\\d.]+)\\s+(-?[\\d.]+)`).exec(raw); return m ? {x: Number(m[1]), y: Number(m[2])} : null; };
-  const ends = (kind === "via" ? [point("at")] : [point("start"), point("end")]).filter((p): p is {x: number; y: number} => !!p);
-  const layer = /\(layer\s+"?([^"\s)]+)/.exec(raw)?.[1];
-  const near = (a: {x: number; y: number}, b: {x: number | null; y: number | null}) => b.x !== null && b.y !== null && Math.hypot(a.x - b.x, a.y - b.y) <= 0.01;
+  const pt = (text: string, tag: string) => { const m = new RegExp(`\\(${tag}\\s+(-?[\\d.]+)\\s+(-?[\\d.]+)`).exec(text); return m ? {x: Number(m[1]), y: Number(m[2])} : null; };
+  const layersOf = (text: string) => { const l = /\(layers?\s+([^)]*)\)/.exec(text)?.[1] ?? ""; return [...l.matchAll(/"?([^"\s]+)"?/g)].map(m => m[1]!); };
+  const ends = (kind === "via" ? [pt(raw, "at")] : [pt(raw, "start"), pt(raw, "end")]).filter((p): p is {x: number; y: number} => !!p);
+  const layers = layersOf(raw);
+  const near = (a: {x: number; y: number}, b: {x: number; y: number}, tol = 0.01) => Math.hypot(a.x - b.x, a.y - b.y) <= tol;
+  const toSegment = (p: {x: number; y: number}, a: {x: number; y: number}, b: {x: number; y: number}) => {
+    const dx = b.x - a.x, dy = b.y - a.y, len = dx * dx + dy * dy;
+    const t = len ? Math.max(0, Math.min(1, ((p.x - a.x) * dx + (p.y - a.y) * dy) / len)) : 0;
+    return Math.hypot(p.x - (a.x + t * dx), p.y - (a.y + t * dy));
+  };
+  // Other copper of the same net (tracks and vias); an end touching any of it on a shared layer is not free.
+  const others = [...now.matchAll(/\((segment|arc|via)\s[^]*?\(uuid\s+"?([^"\s)]+)"?\)\s*\)/g)]
+    .filter(m => m[2] !== uuid && new RegExp(`\\(net\\s+"?${item.net.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}"?\\)`).test(m[0]))
+    .map(m => ({ kind: m[1]!, text: m[0], layers: layersOf(m[0]) }));
+  const shares = (o: {layers: string[]}) => o.layers.some(l => l === "*.Cu" || layers.includes(l)) || layers.includes("*.Cu");
+  const touches = (p: {x: number; y: number}) => others.some(o => {
+    if (!shares(o) && o.kind !== "via") return false;
+    if (o.kind === "via") { const at = pt(o.text, "at"), size = Number(/\(size\s+([\d.]+)/.exec(o.text)?.[1] ?? 0); return !!at && near(p, at, Math.max(0.01, size / 2)); }
+    const a = pt(o.text, "start"), b = pt(o.text, "end"), w = Number(/\(width\s+([\d.]+)/.exec(o.text)?.[1] ?? 0);
+    return !!a && !!b && toSegment(p, a, b) <= Math.max(0.01, w / 2);
+  });
+  const free = ends.filter(p => !touches(p));
   let atOpen: {x: number; y: number} | undefined;
-  for (const o of opens) if (o.net === item.net) for (const e of o.endpoints) for (const p of ends) if (!atOpen && near(p, e)) atOpen = p;
-  return { kind, layer, atOpen, original: before.includes(uuid) };
+  for (const u of unconnected) for (const it of u.items ?? [])
+    if (!atOpen && it.uuid === uuid && it.pos) { const end = free.find(p => near(p, it.pos!)); if (end) atOpen = end; }
+  return { kind, layer: layers.join("/") || undefined, atOpen, original: new RegExp(`\\((?:uuid|tstamp)\\s+"?${uuid.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}"?\\)`).test(before) };
 }

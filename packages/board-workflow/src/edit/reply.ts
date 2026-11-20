@@ -15,8 +15,10 @@ export interface EditReplyContext {
   /** Presentation budget: reduce reconnect choices before measured evidence. */
   reconnectLimit?: number;
   openLimit?: number;
-  /** Presentation budget for general advice items. */
+  /** Presentation budget for general advice items; over-limit items (up to two) are always kept. */
   adviceLimit?: number;
+  /** Under a tight budget, dangling items without route-end evidence collapse to one line per net. */
+  danglingCompact?: boolean;
   netLimit?: number;
   includeNextSteps?: boolean;
   adopted?: boolean;
@@ -59,13 +61,26 @@ export function editContractReply(
   ];
   for (const v of groupFindings(accepted)) lines.push(`${v.kind} ${v.subject}: ${v.measurement}`);
   const dangling = (result.advice ?? []).filter(v => v.kind === "leftover");
-  const general = (result.advice ?? []).filter(v => v.kind !== "leftover");
-  // Established facts about dangling copper, one line each: never a veto, never labelled unused without evidence.
-  for (const v of dangling.slice(0, 8)) lines.push(`Dangling ${v.subject}: ${v.summary ?? v.detail}`);
-  if (dangling.length > 8) lines.push(`+${dangling.length - 8} more dangling items in the saved proof.`);
-  const adviceLimit = context.adviceLimit ?? 3;
+  // Over-limit measurements first: they must survive shortening (e.g. pair skew far beyond its limit).
+  const general = (result.advice ?? []).filter(v => v.kind !== "leftover")
+    .sort((a, b) => Number(/over limit/.test(b.summary ?? b.detail)) - Number(/over limit/.test(a.summary ?? a.detail)));
+  // Established facts about dangling copper: never a veto, never labelled unused without evidence. Routed ends are always
+  // listed; items without such evidence collapse to one line per net when the reply is shortened.
+  const routedEnds = dangling.filter(v => v.next?.routeEnd), unexplained = dangling.filter(v => !v.next?.routeEnd);
+  for (const v of routedEnds.slice(0, 8)) lines.push(`Dangling ${v.subject}: ${v.summary ?? v.detail}`);
+  if (context.danglingCompact) {
+    const byNet = new Map<string, number>();
+    for (const v of unexplained) byNet.set(v.subject, (byNet.get(v.subject) ?? 0) + 1);
+    for (const [net, n] of byNet) lines.push(`Dangling ${net}: ${n} item(s) with a free end; no measured open endpoint on them; purpose not established. Retained (KiCad warning); identities in the saved proof.`);
+  } else {
+    for (const v of unexplained.slice(0, 8)) lines.push(`Dangling ${v.subject}: ${v.summary ?? v.detail}`);
+    if (unexplained.length > 8) lines.push(`+${unexplained.length - 8} more dangling items in the saved proof.`);
+  }
+  const overLimit = general.filter(v => /over limit/.test(v.summary ?? v.detail));
+  const adviceLimit = Math.max(context.adviceLimit ?? 3, Math.min(overLimit.length, 2));
+  const adviceText = (v: (typeof general)[number]) => `${v.subject}: ${v.summary ?? v.detail.split(/\. (?:Fix:|Accept:|Tune:)/)[0]} (source: ${v.kind === "pair" ? "pre-edit pair history / Fabdesk guidance" : "recorded copper / inferred edit scope"})`;
   if (general.length && !adviceLimit) lines.push(`Advice: ${general.length} measurement(s) in the saved proof.`);
-  else if (general.length) lines.push("Advice: " + general.slice(0,adviceLimit).map(v=>`${v.subject}: ${v.summary ?? v.detail.split(/\. (?:Fix:|Accept:|Tune:)/)[0]} (source: ${v.kind === "pair" ? "pre-edit pair history / Fabdesk guidance" : "recorded copper / inferred edit scope"})`).join("; ") + (general.length>adviceLimit ? `; +${general.length-adviceLimit} in evidence` : ""));
+  else if (general.length) lines.push("Advice: " + general.slice(0, adviceLimit).map(adviceText).join("; ") + (general.length > adviceLimit ? `; +${general.length - adviceLimit} in evidence` : ""));
   const opens = context.opens ?? [];
   const routers = context.routers?.map(r => typeof r === "string" ? r : r.id);
   const routerLabel = (id: string) => context.routers?.some(r => typeof r !== "string" && r.id === id && r.installsOnFirstUse)

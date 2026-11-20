@@ -174,3 +174,43 @@ test("a dangling end on a measured open endpoint is a routed end: retained, expl
   const deletes = reply.next_calls.filter((c) => (c.arguments as any).draw?.deleteIds);
   for (const c of deletes) expect((c.arguments as any).draw.deleteIds).not.toContain("route-end");
 });
+test("route-end evidence needs KiCad's anchor on this item and a free end: junctions and other-layer pieces make no claim", () => {
+  const ledger: any = { plan: { id: "e" }, applied: { swaps: [], adds: [], net_changes: [] }, scope: { version: 1, nets: ["S"] } };
+  const check = (items: string[], dangling: string, anchor: { uuid: string; pos: { x: number; y: number } }) => {
+    const now = board(...items), before = board();
+    const evidence = {
+      before: { violations: [], unconnected_items: [] },
+      after: { violations: [{ type: "track_dangling", severity: "warning", items: [{ uuid: dangling }] }],
+        unconnected_items: [{ items: [anchor, { uuid: "far", pos: { x: 50, y: 50 } }] }] },
+      board_sha256: boardDigest(now),
+    };
+    return checkEditContract(before, now, ledger, evidence).advice!.find(v => v.kind === "leftover")!;
+  };
+  // T-junction: the stub's junction end touches the main track's interior; even when KiCad anchors the open on the stub at
+  // the junction, that end is not free, so no routed-end claim.
+  const main = `(segment (start 0 0) (end 10 0) (width .2) (layer "F.Cu") (net "S") (uuid "main"))`;
+  const stub = `(segment (start 5 0) (end 5 3) (width .2) (layer "F.Cu") (net "S") (uuid "stub"))`;
+  expect(check([main, stub], "stub", { uuid: "stub", pos: { x: 5, y: 0 } }).next?.routeEnd).toBeUndefined();
+  // A B.Cu piece under an F.Cu endpoint with no via: KiCad anchors the open on the F.Cu track, not on this piece.
+  const top = `(segment (start 0 5) (end 4 5) (width .2) (layer "F.Cu") (net "S") (uuid "top"))`;
+  const bottom = `(segment (start 4 5) (end 4 9) (width .2) (layer "B.Cu") (net "S") (uuid "bottom"))`;
+  const r = check([top, bottom], "bottom", { uuid: "top", pos: { x: 4, y: 5 } });
+  expect(r.next?.routeEnd).toBeUndefined();
+  expect(r.detail).toContain("purpose not established");
+  // The real case: KiCad anchors the open on this item at its free end -> routed end.
+  const end = `(segment (start 20 0) (end 22 0) (width .2) (layer "F.Cu") (net "S") (uuid "end"))`;
+  expect(check([end], "end", { uuid: "end", pos: { x: 22, y: 0 } }).next?.routeEnd).toBe("end");
+});
+test("shortened reply keeps over-limit advice and collapses unexplained dangling items per net", async () => {
+  const { editContractReply } = await import("../src/edit/reply");
+  const leftover = (id: string, net: string) => ({ kind: "leftover", subject: net, detail: `original segment ${id} has a free end; no measured open endpoint on it; purpose not established. Retained (KiCad warning).`, next: { deleteId: id } });
+  const result: any = { pass: true, violations: [], widening: null, advice: [
+    leftover("a", "GND"), leftover("b", "GND"), leftover("c", "GND"), leftover("d", "USB_DN"),
+    { kind: "pair", subject: "USB_DP / USB_DN", detail: "skew 4.53 → 77.52 mm (max 1.27 mm; advisory, over limit)", summary: "skew 4.53 → 77.52 mm (max 1.27 mm; advisory, over limit)" },
+    { kind: "pair", subject: "SP_DP / SP_DN", detail: "via imbalance 0 → 2; measured only", summary: "via imbalance 0 → 2; measured only" },
+  ] };
+  const text = editContractReply(result, "ws", { candidate: "edit", planId: "p", danglingCompact: true, adviceLimit: 0 }).text;
+  expect(text).toContain("77.52 mm");
+  expect(text).toContain("Dangling GND: 3 item(s) with a free end");
+  expect(text.match(/^Dangling GND/gm)).toHaveLength(1);
+});

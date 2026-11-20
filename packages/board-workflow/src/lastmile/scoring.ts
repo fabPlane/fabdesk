@@ -61,7 +61,7 @@ export function opensOf(unconnected: DrcRun["unconnected"]): OpenItem[] {
 export function createScorer(req: Requirements, drc: DrcFn): Scorer {
   const nets = boardNets(req);
   // Refresh saved scores once so existing edit workspaces gain compact-reply metadata.
-  const model = JSON.stringify(["keep-v7-cleanup-once-advice-reconnect", req]);
+  const model = JSON.stringify(["keep-v8-dangling-evidence", req]);
   return {
     cacheKey: createHash("sha256").update(model).digest("hex"),
     async score(dir, pcb, o) {

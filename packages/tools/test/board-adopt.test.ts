@@ -469,7 +469,8 @@ test("collateral copper keeps complete per-net advice without requiring also_cha
 });
 
 test("nested adoption reads exact native evidence from the discovered stage root", async () => {
-  const {project,ctx,seen}=await setup();
+  const {project,ctx,seen,services}=await setup();
+  const measured:string[]=[];const native=services.kicad.runDrc;services.kicad.runDrc=async(cli:any,o:any)=>{measured.push(o.board);return native(cli,o);};
   const original= "(kicad_pcb)";
   const changed='(kicad_pcb (segment (start 0 0) (end 1 0) (width .2) (layer "F.Cu") (net "N") (uuid "new")))';
   const dir=await mkdtemp(join(tmpdir(), "nested-native-proof-"));
@@ -497,6 +498,8 @@ test("nested adoption reads exact native evidence from the discovered stage root
     await expect(adoptCandidate(await ctx(),{candidate,board: "board.kicad_pcb",reason: "nested proof" }),
     ).rejects.toThrow(/^(?![\s\S]*dangling)[\s\S]*Save refused/);
     expect(seen).toHaveLength(0);
+    // Discovery: the stage root's proof evidence (matching the candidate bytes) is used; the candidate is not re-measured.
+    expect(measured.filter(m=>m===candidate)).toHaveLength(0);
   } finally {await rm(dir,{recursive:true,force:true});}
 });
 for (const race of [false, true]) test(`native evidence copies baseline rules and rejects DRC races ${race}`, async () => {
