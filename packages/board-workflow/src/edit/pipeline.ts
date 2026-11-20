@@ -341,17 +341,17 @@ async function finish(
   const legacyBefore = legacy ? await readJson<Scored>(join(dir,"before-acceptance.json")) : null;
   base.phases["proof"] = Math.round((Date.now() - t) / 100) / 10;
   const evidence =
-    baseline && finalDrc
+    baseline && finalDrc && !measurement?.changedDuringRun && boardDigest(await readFile(base.candidate.pcb,"utf8"))===boardDigest(finalText)
       ? { before: baseline, after: finalDrc, board_sha256: boardDigest(finalText) }
       : undefined;
   const owner=await readSaveRuleContext(env.projectDir);
   const contract = checkEditContract(source, finalText, ledger, evidence, (await readRequirements(dir)) ?? env.req, owner);
   const workspace = relative(env.projectDir, join(dir, ".lastmile"));
   for (const finding of contract.violations) finding.detail = editReply(finding.detail, relative(env.projectDir, dir), ledger.plan.id, workspace);
-  const j = nativeProof(baseline, finalDrc);
+  const j = nativeProof(evidence?.before??null, evidence?.after??null);
   const opens = finalDrc ? openConnections(finalText, finalDrc) : [];
   await writeJsonFile(join(dir, "diff.json"), { ...d, churn: ch });
-  const proof = { ...j, contract, opens, ...(exclusions ? {exclusions} : {}), detail_files: { edit: "edit.json", diff: "diff.json" }, board_sha256: boardDigest(finalText), ...(evidence ? {native_evidence:evidence} : {}), id: measurement?.id ?? legacy?.entry.id ?? "missing-kicad-evidence", record: measurement?.file ?? legacy?.recordPath ?? "", comparison: null, before: legacyBefore?.summary ?? {}, after: legacy?.result.summary ?? {} };
+  const proof = { ...j, contract, opens, ...(exclusions ? {exclusions} : {}), detail_files: { edit: "edit.json", diff: "diff.json" }, board_sha256: boardDigest(finalText), ...(evidence ? {native_evidence:evidence} : {}), id: measurement?.id ?? legacy?.entry.id ?? "missing-kicad-evidence", record: measurement ? join(dir,measurement.file) : legacy?.recordPath ?? "", comparison: null, before: legacyBefore?.summary ?? {}, after: legacy?.result.summary ?? {} };
   await writeJsonFile(join(dir, "proof.json"), proof);
   return { ...base, opens, stage: "proof", verdict: j.verdict, stop: false, repair, proof, diff: d, churn: ch, ...(exclusions ? { exclusions } : {}) };
 }

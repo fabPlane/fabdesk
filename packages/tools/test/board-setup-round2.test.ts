@@ -139,6 +139,6 @@ test("moving an unlocked J5 reports old and new KiCad errors without anchor regr
   const r = await call("board_check", { confirm: true });
   expect(r.text).not.toMatch(/A[1-9]|regress|NEW FAILURES|confirm/);
   expect(r.text).toContain("KiCad DRC:");
-  expect(r.text).toContain("clearance: old: old @(1, 1) (present before)");
+  expect(r.text).toContain("present before: clearance 1");
   expect(r.text).toContain("clearance: new: new @(1, 1) (new)");
 });

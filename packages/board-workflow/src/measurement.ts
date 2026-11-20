@@ -2,63 +2,31 @@
 import { createHash, randomUUID } from "node:crypto";
 import { cp, mkdir, mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { dirname, join, relative } from "node:path";
-import { boardHome, designHash, locateProject, readJsonOrNull, writeJsonFile } from "./files";
+import { dirname, join, relative, resolve } from "node:path";
+import {
+  boardHome,
+  designHash,
+  sheetRefs,
+  locateProject,
+  readJsonOrNull,
+  writeJsonFile,
+} from "./files";
 import { legacyNetRefs } from "./board";
-import { compareNativeFindings, hashSaveInput } from "./native-diff";
 import { nativeFindingLine } from "./edit/facts";
 import type { NativeDrc, NativeFinding } from "./edit/native-cleanup";
-export type MeasurementDrc = NativeDrc & { schematic_parity?: NativeFinding[] };
-export const liveFindings = (xs: NativeFinding[] = []) =>
-  xs.filter((x) => !x.excluded && x.severity !== "exclusion");
-export function measurementCounts(d: MeasurementDrc) {
-  const v = liveFindings(d.violations);
-  return {
-    errors: v.filter((x) => x.severity === "error").length,
-    warnings: v.filter((x) => x.severity === "warning").length,
-    unconnected: liveFindings(d.unconnected_items).length,
-    parity: liveFindings(d.schematic_parity).length,
-  };
-}
-export function compareMeasurement(before: MeasurementDrc, after: MeasurementDrc) {
-  const align = (b: NativeFinding[], a: NativeFinding[]) => {
-    const remaining = [...b],
-      pending: NativeFinding[] = [];
-    for (const f of a) {
-      const exact =
-        f.type &&
-        f.items?.length &&
-        f.items.every((i) => i.pos && (i.uuid || i.description || i.net))
-          ? remaining.findIndex((x) => hashSaveInput(x) === hashSaveInput(f))
-          : -1;
-      if (exact >= 0) remaining.splice(exact, 1);
-      else pending.push(f);
-    }
-    return compareNativeFindings(remaining, pending);
-  };
-  const compare = (b: NativeFinding[], a: NativeFinding[]) => {
-    const c = align(b, a),
-      reverse = align(a, b);
-    return {
-      ...c,
-      present: a.filter((x) => !c.added.includes(x) && !c.uncertain.includes(x)),
-      gone: reverse.added,
-    };
-  };
-  return {
-    errors: compare(
-      liveFindings(before.violations).filter((x) => x.severity === "error"),
-      liveFindings(after.violations).filter((x) => x.severity === "error"),
-    ),
-    unconnected: compare(
-      liveFindings(before.unconnected_items),
-      liveFindings(after.unconnected_items),
-    ),
-    parity: compare(liveFindings(before.schematic_parity), liveFindings(after.schematic_parity)),
-  };
-}
+export * from "./native-report";
+import {
+  completeNativeReport,
+  requireReport,
+  measurementCounts,
+  compareMeasurement,
+  type MeasurementDrc,
+} from "./native-report";
 export function nativeProof(before: MeasurementDrc | null, after: MeasurementDrc | null) {
-  const c = before && after ? compareMeasurement(before, after) : null;
+  const c =
+    completeNativeReport(before) && completeNativeReport(after)
+      ? compareMeasurement(before!, after!)
+      : null;
   const failing = c
     ? ["errors", "unconnected"].filter((k) => {
         const x = c[k as "errors" | "unconnected"];
@@ -73,8 +41,8 @@ export function nativeProof(before: MeasurementDrc | null, after: MeasurementDrc
       ? failing[0]!
       : `KiCad: ${failing.length ? "new errors or unconnected items" : "no new errors or unconnected items"} versus the saved board`,
     figures: {
-      open: after ? measurementCounts(after).unconnected : null,
-      drc: { errors: after ? measurementCounts(after).errors : 0 },
+      open: completeNativeReport(after) ? measurementCounts(after!).unconnected : null,
+      drc: completeNativeReport(after) ? { errors: measurementCounts(after!).errors } : {},
       a7: null,
       a8: null,
     },
@@ -89,6 +57,7 @@ export interface Measurement {
   designHash: string;
   report: MeasurementDrc;
   before: MeasurementDrc;
+  beforeContext?: string;
   counts: ReturnType<typeof measurementCounts>;
   comparison: ReturnType<typeof compareMeasurement>;
   parityChecked: boolean;
@@ -100,8 +69,35 @@ export type MeasurementProvider = (o: {
   parity: boolean;
   outFile: string;
 }) => Promise<MeasurementDrc>;
-export async function measurementHash(dir: string) {
+export async function measurementHash(dir: string, pcb?: string, boardText?: string) {
   const h = await designHash(dir);
+  const selected = await locateProject(dir, pcb).catch(() => null);
+  if (selected)
+    for (const file of [
+      selected.pcb,
+      ...["kicad_pro", "kicad_dru", "kicad_sch"].map((ext) =>
+        selected.pcb.replace(/\.kicad_pcb$/, `.${ext}`),
+      ),
+    ]) {
+      const bytes =
+        file === selected.pcb && boardText !== undefined
+          ? Buffer.from(boardText)
+          : await readFile(file).catch(() => null);
+      h.files[relative(dir, file)] = bytes
+        ? createHash("sha256").update(bytes).digest("hex")
+        : "MISSING";
+    }
+  const queue = selected ? [selected.pcb.replace(/\.kicad_pcb$/, ".kicad_sch")] : [],
+    seen = new Set<string>();
+  while (queue.length) {
+    const file = resolve(queue.shift()!);
+    if (seen.has(file)) continue;
+    seen.add(file);
+    const text = await readFile(file, "utf8").catch(() => null);
+    h.files[relative(dir, file)] =
+      text === null ? "MISSING" : createHash("sha256").update(text).digest("hex");
+    if (text !== null) for (const ref of sheetRefs(text)) queue.push(resolve(dirname(file), ref));
+  }
   return createHash("sha256")
     .update(
       JSON.stringify(
@@ -113,7 +109,17 @@ export async function measurementHash(dir: string) {
     .digest("hex");
 }
 export async function readMeasurements(dir: string): Promise<Measurement[]> {
-  return (await readJsonOrNull<Measurement[]>(join(boardHome(dir), "kicad/index.json"))) ?? [];
+  const index =
+    (await readJsonOrNull<Measurement[]>(join(boardHome(dir), "kicad/index.json"))) ?? [];
+  return index.map((m) =>
+    completeNativeReport(m.report) && completeNativeReport(m.before)
+      ? {
+          ...m,
+          counts: measurementCounts(m.report),
+          comparison: compareMeasurement(m.before, m.report),
+        }
+      : m,
+  );
 }
 export async function runMeasurement(
   dir: string,
@@ -124,14 +130,17 @@ export async function runMeasurement(
   if (legacyNetRefs(text))
     throw new Error('pre-10 KiCad board: use board_check {"upgrade":true} first');
   const pcb = relative(dir, files.pcb),
-    hash = await measurementHash(dir),
+    hash = await measurementHash(dir, pcb),
     index = await readMeasurements(dir),
     parity = o.parity !== false;
   const id = `${Date.now()}-${randomUUID().slice(0, 8)}-${hash.slice(0, 8)}`,
     home = join(boardHome(dir), "kicad");
   await mkdir(home, { recursive: true });
-  const report = await o.drc({ board: files.pcb, parity, outFile: join(home, `${id}.drc.json`) });
-  let before = o.before;
+  const report = requireReport(
+    await o.drc({ board: files.pcb, parity, outFile: join(home, `${id}.drc.json`) }),
+    parity,
+  );
+  let before = o.before ? requireReport(o.before, parity) : undefined;
   if (!before) {
     const points = await readdir(join(dir, ".fabdesk/board-history")).catch(() => [] as string[]);
     const saved = (
@@ -153,7 +162,18 @@ export async function runMeasurement(
       )
       .sort((a, b) => b!.date.localeCompare(a!.date))[0];
     if (saved) {
-      const hit = index.find((e) => e.sha256 === saved.sha256 && e.parityChecked);
+      const basis = await measurementHash(dir, pcb, saved.kicadPcb);
+      const hit = [...index]
+        .reverse()
+        .find(
+          (e) =>
+            e.pcb === pcb &&
+            e.designHash === basis &&
+            e.sha256 === saved.sha256 &&
+            e.parityChecked &&
+            !e.changedDuringRun &&
+            completeNativeReport(e.report),
+        );
       if (hit) before = hit.report;
       else if (saved.kicadPcb === text) before = report;
       else {
@@ -167,12 +187,19 @@ export async function runMeasurement(
           const board = join(scratch, pcb);
           await mkdir(dirname(board), { recursive: true });
           await writeFile(board, saved.kicadPcb);
-          before = await o.drc({ board, parity: true, outFile: join(scratch, "before.json") });
+          before = requireReport(
+            await o.drc({ board, parity: true, outFile: join(scratch, "before.json") }),
+            true,
+          );
         } finally {
           await rm(scratch, { recursive: true, force: true });
         }
       }
-    } else before = index.find((e) => e.pcb === pcb)?.report ?? report;
+    } else
+      before =
+        index.find(
+          (e) => e.pcb === pcb && !e.changedDuringRun && completeNativeReport(e.report, parity),
+        )?.report ?? report;
   }
   const entry: Measurement = {
     kind: "kicad",
@@ -183,10 +210,12 @@ export async function runMeasurement(
     designHash: hash,
     report,
     before,
+    beforeContext:
+      "History PCB bytes measured with current project, custom rules and schematic context; otherwise the first complete measurement of this PCB.",
     counts: measurementCounts(report),
     comparison: compareMeasurement(before, report),
     parityChecked: parity,
-    changedDuringRun: hash !== (await measurementHash(dir)),
+    changedDuringRun: hash !== (await measurementHash(dir, pcb)),
     file: `.fabdesk/board/kicad/${id}.json`,
   };
   await writeJsonFile(join(dir, entry.file), entry);
@@ -198,29 +227,44 @@ export function measurementLines(m: Measurement): string[] {
   const lines = [
     `KiCad DRC: ${c.errors} errors, ${c.unconnected} unconnected, ${c.warnings} warnings; before: ${measurementCounts(m.before).errors} errors, ${measurementCounts(m.before).unconnected} unconnected.`,
   ];
-  for (const key of ["errors", "unconnected", "parity"] as const) {
-    const cmp = m.comparison[key];
-    if (key === "parity")
-      lines.push(`Schematic parity: ${m.parityChecked ? c.parity : "not checked"} items.`);
-    for (const f of [...cmp.present, ...cmp.added, ...cmp.uncertain])
+  lines.push(`Schematic parity: ${m.parityChecked ? c.parity : "not checked"} items.`);
+  const groups = Object.values(m.comparison),
+    counts = (fs: NativeFinding[]) => {
+      const counts = new Map<string, number>();
+      for (const f of fs)
+        counts.set(f.type ?? "finding", (counts.get(f.type ?? "finding") ?? 0) + 1);
+      return [...counts].map(([t, n]) => `${t} ${n}`).join(", ");
+    };
+  for (const cmp of groups)
+    for (const f of [...cmp.added, ...cmp.uncertain])
       lines.push(
-        `${nativeFindingLine(f)} (${cmp.present.includes(f) ? "present before" : cmp.uncertain.includes(f) ? "identity uncertain" : "new"})`,
+        `${nativeFindingLine(f)} (${cmp.uncertain.includes(f) ? "identity uncertain" : "new"})`,
       );
-    for (const f of cmp.gone) lines.push(`${nativeFindingLine(f)} (gone)`);
-  }
+  const gone = groups.flatMap((c) => c.gone),
+    present = groups.flatMap((c) => c.present);
+  if (gone.length) lines.push(`gone: ${counts(gone)}`);
+  if (present.length) lines.push(`present before: ${counts(present)}`);
   if (m.changedDuringRun) lines.push("Design changed during measurement; run board_check again.");
-  lines.push(`Record ${m.id}`);
+  lines.push(`Record ${m.id}: ${m.file}`);
   return lines;
 }
 export async function readMeasurementState(dir: string, pcb?: string) {
   const files = await locateProject(dir, pcb).catch(() => null),
     index = await readMeasurements(dir),
     path = files ? relative(dir, files.pcb) : null;
-  const hash = await measurementHash(dir),
+  const hash = await measurementHash(dir, pcb),
     last = index.filter((e) => e.pcb === path).at(-1);
   const state = !last
     ? ("none" as const)
-    : last.designHash === hash && !last.changedDuringRun
+    : completeNativeReport(last.report, last.parityChecked) &&
+        last.designHash === hash &&
+        !last.changedDuringRun &&
+        last.sha256 ===
+          (files
+            ? createHash("sha256")
+                .update(await readFile(files.pcb))
+                .digest("hex")
+            : null)
       ? ("current" as const)
       : ("stale" as const);
   return {
@@ -230,6 +274,8 @@ export async function readMeasurementState(dir: string, pcb?: string) {
       state === "current" &&
       !!last &&
       last.parityChecked &&
+      completeNativeReport(last.report) &&
+      completeNativeReport(last.before) &&
       last.counts.errors === 0 &&
       last.counts.unconnected === 0 &&
       last.comparison.parity.added.length + last.comparison.parity.uncertain.length === 0,

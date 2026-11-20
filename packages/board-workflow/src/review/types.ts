@@ -175,7 +175,7 @@ export interface ReviewConfig {
   currents?: Record<string, number>;
   /** The complete inner-power audit (`inner_power` check): on (optionally with limits) or off; default on when the acceptance has a `supplier_stack`. */
   inner_power?: boolean | { rise_max_c?: number; drop_max_pct?: number };
-  impedance?: { model_uncertainty_pct?: number; min_run_mm?: number };
+  impedance?: { targets?: Record<string,{ohm:number;tolerance_pct?:number;source:string}>; model_uncertainty_pct?: number; min_run_mm?: number };
   net_voltages?: Record<string, number>;
   manual_review?: string[];
   mouth?: { edge_mm?: number; skip?: string[]; inward_ok?: Record<string, unknown>; min_offset_mm?: number };

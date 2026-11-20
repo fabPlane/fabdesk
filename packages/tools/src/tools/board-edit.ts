@@ -289,6 +289,7 @@ export function describeEdit(r: EditRunResult, adopted: string | null, setUpNow 
   const proofLines = [
     ...(r.repair?.note ? [`Repair: ${r.repair.note}`] : []),
     r.verdict,
+    ...(r.proof?.record ? [`KiCad record: ${r.proof.record}`] : []),
     // the presented next steps may already carry the save call
     adopted ?? (/^Save: board_edit /m.test(r.verdict) ? null : saveLine(r)),
   ].filter((l): l is string => l !== null);

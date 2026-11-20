@@ -350,7 +350,7 @@ export function mockServices(
     kicad: {
       resolveCli: async () => ({ path: "/mock/kicad-cli", version: "10.99.0" }),
       runDrc: async (_cli, opts) => {
-        if (opts.outFile) { await mkdir(dirname(opts.outFile),{recursive:true}); await writeFile(opts.outFile,JSON.stringify({violations:[],unconnected_items:[]})); }
+        if (opts.outFile) { await mkdir(dirname(opts.outFile),{recursive:true}); await writeFile(opts.outFile,JSON.stringify({violations:[],unconnected_items:[],schematic_parity:[]})); }
         return ({
         violations: [],
         unconnected: [],

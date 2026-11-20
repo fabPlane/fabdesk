@@ -79,7 +79,7 @@ export class ReviewCtx {
   bom: BomDecisions | null = null;
   oraclePins: Record<string, number> = {};
   cardsMatched: Map<string, Array<[string, string]>> = new Map();
-  impedanceRows: Array<[string, string, number, number | null]> = [];
+  impedanceRows: Array<[string, string, number | null, number | null]> = [];
   results: CheckResult[] = [];
   pcbText = "";
   root!: SNode;

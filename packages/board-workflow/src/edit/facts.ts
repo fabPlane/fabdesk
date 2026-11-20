@@ -1,3 +1,4 @@
+import {compareMeasurement,completeNativeReport} from "../native-report";
 /**
  * What an edit candidate is, in the standard source's words: KiCad's DRC of the candidate (each error, unconnected item
  * and new warning as KiCad reports it, marked when KiCad reported the same finding on the board before the edit) and
@@ -39,20 +40,14 @@ const head = (c: ReturnType<typeof counts>) =>
 export function kicadFacts(after: NativeDrc, before: NativeDrc | null, o: { title?: string } = {}): string[] {
   const a = counts(after);
   const b = before ? counts(before) : null;
-  const lines = [`${o.title ?? "KiCad DRC of the candidate"}: ${head(a)}${b ? `; before the edit: ${head(b)}` : ""}`];
-  const unsureNote = " (KiCad's items cannot tell whether it was there before the edit)";
-  for (const [now, was] of [[a.errors, b?.errors], [a.unconnected, b?.unconnected]] as const) {
-    // nothing of this kind before the edit: every finding is new
-    const cmp = was?.length ? compareNativeFindings(was, now) : null;
-    const added = new Set(cmp?.added), unsure = new Set(cmp?.uncertain);
-    for (const f of now) lines.push(nativeFindingLine(f) + (!cmp || added.has(f) ? "" : unsure.has(f) ? unsureNote : " (also before the edit)"));
-  }
-  if (!b) for (const f of a.warnings) lines.push(nativeFindingLine(f));
-  else {
-    const cmp = b.warnings.length ? compareNativeFindings(b.warnings, a.warnings) : { added: a.warnings, uncertain: [] as NativeFinding[] };
-    for (const f of cmp.added) lines.push(`${nativeFindingLine(f)} (new warning)`);
-    for (const f of cmp.uncertain) lines.push(`${nativeFindingLine(f)}${unsureNote}`);
-  }
+  const lines = [`${o.title ?? "KiCad DRC of the candidate"}: ${completeNativeReport(after)?head(a):"evidence incomplete"}${b ? `; before the edit: ${head(b)}` : ""}`];
+  const comparison=compareMeasurement(before??{violations:[],unconnected_items:[],schematic_parity:[]},after);
+  const groups=Object.values(comparison);
+  for(const c of groups) for(const f of [...c.added,...c.uncertain]) lines.push(`${nativeFindingLine(f)} (${c.uncertain.includes(f)?"identity uncertain":f.severity==="warning"?"new warning":"new"})`);
+  const gone=groups.flatMap(c=>c.gone),present=groups.flatMap(c=>c.present);
+  if(gone.length)lines.push(`gone: ${byRule(gone)}`);
+  if(present.length)lines.push(`present before: ${byRule(present)}`);
+  if(!completeNativeReport(after))lines.push("KiCad evidence incomplete; unavailable categories are not measured-empty.");
   return lines;
 }
 

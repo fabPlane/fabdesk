@@ -105,19 +105,19 @@ describe("native measurement state",()=>{
  const error={type:"clearance",severity:"error",items:[{uuid:"old",pos:{x:1,y:2}}]};
  test("current counts, old errors, new identities, and stale design",async()=>{
   const dir=await project(BOARD);
-  await runMeasurement(dir,{drc:async()=>({violations:[error]})});
+  await runMeasurement(dir,{drc:async()=>({unconnected_items:[],schematic_parity:[],violations:[error]})});
   expect(await readAcceptanceState(dir)).toMatchObject({state:"current",pass:false,kicad:{errors:1},newItems:{errors:0}});
   expect(acceptanceSatisfied(await readAcceptanceState(dir),"no-regression")).toBe(false);
-  await runMeasurement(dir,{drc:async()=>({violations:[error,{...error,items:[{uuid:"new",pos:{x:2,y:2}}]}]})});
+  await runMeasurement(dir,{drc:async()=>({unconnected_items:[],schematic_parity:[],violations:[error,{...error,items:[{uuid:"new",pos:{x:2,y:2}}]}]})});
   expect((await readAcceptanceState(dir)).newItems?.errors).toBe(1);
   await writeFile(join(dir,"board.kicad_sch"),"changed");
   expect((await readAcceptanceState(dir)).state).toBe("stale");
  });
  test("skipped parity cannot verify, requirement files do not change a native measurement",async()=>{
   const dir=await project(BOARD);
-  await runMeasurement(dir,{drc:async()=>({}),parity:false});
+  await runMeasurement(dir,{drc:async()=>({unconnected_items:[],schematic_parity:[],violations:[],unconnected_items:[],schematic_parity:[]}),parity:false});
   expect((await readAcceptanceState(dir)).pass).toBe(false);
-  await runMeasurement(dir,{drc:async()=>({})});
+  await runMeasurement(dir,{drc:async()=>({unconnected_items:[],schematic_parity:[],violations:[],unconnected_items:[],schematic_parity:[]})});
   await mkdir(join(dir,".fabdesk/board/requirements"),{recursive:true});
   await writeFile(join(dir,".fabdesk/board/requirements/acceptance.json"),"{}");
   expect((await readAcceptanceState(dir)).pass).toBe(true);

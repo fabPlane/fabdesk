@@ -47,6 +47,7 @@ test("history-point bytes provide before evidence without requirements", async (
     );
     const m = await runMeasurement(dir, {
       drc: async ({ board }) => ({
+        unconnected_items:[],schematic_parity:[],
         violations: (await readFile(board, "utf8")).includes("current") ? [item("new")] : [],
       }),
     });
