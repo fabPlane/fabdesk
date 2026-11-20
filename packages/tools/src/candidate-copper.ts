@@ -28,8 +28,10 @@ export const Draw = z.object({
       }),
     )
     .default([]),
-  clear_nets: z.array(z.string().min(1)).default([]).describe("Remove every segment, arc and via of these nets on this candidate; frozen nets require also_change first."),
+  clear_nets: z.array(z.string().min(1)).default([]).describe("Remove every segment, arc and via of these nets on this candidate."),
   deleteIds: z.array(z.string().min(1)).default([]),
+  restore_nets: z.array(z.string().min(1)).default([]).describe("Put these nets' copper back as it is on the board before the edit (first, before the other operations)."),
+  clean_dangling: z.array(z.string().min(1)).default([]).describe("Remove the copper KiCad reports dangling on these nets (last, after the other operations); an item whose removal would open a connection or add a KiCad error is kept. Every removed item is listed."),
 });
 export const Connect = z.object({
   net: z.string().min(1),
@@ -108,12 +110,29 @@ export function drawCopper(text: string, input: z.input<typeof Draw>) {
   }
   return {text:out.slice(0, out.lastIndexOf(")")) + "\n" + additions.join("\n") + "\n)\n", added};
 }
-/** Clear accounting is based on immutable copper, never on a newly routed width. */
-export async function drawCandidate(dir: string, pcb: string, input: z.input<typeof Draw>) {
-  const beforeDraw = await readFile(pcb,"utf8");
+/**
+ * Exact copper operations the agent asks for on its candidate, in order: restore nets from the board before the edit,
+ * clear nets, delete items, draw tracks and vias, clean KiCad-dangling copper of named nets. Clear accounting is based on
+ * immutable copper, never on a newly routed width. `drc` measures a board text with KiCad (needed for clean_dangling).
+ */
+export async function drawCandidate(dir: string, pcb: string, input: z.input<typeof Draw>, o: { drc?: (text: string) => Promise<edit.NativeDrc> } = {}) {
+  const original0 = await readFile(pcb,"utf8");
+  const restore = input.restore_nets ?? [];
+  const sourceText = restore.length || (input.clean_dangling ?? []).length ? await readFile(join(dir,"before",relative(dir,pcb)),"utf8") : "";
+  const beforeDraw = restore.length ? edit.revertNets(sourceText, original0, restore) : original0;
   const clear = input.clear_nets ?? [];
   const ledger = await edit.readEditLedger(dir);
-  const drawing = drawCopper(beforeDraw,input);
+  const drawing = drawCopper(beforeDraw,input) as ReturnType<typeof drawCopper> & { restored?: string[]; cleaned?: Array<{ uuid: string; net: string }> };
+  if (restore.length) drawing.restored = restore;
+  const clean = input.clean_dangling ?? [];
+  if (clean.length) {
+    if (!o.drc) throw new ToolError("clean_dangling needs KiCad to measure the candidate; it is unavailable here", "unavailable");
+    const empty: edit.NativeDrc = { violations: [], unconnected_items: [] };
+    const result = await edit.nativeCleanup(sourceText, drawing.text, new Set(clean), empty, o.drc).catch(async (e) => { await writeFile(pcb, original0); throw e; });
+    const kept = new Set(copperSpans(result.text).map((i) => i.uuid));
+    drawing.cleaned = copperSpans(drawing.text).filter((i) => clean.includes(i.net) && i.uuid && !kept.has(i.uuid)).map((i) => ({ uuid: i.uuid, net: i.net }));
+    drawing.text = result.text;
+  }
   if (clear.length && ledger?.scope) {
     const original = await readFile(join(dir,"before",relative(dir,pcb)),"utf8");
     const measured = edit.recordRepairWidths(original,drawing.text,clear,ledger.scope.neck_allowance_mm ?? 0,ledger);

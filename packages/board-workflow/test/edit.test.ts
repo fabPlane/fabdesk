@@ -170,29 +170,14 @@ describe("apply, proof and the candidate", () => {
     await writeFile(pcb, `${t.slice(0, end)}  ${seg(20.5, 10, 25, 10, "SIG2")}\n)\n`);
     return { note: "stray" };
   };
-  test("churn guard: a collateral net gets its source copper back when the board scores no worse", async () => {
+  test("a repair that changes another net leaves it as the router made it; nothing is copied or reverted automatically", async () => {
     const dir = await project();
     const r = await runEdit({ projectDir: dir, plan: { id: "mv", move: [{ ref: "C3", to: [50, 30, 90] }], displace: { radius: 3 } }, mode: "full", runners: runners({ repair: strayRepair() }) });
-    expect(r.guard).toMatchObject({ nets: ["SIG2"], kept: true });
-    expect(r.guard?.candidate).toBeDefined();
-    expect(await readFile(join(r.guard!.candidate!,"board.kicad_pcb"),"utf8")).not.toContain("(end 25 10)");
     expect(r.churn?.collateral_nets).toBe(1);
+    expect(r.diff?.copper_changed_nets["SIG2"]).toBeDefined();
     expect(await readFile(r.candidate!.pcb, "utf8")).toContain("(end 25 10)");
-    const index = JSON.parse(await readFile(join(r.candidate!.dir, ".fabdesk/board/accept/index.json"), "utf8")) as Array<{ file: string; sha256: string }>;
-    expect(await readFile(join(r.candidate!.dir, index.at(-1)!.file), "utf8")).toContain('"summary"'); // the guard's record moved in
-    expect(existsSync(join(dir, ".fabdesk/board/edits", `.${r.candidate!.dir.split("/").pop()}.guard`))).toBe(false);
-  });
-  test("churn guard: failed restoration keeps the candidate for inspection but fails the proof", async () => {
-    const dir = await project();
-    const err = { violations: [{ rule: "clearance", severity: "error", description: "x" }], unconnected: 0, parity: 0 };
-    const accept: EditRunners["accept"] = (d, pcb) => runAcceptance(d, { pcb, drc: async () => (d.includes("-churn-") ? err : clean) });
-    const r = await runEdit({ projectDir: dir, plan: { id: "mv", move: [{ ref: "C3", to: [50, 30, 90] }], displace: { radius: 3 } }, mode: "full", runners: runners({ accept, repair: strayRepair() }) });
-    expect(r.guard).toMatchObject({ nets: ["SIG2"], kept: false, why: "worse on A2" });
-    expect(r.churn?.collateral_nets).toBe(1);
-    expect(r.proof?.pass).toBe(true);
-    expect(r.proof?.contract.advice?.some(v=>v.subject==="SIG2")).toBe(true);
-    expect(r.guard?.why).toContain("worse on A2");
-    expect(await readFile(r.candidate!.pcb, "utf8")).toContain("(end 25 10)");
+    const { readdir } = await import("node:fs/promises");
+    expect((await readdir(join(dir, ".fabdesk/board/edits"))).some((n) => /churn|cleanup/.test(n))).toBe(false);
   });
 
   test("a mask-only library swap preserves every track/via and skips routing", async () => {
@@ -591,7 +576,7 @@ describe("editbench run (bench.ts edit-run)", () => {
       now: () => new Date(2026, 10, 13, 9, 5, 7),
     });
     expect(Object.keys(res)).toEqual(["plan", "id", "tool_version", "phases", "started", "agent_coordinates", "interventions", "impact_verdict", "after_edit", "repair_steps", "final", "final_detail", "verdict", "churn", "candidate", "total_s"]);
-    expect(Object.keys(res["phases"] as object)).toEqual(["impact", "apply", "bench_new", "repair", "proof", "guard", "diff"]);
+    expect(Object.keys(res["phases"] as object)).toEqual(["impact", "apply", "bench_new", "repair", "proof", "diff"]);
     expect(res["started"]).toBe("2026-11-13T09:05:07");
     expect(res["after_edit"]).toBe("ws: open 1  drc 0  a7 0  a8 0  pairs-todo 0");
     expect(res["repair_steps"]).toEqual([{ try: ["finish"], wall_s: 1.25, out: ["now   step 1: open 0"] }]);
@@ -625,7 +610,7 @@ test('a named copper source survives the churn guard on a connected net',async()
  await writeFile(join(dir,'board.kicad_pcb'),before);
  await writeFile(join(dir,'alternate.kicad_pcb'),before.replace(live,next));
  const r=await runEdit({projectDir:dir,plan:{id:'named-source',stack:{copper_source:'alternate.kicad_pcb',remove_vias:[{uuid:'via1',net:'GND',reason:'remove the unused stub'}]},also_change:{nets:['SIG'],reason:'retain bench result'}},mode:'full',runners:runners()});
- expect(r.proof?.pass).toBe(true);expect(r.guard?.nets ?? []).not.toContain('SIG');
+ expect(r.proof?.pass).toBe(true);
  expect(await readFile(r.candidate!.pcb,'utf8')).toContain(next);
 });
 test('ambiguous duplicate references stop apply before repair',async()=>{

@@ -132,8 +132,6 @@ export async function runEditBench(o: EditRunBenchOptions): Promise<Record<strin
   phases["repair"] = Math.round(steps.reduce((t, s) => t + s.wall_s, 0) * 10) / 10;
   res["repair_steps"] = steps;
   phases["proof"] = r.phases["proof"] ?? 0;
-  if (r.guard) res["churn_guard"] = { nets: r.guard.nets, kept: r.guard.kept };
-  phases["guard"] = r.phases["guard"] ?? 0;
   const proof = r.proof!;
   res["final"] = proof.after;
   res["final_detail"] = { open: proof.figures.open, drc: proof.figures.drc, a7: proof.figures.a7, a8: proof.figures.a8 };

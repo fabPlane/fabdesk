@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { onboard, runAcceptance, drcInputFromRaw } from "../src/index";
 import { runEdit } from "../src/edit/pipeline";
 import { BOARD, PRO, SHEET } from "./edit-fixture";
-test("pipeline cleans native leftovers after apply; after repair the selected candidate is kept and a measured cleanup copy is offered", async () => {
+test("the pipeline cleans nothing and copies nothing by itself: KiCad-dangling copper stays in the candidate until the agent asks", async () => {
   const dir = await mkdtemp(join(tmpdir(), "native-pipeline-"));
   const fresh =
     '(segment (start 80 80) (end 180 80) (width .8) (layer "F.Cu") (net "VIN") (uuid "native-new"))';
@@ -43,17 +43,10 @@ test("pipeline cleans native leftovers after apply; after repair the selected ca
     expect(result.stage).toBe("proof");
     expect(result.proof?.pass).toBe(true);
     expect(await readFile(result.candidate!.pcb, "utf8")).toContain("native-new");
-    expect(result.cleanupCandidate).toBeDefined();
-    expect(await readFile(join(result.cleanupCandidate!,"board.kicad_pcb"),"utf8")).not.toContain("native-new");
-    expect(result.proof?.contract.violations.filter(v=>v.kind==="leftover")).toEqual([]);
-    expect(result.proof?.contract.advice?.some(v=>v.kind==="leftover")).toBe(true);
-    expect(result.proof?.contract.cleanup).toMatchObject({opens_before:0,opens_after:0,route_ends_removed:0});
-    expect(result.cleanupCandidate!.split("/").at(-1)!.match(/-cleanup-/g)).toHaveLength(1);
-    const repeated=await runEdit({projectDir:dir,mode:"proof",candidate:result.cleanupCandidate!,plan:{id:"clean-cleanup-old-cleanup-older"},runners:{accept}});
-    expect(repeated.proof?.pass).toBe(true);
-    expect(repeated.cleanupCandidate).toBeUndefined();
-    expect(repeated.candidate!.dir).toBe(result.cleanupCandidate!);
-    // Apply-only also runs native cleanup. Re-netting changes scope; use a scorer that reports an existing scoped item dangling only after the move.
+    expect((result as any).cleanupCandidate).toBeUndefined();
+    const { readdir } = await import("node:fs/promises");
+    expect((await readdir(join(dir, ".fabdesk/board/edits"))).filter((n) => !n.startsWith("."))).toEqual([result.candidate!.dir.split("/").at(-1)!]);
+    // Apply alone does not clean either.
     const original = await readFile(join(dir, "board.kicad_pcb"), "utf8");
     const tagged = original.replace(/\)\s*$/, fresh + ")");
     await writeFile(join(dir, "board.kicad_pcb"), tagged);
@@ -80,9 +73,7 @@ test("pipeline cleans native leftovers after apply; after repair the selected ca
       plan: { id: "clean-apply", move: [{ ref: "C3", to: [50, 30, 90] }] },
       runners: { accept: afterApply },
     });
-    expect(await readFile(applied.candidate!.pcb, "utf8")).not.toContain("native-new");
-    const finalLedger = JSON.parse(await readFile(join(applied.candidate!.dir, "edit.json"), "utf8"));
-    expect(finalLedger.scope.repair_widths.VIN.width).toBe(.8);
+    expect(await readFile(applied.candidate!.pcb, "utf8")).toContain("native-new");
   } finally {
     await rm(dir, { recursive: true, force: true });
   }

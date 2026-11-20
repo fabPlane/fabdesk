@@ -2,7 +2,7 @@ import { describe, expect, test, beforeEach, afterEach } from "bun:test";
 import { copyFile, mkdir, readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { z } from "zod/v4";
-import { onboard, runAcceptance } from "@fabdesk/board-workflow";
+import { edit, onboard, runAcceptance } from "@fabdesk/board-workflow";
 import { createRegistry, type BoardAdoptResult, type CoreServices } from "../src";
 import { BOARD, PRO, SHEET } from "../../board-workflow/test/edit-fixture";
 import { ResourceGovernor, setGovernor } from "../src/resources";
@@ -114,7 +114,7 @@ describe("board_edit", () => {
     expect(r.text).toContain("Saved board.kicad_pcb");
     expect(r.text).not.toMatch(/Proof \(|FAIL|Next steps/);
     expect(((await fullResult(r,project)).diff as { removed: string[] }).removed).toEqual(["C3"]);
-    expect(drcRuns).toHaveLength(8); // proof uses all severities; the save runs one KiCad DRC of the saved board
+    expect(drcRuns).toHaveLength(6); // no automatic cleanup passes; the save runs one KiCad DRC of the saved board
     expect(drcRuns.at(-1)).toBe(join(project.dir, "board.kicad_pcb"));
     expect(adopted).toHaveLength(1);
     expect(adopted[0]!.target).toBe(join(project.dir, "board.kicad_pcb"));
@@ -127,7 +127,7 @@ describe("board_edit", () => {
     await project2.run({ plan: { id: "one", remove: ["C3"] } });
     const n = project2.drcRuns.length;
     await project2.run({ plan: { id: "two", remove: ["C2"] } });
-    expect(project2.drcRuns.length - n).toBe(5); // the saved baseline stays cached
+    expect(project2.drcRuns.length - n).toBe(3); // the saved baseline stays cached; no automatic cleanup passes
   });
 
   test("adopted ECO passes A4/A5 against the live requirements", async () => {
@@ -366,7 +366,7 @@ test("a proof with an open connection offers the one save call; the save lists K
  expect(adopted).toHaveLength(1);
 });
 
-test("full adoption saves the selected router output, reports its dangling stub, and offers the measured cleanup copy",async()=>{
+test("full adoption saves the selected router output with its dangling stub; nothing is cleaned or copied automatically",async()=>{
  const stub='(segment (start 80 80) (end 90 80) (width .2) (layer "F.Cu") (net "VIN") (uuid "cleanup-stub"))';
  const {project,run,adopted,services}=await setup(async dir=>{
   const file=join(dir,"board.kicad_pcb");
@@ -388,7 +388,7 @@ test("full adoption saves the selected router output, reports its dangling stub,
  expect((full.proof as any).pass).toBe(true);
  expect(JSON.stringify((full.proof as any).contract.advice)).toContain("VIN");
  expect(result.text).not.toContain("cannot be kept");
- expect((full.proof as any).contract.cleanup?.candidate).toBeDefined();
+ expect((full.proof as any).contract.cleanup).toBeUndefined();
 });
 
 test("a proof reply offers the save call once",async()=>{
@@ -442,4 +442,38 @@ test("draw and connect still require proof and an explicit candidate", async () 
     await expect(run({ plan, mode: "proof", ...operation })).rejects.toThrow("draw/connect requires mode proof and an explicit edit candidate folder");
     await expect(run({ plan, mode: "apply", candidate: "candidate", ...operation })).rejects.toThrow("draw/connect requires mode proof and an explicit edit candidate folder");
   }
+});
+
+test("draw clean_dangling removes the copper KiCad reports dangling on the named net and lists each item",async()=>{
+ const {project,run,services}=await setup();
+ const applied=await run({plan:{id:"clean-op",remove:["C3"]},mode:"apply"});
+ const candidate=join(project.dir,(applied.json.candidate as {dir:string}).dir);
+ const stub='(segment (start 80 80) (end 90 80) (width 0.2) (layer "F.Cu") (net "VIN") (uuid "stub-1"))';
+ const pcb=join(candidate,"board.kicad_pcb");
+ await writeFile(pcb,(await readFile(pcb,"utf8")).replace(/\)\s*$/,stub+"\n)"));
+ const native=services.kicad.runDrc;
+ services.kicad.runDrc=async(cli,o)=>{
+  const report=await native(cli,o);const text=await readFile(o.board,"utf8");
+  const raw=JSON.parse(await readFile(o.outFile,"utf8"));
+  if(text.includes('"stub-1"')) raw.violations=[{type:"track_dangling",severity:"warning",items:[{uuid:"stub-1",description:"Track [VIN] on F.Cu"}]}];
+  await writeFile(o.outFile,JSON.stringify(raw));
+  return report;
+ };
+ const r=await run({plan:{id:"clean-op"},mode:"proof",candidate,draw:{clean_dangling:["VIN"]}});
+ expect(await readFile(pcb,"utf8")).not.toContain('"stub-1"');
+ expect(r.text).toContain("Removed 1 item(s) KiCad reported dangling: VIN stub-1.");
+});
+
+test("draw restore_nets puts a net's copper back as on the board before the edit",async()=>{
+ const {project,run}=await setup();
+ const applied=await run({plan:{id:"restore-op",remove:["C3"]},mode:"apply"});
+ const candidate=join(project.dir,(applied.json.candidate as {dir:string}).dir);
+ const pcb=join(candidate,"board.kicad_pcb");
+ const before=await readFile(join(candidate,"before","board.kicad_pcb"),"utf8");
+ const sig=(t:string)=>edit.copperItems(t).get("SIG");
+ await run({plan:{id:"restore-op"},mode:"proof",candidate,draw:{clear_nets:["SIG"]}});
+ expect(sig(await readFile(pcb,"utf8"))??[]).toHaveLength(0);
+ const r=await run({plan:{id:"restore-op"},mode:"proof",candidate,draw:{restore_nets:["SIG"]}});
+ expect(sig(await readFile(pcb,"utf8"))).toEqual(sig(before));
+ expect(r.text).toContain("Restored the copper of SIG as it is on the board before the edit.");
 });

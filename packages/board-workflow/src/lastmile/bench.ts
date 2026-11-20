@@ -20,8 +20,6 @@ import { findEditContext } from "../edit/context";
 import { revertNets } from "../edit/diff";
 
 export interface Scored {
-  cleanupCandidate?: string;
-  cleanupScore?: Scored;
   figures: Figures;
   opens: OpenItem[];
   /** The checks' verdicts (A1_connectivity ... A9_heights) and the A8 pair counts, for validate. */
@@ -372,7 +370,7 @@ export class Bench {
     if (measured) {
       rec.dir = measured;
       if (!this.deps.signal?.aborted) {
-        try { const score=await this.scoreDir(measured); rec.figures=score.figures; if(score.cleanupCandidate) rec.steps.push({cleanupCandidate:score.cleanupCandidate}); }
+        try { const score=await this.scoreDir(measured); rec.figures=score.figures; }
         catch (e) { rec.error ??= e instanceof Error ? e.message : String(e); }
       }
     }
@@ -489,13 +487,6 @@ export class Bench {
       }
       recs.push(r);
     }
-    for (const r of [...recs]) if (r.dir && r.figures) {
-      const score = await this.scoreDir(r.dir);
-      if (score.cleanupCandidate && score.cleanupScore) recs.push({
-        name:r.name+"~cleanup",dir:score.cleanupCandidate,figures:score.cleanupScore.figures,
-        wall_s:r.wall_s,rejected:[],steps:[],...(r.error ? {error:r.error} : {}),
-      });
-    }
     this.say(`from  ${figureLine(f0)}`, lines);
     for (const r of recs) r.rejected = [...(r.error ? [r.error.slice(-160).replaceAll("\n", " ")] : []), ...(r.figures ? gate(r.figures, f0, slack) : [])];
     // Pour splits and regression labels affect rank only; every scored result remains selectable.
@@ -504,7 +495,6 @@ export class Bench {
     const cost = (r:CandidateRecord) => r.rejected.filter(label=>/^(A7 worse|A8 worse|pair worse)/.test(label)).length;
     const ok = recs.filter((r) => r.figures).sort((a, b) => Number(nativeLabel(a))-Number(nativeLabel(b)) || splitRank(a) - splitRank(b) || compareKeys(keyOf(a.figures!), keyOf(b.figures!)) || cost(a)-cost(b));
     for (const r of recs) {
-      for(const step of r.steps) if(step["cleanupCandidate"]) this.say(`Cleanup sibling: ${step["cleanupCandidate"]}; board_route ${JSON.stringify({action:"accept",workspace:this.ws,candidate:step["cleanupCandidate"]})}`,lines);
       if (!r.figures) {
         this.say(`  ${r.name.padEnd(28)} ${r.wall_s.toFixed(0).padStart(5)}s  FAILED: ${r.rejected[0]}`, lines);
         continue;

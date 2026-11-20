@@ -1,4 +1,3 @@
-import {isCleanupSibling,siblingPrefix} from "../edit/siblings";
 /**
  * The bench's scorer: the acceptance rules applied to the folder's project file, then A1-A9 on a native DRC (refilled
  * zones) for one board folder, plus the open connections.
@@ -61,7 +60,7 @@ export function opensOf(unconnected: DrcRun["unconnected"]): OpenItem[] {
 export function createScorer(req: Requirements, drc: DrcFn): Scorer {
   const nets = boardNets(req);
   // Refresh saved scores once so existing edit workspaces gain compact-reply metadata.
-  const model = JSON.stringify(["keep-v8-dangling-evidence", req]);
+  const model = JSON.stringify(["keep-v9-no-cleanup-siblings", req]);
   return {
     cacheKey: createHash("sha256").update(model).digest("hex"),
     async score(dir, pcb, o) {
@@ -86,37 +85,6 @@ export function createScorer(req: Requirements, drc: DrcFn): Scorer {
               () => null,
             )
           : null;
-        let cleanupCandidate:string|undefined;
-        if (context && baseline && !await isCleanupSibling(dir)) {
-          const native=(r:DrcRun):NativeDrc=>r.nativeEvidence ?? {violations:r.violations.map(v=>({...v,type:v.rule})),unconnected_items:r.unconnected};
-          let measured=run;
-          const cleaned=await nativeCleanup(context.before,text,new Set(context.ledger.scope?.nets ?? []),baseline,async candidate=>{
-            if(candidate===text && !cleanupCandidate) return native(run);
-            if(!cleanupCandidate) {
-              cleanupCandidate=await mkdtemp(join(tmpdir(),"cleanup-measure-"));
-              await cp(dir,cleanupCandidate,{recursive:true,filter:src=>basename(src)!==".lastmile"});
-            }
-            const target=join(cleanupCandidate,pcb);
-            await writeFile(target,candidate);
-            measured=await drc({board:target,parity:o.parity,outFile:join(cleanupCandidate,"cleanup.drc.json"),...(o.signal ? {signal:o.signal} : {})});
-            return native(measured);
-          });
-          if(cleanupCandidate) {
-            const measuredDir=cleanupCandidate;
-            cleanupCandidate=undefined;
-            try {
-              if(cleaned.text !== text) {
-                cleanupCandidate=await mkdtemp(siblingPrefix(dir,"cleanup"));
-                await cp(measuredDir,cleanupCandidate,{recursive:true});
-              }
-            } finally {await rm(measuredDir,{recursive:true,force:true});}
-          }
-          if(cleanupCandidate) {
-            await writeFile(join(cleanupCandidate,pcb),cleaned.text);
-            await writeFile(join(cleanupCandidate,"cleanup.json"),JSON.stringify({source:dir,removed:cleaned.removed,evidence:cleaned.evidence}));
-            await writeFile(join(cleanupCandidate,"acceptance.json"),JSON.stringify(checkAcceptance(parseBoard(cleaned.text),req,{violations:measured.violations,unconnected:measured.unconnected.length,parity:measured.parity})));
-          }
-        }
         const keep = await scoreKeep(dir, pcb, text, run, req);
         if (keep)
           await writeFile(
@@ -138,7 +106,6 @@ export function createScorer(req: Requirements, drc: DrcFn): Scorer {
         await writeFile(join(dir, ".lastmile", "drc-run.json"), JSON.stringify(run) + "\n");
         const a8 = acc.results.A8_pairs;
         const sc: Scored = {
-          ...(cleanupCandidate ? {cleanupCandidate, cleanupScore:await this.score(cleanupCandidate,pcb,o)} : {}),
           figures: {
             ...figuresOf(acc, opens, nets),
             ...(keep && context
