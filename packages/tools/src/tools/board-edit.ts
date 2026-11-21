@@ -390,7 +390,11 @@ export const board_edit = defineTool({
   handler: (input, ctx) =>
     runDurable(ctx, "board_edit", async (c) => {
       const project = c.requireProject();
+      // KRT is the connect default when router is omitted (candidate-copper).
+      void c.services.routers?.startBackground?.("krt");
       const mode = input.mode as EditMode;
+      if ((mode === "full" || (input.connect && (input.connect.router ?? "krt") === "krt")) && c.services.routers?.get("krt").state === "installing")
+        c.progress(0, `${c.services.routers.readinessLine?.() ?? "KRT installing"}; this edit will wait at routing if the install is still running.`);
       const plan = await readPlan(c, input.plan);
       const candidate = input.candidate ? await jailPath(project.dir, input.candidate) : undefined;
       if ((input.draw || input.connect) && (mode !== "proof" || !candidate)) throw new ToolError("draw/connect requires mode proof and an explicit edit candidate folder", "invalid_args");
@@ -406,7 +410,7 @@ export const board_edit = defineTool({
         });
       const projectFacts = mode === "impact" || needsSetup || priorEdits?.length === 0
         ? await edit.readEditProjectFacts(project.dir, input.pcb) : null;
-      const setupLines = [...(projectFacts ? edit.projectFactsLines(projectFacts) : []), ...(setup ? describeEditSetup(setup) : [])];
+      const setupLines = [...(projectFacts ? edit.projectFactsLines(projectFacts) : []), ...(c.services.routers?.readinessLine ? [c.services.routers.readinessLine()] : []), ...(setup ? describeEditSetup(setup) : [])];
       let result: EditRunResult;
       let adopted: string | null = null;
       let adoptData: unknown = null;

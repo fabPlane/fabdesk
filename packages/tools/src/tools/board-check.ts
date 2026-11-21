@@ -173,8 +173,10 @@ export const board_check = defineTool({
   longRunning: true,
   // native measurement with DRC with refilled zones and parity can outlast a client's tool timeout: a board job past the wait
   handler: durable("board_check", async ({ pcb, candidate, parity, upgrade }, ctx) => {
-    const project = ctx.requireProject(),
-      cli = await requireKicad(ctx);
+    const project = ctx.requireProject();
+    // KRT is board_edit connect's default (not a configurable default).
+    void ctx.services.routers?.startBackground?.("krt");
+    const cli = await requireKicad(ctx);
     try {
       const upgraded =
         upgrade && !candidate ? await upgradeBoard(ctx, cli, project.dir, pcb) : null;
@@ -197,6 +199,7 @@ export const board_check = defineTool({
         text: [
           ...(upgraded ?? []),
           ...edit.projectFactsLines(facts),
+          ...(ctx.services.routers?.readinessLine ? [ctx.services.routers.readinessLine()] : []),
           ...measurementLines(run),
         ].join("\n"),
         json: run,

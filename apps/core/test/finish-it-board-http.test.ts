@@ -7,7 +7,7 @@ import type { AgentEvent, AgentRun, AgentSession } from "@fabdesk/agents";
 import { designHash } from "@fabdesk/board-workflow";
 import type { FinishItSession } from "@fabdesk/protocol";
 import { recordReviewGate, writeDoneMode, type CoreServices } from "@fabdesk/tools";
-import { serve, type Daemon } from "../src/serve";
+import { serve, type Daemon } from "./serve-fixture";
 import { mockServices } from "../../../packages/tools/test/mock-services";
 
 const NETLIST = {

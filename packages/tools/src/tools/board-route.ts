@@ -144,6 +144,8 @@ export const board_route = defineTool({
 
 const routeHandler = durable("board_route", async (args: RouteArgs, ctx: ToolContext) => {
   const project = ctx.requireProject();
+  // Prepare board_edit connect's default while board-route work starts.
+  void ctx.services.routers?.startBackground?.("krt");
   const inputOverrides = {...(args.layers !== undefined ? {layers:args.layers} : {}),...(args.pair_specs !== undefined ? {pairs:args.pair_specs} : {}),...(args.fixed_refs !== undefined ? {fixed:args.fixed_refs} : {}),...(args.nets !== undefined ? {nets:args.nets} : {}),...(args.width !== undefined ? {width:args.width} : {}),...(args.target_mm !== undefined ? {target_mm:args.target_mm} : {})};
   const isLastmile = LASTMILE.has(args.action);
   const inProject = (rel: string) => boardWorkspace(project.dir, rel);
