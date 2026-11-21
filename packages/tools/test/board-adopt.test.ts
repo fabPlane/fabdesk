@@ -136,7 +136,7 @@ describe("adoptCandidate", () => {
     const candidate = join(dir, "c.kicad_pcb");
     await writeFile(candidate, "(kicad_pcb edited)");
     await writeFile(join(dir, "panel.kicad_sch"), "edited sheet");
-    await writeFile(join(dir, "origin.json"), JSON.stringify({ project: project.dir, files: await designFileHashes(project.dir) }));
+    await writeFile(join(dir, "origin.json"), JSON.stringify({ project: project.dir, files: await designFileHashes(project.dir, { pcb: "hw/panel.kicad_pcb" }) }));
     const r = await adoptCandidate(await ctx(), { candidate, board: "hw/panel.kicad_pcb", reason: "edit" });
     expect(r.data.designFiles).toEqual([join("hw", "panel.kicad_sch")]);
     expect(await readFile(join(project.dir, "hw", "panel.kicad_sch"), "utf8")).toBe("edited sheet");
@@ -505,7 +505,7 @@ test("a mirrored candidate advances the origin at its root after each save", asy
     const candidate = join(root, board);
     await writeFile(candidate, "(kicad_pcb edited)");
     await writeFile(join(root, "hw/a/panel.kicad_sch"), "sheet edited");
-    await writeFile(join(root, "origin.json"), JSON.stringify({project:project.dir, files:await designFileHashes(project.dir), marker:1}));
+    await writeFile(join(root, "origin.json"), JSON.stringify({project:project.dir, files:await designFileHashes(project.dir, { pcb: board }), marker:1}));
     await adoptCandidate(await ctx(), {candidate, board, reason:"first"});
     const base = JSON.parse(await readFile(join(root, "origin.json"), "utf8"));
     expect(base.files[board]).toBe(await sha(await readFile(join(project.dir, board), "utf8")));
