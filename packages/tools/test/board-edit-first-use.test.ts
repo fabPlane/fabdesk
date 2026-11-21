@@ -84,7 +84,8 @@ describe("board_edit on a board that has not been onboarded", () => {
     const { run } = await setup();
     await run({ mode: "apply", plan: { id: "rm", remove: ["C3"] } });
     const first = await run({ mode: "apply", plan: { id: "rm", remove: ["C3"] } });
-    expect(first.text).toContain("\nImpact\n");
+    expect(first.text).toContain(": Impact\n");
+    expect(first.text).not.toContain("PASS");
   });
 
   test("full with adopt keeps the board as it was before the edit as the baseline", async () => {
