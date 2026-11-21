@@ -9,7 +9,7 @@
  */
 import { copyFile, mkdir, mkdtemp, readFile, rm, stat } from "node:fs/promises";
 import { createHash } from "node:crypto";
-import { basename, dirname, join, relative, resolve } from "node:path";
+import { basename, dirname, join, relative, resolve, sep } from "node:path";
 import { jailPath, writeAtomic, writeJson } from "./fs";
 import { tmpdir } from "node:os";
 import { runLiveDrc } from "./tools/common";
@@ -35,18 +35,24 @@ export const designFileHashes = edit.designFileHashes;
  * Where a stage recorded the project's design files when it computed the candidate: `origin.json`
  * (`{ project, files: {name: sha256} }`) beside or one folder above the candidate board. Absent = PCB only.
  */
-export async function candidateOrigin(candidatePcb: string): Promise<{
+type CandidateOrigin = {
   project: string;
   files: Record<string, string>;
   extra?: Record<string, string | null>;
   /** The project's DRC exclusions when the candidate was computed (`file` project-relative, sha256 of `edit.exclusionsText`). */
   exclusions?: { file: string; sha256: string };
-} | null> {
+};
+
+async function candidateOriginRecord(candidatePcb: string): Promise<{ path: string; origin: CandidateOrigin } | null> {
   for (const dir of [dirname(candidatePcb), dirname(dirname(candidatePcb))]) {
     const o = JSON.parse((await readFile(join(dir, "origin.json"), "utf8").catch(() => "")) || "null");
-    if (o?.files) return o;
+    if (o?.files) return { path: join(dir, "origin.json"), origin: o };
   }
   return null;
+}
+
+export async function candidateOrigin(candidatePcb: string): Promise<CandidateOrigin | null> {
+  return (await candidateOriginRecord(candidatePcb))?.origin ?? null;
 }
 
 /** Locate optional edit metadata (the candidate folder, the declared board setup). */
@@ -244,13 +250,25 @@ export async function adoptCandidate(ctx: ToolContext, input: AdoptInput): Promi
   const cli = await ctx.services.kicad.resolveCli();
   if (!cli) throw new ToolError("No kicad-cli found. Configure a compatible kicad-cli in Settings → KiCad CLI, then retry saving", "unavailable");
   const editContext = await candidateEdit(candidate, project.dir);
-  const candidateRoot = editContext?.dir ?? dirname(candidate);
+  const pcbRel = relative(project.dir, target);
+  const boardDirRel = dirname(pcbRel);
+  const candAbs = resolve(candidate);
+  const mirrored = boardDirRel !== "." && candAbs.endsWith(`${sep}${pcbRel}`);
+  const candidateRoot = mirrored ? candAbs.slice(0, -(pcbRel.length + 1)) : editContext?.dir ?? dirname(candidate);
+  const candPath = (rel: string) => mirrored || boardDirRel === "."
+    ? join(candidateRoot, rel) : join(candidateRoot, relative(boardDirRel, rel));
+  const candidateHashes = async (): Promise<Record<string, string>> => {
+    const hashes = await designFileHashes(candidateRoot);
+    // This implementation already walks nested native files, including the board's folder.
+    return mirrored || boardDirRel === "." ? hashes
+      : Object.fromEntries(Object.entries(hashes).map(([k, v]) => [join(boardDirRel, k), v]));
+  };
   const candidateSha = await sha256File(candidate);
   const route = ctx.services.routeRuns.latest(project.id);
   if (route && ["queued", "running", "cancel_requested", "cancelling"].includes(route.state))
     throw new ToolError("save waits: routing is active on this project; wait for it to finish, then save again", "precondition");
-  const origin = await candidateOrigin(join(candidateRoot, basename(candidate)));
-  const pcbRel = relative(project.dir, target);
+  const originRecord = (await candidateOriginRecord(candidate)) ?? (await candidateOriginRecord(join(candidateRoot, basename(candidate))));
+  const origin = originRecord?.origin;
   // What the candidate was made from; a candidate without that record is held to the project as it was when this save started.
   const recorded = origin && resolve(origin.project) === resolve(project.dir) ? origin : null;
   const madeFrom = recorded?.files ?? { [relative(project.dir, target)]: (await sha256File(target))! };
@@ -273,7 +291,7 @@ export async function adoptCandidate(ctx: ToolContext, input: AdoptInput): Promi
     if (!madeFrom[pcbRel] || targetSha !== madeFrom[pcbRel]) newer.push(pcbRel);
     const now = await designFileHashes(project.dir);
     // Only a candidate that records what it was made from carries design files (sheets, libraries) into the project.
-    const cand = recorded ? await designFileHashes(candidateRoot) : {};
+    const cand = recorded ? await candidateHashes() : {};
     const names = Object.keys(cand).filter((n) => !n.endsWith(".kicad_pcb") && !n.endsWith(".kicad_pro"));
     // A candidate without that record carries no design files; its board (and the project file KiCad may re-save beside
     // it, always copied aside first) is what the save replaces.
@@ -290,7 +308,7 @@ export async function adoptCandidate(ctx: ToolContext, input: AdoptInput): Promi
         continue;
       }
       const p = await jailPath(project.dir, rel);
-      const candHash = await sha256File(join(candidateRoot, rel));
+      const candHash = await sha256File(candPath(rel));
       if ((await sha256File(p)) !== h && candHash !== (await sha256File(p))) newer.push(rel);
       if (candHash !== h && candHash !== null && !sheets.some((n) => join(n) === join(rel))) sheets.push(rel);
     }
@@ -311,7 +329,7 @@ export async function adoptCandidate(ctx: ToolContext, input: AdoptInput): Promi
   };
   // Everything the save writes from the candidate, by hash: frozen once, so a candidate file changed while the save waits
   // (lock, admission, saved-file recovery) stops the save instead of mixing two candidate versions.
-  const snapshot = async () => JSON.stringify([[candidate, await sha256File(candidate)], ...await Promise.all(sheets.map(async (n) => [n, await sha256File(join(candidateRoot, n))])),
+  const snapshot = async () => JSON.stringify([[candidate, await sha256File(candidate)], ...await Promise.all(sheets.map(async (n) => [n, await sha256File(candPath(n))])),
     ...(exclusionsSource ? [[exclusionsSource, await sha256File(exclusionsSource)]] : [])]);
   await survey();
   const frozenDir = await mkdtemp(join(tmpdir(), "fabplane-adopt-"));
@@ -320,7 +338,7 @@ export async function adoptCandidate(ctx: ToolContext, input: AdoptInput): Promi
   await copyFile(candidate, frozenBoard);
   for (const n of sheets) {
     await mkdir(dirname(join(frozenDir, n)), { recursive: true });
-    await copyFile(join(candidateRoot, n), join(frozenDir, n));
+    await copyFile(candPath(n), join(frozenDir, n));
   }
   const frozen = await snapshot();
   if ((await sha256File(frozenBoard)) !== candidateSha || JSON.parse(frozen)[0][1] !== candidateSha)
@@ -341,6 +359,7 @@ export async function adoptCandidate(ctx: ToolContext, input: AdoptInput): Promi
     const keep = join(project.dir, ".fabdesk", "board", "adopt", stamp(), "before");
     let stackupWritten = false;
     let fileWhy: string | null = null;
+    let savedOrigin: CandidateOrigin | null = null;
     // all or nothing: the board and every design file are copied aside first; any failure after the first write puts
     // them back, so the project never keeps new sheets beside the old board (or the reverse)
     const apply = async () => {
@@ -402,6 +421,25 @@ export async function adoptCandidate(ctx: ToolContext, input: AdoptInput): Promi
         // after the commit and save: KiCad's save may write the project file too (KiCad 10.99 re-stores every exclusion in
         // its v3 form), so the edit's change is applied to the file as it is now, in the form it now uses
         if (exclusions) await writeAtomic(exclusions.path, edit.withExclusionChanges(await readFile(exclusions.path, "utf8"), exclusions.from, exclusions.entries));
+        // Advance only this candidate's base, using the files as KiCad actually saved them. Keep bases for
+        // files this save did not write, so unrelated project changes still trigger the newer-work guard.
+        if (recorded) {
+          const files = { ...recorded.files, [pcbRel]: (await sha256File(target))! };
+          const extra = { ...recorded.extra };
+          const written = new Set([...sheets, relative(project.dir, pro), ...(exclusions ? [exclusions.rel] : [])]);
+          for (const rel of written) {
+            const hash = await sha256File(await jailPath(project.dir, rel));
+            if (hash !== null) files[rel] = hash;
+            if (Object.hasOwn(extra, rel)) extra[rel] = hash;
+          }
+          const savedExclusions = recorded.exclusions && written.has(recorded.exclusions.file)
+            ? { ...recorded.exclusions, sha256: createHash("sha256").update(edit.exclusionsText(edit.readDrcExclusions(
+              await readFile(await jailPath(project.dir, recorded.exclusions.file), "utf8"),
+            ))).digest("hex") }
+            : recorded.exclusions;
+          savedOrigin = { ...recorded, files, ...(recorded.extra ? { extra } : {}),
+            ...(savedExclusions ? { exclusions: savedExclusions } : {}) };
+        }
         return res;
       } catch (e) {
         throw await rolledBack(e, boardStarted ? before : before.filter((b) => b.dst !== target), keep, project.dir);
@@ -423,6 +461,10 @@ export async function adoptCandidate(ctx: ToolContext, input: AdoptInput): Promi
       result = await run();
     }
     result.targetSha256After = (await sha256File(target))!;
+    // Recovery must also finish successfully before the candidate's receipt moves forward.
+    // The board is saved by now; a failed receipt write must not read as a failed save.
+    let receiptWhy: string | null = null;
+    if (savedOrigin && originRecord) await writeJson(originRecord.path, savedOrigin).catch((e) => { receiptWhy = e instanceof Error ? e.message : String(e); });
     const viaNote = [bridgeWhy, fileWhy].filter(Boolean).join("; ") || null;
     const clean = !Object.values(result.residual).some((m) => Object.keys(m).length);
     const canonicalDrc = await checkCanonicalAdoption(ctx, target, cli);
@@ -433,6 +475,7 @@ export async function adoptCandidate(ctx: ToolContext, input: AdoptInput): Promi
     const text = [
       `Saved ${pcbRel} from ${relative(project.dir, candidate)} (checkpoint ${checkpoint.id}${point ? `, history point ${point.ref.slice(0, 12)}` : ""}).`,
       ...(replaced.length ? [`Replaced newer work: ${replaced.join(", ")} (previous copies: ${relative(project.dir, keep)})`] : []),
+      ...(receiptWhy ? [`The candidate's record of what it was made from was not updated (${receiptWhy}); a later save from this candidate will report this save as newer work.`] : []),
       ...(canonicalDrc.report
         ? kicadReportLines("KiCad DRC of the saved board", canonicalDrc.report, canonicalDrc.file ? { file: canonicalDrc.file } : {})
         : [`KiCad DRC of the saved board did not run: ${canonicalDrc.reason}.`]),

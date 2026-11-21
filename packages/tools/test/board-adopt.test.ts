@@ -1,3 +1,4 @@
+import { existsSync } from "node:fs";
 import { describe, expect, test } from "bun:test";
 import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -124,6 +125,38 @@ describe("adoptCandidate", () => {
     // the project's library footprint moved on since the candidate: refused, nothing written
     await writeFile(join(project.dir, "Parts.pretty/FIT_P2.kicad_mod"), "someone else's hole");
     await expect(adoptCandidate(await ctx(), { candidate, board: "board.kicad_pcb", reason: "hole" })).rejects.toThrow(/Parts.pretty\/FIT_P2.kicad_mod changed in the project/);
+  });
+
+  test("a board in a subfolder: its edited sheet goes back beside it, not to the project root", async () => {
+    const { project, ctx } = await setup();
+    await mkdir(join(project.dir, "hw"), { recursive: true });
+    await writeFile(join(project.dir, "hw", "panel.kicad_pcb"), "(kicad_pcb)");
+    await writeFile(join(project.dir, "hw", "panel.kicad_sch"), "original sheet");
+    const dir = await mkdtemp(join(tmpdir(), "cand-"));
+    const candidate = join(dir, "c.kicad_pcb");
+    await writeFile(candidate, "(kicad_pcb edited)");
+    await writeFile(join(dir, "panel.kicad_sch"), "edited sheet");
+    await writeFile(join(dir, "origin.json"), JSON.stringify({ project: project.dir, files: await designFileHashes(project.dir) }));
+    const r = await adoptCandidate(await ctx(), { candidate, board: "hw/panel.kicad_pcb", reason: "edit" });
+    expect(r.data.designFiles).toEqual([join("hw", "panel.kicad_sch")]);
+    expect(await readFile(join(project.dir, "hw", "panel.kicad_sch"), "utf8")).toBe("edited sheet");
+    expect(existsSync(join(project.dir, "panel.kicad_sch"))).toBe(false);
+  });
+
+  test("a board two folders deep in a mirrored candidate: origin.json at its root still guards adoption", async () => {
+    const { project, ctx } = await setup();
+    await mkdir(join(project.dir, "hw", "a"), { recursive: true });
+    await writeFile(join(project.dir, "hw", "a", "panel.kicad_pcb"), "(kicad_pcb)");
+    await writeFile(join(project.dir, "hw", "a", "panel.kicad_sch"), "original sheet");
+    const root = await mkdtemp(join(tmpdir(), "cand-"));
+    await mkdir(join(root, "hw", "a"), { recursive: true });
+    const candidate = join(root, "hw", "a", "panel.kicad_pcb");
+    await writeFile(candidate, "(kicad_pcb edited)");
+    await writeFile(join(root, "hw", "a", "panel.kicad_sch"), "edited sheet");
+    await writeFile(join(root, "origin.json"), JSON.stringify({ project: project.dir, files: await designFileHashes(project.dir) }));
+    // the project's sheet moved on since the candidate was computed: refused
+    await writeFile(join(project.dir, "hw", "a", "panel.kicad_sch"), "someone else's sheet");
+    await expect(adoptCandidate(await ctx(), { candidate, board: "hw/a/panel.kicad_pcb", reason: "edit" })).rejects.toThrow(/changed in the project since/);
   });
 
   test("carries changed schematic sheets, keeps the previous copy, and refuses when the project moved on", async () => {
@@ -335,4 +368,153 @@ test('legacy receipt extras cannot save retired files; native extras still save'
  for(const file of retired){expect(await readFile(join(project.dir,file),'utf8')).toBe('{}');expect(saved.text).toContain(file);}
  expect(await readFile(join(project.dir,'Parts.pretty/item.kicad_mod'),'utf8')).toContain('legacy-candidate');
  }finally{await rm(cand,{recursive:true,force:true});}
+});
+
+// The base belongs to this candidate, and advances only after its own successful save.
+test("a candidate's own save rebases its board, sheets, KiCad project rewrite, extras and exclusions", async () => {
+  const { cleanPlan } = await import('@fabdesk/board-workflow');
+  let saves = 0;
+  const { project, ctx } = await setup(async ({ target, candidate }) => {
+    await writeFile(target, (await readFile(candidate, 'utf8')) + '\n; KiCad saved');
+    const pro = target.replace('.kicad_pcb', '.kicad_pro');
+    const json = JSON.parse(await readFile(pro, 'utf8'));
+    json.kicadSave = ++saves;
+    await writeFile(pro, JSON.stringify(json));
+    return result();
+  });
+  await writeFile(join(project.dir, 'board.kicad_pcb'), '(kicad_pcb original)');
+  await writeFile(join(project.dir, 'board.kicad_sch'), 'original sheet');
+  const pro = (key: string) => JSON.stringify({board:{design_settings:{drc_exclusions:[[key, 'intentional']]}}});
+  await writeFile(join(project.dir, 'board.kicad_pro'), pro('old'));
+  const base = { project: project.dir, files: await designFileHashes(project.dir), extra: {'metadata.json': null},
+    exclusions: { file: 'board.kicad_pro', sha256: await sha(edit.exclusionsText(edit.readDrcExclusions(pro('old')))) }, custom: {keep: true} };
+  const dirs = ['first', 'second'].map(n => join(project.dir, '.fabdesk/board/edits', n));
+  for (const dir of dirs) {
+    await mkdir(join(dir, 'before'), {recursive:true});
+    await writeFile(join(dir, 'before/board.kicad_pcb'), '(kicad_pcb original)');
+    await writeFile(join(dir, 'board.kicad_pcb'), '(kicad_pcb edited)');
+    await writeFile(join(dir, 'board.kicad_sch'), 'edited sheet');
+    await writeFile(join(dir, 'board.kicad_pro'), pro('new'));
+    await writeFile(join(dir, 'metadata.json'), 'edited extra');
+    await writeFile(join(dir, 'origin.json'), JSON.stringify(base));
+  }
+  const first = dirs[0]!, second = dirs[1]!;
+  const save = (dir: string) => adoptCandidate(awaitCtx, { candidate: join(dir, 'board.kicad_pcb'), board: 'board.kicad_pcb', reason: 'repeat save' });
+  const awaitCtx = await ctx();
+  await save(first);
+  const origin = JSON.parse(await readFile(join(first, 'origin.json'), 'utf8'));
+  expect(origin.files['board.kicad_pcb']).toBe(await sha(await readFile(join(project.dir, 'board.kicad_pcb'), 'utf8')));
+  expect(origin.files['board.kicad_pro']).toBe(await sha(await readFile(join(project.dir, 'board.kicad_pro'), 'utf8')));
+  expect(origin.files['board.kicad_sch']).toBe(await sha('edited sheet'));
+  expect(origin.extra['metadata.json']).toBe(await sha('edited extra'));
+  expect(origin.exclusions.sha256).toBe(await sha(edit.exclusionsText(edit.readDrcExclusions(await readFile(join(project.dir, 'board.kicad_pro'), 'utf8')))));
+  expect(origin.custom).toEqual(base.custom);
+  expect(origin.project).toBe(project.dir);
+  const plan = await cleanPlan(project.dir);
+  expect(plan.kept.some(i => i.path.endsWith('/first'))).toBe(true);
+  expect(plan.remove.some(i => i.path.endsWith('/second'))).toBe(true);
+  await expect(save(second)).rejects.toThrow('newer work');
+  expect(await readFile(join(second, 'origin.json'), 'utf8')).toBe(JSON.stringify(base));
+  await writeFile(join(first, 'board.kicad_pcb'), '(kicad_pcb edited again)');
+  await writeFile(join(first, 'board.kicad_sch'), 'sheet edited again');
+  await writeFile(join(first, 'metadata.json'), 'extra edited again');
+  await writeFile(join(first, 'board.kicad_pro'), pro('newer'));
+  const savedAgain = await save(first);
+  expect(savedAgain.data.replacedNewer).toEqual([]);
+  expect(savedAgain.text).not.toContain('newer work');
+  expect(saves).toBe(2);
+  expect(await readFile(join(project.dir, 'board.kicad_sch'), 'utf8')).toBe('sheet edited again');
+  expect(await readFile(join(project.dir, 'metadata.json'), 'utf8')).toBe('extra edited again');
+  await writeFile(join(project.dir, 'board.kicad_pcb'), '(kicad_pcb edited in KiCad)');
+  await expect(save(first)).rejects.toThrow('board.kicad_pcb changed in the project');
+});
+
+test("a receipt that cannot be rewritten after a successful save is reported, not thrown", async () => {
+  const { chmod } = await import("node:fs/promises");
+  let lock = "";
+  const { project, ctx } = await setup(async ({ target, candidate }) => {
+    await writeFile(target, await readFile(candidate, "utf8"));
+    await chmod(lock, 0o555);
+    return result();
+  });
+  await writeFile(join(project.dir, "board.kicad_pcb"), "(kicad_pcb original)");
+  lock = join(project.dir, ".fabdesk/board/edits", "ro");
+  await mkdir(join(lock, "before"), { recursive: true });
+  await writeFile(join(lock, "before/board.kicad_pcb"), "(kicad_pcb original)");
+  await writeFile(join(lock, "board.kicad_pcb"), "(kicad_pcb edited)");
+  const base = { project: project.dir, files: await designFileHashes(project.dir) };
+  await writeFile(join(lock, "origin.json"), JSON.stringify(base));
+  try {
+    const saved = await adoptCandidate(await ctx(), { candidate: join(lock, "board.kicad_pcb"), board: "board.kicad_pcb", reason: "receipt write fails" });
+    expect(await readFile(join(project.dir, "board.kicad_pcb"), "utf8")).toBe("(kicad_pcb edited)");
+    expect(saved.text).toContain("was not updated");
+    expect(await readFile(join(lock, "origin.json"), "utf8")).toBe(JSON.stringify(base));
+  } finally {
+    await chmod(lock, 0o755);
+  }
+});
+
+test('a failed save restores project files without moving the candidate base', async () => {
+  const { project, ctx } = await setup(async ({target}) => {
+    await writeFile(target, '(kicad_pcb partial)');
+    await writeFile(target.replace('.kicad_pcb', '.kicad_pro'), '{"partial":true}');
+    throw new Error('save interrupted');
+  });
+  await writeFile(join(project.dir, 'board.kicad_pcb'), '(kicad_pcb original)');
+  await writeFile(join(project.dir, 'board.kicad_pro'), '{}');
+  const dir = await mkdtemp(join(tmpdir(), 'failed-base-'));
+  try {
+    await writeFile(join(dir, 'board.kicad_pcb'), '(kicad_pcb edited)');
+    const origin = JSON.stringify({project:project.dir, files:await designFileHashes(project.dir), custom:'keep'});
+    await writeFile(join(dir, 'origin.json'), origin);
+    await expect(adoptCandidate(await ctx(), {candidate:join(dir, 'board.kicad_pcb'), board:'board.kicad_pcb', reason:'fail'})).rejects.toThrow('The project was restored');
+    expect(await readFile(join(dir, 'origin.json'), 'utf8')).toBe(origin);
+    expect(await readFile(join(project.dir, 'board.kicad_pcb'), 'utf8')).toBe('(kicad_pcb original)');
+    expect(await readFile(join(project.dir, 'board.kicad_pro'), 'utf8')).toBe('{}');
+  } finally { await rm(dir, {recursive:true, force:true}); }
+});
+
+for (const nested of [false, true]) test(`saves an edit candidate with its ledger one folder above${nested ? " in a subfolder" : ""}`, async () => {
+  const { project, ctx, seen } = await setup();
+  const dir = await mkdtemp(join(tmpdir(), "nested-adopt-"));
+  const candidate = join(dir, nested ? "hw/board.kicad_pcb" : "board.kicad_pcb");
+  await mkdir(join(dir, "before/hw"), { recursive: true });
+  if (nested) await mkdir(join(dir, "hw"));
+  await writeFile(join(project.dir, "board.kicad_pcb"), "(kicad_pcb)");
+  await writeFile(join(dir, "before", nested ? "hw/board.kicad_pcb" : "board.kicad_pcb"), "(kicad_pcb)");
+  await writeFile(candidate, "(kicad_pcb edited)");
+  await writeFile(join(dir, "edit.json"), JSON.stringify({ plan: { id: "test" }, impact: {}, applied: { swaps: [], adds: [], net_changes: [] }, scope: { version: 1, nets: [] } }));
+  const saved = await adoptCandidate(await ctx(), { candidate, board: "board.kicad_pcb", reason: "workspace result" });
+  expect(saved.text).toStartWith("Saved");
+  expect(seen).toHaveLength(1);
+});
+
+test("a mirrored candidate advances the origin at its root after each save", async () => {
+  const { project, ctx } = await setup(async ({target, candidate}) => {
+    await writeFile(target, (await readFile(candidate, "utf8")) + "\n; KiCad saved");
+    await writeFile(target.replace(".kicad_pcb", ".kicad_pro"), '{"kicadSaved":true}');
+    return result();
+  });
+  const board = "hw/a/panel.kicad_pcb";
+  await mkdir(join(project.dir, "hw/a"), {recursive:true});
+  await writeFile(join(project.dir, board), "(kicad_pcb original)");
+  await writeFile(join(project.dir, "hw/a/panel.kicad_sch"), "sheet original");
+  const root = await mkdtemp(join(tmpdir(), "mirrored-base-"));
+  try {
+    await mkdir(join(root, "hw/a"), {recursive:true});
+    const candidate = join(root, board);
+    await writeFile(candidate, "(kicad_pcb edited)");
+    await writeFile(join(root, "hw/a/panel.kicad_sch"), "sheet edited");
+    await writeFile(join(root, "origin.json"), JSON.stringify({project:project.dir, files:await designFileHashes(project.dir), marker:1}));
+    await adoptCandidate(await ctx(), {candidate, board, reason:"first"});
+    const base = JSON.parse(await readFile(join(root, "origin.json"), "utf8"));
+    expect(base.files[board]).toBe(await sha(await readFile(join(project.dir, board), "utf8")));
+    expect(base.files["hw/a/panel.kicad_sch"]).toBe(await sha("sheet edited"));
+    expect(base.files["hw/a/panel.kicad_pro"]).toBe(await sha('{"kicadSaved":true}'));
+    expect(base.marker).toBe(1);
+    await writeFile(candidate, "(kicad_pcb edited again)");
+    const saved = await adoptCandidate(await ctx(), {candidate, board, reason:"second"});
+    expect(saved.data.replacedNewer).toEqual([]);
+    expect(saved.text).not.toContain("newer work");
+  } finally { await rm(root, {recursive:true, force:true}); }
 });

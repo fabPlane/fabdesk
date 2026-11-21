@@ -137,7 +137,9 @@ export async function cleanPlan(projectDir: string, opts: { keep?: number } = {}
       const cur = await sha(join(projectDir, n));
       if (cur !== h && cur !== (await sha(join(dir, n)))) sheetMoved.push(n);
     }
-    if (was !== now) remove.push({ abs: dir, why: `edit candidate for an earlier ${pcbName} (the board changed since, by this adopt or another): it can no longer be adopted` });
+    // A saved candidate advances its origin base; before/ remains immutable edit evidence.
+    const base = origin?.files?.[pcbName] ?? was;
+    if (base !== now) remove.push({ abs: dir, why: `edit candidate for an earlier ${pcbName} (the board changed since, by this adopt or another): it can no longer be adopted` });
     else if (sheetMoved.length) remove.push({ abs: dir, why: `edit candidate computed before ${sheetMoved.join(", ")} changed: adopt refuses it` });
     else kept.push({ path: rel(dir), why: "edit candidate of the board as it is: can still be adopted" });
   }
