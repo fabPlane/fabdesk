@@ -3,6 +3,7 @@ import type { EditMeasurements } from "./measurements";
 
 export interface EditReplyContext {
   candidate?: string;
+  previousMeasurement?: import("./reply-delta").PreviousEditMeasurement;
   connectRuns?: Array<{ net: string; router: string }>;
   planId?: string;
   record?: string;

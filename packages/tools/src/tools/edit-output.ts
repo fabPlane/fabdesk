@@ -112,7 +112,8 @@ export function editPresentation(
   const reply = edit.editContractReply(contract, workspace ?? "EDIT_WORKSPACE", replyContext);
   let displayedReply = reply.text;
   const evidence = r.proof?.native_evidence;
-  const kicad = evidence ? edit.kicadFacts(evidence.after, evidence.before) : [];
+  const comparisons = evidence ? edit.editMeasurementComparisons(evidence.after, evidence.before, r.diff, options.previousMeasurement, record) : null;
+  const kicad = comparisons?.uneditedLines ?? [];
   const proof = r.stage === "proof";
   const nativeCounts = (d: edit.NativeDrc) => {
     const live = (xs: edit.NativeFinding[] | undefined) => (xs ?? []).filter((x) => !x.excluded && x.severity !== "exclusion");
@@ -123,6 +124,7 @@ export function editPresentation(
   const attempts = (r.repair?.attempts ?? []).map((a) => ({ action: a.action, ...(a.engines?.length ? { engines: a.engines } : {}), ...(a.message ? { message: a.message } : {}),
     ...(a.from !== undefined ? { open_before: a.from } : {}), ...(a.open !== undefined ? { open_after: a.open } : {}), ...(a.applied !== undefined ? { applied: a.applied } : {}) }));
   const json = {
+    ...(r.stage === "proof" ? {since_previous: comparisons?.since_previous ?? {status:"unavailable"}, since_unedited: comparisons?.since_unedited ?? {status:"unavailable"}} : {}),
     stage: r.stage,
     verdict: r.stage === "proof" ? (kicad[0] ?? "KiCad DRC of the candidate did not run") : r.verdict.split("\n")[0]!.replace(/^PASS impact$/, "Impact").replace(/^FAIL refs not on board:/, "Refs not on board:"),
     ...(r.stage === "proof" ? {} : { pass: r.verdict.startsWith("PASS") }),
@@ -183,8 +185,9 @@ export function editPresentation(
       a.applied === undefined ? "" : a.applied ? "applied" : "not applied",
     ].filter(Boolean).join("; ") || "no message"}`),
   ] : [];
-  // KiCad's report is never shortened: every error and unconnected item stays. Only the options shrink under the budget.
+  // Lead with this call's measurement changes; the unedited-board item list has a stated cap and full evidence handle.
   const factLines = () => !proof ? [] : [
+    ...(comparisons?.deltaLines ?? []),
     ...(evidence ? kicad : ["KiCad DRC of the candidate did not run."]),
     ...(r.diff ? edit.changeFacts(r.diff) : []),
   ];

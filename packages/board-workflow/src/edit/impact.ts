@@ -167,9 +167,9 @@ export function impact(plan: EditPlan, env: EditEnv): ImpactReport {
   // schematic symbols
   for (const [name, t] of [...sheets.texts].sort(([a], [b]) => (a < b ? -1 : 1))) for (const r of gone) if (t.includes(`(property "Reference" "${r}"`) || t.includes(`(reference "${r}")`)) rep.schematic.push(`${name}: ${r}`);
   // review list (decisions the agent/owner must make, each with what to look at)
-  if (rep.cascade_candidates.length) rep.review.push("parts that would serve nothing; add to remove or keep with a reason");
-  for (const [n, v] of Object.entries(rep.nets)) if (v.status === "reduced" && RAIL.test(n)) rep.review.push(`${n} keeps ${v.pads_after} pads: its design current/width may now be lower (rules)`);
-  if (rep.contracts.length) rep.review.push("interconnect contract entries name this connector: update the contracts (release check) or record why not");
+  if (rep.cascade_candidates.length) rep.review.push("parts whose signal nets lose their other pads: " + rep.cascade_candidates.join("; "));
+  for (const [n, v] of Object.entries(rep.nets)) if (v.status === "reduced" && RAIL.test(n)) rep.review.push(`${n}: pads ${v.pads_before} → ${v.pads_after}; existing copper ${v.copper_mm} mm, ${v.vias} vias`);
+  if (rep.contracts.length) rep.review.push("interconnect contract entries name removed part identities: " + rep.contracts.map(c => String(c["id"])).join(", "));
   // swap / add / net
   const boardNets = new Set(board.pads.map((p) => p.net));
   for (const sw of plan.swap ?? []) {
@@ -256,9 +256,6 @@ export function impact(plan: EditPlan, env: EditEnv): ImpactReport {
       rep.review.push(...led.review);
       if (led.displaced.length) {
         rep.review.push("displaced parts re-seated nearby: " + led.displaced.map((d) => `${d.ref} ${d.shift_mm} mm`).join(", "));
-        const disp = new Set(led.displaced.map((d) => d.ref));
-        const ind = [...disp].filter((r) => /(^|_)L\d+$/.test(r)).sort();
-        if (ind.length) rep.review.push(`switching/templated parts displaced (layout quality: check loops, or move the whole block, or re-place): inductors [${ind.map((r) => `'${r}'`).join(", ")}], template members []`);
       }
       const movedIds = new Set<string>();
       for (const m of led.moved) for (const i of identityOf(sheets, m.ref, fps.get(m.ref)!.value)) movedIds.add(i);

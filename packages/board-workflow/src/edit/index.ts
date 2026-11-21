@@ -38,3 +38,5 @@ export { recordRepairWidths } from "./repair-width";
 export * from "./facts";
 
 export * from "./project-facts";
+
+export * from "./reply-delta";

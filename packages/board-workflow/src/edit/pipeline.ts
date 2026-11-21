@@ -125,12 +125,12 @@ export const SCORE_BASIS = "drc-error-parity-v1";
 /**
  * Measure the unedited copy and retain its native report as the candidate's before evidence.
  */
-async function beforeScore(env: EditEnv, copy: string, runners: EditRunners): Promise<{ scored: Scored; cached?: string }> {
+async function beforeScore(env: EditEnv, copy: string, runners: EditRunners): Promise<{ scored: Scored; cached?: string; measurementId?: string }> {
   if (!runners.drc) return {scored:{summary:{},results:{}} as Scored};
   const m=await runMeasurement(copy,{pcb:env.pcbName,drc:({board})=>runners.drc!(copy,relative(copy,board))});
   await writeJsonFile(join(copy,"before-native-drc.json"),m.report);
   // It carries no acceptance verdicts; the native evidence above is the before measurement.
-  return {scored:{summary:{},results:{}} as Scored};
+  return {scored:{summary:{},results:{}} as Scored, measurementId:m.id};
 }
 
 export async function runEdit(input0: EditRunInput): Promise<EditRunResult> {

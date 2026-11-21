@@ -32,6 +32,7 @@ import type { KicadCli } from "../services";
 import { describeEditSetup, editSetupNeeded, prepareBoardForEdit } from "./board-check";
 import { ok, requireKicad, runLiveDrc } from "./common";
 import { Draw, Connect, drawCandidate, connectCandidate } from "../candidate-copper";
+import { previousEditMeasurement } from "./edit-reply-history";
 import { saveEditResult, editPresentation, routingNoteSummaries, reconnectRouters, readConnectRuns, editWireSize } from "./edit-output";
 import { repairEditCandidate } from "./board-lastmile-actions";
 
@@ -472,6 +473,7 @@ export const board_edit = defineTool({
         ...(setup ? { baseline: setup.run.entry.id } : {}),
 
       };
+      const previousMeasurement = await previousEditMeasurement(project.dir, result);
       const saved = await saveEditResult(project.dir, full);
       let displayPlan: unknown = plan;
       let saveError = saved.error;
@@ -492,6 +494,7 @@ export const board_edit = defineTool({
         describeEdit({...result,verdict:result.stage === "proof" ? proofText : result.verdict},adopted,!!setup,displayPlan,nextText).replaceAll(project.dir+"/", ""),
         saveError ?? `Complete result: ${saved.file}`].join("\n");
       const presentation = editPresentation(result,project.dir,saved.file,displayPlan,{
+        ...(previousMeasurement ? {previousMeasurement} : {}),
         adopted:!!adoptData,routers:await reconnectRouters(c),hasLedger:!!replyLedger,
         connectRuns: result.candidate ? await readConnectRuns(result.candidate.dir) : [],
         ...(replyLedger ? {scopeNets:edit.scopeNets(replyLedger)} : {}),

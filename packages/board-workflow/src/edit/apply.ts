@@ -42,6 +42,8 @@ export type ScoreFn = (dir: string) => Promise<Scored>;
 export interface ApplyLog {
   before?: Record<CheckKey, boolean>;
   before_cached?: string;
+  /** KiCad record of the unedited copy; excluded from candidate reply history. */
+  before_measurement_id?: string;
   accepted_before?: Record<string, string>;
   footprints?: number;
   segments_deleted?: number;
@@ -93,7 +95,7 @@ export async function applyEdit(
   plan: EditPlan,
   env: EditEnv,
   out: string,
-  opts: { score: ScoreFn; beforeScored?: (dir: string) => Promise<{ scored: Scored; cached?: string }> },
+  opts: { score: ScoreFn; beforeScored?: (dir: string) => Promise<{ scored: Scored; cached?: string; measurementId?: string }> },
 ): Promise<{ rep: ImpactReport; log: ApplyLog; pcbText: string }> {
   const identifiedPairs = env.pairs ?? identifyEditPairs(env.pcbText, env.req);
   env = { ...env, pairs: identifiedPairs };
@@ -125,6 +127,7 @@ export async function applyEdit(
   // about the board, not a reason to stop the edit.
   const b = opts.beforeScored ? await opts.beforeScored(out) : { scored: await opts.score(out) };
   if (b.cached) log.before_cached = b.cached;
+  if (b.measurementId) log.before_measurement_id = b.measurementId;
   const sheets = new SheetSet(out);
   const pcbPath = join(out, env.pcbName);
   let text = await readFile(pcbPath, "utf8");

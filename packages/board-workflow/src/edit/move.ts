@@ -237,7 +237,7 @@ export function planMoves(
     const out = padList(raw.get(r)!, ...newPose.get(r)!).filter((p) => p.box[0] < BX[0] || p.box[1] < BX[1] || p.box[2] > BX[2] || p.box[3] > BX[3]).map((p) => p.name);
     if (out.length) return stop(`FAIL ${r}: pads outside the outline at the new pose: [${out.map((n) => `'${n}'`).join(", ")}]`);
     if (b[0] < BX[0] || b[1] < BX[1] || b[2] > BX[2] || b[3] > BX[3])
-      led.review.push(`${r}: courtyard crosses the board outline at the new pose (${JSON.stringify(b.map((v) => round(v, 2)))}); expected for an edge connector whose body meets the edge`);
+      led.review.push(`${r}: courtyard crosses the board outline at the new pose (${JSON.stringify(b.map((v) => round(v, 2)))})`);
   }
   // ---- 2. what is in the way: same-side courtyards, drilled pads either side
   const movingSet = new Set(moving);
