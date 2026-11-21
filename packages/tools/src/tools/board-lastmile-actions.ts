@@ -55,7 +55,7 @@ export function hostFill(ctx: ToolContext, host: layout.LayoutHost): L.FillFn {
         join(dir, "tracemaker", "routed.kicad_pcb"),
         join(dir, PROJECT_FILES.boardPcb),
       );
-      return { message: s.message };
+      return { message: s.message, report: s };
     }
     if (router !== "fab_router" && router !== "freerouting")
       throw new Error(
@@ -66,7 +66,7 @@ export function hostFill(ctx: ToolContext, host: layout.LayoutHost): L.FillFn {
       { router, maxTimeMs: timeoutMs, ...(perNet ? { settings: { perNet } } : {}) },
       { signal },
     );
-    return { message: s.message };
+    return { message: s.message, report: s };
   };
 }
 

@@ -36,6 +36,7 @@ export const Draw = z.object({
 export const Connect = z.object({
   net: z.string().min(1),
   nets: z.array(z.string().min(1)).optional().describe("Additional nets for a fill router; native copper on other nets is retained."),
+  movable_nets: z.array(z.string().min(1)).optional().describe("Other nets whose tracks, arcs and vias this connect may rip and reroute; all other existing copper stays fixed. Changed nets appear in the proof."),
   router: z.enum(["krt", "freerouting", "fab_router", "tracemaker"]).optional(),
   paired: z.boolean().optional().describe("KRT: use the saved pair stages for this net (default false: single-net route)."),
   layers: z.array(z.string().min(1)).min(1).optional(),
@@ -175,9 +176,10 @@ export async function connectCandidate(ctx: ToolContext, dir: string, pcb: strin
   if (c.layers?.some(l => !board.copperLayers.includes(l))) throw new Error("Unknown connect copper layer");
   if ((!c.router || c.router === "krt") && c.nets?.length) throw new Error("KRT connect takes one net per call; omit nets or choose a fill router");
   if (c.router && c.router!=="krt" && (c.width!==undefined || c.layers || c.paired)) throw new Error("Fill routers use the saved widths and their supported layers; choose router krt or draw to request explicit width/layers/pair routing");
+  if (c.paired && c.movable_nets?.length) throw new Error("movable_nets currently requires single-net KRT routing; omit paired");
   const ledger = await edit.readEditLedger(dir);
   const known = new Set([...board.pads,...board.segments,...board.vias].map(p=>p.net));
-  for(const n of c.nets ?? []) if(!known.has(n)) throw new Error(`Unknown connect net ${n}`);
+  for(const n of [...(c.nets ?? []), ...(c.movable_nets ?? [])]) if(!known.has(n)) throw new Error(`Unknown connect net ${n}`);
   const req = await readOperationInputs(dir);
 
   const { openBench } = await import("./tools/board-lastmile-actions");
@@ -185,12 +187,12 @@ export async function connectCandidate(ctx: ToolContext, dir: string, pcb: strin
   const out = join(dir, ".lastmile", "connect-" + randomUUID());
   if (c.router && c.router !== "krt") {
     const engine = deps(c.router).engine;
-    const result = await engine.run({type:"fill",router:c.router,nets:[c.net,...(c.nets ?? [])]},{cur:dir,out,start:dir,pcb:relative(dir,pcb),signal:ctx.signal ?? new AbortController().signal});
+    const result = await engine.run({type:"fill",router:c.router,nets:[c.net,...(c.nets ?? []),...(c.movable_nets ?? [])],movableNets:c.movable_nets},{cur:dir,out,start:dir,pcb:relative(dir,pcb),signal:ctx.signal ?? new AbortController().signal});
     if ("error" in result) throw new Error(result.error);
     await writeFile(pcb,await readFile(join(result.dir,relative(dir,pcb)),"utf8"));
-    await writeFile(join(out,"route-result.json"),JSON.stringify({...result.info,nets:[c.net,...(c.nets ?? [])]},null,2)+"\n");
+    await writeFile(join(out,"route-result.json"),JSON.stringify({...result.info,nets:[c.net,...(c.nets ?? []),...(c.movable_nets ?? [])],movableNets:c.movable_nets},null,2)+"\n");
     const said = typeof (result.info as {message?:unknown}|undefined)?.message === "string" ? (result.info as {message:string}).message.trim() : "";
-    return `${c.router}: ${said || "finished without a message"} (its result: ${relative(dir,join(out,"route-result.json"))}).`;
+    return `${c.router}: ${said || "finished without a message"}\n${fillConnectFacts(result.info ?? {})}\nIts result: ${relative(dir,join(out,"route-result.json"))}.`;
   }
   const plan: layout.KrtPlan = {
     merge: "replace", common: ["--escalation", "off", "--no-fix-drc-settings"],
@@ -199,11 +201,22 @@ export async function connectCandidate(ctx: ToolContext, dir: string, pcb: strin
   const admission = await host.admit?.("router","board_edit connect",[dir],{engine:"krt"});
   try {
   const r = await layout.routeKrt(host, { placed:dir, out, pcbName:relative(dir,pcb), stem:basename(pcb,".kicad_pcb"), req, plan, score:false, budgetMs:180000, ...(c.paired ? {} : {connect:c}) });
-  const routed = await readFile(join(out,"routed-native-names.kicad_pcb"),"utf8").catch(error=>{throw new Error(r.error ?? String(error));});
+  await writeFile(join(out,"route-result.json"),JSON.stringify(r,null,2)+"\n");
+  const routed = await readFile(join(out,"routed-native-names.kicad_pcb"),"utf8").catch(error=>{throw new Error(`${krtConnectFacts(c,r.stages,undefined,undefined,relative(dir,join(out,"route-result.json")))}\n${r.error ?? String(error)}; artifacts: ${out}`);});
   // Native merge retains footprints, zones and all non-copper content.
-  await writeFile(pcb, layout.replaceCopper(text,routed,new Set(c.paired ? [c.net,...(ledger?.scope?.pairs ?? []).filter(p=>p.p===c.net || p.n===c.net).flatMap(p=>[p.p,p.n])] : [c.net])).text);
+  await writeFile(pcb, layout.replaceCopper(text,routed,new Set(c.paired ? [c.net,...(ledger?.scope?.pairs ?? []).filter(p=>p.p===c.net || p.n===c.net).flatMap(p=>[p.p,p.n])] : [c.net,...(c.movable_nets ?? [])])).text);
   const tail = await krtLogTail(out);
-  return [krtConnectOutcome(c.net,tail,r.error), ...(r.keep_notices ?? []), ...tail].filter(Boolean).join("\n");
+  let opens: ReturnType<typeof edit.openConnections> | undefined;
+  if (r.stages.some(s => Number((s["JSON_SUMMARY"] as {failed?:number}|undefined)?.failed) > 0)) {
+    const file = join(out,"connect-native-drc.json");
+    try {
+      await host.scoreDrc(pcb,file,false);
+      opens = edit.openConnections(await readFile(pcb,"utf8"),JSON.parse(await readFile(file,"utf8")));
+    } catch { /* An unavailable native measurement is labelled, never inferred from pad proximity. */ }
+  }
+  const facts = krtConnectFacts(c, r.stages, opens, {candidate:relative(ctx.requireProject().dir,dir), plan:{id:ledger?.plan?.id ?? "original-plan-id"}},relative(dir,join(out,"route-result.json")));
+
+  return [facts, krtConnectOutcome(c.net,tail,r.error), ...(r.keep_notices ?? [])].filter(Boolean).join("\n");
   } finally { admission?.release(); }
 }
 
@@ -222,4 +235,35 @@ async function krtLogTail(out: string, lines = 8): Promise<string[]> {
     if (kept.length) tail.push(`KRT ${name} (last ${kept.length} lines):`, ...kept.map((l) => `  ${l}`));
   }
   return tail;
+}
+
+/** Router observations, copied without interpreting their causal claims. */
+export function krtConnectFacts(c: z.infer<typeof Connect>, stages: Array<Record<string, unknown>>, opens?: ReturnType<typeof edit.openConnections>, retry?: {candidate:string;plan:{id:string}}, resultFile = "route-result.json"): string {
+  const finalSummaries = stages.map(s=>s["JSON_SUMMARY"]).filter(Boolean) as Array<Record<string, unknown>>;
+  const summaries = stages.flatMap(s=>s["JSON_SUMMARIES"] ?? (s["JSON_SUMMARY"] ? [s["JSON_SUMMARY"]] : [])) as Array<Record<string, unknown>>;
+  const blockers = [...new Set(summaries.flatMap(s=> (s["blockers"] as Array<{blocked_by?: Array<{net:string;preexisting?:boolean}>}> ?? []).flatMap(b=>b.blocked_by ?? []).filter(b=>b.preexisting).map(b=>b.net)))];
+  const observations = layout.krtDiagnosticLines(stages.flatMap(s=>s["router_observations"] as string[] ?? []));
+  const endpoint = (p: {x:number|null;y:number|null;layers:string[]} | undefined) => p && p.x !== null && p.y !== null ? `${Number(p.x.toFixed(2))}, ${Number(p.y.toFixed(2))} on ${p.layers.join("/") || "unrecorded layer"}` : "not recorded";
+  const failed = finalSummaries.some(s=>(s["failed"] as number)>0 || (s["pad_pairs_open"] as unknown[] | undefined)?.length);
+  return [
+    failed ? `KRT ${c.net}: router reports an open connection. ${opens?.filter(o=>o.net===c.net).map(o=>`From ${endpoint(o.endpoints[0])} to ${endpoint(o.endpoints[1])}`).join("; ") || "Native endpoints: not recorded."}` : `KRT ${c.net}: router report:`,
+    `Movable nets: ${c.movable_nets?.join(", ") || "none"}; ${c.paired && !summaries.some(s=>Object.keys(s["env_knobs"] as object ?? {}).length) ? "other-net movability: not recorded" : "other nets fixed in this call"}.`,
+    ...(blockers.length ? [`Router-observed pre-existing blockers (not a proven minimal set): ${blockers.join(", ")}.`] : []),
+    ...observations,
+    `Full router result: ${resultFile}`,
+    ...(failed && blockers.length ? [`Retry board_edit: ${JSON.stringify({mode:"proof",...retry,connect:{...c,movable_nets:[...new Set([...(c.movable_nets ?? []),...blockers])]}})}`] : []),
+  ].join("\n");
+}
+
+export function fillConnectFacts(info: Record<string, unknown>): string {
+  const r = info["report"] as {wallMs?:number;timedOut?:boolean;unrouted?:unknown[];diagnostics?:{passes:number;solverOpens:{after:number};stoppedBy:string};log?:string[]} | undefined;
+  const report = r && typeof r === "object" ? r : undefined;
+  const nativeRemaining = info["engine"] === "tracemaker" ? undefined : report?.unrouted?.length;
+  const timedOut = info["engine"] === "tracemaker" ? undefined : report?.timedOut;
+  return [
+    `Mode: ${info["mode"] ?? "not recorded"}; existing wiring: ${info["existing_wiring"] ?? "not recorded"}.`,
+    `Passes used: ${report?.diagnostics?.passes ?? "not recorded"}; time used: ${report?.wallMs === undefined ? "not recorded" : report.wallMs + " ms"}; timed out: ${timedOut ?? "not recorded"}; stopped by: ${report?.diagnostics?.stoppedBy ?? "not recorded"}.`,
+    `Solver remaining: ${report?.diagnostics?.solverOpens.after ?? "not recorded"}; native remaining: ${nativeRemaining ?? "not recorded"}; per-item search cause: not recorded.`,
+    `Artifacts: ${info["artifacts"] ?? "not recorded"}; DSN/SES: not recorded by the bridge API; retained files and returned log/report are saved here.`,
+  ].join("\n");
 }

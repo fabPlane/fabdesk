@@ -70,8 +70,9 @@ export function adaptRoutingKeep(
   router: string,
   req: OperationInputs,
   stage?: PlanStage,
-  connect?: { net: string; width?: number | undefined },
+  connect?: { movable_nets?: string[] | undefined; net: string; width?: number | undefined },
 ) {
+  if (!keep && connect && stage) keep = { ledger: {scope: {nets: [connect.net]}, plan: {}} as EditLedger, rules: {} };
   if (!keep)
     return { req, pairs: [], stages: stage ? [stage] : [], perNet: [], notices: [] as string[] };
   const { ledger } = keep;
@@ -151,6 +152,7 @@ export function adaptRoutingKeep(
         .sort(([a], [b]) => b - a)
         .map(([floor, nets]) => {
           let a: string[] = [];
+          const ripVictims = new Set<string>();
           // Explicit victims may only belong to this floor partition. Implicit pre-existing
           // victims are disabled below; KRT resolves their width using the current run's floor.
           for (let i = 0; i < base.length; i++) {
@@ -165,9 +167,14 @@ export function adaptRoutingKeep(
                   patterns.some((p) => !p.startsWith("!") && krtPatternMatches(p, n)) &&
                   !patterns.some((p) => p.startsWith("!") && krtPatternMatches(p.slice(1), n)),
               );
-              if (victims.length) a.push("--rip-existing-nets", ...victims.map(exact));
+              for (const victim of victims) ripVictims.add(victim);
             } else a.push(token);
           }
+          // 20 is the successful controlled-rip budget from the recorded investigation;
+          // keep it bounded independently of the number of encountered blocker nets.
+          for (const victim of connect?.movable_nets ?? []) ripVictims.add(victim);
+          if (ripVictims.size) a.push("--rip-existing-nets", ...[...ripVictims].map(exact));
+          if (connect?.movable_nets?.length) a = set(a, "--max-ripup", 20);
           a = set(set(a, "--neckdown-length", neck), "--neckdown-taper-length", 0);
           const trunk = Object.fromEntries(
             nets

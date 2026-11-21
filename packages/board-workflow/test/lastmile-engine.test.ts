@@ -209,6 +209,25 @@ describe("step engine", () => {
     expect((await readdir(out)).filter((f) => f === "tracemaker" || f === "fill")).toEqual([]);
   });
 
+  test("fill re-solves explicitly movable copper, merges it, and retains solver artifacts", async () => {
+    const {dir,req}=await c6(), out=join(await tmp(),"movable-fill");
+    const e=L.createStepEngine({req,layout:fakeLayout(null,[]),scorer,drc:async()=>({violations:[],unconnected:[],parity:0}),fallbackRouter:"fab_router",
+      fill:async(_,scratch)=>{
+        const file=join(scratch,"board.kicad_pcb"), text=await readFile(file,"utf8");
+        expect(layout.copperItems(text).map(i=>text.slice(...i.span)).join(" ")).not.toContain('(net "GND")');
+        expect(text).toContain('(net "VIN")');
+        await writeFile(join(scratch,"board.dsn"),"solver input");
+        await writeFile(join(scratch,"board.ses"),"solver output");
+        await writeFile(file,text.replace(/\)\s*$/,`(segment (start 40.5 18) (end 41 19) (width 0.2) (layer "B.Cu") (net "GND") (uuid "rerouted-ground")))`));
+        return {message:"done",report:{passes:3}};
+      }});
+    const r=await e.run({type:"fill",router:"fab_router",nets:["SIG","GND"],movableNets:["GND"]},input(dir,out));
+    expect("error" in r).toBe(false);
+    expect(await readFile(join(out,"C6.kicad_pcb"),"utf8")).toContain("rerouted-ground");
+    expect(await readFile(join(out,".lastmile","fill","board.dsn"),"utf8")).toBe("solver input");
+    expect(await readFile(join(out,".lastmile","fill","board.ses"),"utf8")).toBe("solver output");
+  });
+
   test("a missing KRT installs on first use through the host; a failed install's reason ends the step error", async () => {
     const { dir, req } = await c6();
     const krt = join(dir, "krt");

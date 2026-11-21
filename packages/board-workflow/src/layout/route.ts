@@ -1,4 +1,6 @@
+import { krtKeepoutInput } from "./krt-keepouts";
 import { quote } from "../sexpr";
+import type { EditLedger } from "../edit/measurements";
 import { scopeNets } from "../edit/measurements";
 import { readRoutingKeep, adaptRoutingKeep } from "../edit/routing-keep";
 import { readKeep, keepNets } from "../lastmile/keep";
@@ -15,7 +17,7 @@ import type { OperationRules, OperationInputs } from "../operation-input-types";
 import { checkPlanesPlan, powerEscape, powerPlanes } from "../power/index";
 import { readJsonOrNull } from "../files";
 import { FlowError, requireEngine, type LayoutHost } from "./ctx";
-import { krtPaths, krtRouterScript, routeSummaries } from "./engines";
+import { krtPaths, krtRouterScript, routeSummaries, type KrtStageDiagnostics } from "./engines";
 import { pathExists } from "./fsx";
 import {
   applyAliases,
@@ -66,7 +68,7 @@ const q = (s: string) => `"${s}"`;
 
 export interface RouteKrtOptions {
   /** Explicit single-net routing; proof still measures the requested width against the edit. */
-  connect?: { net: string; width?: number | undefined; layers?: string[] | undefined };
+  connect?: { movable_nets?: string[] | undefined; net: string; width?: number | undefined; layers?: string[] | undefined };
   placed: string;
   pcbName?: string;
   out: string;
@@ -86,7 +88,7 @@ export interface RouteKrtOptions {
   pairOptions?: PairStageOptions;
 }
 export interface RouteKrtRecord {
-  stages: Array<Record<string, unknown>>;
+  stages: KrtStageDiagnostics[];
   keep_notices?: string[];
   /** What `avoidLayers` did, per stage. */
   avoided?: Array<{ stage: string; removed: string[]; costed: string[] }>;
@@ -99,7 +101,9 @@ export interface RouteKrtRecord {
 /** Run a KRT plan on `placed`; `<out>/score` holds the scored board when `score` is set and every stage wrote a board. */
 export async function routeKrt(host: LayoutHost, o: RouteKrtOptions): Promise<RouteKrtRecord> {
   const krtRoot = await requireEngine(host, "krt");
-  const keep = await readRoutingKeep(o.placed, o.pcbName ?? o.stem);
+  const keep = await readRoutingKeep(o.placed, o.pcbName ?? o.stem) ?? (o.connect ? {
+    ledger: { scope: { nets: [o.connect.net] }, plan: {} } as EditLedger, rules: {},
+  } : null);
   const adapted = adaptRoutingKeep(keep, "krt", o.req, undefined, o.connect);
   const editPairs = adapted.pairs;
   const routablePairs = editPairs.filter((p) => p.w > 0 && p.gap >= 0);
@@ -180,7 +184,7 @@ export async function routeKrt(host: LayoutHost, o: RouteKrtOptions): Promise<Ro
   const native = join(o.placed, o.pcbName ?? `${o.stem}.kicad_pcb`);
 
   // KRT input: (at ...) poses, aliased net names, project files beside every stage board.
-  let text = applyAliases(convertTransforms(await readFile(native, "utf8")).text, plan.aliases);
+  let text = applyAliases(krtKeepoutInput(convertTransforms(await readFile(native, "utf8")).text), plan.aliases);
   let fenceRules = "";
   for (const [i, fe] of (plan.fences ?? []).entries()) {
     const name = fe.name ?? `fence${i}`;
@@ -261,7 +265,7 @@ export async function routeKrt(host: LayoutHost, o: RouteKrtOptions): Promise<Ro
       const args = expandArgs(st.args ?? [], plan, acc, sel);
       if (args === null) return [{ ...st, args: ["--nets"] }];
       const pairLegs = (st.args ?? []).some(a => /^@(pairs|pairs-todo|cut-pairs)=/.test(a));
-      return adaptRoutingKeep(aliased, "krt", o.req, { ...st, keep_pair_legs: pairLegs, args: [...args, ...(plan.common ?? [])] }, o.connect ? {...o.connect, net: named(o.connect.net)} : undefined).stages;
+      return adaptRoutingKeep(aliased, "krt", o.req, { ...st, keep_pair_legs: pairLegs, args: [...args, ...(plan.common ?? [])] }, o.connect ? {...o.connect, net: named(o.connect.net), ...(o.connect.movable_nets ? {movable_nets:o.connect.movable_nets.map(named)} : {})} : undefined).stages;
     });
     plan.common = [];
   }

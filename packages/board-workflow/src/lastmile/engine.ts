@@ -31,7 +31,7 @@ import { engineReady, type LayoutHost } from "../layout/ctx";
 import type { KrtPlan } from "../layout/plan";
 import { routeKrt, type RouteKrtOptions } from "../layout/route";
 import { hasPairStageOptions } from "../layout/krt-override";
-import { changedCopperNets, convertTransforms, nameCopperNets, numericNetCopper, replaceCopper } from "../layout/text";
+import { changedCopperNets, convertTransforms, nameCopperNets, numericNetCopper, replaceCopper, stripCopper } from "../layout/text";
 import { FILL_ROUTERS, type Step } from "./actions";
 import { copyBoardFolder, type Scorer, type StepEngine, type StepInput, type StepOutcome } from "./bench";
 import { opensOf, type DrcFn, type DrcRun } from "./scoring";
@@ -44,7 +44,7 @@ import { readFloorplan, type Blocks } from "../layout/floorplan";
 import { fixedRegex } from "../layout/spec";
 
 /** Fill the opens of `dir/board.kicad_pcb` in place with `router` (the host's routers); the board file name is fixed. */
-export type FillFn = (router: string, dir: string, o: { signal: AbortSignal; timeoutMs: number; perNet?: Array<{ net: string; widthMm: number }> }) => Promise<{ message?: string }>;
+export type FillFn = (router: string, dir: string, o: { signal: AbortSignal; timeoutMs: number; perNet?: Array<{ net: string; widthMm: number }> }) => Promise<{ message?: string; report?: unknown }>;
 
 export interface StepEngineHost {
   req: OperationInputs;
@@ -152,7 +152,7 @@ async function krtRoute(h: StepEngineHost, src: string, out: string, pcb: string
  * Run a host router on a board folder whose board may have any name: the host's routers work on `board.kicad_pcb`, so
  * the board and its project files are routed in a scratch folder under that name and the result is copied back.
  */
-async function fillRoute(h: StepEngineHost, router: string, src: string, out: string, pcb: string, signal: AbortSignal, nets?: string[]): Promise<Record<string, unknown>> {
+async function fillRoute(h: StepEngineHost, router: string, src: string, out: string, pcb: string, signal: AbortSignal, nets?: string[], movableNets?: string[]): Promise<Record<string, unknown>> {
   const keep = await readRoutingKeep(src, pcb);
   const adapted = adaptRoutingKeep(keep, router, h.req);
   await copyBoardFolder(src, out);
@@ -165,6 +165,14 @@ async function fillRoute(h: StepEngineHost, router: string, src: string, out: st
     await copyFile(join(src, pcb), join(scratch, "board.kicad_pcb"));
     for (const ext of ["kicad_pro", "kicad_dru"]) if (await exists(join(src, `${stem}.${ext}`))) await copyFile(join(src, `${stem}.${ext}`), join(scratch, `board.${ext}`));
   }
+  // Explicitly movable nets are re-solved from their terminals. The bridge protects
+  // retained wiring and exposes no per-net protection switch; removing only these
+  // nets in the disposable solver input makes that scope real for every fill engine.
+  if (movableNets?.length) {
+    const file = join(scratch, "board.kicad_pcb");
+    const text = await readFile(file, "utf8");
+    await writeFile(file, replaceCopper(text, stripCopper(text).text, new Set(movableNets)).text);
+  }
   const cls = router === "tracemaker" ? "tracemaker" : "router";
   // a router not named here is admitted on the grid estimate (the conservative default)
   const engine = router === "tracemaker" || router === "freerouting" || router === "fab_router" ? router : undefined;
@@ -172,12 +180,17 @@ async function fillRoute(h: StepEngineHost, router: string, src: string, out: st
   let s;
   try {
     const perNet = adapted.perNet;
-    s = await h.fill(router, scratch, { signal, timeoutMs: h.routerTimeoutMs ?? 600_000, ...(perNet.length ? {perNet} : {}) }).catch(e => { throw new Error(`${router}: ${e instanceof Error ? e.message : String(e)}`); });
+    s = await h.fill(router, scratch, { signal, timeoutMs: h.routerTimeoutMs ?? 600_000, ...(perNet.length ? {perNet} : {}) }).catch(async e => {
+      const error = e instanceof Error ? e.message : String(e);
+      await writeFile(join(scratch,"route-error.json"),JSON.stringify({error}));
+      throw new Error(`${router}: ${error}; retained artifacts: ${scratch}`);
+    });
   } finally {
     admission.release();
   }
   const native = await readFile(join(src, pcb), "utf8");
-  const selected = nets ?? (keep ? scopeNets(keep.ledger) : undefined);
+  const scope = nets ?? (keep ? scopeNets(keep.ledger) : undefined);
+  const selected = scope ? [...new Set([...scope,...(movableNets ?? [])])] : undefined;
   const merged = replaceCopper(native, await readFile(join(scratch, "board.kicad_pcb"), "utf8"), selected ? new Set(selected) : undefined);
   const baseline = await readFile(join(src,"before",pcb),"utf8").catch(()=>native);
   const pair_measurements = adapted.pairs.map(pair => {
@@ -185,8 +198,8 @@ async function fillRoute(h: StepEngineHost, router: string, src: string, out: st
     return { pair: [pair.p, pair.n], before, after, assessment: pairAssessment(pair, before, after) };
   });
   await writeFile(join(out, pcb), merged.text);
-  await rm(scratch, { recursive: true, force: true });
-  return { engine: router, pair_measurements, ...(adapted.notices.length ? { keep_notices: adapted.notices } : {}), ...(s.message ? { message: s.message } : {}) };
+  await writeFile(join(scratch, "route-report.json"), JSON.stringify(s.report ?? s, null, 2) + "\n");
+  return { engine: router, artifacts: scratch, mode: "whole-board fill; selected-net merge", existing_wiring: router === "tracemaker" ? "solver protection not recorded; explicitly movable nets cleared in solver input; other native copper retained by merge" : "retained wiring protected; explicitly movable nets cleared in solver input", movable_nets: movableNets ?? [], report: s.report ?? "not recorded", pair_measurements, ...(adapted.notices.length ? { keep_notices: adapted.notices } : {}), ...(s.message ? { message: s.message } : {}) };
 }
 
 /** `plan:FILE` resolved inside `root` (symlinks followed); refused by name when missing or outside it. */
@@ -264,7 +277,7 @@ export function createStepEngine(host: StepEngineHost): StepEngine {
         }
         case "fill": {
           if (!step.router) return { error: `fill needs a router: ${FILL_ROUTERS.map((r) => `fill:${r}`).join(", ")}` };
-          return { dir: out, info: await fillRoute(h, step.router, cur, out, pcb, signal, step.nets) };
+          return { dir: out, info: await fillRoute(h, step.router, cur, out, pcb, signal, step.nets, step.movableNets) };
         }
         case "krt": {
           const k = await krt();

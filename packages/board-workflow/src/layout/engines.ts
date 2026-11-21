@@ -121,14 +121,28 @@ export function placerSummary(log: string): Record<string, unknown> {
   return {};
 }
 
+/** Full KRT payload stays extensible as upstream adds facts. */
+export interface KrtRouteSummary extends Record<string, unknown> {
+  blockers?: Array<{net:string;stage?:string;blocked_by?:Array<{net:string;preexisting?:boolean}>}>;
+  boxed_in?: Array<{net:string;iterations:number;geometry:Record<string,unknown>}>;
+  rescue?: Record<string,unknown>;
+  env_knobs?: Record<string,string>;
+}
+export interface KrtStageDiagnostics extends Record<string, unknown> {
+  JSON_SUMMARY?: KrtRouteSummary;
+  JSON_SUMMARIES?: KrtRouteSummary[];
+  router_observations?: string[];
+}
+
 /** Per-stage summary lines KRT prints (`JSON_SUMMARY_MIN`, `JSON_IMPROVEMENT_GATE`, pair counts). */
-export function routeSummaries(log: string): Record<string, unknown> {
-  const out: Record<string, unknown> = {};
+export function routeSummaries(log: string): KrtStageDiagnostics {
+  const out: KrtStageDiagnostics = {};
   for (const line of log.split("\n")) {
-    for (const tag of ["JSON_SUMMARY_MIN", "JSON_IMPROVEMENT_GATE"]) {
+    for (const tag of ["JSON_SUMMARY", "JSON_SUMMARY_MIN", "JSON_IMPROVEMENT_GATE"]) {
       if (line.startsWith(tag + ":")) {
         try {
           out[tag] = JSON.parse(line.slice(tag.length + 1));
+          if (tag === "JSON_SUMMARY") (out.JSON_SUMMARIES ??= []).push(out.JSON_SUMMARY!);
         } catch {
           /* not JSON */
         }
@@ -151,7 +165,23 @@ export function routeSummaries(log: string): Record<string, unknown> {
       }
     }
   }
+  out["router_observations"] = krtDiagnosticLines(log.split("\n"));
   return out;
+}
+
+/** Whole router diagnostic lines only. Timings can differ between rescue/reconciliation
+ * repeats: deduplicate their wording while keeping the first line verbatim. */
+export function krtDiagnosticLines(lines: string[]): string[] {
+  const seen = new Set<string>();
+  return lines.filter(line => {
+    const text = line.trim();
+    if (/^(?:CMD:|Loading |Wrote |JSON_|ENV KNOBS:)/.test(text) || text.includes("--rip-existing-nets")) return false;
+    if (!/^(?:Blocking obstacles:|No route found after|ROUTE FAILED|Hint:.*(?:search exhausted|current:)|Dog-bone escape:|Rescue pass:|rescue failed|Final reconciliation:|Reconciliation rip-escalation|Note:.*reconciliation)|^[^:]+: no room for/i.test(text)) return false;
+    const key = text.replace(/\(\d+(?:\.\d+)?s\)/g, "(time)");
+    if (seen.has(key)) return false;
+    seen.add(key);
+    return true;
+  });
 }
 
 /** KRT's router tools by file name (`route`, `route_diff`, `route_planes`, ...). */
