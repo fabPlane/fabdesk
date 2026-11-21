@@ -123,6 +123,15 @@ export async function buildAtlc(srcDir: string, log: (line: string) => void, sig
   }
 }
 
+/** Bridge capabilities used by both connect choices and readiness text. */
+export type BridgeRouterStatus = {
+  ok: boolean;
+  routers?: Partial<Record<"fab_router" | "freerouting", {ok: boolean}>>;
+};
+export function bridgeRouterReady(bridge: BridgeRouterStatus | null | undefined, id: "fab_router" | "freerouting"): boolean {
+  return bridge?.ok === true && bridge.routers?.[id]?.ok === true;
+}
+
 export interface RouterRegistry {
   list(preferredRouter?: RouterCatalogId): RouterList;
   get(id: RouterCatalogId): RouterSnapshot;
@@ -137,7 +146,7 @@ export interface RouterRegistry {
   /** Opportunistic first-use install; never blocks the tool or retries a failed background attempt. */
   startBackground?(id: RouterCatalogId): Promise<EngineEnsureResult> | null;
   /** A fact for the agent, including measured elapsed install time and the opt-out / failure reason. */
-  readinessLine?(): string;
+  readinessLine?(bridge?: BridgeRouterStatus): string;
   ensure(id: RouterCatalogId, opts?: EngineEnsureOptions): Promise<EngineEnsureResult>;
   /**
    * TraceMaker's placer (`tracemaker-place`): TRACEMAKER_PLACE_BIN when set (never installed over when broken), else
@@ -247,11 +256,12 @@ class FileRouterRegistry implements RouterRegistry {
     });
   }
 
-  readinessLine(): string {
-    return "Routers: " + this.catalog.filter(e => ["fab_router", "freerouting", "krt"].includes(e.id)).map(entry => {
+  readinessLine(bridge?: BridgeRouterStatus): string {
+    return "Routers: " + this.catalog.filter(e => ["fab_router", "freerouting", "krt", "tracemaker"].includes(e.id)).map(entry => {
       const id = entry.id;
       const name = id === "krt" ? "KRT" : entry.displayName;
       const snap = this.get(id);
+      if (id === "fab_router" || id === "freerouting") return bridgeRouterReady(bridge, id) ? `${name} ready (PCB bridge)` : `${name} unavailable (PCB bridge${bridge ? " reports unavailable" : " status not checked"})`;
       if (snap.ready) return `${name} ready`;
       const job = this.inflight.get(id);
       if (job && !job.done) return `${name} installing (${this.installSeconds(job)} s so far)`;

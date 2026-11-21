@@ -67,6 +67,8 @@ export async function loadPlan(ref: string): Promise<KrtPlan> {
 const q = (s: string) => `"${s}"`;
 
 export interface RouteKrtOptions {
+  /** Restrict explicit paired connect to these project pair members. */
+  pairedNets?: string[];
   /** Explicit single-net routing; proof still measures the requested width against the edit. */
   connect?: { movable_nets?: string[] | undefined; net: string; width?: number | undefined; layers?: string[] | undefined };
   placed: string;
@@ -105,7 +107,7 @@ export async function routeKrt(host: LayoutHost, o: RouteKrtOptions): Promise<Ro
     ledger: { scope: { nets: [o.connect.net] }, plan: {} } as EditLedger, rules: {},
   } : null);
   const adapted = adaptRoutingKeep(keep, "krt", o.req, undefined, o.connect);
-  const editPairs = adapted.pairs;
+  const editPairs = adapted.pairs.filter(p => !o.pairedNets || (o.pairedNets.includes(p.p) && o.pairedNets.includes(p.n)));
   const routablePairs = editPairs.filter((p) => p.w > 0 && p.gap >= 0);
   const req = adapted.req;
   const acc = req.acceptance;

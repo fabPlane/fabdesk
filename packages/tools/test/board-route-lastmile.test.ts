@@ -87,6 +87,13 @@ describe("board_route last-mile actions", () => {
     const t = await call({ action: "try", actions: ["tighten"] });
     expect((t.json as { accepted: string | null }).accepted).toBeNull();
     const candidate=(t.json as any).candidates[0].dir;
+    expect(t.text).not.toContain(project.dir);
+    expect(t.text.length).toBeLessThan(2000);
+    expect((t.text.match(/board_route /g) ?? []).length).toBe(1);
+    expect((t.json as any).next_calls).toEqual([
+      {tool:"board_route",arguments:{action:"accept",workspace:".fabdesk/board/lastmile/main",candidate:relative(project.dir,candidate)}},
+      {tool:"board_route",arguments:{action:"accept",workspace:".fabdesk/board/lastmile/main",candidate:relative(project.dir,candidate),adopt:true}},
+    ]);
     await call({action:"accept",candidate,adopt:false});
     const after = await call({ action: "pairs", why: false });
     expect(after.text).toMatch(/share (0\.9\d|1\.00)/); // tightened to the class spacing (jogs at the pads stay uncoupled)

@@ -1,3 +1,4 @@
+import { routerReadinessLine } from "./edit-output";
 import {
   runMeasurement,
   measurementLines,
@@ -199,7 +200,7 @@ export const board_check = defineTool({
         text: [
           ...(upgraded ?? []),
           ...edit.projectFactsLines(facts),
-          ...(ctx.services.routers?.readinessLine ? [ctx.services.routers.readinessLine()] : []),
+          ...(ctx.services.routers?.readinessLine ? [await routerReadinessLine(ctx)] : []),
           ...measurementLines(run),
         ].join("\n"),
         json: run,

@@ -3,13 +3,20 @@ import { randomUUID } from "node:crypto";
 import { mkdir, readFile, writeFile, readdir, stat, rm } from "node:fs/promises";
 import { dirname, join, relative, isAbsolute } from "node:path";
 import { edit, layout } from "@fabdesk/board-workflow";
+import { bridgeRouterReady } from "../routers/registry";
 import { TOOL_CONTRACT_VERSION } from "../registry";
 
 /** Read capabilities without starting installs. fab_router is supplied by the PCB bridge. */
 export async function reconnectRouters(ctx: import("../registry").ToolContext): Promise<NonNullable<edit.EditReplyContext["routers"]>> {
   const bridge = await Promise.resolve().then(() => ctx.services.design?.status()).catch(() => null);
-  return [...(bridge?.ok && bridge.routers?.fab_router?.ok ? ["fab_router"] : []), ...(bridge?.ok && bridge.routers?.freerouting?.ok ? ["freerouting"] : []),
+  return [...(bridgeRouterReady(bridge, "fab_router") ? ["fab_router"] : []), ...(bridgeRouterReady(bridge, "freerouting") ? ["freerouting"] : []),
     ...(ctx.services.routers?.list?.().routers.filter(r => ["krt","tracemaker"].includes(r.id) && (r.ready || ctx.services.routers?.canAutoInstall?.(r.id))).map(r => r.ready ? r.id : {id:r.id,installsOnFirstUse:true}) ?? [])];
+}
+
+/** Readiness uses the same bridge capability check as connect, not a separate local jar install. */
+export async function routerReadinessLine(ctx: import("../registry").ToolContext): Promise<string> {
+  const bridge = await Promise.resolve().then(() => ctx.services.design?.status()).catch(() => undefined);
+  return ctx.services.routers?.readinessLine?.(bridge) ?? "";
 }
 
 /** Existing connect outputs are the history; no separate attempt ledger. Missing old fill selectors stay unknown. */
@@ -284,7 +291,7 @@ export async function lastmileOutput(
     counts,
     figures: counts,
     findings: reply.findings,
-    next_calls: reply.next_calls,
+    next_calls: [...reply.next_calls, ...((data.next_calls as typeof reply.next_calls | undefined) ?? [])],
     open_connection_candidates: endpoints.length,
     open_connections: endpoints.slice(0, 8).map((e) => {
       const opens = e.opens.slice(0, remaining);

@@ -490,6 +490,7 @@ export class Bench {
     for (const r of recs) {
       if (!r.figures) {
         this.say(`  ${r.name.padEnd(28)} ${r.wall_s.toFixed(0).padStart(5)}s  FAILED: ${r.rejected[0]}`, lines);
+        lines.push(r.dir ? `    folder ${relative(typeof this.st.meta?.project === "string" ? this.st.meta.project : this.st.src,r.dir).split(sep).join("/")}` : "    folder unavailable (no candidate board produced)");
         continue;
       }
       const after = new Set(this.openNets(await this.scoreDir(r.dir!)));
@@ -507,7 +508,7 @@ export class Bench {
       const verdict = [ok[0] === r && !o.noAccept && !nativeLabel(r) && compareKeys(keyOf(r.figures),keyOf(f0))<0 ? "applied" : "not applied", ...r.rejected].join("; ");
       this.say(`  ${r.name.padEnd(28)} ${r.wall_s.toFixed(0).padStart(5)}s  ${figureLine(r.figures)}  -> ${verdict}${delta ? `  [${delta}]` : ""}`, lines);
       // Invocation details belong to the final reply, never the progress callback.
-      lines.push(`    folder ${r.dir}; Continue/accept: board_route ${JSON.stringify({action:"accept",workspace:this.ws,candidate:r.dir})}; Save: board_route ${JSON.stringify({action:"accept",workspace:this.ws,candidate:r.dir,adopt:true})}`);
+      lines.push(`    folder ${relative(typeof this.st.meta?.project === "string" ? this.st.meta.project : this.st.src,r.dir!).split(sep).join("/")}`);
     }
     (this.st.log ??= []).push({
       try: this.st.tries,
@@ -526,6 +527,7 @@ export class Bench {
     if ((this.figures.keep && (this.figures.keep.violations.length || this.figures.keep.advice?.length))) this.say(editReply(editContractMessage(this.figures.keep, this.ws, { ...(this.figures.keepContext?.scopeNets ? {scopeNets:this.figures.keepContext.scopeNets} : {}), candidate: this.dir, planId: this.figures.keepContext?.planId ?? "", record: join(this.dir, ".lastmile", "keep.json") }), this.dir, this.figures.keepContext?.planId ?? "", this.ws), lines);
     let adviceShown = !!(this.figures.keep && (this.figures.keep.violations.length || this.figures.keep.advice?.length));
     for (const r of recs) if (r.dir && (r.figures?.keep && (r.figures.keep.violations.length || r.figures.keep.advice?.length)) && r.dir !== this.dir) { this.say(editReply(editContractMessage(r.figures.keep, this.ws, { ...(r.figures.keepContext?.scopeNets ? {scopeNets:r.figures.keepContext.scopeNets} : {}), candidate: r.dir, planId: r.figures.keepContext?.planId ?? "", includeNextSteps: !adviceShown, record: join(r.dir!, ".lastmile", "keep.json") }), r.dir, r.figures.keepContext?.planId ?? "", this.ws), lines); adviceShown = true; }
+    lines.push('Accept/continue: board_route {"action":"accept","workspace":"<ws>","candidate":"<folder>"}; add "adopt":true to save.');
     return { lines, from: f0, candidates: recs, accepted: best && !o.noAccept && this.dir === best.dir ? best.name : null, pointer: this.st.pointer, figures: this.figures };
   }
 

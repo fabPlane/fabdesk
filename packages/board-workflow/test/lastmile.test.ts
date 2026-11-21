@@ -1,7 +1,7 @@
 import { afterAll, describe, expect, test } from "bun:test";
 import { mkdtemp, readFile, readdir, rm, stat, writeFile, mkdir } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, relative } from "node:path";
 import {
   lastmile as L,
   layout,
@@ -280,7 +280,7 @@ describe("bench", () => {
     const c = r.candidates[0]!;
     expect(c.figures?.open).toBe(2);
     expect(c.rejected.some((l: string) => l.startsWith("not fewer open connections or DRC errors"))).toBe(true);
-    expect(r.lines.join("\n")).toContain(c.dir!);
+    expect(r.lines.join("\n")).toContain(relative(src,c.dir!));
     expect((await bench.acceptDir(c.dir!)).ok).toBe(true);
     expect(bench.dir).toBe(c.dir!);
     await bench.undo();
@@ -315,6 +315,10 @@ describe("bench", () => {
     expect(await readdir(join(ws, "s0"))).not.toContain("acceptance.json"); // stale scores are not copied
     const r = await bench.try(["finish", "rip", "fill:x"]);
     expect(lines.join("\n")).not.toMatch(/board_route|Continue\/accept|folder \//);
+    expect(r.lines.join("\n").length).toBeLessThan(1800);
+    expect(r.lines.join("\n")).not.toContain(src);
+    expect(r.lines.join("\n")).not.toContain(ws);
+    expect(r.lines.join("\n").match(/board_route /g)).toHaveLength(1);
     expect(r.accepted).toBe("finish");
     expect(bench.pointer).toBe(1);
     const byName = Object.fromEntries(r.candidates.map((c) => [c.name, c]));

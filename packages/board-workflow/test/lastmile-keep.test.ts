@@ -216,7 +216,7 @@ test("a narrow reconnection remains actionable; allowances on its canonical cand
     expect(tried.accepted).toBe("finish");
     const reply = tried.lines.join("\n");
     expect(reply).toContain("open 0");
-    expect(reply).toContain(bench.dir);
+    expect(reply).toContain("folder ../ws/t1/finish");
     expect(reply).not.toContain("CANDIDATE_FOLDER");
     expect(reply).not.toContain("ORIGINAL_PLAN");
     await bench.undo();
