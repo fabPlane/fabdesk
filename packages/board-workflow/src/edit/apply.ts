@@ -138,23 +138,6 @@ export async function applyEdit(
     if (plan.stack.copper_source) {
       const missing = unknown.filter(n => !r.source_nets.includes(n));
       if (missing.length) throw new EditStop(`FAIL plan.also_change.nets: unknown nets ${missing.join(", ")}`);
-      const unnamed = r.source_nets.filter(
-        (n) => !plan.also_change?.nets.includes(n),
-      );
-      if (unnamed.length) {
-        const suggestion = {
-          nets: [...new Set([...(plan.also_change?.nets ?? []), ...unnamed])].sort(),
-          reason: "explain why these nets must change",
-        };
-        const message = `FAIL stack.copper_source: changes require plan.also_change.nets: ${JSON.stringify(unnamed.slice(0, 12))}${unnamed.length > 12 ? ` and ${unnamed.length - 12} more (full key in the saved result and proof.json)` : ""}; supply an engineering reason and re-apply before repair. Repair may change different copper.`;
-        jsonOut(join(out, "proof.json"), {
-          pass: false,
-          stage: "apply",
-          verdict: message,
-          suggested_also_change: suggestion,
-        });
-        throw new EditStop(message, suggestion);
-      }
     }
     text = r.text;
     stackLog = r.log;

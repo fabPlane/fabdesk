@@ -1,4 +1,5 @@
 /** Planned vs collateral change: proves the edit changed what the plan said and nothing else (parts, poses, pin nets, copper). */
+import { lockedCopperChanges, type LockedCopperChange } from "./locked-copper";
 import { findPairs } from "../net-names";
 import { kid, kids, parseSexpr, removeSpans, topLevelSpans, type SNode, type Span } from "../sexpr";
 import { copperChanges, netResolver } from "./copper-items";
@@ -16,6 +17,7 @@ export interface BoardDiff {
   pin_net_changed: Array<Record<string, Record<string, [string, string | null]>>>;
   copper_changed_nets: Record<string, [number, number]>;
   vias: [number, number];
+  locked_copper_changes?: LockedCopperChange[];
   pair_lengths?: Array<{ pair: [string,string]; before: [number,number]; after: [number,number]; difference: [number,number] }>;
 }
 
@@ -56,6 +58,7 @@ export function diffBoards(beforeText: string, afterText: string): BoardDiff {
   const out: BoardDiff = {
     removed: [...fb.keys()].filter((r) => !fa.has(r)).sort(),
     added: [...fa.keys()].filter((r) => !fb.has(r)).sort(),
+    locked_copper_changes: lockedCopperChanges(beforeText, afterText),
     moved: [], pin_net_changed: [], copper_changed_nets: Object.create(null), vias: [b.vias.length, a.vias.length],
   };
   for (const r of [...fb.keys()].filter((x) => fa.has(x)).sort()) {

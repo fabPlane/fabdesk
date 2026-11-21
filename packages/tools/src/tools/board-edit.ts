@@ -161,7 +161,7 @@ const PLAN = z
       .describe("Native stackup, dielectric and copper operations; proof reports before/after and save carries the design files."),
     accept_unconnected: z.array(z.string()).optional().describe("Legacy field, accepted and ignored; impact reports every pad left alone on a single-pad net."),
     allow_narrower: z.object({ nets: z.array(z.string().min(1)).min(1), reason: z.string().trim().min(1) }).optional().describe("Record the caller's narrower-copper decision and reason for these nets; proof still reports measurements."),
-    also_change: z.object({ nets: z.array(z.string()), reason: z.string().trim().min(1) }).optional().describe("Name additional copper nets to change and the caller's reason; proof reports their measured changes."),
+    also_change: z.object({ nets: z.array(z.string()), reason: z.string().trim().min(1) }).optional().describe("Optional annotation of measured copper changes; not required to apply copper_source. Proof reports the changed nets."),
     notes: z.record(z.string(), z.string()).optional(),
   })
   .passthrough();

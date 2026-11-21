@@ -447,16 +447,22 @@ describe("an added part placed next to a pad gets a direct track to it", () => {
 describe("editbench run (bench.ts edit-run)", () => {
 });
 
-test('copper_source refuses unnamed changes at apply before any repair and preserves named source', async()=>{
+test('copper_source applies foreign copper without also_change and proof reports changed nets', async()=>{
  const dir=await project();
  // Change an existing segment position while retaining its net, rather than its aggregate length.
  const first=topLevelSpans(BOARD,'segment')[0]!;
  const item=BOARD.slice(first.start,first.end);
- const alt=BOARD.slice(0,first.start)+item.replace(/\(start ([\d.]+) ([\d.]+)\)/,(_,x,y)=>`(start ${Number(x)+1} ${y})`)+BOARD.slice(first.end);
+ const moved=BOARD.slice(0,first.start)+item.replace(/\(start ([\d.]+) ([\d.]+)\)/,(_,x,y)=>`(start ${Number(x)+1} ${y})`)+BOARD.slice(first.end);
+ const ground=seg(40.5,18,40.5,25,'GND');
+ const alt=moved.replace(ground,ground.replace('(width 0.2)','(width 0.3)'));
  await writeFile(join(dir,'alternate.kicad_pcb'),alt);
- let repairs=0;const r=await runEdit({projectDir:dir,plan:{id:'source',stack:{copper_source:'alternate.kicad_pcb'}},mode:'full',runners:runners({repair:async()=>{repairs++;return {available:true,note:'unexpected'};}})});
- expect(r.stage).toBe('apply');expect(r.verdict).toContain('plan.also_change.nets');expect(repairs).toBe(0);
- expect(r.suggested_also_change?.nets.length).toBeGreaterThan(0);
+ const r=await runEdit({projectDir:dir,plan:{id:'source',stack:{copper_source:'alternate.kicad_pcb'}},mode:'full',runners:runners()});
+ expect(r.proof?.pass).toBe(true);
+ expect(await readFile(r.candidate!.pcb,'utf8')).toBe(alt);
+ expect(Object.keys(r.proof!.contract.copper!).sort()).toEqual(['GND','SIG']);
+ expect(r.applied?.stack?.source_nets?.sort()).toEqual(['GND','SIG']);
+ expect(r.impactLines.join('\n')).not.toContain('permits copper only');
+ expect(r.suggested_also_change).toBeUndefined();
  const unknown=await runEdit({projectDir:dir,plan:{id:'unknown',also_change:{nets:['not on this board'],reason:'engineering'}},mode:'apply',runners:runners()});
  expect(unknown.verdict).toContain('unknown nets');
 });
@@ -493,4 +499,21 @@ test('also_change can name a net created by copper_source but refuses a source t
  const plan={id:'new-source-net',stack:{copper_source:'alternate.kicad_pcb'},also_change:{nets:['SOURCE_ONLY'],reason:'import the source copper'}};
  const r=await runEdit({projectDir:dir,plan,mode:'apply',runners:runners()});expect(r.verdict).toStartWith('PASS apply');expect(r.applied?.stack?.source_nets).toEqual(['SOURCE_ONLY']);
  const typo=await runEdit({projectDir:dir,plan:{...plan,id:'source-typo',also_change:{...plan.also_change,nets:['SOURCE_ONLY','typo']}},mode:'apply',runners:runners()});expect(typo.verdict).toContain('unknown nets typo');
+});
+
+
+test('copper_source proof reports changed and removed locked copper without refusing', async () => {
+ const dir = await project();
+ const zone = '(zone (locked yes) (net "GND") (layer "F.Cu") (uuid "locked-zone") (polygon (pts (xy 1 1) (xy 2 1) (xy 2 2))))';
+ const before = BOARD.replace('(segment ', '(segment locked ').replace('(via ', '(via (locked yes) ').replace(/\)\s*$/, zone + ')');
+ const via = topLevelSpans(before, 'via')[0]!;
+ const alternate = removeSpans(before, [via]).replace('(width 0.2)', '(width 0.3)').replace('(xy 2 2)', '(xy 3 2)');
+ await writeFile(join(dir, 'board.kicad_pcb'), before);
+ await writeFile(join(dir, 'alternate.kicad_pcb'), alternate);
+ const result = await runEdit({projectDir:dir, plan:{id:'locked-source', stack:{copper_source:'alternate.kicad_pcb'}}, mode:'full', runners:runners()});
+ expect(result.stop).toBe(false);
+ expect(result.proof?.pass).toBe(true);
+ expect(result.diff?.locked_copper_changes?.map(i => [i.kind, i.change])).toEqual([['track','changed'],['via','removed'],['zone','changed']]);
+ const saved = JSON.parse(await readFile(join(result.candidate!.dir, 'diff.json'), 'utf8'));
+ expect(saved.locked_copper_changes).toEqual(result.diff!.locked_copper_changes);
 });

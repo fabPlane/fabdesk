@@ -82,3 +82,30 @@ test("cleaning keeps a removal that introduces a different KiCad error of the sa
   expect(r.text).toContain('"stub"');
   expect(r.removed).toBe(0);
 });
+
+
+test("locked copper changes name the item, net, layer and original location as facts", async () => {
+  const { changeFacts } = await import("../src/edit/facts");
+  const before = `(kicad_pcb (net 1 "N")
+    (segment locked (start 1 2) (end 3 2) (width .2) (layer "F.Cu") (net 1) (uuid "track"))
+    (via (locked yes) (at 4 5) (size .6) (drill .3) (layers "F.Cu" "B.Cu") (net 1) (uuid "via"))
+    (zone (locked) (net 1) (layer "F.Cu") (uuid "zone") (polygon (pts (xy 6 7) (xy 8 7) (xy 8 9))))
+    (segment (locked no) (start 10 11) (end 12 11) (width .2) (layer "F.Cu") (net 1) (uuid "unlocked")))`;
+  const after = `(kicad_pcb (net 9 "N")
+    (segment (locked yes) (start 1 2) (end 3 2) (width .3) (layer "F.Cu") (net 9) (uuid "track"))
+    (zone locked (net 9) (layer "F.Cu") (uuid "zone") (polygon (pts (xy 6 7) (xy 9 7) (xy 8 9)))))`;
+  const diff = diffBoards(before, after);
+  expect(diff.locked_copper_changes).toHaveLength(3);
+  const text = changeFacts(diff).join("\n");
+  expect(text).toContain("Locked copper changed: track track [N] on F.Cu @(1, 2)");
+  expect(text).toContain("Locked copper removed: via via [N] on F.Cu/B.Cu @(4, 5)");
+  expect(text).toContain("Locked copper changed: zone zone [N] on F.Cu @(6, 7)");
+  expect(text).not.toMatch(/refuse|must|FAIL/);
+  const renumbered = before.replace('(net 1 "N")', '(net 9 "N")').replaceAll('(net 1)', '(net 9)').replace('segment locked', 'segment (locked yes)').replace('(zone (locked)', '(zone (locked yes)');
+  expect(diffBoards(before, renumbered).locked_copper_changes).toEqual([]);
+  const refilled = renumbered.replace('(polygon (pts (xy 6 7) (xy 8 7) (xy 8 9)))', '(polygon (pts (xy 6 7) (xy 8 7) (xy 8 9))) (filled_polygon (layer "F.Cu") (pts (xy 6 7) (xy 8 9)))');
+  expect(diffBoards(before, refilled).locked_copper_changes).toEqual([]);
+  const reversed = renumbered.replace('(start 1 2) (end 3 2)', '(end 1 2) (start 3 2)');
+  expect(diffBoards(before, reversed).locked_copper_changes).toEqual([]);
+
+});

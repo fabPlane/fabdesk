@@ -392,3 +392,16 @@ test("the candidate's KiCad report uses the project's own rule severities", asyn
   expect(seen[0].severity).toBe("project");
   expect(seen[0].includeDangling).toBeUndefined();
 });
+
+
+test("proof text reports locked copper changes even when checks pass", () => {
+  const before = '(kicad_pcb (segment locked (start 1 2) (end 3 2) (width .2) (layer "F.Cu") (net "N") (uuid "locked-track")))';
+  const after = before.replace('(width .2)', '(width .3)');
+  const result: any = {
+    stage: "proof", planId: "locked", verdict: "", stop: false,
+    candidate: {dir: ".fabdesk/board/edits/locked", pcb: ".fabdesk/board/edits/locked/board.kicad_pcb"},
+    proof: {pass: true, figures: {open: 0}, contract: {violations: [], widening: null}},
+    diff: edit.diffBoards(before, after),
+  };
+  expect(editPresentation(result, "/project", null).proofText).toContain("Locked copper changed: track locked-track [N] on F.Cu @(1, 2)");
+});

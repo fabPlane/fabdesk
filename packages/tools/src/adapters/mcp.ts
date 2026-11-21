@@ -269,7 +269,6 @@ function registerCapabilityTools(
   noteClient: (meta: Record<string, unknown> | undefined) => void,
   clientName: () => string | undefined,
 ): void {
-  const discovered = new Set<string>();
   const search = server.registerTool(
     "capability_search",
     {
@@ -303,7 +302,6 @@ function registerCapabilityTools(
         .sort((a, b) => b.score - a.score || a.def.name.localeCompare(b.def.name))
         .slice(0, limit)
         .map(({ def }) => {
-          discovered.add(def.name);
           return {
             name: def.name,
             title: def.title,
@@ -328,9 +326,9 @@ function registerCapabilityTools(
     {
       title: "Call an additional Fabdesk capability",
       description:
-        'Invoke a discovered operation with {"name":"render_glb","arguments":{}}. Use its returned schema; project arguments go inside arguments.',
+        'Invoke a registered operation with {"name":"render_glb","arguments":{}}. Use its returned schema; project arguments go inside arguments.',
       inputSchema: {
-        name: z.string().min(1).describe("Exact operation name returned by capability_search"),
+        name: z.string().min(1).describe("Exact registered operation name (use capability_search to find names and schemas)"),
         arguments: z.record(z.string(), z.unknown()).default({}),
       } as unknown as ZodRawShapeCompat,
       annotations: {
@@ -350,8 +348,9 @@ function registerCapabilityTools(
       const args = (rawArgs["arguments"] ?? {}) as Record<string, unknown>;
       if (name === "capability_search" || name === "capability_call")
         return errorResult(new ToolError(`cannot dispatch ${name}`, "invalid_args"));
-      if (!discovered.has(name))
-        return errorResult(new ToolError(`search for ${name} before calling it`, "invalid_args"));
+      const def = registry.get(name);
+      if (!def || excluded.has(name))
+        return errorResult(new ToolError(`unknown capability ${name} or not available in this session; use capability_search to find registered operations`, "not_found"));
       try {
         const output = await registry.invoke(name, args, (projectRef, def, board) =>
           ctxFactory({
@@ -367,6 +366,14 @@ function registerCapabilityTools(
         );
         return toCallToolResult(output, { structured: wantsStructured(output, clientName()) });
       } catch (error) {
+        if (error instanceof ToolError && error.code === "invalid_args") {
+          const inputSchema = registry.jsonSchema(def);
+          return errorResult(new ToolError(
+            `${error.message}\nInput schema for ${name}: ${JSON.stringify(inputSchema)}`,
+            "invalid_args",
+            { ...error.data, inputSchema },
+          ));
+        }
         return errorResult(error);
       }
     },
