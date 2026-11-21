@@ -60,17 +60,10 @@ test("one allowance call groups pairs and widths; calls have real context and op
   expect(message).toContain("Full detail: edit/proof.json");
   expect(message).toContain("over limit");
   expect(message).not.toContain("complete pair evidence");
-  const line = message.split("\n").find((l) => l.startsWith("Accept measured"))!;
-  const call = JSON.parse(line.slice(line.indexOf("{")));
-  expect(call.candidate).toBe('edit/"quoted"');
-  expect(call.plan.id).toBe('plan"id');
-  expect(call.plan.allow_pair_change.pairs).toEqual([
-    ["A_P", "A_N"],
-    ["B_P", "B_N"],
-  ]);
-  expect(call.plan.allow_narrower.nets).toEqual(["POWER"]);
+  expect(message).not.toContain("Accept measured");
+  expect(message).not.toContain("allow_pair_change");
+  expect(message).toContain('"candidate":"edit/\\"quoted\\""');
   expect(message.match(/Next steps/g)).toHaveLength(1);
-  expect(message.match(/"allow_pair_change"/g)).toHaveLength(1);
   expect(message).not.toContain("CANDIDATE_FOLDER");
   expect(message.length).toBeLessThan(4000);
 });
@@ -78,10 +71,12 @@ test("one allowance call groups pairs and widths; calls have real context and op
 test("reconnect names open ends and offers exact general copper calls",()=>{
  const {next_calls,text}=require("../src/edit/reply").editContractReply({pass:false,violations:[],widening:null},"edit/.lastmile",{candidate:"edit",planId:"move",scopeNets:["P"],routers:["krt","freerouting","fab_router","tracemaker"],opens:[{net:"P",endpoints:[{x:1,y:2,layers:["F.Cu"]},{x:3,y:4,layers:["F.Cu"]}]}]});
  expect(text).toContain("Open P:");
- expect(next_calls.some((c:any)=>c.arguments.draw?.clear_nets?.includes("P"))).toBe(true);
+ expect(next_calls.some((c:any)=>c.arguments.draw)).toBe(false);
+ expect(text).toContain("open nets: P");
  for(const router of ["freerouting","fab_router","tracemaker"]) expect(next_calls.some((c:any)=>c.arguments.connect?.router===router)).toBe(true);
- expect(next_calls.some((c:any)=>c.arguments.draw?.tracks)).toBe(true);
- expect(next_calls.some((c:any)=>c.arguments.action==="view")).toBe(true);
+ expect(next_calls.some((c:any)=>c.arguments.draw?.tracks)).toBe(false);
+ expect(text).toContain("Draw syntax:");
+ expect(next_calls.some((c:any)=>c.arguments.action==="view")).toBe(false);
 });
 
 
@@ -95,15 +90,16 @@ for (const check of ["width", "layer", "clear"] as const) test(`reconnect ${chec
  const reply=editContractReply(result,"ws",context);
  const args=reply.next_calls.map((c:any)=>c.arguments);
  if(check === "width") {
-   expect(args.find((a:any)=>a.draw?.tracks).draw.tracks[0].width).toBe(.65);
-   expect(reply.text).toContain("Draw (choose layer/width)");
+   expect(args.some((a:any)=>a.draw?.tracks)).toBe(false);
+   expect(reply.text).toContain("Draw syntax:");
  }
  if(check === "layer") expect(args.some((a:any)=>a.draw?.tracks)).toBe(false);
  if(check === "clear") {
-   expect(args.find((a:any)=>a.draw?.clear_nets).draw.clear_nets).toContain("P");
+   expect(args.some((a:any)=>a.draw?.clear_nets)).toBe(false);
+   expect(reply.text).toContain("open nets: P, FROZEN");
    context.scopeNets=[];
    // clearing is offered for the open nets whatever the edit's scope
-   expect(editContractReply(result,"ws",context).next_calls.some((c:any)=>c.arguments.draw?.clear_nets)).toBe(true);
+   expect(editContractReply(result,"ws",context).text).toContain("Clear syntax:");
  }
 });
 
@@ -129,16 +125,16 @@ const pairFinding = {pass:false,widening:null,violations:[{kind:"pair",subject:"
 test("recovery without supplied scope retains acceptance and general calls only", () => {
   const {editContractReply} = require("../src/edit/reply");
   const reply = editContractReply({...pairFinding,violations:[...pairFinding.violations,{kind:"width",subject:"BUS_P",detail:"0.65 → 0.2 mm",next:{narrower:true}},{kind:"frozen_copper",subject:"FROZEN",detail:"changed"}]},"ws",{candidate:"edit",planId:"pair",routers:["krt","fab_router"],opens:[{net:"BUS_P",endpoints:[]}]});
-  expect(reply.text).toContain("Accept measured changes");
+  expect(reply.text).not.toContain("Accept measured changes");
   expect(reply.text).not.toContain("No edit ledger");
-  expect(reply.text).toContain("Restore frozen copper");
-  expect(reply.text).toContain("allow_narrower");
+  expect(reply.text).not.toContain("Restore frozen copper");
+  expect(reply.text).not.toContain("allow_narrower");
   const args = reply.next_calls.map((c:any)=>c.arguments);
-  expect(args.some((a:any)=>a.plan?.allow_pair_change)).toBe(true);
+  expect(args.some((a:any)=>a.plan?.allow_pair_change)).toBe(false);
   expect(args.some((a:any)=>a.adopt)).toBe(true);
-  expect(args.some((a:any)=>a.action === "finish" || a.actions?.includes("finish"))).toBe(true);
-  expect(args.some((a:any)=>a.action === "view")).toBe(true);
-  expect(args.some((a:any)=>a.mode === "proof" && Object.keys(a.plan).length === 1 && !a.adopt)).toBe(true);
+  expect(args.some((a:any)=>a.action === "finish" || a.actions?.includes("finish"))).toBe(false);
+  expect(args.some((a:any)=>a.action === "view")).toBe(false);
+  expect(args.some((a:any)=>a.mode === "proof" && Object.keys(a.plan).length === 1 && !a.adopt)).toBe(false);
   expect(args.some((a:any)=>a.connect || a.draw || a.plan?.also_change)).toBe(false);
   expect(reply.text).not.toContain("outside this edit");
   expect(reply.text).not.toContain("Hand route");

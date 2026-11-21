@@ -102,7 +102,7 @@ export async function nativeCleanup(
     report = await drc(text),
     removed = 0;
   const inherited = new Set(danglingItems(before, baseline, scope).map((i) => i.identity));
-  const rejected = new Map<string, { net: string; version: number }>();
+  const rejected = new Map<string, { net: string; version: number; reason: string }>();
   const versions = new Map<string, number>();
   const passes: Array<{ ms: number; removed: number; kept: boolean }> = [];
   const attempt = async (ids: Set<string>) => {
@@ -127,7 +127,12 @@ export async function nativeCleanup(
     }
     if (!safe && ids.size === 1)
       for (const item of items)
-        rejected.set(item.identity, { net: item.net, version: versions.get(item.net) ?? 0 });
+        rejected.set(item.identity, { net: item.net, version: versions.get(item.net) ?? 0,
+          reason: [
+            ...live(next.unconnected_items).filter(f => !opens.has(JSON.stringify((f.items ?? []).map(i=>i.uuid ?? i.description ?? "unknown").sort()))).map(f=>`removing it opens ${item.net} between ${(f.items ?? []).map(i=>i.description ?? i.uuid ?? "unknown item").join(" and ")}`),
+            ...live(next.violations).filter(f=>f.severity === "error" && [...errorIdentities({violations:[f]})].some(([id])=>(errorIdentities(next).get(id) ?? 0) > (errors.get(id) ?? 0))).map(f=>`adds ${f.type ?? "KiCad error"}${f.description ? `: ${f.description}` : ""} (${(f.items ?? []).map(i=>i.description ?? i.uuid ?? "unknown item").join(" / ")})`),
+          ].join("; "),
+        });
     return safe;
   };
   for (let i = 0; i < 8; i++) {
@@ -148,6 +153,7 @@ export async function nativeCleanup(
     text,
     removed,
     passes,
+    kept: danglingItems(text, report, scope).map(i=>({net:i.net,uuid:i.identity.slice(i.net.length+1),reason:rejected.get(i.identity)?.reason ?? (inherited.has(i.identity) ? "present before the edit; not selected for removal" : !i.span ? "KiCad UUID not found in the board copper" : "cleanup discovery limit reached; removal not measured")})),
     evidence: { before: baseline, after: report, board_sha256: boardDigest(text) },
   };
 }

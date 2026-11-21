@@ -471,6 +471,9 @@ export async function adoptCandidate(ctx: ToolContext, input: AdoptInput): Promi
     const point = await saveBoardPoint(project, pcbRel, `Saved: ${input.reason}`.slice(0, 120), canonicalDrc.counts).catch(() => null);
     const fmt = (m: Record<string, number>) =>
       Object.entries(m).map(([k, n]) => `${k.replace("KOT_PCB_", "").toLowerCase()} ${n}`).join(", ") || "none";
+    const replyFacts = await (await import("./board-save-facts")).readSavedBoardFacts(async () => [
+      await readFile(join(keep,pcbRel),"utf8"), await readFile(frozenBoard,"utf8"), await readFile(target,"utf8"),
+    ]);
     const replaced = [...newer];
     const text = [
       `Saved ${pcbRel} from ${relative(project.dir, candidate)} (checkpoint ${checkpoint.id}${point ? `, history point ${point.ref.slice(0, 12)}` : ""}).`,
@@ -479,8 +482,8 @@ export async function adoptCandidate(ctx: ToolContext, input: AdoptInput): Promi
       ...(canonicalDrc.report
         ? kicadReportLines("KiCad DRC of the saved board", canonicalDrc.report, canonicalDrc.file ? { file: canonicalDrc.file } : {})
         : [`KiCad DRC of the saved board did not run: ${canonicalDrc.reason}.`]),
-      `Changed: removed ${fmt(result.delta.removed)}; added ${fmt(result.delta.added)}; changed ${fmt(result.delta.changed)}.`,
-      ...(clean ? [] : [`After KiCad's save the board still differs from the candidate: ${JSON.stringify(result.residual)}.`]),
+      `${replyFacts.changed} Copper/items: removed ${fmt(Object.fromEntries(Object.entries(result.delta.removed).filter(([k])=>!replyFacts.available || k!=="KOT_PCB_FOOTPRINT")))}; added ${fmt(Object.fromEntries(Object.entries(result.delta.added).filter(([k])=>!replyFacts.available || k!=="KOT_PCB_FOOTPRINT")))}; changed ${fmt(Object.fromEntries(Object.entries(result.delta.changed).filter(([k])=>!replyFacts.available || k!=="KOT_PCB_FOOTPRINT")))}.`,
+      ...(clean ? [] : [replyFacts.residual ?? "", ...(!replyFacts.residual || [result.residual.removed,result.residual.added,result.residual.changed].some(m=>Object.keys(m).some(k=>k!=="KOT_PCB_FOOTPRINT")) ? [`After KiCad's save, remaining item differences: removed ${fmt(result.residual.removed)}; added ${fmt(result.residual.added)}; changed ${fmt(result.residual.changed)}.`] : [])].filter(Boolean)),
       ...(legacyOmitted.size ? [`Legacy files left out: ${[...legacyOmitted].join(", ")}.`] : []),
       ...(sheets.length ? [`Design files written: ${sheets.join(", ")} (previous copies: ${relative(project.dir, keep)}).`] : [`Previous board kept: ${relative(project.dir, keep)}.`]),
       ...(fileWhy

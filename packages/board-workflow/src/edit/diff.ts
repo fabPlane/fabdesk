@@ -1,4 +1,5 @@
 /** Planned vs collateral change: proves the edit changed what the plan said and nothing else (parts, poses, pin nets, copper). */
+import { findPairs } from "../net-names";
 import { kid, kids, parseSexpr, removeSpans, topLevelSpans, type SNode, type Span } from "../sexpr";
 import { copperChanges, netResolver } from "./copper-items";
 import type { Segment } from "../board";
@@ -15,6 +16,7 @@ export interface BoardDiff {
   pin_net_changed: Array<Record<string, Record<string, [string, string | null]>>>;
   copper_changed_nets: Record<string, [number, number]>;
   vias: [number, number];
+  pair_lengths?: Array<{ pair: [string,string]; before: [number,number]; after: [number,number]; difference: [number,number] }>;
 }
 
 const length = (s: Segment) => Math.hypot(s.a[0] - s.b[0], s.a[1] - s.b[1]);
@@ -71,6 +73,11 @@ export function diffBoards(beforeText: string, afterText: string): BoardDiff {
   for (const [n, mm] of arcLengths(beforeText)) cb.set(n, (cb.get(n) ?? 0) + mm);
   for (const [n, mm] of arcLengths(afterText)) ca.set(n, (ca.get(n) ?? 0) + mm);
   for (const n of Object.keys(copperChanges(beforeText, afterText))) out.copper_changed_nets[n] = [round(cb.get(n) ?? 0, 2), round(ca.get(n) ?? 0, 2)];
+  out.pair_lengths = findPairs(new Set([...b.pads, ...a.pads, ...b.segments, ...a.segments].map(p=>p.net))).filter(pair=>pair.some(n=>n in out.copper_changed_nets)).map(pair=>{
+    const before: [number,number] = [round(cb.get(pair[0]) ?? 0,2), round(cb.get(pair[1]) ?? 0,2)];
+    const after: [number,number] = [round(ca.get(pair[0]) ?? 0,2), round(ca.get(pair[1]) ?? 0,2)];
+    return {pair,before:before.map(n=>round(n,2)) as [number,number],after:after.map(n=>round(n,2)) as [number,number],difference:[round(Math.abs(before[0]-before[1]),2),round(Math.abs(after[0]-after[1]),2)]};
+  });
   return out;
 }
 

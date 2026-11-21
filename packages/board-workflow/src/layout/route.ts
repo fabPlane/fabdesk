@@ -44,6 +44,14 @@ import {
 } from "./krt-override";
 import { appendBeforeClose, convertTransforms } from "./text";
 
+/** Router progress is measured stage status, never an invocation or machine record. */
+export function krtStageProgress(name: string, args: string[], wallS: number, summary: Record<string, unknown>): string {
+  const i=args.indexOf("--nets");
+  const nets=i<0 ? [] : args.slice(i+1).filter((_,j,a)=>a.slice(0,j+1).every(v=>!v.startsWith("--")));
+  const min=summary["JSON_SUMMARY_MIN"] as {pad_pairs_open?:{count?:number}} | undefined;
+  return `KRT ${name}${nets.length ? `; nets ${nets.join(", ")}` : ""}${min?.pad_pairs_open?.count !== undefined ? `; open ${min.pad_pairs_open.count}` : ""}; ${wallS}s`;
+}
+
 /** A plan by reference: a JSON file, or `builtin:<role>`. */
 export async function loadPlan(ref: string): Promise<KrtPlan> {
   if (ref.startsWith("builtin:")) {
@@ -337,7 +345,7 @@ export async function routeKrt(host: LayoutHost, o: RouteKrtOptions): Promise<Ro
       ...routeSummaries(logText),
     };
     record.stages.push(rec);
-    host.log?.(JSON.stringify({ name: rec.name, exit: rec.exit, wall_s: rec.wall_s }));
+    host.log?.(krtStageProgress(rec.name, args, rec.wall_s, rec));
     const overrideError = /^KRT_OVERRIDE_ERROR: (.*)$/m.exec(logText);
     if (overrideError) {
       record.error = `stage ${st.name}: ${overrideError[1]}`;

@@ -52,8 +52,8 @@ test("fill routers receive trunk rules and name unsupported constraints", () => 
   for (const router of ["fab_router", "freerouting", "tracemaker"]) {
     const r = adaptRoutingKeep(keep, router, req);
     expect(r.perNet).toContainEqual({ net: "A", widthMm: 0.5 });
-    expect(r.notices.join("\n")).toContain("removed narrow-length budgets");
-    expect(r.notices.join("\n")).toContain("frozen-net selectors");
+    expect(r.notices).toEqual([]);
+
   }
 });
 test("non-edit plans pass through unchanged", () => {

@@ -3,6 +3,7 @@ import type { EditMeasurements } from "./measurements";
 
 export interface EditReplyContext {
   candidate?: string;
+  connectRuns?: Array<{ net: string; router: string }>;
   planId?: string;
   record?: string;
   opens?: ReturnType<typeof openConnections>;
@@ -106,9 +107,6 @@ export function editContractReply(
   if (!hasCandidate || unreadableScope)
     lines.push("No edit ledger: re-apply the edit with board_edit mode apply and the original plan to record scope, then prove the new candidate.");
   const steps = new Set<string>();
-  const width = result.violations.filter((v) => v.next?.narrower).map((v) => v.subject);
-  const pairs = result.violations.flatMap((v) => (v.next?.pair ? [v.next.pair] : []));
-  const tune = [...new Set(result.violations.flatMap((v) => (v.next?.tune ? [v.next.tune] : [])))];
   const call = (tool: string, args: unknown) => {
     const key = `${tool} ${JSON.stringify(args)}`;
     calls.set(key, { tool, arguments: args });
@@ -116,101 +114,26 @@ export function editContractReply(
   };
   const candidate = context.candidate ?? "CANDIDATE_FOLDER";
   const plan = { id: context.planId ?? "ORIGINAL_PLAN_ID" };
-  for(const sibling of result.siblings ?? []) {
-    const c = result.cleanup && result.cleanup.candidate === sibling ? result.cleanup : null;
-    steps.add(c
-      ? `Cleanup copy (measured: opens ${c.opens_before ?? "?"} → ${c.opens_after ?? "?"}${c.route_ends_removed ? `; removes ${c.route_ends_removed} routed end(s) at open endpoints` : ""}${(c.opens_after ?? 0) > (c.opens_before ?? 0) ? "; loses connections" : ""}; original kept): ${call("board_edit",{mode:"proof",candidate:sibling,plan})}`
-      : `Other candidate (not measured in this reply; proof shows its save check): ${call("board_edit",{mode:"proof",candidate:sibling,plan})}`);
-  }
-  const proof = (fields: object) =>
-    call("board_edit", { mode: "proof", candidate, plan: { ...plan, ...fields } });
-  const repair =
-    opens.length > 0 ||
-    (context.repairNets?.length ?? 0) > 0 ||
-    result.violations.some((v) => ["width", "leftover"].includes(v.kind));
-  if (repair) {
-    const nets = [
-      ...new Set([
-        ...opens.map((o) => o.net),
-        ...(context.repairNets ?? []),
-        ...result.violations
-          .filter((v) => ["width", "leftover"].includes(v.kind))
-          .map((v) => v.subject),
-      ]),
-    ];
-    steps.add(call("board_route", { action: "try", workspace, actions: ["finish"] }));
-    // any named net can be connected, drawn or cleared; the proof measures what changed
-    const editable = (n: string) => !!n && n !== "?";
-    const net = nets.find(editable);
-    if (showScopedCalls && net && (!routers || routers.includes("krt")))
-      steps.add(
-        `Connect ${routerLabel("krt")} (repeat per net): ${call("board_edit", { mode: "proof", candidate, plan, connect: { net } })}`,
-      );
-    const named = [...new Set([...(opens.map(o=>o.net)), ...(context.repairNets ?? [])])].filter(editable).slice(0,context.netLimit ?? 8);
-    if (showScopedCalls && named.length && routers) {
-      const clear = named;
-      if (clear.length) steps.add(`Clear: ${call("board_edit",{mode:"proof",candidate,plan,draw:{clear_nets:clear}})}`);
-      const fillRouters = routers.filter(r => r !== "krt");
-      for (const [index, router] of fillRouters.entries()) {
-        const routeCall = call("board_edit", {mode:"proof",candidate,plan,connect:{net:named[0],...(named.length>1 ? {nets:named.slice(1)} : {}),router}});
-        if (index < (context.reconnectLimit ?? Infinity)) steps.add(`${routerLabel(router)}: ${routeCall}`);
-      }
-      const remainingRouters = fillRouters.slice(context.reconnectLimit ?? fillRouters.length);
-      if (remainingRouters.length) steps.add(`Same connect call with router: ${remainingRouters.map(routerLabel).join(", ")}.`);
-      if (routers.includes("krt")) {
-        const pairCall = call("board_edit",{mode:"proof",candidate,plan,connect:{net:named[0],paired:true}});
-        steps.add(context.reconnectLimit === undefined
-          ? `KRT pair ${routerLabel("krt")}: ${pairCall}`
-          : `KRT pair: same ${routerLabel("krt")} connect call with paired:true.`);
-      }
-      const end = opens.find(o=>o.net===named[0] && o.endpoints.length>=2);
-      const [a,b] = end?.endpoints ?? [];
-      const layers = (e: NonNullable<typeof a>) => e.layers.length ? e.layers : e.layer ? [e.layer] : [];
-      const layer = a && b ? layers(a).find(l => layers(b).includes(l)) : undefined;
-      if (layer && a?.x !== undefined && a?.y !== undefined && b?.x !== undefined && b?.y !== undefined)
-        steps.add(`Draw (choose layer/width): ${call("board_edit",{mode:"proof",candidate,plan,draw:{tracks:[{net:named[0],layer,points:[[a.x,a.y],[b.x,b.y]],width:context.repairWidths?.[named[0]!]?.width ?? 0.2}]}})}`);
+  const named = [...new Set(opens.map(o => o.net))].filter(n => n && n !== "?");
+  if (showScopedCalls) {
+    const available = routers ?? ["krt"];
+    const untried = (router: string) => named.filter(net => !context.connectRuns?.some(r => r.net === net && r.router === router));
+    if (available.includes("krt")) {
+      const nets = untried("krt"), cap = Math.max(0, Math.min(8, context.netLimit ?? 8));
+      for (const net of nets.slice(0, cap))
+        steps.add(`Connect ${routerLabel("krt")}: ${call("board_edit", {mode:"proof",candidate,plan,connect:{net,router:"krt"}})}`);
+      if (nets.length > cap) steps.add(`KRT: ${nets.length - cap} more untried open nets (call connect per net).`);
     }
-    steps.add(call("board_route",{action:"view",workspace}));
-    steps.add(proof({}));
+    for (const router of available.filter(r => r !== "krt")) {
+      const [net, ...nets] = untried(router);
+      if (net) steps.add(`Connect ${routerLabel(router)}: ${call("board_edit", {mode:"proof",candidate,plan,connect:{net,...(nets.length ? {nets} : {}),router}})}`);
+    }
+    if (named.length) {
+      steps.add(`Clear syntax: draw {clear_nets:[chosen_net_names]} on a proof call; open nets: ${named.join(", ")}.`);
+      steps.add("Draw syntax: draw {tracks:[{net,layer,points,width}],vias:[{net,position,diameter,drill,layers}],deleteIds:[]} on a proof call.");
+    }
   }
-  if (tune.length) steps.add(call("board_route", { action: "try", workspace, actions: tune }));
-  const allowances = {
-    ...(width.length
-      ? {
-          allow_narrower: {
-            nets: [...new Set(width)],
-            reason: "accept the measured narrower repair",
-          },
-        }
-      : {}),
-    ...(pairs.length
-      ? { allow_pair_change: { pairs, reason: "accept measured pair tradeoff" } }
-      : {}),
-    ...(result.suggested_also_change ? { also_change: result.suggested_also_change } : {}),
-  };
-  if (Object.keys(allowances).length && !context.factsOnly)
-    steps.add(`Accept measured changes (keeps the current drawing): ${proof(allowances)}`);
-  const restores: Record<string, string> = {
-    zone: "Restore the named zone definitions, then re-apply.",
-    board: "Restore the named board objects or setup rules, then re-apply.",
-    part: "Restore the named footprints or revise their move/swap/remove plan, then re-apply.",
-    requested_effect: "Correct the named plan effects and re-apply.",
-    ledger: "Re-apply the edit to record a valid preservation ledger.",
-    scope: "Re-apply the edit to record scope before repair.",
-    pair_baseline: "Restore original pair copper, repair baseline opens, then re-apply.",
-    frozen_copper: "Restore frozen copper or add the named nets to plan.also_change with a reason.",
-  };
-  if (!context.factsOnly) for (const v of result.violations)
-    if (restores[v.kind] && !(v.kind === "frozen_copper" && result.suggested_also_change))
-      steps.add(restores[v.kind]!);
-  if (repair && showScopedCalls) {
-    // No tip-by-tip delete offer: removing one dangling end exposes the next and can retreat routing. Whole-branch removal is
-    // the measured cleanup copy above, which keeps the original.
-    steps.add(
-      "Hand route: draw tracks/vias on the same proof call; schema and plan.stack.copper_source guidance are saved.",
-    );
-  }
-  if (context.candidate && !context.adopted)
+  if (showCalls && !context.adopted)
     steps.add(`Save: ${call("board_edit", { mode: "proof", candidate, plan, adopt: true })}`);
   if (steps.size && showCalls) lines.push("Next steps", ...steps);
   if (context.record) lines.push(`Full detail: ${context.record}`);

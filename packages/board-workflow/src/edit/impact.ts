@@ -167,7 +167,6 @@ export function impact(plan: EditPlan, env: EditEnv): ImpactReport {
   // schematic symbols
   for (const [name, t] of [...sheets.texts].sort(([a], [b]) => (a < b ? -1 : 1))) for (const r of gone) if (t.includes(`(property "Reference" "${r}"`) || t.includes(`(reference "${r}")`)) rep.schematic.push(`${name}: ${r}`);
   // review list (decisions the agent/owner must make, each with what to look at)
-  for (const [r, p] of Object.entries(rep.parts)) if (p.anchor) rep.review.push(`${r} is a mechanical anchor: removing it frees the anchor; mechanical.json loses it`);
   if (rep.cascade_candidates.length) rep.review.push("parts that would serve nothing; add to remove or keep with a reason");
   for (const [n, v] of Object.entries(rep.nets)) if (v.status === "reduced" && RAIL.test(n)) rep.review.push(`${n} keeps ${v.pads_after} pads: its design current/width may now be lower (rules)`);
   if (rep.contracts.length) rep.review.push("interconnect contract entries name this connector: update the contracts (release check) or record why not");
@@ -287,15 +286,15 @@ export function impact(plan: EditPlan, env: EditEnv): ImpactReport {
 /** The report as the lines `edit.py impact` prints. */
 export function impactLines(rep: ImpactReport): string[] {
   const out: string[] = [];
-  for (const [r, p] of Object.entries(rep.parts)) out.push(`part  ${r} '${p.value}' side ${p.side} anchor ${py(p.anchor)} fixed ${py(p.fixed)} pads ${p.pads}`);
+  for (const [r, p] of Object.entries(rep.parts)) out.push(`part  ${r} '${p.value}' side ${p.side} locked: ${p.fixed ? "yes" : "no"} pads ${p.pads}`);
   for (const [n, v] of Object.entries(rep.nets)) out.push(`net   ${v.status.padEnd(8)} ${n.padEnd(30)} pads ${v.pads_before}->${v.pads_after}  copper ${pyNum0(v.copper_mm)} mm, ${v.vias} vias`);
-  out.push(`copper delete ${pyNum0(rep.copper.delete_mm)} mm + ${rep.copper.delete_vias} vias; prune on ${pyList(rep.copper.prune_on_nets)}`);
+  if (rep.copper.delete_mm || rep.copper.delete_vias) out.push(`Copper removed: ${pyNum0(rep.copper.delete_mm)} mm, ${rep.copper.delete_vias} vias.`);
   for (const c of rep.contracts) out.push(`contract ${pyAny(c)}`);
   for (const s of rep.schematic) out.push(`sch   ${s}`);
   for (const c of rep.cascade_candidates) out.push(`cascade ${c}`);
   const mv = rep.moves;
   if (mv) {
-    for (const m of mv.moved) out.push(`move  ${m.ref} ${pyAny(m.from)} -> ${pyAny(m.to)}  locked: ${m.fixed ? "yes" : "no"} anchor ${py(m.anchor)}`);
+    for (const m of mv.moved) out.push(`move  ${m.ref} ${pyAny(m.from)} -> ${pyAny(m.to)}  locked: ${m.fixed ? "yes" : "no"}`);
     for (const m of [...mv.carried, ...mv.near, ...mv.displaced]) out.push(`locked ${m.ref}: ${rep.locked_refs?.includes(m.ref) ? "yes" : "no"}`);
     for (const m of mv.carried) out.push(`moved with footprint ${m.with}: ${m.ref} -> ${pyAny(m.to)}`);
     for (const m of mv.near) out.push(`near  ${m.ref} ${pyAny(m.from)} -> ${pyAny(m.to)} (${pyNum(m.shift_mm)} mm): ${m.why.join("; ")}`);
@@ -312,7 +311,8 @@ export function impactLines(rep: ImpactReport): string[] {
   }
   if (rep.keys) out.push(...keysImpactLines(rep.keys));
   for (const r of rep.review) out.push(`REVIEW ${r}`);
-  out.push(rep.verdict);
+  if (rep.missing_refs.length) out.push(`Refs not on board: ${rep.missing_refs.join(", ")}`);
+  else if (rep.verdict !== "PASS impact") out.push(rep.verdict);
   return out;
 }
 

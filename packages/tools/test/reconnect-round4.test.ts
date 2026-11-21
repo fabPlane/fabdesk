@@ -14,7 +14,7 @@ test("shortening keeps every open when there are few; options shrink instead", (
 test("round4: wire below 6000 keeps both opens and net selections", () => {
  const r:any={stage:"proof",planId:"move",verdict:"FAIL",stop:false,candidate:{dir:"/p/edit"},opens,proof:{pass:false,figures:{open:2,drc:{},a7:0,a8:0},contract}};
  const out=editPresentation(r,"/p",null,undefined,{scopeNets:["GND","VIN"],routers:["fab_router"]},{measure:()=>5900});
- expect(out.proofText).toContain('"clear_nets":["GND","VIN"]');
+ expect(out.proofText).toContain('open nets: GND, VIN');
  expect(out.proofText).toContain('"nets":["VIN"]');
 });
 test("round4: count every hidden row including unknown endpoints", () => {
@@ -34,7 +34,8 @@ test("round4: missing ledger gives reapply guidance without calls or placeholder
 test("round4: no authorization homework for nets outside the edit; they are offered like any other", () => {
  const out=edit.editContractReply(contract,"ws",{...base,scopeNets:["GND"]});
  expect(out.next_calls.find(c=>(c.arguments as any).plan?.also_change)).toBeUndefined();
- expect(out.next_calls.some(c=>(c.arguments as any).draw?.clear_nets?.includes("VIN"))).toBe(true);
+ expect(out.next_calls.some(c=>(c.arguments as any).draw)).toBe(false);
+ expect(out.text).toContain("open nets: GND, VIN");
  const hidden=edit.editContractReply(contract,"ws",{...base,scopeNets:["GND"],includeNextSteps:false});
  expect(hidden.text).not.toContain("outside this edit");
  expect(hidden.text).not.toContain("also_change");

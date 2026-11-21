@@ -32,7 +32,7 @@ import type { KicadCli } from "../services";
 import { describeEditSetup, editSetupNeeded, prepareBoardForEdit } from "./board-check";
 import { ok, requireKicad, runLiveDrc } from "./common";
 import { Draw, Connect, drawCandidate, connectCandidate } from "../candidate-copper";
-import { saveEditResult, editPresentation, routingNoteSummaries, reconnectRouters, editWireSize } from "./edit-output";
+import { saveEditResult, editPresentation, routingNoteSummaries, reconnectRouters, readConnectRuns, editWireSize } from "./edit-output";
 import { repairEditCandidate } from "./board-lastmile-actions";
 
 /**
@@ -159,8 +159,8 @@ const PLAN = z
       .optional()
       .describe("Native stackup, dielectric and copper operations; proof reports before/after and save carries the design files."),
     accept_unconnected: z.array(z.string()).optional().describe("Legacy field, accepted and ignored; impact reports every pad left alone on a single-pad net."),
-    allow_narrower: z.object({ nets: z.array(z.string().min(1)).min(1), reason: z.string().trim().min(1) }).optional().describe("Accept narrower repair copper only on these named nets; explain why."),
-    also_change: z.object({ nets: z.array(z.string()), reason: z.string().trim().min(1) }).optional().describe("Allow copper changes on exactly these additional nets, with a required reason; reported with item costs."),
+    allow_narrower: z.object({ nets: z.array(z.string().min(1)).min(1), reason: z.string().trim().min(1) }).optional().describe("Record the caller's narrower-copper decision and reason for these nets; proof still reports measurements."),
+    also_change: z.object({ nets: z.array(z.string()), reason: z.string().trim().min(1) }).optional().describe("Name additional copper nets to change and the caller's reason; proof reports their measured changes."),
     notes: z.record(z.string(), z.string()).optional(),
   })
   .passthrough();
@@ -229,7 +229,8 @@ function saveLine(r: EditRunResult): string {
 export function describeEdit(r: EditRunResult, adopted: string | null, setUpNow = false, plan?: unknown, nextText?: string): string {
   const lines: string[] = [];
   if (r.stage === "impact") {
-    lines.push(r.verdict, ...r.impactLines.filter(l => l !== r.verdict));
+    const headline = r.verdict.replace(/^PASS impact$/, "Impact").replace(/^FAIL refs not on board:/, "Refs not on board:");
+    lines.push(headline, ...r.impactLines.filter(l => l !== r.verdict && l !== headline));
     const nothing = setUpNow ? "The plan wrote nothing to the design" : "Nothing was written to the design";
     if (r.mode !== "impact" || r.stop) lines.push(r.stop ? "The operation could not run under the requested parameters." : `${nothing}.`);
     else lines.push(`${nothing} (mode impact).`);
@@ -238,7 +239,7 @@ export function describeEdit(r: EditRunResult, adopted: string | null, setUpNow 
       : nextText ?? "Run board_edit mode full with the same plan.");
     return lines.join("\n");
   }
-  lines.push(`Plan ${r.planId}: ${r.impact.verdict}`);
+  lines.push(`Plan ${r.planId}: ${r.impact.verdict.replace(/^PASS impact$/, "Impact").replace(/^FAIL refs not on board:/, "Refs not on board:")}`);
   for (const l of r.impactLines.filter((x) => /^(part|net|move|locked|near|displace|copper|REVIEW|[FB]\.CrtYd|estimated footprint bounding box)/.test(x))) lines.push(l);
   if (r.candidate) lines.push(`Candidate: ${r.candidate.dir} (board ${relative(r.candidate.dir, r.candidate.pcb)}, origin.json beside it)`);
   if (r.stage === "apply" && (!r.candidate || !r.verdict.startsWith("PASS"))) {
@@ -374,7 +375,7 @@ export const board_edit = defineTool({
   toolset: "board",
   title: "Engineering change on a routed board (impact, apply, proof)",
   description:
-    "Replies summarize evidence; read files.result for the complete result, and resolve files.candidate_relative under candidate.dir. An ECO on a routed board: a plan or a hand-edited board (stack.copper_source) is proven by the same edit check. On an existing candidate use mode proof, candidate folder, original plan and draw {tracks:[{net,layer,points:[[x,y],...],width}],vias:[{net,position,diameter,drill,layers}],deleteIds:[uuid],clear_nets:[names]}, or connect {net,router?,nets?,paired?,width?,layers?} (router krt for pair/single-net routing; freerouting, fab_router or tracemaker for selected-net fill); both return the edit proof and choices. The unedited board is measured before writing an edit; Impact and STOP may save baseline and diagnostic records but change no design files. Plan keys: allow_narrower {nets:[names], reason:nonempty} accepts narrower repair copper only on named nets and reports old/new widths; also_change {nets:[names], reason:nonempty} authorizes additional copper nets and reports item costs; remove [refs]; move [{ref, to:[x,y,rot] | near:REF|REF.PAD|[x,y], carry, carry_auto, anchor, basis}] with displace {radius, ...} (parts in the way are re-seated nearby, locked footprints stay in place); near: net:NAME seats a part at the free spot nearest the centroid of that net's other pads; legalise [refs] or {refs, clearance, edge, radius} does that for many test points at once (each at its own net's centroid, rotation kept); swap [{ref, value, fields, footprint:LIB:NAME, side, dnp}] (a position swap of two parts is two moves); add [{ref, like, pins:{pad:net}, near, value, footprint}] (copies the template symbol and footprint, one label per pin); net [{pin:REF.PAD, to:NET}] (pad, schematic label and dangling copper); copper {via_at_pad [{ref, pad, diameter, drill}], prune_signal_leaves, prune_track_leaves, remove_items [uuid], source_sha256} (the toolkit's copper_plan: a filled/capped via at a pad, dead-end pruning, named copper removal; never routes); hole {ref, size_mm:[x,y], clearance_mm} (mechanical_hole: resize an NPTH locating hole with its courtyards, keep-out and library footprint); stack {dielectrics, remove_vias, copper_source, board_setup} (stack_plan: native stackup edits). mode impact: what it touches (parts, nets, copper, contracts, schematic symbols) and a verdict; Explicit destinations report overlaps and pads left alone; STOP means the operation cannot run under the requested parameters and writes no design files. mode apply: scores the unedited project, makes the change on board AND schematic sheets in a candidate folder (.fabdesk/board/edits/<id>-<time>) with native design files and an origin.json, and lists the nets to route again. mode proof: add allow_narrower, allow_pair_change or also_change with reason to the recorded candidate plan (audited; other plan changes require re-apply), then measures the candidate: each router result in the router's own words, KiCad's DRC of the candidate against the board before the edit (every error and unconnected item, new warnings), and what changed (parts, track length per net); no verdict, you decide. full (default) = impact, apply, proof. adopt: true saves the candidate into the project as it is (sheets, the board as one KiCad commit, the DRC exclusions the proof re-keyed, a checkpoint and a history point) and replies with KiCad's DRC of the saved board; replace_newer: true saves over project files changed since the candidate was made. In full/apply, nets the edit cut are reconnected in the candidate by board_route's last-mile steps in order (finish; pairs if a pair got worse; then while opens remain taps, a7, leg, rip+blockers:1.0; every scored try retained; the best improvement proposed by rank) before the proof; the candidate's last-mile workspace stays at <candidate>/.lastmile for board_route info/view/why/try (pass it as workspace). Nothing is cleaned up or copied automatically: draw restore_nets puts named nets' copper back as on the board before the edit, and draw clean_dangling removes the copper KiCad reports dangling on named nets (each removed item listed). Repair widths follow the net's length-weighted main non-neck width; new nets use project rules. Narrow copper has the removed length budget at no less than its old width, plus the product neck allowance per pre-existing terminal, never below the net's original minimum. Edit measurements report scope, copper, pair lengths, requested effects and native before/after. Inferred scope, width history and pair costs are advice; allowances optionally record decisions. A completed measurement is a result, not a tool failure.",
+    "Edit a routed board and its schematic in a candidate folder. mode impact reports the parts, nets, copper, locked flags and courtyards affected without changing design files; apply makes the candidate and attempts reconnection of cut nets; proof measures it; full (default) runs all three. Supply a plan (remove, move, swap, add, net, copper, hole or stack); a position swap is two moves. A hand-edited board can be measured through stack.copper_source. On an existing candidate use mode proof, its folder and the original plan id. Optional connect {net,router?,nets?,paired?,width?,layers?}: KRT routes one net or pair; freerouting, fab_router and tracemaker fill selected nets. Optional draw {tracks:[{net,layer,points,width}],vias:[{net,position,diameter,drill,layers}],deleteIds,clear_nets,restore_nets,clean_dangling}: you select the geometry and nets. clean_dangling reports each removed item and each kept item with the measured reason. Replies report KiCad's DRC against the board before the edit, router outcomes in their own words, changed parts, track lengths per net and both members of changed differential-pair candidates with their length difference. You judge these facts. Next steps name untried routers per open net, batching fill routers, plus clear syntax and save. adopt:true saves the candidate with a checkpoint and history point, then reports KiCad's DRC of the saved board; replace_newer:true permits replacing changed project files, retaining previous copies. Complete evidence is in files.result; resolve files.candidate_relative under candidate.dir.",
   inputSchema: {
     plan: PLAN_ARG.describe("The plan: an object, inline JSON text, or a project-relative path to a JSON file."),
     mode: z.enum(["impact", "apply", "proof", "full"]).default("full"),
@@ -428,9 +429,10 @@ export const board_edit = defineTool({
             const drawing = await drawCandidate(candidate,target,input.draw,measure ? {drc:measure} : {});
             drawn = drawing.added;
             if (drawing.restored?.length) setupLines.push(`Restored the copper of ${drawing.restored.join(", ")} as it is on the board before the edit.`);
+            for (const item of drawing.kept ?? []) setupLines.push(`Kept ${item.net} ${item.uuid}: ${item.reason}.`);
             if (drawing.cleaned) setupLines.push(drawing.cleaned.length
               ? `Removed ${drawing.cleaned.length} item(s) KiCad reported dangling: ${drawing.cleaned.map((i) => `${i.net} ${i.uuid}`).join(", ")}.`
-              : "Removed no dangling copper: KiCad reported none on those nets that could go without opening a connection or adding an error.");
+              : "Removed no dangling copper.");
           }
           if (input.connect) {
             try { copperNote = await connectCandidate(c, candidate, target, input.connect); }
@@ -491,6 +493,7 @@ export const board_edit = defineTool({
         saveError ?? `Complete result: ${saved.file}`].join("\n");
       const presentation = editPresentation(result,project.dir,saved.file,displayPlan,{
         adopted:!!adoptData,routers:await reconnectRouters(c),hasLedger:!!replyLedger,
+        connectRuns: result.candidate ? await readConnectRuns(result.candidate.dir) : [],
         ...(replyLedger ? {scopeNets:edit.scopeNets(replyLedger)} : {}),
         ...(replyLedger?.scope?.repair_widths ? {repairWidths:replyLedger.scope.repair_widths} : {}),
       }, {measure:(text, summary) => editWireSize(describe(text), decorate({

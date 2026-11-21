@@ -91,7 +91,7 @@ ahead. A set override (`FABDESK_KRT_DIR`, `TRACEMAKER_BIN`, `ATLC_BIN`) is used 
   inner layer from a plan JSON) and `pour` (net zones over open power connections, never thinner than class width; it closes an open only where
   the copper fits, not a structural one). The TraceMaker route plan takes the same as `planes` / `escape` before routing.
 - **Edit.** Write the change as a plan (remove, move with `to` or `near`, displace, swap, add, net; `legalise` seats test points at the free
-  spot nearest their net's other pads, many in one plan). `impact` first: explicit destinations report footprint overlaps and pads left alone. Fixed means KiCad locked; explicit moves run and automatic displacement leaves locked footprints in place. A STOP means the operation cannot run under the requested parameters. A `near` pose that lands on other nets'
+  spot nearest their net's other pads, many in one plan). `impact` first: explicit destinations report footprint overlaps and pads left alone. Fixed means KiCad locked; explicit moves run and automatic displacement leaves locked footprints in place. A `near` pose that lands on other nets'
   copper is named in impact with the nearest pose that cuts none: take it with the move's `clear: true` (and a radius that reaches it)
   rather than probing `to` poses one by one, or keep the first pose and let the repair route the cut nets.
   Three keys are local fixes on the routed copper, never routing: `copper` (a filled/capped via at a pad with `via_at_pad`, dead ends pruned
@@ -101,6 +101,9 @@ ahead. A set override (`FABDESK_KRT_DIR`, `TRACEMAKER_BIN`, `ATLC_BIN`) is used 
   with a reason (each removed via's net goes to the repair), or `copper_source` to take a bench result's board). Each is proved like any other edit; repair what a tighter rule fails
   with the last mile, not with coordinates in the plan.
   When an edit displaces a dense region, stop editing and re-place with the moved parts as anchors.
+  Proof reports KiCad findings, changed parts, per-net track lengths and both members of changed pair candidates with their length
+  difference. `clean_dangling` lists removed items and kept items with the measured reason. Next steps offer untried routers per open
+  net (fill routers batch nets), clear syntax where the agent selects the nets, and save. The agent judges the facts.
   The owner's DRC exclusions follow the edit: when a part the owner had excluded moves with its partner, or an identical part takes its
   place (a swap), the proof re-keys that exclusion in the candidate's project file, scores again and prints one `DRC exclusion carried` line
   each (rule, parts, old -> new); anything else that the edit makes newly fail is a real violation, and `not carried` says why. Adopt writes

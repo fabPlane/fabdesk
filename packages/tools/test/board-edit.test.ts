@@ -94,14 +94,15 @@ describe("board_edit", () => {
   test("impact needs no KiCad run and changes no design files", async () => {
     const { project, run, drcRuns } = await setup();
     const r = await run({ mode: "impact", plan: { id: "rm", remove: ["C3"] } });
-    expect(r.text).toContain("PASS impact");
+    expect(r.text).toContain("\nImpact\n");
+    expect(r.text).not.toContain("PASS impact");
     expect(r.text).toContain("part  C3 '100n'");
     expect(r.text.match(/Next steps/g)).toHaveLength(1);
     expect(r.json.next_calls).toEqual([{tool:"board_edit",arguments:{mode:"full",plan:{id:"rm",remove:["C3"]}}}]);
     expect(r.json["stage"]).toBe("impact");
     expect(drcRuns).toEqual([]);
     const stop = await run({ mode: "impact", plan: JSON.stringify({ id: "rm", remove: ["R2"] }) });
-    expect(stop.text).toContain("PASS impact");
+    expect(stop.text).toContain("\nImpact\n");
     expect(stop.text).toContain("pads left alone on single-pad nets: R1.2 (SIG2)");
     expect(stop.isError).toBeFalsy();
     await expect(run({ plan: "not-json.json" })).rejects.toThrow(/cannot read the plan/);

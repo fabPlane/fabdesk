@@ -1,11 +1,11 @@
 /** Router boundary for an edit's complete keep record. No persisted rules are rewritten. */
+import { EDIT_NECKDOWN_LENGTH_MM } from "../lastmile/plans";
 import { readEditLedger } from "./ledger";
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { scopeNets, type EditLedger } from "./measurements";
 import { classWidthFloors } from "./width-rules";
 import { krtPatternMatches, krtWidthArgs } from "./width-args";
-import { EDIT_NECKDOWN_LENGTH_MM } from "../lastmile/plans";
 import type { PlanStage } from "../layout/plan";
 import { pairRoutingOverlay, pairCopperLayers } from "./pairs";
 import { parseBoard } from "../board";
@@ -97,33 +97,9 @@ export function adaptRoutingKeep(
     return width===undefined ? [] : [[net,{width,floor:floor ?? width}]];
   }));
   const neck = scope?.neck_allowance_mm ?? EDIT_NECKDOWN_LENGTH_MM;
-  const notices = [
-    `${router}: removed narrow-length budgets cannot be expressed by this router; the edit check measures the saved budgets and ${neck} mm terminal allowance.`,
-  ];
-  if (router === "krt")
-    notices.push(
-      "krt: rip victims are limited to the selected floor group; other floors and frozen pre-existing copper stay fixed.",
-    );
-  if (router !== "krt" && router !== "native")
-    notices.push(
-      `${router}: separate trunk/floor, neck allowance, pair dimensions and frozen-net selectors are not supported by the fill interface; edit proof checks the result. Use KRT or board_edit draw to control these rules.`,
-    );
+  const notices: string[] = [];
   if (connect?.width !== undefined)
-    notices.push(
-      `krt: connect requests ${connect.width} mm on ${connect.net}.`,
-    );
-  if (router === "krt" && pairs.length)
-    notices.push(
-      "krt: pair stages use saved pair dimensions; separate member floors in route_diff are unavailable, so edit proof checks them.",
-    );
-  if (router === "krt")
-    notices.push(
-      `krt: saved floors ${
-        Object.entries(widths)
-          .map(([n, w]) => `${n} >= ${w.floor} mm`)
-          .join(", ") || "project defaults"
-      }; narrower copper: board_edit mode proof connect with width, or draw {tracks:[{net,layer,points,width}]} on the candidate.`,
-    );
+    notices.push(`krt: connect requests ${connect.width} mm on ${connect.net}.`);
   const perNet = Object.entries(widths).map(([net, w]) => ({ net, widthMm: w.width }));
   let stages = stage ? [stage] : [];
   if (router === "krt" && stage && ["route", "route_diff"].includes(stage.tool)) {

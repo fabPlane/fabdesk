@@ -58,7 +58,7 @@ test("a candidate with a new via in a pad and open connections saves; the reply 
   expect(r.text).toContain("KiCad DRC of the saved board: 0 errors, 2 unconnected, 2 warnings (silk_over_copper 1, silk_overlap 1)");
   expect(r.text).toContain("unconnected_items: Track [GND] on B.Cu @(90.2206, 72.5956) / Track [GND] on F.Cu @(88.575, 70.3767)");
   expect(r.text).toContain("unconnected_items: Pad 5 [USB_A2_DP] of U1 on F.Cu @(83.0875, 58.9) / PTH pad 3 [USB_A2_DP] of J8 @(110.9, 72.6)");
-  expect(r.text).toContain("Changed: removed trace 2; added trace 5, via 1");
+  expect(r.text).toContain("Copper/items: removed trace 2; added trace 5, via 1");
   expect(r.text).toMatch(/Undo: project_checkpoint \{"action":"compare","checkpointId":"task-[^"]+"\}/);
   for (const verdict of ["unfinished", "to go", "Not saveable", "Save check", "refused", "residual", "Adopted"]) expect(r.text).not.toContain(verdict);
 });

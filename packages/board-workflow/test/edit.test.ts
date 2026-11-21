@@ -88,7 +88,7 @@ describe("impact", () => {
     expect(r.verdict).toBe("PASS impact");
     expect(r.impact.nets["VIN"]).toMatchObject({ pads_before: 5, pads_after: 4, status: "reduced" });
     expect(r.impact.schematic).toEqual(["board.kicad_sch: C3"]);
-    expect(r.impactLines.some((l) => l.startsWith("part  C3 '100n' side F anchor False fixed False pads 2"))).toBe(true);
+    expect(r.impactLines.some((l) => l.startsWith("part  C3 '100n' side F locked: no pads 2"))).toBe(true);
   });
   test("a pin left alone is a fact; legacy acceptance is ignored and an unknown part fails", async () => {
     const dir = await project();

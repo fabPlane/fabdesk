@@ -38,7 +38,7 @@ describe("adoptCandidate", () => {
     const r = await adoptCandidate(await ctx(), { candidate, board: "board.kicad_pcb", reason: "test" });
     expect(seen).toHaveLength(1);
     expect(seen[0]!.target).toBe(join(project.dir, "board.kicad_pcb"));
-    expect(r.text).toContain("removed trace 10; added trace 14; changed footprint 1");
+    expect(r.text).toContain("removed trace 10; added trace 14; changed none");
     expect(r.text).toStartWith("Saved board.kicad_pcb");
     expect(r.text).toContain("Undo: project_checkpoint");
     expect(r.clean).toBe(true);
@@ -267,7 +267,7 @@ describe("adoptCandidate", () => {
     expect(await readFile(join(project.dir, "board.kicad_sch"), "utf8")).toBe("edited sheet");
     expect(r.text).toContain("Written as a file, not as a KiCad commit");
     expect(r.text).toContain("cannot open this board: it needs KiCad 10.99 or later");
-    expect(r.text).toContain("removed trace 1; added via 1; changed footprint 1");
+    expect(r.text).toContain("removed trace 1; added via 1; changed none");
     expect(r.data.checkpointId).toMatch(/^task-/);
     expect(r.clean).toBe(true);
   });
@@ -517,4 +517,15 @@ test("a mirrored candidate advances the origin at its root after each save", asy
     expect(saved.data.replacedNewer).toEqual([]);
     expect(saved.text).not.toContain("newer work");
   } finally { await rm(root, {recursive:true, force:true}); }
+});
+
+test('a saved board still gets a save reply when detailed readback cannot be parsed',async()=>{
+ const {project,ctx}=await setup(async ({target})=>{await writeFile(target,'malformed readback');return result();});
+ await writeFile(join(project.dir,'board.kicad_pcb'),'(kicad_pcb)');
+ const candidate=join(await mkdtemp(join(tmpdir(),'reply-parse-')),'board.kicad_pcb');
+ await writeFile(candidate,'(kicad_pcb)');
+ const r=await adoptCandidate(await ctx(),{candidate,board:'board.kicad_pcb',reason:'test reply failure'});
+ expect(r.text).toStartWith('Saved board.kicad_pcb');
+ expect(r.text.split('\n').filter(l=>l.includes('details unavailable'))).toHaveLength(1);
+ expect(r.text).toContain('changed footprint 1');
 });

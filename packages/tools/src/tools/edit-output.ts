@@ -1,8 +1,8 @@
 /** Compact external replies. Internal edit/bench results and saved evidence remain complete. */
 import { randomUUID } from "node:crypto";
-import { mkdir, writeFile, readdir, stat, rm } from "node:fs/promises";
+import { mkdir, readFile, writeFile, readdir, stat, rm } from "node:fs/promises";
 import { dirname, join, relative, isAbsolute } from "node:path";
-import { edit } from "@fabdesk/board-workflow";
+import { edit, layout } from "@fabdesk/board-workflow";
 import { TOOL_CONTRACT_VERSION } from "../registry";
 
 /** Read capabilities without starting installs. fab_router is supplied by the PCB bridge. */
@@ -10,6 +10,31 @@ export async function reconnectRouters(ctx: import("../registry").ToolContext): 
   const bridge = await Promise.resolve().then(() => ctx.services.design?.status()).catch(() => null);
   return [...(bridge?.ok && bridge.routers?.fab_router?.ok ? ["fab_router"] : []), ...(bridge?.ok && bridge.routers?.freerouting?.ok ? ["freerouting"] : []),
     ...(ctx.services.routers?.list?.().routers.filter(r => ["krt","tracemaker"].includes(r.id) && (r.ready || ctx.services.routers?.canAutoInstall?.(r.id))).map(r => r.ready ? r.id : {id:r.id,installsOnFirstUse:true}) ?? [])];
+}
+
+/** Existing connect outputs are the history; no separate attempt ledger. Missing old fill selectors stay unknown. */
+export async function readConnectRuns(candidate: string): Promise<Array<{net:string;router:string}>> {
+  const root = join(candidate,".lastmile");
+  const runs: Array<{net:string;router:string}> = [];
+  for (const name of (await readdir(root).catch(()=>[])).filter(n=>n.startsWith("connect-"))) {
+    const json = async (file:string) => {try {return JSON.parse(await readFile(join(root,name,file),"utf8"));} catch {return null;}};
+    const result = await json("route-result.json");
+    if (result?.engine && Array.isArray(result.nets)) for (const net of result.nets) runs.push({net,router:result.engine});
+    const plan = await json("plan.json");
+    const record = await json("krt.json");
+    if (record) for (const st of plan?.stages ?? []) {
+      if (!record.stages?.some((r:{name:string})=>r.name===st.name)) continue;
+      const args: string[] = st.args ?? [];
+      const i = args.indexOf("--nets");
+      const selectors: string[] = [];
+      if (i >= 0) for (const arg of args.slice(i+1)) {if (arg.startsWith("--")) break; selectors.push(arg);}
+      for (const net of selectors) {
+        const original = layout.applyAliases(net,plan.unaliases ?? []);
+        runs.push({net:original,router:"krt"});
+      }
+    }
+  }
+  return runs;
 }
 
 /** Count the MCP envelope too; a SHA-256 digest always has 64 hex characters. */
@@ -99,7 +124,7 @@ export function editPresentation(
     ...(a.from !== undefined ? { open_before: a.from } : {}), ...(a.open !== undefined ? { open_after: a.open } : {}), ...(a.applied !== undefined ? { applied: a.applied } : {}) }));
   const json = {
     stage: r.stage,
-    verdict: r.stage === "proof" ? (kicad[0] ?? "KiCad DRC of the candidate did not run") : r.verdict.split("\n")[0],
+    verdict: r.stage === "proof" ? (kicad[0] ?? "KiCad DRC of the candidate did not run") : r.verdict.split("\n")[0]!.replace(/^PASS impact$/, "Impact").replace(/^FAIL refs not on board:/, "Refs not on board:"),
     ...(r.stage === "proof" ? {} : { pass: r.verdict.startsWith("PASS") }),
     stop: r.stop,
     planId: r.planId,
@@ -134,6 +159,7 @@ export function editPresentation(
             },
           ]
         : []) as Array<{ tool: string; arguments: unknown }>,
+    ...(r.diff?.pair_lengths ? {pair_lengths:r.diff.pair_lengths} : {}),
     ...(proof ? { finding_count: Math.max(kicad.length - 1, 0) } : { finding_count: reply.finding_count, accepted: reply.accepted }),
     opens: proof ? (r.opens ?? []) : options.routers ? [...new Map(reply.opens.map(o=>[JSON.stringify(o),o])).values()] : reply.opens,
     open_count: reply.open_count,
@@ -163,15 +189,11 @@ export function editPresentation(
     ...(r.diff ? edit.changeFacts(r.diff) : []),
   ];
   const proofText = (display: string) => (proof ? [
-    ...attemptLines(),
     ...factLines(),
+    ...attemptLines(),
     ...(r.proof?.contract.setup_changes ? [`Declared setup change: ${r.proof.contract.setup_changes.reason}; before/after measurements in files.result.`] : []),
     display,
-  ] : [r.verdict.split("\n")[0], display]).filter(Boolean).join("\n");
-  for (const limits of [{reconnectLimit:1,danglingCompact:true}, {reconnectLimit:1,danglingCompact:true,adviceLimit:0,openLimit:8,netLimit:1}]) {
-    if (!options.routers || budget.measure(proofText(displayedReply), json) <= (budget.limit ?? 6000)) break;
-    displayedReply = edit.editContractReply(contract, workspace ?? "EDIT_WORKSPACE", {...replyContext,...limits}).text;
-  }
+  ] : [r.verdict.split("\n")[0]!.replace(/^PASS impact$/, "Impact").replace(/^FAIL refs not on board:/, "Refs not on board:"), display]).filter(Boolean).join("\n");
   const nextText =
     json.next_calls.map((c) => `${c.tool} ${JSON.stringify(c.arguments)}`).join("\n") ||
     "Resolve the reported plan issues and REVIEW choices, then rerun mode impact.";
@@ -218,6 +240,7 @@ export async function lastmileOutput(
     hasLedger: !!ledgerContext,
     ...(routers ? {routers} : {}),
     ...(ledgerContext ? {scopeNets:edit.scopeNets(ledgerContext), ...(ledgerContext.scope?.repair_widths ? {repairWidths:ledgerContext.scope.repair_widths} : {})} : {}),
+    connectRuns: await readConnectRuns(alternative?.dir ?? dir),
     adopted: data.adopted === true,
     record: join(candidate, ".lastmile/drc-run.json"),
     opens: endpoints.find((e) => e.dir === (alternative?.dir ?? dir))?.opens ?? [],

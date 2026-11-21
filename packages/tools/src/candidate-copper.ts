@@ -122,7 +122,7 @@ export async function drawCandidate(dir: string, pcb: string, input: z.input<typ
   const beforeDraw = restore.length ? edit.revertNets(sourceText, original0, restore) : original0;
   const clear = input.clear_nets ?? [];
   const ledger = await edit.readEditLedger(dir);
-  const drawing = drawCopper(beforeDraw,input) as ReturnType<typeof drawCopper> & { restored?: string[]; cleaned?: Array<{ uuid: string; net: string }> };
+  const drawing = drawCopper(beforeDraw,input) as ReturnType<typeof drawCopper> & { restored?: string[]; cleaned?: Array<{ uuid: string; net: string }>; kept?: Array<{uuid:string;net:string;reason:string}> };
   if (restore.length) drawing.restored = restore;
   const clean = input.clean_dangling ?? [];
   if (clean.length) {
@@ -131,6 +131,7 @@ export async function drawCandidate(dir: string, pcb: string, input: z.input<typ
     const result = await edit.nativeCleanup(sourceText, drawing.text, new Set(clean), empty, o.drc).catch(async (e) => { await writeFile(pcb, original0); throw e; });
     const kept = new Set(copperSpans(result.text).map((i) => i.uuid));
     drawing.cleaned = copperSpans(drawing.text).filter((i) => clean.includes(i.net) && i.uuid && !kept.has(i.uuid)).map((i) => ({ uuid: i.uuid, net: i.net }));
+    drawing.kept = result.kept;
     drawing.text = result.text;
   }
   // removal accounting against the immutable board before the edit, for every net whose original copper this call
@@ -187,7 +188,7 @@ export async function connectCandidate(ctx: ToolContext, dir: string, pcb: strin
     const result = await engine.run({type:"fill",router:c.router,nets:[c.net,...(c.nets ?? [])]},{cur:dir,out,start:dir,pcb:relative(dir,pcb),signal:ctx.signal ?? new AbortController().signal});
     if ("error" in result) throw new Error(result.error);
     await writeFile(pcb,await readFile(join(result.dir,relative(dir,pcb)),"utf8"));
-    await writeFile(join(out,"route-result.json"),JSON.stringify(result.info,null,2)+"\n");
+    await writeFile(join(out,"route-result.json"),JSON.stringify({...result.info,nets:[c.net,...(c.nets ?? [])]},null,2)+"\n");
     const said = typeof (result.info as {message?:unknown}|undefined)?.message === "string" ? (result.info as {message:string}).message.trim() : "";
     return `${c.router}: ${said || "finished without a message"} (its result: ${relative(dir,join(out,"route-result.json"))}).`;
   }
@@ -201,8 +202,14 @@ export async function connectCandidate(ctx: ToolContext, dir: string, pcb: strin
   const routed = await readFile(join(out,"routed-native-names.kicad_pcb"),"utf8").catch(error=>{throw new Error(r.error ?? String(error));});
   // Native merge retains footprints, zones and all non-copper content.
   await writeFile(pcb, layout.replaceCopper(text,routed,new Set(c.paired ? [c.net,...(ledger?.scope?.pairs ?? []).filter(p=>p.p===c.net || p.n===c.net).flatMap(p=>[p.p,p.n])] : [c.net])).text);
-  return [r.error ? "KRT saved a partial result: " + r.error : "KRT finished.", ...(r.keep_notices ?? []), ...(await krtLogTail(out))].filter(Boolean).join("\n");
+  const tail = await krtLogTail(out);
+  return [krtConnectOutcome(c.net,tail,r.error), ...(r.keep_notices ?? []), ...tail].filter(Boolean).join("\n");
   } finally { admission?.release(); }
+}
+
+export function krtConnectOutcome(net: string, tail: string[], error?: string): string {
+  const outcome = tail.map(l=>l.trim()).filter(l=>/^(?:Single-ended:|Differential.*routed|Pairs.*routed)/i.test(l));
+  return outcome.length ? `KRT ${net}: ${outcome.join("; ")}` : `KRT ${net}: routing outcome unavailable${error ? ` (${error})` : ""}.`;
 }
 
 /** KRT's own words: the last lines of each log it wrote for this connect (what it routed, what failed and why), whole lines. */

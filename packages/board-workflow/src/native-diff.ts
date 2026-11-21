@@ -1,6 +1,6 @@
 /**
  * KiCad findings of two boards lined up one to one: which findings of the second board KiCad also reported on the first
- * (same type, same items at the same position), which are new, and which cannot be told apart. A measurement, no verdict.
+ * (same type, same semantic items (UUIDs survive moves)), which are new, and which cannot be told apart. A measurement, no verdict.
  */
 import { createHash } from "node:crypto";
 import type { NativeFinding } from "./edit/native-cleanup";
@@ -10,11 +10,12 @@ function canonical(v: unknown): unknown {
   if (v && typeof v === "object") return Object.fromEntries(Object.entries(v).sort(([a],[b])=>a.localeCompare(b)).map(([k,x])=>[k,canonical(x)]));
   return v;
 }
+const maskedDescription = (text: string | undefined) => (text ?? "").replace(/[a-f0-9]{8}-[a-f0-9-]{27,}/gi,"<uuid>");
 const items = (f: NativeFinding) => f.items ?? [];
 // Description retains pad/reference, layer, net and geometry; no count/class-only matches.
-const semantic = (i: NonNullable<NativeFinding["items"]>[number]) => [i.net ?? /\[([^\]]+)\]/.exec(i.description ?? "")?.[1] ?? "", i.layer ?? "", i.layers ?? [], (i.description ?? "").replace(/[a-f0-9]{8}-[a-f0-9-]{27,}/gi,"<uuid>")];
+const semantic = (i: NonNullable<NativeFinding["items"]>[number]) => [i.net ?? /\[([^\]]+)\]/.exec(i.description ?? "")?.[1] ?? "", i.layer ?? "", i.layers ?? [], maskedDescription(i.description)];
 function match(a: NativeFinding,b: NativeFinding): "yes" | "no" | "uncertain" {
-  if (a.type !== b.type) return "no";
+  if (a.type !== b.type || maskedDescription(a.description) !== maskedDescription(b.description)) return "no";
   if (!a.type || !items(a).length || !items(b).length) return "uncertain";
   if (items(a).length !== items(b).length) return "no";
   const remaining = [...items(a)];
@@ -22,9 +23,9 @@ function match(a: NativeFinding,b: NativeFinding): "yes" | "no" | "uncertain" {
   for (const i of items(b)) {
     const j = remaining.findIndex(x => {
       const located = x.pos && i.pos && Math.hypot(x.pos.x-i.pos.x,x.pos.y-i.pos.y) <= 0.01;
-      const identity = i.uuid && x.uuid === i.uuid && JSON.stringify(semantic(x).slice(0,3)) === JSON.stringify(semantic(i).slice(0,3));
+      const identity = i.uuid && x.uuid === i.uuid && JSON.stringify(semantic(x)) === JSON.stringify(semantic(i));
       const described = (i.description || i.net) && JSON.stringify(semantic(x)) === JSON.stringify(semantic(i));
-      return !!located && !!(identity || described);
+      return i.uuid && x.uuid ? !!identity : !!located && !!described;
     });
     if (j < 0) {
       if (!i.pos || (!i.uuid && !i.description && !i.net)) uncertain = true;

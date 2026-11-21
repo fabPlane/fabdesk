@@ -506,7 +506,8 @@ export class Bench {
       const delta = [closed.length ? `closed ${closed.join(", ")}` : "", fresh.length ? `NEW open ${fresh.join(", ")}` : "", splitLine(r.pourSplits ?? []), others].filter(Boolean).join("; ");
       const verdict = [ok[0] === r && !o.noAccept && !nativeLabel(r) && compareKeys(keyOf(r.figures),keyOf(f0))<0 ? "applied" : "not applied", ...r.rejected].join("; ");
       this.say(`  ${r.name.padEnd(28)} ${r.wall_s.toFixed(0).padStart(5)}s  ${figureLine(r.figures)}  -> ${verdict}${delta ? `  [${delta}]` : ""}`, lines);
-      this.say(`    folder ${r.dir}; Continue/accept: board_route ${JSON.stringify({action:"accept",workspace:this.ws,candidate:r.dir})}; Save: board_route ${JSON.stringify({action:"accept",workspace:this.ws,candidate:r.dir,adopt:true})}`, lines);
+      // Invocation details belong to the final reply, never the progress callback.
+      lines.push(`    folder ${r.dir}; Continue/accept: board_route ${JSON.stringify({action:"accept",workspace:this.ws,candidate:r.dir})}; Save: board_route ${JSON.stringify({action:"accept",workspace:this.ws,candidate:r.dir,adopt:true})}`);
     }
     (this.st.log ??= []).push({
       try: this.st.tries,

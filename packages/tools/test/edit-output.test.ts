@@ -103,7 +103,7 @@ for (const [label, before] of [
     const capabilityWire=JSON.stringify({content:[{type:"text",text:capabilities.proofText}],structuredContent:{...capabilities.json,_contract:createRegistry().contract()}});
     console.log(`${label} all-router wire (same-layer draw, authorized clear): ${capabilityWire.length} chars`);
     expect(capabilities.proofText).not.toContain("Advice:");
-    expect(capabilities.proofText).toContain("Draw (choose layer/width)");
+    expect(capabilities.proofText).toContain("Draw syntax:");
     expect(capabilityWire.length).toBeLessThan(10000);
 
     // a proof's structured findings are KiCad's lines, not the edit contract's verdicts
@@ -174,7 +174,7 @@ test("acceptance-only findings and accepted widths/costs stay visible", () => {
   // a proof's structured result is measurement too: no acceptance verdicts, no accepted-allowance rows
   expect(JSON.stringify(s)).not.toContain("A1_connectivity");
   expect((s as any).accepted).toBeUndefined();
-  expect(s.next_calls.some((c) => (c.arguments as any).connect?.net === "GND")).toBe(true);
+  expect(s.next_calls.some((c) => (c.arguments as any).connect?.net === "GND")).toBe(false);
 });
 
 import { lastmileOutput } from "../src/tools/edit-output";
@@ -268,9 +268,9 @@ test("fresh desktop offers first-use routers and honours opt-out and broken over
   const ctx:any={services:{routers:registry}};
   const options=await reconnectRouters(ctx);
   expect(options).toContainEqual({id:"krt",installsOnFirstUse:true});
-  const reply=edit.editContractReply({pass:false,violations:[],widening:null},"ws",{candidate:"edit",planId:"repair",routers:options,scopeNets:["A"],repairNets:["A"]});
+  const reply=edit.editContractReply({pass:false,violations:[],widening:null},"ws",{candidate:"edit",planId:"repair",routers:options,scopeNets:["A"],opens:[{net:"A",endpoints:[]}]});
   expect(reply.text).toContain("installs on first use");
-  expect(reply.text).toContain("KRT pair");
+  expect(reply.text).toContain("Connect krt");
   enabled=false;
   expect(await reconnectRouters(ctx)).toEqual([]);
   const broken=createRouterRegistry({home,env:{FABDESK_KRT_DIR:join(home,"missing")}});
@@ -299,13 +299,13 @@ test("shortened proof measures attempts and final envelope and keeps evidence", 
  {kind:"width",subject:nets[0],detail:"0.4 → 0.2 mm",next:{narrower:true}}]}}};
  const out=editPresentation(r,"/p","record.json",undefined,{scopeNets:nets,routers:["krt","fab_router","freerouting","tracemaker"]});
  const wire=JSON.stringify({content:[{type:"text",text:out.proofText}],structuredContent:{...out.json,_contract:createRegistry().contract()}});
- expect(out.proofText).toContain("Same connect call with router:");
- expect(out.proofText).toContain("KRT pair: same");
+ expect(out.proofText).toContain("Connect fab_router");
+ expect(out.proofText).not.toContain("KRT pair:");
  expect(out.proofText).toContain("fill (freerouting):");
  for(const line of ["frozen_copper FROZ:","Restore frozen copper", "accepted_width B:","Accept measured changes"]) expect(out.proofText).not.toContain(line);
- expect(wire.length).toBeLessThan(10000);
- expect(out.proofText.split("\n").find(l=>l.startsWith("fab_router"))).not.toContain('"nets":[');
- expect((out.json.next_calls as any[]).find(c=>c.arguments.connect?.router)?.arguments.connect.nets).toHaveLength(7);
+ expect(out.json.next_calls.filter(c=>(c.arguments as any).connect)).toHaveLength(11);
+ expect(out.proofText).toContain('"nets":[');
+ expect(out.json.next_calls.every(c=>out.proofText.includes(`${c.tool} ${JSON.stringify(c.arguments)}`))).toBe(true);
 });
 
 test("shortening sees outer proof summary and contract envelope", () => {
@@ -316,8 +316,8 @@ test("shortening sees outer proof summary and contract envelope", () => {
  const out=editPresentation(r,"/p","record.json",undefined,{scopeNets:["A"],routers:["krt","fab_router","freerouting"]}, {
    measure:(text:string,json:unknown)=>{measured=true;return JSON.stringify({content:[{type:"text",text:"outer proof summary "+"x".repeat(2800)+text}],structuredContent:{...json as object,_contract:createRegistry().contract()}}).length;}
  });
- expect(measured).toBe(true);
- expect(out.proofText).toContain("Same connect call with router:");
+ expect(measured).toBe(false); // calls and evidence stay identical under an outer budget
+ expect(out.proofText).toContain("Connect fab_router");
 });
 
 for (const withLedger of [true,false]) test(`last-mile reconnect scope with ledger ${withLedger}`,async()=>{
@@ -339,7 +339,7 @@ test("public StickHub offers only ledger-authorized reconnect nets",async()=>{
  expect(nets).toHaveLength(2);
  for (const ready of [false,true]) {
    const routers=await reconnectRouters({services:{design:{status:async()=>({ok:true,routers:{fab_router:{ok:ready}}})}}} as any);
-   const out=edit.editContractReply({pass:false,violations:[],widening:null},"ws",{candidate:"edit",planId:"public",scopeNets:nets,repairNets:nets,routers});
+   const out=edit.editContractReply({pass:false,violations:[],widening:null},"ws",{candidate:"edit",planId:"public",scopeNets:nets,opens:nets.map(net=>({net,endpoints:[]})),routers});
    expect(out.next_calls.some(c=>(c.arguments as any).connect?.router==="fab_router")).toBe(ready);
  }
 
@@ -358,7 +358,7 @@ test("public StickHub offers only ledger-authorized reconnect nets",async()=>{
  expect(compact.text).toContain("+1 more open connections");
 
  for(const {arguments:a} of reply.next_calls as any[]) {
-   if(a.connect?.router && a.connect.router!=="krt") expect([a.connect.net,...(a.connect.nets??[])]).toEqual(nets);
+   if(a.connect?.router && a.connect.router!=="krt") expect(nets).toContain(a.connect.net);
  }
 });
 

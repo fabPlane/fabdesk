@@ -314,6 +314,7 @@ describe("bench", () => {
     expect(line).toContain("open 5");
     expect(await readdir(join(ws, "s0"))).not.toContain("acceptance.json"); // stale scores are not copied
     const r = await bench.try(["finish", "rip", "fill:x"]);
+    expect(lines.join("\n")).not.toMatch(/board_route|Continue\/accept|folder \//);
     expect(r.accepted).toBe("finish");
     expect(bench.pointer).toBe(1);
     const byName = Object.fromEntries(r.candidates.map((c) => [c.name, c]));
