@@ -31,7 +31,7 @@ import { ChildTaskError, type EditChildInput } from "../child-tasks";
 import type { KicadCli } from "../services";
 import { describeEditSetup, editSetupNeeded, prepareBoardForEdit } from "./board-check";
 import { ok, requireKicad, runLiveDrc } from "./common";
-import { Draw, Connect, drawCandidate, connectCandidate } from "../candidate-copper";
+import { Draw, Connect, drawCandidate, connectCandidate, nativeConnectEndpoints, boundConnectReply } from "../candidate-copper";
 import { previousEditMeasurement } from "./edit-reply-history";
 import { routerReadinessLine, saveEditResult, editPresentation, routingNoteSummaries, reconnectRouters, readConnectRuns, editWireSize } from "./edit-output";
 import { repairEditCandidate } from "./board-lastmile-actions";
@@ -437,11 +437,16 @@ export const board_edit = defineTool({
           }
           if (input.connect) {
             try { copperNote = await connectCandidate(c, candidate, target, input.connect); }
-            catch (e) { copperNote = `${!input.connect.router || input.connect.router === "krt" ? "KRT" : input.connect.router} connect failed: ${e instanceof Error ? e.message : String(e)}. Alternative: board_edit mode proof, candidate same folder, draw {tracks:[{net,layer,points:[[x,y],[x,y]],width}]}.`; }
+            catch (e) { copperNote = boundConnectReply(`${!input.connect.router || input.connect.router === "krt" ? "KRT" : input.connect.router} connect failed: ${e instanceof Error ? e.message : String(e)}. Alternative: board_edit mode proof, candidate same folder, draw {tracks:[{net,layer,points:[[x,y],[x,y]],width}]}.`); }
           }
         }
         result = await runEditOutOfCore(c, { projectDir: project.dir, plan, mode, ...(input.pcb ? { pcb: input.pcb } : {}), ...(candidate ? { candidate } : {}) }, cli);
-        if (copperNote) setupLines.push(...new Set(copperNote.split("\n").filter(Boolean)));
+        if (copperNote && input.connect && result.stage === "proof") {
+          // The proof always measures KiCad connectivity, even when KRT's final
+          // summary describes only reconciliation. Use those exact endpoints.
+          copperNote = boundConnectReply(copperNote.replace(/^Native KiCad endpoints:.*$/m,nativeConnectEndpoints(input.connect,result.opens)));
+        }
+        if (copperNote) setupLines.unshift(...new Set(copperNote.split("\n").filter(Boolean)));
         if (input.adopt) {
           if (!result.candidate || result.stage !== "proof") adopted = "adopt: nothing to adopt (no candidate was proven).";
           else {

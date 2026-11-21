@@ -169,19 +169,35 @@ export function routeSummaries(log: string): KrtStageDiagnostics {
   return out;
 }
 
-/** Whole router diagnostic lines only. Timings can differ between rescue/reconciliation
- * repeats: deduplicate their wording while keeping the first line verbatim. */
+/** Diagnostics grouped by meaning; summaries and complete logs stay in artifacts.
+ * Accept our own output too: stage parsing and reply formatting both use this. */
 export function krtDiagnosticLines(lines: string[]): string[] {
-  const seen = new Set<string>();
-  return lines.filter(line => {
+  const kept = new Map<string,string>(), blockers = new Set<string>();
+  let searches = 0;
+  for (const line of lines) {
     const text = line.trim();
-    if (/^(?:CMD:|Loading |Wrote |JSON_|ENV KNOBS:)/.test(text) || text.includes("--rip-existing-nets")) return false;
-    if (!/^(?:Blocking obstacles:|No route found after|ROUTE FAILED|Hint:.*(?:search exhausted|current:)|Dog-bone escape:|Rescue pass:|rescue failed|Final reconciliation:|Reconciliation rip-escalation|Note:.*reconciliation)|^[^:]+: no room for/i.test(text)) return false;
-    const key = text.replace(/\(\d+(?:\.\d+)?s\)/g, "(time)");
-    if (seen.has(key)) return false;
-    seen.add(key);
-    return true;
-  });
+    if (/^No route found after/i.test(text)) { searches++; continue; }
+    const count = text.match(/^No route found: (\d+) search attempts/);
+    if (count) { searches += Number(count[1]); continue; }
+    if (text.startsWith("Blocking obstacles:")) {
+      for (const n of text.slice("Blocking obstacles:".length).replace(/\([^)]*\)/g, "").split(",").map(n=>n.trim()).filter(Boolean)) blockers.add(n);
+      continue;
+    }
+    if (/^(?:CMD:|Loading |Wrote |JSON_|ENV KNOBS:|Note:)/.test(text) || text.includes("--rip-existing-nets")) continue;
+    let key: string;
+    if (/^Hint:.*(?:search exhausted|current:)/i.test(text)) key = "boxed-in-hint";
+    else if (/^[^:]+: no room for/i.test(text)) key = text.split(":")[0]!;
+    else if (/^(?:Rescue pass:|rescue failed)/i.test(text)) key = "rescue";
+    else if (/^(?:ROUTE FAILED|Dog-bone escape:|Final reconciliation:|Reconciliation rip-escalation)/i.test(text)) key = text.split(":")[0]!;
+    else continue;
+    // Rescue's final outcome supersedes its start; each escape pad is kept once.
+    if (!kept.has(key) || key === "rescue") kept.set(key,text);
+  }
+  return [
+    ...(blockers.size ? [`Blocking obstacles: ${[...blockers].join(", ")}`] : []),
+    ...(searches ? [`No route found: ${searches} search attempts.`] : []),
+    ...kept.values(),
+  ];
 }
 
 /** KRT's router tools by file name (`route`, `route_diff`, `route_planes`, ...). */

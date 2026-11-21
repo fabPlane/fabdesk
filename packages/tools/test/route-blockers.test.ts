@@ -1,7 +1,7 @@
 import {test,expect} from 'bun:test';
 import {readFileSync} from 'node:fs';
 import {routeSummaries} from '../../board-workflow/src/layout/engines';
-import {Connect,krtConnectFacts} from '../src/candidate-copper';
+import {Connect,krtConnectFacts,krtConnectOutcome,boundConnectReply} from '../src/candidate-copper';
 test('recorded KRT facts reach reply and retry without inferring minimal blockers',()=>{
  const log=readFileSync(new URL('../../board-workflow/test/fixtures/route-blockers/krt.txt',import.meta.url),'utf8');
  const facts=krtConnectFacts(Connect.parse({net:'USB_A_DP'}),[routeSummaries(log)], [{net:'USB_A_DP', endpoints:[{x:98.45,y:61.3625,layers:['F.Cu']},{x:80.5475,y:58.9,layers:['F.Cu']}]}], {candidate:'.fabdesk/board/edits/usb-copy',plan:{id:'usb-copy'}});
@@ -30,4 +30,32 @@ test('absent fill evidence stays not recorded, counts retain their provenance',(
  const reply=fillConnectFacts({report:{wallMs:150,unrouted:[{}],diagnostics:{passes:3,solverOpens:{after:2},stoppedBy:'stagnant'}}});
  expect(reply).toContain('Solver remaining: 2; native remaining: 1');
  expect(reply).toContain('per-item search cause: not recorded');
+});
+
+test('recorded movable connect has bounded semantic diagnostics',()=>{
+ const log=readFileSync(new URL('../../board-workflow/test/fixtures/route-blockers/movable-connect.txt',import.meta.url),'utf8');
+ const stages=[routeSummaries(log)];
+ const facts=krtConnectFacts(Connect.parse({net:'USB_A_DP',movable_nets:['USB_KB_DN']}),stages);
+ const reply=boundConnectReply([krtConnectOutcome('USB_A_DP',log.split('\n'),undefined,stages),facts].join('\n'));
+ expect(reply.length).toBeLessThanOrEqual(3200);
+ expect(reply.split('\n')[0]).toStartWith('KRT USB_A_DP:');
+ expect(facts.length).toBeLessThanOrEqual(2400);
+ expect(facts).not.toContain('Never scrape');
+ expect(facts.match(/No route found/g)).toHaveLength(1);
+ expect(facts.match(/Blocking obstacles:/g)).toHaveLength(1);
+});
+
+
+test('diagnostic floods cannot displace actionable retry calls',()=>{
+ for(const paired of [false,true]) {
+  const facts=krtConnectFacts(Connect.parse({net:'TARGET',paired}),[{
+   JSON_SUMMARY:{failed:1,blockers:[{blocked_by:[{net:'OTHER',preexisting:true}]}]},
+   router_observations:Array.from({length:200},(_,i)=>`U${i}.1 TARGET: no room for escape`),
+  }],[],{candidate:'candidate',plan:{id:'p'}});
+  expect(facts.length).toBeLessThanOrEqual(2400);
+  const action=paired?'No paired retry call:':'Retry board_edit:';
+  expect(facts).toContain(action);
+  expect(facts.indexOf(action)).toBeLessThan(facts.indexOf('U0.1 TARGET:'));
+  if(!paired) expect(JSON.parse(facts.split('\n').find(l=>l.startsWith(action))!.slice(action.length))).toMatchObject({connect:{net:'TARGET',movable_nets:['OTHER']}});
+ }
 });

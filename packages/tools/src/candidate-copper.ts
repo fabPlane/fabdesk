@@ -1,5 +1,5 @@
 /** Explicit candidate copper writer ported from split/routing-candidates. */
-import { readFile, writeFile } from "node:fs/promises";
+import { copyFile, mkdir, readFile, writeFile } from "node:fs/promises";
 import { join, basename, relative } from "node:path";
 import { ToolError } from "./registry";
 import type { ToolContext } from "./registry";
@@ -201,14 +201,52 @@ export async function connectCandidate(ctx: ToolContext, dir: string, pcb: strin
   const opened = bench ?? await (await import("./tools/board-lastmile-actions")).openBench(ctx, join(dir, ".lastmile"), req);
   const { host, deps } = opened;
   const out = join(dir, ".lastmile", "connect-" + randomUUID());
+  await mkdir(join(dir,".lastmile"),{recursive:true});
+  // Native KiCad evidence, never the router's reconciliation-subset summary, gates
+  // collateral copper. Measure disposable files: the candidate is written only at commit.
+  const measure = async (file: string, name: string) => {
+    const report = join(out,name + ".json");
+    try {
+      await host.scoreDrc(file,report,false);
+      const native = JSON.parse(await readFile(report,"utf8"));
+      if (!Array.isArray(native.unconnected_items)) throw new Error("KiCad report has no unconnected_items array");
+      return {opens:edit.openConnections(await readFile(file,"utf8"),native),error:undefined};
+    } catch (error) {
+      return {opens:undefined,error:error instanceof Error ? error.message : String(error)};
+    }
+  };
+  const commit = async (proposed: string) => {
+    // Routers work in a copy. The native candidate is still the baseline here;
+    // the router has now created the attempt folder, which retains both reports.
+    const before = c.movable_nets?.length ? await measure(pcb,"connect-before-drc") : undefined;
+    const trial = join(out,basename(pcb));
+    await writeFile(trial,proposed);
+    for (const ext of ["kicad_pro","kicad_dru"]) {
+      await copyFile(pcb.replace(/\.kicad_pcb$/,"."+ext),trial.replace(/\.kicad_pcb$/,"."+ext)).catch((e: NodeJS.ErrnoException)=>{if(e.code !== "ENOENT") throw e;});
+    }
+    const after = await measure(trial,"connect-native-drc");
+    const requested = new Set(pairedConnectNets(c,req));
+    const count = (opens: ReturnType<typeof edit.openConnections>) => opens.filter(o=>requested.has(o.net)).length;
+    const gained = before?.opens && after.opens && count(after.opens) < count(before.opens);
+    const measurementError = before?.error ?? after.error;
+    const rejected = !!c.movable_nets?.length && !gained;
+    if (!rejected) await writeFile(pcb,proposed);
+    return {opens:rejected ? before?.opens : after.opens,rejected,
+      line:rejected
+        ? measurementError
+          ? `not applied: KiCad connectivity could not be measured (${measurementError}); router result in ${relative(dir,out)}`
+          : `${c.router ?? "KRT"} ${c.net}: connect failed; nothing else changed (no native connection gained).`
+        : movedCopperLine(text,proposed,c.movable_nets ?? [],before?.opens,after.opens)};
+  };
   if (c.router && c.router !== "krt") {
     const engine = deps(c.router).engine;
     const result = await engine.run({type:"fill",router:c.router,nets:[c.net,...(c.nets ?? []),...(c.movable_nets ?? [])],movableNets:c.movable_nets},{cur:dir,out,start:dir,pcb:relative(dir,pcb),signal:ctx.signal ?? new AbortController().signal});
     if ("error" in result) throw new Error(result.error);
-    await writeFile(pcb,await readFile(join(result.dir,relative(dir,pcb)),"utf8"));
+    const proposed = await readFile(join(result.dir,relative(dir,pcb)),"utf8");
     await writeFile(join(out,"route-result.json"),JSON.stringify({...result.info,nets:[c.net,...(c.nets ?? []),...(c.movable_nets ?? [])],movableNets:c.movable_nets},null,2)+"\n");
+    const transaction = await commit(proposed);
     const said = typeof (result.info as {message?:unknown}|undefined)?.message === "string" ? (result.info as {message:string}).message.trim() : "";
-    return `${c.router}: ${said || "finished without a message"}\n${fillConnectFacts(result.info ?? {})}\nIts result: ${relative(dir,join(out,"route-result.json"))}.`;
+    return boundConnectReply([transaction.line,`${c.router}: ${said || "finished without a message"}`,nativeConnectEndpoints(c,transaction.opens),fillConnectFacts(result.info ?? {}),`Its result: ${relative(dir,join(out,"route-result.json"))}.`].filter(Boolean).join("\n"));
   }
   const paired = c.paired ? pairedConnectPlan(req,c) : undefined;
   const plan: layout.KrtPlan = paired?.plan ?? {
@@ -220,20 +258,13 @@ export async function connectCandidate(ctx: ToolContext, dir: string, pcb: strin
   const r = await layout.routeKrt(host, { placed:dir, out, pcbName:relative(dir,pcb), stem:basename(pcb,".kicad_pcb"), req, plan, score:false, budgetMs:180000, ...(paired ? {pairedNets:paired.nets} : {connect:c}) });
   const tail = await krtLogTail(out);
   await writeFile(join(out,"route-result.json"),JSON.stringify({...r,log_tail:tail},null,2)+"\n");
-  const routed = await readFile(join(out,"routed-native-names.kicad_pcb"),"utf8").catch(error=>{throw new Error(`${krtConnectFacts(c,r.stages,undefined,undefined,relative(dir,join(out,"route-result.json")),r.error ?? String(error))}\n${r.error ?? String(error)}; artifacts: ${out}`);});
+  const routed = await readFile(join(out,"routed-native-names.kicad_pcb"),"utf8").catch(error=>{throw new Error(boundConnectReply(`KRT ${c.net}: connect failed; nothing else changed.\n${krtConnectFacts(c,r.stages,undefined,undefined,relative(dir,join(out,"route-result.json")),r.error ?? String(error))}\n${r.error ?? String(error)}; artifacts: ${out}`));});
   // Native merge retains footprints, zones and all non-copper content.
-  await writeFile(pcb, layout.replaceCopper(text,routed,new Set(paired?.nets ?? [c.net,...(c.movable_nets ?? [])])).text);
-  let opens: ReturnType<typeof edit.openConnections> | undefined;
-  if (r.stages.some(s => krtSummaryFailed(s["JSON_SUMMARY"] as Record<string,unknown> | undefined))) {
-    const file = join(out,"connect-native-drc.json");
-    try {
-      await host.scoreDrc(pcb,file,false);
-      opens = edit.openConnections(await readFile(pcb,"utf8"),JSON.parse(await readFile(file,"utf8")));
-    } catch { /* An unavailable native measurement is labelled, never inferred from pad proximity. */ }
-  }
-  const facts = krtConnectFacts(c, r.stages, opens, {candidate:relative(ctx.requireProject().dir,dir), plan:{id:ledger?.plan?.id ?? "original-plan-id"}},relative(dir,join(out,"route-result.json")),r.error);
+  const transaction = await commit(layout.replaceCopper(text,routed,new Set(paired?.nets ?? [c.net,...(c.movable_nets ?? [])])).text);
+  const opens = transaction.opens;
+  const facts = krtConnectFacts(paired ? {...c,nets:paired.nets} : c, r.stages, opens, {candidate:relative(ctx.requireProject().dir,dir), plan:{id:ledger?.plan?.id ?? "original-plan-id"}},relative(dir,join(out,"route-result.json")),r.error);
 
-  return [krtConnectOutcome(c.net,tail,r.error,r.stages), facts, ...(r.keep_notices ?? [])].filter(Boolean).join("\n");
+  return boundConnectReply([transaction.line, krtConnectOutcome(c.net,tail,r.error,r.stages), facts, ...(r.keep_notices ?? [])].filter(Boolean).join("\n"));
   } finally { admission?.release(); }
 }
 
@@ -275,7 +306,8 @@ async function krtLogTail(out: string, lines = 8): Promise<string[]> {
   const logs = (await readdir(out).catch(() => [] as string[])).filter((n) => n.endsWith(".log")).sort();
   const tail: string[] = [];
   for (const name of logs) {
-    const kept = (await readFile(join(out, name), "utf8").catch(() => "")).split("\n").map((l) => l.trimEnd()).filter((l) => l.trim()).slice(-lines);
+    const all = (await readFile(join(out, name), "utf8").catch(() => "")).split("\n").map((l) => l.trimEnd()).filter((l) => l.trim());
+    const kept = [...new Set([...all.filter(l=>/^(?:Single-ended:|Differential.*routed|Pairs.*routed)/i.test(l.trim())), ...all.slice(-lines)])];
     if (kept.length) tail.push(`KRT ${name} (last ${kept.length} lines):`, ...kept.map((l) => `  ${l}`));
   }
   return tail;
@@ -285,24 +317,62 @@ function krtSummaryFailed(s: Record<string,unknown> | undefined): boolean {
   return !!s && (Number(s["failed"]) > 0 || ["failed_diff_pairs","member_incomplete_pairs","pad_pairs_open"].some(key=>Array.isArray(s[key]) && s[key].length > 0));
 }
 
+// The complete connect note is at most 3200 UTF-16 code units; facts at most
+// 2400. Full logs and summaries remain in route-result.json and sibling logs.
+export function boundConnectReply(text: string, limit = 3200): string {
+  const suffix = "\nFurther details omitted; see full router result and sibling logs.";
+  if (text.length <= limit) return text;
+  const kept: string[] = [];
+  let used = 0;
+  for (const line of text.split("\n")) {
+    if (used + line.length + 1 > limit-suffix.length) break;
+    kept.push(line);
+    used += line.length + 1;
+  }
+  // Omit whole lines so an offered retry never becomes a partial JSON call.
+  return kept.join("\n") + suffix;
+}
+function pairedConnectNets(c: z.infer<typeof Connect>, req: Parameters<typeof pairedConnectPlan>[0]) {
+  return c.paired ? pairedConnectPlan(req,c).nets : [c.net,...(c.nets ?? [])];
+}
+function movedCopperLine(before: string, after: string, movable: string[], beforeOpens?: ReturnType<typeof edit.openConnections>, afterOpens?: ReturnType<typeof edit.openConnections>): string {
+  const diff = edit.diffBoards(before,after);
+  const changes = edit.copperChanges(before,after);
+  const moved = movable.filter(n=>changes[n]).map(n=>{
+    const [a,b] = diff.copper_changed_nets[n] ?? [0,0];
+    const d = b-a;
+    const opens = (items: typeof beforeOpens) => items ? items.filter(o=>o.net===n).length : "not measured";
+    return `${n} ${d>=0 ? "+" : ""}${d.toFixed(2)} mm (open ${opens(beforeOpens)} → ${opens(afterOpens)})`;
+  });
+  return moved.length ? `moved: ${moved.join(", ")}.` : "";
+}
+export function nativeConnectEndpoints(c: z.infer<typeof Connect>, opens?: ReturnType<typeof edit.openConnections>): string {
+  const requested = new Set([c.net,...(c.nets ?? [])]);
+  const endpoint = (p: {x:number|null;y:number|null;layers:string[]} | undefined) => p && p.x !== null && p.y !== null ? `${Number(p.x.toFixed(2))}, ${Number(p.y.toFixed(2))} on ${p.layers.join("/") || "unrecorded layer"}` : "not recorded";
+  return "Native KiCad endpoints: " + (opens === undefined ? "not recorded." : opens.filter(o=>requested.has(o.net)).map(o=>`${o.net}: From ${endpoint(o.endpoints[0])} to ${endpoint(o.endpoints[1])}`).join("; ") || "no requested-net opens.");
+}
+
 /** Router observations, copied without interpreting their causal claims. */
 export function krtConnectFacts(c: z.infer<typeof Connect>, stages: Array<Record<string, unknown>>, opens?: ReturnType<typeof edit.openConnections>, retry?: {candidate:string;plan:{id:string}}, resultFile = "route-result.json", routerError?: string): string {
   const finalSummaries = stages.map(s=>s["JSON_SUMMARY"]).filter(Boolean) as Array<Record<string, unknown>>;
   const summaries = stages.flatMap(s=>s["JSON_SUMMARIES"] ?? (s["JSON_SUMMARY"] ? [s["JSON_SUMMARY"]] : [])) as Array<Record<string, unknown>>;
   const blockers = [...new Set(summaries.flatMap(s=> (s["blockers"] as Array<{blocked_by?: Array<{net:string;preexisting?:boolean}>}> ?? []).flatMap(b=>b.blocked_by ?? []).filter(b=>b.preexisting).map(b=>b.net)))];
   const observations = layout.krtDiagnosticLines(stages.flatMap(s=>s["router_observations"] as string[] ?? []));
-  const endpoint = (p: {x:number|null;y:number|null;layers:string[]} | undefined) => p && p.x !== null && p.y !== null ? `${Number(p.x.toFixed(2))}, ${Number(p.y.toFixed(2))} on ${p.layers.join("/") || "unrecorded layer"}` : "not recorded";
-  const failed = finalSummaries.some(krtSummaryFailed);
-  return [
-    failed ? `KRT ${c.net}: router reports an open connection. ${opens?.filter(o=>o.net===c.net).map(o=>`From ${endpoint(o.endpoints[0])} to ${endpoint(o.endpoints[1])}`).join("; ") || "Native endpoints: not recorded."}` : `KRT ${c.net}: router report:`,
+  const failed = finalSummaries.some(krtSummaryFailed) || !!opens?.some(o=>o.net===c.net);
+  const priority = [
+    nativeConnectEndpoints(c,opens),
     `Movable nets: ${c.movable_nets?.join(", ") || "none"}; ${c.paired && !summaries.some(s=>Object.keys(s["env_knobs"] as object ?? {}).length) ? "other-net movability: not recorded" : "other nets fixed in this call"}.`,
     ...(blockers.length ? [`Router-observed pre-existing blockers (not a proven minimal set): ${blockers.join(", ")}.`] : []),
-    ...observations,
+    `Full router result: ${resultFile}`,
     ...(c.paired && (routerError || failed || stages.some(s => typeof s["exit"] === "number" && s["exit"] !== 0))
       ? ["No paired retry call: movable_nets is supported only for single-net KRT routing; choose a member with paired:false to retry."] : []),
-    `Full router result: ${resultFile}`,
     ...(failed && blockers.length && !c.paired ? [`Retry board_edit: ${JSON.stringify({mode:"proof",...retry,connect:{...c,movable_nets:[...new Set([...(c.movable_nets ?? []),...blockers])]}})}`] : []),
   ].join("\n");
+  // Diagnostics consume only the space left after evidence and retry syntax.
+  const boundedPriority = boundConnectReply(priority,2400);
+  const remaining = 2400-boundedPriority.length-1;
+  const diagnostics = observations.length && remaining >= 80 ? boundConnectReply(observations.join("\n"),remaining) : "";
+  return [boundedPriority,diagnostics].filter(Boolean).join("\n");
 }
 
 export function fillConnectFacts(info: Record<string, unknown>): string {
