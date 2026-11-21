@@ -95,7 +95,9 @@ export interface ComparisonView {
 const DESIGN_FILE = /\.(kicad_pcb|kicad_sch|kicad_sym|kicad_mod|kicad_pro|kicad_dru)$|^(sym|fp)-lib-table$|^component-height-screens\.json$/;
 
 /** Source revision and adoptable native design files (project-relative paths). */
-export async function designFileHashes(dir: string): Promise<Record<string, string>> {
+// `opts.pcb` names the board (project-relative) for a walk that is scoped to the board's folder; this walk covers the
+// whole tree, so it already includes that folder.
+export async function designFileHashes(dir: string, _opts: { pcb?: string } = {}): Promise<Record<string, string>> {
   const out: Record<string, string> = {};
   const native = async (rel = ""): Promise<void> => {
     for (const entry of await readdir(join(dir,rel), { withFileTypes: true }).catch(() => [])) {

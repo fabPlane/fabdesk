@@ -258,8 +258,7 @@ export async function adoptCandidate(ctx: ToolContext, input: AdoptInput): Promi
   const candPath = (rel: string) => mirrored || boardDirRel === "."
     ? join(candidateRoot, rel) : join(candidateRoot, relative(boardDirRel, rel));
   const candidateHashes = async (): Promise<Record<string, string>> => {
-    const hashes = await designFileHashes(candidateRoot);
-    // This implementation already walks nested native files, including the board's folder.
+    const hashes = await designFileHashes(candidateRoot, mirrored || boardDirRel === "." ? { pcb: pcbRel } : {});
     return mirrored || boardDirRel === "." ? hashes
       : Object.fromEntries(Object.entries(hashes).map(([k, v]) => [join(boardDirRel, k), v]));
   };
@@ -289,7 +288,7 @@ export async function adoptCandidate(ctx: ToolContext, input: AdoptInput): Promi
     exclusionsSource = null;
     targetSha = await sha256File(target);
     if (!madeFrom[pcbRel] || targetSha !== madeFrom[pcbRel]) newer.push(pcbRel);
-    const now = await designFileHashes(project.dir);
+    const now = await designFileHashes(project.dir, { pcb: pcbRel });
     // Only a candidate that records what it was made from carries design files (sheets, libraries) into the project.
     const cand = recorded ? await candidateHashes() : {};
     const names = Object.keys(cand).filter((n) => !n.endsWith(".kicad_pcb") && !n.endsWith(".kicad_pro"));
