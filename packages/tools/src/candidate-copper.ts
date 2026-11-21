@@ -101,15 +101,20 @@ export function drawCopper(text: string, input: z.input<typeof Draw>) {
   for (const n of m.clear_nets) net(n);
   for (const item of copperSpans(out).filter(i => m.clear_nets.includes(i.net)).reverse())
     out = out.slice(0,item.start) + out.slice(item.end);
-  // Native copper spans include arcs; an ID must select exactly one item.
+  // Native copper spans include arcs; repair/clear may already have removed a requested ID.
+  const notFound: string[] = [];
   for (const id of m.deleteIds) {
     const matches = copperSpans(out).filter((x) => x.uuid === id);
+    if (!matches.length) {
+      notFound.push(id);
+      continue;
+    }
     if (matches.length !== 1)
       invalid(`Deletion ${id} matches ${matches.length} copper items; select exactly one segment, via or arc UUID. Use a UUID from drawn or read the candidate board, then retry deleteIds.`);
     const item = matches[0]!;
     out = out.slice(0, item.start) + out.slice(item.end);
   }
-  return {text:out.slice(0, out.lastIndexOf(")")) + "\n" + additions.join("\n") + "\n)\n", added};
+  return {text:out.slice(0, out.lastIndexOf(")")) + "\n" + additions.join("\n") + "\n)\n", added, notFound};
 }
 /**
  * Exact copper operations the agent asks for on its candidate, in order: restore nets from the board before the edit,

@@ -325,7 +325,8 @@ export function editRunners(c: ToolContext, cli: KicadCli): EditRunners {
  * (`services.runChild`; see child-tasks.ts): on a large board it holds several GiB and minutes of CPU. The repair step
  * (the last-mile bench, itself running router processes) stays here, between the child's apply and proof. Without
  * `runChild` (tests, embedded hosts) the same stages run in-process. Each compute stage releases its reservation
- * before repair or adoption requests its own admission.
+ * before repair or adoption requests its own admission. beforeProof runs explicit copper operations on the new
+ * candidate, outside the compute reservation, after repair and before proof (or the unproved apply reply).
  */
 const TOOL_ERROR_CODES: ReadonlySet<string> = new Set(["invalid_args", "not_found", "precondition", "cancelled", "unavailable", "internal"]);
 
@@ -333,6 +334,7 @@ export async function runEditOutOfCore(
   c: ToolContext,
   o: { projectDir: string; plan: unknown; mode: EditMode; pcb?: string; candidate?: string },
   cli: KicadCli | null,
+  beforeProof?: (candidate: NonNullable<EditRunResult["candidate"]>) => Promise<void>,
 ): Promise<EditRunResult> {
   const run = c.services.runChild;
   const compute = async (mode: "impact" | "apply" | "proof", candidate?: string, afterRepair = false): Promise<EditRunResult> => {
@@ -361,12 +363,17 @@ export async function runEditOutOfCore(
   if (o.mode === "impact" || o.mode === "proof") return compute(o.mode, o.candidate);
   const applied = await compute("apply");
   const routeAgain = applied.repair?.routeAgain ?? [];
-  if (o.mode === "apply" || applied.stage !== "apply" || applied.stop || !applied.candidate) return { ...applied, ...(applied.repair ? { repair: { ...applied.repair, available: true } } : {}) };
+  if (applied.stage !== "apply" || applied.stop || !applied.candidate) return { ...applied, ...(applied.repair ? { repair: { ...applied.repair, available: true } } : {}) };
+  if (o.mode === "apply") {
+    await beforeProof?.(applied.candidate);
+    return { ...applied, ...(applied.repair ? { repair: { ...applied.repair, available: true } } : {}) };
+  }
   let repairResult: Awaited<ReturnType<typeof repairEditCandidate>> | undefined;
   if (routeAgain.length) {
     c.progress(0.55, "repair (route stage)");
     repairResult = await repairEditCandidate(c, { candidateDir: applied.candidate.dir, pcb: applied.candidate.pcb, routeAgain });
   }
+  await beforeProof?.(applied.candidate);
   const proven = await compute("proof", applied.candidate.dir, routeAgain.length > 0);
   return { ...proven, phases: { ...applied.phases, ...proven.phases }, repair: { available: true, routeAgain, ...(repairResult ? { note:repairResult.note, attempts:repairResult.steps?.flatMap(s=>s.attempts ?? []) ?? [] } : {}) } };
 }
@@ -376,7 +383,7 @@ export const board_edit = defineTool({
   toolset: "board",
   title: "Engineering change on a routed board (impact, apply, proof)",
   description:
-    "Edit a routed board and its schematic in a candidate folder. mode impact reports the parts, nets, copper, locked flags and courtyards affected without changing design files; apply makes the candidate and attempts reconnection of cut nets; proof measures it; full (default) runs all three. Supply a plan (remove, move, swap, add, net, copper, hole or stack); a position swap is two moves. A hand-edited board can be measured through stack.copper_source. On an existing candidate use mode proof, its folder and the original plan id. Optional connect {net,router?,nets?,paired?,width?,layers?}: KRT routes one net or pair; freerouting, fab_router and tracemaker fill selected nets. Optional draw {tracks:[{net,layer,points,width}],vias:[{net,position,diameter,drill,layers}],deleteIds,clear_nets,restore_nets,clean_dangling}: you select the geometry and nets. clean_dangling reports each removed item and each kept item with the measured reason. Replies report KiCad's DRC against the board before the edit, router outcomes in their own words, changed parts, track lengths per net and both members of changed differential-pair candidates with their length difference. You judge these facts. Next steps name untried routers per open net, batching fill routers, plus clear syntax and save. adopt:true saves the candidate with a checkpoint and history point, then reports KiCad's DRC of the saved board; replace_newer:true permits replacing changed project files, retaining previous copies. Complete evidence is in files.result; resolve files.candidate_relative under candidate.dir.",
+    "Edit a routed board and its schematic in a candidate folder. mode impact reports the parts, nets, copper, locked flags and courtyards affected without changing design files; apply makes the candidate and attempts reconnection of cut nets; proof measures it; full (default) runs all three. Supply a plan (remove, move, swap, add, net, copper, hole or stack); a position swap is two moves. A hand-edited board can be measured through stack.copper_source. Use draw and/or connect with full or apply to operate on the newly applied candidate, or with proof, an explicit candidate folder and the original plan id to operate on an existing candidate. Optional connect {net,router?,nets?,paired?,width?,layers?}: KRT routes one net or pair; freerouting, fab_router and tracemaker fill selected nets. Optional draw {tracks:[{net,layer,points,width}],vias:[{net,position,diameter,drill,layers}],deleteIds,clear_nets,restore_nets,clean_dangling}: you select the geometry and nets. clean_dangling reports each removed item and each kept item with the measured reason. Replies report KiCad's DRC against the board before the edit, router outcomes in their own words, changed parts, track lengths per net and both members of changed differential-pair candidates with their length difference. You judge these facts. Next steps name untried routers per open net, batching fill routers, plus clear syntax and save. adopt:true saves the candidate with a checkpoint and history point, then reports KiCad's DRC of the saved board; replace_newer:true permits replacing changed project files, retaining previous copies. Complete evidence is in files.result; resolve files.candidate_relative under candidate.dir.",
   inputSchema: {
     plan: PLAN_ARG.describe("The plan: an object, inline JSON text, or a project-relative path to a JSON file."),
     mode: z.enum(["impact", "apply", "proof", "full"]).default("full"),
@@ -384,8 +391,8 @@ export const board_edit = defineTool({
     replace_newer: z.boolean().default(false).describe("With adopt: save even though project files changed since the candidate was made (the replaced version stays in history)."),
     candidate: z.string().optional().describe("mode proof: the candidate folder (default: the newest of this plan id)."),
     pcb: z.string().optional().describe("Board file, relative to the project; default board.kicad_pcb or the only .kicad_pcb."),
-    draw: Draw.optional().describe("With mode proof and candidate: restore named nets from the board before the edit (restore_nets), clear named nets (clear_nets), delete copper UUIDs, add tracks/vias in board mm, clean KiCad-dangling copper of named nets (clean_dangling), then return the edit proof and choices. Any known net; unrelated changes are measured by the edit check."),
-    connect: Connect.optional().describe("With mode proof and candidate: Connect this one net with router krt (paired true for pair stages), freerouting, fab_router or tracemaker, at optional width and layers, then returns the edit proof. If unavailable use draw."),
+    draw: Draw.optional().describe("With full/apply on the new candidate, or proof and candidate: restore named nets from the board before the edit (restore_nets), clear named nets (clear_nets), delete copper UUIDs, add tracks/vias in board mm, clean KiCad-dangling copper of named nets (clean_dangling), then return the unproved candidate (apply) or edit proof and choices. Any known net; unrelated changes are measured by the edit check."),
+    connect: Connect.optional().describe("With full/apply on the new candidate, or proof and candidate: connect this one net with router krt (paired true for pair stages), freerouting, fab_router or tracemaker, at optional width and layers, then return the unproved candidate (apply) or edit proof. If unavailable use draw."),
   },
   annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: false, idempotentHint: false },
   longRunning: true,
@@ -399,7 +406,10 @@ export const board_edit = defineTool({
         c.progress(0, `${await routerReadinessLine(c) || "KRT installing"}; this edit will wait at routing if the install is still running.`);
       const plan = await readPlan(c, input.plan);
       const candidate = input.candidate ? await jailPath(project.dir, input.candidate) : undefined;
-      if ((input.draw || input.connect) && (mode !== "proof" || !candidate)) throw new ToolError("draw/connect requires mode proof and an explicit edit candidate folder", "invalid_args");
+      if (input.draw || input.connect) {
+        if (mode === "impact") throw new ToolError("Use mode full or apply to draw/connect on a new candidate, or proof with an explicit candidate folder.", "invalid_args");
+        if (mode === "proof" && !candidate) throw new ToolError("draw/connect requires mode proof and an explicit edit candidate folder", "invalid_args");
+      }
       // A plan that cannot run must not cost an onboarding and a DRC first.
       checkPlan(plan);
       const needsSetup = await editSetupNeeded(project.dir, mode, input.pcb, input.adopt);
@@ -418,29 +428,49 @@ export const board_edit = defineTool({
       let adoptData: unknown = null;
       let adoptError: Record<string,unknown> | null = null;
       let copperNote: string | undefined;
+      let drawNotFound: string[] = [];
       let drawn: Awaited<ReturnType<typeof drawCandidate>>["added"] | undefined;
       try {
-        if (candidate && (input.draw || input.connect)) {
+        const applyCopper = async (candidate: string, target: string) => {
+          try {
+            const ledger = await edit.updateCandidateAllowances(candidate,plan);
+            if (ledger.plan.id !== edit.parsePlan(plan).id) throw new ToolError("Candidate belongs to plan " + ledger.plan.id + "; use that original plan", "invalid_args");
+            if (input.draw) {
+              const measure = cli ? async (text: string) => { await writeFile(target, text); return editRunners(c, cli).drc!(candidate, basename(target)); } : undefined;
+              const drawing = await drawCandidate(candidate,target,input.draw,measure ? {drc:measure} : {});
+              drawn = drawing.added;
+              drawNotFound = drawing.notFound;
+              for (const uuid of drawNotFound) setupLines.push(`not found: ${uuid}`);
+              if (drawing.restored?.length) setupLines.push(`Restored the copper of ${drawing.restored.join(", ")} as it is on the board before the edit.`);
+              for (const item of drawing.kept ?? []) setupLines.push(`Kept ${item.net} ${item.uuid}: ${item.reason}.`);
+              if (drawing.cleaned) setupLines.push(drawing.cleaned.length
+                ? `Removed ${drawing.cleaned.length} item(s) KiCad reported dangling: ${drawing.cleaned.map((i) => `${i.net} ${i.uuid}`).join(", ")}.`
+                : "Removed no dangling copper.");
+            }
+            if (input.connect) {
+              try { copperNote = await connectCandidate(c, candidate, target, input.connect); }
+              catch (e) { copperNote = boundConnectReply(`Candidate: ${relative(project.dir, candidate)}\n${!input.connect.router || input.connect.router === "krt" ? "KRT" : input.connect.router} connect failed: ${e instanceof Error ? e.message : String(e)}.\nAlternative: board_edit mode proof, candidate ${relative(project.dir, candidate)}, draw {tracks:[{net,layer,points:[[x,y],[x,y]],width}]}.`); }
+            }
+          } catch (e) {
+            const folder = relative(project.dir, candidate);
+            throw new ToolError(`${e instanceof Error ? e.message : String(e)}\nCandidate: ${folder}\nContinue with board_edit mode proof and this candidate folder.`,
+              e instanceof ToolError ? e.code : c.signal?.aborted ? "cancelled" : "internal",
+              { ...(e instanceof ToolError ? e.data : {}), candidate: folder });
+          }
+        };
+        if (mode === "proof" && candidate && (input.draw || input.connect)) {
           const files = await import("@fabdesk/board-workflow").then(m => m.locateProject(project.dir, input.pcb));
-          const target = join(candidate, files.pcb.split(/[\\/]/).pop()!);
-          const ledger = await edit.updateCandidateAllowances(candidate,plan);
-          if (ledger.plan.id !== edit.parsePlan(plan).id) throw new ToolError("Candidate belongs to plan " + ledger.plan.id + "; use that original plan", "invalid_args");
-          if (input.draw) {
-            const measure = cli ? async (text: string) => { await writeFile(target, text); return editRunners(c, cli).drc!(candidate, basename(target)); } : undefined;
-            const drawing = await drawCandidate(candidate,target,input.draw,measure ? {drc:measure} : {});
-            drawn = drawing.added;
-            if (drawing.restored?.length) setupLines.push(`Restored the copper of ${drawing.restored.join(", ")} as it is on the board before the edit.`);
-            for (const item of drawing.kept ?? []) setupLines.push(`Kept ${item.net} ${item.uuid}: ${item.reason}.`);
-            if (drawing.cleaned) setupLines.push(drawing.cleaned.length
-              ? `Removed ${drawing.cleaned.length} item(s) KiCad reported dangling: ${drawing.cleaned.map((i) => `${i.net} ${i.uuid}`).join(", ")}.`
-              : "Removed no dangling copper.");
-          }
-          if (input.connect) {
-            try { copperNote = await connectCandidate(c, candidate, target, input.connect); }
-            catch (e) { copperNote = boundConnectReply(`${!input.connect.router || input.connect.router === "krt" ? "KRT" : input.connect.router} connect failed: ${e instanceof Error ? e.message : String(e)}. Alternative: board_edit mode proof, candidate same folder, draw {tracks:[{net,layer,points:[[x,y],[x,y]],width}]}.`); }
-          }
+          await applyCopper(candidate, join(candidate, basename(files.pcb)));
         }
-        result = await runEditOutOfCore(c, { projectDir: project.dir, plan, mode, ...(input.pcb ? { pcb: input.pcb } : {}), ...(candidate ? { candidate } : {}) }, cli);
+        result = await runEditOutOfCore(c, { projectDir: project.dir, plan, mode, ...(input.pcb ? { pcb: input.pcb } : {}), ...(candidate ? { candidate } : {}) }, cli,
+          input.draw || input.connect ? (created) => applyCopper(created.dir, created.pcb) : undefined);
+        if (result.stage === "apply" && result.candidate && (input.draw || input.connect)) {
+          const ledger = await edit.readEditLedger(result.candidate.dir);
+          const before = await readFile(join(result.candidate.dir, "before", relative(result.candidate.dir, result.candidate.pcb)), "utf8");
+          const after = await readFile(result.candidate.pcb, "utf8");
+          result.diff = edit.diffBoards(before, after);
+          if (ledger) result.churn = edit.churn(result.diff, ledger);
+        }
         if (copperNote && input.connect && result.stage === "proof") {
           // The proof always measures KiCad connectivity, even when KRT's final
           // summary describes only reconciliation. Use those exact endpoints.
@@ -465,12 +495,13 @@ export const board_edit = defineTool({
         if (!setup) throw e;
         // The setup report appears once: the next call finds the board ready.
         const code = e instanceof ToolError ? e.code : c.signal?.aborted ? "cancelled" : "internal";
-        throw new ToolError([...setupLines, e instanceof Error ? e.message : String(e)].join("\n"), code);
+        throw new ToolError([...setupLines, e instanceof Error ? e.message : String(e)].join("\n"), code, e instanceof ToolError ? e.data : undefined);
       }
       const full = {
         ...result, plan,
         ...(projectFacts ? {projectFacts} : {}),
         ...(drawn ? {drawn} : {}),
+        ...(drawNotFound.length ? {drawNotFound} : {}),
         adopted: adoptData,
         ...(adoptError ? {adoptError} : {}),
         adoptNote: adopted,

@@ -1,10 +1,12 @@
-import { describe, expect, test, beforeEach, afterEach } from "bun:test";
+import { describe, expect, test, beforeEach, afterEach, spyOn } from "bun:test";
 import { copyFile, mkdir, readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { z } from "zod/v4";
 import { edit } from "@fabdesk/board-workflow";
 import { onboard, runAcceptance } from "../../board-workflow/test/native-fixture";
 import { createRegistry, type BoardAdoptResult, type CoreServices } from "../src";
+import * as lastmile from "../src/tools/board-lastmile-actions";
+import { drawCopper } from "../src/candidate-copper";
 import { BOARD, PRO, SHEET } from "../../board-workflow/test/edit-fixture";
 import { ResourceGovernor, setGovernor } from "../src/resources";
 import { contextFactory, mockServices, tempProject } from "./mock-services";
@@ -417,12 +419,12 @@ test("one proof draws then connects the updated candidate and measures both chan
   expect(await readFile(join(project.dir, "board.kicad_pcb"), "utf8")).toBe(BOARD);
 });
 
-test("draw and connect still require proof and an explicit candidate", async () => {
+test("proof draw and connect still require an explicit candidate", async () => {
   const { run } = await setup();
   const plan = { id: "requires-candidate" };
   for (const operation of [{ draw: { tracks: [] } }, { connect: { net: "SIG" } }, { draw: { tracks: [] }, connect: { net: "SIG" } }]) {
     await expect(run({ plan, mode: "proof", ...operation })).rejects.toThrow("draw/connect requires mode proof and an explicit edit candidate folder");
-    await expect(run({ plan, mode: "apply", candidate: "candidate", ...operation })).rejects.toThrow("draw/connect requires mode proof and an explicit edit candidate folder");
+    await expect(run({ plan, mode: "impact", ...operation })).rejects.toThrow("Use mode full or apply to draw/connect on a new candidate, or proof with an explicit candidate folder.");
   }
 });
 
@@ -458,4 +460,135 @@ test("draw restore_nets puts a net's copper back as on the board before the edit
  const r=await run({plan:{id:"restore-op"},mode:"proof",candidate,draw:{restore_nets:["SIG"]}});
  expect(sig(await readFile(pcb,"utf8"))).toEqual(sig(before));
  expect(r.text).toContain("Restored the copper of SIG as it is on the board before the edit.");
+});
+
+for (const mode of ["full", "apply"] as const) {
+  test(`${mode} draws on the newly applied candidate before returning`, async () => {
+    const { project, run, drcRuns } = await setup();
+    const result = await run({ mode, plan: { id: "inline-draw", copper: { remove_items: ["sg-19.5-10-10-10-SIG"] } },
+      draw: { tracks: [{ net: "SIG", layer: "F.Cu", points: [[19.5,10],[10,10]], width: 0.23 }] } });
+    expect(result.json.stage).toBe(mode === "full" ? "proof" : "apply");
+    const evidence = await fullResult(result, project);
+    const candidate = join(project.dir, (result.json.candidate as {dir:string}).dir);
+    expect(result.text).toContain((result.json.candidate as {dir:string}).dir);
+    expect(evidence.drawn).toHaveLength(1);
+    expect(await readFile(join(candidate,"board.kicad_pcb"),"utf8")).toContain(evidence.drawn[0].uuid);
+    expect(await readFile(join(project.dir,"board.kicad_pcb"),"utf8")).toBe(BOARD);
+    if (mode === "full") {
+      expect(evidence.proof).toBeDefined();
+      expect(result.json).toHaveProperty("since_previous");
+      expect(result.json).toHaveProperty("since_unedited");
+      expect(drcRuns).toContain(join(candidate,"board.kicad_pcb"));
+    } else {
+      expect(evidence.proof).toBeUndefined();
+      await expect(readFile(join(candidate,"proof.json"),"utf8")).rejects.toThrow();
+      expect(result.text).toContain("Not proven yet");
+    }
+  });
+}
+
+test("full draws then connects on the applied candidate and saves both", async () => {
+  const routerInputs: string[] = [];
+  const { project, run, adopted } = await setup(async dir => {
+    const pcb = join(dir,"board.kicad_pcb"), text = await readFile(pcb,"utf8");
+    routerInputs.push(text);
+    await writeFile(pcb,text.replace(/\)\s*$/, '(segment (start 12 10) (end 19.5 10) (width 0.23) (layer "F.Cu") (net "SIG") (uuid "inline-routed"))\n)'));
+  });
+  const result = await run({ mode:"full", adopt:true,
+    plan:{id:"inline-save",copper:{remove_items:["sg-19.5-10-10-10-SIG"]}},
+    draw:{tracks:[{net:"SIG",layer:"F.Cu",points:[[10,10],[12,10]],width:0.23}]},
+    connect:{net:"SIG",router:"fab_router"} });
+  expect(routerInputs).toHaveLength(1);
+  expect(routerInputs[0]).toContain('(start 10 10) (end 12 10) (width 0.23)');
+  expect(routerInputs[0]).not.toContain('"sg-19.5-10-10-10-SIG"');
+  expect(result.json.stage).toBe("proof");
+  expect(result.json.adopted).toBe(true);
+  expect(adopted).toHaveLength(1);
+  const evidence = await fullResult(result,project);
+  const saved = await readFile(join(project.dir,"board.kicad_pcb"),"utf8");
+  expect(saved).toContain(evidence.drawn[0].uuid);
+  expect(saved).toContain('"inline-routed"');
+  expect(result.text).toContain("Saved board.kicad_pcb");
+});
+
+test("full connect alone routes and proves a new candidate", async () => {
+  const { project, run } = await setup(async dir => {
+    const pcb=join(dir,"board.kicad_pcb"),text=await readFile(pcb,"utf8");
+    expect(text).not.toContain('"sg-19.5-10-10-10-SIG"');
+    await writeFile(pcb,text.replace(/\)\s*$/, '(segment (start 10 10) (end 19.5 10) (width 0.23) (layer "F.Cu") (net "SIG") (uuid "connect-only"))\n)'));
+  });
+  const result=await run({plan:{id:"inline-connect",copper:{remove_items:["sg-19.5-10-10-10-SIG"]}},connect:{net:"SIG",router:"fab_router"}});
+  expect(result.json.stage).toBe("proof");
+  expect(result.text).not.toContain("connect failed");
+  const candidate=join(project.dir,(result.json.candidate as {dir:string}).dir);
+  expect(await readFile(join(candidate,"board.kicad_pcb"),"utf8")).toContain('"connect-only"');
+  expect((await fullResult(result,project)).proof).toBeDefined();
+});
+
+test("full draw alone saves the drawn candidate", async () => {
+  const {project,run,adopted}=await setup();
+  const result=await run({adopt:true,plan:{id:"draw-save",remove:["C3"]},
+    draw:{tracks:[{net:"SIG",layer:"F.Cu",points:[[10,10],[12,10]],width:0.23}]}});
+  expect(adopted).toHaveLength(1);
+  expect(result.json.stage).toBe("proof");
+  expect(result.json.adopted).toBe(true);
+  const evidence=await fullResult(result,project);
+  expect(await readFile(join(project.dir,"board.kicad_pcb"),"utf8")).toContain(evidence.drawn[0].uuid);
+});
+
+
+test("full draw survives a better-ranking rip replacement and missing deletions continue", async () => {
+  const {project,run,services}=await setup();
+  const proofBoards:string[]=[];
+  const nativeDrc=services.kicad.runDrc;
+  services.kicad.runDrc=async(cli,options)=>{
+    proofBoards.push(await readFile(options.board,"utf8"));
+    return nativeDrc(cli,options);
+  };
+  const repair=spyOn(lastmile,"repairEditCandidate").mockImplementation(async (_ctx, input) => {
+    // Model repair.ts's copy of the selected rip board: all VIN copper was ripped and replaced.
+    const before=await readFile(input.pcb,"utf8");
+    const bench=join(input.candidateDir,"better-rip.kicad_pcb");
+    await writeFile(bench,drawCopper(before,{clear_nets:["VIN"],deleteIds:["sg-19.5-10-10-10-SIG"]}).text.replace(/\)\s*$/,ROUTED_MARKER+"\n)"));
+    await copyFile(bench,input.pcb);
+    return {note:"rip selected: open connections 2 → 0"};
+  });
+  try {
+    const result=await run({plan:{id:"rip-before-draw",move:[{ref:"C3",to:[50,30,90]}]},
+      draw:{deleteIds:["sg-19.5-10-10-10-SIG"],tracks:[{net:"VIN",layer:"F.Cu",points:[[50,30],[51,30]],width:0.23}]}});
+    expect(repair).toHaveBeenCalledTimes(1);
+    expect(result.json.stage).toBe("proof");
+    const evidence=await fullResult(result,project);
+    expect(evidence.drawn).toHaveLength(1);
+    const saved=await readFile(evidence.candidate.pcb,"utf8");
+    expect(saved).toContain(evidence.drawn[0].uuid);
+    expect(proofBoards.some(text=>text.includes(evidence.drawn[0].uuid) && text.includes("test-router-reconnected"))).toBe(true);
+    expect(result.text).toContain("not found: sg-19.5-10-10-10-SIG");
+    expect(saved).toContain("test-router-reconnected");
+    expect(evidence.proof).toBeDefined();
+  } finally { repair.mockRestore(); }
+});
+
+for (const mode of ["full","apply","proof"]) {
+  test(`${mode} draw errors identify the recoverable candidate`, async () => {
+    const {project,run}=await setup();
+    const plan={id:"recover-draw",remove:["C3"]};
+    const candidate=mode === "proof" ? (await run({plan,mode:"apply"})).json.candidate as {dir:string} : undefined;
+    let error:any;
+    try { await run({mode,plan,...(candidate ? {candidate:candidate.dir} : {}),draw:{tracks:[{net:"unknown",layer:"F.Cu",points:[[1,1],[2,1]],width:0.2}]}}); }
+    catch(e) {error=e;}
+    expect(error?.code).toBe("invalid_args");
+    expect(error?.message).toContain("Candidate:");
+    expect(error?.message).toContain('mode proof');
+    expect(error?.data.candidate).toContain("recover-draw-");
+    expect(await readFile(join(project.dir,error.data.candidate,"origin.json"),"utf8")).toBeTruthy();
+  });
+}
+
+test("connect errors identify the candidate while proof continues", async () => {
+  const {run}=await setup(async()=>{throw new Error("router unavailable");});
+  const result=await run({plan:{id:"connect-error",remove:["C3"]},connect:{net:"SIG",router:"fab_router"}});
+  expect(result.json.stage).toBe("proof");
+  expect(result.text).toContain("connect failed");
+  expect(result.text).toContain(`Candidate: ${(result.json.candidate as {dir:string}).dir}`);
 });

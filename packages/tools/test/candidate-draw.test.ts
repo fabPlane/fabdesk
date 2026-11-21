@@ -1,5 +1,5 @@
 import { test, expect } from "bun:test";
-import { manualCopper, Draw } from "../src/candidate-copper";
+import { manualCopper, drawCopper, Draw } from "../src/candidate-copper";
 import { parseBoard, edit } from "@fabdesk/board-workflow";
 import { createRegistry } from "../src";
 import { z } from "zod/v4";
@@ -8,8 +8,8 @@ test("ported manual writer validates geometry and names", () => {
  const track = { net:"N", layer:"F.Cu", points:[[1,0],[2,0]], width:0.2 };
  for (const t of [{...track,net:"X"},{...track,layer:"In1.Cu"},{...track,points:[[1,0],[1,0]]},{...track,width:0}]) expect(()=>manualCopper(board,{tracks:[t]})).toThrow();
  expect(()=>manualCopper(board,{vias:[{net:"N",position:[1,0],layers:["F.Cu","B.Cu"],diameter:0.3,drill:0.4}]})).toThrow();
- expect(()=>manualCopper(board,{deleteIds:["missing"]})).toThrow();
- expect(()=>manualCopper(board,{deleteIds:["a","a"]})).toThrow();
+ expect(drawCopper(board,{deleteIds:["missing"]}).notFound).toEqual(["missing"]);
+ expect(drawCopper(board,{deleteIds:["a","a"]}).notFound).toEqual(["a"]);
  const out=manualCopper(board,{tracks:[track],vias:[{net:"N",position:[2,0],layers:["F.Cu","B.Cu"],diameter:0.6,drill:0.3}],deleteIds:["a"]});
  expect(parseBoard(out).segments).toHaveLength(1);
  expect(parseBoard(out).vias).toHaveLength(1);
@@ -40,7 +40,8 @@ test("invalid copper input names valid choices and next step",()=>{
  const track={net:"N",layer:"missing",points:[[1,0],[2,0]],width:0.2};
  expect(()=>manualCopper(board,{tracks:[track]})).toThrow(/F.Cu.*B.Cu.*Use/);
  expect(()=>manualCopper(board,{tracks:[{...track,layer:"F.Cu",net:"X"}]})).toThrow(/Known nets: N.*Use/);
- expect(()=>manualCopper(board,{deleteIds:["missing"]})).toThrow(/segment.*via.*arc.*Use/);
+ const duplicate=board.replace(/\)\s*$/,'(segment (start 1 0) (end 2 0) (width .2) (layer "F.Cu") (net "N") (uuid "a")))');
+ expect(()=>manualCopper(duplicate,{deleteIds:["a"]})).toThrow(/segment.*via.*arc.*Use/);
 });
 test("draw returns UUIDs for every track segment and via",async()=>{
  const { drawCopper }=await import("../src/candidate-copper");
@@ -97,4 +98,12 @@ test("restore after clear removes the narrow budget the clear recorded; the copp
  expect(saved.scope.repair_widths.N.removed_narrow).toBeUndefined();
  expect(edit.copperItems(await fs.readFile(join(dir,"board.kicad_pcb"),"utf8")).get("N")).toEqual(edit.copperItems(source).get("N"));
  }finally{await fs.rm(dir,{recursive:true,force:true});}
+});
+
+test("missing deleteIds are facts and remaining deletes and drawing still apply",()=>{
+ const result=drawCopper(board,{deleteIds:["missing","a"],tracks:[{net:"N",layer:"F.Cu",points:[[1,0],[2,0]],width:0.2}]});
+ expect(result.notFound).toEqual(["missing"]);
+ expect(result.text).not.toContain('(uuid "a")');
+ expect(result.added).toHaveLength(1);
+ expect(result.text).toContain(result.added[0]!.uuid);
 });

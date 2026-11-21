@@ -78,3 +78,49 @@ test("child proof receives evidence that the parent ran repair", async () => {
     expect(calls[1]!.afterRepair).toBe(true);
   } finally {repair.mockRestore();}
 });
+
+test("new-candidate copper runs between child apply and proof outside the compute reservation", async () => {
+  for (const mode of ["full", "apply"] as const) {
+    const order: string[] = [];
+    const candidate = {dir:"/p/candidate",pcb:"/p/candidate/board.kicad_pcb",origin:"/p/candidate/origin.json"};
+    const result = await runEditOutOfCore(ctx(async (_task, input) => {
+      const stage = (input as EditChildInput).mode;
+      order.push(stage);
+      return {stage,stop:false,phases:{},candidate,repair:{routeAgain:[]}};
+    }), {projectDir:"/p",plan:{id:"inline"},mode}, null, async created => {
+      expect(created).toEqual(candidate);
+      expect([...governor().running.values()].map(j => j.label)).not.toContain("board_edit");
+      order.push("copper");
+    });
+    expect(order).toEqual(mode === "full" ? ["apply","copper","proof"] : ["apply","copper"]);
+    expect(result.stage).toBe(mode === "full" ? "proof" : "apply");
+  }
+});
+
+test("an edit stopped before creating a candidate never runs copper", async () => {
+  let copperCalls=0;
+  const result=await runEditOutOfCore(ctx(async()=>({stage:"impact",stop:true,phases:{}})),
+    {projectDir:"/p",plan:{id:"stopped"},mode:"full"},null,async()=>{copperCalls++;});
+  expect(result.stop).toBe(true);
+  expect(copperCalls).toBe(0);
+});
+
+
+test("full explicit copper runs after repair and before child proof", async () => {
+  const order:string[]=[];
+  const repair=spyOn(lastmile,"repairEditCandidate").mockImplementation(async()=>{
+    order.push("repair");
+    return {note:"rip applied"};
+  });
+  try {
+    await runEditOutOfCore(ctx(async(_task,input)=>{
+      const stage=(input as EditChildInput).mode;
+      order.push(stage);
+      return {stage,stop:false,phases:{},candidate:{dir:"/p/candidate",pcb:"/p/candidate/board.kicad_pcb"},repair:{routeAgain:["SIG"]}};
+    }),{projectDir:"/p",plan:{id:"repair-then-explicit"},mode:"full"},null,async()=>{
+      expect([...governor().running.values()].map(j=>j.label)).not.toContain("board_edit");
+      order.push("copper");
+    });
+    expect(order).toEqual(["apply","repair","copper","proof"]);
+  } finally { repair.mockRestore(); }
+});
