@@ -214,15 +214,26 @@ async function runPreparedLastmile(a: LastmileArgs, ctx: ToolContext, wsPath: st
           return respond(L.crossingLines(rows).join("\n"), { rows });
         }
         case "pairs": {
-          const board = parseBoard(await readFile(bench.board, "utf8"));
+          const boardText = await readFile(bench.board, "utf8");
+          const board = parseBoard(boardText);
           const specs = L.classesAndPairs(req, a.pairs);
           const stack = profile(req.acceptance).copper;
           const m = L.measurePairs(board, specs, stack, a.why);
-          const next = L.pairsNext(m);
+          const explicit = Boolean(a.pairs || a.pair_specs?.length);
+          let baselineError: string | null = null;
+          const context = explicit ? null : await edit.findEditContext(bench.board, project.dir).catch(e => {
+            baselineError = e instanceof Error ? e.message : String(e); return null;
+          });
+          const startBoard = join(bench.state.history[0]!.dir, bench.state.pcb);
+          const before = explicit || baselineError ? null : context?.before ?? await readFile(startBoard, "utf8").catch(() => null);
+          const scope = explicit ? Object.keys(m) : before === null ? [] : L.changedPairKeys(before, boardText, specs);
+          const basis = explicit ? "explicitly named pairs" : context ? "pairs whose copper differs from before the edit" : "pairs whose copper differs from workspace start";
+          const next = L.pairsNext(m, scope, basis);
+          const scopeLine = `Action scope: ${basis}: ${scope.join(", ") || "none"}${!explicit && before === null ? ` (baseline unavailable; no action suggestions${baselineError ? ": " + baselineError : ""})` : ""}.`;
           // P / N above are segment sums; the connected path (net_path_measure) is the length the signal runs, tails left out
           const paths = L.measurePairPaths(board, specs, stack);
-          const pathLines = paths.length ? ["connected path pad to pad, mm (tails and branches left out; P / N above are segment sums):", ...L.pairPathLines(paths)] : [];
-          return respond([...L.measureLines(m, a.why), ...pathLines, ...next].join("\n") || "no pairs on this board", { pairs: m, paths, ...(next.length ? { next } : {}) });
+          const pathLines = paths.length ? ["connected path pad to pad, mm (terminal path selected by topology; other pads reported as branches; P / N above are segment sums):", ...L.pairPathLines(paths), L.NETPATH_NOTE] : [];
+          return respond([...L.measureLines(m, a.why), ...pathLines, scopeLine, ...next].join("\n") || "no pairs on this board", { pairs: m, paths, ...(next.length ? { next } : {}) });
         }
         case "fit": {
           const steps = a.actions?.length === 1 ? L.stepsFor(a.actions[0]!) : [];

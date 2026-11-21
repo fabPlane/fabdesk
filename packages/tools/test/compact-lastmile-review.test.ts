@@ -122,10 +122,13 @@ test("L1 inspection actions on an edit workspace", async () => {
   for (const a of actions) {
     const r = await call(a).catch((e) => ({ text: "ERR " + e.message, json: {} }));
     const p = plain[a.action as string];
-    if (a.action === "info" || a.action === "pairs" || a.action === "why")
+    if (a.action === "info" || a.action === "why")
       expect(r.text).toContain(p.text);
-    if (a.action === "pairs")
+    if (a.action === "pairs") {
+      expect(r.text).toContain("baseline unavailable; no action suggestions");
+      expect(r.text).toContain("connected path pad to pad");
       for (const k of ["pairs", "paths", "next"]) expect(r.json[k]).toEqual(p.json[k]);
+    }
     if (a.action === "try") expect(r.json.candidates[0].figures).toBeDefined();
   }
 });
@@ -139,4 +142,27 @@ test("last-mile save failure preserves action output after try", async () => {
   expect(r.json.files.result).toBeNull();
   expect(r.text.match(/full result not saved:/g)).toHaveLength(1);
   expect(r.json.candidates[0].figures).toBeDefined();
+});
+
+
+test("pair action suggestions are explicit or limited to changed workspace copper", async () => {
+  const { project, call } = await setup();
+  await call({ action: "new" });
+  const start = await call({ action: "pairs" });
+  expect(start.text).toContain("workspace start: none");
+  expect(start.json.next).toBeUndefined();
+  const explicit = await call({ action: "pairs", pairs: "^USB_DP$" });
+  expect(explicit.text).toContain("explicitly named pairs: USB_DP / USB_DN");
+  expect(explicit.json.next[0]).toContain('bundle:^(USB_DP)$');
+  const pcb = join(project.dir, ".fabdesk/board/lastmile/main/s0/board.kicad_pcb");
+  // Preserve the workspace start and advance to a synthetic accepted step without invoking a router.
+  const ws = join(project.dir, ".fabdesk/board/lastmile/main");
+  await cp(join(ws,"s0"),join(ws,"s1"),{recursive:true});
+  await writeFile(join(ws,"s1/board.kicad_pcb"),(await readFile(pcb,"utf8")).replace("(width 0.15)","(width 0.16)"));
+  const state=JSON.parse(await readFile(join(ws,"state.json"),"utf8"));
+  state.history.push({...state.history[0],dir:join(ws,"s1"),action:"synthetic edit"});state.pointer=1;
+  await writeFile(join(ws,"state.json"),JSON.stringify(state));
+  const changed=await call({action:"pairs"});
+  expect(changed.text).toContain("workspace start: USB_DP / USB_DN");
+  expect(changed.json.next[0]).toContain("bundle:^(USB_DP)$");
 });

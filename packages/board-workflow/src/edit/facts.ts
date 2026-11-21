@@ -65,7 +65,7 @@ export function changeFacts(d: BoardDiff, o: { netLimit?: number } = {}): string
   return [
     ...(d.locked_copper_changes ?? []).map(i => `Locked copper ${i.change}: ${i.kind} ${i.uuid ?? "(no UUID)"} [${i.net || "no net"}] on ${i.layers.join("/") || "unknown layer"}${i.position ? ` @(${i.position.join(", ")})` : " (location unavailable)"}`),
     `Changed from the board before the edit: ${parts.length ? parts.join("; ") : "no parts"}; vias ${d.vias[0]} → ${d.vias[1]}.`,
-    ...(d.pair_lengths ?? []).map(p=>`Pair ${p.pair.join(" / ")} track length difference ${p.difference[0]} → ${p.difference[1]} mm (${p.pair[0]} ${p.before[0]} → ${p.after[0]}, ${p.pair[1]} ${p.before[1]} → ${p.after[1]})`),
+    ...(d.pair_lengths ?? []).map(p=>`Pair ${p.pair.join(" / ")} track length difference ${p.difference[0]} → ${p.difference[1]} mm (${p.pair[0]} ${p.before[0]} → ${p.after[0]}, ${p.pair[1]} ${p.before[1]} → ${p.after[1]}) (segment sums)`),
     ...(nets.length
       ? [`Copper changed (track length per net): ${nets.slice(0, limit).map(([n, [x, y]]) => `${n} ${x} → ${y} mm`).join(", ")}${nets.length > limit ? `, +${nets.length - limit} more nets in diff.json` : ""}.`]
       : ["Copper changed: none."]),

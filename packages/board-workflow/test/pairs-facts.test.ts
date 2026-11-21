@@ -1,0 +1,98 @@
+import { expect, test } from "bun:test";
+import { lastmile as L, parseBoard } from "../src/index";
+const pair = {p:"P",n:"N",class:"USB",w:0.2,gap:0.25,neck_w:0.2,reach:0.5625};
+const fixture = (broken=false) => parseBoard(`(kicad_pcb (layers (0 "F.Cu" signal) (2 "B.Cu" signal)) ${["P","N"].map((net,y)=>`
+${[["J",0,0],["U",10,0],["D",4,2],["TP",7,0]].map(([ref,x,dy])=>`(footprint "x" (layer "F.Cu") (at ${x} ${y*4+Number(dy)}) (property "Reference" "${ref}${net}") (pad "1" smd circle (at 0 0) (size 0.2 0.2) (layers "F.Cu") (net "${net}")))`).join("\n")}
+(segment (start 0 ${y*4}) (end ${broken?6:10} ${y*4}) (width 0.2) (layer "F.Cu") (net "${net}"))
+(segment (start 4 ${y*4}) (end 4 ${y*4+2}) (width 0.2) (layer "F.Cu") (net "${net}"))`).join("\n")} )`);
+test("four-pad members name terminals and report shunt branch lengths",()=>{
+ const rows=L.measurePairPaths(fixture(),[pair],["F.Cu","B.Cu"]);
+ for(const m of [rows[0]!.p,rows[0]!.n]) {
+  expect("error" in m).toBe(false); if("error" in m)continue;
+  expect(m.pads).toEqual([`J${m.net}.1`,`U${m.net}.1`]);
+  expect(m.connected_path_mm).toBeCloseTo(10);
+  expect(m.branches).toEqual([{pad:`D${m.net}.1`,branch_mm:2},{pad:`TP${m.net}.1`,branch_mm:0}]);
+ }
+ expect(L.pairPathLines(rows).join("\n")).toContain("JP.1 -> UP.1");
+});
+test("disconnected copper reports islands",()=>{
+ expect(L.pairPathLines(L.measurePairPaths(fixture(true),[pair],["F.Cu","B.Cu"])).join("\n")).toContain("not connected: 3 islands");
+});
+test("spacing states class dimensions and coupling sampling tolerance",()=>{
+ const lines=L.measureLines(L.measurePairs(fixture(),[pair],["F.Cu","B.Cu"]),false).join("\n");
+ expect(lines).toContain("0.45 mm centre spacing = net class USB width 0.2 + gap 0.25");
+ expect(lines).toContain("<= 0.5625 mm");
+ expect(lines).not.toContain("target");
+});
+test("next actions require scope and never include untouched pairs or a threshold recipe",()=>{
+ const m=L.measurePairs(fixture(),[pair,{...pair,p:"OTHER_P",n:"OTHER_N"}],["F.Cu","B.Cu"]);
+ expect(L.pairsNext(m)).toEqual([]);
+ const next=L.pairsNext(m,["P / N"],"explicit pairs").join("\n");
+ expect(next).toContain("bundle:"); expect(next).toContain('"action":"pairs"');
+ expect(next).not.toContain("OTHER"); expect(next).not.toContain("pairs-all");expect(next).not.toContain("0.5");
+ expect(next).toContain("explicit pairs");
+ expect(L.changedPairKeys(fixture(),fixture(),[pair])).toEqual([]);
+ expect(L.changedPairKeys(fixture(),fixture(true),[pair])).toEqual(["P / N"]);
+});
+
+test("explicit pad paths remain measurable on a partially routed net",()=>{
+ const b=fixture(true);
+ const m=L.measureNetPath(b,"P",b.copperLayers,["JP.1","DP.1"]);
+ expect(m.connected_path_mm).toBeCloseTo(6);
+ expect(m.islands).toBe(3);
+});
+
+test("scope compares arcs and zones, and ignores reordered or reversed tracks",()=>{
+ const text=(extra:string)=>`(kicad_pcb (layers (0 "F.Cu" signal)) (segment (start 0 0) (end 1 0) (width 0.2) (layer "F.Cu") (net "P")) ${extra})`;
+ const original=text('');
+ expect(L.changedPairKeys(original,original.replace('(start 0 0) (end 1 0)','(start 1 0) (end 0 0)'),[pair])).toEqual([]);
+ expect(L.changedPairKeys(original,text('(arc (start 0 0) (mid 1 1) (end 2 0) (width 0.2) (layer "F.Cu") (net "N"))'),[pair])).toEqual(["P / N"]);
+ const zone=(x:number)=>`(zone (net "P") (layer "F.Cu") (polygon (pts (xy 0 0) (xy ${x} 0) (xy 0 1))))`;
+ expect(L.changedPairKeys(text(zone(1)),text(zone(2)),[pair])).toEqual(["P / N"]);
+});
+
+function sharedParts(longBranch = true, missingConnector = false) {
+ const b = fixture();
+ // Put both members on the same connector/IC/protection footprints.
+ for (const p of b.pads) { p.ref = p.ref.slice(0,-1); p.pad = p.net === 'P' ? '1' : '2'; }
+ const shunt = b.pads.find(p=>p.net==='N' && p.ref==='D')!;
+ if(longBranch) {
+  shunt.y = 24;
+  b.segments.find(s=>s.net==='N' && s.a[0]===4 && s.b[1]===6)!.b[1]=24;
+ }
+ if(missingConnector) b.pads.find(p=>p.net==='N' && p.ref==='J')!.ref='OTHER';
+ return b;
+}
+test('a longer partner shunt is measured between the first member terminal parts',()=>{
+ const b=sharedParts();
+ expect(L.measureNetPath(b,'N',b.copperLayers).pads).toContain('D.2');
+ const row=L.measurePairPaths(b,[pair],b.copperLayers)[0]!;
+ expect('pads' in row.n && row.n.pads).toEqual(['J.2','U.2']);
+ expect(row.mismatch_mm).toBeCloseTo(0);
+ expect(L.pairPathLines([row]).join('\n')).toContain('path pad-to-pad mismatch 0.000 mm; segment-sum mismatch 18.000 mm');
+});
+test('different terminal parts never produce a precise path mismatch',()=>{
+ const b=sharedParts(true,true);
+ const row=L.measurePairPaths(b,[pair],b.copperLayers)[0]!;
+ expect(row.mismatch_mm).toBeNull();
+ expect(L.pairPathLines([row]).join('\n')).toContain('not comparable (P: J.1→U.1, N:');
+});
+test('terminal selection basis is a single legend for many pairs',()=>{
+ const b=sharedParts();
+ const rows=L.measurePairPaths(b,[pair,pair],b.copperLayers);
+ const lines=L.pairPathLines(rows).join('\n');
+ expect(lines.match(/longest shortest/g)).toHaveLength(1);
+ expect(lines).toContain('N uses pads on the same two footprints as P');
+});
+
+
+test('matching footprint names without connected copper are not comparable',()=>{
+ const b=sharedParts(false);
+ b.segments=b.segments.filter(s=>s.net!=='N' || s.b[1]!==4);
+ const row=L.measurePairPaths(b,[pair],b.copperLayers)[0]!;
+ expect(row.comparable).toBe(false);
+ expect(row.mismatch_mm).toBeNull();
+ const lines=L.pairPathLines([row]).join('\n');
+ expect(lines).toContain('not connected:');
+ expect(lines).toContain('not comparable (P: J.1→U.1, N: J.2→U.2)');
+});

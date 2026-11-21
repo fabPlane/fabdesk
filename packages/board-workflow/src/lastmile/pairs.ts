@@ -5,7 +5,9 @@
  * 1.5 mm of its own pad), apart (no N on this layer within 1.6 mm: other layer or path), loose (side by side,
  * nothing between, just too far apart: fixable in place).
  */
-import { padOnLayer, type Board, type Pad, type Segment, type Via } from "../board";
+import { parseBoard, padOnLayer, type Board, type Pad, type Segment, type Via } from "../board";
+import { copperChanges, canonical, netResolver } from "../edit/copper-items";
+import { kids, parseSexpr } from "../sexpr";
 import { pyRound } from "../accept";
 import type { OperationInputs } from "../operation-input-types";
 import { add, dot, dist, mul, norm, pyDict, pyFloat, segDist, sub, type Pt } from "./geometry";
@@ -14,6 +16,8 @@ export interface PairSpec {
   p: string;
   n: string;
   class: string;
+  spacing_basis?: string;
+  source_class?: string;
   w: number;
   gap: number;
   neck_w: number;
@@ -30,7 +34,7 @@ export function classesAndPairs(req: OperationInputs, rx?: string | null): PairS
     const gap = c.diff_pair_gap!;
     for (const [p, n] of c.pairs) {
       if (re && !re.test(p) && !re.test(n)) continue;
-      out.push({ p, n, class: name, w, gap, neck_w: Math.ceil((c.neck_min_width_ratio ?? 1.0) * w * 1000 - 1e-6) / 1000, reach: (w + gap) * 1.25 });
+      out.push({ p, n, class: name, spacing_basis: c.basis ?? `net class ${c.source_class ?? name}`, ...(c.source_class ? {source_class: c.source_class} : {}), w, gap, neck_w: Math.ceil((c.neck_min_width_ratio ?? 1.0) * w * 1000 - 1e-6) / 1000, reach: (w + gap) * 1.25 });
     }
   }
   return out;
@@ -81,7 +85,11 @@ export function padLayers(p: Pad, stack: readonly string[]): string[] {
 
 export interface PairMeasure {
   class: string;
+  spacing_basis?: string;
   target_mm: number;
+  width_mm: number;
+  gap_mm: number;
+  coupling_reach_mm: number;
   p_mm: number;
   n_mm: number;
   coupled_share: number;
@@ -148,7 +156,9 @@ export function measurePairs(board: Board, pairs: readonly PairSpec[], stack: re
     for (const s of [...ps, ...ns]) ws.set(pyRound(s.w, 3), (ws.get(pyRound(s.w, 3)) ?? 0) + 1);
     const spacing = [...hist].sort((x, y) => y[1] - x[1]).slice(0, 4).map(([d, l]): [number, number] => [d, pyRound(l, 1)]);
     const row: PairMeasure = {
-      class: pr.class,
+      class: pr.source_class ?? pr.class,
+      spacing_basis: pr.spacing_basis ?? `net class ${pr.class}`,
+      width_mm: pr.w, gap_mm: pr.gap, coupling_reach_mm: pr.reach,
       target_mm: pyRound(pr.w + pr.gap, 3),
       p_mm: pyRound(tot, 2),
       n_mm: pyRound(ns.reduce((t, s) => t + len(s), 0), 2),
@@ -162,36 +172,48 @@ export function measurePairs(board: Board, pairs: readonly PairSpec[], stack: re
   return res;
 }
 
-/** The toolkit's one-line-per-pair text of `measure`. */
-/**
- * The step to try next for pairs that are not coupled, from how they are routed: pairs routed apart (coupled share
- * under 0.5: single-ended routing, the eval's HDMI pairs at 0.02-0.03) need ripping and routing again together as
- * pairs (`bundle:REGEX`, or `pairs-all` for every pair); partly coupled ones (0.5-0.9) a local re-route of their
- * uncoupled stretches (`reroute:REGEX`). An agent given only the table tried reroute/tighten, which cannot couple a
- * pair routed apart, and then routed the pairs by hand. On the eval's HDMI board (0.5 mm pitch connector) plain bundle
- * fails in both the toolkit and here (KRT defers the short fan-out legs to single-ended); the line names the
- * `!short!match!outer=2` bundle as the next try.
- */
-export function pairsNext(m: Record<string, PairMeasure>): string[] {
+/** Compare copper geometry, ignoring item order, segment direction and UUIDs. */
+export function changedPairKeys(before: Board | string, after: Board | string, pairs: readonly Pick<PairSpec, "p" | "n">[]): string[] {
+  const a = typeof before === "string" ? parseBoard(before) : before;
+  const b = typeof after === "string" ? parseBoard(after) : after;
+  // Text callers also compare arcs and complete zone geometry absent from the centreline board model.
+  const changed = typeof before === "string" && typeof after === "string" ? copperChanges(before, after) : {};
+  const zones = (text: Board | string) => {
+    const out = new Map<string, string[]>();
+    if (typeof text !== "string") return out;
+    const root = parseSexpr(text), name = netResolver(root);
+    for (const z of kids(root, "zone")) {
+      const net = name(z), items = out.get(net) ?? [];
+      items.push(canonical(z.filter(v => !Array.isArray(v) || v[0] !== "net"))); out.set(net, items);
+    }
+    for (const items of out.values()) items.sort();
+    return out;
+  };
+  const za = zones(before), zb = zones(after);
+  const zoneChanged = (net: string) => JSON.stringify(za.get(net) ?? []) !== JSON.stringify(zb.get(net) ?? []);
+  const copper = (b: Board, net: string) => JSON.stringify([
+    b.segments.filter(s => s.net === net).map(s => JSON.stringify([s.layer, s.w, [s.a, s.b].sort((a,b) => a[0]-b[0] || a[1]-b[1])])).sort(),
+    b.vias.filter(v => v.net === net).map(v => JSON.stringify([v.x,v.y,v.size,v.kind,[...v.layers].sort()])).sort(),
+    b.pads.filter(p => p.net === net).map(p => JSON.stringify([p.ref,p.pad,p.x,p.y,p.r,[...p.layers].sort()])).sort(),
+    b.zones.filter(z => z.net === net).map(z => JSON.stringify([...z.layers].sort())).sort(),
+  ]);
+  return pairs.filter(p => [p.p,p.n].some(n => n in changed || zoneChanged(n) || copper(a,n) !== copper(b,n))).map(p => `${p.p} / ${p.n}`);
+}
+
+/** Offer scoped actions, without turning a coupling measurement into a pass/fail rule. */
+export function pairsNext(m: Record<string, PairMeasure>, selected: readonly string[] = [], basis = "named pairs"): string[] {
+  const keys = selected.filter(k => k in m);
+  if (!keys.length) return [];
   const esc = (n: string) => n.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-  const pName = (k: string) => k.split(" / ")[0]!;
-  const rx = (ks: string[]) => `^(${ks.map((k) => esc(pName(k))).join("|")})$`;
-  const apart = Object.entries(m).filter(([, v]) => v.coupled_share < 0.5).map(([k]) => k);
-  const partly = Object.entries(m).filter(([, v]) => v.coupled_share >= 0.5 && v.coupled_share < 0.9).map(([k]) => k);
-  const out: string[] = [];
-  if (apart.length)
-    out.push(
-      `Next: ${apart.length} pair(s) routed apart (coupled share < 0.5): rip and route them again together as pairs: try {"actions": ["bundle:${rx(apart)}"${apart.length > 2 ? ', "pairs-all"' : ""}]} (reroute / tighten only fix stretches of a pair that is already coupled). Through a tight connector fan-out (0.5 mm pitch) KiCadRoutingTools routes the short legs single-ended ("electrically short" in the try folder's krt/s1-pairs-*.log: under max(5 x setback, 3 mm) of coupled run), so try the same bundle with the modifiers beside it: "bundle:${rx(apart)}!short!match!outer=2" (!short couples those legs, !match length-matches P/N, !outer=2 lets the pairs use the outer layer their pads are on). A pair still apart after that: bundle it alone again with the others in place; then tighten what is left loose.`,
-    );
-  if (partly.length) out.push(`Next: ${partly.length} pair(s) partly coupled: try {"actions": ["reroute:${rx(partly)}", "reroute:${rx(partly)}!"]} (cut and re-route their uncoupled stretches; ! also re-routes uncoupled pad stubs)`);
-  return out;
+  const rx = `^(${keys.map(k => esc(k.split(" / ")[0]!)).join("|")})$`;
+  return [`Optional actions for ${basis}: ${keys.join(", ")}. Measure with board_route ${JSON.stringify({action:"pairs",pairs:rx})}; route with board_route ${JSON.stringify({action:"try",actions:[`bundle:${rx}`]})}. Choose based on the measured geometry and project rules.`];
 }
 
 export function measureLines(m: Record<string, PairMeasure>, why: boolean): string[] {
   return Object.entries(m).map(([k, v]) => {
     const sp = `[${v.spacing.slice(0, 3).map(([d, l]) => `[${pyFloat(d)}, ${pyFloat(l)}]`).join(", ")}]`;
     return (
-      `${k.padEnd(44)} share ${v.coupled_share.toFixed(2)}  target ${pyFloat(v.target_mm)}  P ${v.p_mm.toFixed(1).padStart(6)}  N ${v.n_mm.toFixed(1).padStart(6)}  ` +
+      `${k.padEnd(44)} coupled share ${v.coupled_share.toFixed(2)} at ${pyFloat(v.target_mm)} mm centre spacing = ${v.spacing_basis ?? `net class ${v.class}`} width ${v.width_mm} + gap ${v.gap_mm} (P length sampled against nearest N centreline on same layer, <= ${v.coupling_reach_mm} mm; 1.25 x centre spacing)  P ${v.p_mm.toFixed(1).padStart(6)}  N ${v.n_mm.toFixed(1).padStart(6)}  ` +
       `spacing ${sp}  widths ${pyDict(v.widths, String)}` +
       (why ? `  uncoupled ${pyDict(v.uncoupled_mm ?? {}, pyFloat)}` : "")
     );

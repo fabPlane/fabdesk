@@ -1,5 +1,5 @@
 /**
- * Two-pad net length along the connected centreline (toolkit tools/net_path_measure.py), not the sum of the net's
+ * Terminal-pad net length along the connected centreline (toolkit tools/net_path_measure.py), not the sum of the net's
  * segments: every segment is split where a same-layer segment of the net crosses or T-joins it and where a pad or via
  * of the net sits on it, layers are joined only at vias and plated pads, and the shortest path from one pad to the other
  * is taken (Dijkstra). Tails and branches off the path are left out, so for a pair this is the length the signal runs;
@@ -16,13 +16,16 @@ import { padLayers } from "./pairs";
 
 export interface NetPath {
   net: string;
-  /** The two pads, `REF.PAD`, in board order (the path runs from the first). */
+  /** Terminal pads, `REF.PAD`; automatic selection uses the longest shortest copper path. */
   pads: string[];
   /** Length of the shortest connected path between the pads, mm; null when they are not connected by the net's copper. */
   connected_path_mm: number | null;
   /** Sum of every segment of the net, mm (what a segment sum reports). */
   all_segments_mm: number;
   note: string;
+  islands: number;
+  branches: Array<{ pad: string; branch_mm: number | null }>;
+  terminal_basis: string;
   path_segments?: Board["segments"];
   path_vias?: Board["vias"];
 }
@@ -240,15 +243,18 @@ class Queue {
 const r6 = (v: number) => String(Number(v.toFixed(6)));
 
 /**
- * Measure `net` (exactly two pads, or two named by `endpoints` as `REF.PAD`) on `board`; `stack` is the board's copper
- * layers front to back. Throws when the net does not have two pads.
+ * Measure a net's terminal path. With more than two pads, select the pad pair with the longest shortest
+ * copper path (tree diameter among pads); report every other pad's shortest branch to that path.
+ * Explicit endpoints override terminal selection without removing other pads from connectivity.
  */
 export function measureNetPath(board: Board, net: string, stack: readonly string[], endpoints?: readonly string[], details=false): NetPath {
-  let ps: Pad[] = board.pads.filter((p) => p.net === net);
-  if (endpoints?.length) ps = ps.filter((p) => endpoints.includes(`${p.ref}.${p.pad}`));
+  const ps: Pad[] = board.pads.filter((p) => p.net === net);
+  const names = ps.map(p => `${p.ref}.${p.pad}`);
+  if (ps.length < 2) throw new Error(`${net}: expected at least 2 pads, got ${ps.length}`);
+  if (endpoints?.length && (endpoints.length !== 2 || new Set(endpoints).size !== 2 || endpoints.some(p => !names.includes(p))))
+    throw new Error(`${net}: endpoints must name two distinct pads on this net`);
   const ss = board.segments.filter((s) => s.net === net);
   const vs = board.vias.filter((v) => v.net === net);
-  if (ps.length !== 2) throw new Error(`${net}: expected 2 pads, got ${ps.length}`);
   const adj = new Map<string, Array<[string, number, number | undefined]>>();
   const node = (q: P, L: string) => `${r6(q[0])},${r6(q[1])},${L}`;
   const edge = (a: string, b: string, w: number, segment?:number) => {
@@ -308,64 +314,124 @@ export function measureNetPath(board: Board, net: string, stack: readonly string
       const on = padLayers(p, stack).some((l) => lo <= lidx(l) && lidx(l) <= hi);
       if (on && Math.hypot(p.x - v.x, p.y - v.y) <= p.r + v.size / 2) edge(`pad:${pi}`, `via:${vi}`, 0.0);
     }
-  const dist = new Map<string, number>([["pad:0", 0.0]]);
-  const previous = new Map<string,[string,number|undefined]>();
-  const queue = new Queue();
-  queue.push([0.0, 0, "pad:0"]);
-  let counter = 0;
-  while (queue.size) {
-    const [d, , n] = queue.pop()!;
-    if (d > dist.get(n)!) continue;
-    for (const [k, w, segment] of adj.get(n) ?? []) {
-      const nd = d + w;
-      if (nd < (dist.get(k) ?? Infinity)) {
-        dist.set(k, nd);
-        previous.set(k,[n,segment]);
-        counter++;
-        queue.push([nd, counter, k]);
+  // Include isolated pads and vias in the component count, including copper detached from all pads.
+  for (let i = 0; i < ps.length; i++) if (!adj.has(`pad:${i}`)) adj.set(`pad:${i}`, []);
+  for (let i = 0; i < vs.length; i++) if (!adj.has(`via:${i}`)) adj.set(`via:${i}`, []);
+  const seen = new Set<string>();
+  let islands = 0;
+  for (const n of adj.keys()) {
+    if (seen.has(n)) continue;
+    islands++;
+    const todo = [n]; seen.add(n);
+    while (todo.length) for (const [k] of adj.get(todo.pop()!) ?? []) if (!seen.has(k)) { seen.add(k); todo.push(k); }
+  }
+  const shortest = (starts: readonly string[]) => {
+    const dist = new Map<string, number>(starts.map(n => [n, 0]));
+    const previous = new Map<string, [string, number | undefined]>();
+    const queue = new Queue(); let counter = 0;
+    for (const n of starts) queue.push([0, counter++, n]);
+    while (queue.size) {
+      const [d, , n] = queue.pop()!;
+      if (d > dist.get(n)!) continue;
+      for (const [k, w, segment] of adj.get(n) ?? []) {
+        const nd = d + w;
+        if (nd < (dist.get(k) ?? Infinity)) {
+          dist.set(k, nd); previous.set(k, [n, segment]); queue.push([nd, counter++, k]);
+        }
+      }
+    }
+    return { dist, previous };
+  };
+  let start = endpoints?.length ? names.indexOf(endpoints[0]!) : 0;
+  let end = endpoints?.length ? names.indexOf(endpoints[1]!) : 1;
+  if (!endpoints?.length && ps.length > 2 && islands === 1) {
+    let longest = -1;
+    for (let i = 0; i < ps.length; i++) {
+      const { dist } = shortest([`pad:${i}`]);
+      for (let j = i + 1; j < ps.length; j++) {
+        const d = dist.get(`pad:${j}`) ?? -1;
+        if (d > longest) { longest = d; start = i; end = j; }
       }
     }
   }
-  let total = 0;
-  for (const s of ss) total += Math.hypot(s.a[0] - s.b[0], s.a[1] - s.b[1]);
-  const selected:Board["segments"]=[],selectedVias=new Set<number>(); let at="pad:1";
-  while(previous.has(at)) {if(at.startsWith("via:"))selectedVias.add(Number(at.slice(4)));const [parent,segment]=previous.get(at)!;if(segment!==undefined) {
-    const a=parent.split(",").slice(0,2).map(Number) as [number,number],b=at.split(",").slice(0,2).map(Number) as [number,number];
-    selected.push({...ss[segment]!,a,b});
-  }at=parent;}
-  return { ...(details ? {path_segments:selected,path_vias:[...selectedVias].map(i=>vs[i]!)} : {}), net, pads: ps.map((p) => `${p.ref}.${p.pad}`), connected_path_mm: dist.get("pad:1") ?? null, all_segments_mm: total, note: NETPATH_NOTE };
+  const { dist, previous } = shortest([`pad:${start}`]);
+  const selected: Board["segments"] = [], selectedVias = new Set<number>();
+  const pathNodes = new Set<string>();
+  let at = `pad:${end}`;
+  while (true) {
+    pathNodes.add(at);
+    if (at.startsWith("via:")) selectedVias.add(Number(at.slice(4)));
+    const step = previous.get(at); if (!step) break;
+    const [parent, segment] = step;
+    if (segment !== undefined) {
+      const a = parent.split(",").slice(0, 2).map(Number) as [number, number];
+      const b = at.split(",").slice(0, 2).map(Number) as [number, number];
+      selected.push({ ...ss[segment]!, a, b });
+    }
+    at = parent;
+  }
+  const connected = (endpoints?.length || islands === 1) ? dist.get(`pad:${end}`) ?? null : null;
+  const branchDistances = connected !== null ? shortest([...pathNodes]).dist : new Map<string, number>();
+  return {
+    ...(details ? { path_segments: selected, path_vias: [...selectedVias].map(i => vs[i]!) } : {}),
+    net, pads: [names[start]!, names[end]!], islands,
+    branches: names.flatMap((pad, i) => i === start || i === end ? [] : [{pad, branch_mm: branchDistances.get(`pad:${i}`) ?? null}]),
+    terminal_basis: endpoints?.length ? "explicit endpoints" : "longest shortest copper path between pads (tree diameter on a tree; topology, not component function)",
+    connected_path_mm: connected,
+    all_segments_mm: ss.reduce((total, s) => total + segLen(s.a, s.b), 0), note: NETPATH_NOTE,
+  };
+
 }
 
 export interface PairPath {
   pair: string;
   p: NetPath | { net: string; error: string };
   n: NetPath | { net: string; error: string };
-  /** |P - N| of the connected paths, mm; null unless both are connected two-pad paths. */
+  /** |P - N| of connected paths between the same two footprints; null if not comparable. */
   mismatch_mm: number | null;
+  comparable: boolean;
   /** |P - N| of the segment sums, mm, for comparison. */
   segment_mismatch_mm: number | null;
 }
 
-/** Connected-path lengths of each pair's two nets (a net without exactly two pads is reported, not measured). */
+/** Connected terminal-path lengths of each pair's two nets, with branch and connectivity evidence. */
 export function measurePairPaths(board: Board, pairs: ReadonlyArray<{ p: string; n: string }>, stack: readonly string[]): PairPath[] {
-  const one = (net: string) => {
+  const one = (net: string, endpoints?: readonly string[]) => {
     try {
-      return measureNetPath(board, net, stack);
+      return measureNetPath(board, net, stack, endpoints);
     } catch (e) {
       return { net, error: e instanceof Error ? e.message : String(e) };
     }
   };
   return pairs.map(({ p, n }) => {
     const mp = one(p);
-    const mn = one(n);
+    let mn = one(n);
     const ok = (m: typeof mp): m is NetPath => "pads" in m;
-    const both = ok(mp) && ok(mn);
+    // P establishes terminal parts. A long shunt on N must not silently change the route being compared.
+    if (ok(mp) && ok(mn) && mp.connected_path_mm !== null && mn.islands === 1) {
+      const refs = mp.pads.map(pad => pad.slice(0, pad.lastIndexOf(".")));
+      const candidates = refs.map(ref => board.pads.filter(pad => pad.net === n && pad.ref === ref));
+      let aligned: NetPath | undefined;
+      for (const a of candidates[0] ?? []) for (const b of candidates[1] ?? []) {
+        const ends = [`${a.ref}.${a.pad}`, `${b.ref}.${b.pad}`];
+        if (ends[0] === ends[1]) continue;
+        const measured = one(n, ends);
+        if (ok(measured) && measured.connected_path_mm !== null && (!aligned || measured.connected_path_mm > aligned.connected_path_mm!))
+          aligned = measured;
+      }
+      if (aligned) { aligned.terminal_basis = "pads on P terminal footprints; longest shortest path if multiple pads match"; mn = aligned; }
+    }
+    const partner = mn;
+    const both = ok(mp) && ok(partner);
+    const refs = (m: NetPath) => m.pads.map(pad => pad.slice(0, pad.lastIndexOf("."))).sort().join(" / ");
+    const comparable = both && mp.connected_path_mm !== null && partner.connected_path_mm !== null && refs(mp) === refs(partner);
     return {
       pair: `${p} / ${n}`,
       p: mp,
-      n: mn,
-      mismatch_mm: both && mp.connected_path_mm !== null && mn.connected_path_mm !== null ? Math.abs(mp.connected_path_mm - mn.connected_path_mm) : null,
-      segment_mismatch_mm: both ? Math.abs(mp.all_segments_mm - mn.all_segments_mm) : null,
+      n: partner,
+      comparable,
+      mismatch_mm: comparable ? Math.abs(mp.connected_path_mm! - partner.connected_path_mm!) : null,
+      segment_mismatch_mm: both ? Math.abs(mp.all_segments_mm - partner.all_segments_mm) : null,
     };
   });
 }
@@ -373,6 +439,18 @@ export function measurePairPaths(board: Board, pairs: ReadonlyArray<{ p: string;
 /** One line per pair for `board_route pairs`. */
 export function pairPathLines(rows: readonly PairPath[]): string[] {
   const f = (x: number) => x.toFixed(3);
-  const side = (m: PairPath["p"]) => ("error" in m ? `${m.net} not measured (${m.error.replace(`${m.net}: `, "")})` : `${m.net} ${m.connected_path_mm === null ? "not connected" : f(m.connected_path_mm)} (segments ${f(m.all_segments_mm)})`);
-  return rows.map((r) => `  ${r.pair}: ${side(r.p)}, ${side(r.n)}` + (r.mismatch_mm !== null ? `; mismatch ${f(r.mismatch_mm)} mm (segment sums ${f(r.segment_mismatch_mm!)})` : ""));
+  const side = (m: PairPath["p"]) => {
+    if ("error" in m) return `${m.net} not measured (${m.error.replace(`${m.net}: `, "")})`;
+    const branches = m.branches.length ? `; branches ${m.branches.map(b => `${b.pad} ${b.branch_mm === null ? "unconnected" : f(b.branch_mm) + " mm"}`).join(", ")}` : "";
+    return `${m.net} ${m.connected_path_mm === null ? `not connected: ${m.islands} islands` : f(m.connected_path_mm) + " mm"} (${m.pads.join(" -> ")}; segments ${f(m.all_segments_mm)}${branches})`;
+  };
+  if (!rows.length) return [];
+  const lines = rows.map((r) => {
+    const mismatch = r.mismatch_mm !== null ? `${f(r.mismatch_mm)} mm` :
+      "pads" in r.p && "pads" in r.n ? `not comparable (P: ${r.p.pads.join("→")}, N: ${r.n.pads.join("→")})` : "unavailable";
+    return `  ${r.pair}: ${side(r.p)}, ${side(r.n)}; path pad-to-pad mismatch ${mismatch}` +
+      (r.segment_mismatch_mm !== null ? `; segment-sum mismatch ${f(r.segment_mismatch_mm)} mm` : "");
+  });
+  return [...lines, "Terminal basis: P uses the longest shortest copper path between pads (tree diameter on a tree; topology, not component function); N uses pads on the same two footprints as P (maximum shortest-path length if multiple pads match). If no comparable path exists, N shows its independent terminals and path mismatch is not comparable."];
+
 }

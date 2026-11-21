@@ -35,6 +35,7 @@ export async function readProjectInputs(
           ? [fallback]
           : [];
       const settings: Partial<NetClass> = {};
+      const sources: Record<string, string> = {};
       for (const key of [
         "track_width",
         "clearance",
@@ -45,10 +46,12 @@ export async function readProjectInputs(
         "via_drill",
       ] as const) {
         const values = classes.map((c) => c[key] ?? fallback?.[key]);
-        if (values.length && values.every((v) => v !== undefined && v === values[0]))
+        if (values.length && values.every((v) => v !== undefined && v === values[0])) {
           settings[key] = values[0]!;
+          sources[key] = [...new Set(classes.map(c => c[key] !== undefined ? c.name : "Default"))].join(", ");
+        }
       }
-      return [net, { classes: names.length ? names : ["Default"], settings }];
+      return [net, { classes: names.length ? names : ["Default"], settings, sources }];
     }),
   );
   const constraints = facts.customRules.rules
@@ -103,7 +106,12 @@ export async function readProjectInputs(
       continue;
     }
     const target = targetFor(pair.p, pair.n);
+    const source = (key: string) => [...new Set([perNet[pair.p]?.sources[key], perNet[pair.n]?.sources[key]].filter((s): s is string => !!s))].join(", ");
+    const widthSource = pair.width !== undefined ? "explicit argument" : `net class ${source("diff_pair_width")}`;
+    const gapSource = pair.gap !== undefined ? "explicit argument" : `net class ${source("diff_pair_gap")}`;
     classes[`pair:${pair.p}`] = {
+      source_class: [...new Set([source("diff_pair_width"), source("diff_pair_gap")].filter(Boolean))].join(", "),
+      basis: widthSource === gapSource ? widthSource : `width from ${widthSource}; gap from ${gapSource}`,
       pairs: [[pair.p, pair.n]],
       diff_pair_width: w,
       diff_pair_gap: gap,

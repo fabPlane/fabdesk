@@ -291,3 +291,16 @@ test('fix 4: replacing explicit fixed refs clears only their derived locks',asyn
  await configureFlowInputs(st,d,{fixed:[]});
  expect([...parseBoard(await readFile(join(ws,'base/b.kicad_pcb'),'utf8')).footprints.values()].filter(f=>f.locked).map(f=>f.ref)).toEqual(['R5']);
 }));
+
+
+test("pair spacing reports native Default provenance rather than the internal pair key", async () => fixture(async d => {
+  const {lastmile: L} = await import("../src/index");
+  const req = (await readProjectInputs(d)).operations;
+  const specs = L.classesAndPairs(req);
+  const lines = L.measureLines(L.measurePairs(parseBoard(nativeBoard), specs, ["F.Cu", "B.Cu"]), false).join("\n");
+  expect(lines).toContain("net class Default width 0.2 + gap 0.2");
+  expect(lines).not.toContain("pair:X_P");
+  const explicit = (await readProjectInputs(d, undefined, {pairs:[{p:"X_P",n:"X_N",width:0.3}]})).operations;
+  const overridden = L.measureLines(L.measurePairs(parseBoard(nativeBoard),L.classesAndPairs(explicit),["F.Cu", "B.Cu"]),false).join("\n");
+  expect(overridden).toContain("width from explicit argument; gap from net class Default");
+}));
