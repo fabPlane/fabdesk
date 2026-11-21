@@ -1,3 +1,4 @@
+import { pairWidthFacts, recordMeasuredWidths } from "./repair-width";
 import { nativeProof, runMeasurement } from "../measurement";
 import { preEditOpenNets } from "./open-baseline";
 import { editLedgerFile, readEditLedger } from "./ledger";
@@ -193,7 +194,7 @@ export async function runEdit(input0: EditRunInput): Promise<EditRunResult> {
   const nativeBefore = await readJson<NativeDrc>(join(out,"before-native-drc.json")).catch(()=>null);
   if (ledger.scope && nativeBefore) {
     ledger.scope.requirement_nets = preEditOpenNets(env.pcbText,nativeBefore);
-    for (const net of ledger.scope.requirement_nets) delete ledger.scope.repair_widths?.[net];
+    // Pre-existing opens do not erase measurements of the original copper.
     await writeJsonFile(join(out,"edit.json"),ledger);
   }
   applied.pcbText=await readFile(pcb,"utf8");
@@ -289,6 +290,7 @@ async function finish(
       ? { before: baseline, after: finalDrc, board_sha256: boardDigest(finalText) }
       : undefined;
   const contract = measureEdit(source, finalText, ledger, evidence);
+  contract.pair_width_facts = pairWidthFacts(ledger.scope?.measured_widths ?? recordMeasuredWidths(source, source, [...new Set((env.pairs ?? []).flatMap(p=>[p.p,p.n]))]), env.req);
   const workspace = relative(env.projectDir, join(dir, ".lastmile"));
   for (const finding of contract.violations) finding.detail = editReply(finding.detail, relative(env.projectDir, dir), ledger.plan.id, workspace);
   const j = nativeProof(evidence?.before??null, evidence?.after??null);

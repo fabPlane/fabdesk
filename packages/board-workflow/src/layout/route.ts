@@ -253,9 +253,13 @@ export async function routeKrt(host: LayoutHost, o: RouteKrtOptions): Promise<Ro
       return JSON.parse(/\(net ("(?:[^"\\]|\\.)*")\)/.exec(text)?.[1] ?? JSON.stringify(net)) as string;
     };
     const aliased = structuredClone(keep);
+    if (aliased.currentBoard) aliased.currentBoard = applyAliases(aliased.currentBoard, plan.aliases);
+    if (aliased.baselineWidths) aliased.baselineWidths = Object.fromEntries(Object.entries(aliased.baselineWidths).map(([n,w])=>[named(n),w]));
     if (aliased.ledger.scope) {
       aliased.ledger.scope.nets = scopeNets(keep.ledger).map(named);
       if (aliased.ledger.scope.pairs) aliased.ledger.scope.pairs = aliased.ledger.scope.pairs.map(p => ({...p, p:named(p.p), n:named(p.n)}));
+      if (aliased.ledger.scope.requested_widths) aliased.ledger.scope.requested_widths = Object.fromEntries(Object.entries(aliased.ledger.scope.requested_widths).map(([n,w]) => [named(n),w]));
+      if (aliased.ledger.scope.measured_widths) aliased.ledger.scope.measured_widths = Object.fromEntries(Object.entries(aliased.ledger.scope.measured_widths).map(([n,w]) => [named(n),w]));
       aliased.ledger.scope.repair_widths = Object.fromEntries(Object.entries(aliased.ledger.scope.repair_widths ?? {}).map(([n, w]) => [named(n), w]));
     }
     if (aliased.ledger.plan?.also_change) aliased.ledger.plan.also_change.nets = aliased.ledger.plan.also_change.nets.map(named);

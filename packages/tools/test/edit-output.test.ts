@@ -405,3 +405,11 @@ test("proof text reports locked copper changes even when checks pass", () => {
   };
   expect(editPresentation(result, "/project", null).proofText).toContain("Locked copper changed: track locked-track [N] on F.Cu @(1, 2)");
 });
+test('proof presents measured pair width against native class as a fact',async()=>{
+ const {pairWidthFacts}=await import('../../board-workflow/src/edit/repair-width');
+ const facts=pairWidthFacts({USB_DP:{width:.5,minimum:.3},USB_DN:{width:.5,minimum:.3}},{acceptance:{net_classes:{classes:{USB:{pairs:[['USB_DP','USB_DN']],diff_pair_width:.2}}}}} as never);
+ const r={stage:'proof',planId:'pair-width',verdict:'Native evidence',stop:false,candidate:{dir:'candidate',pcb:'candidate/board.kicad_pcb',origin:'candidate/origin.json'},proof:{figures:{open:0,drc:{},a7:0,a8:0},contract:{violations:[],advice:[],widening:null,pair_width_facts:facts}}} as never;
+ const shown=editPresentation(r,'/project','result.json').proofText;
+ expect(shown).toContain('Pair USB_DP / USB_DN: measured track width 0.5 mm; KiCad class USB diff_pair_width 0.2 mm.');
+ expect(shown).not.toContain('FAIL');
+});

@@ -534,7 +534,7 @@ export const board_edit = defineTool({
         adopted:!!adoptData,routers:await reconnectRouters(c),hasLedger:!!replyLedger,
         connectRuns: result.candidate ? await readConnectRuns(result.candidate.dir) : [],
         ...(replyLedger ? {scopeNets:edit.scopeNets(replyLedger)} : {}),
-        ...(replyLedger?.scope?.repair_widths ? {repairWidths:replyLedger.scope.repair_widths} : {}),
+        ...((replyLedger?.scope?.measured_widths ?? replyLedger?.scope?.repair_widths) ? {repairWidths:replyLedger!.scope!.measured_widths ?? replyLedger!.scope!.repair_widths!} : {}),
       }, {measure:(text, summary) => editWireSize(describe(text), decorate({
         ...summary, files:{...(summary as {files:object}).files,...(ledgerFile ? {edit:relative(project.dir,ledgerFile)} : {})},
       }), c.board)});

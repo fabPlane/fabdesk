@@ -154,7 +154,7 @@ async function krtRoute(h: StepEngineHost, src: string, out: string, pcb: string
  */
 async function fillRoute(h: StepEngineHost, router: string, src: string, out: string, pcb: string, signal: AbortSignal, nets?: string[], movableNets?: string[]): Promise<Record<string, unknown>> {
   const keep = await readRoutingKeep(src, pcb);
-  const adapted = adaptRoutingKeep(keep, router, h.req);
+  const adapted = adaptRoutingKeep(keep, router, h.req, undefined, undefined, [...(nets ?? []), ...(movableNets ?? [])]);
   await copyBoardFolder(src, out);
   const stem = stemOf(pcb);
   // a whole project copy (the host may read more than the board), under .lastmile so router output is never copied on

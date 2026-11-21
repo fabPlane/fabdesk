@@ -143,14 +143,19 @@ export async function drawCandidate(dir: string, pcb: string, input: z.input<typ
   // removal accounting against the immutable board before the edit, for every net whose original copper this call
   // removed or put back (clear, restore, clean)
   const accounted = [...new Set([...clear, ...restore, ...(drawing.cleaned ?? []).map((i) => i.net)])];
-  if (accounted.length && ledger?.scope) {
+  if (ledger?.scope && (input.tracks?.length || accounted.length)) {
+    // Mixed draw widths use the same length-weighted choice as existing copper.
+    const drawNets = [...new Set((input.tracks ?? []).map(t => t.net))];
+    const drawOnly = drawCopper(original0, {...input, clear_nets:drawNets, deleteIds:[]}).text;
+    const requested = edit.recordRepairWidths(drawOnly, drawOnly, drawNets);
+    ledger.scope.requested_widths = {...ledger.scope.requested_widths, ...Object.fromEntries(Object.entries(requested).map(([net,w])=>[net,{width:w.width,source:"agent_draw" as const}]))};
     const original = await readFile(join(dir,"before",relative(dir,pcb)),"utf8");
     const measured = edit.recordRepairWidths(original,drawing.text,accounted,ledger.scope.neck_allowance_mm ?? 0,ledger);
-    for (const n of accounted) {
-      const saved = ledger.scope.repair_widths?.[n];
+    for (const widths of [ledger.scope.measured_widths, ledger.scope.repair_widths]) for (const n of accounted) {
+      const saved = widths?.[n];
       if (saved) {
         const {removed_narrow, ...base} = saved;
-        ledger.scope.repair_widths![n] = {...base,...(measured[n]?.removed_narrow ? {removed_narrow:measured[n]!.removed_narrow} : {})};
+        widths![n] = {...base,...(measured[n]?.removed_narrow ? {removed_narrow:measured[n]!.removed_narrow} : {})};
       }
     }
     if (clear.length) (ledger.copper_clear_history ??= []).push({nets:clear,removed:copperSpans(beforeDraw).filter(i=>clear.includes(i.net)).length});

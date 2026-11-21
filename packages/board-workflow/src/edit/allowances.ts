@@ -4,7 +4,7 @@ import { basename, join } from "node:path";
 import { writeJsonFile } from "../files";
 import { parsePlan, type EditPlan } from "./plan";
 import type { EditLedger } from "./measurements";
-import { recordRepairWidths } from "./repair-width";
+import { recordRepairWidths, recordMeasuredWidths } from "./repair-width";
 import { EditStop } from "./sch";
 const fields = ["allow_narrower", "allow_pair_change", "also_change"] as const;
 export interface AllowanceAddition {
@@ -46,6 +46,7 @@ export async function updateCandidateAllowances(dir: string, input: unknown, pcb
     const extra = (next.also_change?.nets ?? []).filter(n => !ledger.scope?.repair_widths?.[n]);
     if (ledger.scope && extra.length) {
       const before = await readFile(join(dir,"before",pcbName ?? basename(ledger.impact.board)),"utf8");
+      ledger.scope.measured_widths = {...ledger.scope.measured_widths,...recordMeasuredWidths(before,before,extra)};
       ledger.scope.repair_widths = {...ledger.scope.repair_widths,...recordRepairWidths(before,before,extra)};
     }
     ledger.plan = parsePlan(next);

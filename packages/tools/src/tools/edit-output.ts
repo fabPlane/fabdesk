@@ -197,6 +197,10 @@ export function editPresentation(
     ...(comparisons?.deltaLines ?? []),
     ...(evidence ? kicad : ["KiCad DRC of the candidate did not run."]),
     ...(r.diff ? edit.changeFacts(r.diff) : []),
+    ...(r.proof?.contract.pair_width_facts ?? []),
+    ...((r.proof?.contract.advice ?? []).some(v => v.kind === "width") ? [
+      "Track widths narrowed: " + (r.proof?.contract.advice ?? []).filter(v => v.kind === "width").slice(0,3).map(v => `${v.subject} ${v.summary ?? v.detail}`).join("; ") + "; full measurements in files.result.",
+    ] : []),
   ];
   const proofText = (display: string) => (proof ? [
     ...factLines(),
@@ -249,7 +253,7 @@ export async function lastmileOutput(
     includeNextSteps: !!context?.planId,
     hasLedger: !!ledgerContext,
     ...(routers ? {routers} : {}),
-    ...(ledgerContext ? {scopeNets:edit.scopeNets(ledgerContext), ...(ledgerContext.scope?.repair_widths ? {repairWidths:ledgerContext.scope.repair_widths} : {})} : {}),
+    ...(ledgerContext ? {scopeNets:edit.scopeNets(ledgerContext), ...((ledgerContext.scope?.measured_widths ?? ledgerContext.scope?.repair_widths) ? {repairWidths:ledgerContext.scope!.measured_widths ?? ledgerContext.scope!.repair_widths!} : {})} : {}),
     connectRuns: await readConnectRuns(alternative?.dir ?? dir),
     adopted: data.adopted === true,
     record: join(candidate, ".lastmile/drc-run.json"),

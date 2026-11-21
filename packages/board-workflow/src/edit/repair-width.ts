@@ -11,6 +11,27 @@ export type RepairWidths = Record<
   string,
   { width: number; minimum: number; removed_narrow?: Array<{ width: number; length: number }> }
 >;
+/** Immutable design measurements, independent of any requirement-file format. */
+export type MeasuredWidths = Record<string, RepairWidths[string] & {
+  source: "pre_edit_copper" | "current_board";
+  method: "length_weighted_mode";
+}>;
+export function recordMeasuredWidths(...args: Parameters<typeof recordRepairWidths>): MeasuredWidths {
+  return Object.fromEntries(Object.entries(recordRepairWidths(...args)).map(([net, w]) =>
+    [net, {...w, source: "pre_edit_copper" as const, method: "length_weighted_mode" as const}]));
+}
+/** Pair width differences are measurements, not an impedance verdict. */
+export function pairWidthFacts(widths: RepairWidths, req: import("../operation-input-types").OperationInputs): string[] {
+  return Object.entries(req.acceptance?.net_classes?.classes ?? {}).flatMap(([name,c]) =>
+    (c.pairs ?? []).flatMap(([p,n]) => {
+      const measured = [widths[p]?.width, widths[n]?.width].filter((w): w is number => w !== undefined);
+      if (!measured.length || c.diff_pair_width === undefined) return [];
+      const width = Math.max(...measured);
+      return Math.abs(width-c.diff_pair_width) < 1e-6 ? [] : [
+        `Pair ${p} / ${n}: measured track width ${width} mm; KiCad class ${c.source_class ?? name} diff_pair_width ${c.diff_pair_width} mm.`,
+      ];
+    }));
+}
 function tracks(text: string) {
   const root = parseSexpr(text),
     net = netResolver(root);

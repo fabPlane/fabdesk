@@ -1,6 +1,6 @@
 /** Edit measurements shared by proof, repair and route scoring. No contract verdict. */
 import { partDefinitions, planEffects, boardDefinition } from './meaning';
-import { recordRepairWidths, widthViolations, type RepairWidths } from './repair-width';
+import { recordRepairWidths, recordMeasuredWidths, widthViolations, type RepairWidths, type MeasuredWidths } from './repair-width';
 import { EDIT_NECKDOWN_LENGTH_MM } from '../lastmile/plans';
 import { identifyEditPairs, pairScope, measureEditPair, pairAssessment, pairRegressions, type EditPair, type PairNumbers } from './pairs';
 import { copperChanges } from './copper-items';
@@ -19,6 +19,8 @@ export interface EditScope {
   pairs?: EditPair[];
   changed_nets?: string[];
   repair_widths?: RepairWidths;
+  measured_widths?: MeasuredWidths;
+  requested_widths?: Record<string, {width: number; source: "agent_draw"}>;
   neck_allowance_mm?: number;
   requirement_nets?: string[];
 }
@@ -58,6 +60,7 @@ export interface EditMeasurements {
   };
   narrowing?: { reason: string; nets: Array<{ net: string; old: number; new: number }> };
   pair_metric_basis?: string;
+  pair_width_facts?: string[];
   partner_changes?: string[];
   routing_notes?: string[];
   requirement_nets?: string[];
@@ -118,6 +121,7 @@ export function recordEditScope(
     EDIT_NECKDOWN_LENGTH_MM,
     ledger,
   );
+  scope.measured_widths = recordMeasuredWidths(before, appliedBoard, scope.nets, EDIT_NECKDOWN_LENGTH_MM, ledger);
   for (const pair of pairs)
     if (pair.w > 0)
       for (const net of [pair.p, pair.n]) {
@@ -135,7 +139,7 @@ const parts = partDefinitions;
 export function measureEdit(before: string, now: string, ledger: EditLedger, evidence?: NativeEvidence): EditMeasurements {
  const scope = new Set(scopeNets(ledger)), changes = copperChanges(before, now);
  const advice: EditViolation[] = [];
- const narrower = widthViolations(before, now, ledger.scope?.repair_widths ?? {}, Math.min(EDIT_NECKDOWN_LENGTH_MM, ledger.scope?.neck_allowance_mm ?? 0), ledger);
+ const narrower = widthViolations(before, now, ledger.scope?.measured_widths ?? ledger.scope?.repair_widths ?? {}, Math.min(EDIT_NECKDOWN_LENGTH_MM, ledger.scope?.neck_allowance_mm ?? 0), ledger);
  for (const w of narrower) advice.push({kind:'width',subject:w.net,detail:`${w.old} → ${w.new} mm`,summary:`${w.old} → ${w.new} mm`});
  for (const [net,c] of Object.entries(changes)) if (!scope.has(net)) advice.push({kind:'frozen_copper',subject:net,detail:`${c.removed} removed, ${c.added} added outside the edit scope`});
  const pairs = (ledger.scope?.pairs ?? []).map(pair => ({pair:[pair.p,pair.n] as [string,string],before:measureEditPair(before,pair),after:measureEditPair(now,pair),assessment:''}));

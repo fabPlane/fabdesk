@@ -1,4 +1,6 @@
 /** Router boundary for an edit's complete keep record. No persisted rules are rewritten. */
+import { copperItems } from "./copper-items";
+import { recordMeasuredWidths, pairWidthFacts } from "./repair-width";
 import { EDIT_NECKDOWN_LENGTH_MM } from "../lastmile/plans";
 import { readEditLedger } from "./ledger";
 import { readFile } from "node:fs/promises";
@@ -7,14 +9,17 @@ import { scopeNets, type EditLedger } from "./measurements";
 import { classWidthFloors } from "./width-rules";
 import { krtPatternMatches, krtWidthArgs } from "./width-args";
 import type { PlanStage } from "../layout/plan";
-import { pairRoutingOverlay, pairCopperLayers } from "./pairs";
+import { pairRoutingOverlay, pairCopperLayers, identifyEditPairs } from "./pairs";
 import { parseBoard } from "../board";
 import { signalLayers } from "../layout/plan";
 import type { OperationInputs } from "../operation-input-types";
 
 export interface RoutingKeep {
   ledger: EditLedger;
+  /** Snapshot for receipt-free native routing, never written as an edit receipt. */
+  currentBoard?: string;
   rules: Record<string, number>;
+  baselineWidths?: import("./repair-width").MeasuredWidths;
   /** Current terminal layers, separate from immutable copper history. */
   padLayers?: Record<string, string[]>;
   padLayerSets?: Record<string, string[][]>;
@@ -23,11 +28,24 @@ export interface RoutingKeep {
 export async function readRoutingKeep(dir: string, pcbName: string): Promise<RoutingKeep | null> {
   const pcb = pcbName.endsWith(".kicad_pcb") ? pcbName : `${pcbName}.kicad_pcb`;
   const stem = pcb.slice(0, -".kicad_pcb".length);
-  const ledger = await readEditLedger(dir);
-  if (!ledger) return null;
+  let ledger = await readEditLedger(dir);
+  const current = await readFile(join(dir, pcb), "utf8").catch((e: NodeJS.ErrnoException) => {
+    if (e.code === "ENOENT") return null;
+    throw e;
+  });
+  const hasReceipt = !!ledger;
+  if (!ledger) {
+    if (!current) return null;
+    const board = parseBoard(current);
+    const nets = [...new Set([...copperItems(current).keys(), ...board.pads.map(p => p.net)])];
+    const measured = recordMeasuredWidths(current, current, nets, EDIT_NECKDOWN_LENGTH_MM);
+    for (const width of Object.values(measured)) width.source = "current_board";
+    // An in-memory routing context only; no edit receipt or project rule is written.
+    ledger = { plan: {}, scope: {version: 1, nets, measured_widths: measured, pairs: identifyEditPairs(current)} } as EditLedger;
+  }
   // Older ledgers predate recorded pair layers. Recover only from the immutable baseline;
   // the working candidate may already have been ripped or routed on different layers.
-  if (ledger.scope?.pairs?.some((p) => !p.layers?.length)) {
+  if (hasReceipt && ledger.scope?.pairs?.some((p) => !p.layers?.length)) {
     const before = await readFile(join(dir, "before", pcb), "utf8").catch((e) => {
       if ((e as NodeJS.ErrnoException).code === "ENOENT") return null;
       throw e;
@@ -36,11 +54,12 @@ export async function readRoutingKeep(dir: string, pcbName: string): Promise<Rou
       for (const p of ledger.scope.pairs)
         if (!p.layers?.length) p.layers = pairCopperLayers(before, p);
   }
-  const widths = ledger.scope?.repair_widths ?? {};
-  const current = await readFile(join(dir, pcb), "utf8").catch((e) => {
-    if ((e as NodeJS.ErrnoException).code === "ENOENT") return null;
+  const before = await readFile(join(dir, "before", pcb), "utf8").catch((e: NodeJS.ErrnoException) => {
+    if (e.code === "ENOENT") return null;
     throw e;
   });
+  const baselineWidths = !hasReceipt ? ledger.scope!.measured_widths! : before ? recordMeasuredWidths(before, before, [...copperItems(before).keys()], EDIT_NECKDOWN_LENGTH_MM) : {};
+  const widths = ledger.scope?.measured_widths ?? ledger.scope?.repair_widths ?? {};
   const padLayers: Record<string, string[]> = {};
   const padLayerSets: Record<string, string[][]> = {};
   if (current) {
@@ -55,6 +74,8 @@ export async function readRoutingKeep(dir: string, pcbName: string): Promise<Rou
   }
   return {
     ledger,
+    ...(!hasReceipt && current ? {currentBoard: current} : {}),
+    baselineWidths,
     padLayers,
     padLayerSets,
     rules: await classWidthFloors(dir, stem, Object.keys(widths)),
@@ -71,7 +92,11 @@ export function adaptRoutingKeep(
   req: OperationInputs,
   stage?: PlanStage,
   connect?: { movable_nets?: string[] | undefined; net: string; width?: number | undefined },
+  selectedNets: string[] = [],
 ) {
+  // Retired requirement-file callers retain their own routing contract. Real board_route
+  // uses native project inputs and takes its defaults from the sampled saved board.
+  if (keep?.currentBoard && req.acceptance?.schema !== "KiCad project inputs") keep = null;
   if (!keep && connect && stage) keep = { ledger: {scope: {nets: [connect.net]}, plan: {}} as EditLedger, rules: {} };
   if (!keep)
     return { req, pairs: [], stages: stage ? [stage] : [], perNet: [], notices: [] as string[] };
@@ -79,26 +104,32 @@ export function adaptRoutingKeep(
   const native = req.acceptance?.schema === "KiCad project inputs";
   const rules = native ? {} as Record<string,number> : keep.rules;
   const scope = ledger.scope;
+  const recordedPairs = keep.currentBoard ? identifyEditPairs(keep.currentBoard, req) : scope?.pairs ?? [];
   // the nets this stage may route: the edit's, plus a net the agent names in connect (its choice, measured by the proof)
-  const nets = [...new Set([...scopeNets(ledger), ...(connect ? [connect.net] : [])])];
-  const pairs = (scope?.pairs ?? []).filter((p) => nets.includes(p.p) || nets.includes(p.n)).map(p=>{
+  const nets = [...new Set([...scopeNets(ledger), ...(connect ? [connect.net, ...(connect.movable_nets ?? [])] : []), ...selectedNets])];
+  const pairs = recordedPairs.filter((p) => nets.includes(p.p) || nets.includes(p.n)).map(p=>{
     if (req.acceptance?.schema !== "KiCad project inputs" && !scope?.requirement_nets?.some(n=>n===p.p || n===p.n)) return p;
     const rule = Object.entries(req.acceptance.net_classes.classes).find(([,c])=>c.pairs?.some(([a,b])=>[a,b].includes(p.p)&&[a,b].includes(p.n)));
     if (!rule) return {...p,w:0,gap:0,neck_w:0,reach:0,...(req.acceptance.schema === "KiCad project inputs" ? {limits:{},limits_derived:false} : {})};
-    const [name,c] = rule, w=c.diff_pair_width ?? 0, gap=c.diff_pair_gap ?? 0;
-    return {...p,w,gap,neck_w:w,reach:(w+gap)*1.25,rule_class:name,
+    const saved = [p.p,p.n].map(n => scope?.requested_widths?.[n]?.width ?? scope?.measured_widths?.[n]?.width ?? keep.baselineWidths?.[n]?.width).filter((w): w is number => w !== undefined);
+    const [name,c] = rule, w=(connect && [p.p,p.n].includes(connect.net) ? connect.width : undefined) ?? (saved.length ? Math.max(...saved) : c.diff_pair_width ?? 0), gap=c.diff_pair_gap ?? 0;
+    const minima = [p.p,p.n].map(n => scope?.measured_widths?.[n]?.minimum ?? keep.baselineWidths?.[n]?.minimum).filter((m): m is number => m !== undefined);
+    const neckWidth = connect?.width !== undefined && [p.p,p.n].includes(connect.net) ? connect.width : minima.length ? Math.min(...minima) : w;
+    return {...p,w,gap,neck_w:neckWidth,reach:(w+gap)*1.25,rule_class:name,
       ...(req.acceptance.schema === "KiCad project inputs" ? {limits:{...(c.intra_pair_skew_max_mm !== undefined ? {skew_max_mm:c.intra_pair_skew_max_mm} : {})},limits_derived:false,limits_basis:"native project constraint or explicit target"} : {})};
   });
   const widths = Object.fromEntries((req.acceptance?.schema === "KiCad project inputs" ? nets : [...new Set([...Object.keys(scope?.repair_widths ?? {}).filter(n=>!scope?.requirement_nets?.includes(n)),...(connect ? [connect.net] : [])])]).flatMap(net => {
     const c=Object.values(req.acceptance?.net_classes?.classes ?? {}).find(c=>c.nets?.includes(net));
-    const legacy = req.acceptance?.schema !== "KiCad project inputs" ? scope?.repair_widths?.[net] : undefined;
+    const measured = scope?.measured_widths?.[net] ?? keep.baselineWidths?.[net];
+    const legacy = !native ? scope?.repair_widths?.[net] : undefined;
     const allowed=ledger.plan?.allow_narrower?.nets.includes(net);
-    const width=connect?.net===net && connect.width!==undefined ? connect.width : c?.track_width ?? (legacy ? Math.max(allowed ? 0 : legacy.width,rules[net] ?? 0) : rules[net]);
-    const floor=connect?.net===net && connect.width!==undefined ? connect.width : legacy ? Math.max(allowed ? 0 : legacy.minimum,0) : native ? (req.acceptance.manufacturing_rules.adopted.min_track_width ?? 0) : width;
+    const requested = scope?.requested_widths?.[net]?.width;
+    const width=connect?.net===net && connect.width!==undefined ? connect.width : requested ?? (allowed ? undefined : measured?.width) ?? c?.track_width ?? (legacy ? Math.max(allowed ? 0 : legacy.width,rules[net] ?? 0) : rules[net]);
+    const floor=connect?.net===net && connect.width!==undefined ? connect.width : requested !== undefined ? requested : measured && !allowed ? measured.minimum : legacy ? Math.max(allowed ? 0 : legacy.minimum,0) : width;
     return width===undefined ? [] : [[net,{width,floor:floor ?? width}]];
   }));
   const neck = scope?.neck_allowance_mm ?? EDIT_NECKDOWN_LENGTH_MM;
-  const notices: string[] = [];
+  const notices: string[] = pairWidthFacts({...keep.baselineWidths, ...scope?.measured_widths}, req);
   if (connect?.width !== undefined)
     notices.push(`krt: connect requests ${connect.width} mm on ${connect.net}.`);
   const perNet = Object.entries(widths).map(([net, w]) => ({ net, widthMm: w.width }));
@@ -107,7 +138,6 @@ export function adaptRoutingKeep(
     // Resolve the stage's selectors first, then partition only those nets. Every partition is disjoint:
     // a global KRT floor can never widen another net or leave a saved net in an unrestricted stage.
     const args = stage.args ?? [];
-    const explicitWidth = args.some(a=>/^--(?:track-width|power-nets-widths)(?:=|$)/.test(a));
     const base: string[] = [];
     let selectors = ["*"];
     for (let i = 0; i < args.length; i++) {
@@ -186,10 +216,8 @@ export function adaptRoutingKeep(
               ])
               .filter(([, w]) => Number(w) > 0),
           );
-          if (!native || !explicitWidth || connect?.width !== undefined) {
-            a = krtWidthArgs(a, trunk, connect?.width !== undefined ? {} : rules);
-            if (floor > 0) a = set(a, "--track-width", floor);
-          }
+          a = krtWidthArgs(a, trunk, connect?.width !== undefined ? {} : rules);
+          if (floor > 0) a = set(a, "--track-width", floor);
           return {
             ...stage,
             name: `${stage.name}-keep-${floor}`,
@@ -228,6 +256,13 @@ export function adaptRoutingKeep(
   }
   if (stage && !stages.length) stages = [{ ...stage, keep_skipped: "nothing selected" }];
   const overlay = pairRoutingOverlay(req, pairs, keep.padLayers);
+  if (native) for (const pair of pairs) {
+    const c = overlay.acceptance.net_classes.classes[pair.class];
+    if (c && pair.w > 0) {
+      c.diff_pair_width = pair.w;
+      c.neck_min_width_ratio = pair.neck_w / pair.w;
+    }
+  }
   // Owner policies may forbid a flipped terminal's layer. Explain that conflict instead
   // of generating a route_diff stage KRT cannot enter from its current pads.
   // Native copper operations consume the policy but construct no router stage;

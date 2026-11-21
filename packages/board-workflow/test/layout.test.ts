@@ -238,7 +238,7 @@ function fakeHost(krt: string, opts: { tm?: boolean; courtyard?: (board: string)
     tools: { krt, tracemaker: opts.tm ? join(krt, "..", "tracemaker") : null, kicadCli: "/fake/kicad-cli" },
     spawn: async (cmd, o) => {
       calls.spawns.push(cmd);
-      const si = cmd.findIndex((c) => c.endsWith(".py"));
+      const si = cmd.findLastIndex((c) => c.endsWith(".py"));
       const script = basename(cmd[si] ?? cmd[0]!);
       let log = "";
       if (script === "make_unplaced.py") await Bun.write(cmd[cmd.length - 2]!, await Bun.file(cmd[cmd.length - 3]!).text());
