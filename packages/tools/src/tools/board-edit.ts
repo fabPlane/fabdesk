@@ -14,7 +14,7 @@
  * `pcb_update_from_schematic` for an ECO that must reach board and schematic together, and the
  * remove/replace halves of the native part edits when the board is routed.
  */
-import { readFile, readdir, writeFile } from "node:fs/promises";
+import { readFile, writeFile } from "node:fs/promises";
 import { basename, join, relative } from "node:path";
 import { z } from "zod/v4";
 import { edit } from "@fabdesk/board-workflow";
@@ -31,7 +31,9 @@ import { ChildTaskError, type EditChildInput } from "../child-tasks";
 import type { KicadCli } from "../services";
 import { describeEditSetup, editSetupNeeded, prepareBoardForEdit } from "./board-check";
 import { ok, requireKicad, runLiveDrc } from "./common";
-import { Draw, Connect, drawCandidate, connectCandidate, nativeConnectEndpoints, boundConnectReply } from "../candidate-copper";
+import { Draw, Connect, drawCandidate, connectCandidate, nativeConnectEndpoints } from "../candidate-copper";
+import {kicadReportLines} from "../kicad-report";
+import {krtRetry,KRT_SETTINGS,krtSettings} from "../connect-retry";
 import { previousEditMeasurement } from "./edit-reply-history";
 import { routerReadinessLine, saveEditResult, editPresentation, routingNoteSummaries, reconnectRouters, readConnectRuns, editWireSize } from "./edit-output";
 import { repairEditCandidate } from "./board-lastmile-actions";
@@ -227,10 +229,10 @@ function saveLine(r: EditRunResult): string {
   return "Save: board_edit "+JSON.stringify({mode:"proof",candidate:r.candidate.dir,plan:{id:r.planId},adopt:true});
 }
 
-export function describeEdit(r: EditRunResult, adopted: string | null, setUpNow = false, plan?: unknown, nextText?: string): string {
+export function describeEdit(r: EditRunResult, adopted: string | null, setUpNow = false, plan?: unknown, nextText?: string, pairNets: string[] = []): string {
   const lines: string[] = [];
   if (r.stage === "impact") {
-    const headline = r.verdict.replace(/^PASS impact$/, "Impact").replace(/^FAIL refs not on board:/, "Refs not on board:");
+    const headline = r.verdict.replace(/^PASS impact$/, "Edit preview").replace(/^FAIL refs not on board:/, "Refs not on board:");
     lines.push(headline, ...r.impactLines.filter(l => l !== r.verdict && l !== headline));
     const nothing = setUpNow ? "The plan wrote nothing to the design" : "Nothing was written to the design";
     if (r.mode !== "impact" || r.stop) lines.push(r.stop ? "The operation could not run under the requested parameters." : `${nothing}.`);
@@ -240,7 +242,7 @@ export function describeEdit(r: EditRunResult, adopted: string | null, setUpNow 
       : nextText ?? "Run board_edit mode full with the same plan.");
     return lines.join("\n");
   }
-  lines.push(`Plan ${r.planId}: ${r.impact.verdict.replace(/^PASS impact$/, "Impact").replace(/^FAIL refs not on board:/, "Refs not on board:")}`);
+  lines.push(`Plan ${r.planId}: ${r.impact.verdict.replace(/^PASS impact$/, "Edit preview").replace(/^FAIL refs not on board:/, "Refs not on board:")}`);
   for (const l of r.impactLines.filter((x) => /^(part|net|move|locked|near|displace|copper|REVIEW|[FB]\.CrtYd|estimated footprint bounding box)/.test(x))) lines.push(l);
   if (r.candidate) lines.push(`Candidate: ${r.candidate.dir} (board ${relative(r.candidate.dir, r.candidate.pcb)}, origin.json beside it)`);
   if (r.stage === "apply" && (!r.candidate || !r.verdict.startsWith("PASS"))) {
@@ -282,6 +284,13 @@ export function describeEdit(r: EditRunResult, adopted: string | null, setUpNow 
     );
   }
   if (r.stage === "apply") {
+    const attempts=r.repair?.attempts ?? [];
+    const krt=attempts.filter(a=>a.engines?.includes("krt") || /^KRT:/.test(a.message ?? ""));
+    if(krt.length) lines.push(KRT_SETTINGS);
+    for(const a of attempts) lines.push(`${a.action}${a.engines?.length ? ` (${a.engines.join(", ")})` : ""}: ${a.message ?? "no router message"}${a.from !== undefined && a.open !== undefined ? `; open ${a.from} → ${a.open}` : ""}; ${a.applied ? "applied" : "not applied"}`);
+    const failed=krt.findLast(a=>(a.open ?? 0)>0 || /failed|error/i.test(a.message ?? ""));
+    const net=r.opens?.[0]?.net ?? r.repair?.routeAgain[0];
+    if(failed && net && r.candidate) lines.push(`Router: ${JSON.stringify(failed.message)}`, `Retry board_edit: ${JSON.stringify(krtRetry({net,...(pairNets.includes(net) || r.diff?.pair_lengths?.some(p=>p.pair.includes(net)) ? {paired:true} : {})},failed.message ?? "",r.candidate.dir,r.planId))}`);
     if (r.diff) lines.push(...edit.changeFacts(r.diff));
     lines.push(`Not proven yet.\nNext steps\n${nextText ?? "Run board_edit mode proof on this candidate."}\nFull detail: ${join(r.candidate!.dir, "edit.json")}`);
     return lines.join("\n");
@@ -383,10 +392,10 @@ export const board_edit = defineTool({
   toolset: "board",
   title: "Engineering change on a routed board (impact, apply, proof)",
   description:
-    "Edit a routed board and its schematic in a candidate folder. KiCad locked items are the owner's: the save stops and lists changes to them; ask the user, then repeat with locks_approved quoting their approval. mode impact reports the parts, nets, copper, locked flags and courtyards affected without changing design files; apply makes the candidate and attempts reconnection of cut nets; proof measures it; full (default) runs all three. Supply a plan (remove, move, swap, add, net, copper, hole or stack); a position swap is two moves. A hand-edited board can be measured through stack.copper_source. Use draw and/or connect with full or apply to operate on the newly applied candidate, or with proof, an explicit candidate folder and the original plan id to operate on an existing candidate. Routing attempts are cheap; vary router settings with connect.variants and compare the measured results. Optional connect {net,router?,router_options?,variants?,keep?,nets?,paired?,width?,layers?}: KRT routes one net or pair; freerouting, fab_router and tracemaker fill selected nets. Optional draw {tracks:[{net,layer,points,width}],vias:[{net,position,diameter,drill,layers}],deleteIds,clear_nets,restore_nets,clean_dangling}: you select the geometry and nets. clean_dangling reports each removed item and each kept item with the measured reason. Replies report KiCad's DRC against the board before the edit, router outcomes in their own words, changed parts, track lengths per net and both members of changed differential-pair candidates with their length difference. You judge these facts. Next steps name untried routers per open net, batching fill routers, plus clear syntax and save. adopt:true saves the candidate with a checkpoint and history point, then reports KiCad's DRC of the saved board; replace_newer:true permits replacing changed project files, retaining previous copies. Complete evidence is in files.result; resolve files.candidate_relative under candidate.dir.",
+    "Edit a routed board and its schematic in a candidate folder. KiCad locked items are the owner's: the save stops and lists changes to them; ask the user, then repeat with locks_approved quoting their approval. mode impact reports the parts, nets, copper, locked flags and courtyards affected without changing design files; apply makes the candidate and attempts reconnection of cut nets; proof measures it; full (default) runs all three. Supply a plan (remove, move, swap, add, net, copper, hole or stack); a position swap is two moves. A hand-edited board can be measured through stack.copper_source. Use draw and/or connect with full or apply to operate on the newly applied candidate, or with proof and an explicit candidate folder (plan id inferred; a supplied id must match) to operate on an existing candidate. Routing attempts are cheap; vary router settings with connect.variants and compare the measured results. Optional connect {net,router?,router_options?,variants?,keep?,nets?,paired?,width?,layers?}: KRT routes one net or pair; freerouting, fab_router and tracemaker fill selected nets. Optional draw {tracks:[{net,layer,points,width}],vias:[{net,position,diameter,drill,layers}],deleteIds,clear_nets,restore_nets,clean_dangling}: you select the geometry and nets. clean_dangling reports each removed item and each kept item with the measured reason. Replies report KiCad's DRC against the board before the edit, router outcomes in their own words, changed parts, track lengths per net and both members of changed differential-pair candidates with their length difference. You judge these facts. Next steps name untried routers per open net, batching fill routers, plus clear syntax and save. adopt:true saves the candidate with a checkpoint and history point, then reports KiCad's DRC of the saved board; replace_newer:true permits replacing changed project files, retaining previous copies. Complete evidence is in files.result; resolve files.candidate_relative under candidate.dir.",
   inputSchema: {
     locks_approved: z.string().trim().min(1).optional().describe("The user’s words approving these KiCad locked changes; ask first, or quote their original request if it names the locked change."),
-    plan: PLAN_ARG.describe("The plan: an object, inline JSON text, or a project-relative path to a JSON file."),
+    plan: PLAN_ARG.optional().describe("The plan: an object, inline JSON text, or a project-relative path to a JSON file."),
     mode: z.enum(["impact", "apply", "proof", "full"]).default("full"),
     adopt: z.boolean().default(false).describe("Save the proven candidate into the project (one KiCad commit, checkpoint and history; the reply is KiCad's DRC of the saved board)."),
     replace_newer: z.boolean().default(false).describe("With adopt: save even though project files changed since the candidate was made (the replaced version stays in history)."),
@@ -405,8 +414,10 @@ export const board_edit = defineTool({
       const mode = input.mode as EditMode;
       if ((mode === "full" || (input.connect && (input.connect.router ?? "krt") === "krt")) && c.services.routers?.get("krt").state === "installing")
         c.progress(0, `${await routerReadinessLine(c) || "KRT installing"}; this edit will wait at routing if the install is still running.`);
-      const plan = await readPlan(c, input.plan);
       const candidate = input.candidate ? await jailPath(project.dir, input.candidate) : undefined;
+      const ledgerPlan = mode === "proof" && candidate ? (await edit.readEditLedger(candidate))?.plan : undefined;
+      const plan = input.plan === undefined && ledgerPlan ? {id:ledgerPlan.id} : await readPlan(c, input.plan);
+      if (ledgerPlan && edit.parsePlan(plan).id !== ledgerPlan.id) throw new ToolError(`Candidate belongs to plan ${ledgerPlan.id}; supplied plan id differs`, "invalid_args");
       if (input.draw || input.connect) {
         if (mode === "impact") throw new ToolError("Use mode full or apply to draw/connect on a new candidate, or proof with an explicit candidate folder.", "invalid_args");
         if (mode === "proof" && !candidate) throw new ToolError("draw/connect requires mode proof and an explicit edit candidate folder", "invalid_args");
@@ -416,14 +427,9 @@ export const board_edit = defineTool({
       const needsSetup = await editSetupNeeded(project.dir, mode, input.pcb, input.adopt);
       const cli = mode === "impact" && !needsSetup ? null : await requireKicad(c);
       const setup = needsSetup ? await prepareBoardForEdit(c, cli!, project.dir, input.pcb) : null;
-      const priorEdits = mode === "impact" || needsSetup || mode === "proof" ? null
-        : await readdir(join(project.dir, ".fabdesk", "board", "edits")).catch((e: NodeJS.ErrnoException) => {
-          if (e.code === "ENOENT") return [];
-          throw e;
-        });
-      const projectFacts = mode === "impact" || needsSetup || priorEdits?.length === 0
-        ? await edit.readEditProjectFacts(project.dir, input.pcb) : null;
-      const setupLines = [...(projectFacts ? edit.projectFactsLines(projectFacts) : []), ...(c.services.routers?.readinessLine ? [await routerReadinessLine(c)] : []), ...(setup ? describeEditSetup(setup) : [])];
+      const projectFacts = await edit.readEditProjectFacts(project.dir, input.pcb);
+      const factsLines = [...edit.projectFactsLines(projectFacts), await routerReadinessLine(c)].filter(Boolean);
+      const setupLines = [...(setup ? describeEditSetup(setup) : [])];
       let result: EditRunResult;
       let adopted: string | null = null;
       let adoptData: AdoptOutcome["data"] | null = null;
@@ -450,7 +456,12 @@ export const board_edit = defineTool({
             }
             if (input.connect) {
               try { copperNote = await connectCandidate(c, candidate, target, input.connect); }
-              catch (e) { copperNote = boundConnectReply(`Candidate: ${relative(project.dir, candidate)}\n${!input.connect.router || input.connect.router === "krt" ? "KRT" : input.connect.router} connect failed: ${e instanceof Error ? e.message : String(e)}.\nAlternative: board_edit mode proof, candidate ${relative(project.dir, candidate)}, draw {tracks:[{net,layer,points:[[x,y],[x,y]],width}]}.`); }
+              catch (e) {
+                const reason=e instanceof Error ? e.message : String(e);
+                copperNote = (!input.connect.router || input.connect.router === "krt")
+                  ? `${KRT_SETTINGS}\nKRT connect failed: ${reason}\nRouter: ${JSON.stringify(reason)}\nRetry board_edit: ${JSON.stringify(krtRetry(input.connect,reason,relative(project.dir,candidate),ledger.plan.id))}`
+                  : `Candidate: ${relative(project.dir,candidate)}\n${input.connect.router} connect failed: ${reason}`;
+              }
             }
           } catch (e) {
             const folder = relative(project.dir, candidate);
@@ -483,8 +494,17 @@ export const board_edit = defineTool({
           else {
             try {
               const a = await adoptCandidate(c, { candidate: result.candidate.pcb, board: relative(project.dir, result.impact.board), reason: `board_edit ${result.planId}`, locks_approved:input.locks_approved, replaceNewer: input.replace_newer });
-              adopted = a.text;
+              const drc = a.data.canonicalDrc;
+              const repeated = new Set(drc.report ? kicadReportLines("KiCad DRC of the saved board", drc.report, drc.file ? {file:drc.file} : {}) : []);
+              adopted = [a.text.split("\n")[0], drc.counts ? `Saved board KiCad counts: ${drc.counts.errors} errors, ${drc.counts.unconnected} unconnected. Schematic parity was not rerun after saving.` : `Saved board KiCad measurement unavailable: ${drc.reason}.`, ...a.text.split("\n").slice(1).filter(l=>!repeated.has(l) && !l.startsWith("KiCad DRC of the saved board"))].join("\n");
               adoptData = a.data;
+              for(let i=0;i<setupLines.length;i++) if(setupLines[i]!.startsWith("Retry board_edit: ")) {
+                const call=JSON.parse(setupLines[i]!.slice("Retry board_edit: ".length));
+                delete call.candidate;
+                call.mode="full";
+                call.plan={id:result.planId+"-continue"};
+                setupLines[i]="Retry board_edit: "+JSON.stringify(call);
+              }
             } catch (e) {
               if (!(e instanceof ToolError)) throw e;
               adopted = `Not saved: ${e.message}`;
@@ -510,6 +530,12 @@ export const board_edit = defineTool({
         ...(setup ? { baseline: setup.run.entry.id } : {}),
 
       };
+      if (result.candidate || mode === "impact") {
+        const stamp = join(result.candidate?.dir ?? project.dir, ".reply-project-facts.json");
+        const text = JSON.stringify(factsLines).replace(/\(\d+ s so far\)/g,"(installing)");
+        if (await readFile(stamp,"utf8").catch(()=>"") !== text) setupLines.unshift(...factsLines);
+        await writeFile(stamp,text);
+      }
       const previousMeasurement = await previousEditMeasurement(project.dir, result);
       const saved = await saveEditResult(project.dir, full);
       let displayPlan: unknown = plan;
@@ -527,10 +553,12 @@ export const board_edit = defineTool({
       });
       // A completed save replies with the save: saved, KiCad's report of the saved board, what changed, how to undo.
       // The proof's locked-copper facts remain visible beside the saved-board readback.
-      const describe = (proofText: string, nextText?: string) => adoptData && adopted ? [...setupLines, adopted.replaceAll(project.dir+"/", ""), ...edit.lockedCopperLines(result.diff?.locked_copper_changes ?? []), saveError ?? `Complete result: ${saved.file}`].join("\n") : [...setupLines,
-        describeEdit({...result,verdict:result.stage === "proof" ? proofText : result.verdict},adopted,!!setup,displayPlan,nextText).replaceAll(project.dir+"/", ""),
-        saveError ?? `Complete result: ${saved.file}`].join("\n");
-      const presentation = editPresentation(result,project.dir,saved.file,displayPlan,{
+      const describe = (proofText: string, nextText?: string) => [...(adoptData && adopted ? [adopted] : []), ...setupLines,
+        describeEdit({...result,verdict:result.stage === "proof" ? proofText : result.verdict},adoptData ? "" : adopted,!!setup,displayPlan,nextText,replyLedger?.scope?.pairs?.flatMap(p=>[p.p,p.n]) ?? []).replaceAll(project.dir+"/", ""),
+        saveError ?? `Complete result: ${saved.file}`].join("\n").split("\n").filter((line,index,rows)=>!line.startsWith("Fabdesk sets") || !rows.slice(0,index).some(l=>l.startsWith("Fabdesk sets"))).join("\n");
+      const savedRaw=adoptData?.canonicalDrc.file ? await readFile(join(project.dir,adoptData.canonicalDrc.file),"utf8").then(s=>{const parsed=JSON.parse(s);return (parsed.raw ?? parsed) as edit.NativeDrc;}).catch(()=>undefined) : undefined;
+      const measuredResult=adoptData && savedRaw && result.proof?.native_evidence && Array.isArray(savedRaw.violations) ? {...result,proof:{...result.proof,native_evidence:{...result.proof.native_evidence,after:{...savedRaw,schematic_parity:savedRaw.schematic_parity ?? []}}}} : result;
+      const presentation = editPresentation(measuredResult,project.dir,saved.file,displayPlan,{
         ...(previousMeasurement ? {previousMeasurement} : {}),
         adopted:!!adoptData,routers:await reconnectRouters(c),hasLedger:!!replyLedger,
         connectRuns: result.candidate ? await readConnectRuns(result.candidate.dir) : [],
@@ -541,7 +569,7 @@ export const board_edit = defineTool({
       }), c.board)});
       const summary = presentation.json;
       if (ledgerFile) summary.files.edit = relative(project.dir,ledgerFile);
-      return ok(describe(presentation.proofText,presentation.nextText), decorate(summary));
+      return ok(describe(adoptData ? presentation.proofText.replace("KiCad DRC of the candidate", "KiCad DRC of the saved board") : presentation.proofText,presentation.nextText).replaceAll(KRT_SETTINGS,await krtSettings(c.services.routers?.get("krt").path)), decorate(summary));
     }),
 });
 

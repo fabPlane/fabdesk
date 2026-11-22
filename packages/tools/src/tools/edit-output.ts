@@ -1,4 +1,5 @@
 /** Compact external replies. Internal edit/bench results and saved evidence remain complete. */
+import {krtRetry,KRT_SETTINGS} from "../connect-retry";
 import { randomUUID } from "node:crypto";
 import { mkdir, readFile, writeFile, readdir, stat, rm } from "node:fs/promises";
 import { dirname, join, relative, isAbsolute } from "node:path";
@@ -135,7 +136,7 @@ export function editPresentation(
   const json = {
     ...(r.stage === "proof" ? {since_previous: comparisons?.since_previous ?? {status:"unavailable"}, since_unedited: comparisons?.since_unedited ?? {status:"unavailable"}} : {}),
     stage: r.stage,
-    verdict: r.stage === "proof" ? (kicad[0] ?? "KiCad DRC of the candidate did not run") : r.verdict.split("\n")[0]!.replace(/^PASS impact$/, "Impact").replace(/^FAIL refs not on board:/, "Refs not on board:"),
+    verdict: r.stage === "proof" ? (kicad[0] ?? "KiCad DRC of the candidate did not run") : r.verdict.split("\n")[0]!.replace(/^PASS impact$/, "Edit preview").replace(/^FAIL refs not on board:/, "Refs not on board:"),
     ...(r.stage === "proof" ? {} : { pass: r.verdict.startsWith("PASS") }),
     stop: r.stop,
     planId: r.planId,
@@ -198,18 +199,32 @@ export function editPresentation(
   const factLines = () => !proof ? [] : [
     ...(comparisons?.deltaLines ?? []),
     ...(evidence ? kicad : ["KiCad DRC of the candidate did not run."]),
-    ...(r.diff ? edit.changeFacts(r.diff) : []),
+    ...(r.diff ? edit.changeFacts(r.diff).filter(l=>!l.startsWith("Pair ")) : []),
+    ...(r.diff?.pair_lengths ?? []).map(p=>{
+      const prev=options.previousMeasurement?.diff?.pair_lengths?.find(x=>x.pair.join()===p.pair.join());
+      const f=(v:unknown)=>v===null||v===undefined ? "unavailable" : String(v);
+      const path=p.pad_to_pad?.after;
+      const pathNote=path && [path.p_mm,path.n_mm,path.difference_mm].every(n=>n===null || n===undefined) ? `; pad-to-pad: ${path.reason ?? "unavailable"}` : path ? `; pad-to-pad length difference ${f(p.pad_to_pad?.before?.difference_mm)} → ${f(prev?.pad_to_pad?.after?.difference_mm)} → ${f(path.difference_mm)} mm (P ${f(path.p_mm)}, N ${f(path.n_mm)})${path.reason ? `; ${path.reason}` : ""}` : "";
+      return `Pair ${p.pair.join(" / ")} before edit → previous → now: length difference ${f(p.difference[0])} → ${f(prev?.difference[1])} → ${f(p.difference[1])} mm (${p.pair.map((n,i)=>`${n} ${f(p.before[i])} → ${f(prev?.after[i])} → ${f(p.after[i])}`).join(", ")}); KiCad total track length${pathNote}.`;
+    }),
     ...(r.proof?.contract.pair_width_facts ?? []),
     ...((r.proof?.contract.advice ?? []).some(v => v.kind === "width") ? [
       "Track widths narrowed: " + (r.proof?.contract.advice ?? []).filter(v => v.kind === "width").slice(0,3).map(v => `${v.subject} ${v.summary ?? v.detail}`).join("; ") + "; full measurements in files.result.",
     ] : []),
   ];
+  const autoKrt = attempts.filter(a=>a.engines?.includes("krt") || /^KRT:/.test(a.message ?? ""));
+  const repairRetry = autoKrt.length && r.opens?.length && !options.connectRuns?.length ? [
+    `Router: ${JSON.stringify(autoKrt.at(-1)?.message ?? r.repair?.note)}`,
+    `Retry board_edit: ${JSON.stringify(krtRetry({net:r.opens[0]!.net},autoKrt.at(-1)?.message ?? "",options.adopted ? undefined : dir,r.planId+(options.adopted ? "-continue" : "")))}`,
+  ] : [];
   const proofText = (display: string) => (proof ? [
     ...factLines(),
+    ...(autoKrt.length ? [KRT_SETTINGS] : []),
     ...attemptLines(),
+    ...repairRetry,
     ...(r.proof?.contract.setup_changes ? [`Declared setup change: ${r.proof.contract.setup_changes.reason}; before/after measurements in files.result.`] : []),
     display,
-  ] : [r.verdict.split("\n")[0]!.replace(/^PASS impact$/, "Impact").replace(/^FAIL refs not on board:/, "Refs not on board:"), display]).filter(Boolean).join("\n");
+  ] : [r.verdict.split("\n")[0]!.replace(/^PASS impact$/, "Edit preview").replace(/^FAIL refs not on board:/, "Refs not on board:"), display]).filter(Boolean).join("\n");
   const nextText =
     json.next_calls.map((c) => `${c.tool} ${JSON.stringify(c.arguments)}`).join("\n") ||
     "Resolve the reported plan issues and REVIEW choices, then rerun mode impact.";

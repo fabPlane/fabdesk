@@ -1,9 +1,8 @@
-import {PAIR_LENGTH_BASIS} from "../lastmile/pair-facts";
 /** Presentation comparisons only. The unedited board remains the proof/judge basis. */
 import { compareMeasurement, completeNativeReport, measurementCounts } from "../native-report";
 import type { NativeDrc, NativeFinding } from "./native-cleanup";
 import type { BoardDiff } from "./diff";
-import { changeFacts, kicadFacts, nativeFindingLine } from "./facts";
+import { kicadFacts, nativeFindingLine } from "./facts";
 
 export interface PreviousEditMeasurement {
   report: NativeDrc;
@@ -144,51 +143,42 @@ export function editMeasurementComparisons(
             ...Object.entries(warnings).map(
               ([t, n]) => `Warnings ${t}: ${(n as number[])[0]} → ${(n as number[])[1]}.`,
             ),
-            ...groups.flatMap((g) => [
-              ...g.added.map((f) => `New: ${nativeFindingLine(f)}`),
-              ...g.gone.map((f) => `Gone: ${nativeFindingLine(f)}`),
-              ...g.uncertain.map((f) => `Identity uncertain: ${nativeFindingLine(f)}`),
-            ]),
-            ...(copper
-              ? [
-                  `Vias since previous measurement: ${copper.vias[0]} → ${copper.vias[1]}.`,
-                  ...changeFacts(copper, { netLimit: Infinity })
-                    .slice(1)
-                    .filter(line=>line!==PAIR_LENGTH_BASIS)
-                    .map((line) =>
-                      line.startsWith("Pair ")
-                        ? line.replace("Pair ", "Pair since the last call: ")
-                        : line.replace(/^Copper changed/, "Copper since the last call"),
-                    ),
-                ]
-              : [
-                  "Copper since previous measurement unavailable: previous saved reply not available.",
-                ]),
           ];
-  const unedited = compareMeasurement(before, after);
+  // Presentation deduplication only: raw KiCad reports and counts remain intact.
+  let duplicates=0;
+  const unique = (d: NativeDrc): NativeDrc => {
+    const dedupe = (xs: NativeFinding[] | undefined) => {
+      const seen = new Set<string>();
+      return (xs ?? []).filter(f=>{
+        if (!f.items?.length || f.items.some(i=>!i.pos || !(i.uuid || i.description || i.net))) return true;
+        const key=JSON.stringify([f.type,f.severity,f.description,f.items.map(i=>[i.uuid ?? i.description ?? i.net,i.pos,i.layer,i.layers]).sort((a,b)=>JSON.stringify(a).localeCompare(JSON.stringify(b)))]);
+        if(seen.has(key)) {if(d === after) duplicates++; return false;}
+        seen.add(key); return true;
+      });
+    };
+    return {...d,violations:dedupe(d.violations),unconnected_items:dedupe(d.unconnected_items),schematic_parity:dedupe(d.schematic_parity)};
+  };
+  const unedited = compareMeasurement(unique(before), unique(after));
+  duplicates=0;
+  const displayComparison = compareMeasurement(unique(prior?.report ?? before), unique(after));
   const itemCap = 8;
-  const changed = new Set(groups.flatMap((g) => [...g.added, ...g.uncertain]));
   const lines = [kicadFacts(after, before)[0]!];
+  if(duplicates) lines.push(`KiCad lists ${duplicates} of these twice.`);
   let omitted = 0;
   const visible = new Set<NativeFinding>();
-  for (const [category, g] of Object.entries(unedited)) {
+  for (const [category, g] of Object.entries(displayComparison)) {
     const mandatory = category === "errors" || category === "unconnected";
     // On the first measurement, all current errors/opens matter, even those inherited
     // from the unedited board. Later calls can count items the agent has already seen.
-    const all = mandatory
-      ? [...g.added, ...g.uncertain, ...g.present]
-      : [...g.added, ...g.uncertain];
-    const shown = mandatory
-      ? !prior || (category === "unconnected" && all.length <= itemCap)
-        ? all
-        : all.filter((f) => changed.has(f))
-      : all.slice(0, itemCap);
+    const all = mandatory ? [...g.added,...g.uncertain,...g.present] : [...g.added,...g.uncertain];
+    const shown = mandatory ? !prior || (category === "unconnected" && all.length <= itemCap) ? all : [...g.added,...g.uncertain] : all.slice(0,itemCap);
     for (const f of shown) {
       visible.add(f);
       lines.push(
-        `${nativeFindingLine(f)} (${g.uncertain.includes(f) ? "identity uncertain" : g.present.includes(f) ? "present before" : "new"})`,
+        `${nativeFindingLine(f)} (${g.uncertain.includes(f) ? "identity uncertain" : g.present.includes(f) ? prior ? "unchanged since previous" : "present before" : prior ? "new since previous" : "new"})`,
       );
     }
+    for (const f of g.gone) lines.push(`Gone: ${nativeFindingLine(f)}`);
     const hidden = all.length - shown.length;
     omitted += hidden;
     if (hidden)

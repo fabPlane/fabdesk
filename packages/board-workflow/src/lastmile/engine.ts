@@ -142,7 +142,8 @@ async function krtRoute(h: StepEngineHost, src: string, out: string, pcb: string
   for (const st of record.stages as Array<Record<string, unknown>>) {
     const i = (record.stages as unknown[]).indexOf(st);
     const text = await readFile(join(work, `s${i + 1}-${String(st["name"])}.log`), "utf8").catch(() => "");
-    const tail = text.split("\n").map((l) => l.trim()).filter(Boolean).slice(-6);
+    const lines = text.split("\n").map((l) => l.trim()).filter(l=>!!l && !/^(?:JSON_|VIA_IN_PAD_JSON|FAB NOTE)/.test(l));
+    const tail = [...new Set([...lines.filter(l=>!/^(?:JSON_|VIA_IN_PAD_JSON)/.test(l) && /try a finer grid|increase.*iteration|ROUTE FAILED|Blocking obstacles:/i.test(l)),...lines.slice(-6)])];
     if (tail.length) said.push(`${String(st["name"])}: ${tail.join(" | ")}`);
   }
   return { engine: "krt", ...(said.length ? { message: said.join(" || ") } : {}), ...(record.keep_notices ? { keep_notices: record.keep_notices } : {}), wall_s: record.wall_s, stages, merge: merged.stats, ...(restricted ? { restricted } : {}), ...(record.avoided ? { avoided: record.avoided } : {}), ...(record.pair_options ? { pair_options: record.pair_options } : {}) };

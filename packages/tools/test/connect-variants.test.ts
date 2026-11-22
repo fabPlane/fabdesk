@@ -17,7 +17,7 @@ for(const keep of [undefined,1]) test(`variants copy, compare, ledger and keep $
   await Bun.sleep(10);await writeFile(file,text.replace(')))',`)))\n;grid ${input.router_options!['grid-step']}`));active--;return 'router finished';
  });
  expect(peak).toBe(2);expect(folders.every(f=>f!==dir)).toBe(true);
- expect(reply).toContain('[0]');expect(reply).toContain('[1]');expect(reply).toContain('KiCad DRC errors 0');
+ expect(reply).toContain('[0]');expect(reply).toContain('[1]');expect(reply).toContain('KiCad errors 0');
  if(keep===undefined){expect(await readFile(pcb,'utf8')).toBe(text);await runConnectExperiments({requireProject:()=>({dir})} as any,dir,pcb,Connect.parse({net:'A',keep:0}),undefined,async()=>{throw Error('must not rerun');});expect(await readFile(pcb,'utf8')).toContain(';grid 0.05');}else expect(await readFile(pcb,'utf8')).toContain(';grid 0.025');
  const ledger=await edit.readEditLedger(dir);expect(ledger?.connect_attempts).toHaveLength(2);
  const tried=await readConnectRuns(dir);expect(tried.map(t=>t.settings)).toEqual([{'grid-step':.05},{'grid-step':.025}]);

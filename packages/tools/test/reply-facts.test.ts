@@ -34,7 +34,7 @@ test('save distinguishes pose representation normalization from a zone field dif
 
 test('public impact reply does not expose its internal continuation status',async()=>{
  const {describeEdit}=await import('../src/tools/board-edit');
- expect(describeEdit({stage:'impact',mode:'impact',verdict:'PASS impact',impactLines:[],stop:false} as any,null)).toStartWith('Impact\n');
+ expect(describeEdit({stage:'impact',mode:'impact',verdict:'PASS impact',impactLines:[],stop:false} as any,null)).toStartWith('Edit preview\n');
 });
 
 test('archived J7 absolute and relative keepout coordinates are save normalization',async()=>{

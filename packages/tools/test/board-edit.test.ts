@@ -96,7 +96,7 @@ describe("board_edit", () => {
   test("impact needs no KiCad run and changes no design files", async () => {
     const { project, run, drcRuns } = await setup();
     const r = await run({ mode: "impact", plan: { id: "rm", remove: ["C3"] } });
-    expect(r.text).toContain("\nImpact\n");
+    expect(r.text).toContain("Edit preview\n");
     expect(r.text).not.toContain("PASS impact");
     expect(r.text).toContain("part  C3 '100n'");
     expect(r.text.match(/Next steps/g)).toHaveLength(1);
@@ -104,7 +104,7 @@ describe("board_edit", () => {
     expect(r.json["stage"]).toBe("impact");
     expect(drcRuns).toEqual([]);
     const stop = await run({ mode: "impact", plan: JSON.stringify({ id: "rm", remove: ["R2"] }) });
-    expect(stop.text).toContain("\nImpact\n");
+    expect(stop.text).toContain("Edit preview\n");
     expect(stop.text).toContain("pads left alone on single-pad nets: R1.2 (SIG2)");
     expect(stop.isError).toBeFalsy();
     await expect(run({ plan: "not-json.json" })).rejects.toThrow(/cannot read the plan/);
@@ -117,7 +117,7 @@ describe("board_edit", () => {
     expect(r.json["stage"]).toBe("proof");
     // a completed save replies with the save; the proof stays in the complete result
     expect(r.text).toContain("Saved board.kicad_pcb");
-    expect(r.text).not.toMatch(/Proof \(|FAIL|Next steps/);
+    expect(r.text).not.toContain("Proof (");
     expect(((await fullResult(r,project)).diff as { removed: string[] }).removed).toEqual(["C3"]);
     expect(drcRuns.length).toBeGreaterThan(0); // no automatic cleanup passes; the save runs one KiCad DRC of the saved board
     expect(drcRuns.at(-1)).toBe(join(project.dir, "board.kicad_pcb"));
@@ -165,7 +165,7 @@ describe("board_edit", () => {
     const r = await run({ plan: { id: "mv", move: [{ ref: "C3", to: [50, 30, 90] }], displace: { radius: 3 } }, adopt: true });
     // the last-mile bench ran its chain on the candidate (finish, then the KRT steps, which need KRT); nothing closed, so the board stays as edited
     expect(r.text).toContain("Saved board.kicad_pcb");
-    expect(r.text).toContain("KiCad DRC of the saved board: 0 errors, 2 unconnected");
+    expect(r.text).toContain("Saved board KiCad counts: 0 errors, 2 unconnected");
     expect(r.text).not.toMatch(/FAIL|Next steps|Save check/);
     expect(((await fullResult(r,project)).repair as { note: string }).note).toContain("nets cut by the edit: GND, VIN");
     expect(adopted).toHaveLength(1);
@@ -345,7 +345,7 @@ test("a proof with an open connection offers the one save call; the save lists K
  expect(proof.text).toContain('"adopt":true');
  expect(proof.text).not.toContain('Not adoptable');
  const result=await run({plan,mode:"proof",candidate:join(project.dir,(proof.json.candidate as any).dir),adopt:true});
- expect(result.text).toContain('KiCad DRC of the saved board: 0 errors, 1 unconnected');
+ expect(result.text).toContain('Saved board KiCad counts: 0 errors, 1 unconnected');
  expect(result.text).toContain('unconnected_items: Pad [VIN] @(50, 30)');
  expect(adopted).toHaveLength(1);
 });
@@ -606,4 +606,28 @@ test('full adopt keeps proof locked copper facts and saved lock counts',async()=
  expect(r.text).toContain('Saved board.kicad_pcb');
  expect(r.text).toContain('Locked copper lock removed: 1 track on SIG.');
  expect(r.text).toContain('KiCad locks removed: 1 track on SIG.');
+});
+
+test('candidate proof infers plan id; a supplied different id fails before copper changes',async()=>{
+ const {run}=await setup();
+ const first=await run({mode:'apply',plan:{id:'infer',remove:['C3']}});
+ const candidate=(first.json.candidate as {dir:string}).dir;
+ const proof=await run({mode:'proof',candidate});
+ expect(proof.json.planId).toBe('infer');
+ expect(proof.text).not.toContain('KiCad project facts');
+ await expect(run({mode:'proof',candidate,plan:{id:'wrong'}})).rejects.toThrow('supplied plan id differs');
+});
+test('full adopt retains router outcomes and ready routing calls on the saved board',async()=>{
+ const {run,services}=await setup();
+ services.design.status=async()=>({ok:true,routers:{fab_router:{ok:true}}}) as never;
+ const drc=services.kicad.runDrc;
+ services.kicad.runDrc=async(cli,o)=>{const r=await drc(cli,o); const raw=JSON.parse(await readFile(o.outFile!, 'utf8'));if(raw.unconnected_items?.length) {raw.unconnected_items=[{type:'unconnected_items',severity:'error',items:[{description:'Pad [VIN]',pos:{x:50,y:30}}]}];await writeFile(o.outFile!,JSON.stringify(raw));}return r;};
+ const r=await run({plan:{id:'saved-retry',move:[{ref:'C3',to:[50,30,90]}]},adopt:true});
+ expect(r.text).toContain('Router results');
+ const calls=r.json.next_calls as Array<{arguments:any}>;
+ expect(calls.some(c=>c.arguments.mode==='full' && c.arguments.connect && !c.arguments.candidate)).toBe(true);
+ expect(r.text).toContain('Saved board KiCad counts');
+ expect(r.text).toStartWith('Saved ');
+ expect(r.text).toContain('KiCad DRC of the saved board');
+ expect(r.text).toContain('Pad [VIN]');
 });

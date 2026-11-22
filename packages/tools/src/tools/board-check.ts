@@ -91,7 +91,7 @@ export async function prepareBoardForEdit(
 export function describeEditSetup({ run }: EditSetup): string[] {
   return [
     // a measurement, not a judgement: the proof shows KiCad's report of the candidate against this board
-    `The unedited board was measured first (record ${run.entry.id}); KiCad's report of it is the "before" in each proof.`,
+    `The unedited board was measured first; KiCad's report of it is the "before" in each proof.`,
     ...(run.baselineUnavailable ? [run.baselineUnavailable] : []),
     ...(run.changedDuringRun
       ? ["WARNING: the design files changed while the check ran; run board_check again."]

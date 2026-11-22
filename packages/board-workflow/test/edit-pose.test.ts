@@ -227,7 +227,7 @@ for(const outside of [false,true]) test(`swap unchanged pose keeps landing check
     await writeFile(join(dir,'Parts.pretty/Big.kicad_mod'),lib);
     await writeFile(join(dir,'fp-lib-table'),`(fp_lib_table (lib (name "Parts") (type "KiCad") (uri "${dir}/Parts.pretty")))`);
     const r=await runEdit({projectDir:dir,mode:'apply',plan:{id:'swaplanding',swap:[{ref:'R1',footprint:'Parts:Big',height_mm:1}],...(outside?{}:{move:[{ref:'R1',to:[25,30,0] as [number,number,number]},{ref:'C3',to:[50,35,0] as [number,number,number]}]})},runners:{drc:async()=>({violations:[],unconnected_items:[],schematic_parity:[]}),}});
-    if(outside) expect(r.verdict).toMatch(/R1: pads outside/);
+    if(outside) {expect(r.stage).toBe("apply"); expect(r.applied?.landing?.review.join("\n")).toMatch(/R1: pads outside/);}
     else {expect(moveEntries(r.applied!.landing!).map(m=>m.ref)).toEqual(['R1']);expect(moveEntries(r.applied!.landing!)[0]!.to).toEqual([25,30,0]);expect(r.applied!.landing!.cut_nets).toContain('GND');expect(r.repair!.routeAgain).toContain('GND');expect(await readFile(r.candidate!.pcb,'utf8')).not.toContain('(start 18 10.9) (end 22 10.9)');}
   });
 });
@@ -415,4 +415,15 @@ for (const locked of [false,true]) test(`automatic displacement respects native 
       expect(pose(text.slice(sp.start,sp.end))).toEqual([20,14,0]);
     }
   });
+});
+
+test('move outside the outline applies and reports the pads for KiCad DRC',async()=>{
+ const dir=await mkdtemp(join(tmpdir(),'outside-move-'));
+ await writeFile(join(dir,'board.kicad_pcb'),BOARD);
+ await writeFile(join(dir,'board.kicad_pro'),PRO);
+ await writeFile(join(dir,'board.kicad_sch'),SHEET);
+ const r=await runEdit({projectDir:dir,mode:'apply',plan:{id:'overhang',move:[{ref:'C3',to:[500,500,0]}]},runners:{drc:async()=>({violations:[],unconnected_items:[],schematic_parity:[]})}});
+ expect(r.stage).toBe('apply');expect(r.candidate).toBeDefined();
+ expect(r.impactLines.join('\n')).toContain('pads outside the outline');
+ expect(await readFile(r.candidate!.pcb,'utf8')).toContain('500.0000');
 });

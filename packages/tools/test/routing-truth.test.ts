@@ -74,7 +74,7 @@ test("recorded pair summaries describe fallback and incomplete members without l
  expect(text).toContain("USB_A2_DP / USB_A2_DN: routed single-ended");
  expect(text).toContain("USB_A_DP / USB_A_DN: failed (member incomplete)");
  expect(text).toContain("intra-pair delta 5.2883 → 4.6187 mm");
- expect(text).toContain("intra-pair delta before 57.429 mm; after not recorded");
+ expect(text).toContain("intra-pair delta before 57.429 mm");
  expect(text).not.toContain("outcome unavailable");
  expect(text).not.toMatch(/JSON_SUMMARY|VIA_IN_PAD|FAB NOTE/);
  expect(krtConnectOutcome("N",[],undefined,[{JSON_SUMMARY:{routed_diff_pairs:["P"],failed_diff_pairs:["Q"]}}])).toContain("P: routed coupled; Q: failed");
@@ -97,19 +97,16 @@ test("both bridge router readiness and reconnect choices follow the same health 
  }
 });
 
-test("paired failure explains suppressed retry even without blockers", async()=>{
+test("paired failure leaves variants retry to the experiment wrapper", async()=>{
  const summaries=JSON.parse(await readFile(new URL("./fixtures/krt-pair-summaries.json",import.meta.url),"utf8"));
  for(const blockers of [[],[{blocked_by:[{net:"OTHER",preexisting:true}]}]]) {
-   const summary={...summaries[1],blockers};
-   const reply=krtConnectFacts(Connect.parse({net:"USB_A_DP",paired:true}),[{JSON_SUMMARY:summary}]);
-   expect(reply).toContain("No paired retry call: movable_nets is supported only for single-net KRT routing; choose a member with paired:false to retry.");
-   expect(reply).not.toContain("Retry board_edit:");
-   expect(reply.match(/No paired retry call:/g)).toHaveLength(1);
+   const reply=krtConnectFacts(Connect.parse({net:"USB_A_DP",paired:true}),[{JSON_SUMMARY:{...summaries[1],blockers}}]);
+   expect(reply).not.toContain("No paired retry call:");
  }
  const coupled=krtConnectOutcome("P",[],undefined,[{JSON_SUMMARY:{routed_diff_pairs:["PAIR"],intra_pair_matching:[{pair:"PAIR",p_net:"P",n_net:"N",delta_mm:0,delta_before_mm:2}]}}]);
  expect(coupled).toContain("P / N: routed coupled (intra-pair delta 2 → 0 mm)");
  const c=Connect.parse({net:"P",paired:true});
  for (const reply of [krtConnectFacts(c,[{exit:1}]), krtConnectFacts(c,[],undefined,undefined,undefined,"stage wrote no board")])
-   expect(reply).toContain("No paired retry call:");
+   expect(reply).not.toContain("No paired retry call:");
  expect(krtConnectFacts(c,[{JSON_SUMMARY:{routed_diff_pairs:["PAIR"]}}])).not.toContain("No paired retry call:");
 });

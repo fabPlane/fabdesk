@@ -84,7 +84,7 @@ describe("board_edit on a board that has not been onboarded", () => {
     const { run } = await setup();
     await run({ mode: "apply", plan: { id: "rm", remove: ["C3"] } });
     const first = await run({ mode: "apply", plan: { id: "rm", remove: ["C3"] } });
-    expect(first.text).toContain(": Impact\n");
+    expect(first.text).toContain(": Edit preview\n");
     expect(first.text).not.toContain("PASS");
   });
 

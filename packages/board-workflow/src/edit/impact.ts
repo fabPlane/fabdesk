@@ -303,7 +303,7 @@ export function impactLines(rep: ImpactReport): string[] {
       );
     for (const m of mv.displaced) out.push(`displace ${m.ref} ${pyAny(m.from)} -> ${pyAny(m.to)} (${pyNum(m.shift_mm)} mm): ${m.why.join("; ")}`);
     out.push(`copper: ${mv.copper_removed} tracks/vias/arcs removed, ${mv.copper_moved} moved with the footprint; nets to route again ${mv.cut_nets.length}: ${pyList(mv.cut_nets)}`);
-    if (mv.landing_removed_nets.length) out.push(`copper removed at new pad positions on other nets: ${pyList(mv.landing_removed_nets)}`);
+    if (mv.landing_removed_nets.length) out.push(`Tracks cut to clear the moved pads on nets: ${pyList(mv.landing_removed_nets)}`);
     for (const [r, b] of Object.entries(mv.new_courtyards)) out.push(`${rep.box_labels?.[r] ?? "estimated footprint bounding box"} ${r} ${pyAny(b)}`);
   }
   if (rep.keys) out.push(...keysImpactLines(rep.keys));

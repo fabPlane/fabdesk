@@ -64,7 +64,7 @@ test("connect closes exactly one open and adds exactly one dangling item", () =>
   expect(d.comparison.warnings.added).toHaveLength(1);
   expect(p.proofText).toContain("open connections 2 → 1");
   expect(p.proofText).toContain("Gone: unconnected_items: Track [N1]");
-  expect(p.proofText).toContain("New: track_dangling: Track [N99]");
+  expect(p.proofText).toContain("track_dangling: Track [N99]");
   expect((p.json as any).since_unedited.counts.after.unconnected).toBe(1);
 });
 test("all eight inherited opens always listed", () => {
@@ -254,10 +254,10 @@ test("delta pair and per-net lengths explicitly say since the last call", () => 
     previousMeasurement: { report: report(), diff: previous },
   });
   expect(p.proofText).toContain(
-    "Pair since the last call: USB_DP / USB_DN length difference 4 → 6",
+    "Pair USB_DP / USB_DN before edit → previous → now: length difference 1 → 4 → 6",
   );
   expect(p.proofText).toContain(
-    "Copper since the last call (track length per net): USB_DP 8 → 10 mm",
+    "Copper changed (track length per net): USB_DP 3 → 10 mm",
   );
 });
 

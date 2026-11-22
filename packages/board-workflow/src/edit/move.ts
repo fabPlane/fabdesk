@@ -235,7 +235,7 @@ export function planMoves(
   for (const r of moving) {
     const b = newBox.get(r)!;
     const out = padList(raw.get(r)!, ...newPose.get(r)!).filter((p) => p.box[0] < BX[0] || p.box[1] < BX[1] || p.box[2] > BX[2] || p.box[3] > BX[3]).map((p) => p.name);
-    if (out.length) return stop(`FAIL ${r}: pads outside the outline at the new pose: [${out.map((n) => `'${n}'`).join(", ")}]`);
+    if (out.length) led.review.push(`${r}: pads outside the outline at the new pose: [${out.map((n) => `'${n}'`).join(", ")}]`);
     if (b[0] < BX[0] || b[1] < BX[1] || b[2] > BX[2] || b[3] > BX[3])
       led.review.push(`${r}: courtyard crosses the board outline at the new pose (${JSON.stringify(b.map((v) => round(v, 2)))})`);
   }

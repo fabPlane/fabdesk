@@ -306,7 +306,7 @@ export function krtConnectOutcome(net: string, tail: string[], error?: string, s
       const finite = (n: unknown): n is number => typeof n === "number" && Number.isFinite(n);
       const delta = finite(row.delta_mm)
         ? `intra-pair delta ${finite(row.delta_before_mm) ? `${row.delta_before_mm} → ` : ""}${row.delta_mm} mm`
-        : finite(row.delta_before_mm) ? `intra-pair delta before ${row.delta_before_mm} mm; after not recorded` : previous?.delta ?? "";
+        : finite(row.delta_before_mm) ? `intra-pair delta before ${row.delta_before_mm} mm` : previous?.delta ?? "";
       details.set(row.pair, {members, delta});
     }
     for (const [key,label] of [["routed_diff_pairs","routed coupled"],["single_ended_diff_pairs","routed single-ended"],["failed_diff_pairs","failed"],["member_incomplete_pairs","failed (member incomplete)"]] as const)
@@ -372,7 +372,7 @@ function movedCopperLine(before: string, after: string, movable: string[], befor
 export function nativeConnectEndpoints(c: z.infer<typeof Connect>, opens?: ReturnType<typeof edit.openConnections>): string {
   const requested = new Set([c.net,...(c.nets ?? [])]);
   const endpoint = (p: {x:number|null;y:number|null;layers:string[]} | undefined) => p && p.x !== null && p.y !== null ? `${Number(p.x.toFixed(2))}, ${Number(p.y.toFixed(2))} on ${p.layers.join("/") || "unrecorded layer"}` : "not recorded";
-  return "Native KiCad endpoints: " + (opens === undefined ? "not recorded." : opens.filter(o=>requested.has(o.net)).map(o=>`${o.net}: From ${endpoint(o.endpoints[0])} to ${endpoint(o.endpoints[1])}`).join("; ") || "no requested-net opens.");
+  return "Native KiCad endpoints: " + (opens === undefined ? "unavailable." : opens.filter(o=>requested.has(o.net)).map(o=>`${o.net}: From ${endpoint(o.endpoints[0])} to ${endpoint(o.endpoints[1])}`).join("; ") || "no requested-net opens.");
 }
 
 /** Router observations, copied without interpreting their causal claims. */
@@ -384,12 +384,9 @@ export function krtConnectFacts(c: z.infer<typeof Connect>, stages: Array<Record
   const failed = finalSummaries.some(krtSummaryFailed) || !!opens?.some(o=>o.net===c.net);
   const priority = [
     nativeConnectEndpoints(c,opens),
-    `Movable nets: ${c.movable_nets?.join(", ") || "none"}; ${c.paired && !summaries.some(s=>Object.keys(s["env_knobs"] as object ?? {}).length) ? "other-net movability: not recorded" : "other nets fixed in this call"}.`,
+    `Movable nets: ${c.movable_nets?.join(", ") || "none"}; ${c.paired && !summaries.some(s=>Object.keys(s["env_knobs"] as object ?? {}).length) ? "other-net movability unavailable" : "other nets fixed in this call"}.`,
     ...(blockers.length ? [`Router-observed pre-existing blockers (not a proven minimal set): ${blockers.join(", ")}.`] : []),
     `Full router result: ${resultFile}`,
-    ...(c.paired && (routerError || failed || stages.some(s => typeof s["exit"] === "number" && s["exit"] !== 0))
-      ? ["No paired retry call: movable_nets is supported only for single-net KRT routing; choose a member with paired:false to retry."] : []),
-    ...(failed && blockers.length && !c.paired ? [`Retry board_edit: ${JSON.stringify({mode:"proof",...retry,connect:{...c,movable_nets:[...new Set([...(c.movable_nets ?? []),...blockers])]}})}`] : []),
   ].join("\n");
   // Diagnostics consume only the space left after evidence and retry syntax.
   const boundedPriority = boundConnectReply(priority,2400);
@@ -404,9 +401,11 @@ export function fillConnectFacts(info: Record<string, unknown>): string {
   const nativeRemaining = info["engine"] === "tracemaker" ? undefined : report?.unrouted?.length;
   const timedOut = info["engine"] === "tracemaker" ? undefined : report?.timedOut;
   return [
-    `Mode: ${info["mode"] ?? "not recorded"}; existing wiring: ${info["existing_wiring"] ?? "not recorded"}.`,
-    `Passes used: ${report?.diagnostics?.passes ?? "not recorded"}; time used: ${report?.wallMs === undefined ? "not recorded" : report.wallMs + " ms"}; timed out: ${timedOut ?? "not recorded"}; stopped by: ${report?.diagnostics?.stoppedBy ?? "not recorded"}.`,
-    `Solver remaining: ${report?.diagnostics?.solverOpens.after ?? "not recorded"}; native remaining: ${nativeRemaining ?? "not recorded"}; per-item search cause: not recorded.`,
-    `Artifacts: ${info["artifacts"] ?? "not recorded"}; DSN/SES: not recorded by the bridge API; retained files and returned log/report are saved here.`,
+    "Routed the board in a copy and copied back the selected nets; other nets retain their native copper.",
+    ...(report?.diagnostics ? [`Passes used: ${report.diagnostics.passes}; solver remaining: ${report.diagnostics.solverOpens.after}; stopped by: ${report.diagnostics.stoppedBy}.`] : []),
+    ...(report?.wallMs !== undefined ? [`Time used: ${report.wallMs} ms.`] : []),
+    ...(timedOut !== undefined ? [`Timed out: ${timedOut}.`] : []),
+    ...(nativeRemaining !== undefined ? [`Native remaining: ${nativeRemaining}.`] : []),
+    ...(info["artifacts"] ? [`Artifacts: ${info["artifacts"]}.`] : []),
   ].join("\n");
 }

@@ -114,25 +114,28 @@ export function editContractReply(
     return key;
   };
   const candidate = context.candidate ?? "CANDIDATE_FOLDER";
-  const plan = { id: context.planId ?? "ORIGINAL_PLAN_ID" };
+  const plan = { id: (context.planId ?? "ORIGINAL_PLAN_ID") + (context.adopted ? "-continue" : "") };
+  const routeCall = (connect: unknown) => context.adopted
+    ? {mode:"full",plan,connect}
+    : {mode:"proof",candidate,plan,connect};
   const named = [...new Set(opens.map(o => o.net))].filter(n => n && n !== "?");
   if (showScopedCalls) {
     for (const net of named) {
-      const tried = context.connectRuns?.filter(r=>r.net===net && r.settings!==undefined);
+      const tried = context.adopted ? [] : context.connectRuns?.filter(r=>r.net===net && r.settings!==undefined);
       for(const row of tried ?? []) if(row.suggestion) steps.add(`Router suggestion ${net} ${JSON.stringify(row.suggestion)}: ${row.suggestion_tried ? "tried" : "not tried"}.`);
       if(tried?.length) steps.add(`Settings already tried ${net}: ${[...new Set(tried.map(r=>`${r.router} ${JSON.stringify(r.settings)}`))].join("; ")}. Vary settings with connect.variants.`);
     }
     const available = routers ?? ["krt"];
-    const untried = (router: string) => named.filter(net => !context.connectRuns?.some(r => r.net === net && r.router === router));
+    const untried = (router: string) => named.filter(net => context.adopted || !context.connectRuns?.some(r => r.net === net && r.router === router));
     if (available.includes("krt")) {
       const nets = untried("krt"), cap = Math.max(0, Math.min(8, context.netLimit ?? 8));
       for (const net of nets.slice(0, cap))
-        steps.add(`Connect ${routerLabel("krt")}: ${call("board_edit", {mode:"proof",candidate,plan,connect:{net,router:"krt"}})}`);
+        steps.add(`Connect ${routerLabel("krt")}: ${call("board_edit", routeCall({net,router:"krt"}))}`);
       if (nets.length > cap) steps.add(`KRT: ${nets.length - cap} more untried open nets (call connect per net).`);
     }
     for (const router of available.filter(r => r !== "krt")) {
       const [net, ...nets] = untried(router);
-      if (net) steps.add(`Connect ${routerLabel(router)}: ${call("board_edit", {mode:"proof",candidate,plan,connect:{net,...(nets.length ? {nets} : {}),router}})}`);
+      if (net) steps.add(`Connect ${routerLabel(router)}: ${call("board_edit", routeCall({net,...(nets.length ? {nets} : {}),router}))}`);
     }
     if (named.length) {
       steps.add(`Clear syntax: draw {clear_nets:[chosen_net_names]} on a proof call; open nets: ${named.join(", ")}.`);
