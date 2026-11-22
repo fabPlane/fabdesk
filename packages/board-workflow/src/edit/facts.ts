@@ -21,7 +21,7 @@ export function nativeFindingLine(f: NativeFinding): string {
   const said = f.description && f.description !== f.type ? f.description : "";
   return `${f.type ?? "finding"}: ${[said, items].filter(Boolean).join(": ") || "(no items)"}`;
 }
-const byRule = (xs: NativeFinding[]) => {
+export const byRule = (xs: NativeFinding[]) => {
   const n = new Map<string, number>();
   for (const x of xs) n.set(x.type ?? "finding", (n.get(x.type ?? "finding") ?? 0) + 1);
   return [...n].sort((a, b) => b[1] - a[1] || (a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0)).map(([r, c]) => `${r} ${c}`).join(", ");
@@ -42,7 +42,7 @@ const head = (c: ReturnType<typeof counts>) =>
 export function kicadFacts(after: NativeDrc, before: NativeDrc | null, o: { title?: string } = {}): string[] {
   const a = counts(after);
   const b = before ? counts(before) : null;
-  const lines = [`${o.title ?? "KiCad DRC of the candidate"}: ${completeNativeReport(after)?head(a):"evidence incomplete"}${b ? `; before the edit: ${head(b)}` : ""}`];
+  const lines = [`${o.title ?? "KiCad DRC of the candidate"}: ${completeNativeReport(after,false)?head(a):"evidence incomplete"}${b ? `; before the edit: ${head(b)}` : ""}`];
   const comparison=compareMeasurement(before??{violations:[],unconnected_items:[],schematic_parity:[]},after);
   const groups=Object.values(comparison);
   for(const c of groups) for(const f of [...c.added,...c.uncertain]) lines.push(`${nativeFindingLine(f)} (${c.uncertain.includes(f)?"identity uncertain":f.severity==="warning"?"new warning":"new"})`);

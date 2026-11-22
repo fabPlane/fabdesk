@@ -2,7 +2,7 @@
 import { compareMeasurement, completeNativeReport, measurementCounts } from "../native-report";
 import type { NativeDrc, NativeFinding } from "./native-cleanup";
 import type { BoardDiff } from "./diff";
-import { kicadFacts, nativeFindingLine } from "./facts";
+import { byRule, kicadFacts, nativeFindingLine } from "./facts";
 
 export interface PreviousEditMeasurement {
   report: NativeDrc;
@@ -70,9 +70,10 @@ export function editMeasurementComparisons(
   diff: BoardDiff | undefined,
   previous: PreviousEditMeasurement | undefined,
   record: string | null,
+  parityNotRemeasured?: number,
 ) {
-  const valid = completeNativeReport(after);
-  const prior = previous && completeNativeReport(previous.report) ? previous : undefined;
+  const valid = completeNativeReport(after, false);
+  const prior = previous && completeNativeReport(previous.report, false) ? previous : undefined;
   const comparison = prior && valid ? compareMeasurement(prior.report, after) : null;
   const copper = prior?.diff && diff ? copperSince(prior.diff, diff) : null;
   const warningBefore = prior ? warningCounts(prior.report) : {};
@@ -89,13 +90,15 @@ export function editMeasurementComparisons(
   const groups = comparison ? Object.values(comparison) : [];
   const unchanged =
     !!comparison &&
+    Array.isArray(prior?.report.schematic_parity) === Array.isArray(after.schematic_parity) &&
     !!copper &&
     !groups.some((g) => g.added.length || g.gone.length || g.uncertain.length) &&
     !Object.keys(copper.copper_changed_nets).length &&
     copper.vias[0] === copper.vias[1];
+  const countsOf = (report: NativeDrc) => ({...measurementCounts(report), parity: Array.isArray(report.schematic_parity) ? measurementCounts(report).parity : null});
   const counts = {
-    before: prior ? measurementCounts(prior.report) : null,
-    after: valid ? measurementCounts(after) : null,
+    before: prior ? countsOf(prior.report) : null,
+    after: valid ? countsOf(after) : null,
   };
   const compactComparison = (
     c: ReturnType<typeof compareMeasurement>,
@@ -113,7 +116,7 @@ export function editMeasurementComparisons(
           Object.entries(g).flatMap(([key, fs]) => {
             const shown =
               key === "present" && !visible ? [] : fs.filter((f) => !visible || visible.has(f));
-            return shown.length ? [[key, shown]] : [];
+            return shown.length ? [[key, shown.slice(0,8)]] : [];
           }),
         );
         return [[category, { counts, ...items }]];
@@ -156,7 +159,7 @@ export function editMeasurementComparisons(
         seen.add(key); return true;
       });
     };
-    return {...d,violations:dedupe(d.violations),unconnected_items:dedupe(d.unconnected_items),schematic_parity:dedupe(d.schematic_parity)};
+    return {...d,...(Array.isArray(d.violations) ? {violations:dedupe(d.violations)} : {}),...(Array.isArray(d.unconnected_items) ? {unconnected_items:dedupe(d.unconnected_items)} : {}),...(Array.isArray(d.schematic_parity) ? {schematic_parity:dedupe(d.schematic_parity)} : {})};
   };
   const unedited = compareMeasurement(unique(before), unique(after));
   duplicates=0;
@@ -168,34 +171,37 @@ export function editMeasurementComparisons(
   const visible = new Set<NativeFinding>();
   for (const [category, g] of Object.entries(displayComparison)) {
     const mandatory = category === "errors" || category === "unconnected";
+    const source = prior?.report ?? before;
+    const priorMeasured = Array.isArray(category === "parity" ? source.schematic_parity : category === "unconnected" ? source.unconnected_items : source.violations);
     // On the first measurement, all current errors/opens matter, even those inherited
     // from the unedited board. Later calls can count items the agent has already seen.
-    const all = mandatory ? [...g.added,...g.uncertain,...g.present] : [...g.added,...g.uncertain];
-    const shown = mandatory ? !prior || (category === "unconnected" && all.length <= itemCap) ? all : [...g.added,...g.uncertain] : all.slice(0,itemCap);
+    const all = mandatory || !priorMeasured ? [...g.added,...g.uncertain,...g.present] : [...g.added,...g.uncertain];
+    const shown = (mandatory && prior && all.length > itemCap ? [...g.added,...g.uncertain] : all).slice(0,itemCap);
     for (const f of shown) {
       visible.add(f);
       lines.push(
-        `${nativeFindingLine(f)} (${g.uncertain.includes(f) ? "identity uncertain" : g.present.includes(f) ? prior ? "unchanged since previous" : "present before" : prior ? "new since previous" : "new"})`,
+        `${nativeFindingLine(f)} (${g.uncertain.includes(f) ? "identity uncertain" : g.present.includes(f) ? !priorMeasured ? "prior not measured" : prior ? "unchanged since previous" : "present before" : prior ? "new since previous" : "new"})`,
       );
     }
-    for (const f of g.gone) lines.push(`Gone: ${nativeFindingLine(f)}`);
+    for (const f of g.gone.slice(0,itemCap)) lines.push(`Gone: ${nativeFindingLine(f)}`);
+    if(g.gone.length > itemCap) lines.push(`Gone ${category}: ${g.gone.length} (${byRule(g.gone)}); first ${itemCap} shown; full list: ${record ?? "candidate proof.json"}.`);
     const hidden = all.length - shown.length;
-    omitted += hidden;
+    omitted += hidden + Math.max(0, g.gone.length - itemCap);
     if (hidden)
       lines.push(
-        mandatory
-          ? `${hidden} unchanged ${category === "unconnected" ? "open connections" : "KiCad errors"}; full list: ${record ?? "candidate proof.json"}.`
-          : `${hidden} more ${category === "warnings" ? "warnings" : "schematic parity items"} (cap ${itemCap}); full list: ${record ?? "candidate proof.json"}.`,
+        `${category}: ${all.length} (${byRule(all)}); ${hidden} more (cap ${itemCap}); full list: ${record ?? "candidate proof.json"}.`,
       );
   }
-  if (!valid)
+  if (!Array.isArray(after.schematic_parity) && parityNotRemeasured !== undefined)
+    lines.push(`Schematic parity not rerun after saving; ${parityNotRemeasured ?? live(before.schematic_parity).length} parity findings from the proof not re-measured.`);
+  if (!valid || (!Array.isArray(after.schematic_parity) && parityNotRemeasured === undefined))
     lines.push("KiCad evidence incomplete; unavailable categories are not measured-empty.");
   return {
     since_previous: sincePrevious,
     since_unedited: {
       counts: {
-        before: completeNativeReport(before) ? measurementCounts(before) : null,
-        after: valid ? measurementCounts(after) : null,
+        before: completeNativeReport(before, false) ? countsOf(before) : null,
+        after: valid ? countsOf(after) : null,
       },
       comparison: compactComparison(unedited, visible),
       copper: diff ?? null,

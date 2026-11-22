@@ -165,7 +165,7 @@ describe("board_edit", () => {
     const r = await run({ plan: { id: "mv", move: [{ ref: "C3", to: [50, 30, 90] }], displace: { radius: 3 } }, adopt: true });
     // the last-mile bench ran its chain on the candidate (finish, then the KRT steps, which need KRT); nothing closed, so the board stays as edited
     expect(r.text).toContain("Saved board.kicad_pcb");
-    expect(r.text).toContain("Saved board KiCad counts: 0 errors, 2 unconnected");
+    expect(r.text).toContain("KiCad DRC of the saved board: 0 errors, 2 unconnected");
     expect(r.text).not.toMatch(/FAIL|Next steps|Save check/);
     expect(((await fullResult(r,project)).repair as { note: string }).note).toContain("nets cut by the edit: GND, VIN");
     expect(adopted).toHaveLength(1);
@@ -345,7 +345,7 @@ test("a proof with an open connection offers the one save call; the save lists K
  expect(proof.text).toContain('"adopt":true');
  expect(proof.text).not.toContain('Not adoptable');
  const result=await run({plan,mode:"proof",candidate:join(project.dir,(proof.json.candidate as any).dir),adopt:true});
- expect(result.text).toContain('Saved board KiCad counts: 0 errors, 1 unconnected');
+ expect(result.text).toContain('KiCad DRC of the saved board: 0 errors, 1 unconnected');
  expect(result.text).toContain('unconnected_items: Pad [VIN] @(50, 30)');
  expect(adopted).toHaveLength(1);
 });
@@ -626,8 +626,27 @@ test('full adopt retains router outcomes and ready routing calls on the saved bo
  expect(r.text).toContain('Router results');
  const calls=r.json.next_calls as Array<{arguments:any}>;
  expect(calls.some(c=>c.arguments.mode==='full' && c.arguments.connect && !c.arguments.candidate)).toBe(true);
- expect(r.text).toContain('Saved board KiCad counts');
+ expect(r.text).toContain('KiCad DRC of the saved board');
  expect(r.text).toStartWith('Saved ');
  expect(r.text).toContain('KiCad DRC of the saved board');
  expect(r.text).toContain('Pad [VIN]');
+});
+
+
+test("save after parity proof reruns parity without false gone items", async()=>{
+ const {run,services}=await setup();
+ const drc=services.kicad.runDrc;
+ services.kicad.runDrc=async(cli,o)=>{
+   const r=await drc(cli,o);
+   const raw=JSON.parse(await readFile(o.outFile,'utf8'));
+   raw.schematic_parity=o.schematicParity ? [{type:'footprint_symbol_mismatch',severity:'error',description:'symbol differs'}] : [];
+   await writeFile(o.outFile,JSON.stringify(raw));
+   return r;
+ };
+ const result=await run({plan:{id:'parity-save'},adopt:true});
+ expect(result.text).toStartWith('Saved ');
+ expect(result.text).not.toContain('Gone: footprint_symbol_mismatch');
+ expect(result.text).not.toContain("Schematic parity not rerun after saving");
+ expect(result.text).toContain('footprint_symbol_mismatch');
+ expect(result.text).not.toContain('Saved board KiCad counts');
 });

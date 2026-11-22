@@ -372,9 +372,9 @@ test("a proof's structured result carries measurements only: no contract verdict
   const out = editPresentation(r, "/p", "record.json", undefined, { scopeNets: ["N"], routers: ["fab_router"] });
   const wire = JSON.stringify(out.json) + out.proofText;
   for (const word of ["no gain", "manufacturing_rules", "via_in_pad", "A1_connectivity", "accepted_width", "FAIL", "edit contract"]) expect(wire).not.toContain(word);
-  expect(out.proofText).toContain("finish (fab_router): fab_router stopped after 3 passes; open 2 → 2; not applied");
+  expect(out.proofText).toContain("finish (fab_router): not applied; open 2 → 2");
   expect(out.proofText).toContain("unconnected_items: Missing connection between items: Pad 1 [N] of U1 @(1, 2) / Pad 2 [N] of U2 @(3, 4)");
-  expect((out.json as any).router_attempts[0]).toEqual({ action: "finish", engines: ["fab_router"], message: "fab_router stopped after 3 passes", open_before: 2, open_after: 2, applied: false });
+  expect((out.json as any).router_attempts[0]).toEqual({ action: "finish", engines: ["fab_router"], open_before: 2, open_after: 2, applied: false });
 });
 
 test("the candidate's KiCad report uses the project's own rule severities", async () => {

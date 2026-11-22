@@ -77,7 +77,7 @@ export interface EditRunResult {
   impactLines: string[];
   candidate?: { dir: string; pcb: string; origin: string };
   applied?: ApplyLog;
-  repair?: { available: boolean; note?: string; attempts?: Array<{action:string;engines?:string[];reasons:string[];message?:string;from?:number;open?:number;applied?:boolean}>; routeAgain: string[] };
+  repair?: { available: boolean; note?: string; attempts?: Array<{action:string;engines?:string[];reasons:string[];message?:string;wall_s?:number;from?:number;open?:number;applied?:boolean}>; routeAgain: string[] };
   proof?: Judgement & { board_sha256?: string; native_evidence?: import("./native-cleanup").NativeEvidence; contract: EditMeasurements; id: string; record: string; comparison: ComparisonView | null; before: Record<string, boolean>; after: Record<string, boolean> };
   diff?: BoardDiff;
   churn?: Churn;

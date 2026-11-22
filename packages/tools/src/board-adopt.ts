@@ -178,12 +178,12 @@ export async function checkCanonicalAdoption(ctx: ToolContext, target: string, c
   const before = (await sha256File(target))!;
   const scratch = await mkdtemp(join(tmpdir(), "fabdesk-adopt-drc-"));
   try {
-    const report = await runLiveDrc(ctx, cli, { board: target, outFile: join(scratch, "drc.json"), parity: false, refill: false, signal: ctx.signal,
+    const report = await runLiveDrc(ctx, cli, { board: target, outFile: join(scratch, "drc.json"), parity: true, refill: false, signal: ctx.signal,
     });
     if ((await sha256File(target)) !== before) return { status: "stale", pcbSha256: before, pass: false, reason: "the board changed during the check",
       };
     const path = basename(target) === "board.kicad_pcb" ? "reports/drc.json" : `reports/${basename(target, ".kicad_pcb")}-drc.json`;
-    await writeJson(await jailPath(ctx.requireProject().dir, path), { ...report, schematicParityChecked: false, pcbRevision: { sha256: before }, checkBasis: "saved board after save; no refill" });
+    await writeJson(await jailPath(ctx.requireProject().dir, path), { ...report, schematicParityChecked: true, pcbRevision: { sha256: before }, checkBasis: "saved board after save; no refill" });
     return { status: "measured", pcbSha256: before, pass: report.counts.errors === 0 && report.counts.unconnected === 0, counts: report.counts,
       report: { violations: report.violations, unconnected: report.unconnected, counts: report.counts }, file: path };
   } catch (error) {

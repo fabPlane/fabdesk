@@ -1,3 +1,4 @@
+import { repairReply } from "../repair-reply";
 /**
  * board_edit: an engineering change on a routed board, as data, with impact first and proof after.
  *
@@ -287,10 +288,10 @@ export function describeEdit(r: EditRunResult, adopted: string | null, setUpNow 
     const attempts=r.repair?.attempts ?? [];
     const krt=attempts.filter(a=>a.engines?.includes("krt") || /^KRT:/.test(a.message ?? ""));
     if(krt.length) lines.push(KRT_SETTINGS);
-    for(const a of attempts) lines.push(`${a.action}${a.engines?.length ? ` (${a.engines.join(", ")})` : ""}: ${a.message ?? "no router message"}${a.from !== undefined && a.open !== undefined ? `; open ${a.from} → ${a.open}` : ""}; ${a.applied ? "applied" : "not applied"}`);
+    lines.push(...repairReply(attempts));
     const failed=krt.findLast(a=>(a.open ?? 0)>0 || /failed|error/i.test(a.message ?? ""));
     const net=r.opens?.[0]?.net ?? r.repair?.routeAgain[0];
-    if(failed && net && r.candidate) lines.push(`Router: ${JSON.stringify(failed.message)}`, `Retry board_edit: ${JSON.stringify(krtRetry({net,...(pairNets.includes(net) || r.diff?.pair_lengths?.some(p=>p.pair.includes(net)) ? {paired:true} : {})},failed.message ?? "",r.candidate.dir,r.planId))}`);
+    if(failed && net && r.candidate) lines.push(`Retry board_edit: ${JSON.stringify(krtRetry({net,...(pairNets.includes(net) || r.diff?.pair_lengths?.some(p=>p.pair.includes(net)) ? {paired:true} : {})},failed.message ?? "",r.candidate.dir,r.planId))}`);
     if (r.diff) lines.push(...edit.changeFacts(r.diff));
     lines.push(`Not proven yet.\nNext steps\n${nextText ?? "Run board_edit mode proof on this candidate."}\nFull detail: ${join(r.candidate!.dir, "edit.json")}`);
     return lines.join("\n");
@@ -496,7 +497,7 @@ export const board_edit = defineTool({
               const a = await adoptCandidate(c, { candidate: result.candidate.pcb, board: relative(project.dir, result.impact.board), reason: `board_edit ${result.planId}`, locks_approved:input.locks_approved, replaceNewer: input.replace_newer });
               const drc = a.data.canonicalDrc;
               const repeated = new Set(drc.report ? kicadReportLines("KiCad DRC of the saved board", drc.report, drc.file ? {file:drc.file} : {}) : []);
-              adopted = [a.text.split("\n")[0], drc.counts ? `Saved board KiCad counts: ${drc.counts.errors} errors, ${drc.counts.unconnected} unconnected. Schematic parity was not rerun after saving.` : `Saved board KiCad measurement unavailable: ${drc.reason}.`, ...a.text.split("\n").slice(1).filter(l=>!repeated.has(l) && !l.startsWith("KiCad DRC of the saved board"))].join("\n");
+              adopted = [a.text.split("\n")[0], ...(drc.counts ? [] : [`Saved board KiCad measurement unavailable: ${drc.reason}.`]), ...a.text.split("\n").slice(1).filter(l=>!repeated.has(l) && !l.startsWith("KiCad DRC of the saved board"))].join("\n");
               adoptData = a.data;
               for(let i=0;i<setupLines.length;i++) if(setupLines[i]!.startsWith("Retry board_edit: ")) {
                 const call=JSON.parse(setupLines[i]!.slice("Retry board_edit: ".length));
@@ -557,12 +558,13 @@ export const board_edit = defineTool({
         describeEdit({...result,verdict:result.stage === "proof" ? proofText : result.verdict},adoptData ? "" : adopted,!!setup,displayPlan,nextText,replyLedger?.scope?.pairs?.flatMap(p=>[p.p,p.n]) ?? []).replaceAll(project.dir+"/", ""),
         saveError ?? `Complete result: ${saved.file}`].join("\n").split("\n").filter((line,index,rows)=>!line.startsWith("Fabdesk sets") || !rows.slice(0,index).some(l=>l.startsWith("Fabdesk sets"))).join("\n");
       const savedRaw=adoptData?.canonicalDrc.file ? await readFile(join(project.dir,adoptData.canonicalDrc.file),"utf8").then(s=>{const parsed=JSON.parse(s);return (parsed.raw ?? parsed) as edit.NativeDrc;}).catch(()=>undefined) : undefined;
-      const measuredResult=adoptData && savedRaw && result.proof?.native_evidence && Array.isArray(savedRaw.violations) ? {...result,proof:{...result.proof,native_evidence:{...result.proof.native_evidence,after:{...savedRaw,schematic_parity:savedRaw.schematic_parity ?? []}}}} : result;
+      const measuredResult=adoptData && savedRaw && result.proof?.native_evidence && Array.isArray(savedRaw.violations) ? {...result,proof:{...result.proof,native_evidence:{...result.proof.native_evidence,after: savedBoardMeasurement(savedRaw)}}} : result;
       const presentation = editPresentation(measuredResult,project.dir,saved.file,displayPlan,{
         ...(previousMeasurement ? {previousMeasurement} : {}),
+        ...(adoptData && result.proof?.native_evidence ? {parityNotRemeasured: (result.proof.native_evidence.after.schematic_parity ?? []).filter(f=>!f.excluded && f.severity!=="exclusion").length} : {}),
         adopted:!!adoptData,routers:await reconnectRouters(c),hasLedger:!!replyLedger,
         connectRuns: result.candidate ? await readConnectRuns(result.candidate.dir) : [],
-        ...(replyLedger ? {scopeNets:edit.scopeNets(replyLedger)} : {}),
+        ...(replyLedger ? {scopeNets:edit.scopeNets(replyLedger),pairNets:replyLedger.scope?.pairs?.flatMap(p=>[p.p,p.n]) ?? []} : {}),
         ...((replyLedger?.scope?.measured_widths ?? replyLedger?.scope?.repair_widths) ? {repairWidths:replyLedger!.scope!.measured_widths ?? replyLedger!.scope!.repair_widths!} : {}),
       }, {measure:(text, summary) => editWireSize(describe(text), decorate({
         ...summary, files:{...(summary as {files:object}).files,...(ledgerFile ? {edit:relative(project.dir,ledgerFile)} : {})},
@@ -574,3 +576,8 @@ export const board_edit = defineTool({
 });
 
 export const boardEditTools = [board_edit];
+
+/** Preserve the checks actually present in the saved-board report. */
+export function savedBoardMeasurement(raw: edit.NativeDrc): edit.NativeDrc {
+  return raw;
+}

@@ -11,6 +11,7 @@ export interface EditReplyContext {
   repairNets?: string[];
   routers?: Array<string | { id: string; installsOnFirstUse: boolean }>;
   scopeNets?: string[];
+  pairNets?: string[];
   /** False only when the caller actually checked and could not read a ledger. */
   hasLedger?: boolean;
   repairWidths?: import("./repair-width").RepairWidths;
@@ -24,6 +25,7 @@ export interface EditReplyContext {
   netLimit?: number;
   includeNextSteps?: boolean;
   adopted?: boolean;
+  parityNotRemeasured?: number;
   /**
    * board_edit proof: the caller shows KiCad's report and the measured changes itself, so this reply carries only the
    * options (one call each): no findings, verdict, advice or allowance offers.

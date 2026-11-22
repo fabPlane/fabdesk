@@ -163,19 +163,24 @@ export function pairLengthChanges(
 }
 export const PAIR_LENGTH_BASIS =
   "Length basis: total track length (KiCad skew basis), tracks + arcs.";
-export function pairLengthLines(changes: readonly PairLengthChange[], basis = true): string[] {
+export function pairLengthLines(changes: readonly PairLengthChange[], basis = true, previous?: readonly PairLengthChange[]): string[] {
   const f = (n: number | null) => (n === null ? "unavailable" : String(n));
   return [
     ...(basis && changes.length ? [PAIR_LENGTH_BASIS] : []),
     ...changes.map((p) => {
-      const path = p.pad_to_pad?.after,
-        before = p.pad_to_pad?.before;
+      const prev = previous?.find(x=>x.pair.join()===p.pair.join());
+      const stages = [p.before, ...(prev ? [prev.after] : []), p.after];
+      const disconnected = (v: readonly (number|null)[]) => v.some(n=>n===0);
+      const differences = [p.difference[0], ...(prev ? [prev.difference[1]] : []), p.difference[1]];
+      const diff = differences.map((n,i)=>disconnected(stages[i]!) ? "not connected" : f(n)).join(" → ");
+      const path = p.pad_to_pad?.after;
+      const paths = [p.pad_to_pad?.before, ...(prev ? [prev.pad_to_pad?.after] : []), path];
       const extra = path
         ? path.difference_mm === null
           ? `; pad-to-pad not comparable: ${path.reason}`
-          : `; pad-to-pad length difference ${f(before?.difference_mm ?? null)} → ${f(path.difference_mm)} mm (P ${f(path.p_mm)}, N ${f(path.n_mm)})`
+          : `; pad-to-pad length difference ${paths.map(x=>f(x?.difference_mm ?? null)).join(" → ")} mm (P ${f(path.p_mm)}, N ${f(path.n_mm)})`
         : "";
-      return `Pair ${p.pair.join(" / ")} length difference ${f(p.difference[0])} → ${f(p.difference[1])} mm (${p.pair[0]} ${f(p.before[0])} → ${f(p.after[0])}, ${p.pair[1]} ${f(p.before[1])} → ${f(p.after[1])})${extra}`;
+      return `Pair ${p.pair.join(" / ")} ${previous ? prev ? "before edit → previous → now: " : "before edit → now: " : ""}length difference ${diff} mm (${p.pair.map((net,i)=>`${net} ${stages.map(v=>v[i]===0 ? "not connected (0 mm copper)" : f(v[i] ?? null)).join(" → ")}`).join(", ")})${extra}`;
     }),
   ];
 }

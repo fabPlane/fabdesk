@@ -1,3 +1,5 @@
+import { repairReply } from "../repair-reply";
+import { lastmile } from "@fabdesk/board-workflow";
 /** Compact external replies. Internal edit/bench results and saved evidence remain complete. */
 import {krtRetry,KRT_SETTINGS} from "../connect-retry";
 import { randomUUID } from "node:crypto";
@@ -122,7 +124,7 @@ export function editPresentation(
   const reply = edit.editContractReply(contract, workspace ?? "EDIT_WORKSPACE", replyContext);
   let displayedReply = reply.text;
   const evidence = r.proof?.native_evidence;
-  const comparisons = evidence ? edit.editMeasurementComparisons(evidence.after, evidence.before, r.diff, options.previousMeasurement, record) : null;
+  const comparisons = evidence ? edit.editMeasurementComparisons(evidence.after, evidence.before, r.diff, options.previousMeasurement, record, options.parityNotRemeasured) : null;
   const kicad = comparisons?.uneditedLines ?? [];
   const proof = r.stage === "proof";
   const nativeCounts = (d: edit.NativeDrc) => {
@@ -131,7 +133,7 @@ export function editPresentation(
     return { errors: v.filter((x) => x.severity === "error").length, unconnected: live(d.unconnected_items).length, warnings: v.filter((x) => x.severity === "warning").length };
   };
   // each router result: its own words, KiCad's open count before and after, and whether the repair applied it
-  const attempts = (r.repair?.attempts ?? []).map((a) => ({ action: a.action, ...(a.engines?.length ? { engines: a.engines } : {}), ...(a.message ? { message: a.message } : {}),
+  const attempts = (r.repair?.attempts ?? []).map((a) => ({ action: a.action, ...(a.engines?.length ? { engines: a.engines } : {}), ...(a.message ? { message: a.message } : {}), ...(a.wall_s !== undefined ? {wall_s:a.wall_s} : {}),
     ...(a.from !== undefined ? { open_before: a.from } : {}), ...(a.open !== undefined ? { open_after: a.open } : {}), ...(a.applied !== undefined ? { applied: a.applied } : {}) }));
   const json = {
     ...(r.stage === "proof" ? {since_previous: comparisons?.since_previous ?? {status:"unavailable"}, since_unedited: comparisons?.since_unedited ?? {status:"unavailable"}} : {}),
@@ -141,7 +143,7 @@ export function editPresentation(
     stop: r.stop,
     planId: r.planId,
     ...(r.candidate ? { candidate: { dir }, workspace } : {}),
-    ...(r.repair?.attempts ? {router_attempts:attempts} : {}),
+    ...(r.repair?.attempts ? {router_attempts:attempts.map(({message: _fullOutput, ...outcome})=>outcome)} : {}),
     counts: proof ? (evidence ? { kicad: nativeCounts(evidence.after), kicad_before: nativeCounts(evidence.before) } : {}) : r.proof?.figures ?? {
       parts: Object.keys(r.impact.parts).length,
       nets: Object.keys(r.impact.nets).length,
@@ -187,26 +189,13 @@ export function editPresentation(
   };
   if (r.stage === "impact" && json.pass && !r.stop && plan)
     json.next_calls.push({ tool: "board_edit", arguments: { mode: "full", plan } });
-  const attemptLines = () => attempts.length ? [
-    "Router results (each router's own words; KiCad's open connections before → after; whether the repair applied it; every result stays in the candidate's .lastmile workspace):",
-    ...attempts.map(a => `${a.action}${a.engines?.length ? ` (${a.engines.join(", ")})` : ""}: ${[
-      a.message ?? "",
-      a.open_before !== undefined && a.open_after !== undefined ? `open ${a.open_before} → ${a.open_after}` : "",
-      a.applied === undefined ? "" : a.applied ? "applied" : "not applied",
-    ].filter(Boolean).join("; ") || "no message"}`),
-  ] : [];
+  const attemptLines = () => attempts.length ? ["Router results (full output in files.result):", ...repairReply(r.repair?.attempts ?? [])] : [];
   // Lead with this call's measurement changes; the unedited-board item list has a stated cap and full evidence handle.
   const factLines = () => !proof ? [] : [
     ...(comparisons?.deltaLines ?? []),
     ...(evidence ? kicad : ["KiCad DRC of the candidate did not run."]),
     ...(r.diff ? edit.changeFacts(r.diff).filter(l=>!l.startsWith("Pair ")) : []),
-    ...(r.diff?.pair_lengths ?? []).map(p=>{
-      const prev=options.previousMeasurement?.diff?.pair_lengths?.find(x=>x.pair.join()===p.pair.join());
-      const f=(v:unknown)=>v===null||v===undefined ? "unavailable" : String(v);
-      const path=p.pad_to_pad?.after;
-      const pathNote=path && [path.p_mm,path.n_mm,path.difference_mm].every(n=>n===null || n===undefined) ? `; pad-to-pad: ${path.reason ?? "unavailable"}` : path ? `; pad-to-pad length difference ${f(p.pad_to_pad?.before?.difference_mm)} → ${f(prev?.pad_to_pad?.after?.difference_mm)} → ${f(path.difference_mm)} mm (P ${f(path.p_mm)}, N ${f(path.n_mm)})${path.reason ? `; ${path.reason}` : ""}` : "";
-      return `Pair ${p.pair.join(" / ")} before edit → previous → now: length difference ${f(p.difference[0])} → ${f(prev?.difference[1])} → ${f(p.difference[1])} mm (${p.pair.map((n,i)=>`${n} ${f(p.before[i])} → ${f(prev?.after[i])} → ${f(p.after[i])}`).join(", ")}); KiCad total track length${pathNote}.`;
-    }),
+    ...lastmile.pairLengthLines(r.diff?.pair_lengths ?? [], false, options.previousMeasurement?.diff?.pair_lengths ?? []),
     ...(r.proof?.contract.pair_width_facts ?? []),
     ...((r.proof?.contract.advice ?? []).some(v => v.kind === "width") ? [
       "Track widths narrowed: " + (r.proof?.contract.advice ?? []).filter(v => v.kind === "width").slice(0,3).map(v => `${v.subject} ${v.summary ?? v.detail}`).join("; ") + "; full measurements in files.result.",
@@ -214,8 +203,7 @@ export function editPresentation(
   ];
   const autoKrt = attempts.filter(a=>a.engines?.includes("krt") || /^KRT:/.test(a.message ?? ""));
   const repairRetry = autoKrt.length && r.opens?.length && !options.connectRuns?.length ? [
-    `Router: ${JSON.stringify(autoKrt.at(-1)?.message ?? r.repair?.note)}`,
-    `Retry board_edit: ${JSON.stringify(krtRetry({net:r.opens[0]!.net},autoKrt.at(-1)?.message ?? "",options.adopted ? undefined : dir,r.planId+(options.adopted ? "-continue" : "")))}`,
+    `Retry board_edit: ${JSON.stringify(krtRetry({net:r.opens[0]!.net,...(options.pairNets?.includes(r.opens[0]!.net) || r.diff?.pair_lengths?.some(p=>p.pair.includes(r.opens![0]!.net)) ? {paired:true} : {})},autoKrt.at(-1)?.message ?? "",options.adopted ? undefined : dir,r.planId+(options.adopted ? "-continue" : "")))}`,
   ] : [];
   const proofText = (display: string) => (proof ? [
     ...factLines(),

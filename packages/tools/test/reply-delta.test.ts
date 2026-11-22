@@ -51,7 +51,7 @@ test("unchanged second proof uses one delta line and does not repeat full list",
   } as any);
   expect(p.proofText).toContain("Candidate's KiCad measurement is unchanged since the last call.");
   expect(p.proofText).not.toContain("Track [N0]");
-  expect(p.proofText).toContain("15 unchanged KiCad errors");
+  expect(p.proofText).toContain("errors: 15 (clearance 15)");
   expect((p.json as any).since_previous.unchanged).toBe(true);
   expect((p.json as any).since_unedited.counts.after.errors).toBe(15);
 });
@@ -185,7 +185,7 @@ test("apply baseline is not a previous edited-candidate measurement", async () =
   expect(await previousEditMeasurement(project, r)).toBeUndefined();
 });
 
-test("first measurement lists all 22 opens and errors, with the first eight warnings", () => {
+test("first measurement caps opens, errors and warnings at eight", () => {
   const r = result({
     ...report(22),
     violations: [
@@ -195,11 +195,11 @@ test("first measurement lists all 22 opens and errors, with the first eight warn
   });
   const p = editPresentation(r, "/p", "reply");
   expect(p.proofText.split("\n").filter((l) => l.startsWith("unconnected_items:"))).toHaveLength(
-    22,
+    8,
   );
-  expect(p.proofText.split("\n").filter((l) => l.startsWith("clearance:"))).toHaveLength(22);
+  expect(p.proofText.split("\n").filter((l) => l.startsWith("clearance:"))).toHaveLength(8);
   expect(p.proofText.split("\n").filter((l) => l.startsWith("track_dangling:"))).toHaveLength(8);
-  expect(p.proofText).toContain("4 more warnings");
+  expect(p.proofText).toContain("4 more (cap 8)");
 });
 test("22 unchanged opens become a count and handle; closing one shows only that gone item", () => {
   for (const opens of [22, 21]) {
@@ -209,7 +209,7 @@ test("22 unchanged opens become a count and handle; closing one shows only that 
     expect(p.proofText.split("\n").filter((l) => l.startsWith("unconnected_items:"))).toHaveLength(
       0,
     );
-    expect(p.proofText).toContain(`${opens} unchanged open connections`);
+    expect(p.proofText).toContain(`unconnected: ${opens} (unconnected_items ${opens})`);
     expect(p.proofText).toContain("full-reply.json");
     if (opens === 22) {
       expect(p.proofText).toContain(

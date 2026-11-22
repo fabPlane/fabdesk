@@ -35,7 +35,7 @@ async function before(candidateDir: string): Promise<{ a8: number; open: number 
 export interface RepairStep {
   try: string[];
   /** One per router result: what it said, the open connections before and after, and whether the repair applied it. */
-  attempts?: Array<{action:string;engines?:string[];reasons:string[];message?:string;from?:number;open?:number;applied?:boolean}>;
+  attempts?: Array<{action:string;engines?:string[];reasons:string[];message?:string;wall_s?:number;from?:number;open?:number;applied?:boolean}>;
   accepted: string | null;
   open: number;
   /** First rejection reason when nothing was kept. */
@@ -68,7 +68,7 @@ export async function repairCandidate(
     const why = r.accepted ? undefined : r.candidates.flatMap((c) => c.rejected)[0];
     steps.push({ try: actions, attempts:r.candidates.map(c=>({action:c.name,engines:[...new Set(c.steps.flatMap(s=>typeof s.engine === "string" ? [s.engine] : []))],reasons:c.rejected,
       ...(said(c) ? {message:said(c)!.trim()} : {}),
-      from, ...(c.figures ? {open:c.figures.open} : {}), applied:r.accepted === c.name})), accepted: r.accepted, open: bench.figures.open, ...(why ? { why: why.slice(0, 120) } : {}), wall_s: secs(t), out: r.lines.slice(-1) });
+      wall_s:secs(t), from, ...(c.figures ? {open:c.figures.open} : {}), applied:r.accepted === c.name})), accepted: r.accepted, open: bench.figures.open, ...(why ? { why: why.slice(0, 120) } : {}), wall_s: secs(t), out: r.lines.slice(-1) });
   };
   const needs = (f: Figures) => f.open > 0 || f.a7 > 0;
   // what the router (or the step that could not run) said, in its own words

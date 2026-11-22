@@ -74,20 +74,15 @@ export function compareMeasurement(before: MeasurementDrc, after: MeasurementDrc
       gone: reverse.added,
     };
   };
+  // Keep current findings visible when the prior check is missing, without claiming a delta.
+  const checked = (b: NativeFinding[] | undefined, a: NativeFinding[] | undefined, parity = false) =>
+    Array.isArray(b) && Array.isArray(a)
+      ? compare(liveFindings(b), liveFindings(a), parity)
+      : {added: [], uncertain: [], present: liveFindings(a), gone: []};
   return {
-    errors: compare(
-      liveFindings(before.violations).filter((x) => x.severity === "error"),
-      liveFindings(after.violations).filter((x) => x.severity === "error"),
-    ),
-    warnings: compare(liveFindings(before.violations).filter(x=>x.severity==="warning"),liveFindings(after.violations).filter(x=>x.severity==="warning")),
-    unconnected: compare(
-      liveFindings(before.unconnected_items),
-      liveFindings(after.unconnected_items),
-    ),
-    parity: compare(
-      liveFindings(before.schematic_parity),
-      liveFindings(after.schematic_parity),
-      true,
-    ),
+    errors: checked(before.violations?.filter(x=>x.severity==="error"), after.violations?.filter(x=>x.severity==="error")),
+    warnings: checked(before.violations?.filter(x=>x.severity==="warning"), after.violations?.filter(x=>x.severity==="warning")),
+    unconnected: checked(before.unconnected_items, after.unconnected_items),
+    parity: checked(before.schematic_parity, after.schematic_parity, true),
   };
 }
