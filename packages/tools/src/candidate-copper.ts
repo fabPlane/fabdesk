@@ -292,6 +292,9 @@ async function connectOne(ctx: ToolContext, dir: string, pcb: string, c: z.infer
 }
 
 export function krtConnectOutcome(net: string, tail: string[], error?: string, stages: Array<Record<string, unknown>> = []): string {
+  const skipped = stages.filter(s=>s["skipped"]).map(s=>`${s["name"]} (${s["tool"]}) skipped: ${s["skipped"]}`);
+  // Keep skips visible even when another stage has a summary or a log.
+  if (skipped.length) return `KRT ${net}: ${skipped.join("; ")}${stages.some(s=>!s["skipped"]) ? "; " + krtConnectOutcome(net,tail,error,stages.filter(s=>!s["skipped"])) : error ? `; ${error}` : ""}.`;
   const pairs = new Map<string,string>();
   const details = new Map<string, {members: string; delta: string}>();
   type PairDetail = {pair: string; p_net?: string; n_net?: string; delta_mm?: number | null; delta_before_mm?: number | null};
@@ -320,6 +323,8 @@ export function krtConnectOutcome(net: string, tail: string[], error?: string, s
   const outcome = tail.map(l=>l.trim()).filter(l=>/^(?:Single-ended:|Differential.*routed|Pairs.*routed)/i.test(l));
   const summary = stages.map(s=>s["JSON_SUMMARY"] as Record<string,unknown> | undefined).filter(s=>s !== undefined).at(-1);
   if (!outcome.length && summary) return `KRT ${net}: router summary: ${summary["successful"] ?? "unrecorded"} successful; ${summary["failed"] ?? "unrecorded"} failed. Full outcome in route-result.json.`;
+  if (!outcome.length && tail.length) return `KRT ${net}: ${tail.map(l=>l.trim()).join(" | ")}`;
+  if (!outcome.length && !stages.length) return `KRT ${net}: no stages recorded${error ? ` (${error})` : ""}.`;
   return outcome.length ? `KRT ${net}: ${outcome.join("; ")}` : `KRT ${net}: routing outcome unavailable${error ? ` (${error})` : ""}.`;
 }
 

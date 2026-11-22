@@ -26,6 +26,7 @@ export interface PadPathFigure {
 }
 export interface PairLengthChange {
   pair: [string, string];
+  task_start?: number | null | "not connected";
   before: [number | null, number | null];
   after: [number | null, number | null];
   difference: [number | null, number | null];
@@ -180,7 +181,8 @@ export function pairLengthLines(changes: readonly PairLengthChange[], basis = tr
           ? `; pad-to-pad not comparable: ${path.reason}`
           : `; pad-to-pad length difference ${paths.map(x=>f(x?.difference_mm ?? null)).join(" → ")} mm (P ${f(path.p_mm)}, N ${f(path.n_mm)})`
         : "";
-      return `Pair ${p.pair.join(" / ")} ${previous ? prev ? "before edit → previous → now: " : "before edit → now: " : ""}length difference ${diff} mm (${p.pair.map((net,i)=>`${net} ${stages.map(v=>v[i]===0 ? "not connected (0 mm copper)" : f(v[i] ?? null)).join(" → ")}`).join(", ")})${extra}`;
+      const taskStart = p.task_start !== undefined ? `; task start length difference ${p.task_start === null ? "unavailable" : p.task_start} mm` : "";
+      return `Pair ${p.pair.join(" / ")} ${previous ? prev ? "before edit → previous → now: " : "before edit → now: " : ""}length difference ${diff} mm (${p.pair.map((net,i)=>`${net} ${stages.map(v=>v[i]===0 ? "not connected (0 mm copper)" : f(v[i] ?? null)).join(" → ")}`).join(", ")})${extra}${taskStart}`;
     }),
   ];
 }

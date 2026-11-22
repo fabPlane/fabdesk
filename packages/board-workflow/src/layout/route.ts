@@ -64,9 +64,23 @@ export async function loadPlan(ref: string): Promise<KrtPlan> {
   return JSON.parse(await readFile(ref, "utf8")) as KrtPlan;
 }
 
+/** Literal names in a caller-authored stage are explicit routing choices; macros keep their scope semantics. */
+function explicitStageNets(args: string[], known: Set<string>): string[] {
+  const nets: string[] = [];
+  for (let i = 0; i < args.length; i++) {
+    const token = args[i]!;
+    if (token.startsWith("--nets=")) nets.push(token.slice(7));
+    else if (token === "--nets")
+      while (i + 1 < args.length && !args[i + 1]!.startsWith("--")) nets.push(args[++i]!);
+  }
+  return nets.filter(n=>known.has(n));
+}
+
 const q = (s: string) => `"${s}"`;
 
 export interface RouteKrtOptions {
+  /** Explicit nets selected by the caller, independent of edit scope. */
+  selectedNets?: string[];
   /** Restrict explicit paired connect to these project pair members. */
   pairedNets?: string[];
   /** Explicit single-net routing; proof still measures the requested width against the edit. */
@@ -106,7 +120,7 @@ export async function routeKrt(host: LayoutHost, o: RouteKrtOptions): Promise<Ro
   const keep = await readRoutingKeep(o.placed, o.pcbName ?? o.stem) ?? (o.connect ? {
     ledger: { scope: { nets: [o.connect.net] }, plan: {} } as EditLedger, rules: {},
   } : null);
-  const adapted = adaptRoutingKeep(keep, "krt", o.req, undefined, o.connect);
+  const adapted = adaptRoutingKeep(keep, "krt", o.req, undefined, o.connect, [...(o.selectedNets ?? []), ...(o.pairedNets ?? [])]);
   const editPairs = adapted.pairs.filter(p => !o.pairedNets || (o.pairedNets.includes(p.p) && o.pairedNets.includes(p.n)));
   const routablePairs = editPairs.filter((p) => p.w > 0 && p.gap >= 0);
   const req = adapted.req;
@@ -267,11 +281,13 @@ export async function routeKrt(host: LayoutHost, o: RouteKrtOptions): Promise<Ro
     if (aliased.padLayerSets) aliased.padLayerSets = Object.fromEntries(Object.entries(aliased.padLayerSets).map(([n,l]) => [named(n),l]));
     aliased.rules = Object.fromEntries(Object.entries(keep.rules).map(([n,w]) => [named(n),w]));
     if (aliased.ledger.plan?.allow_narrower) aliased.ledger.plan.allow_narrower.nets = aliased.ledger.plan.allow_narrower.nets.map(named);
+    const board = parseBoard(text);
+    const known = new Set([...board.pads,...board.segments,...board.vias].map(p=>p.net));
     plan.stages = plan.stages.flatMap(st => {
       const args = expandArgs(st.args ?? [], plan, acc, sel);
       if (args === null) return [{ ...st, args: ["--nets"] }];
       const pairLegs = (st.args ?? []).some(a => /^@(pairs|pairs-todo|cut-pairs)=/.test(a));
-      return adaptRoutingKeep(aliased, "krt", o.req, { ...st, keep_pair_legs: pairLegs, args: [...args, ...(plan.common ?? [])] }, o.connect ? {...o.connect, net: named(o.connect.net), ...(o.connect.movable_nets ? {movable_nets:o.connect.movable_nets.map(named)} : {})} : undefined).stages;
+      return adaptRoutingKeep(aliased, "krt", o.req, { ...st, keep_pair_legs: pairLegs, args: [...args, ...(plan.common ?? [])] }, o.connect ? {...o.connect, net: named(o.connect.net), ...(o.connect.movable_nets ? {movable_nets:o.connect.movable_nets.map(named)} : {})} : undefined, [...(o.selectedNets ?? []), ...(o.pairedNets ?? []), ...explicitStageNets((st.args ?? []).map(named),known)].map(named)).stages;
     });
     plan.common = [];
   }

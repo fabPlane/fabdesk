@@ -69,7 +69,10 @@ export function changeFacts(d: BoardDiff, o: { netLimit?: number } = {}): string
     `Changed from the board before the edit: ${parts.length ? parts.join("; ") : "no parts"}; vias ${d.vias[0]} → ${d.vias[1]}.`,
     ...pairLengthLines(d.pair_lengths ?? []),
     ...(nets.length
-      ? [`Copper changed (track length per net): ${nets.slice(0, limit).map(([n, [x, y]]) => `${n} ${x} → ${y} mm`).join(", ")}${nets.length > limit ? `, +${nets.length - limit} more nets in diff.json` : ""}.`]
+      ? [`Copper changed (track length per net): ${nets.slice(0, limit).map(([n, [x, y]]) => `${n} ${x} → ${y} mm${d.task_start_copper_mm?.[n] !== undefined && d.task_start_copper_mm[n] !== x ? ` (task start ${d.task_start_copper_mm[n]} mm)` : ""}`).join(", ")}${nets.length > limit ? `, +${nets.length - limit} more nets in diff.json` : ""}.`]
       : ["Copper changed: none."]),
+    ...(d.task_start_at && ((d.pair_lengths ?? []).some((p) => p.task_start !== undefined) || nets.some(([n, [x]]) => d.task_start_copper_mm?.[n] !== undefined && d.task_start_copper_mm[n] !== x))
+      ? [`Task start: the project's baseline board, retained ${d.task_start_at}.`]
+      : []),
   ];
 }

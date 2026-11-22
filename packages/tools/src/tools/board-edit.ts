@@ -1,3 +1,5 @@
+import { ensureEditTaskStart } from "../task-checkpoints";
+import { addTaskStartFacts } from "../task-start-facts";
 import { repairReply } from "../repair-reply";
 /**
  * board_edit: an engineering change on a routed board, as data, with impact first and proof after.
@@ -427,6 +429,7 @@ export const board_edit = defineTool({
       checkPlan(plan);
       const needsSetup = await editSetupNeeded(project.dir, mode, input.pcb, input.adopt);
       const cli = mode === "impact" && !needsSetup ? null : await requireKicad(c);
+      if (mode === "full" || mode === "apply") await ensureEditTaskStart(project,c.services.runtimeId);
       const setup = needsSetup ? await prepareBoardForEdit(c, cli!, project.dir, input.pcb) : null;
       const projectFacts = await edit.readEditProjectFacts(project.dir, input.pcb);
       const factsLines = [...edit.projectFactsLines(projectFacts), await routerReadinessLine(c)].filter(Boolean);
@@ -490,6 +493,8 @@ export const board_edit = defineTool({
           copperNote = input.connect.variants ? copperNote : copperNote.replace(/^Native KiCad endpoints:.*$/m,nativeConnectEndpoints(input.connect,result.opens));
         }
         if (copperNote) setupLines.unshift(...new Set(copperNote.split("\n").filter(Boolean)));
+        try { await addTaskStartFacts(project,result); }
+        catch (e) { setupLines.push(`Task start measurement unavailable: ${e instanceof Error ? e.message : String(e)}`); }
         if (input.adopt) {
           if (!result.candidate || result.stage !== "proof") adopted = "adopt: nothing to adopt (no candidate was proven).";
           else {

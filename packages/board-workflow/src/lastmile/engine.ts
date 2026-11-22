@@ -117,7 +117,7 @@ async function krtRoute(h: StepEngineHost, src: string, out: string, pcb: string
   const admission = host.admit ? await host.admit("router", "lastmile krt", [src], { engine: "krt" }) : { release() {} };
   let record;
   try {
-    record = await routeKrt(host, { placed: src, out: work, plan, pcbName: pcb, stem: stemOf(pcb), req: h.req, score: false, ...opts });
+    record = await routeKrt(host, { placed: src, out: work, plan, pcbName: pcb, stem: stemOf(pcb), req: h.req, score: false, ...(onlyNets ? {selectedNets:[...onlyNets]} : {}), ...opts });
   } finally {
     admission.release();
   }
@@ -144,6 +144,7 @@ async function krtRoute(h: StepEngineHost, src: string, out: string, pcb: string
     const text = await readFile(join(work, `s${i + 1}-${String(st["name"])}.log`), "utf8").catch(() => "");
     const lines = text.split("\n").map((l) => l.trim()).filter(l=>!!l && !/^(?:JSON_|VIA_IN_PAD_JSON|FAB NOTE)/.test(l));
     const tail = [...new Set([...lines.filter(l=>!/^(?:JSON_|VIA_IN_PAD_JSON)/.test(l) && /try a finer grid|increase.*iteration|ROUTE FAILED|Blocking obstacles:/i.test(l)),...lines.slice(-6)])];
+    if (st["skipped"]) said.push(`${String(st["name"])} (${String(st["tool"])}): skipped: ${String(st["skipped"])}`);
     if (tail.length) said.push(`${String(st["name"])}: ${tail.join(" | ")}`);
   }
   return { engine: "krt", ...(said.length ? { message: said.join(" || ") } : {}), ...(record.keep_notices ? { keep_notices: record.keep_notices } : {}), wall_s: record.wall_s, stages, merge: merged.stats, ...(restricted ? { restricted } : {}), ...(record.avoided ? { avoided: record.avoided } : {}), ...(record.pair_options ? { pair_options: record.pair_options } : {}) };

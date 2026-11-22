@@ -17,6 +17,9 @@ export interface BoardDiff {
   added: string[];
   moved: string[];
   pin_net_changed: Array<Record<string, Record<string, [string, string | null]>>>;
+  task_start_copper_mm?: Record<string, number>;
+  task_start_checkpoint?: string;
+  task_start_at?: string;
   copper_changed_nets: Record<string, [number, number]>;
   vias: [number, number];
   locked_copper_changes?: LockedCopperChange[];
