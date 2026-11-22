@@ -2,7 +2,7 @@
 import { copyFile, mkdir, readFile, readdir, writeFile } from "node:fs/promises";
 import { basename, dirname, join, relative, resolve, sep } from "node:path";
 import { randomUUID } from "node:crypto";
-import { edit, layout, lastmile, readOperationInputs } from "@fabdesk/board-workflow";
+import { edit, layout, lastmile, parseBoard, readOperationInputs } from "@fabdesk/board-workflow";
 import type { ToolContext } from "./registry";
 import type { z } from "zod/v4";
 import type { Connect } from "./candidate-copper";
@@ -24,7 +24,7 @@ export async function runConnectExperiments(ctx:ToolContext,dir:string,pcb:strin
  if(c.keep !== undefined && !c.variants) {
   const manifest=JSON.parse(await readFile(join(dir,"connect-variants.json"),"utf8"));
   const selected=manifest.variants[c.keep];
-  if(manifest.net!==c.net || !selected || selected.error) throw new Error("keep requires a completed variant for this net");
+  if(manifest.net!==c.net || !selected || selected.error) throw new Error(`keep requires a completed variant for this net${selected?.reason ? `: ${selected.reason}` : ""}`);
   const folder=resolve(dir,selected.folder);
   if(!folder.startsWith(resolve(dirname(dir))+sep)) throw new Error("Invalid variant folder");
   await copyFile(join(folder,relative(dir,pcb)),pcb);
@@ -35,9 +35,9 @@ export async function runConnectExperiments(ctx:ToolContext,dir:string,pcb:strin
  const before=await readFile(pcb,"utf8");
  const attempt=async(folder:string,target:string,input:C) => {
   const prior=new Set(await readdir(join(folder,".lastmile")).catch(()=>[]));
-  const started=Date.now(); let reply:string;
+  const started=Date.now(); let reply:string; let failed=false;
   try { reply=await run(ctx,folder,target,input,opened); }
-  catch(e) { reply=`${input.router ?? "KRT"} connect failed: ${e instanceof Error ? e.message : String(e)}`; }
+  catch(e) { failed=true; reply=`${input.router ?? "KRT"} connect failed: ${e instanceof Error ? e.message : String(e)}`; }
   const router=input.router ?? "krt";
   const effective:Record<string,unknown>={};
   let reason=reply;
@@ -54,6 +54,8 @@ export async function runConnectExperiments(ctx:ToolContext,dir:string,pcb:strin
    if(r) {
     reason=r;
     const parsed=JSON.parse(r);
+    // Errors mean no attempt was made; a router summary with failed nets still leaves copper the agent may keep.
+    failed ||= !!parsed.error || (parsed.stages ?? []).some((s:any)=>!!s.error);
     blockers=krtBlockers(parsed.stages ?? []);
     const summary=parsed.stages?.at(-1)?.JSON_SUMMARY;
     if(summary) {
@@ -102,7 +104,7 @@ export async function runConnectExperiments(ctx:ToolContext,dir:string,pcb:strin
    const call=krtRetry(input,quote ?? reply,local(folder),(await edit.readEditLedger(folder))?.plan.id ?? "original-plan-id",effective,blockers);
    reply+=`\nRouter: ${JSON.stringify(quote)}\nRetry board_edit: ${JSON.stringify(call)}`;
   }
-  return {reply,record,header,shortReason:routerWords.filter(l=>/Single-ended:|FAILED|already.connected/i.test(l)).at(-1) ?? quote ?? reply.split("\n")[0] ?? "not recorded"};
+  return {reply,record,header,failed,shortReason:routerWords.filter(l=>/Single-ended:|FAILED|already.connected/i.test(l)).at(-1) ?? quote ?? reply.split("\n")[0] ?? "not recorded"};
  };
  if(!c.variants) {
   const r=await attempt(dir,pcb,c);
@@ -139,7 +141,9 @@ export async function runConnectExperiments(ctx:ToolContext,dir:string,pcb:strin
    const opens=edit.openConnections(await readFile(target,"utf8"),native);
    const errors=live(native.violations).filter(x=>x.severity==="error");
    const kinds=Object.entries(errors.reduce((n:Record<string,number>,x:any)=>{n[x.type ?? "finding"]=(n[x.type ?? "finding"] ?? 0)+1;return n;},{})).map(([k,n])=>`${k} ${n}`).join(", ");
-   measured=`${opens.some(o=>o.net===input.net) ? "not connected" : "connected"}; opens ${live(native.unconnected_items).length}; KiCad errors ${errors.length}${kinds ? ` (${kinds})` : ""}`;
+   const board=parseBoard(await readFile(target,"utf8"));
+   const known=[...board.pads,...board.segments,...board.vias,...board.zones].some(p=>p.net===input.net);
+   measured=`${!known ? `unknown net ${input.net}; connectivity unknown` : opens.some(o=>o.net===input.net) ? "not connected" : "connected"}; opens ${live(native.unconnected_items).length}; KiCad errors ${errors.length}${kinds ? ` (${kinds})` : ""}`;
   } catch(e) { measured+=` (${String(e)})`; }
   const after=await readFile(target,"utf8");
   const diff=edit.diffBoards(before,after);
@@ -154,15 +158,15 @@ export async function runConnectExperiments(ctx:ToolContext,dir:string,pcb:strin
   const other=Object.entries(diff.copper_changed_nets).filter(([net])=>net!==input.net).map(([net,[a,b]])=>`${net} ${(b-a).toFixed(2)} mm`).join(", ") || "0 mm";
   const widths=[...new Set((await import("@fabdesk/board-workflow")).parseBoard(after).segments.filter(s=>s.net===input.net).map(s=>s.w))];
   const changes=`other nets changed ${other}; ${pairLines.join("; ")}; resulting track widths ${widths.join(", ") || "no copper"} mm${r.record.effective_settings["router_clearance_used"] !== undefined ? `; clearance ${r.record.effective_settings["router_clearance_used"]} mm` : ""}`;
-  return {...r,line:`[${i}] ${input.router ?? "krt"} ${JSON.stringify(variants![i]!.router_options)}: ${measured}; ${changes || "other nets changed 0 mm"}; ${r.record.time_ms} ms; candidate: ${local(folder)}; router: ${r.shortReason.slice(0,220)}`};
+  return {...r,line:`[${i}] ${input.router ?? "krt"} ${JSON.stringify(variants![i]!.router_options)}: ${r.failed ? "failed; " : ""}${measured}; ${changes || "other nets changed 0 mm"}; ${r.record.time_ms} ms; candidate: ${local(folder)}; router: ${r.shortReason.slice(0,220)}`};
  };
  const results=[];
  if(sequential) for(let i=0;i<copies.length;i++) results.push(await trial(i));
  else results.push(...await Promise.all(copies.map((_,i)=>trial(i))));
  await append(dir,results.map(r=>r.record));
- await writeFile(join(dir,"connect-variants.json"),JSON.stringify({net:c.net,variants:results.map((r,i)=>({folder:relative(dir,copies[i]!),error:r.reply.startsWith("connect error:")}))},null,2));
+ await writeFile(join(dir,"connect-variants.json"),JSON.stringify({net:c.net,variants:results.map((r,i)=>({folder:relative(dir,copies[i]!),error:r.failed,...(r.failed ? {reason:r.reply} : {})}))},null,2));
  if(c.keep!==undefined) {
-  if(results[c.keep]!.reply.startsWith("connect error:")) throw new Error(`Cannot keep failed variant ${c.keep}; candidates remain in ${root}`);
+  if(results[c.keep]!.failed) throw new Error(`Cannot keep failed variant ${c.keep}: ${results[c.keep]!.reply}\nCandidates remain in ${root}`);
   await copyFile(join(copies[c.keep]!,relative(dir,pcb)),pcb);
  }
  return [(results.find(r=>r.header)?.header ?? "Router: no options (bridge API)")+(c.router_options ? ` Shared agent settings: ${JSON.stringify(c.router_options)}.` : ""),`Variants ran ${sequential ? "sequentially (TraceMaker exclusivity or available memory)" : "in parallel (subject to resource admission)"}; ${c.keep===undefined ? "candidate copper unchanged" : `kept ${c.keep}`}.`,...results.map(r=>r.line),...results.filter(r=>r.reply.includes("\nRetry board_edit:")).slice(0,1).map(r=>r.reply.slice(r.reply.indexOf("\nRouter:")))].join("\n");

@@ -167,7 +167,7 @@ export type CanonicalAdoptionDrc = {
   pass: boolean;
   counts?: DrcReport["counts"];
   /** KiCad's findings on the saved board (project severities, excluded items dropped), when measured. */
-  report?: Pick<DrcReport, "violations" | "unconnected" | "counts">;
+  report?: Pick<DrcReport, "violations" | "unconnected" | "schematicParity" | "counts">;
   /** Project-relative path of the full report written for the saved board. */
   file?: string;
   reason?: string;
@@ -185,7 +185,7 @@ export async function checkCanonicalAdoption(ctx: ToolContext, target: string, c
     const path = basename(target) === "board.kicad_pcb" ? "reports/drc.json" : `reports/${basename(target, ".kicad_pcb")}-drc.json`;
     await writeJson(await jailPath(ctx.requireProject().dir, path), { ...report, schematicParityChecked: true, pcbRevision: { sha256: before }, checkBasis: "saved board after save; no refill" });
     return { status: "measured", pcbSha256: before, pass: report.counts.errors === 0 && report.counts.unconnected === 0, counts: report.counts,
-      report: { violations: report.violations, unconnected: report.unconnected, counts: report.counts }, file: path };
+      report: { violations: report.violations, unconnected: report.unconnected, schematicParity: report.schematicParity, counts: report.counts }, file: path };
   } catch (error) {
     return { status: "unavailable", pcbSha256: before, pass: false, reason: ctx.signal?.aborted ? "stopped by the user after the board was saved" : error instanceof Error ? error.message : String(error) };
   } finally { await rm(scratch, { recursive: true, force: true }); }

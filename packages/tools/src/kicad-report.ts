@@ -27,9 +27,10 @@ export function countByRule(vs: Array<Pick<DrcViolation, "rule">>): string {
  * The report's headline and every error and unconnected item (all of them unless a `limit` is given; the rest are then
  * counted and left in `file`). Warnings are counted by rule.
  */
-export function kicadReportLines(title: string, r: Pick<DrcReport, "violations" | "unconnected" | "counts">, o: { limit?: number; file?: string } = {}): string[] {
-  const errors = r.violations.filter((v) => v.severity === "error");
-  const warnings = r.violations.filter((v) => v.severity === "warning");
+export function kicadReportLines(title: string, r: Pick<DrcReport, "violations" | "unconnected" | "counts"> & Partial<Pick<DrcReport, "schematicParity">>, o: { limit?: number; file?: string } = {}): string[] {
+  const findings = [...r.violations, ...(r.schematicParity ?? [])];
+  const errors = findings.filter((v) => v.severity === "error");
+  const warnings = findings.filter((v) => v.severity === "warning");
   const head = `${title}: ${r.counts.errors} errors, ${r.counts.unconnected} unconnected, ${r.counts.warnings} warnings${warnings.length ? ` (${countByRule(warnings)})` : ""}`;
   const listed = [...errors, ...r.unconnected];
   const limit = o.limit ?? Infinity;

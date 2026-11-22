@@ -245,18 +245,12 @@ async function connectOne(ctx: ToolContext, dir: string, pcb: string, c: z.infer
       await copyFile(pcb.replace(/\.kicad_pcb$/,"."+ext),trial.replace(/\.kicad_pcb$/,"."+ext)).catch((e: NodeJS.ErrnoException)=>{if(e.code !== "ENOENT") throw e;});
     }
     const after = await measure(trial,"connect-native-drc");
-    const requested = new Set(pairedConnectNets(c,req));
-    const count = (opens: ReturnType<typeof edit.openConnections>) => opens.filter(o=>requested.has(o.net)).length;
-    const gained = before?.opens && after.opens && count(after.opens) < count(before.opens);
+    // This is an editable candidate: retain the route and let the agent judge the measured changes.
+    await writeFile(pcb,proposed);
     const measurementError = before?.error ?? after.error;
-    const rejected = !!c.movable_nets?.length && !gained;
-    if (!rejected) await writeFile(pcb,proposed);
-    return {opens:rejected ? before?.opens : after.opens,rejected,
-      line:rejected
-        ? measurementError
-          ? `not applied: KiCad connectivity could not be measured (${measurementError}); router result in ${relative(dir,out)}`
-          : `${c.router ?? "KRT"} ${c.net}: connect failed; nothing else changed (no native connection gained).`
-        : movedCopperLine(text,proposed,c.movable_nets ?? [],before?.opens,after.opens)};
+    return {opens:after.opens,rejected:false,
+      line:[movedCopperLine(text,proposed,c.movable_nets ?? [],before?.opens,after.opens),
+        ...(measurementError ? [`KiCad connectivity could not be measured (${measurementError}); router result in ${relative(dir,out)}`] : [])].filter(Boolean).join("\n")};
   };
   if (c.router && c.router !== "krt") {
     if (Object.keys(c.router_options ?? {}).length) throw new Error(`${c.router}: no options (bridge API does not expose CLI options)`);

@@ -531,3 +531,16 @@ test('a saved board still gets a save reply when detailed readback cannot be par
  expect(r.text.split('\n').filter(l=>l.includes('Saved-board part details unavailable'))).toHaveLength(1);
  expect(r.text).toContain('changed footprint 1');
 });
+
+
+test("saved board reports the finding behind a parity-only error count",async()=>{
+ const {project,ctx,services}=await setup();
+ await writeFile(join(project.dir,"board.kicad_pcb"),"(kicad_pcb)");
+ const candidate=join(await mkdtemp(join(tmpdir(),"parity-save-")),"c.kicad_pcb");
+ await writeFile(candidate,"(kicad_pcb)");
+ services.kicad.runDrc=async()=>({violations:[],unconnected:[],schematicParity:[{rule:"missing_footprint",description:"Footprint R1 missing",severity:"error",items:[],coordinates:[],layers:[],nets:[],objectIds:[],affectedGeometry:[],signature:"missing_footprint"}],counts:{errors:1,warnings:0,unconnected:0},raw:{}});
+ const r=await adoptCandidate(await ctx(),{candidate,board:"board.kicad_pcb",reason:"test parity"});
+ expect(r.text).toContain("1 errors");
+ expect(r.text).toContain("missing_footprint: Footprint R1 missing");
+ expect(r.data.canonicalDrc.report).toHaveProperty("schematicParity");
+});

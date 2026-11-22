@@ -23,17 +23,15 @@ for(const router of ['krt','fab_router'] as const) for(const measurement of ['fa
  const ctx={requireProject:()=>({dir}),signal:new AbortController().signal} as any;
  const bench={ws:join(dir,'.lastmile'),host,deps:()=>({engine:{run:async({},{out}:any)=>{await mkdir(out,{recursive:true});await writeFile(join(out,'board.kicad_pcb'),routed);return {dir:out,info:{}};}}})} as any;
  const reply=await connectCandidate(ctx,dir,pcb,Connect.parse({net:'TARGET',router,movable_nets:['OTHER'],...(router==='krt' && measurement==='regression'?{router_options:{'grid-step':.025,'max-ripup':2,KICAD_RECONCILE_RIP_ESCALATION:1}}:{})}),bench);
- if(success){expect(await readFile(pcb,'utf8')).toContain(copper('OTHER',2));expect(reply.split('\n')[0]).toContain(`moved: OTHER +1.00 mm (open 0 → ${measurement==='regression'?1:0})`);}
- else {
-  expect(await readFile(pcb,'utf8')).toBe(original);
-  if(measurement.startsWith('unavailable')){
-   expect(reply.split('\n')[0]).toContain('not applied: KiCad connectivity could not be measured (KiCad timed out on candidate); router result in .lastmile/connect-');
-   expect(reply.split('\n')[0]).not.toContain('connect failed');
-  } else {
-   expect(reply.split('\n')[0]).toContain('connect failed; nothing else changed');
-   expect(reply).toContain('1, 2 on F.Cu');
-  }
+ // A disposable candidate retains useful intermediate geometry even when opens do not improve.
+ expect(await readFile(pcb,'utf8')).toContain(copper('OTHER',2));
+ expect(reply).toContain('moved: OTHER +1.00 mm');
+ if(success) expect(reply).toContain(`moved: OTHER +1.00 mm (open 0 → ${measurement==='regression'?1:0})`);
+ if(measurement==='failed') {
+  expect(reply).toContain('1, 2 on F.Cu');
+  expect(reply).not.toContain('nothing else changed');
  }
+ if(measurement.startsWith('unavailable')) expect(reply).toContain('KiCad timed out on candidate');
  const runs=await readdir(join(dir,'.lastmile'));
  expect(runs.filter(n=>n.endsWith('-before-drc.json'))).toEqual([]);
  const run=runs.find(n=>n.startsWith('connect-') && !n.endsWith('-options'))!;

@@ -58,3 +58,23 @@ test('whole suggestion, default header once, and exact tried combination',async(
  await runConnectExperiments(ctx,dir,pcb,Connect.parse({net:'A',router_options:{'grid-step':.05,clearance:.15,'track-width':.15}}),{host} as any,run);
  expect((await readConnectRuns(dir))[0]?.suggestion_tried).toBe(true);
 });
+
+
+for(const keep of [undefined,0]) test(`throwing unknown-net variant cannot be kept: ${keep}`,async()=>{
+ const dir=await mkdtemp(join(tmpdir(),"variant-error-")),pcb=join(dir,"board.kicad_pcb");
+ const text='(kicad_pcb (layers (0 "F.Cu" signal) (31 "B.Cu" signal)))';
+ await writeFile(pcb,text);
+ const host={diskFreeGiB:async()=>30,memAvailableGiB:async()=>30,scoreDrc:async(_:string,out:string)=>writeFile(out,JSON.stringify({violations:[],unconnected_items:[]}))};
+ const ctx={requireProject:()=>({dir})} as any;
+ const run=async()=>{throw Error("Unknown connect net MISSING");};
+ const trial=runConnectExperiments(ctx,dir,pcb,Connect.parse({net:"MISSING",variants:[{router_options:{}}],...(keep===undefined?{}:{keep})}),{host} as any,run);
+ if(keep===undefined) {
+  const reply=await trial;
+  expect(reply).toContain("Unknown connect net MISSING");
+  expect(reply).not.toContain(": connected;");
+ } else await expect(trial).rejects.toThrow("Cannot keep failed variant 0");
+ const manifest=JSON.parse(await readFile(join(dir,"connect-variants.json"),"utf8"));
+ expect(manifest.variants[0].error).toBe(true);
+ await expect(runConnectExperiments(ctx,dir,pcb,Connect.parse({net:"MISSING",keep:0}),undefined,run)).rejects.toThrow("keep requires a completed variant");
+ expect(await readFile(pcb,"utf8")).toBe(text);
+});

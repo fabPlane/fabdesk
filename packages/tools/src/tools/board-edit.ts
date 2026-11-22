@@ -444,10 +444,10 @@ export const board_edit = defineTool({
       try {
         const applyCopper = async (candidate: string, target: string) => {
           try {
-            const ledger = await edit.updateCandidateAllowances(candidate,plan);
+            const ledger = await edit.updateCandidateAllowances(candidate,plan,relative(candidate,target));
             if (ledger.plan.id !== edit.parsePlan(plan).id) throw new ToolError("Candidate belongs to plan " + ledger.plan.id + "; use that original plan", "invalid_args");
             if (input.draw) {
-              const measure = cli ? async (text: string) => { await writeFile(target, text); return editRunners(c, cli).drc!(candidate, basename(target)); } : undefined;
+              const measure = cli ? async (text: string) => { await writeFile(target, text); return editRunners(c, cli).drc!(candidate, relative(candidate, target)); } : undefined;
               const drawing = await drawCandidate(candidate,target,input.draw,measure ? {drc:measure} : {});
               drawn = drawing.added;
               drawNotFound = drawing.notFound;
@@ -475,8 +475,8 @@ export const board_edit = defineTool({
           }
         };
         if (mode === "proof" && candidate && (input.draw || input.connect)) {
-          const files = await import("@fabdesk/board-workflow").then(m => m.locateProject(project.dir, input.pcb));
-          await applyCopper(candidate, join(candidate, basename(files.pcb)));
+          const env = await edit.loadEditEnv(project.dir, input.pcb);
+          await applyCopper(candidate, join(candidate, env.pcbName));
         }
         result = await runEditOutOfCore(c, { projectDir: project.dir, plan, mode, ...(input.pcb ? { pcb: input.pcb } : {}), ...(candidate ? { candidate } : {}) }, cli,
           input.draw || input.connect ? (created) => applyCopper(created.dir, created.pcb) : undefined);

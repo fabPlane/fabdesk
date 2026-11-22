@@ -19,11 +19,13 @@ const ROUTED_MARKER = '(segment (start 49.5 30) (end 53 30) (width .25) (layer "
 const empty = { removed: {}, added: {}, changed: {} };
 const adoptResult = (): BoardAdoptResult => ({ delta: { removed: { KOT_PCB_FOOTPRINT: 1 }, added: {}, changed: {} }, residual: empty, targetSha256Before: "a".repeat(64), targetSha256After: "b".repeat(64), timingsMs: { commit: 5 }, kicadCli: "kicad-cli" });
 
-async function setup(route?: (dir: string) => Promise<void>) {
+async function setup(route?: (dir: string) => Promise<void>, pcb = "board.kicad_pcb") {
   const project = await tempProject("edit");
-  await writeFile(join(project.dir, "board.kicad_pcb"), BOARD);
-  await writeFile(join(project.dir, "board.kicad_pro"), PRO);
-  await writeFile(join(project.dir, "board.kicad_sch"), SHEET);
+  await mkdir(join(project.dir, pcb, ".."), { recursive: true });
+  await writeFile(join(project.dir, pcb), BOARD);
+  await writeFile(join(project.dir, pcb.replace(".kicad_pcb", ".kicad_pro")), PRO);
+  await writeFile(join(project.dir, pcb.replace(".kicad_pcb", ".kicad_sch")), SHEET);
+  if (pcb !== "board.kicad_pcb") await writeFile(join(project.dir, "board.kicad_pcb"), BOARD);
   await onboard(project.dir, { name: "t" });
   const adopted: Array<{ target: string; candidate: string }> = [];
   const base = mockServices([project]);
@@ -649,4 +651,20 @@ test("save after parity proof reruns parity without false gone items", async()=>
  expect(result.text).not.toContain("Schematic parity not rerun after saving");
  expect(result.text).toContain('footprint_symbol_mismatch');
  expect(result.text).not.toContain('Saved board KiCad counts');
+});
+
+
+test("proof draws and cleans the selected subdirectory board, leaving a root decoy alone", async () => {
+ const pcb="boards/board.kicad_pcb";
+ const {project,run,drcRuns}=await setup(undefined,pcb);
+ const plan={id:"nested-draw"};
+ const applied=await run({plan,mode:"apply",pcb});
+ const candidate=join(project.dir,(applied.json.candidate as any).dir);
+ await writeFile(join(candidate,"board.kicad_pcb"),BOARD);
+ const r=await run({plan:{...plan,also_change:{nets:["SIG2"],reason:"new escape routing"}},mode:"proof",candidate,pcb,draw:{tracks:[{net:"SIG",layer:"F.Cu",points:[[19.5,10],[10,10]],width:0.25}],clean_dangling:["SIG"]}});
+ const drawn=(await fullResult(r,project)).drawn as any[];
+ expect(drawn).toHaveLength(1);
+ expect(await readFile(join(candidate,pcb),"utf8")).toContain(drawn[0].uuid);
+ expect(await readFile(join(candidate,"board.kicad_pcb"),"utf8")).toBe(BOARD);
+ expect(drcRuns.filter(p=>p.startsWith(candidate)).every(p=>p.endsWith(pcb))).toBe(true);
 });

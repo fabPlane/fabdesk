@@ -22,7 +22,7 @@ export async function cachedScore(
       const files = [
         pcb,
         "before-native-drc.json",
-        ...(await readdir(dir)).filter((n) => /\.kicad_(pro|dru)$/.test(n)),
+        ...["kicad_pro", "kicad_dru"].map((ext) => pcb.replace(/\.kicad_pcb$/, `.${ext}`)),
         ...(await readdir(join(dir, "before"), { recursive: true }).catch(() => []))
           .filter((n) => n.endsWith(".kicad_pcb"))
           .map((n) => `before/${n}`),
@@ -44,7 +44,8 @@ export async function cachedScore(
       if (cached?.key === before) return cached.score;
     }
     const result = await score();
-    if (!parity) await writeJsonFile(file, { key: await fingerprint(), score: result });
+    // Never associate evidence measured before an input change with the new inputs.
+    if (!parity && await fingerprint() === before) await writeJsonFile(file, { key: before, score: result });
     return result;
   })();
   pending.set(key, task);
