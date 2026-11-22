@@ -1,3 +1,4 @@
+import {projectPairFigures, pairLengthChanges, pairLengthLines, PAIR_LENGTH_BASIS, type PairLengthChange} from "./pair-facts";
 /**
  * Last-mile search bench: every experiment is retained and measured.
  * Ranking proposes the best improvement; accept can continue any named board.
@@ -75,6 +76,7 @@ export interface StepEngine {
 
 export interface BenchDeps {
   scorer: Scorer;
+  pairOverrides?: import("../project-inputs").OperationOverrides;
   engine: StepEngine;
   /** Memory available now, GiB (default: `hostMemory()`, the same reading the resource governor uses). */
   availableGiB?: () => Promise<number>;
@@ -89,6 +91,7 @@ export interface BenchDeps {
 
 export interface HistoryEntry {
   action: string;
+  pair_lengths?: PairLengthChange[];
   dir: string;
   figures: Figures;
   wall_s: number;
@@ -108,6 +111,7 @@ export interface BenchState {
 
 export interface CandidateRecord {
   name: string;
+  pair_lengths?: PairLengthChange[];
   /** Nets whose copper this candidate changed that were not open on the board it started from (set by `try`). */
   otherNetsChanged?: string[];
   /** For a `~scoped` record: the candidate it was made from, with these nets' copper put back as they were. */
@@ -256,6 +260,8 @@ export class Bench {
       }
       await copyFile(resolve(board), join(s0, pcb));
     }
+    const baseline = join(s0,"before",pcb);
+    await copyFile(await stat(baseline).then(() => baseline, () => join(srcDir,pcb)), join(ws,"start-board.kicad_pcb"));
     const sc = await deps.scorer.score(s0, pcb, { parity: false, ...(deps.signal ? { signal: deps.signal } : {}) });
     await writeJson(join(s0, SCORE_CACHE), { ...sc, board_sha256: await sha(join(s0, pcb)), scorer_key: await scoreContextKey(s0,deps.scorer) } satisfies ScoreCache);
     const st: BenchState = {
@@ -302,7 +308,17 @@ export class Bench {
     this.deps.onLine?.(l);
   }
   private async save() {
+    this.st.history[this.st.pointer]!.pair_lengths = await this.pairChanges();
     await writeJson(join(this.ws, "state.json"), this.st);
+  }
+
+  async pairChanges(board = this.board, baseline?: string): Promise<PairLengthChange[]> {
+    const snapshot = join(this.ws,"start-board.kicad_pcb");
+    const start = baseline ?? await stat(snapshot).then(() => snapshot, () => join(this.st.history[0]!.dir, "before", this.st.pcb));
+    const original = baseline ? start : await stat(start).then(() => start, () => join(this.st.history[0]!.dir, this.st.pcb));
+    const [b,a] = await Promise.all([readFile(original,"utf8"),readFile(board,"utf8")]);
+    const [bf,af] = await Promise.all([projectPairFigures(dirname(original),basename(original),b,this.deps.pairOverrides),projectPairFigures(dirname(board),basename(board),a,this.deps.pairOverrides)]);
+    return pairLengthChanges(b,a,bf,af);
   }
 
   /**
@@ -487,12 +503,14 @@ export class Bench {
     const nativeLabel = (r:CandidateRecord) => !!r.error || r.rejected.some(label=>label.startsWith("new DRC class"));
     const cost = (r:CandidateRecord) => r.rejected.filter(label=>/^(A7 worse|A8 worse|pair worse)/.test(label)).length;
     const ok = recs.filter((r) => r.figures).sort((a, b) => Number(nativeLabel(a))-Number(nativeLabel(b)) || splitRank(a) - splitRank(b) || compareKeys(keyOf(a.figures!), keyOf(b.figures!)) || cost(a)-cost(b));
+    let pairBasisShown = false;
     for (const r of recs) {
       if (!r.figures) {
         this.say(`  ${r.name.padEnd(28)} ${r.wall_s.toFixed(0).padStart(5)}s  FAILED: ${r.rejected[0]}`, lines);
         lines.push(r.dir ? `    folder ${relative(typeof this.st.meta?.project === "string" ? this.st.meta.project : this.st.src,r.dir).split(sep).join("/")}` : "    folder unavailable (no candidate board produced)");
         continue;
       }
+      r.pair_lengths = await this.pairChanges(join(r.dir!,this.st.pcb), join(start,this.st.pcb));
       const after = new Set(this.openNets(await this.scoreDir(r.dir!)));
       const closed = [...before].filter((n) => !after.has(n)).sort();
       const fresh = [...after].filter((n) => !before.has(n)).sort();
@@ -507,6 +525,8 @@ export class Bench {
       const delta = [closed.length ? `closed ${closed.join(", ")}` : "", fresh.length ? `NEW open ${fresh.join(", ")}` : "", splitLine(r.pourSplits ?? []), others].filter(Boolean).join("; ");
       const verdict = [ok[0] === r && !o.noAccept && !nativeLabel(r) && compareKeys(keyOf(r.figures),keyOf(f0))<0 ? "applied" : "not applied", ...r.rejected].join("; ");
       this.say(`  ${r.name.padEnd(28)} ${r.wall_s.toFixed(0).padStart(5)}s  ${figureLine(r.figures)}  -> ${verdict}${delta ? `  [${delta}]` : ""}`, lines);
+      if(r.pair_lengths.length && !pairBasisShown) {this.say(PAIR_LENGTH_BASIS,lines);pairBasisShown=true;}
+      for (const line of pairLengthLines(r.pair_lengths,false)) this.say(`    ${line}`, lines);
       // Invocation details belong to the final reply, never the progress callback.
       lines.push(`    folder ${relative(typeof this.st.meta?.project === "string" ? this.st.meta.project : this.st.src,r.dir!).split(sep).join("/")}`);
     }
@@ -514,7 +534,7 @@ export class Bench {
       try: this.st.tries,
       from: this.st.pointer,
       wall_s: Math.round((Date.now() - t0) / 100) / 10,
-      results: recs.map((r) => ({ name: r.name, wall_s: r.wall_s, ...(r.figures ? { figures: r.figures } : {}), rejected: r.rejected, ...(r.dir ? { dir: r.dir } : {}), ...(r.otherNetsChanged ? { other_nets_changed: r.otherNetsChanged } : {}), ...(r.pourSplits?.length ? { pour_splits: r.pourSplits } : {}), ...(r.avoidFrom ? { avoid_from: r.avoidFrom } : {}) })),
+      results: recs.map((r) => ({ name: r.name, wall_s: r.wall_s, pair_lengths: r.pair_lengths, ...(r.figures ? { figures: r.figures } : {}), rejected: r.rejected, ...(r.dir ? { dir: r.dir } : {}), ...(r.otherNetsChanged ? { other_nets_changed: r.otherNetsChanged } : {}), ...(r.pourSplits?.length ? { pour_splits: r.pourSplits } : {}), ...(r.avoidFrom ? { avoid_from: r.avoidFrom } : {}) })),
     });
     const best = ok[0];
     if (best && !o.noAccept && !nativeLabel(best) && !this.deps.signal?.aborted && compareKeys(keyOf(best.figures!), keyOf(f0)) < 0) {
@@ -616,6 +636,7 @@ export class Bench {
     await this.save();
     this.say(`now   step ${this.st.pointer}: ${figureLine(f1)}`, lines);
     if (f1.keep && (f1.keep.violations.length || f1.keep.advice?.length)) this.say(editReply(editContractMessage(f1.keep, this.ws, { ...(f1.keepContext?.scopeNets ? {scopeNets:f1.keepContext.scopeNets} : {}), candidate: this.dir, planId: f1.keepContext?.planId ?? "", record: join(this.dir, ".lastmile", "keep.json") }), this.dir, f1.keepContext?.planId ?? "", this.ws), lines);
+    lines.push(...pairLengthLines(await this.pairChanges()));
     return { ok: true, lines };
   }
 
@@ -674,11 +695,12 @@ export class Bench {
   }
 
   /** The text of `status`: steps so far with their figures. */
-  statusLines(): string[] {
+  statusLines(pairChanges: PairLengthChange[] = this.st.history[this.st.pointer]?.pair_lengths ?? []): string[] {
     const st = this.st;
     return [
       `${basename(this.ws)}  step ${st.pointer} of ${st.history.length - 1}  tries ${st.tries}  board ${this.dir}`,
       ...((this.figures.keep && (this.figures.keep.violations.length || this.figures.keep.advice?.length)) ? [editReply(editContractMessage(this.figures.keep, this.ws, { ...(this.figures.keepContext?.scopeNets ? {scopeNets:this.figures.keepContext.scopeNets} : {}), candidate: this.dir, planId: this.figures.keepContext?.planId ?? "", record: join(this.dir, ".lastmile", "keep.json") }), this.dir, this.figures.keepContext?.planId ?? "", this.ws)] : []),
+      ...pairLengthLines(pairChanges),
       ...st.history.map((h, i) => `  ${i === st.pointer ? ">" : " "} ${String(i).padStart(2)} ${h.action.padEnd(26)} ${h.wall_s.toFixed(0).padStart(5)}s  ${figureLine(h.figures)}`),
     ];
   }

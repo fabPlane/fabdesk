@@ -161,7 +161,7 @@ function diffPairs(x: Record<string, L.PairFigure>, y: Record<string, L.PairFigu
   return Object.keys({ ...x, ...y }).filter((k) => !same(x[k], y[k])).map((k) => ({ k, py: x[k], ts: y[k] }));
 }
 function worstDl(p: Record<string, L.PairFigure>) {
-  return Math.max(0, ...Object.values(p).map((v) => v[1]));
+  return Math.max(0, ...Object.values(p).map((v) => Array.isArray(v) ? v[1] : v.difference_mm ?? 0));
 }
 
 await writeFile(join(out, "parity.json"), JSON.stringify({ rows, summary }, null, 1));

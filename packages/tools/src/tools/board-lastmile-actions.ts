@@ -94,9 +94,10 @@ export async function openBench(ctx: ToolContext, ws: string, req: OperationInpu
     ws,
     host,
     deps: (router: string, onLine?: (l: string) => void) => {
-      const scorer = L.createScorer(req, drc);
+      const scorer = L.createScorer(req, drc, inputOverrides);
       return {
         scorer,
+        ...(inputOverrides ? {pairOverrides:inputOverrides} : {}),
         // plan:FILE is project-relative, like every board_route path
         engine: L.createStepEngine({ req, ...(inputOverrides ? {inputOverrides} : {}), drc, scorer, layout: host, fill: hostFill(ctx, host), fallbackRouter: router, planRoot: ctx.requireProject().dir }),
         // what `@layers` routes on: a `~avoid` retry names only these
@@ -143,6 +144,8 @@ async function runPreparedLastmile(a: LastmileArgs, ctx: ToolContext, wsPath: st
       const bench = await L.Bench.open(ws, mk());
       req = await readOperationInputs(bench.dir,bench.state.pcb,inputOverrides);
       const respond = async (text: string, data?: Record<string, unknown>) => {
+        let basisShown = false;
+        text = text.split("\n").filter(line => {if(line.trim() !== L.PAIR_LENGTH_BASIS)return true; if(basisShown)return false; basisShown=true;return true;}).join("\n");
         const result = ok(text, data);
         if (!await hasEditLedger(ws, project.dir)) return result;
         const dirs = [bench.dir, ...((data?.candidates && Array.isArray(data.candidates)) ? data.candidates.flatMap((c: {dir?:string}) => c.dir ? [c.dir] : []) : [])];
@@ -175,15 +178,16 @@ async function runPreparedLastmile(a: LastmileArgs, ctx: ToolContext, wsPath: st
               },
             })),
           );
-          return respond(r.lines.join("\n"), { next_calls, accepted: r.accepted, step: r.pointer, figures: r.figures, candidates: r.candidates.map((c) => ({ name: c.name, wall_s: c.wall_s, figures: c.figures, rejected: c.rejected, dir: c.dir, ...(c.otherNetsChanged ? { otherNetsChanged: c.otherNetsChanged } : {}), ...(c.pourSplits?.length ? { pourSplits: c.pourSplits } : {}), ...(c.avoidFrom ? { avoidFrom: c.avoidFrom } : {}) })) });
+          return respond(r.lines.join("\n"), { next_calls, accepted: r.accepted, step: r.pointer, figures: r.figures, candidates: r.candidates.map((c) => ({ name: c.name, wall_s: c.wall_s, pair_lengths: c.pair_lengths, figures: c.figures, rejected: c.rejected, dir: c.dir, ...(c.otherNetsChanged ? { otherNetsChanged: c.otherNetsChanged } : {}), ...(c.pourSplits?.length ? { pourSplits: c.pourSplits } : {}), ...(c.avoidFrom ? { avoidFrom: c.avoidFrom } : {}) })) });
         }
         case "loop": {
+          const firstTry = bench.state.log?.length ?? 0;
           if (!a.template?.includes("{pair}")) throw new ToolError("loop needs a template with {pair}, e.g. 'tighten:{pair}'", "invalid_args");
           const out = await bench.loop(a.template, { ...(a.pairs ? { pairs: a.pairs } : {}), maxRounds: a.maxRounds, padBoxes: async (dir, nets) => {
               const ps = parseBoard(await readFile(join(dir, bench.state.pcb), "utf8")).pads.filter((q) => nets.includes(q.net));
               return ps.length ? [Math.min(...ps.map((q) => q.x)) - 1, Math.min(...ps.map((q) => q.y)) - 1, Math.max(...ps.map((q) => q.x)) + 1, Math.max(...ps.map((q) => q.y)) + 1] : null;
             }, ...(a.jobs ? { jobs: a.jobs } : {}), ...(a.budget ? { budget: a.budget } : {}) });
-          return respond(out.join("\n"), { step: bench.pointer, figures: bench.figures });
+          return respond(out.join("\n"), { step: bench.pointer, figures: bench.figures, tries: bench.state.log?.slice(firstTry) });
         }
         case "why": {
           const sc = await bench.scoreDir(bench.dir);
@@ -260,7 +264,7 @@ async function runPreparedLastmile(a: LastmileArgs, ctx: ToolContext, wsPath: st
           const acts = L.sweepActions(await readFile(bench.board, "utf8"), a.refs.split(","), { ...(a.span ? { span: a.span } : {}), ...(a.step ? { step: a.step } : {}), rotations: a.rotations, ...(a.then ? { then: a.then } : {}) });
           log(`sweep: ${acts.length} candidates`);
           const r = await bench.try(acts, { noAccept: a.noAccept, slackA8: 0, jobs: a.jobs ?? 6, budget: a.budget ?? 900 });
-          return respond([...lines, ...r.lines].join("\n"), { accepted: r.accepted, step: r.pointer, figures: r.figures, candidates: r.candidates.length });
+          return respond([...lines, ...r.lines].join("\n"), { accepted: r.accepted, step: r.pointer, figures: r.figures, candidates: r.candidates, candidate_count: r.candidates.length });
         }
         case "revalidate": {
           const original = bench.state.meta?.["originFiles"] as Record<string, string> | undefined;
@@ -288,7 +292,7 @@ async function runPreparedLastmile(a: LastmileArgs, ctx: ToolContext, wsPath: st
             lines.push(...r.lines);
             if (!r.ok) throw new ToolError(lines.join("\n"), "precondition");
           }
-          if (!a.adopt) return respond(lines.concat(`step ${bench.pointer}: ${L.figureLine(bench.figures)}`).join("\n"), { step: bench.pointer });
+          if (!a.adopt) { const pair_lengths = await bench.pairChanges(); return respond(lines.concat(`step ${bench.pointer}: ${L.figureLine(bench.figures)}`, ...L.pairLengthLines(pair_lengths)).join("\n"), { step: bench.pointer, pair_lengths }); }
           const origin = (bench.state.meta?.["originFiles"] ?? {}) as Record<string, string>;
           const saveDir = a.candidate ? await candidateDir(a.candidate) : bench.dir;
           const editLedger = await edit.readEditLedger(saveDir);
@@ -407,11 +411,12 @@ export async function lastmileStatus(ctx: ToolContext, wsPath: string): Promise<
   const bench = await L.Bench.open(ws, deps("fab_router"));
   const sc = await bench.scoreDir(bench.dir);
   const endpoints = await hasEditLedger(ws,ctx.requireProject().dir) ? await benchEndpoints(bench.dir, bench.state.pcb) : null;
+  const pair_lengths = await bench.pairChanges();
   const left = [...(endpoints ? endpointPreview(endpoints) : []), `open nets: ${bench.openNets(sc).join(", ") || "none"}`, `DRC: ${JSON.stringify(sc.figures.drc)}`];
-  if (endpoints) return lastmileOutput(ctx.requireProject().dir,"status",ws,bench.dir,bench.figures,bench.statusLines().join("\n"),{step:bench.pointer,figures:bench.figures,history:bench.state.history},[endpoints],await reconnectRouters(ctx));
+  if (endpoints) return lastmileOutput(ctx.requireProject().dir,"status",ws,bench.dir,bench.figures,bench.statusLines(pair_lengths).join("\n"),{step:bench.pointer,figures:bench.figures,pair_lengths,history:bench.state.history},[endpoints],await reconnectRouters(ctx));
   return {
-    text: [...bench.statusLines(), ...left].join("\n"),
-    json: { step: bench.pointer, figures: bench.figures, history: bench.state.history.map((h) => ({ action: h.action, figures: h.figures })) },
+    text: [...bench.statusLines(pair_lengths), ...left].join("\n"),
+    json: { step: bench.pointer, figures: bench.figures, pair_lengths, history: bench.state.history.map((h) => ({ action: h.action, figures: h.figures })) },
   };
 }
 
@@ -440,14 +445,16 @@ async function adoptedStanding(bench: L.Bench, canonical: CanonicalAdoptionDrc, 
   const changed = layout.changedCopperNets(startText, nowText);
   const routed = changed.filter((n) => wasOpen.has(n));
   const others = changed.filter((n) => !wasOpen.has(n));
+  const pair_lengths = await bench.pairChanges(selected);
   const moved = edit.diffBoards(startText, nowText).moved;
   const list = (xs: string[]) => (xs.length ? `${xs.length} (${xs.slice(0, 8).join(", ")}${xs.length > 8 ? ", ..." : ""})` : "none");
   return {
     lines: [
       `Saved board now: ${canonical.counts ? `open ${canonical.counts.unconnected} drc ${canonical.counts.errors}` : `DRC ${canonical.status}`}. Candidate score before saving: ${L.figureLine(candidateFigures)} (start: ${L.figureLine(s0.figures)}).`,
+      ...L.pairLengthLines(pair_lengths),
       `Copper changed on nets that were open: ${list(routed)}; on other nets: ${list(others)}; parts moved: ${list(moved)}.`,
     ],
-    json: { canonicalDrc: canonical, candidateFigures, start: s0.figures, routedNets: routed, otherNetsChanged: others, partsMoved: moved },
+    json: { pair_lengths, canonicalDrc: canonical, candidateFigures, start: s0.figures, routedNets: routed, otherNetsChanged: others, partsMoved: moved },
   };
 }
 

@@ -1,3 +1,5 @@
+import {projectPairFigures} from "./pair-facts";
+import type {OperationOverrides} from "../project-inputs";
 import { operationScore } from "../operation-score";
 import { readOperationInputs } from "../project-inputs";
 /**
@@ -55,9 +57,9 @@ export function opensOf(unconnected: DrcRun["unconnected"]): OpenItem[] {
   return out;
 }
 
-export function createScorer(req: OperationInputs, drc: DrcFn): Scorer {
+export function createScorer(req: OperationInputs, drc: DrcFn, overrides: OperationOverrides = {}): Scorer {
   // Refresh saved scores once so existing edit workspaces gain compact-reply metadata.
-  const model = JSON.stringify(["native-operation-v1"]);
+  const model = JSON.stringify(["native-operation-total-track-v3", overrides]);
   return {
     cacheKey: createHash("sha256").update(model).digest("hex"),
     async score(dir, pcb, o) {
@@ -90,7 +92,7 @@ export function createScorer(req: OperationInputs, drc: DrcFn): Scorer {
               () => null,
             )
           : null;
-        const inputs = await readOperationInputs(dir, pcb);
+        const inputs = await readOperationInputs(dir, pcb, overrides);
         const acc = operationScore(
           text,
           inputs,
@@ -126,6 +128,7 @@ export function createScorer(req: OperationInputs, drc: DrcFn): Scorer {
         );
         await writeFile(join(dir, ".lastmile", "drc-run.json"), JSON.stringify(run) + "\n");
         const a8 = acc.results.A8_pairs;
+        const pairs = await projectPairFigures(dir, pcb, text, overrides, req);
         const sc: Scored = {
           figures: {
             open: run.unconnected.length,
@@ -134,11 +137,11 @@ export function createScorer(req: OperationInputs, drc: DrcFn): Scorer {
             a7_mm: 0,
             a8: 0,
             pairs_todo: 0,
-            pairs: {},
+            pairs,
           },
           opens,
           summary: {},
-          pairsOverSkewLimit: null,
+          pairsOverSkewLimit: Object.values(pairs).filter(p => p.limit_mm !== null && p.difference_mm !== null && p.difference_mm > p.limit_mm).length,
           parityChecked: o.parity,
           parityCount: run.parity,
           a8: {

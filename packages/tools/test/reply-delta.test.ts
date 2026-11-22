@@ -254,7 +254,7 @@ test("delta pair and per-net lengths explicitly say since the last call", () => 
     previousMeasurement: { report: report(), diff: previous },
   });
   expect(p.proofText).toContain(
-    "Pair since the last call: USB_DP / USB_DN track length difference 4 → 6",
+    "Pair since the last call: USB_DP / USB_DN length difference 4 → 6",
   );
   expect(p.proofText).toContain(
     "Copper since the last call (track length per net): USB_DP 8 → 10 mm",

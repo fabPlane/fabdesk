@@ -11,7 +11,8 @@ export interface OpenItem {
 }
 
 /** [coupled_share, length_difference_mm, skew_limit_mm, failing] per "P / N". */
-export type PairFigure = [number, number, number, boolean];
+export type LegacyPairFigure = [number, number, number, boolean];
+export type PairFigure = LegacyPairFigure | import("./pair-facts").PairLengthFigure;
 
 export interface Figures {
   keep?: EditMeasurements;

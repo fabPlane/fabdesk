@@ -1,3 +1,4 @@
+import {PAIR_LENGTH_BASIS} from "../lastmile/pair-facts";
 /** Presentation comparisons only. The unedited board remains the proof/judge basis. */
 import { compareMeasurement, completeNativeReport, measurementCounts } from "../native-report";
 import type { NativeDrc, NativeFinding } from "./native-cleanup";
@@ -50,13 +51,15 @@ export function copperSince(previous: BoardDiff, current: BoardDiff): BoardDiff 
       const before = old?.after ?? p.before,
         after = now?.after ?? p.before;
       if (before.every((n, i) => n === after[i])) return [];
-      const skew = (v: [number, number]) => Math.round(Math.abs(v[0] - v[1]) * 100) / 100;
+      const skew = (v: [number|null, number|null]) => v[0] === null || v[1] === null ? null : Math.round(Math.abs(v[0] - v[1]) * 100) / 100;
       return [
         {
+          ...(p.measurement ? {measurement:p.measurement} : {}),
+          ...(p.pad_to_pad ? {pad_to_pad:{...(old?.pad_to_pad?.after ? {before:old.pad_to_pad.after} : p.pad_to_pad.before ? {before:p.pad_to_pad.before} : {}),...(now?.pad_to_pad?.after ? {after:now.pad_to_pad.after} : p.pad_to_pad.before ? {after:p.pad_to_pad.before} : {})}} : {}),
           pair: p.pair,
           before,
           after,
-          difference: [skew(before), skew(after)] as [number, number],
+          difference: [old?.difference[1] ?? (old ? null : skew(before)), now?.difference[1] ?? (now ? null : skew(after))] as [number|null, number|null],
         },
       ];
     }),
@@ -151,6 +154,7 @@ export function editMeasurementComparisons(
                   `Vias since previous measurement: ${copper.vias[0]} → ${copper.vias[1]}.`,
                   ...changeFacts(copper, { netLimit: Infinity })
                     .slice(1)
+                    .filter(line=>line!==PAIR_LENGTH_BASIS)
                     .map((line) =>
                       line.startsWith("Pair ")
                         ? line.replace("Pair ", "Pair since the last call: ")

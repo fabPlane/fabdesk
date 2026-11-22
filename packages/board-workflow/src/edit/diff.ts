@@ -1,3 +1,5 @@
+import {arcLength} from "../lastmile/arc-length";
+import {pairLengthFigures, pairLengthChanges, type PairLengthChange} from "../lastmile/pair-facts";
 /** Planned vs collateral change: proves the edit changed what the plan said and nothing else (parts, poses, pin nets, copper). */
 import { lockedCopperChanges, type LockedCopperChange } from "./locked-copper";
 import { findPairs } from "../net-names";
@@ -18,23 +20,11 @@ export interface BoardDiff {
   copper_changed_nets: Record<string, [number, number]>;
   vias: [number, number];
   locked_copper_changes?: LockedCopperChange[];
-  pair_lengths?: Array<{ pair: [string,string]; before: [number,number]; after: [number,number]; difference: [number,number] }>;
+  pair_lengths?: Array<PairLengthChange & { measurement?: "pad-to-pad" | "total track length" }>;
 }
 
 const length = (s: Segment) => Math.hypot(s.a[0] - s.b[0], s.a[1] - s.b[1]);
-/** Length of a copper arc through start, mid and end (the circle through the three points; a straight line if collinear). */
-export function arcLength(a: [number, number], m: [number, number], b: [number, number]): number {
-  const d = 2 * (a[0] * (m[1] - b[1]) + m[0] * (b[1] - a[1]) + b[0] * (a[1] - m[1]));
-  if (Math.abs(d) < 1e-12) return Math.hypot(b[0] - a[0], b[1] - a[1]);
-  const sq = (p: [number, number]) => p[0] * p[0] + p[1] * p[1];
-  const cx = (sq(a) * (m[1] - b[1]) + sq(m) * (b[1] - a[1]) + sq(b) * (a[1] - m[1])) / d;
-  const cy = (sq(a) * (b[0] - m[0]) + sq(m) * (a[0] - b[0]) + sq(b) * (m[0] - a[0])) / d;
-  const r = Math.hypot(a[0] - cx, a[1] - cy);
-  const ang = (p: [number, number]) => Math.atan2(p[1] - cy, p[0] - cx);
-  const tau = 2 * Math.PI, norm = (x: number) => ((x % tau) + tau) % tau;
-  const toEnd = norm(ang(b) - ang(a)), toMid = norm(ang(m) - ang(a));
-  return r * (toMid <= toEnd ? toEnd : tau - toEnd);
-}
+export {arcLength} from "../lastmile/arc-length";
 /** Track length per net from the file's copper arcs. */
 function arcLengths(text: string): Map<string, number> {
   const root = parseSexpr(text) as SNode;
@@ -76,11 +66,8 @@ export function diffBoards(beforeText: string, afterText: string): BoardDiff {
   for (const [n, mm] of arcLengths(beforeText)) cb.set(n, (cb.get(n) ?? 0) + mm);
   for (const [n, mm] of arcLengths(afterText)) ca.set(n, (ca.get(n) ?? 0) + mm);
   for (const n of Object.keys(copperChanges(beforeText, afterText))) out.copper_changed_nets[n] = [round(cb.get(n) ?? 0, 2), round(ca.get(n) ?? 0, 2)];
-  out.pair_lengths = findPairs(new Set([...b.pads, ...a.pads, ...b.segments, ...a.segments].map(p=>p.net))).filter(pair=>pair.some(n=>n in out.copper_changed_nets)).map(pair=>{
-    const before: [number,number] = [round(cb.get(pair[0]) ?? 0,2), round(cb.get(pair[1]) ?? 0,2)];
-    const after: [number,number] = [round(ca.get(pair[0]) ?? 0,2), round(ca.get(pair[1]) ?? 0,2)];
-    return {pair,before:before.map(n=>round(n,2)) as [number,number],after:after.map(n=>round(n,2)) as [number,number],difference:[round(Math.abs(before[0]-before[1]),2),round(Math.abs(after[0]-after[1]),2)]};
-  });
+  const pairs = findPairs(new Set([...b.pads, ...a.pads, ...b.segments, ...a.segments].map(p=>p.net))).map(([p,n])=>({p,n}));
+  out.pair_lengths = pairLengthChanges(beforeText,afterText,pairLengthFigures(beforeText,pairs),pairLengthFigures(afterText,pairs)).map(p=>({...p,measurement:"total track length"}));
   return out;
 }
 

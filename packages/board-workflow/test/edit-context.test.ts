@@ -40,7 +40,7 @@ test("workspace creation carries the nested baseline under a renamed board", asy
     await mkdir(join(stage, "hw"), { recursive: true });
     await writeFile(join(d, "board.kicad_pcb"), "(kicad_pcb)");
     await writeFile(pcb, "(kicad_pcb)");
-    await writeFile(join(stage, "before/hw/board.kicad_pcb"), "baseline");
+    await writeFile(join(stage, "before/hw/board.kicad_pcb"), "(kicad_pcb (generator baseline))");
     await writeFile(join(stage, "edit.json"), JSON.stringify(led));
     const ws = join(d, ".fabdesk/workspace");
     await Bench.create(
@@ -59,7 +59,7 @@ test("workspace creation carries the nested baseline under a renamed board", asy
       {},
       pcb,
     );
-    expect((await findEditContext(join(ws, "s0/renamed.kicad_pcb"), d))?.before).toBe("baseline");
+    expect((await findEditContext(join(ws, "s0/renamed.kicad_pcb"), d))?.before).toBe("(kicad_pcb (generator baseline))");
   } finally {
     await rm(d, { recursive: true, force: true });
   }

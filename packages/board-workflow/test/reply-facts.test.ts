@@ -8,9 +8,9 @@ test('moved same UUID and semantics is inherited, changed length is new', () => 
  expect(compareNativeFindings([f(1,'Track length 1 mm')],[f(1,'Track length 2 mm')]).added).toHaveLength(1);
  expect(compareNativeFindings([f(1)],[{...f(5),items:[{description:'Footprint J1',pos:{x:5,y:0}}]}]).added).toHaveLength(1);
 });
-test('pair line includes unchanged partner using the per-net track measure', () => {
+test('pair line leads with total track length without terminals', () => {
  const b=(n:number)=>`(kicad_pcb (net 1 "USB_DP") (net 2 "USB_DN") (segment (start 0 0) (end ${n} 0) (width .2) (layer "F.Cu") (net "USB_DP")) (segment (start 0 2) (end 4 2) (width .2) (layer "F.Cu") (net "USB_DN")))`;
- expect(changeFacts(diffBoards(b(3),b(8))).join('\n')).toContain('Pair USB_DP / USB_DN track length difference 1 → 4 mm (USB_DP 3 → 8, USB_DN 4 → 4) (segment sums)');
+ expect(changeFacts(diffBoards(b(3),b(8))).join('\n')).toContain('Pair USB_DP / USB_DN length difference 1 → 4 mm');
 });
 test('next calls include every open net and only routers not run for it', () => {
  const r=editContractReply({violations:[],widening:null},'ws',{candidate:'c',planId:'p',scopeNets:['A','B'],routers:['krt','fab_router'],opens:['A','B'].map(net=>({net,endpoints:[]})),connectRuns:[{net:'A',router:'krt'}]} as any);
