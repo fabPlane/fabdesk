@@ -57,6 +57,7 @@ const Input = {
   step: z.boolean().default(true).describe("fab: include the STEP model."),
   assembly: z.boolean().default(true).describe("check/fab: false for a bare-board order: the gate then needs no BOM check (no JLC BOM/CPL or placement check; the manifest says so). Default true: an assembly order, where every fitted part needs a settled BOM choice."),
   apply: z.boolean().default(false).describe("vias: write (filling yes) (capping yes) on the vias that need them and lack them, into the project board (adopt); default only lists them."),
+    locks_approved: z.string().trim().min(1).optional().describe("The user’s words approving these KiCad locked changes; ask first, or quote their original request if it names the locked change."),
   replaceNewer: z.boolean().default(false).describe("vias with apply: save even though the board changed while saving (the replaced version stays in history)."),
 };
 
@@ -340,7 +341,7 @@ async function viasAction(a: Args, ctx: ToolContext): Promise<ToolOutput> {
   const cand = join(dir, `${files.stem}.kicad_pcb`);
   await writeFile(cand, release.applyViaBindings(text, missing));
   const reason = `via fill+cap: (filling yes) (capping yes) on ${missing.length} via(s) in pads or microvias`;
-  const ad = await adoptCandidate(ctx, { candidate: cand, board: relative(project.dir, files.pcb), reason, replaceNewer: a.replaceNewer, replaceNewerArg: "replaceNewer" });
+  const ad = await adoptCandidate(ctx, { candidate: cand, board: relative(project.dir, files.pcb), reason, locks_approved:a.locks_approved, replaceNewer: a.replaceNewer, replaceNewerArg: "replaceNewer" });
   const after = release.viaBindings(files.pcb, release.classifyVias(await readFile(files.pcb, "utf8")));
   await writeFile(join(dir, "via-process-bindings.json"), JSON.stringify(after.record, null, 1) + "\n");
   return ok(

@@ -357,3 +357,21 @@ test('fix 5 tool: explicit power nets restrict escape copper',async()=>{
  const record=JSON.parse(await readFile(join(candidate,'.lastmile/escape.json'),'utf8'));
  expect([...new Set(record.segments.map((s:any)=>s.net))]).toEqual(['B']);
 });
+
+test('accept keeps original-workspace locked copper facts beside save facts',async()=>{
+ const {project,call,services}=await setup();
+ const board=BOARD.replaceAll('(segment (start','(segment (locked yes) (start');
+ await writeFile(join(project.dir,'board.kicad_pcb'),board);
+ await call({action:'new'});
+ const tried=await call({action:'try',actions:['tighten']});
+ const candidate=(tried.json as any).candidates[0].dir;
+ const path=join(candidate,'board.kicad_pcb');
+ await writeFile(path,(await readFile(path,'utf8')).replaceAll('(locked yes)','(locked no)').replaceAll('segment locked','segment'));
+ const original=services.boardAdopt!.adopt;
+ services.boardAdopt!.adopt=async i=>{const r=await original(i);await cp(i.candidate,i.target);return r;};
+ await expect(call({action:'accept',candidate,adopt:true})).rejects.toThrow('Ask the user');
+ const saved=await call({action:'accept',candidate,adopt:true,locks_approved:'Unlock USB'});
+ expect(saved.text).toContain('Locked copper lock removed: 1 track on USB_DP.');
+ expect(saved.text).toContain('KiCad locks removed: 1 track on USB_DP.');
+ expect((saved.json as any).locked_copper_changes).toHaveLength(2);
+});

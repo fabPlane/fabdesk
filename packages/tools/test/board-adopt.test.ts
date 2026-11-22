@@ -526,6 +526,8 @@ test('a saved board still gets a save reply when detailed readback cannot be par
  await writeFile(candidate,'(kicad_pcb)');
  const r=await adoptCandidate(await ctx(),{candidate,board:'board.kicad_pcb',reason:'test reply failure'});
  expect(r.text).toStartWith('Saved board.kicad_pcb');
- expect(r.text.split('\n').filter(l=>l.includes('details unavailable'))).toHaveLength(1);
+ expect(r.text).toContain('KiCad lock details unavailable:');
+ expect(r.data.locks).toBeNull();
+ expect(r.text.split('\n').filter(l=>l.includes('Saved-board part details unavailable'))).toHaveLength(1);
  expect(r.text).toContain('changed footprint 1');
 });

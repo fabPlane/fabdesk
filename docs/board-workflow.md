@@ -1,6 +1,6 @@
 # Board workflow
 
-The board toolset (`load_toolset {"toolset":"board"}`) is the method for taking a placed board to a releasable one. **The owner gives
+The board toolset (`load_toolset {"toolset":"board"}`) is the method for taking a placed board to a releasable one. KiCad locked items are the owner's: the save stops and lists changes to them; ask the user, then repeat with locks_approved quoting their approval. **The owner gives
 intent; the tools handle the rest.** Intent is goals, constraints, preferences and decisions, kept in
 `.fabdesk/board/review/intent.json` (`goal`, `constraints`, `decisions` with `covers` patterns that settle matching findings in every
 later run, `preferences.ask_owner_for` / `workflow_decides`; `board_review intent_init` writes the skeleton, `intent_decide` records an

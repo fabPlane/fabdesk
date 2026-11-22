@@ -162,3 +162,64 @@ test("every tool that saves takes the newer-work override, under its own spellin
   expect(Object.keys(registry.get("board_edit")!.inputSchema)).toContain("replace_newer");
   for (const name of ["board_route", "board_silk", "board_release"]) expect(Object.keys(registry.get(name)!.inputSchema)).toContain("replaceNewer");
 });
+
+test('save reports persisted lock removals and locked geometry immediately after DRC',async()=>{
+ const {project,ctx}=await setup();
+ const before=`(kicad_pcb (segment (locked yes) (start 1 2) (end 3 2) (net "USB_DP") (uuid "track"))
+ (via (locked yes) (at 3 2) (net "USB_DN") (uuid "via"))
+ (footprint "X" (locked yes) (at 0 0) (uuid "fp") (property "Reference" "J1")))`;
+ await writeFile(join(project.dir,'board.kicad_pcb'),before);
+ const candidate=join(await mkdtemp(join(tmpdir(),'lock-save-')),'board.kicad_pcb');
+ await writeFile(candidate,before.replaceAll('(locked yes)','(locked no)').replace('(via (locked no) (at 3 2)','(via (locked yes) (at 4 2)'));
+ const r=await adoptCandidate(await ctx(),{candidate,board:'board.kicad_pcb',reason:'lock facts',locks_approved:'Unlock J1 and USB; move via'});
+ const lines=r.text.split('\n'),drc=lines.findIndex(l=>l.startsWith('KiCad DRC of the saved board:'));
+ expect(lines[drc+1]).toBe('KiCad locks removed: 1 track, 1 footprint on USB_DP; footprints J1.');
+ expect(r.text).toContain('KiCad locked items changed while staying locked: 1 via on USB_DN.');
+ expect(r.data.locks?.removed.map(i=>i.uuid)).toEqual(['track','fp']);
+});
+
+const lockReadbackSeed=process.env.SAVE_LOCK_READBACK_SEED;
+(lockReadbackSeed ? test : test.skip)('copied FFC seed save reads removed USB lock counts from disk',async()=>{
+ const {cp}=await import('node:fs/promises');
+ const {edit,parseSexpr,kid,topLevelSpans}=await import('@fabdesk/board-workflow');
+ const {project,ctx}=await setup();
+ await cp(lockReadbackSeed!,project.dir,{recursive:true});
+ const before=await readFile(join(project.dir,'board.kicad_pcb'),'utf8');
+ let changed=before;
+ for(const span of ['segment','via'].flatMap(k=>topLevelSpans(before,k)).sort((a,b)=>b.start-a.start)) {
+  const block=before.slice(span.start,span.end),node=parseSexpr(block);
+  if(!String(kid(node,'net')?.[1]).startsWith('USB_A'))continue;
+  changed=changed.slice(0,span.start)+block.replace('(locked yes)','(locked no)')+changed.slice(span.end);
+ }
+ const candidate=join(await mkdtemp(join(tmpdir(),'ffc-lock-readback-')),'board.kicad_pcb');
+ await writeFile(candidate,changed);
+ const r=await adoptCandidate(await ctx(),{candidate,board:'board.kicad_pcb',reason:'USB lock readback',locks_approved:'Unlock USB'});
+ expect(r.data.locks).toEqual(edit.boardLockFacts(before,changed));
+ expect(r.text).toContain('KiCad locks removed: 51 tracks, 10 vias on USB_A2_DN, USB_A2_DP, USB_A_DN, USB_A_DP.');
+ console.log(r.text.split('\n').filter(l=>l.startsWith('KiCad locks removed:')).join('\n'));
+});
+
+test('owner locks stop before project writes; approval repeats and is recorded; added locks need no approval',async()=>{
+ const {project,ctx}=await setup();
+ const {edit}=await import('@fabdesk/board-workflow');
+ const board=join(project.dir,'board.kicad_pcb');
+ const before='(kicad_pcb (segment locked (start 0 0) (end 1 0) (net "N") (uuid "t")))';
+ await writeFile(board,before);
+ const candidate=join(await mkdtemp(join(tmpdir(),'owner-lock-')),'board.kicad_pcb');
+ await writeFile(candidate,before.replace('segment locked','segment'));
+ const hashes=await edit.designFileHashes(project.dir);
+ await expect(adoptCandidate(await ctx(),{candidate,board:'board.kicad_pcb',reason:'flip'})).rejects.toThrow('repeat this call with `locks_approved`');
+ expect(await edit.designFileHashes(project.dir)).toEqual(hashes);
+ expect(await readFile(board,'utf8')).toBe(before);
+ const saved=await adoptCandidate(await ctx(),{candidate,board:'board.kicad_pcb',reason:'flip',locks_approved:'Please unlock N'});
+ expect(saved.text).toContain('Owner approval: "Please unlock N"');
+ expect(saved.data.ownerApproval.words).toBe('Please unlock N');
+ const receipt=JSON.parse(await readFile(join(project.dir,saved.data.approvalReceipt),'utf8'));
+ expect(receipt.ownerApproval.words).toBe('Please unlock N');
+ expect(receipt.ownerApproval.locks.removed[0].uuid).toBe('t');
+ expect(saved.data.ownerApproval.locks.removed[0]?.uuid).toBe('t');
+ await writeFile(candidate,before);
+ await adoptCandidate(await ctx(),{candidate,board:'board.kicad_pcb',reason:'add lock'});
+ await writeFile(candidate,'(kicad_pcb)');
+ await expect(adoptCandidate(await ctx(),{candidate,board:'board.kicad_pcb',reason:'delete'})).rejects.toThrow('KiCad locked items deleted');
+});

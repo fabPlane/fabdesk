@@ -53,7 +53,9 @@ export function savedBoardFacts(before:string,candidate:string,saved:string) {
  const normalized=[...b].filter(([id,fp])=>a.has(id)&&!changed(a.get(id)!,fp).length&&JSON.stringify(rawA.get(id))!==JSON.stringify(rawB.get(id))).map(([,fp])=>name(fp));
  const residual=[...b].flatMap(([id,fp])=>{const prev=a.get(id);if(!prev)return [];const fields=changed(prev,fp);return fields.length?[`${name(fp)} (${fields.join(', ')})`]:[];});
  const records=[...b].filter(([id,fp])=>old.has(id)&&changed(old.get(id)!,fp).length&&!delta.moved.includes(name(fp))).map(([,fp])=>name(fp));
+ const locks=edit.boardLockFacts(layout.convertTransforms(before).text,layout.convertTransforms(saved).text);
  return {
+   locks, lockLines:edit.boardLockLines(locks),
    changed:`Parts: ${[delta.moved.length?`moved ${delta.moved.join(', ')}`:'',delta.added.length?`added ${delta.added.join(', ')}`:'',delta.removed.length?`removed ${delta.removed.join(', ')}`:'',records.length?`other footprint records changed: ${records.length<=8?records.join(', '):records.length}`:''].filter(Boolean).join('; ') || 'none'}.`,
    residual:[normalized.length?`KiCad save normalization (pose representation, angle/number format, footprint geometry coordinates or item order): ${normalized.length<=8?normalized.join(', '):`${normalized.length} footprint records`}.`:null,residual.length?`Saved footprint fields differ from the candidate: ${residual.length<=8?residual.join('; '):`${residual.length} footprints`}.`:null].filter(Boolean).join(' ') || null,
  };
@@ -65,6 +67,6 @@ export async function readSavedBoardFacts(read: () => Promise<[string,string,str
     const [before,candidate,saved] = await read();
     return {...savedBoardFacts(before,candidate,saved),available:true};
   } catch {
-    return {changed:"Saved-board part details unavailable: could not read or parse the board readback.",residual:null,available:false};
+    return {locks:null,lockLines:["KiCad lock details unavailable: could not read or parse the board readback."],changed:"Saved-board part details unavailable: could not read or parse the board readback.",residual:null,available:false};
   }
 }

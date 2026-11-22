@@ -29,6 +29,7 @@ const Input = {
     .optional()
     .describe('Your rules, all optional: {"heights":[1.0,0.8], "stroke":0.16, "min_height":0.8, "min_stroke":0.15, "clear":{"copper":0.15,"silk":0.12,"label":0.15,"edge":0.3,"body":0.1}, "labels":"all"|"visible", "mode":"fix"|"all", "texts":"keep"|"move", "skip":["FIT_*"], "keep":["U1"], "pin":{"U1":{"at":[x,y],"angle":0,"height":1.0}}, "hide":["TP*"], "inside_ok":["J1"], "max_gap":1.5}. Defaults are JLC-minded (0.15 mm from exposed copper, 0.8 mm text at 0.16 mm stroke).'),
   dryRun: z.boolean().default(false).describe("place: solve and report only; write nothing."),
+    locks_approved: z.string().trim().min(1).optional().describe("The user’s words approving these KiCad locked changes; ask first, or quote their original request if it names the locked change."),
   replaceNewer: z.boolean().default(false).describe("place with adopt: save even though the board changed while saving (the replaced version stays in history)."),
   adopt: z.boolean().default(false).describe("place: save the candidate into the project's board (checkpoint first) when only labels changed; the label measurements before and after are in the reply."),
   reason: z.string().max(300).default("silk labels placed").describe("place with adopt: the checkpoint's reason."),
@@ -93,7 +94,7 @@ async function run(a: Args, ctx: ToolContext): Promise<ToolOutput> {
         text.push("Not saved: the solver changed something other than labels; the candidate is kept for inspection.");
       } else {
         // onto the board this run placed labels on (a named `pcb`, or the project's only board), never a default
-        const ad = await adoptCandidate(ctx, { candidate: r.board, board: relative(project.dir, files.pcb), reason: a.reason, replaceNewer: a.replaceNewer, replaceNewerArg: "replaceNewer" });
+        const ad = await adoptCandidate(ctx, { candidate: r.board, board: relative(project.dir, files.pcb), reason: a.reason, locks_approved:a.locks_approved, replaceNewer: a.replaceNewer, replaceNewerArg: "replaceNewer" });
         adoption = ad;
         text.push(ad.text);
       }

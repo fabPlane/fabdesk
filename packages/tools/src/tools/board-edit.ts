@@ -22,7 +22,7 @@ type EditMode = edit.EditMode;
 type EditRunResult = edit.EditRunResult;
 type EditRunners = edit.EditRunners;
 const { runEdit } = edit;
-import { adoptCandidate } from "../board-adopt";
+import { adoptCandidate, type AdoptOutcome } from "../board-adopt";
 import { runDurable } from "../durable";
 import { jailPath } from "../fs";
 import { ToolError, defineTool, type ToolContext } from "../registry";
@@ -383,8 +383,9 @@ export const board_edit = defineTool({
   toolset: "board",
   title: "Engineering change on a routed board (impact, apply, proof)",
   description:
-    "Edit a routed board and its schematic in a candidate folder. mode impact reports the parts, nets, copper, locked flags and courtyards affected without changing design files; apply makes the candidate and attempts reconnection of cut nets; proof measures it; full (default) runs all three. Supply a plan (remove, move, swap, add, net, copper, hole or stack); a position swap is two moves. A hand-edited board can be measured through stack.copper_source. Use draw and/or connect with full or apply to operate on the newly applied candidate, or with proof, an explicit candidate folder and the original plan id to operate on an existing candidate. Optional connect {net,router?,nets?,paired?,width?,layers?}: KRT routes one net or pair; freerouting, fab_router and tracemaker fill selected nets. Optional draw {tracks:[{net,layer,points,width}],vias:[{net,position,diameter,drill,layers}],deleteIds,clear_nets,restore_nets,clean_dangling}: you select the geometry and nets. clean_dangling reports each removed item and each kept item with the measured reason. Replies report KiCad's DRC against the board before the edit, router outcomes in their own words, changed parts, track lengths per net and both members of changed differential-pair candidates with their length difference. You judge these facts. Next steps name untried routers per open net, batching fill routers, plus clear syntax and save. adopt:true saves the candidate with a checkpoint and history point, then reports KiCad's DRC of the saved board; replace_newer:true permits replacing changed project files, retaining previous copies. Complete evidence is in files.result; resolve files.candidate_relative under candidate.dir.",
+    "Edit a routed board and its schematic in a candidate folder. KiCad locked items are the owner's: the save stops and lists changes to them; ask the user, then repeat with locks_approved quoting their approval. mode impact reports the parts, nets, copper, locked flags and courtyards affected without changing design files; apply makes the candidate and attempts reconnection of cut nets; proof measures it; full (default) runs all three. Supply a plan (remove, move, swap, add, net, copper, hole or stack); a position swap is two moves. A hand-edited board can be measured through stack.copper_source. Use draw and/or connect with full or apply to operate on the newly applied candidate, or with proof, an explicit candidate folder and the original plan id to operate on an existing candidate. Optional connect {net,router?,nets?,paired?,width?,layers?}: KRT routes one net or pair; freerouting, fab_router and tracemaker fill selected nets. Optional draw {tracks:[{net,layer,points,width}],vias:[{net,position,diameter,drill,layers}],deleteIds,clear_nets,restore_nets,clean_dangling}: you select the geometry and nets. clean_dangling reports each removed item and each kept item with the measured reason. Replies report KiCad's DRC against the board before the edit, router outcomes in their own words, changed parts, track lengths per net and both members of changed differential-pair candidates with their length difference. You judge these facts. Next steps name untried routers per open net, batching fill routers, plus clear syntax and save. adopt:true saves the candidate with a checkpoint and history point, then reports KiCad's DRC of the saved board; replace_newer:true permits replacing changed project files, retaining previous copies. Complete evidence is in files.result; resolve files.candidate_relative under candidate.dir.",
   inputSchema: {
+    locks_approved: z.string().trim().min(1).optional().describe("The user’s words approving these KiCad locked changes; ask first, or quote their original request if it names the locked change."),
     plan: PLAN_ARG.describe("The plan: an object, inline JSON text, or a project-relative path to a JSON file."),
     mode: z.enum(["impact", "apply", "proof", "full"]).default("full"),
     adopt: z.boolean().default(false).describe("Save the proven candidate into the project (one KiCad commit, checkpoint and history; the reply is KiCad's DRC of the saved board)."),
@@ -425,7 +426,7 @@ export const board_edit = defineTool({
       const setupLines = [...(projectFacts ? edit.projectFactsLines(projectFacts) : []), ...(c.services.routers?.readinessLine ? [await routerReadinessLine(c)] : []), ...(setup ? describeEditSetup(setup) : [])];
       let result: EditRunResult;
       let adopted: string | null = null;
-      let adoptData: unknown = null;
+      let adoptData: AdoptOutcome["data"] | null = null;
       let adoptError: Record<string,unknown> | null = null;
       let copperNote: string | undefined;
       let drawNotFound: string[] = [];
@@ -481,7 +482,7 @@ export const board_edit = defineTool({
           if (!result.candidate || result.stage !== "proof") adopted = "adopt: nothing to adopt (no candidate was proven).";
           else {
             try {
-              const a = await adoptCandidate(c, { candidate: result.candidate.pcb, board: relative(project.dir, result.impact.board), reason: `board_edit ${result.planId}`, replaceNewer: input.replace_newer });
+              const a = await adoptCandidate(c, { candidate: result.candidate.pcb, board: relative(project.dir, result.impact.board), reason: `board_edit ${result.planId}`, locks_approved:input.locks_approved, replaceNewer: input.replace_newer });
               adopted = a.text;
               adoptData = a.data;
             } catch (e) {
@@ -521,12 +522,12 @@ export const board_edit = defineTool({
       const replyLedger = result.candidate ? await edit.readEditLedger(result.candidate.dir) : null;
       const ledgerFile = result.candidate ? await edit.editLedgerFile(result.candidate.dir).catch(()=>null) : null;
       const decorate = (summary: object) => ({
-        ...summary, ...(copperNote ? {routing_notes:routingNoteSummaries(copperNote)} : {}), ...(saveError ? {save_error:saveError} : {}), adopted:!!adoptData, ...(adoptError ? {adoptError:{code:adoptError.code}} : {}),
+        ...summary, ...(copperNote ? {routing_notes:routingNoteSummaries(copperNote)} : {}), ...(saveError ? {save_error:saveError} : {}), adopted:!!adoptData, ...(adoptData ? {locks:adoptData.locks,locked_copper_changes:result.diff?.locked_copper_changes ?? []} : {}), ...(adoptError ? {adoptError:{code:adoptError.code}} : {}),
         ...(drawn ? {drawn:drawn.slice(0,8),drawn_count:drawn.length} : {}),
       });
       // A completed save replies with the save: saved, KiCad's report of the saved board, what changed, how to undo.
-      // The candidate's proof stays in the complete result.
-      const describe = (proofText: string, nextText?: string) => adoptData && adopted ? [...setupLines, adopted.replaceAll(project.dir+"/", ""), saveError ?? `Complete result: ${saved.file}`].join("\n") : [...setupLines,
+      // The proof's locked-copper facts remain visible beside the saved-board readback.
+      const describe = (proofText: string, nextText?: string) => adoptData && adopted ? [...setupLines, adopted.replaceAll(project.dir+"/", ""), ...edit.lockedCopperLines(result.diff?.locked_copper_changes ?? []), saveError ?? `Complete result: ${saved.file}`].join("\n") : [...setupLines,
         describeEdit({...result,verdict:result.stage === "proof" ? proofText : result.verdict},adopted,!!setup,displayPlan,nextText).replaceAll(project.dir+"/", ""),
         saveError ?? `Complete result: ${saved.file}`].join("\n");
       const presentation = editPresentation(result,project.dir,saved.file,displayPlan,{

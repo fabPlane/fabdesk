@@ -1,3 +1,4 @@
+import { lockedCopperLines } from "./locked-copper";
 import {compareMeasurement,completeNativeReport} from "../native-report";
 /**
  * What an edit candidate is, in the standard source's words: KiCad's DRC of the candidate (each error, unconnected item
@@ -63,7 +64,7 @@ export function changeFacts(d: BoardDiff, o: { netLimit?: number } = {}): string
     ...(d.pin_net_changed.length ? [`pin nets changed on ${list(d.pin_net_changed.flatMap((x) => Object.keys(x)))}`] : []),
   ];
   return [
-    ...(d.locked_copper_changes ?? []).map(i => `Locked copper ${i.change}: ${i.kind} ${i.uuid ?? "(no UUID)"} [${i.net || "no net"}] on ${i.layers.join("/") || "unknown layer"}${i.position ? ` @(${i.position.join(", ")})` : " (location unavailable)"}`),
+    ...lockedCopperLines(d.locked_copper_changes ?? []),
     `Changed from the board before the edit: ${parts.length ? parts.join("; ") : "no parts"}; vias ${d.vias[0]} → ${d.vias[1]}.`,
     ...(d.pair_lengths ?? []).map(p=>`Pair ${p.pair.join(" / ")} track length difference ${p.difference[0]} → ${p.difference[1]} mm (${p.pair[0]} ${p.before[0]} → ${p.after[0]}, ${p.pair[1]} ${p.before[1]} → ${p.after[1]}) (segment sums)`),
     ...(nets.length

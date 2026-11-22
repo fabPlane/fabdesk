@@ -295,9 +295,13 @@ async function runPreparedLastmile(a: LastmileArgs, ctx: ToolContext, wsPath: st
           // Preserve an edit's source/requirements hashes and extra files through later workspaces.
           if (!editLedger) await writeFile(join(saveDir, "origin.json"), JSON.stringify({ project: project.dir, files: origin }, null, 1) + "\n");
           // onto the board the bench started from (`new` records its file name in the project folder as state.pcb), never a default
-          const r = await adoptCandidate(ctx, { candidate: a.candidate ? join(saveDir,bench.state.pcb) : bench.candidateBoard(), board: bench.state.pcb, reason: a.reason ?? `last mile: ${bench.state.history.slice(1, bench.pointer + 1).map((h) => h.action).join(", ")}`.slice(0, 190), replaceNewer: !!a.replaceNewer, replaceNewerArg: "replaceNewer" });
+          const lockedCopper = await Promise.all([
+            readFile(join(bench.state.history[0]!.dir, bench.state.pcb), "utf8"),
+            readFile(a.candidate ? join(saveDir,bench.state.pcb) : bench.candidateBoard(), "utf8"),
+          ]).then(([before,after])=>edit.lockedCopperChanges(before,after)).catch(()=>null);
+          const r = await adoptCandidate(ctx, { candidate: a.candidate ? join(saveDir,bench.state.pcb) : bench.candidateBoard(), board: bench.state.pcb, reason: a.reason ?? `last mile: ${bench.state.history.slice(1, bench.pointer + 1).map((h) => h.action).join(", ")}`.slice(0, 190), locks_approved:a.locks_approved, replaceNewer: !!a.replaceNewer, replaceNewerArg: "replaceNewer" });
           const standing = await adoptedStanding(bench, r.data.canonicalDrc, a.candidate ? join(saveDir,bench.state.pcb) : undefined).catch(() => null);
-          return respond([r.text, ...(standing?.lines ?? [])].join("\n"), { ...(r.data as object), adopted:true, ...(standing ? { standing: standing.json } : {}) });
+          return respond([r.text, ...(lockedCopper ? edit.lockedCopperLines(lockedCopper) : ["Proof locked-copper details unavailable: could not read or parse the workspace boards."]), ...(standing?.lines ?? [])].join("\n"), { ...(r.data as object), adopted:true, locked_copper_changes:lockedCopper, ...(standing ? { standing: standing.json } : {}) });
         }
         case "undo":
           return respond(await bench.undo(), { step: bench.pointer });
@@ -379,6 +383,7 @@ export interface LastmileArgs {
   layers?: string[] | undefined;
   candidate?: string | undefined;
   adopt: boolean;
+  locks_approved?: string | undefined;
   /** Accept with adopt: save even though project files changed since the workspace started. */
   replaceNewer?: boolean | undefined;
   reason?: string | undefined;

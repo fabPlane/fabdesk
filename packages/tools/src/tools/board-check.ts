@@ -67,6 +67,7 @@ export async function prepareBoardForEdit(
   cli: KicadCli,
   projectDir: string,
   pcb: string | undefined,
+  locks_approved?: string,
 ): Promise<EditSetup> {
   try {
     await rejectLegacyBoard(projectDir, pcb);
@@ -108,6 +109,7 @@ async function upgradeBoard(
   cli: KicadCli,
   projectDir: string,
   pcb: string | undefined,
+  locks_approved?: string,
 ): Promise<string[] | null> {
   const files = await locateProject(projectDir, pcb);
   if (!legacyNetRefs(await readFile(files.pcb, "utf8"))) return null;
@@ -126,7 +128,7 @@ async function upgradeBoard(
       });
     },
   });
-  const w = await replaceBoardFile(ctx, {
+  const w = await replaceBoardFile(ctx, { locks_approved,
     candidate: r.board,
     board: relative(projectDir, files.pcb),
     reason: `file format upgrade (${r.method === "kicad" ? "KiCad" : "net names"})`,
@@ -145,6 +147,7 @@ export const board_check = defineTool({
   description:
     "Refills zones and reports KiCad DRC, every error and unconnected item, and schematic parity against the saved board's history point or the first measurement. Keeps evidence by design hash. The agent judges whether the user's request is met with KiCad's report in front of it. Pre-10 boards require upgrade: true. Legacy onboard, currents, fixed, confirm, by and note fields are accepted and ignored.",
   inputSchema: {
+    locks_approved: z.string().trim().min(1).optional().describe("The user’s words approving these KiCad locked changes; ask first, or quote their original request if it names the locked change."),
     pcb: z.string().optional(),
     candidate: z.string().max(300).optional(),
     parity: z
@@ -173,14 +176,14 @@ export const board_check = defineTool({
   },
   longRunning: true,
   // native measurement with DRC with refilled zones and parity can outlast a client's tool timeout: a board job past the wait
-  handler: durable("board_check", async ({ pcb, candidate, parity, upgrade }, ctx) => {
+  handler: durable("board_check", async ({ pcb, candidate, parity, upgrade, locks_approved }, ctx) => {
     const project = ctx.requireProject();
     // KRT is board_edit connect's default (not a configurable default).
     void ctx.services.routers?.startBackground?.("krt");
     const cli = await requireKicad(ctx);
     try {
       const upgraded =
-        upgrade && !candidate ? await upgradeBoard(ctx, cli, project.dir, pcb) : null;
+        upgrade && !candidate ? await upgradeBoard(ctx, cli, project.dir, pcb, locks_approved) : null;
       const dir = candidate ? await boardWorkspace(project.dir, candidate) : project.dir;
       await rejectLegacyBoard(dir, pcb);
       const drc = liveMeasurementDrc(ctx, cli);

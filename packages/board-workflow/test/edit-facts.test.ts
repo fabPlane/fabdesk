@@ -3,7 +3,7 @@
  * wrote it, every finding, with its own description; track length per net including arcs; a connect on any named net.
  */
 import { expect, test } from "bun:test";
-import { kicadFacts, diffBoards, adaptRoutingKeep, arcLength } from "../src/edit";
+import { kicadFacts, changeFacts, diffBoards, adaptRoutingKeep, arcLength } from "../src/edit";
 import type { NativeFinding } from "../src/edit/native-cleanup";
 
 const f = (type: string, severity: string, n: number, description?: string): NativeFinding => ({
@@ -97,9 +97,9 @@ test("locked copper changes name the item, net, layer and original location as f
   const diff = diffBoards(before, after);
   expect(diff.locked_copper_changes).toHaveLength(3);
   const text = changeFacts(diff).join("\n");
-  expect(text).toContain("Locked copper changed: track track [N] on F.Cu @(1, 2)");
-  expect(text).toContain("Locked copper removed: via via [N] on F.Cu/B.Cu @(4, 5)");
-  expect(text).toContain("Locked copper changed: zone zone [N] on F.Cu @(6, 7)");
+  expect(text).toContain("Locked copper changed: 1 track, 1 zone on N.");
+  expect(text).toContain("Locked copper removed: 1 via on N.");
+  expect(text).toContain("Locked copper changed: 1 track, 1 zone on N.");
   expect(text).not.toMatch(/refuse|must|FAIL/);
   const renumbered = before.replace('(net 1 "N")', '(net 9 "N")').replaceAll('(net 1)', '(net 9)').replace('segment locked', 'segment (locked yes)').replace('(zone (locked)', '(zone (locked yes)');
   expect(diffBoards(before, renumbered).locked_copper_changes).toEqual([]);
@@ -108,4 +108,14 @@ test("locked copper changes name the item, net, layer and original location as f
   const reversed = renumbered.replace('(start 1 2) (end 3 2)', '(end 1 2) (start 3 2)');
   expect(diffBoards(before, reversed).locked_copper_changes).toEqual([]);
 
+});
+
+test('proof names a removed KiCad lock explicitly',()=>{
+ const before='(kicad_pcb (segment (locked yes) (start 1 2) (end 3 2) (layer "F.Cu") (net "N") (uuid "track")))';
+ expect(changeFacts(diffBoards(before,before.replace('(locked yes)','(locked no)'))).join('\n')).toContain('Locked copper lock removed: 1 track on N.');
+});
+
+test('proof reports geometry changed together with lock removal',()=>{
+ const before='(kicad_pcb (segment locked (start 0 0) (end 1 0) (net "N") (uuid "t")))';
+ expect(changeFacts(diffBoards(before,before.replace('segment locked','segment').replace('(end 1 0)','(end 2 0)'))).join('\n')).toContain('Locked copper lock removed, geometry changed: 1 track on N.');
 });

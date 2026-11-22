@@ -20,7 +20,7 @@ import { governor } from "./resources";
 import { ToolError, type ToolContext } from "./registry";
 import type { BoardAdoptResult } from "./services";
 import { retainTaskCheckpoint } from "./task-checkpoints";
-import { childLists, edit, listSpanAt, parseSexpr } from "@fabdesk/board-workflow";
+import { layout, childLists, edit, listSpanAt, parseSexpr } from "@fabdesk/board-workflow";
 
 const sha256File = async (path: string) => {
   const b = await readFile(path).catch(() => null);
@@ -194,6 +194,9 @@ export async function checkCanonicalAdoption(ctx: ToolContext, target: string, c
 export type AdoptOutcome = {
   text: string;
   data: BoardAdoptResult & {
+    approvalReceipt: string;
+    ownerApproval: {words:string|null; locks:ReturnType<typeof edit.boardLockFacts>};
+    locks: ReturnType<typeof edit.boardLockFacts> | null;
     canonicalDrc: CanonicalAdoptionDrc;
     checkpointId: string;
     target: string;
@@ -227,14 +230,21 @@ async function lockSave(key: string) {
  * candidate computed from `panel.kicad_pcb` can never be applied onto `board.kicad_pcb`. `replaceNewer`: save even when
  * project files changed since the candidate was made (the replaced versions stay in history).
  */
-export type AdoptInput = { candidate: string; board: string; reason: string; replaceNewer?: boolean;
+export const locksApprovalDescription = "The user’s non-empty words approving the listed KiCad locked changes. Ask first; if the original request explicitly names the locked change, quote that request here.";
+export async function checkOwnerLocks(target: string, candidate: string, words?: string) {
+  const locks = edit.boardLockFacts(layout.convertTransforms(await readFile(target,"utf8")).text,layout.convertTransforms(await readFile(candidate,"utf8")).text);
+  if ((locks.removed.length || locks.deleted.length || locks.changed.length) && !words?.trim())
+    throw new ToolError([...edit.boardLockLines(locks), "These items are locked in KiCad by the owner. Ask the user; if they agree, repeat this call with `locks_approved` set to their words."].join("\n"),"precondition",{locks,repeat:{locks_approved:"<the user’s words>"}});
+  return {words:words?.trim() || null,locks};
+}
+export type AdoptInput = { locks_approved?: string | undefined; candidate: string; board: string; reason: string; replaceNewer?: boolean;
   /** How the calling tool spells the override in its own arguments (default `replace_newer`). */
   replaceNewerArg?: string };
 
 /**
  * Save a candidate into the project. The tool does the exact work (lock, checkpoint, write through KiCad, read back,
  * restore on a failed write, history) and reports KiCad's DRC of the saved board; it does not judge the board. It stops
- * only when the save cannot run as asked, or when it would overwrite newer work (then `replaceNewer` saves anyway).
+ * for owner-locked changes without approval, when the save cannot run as asked, or when it would overwrite newer work (then `replaceNewer` saves anyway).
  */
 export async function adoptCandidate(ctx: ToolContext, input: AdoptInput): Promise<AdoptOutcome> {
   const project = ctx.requireProject();
@@ -344,6 +354,7 @@ export async function adoptCandidate(ctx: ToolContext, input: AdoptInput): Promi
     throw new ToolError(`the candidate changed while waiting to save; nothing was written. Save again: ${candidate}`, "precondition");
   const unlock = await lockSave(resolve(project.dir));
   try {
+  let ownerApproval = await checkOwnerLocks(target,frozenBoard,input.locks_approved);
   ctx.progress(0.05, "retaining checkpoint");
   // the board timeline (board history in the app) gets the step: the board before, then the saved one
   await saveBoardPoint(project, pcbRel, "Before save").catch(() => null);
@@ -366,6 +377,7 @@ export async function adoptCandidate(ctx: ToolContext, input: AdoptInput): Promi
       // for the frozen version.
       await survey();
       if ((await snapshot()) !== frozen) throw new ToolError(`the candidate changed while waiting to save; nothing was written. Save again: ${candidate}`, "precondition");
+      ownerApproval = await checkOwnerLocks(target,frozenBoard,input.locks_approved);
       await mkdir(keep, { recursive: true });
       const before: Array<{ name: string; dst: string; sha: string | null }> = [{ name: pcbRel, dst: target, sha: await sha256File(target) }];
       for (const n of sheets) before.push({ name: n, dst: join(project.dir, n), sha: await sha256File(join(project.dir, n)) });
@@ -473,14 +485,20 @@ export async function adoptCandidate(ctx: ToolContext, input: AdoptInput): Promi
     const replyFacts = await (await import("./board-save-facts")).readSavedBoardFacts(async () => [
       await readFile(join(keep,pcbRel),"utf8"), await readFile(frozenBoard,"utf8"), await readFile(target,"utf8"),
     ]);
+    const approvalReceipt = join(keep,"..","save-receipt.json");
+    await writeJson(approvalReceipt,{ownerApproval, target:pcbRel}).catch(e=>{receiptWhy = String(e);});
     const replaced = [...newer];
+    const drcLines = canonicalDrc.report
+      ? kicadReportLines("KiCad DRC of the saved board", canonicalDrc.report, canonicalDrc.file ? { file: canonicalDrc.file } : {})
+      : [`KiCad DRC of the saved board did not run: ${canonicalDrc.reason}.`];
     const text = [
       `Saved ${pcbRel} from ${relative(project.dir, candidate)} (checkpoint ${checkpoint.id}${point ? `, history point ${point.ref.slice(0, 12)}` : ""}).`,
       ...(replaced.length ? [`Replaced newer work: ${replaced.join(", ")} (previous copies: ${relative(project.dir, keep)})`] : []),
       ...(receiptWhy ? [`The candidate's record of what it was made from was not updated (${receiptWhy}); a later save from this candidate will report this save as newer work.`] : []),
-      ...(canonicalDrc.report
-        ? kicadReportLines("KiCad DRC of the saved board", canonicalDrc.report, canonicalDrc.file ? { file: canonicalDrc.file } : {})
-        : [`KiCad DRC of the saved board did not run: ${canonicalDrc.reason}.`]),
+      drcLines[0]!,
+      ...replyFacts.lockLines,
+      ...(ownerApproval.words ? [`Owner approval: ${JSON.stringify(ownerApproval.words)}`] : []),
+      ...drcLines.slice(1),
       `${replyFacts.changed} Copper/items: removed ${fmt(Object.fromEntries(Object.entries(result.delta.removed).filter(([k])=>!replyFacts.available || k!=="KOT_PCB_FOOTPRINT")))}; added ${fmt(Object.fromEntries(Object.entries(result.delta.added).filter(([k])=>!replyFacts.available || k!=="KOT_PCB_FOOTPRINT")))}; changed ${fmt(Object.fromEntries(Object.entries(result.delta.changed).filter(([k])=>!replyFacts.available || k!=="KOT_PCB_FOOTPRINT")))}.`,
       ...(clean ? [] : [replyFacts.residual ?? "", ...(!replyFacts.residual || [result.residual.removed,result.residual.added,result.residual.changed].some(m=>Object.keys(m).some(k=>k!=="KOT_PCB_FOOTPRINT")) ? [`After KiCad's save, remaining item differences: removed ${fmt(result.residual.removed)}; added ${fmt(result.residual.added)}; changed ${fmt(result.residual.changed)}.`] : [])].filter(Boolean)),
       ...(legacyOmitted.size ? [`Legacy files left out: ${[...legacyOmitted].join(", ")}.`] : []),
@@ -496,7 +514,7 @@ export async function adoptCandidate(ctx: ToolContext, input: AdoptInput): Promi
     ].join("\n");
     return {
       text,
-      data: { ...result, canonicalDrc, checkpointId: checkpoint.id, target, clean, designFiles: sheets, replacedNewer: replaced, timelinePoint: point?.ref ?? null, via: fileWhy ? "file" : "ipc", viaNote, drcExclusions: exclusions ? exclusions.entries.length : null },
+      data: { ...result, approvalReceipt:relative(project.dir,approvalReceipt), ownerApproval, locks:replyFacts.locks, canonicalDrc, checkpointId: checkpoint.id, target, clean, designFiles: sheets, replacedNewer: replaced, timelinePoint: point?.ref ?? null, via: fileWhy ? "file" : "ipc", viaNote, drcExclusions: exclusions ? exclusions.entries.length : null },
       clean,
     };
   } finally {
@@ -511,7 +529,7 @@ export async function adoptCandidate(ctx: ToolContext, input: AdoptInput): Promi
  * routing must be idle, a checkpoint and a board timeline point first, the previous board copied to
  * `.fabdesk/board/adopt/<stamp>/before/`, restored if the write fails.
  */
-export async function replaceBoardFile(ctx: ToolContext, input: { candidate: string; board: string; reason: string }): Promise<{ text: string; keep: string; checkpointId: string; timelinePoint: string | null }> {
+export async function replaceBoardFile(ctx: ToolContext, input: { candidate: string; board: string; reason: string; locks_approved?: string | undefined }): Promise<{ text: string; keep: string; checkpointId: string; timelinePoint: string | null }> {
   const project = ctx.requireProject();
   const target = await jailPath(project.dir, input.board);
   if (!target.endsWith(".kicad_pcb") || !(await stat(target).catch(() => null))?.isFile()) throw new ToolError(`target board not found in the project: ${input.board}`, "not_found");
@@ -519,12 +537,14 @@ export async function replaceBoardFile(ctx: ToolContext, input: { candidate: str
   const route = ctx.services.routeRuns.latest(project.id);
   if (route && ["queued", "running", "cancel_requested", "cancelling"].includes(route.state)) throw new ToolError("refused: routing is active; wait for it to finish", "precondition");
   const pcbRel = relative(project.dir, target);
+  let approval = await checkOwnerLocks(target,input.candidate,input.locks_approved);
   await saveBoardPoint(project, pcbRel, "Before board file replace").catch(() => null);
   const checkpoint = await retainTaskCheckpoint(project, { name: `before-replace-${Date.now()}`, reason: `before replacing ${pcbRel}: ${input.reason}`, role: "checkpoint" }, ctx.services.runtimeId);
   const job = await governor().admit({ cls: "light", label: "board file replace", paths: [project.dir], signal: ctx.signal, onWait: (w) => ctx.progress(0.2, w) });
   try {
     const keep = join(project.dir, ".fabdesk", "board", "adopt", stamp(), "before");
     const apply = async () => {
+      approval = await checkOwnerLocks(target,input.candidate,input.locks_approved);
       await mkdir(dirname(join(keep, pcbRel)), { recursive: true });
       await copyFile(target, join(keep, pcbRel));
       try {
@@ -538,7 +558,8 @@ export async function replaceBoardFile(ctx: ToolContext, input: { candidate: str
     if (recovery) await recovery(project.dir, apply);
     else await apply();
     const point = await saveBoardPoint(project, pcbRel, `Replaced: ${input.reason}`.slice(0, 120)).catch(() => null);
-    const text = `Wrote ${pcbRel} (${input.reason}); previous board: ${relative(project.dir, join(keep, pcbRel))}; checkpoint ${checkpoint.id}${point ? `; board timeline point ${point.ref.slice(0, 12)}` : ""}`;
+    await writeJson(join(keep,"..","save-receipt.json"),{ownerApproval:approval,target:pcbRel});
+    const text = [...edit.boardLockLines(approval.locks), ...(approval.words ? [`Owner approval: ${JSON.stringify(approval.words)}`] : []), `Wrote ${pcbRel} (${input.reason}); previous board: ${relative(project.dir, join(keep, pcbRel))}; checkpoint ${checkpoint.id}${point ? `; board timeline point ${point.ref.slice(0, 12)}` : ""}`].join("\n");
     return { text, keep: join(keep, pcbRel), checkpointId: checkpoint.id, timelinePoint: point?.ref ?? null };
   } finally {
     job.release();

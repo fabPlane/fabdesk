@@ -403,7 +403,7 @@ test("proof text reports locked copper changes even when checks pass", () => {
     proof: {pass: true, figures: {open: 0}, contract: {violations: [], widening: null}},
     diff: edit.diffBoards(before, after),
   };
-  expect(editPresentation(result, "/project", null).proofText).toContain("Locked copper changed: track locked-track [N] on F.Cu @(1, 2)");
+  expect(editPresentation(result, "/project", null).proofText).toContain("Locked copper changed: 1 track on N.");
 });
 test('proof presents measured pair width against native class as a fact',async()=>{
  const {pairWidthFacts}=await import('../../board-workflow/src/edit/repair-width');

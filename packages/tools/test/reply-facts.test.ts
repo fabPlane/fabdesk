@@ -68,3 +68,43 @@ test('zone coordinates compare in board space with footprint rotation',()=>{
  expect(savedBoardFacts(a,a,b(20260901,'(xy 1 2) (xy 2 2) (xy 2 3)')).residual).toContain('KiCad save normalization');
  expect(savedBoardFacts(a,a,b(20260901,'(xy 2 2) (xy 2 2) (xy 2 3)')).residual).toContain('J1 (zone)');
 });
+
+test('save readback names lock flags and still-locked geometry by kind, nets and UUID',()=>{
+ const before=`(kicad_pcb (net 1 "USB_DP") (net 2 "USB_DN")
+ (segment (locked yes) (start 1 2) (end 3 2) (net 1) (uuid "track"))
+ (via locked (at 3 2) (net 2) (uuid "via"))
+ (footprint "X" (locked yes) (at 4 5) (uuid "fp") (property "Reference" "J1"))
+ (arc (start 0 0) (mid 1 1) (end 2 0) (uuid "arc")))`;
+ const saved=before.replace('(locked yes)', '(locked no)').replace('(at 3 2)', '(at 4 2)').replace('(footprint "X" (locked yes)', '(footprint "X" (locked no)').replace('(arc (start', '(arc (locked yes) (start');
+ const r=savedBoardFacts(before,before,saved);
+ expect(r.lockLines).toEqual([
+ 'KiCad locks removed: 1 track, 1 footprint on USB_DP; footprints J1.',
+ 'KiCad locks added: 1 arc.',
+ 'KiCad locked items changed while staying locked: 1 via on USB_DN.',
+ ]);
+ expect(r.locks.removed.map(i=>i.uuid)).toEqual(['track','fp']);
+ expect(r.locks.changed.map(i=>i.uuid)).toEqual(['via']);
+ expect(savedBoardFacts(before,saved,before).lockLines).toEqual([]);
+});
+
+test('locked footprints distinguish pose changes from serialization and value changes',()=>{
+ const before='(kicad_pcb (footprint "X" (locked yes) (at 1 2) (uuid "fp") (property "Reference" "J1") (property "Value" "old")))';
+ const normalized=before.replace('(at 1 2)','(at 1.0 2.0 360)').replace('"old"','"new"');
+ expect(savedBoardFacts(before,normalized,normalized).locks.changed).toEqual([]);
+ const moved=before.replace('(at 1 2)','(at 2 2)');
+ expect(savedBoardFacts(before,moved,moved).lockLines).toEqual(['KiCad locked items changed while staying locked: 1 footprint; footprints J1.']);
+});
+
+test('save lock facts include locked board graphics and rule areas',()=>{
+ const a='(kicad_pcb (gr_line (locked yes) (start 0 0) (end 1 0) (layer "Dwgs.User") (uuid "drawing")) (zone (locked yes) (layer "F.CrtYd") (uuid "rule-area")))';
+ const b=a.replaceAll('(locked yes)','(locked no)');
+ expect(savedBoardFacts(a,b,b).locks.removed.map(i=>i.uuid)).toEqual(['drawing','rule-area']);
+});
+
+test('locked item deletion is distinct from a cleared flag',()=>{
+ const before='(kicad_pcb (segment locked (net "USB_DP") (uuid "t1")) (footprint "X" locked (uuid "fp") (property "Reference" "J1")))';
+ const after='(kicad_pcb (segment (net "USB_DP") (uuid "t2")))';
+ const facts=savedBoardFacts(before,after,after);
+ expect(facts.lockLines).toEqual(['KiCad locked items deleted: 1 track, 1 footprint on USB_DP; footprints J1.']);
+ expect(facts.locks.deleted.map(i=>i.uuid)).toEqual(['t1','fp']);
+});

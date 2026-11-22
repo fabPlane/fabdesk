@@ -57,7 +57,7 @@ describe("board_edit", () => {
   test("is a board-toolset tool with a plan, a mode and adopt", () => {
     const def = createRegistry().get("board_edit")!;
     expect(def.toolset).toBe("board");
-    expect(Object.keys(def.inputSchema)).toEqual(["plan", "mode", "adopt", "replace_newer", "candidate", "pcb", "draw", "connect"]);
+    expect(Object.keys(def.inputSchema)).toEqual(["locks_approved", "plan", "mode", "adopt", "replace_newer", "candidate", "pcb", "draw", "connect"]);
   });
 
   test("a bad nested plan field is named on every entry path, not \"Invalid input at plan\"", async () => {
@@ -591,4 +591,19 @@ test("connect errors identify the candidate while proof continues", async () => 
   expect(result.json.stage).toBe("proof");
   expect(result.text).toContain("connect failed");
   expect(result.text).toContain(`Candidate: ${(result.json.candidate as {dir:string}).dir}`);
+});
+
+test('full adopt keeps proof locked copper facts and saved lock counts',async()=>{
+ const {project,run}=await setup();
+ const item='(segment (locked yes) (start 1 2) (end 3 2) (width .2) (layer "F.Cu") (net "SIG") (uuid "locked-track"))';
+ const board=BOARD.replace(/\)\s*$/,item+')');
+ await writeFile(join(project.dir,'board.kicad_pcb'),board);
+ await writeFile(join(project.dir,'unlocked.kicad_pcb'),board.replace('(locked yes)','(locked no)'));
+ const refused=await run({mode:'full',adopt:true,plan:{id:'lock-refusal',stack:{copper_source:'unlocked.kicad_pcb'}}});
+ expect(refused.text).toContain('Ask the user');
+ expect(await readFile(join(project.dir,'board.kicad_pcb'),'utf8')).toBe(board);
+ const r=await run({mode:'full',adopt:true,locks_approved:'Unlock SIG',plan:{id:'lock-removal',stack:{copper_source:'unlocked.kicad_pcb'}}});
+ expect(r.text).toContain('Saved board.kicad_pcb');
+ expect(r.text).toContain('Locked copper lock removed: 1 track on SIG.');
+ expect(r.text).toContain('KiCad locks removed: 1 track on SIG.');
 });
