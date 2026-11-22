@@ -1,3 +1,4 @@
+import { moveClearance } from "./move-clearance";
 /**
  * Impact: what an ECO touches, before anything is written. Removed parts, every net they touch, pins left alone,
  * parts that would serve nothing, copper to delete or prune, requirement and contract entries naming them, schematic
@@ -251,7 +252,7 @@ export function impact(plan: EditPlan, env: EditEnv): ImpactReport {
     try {
       let mtext = text;
       for (const sw of plan.swap ?? []) if (sw.side && sw.footprint) mtext = swapFootprint(mtext, env.projectDir, sw.ref, sw.footprint, sw.side).text;
-      const { led } = planMoves(mtext, (r) => env.fixed.has(r), plan.move, plan.displace, pairs, true, anchors);
+      const { led } = planMoves(mtext, (r) => env.fixed.has(r), plan.move, plan.displace, pairs, true, anchors, moveClearance(env.projectDir, env.stem).clearance);
       rep.moves = led;
       rep.review.push(...led.review);
       if (led.displaced.length) {
@@ -303,6 +304,7 @@ export function impactLines(rep: ImpactReport): string[] {
       );
     for (const m of mv.displaced) out.push(`displace ${m.ref} ${pyAny(m.from)} -> ${pyAny(m.to)} (${pyNum(m.shift_mm)} mm): ${m.why.join("; ")}`);
     out.push(`copper: ${mv.copper_removed} tracks/vias/arcs removed, ${mv.copper_moved} moved with the footprint; nets to route again ${mv.cut_nets.length}: ${pyList(mv.cut_nets)}`);
+    out.push(...(mv.cut_reasons ?? []));
     if (mv.landing_removed_nets.length) out.push(`Tracks cut to clear the moved pads on nets: ${pyList(mv.landing_removed_nets)}`);
     for (const [r, b] of Object.entries(mv.new_courtyards)) out.push(`${rep.box_labels?.[r] ?? "estimated footprint bounding box"} ${r} ${pyAny(b)}`);
   }

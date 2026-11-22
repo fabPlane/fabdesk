@@ -1,3 +1,4 @@
+import { moveClearance } from "./move-clearance";
 import { HEIGHT_INPUT_FILE, type HeightScreen } from "../height-inputs";
 import { EDIT_NECKDOWN_LENGTH_MM } from "../lastmile/plans";
 import { identifyEditPairs } from "./pairs";
@@ -238,7 +239,7 @@ export async function applyEdit(
     log.adds.push({ ref: ad.ref, footprint_file: af.src, schematic: schName, near: tgt });
   }
   if (landing.length) {
-    const r = planMoves(text, isFixed, landing, plan.displace ?? { radius: 6 }, pairs0, true, anchorRefs);
+    const r = planMoves(text, isFixed, landing, plan.displace ?? { radius: 6 }, pairs0, true, anchorRefs, moveClearance(env.projectDir, env.stem).clearance);
     text = r.text;
     log.landing = r.led;
   }
@@ -267,7 +268,7 @@ export async function applyEdit(
         for (const to of tries) {
           let pm: ReturnType<typeof planMoves>;
           try {
-            pm = planMoves(text, isFixed, [{ ref: ad.ref, to }], null, pairs0, true, anchorRefs);
+            pm = planMoves(text, isFixed, [{ ref: ad.ref, to }], null, pairs0, true, anchorRefs, moveClearance(env.projectDir, env.stem).clearance);
           } catch (e) {
             if (!(e instanceof EditStop)) throw e;
             if (!best) for (const m of e.message.matchAll(/(?:^|[:;,] )([A-Z]{1,4}\d+[A-Z]?) \(/g)) if (m[1] !== ad.ref) nearerBlocked.add(m[1]!);
@@ -291,7 +292,7 @@ export async function applyEdit(
     }
   }
   if (plan.move?.length) {
-    const r = planMoves(text, isFixed, plan.move, plan.displace, pairs0, true, anchorRefs);
+    const r = planMoves(text, isFixed, plan.move, plan.displace, pairs0, true, anchorRefs, moveClearance(env.projectDir, env.stem).clearance);
     text = r.text;
     log.moves = r.led;
   }

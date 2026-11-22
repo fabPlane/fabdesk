@@ -9,12 +9,13 @@
  *   tp_legalise's own search (`legalise.ts`) and are then plain moves.
  * - Fan-out: every other track/via/arc touching a moved part's old pads is removed. Native cleanup of those nets
  *   follows at the edit pipeline boundary.
- * - Copper of other nets crossing the new pads is removed, and through vias inside the new courtyard.
+ * - Copper of other nets violating clearance at the new pads or carried copper is removed.
  * - Parts whose courtyard (same side) or drilled pads (any side) collide with the new courtyards are displaced: each is
  *   re-seated on a 0.1 mm spiral round its own position when displacement is requested, its fan-out cut the same way.
  *   Locked footprints stay in place; explicit destination overlaps are reported.
  * - A differential pair that loses any copper loses all of it so it is routed again as a pair.
  */
+import { copperGap, itemPadGap, itemGap, moveRoutedItems, padShapes, sharedLayers, type LandingPad } from "./move-geometry";
 import { readBoard } from "../board";
 import { keepoutBlocks, kid, kids, num, parseSexpr, removeSpans, type SNode } from "../sexpr";
 import {
@@ -77,6 +78,8 @@ export interface MoveLedger {
   copper_removed: number;
   copper_moved: number;
   landing_removed_nets: string[];
+  /** Each destructive cut names its evidence; signed gaps below zero mean overlap. */
+  cut_reasons?: string[];
   review: string[];
   carry_auto?: Record<string, string[]>;
   inherited_overlaps?: string[];
@@ -128,6 +131,7 @@ export function planMoves(
   pairs: ReadonlyArray<readonly string[]>,
   keepPairCopper = false,
   anchorRefs: ReadonlySet<string> = new Set(),
+  copperClearance: ((a: string, b: string) => number) & { notice?: string } = () => displaceIn?.pad_clearance ?? 0.2,
 ): { text: string; led: MoveLedger } {
   let text = text0;
   const root = parseSexpr(text);
@@ -138,12 +142,13 @@ export function planMoves(
   const displace = displaceIn && Object.keys(displaceIn).length ? displaceIn : undefined;
   const fixed = (r: string) => fixedRef(r);
   const gap = displace?.clearance ?? 0.2;
-  const padClear = displace?.pad_clearance ?? 0.2;
+  const cutReasons: string[] = [];
   const BX = boundsOf(root);
   const led: MoveLedger = {
     moved: [], carried: [], near: [], displaced: [], cut_nets: [], copper_removed: 0, copper_moved: 0, landing_removed_nets: [], review: [],
     fixed_displaced_with_reason: {}, in_way: {}, internal_nets_moved: [], new_courtyards: {},
   };
+  if (copperClearance.notice) led.review.push(copperClearance.notice);
   const refs = [...fps.keys()];
   const sideOf = new Map(refs.map((r) => [r, fps.get(r)!.layer[0]!]));
   const side = (r: string) => sideOf.get(r)!;
@@ -344,20 +349,12 @@ export function planMoves(
   }
   const em = displace?.edge ?? 0.4;
   // routed copper index for landing cost: a pose whose pads would sit on other nets' copper costs a cut (and churn)
-  const allItems = routedItems(text);
-  const itemBoxes: Array<[Box, RoutedItem]> = [];
-  for (const it of allItems) {
-    const xs = it.pts.map((q) => q[0]);
-    const ys = it.pts.map((q) => q[1]);
-    if (xs.length) itemBoxes.push([[Math.min(...xs) - it.hw, Math.min(...ys) - it.hw, Math.max(...xs) + it.hw, Math.max(...ys) + it.hw], it]);
-  }
+  const allItems = moveRoutedItems(text);
   const landingHits = (ref: string, p: Pose): number => {
     let n = 0;
-    for (const pad of padList(raw.get(ref)!, ...p, padClear))
-      for (const [bb, it] of itemBoxes) {
-        const bx = pad.box;
-        if (it.net !== pad.net && bb[0] <= bx[2] && bx[0] <= bb[2] && bb[1] <= bx[3] && bx[1] <= bb[3] && itemHitsBox(it, bx) && (pad.drilled || onLayers(it, pad.layers, side(ref)))) n++;
-      }
+    for (const pad of padShapes(raw.get(ref)!, ref, ...p))
+      for (const it of allItems)
+        if (!pad.nativeClearance && it.net !== pad.net && sharedLayers(it.layers, pad.layers) && itemPadGap(it, pad) < copperClearance(it.net, pad.net) - 1e-9) n++;
     return n;
   };
   for (let k = 0; k < reseat.length; k++) {
@@ -568,10 +565,21 @@ export function planMoves(
     const only = [...anchors][0]!;
     if (anchors.size === 1 && refsOn.size && [...refsOn].every((rr) => groupFx.get(rr)?.[0] === only)) internal.set(net, only);
   }
-  const oldPads: Array<[string, Box]> = seated.flatMap((r) => padList(raw.get(r)!, fps.get(r)!.x, fps.get(r)!.y, fps.get(r)!.rot, 0.02).map((p) => [p.net, p.box] as [string, Box]));
-  const landing: Array<[string, Box, Set<string>, boolean, string]> = [];
-  for (const r of seated) for (const p of padList(raw.get(r)!, ...newPose.get(r)!, padClear)) landing.push([p.net, p.box, p.layers, p.drilled, side(r)]);
-  const its = routedItems(text);
+  const oldPads = seated.flatMap(r => {
+    const f = fps.get(r)!;
+    return padShapes(raw.get(r)!, r, f.x, f.y, f.rot);
+  });
+  const landing = seated.flatMap(r => padShapes(raw.get(r)!, r, ...newPose.get(r)!));
+  for (const p of landing) if (!p.shape || p.nativeClearance) led.review.push(`${p.ref}.${p.name}: pad shape or local clearance needs native KiCad DRC; no box-based landing cut made`);
+  const itemName = (it: RoutedItem) => `${it.kind} on ${[...it.layers].join(",")} at [${it.pts[0]!.map(v => round(v, 4)).join(", ")}] (board text offset ${it.start})`;
+  const padConflict = (it: RoutedItem, pad: LandingPad) => {
+    if (pad.nativeClearance || pad.net === it.net || !sharedLayers(it.layers, pad.layers)) return false;
+    const gap = itemPadGap(it, pad), clearance = copperClearance(it.net, pad.net);
+    if (gap >= clearance - 1e-9) return false;
+    cutReasons.push(`${it.net}: cut ${itemName(it)}; conflicts with pad ${pad.ref}.${pad.name} (${pad.net || "no net"}); edge gap ${round(gap, 6)} mm, clearance ${clearance} mm.`);
+    return true;
+  };
+  const its = moveRoutedItems(text);
   const cut = new Set<string>();
   const rm: Array<[number, number]> = [];
   const rmKeys = new Set<string>();
@@ -590,89 +598,61 @@ export function planMoves(
       movedSpans.set(key(s, e), groupFx.get(an)![1]);
       continue;
     }
-    if (pts.length && oldPads.some(([n, bx]) => n === net && itemHitsBox(it, bx) && (kind === "via" || [pts[0]!, pts[pts.length - 1]!].some(([px, py]) => bx[0] <= px && px <= bx[2] && bx[1] <= py && py <= bx[3])))) {
+    const oldPad = oldPads.find(p => p.net === net && p.shape && sharedLayers(it.layers, p.layers) && itemPadGap(it, p) <= 0.02 &&
+      (kind === "via" || [pts[0]!, pts[pts.length - 1]!].some(point => copperGap({ points: [point], radius: 0, error: 0 }, p.shape!) <= 0.02)));
+    if (oldPad) {
       addRm(s, e);
       cut.add(net);
+      cutReasons.push(`${net}: cut ${itemName(it)}; connected to moved pad ${oldPad.ref}.${oldPad.name} at its old position; edge gap ${round(itemPadGap(it, oldPad), 6)} mm (0.02 mm connection tolerance).`);
       continue;
     }
-    let hit = false;
-    for (const [n, bx, lay, drilled, sd] of landing)
-      if (n !== net && itemHitsBox(it, bx) && (drilled || onLayers(it, lay, sd))) {
-        addRm(s, e);
-        cut.add(net);
-        landed.add(net);
-        hit = true;
-        break;
-      }
-    if (!hit && kind === "via") {
-      for (const r of seated) {
-        const b = newBox.get(r)!;
-        const [x, y] = pts[0]!;
-        if (b[0] <= x && x <= b[2] && b[1] <= y && y <= b[3] && !Object.values(fps.get(r)!.pins).includes(net)) {
-          addRm(s, e);
-          cut.add(net);
-          landed.add(net);
-          break;
-        }
-      }
+    for (const pad of landing) if (padConflict(it, pad)) {
+      addRm(s, e);
+      cut.add(net);
+      landed.add(net);
+      break;
     }
   }
   // nets whose every pad was re-seated keep nothing at the old place (loops survive prune_dangling)
   const padNetsSeated = new Set(pads.filter((q) => seatedSet.has(q.ref)).map((q) => q.net));
   const allMoved = new Set([...padNetsSeated].filter((n) => n && !internal.has(n) && !GND.test(n) && subset(padsByNet.get(n) ?? new Set(), seatedSet)));
-  for (const it of its) if (allMoved.has(it.net) && !movedSpans.has(key(it.start, it.end)) && !rmKeys.has(key(it.start, it.end))) { addRm(it.start, it.end); cut.add(it.net); }
+  for (const it of its) if (allMoved.has(it.net) && !movedSpans.has(key(it.start, it.end)) && !rmKeys.has(key(it.start, it.end))) { addRm(it.start, it.end); cut.add(it.net); cutReasons.push(`${it.net}: cut ${itemName(it)}; every pad of this net moved, so its old routing is removed.`); }
   // carried copper lands too: other-net items crossing a carried track/via at its new place are cut
-  const carriedGeo: Array<[string, string, Pt[], number]> = [];
+  const carriedGeo: RoutedItem[] = [];
   for (const it of its) {
-    const k = key(it.start, it.end);
-    if (!movedSpans.has(k) || rmKeys.has(k)) continue;
-    const fx = movedSpans.get(k)!;
-    const pts = it.pts.map((q) => fx(q[0], q[1]));
-    if (it.kind === "via") carriedGeo.push([it.net, "*", [pts[0]!], it.hw + padClear]);
-    else {
-      const a = pts[0]!, b = pts[pts.length - 1]!;
-      const n = Math.max(1, Math.floor(Math.hypot(a[0] - b[0], a[1] - b[1]) / 0.2));
-      carriedGeo.push([it.net, [...it.layers][0]!, Array.from({ length: n + 1 }, (_, i) => [a[0] + ((b[0] - a[0]) * i) / n, a[1] + ((b[1] - a[1]) * i) / n] as Pt), it.hw + padClear]);
+    const k = key(it.start, it.end), fx = movedSpans.get(k);
+    if (fx && !rmKeys.has(k)) carriedGeo.push({ ...it, pts: it.pts.map(q => fx(q[0], q[1])) });
+  }
+  // Carried copper must also clear other nets' pads at their final poses.
+  const finalPads = refs.flatMap(r => {
+    const f = fps.get(r)!;
+    return padShapes(raw.get(r)!, r, ...(newPose.get(r) ?? [f.x, f.y, f.rot] as Pose));
+  });
+  for (const moved of carriedGeo) {
+    if (rmKeys.has(key(moved.start, moved.end))) continue;
+    for (const pad of finalPads) if (padConflict(moved, pad)) {
+      addRm(moved.start, moved.end); cut.add(moved.net); break;
     }
   }
   for (const it of its) {
     const k = key(it.start, it.end);
     if (movedSpans.has(k) || rmKeys.has(k)) continue;
-    for (const [net, lay, samples, r] of carriedGeo) {
-      if (net === it.net) continue;
-      if (lay !== "*" && !it.layers.has("*") && !it.layers.has(lay)) continue;
-      if (samples.some(([x, y]) => itemHitsBox(it, [x - r, y - r, x + r, y + r]))) {
-        addRm(it.start, it.end);
-        cut.add(it.net);
-        landed.add(it.net);
-        break;
-      }
-    }
-  }
-  // ...and carried copper must clear every other-net pad at its final pose (parts on either side, displaced or not)
-  const finalPads: Array<[string, Box, Set<string>, boolean]> = [];
-  for (const r of refs) {
-    const f = fps.get(r)!;
-    const p = newPose.get(r) ?? ([f.x, f.y, f.rot] as Pose);
-    for (const pad of padList(raw.get(r)!, ...p, padClear)) finalPads.push([pad.net, pad.box, pad.layers, pad.drilled]);
-  }
-  for (const it of its) {
-    const k = key(it.start, it.end);
-    if (!movedSpans.has(k) || rmKeys.has(k)) continue;
-    const fx = movedSpans.get(k)!;
-    const movedIt: RoutedItem = { ...it, pts: it.pts.map((q) => fx(q[0], q[1])) };
-    for (const [net, bx, lay, drilled] of finalPads) {
-      if (net === it.net) continue;
-      if (!(drilled || it.layers.has("*") || [...lay].some((l) => l.startsWith("*")) || lay.has([...it.layers][0]!))) continue;
-      if (itemHitsBox(movedIt, bx)) {
-        addRm(it.start, it.end);
-        cut.add(it.net);
+    for (const carried of carriedGeo) {
+      if (rmKeys.has(key(carried.start, carried.end))) continue;
+      if (carried.net === it.net || !sharedLayers(it.layers, carried.layers)) continue;
+      const gap = itemGap(it, carried), clearance = copperClearance(it.net, carried.net);
+      if (gap < clearance - 1e-9) {
+        addRm(it.start, it.end); cut.add(it.net); landed.add(it.net);
+        cutReasons.push(`${it.net}: cut ${itemName(it)}; conflicts with carried ${carried.net} ${itemName(carried)}; edge gap ${round(gap, 6)} mm, clearance ${clearance} mm.`);
         break;
       }
     }
   }
   const whole = new Set(pairs.filter((pr) => pr.some((n) => cut.has(n))).flat());
-  for (const n of whole) cut.add(n);
+  for (const n of whole) {
+    if (!cut.has(n)) cutReasons.push(`${n}: differential-pair partner affected because ${pairs.find(pr => pr.includes(n) && pr.some(m => cut.has(m)))?.filter(m => cut.has(m)).join(", ")} lost copper; repair considers both nets as a pair${keepPairCopper ? "; existing partner copper is kept" : "; partner copper is removed for pair rerouting"}.`);
+    cut.add(n);
+  }
   for (const it of its) if (!keepPairCopper && whole.has(it.net) && !rmKeys.has(key(it.start, it.end)) && !movedSpans.has(key(it.start, it.end))) addRm(it.start, it.end);
   type Edit = { s: number; e: number; fx: Fx | null };
   const edits: Edit[] = [...rm.map(([s, e]) => ({ s, e, fx: null })), ...[...movedSpans].filter(([k]) => !rmKeys.has(k)).map(([k, fx]) => ({ s: Number(k.split(":")[0]), e: Number(k.split(":")[1]), fx }))];
@@ -688,6 +668,7 @@ export function planMoves(
     const sp = spans.get(r)!;
     text = text.slice(0, sp.start) + previews.get(r)! + text.slice(sp.end);
   }
+  led.cut_reasons = cutReasons;
   led.cut_nets = [...cut].sort();
   led.landing_removed_nets = [...landed].sort();
   led.internal_nets_moved = [...internal.keys()].sort();

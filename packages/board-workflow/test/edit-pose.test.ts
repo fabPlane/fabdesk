@@ -348,15 +348,16 @@ for (const reverse of [false,true]) for (const automatic of [['R1'], ['R1','R2']
   expect(r.led.carried.some(m=>m.ref==='R2')).toBe(false);
   expect(r.led.carry_auto?.R1).not.toContain('R2');
 });
-test('added footprint at inserted pose clears landing copper and schedules it',async()=>{
+test('added footprint preserves a via clear of pads inside its courtyard',async()=>{
   await withProject(async dir=>{
     const via='(via (at 45.9 30.58) (size 0.1) (drill 0.05) (layers "F.Cu" "B.Cu") (net "SIG2") (uuid "via-under"))';
     await writeFile(join(dir,'board.kicad_pcb'),BOARD.replace(/\)\s*$/,via+'\n)'));
     const r=await runEdit({projectDir:dir,mode:'apply',plan:{id:'added',add:[{ref:'C9',like:'C1',pins:{'1':'VIN','2':'GND'},near:[45,30],rotations:'keep',height_mm:1}]},runners:{drc:async()=>({violations:[],unconnected_items:[],schematic_parity:[]}),}});
     expect(r.applied?.landing?.near.some(m=>m.ref==='C9')).toBe(true);
-    expect(r.applied?.landing?.cut_nets).toContain('SIG2');
-    expect(r.repair?.routeAgain).toContain('SIG2');
-    expect(await readFile(r.candidate!.pcb,'utf8')).not.toContain('via-under');
+    // Via edge gap to the closest rectangular pad is 0.2473 mm; project clearance is 0.13 mm.
+    expect(r.applied?.landing?.cut_nets).not.toContain('SIG2');
+    expect(r.repair?.routeAgain).not.toContain('SIG2');
+    expect(await readFile(r.candidate!.pcb,'utf8')).toContain('via-under');
   });
 });
 
