@@ -4,7 +4,7 @@ import type { EditMeasurements } from "./measurements";
 export interface EditReplyContext {
   candidate?: string;
   previousMeasurement?: import("./reply-delta").PreviousEditMeasurement;
-  connectRuns?: Array<{ net: string; router: string }>;
+  connectRuns?: Array<{ net: string; router: string; settings?: Record<string,unknown>; suggestion?: Record<string,unknown>; suggestion_tried?: boolean }>;
   planId?: string;
   record?: string;
   opens?: ReturnType<typeof openConnections>;
@@ -117,6 +117,11 @@ export function editContractReply(
   const plan = { id: context.planId ?? "ORIGINAL_PLAN_ID" };
   const named = [...new Set(opens.map(o => o.net))].filter(n => n && n !== "?");
   if (showScopedCalls) {
+    for (const net of named) {
+      const tried = context.connectRuns?.filter(r=>r.net===net && r.settings!==undefined);
+      for(const row of tried ?? []) if(row.suggestion) steps.add(`Router suggestion ${net} ${JSON.stringify(row.suggestion)}: ${row.suggestion_tried ? "tried" : "not tried"}.`);
+      if(tried?.length) steps.add(`Settings already tried ${net}: ${[...new Set(tried.map(r=>`${r.router} ${JSON.stringify(r.settings)}`))].join("; ")}. Vary settings with connect.variants.`);
+    }
     const available = routers ?? ["krt"];
     const untried = (router: string) => named.filter(net => !context.connectRuns?.some(r => r.net === net && r.router === router));
     if (available.includes("krt")) {

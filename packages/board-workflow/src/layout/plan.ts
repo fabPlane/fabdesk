@@ -23,6 +23,9 @@ export interface Fence {
   layers?: string[];
 }
 export interface KrtPlan {
+  /** Explicit connect arguments, applied after generated keep defaults. */
+  connect_options?: string[];
+  connect_option_names?: string[];
   note?: string;
   krt?: { root?: string };
   aliases?: Array<[string, string]> | "@auto";

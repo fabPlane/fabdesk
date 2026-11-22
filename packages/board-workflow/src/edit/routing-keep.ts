@@ -223,9 +223,9 @@ export function adaptRoutingKeep(
             name: `${stage.name}-keep-${floor}`,
             env: {
               ...stage.env,
-              KICAD_RIP_PREEXISTING: "0",
-              KICAD_RECONCILE_RIP_ESCALATION: "0",
-              KICAD_FINALIZE_RIP: "0",
+              KICAD_RIP_PREEXISTING: stage.env?.KICAD_RIP_PREEXISTING ?? "0",
+              KICAD_RECONCILE_RIP_ESCALATION: stage.env?.KICAD_RECONCILE_RIP_ESCALATION ?? "0",
+              KICAD_FINALIZE_RIP: stage.env?.KICAD_FINALIZE_RIP ?? "0",
             },
             args: [...a, "--nets", ...nets.map(exact)],
             krt_overrides: {
@@ -245,9 +245,9 @@ export function adaptRoutingKeep(
               ...stage,
               env: {
                 ...stage.env,
-                KICAD_RIP_PREEXISTING: "0",
-                KICAD_RECONCILE_RIP_ESCALATION: "0",
-                KICAD_FINALIZE_RIP: "0",
+                KICAD_RIP_PREEXISTING: stage.env?.KICAD_RIP_PREEXISTING ?? "0",
+                KICAD_RECONCILE_RIP_ESCALATION: stage.env?.KICAD_RECONCILE_RIP_ESCALATION ?? "0",
+                KICAD_FINALIZE_RIP: stage.env?.KICAD_FINALIZE_RIP ?? "0",
               },
               args: [...base, "--nets", ...selected.map(exact)],
             },

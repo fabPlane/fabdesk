@@ -33,7 +33,12 @@ export const Draw = z.object({
   restore_nets: z.array(z.string().min(1)).default([]).describe("Put these nets' copper back as it is on the board before the edit (first, before the other operations)."),
   clean_dangling: z.array(z.string().min(1)).default([]).describe("Remove the copper KiCad reports dangling on these nets (last, after the other operations); an item whose removal would open a connection or add a KiCad error is kept. Every removed item is listed."),
 });
+export const RouterOptions = z.record(z.string(), z.union([z.string(), z.number().finite(), z.boolean(), z.array(z.union([z.string(), z.number().finite()]))]));
+const Router = z.enum(["krt", "freerouting", "fab_router", "tracemaker"]);
 export const Connect = z.object({
+  router_options: RouterOptions.optional(),
+  variants: z.array(z.object({router_options: RouterOptions, router: Router.optional(), movable_nets: z.array(z.string()).optional()})).min(1).max(6).optional(),
+  keep: z.number().int().min(0).max(5).optional().describe("Zero-based variant index to adopt after comparison; omit to leave candidate copper unchanged."),
   net: z.string().min(1),
   nets: z.array(z.string().min(1)).optional().describe("Additional nets for a fill router; native copper on other nets is retained."),
   movable_nets: z.array(z.string().min(1)).optional().describe("Other nets whose tracks, arcs and vias this connect may rip and reroute; all other existing copper stays fixed. Changed nets appear in the proof."),
@@ -197,6 +202,11 @@ export function pairedConnectPlan(req: import("@fabdesk/board-workflow").Operati
 /** PR 4's KRT connect path, without its router catalog or temporary ledger mutation. */
 export async function connectCandidate(ctx: ToolContext, dir: string, pcb: string, input: z.infer<typeof Connect>, bench?: Awaited<ReturnType<typeof import("./tools/board-lastmile-actions").openBench>>) {
   const c = Connect.parse(input);
+  if (c.keep !== undefined && c.variants && c.keep >= c.variants.length) throw new Error("keep requires a valid zero-based variants index");
+  const { runConnectExperiments } = await import("./connect-experiments");
+  return runConnectExperiments(ctx,dir,pcb,c,bench,connectOne);
+}
+async function connectOne(ctx: ToolContext, dir: string, pcb: string, c: z.infer<typeof Connect>, bench?: Awaited<ReturnType<typeof import("./tools/board-lastmile-actions").openBench>>) {
   const text = await readFile(pcb, "utf8"), board = parseBoard(text);
   if (![...board.pads, ...board.segments, ...board.vias].some(p => p.net === c.net)) throw new Error("Unknown connect net " + c.net);
   if (c.layers?.some(l => !board.copperLayers.includes(l))) throw new Error("Unknown connect copper layer");
@@ -249,6 +259,7 @@ export async function connectCandidate(ctx: ToolContext, dir: string, pcb: strin
         : movedCopperLine(text,proposed,c.movable_nets ?? [],before?.opens,after.opens)};
   };
   if (c.router && c.router !== "krt") {
+    if (Object.keys(c.router_options ?? {}).length) throw new Error(`${c.router}: no options (bridge API does not expose CLI options)`);
     const engine = deps(c.router).engine;
     const result = await engine.run({type:"fill",router:c.router,nets:[c.net,...(c.nets ?? []),...(c.movable_nets ?? [])],movableNets:c.movable_nets},{cur:dir,out,start:dir,pcb:relative(dir,pcb),signal:ctx.signal ?? new AbortController().signal});
     if ("error" in result) throw new Error(result.error);
@@ -263,8 +274,10 @@ export async function connectCandidate(ctx: ToolContext, dir: string, pcb: strin
     merge: "replace", common: ["--escalation", "off", "--no-fix-drc-settings"],
     stages: [{name:"connect-net",tool:"route",args:["--nets",c.net,"--layers",...(c.layers ?? layout.signalLayers(req.acceptance)),...(c.width ? ["--track-width",String(c.width)] : []),"--neckdown-length","0.9","--neckdown-taper-length","0"]}]
   };
+  const { applyConnectOptions } = await import("./connect-options");
   const admission = await host.admit?.("router","board_edit connect",[dir],{engine:"krt"});
   try {
+  await applyConnectOptions(host,plan,c.router_options ?? {},join(dir,".lastmile",".options-"+basename(out)));
   const r = await layout.routeKrt(host, { placed:dir, out, pcbName:relative(dir,pcb), stem:basename(pcb,".kicad_pcb"), req, plan, score:false, budgetMs:180000, ...(paired ? {pairedNets:paired.nets} : {connect:c}) });
   const tail = await krtLogTail(out);
   await writeFile(join(out,"route-result.json"),JSON.stringify({...r,log_tail:tail},null,2)+"\n");

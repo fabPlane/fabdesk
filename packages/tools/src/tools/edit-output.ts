@@ -19,10 +19,12 @@ export async function routerReadinessLine(ctx: import("../registry").ToolContext
   return ctx.services.routers?.readinessLine?.(bridge) ?? "";
 }
 
-/** Existing connect outputs are the history; no separate attempt ledger. Missing old fill selectors stay unknown. */
-export async function readConnectRuns(candidate: string): Promise<Array<{net:string;router:string}>> {
+/** Ledger attempts include settings and failures; older artifact-only attempts remain readable. */
+export async function readConnectRuns(candidate: string): Promise<Array<{net:string;router:string;settings?:Record<string,unknown>;suggestion?:Record<string,unknown>;suggestion_tried?:boolean}>> {
   const root = join(candidate,".lastmile");
-  const runs: Array<{net:string;router:string}> = [];
+  const runs: Array<{net:string;router:string;settings?:Record<string,unknown>;suggestion?:Record<string,unknown>;suggestion_tried?:boolean}> = (await edit.readEditLedger(candidate))?.connect_attempts?.map(a=>({net:a.net,router:a.router,settings:a.settings,...(a.suggestion ? {suggestion:a.suggestion,suggestion_tried:false} : {})})) ?? [];
+  const key=(s:Record<string,unknown>)=>JSON.stringify(Object.entries(s).sort(([a],[b])=>a.localeCompare(b)));
+  for(const row of runs) if(row.suggestion) row.suggestion_tried=runs.some(r=>r.net===row.net && r.router===row.router && r.settings && key(r.settings)===key(row.suggestion!));
   for (const name of (await readdir(root).catch(()=>[])).filter(n=>n.startsWith("connect-"))) {
     const json = async (file:string) => {try {return JSON.parse(await readFile(join(root,name,file),"utf8"));} catch {return null;}};
     const result = await json("route-result.json");

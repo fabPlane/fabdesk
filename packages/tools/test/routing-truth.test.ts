@@ -40,6 +40,7 @@ test("paired connect selects and merges both members from native project inputs,
  const host:layout.LayoutHost={
    tools:{krt,tracemaker:null,kicadCli:null},
    spawn:async(cmd,opts)=>{
+     if(cmd.some(s=>s.endsWith("inspect-options.py"))){await writeFile(opts.log,'CONNECT_OPTIONS:{}\n');return {code:0,wallS:0};}
      commands.push(cmd);
      const i=cmd.findIndex(s=>s.endsWith(".py"));
      const before=await readFile(cmd[i+1]!,"utf8");

@@ -24,7 +24,13 @@ export interface EditScope {
   neck_allowance_mm?: number;
   requirement_nets?: string[];
 }
+export interface ConnectAttempt {
+ net: string; router: string; settings: Record<string,unknown>; effective_settings: Record<string,unknown>;
+ suggestion?: Record<string,unknown>;
+ outcome: string; reason: string; folder: string; time_ms: number;
+}
 export interface EditLedger {
+  connect_attempts?: ConnectAttempt[];
   plan: EditPlan;
   copper_clear_history?: Array<{ nets: string[]; removed: number }>;
   allowance_history?: import("./allowances").AllowanceAddition[];

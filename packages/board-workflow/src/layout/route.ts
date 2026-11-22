@@ -329,6 +329,18 @@ export async function routeKrt(host: LayoutHost, o: RouteKrtOptions): Promise<Ro
     }
     const ov = stageOverrides[i]!;
     const stageArgs = [...args, ...(plan.common ?? [])];
+    // Agent settings override generated keep defaults (including width/rip budgets).
+    const explicit = plan["connect_options"] as string[] | undefined;
+    if (explicit) {
+      for (const flag of plan.connect_option_names ?? explicit.filter(a => a.startsWith("--"))) {
+        for (let j = 0; j < stageArgs.length; j++) if (stageArgs[j] === flag || stageArgs[j]!.startsWith(flag + "=")) {
+          let end = j + 1;
+          while (end < stageArgs.length && !stageArgs[end]!.startsWith("--")) end++;
+          stageArgs.splice(j,end-j); j--;
+        }
+      }
+      stageArgs.push(...explicit);
+    }
     const r = await host.spawn(
       krtStageCommand(
         k.python,
@@ -349,6 +361,8 @@ export async function routeKrt(host: LayoutHost, o: RouteKrtOptions): Promise<Ro
     const rec = {
       name: st.name,
       tool: st.tool,
+      args: stageArgs,
+      env: { ...plan.env, ...st.env },
       exit: r.code,
       wall_s: r.wallS,
       ...(hasKrtOverrides(ov) ? { krt_overrides: ov } : {}),
