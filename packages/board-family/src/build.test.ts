@@ -168,3 +168,14 @@ test("a pin that changes both name and type is reported as both", () => {
   expect(result.retyped).toEqual([{ pin: "1", name: "PA0", from: "power_out", to: "bidirectional" }]);
   expect(result.identical).toBe(false);
 });
+
+test("a slot rotation turns the block about its origin, so both USB-C receptacles open at the left edge", () => {
+  for (const build of builds) {
+    const placement = (ref: string) => build.netlistFile.board?.placements?.find(p => p.ref === ref);
+    // The footprint's edge line is 3.675 mm from its origin: the origin sits that far inside x = 0.
+    expect(placement("J101")).toEqual({ ref: "J101", position: { x: 3.675, y: 10 }, rotationDeg: 270 });
+    expect(placement("J201")).toEqual({ ref: "J201", position: { x: 3.675, y: 30 }, rotationDeg: 270 });
+    expect(placement("R101")).toEqual({ ref: "R101", position: { x: 9.5, y: 8 }, rotationDeg: 270 });
+    expect(placement("U401")?.rotationDeg).toBeUndefined();
+  }
+});

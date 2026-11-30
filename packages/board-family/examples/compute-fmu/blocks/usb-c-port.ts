@@ -4,6 +4,10 @@ import { resistor } from "./parts";
 /**
  * USB 2.0 Type-C receptacle wired as a device port: 5.1 k pull-downs on both CC pins, both D+/D- pin
  * pairs joined, shield tied to ground. The family uses this one block in two slots.
+ *
+ * The block's origin is the point where the connector's centre line meets the board edge, and the
+ * receptacle opens towards +y (KiCad's orientation for this footprint, whose edge line is 3.675 mm from
+ * its origin). A slot turns the block to face whichever edge it sits on.
  */
 export const usbCPort: BlockDef = {
   id: "usb-c-device-port",
@@ -22,10 +26,10 @@ export const usbCPort: BlockDef = {
       value: "USB4105-GF-A",
       footprint: "Connector_USB:USB_C_Receptacle_GCT_USB4105-xx-A_16P_TopMnt_Horizontal",
       libSource: { lib: "Connector", part: "USB_C_Receptacle_USB2.0_16P" },
-      at: { x: 0, y: 0 },
+      at: { x: 0, y: -3.675 },
     },
-    resistor("RCC1", "5.1k", { x: 6, y: -2 }),
-    resistor("RCC2", "5.1k", { x: 6, y: 2 }),
+    resistor("RCC1", "5.1k", { x: -2, y: -9.5 }),
+    resistor("RCC2", "5.1k", { x: 2, y: -9.5 }),
   ],
   nets: [
     { name: "VBUS", port: "vbus", nodes: [["J", "A4"], ["J", "A9"], ["J", "B4"], ["J", "B9"]] },

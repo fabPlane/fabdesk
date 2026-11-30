@@ -27,8 +27,9 @@ export const computeFmuFamily: FamilyDef = {
     },
   },
   slots: {
-    usb_compute: { refBase: 100, origin: { x: 5, y: 10 }, options: { default: usbCPort } },
-    usb_fmu: { refBase: 200, origin: { x: 5, y: 30 }, options: { default: usbCPort } },
+    // Both ports sit on the left edge (x = 0), turned so the receptacles open to the left.
+    usb_compute: { refBase: 100, origin: { x: 0, y: 10 }, rotation: 270, options: { default: usbCPort } },
+    usb_fmu: { refBase: 200, origin: { x: 0, y: 30 }, rotation: 270, options: { default: usbCPort } },
     power: { refBase: 300, origin: { x: 16, y: 20 }, options: { default: power } },
     fmu: {
       refBase: 400,

@@ -47,7 +47,9 @@ and a list of issues.
   placement and copper be matched by reference later.
 - **Net names.** A net bound to a port takes the family net's name (`MAVLINK_TO_FMU`). A net private to
   a block is named `/slot/NAME`, so two instances of one block never collide.
-- **Placement.** Each part is placed at the slot origin plus its position in the block.
+- **Placement.** Each part is placed at the slot origin plus its position in the block. A slot's
+  `rotation` turns the whole block about the slot origin, so one block can face any board edge; a part's
+  own `rotation` adds to it. Rotation is counter-clockwise, as KiCad shows it.
 - **Provenance.** Every component carries `Family`, `Slot` and `Block` fields.
 
 Issues the build reports:
@@ -134,9 +136,11 @@ Found by building the example, in the order I would do them.
 4. **Assembly variants on one board.** The H753 variant is the same copper as the H743 one and should
    not be a second project. It should be a KiCad 10 design variant of the same board, with a bill of
    materials and position file per variant. fabdesk has no variant concept in its BOM or release tools.
-5. **Rotation and side in placements.** `board.placements` carries a position only, and the compiler
-   only translates footprints. A block cannot say a connector faces the board edge or a capacitor sits
-   on the back, so a block's layout cannot yet be stamped faithfully.
+5. **Rotation and side applied by the compiler.** A part and a slot can now carry a rotation, and the
+   build writes `rotationDeg` into `board.placements` (the example turns both USB-C blocks so the
+   receptacles open at the left edge). The compiler in `fabPlane/fab_pcb` accepts the field but does not
+   apply it: it only translates footprints, so a compiled board would still have them unrotated. That
+   needs a change to `placeFootprints` there. Side (front or back) is not modelled at all yet.
 6. **Slot regions.** A slot should own a rectangle. The build can then report a block that does not fit
    (the 80-pin connector is longer than the 60-pin one) instead of leaving it to design-rule checks.
 7. **Routing constraints that travel with a block.** USB pairs and their impedance belong to the block

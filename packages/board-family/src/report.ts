@@ -58,13 +58,15 @@ function difference(base: VariantBuild, other: VariantBuild): VariantDifference 
   const b = new Map(other.netlistFile.netlist.components.map(c => [c.ref, c]));
   const netsA = netKey(base.netlistFile);
   const netsB = netKey(other.netlistFile);
-  const placeA = new Map((base.netlistFile.board?.placements ?? []).map(p => [p.ref, `${p.position.x},${p.position.y}`]));
+  const pose = (p: { position: { x: number; y: number }; rotationDeg?: number | undefined }) =>
+    `${p.position.x},${p.position.y},${p.rotationDeg ?? 0}`;
+  const placeA = new Map((base.netlistFile.board?.placements ?? []).map(p => [p.ref, pose(p)]));
   let kept = 0;
   let moved = 0;
   for (const p of other.netlistFile.board?.placements ?? []) {
     const before = placeA.get(p.ref);
     if (before === undefined) continue;
-    if (before === `${p.position.x},${p.position.y}`) kept += 1;
+    if (before === pose(p)) kept += 1;
     else moved += 1;
   }
   const slots = [...new Set([...Object.keys(base.lock.slots), ...Object.keys(other.lock.slots)])]

@@ -1049,44 +1049,50 @@
       {
         "ref": "J101",
         "position": {
-          "x": 5,
+          "x": 3.675,
           "y": 10
-        }
+        },
+        "rotationDeg": 270
       },
       {
         "ref": "R101",
         "position": {
-          "x": 11,
+          "x": 9.5,
           "y": 8
-        }
+        },
+        "rotationDeg": 270
       },
       {
         "ref": "R102",
         "position": {
-          "x": 11,
+          "x": 9.5,
           "y": 12
-        }
+        },
+        "rotationDeg": 270
       },
       {
         "ref": "J201",
         "position": {
-          "x": 5,
+          "x": 3.675,
           "y": 30
-        }
+        },
+        "rotationDeg": 270
       },
       {
         "ref": "R201",
         "position": {
-          "x": 11,
+          "x": 9.5,
           "y": 28
-        }
+        },
+        "rotationDeg": 270
       },
       {
         "ref": "R202",
         "position": {
-          "x": 11,
+          "x": 9.5,
           "y": 32
-        }
+        },
+        "rotationDeg": 270
       },
       {
         "ref": "D301",

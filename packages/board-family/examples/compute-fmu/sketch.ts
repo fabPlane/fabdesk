@@ -1,13 +1,13 @@
 /**
  * Placement sketch of one built variant as SVG: the board outline and one rectangle per part, coloured
  * by slot. Body sizes are rough figures per footprint, good enough to see what sits where. This is not
- * a render of a KiCad board: nothing here is compiled, rotated or routed.
+ * a render of a KiCad board: nothing here is compiled or routed.
  */
 import type { VariantBuild } from "../../src/index";
 
 /** Approximate body width x height in millimetres, unrotated. */
 const BODY: Record<string, readonly [number, number]> = {
-  "Connector_USB:USB_C_Receptacle_GCT_USB4105-xx-A_16P_TopMnt_Horizontal": [9, 7.4],
+  "Connector_USB:USB_C_Receptacle_GCT_USB4105-xx-A_16P_TopMnt_Horizontal": [8.94, 7.35],
   "Resistor_SMD:R_0402_1005Metric": [1.6, 0.9],
   "Capacitor_SMD:C_0402_1005Metric": [1.6, 0.9],
   "Diode_SMD:D_SOD-123": [3.6, 1.8],
@@ -19,6 +19,11 @@ const BODY: Record<string, readonly [number, number]> = {
   "Connector_Hirose:Hirose_DF12_DF12E3.0-80DP-0.5V_2x40_P0.50mm_Vertical": [22, 5],
 };
 
+/** Distance from the footprint origin to the side that opens at the board edge, drawn as a yellow line. */
+const OPENING_EDGE_MM: Record<string, number> = {
+  "Connector_USB:USB_C_Receptacle_GCT_USB4105-xx-A_16P_TopMnt_Horizontal": 3.675,
+};
+
 const SLOT_COLOURS = ["#2f6f9f", "#3d8f6b", "#b07a2a", "#8a5aa8", "#b5534f", "#55707d"];
 const escapeXml = (text: string) => text.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
 
@@ -28,7 +33,7 @@ export function placementSketchSvg(build: VariantBuild, title: string): string {
   const height = board?.heightMm ?? 0;
   const slots = Object.keys(build.lock.slots);
   const colourOf = (slot: string) => SLOT_COLOURS[slots.indexOf(slot) % SLOT_COLOURS.length] ?? "#55707d";
-  const positions = new Map((board?.placements ?? []).map(p => [p.ref, p.position]));
+  const placements = new Map((board?.placements ?? []).map(p => [p.ref, p]));
   const scale = 12;
   const margin = 2;
   const legendRows = Math.ceil(slots.length / 3);
@@ -41,14 +46,22 @@ export function placementSketchSvg(build: VariantBuild, title: string): string {
     `<rect x="0" y="0" width="${width}" height="${height}" rx="1" fill="#1f4d3a" stroke="#12301f" stroke-width="0.3"/>`,
   ];
   for (const component of build.netlistFile.netlist.components) {
-    const at = positions.get(component.ref);
-    if (!at) continue;
+    const placed = placements.get(component.ref);
+    if (!placed) continue;
+    const at = placed.position;
     const [w, h] = BODY[component.footprint] ?? [2, 2];
     const colour = colourOf(component.fields?.Slot ?? "");
-    out.push(`<rect x="${at.x - w / 2}" y="${at.y - h / 2}" width="${w}" height="${h}" rx="0.2" fill="${colour}" stroke="#f6f4ee" stroke-width="0.12"/>`);
+    // KiCad rotation is counter-clockwise on screen; SVG's rotate() is clockwise.
+    const turn = placed.rotationDeg ? ` transform="rotate(${-placed.rotationDeg} ${at.x} ${at.y})"` : "";
+    out.push(`<rect x="${at.x - w / 2}" y="${at.y - h / 2}" width="${w}" height="${h}" rx="0.2" fill="${colour}" stroke="#f6f4ee" stroke-width="0.12"${turn}/>`);
+    const edge = OPENING_EDGE_MM[component.footprint];
+    if (edge !== undefined) {
+      // The side that faces the board edge at 0 degrees is +y.
+      out.push(`<line x1="${at.x - w / 2}" y1="${at.y + edge}" x2="${at.x + w / 2}" y2="${at.y + edge}" stroke="#ffd866" stroke-width="0.35"${turn}/>`);
+    }
     if (w >= 3) {
       out.push(`<text x="${at.x}" y="${at.y + 0.5}" font-size="1.3" text-anchor="middle" fill="#ffffff">${escapeXml(component.ref)}</text>`);
-      if (h >= 5) out.push(`<text x="${at.x}" y="${at.y + 2.2}" font-size="1" text-anchor="middle" fill="#ffffff">${escapeXml(component.value)}</text>`);
+      if (h >= 5 && w >= 9) out.push(`<text x="${at.x}" y="${at.y + 2.2}" font-size="1" text-anchor="middle" fill="#ffffff">${escapeXml(component.value)}</text>`);
     }
   }
   slots.forEach((slot, index) => {

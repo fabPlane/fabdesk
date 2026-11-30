@@ -32,7 +32,18 @@ export function blockHash(block: BlockDef): string {
   return sha256(canonical(block));
 }
 
-const round3 = (v: number) => Math.round(v * 1000) / 1000;
+const round3 = (v: number) => {
+  const r = Math.round(v * 1000) / 1000;
+  return r === 0 ? 0 : r; // no -0
+};
+
+/** Turn a block-local offset counter-clockwise on screen (the board frame has +y down). */
+function rotateOffset(at: { x: number; y: number }, degrees: number): { x: number; y: number } {
+  const radians = (degrees * Math.PI) / 180;
+  const cos = Math.cos(radians);
+  const sin = Math.sin(radians);
+  return { x: at.x * cos + at.y * sin, y: -at.x * sin + at.y * cos };
+}
 
 /** Build one variant into a fabdesk netlist file, with the lock that records what it was built from. */
 export function buildVariant(family: FamilyDef, variantId: string): VariantBuild {
@@ -113,7 +124,7 @@ export function buildVariant(family: FamilyDef, variantId: string): VariantBuild
 
   // Emit components and nets slot by slot, in the family's slot order.
   const components: NetlistComponent[] = [];
-  const placements: { ref: string; position: { x: number; y: number } }[] = [];
+  const placements: NonNullable<NonNullable<NetlistFile["board"]>["placements"]> = [];
   const nets = new Map<string, NetlistNet>();
   const slotLocks: Record<string, SlotLock> = {};
   const slotOfRef = new Map<string, string>();
@@ -141,7 +152,13 @@ export function buildVariant(family: FamilyDef, variantId: string): VariantBuild
         libSource: part.libSource,
         fields: { ...part.fields, Family: family.id, Slot: slotId, Block: `${block.id}@${block.version}` },
       });
-      placements.push({ ref, position: { x: round3(slot.origin.x + part.at.x), y: round3(slot.origin.y + part.at.y) } });
+      const offset = rotateOffset(part.at, slot.rotation ?? 0);
+      const rotationDeg = ((((slot.rotation ?? 0) + (part.rotation ?? 0)) % 360) + 360) % 360;
+      placements.push({
+        ref,
+        position: { x: round3(slot.origin.x + offset.x), y: round3(slot.origin.y + offset.y) },
+        ...(rotationDeg ? { rotationDeg } : {}),
+      });
     }
     for (const net of block.nets) {
       let name = `/${slotId}/${net.name}`;

@@ -30,6 +30,8 @@ export interface BlockPart {
   fields?: Readonly<Record<string, string>>;
   /** Position in millimetres, relative to the slot origin. */
   at: { x: number; y: number };
+  /** Rotation in degrees, counter-clockwise as KiCad shows it. Default 0. */
+  rotation?: number;
 }
 
 export interface BlockNet {
@@ -62,6 +64,11 @@ export interface SlotDef {
   refBase: number;
   /** Slot origin on the board, millimetres, top-left origin with +y down. */
   origin: { x: number; y: number };
+  /**
+   * Turns the whole block about the slot origin, counter-clockwise as KiCad shows it: part positions and
+   * part rotations both follow. Lets one block serve any board edge.
+   */
+  rotation?: 0 | 90 | 180 | 270;
   /** Interface every option must implement. Omit for a slot with one fixed block. */
   interface?: string;
   options: Readonly<Record<string, BlockDef>>;

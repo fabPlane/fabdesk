@@ -7,7 +7,7 @@
       "option": "default",
       "block": "usb-c-device-port",
       "version": "1.0.0",
-      "hash": "bbf41ad61d07948d5c74675303dc43cf1c3802d1d6adbda14aaa3e1cb49e20d1",
+      "hash": "0106963efd4afedb4737e6ad84441b6899e812a622636beb54c77d965cd1c5fc",
       "pinmap": "verified",
       "refs": [
         "J101",
@@ -19,7 +19,7 @@
       "option": "default",
       "block": "usb-c-device-port",
       "version": "1.0.0",
-      "hash": "bbf41ad61d07948d5c74675303dc43cf1c3802d1d6adbda14aaa3e1cb49e20d1",
+      "hash": "0106963efd4afedb4737e6ad84441b6899e812a622636beb54c77d965cd1c5fc",
       "pinmap": "verified",
       "refs": [
         "J201",
@@ -74,5 +74,5 @@
       ]
     }
   },
-  "netlistSha256": "561bab0e0bf8567d6b148831401a76dfb8766f331b91fdb919d88cd20abc2055"
+  "netlistSha256": "121a7020dab175ef6f00786928ba85ba44b37eaefb896084c521cdbf534c47c7"
 }
