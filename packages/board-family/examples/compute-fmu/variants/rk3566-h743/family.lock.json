@@ -66,7 +66,7 @@
       "option": "rk3566",
       "block": "compute-rockchip-rk3566-som",
       "version": "0.1.0",
-      "hash": "5a6380f90eb3aaf04c476f34c74024a0d556d96e44268b7a9441e6f2588dc607",
+      "hash": "31331dfbc79223f9622b840025f096a7361a6c208c959b28cd541775757a8b35",
       "pinmap": "placeholder",
       "refs": [
         "J501",

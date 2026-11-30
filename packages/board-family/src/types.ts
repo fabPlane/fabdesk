@@ -47,6 +47,11 @@ export interface BlockDef {
   /** Interface this block satisfies, when it is an option of an interchangeable slot. */
   implements?: string;
   ports: Readonly<Record<string, PortDef>>;
+  /**
+   * Ports the block declares, to satisfy its interface, but deliberately leaves unconnected.
+   * Every other declared port must be wired by one of the block's nets.
+   */
+  unusedPorts?: ReadonlyArray<string>;
   parts: ReadonlyArray<BlockPart>;
   nets: ReadonlyArray<BlockNet>;
   pinmap: { status: PinmapStatus; source: string };
@@ -87,6 +92,8 @@ export interface FamilyIssue {
     | "missing_selection"
     | "interface_mismatch"
     | "unbound_port"
+    | "unwired_port"
+    | "duplicate_ref"
     | "duplicate_endpoint"
     | "unknown_endpoint"
     | "level_mismatch"

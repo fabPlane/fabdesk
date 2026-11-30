@@ -57,6 +57,8 @@ Issues the build reports:
 | `interface_mismatch` | error | The chosen block lacks a port of the slot's interface, or has one the interface does not name. |
 | `level_mismatch` | error | A family net joins signal ports at different voltages. |
 | `unbound_port` | error | A block wires a port that no family net connects. |
+| `unwired_port` | error | A block declares a port that none of its nets connects, without listing it in `unusedPorts`. |
+| `duplicate_ref` | error | Two slots allocate the same reference because their `refBase` ranges overlap. |
 | `missing_selection`, `unknown_option`, `unknown_endpoint`, `duplicate_endpoint`, `unknown_part`, `ref_overflow` | error | The family or a block is inconsistent. |
 | `placeholder_pinmap` | warning | The block's pin numbers were not taken from the part's symbol or datasheet. |
 

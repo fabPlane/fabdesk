@@ -18,9 +18,12 @@ export function comparePinmaps(first: PinTable, second: PinTable): PinmapCompari
   const onlyInFirst: string[] = [];
   for (const [pin, a] of Object.entries(first)) {
     const b = second[pin];
-    if (!b) onlyInFirst.push(pin);
-    else if (a.name !== b.name) renamed.push({ pin, from: a.name, to: b.name });
-    else if (a.type !== b.type) retyped.push({ pin, name: a.name, from: a.type, to: b.type });
+    if (!b) {
+      onlyInFirst.push(pin);
+      continue;
+    }
+    if (a.name !== b.name) renamed.push({ pin, from: a.name, to: b.name });
+    if (a.type !== b.type) retyped.push({ pin, name: b.name, from: a.type, to: b.type });
   }
   const onlyInSecond = Object.keys(second).filter(pin => !(pin in first));
   const sameNumbers = onlyInFirst.length === 0 && onlyInSecond.length === 0;

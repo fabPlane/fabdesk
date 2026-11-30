@@ -28,6 +28,8 @@ export const computeRockchip: BlockDef = {
   title: "Rockchip RK3566 module socket",
   implements: "compute-slot/1",
   ports: computeSlot.ports,
+  // 3.3 V I/O: the module needs nothing from the board's 3.3 V rail.
+  unusedPorts: ["v3v3"],
   parts: [
     {
       id: "J",

@@ -69,6 +69,15 @@ export function buildVariant(family: FamilyDef, variantId: string): VariantBuild
         issue("error", "interface_mismatch", `Block "${block.id}" does not satisfy interface "${slot.interface}": ${detail}`, slotId);
       }
     }
+    const wired = new Set(block.nets.flatMap(net => (net.port !== undefined && net.nodes.length ? [net.port] : [])));
+    for (const port of Object.keys(block.ports)) {
+      const unused = block.unusedPorts?.includes(port) ?? false;
+      if (!wired.has(port) && !unused) {
+        issue("error", "unwired_port", `Block "${block.id}" declares port "${port}" but no net of the block connects it; wire it or list it in unusedPorts`, slotId);
+      } else if (wired.has(port) && unused) {
+        issue("error", "unwired_port", `Block "${block.id}" lists port "${port}" in unusedPorts but also wires it`, slotId);
+      }
+    }
     if (block.pinmap.status === "placeholder") {
       issue("warning", "placeholder_pinmap", `Block "${block.id}" has placeholder pin numbers (${block.pinmap.source}); not buildable hardware yet`, slotId);
     }
@@ -107,6 +116,7 @@ export function buildVariant(family: FamilyDef, variantId: string): VariantBuild
   const placements: { ref: string; position: { x: number; y: number } }[] = [];
   const nets = new Map<string, NetlistNet>();
   const slotLocks: Record<string, SlotLock> = {};
+  const slotOfRef = new Map<string, string>();
   for (const [slotId, slot] of Object.entries(family.slots)) {
     const pick = chosen.get(slotId);
     if (!pick) continue;
@@ -118,6 +128,11 @@ export function buildVariant(family: FamilyDef, variantId: string): VariantBuild
       counters.set(part.prefix, n + 1);
       if (n + 1 >= REFS_PER_SLOT) issue("error", "ref_overflow", `Slot "${slotId}" has more than ${REFS_PER_SLOT - 1} "${part.prefix}" parts`, slotId);
       const ref = `${part.prefix}${slot.refBase + n + 1}`;
+      const owner = slotOfRef.get(ref);
+      if (owner !== undefined) {
+        issue("error", "duplicate_ref", `Reference ${ref} is allocated in both slot "${owner}" and slot "${slotId}"; give the slots refBase values at least ${REFS_PER_SLOT} apart`, slotId);
+      }
+      slotOfRef.set(ref, slotId);
       refOf.set(part.id, ref);
       components.push({
         ref,

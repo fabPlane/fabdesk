@@ -132,3 +132,39 @@ test("editing a shared block marks every variant stale; editing one option marks
   ]);
   expect(staleSlots(previous, previous)).toEqual([]);
 });
+
+test("slots with overlapping reference ranges are rejected", () => {
+  const family: FamilyDef = {
+    ...computeFmuFamily,
+    slots: { ...computeFmuFamily.slots, usb_fmu: { ...computeFmuFamily.slots.usb_fmu!, refBase: 100 } },
+  };
+  const build = buildVariant(family, "rk3566-h743");
+  expect(build.ok).toBe(false);
+  expect(build.issues.filter(i => i.code === "duplicate_ref").map(i => i.message.split(";")[0])).toEqual([
+    'Reference J101 is allocated in both slot "usb_compute" and slot "usb_fmu"',
+    'Reference R101 is allocated in both slot "usb_compute" and slot "usb_fmu"',
+    'Reference R102 is allocated in both slot "usb_compute" and slot "usb_fmu"',
+  ]);
+});
+
+test("a declared port must be wired or listed as unused", () => {
+  const compute = computeFmuFamily.slots.compute!;
+  const { unusedPorts: _unused, ...rockchip } = compute.options.rk3566!;
+  const family: FamilyDef = {
+    ...computeFmuFamily,
+    slots: { ...computeFmuFamily.slots, compute: { ...compute, options: { ...compute.options, rk3566: rockchip } } },
+  };
+  const build = buildVariant(family, "rk3566-h743");
+  expect(build.ok).toBe(false);
+  expect(build.issues.filter(i => i.code === "unwired_port").map(i => i.message)).toEqual([
+    'Block "compute-rockchip-rk3566-som" declares port "v3v3" but no net of the block connects it; wire it or list it in unusedPorts',
+  ]);
+  expect(byId("rk3566-h743").issues.filter(i => i.code === "unwired_port")).toEqual([]);
+});
+
+test("a pin that changes both name and type is reported as both", () => {
+  const result = comparePinmaps({ "1": { name: "VCAP", type: "power_out" } }, { "1": { name: "PA0", type: "bidirectional" } });
+  expect(result.renamed).toEqual([{ pin: "1", from: "VCAP", to: "PA0" }]);
+  expect(result.retyped).toEqual([{ pin: "1", name: "PA0", from: "power_out", to: "bidirectional" }]);
+  expect(result.identical).toBe(false);
+});
