@@ -253,6 +253,7 @@ describe("finishItPrompt", () => {
     });
     expect(prompt).toContain("Finish it mode");
     expect(prompt).toContain("Do not ask the user step-by-step");
+    expect(prompt).toContain("Ask one question with request_user_input");
     expect(prompt).toContain("circuit_build");
     expect(prompt).toContain("route_run");
     expect(prompt).toContain("verify_drc");
