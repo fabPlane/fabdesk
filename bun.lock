@@ -127,6 +127,17 @@
         "typescript": "5.9.2",
       },
     },
+    "packages/board-family": {
+      "name": "@fabdesk/board-family",
+      "version": "0.1.0",
+      "dependencies": {
+        "@fabdesk/protocol": "workspace:*",
+      },
+      "devDependencies": {
+        "@types/bun": "1.2.21",
+        "typescript": "5.9.2",
+      },
+    },
     "packages/board-workflow": {
       "name": "@fabdesk/board-workflow",
       "version": "0.1.0",
@@ -611,6 +622,8 @@
     "@fabdesk/board-art": ["@fabdesk/board-art@workspace:packages/board-art"],
 
     "@fabdesk/board-diff": ["@fabdesk/board-diff@workspace:packages/board-diff"],
+
+    "@fabdesk/board-family": ["@fabdesk/board-family@workspace:packages/board-family"],
 
     "@fabdesk/board-workflow": ["@fabdesk/board-workflow@workspace:packages/board-workflow"],
 
