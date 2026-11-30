@@ -45,7 +45,7 @@
       "option": "h753",
       "block": "fmu-stm32h753vitx",
       "version": "1.0.0",
-      "hash": "3d3fe76c786543f465bbbc85862099469d56387212ad5362592c7a382de333d8",
+      "hash": "6f53e3551013352ac4793a3206a56e91bb4b8f77276e1c2673b9eff9a569235a",
       "pinmap": "verified",
       "refs": [
         "U401",
@@ -66,7 +66,7 @@
       "option": "rk3566",
       "block": "compute-rockchip-rk3566-som",
       "version": "0.1.0",
-      "hash": "31331dfbc79223f9622b840025f096a7361a6c208c959b28cd541775757a8b35",
+      "hash": "a2bf78e209b9deb5bf22024ab89f4da44ad2c6a7845055db24bd0c6d7e0831a3",
       "pinmap": "placeholder",
       "refs": [
         "J501",
@@ -74,5 +74,5 @@
       ]
     }
   },
-  "netlistSha256": "5df5a297b5cc76d5b620f2f6f0db2ef928298bb32e601c21a97fdbe3984ee724"
+  "netlistSha256": "793a72b700512be74292cfbbde58cd9440ade6996eb57eaf6d8b1c0643405a66"
 }

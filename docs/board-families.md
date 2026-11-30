@@ -77,8 +77,8 @@ condition for carrying their copper over.
 
 ## The example: `packages/board-family/examples/compute-fmu`
 
-A 60 x 40 mm, four-layer board with two USB-C ports, a companion-computer module and an STM32 flight
-controller.
+A 62 x 40 mm, four-layer board with two USB-C ports, a companion-computer module and an STM32 flight
+controller. The Qualcomm variant is 67 mm wide, because its module connector is 5 mm longer.
 
 | Slot | Block | Varies |
 |---|---|---|
@@ -88,12 +88,15 @@ controller.
 | `compute` | Module socket implementing `compute-slot/1` | Rockchip RK3566, Qualcomm QCS6490 |
 
 Run `bun run --cwd packages/board-family example` to rebuild `variants/`; a test fails when the
-committed output differs from a fresh build. `variants/README.md` is the generated report.
+committed output differs from a fresh build. `variants/README.md` is the generated report, and each
+variant folder has a `placement.svg`: a sketch of part positions with rough body sizes, not a render of
+a KiCad board.
 
 What swapping Rockchip for Qualcomm did:
 
 - One slot changed. The other four slots kept the same blocks, references and positions: 24 of 28 parts
   are untouched.
+- The board grew 5 mm to the right; nothing in the other slots moved.
 - The Qualcomm block added three parts. Its module has 1.8 V logic, so it carries its own level shifter
   and still offers the 3.3 V UART the interface promises. Without the shifter, the build fails with
   `level_mismatch`; a test covers this.

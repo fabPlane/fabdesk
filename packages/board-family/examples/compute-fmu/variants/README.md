@@ -19,7 +19,7 @@ Slots shared by every variant: usb_compute, usb_fmu, power.
 - Parts unchanged: 24 of 28
 - Nets that differ: +3V3, /compute/1V8, /compute/UART_RX_1V8, /compute/UART_TX_1V8, GND, MAVLINK_TO_COMPUTE, MAVLINK_TO_FMU, USB_COMPUTE_DM, USB_COMPUTE_DP, VSYS
 - Of those, nets that differ among the parts of unchanged slots: none
-- Placements kept: 24; moved: 1
+- Placements kept: 23; moved: 2
 
 ## `rk3566-h753` against `rk3566-h743`
 

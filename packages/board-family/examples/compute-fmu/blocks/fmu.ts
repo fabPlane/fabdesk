@@ -82,7 +82,7 @@ export function fmu(mcu: FmuMcu): BlockDef {
       capacitor("CVCAP2", "2.2uF", { x: 10, y: -6 }),
       capacitor("CNRST", "100nF", { x: -10, y: 2 }),
       resistor("RBOOT", "10k", { x: 10, y: 2 }),
-      { id: "JSWD", prefix: "J", value: "SWD", footprint: "Connector_PinHeader_1.27mm:PinHeader_2x05_P1.27mm_Vertical_SMD", libSource: { lib: "Connector", part: "Conn_ARM_JTAG_SWD_10" }, at: { x: 0, y: -11 } },
+      { id: "JSWD", prefix: "J", value: "SWD", footprint: "Connector_PinHeader_1.27mm:PinHeader_2x05_P1.27mm_Vertical_SMD", libSource: { lib: "Connector", part: "Conn_ARM_JTAG_SWD_10" }, at: { x: 0, y: -12.5 } },
     ],
     nets,
     pinmap: { status: "verified", source: `kicad-symbols 9.0.0 ${LIBRARY[mcu]}:${mcu}, Connector:Conn_ARM_JTAG_SWD_10` },

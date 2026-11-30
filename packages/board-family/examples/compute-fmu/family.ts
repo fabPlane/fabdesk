@@ -5,7 +5,7 @@ import { power } from "./blocks/power";
 import { usbCPort } from "./blocks/usb-c-port";
 
 /**
- * A companion computer plus flight controller on one 60 x 40 mm board: one USB-C port to each, a shared
+ * A companion computer plus flight controller on one 62 x 40 mm board: one USB-C port to each, a shared
  * 3.3 V rail, and a MAVLink UART between them. The compute module and the STM32 are the two things a
  * variant may change; everything else is the same block at the same position in every variant.
  */
@@ -29,7 +29,7 @@ export const computeFmuFamily: FamilyDef = {
   slots: {
     usb_compute: { refBase: 100, origin: { x: 5, y: 10 }, options: { default: usbCPort } },
     usb_fmu: { refBase: 200, origin: { x: 5, y: 30 }, options: { default: usbCPort } },
-    power: { refBase: 300, origin: { x: 18, y: 20 }, options: { default: power } },
+    power: { refBase: 300, origin: { x: 16, y: 20 }, options: { default: power } },
     fmu: {
       refBase: 400,
       origin: { x: 32, y: 21 },
@@ -38,7 +38,7 @@ export const computeFmuFamily: FamilyDef = {
     },
     compute: {
       refBase: 500,
-      origin: { x: 52, y: 20 },
+      origin: { x: 44, y: 22 },
       interface: computeSlot.id,
       options: { rk3566: computeRockchip, qcs6490: computeQualcomm },
     },
@@ -56,10 +56,11 @@ export const computeFmuFamily: FamilyDef = {
     MAVLINK_TO_FMU: ["compute.uart_tx", "fmu.uart_rx"],
     MAVLINK_TO_COMPUTE: ["fmu.uart_tx", "compute.uart_rx"],
   },
-  board: { widthMm: 60, heightMm: 40, copperLayers: 4 },
+  board: { widthMm: 62, heightMm: 40, copperLayers: 4 },
   variants: {
     "rk3566-h743": { title: "Rockchip RK3566 + STM32H743", select: { compute: "rk3566", fmu: "h743" } },
-    "qcs6490-h743": { title: "Qualcomm QCS6490 + STM32H743", select: { compute: "qcs6490", fmu: "h743" } },
+    // The 80-pin module connector is 5 mm longer than the 60-pin one, so this board is wider.
+    "qcs6490-h743": { title: "Qualcomm QCS6490 + STM32H743", select: { compute: "qcs6490", fmu: "h743" }, board: { widthMm: 67 } },
     "rk3566-h753": { title: "Rockchip RK3566 + STM32H753", select: { compute: "rk3566", fmu: "h753" } },
   },
 };

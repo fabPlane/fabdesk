@@ -925,7 +925,7 @@
     }
   },
   "board": {
-    "widthMm": 60,
+    "widthMm": 62,
     "heightMm": 40,
     "copperLayers": 4,
     "placements": [
@@ -974,35 +974,35 @@
       {
         "ref": "D301",
         "position": {
-          "x": 14,
+          "x": 12,
           "y": 17
         }
       },
       {
         "ref": "D302",
         "position": {
-          "x": 14,
+          "x": 12,
           "y": 23
         }
       },
       {
         "ref": "U301",
         "position": {
-          "x": 20,
+          "x": 18,
           "y": 20
         }
       },
       {
         "ref": "C301",
         "position": {
-          "x": 18,
+          "x": 16,
           "y": 17
         }
       },
       {
         "ref": "C302",
         "position": {
-          "x": 22,
+          "x": 20,
           "y": 23
         }
       },
@@ -1087,21 +1087,21 @@
         "ref": "J401",
         "position": {
           "x": 32,
-          "y": 10
+          "y": 8.5
         }
       },
       {
         "ref": "J501",
         "position": {
-          "x": 52,
-          "y": 20
+          "x": 53,
+          "y": 22
         }
       },
       {
         "ref": "C501",
         "position": {
-          "x": 47,
-          "y": 12
+          "x": 46,
+          "y": 17
         }
       }
     ]

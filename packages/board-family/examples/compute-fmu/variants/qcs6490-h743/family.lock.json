@@ -45,7 +45,7 @@
       "option": "h743",
       "block": "fmu-stm32h743vitx",
       "version": "1.0.0",
-      "hash": "1707e3cdd64635b2c0a6192df2f14e26fc62b378b607ef51fd91a8445975ff1f",
+      "hash": "07b0d1c1585f4f2e665878032293ce52086c89aa0b87b35a1a54762fabb56870",
       "pinmap": "verified",
       "refs": [
         "U401",
@@ -66,7 +66,7 @@
       "option": "qcs6490",
       "block": "compute-qualcomm-qcs6490-som",
       "version": "0.1.0",
-      "hash": "9eaa6fe7e741098092cb76ae310e0b1dbbce73def8b1b899eb67d6e758657a7d",
+      "hash": "34796178d551a582140b6f743c73a93cd0dcb3228c2b3ea714ae1d805d1463f8",
       "pinmap": "placeholder",
       "refs": [
         "J501",
@@ -77,5 +77,5 @@
       ]
     }
   },
-  "netlistSha256": "8473fdbb2a19f5ea75cb101499b12e7096aab98af7f13555be7a358d6398c3d3"
+  "netlistSha256": "cfc93973eaf5c63b206532a30e0a1623c158b95453469acb8532ac61045c7504"
 }
