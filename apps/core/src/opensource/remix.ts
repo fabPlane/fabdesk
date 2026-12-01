@@ -58,6 +58,28 @@ export async function listKicadPcbFiles(root: string, max = 200): Promise<{ path
   return out;
 }
 
+/**
+ * In a folder opened in place, the file that opening `pcbPath` would replace: the working board
+ * (or its project/schematic sibling) at the top level, when it is the person's own and differs.
+ * Null when nothing would be lost, and always for folders fabPlane created or cloned.
+ */
+export async function boardAdoptionConflict(project: ProjectHandle, pcbPath: string): Promise<string | null> {
+  const manifest = project.manifest();
+  if (!manifest.linkedFolder || manifest.importedBoard) return null;
+  const abs = join(project.dir, pcbPath);
+  for (const [ext, dest] of [
+    [".kicad_pcb", PROJECT_FILES.boardPcb],
+    [".kicad_pro", PROJECT_FILES.boardPro],
+    [".kicad_sch", PROJECT_FILES.boardSch],
+  ] as const) {
+    const from = abs.replace(/\.kicad_pcb$/i, ext), to = join(project.dir, dest);
+    if (from === to) continue;
+    const [source, current] = await Promise.all([readFile(from).catch(() => null), readFile(to).catch(() => null)]);
+    if (source && current && !source.equals(current)) return dest;
+  }
+  return null;
+}
+
 export async function hydrateClonedBoard(opts: {
   project: ProjectHandle;
   files: readonly { path: string }[];
@@ -68,6 +90,7 @@ export async function hydrateClonedBoard(opts: {
 }): Promise<{ pcbPath: string } | null> {
   const pcbPath = pickKicadPcb(opts.files, opts.project.name);
   if (!pcbPath) return null;
+  if (await boardAdoptionConflict(opts.project, pcbPath)) return null;
   try {
     const abs = join(opts.project.dir, pcbPath);
     const target = join(opts.project.dir, PROJECT_FILES.boardPcb);
