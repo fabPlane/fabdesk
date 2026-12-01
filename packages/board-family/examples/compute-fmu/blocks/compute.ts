@@ -81,8 +81,8 @@ export const computeQualcomm: BlockDef = {
       libSource: { lib: "Logic_LevelTranslator", part: "TXS0102DCU" },
       at: { x: 5, y: -6 },
     },
-    capacitor("CVCCA", "100nF", { x: 2, y: -6 }),
-    capacitor("CVCCB", "100nF", { x: 8, y: -6 }),
+    capacitor("CVCCA", "100nF", { x: 1.5, y: -6 }),
+    capacitor("CVCCB", "100nF", { x: 8.5, y: -6 }),
   ],
   nets: [
     { name: "VSYS", port: "vsys", nodes: [["J", "1"], ["J", "3"], ["J", "5"], ["J", "7"], ["CIN", "1"]] },

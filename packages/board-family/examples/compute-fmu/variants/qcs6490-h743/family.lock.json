@@ -66,7 +66,7 @@
       "option": "qcs6490",
       "block": "compute-qualcomm-qcs6490-som",
       "version": "0.1.0",
-      "hash": "34796178d551a582140b6f743c73a93cd0dcb3228c2b3ea714ae1d805d1463f8",
+      "hash": "0dcda30512deb7c6feafdc11f3bdac8150a52e678b599ea7d4c4e7667abc521f",
       "pinmap": "placeholder",
       "refs": [
         "J501",
@@ -77,5 +77,5 @@
       ]
     }
   },
-  "netlistSha256": "42f04142a91608983e76cf898b8ff2df825108edb71641ccd770e446380d86ba"
+  "netlistSha256": "6b67e155ef43613a752f29fcbbcafa4c6af08c2b65cf87712c99109173084718"
 }

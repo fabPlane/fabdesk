@@ -8,8 +8,9 @@ still needs before the idea is useful to a person.
 **Status: prototype.** `packages/board-family` holds the library, an example family and its tests. No
 tool, API or screen uses it yet. The example's netlists pass the protocol schema and the compiler's
 structural checks (`checkNetlistJson`, `validatePlacements` in `vendor/fab_pcb/packages/compile`). They
-have not been compiled into a KiCad project, routed or checked, and the compute blocks use stand-in
-connectors, so nothing here is hardware you can order.
+have not been compiled by fabdesk's own compiler. Two variants were built and routed with stock KiCad
+as a trial (see "Trial boards"). The compute blocks use stand-in connectors, so nothing here is
+hardware you can order.
 
 ## The model
 
@@ -116,6 +117,23 @@ What is real and what is not:
 - The compute modules are stand-ins: a generic 60-pin and 80-pin board-to-board connector with invented
   pin numbers. Both blocks are marked `placeholder`, and every variant carries the warning.
 - The circuit has had no electrical review.
+
+## Trial boards
+
+The Rockchip and Qualcomm variants were also built into real KiCad boards, outside fabdesk's own path:
+stock KiCad 9.0.9 scripting loaded the footprints, placed them (with rotation) and assigned the nets; a
+ground plane was added on an inner layer; and Freerouting 2.4.1, the jar fabdesk pins, routed them.
+
+- Every pin in both netlists found a pad on its footprint.
+- Both boards routed completely: no unconnected items in KiCad's design-rule check.
+- The remaining errors are track-width findings: the router's 0.112 mm segments against a 0.12 mm
+  minimum (20 on the Rockchip board, 14 on the Qualcomm one), which is a rule-setup mismatch.
+- The first Qualcomm run had two courtyard overlaps around the level shifter. That was a mistake in the
+  block's positions, since fixed. A build-time check would have caught it (item 6 below).
+- The two boards were routed independently, so their copper differs everywhere, including in the slots
+  they share. Carrying copper over is item 3 below and is still untested.
+
+These boards are not in the repository, and this is not how fabdesk compiles a project.
 
 ## What fabdesk needs
 
