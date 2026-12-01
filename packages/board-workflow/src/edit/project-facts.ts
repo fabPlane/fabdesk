@@ -7,6 +7,9 @@ import { readProjectSettings, netsByClass } from '../project';
 import { findPairs } from '../net-names';
 import { kid, kids, parseSexpr, type SNode } from '../sexpr';
 
+/** A ground net by name: GND anywhere (GND, AGND, DGND, PGND, GNDA, Net-(U1-GND)) or VSS (VSS, VSSA). */
+export const isGroundNet = (n: string) => /GND|VSS/i.test(n);
+
 async function optionalText(path: string): Promise<string | null> {
   try { return await readFile(path,'utf8'); }
   catch (e) { if ((e as NodeJS.ErrnoException).code === 'ENOENT') return null; throw e; }
@@ -63,14 +66,15 @@ export async function readEditProjectFacts(projectDir: string, pcb?: string) {
   });
   const onLayer = (l: string, z: { layers: string[] }) => z.layers.includes(l) || z.layers.includes('*.Cu') || z.layers.includes('F&B.Cu') && (l === 'F.Cu' || l === 'B.Cu');
   // Plane layers, as KiCad states them: a copper layer whose type in the board's layer table is "power", or an inner
-  // layer whose copper zones all belong to one net and that carries no track of another net (a solid plane).
+  // signal layer whose copper zones are all one ground net's and that carries no track of another net (a solid ground
+  // plane, as onboard treated it). A "mixed" layer is never a plane; a pour of a supply net on a signal layer is not one.
   const layerTable = kid(parseSexpr(pcbText), 'layers');
   const layerType = new Map((layerTable ?? []).filter(Array.isArray).map((l) => [String(l[1]), String(l[2] ?? '')] as const));
   const zoneNetsOn = (l: string) => [...new Set(zoneNodes.filter((z) => !z.keepout && onLayer(l, z)).map((z) => z.net))];
   const planes = board.copperLayers.flatMap((l) => {
     if (layerType.get(l) === 'power') return [{ layer: l, net: zoneNetsOn(l).length === 1 ? zoneNetsOn(l)[0]! : null, basis: 'KiCad layer type power' }];
     const zn = zoneNetsOn(l);
-    if (!/^In\d+\.Cu$/.test(l) || zn.length !== 1 || !zn[0]) return [];
+    if (!/^In\d+\.Cu$/.test(l) || layerType.get(l) === 'mixed' || zn.length !== 1 || !zn[0] || !isGroundNet(zn[0])) return [];
     if (board.segments.some((sg) => sg.layer === l && sg.net !== zn[0])) return [];
     return [{ layer: l, net: zn[0], basis: `only ${zn[0]} zones and no other-net tracks` }];
   });

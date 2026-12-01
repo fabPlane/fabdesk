@@ -332,3 +332,28 @@ test("an inner signal layer with one net's zone and no other-net tracks is a pla
     await rm(d, { recursive: true, force: true });
   }
 });
+
+test("planes: pair classes skip them, AGND counts as ground, a supply pour or a mixed layer is not a plane", async () => {
+  const d = await mkdtemp(join(tmpdir(), "project-inputs-planes2-"));
+  try {
+    const pcb = (types: [string, string], zones: string) =>
+      `(kicad_pcb (layers (0 "F.Cu" signal) (2 "In1.Cu" ${types[0]}) (4 "In2.Cu" ${types[1]}) (31 "B.Cu" signal)) (net 1 "AGND") (net 2 "USB_DP") (net 3 "USB_DN") (net 4 "+5V")
+ (footprint "x" (layer "F.Cu") (at 0 0) (property "Reference" "U1") (pad "1" smd rect (at 0 0) (size 1 1) (layers "F.Cu") (net 1 "AGND")) (pad "2" smd rect (at 2 0) (size 1 1) (layers "F.Cu") (net 2 "USB_DP")) (pad "3" smd rect (at 4 0) (size 1 1) (layers "F.Cu") (net 3 "USB_DN")) (pad "4" smd rect (at 6 0) (size 1 1) (layers "F.Cu") (net 4 "+5V")))
+ ${zones})`;
+    await writeFile(join(d, "b.kicad_pro"), JSON.stringify({ net_settings: { classes: [{ name: "Default", track_width: 0.2, diff_pair_width: 0.2, diff_pair_gap: 0.15 }] } }));
+    const zones = `(zone (net 1) (net_name "AGND") (layer "In1.Cu")) (zone (net 4) (net_name "+5V") (layer "In2.Cu"))`;
+    await writeFile(join(d, "b.kicad_pcb"), pcb(["signal", "signal"], zones));
+    let f = await readProjectInputs(d);
+    expect(f.planeLayers.map((p) => p.layer)).toEqual(["In1.Cu"]);
+    expect(f.operations.acceptance.stack_policy.ground_net).toBe("AGND");
+    expect(f.operations.acceptance.net_classes.classes["pair:USB_DP"]?.layers).toEqual(["F.Cu", "In2.Cu", "B.Cu"]);
+    // explicit layers: the caller's choice, planes included
+    const all = await readProjectInputs(d, undefined, { layers: ["F.Cu", "In1.Cu", "In2.Cu", "B.Cu"] });
+    expect(all.operations.acceptance.net_classes.classes["pair:USB_DP"]?.layers).toEqual(["F.Cu", "In1.Cu", "In2.Cu", "B.Cu"]);
+    await writeFile(join(d, "b.kicad_pcb"), pcb(["mixed", "signal"], zones));
+    f = await readProjectInputs(d);
+    expect(f.planeLayers).toEqual([]);
+  } finally {
+    await rm(d, { recursive: true, force: true });
+  }
+});

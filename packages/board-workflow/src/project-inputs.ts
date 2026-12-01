@@ -2,7 +2,7 @@ import { parseBoard } from "./board";
 /** Operation inputs from native files. The compatibility OperationInputs shape is never persisted.
  * Class assignments are reported in full; conflicting settings are left unresolved for KiCad.
  */
-import { readEditProjectFacts } from "./edit/project-facts";
+import { isGroundNet, readEditProjectFacts } from "./edit/project-facts";
 import type { OperationInputs, NetClassSpec } from "./operation-input-types";
 import type { NetClass } from "./project";
 import { kid, kids, type SNode } from "./sexpr";
@@ -90,7 +90,7 @@ export async function readProjectInputs(
   // Tracks stay off plane layers unless the caller names the layers itself; the ground net is the plane's, else the pad net
   // named like ground with the most pads, else "GND" (what every reader assumed before).
   const planeLayers = overrides.layers ? [] : facts.planeLayers.map((p) => p.layer).filter((l) => layers.includes(l));
-  const groundLike = (n: string) => /(^|[^A-Z])(GND|VSS)([^A-Z]|$)/i.test(n);
+  const groundLike = isGroundNet;
   const planeGround = facts.planeLayers.map((p) => p.net).find((n): n is string => !!n && groundLike(n));
   const padGround = Object.keys(facts.netClasses).filter(groundLike)
     .sort((a, b) => (facts.padCounts[b] ?? 0) - (facts.padCounts[a] ?? 0) || a.localeCompare(b))[0];
@@ -123,7 +123,8 @@ export async function readProjectInputs(
       pairs: [[pair.p, pair.n]],
       diff_pair_width: w,
       diff_pair_gap: gap,
-      layers: [...layers],
+      // pairs route on the signal layers: plane layers stay closed unless the caller named the layers
+      layers: layers.filter((l) => !planeLayers.includes(l)),
       ...(target !== undefined ? { intra_pair_skew_max_mm: target } : {}),
     };
   }
