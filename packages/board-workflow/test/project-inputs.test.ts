@@ -8,7 +8,7 @@ import { writeNetclasses } from "../src/layout/score";
 import { resolvePairLimits } from "../src/pair-limits";
 import { readProjectInputs } from "../src/project-inputs";
 
-test("native operation inputs: zones do not close layers, locks are flags, pair geometry is from class", async () => {
+test("native operation inputs: KiCad power layers are plane layers, locks are flags, pair geometry is from class", async () => {
   const d = await mkdtemp(join(tmpdir(), "project-inputs-"));
   try {
     await writeFile(
@@ -32,7 +32,12 @@ test("native operation inputs: zones do not close layers, locks are flags, pair 
     expect(f.zones["In1.Cu"]).toEqual(["USB_DP"]);
     expect(f.settings.minClearance).toBe(0);
     const req = f.operations;
-    expect(signalLayers(req.acceptance)).toEqual(f.copperLayers);
+    // In1.Cu is typed power in KiCad's layer table: a plane layer, kept free of tracks unless layers are given
+    expect(f.planeLayers).toEqual([{ layer: "In1.Cu", net: "USB_DP", basis: "KiCad layer type power" }]);
+    expect(req.acceptance.stack_policy.no_track_layers).toEqual(["In1.Cu"]);
+    expect(signalLayers(req.acceptance)).toEqual(["F.Cu", "In2.Cu", "B.Cu"]);
+    expect(signalLayers((await readProjectInputs(d, undefined, { layers: f.copperLayers })).operations.acceptance)).toEqual(f.copperLayers);
+    expect(req.acceptance.stack_policy.ground_net).toBe("GND");
     const plan = boardPlan(
       {
         stages: [
@@ -55,7 +60,9 @@ test("native operation inputs: zones do not close layers, locks are flags, pair 
     );
     expect(plan.stages[0]?.args).toEqual([
       "--layers",
-      ...f.copperLayers,
+      "F.Cu",
+      "In2.Cu",
+      "B.Cu",
       "--track-width",
       "0.31",
       "--diff-pair-gap",
@@ -304,3 +311,24 @@ test("pair spacing reports native Default provenance rather than the internal pa
   const overridden = L.measureLines(L.measurePairs(parseBoard(nativeBoard),L.classesAndPairs(explicit),["F.Cu", "B.Cu"]),false).join("\n");
   expect(overridden).toContain("width from explicit argument; gap from net class Default");
 }));
+
+test("an inner signal layer with one net's zone and no other-net tracks is a plane; one with other-net tracks is not", async () => {
+  const d = await mkdtemp(join(tmpdir(), "project-inputs-planes-"));
+  try {
+    await writeFile(
+      join(d, "b.kicad_pcb"),
+      `(kicad_pcb (layers (0 "F.Cu" signal) (2 "In1.Cu" signal) (4 "In2.Cu" signal) (31 "B.Cu" signal)) (net 1 "GND") (net 2 "SIG") (net 3 "+3V3")
+ (footprint "x" (layer "F.Cu") (at 0 0) (property "Reference" "U1") (pad "1" smd rect (at 0 0) (size 1 1) (layers "F.Cu") (net 1 "GND")) (pad "2" smd rect (at 2 0) (size 1 1) (layers "F.Cu") (net 2 "SIG")) (pad "3" smd rect (at 4 0) (size 1 1) (layers "F.Cu") (net 3 "+3V3")))
+ (zone (net 1) (net_name "GND") (layer "In1.Cu"))
+ (zone (net 3) (net_name "+3V3") (layer "In2.Cu"))
+ (segment (start 0 0) (end 5 0) (width 0.2) (layer "In2.Cu") (net "SIG")))`,
+    );
+    await writeFile(join(d, "b.kicad_pro"), JSON.stringify({ net_settings: { classes: [{ name: "Default", track_width: 0.2 }] } }));
+    const f = await readProjectInputs(d);
+    expect(f.planeLayers).toEqual([{ layer: "In1.Cu", net: "GND", basis: "only GND zones and no other-net tracks" }]);
+    expect(signalLayers(f.operations.acceptance)).toEqual(["F.Cu", "In2.Cu", "B.Cu"]);
+    expect(f.operations.acceptance.stack_policy.ground_net).toBe("GND");
+  } finally {
+    await rm(d, { recursive: true, force: true });
+  }
+});

@@ -197,7 +197,7 @@ describe("plans", () => {
     const plan = boardPlan({ stages: [{ name: "pairs", tool: "route_diff", each_pair_class: true, args: ["--nets", "@pairs={class}", "--layers", "@pair-layers", "--layer-costs", "@pair-costs=5", "--track-width", "@pair-width"] }, { name: "all", tool: "route", args: ["--layers", "@layers"] }] }, acc);
     expect(plan.stages[0]!.name).toBe("pairs-usb90");
     expect(plan.stages[0]!.args).toEqual(["--nets", "@pairs=USB90", "--layers", "F.Cu", "B.Cu", "--layer-costs", "5", "5", "--track-width", "0.15"]);
-    expect(plan.stages[1]!.args).toEqual(["--layers", "F.Cu", "In1.Cu", "B.Cu"]);
+    expect(plan.stages[1]!.args).toEqual(["--layers", "F.Cu", "B.Cu"]); // In1.Cu is a plane layer
     const sel = { pairsToReroute: [["A_P", "A_M"]], cutNets: [], openBefore: [] };
     expect(expandArgs(["@pairs=USB90"], plan, acc, sel)).toEqual(["A_P", "A_N", "B_P", "B_N"]);
     expect(expandArgs(["@not-pairs", "@not-power"], plan, acc, sel)).toEqual(["!A_P", "!A_N", "!B_P", "!B_N", "!VIN"]);
@@ -502,7 +502,7 @@ test("router keeps vias out of solder pads by default; an explicit router option
  for(const c of routeStages(open)){expect(c.filter(a=>a==='--same-net-pad-clearance')).toHaveLength(1);expect(value(c)).toBe('-1');}
  for(const p of policy(allowed))expect(p).toEqual({allowed:true,clearanceMm:-1,basis:'explicit router option'});
 });
-test("native router arguments use every copper layer and project pair geometry", async()=>{
+test("native router arguments keep tracks off KiCad power layers and use project pair geometry", async()=>{
  const {krt,st}=await project();
  const base=join(st.ws,'base'),pcb=join(base,'board.kicad_pcb');
  await writeFile(pcb,(await readFile(pcb,'utf8')).replace('(2 "B.Cu" signal)','(2 "In1.Cu" power) (4 "In2.Cu" signal) (31 "B.Cu" signal)').replace(/\)\s*$/,'(zone (net "GND") (net_name "GND") (layer "In1.Cu")))'));
@@ -513,7 +513,7 @@ test("native router arguments use every copper layer and project pair geometry",
  const all=calls.spawns.find(c=>c.some(s=>/\/route\.py$/.test(s)))!;
  const pair=calls.spawns.find(c=>c.some(s=>/\/route_diff\.py$/.test(s)))!;
  const layers=(c:string[])=>c.slice(c.indexOf('--layers')+1).filter((v,i,a)=>i<a.findIndex(x=>x.startsWith('--')));
- expect(layers(all)).toEqual(['F.Cu','In1.Cu','In2.Cu','B.Cu']);
+ expect(layers(all)).toEqual(['F.Cu','In2.Cu','B.Cu']); // In1.Cu: KiCad layer type power, GND zone
  expect(pair[pair.indexOf('--track-width')+1]).toBe('.15'.replace(/^\./,'0.'));
  expect(pair[pair.indexOf('--diff-pair-gap')+1]).toBe('0.2');
 });

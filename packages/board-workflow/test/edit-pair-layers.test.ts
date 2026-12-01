@@ -150,7 +150,8 @@ test("board layer macros omit empty value overrides too", () => {
     },
     a,
   ).stages[0]!.args!;
-  expect(args).toEqual(["--layers","F.Cu","In1.Cu","B.Cu","--layer-costs","20","1","20"]);
+  // every copper layer is a no-track layer: no layer and no cost list is passed, rather than empty flags
+  expect(args).toEqual([]);
 });
 
 test("original layers include arcs but not via-only plane spans", () => {

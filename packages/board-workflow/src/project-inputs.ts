@@ -87,6 +87,14 @@ export async function readProjectInputs(
     return target;
   };
   const layers = overrides.layers ?? facts.copperLayers;
+  // Tracks stay off plane layers unless the caller names the layers itself; the ground net is the plane's, else the pad net
+  // named like ground with the most pads, else "GND" (what every reader assumed before).
+  const planeLayers = overrides.layers ? [] : facts.planeLayers.map((p) => p.layer).filter((l) => layers.includes(l));
+  const groundLike = (n: string) => /(^|[^A-Z])(GND|VSS)([^A-Z]|$)/i.test(n);
+  const planeGround = facts.planeLayers.map((p) => p.net).find((n): n is string => !!n && groundLike(n));
+  const padGround = Object.keys(facts.netClasses).filter(groundLike)
+    .sort((a, b) => (facts.padCounts[b] ?? 0) - (facts.padCounts[a] ?? 0) || a.localeCompare(b))[0];
+  const groundNet = planeGround ?? padGround ?? "GND";
   const classes: Record<string, NetClassSpec> = {};
   for (const [net, row] of Object.entries(perNet))
     classes[`net:${net}`] = { ...row.settings, nets: [net], source_class: row.classes.join(", ") };
@@ -148,9 +156,9 @@ export async function readProjectInputs(
       },
       stack_policy: {
         copper_layers: layers,
-        plane_layers: [],
-        no_track_layers: [],
-        ground_net: "",
+        plane_layers: planeLayers,
+        no_track_layers: planeLayers,
+        ground_net: groundNet,
         via_spans: {},
       },
       net_classes: {

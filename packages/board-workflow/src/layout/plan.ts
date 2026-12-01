@@ -91,7 +91,8 @@ export function profilePlanes(acc: OperationRules): string[] {
 
 /** Copper layers tracks may use: the acceptance's copper layers minus its no-track layers (default: the plane layers). */
 export function signalLayers(acc: OperationRules): string[] {
-  return [...(acc.stack_policy?.copper_layers ?? [])];
+  const no = new Set(acc.stack_policy?.no_track_layers ?? profilePlanes(acc));
+  return (acc.stack_policy?.copper_layers ?? []).filter((l) => !no.has(l));
 }
 
 /** Pair track/escape policy, with the router's signal-layer default for incomplete classes. */
