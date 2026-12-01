@@ -27,6 +27,7 @@ import { FinishItPanel } from "./FinishItPanel";
 import { finishItActive } from "./finish-it-view";
 import { AntigravityProjectStartDialog } from "./AntigravityProjectStartDialog";
 import { needsAntigravityProjectStart, prepareAntigravityProject } from "./antigravity-project-start";
+import { asPngOrJpeg, pastedImageName, pastedImages } from "./pasted-images";
 
 /** Bridge for the global shortcut hook (mod+Enter send, mod+. abort) and for app automation. */
 export const composerHandlers: {
@@ -134,6 +135,8 @@ export function Composer({ thread, loadingThread = false, onCreateThread, startM
   const antigravityProject = useRef<{ source: string | null; id: string } | null>(null);
   const submitting = useRef(false);
   const [antigravityProjectStart, setAntigravityProjectStart] = useState<{ model: string } | null>(null);
+  const [pastingImages, setPastingImages] = useState(0);
+  const pasting = useRef(false);
 
   const questionId = activeQuestion(messages.data ?? [], run?.runId)?.requestId;
   const questionKey = questionId ? `${thread?.id}:${run?.runId}:${questionId}` : undefined;
@@ -413,6 +416,47 @@ export function Composer({ thread, loadingThread = false, onCreateThread, startM
     for (const p of paths) addAttachment(draftKey, { path: p, mime: mimeFromPath(p), label: basename(p) });
   };
 
+  /** Saves pasted images in the project's sketches folder, like the sketch pad, and attaches them. */
+  const attachPastedImages = async (images: File[]) => {
+    if (pasting.current) return;
+    if (thread && !thread.projectId) {
+      setError("Start a new chat in a project to paste an image. This conversation will stay here.");
+      return;
+    }
+    let destination = thread?.projectId ?? projectId;
+    if (!destination && !startMode) {
+      setProjectPickerOpen(true);
+      return;
+    }
+    pasting.current = true;
+    setPastingImages(images.length);
+    setError(null);
+    try {
+      let key = draftKey;
+      if (!destination) {
+        // Home has nowhere to keep a file yet: begin the idea draft the first message would create.
+        const created = await client.createIdeaDraft();
+        destination = created.id;
+        key = newChatDraftKey(destination);
+        void qc.invalidateQueries({ queryKey: ["projects"] });
+        useUiStore.getState().adoptSketchProject(destination);
+      }
+      const now = Date.now();
+      for (const [index, image] of images.entries()) {
+        const file = await asPngOrJpeg(image);
+        const saved = await client.uploadSketch(destination, file, pastedImageName(file.type, now, index));
+        useUiStore.getState().addAttachment(key, { path: saved.path, mime: file.type, label: basename(saved.path) });
+        setPastingImages(count => Math.max(0, count - 1));
+      }
+      void qc.invalidateQueries({ queryKey: ["project", destination] });
+    } catch (failure) {
+      setError(failure);
+    } finally {
+      pasting.current = false;
+      setPastingImages(0);
+    }
+  };
+
   const suggestions = slashSuggestions(draft).filter(command => rootAutomation || !isFinishItCommand(`/${command.name}`));
   const mod = modKey(host.platform);
   const placeholder = ideaDraft
@@ -458,7 +502,7 @@ export function Composer({ thread, loadingThread = false, onCreateThread, startM
           </div>)}
           <div className="px-1 text-[11px] text-muted">Queued messages use this chat’s agent and model when they start.</div>
         </div>}
-        {pending.length > 0 && (
+        {(pending.length > 0 || pastingImages > 0) && (
           <div className="mb-2 flex flex-wrap gap-1.5">
             {pending.map((a) => (
               <span
@@ -475,6 +519,9 @@ export function Composer({ thread, loadingThread = false, onCreateThread, startM
                 </button>
               </span>
             ))}
+            {pastingImages > 0 && <span className="inline-flex items-center rounded-full border border-border bg-panel px-2.5 py-1 text-xs text-muted" role="status">
+              {pastingImages === 1 ? "Adding image…" : `Adding ${pastingImages} images…`}
+            </span>}
           </div>
         )}
         {finishItSession && (rootAutomation || finishItActive(finishItSession)) && (
@@ -528,6 +575,12 @@ export function Composer({ thread, loadingThread = false, onCreateThread, startM
             className="h-[52px] max-h-[240px] min-h-[52px] overflow-y-auto border-0 bg-transparent px-4 py-3 text-sm leading-6 focus:border-0"
             rows={1}
             onChange={(e) => setDraft(draftKey, e.target.value)}
+            onPaste={(e) => {
+              const images = pastedImages(e.clipboardData);
+              if (!images.length) return;
+              e.preventDefault();
+              void attachPastedImages(images);
+            }}
             onKeyDown={(e) => {
               if (e.key === "Escape" && voice.state.phase !== "idle") {
                 e.preventDefault();
