@@ -197,6 +197,8 @@ export type AdoptOutcome = {
     approvalReceipt: string;
     ownerApproval: {words:string|null; locks:ReturnType<typeof edit.boardLockFacts>};
     locks: ReturnType<typeof edit.boardLockFacts> | null;
+    /** Vias the save added in solder pads and vias newly marked filled/capped (null when the readback failed). */
+    vias: { inPad: string[]; newFillCap: number; lines: string[] } | null;
     canonicalDrc: CanonicalAdoptionDrc;
     checkpointId: string;
     target: string;
@@ -497,6 +499,7 @@ export async function adoptCandidate(ctx: ToolContext, input: AdoptInput): Promi
       ...(receiptWhy ? [`The candidate's record of what it was made from was not updated (${receiptWhy}); a later save from this candidate will report this save as newer work.`] : []),
       drcLines[0]!,
       ...replyFacts.lockLines,
+      ...replyFacts.viaLines,
       ...(ownerApproval.words ? [`Owner approval: ${JSON.stringify(ownerApproval.words)}`] : []),
       ...drcLines.slice(1),
       `${replyFacts.changed} Copper/items: removed ${fmt(Object.fromEntries(Object.entries(result.delta.removed).filter(([k])=>!replyFacts.available || k!=="KOT_PCB_FOOTPRINT")))}; added ${fmt(Object.fromEntries(Object.entries(result.delta.added).filter(([k])=>!replyFacts.available || k!=="KOT_PCB_FOOTPRINT")))}; changed ${fmt(Object.fromEntries(Object.entries(result.delta.changed).filter(([k])=>!replyFacts.available || k!=="KOT_PCB_FOOTPRINT")))}.`,
@@ -514,7 +517,7 @@ export async function adoptCandidate(ctx: ToolContext, input: AdoptInput): Promi
     ].join("\n");
     return {
       text,
-      data: { ...result, approvalReceipt:relative(project.dir,approvalReceipt), ownerApproval, locks:replyFacts.locks, canonicalDrc, checkpointId: checkpoint.id, target, clean, designFiles: sheets, replacedNewer: replaced, timelinePoint: point?.ref ?? null, via: fileWhy ? "file" : "ipc", viaNote, drcExclusions: exclusions ? exclusions.entries.length : null },
+      data: { ...result, approvalReceipt:relative(project.dir,approvalReceipt), ownerApproval, locks:replyFacts.locks, vias:replyFacts.vias, canonicalDrc, checkpointId: checkpoint.id, target, clean, designFiles: sheets, replacedNewer: replaced, timelinePoint: point?.ref ?? null, via: fileWhy ? "file" : "ipc", viaNote, drcExclusions: exclusions ? exclusions.entries.length : null },
       clean,
     };
   } finally {

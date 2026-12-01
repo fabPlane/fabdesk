@@ -3,7 +3,7 @@ import {mkdtemp,mkdir,writeFile} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {readConnectRuns} from '../src/tools/edit-output';
-import {savedBoardFacts} from '../src/board-save-facts';
+import {savedBoardFacts, viaProcessFacts} from '../src/board-save-facts';
 test('connect history reads executed KRT stages and selected fill nets',async()=>{
  const dir=await mkdtemp(join(tmpdir(),'connect-history-'));
  const put=async(name:string,files:Record<string,unknown>)=>{const p=join(dir,'.lastmile',name);await mkdir(p,{recursive:true});for(const [n,v] of Object.entries(files))await writeFile(join(p,n),JSON.stringify(v));};
@@ -107,4 +107,24 @@ test('locked item deletion is distinct from a cleared flag',()=>{
  const facts=savedBoardFacts(before,after,after);
  expect(facts.lockLines).toEqual(['KiCad locked items deleted: 1 track, 1 footprint on USB_DP; footprints J1.']);
  expect(facts.locks.deleted.map(i=>i.uuid)).toEqual(['t1','fp']);
+});
+
+test('save reply names new vias in solder pads and new fill/cap marks; a via rebuilt in the same pad is not new', () => {
+  const pcb = (vias = '') => `(kicad_pcb (version 20260206) (generator "pcbnew")
+  (layers (0 "F.Cu" signal) (2 "B.Cu" signal))
+  (footprint "R_0402" (layer "F.Cu") (at 10 10 90)
+    (property "Reference" "R1" (at 0 0 0) (layer "F.SilkS"))
+    (pad "1" smd roundrect (at -0.5 0) (size 0.5 0.6) (layers "F.Cu") (net 1 "A"))
+    (pad "2" smd roundrect (at 0.5 0) (size 0.5 0.6) (layers "F.Cu") (net 2 "B")))
+  ${vias})`;
+  const inPad = (uuid: string, extra = '') => `(via (at 10 10.5) (size 0.6) (drill 0.3) (layers "F.Cu" "B.Cu")${extra} (net "A") (uuid "${uuid}"))`;
+  const clear = `(via (at 25 25) (size 0.6) (drill 0.3) (layers "F.Cu" "B.Cu") (net "A") (uuid "v2"))`;
+  const added = viaProcessFacts(pcb(clear), pcb(clear + inPad('v1')));
+  expect(added.inPad).toEqual(['R1.1']);
+  expect(added.lines[0]).toStartWith('New vias in solder pads: 1 (R1.1 (A) at 10, 10.5)');
+  expect(viaProcessFacts(pcb(inPad('old')), pcb(inPad('rerouted'))).lines).toEqual([]);
+  expect(viaProcessFacts(pcb(clear), pcb(clear)).lines).toEqual([]);
+  const filled = viaProcessFacts(pcb(inPad('v1')), pcb(inPad('v1', ' (filling yes) (capping yes)')));
+  expect(filled.inPad).toEqual([]);
+  expect(filled.lines).toEqual(['Vias newly marked filled or capped: 1; this adds a fabrication process step.']);
 });

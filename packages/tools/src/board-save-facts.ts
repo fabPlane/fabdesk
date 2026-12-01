@@ -1,5 +1,37 @@
 /** Reply-only readback: separate footprint poses from other footprint record changes. */
-import { edit, layout, parseSexpr, kids, kid } from '@fabdesk/board-workflow';
+import { edit, layout, release, parseSexpr, kids, kid } from '@fabdesk/board-workflow';
+
+type Via = ReturnType<typeof release.classifyVias>[number];
+/**
+ * Vias the save adds in solder pads, and vias that newly carry filling or capping. KiCad's DRC does not flag a same-net
+ * via in a pad, and either one changes how the board must be fabricated (IPC-4761 Type VII), so the reply states it.
+ * A via rebuilt in the same pads on the same net (a reroute gives it a new uuid) is the one that was already there.
+ */
+export function viaProcessFacts(before: string, saved: string): { inPad: string[]; newFillCap: number; lines: string[] } {
+  const previous = release.classifyVias(before), now = release.classifyVias(saved);
+  const identity = (v: Via) => v.uuid ?? `${v.net}@${v.xy.join(',')}`;
+  const old = new Map(previous.map((v) => [identity(v), v]));
+  const landsKey = (v: Via) => `${v.net}|${v.in_component_lands.join(',')}`;
+  const left = new Map<string, number>();
+  for (const v of previous) if (v.in_component_lands.length) left.set(landsKey(v), (left.get(landsKey(v)) ?? 0) + 1);
+  const inPad = now.filter((v) => v.in_component_lands.length);
+  const kept = new Set(inPad.filter((v) => old.get(identity(v))?.in_component_lands.length));
+  for (const v of kept) left.set(landsKey(v), Math.max(0, (left.get(landsKey(v)) ?? 0) - 1));
+  const added = inPad.filter((v) => {
+    if (kept.has(v)) return false;
+    const n = left.get(landsKey(v)) ?? 0;
+    if (n > 0) { left.set(landsKey(v), n - 1); return false; }
+    return true;
+  });
+  const newFillCap = now.filter((v) => (v.native_filling && !old.get(identity(v))?.native_filling) || (v.native_capping && !old.get(identity(v))?.native_capping)).length;
+  const where = added.map((v) => `${v.in_component_lands.join('+')} (${v.net || 'no net'}) at ${v.xy.join(', ')}`);
+  const lines = [
+    ...(added.length ? [`New vias in solder pads: ${added.length} (${where.slice(0, 8).join('; ')}${where.length > 8 ? `; +${where.length - 8} more` : ''}). Fabrication needs them filled and capped (IPC-4761 Type VII) or solder wicks into the hole; move them out of the pads unless the owner chose via-in-pad.`] : []),
+    ...(newFillCap ? [`Vias newly marked filled or capped: ${newFillCap}; this adds a fabrication process step.`] : []),
+  ];
+  return { inPad: added.map((v) => v.in_component_lands.join('+')), newFillCap, lines };
+}
+
 export function savedBoardFacts(before:string,candidate:string,saved:string) {
  // Older KiCad files store footprint zone points in board coordinates; v20260901 stores them relative to the footprint.
  const fps=(text:string)=>{
@@ -54,8 +86,9 @@ export function savedBoardFacts(before:string,candidate:string,saved:string) {
  const residual=[...b].flatMap(([id,fp])=>{const prev=a.get(id);if(!prev)return [];const fields=changed(prev,fp);return fields.length?[`${name(fp)} (${fields.join(', ')})`]:[];});
  const records=[...b].filter(([id,fp])=>old.has(id)&&changed(old.get(id)!,fp).length&&!delta.moved.includes(name(fp))).map(([,fp])=>name(fp));
  const locks=edit.boardLockFacts(layout.convertTransforms(before).text,layout.convertTransforms(saved).text);
+ const vias=viaProcessFacts(before,saved);
  return {
-   locks, lockLines:edit.boardLockLines(locks),
+   locks, lockLines:edit.boardLockLines(locks), vias, viaLines:vias.lines,
    changed:`Parts: ${[delta.moved.length?`moved ${delta.moved.join(', ')}`:'',delta.added.length?`added ${delta.added.join(', ')}`:'',delta.removed.length?`removed ${delta.removed.join(', ')}`:'',records.length?`other footprint records changed: ${records.length<=8?records.join(', '):records.length}`:''].filter(Boolean).join('; ') || 'none'}.`,
    residual:[normalized.length?`KiCad save normalization (pose representation, angle/number format, footprint geometry coordinates or item order): ${normalized.length<=8?normalized.join(', '):`${normalized.length} footprint records`}.`:null,residual.length?`Saved footprint fields differ from the candidate: ${residual.length<=8?residual.join('; '):`${residual.length} footprints`}.`:null].filter(Boolean).join(' ') || null,
  };
@@ -67,6 +100,6 @@ export async function readSavedBoardFacts(read: () => Promise<[string,string,str
     const [before,candidate,saved] = await read();
     return {...savedBoardFacts(before,candidate,saved),available:true};
   } catch {
-    return {locks:null,lockLines:["KiCad lock details unavailable: could not read or parse the board readback."],changed:"Saved-board part details unavailable: could not read or parse the board readback.",residual:null,available:false};
+    return {locks:null,lockLines:["KiCad lock details unavailable: could not read or parse the board readback."],vias:null,viaLines:["Via details unavailable: could not read or parse the board readback."],changed:"Saved-board part details unavailable: could not read or parse the board readback.",residual:null,available:false};
   }
 }
