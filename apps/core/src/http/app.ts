@@ -91,6 +91,9 @@ import { cloudRoutes } from "./cloud-routes";
 import { resolveNativeBoardBinding } from "../assembly-board-binding";
 import { commentRoutes } from "./comment-routes";
 import { outputTrashRoutes } from "./output-trash-routes";
+import { workRoutes } from "./work-routes";
+import { cloneGitHubRepository } from "../github-clone";
+import { WorkHub } from "../work-hub";
 import { createSpeechService, SpeechProviderError, type SpeechService } from "../speech";
 
 export type AppDeps = {
@@ -134,6 +137,8 @@ export type AppDeps = {
   speech?: SpeechService;
   /** Onboarding funnel snapshot + website handoff. */
   funnel?: Funnel;
+  /** GitHub work hub. Tests inject one with a fake fetch; otherwise built on the data folder. */
+  workHub?: WorkHub;
 };
 
 export type Env = { Variables: { token?: string; principalSubject?: string } };
@@ -443,6 +448,8 @@ export function createApp(deps: AppDeps): Hono<Env> {
 
   commentRoutes(app, deps);
   outputTrashRoutes(app, deps);
+  const workHub = deps.workHub ?? new WorkHub({ home: deps.config.home });
+  workRoutes(app, { projects: deps.projects, listener: deps.listener, workHub });
 
   app.get("/projects/:id/sketches", async (c) => {
     const h = await deps.projects.handle(c.req.param("id"));
@@ -772,6 +779,8 @@ export function createApp(deps: AppDeps): Hono<Env> {
     const project = await deps.projects.importFromGit({
       name: body.name,
       gitUrl: source.url,
+      // Anonymous first; a private repository is retried with the GitHub connection, if there is one.
+      clone: async (url, dir) => { await cloneGitHubRepository({ url, dir, signal: c.req.raw.signal, authEnv: () => workHub.gitEnv() }); },
       ...(body.parentDirectory ? { parentDirectory: body.parentDirectory } : {}),
       signal: c.req.raw.signal,
       failOnCollision: true,
