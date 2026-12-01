@@ -357,6 +357,25 @@ export async function routeKrt(host: LayoutHost, o: RouteKrtOptions): Promise<Ro
       }
       stageArgs.push(...explicit);
     }
+    // Default: vias stay out of solder pads, because an open via in a pad wicks the solder away from the joint.
+    // Vias in pads are allowed by the project's manufacturing decision or by an explicit router option (-1).
+    const padFlag = "--same-net-pad-clearance";
+    let viaInPadPolicy: { allowed: boolean; clearanceMm: number; basis: string } | undefined;
+    if (["route", "route_diff", "route_planes"].includes(st.tool)) {
+      const at = stageArgs.findIndex((arg) => arg === padFlag || arg.startsWith(padFlag + "="));
+      const given = at < 0 ? undefined : Number(stageArgs[at] === padFlag ? stageArgs[at + 1] : stageArgs[at]!.slice(padFlag.length + 1));
+      const permission = acc.manufacturing_rules?.via_in_pad;
+      if (given !== undefined && Number.isFinite(given)) {
+        viaInPadPolicy = { allowed: given < 0, clearanceMm: given, basis: "explicit router option" };
+      } else {
+        const allowed = permission?.allow === true && typeof permission.basis === "string" && permission.basis.trim().length > 0;
+        const minClearance = Number(acc.manufacturing_rules?.adopted?.min_clearance);
+        const clearanceMm = allowed ? -1 : Math.max(0.15, Number.isFinite(minClearance) ? minClearance : 0);
+        if (at >= 0) stageArgs.splice(at, stageArgs[at] === padFlag ? 2 : 1);
+        stageArgs.push(padFlag, String(clearanceMm));
+        viaInPadPolicy = { allowed, clearanceMm, basis: allowed ? permission!.basis : "default: avoid solder pads" };
+      }
+    }
     const r = await host.spawn(
       krtStageCommand(
         k.python,
@@ -378,6 +397,7 @@ export async function routeKrt(host: LayoutHost, o: RouteKrtOptions): Promise<Ro
       name: st.name,
       tool: st.tool,
       args: stageArgs,
+      ...(viaInPadPolicy ? { viaInPadPolicy } : {}),
       env: { ...plan.env, ...st.env },
       exit: r.code,
       wall_s: r.wallS,

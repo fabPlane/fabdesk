@@ -409,7 +409,7 @@ describe("layout flow", () => {
     expect(calls.spawns.find((c) => c[1] === "route")).not.toContain("--no-tracks-on");
     const krtCommands = calls.spawns.filter(c => c.some(arg => /route(?:_diff|_planes)?\.py$/.test(arg)));
     expect(krtCommands.length).toBeGreaterThan(0);
-    for (const cmd of krtCommands) expect(cmd).not.toContain("--same-net-pad-clearance");
+    for (const cmd of krtCommands) expect(cmd).toContain("--same-net-pad-clearance");
     // the finished flow hands the board to the last mile
     const flow = await loadFlow(st.ws);
     expect(flow.best_board?.open).toBe(3);
@@ -479,6 +479,29 @@ test("placer input preserves a KiCad lock while connector names stay movable", a
  expect(rec.locked_fixed).toEqual(['R1']);
 });
 
+test("router keeps vias out of solder pads by default; an explicit router option allows them", async()=>{
+ const {krt,st}=await project();
+ const base=join(st.ws,'base');
+ const {readOperationInputs}=await import('../src/project-inputs');
+ const {routeKrt}=await import('../src/layout/route');
+ const req=await readOperationInputs(base);
+ const floor=String(Math.max(0.15,Number(req.acceptance.manufacturing_rules.adopted.min_clearance)||0));
+ const routeStages=(calls:Calls)=>calls.spawns.filter(c=>c.some(s=>/\/route(_diff|_planes)?\.py$/.test(s)));
+ const value=(c:string[])=>c[c.indexOf('--same-net-pad-clearance')+1];
+ const plain:Calls={admits:[],spawns:[]};
+ const rec=await routeKrt(fakeHost(krt,{calls:plain}),{placed:base,out:join(await tmp(),'route'),stem:'board',req,plan:'builtin:rank',score:false});
+ expect(routeStages(plain).length).toBeGreaterThan(0);
+ for(const c of routeStages(plain)){expect(c.filter(a=>a==='--same-net-pad-clearance')).toHaveLength(1);expect(value(c)).toBe(floor);}
+ const policy=(r:typeof rec)=>r.stages.map(s=>s['viaInPadPolicy'] as {allowed:boolean;clearanceMm:number;basis:string}|undefined).filter(Boolean);
+ expect(policy(rec).length).toBeGreaterThan(0);
+ for(const p of policy(rec))expect(p).toEqual({allowed:false,clearanceMm:Number(floor),basis:'default: avoid solder pads'});
+ const {loadPlan}=await import('../src/layout/route');
+ const plan={...(await loadPlan('builtin:rank')),connect_options:['--same-net-pad-clearance','-1'],connect_option_names:['--same-net-pad-clearance']};
+ const open:Calls={admits:[],spawns:[]};
+ const allowed=await routeKrt(fakeHost(krt,{calls:open}),{placed:base,out:join(await tmp(),'route'),stem:'board',req,plan:plan as never,score:false});
+ for(const c of routeStages(open)){expect(c.filter(a=>a==='--same-net-pad-clearance')).toHaveLength(1);expect(value(c)).toBe('-1');}
+ for(const p of policy(allowed))expect(p).toEqual({allowed:true,clearanceMm:-1,basis:'explicit router option'});
+});
 test("native router arguments use every copper layer and project pair geometry", async()=>{
  const {krt,st}=await project();
  const base=join(st.ws,'base'),pcb=join(base,'board.kicad_pcb');
