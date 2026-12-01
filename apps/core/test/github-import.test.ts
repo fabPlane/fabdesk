@@ -198,6 +198,25 @@ test("a folder import opens the folder where it is and never overwrites the pers
     await expect(projects.importFromFolder({ name: "gone", source: join(root, "missing") })).rejects.toThrow("exists on this computer");
     await expect(projects.importFromFolder({ name: "relative", source: "My Board" })).rejects.toThrow("absolute");
 
+    // A manifest fabPlane cannot read is left exactly as it is.
+    for (const file of ["fabdesk.json", "fabdesk.json.forgotten"]) {
+      const odd = join(root, `odd-${file}`);
+      await mkdir(odd);
+      await Bun.write(join(odd, file), '{"schema":99,"keep":"me"}');
+      await expect(projects.importFromFolder({ name: "Odd", source: odd })).rejects.toThrow("cannot read");
+      expect(await readdir(odd)).toEqual([file]);
+      expect(await readFile(join(odd, file), "utf8")).toBe('{"schema":99,"keep":"me"}');
+    }
+
+    // Two imports of one folder at once: one wins, the other is refused, and the manifest matches the row.
+    const twice = join(root, "twice");
+    await mkdir(twice);
+    const settled = await Promise.allSettled([projects.importFromFolder({ name: "Twice", source: twice }), projects.importFromFolder({ name: "Twice", source: twice })]);
+    const won = settled.filter(result => result.status === "fulfilled");
+    expect(won).toHaveLength(1);
+    expect(JSON.parse(await readFile(join(twice, "fabdesk.json"), "utf8")).id).toBe((won[0] as PromiseFulfilledResult<{ id: string }>).value.id);
+    await projects.delete((won[0] as PromiseFulfilledResult<{ id: string }>).value.id);
+
     // Removing it from the list keeps every file; importing again brings the same project back.
     await projects.delete(made.id);
     expect(await readFile(join(source, "board.kicad_pcb"), "utf8")).toBe("(kicad_pcb own)");
