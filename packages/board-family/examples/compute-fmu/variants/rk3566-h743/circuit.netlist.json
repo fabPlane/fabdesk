@@ -325,7 +325,7 @@
       },
       {
         "ref": "J501",
-        "value": "RK3566 SoM",
+        "value": "RK3566 SoM A",
         "footprint": "Connector_Hirose:Hirose_DF12_DF12C3.0-60DS-0.5V_2x30_P0.50mm_Vertical",
         "libSource": {
           "lib": "Connector_Generic",
@@ -334,7 +334,21 @@
         "fields": {
           "Family": "compute-fmu",
           "Slot": "compute",
-          "Block": "compute-rockchip-rk3566-som@0.1.0"
+          "Block": "compute-rockchip-rk3566-som@0.2.0"
+        }
+      },
+      {
+        "ref": "J502",
+        "value": "RK3566 SoM B",
+        "footprint": "Connector_Hirose:Hirose_DF12_DF12C3.0-60DS-0.5V_2x30_P0.50mm_Vertical",
+        "libSource": {
+          "lib": "Connector_Generic",
+          "part": "Conn_02x30_Odd_Even"
+        },
+        "fields": {
+          "Family": "compute-fmu",
+          "Slot": "compute",
+          "Block": "compute-rockchip-rk3566-som@0.2.0"
         }
       },
       {
@@ -348,7 +362,7 @@
         "fields": {
           "Family": "compute-fmu",
           "Slot": "compute",
-          "Block": "compute-rockchip-rk3566-som@0.1.0"
+          "Block": "compute-rockchip-rk3566-som@0.2.0"
         }
       }
     ],
@@ -543,6 +557,22 @@
           },
           {
             "ref": "J501",
+            "pin": "60"
+          },
+          {
+            "ref": "J502",
+            "pin": "1"
+          },
+          {
+            "ref": "J502",
+            "pin": "2"
+          },
+          {
+            "ref": "J502",
+            "pin": "59"
+          },
+          {
+            "ref": "J502",
             "pin": "60"
           },
           {
@@ -900,7 +930,7 @@
             "pin": "68"
           },
           {
-            "ref": "J501",
+            "ref": "J502",
             "pin": "23"
           }
         ]
@@ -913,7 +943,7 @@
             "pin": "69"
           },
           {
-            "ref": "J501",
+            "ref": "J502",
             "pin": "21"
           }
         ]
@@ -1100,14 +1130,21 @@
         "ref": "J501",
         "position": {
           "x": 53,
-          "y": 22
+          "y": 11
+        }
+      },
+      {
+        "ref": "J502",
+        "position": {
+          "x": 53,
+          "y": 31
         }
       },
       {
         "ref": "C501",
         "position": {
           "x": 46,
-          "y": 17
+          "y": 16
         }
       }
     ]

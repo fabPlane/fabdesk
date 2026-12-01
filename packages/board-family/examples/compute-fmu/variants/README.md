@@ -6,20 +6,20 @@ Slots shared by every variant: usb_compute, usb_fmu, power.
 
 | Variant | Selection | Components | In shared slots | Nets | Errors | Warnings |
 |---|---|---|---|---|---|---|
-| `rk3566-h743` | fmu: h743, compute: rk3566 | 25 | 11 (44%) | 21 | 0 | 1 |
-| `qcs6490-h743` | fmu: h743, compute: qcs6490 | 28 | 11 (39%) | 24 | 0 | 1 |
-| `rk3566-h753` | fmu: h753, compute: rk3566 | 25 | 11 (44%) | 21 | 0 | 1 |
+| `rk3566-h743` | fmu: h743, compute: rk3566 | 26 | 11 (42%) | 21 | 0 | 1 |
+| `qcs6490-h743` | fmu: h743, compute: qcs6490 | 29 | 11 (38%) | 24 | 0 | 1 |
+| `rk3566-h753` | fmu: h753, compute: rk3566 | 26 | 11 (42%) | 21 | 0 | 1 |
 
 ## `qcs6490-h743` against `rk3566-h743`
 
 - Slots that differ: compute
 - Parts added: U501, C502, C503
 - Parts removed: none
-- Parts swapped in place: J501
-- Parts unchanged: 24 of 28
+- Parts swapped in place: J501, J502
+- Parts unchanged: 24 of 29
 - Nets that differ: +3V3, /compute/1V8, /compute/UART_RX_1V8, /compute/UART_TX_1V8, GND, MAVLINK_TO_COMPUTE, MAVLINK_TO_FMU, USB_COMPUTE_DM, USB_COMPUTE_DP, VSYS
 - Of those, nets that differ among the parts of unchanged slots: none
-- Placements kept: 23; moved: 2
+- Placements kept: 24; moved: 2
 
 ## `rk3566-h753` against `rk3566-h743`
 
@@ -27,13 +27,13 @@ Slots shared by every variant: usb_compute, usb_fmu, power.
 - Parts added: none
 - Parts removed: none
 - Parts swapped in place: U401
-- Parts unchanged: 24 of 25
+- Parts unchanged: 25 of 26
 - Nets that differ: none
 - Of those, nets that differ among the parts of unchanged slots: none
-- Placements kept: 25; moved: 0
+- Placements kept: 26; moved: 0
 
 ## Issues
 
-- warning `placeholder_pinmap` (rk3566-h743, compute): Block "compute-rockchip-rk3566-som" has placeholder pin numbers (stand-in connector; no module datasheet applied); not buildable hardware yet
-- warning `placeholder_pinmap` (qcs6490-h743, compute): Block "compute-qualcomm-qcs6490-som" has placeholder pin numbers (stand-in connector; no module datasheet applied); not buildable hardware yet
-- warning `placeholder_pinmap` (rk3566-h753, compute): Block "compute-rockchip-rk3566-som" has placeholder pin numbers (stand-in connector; no module datasheet applied); not buildable hardware yet
+- warning `placeholder_pinmap` (rk3566-h743, compute): Block "compute-rockchip-rk3566-som" has placeholder pin numbers (stand-in connectors; no module datasheet applied); not buildable hardware yet
+- warning `placeholder_pinmap` (qcs6490-h743, compute): Block "compute-qualcomm-qcs6490-som" has placeholder pin numbers (stand-in connectors; no module datasheet applied); not buildable hardware yet
+- warning `placeholder_pinmap` (rk3566-h753, compute): Block "compute-rockchip-rk3566-som" has placeholder pin numbers (stand-in connectors; no module datasheet applied); not buildable hardware yet

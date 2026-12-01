@@ -81,7 +81,7 @@ condition for carrying their copper over.
 ## The example: `packages/board-family/examples/compute-fmu`
 
 A 62 x 40 mm, four-layer board with two USB-C ports, a companion-computer module and an STM32 flight
-controller. The Qualcomm variant is 67 mm wide, because its module connector is 5 mm longer.
+controller. The Qualcomm variant is 67 mm wide, because its module connectors are 5 mm longer.
 
 | Slot | Block | Varies |
 |---|---|---|
@@ -97,7 +97,7 @@ a KiCad board.
 
 What swapping Rockchip for Qualcomm did:
 
-- One slot changed. The other four slots kept the same blocks, references and positions: 24 of 28 parts
+- One slot changed. The other four slots kept the same blocks, references and positions: 24 of 29 parts
   are untouched.
 - The board grew 5 mm to the right; nothing in the other slots moved.
 - The Qualcomm block added three parts. Its module has 1.8 V logic, so it carries its own level shifter
@@ -114,8 +114,9 @@ What is real and what is not:
 
 - The STM32, USB-C, regulator, level shifter and SWD header use symbol names, pin numbers and footprint
   names read from KiCad's stock libraries (kicad-symbols and kicad-footprints, tag 9.0.0).
-- The compute modules are stand-ins: a generic 60-pin and 80-pin board-to-board connector with invented
-  pin numbers. Both blocks are marked `placeholder`, and every variant carries the warning.
+- The compute modules are stand-ins: a pair of generic 60-pin or 80-pin board-to-board connectors,
+  20 mm apart, with invented pin numbers. Both blocks are marked `placeholder`, and every variant
+  carries the warning.
 - The circuit has had no electrical review.
 
 ## Trial boards
@@ -160,7 +161,7 @@ Found by building the example, in the order I would do them.
    apply it: it only translates footprints, so a compiled board would still have them unrotated. That
    needs a change to `placeFootprints` there. Side (front or back) is not modelled at all yet.
 6. **Slot regions.** A slot should own a rectangle. The build can then report a block that does not fit
-   (the 80-pin connector is longer than the 60-pin one) instead of leaving it to design-rule checks.
+   (the 80-pin connectors are longer than the 60-pin ones) instead of leaving it to design-rule checks.
 7. **Routing constraints that travel with a block.** USB pairs and their impedance belong to the block
    that defines them. Today differential pairs are an option of each routing request, with no place in
    the netlist file.
@@ -172,6 +173,9 @@ Found by building the example, in the order I would do them.
    board diff run between two variants of a family.
 10. **Pin tables from the library.** `comparePinmaps` needs each part's pin table. The example carries
     three copied from KiCad; the bridge's library search should supply them for any symbol.
+11. **Mechanical parts of a block.** A module is held by its connectors and by standoffs, and nothing
+    tall may sit under it. A block cannot yet carry mounting holes, the module's outline or a height
+    keep-out; `board.holes` exists only at board level.
 
 Not planned yet: carrying a hand edit of one variant's layout back into the block so the other variants
 pick it up. Every tool surveyed stops short of this; it becomes possible once item 3 works and a

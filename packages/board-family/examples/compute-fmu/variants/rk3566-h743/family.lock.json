@@ -65,14 +65,15 @@
     "compute": {
       "option": "rk3566",
       "block": "compute-rockchip-rk3566-som",
-      "version": "0.1.0",
-      "hash": "a2bf78e209b9deb5bf22024ab89f4da44ad2c6a7845055db24bd0c6d7e0831a3",
+      "version": "0.2.0",
+      "hash": "ebc44b50e8be2e217cf12964417fdd774ba3781806aea2157b3ba88e7d98505f",
       "pinmap": "placeholder",
       "refs": [
         "J501",
+        "J502",
         "C501"
       ]
     }
   },
-  "netlistSha256": "121a7020dab175ef6f00786928ba85ba44b37eaefb896084c521cdbf534c47c7"
+  "netlistSha256": "f8190d1c067992bfe8b6bca39cc3fc2fee6a42ee5e95be1dc9c33e43b9ebef70"
 }

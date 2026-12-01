@@ -325,7 +325,7 @@
       },
       {
         "ref": "J501",
-        "value": "QCS6490 SoM",
+        "value": "QCS6490 SoM A",
         "footprint": "Connector_Hirose:Hirose_DF12_DF12E3.0-80DP-0.5V_2x40_P0.50mm_Vertical",
         "libSource": {
           "lib": "Connector_Generic",
@@ -334,7 +334,21 @@
         "fields": {
           "Family": "compute-fmu",
           "Slot": "compute",
-          "Block": "compute-qualcomm-qcs6490-som@0.1.0"
+          "Block": "compute-qualcomm-qcs6490-som@0.2.0"
+        }
+      },
+      {
+        "ref": "J502",
+        "value": "QCS6490 SoM B",
+        "footprint": "Connector_Hirose:Hirose_DF12_DF12E3.0-80DP-0.5V_2x40_P0.50mm_Vertical",
+        "libSource": {
+          "lib": "Connector_Generic",
+          "part": "Conn_02x40_Odd_Even"
+        },
+        "fields": {
+          "Family": "compute-fmu",
+          "Slot": "compute",
+          "Block": "compute-qualcomm-qcs6490-som@0.2.0"
         }
       },
       {
@@ -348,7 +362,7 @@
         "fields": {
           "Family": "compute-fmu",
           "Slot": "compute",
-          "Block": "compute-qualcomm-qcs6490-som@0.1.0"
+          "Block": "compute-qualcomm-qcs6490-som@0.2.0"
         }
       },
       {
@@ -362,7 +376,7 @@
         "fields": {
           "Family": "compute-fmu",
           "Slot": "compute",
-          "Block": "compute-qualcomm-qcs6490-som@0.1.0"
+          "Block": "compute-qualcomm-qcs6490-som@0.2.0"
         }
       },
       {
@@ -376,7 +390,7 @@
         "fields": {
           "Family": "compute-fmu",
           "Slot": "compute",
-          "Block": "compute-qualcomm-qcs6490-som@0.1.0"
+          "Block": "compute-qualcomm-qcs6490-som@0.2.0"
         }
       },
       {
@@ -390,7 +404,7 @@
         "fields": {
           "Family": "compute-fmu",
           "Slot": "compute",
-          "Block": "compute-qualcomm-qcs6490-som@0.1.0"
+          "Block": "compute-qualcomm-qcs6490-som@0.2.0"
         }
       }
     ],
@@ -589,6 +603,22 @@
           },
           {
             "ref": "J501",
+            "pin": "80"
+          },
+          {
+            "ref": "J502",
+            "pin": "1"
+          },
+          {
+            "ref": "J502",
+            "pin": "2"
+          },
+          {
+            "ref": "J502",
+            "pin": "79"
+          },
+          {
+            "ref": "J502",
             "pin": "80"
           },
           {
@@ -992,7 +1022,7 @@
         "name": "/compute/1V8",
         "nodes": [
           {
-            "ref": "J501",
+            "ref": "J502",
             "pin": "41"
           },
           {
@@ -1013,7 +1043,7 @@
         "name": "/compute/UART_TX_1V8",
         "nodes": [
           {
-            "ref": "J501",
+            "ref": "J502",
             "pin": "31"
           },
           {
@@ -1026,7 +1056,7 @@
         "name": "/compute/UART_RX_1V8",
         "nodes": [
           {
-            "ref": "J501",
+            "ref": "J502",
             "pin": "33"
           },
           {
@@ -1217,35 +1247,42 @@
         "ref": "J501",
         "position": {
           "x": 55.5,
-          "y": 22
+          "y": 11
+        }
+      },
+      {
+        "ref": "J502",
+        "position": {
+          "x": 55.5,
+          "y": 31
         }
       },
       {
         "ref": "C501",
         "position": {
-          "x": 58,
-          "y": 17
+          "x": 46,
+          "y": 16
         }
       },
       {
         "ref": "U501",
         "position": {
-          "x": 49,
-          "y": 16
+          "x": 52,
+          "y": 24
         }
       },
       {
         "ref": "C502",
         "position": {
-          "x": 45.5,
-          "y": 16
+          "x": 48.5,
+          "y": 24
         }
       },
       {
         "ref": "C503",
         "position": {
-          "x": 52.5,
-          "y": 16
+          "x": 55.5,
+          "y": 24
         }
       }
     ]

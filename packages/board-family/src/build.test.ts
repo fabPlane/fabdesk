@@ -46,7 +46,7 @@ test("swapping the compute module leaves every other slot's parts, references an
   const diff = familyReport(computeFmuFamily, builds).differences.find(d => d.variant === "qcs6490-h743")!;
   expect(diff.slots).toEqual(["compute"]);
   expect(diff.addedRefs).toEqual(["U501", "C502", "C503"]);
-  expect(diff.changedRefs).toEqual(["J501"]);
+  expect(diff.changedRefs).toEqual(["J501", "J502"]);
   expect(diff.changedNetsInUnchangedSlots).toEqual([]);
   const rockchip = byId("rk3566-h743");
   const qualcomm = byId("qcs6490-h743");
@@ -125,10 +125,10 @@ test("editing a shared block marks every variant stale; editing one option marks
   const compute = computeFmuFamily.slots.compute!;
   const editedOption: FamilyDef = {
     ...computeFmuFamily,
-    slots: { ...computeFmuFamily.slots, compute: { ...compute, options: { ...compute.options, qcs6490: { ...computeQualcomm, version: "0.2.0" } } } },
+    slots: { ...computeFmuFamily.slots, compute: { ...compute, options: { ...compute.options, qcs6490: { ...computeQualcomm, version: "0.3.0" } } } },
   };
   expect(staleSlots(previous, buildFamily(editedOption).map(b => b.lock))).toEqual([
-    { variant: "qcs6490-h743", slot: "compute", reason: "block_changed", from: "compute-qualcomm-qcs6490-som@0.1.0", to: "compute-qualcomm-qcs6490-som@0.2.0" },
+    { variant: "qcs6490-h743", slot: "compute", reason: "block_changed", from: "compute-qualcomm-qcs6490-som@0.2.0", to: "compute-qualcomm-qcs6490-som@0.3.0" },
   ]);
   expect(staleSlots(previous, previous)).toEqual([]);
 });

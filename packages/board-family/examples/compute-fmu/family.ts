@@ -39,7 +39,7 @@ export const computeFmuFamily: FamilyDef = {
     },
     compute: {
       refBase: 500,
-      origin: { x: 44, y: 22 },
+      origin: { x: 44, y: 21 },
       interface: computeSlot.id,
       options: { rk3566: computeRockchip, qcs6490: computeQualcomm },
     },
