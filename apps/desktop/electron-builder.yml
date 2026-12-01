@@ -85,6 +85,22 @@ linux:
       filter: ["fabdesk-core*", "open-catalog/**"]
     - from: ../../dist/pcb/linux-${arch}/
       to: pcb
+deb:
+  # electron-builder's default list, plus what the bundled KiCad links and Electron does not:
+  # the schematic engine (_eeschema.kiface) needs WebKitGTK and kicad-cli needs libOpenGL. On a
+  # system without them every circuit_build failed with "Failed to load kiface library".
+  depends:
+    - libgtk-3-0
+    - libnotify4
+    - libnss3
+    - libxss1
+    - libxtst6
+    - xdg-utils
+    - libatspi2.0-0
+    - libuuid1
+    - libsecret-1-0
+    - libwebkit2gtk-4.1-0
+    - libopengl0
 win:
   icon: build/icon.ico
   executableName: fabplane

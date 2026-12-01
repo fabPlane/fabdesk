@@ -38,7 +38,11 @@ import {
 import { formatLastRelease, readProjectStatusEvidence } from "./project-status-evidence";
 import { ROUTE_RUN_DEFAULT_WAIT_MS, ROUTE_RUN_MAX_WAIT_MS, runRoute, RouteRunArgs } from "./route";
 import { inspectProjectBoardSources } from "../assembly";
-import { compilerSourceHelp, formatCompilerSourceHelp } from "./compiler-source-guide";
+import {
+  compilerSourceHelp,
+  ercSourceHelp,
+  formatCompilerSourceHelp,
+} from "./compiler-source-guide";
 
 export const load_toolset = defineTool({
   name: "load_toolset",
@@ -279,9 +283,10 @@ export type BuildSummary = {
 
 /**
  * Compare fabdesk.json's declared stackup with the board a successful build produced. The manifest
- * is never rewritten here: board.layers always has a value (schema default 2) and may be an
- * explicit `project_set_board` choice that the compile did not apply. A disagreement becomes a
- * build warning so it is visible instead of silent (issue #92).
+ * is never rewritten here: board.layers always has a value (schema default 2). The build grows the
+ * board to the declared count, so what is left to disagree is a board with more layers than
+ * declared (the netlist asked for more, or the board was imported). That becomes a build warning
+ * so it is visible instead of silent (issue #92).
  */
 export function checkBoardLayers(
   declared: number,
@@ -298,7 +303,7 @@ export function checkBoardLayers(
     warning: {
       type: "layer_mismatch",
       file: PROJECT_FILES.manifest,
-      message: `fabdesk.json board.layers is ${declared} but the built board has ${built} copper layers. fabdesk.json was not changed. Make the netlist's board.copperLayers and project_set_board layers agree, then rebuild.`,
+      message: `fabdesk.json board.layers is ${declared} but the built board has ${built} copper layers. fabdesk.json was not changed. A build adds copper layers to reach the larger of the netlist's board.copperLayers and project_set_board layers, and never removes any: set project_set_board layers to ${built} to match the board.`,
     },
   };
 }
@@ -418,6 +423,7 @@ export const circuit_build = defineTool({
       projectDir: project.dir,
       ...(entrypoint ? { entrypoint } : {}),
       ...(board ? { board } : {}),
+      copperLayers: project.manifest().board.layers,
       rebuild,
       ...(fresh ? { fresh } : {}),
       signal: ctx.signal,
@@ -428,7 +434,7 @@ export const circuit_build = defineTool({
       : {};
     const warnings = [
       ...escapeWarnings,
-      ...result.warnings,
+      ...result.warnings.filter((w) => !isVirtualPartWarning(w)),
       ...(layerCheck.warning ? [layerCheck.warning] : []),
     ];
     const summary: BuildSummary = {
@@ -453,9 +459,16 @@ export const circuit_build = defineTool({
       ? `Build OK (${rebuild} rebuild) in ${Math.round(result.durationMs)} ms: ${c.components} components, ${c.nets} nets, ${c.footprintsAdded} footprints added, ${c.footprintsPlaced} placed${result.removedCopper ? `, ${result.removedCopper.tracks} old tracks/arcs and ${result.removedCopper.vias} routed vias removed` : ""}${c.viasAdded ? `, blank drawn (${c.viasAdded} free vias, ${c.holesAdded ?? 0} holes)` : ""}.${project.manifest().board.template ? ` Template ${project.manifest().board.template}: the netlist's own board spec was replaced by the blank.` : ""}${warnings.length ? `\nWarnings:\n${formatErrors(warnings)}` : ""}`
       : `Build FAILED (${result.errors.length} errors):\n${formatErrors(result.errors)}${result.rejectedSchematicPath ? `\nRejected schematic preserved at ${result.rejectedSchematicPath}; the canonical schematic was restored.` : ""}`;
     const sourceGuide = result.ok ? undefined : compilerSourceHelp(result.errors);
+    const ercHelp = result.ok ? undefined : ercSourceHelp(result.errors);
     return {
-      text: sourceGuide ? text + "\n\n" + formatCompilerSourceHelp(sourceGuide) : text,
-      json: { ...summary, ...(sourceGuide ? { sourceGuide } : {}) },
+      text:
+        (sourceGuide ? text + "\n\n" + formatCompilerSourceHelp(sourceGuide) : text) +
+        (ercHelp ? "\n\n" + ercHelp : ""),
+      json: {
+        ...summary,
+        ...(sourceGuide ? { sourceGuide } : {}),
+        ...(ercHelp ? { ercHelp } : {}),
+      },
       isError: !result.ok,
     };
   },
@@ -508,6 +521,14 @@ export const circuit_place = defineTool({
     return { text, json: result, isError: result.moved.length === 0 };
   },
 });
+
+/**
+ * The compiler's "has no footprint" warning for a schematic-only part (a `power:PWR_FLAG`, whose
+ * reference starts with `#`). Such a part is meant to have none, so the warning is noise.
+ */
+export function isVirtualPartWarning(warning: BuildResult["warnings"][number]): boolean {
+  return warning.type === "missing_footprint" && warning.message.startsWith("#");
+}
 
 export function formatErrors(errs: BuildResult["errors"]): string {
   return errs

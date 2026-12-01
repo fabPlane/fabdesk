@@ -7,7 +7,9 @@ import {
 } from "../../../vendor/fab_pcb/packages/compile/src/frontends/netlist-json";
 import { validateNetlist } from "../../../vendor/fab_pcb/packages/compile/src/netlist";
 import { createRegistry } from "../src";
-import { COMPILER_SOURCE_GUIDE } from "../src/tools/compiler-source-guide";
+import { NetlistFile } from "@fabdesk/protocol";
+import { isVirtualPartWarning } from "../src/tools/core";
+import { COMPILER_SOURCE_GUIDE, ERC_SOURCE_HINT } from "../src/tools/compiler-source-guide";
 import { contextFactory, mockServices, tempProject } from "./mock-services";
 
 async function invokeBuild(input: string | undefined, errorType?: string) {
@@ -85,6 +87,41 @@ describe("selected compiler source guidance", () => {
     expect(rejected.isError).toBe(true);
     expect((rejected.json as Record<string, unknown>).sourceGuide).toBeUndefined();
     expect(rejected.text).toContain("native validation rejected");
+  });
+  test("an ERC rejection says how the source states unused pins and undriven rails", async () => {
+    const rejected = await invokeBuild(JSON.stringify(COMPILER_SOURCE_GUIDE.example), "erc_errors");
+    expect(rejected.text).toContain("netlist.noConnects");
+    expect(rejected.text).toContain("PWR_FLAG");
+    expect((rejected.json as Record<string, unknown>).ercHelp).toBe(ERC_SOURCE_HINT);
+    const other = await invokeBuild(JSON.stringify(COMPILER_SOURCE_GUIDE.example), "compile_job_failed");
+    expect(other.text).not.toContain("netlist.noConnects");
+    expect((other.json as Record<string, unknown>).ercHelp).toBeUndefined();
+  });
+  test("the source the ERC hint describes passes the compiler's and fabdesk's schema", () => {
+    const source = {
+      netlist: {
+        components: [
+          ...COMPILER_SOURCE_GUIDE.example.netlist.components,
+          { ref: "#FLG01", value: "PWR_FLAG", footprint: "", libSource: { lib: "power", part: "PWR_FLAG" } },
+          { ref: "J1", value: "Conn", footprint: "Connector_PinHeader_2.54mm:PinHeader_1x02_P2.54mm_Vertical", libSource: { lib: "Connector_Generic", part: "Conn_01x02" } },
+        ],
+        nets: [
+          { name: "A", nodes: [{ ref: "R1", pin: "1" }, { ref: "R2", pin: "1" }, { ref: "#FLG01", pin: "1" }] },
+          { name: "B", nodes: [{ ref: "R1", pin: "2" }, { ref: "R2", pin: "2" }, { ref: "J1", pin: "1" }] },
+        ],
+        noConnects: [{ ref: "J1", pin: "2" }],
+      },
+    };
+    const shape = checkNetlistJson(source, "circuit.netlist.json");
+    expect(shape.diagnostics).toEqual([]);
+    expect(validateNetlist(shape.file!.netlist).filter((d) => d.severity === "error")).toEqual([]);
+    // fabdesk's own reader keeps the no-connects instead of stripping them.
+    expect(NetlistFile.parse(source).netlist.noConnects).toEqual([{ ref: "J1", pin: "2" }]);
+  });
+  test("a power flag's missing footprint is not reported as a warning", () => {
+    expect(isVirtualPartWarning({ type: "missing_footprint", message: "#FLG01 has no footprint; ImportNetlist will not place it on the board." })).toBe(true);
+    expect(isVirtualPartWarning({ type: "missing_footprint", message: "R1 has no footprint; ImportNetlist will not place it on the board." })).toBe(false);
+    expect(isVirtualPartWarning({ type: "single_node_net", message: "#x" })).toBe(false);
   });
   test("format help is bounded", () =>
     expect(JSON.stringify(COMPILER_SOURCE_GUIDE).length).toBeLessThan(2500));

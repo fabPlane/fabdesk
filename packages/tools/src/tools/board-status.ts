@@ -48,7 +48,10 @@ export async function workflowStatus(projectDir: string, run: AcceptRun, pcb?: s
   const reviewCurrent = rv?.state === "current";
   const releaseCurrent = !!rel && rel.designHash === run.entry.designHash;
   let next: string;
-  if (failing.includes("A1")) next = `close the open connections: ${FIX.A1}`;
+  // The run does not say whether the board was ever routed, so name both ways in: sending a freshly placed board
+  // (hundreds of opens, no copper) to the last mile skips the stage that places and routes it.
+  if (failing.includes("A1"))
+    next = `close the open connections: a board with no routing yet goes through layout first (board_route {"action":"check"}, then place, rank, route); a routed board: ${FIX.A1}`;
   else if (regressed.length) next = `fix what got worse since onboarding (${regressed.join(", ")}): ${regressed.map((c) => `${c}: ${FIX[c]}`).join("; ")}`;
   else if (!reviewCurrent) next = `review this design: board_review {"action":"run"} (${rv ? `review ${rv.state}` : "no review yet"})`;
   else if (rv && rv.open) next = `settle the review's ${rv.open} open finding(s)${rv.mustFix ? ` (${rv.mustFix} must-fix)` : ""}: board_review {"action":"gate"}, then fix or record a disposition`;

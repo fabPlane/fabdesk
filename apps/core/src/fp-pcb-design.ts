@@ -465,6 +465,17 @@ function fileRules(text: string | undefined): FpPcbBoardSpec["rules"] | undefine
   }
 }
 
+/** The copper layer count a netlist file asks for (`board.copperLayers`), when it names one. */
+function fileCopperLayers(text: string | undefined): number | undefined {
+  if (!text) return undefined;
+  try {
+    const layers = (JSON.parse(text) as { board?: { copperLayers?: unknown } }).board?.copperLayers;
+    return typeof layers === "number" ? layers : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 /**
  * The `Default` net class into `board.kicad_pro`. The compile sets it on the live project through
  * `SetNetClasses`, but the KiCad fork's project save wrote no `net_settings.classes` (fab_pcb G33),
@@ -667,14 +678,8 @@ export function createFpPcbDesign(deps: FpPcbDesignDeps): DesignService {
       .map(toBuildError);
     const ok = job.result.ok && errors.length === 0;
     if (ok) await afterSuccessfulBuild(opts, source.files[entrypoint], warnings);
-    // The stackup the compile actually left on the board, so circuit_build can keep fabdesk.json
-    // in step with it. Best effort: a build is not failed because this read failed.
     const copperLayers = ok
-      ? await deps.sessions
-          .board(opts.projectDir)
-          .then((board) => board.enabledLayers())
-          .then((enabled) => enabled.copperLayerCount)
-          .catch(() => undefined)
+      ? await settleCopperLayers(opts, source.files[entrypoint], warnings)
       : undefined;
     return {
       ok,
@@ -687,6 +692,53 @@ export function createFpPcbDesign(deps: FpPcbDesignDeps): DesignService {
       ...(job.removedCopper ? { removedCopper: job.removedCopper } : {}),
       ...(job.rejectedSchematicPath ? { rejectedSchematicPath: job.rejectedSchematicPath } : {}),
     };
+  };
+
+  /**
+   * The stackup the build leaves on the board. The compile never sets the copper layer count
+   * (it parses `board.copperLayers` and drops it), so a board asked for with 4 or 6 layers came
+   * out with KiCad's default 2. Inner layers are added here to reach the larger of the netlist's
+   * `board.copperLayers` and the project's declared count; layers are never removed, since that
+   * would delete the copper on them. Best effort: a build is not failed because the stackup could
+   * not be read or grown, and the returned count is what the board really has.
+   */
+  const settleCopperLayers = async (
+    opts: BuildOptions,
+    netlistText: string | undefined,
+    warnings: BuildError[],
+  ): Promise<number | undefined> => {
+    try {
+      const board = await deps.sessions.board(opts.projectDir);
+      const enabled = await board.enabledLayers();
+      const built = enabled.copperLayerCount;
+      const wanted = Math.max(
+        opts.board?.copperLayers ?? fileCopperLayers(netlistText) ?? 0,
+        opts.copperLayers ?? 0,
+      );
+      if (!Number.isInteger(wanted) || wanted <= built) return built;
+      if (wanted % 2 !== 0 || wanted > 32) {
+        warnings.push({
+          type: "layers_not_applied",
+          message: `${wanted} copper layers were asked for, but a board has an even number of copper layers up to 32; the board keeps its ${built}.`,
+        });
+        return built;
+      }
+      try {
+        const inner = Array.from({ length: wanted - 2 }, (_, i) => BoardLayer.BL_In1_Cu + i);
+        const next = await board.setEnabledLayers([...new Set([...enabled.layers, ...inner])], wanted);
+        await board.save();
+        await keepNetClass(opts.projectDir);
+        return next.copperLayerCount;
+      } catch (e) {
+        warnings.push({
+          type: "layers_not_applied",
+          message: `the board could not be given ${wanted} copper layers (${e instanceof Error ? e.message : String(e)}); it keeps its ${built}.`,
+        });
+        return built;
+      }
+    } catch {
+      return undefined;
+    }
   };
 
   /**

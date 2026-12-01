@@ -256,6 +256,103 @@ describe("FabPCB build recovery", () => {
   });
 });
 
+describe("FabPCB build copper layers", () => {
+  const doneJob = {
+    id: "compile-3",
+    sessionId: "session-3",
+    frontend: "netlist-json",
+    state: "done",
+    startedAt: new Date().toISOString(),
+    log: [],
+    result: {
+      ok: true,
+      diagnostics: [],
+      counts: { components: 1, nets: 1, viasAdded: 0, holesAdded: 0, footprintsAdded: 1, footprintsPlaced: 1 },
+      durationMs: 1,
+    },
+  } as FpPcbCompileJob;
+
+  function harness(netlist: string, opts: { failSet?: boolean } = {}) {
+    let count = 2;
+    let layers: BoardLayer[] = [BoardLayer.BL_F_Cu, BoardLayer.BL_B_Cu, BoardLayer.BL_Edge_Cuts];
+    const calls: Array<{ layers: BoardLayer[]; count: number | undefined }> = [];
+    let saves = 0;
+    const board = {
+      enabledLayers: async () => ({ copperLayerCount: count, layers }),
+      setEnabledLayers: async (next: BoardLayer[], copperLayerCount?: number) => {
+        calls.push({ layers: next, count: copperLayerCount });
+        if (opts.failSet) throw new Error("AS_BAD_REQUEST");
+        layers = next;
+        count = copperLayerCount ?? count;
+        return { copperLayerCount: count, layers };
+      },
+      save: async () => {
+        saves++;
+      },
+    };
+    const session = { id: "session-3", path: "/workspace/six/board.kicad_pro" } as ProjectSession;
+    const sessions = {
+      preservingProjectLibraries: async <T>(_dir: string, _session: ProjectSession, write: () => Promise<T>) => write(),
+      withRetry: async (_dir: string, run: (value: ProjectSession) => Promise<FpPcbCompileJob>) => run(session),
+      board: async () => board,
+    } as unknown as FpPcbSessions;
+    const design = createFpPcbDesign({
+      bridge: () => ({ compile: async () => doneJob }) as unknown as FpPcbBridgeClient,
+      sessions,
+      readText: async (path) => (path.endsWith("circuit.netlist.json") ? netlist : "{}"),
+      exists: async () => true,
+    });
+    return { design, calls, saves: () => saves };
+  }
+
+  test("adds inner layers to reach the netlist's board.copperLayers and saves", async () => {
+    const h = harness(JSON.stringify({ netlist: { components: [], nets: [] }, board: { copperLayers: 6 } }));
+    const built = await h.design.build({ projectDir: "/workspace/six" });
+    expect(built.ok).toBe(true);
+    expect(built.copperLayers).toBe(6);
+    expect(h.calls).toHaveLength(1);
+    expect(h.calls[0]!.count).toBe(6);
+    expect(h.calls[0]!.layers).toEqual([
+      BoardLayer.BL_F_Cu,
+      BoardLayer.BL_B_Cu,
+      BoardLayer.BL_Edge_Cuts,
+      BoardLayer.BL_In1_Cu,
+      BoardLayer.BL_In2_Cu,
+      BoardLayer.BL_In3_Cu,
+      BoardLayer.BL_In4_Cu,
+    ]);
+    expect(h.saves()).toBe(1);
+  });
+
+  test("the project's declared count applies when the netlist names none, and layers are never removed", async () => {
+    const grown = harness(JSON.stringify({ netlist: { components: [], nets: [] } }));
+    expect((await grown.design.build({ projectDir: "/workspace/six", copperLayers: 4 })).copperLayers).toBe(4);
+    expect(grown.calls[0]!.count).toBe(4);
+
+    // Board already has 2; a declared 2 (the manifest default) and a netlist asking for 1 change nothing.
+    const kept = harness(JSON.stringify({ netlist: { components: [], nets: [] }, board: { copperLayers: 1 } }));
+    const result = await kept.design.build({ projectDir: "/workspace/six", copperLayers: 2 });
+    expect(result.copperLayers).toBe(2);
+    expect(kept.calls).toHaveLength(0);
+    expect(kept.saves()).toBe(0);
+  });
+
+  test("an odd count or a refused layer change is a warning, not a failed build", async () => {
+    const odd = harness(JSON.stringify({ netlist: { components: [], nets: [] }, board: { copperLayers: 5 } }));
+    const oddResult = await odd.design.build({ projectDir: "/workspace/six" });
+    expect(oddResult.ok).toBe(true);
+    expect(oddResult.copperLayers).toBe(2);
+    expect(odd.calls).toHaveLength(0);
+    expect(oddResult.warnings.map((w) => w.type)).toContain("layers_not_applied");
+
+    const refused = harness(JSON.stringify({ netlist: { components: [], nets: [] }, board: { copperLayers: 4 } }), { failSet: true });
+    const refusedResult = await refused.design.build({ projectDir: "/workspace/six" });
+    expect(refusedResult.ok).toBe(true);
+    expect(refusedResult.copperLayers).toBe(2);
+    expect(refusedResult.warnings.find((w) => w.type === "layers_not_applied")?.message).toContain("AS_BAD_REQUEST");
+  });
+});
+
 describe("PCB geometry query boundaries", () => {
   test("separates board-owned shapes from explicitly requested footprint primitives", async () => {
     const boardShape = createBoardGraphic({

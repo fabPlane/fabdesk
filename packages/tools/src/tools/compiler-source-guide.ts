@@ -1,5 +1,17 @@
 import type { NetlistFile } from "@fabdesk/protocol";
 
+/**
+ * How the netlist source states the two things ERC otherwise fails a generated schematic on. Shown
+ * with a build the ERC gate rejected: the compiler's message names the markers, not the fix.
+ */
+export const ERC_SOURCE_HINT =
+  'The build runs ERC on the generated schematic and rejects it on any error. An unused pin needs an entry in netlist.noConnects: [{"ref": "U1", "pin": "7"}] (pins of the no-connect type need none). A rail whose pins are all power inputs or passives (fed through an inductor, a ferrite bead or a connector) needs a power flag: a component {"ref": "#FLG01", "value": "PWR_FLAG", "footprint": "", "libSource": {"lib": "power", "part": "PWR_FLAG"}} with its pin 1 on that net. Two outputs on one net (for example a sensor\'s two SDO pins) need series resistors or a different part.';
+
+/** The source hint for a build ERC rejected, else nothing. */
+export function ercSourceHelp(errors: ReadonlyArray<{ type?: string }>): string | undefined {
+  return errors.some(({ type }) => type === "erc_errors") ? ERC_SOURCE_HINT : undefined;
+}
+
 /** Selected compiler-path help; not injected into general project guidance. */
 export const COMPILER_SOURCE_GUIDE = {
   contract: "fabdesk.compiler-source-guide/1.0.0",
@@ -11,7 +23,7 @@ export const COMPILER_SOURCE_GUIDE = {
     nets: "Each net needs name and nodes: [{ref, pin}]. Pin numbers are strings from the exact symbol; nodes are not strings or tuples.",
   },
   optional:
-    "board may specify widthMm/heightMm, outline, rules and placements; libraries registers project libraries; netlist.noConnects explicitly marks unused pins.",
+    "board may specify widthMm/heightMm, outline, copperLayers, rules and placements; libraries registers project libraries; netlist.noConnects explicitly marks unused pins; a power:PWR_FLAG component flags a rail no pin drives.",
   example: {
     netlist: {
       components: [

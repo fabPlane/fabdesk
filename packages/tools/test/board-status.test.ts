@@ -16,7 +16,7 @@ const run = (failing: string[], regressed: string[] = [], designHash = "d1"): Ac
 describe("workflowStatus", () => {
   test("opens come first, then what got worse since onboarding", async () => {
     const dir = await mkdtemp(join(tmpdir(), "fd-status-"));
-    expect((await workflowStatus(dir, run(["A1", "A7"], ["A7"]))).next).toMatch(/^close the open connections: board_route/);
+    expect((await workflowStatus(dir, run(["A1", "A7"], ["A7"]))).next).toMatch(/^close the open connections: a board with no routing yet goes through layout first \(board_route \{"action":"check"\}.*a routed board: board_route last mile/);
     const s = await workflowStatus(dir, run(["A7"], ["A7"]));
     expect(s.next).toMatch(/^fix what got worse since onboarding \(A7\): A7: board_route .*a7/);
   });

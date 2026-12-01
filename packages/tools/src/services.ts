@@ -35,6 +35,11 @@ export type BuildOptions = {
   entrypoint?: string;
   /** Replaces the netlist file's `board` for this build (a template's blank, the manifest's rules). */
   board?: FpPcbBoardSpec;
+  /**
+   * The project's declared copper layer count (`fabdesk.json` board.layers). The build adds inner
+   * layers to reach the larger of this and the netlist's `board.copperLayers`; it never removes any.
+   */
+  copperLayers?: number;
   /** Preserve compatible copper (default), or remove routed copper before rebuilding. */
   rebuild?: "preserve" | "clean";
   /** Start from nothing: drop the session's board and the generated board files first, so the outline, placement and routing are redone. */

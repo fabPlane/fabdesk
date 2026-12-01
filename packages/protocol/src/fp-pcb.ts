@@ -394,6 +394,11 @@ export type NetlistNet = z.infer<typeof NetlistNet>;
 export const Netlist = z.object({
   components: z.array(NetlistComponent),
   nets: z.array(NetlistNet),
+  /**
+   * Pins deliberately left unconnected. The generated schematic gets a no-connect marker on each;
+   * without one, ERC fails the build on every unused pin that is not of the no-connect type.
+   */
+  noConnects: z.array(z.object({ ref: z.string(), pin: z.string() })).optional(),
   design: z
     .object({
       source: z.string().optional(),
