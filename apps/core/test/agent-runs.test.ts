@@ -6,7 +6,7 @@ import { afterEach, describe, expect, test } from "bun:test";
 import { mkdtemp, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { ProjectManifest } from "@fabdesk/protocol";
+import { ProjectManifest, type AgentId } from "@fabdesk/protocol";
 import type { AgentEvent, AgentRun, AgentSession } from "@fabdesk/agents";
 import type { ProjectHandle } from "@fabdesk/tools";
 import { AgentRunManager, type AgentAdapterLike } from "../src/agent-runs";
@@ -24,6 +24,7 @@ type Controlled = { session: AgentSession; finish(ev?: AgentEvent[]): void; abor
 
 function harness(
   opts: {
+    agentId?: AgentId;
     ignoreAbort?: boolean;
     run?: AgentAdapterLike["run"];
     resolveProject?: (id: string) => Promise<ProjectHandle | null>;
@@ -56,12 +57,13 @@ function harness(
           },
         } satisfies AgentRun;
       });
+    const agentId = opts.agentId ?? "claude";
     const manager = new AgentRunManager({
       store,
       emit: () => {},
       tokens: new TokenSet("daemon-token"),
       mcpUrl: "http://localhost/mcp",
-      adapters: { claude: { id: "claude", run, ...(opts.detect ? { detect: opts.detect } : {}) } },
+      adapters: { [agentId]: { id: agentId, run, ...(opts.detect ? { detect: opts.detect } : {}) } },
       settings: () => store.settings.get(),
       workspaceDir: dir,
       abortSettleTimeoutMs: 100,
@@ -70,9 +72,9 @@ function harness(
     });
     const project = (id: string): ProjectHandle =>
       ({ id, name: id, dir: join(dir, id), manifest: () => ProjectManifest.parse({ schema: 1, id, name: id, createdAt: new Date().toISOString(), updatedAt: new Date().toISOString(), board: {} }) }) as unknown as ProjectHandle;
-    const thread = (title = "chat") => store.threads.create({ agentId: "claude", title });
+    const thread = (title = "chat") => store.threads.create({ agentId, title });
     const start = (threadId: string, p: ProjectHandle | null, prompt = "go") =>
-      manager.start({ threadId, project: p, agentId: "claude", prompt, attachments: [] });
+      manager.start({ threadId, project: p, agentId, prompt, attachments: [] });
     return { dir, store, manager, runs, project, thread, start };
   })();
 }
@@ -93,6 +95,26 @@ test("saved effort survives storage reload and applies to new chats only when su
     expect(latest.session.permission).toBe("auto");
     latest.finish(); await settle();
   }
+});
+
+
+test("Antigravity's native approval appears in the chat in Full mode", async () => {
+  const h = await harness({ agentId: "antigravity" });
+  const t = h.thread();
+  await h.start(t.id, null);
+  const run = h.runs[0]!;
+  expect(run.session.runtimeMode).toBe("full");
+  expect(run.session.supervisor).toBeUndefined();
+  const decision = run.session.requestApproval!({ tool: "Edit test.txt", input: { path: "test.txt" } });
+  const approval = h.manager.pending(t.id).approvals[0]!;
+  expect(approval.tool).toBe("Edit test.txt");
+  expect(h.manager.resolveApproval(t.id, approval.requestId, "approve", "desktop")).toBe("ok");
+  expect(await decision).toBe("approve");
+  run.finish();
+  await settle();
+  expect(h.store.threads.messages(t.id).flatMap((m) => m.parts)).toContainEqual(expect.objectContaining({
+    type: "approval", requestId: approval.requestId, decision: "approve",
+  }));
 });
 
 describe("AgentRunManager project lease", () => {
@@ -403,6 +425,25 @@ test("idea planning is restricted and promotion carries history into a fresh eng
   await h.start(t.id, p, "Explain the result");
   expect(h.runs[2]?.session.resume).toBe("s2");
   h.runs[2]!.finish(); await settle();
+});
+
+test("Antigravity cannot run before an idea is promoted and keeps the selected model afterward", async () => {
+  const h = await harness({ agentId: "antigravity" }), p = h.project("antigravity-idea"), t = h.thread();
+  const base = p.manifest();
+  let manifest: typeof base = { ...base, ideaDraft: {} };
+  p.manifest = () => manifest;
+  const model = "gemini-4-neon-high", prompt = "make me a simple blinking light board";
+  const start = () => h.manager.start({ threadId: t.id, project: p, agentId: "antigravity", model, prompt, attachments: [] });
+  await expect(start()).rejects.toThrow("create the project first");
+  expect(h.runs).toHaveLength(0);
+  expect(h.manager.activeCount()).toBe(0);
+  manifest = { ...base, promotedAt: new Date().toISOString() };
+  await start();
+  expect(h.runs[0]?.session.model).toBe(model);
+  expect(h.runs[0]?.session.prompt).toContain(prompt);
+  expect(h.runs[0]?.session.planningOnly).toBeUndefined();
+  h.runs[0]!.finish();
+  await settle();
 });
 
 test("a run token names its agent; only agents whose tool timeout fabdesk raised get the full durable wait", async () => {

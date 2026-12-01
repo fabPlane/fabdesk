@@ -12,6 +12,8 @@ on:
     paths:
       - "packages/board-workflow/**"
       - "packages/tools/src/routers/**"
+      - "packages/tools/test/tracemaker-release.test.ts"
+      - "packages/tools/test/fixtures/tracemaker-run.ts"
       - "packages/tools/src/resources.ts"
       - "packages/tools/src/tools/board-*.ts"
       - "scripts/board-engines-smoke.ts"
@@ -60,17 +62,16 @@ jobs:
         with:
           bun-version: 1.4.0
 
-      - uses: actions/cache@v4
-        with:
-          path: ~/.bun/install/cache
-          key: bun-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('bun.lock') }}
-          restore-keys: bun-${{ runner.os }}-${{ runner.arch }}-
-
+      # Install cold: actions/cache is not permitted by the repository Actions policy.
       # No lifecycle scripts: the smoke needs none, and they would fetch Electron and other desktop-only binaries.
       - run: bun install --frozen-lockfile --ignore-scripts
 
       - name: Platform unit tests (sysinfo, resources)
         run: bun test ./packages/board-workflow/test/sysinfo.test.ts ./packages/tools/test/resources-platform.test.ts
+
+      - name: TraceMaker regression tests on Windows
+        if: runner.os == 'Windows'
+        run: bun test ./packages/tools/test/tracemaker-release.test.ts
 
       - name: Board engines smoke
         run: bun scripts/board-engines-smoke.ts --out "artifacts/board-engines-smoke-${{ matrix.name }}.json"

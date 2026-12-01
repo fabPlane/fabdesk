@@ -1,4 +1,5 @@
 import type { AgentId, AgentInfo, Settings } from "@fabdesk/protocol";
+import { antigravityAdapter } from "./adapters/antigravity";
 import { claudeAdapter } from "./adapters/claude";
 import { codexAdapter } from "./adapters/codex";
 import { cursorAdapter } from "./adapters/cursor";
@@ -19,7 +20,7 @@ export type {
 export { MCP_SERVER_NAME, PERMISSION_PROMPT_TOOL, TOKEN_ENV } from "./types";
 export { readJsonl, parseJsonlLine } from "./jsonl";
 export { runAgentProcess, killTree } from "./process";
-export { detectBinary, resolveBinary, readVersion } from "./detect";
+export { commonBinDirs, detectBinary, resolveBinary, readVersion } from "./detect";
 export { MessagesStreamParser } from "./parsers/messages";
 export { CodexStreamParser } from "./parsers/codex";
 export { CursorStreamParser } from "./parsers/cursor";
@@ -48,9 +49,10 @@ export const adapters: Record<AgentId, AgentAdapter> = {
   codex: codexAdapter,
   cursor: cursorAdapter,
   grok: grokAdapter,
+  antigravity: antigravityAdapter,
 };
 
-export const agentIds: AgentId[] = ["claude", "codex", "grok", "cursor"];
+export const agentIds: AgentId[] = ["claude", "codex", "grok", "cursor", "antigravity"];
 
 /** Detects every adapter (in parallel), honoring `settings.agents[id].binaryPath`. */
 export async function detectAgents(settings?: Settings): Promise<AgentInfo[]> {

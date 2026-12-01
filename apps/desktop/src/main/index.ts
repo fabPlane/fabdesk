@@ -3,7 +3,7 @@ import { join, resolve } from "node:path";
 import { mkdir } from "node:fs/promises";
 import { randomUUID } from "node:crypto";
 import { fileURLToPath } from "node:url";
-import type { CoreInfo } from "../shared/core-info";
+import { isCoreReady, type CoreInfo } from "../shared/core-info";
 import { CoreSupervisor } from "./core-supervisor";
 import { applyDesktopIdentity } from "./dev-profile";
 import { registerIpc } from "./ipc";
@@ -21,6 +21,8 @@ import {
 } from "./sentry";
 import { registerUpdateIpc, UpdateChecker } from "./updates";
 import { registerUpdateDownloadIpc, UpdateDownloader } from "./update-download";
+import { inPlaceUnsupportedReason } from "./update-feed";
+import { UpdateInstaller } from "./update-install";
 import { migrateLegacyUserData } from "./user-data";
 import { CadSupervisor, resolveCadBackend } from "./cad-supervisor";
 import { CadRuntimeManager, CadRuntimeConsent } from "./cad-runtime";
@@ -30,7 +32,14 @@ import { PcbSupervisor, resolvePcbBackend } from "./pcb-supervisor";
 import { systemLocaleEnv } from "./system-locales";
 import { resolveWindowTheme, titleBarOverlayFor } from "./window-theme";
 import { decideMediaPermission } from "./media-permission";
-import type { OpenCatalogIntent } from "@fabdesk/protocol";
+import {
+  collectFunnelHandoff,
+  funnelHandoffToEnv,
+  isEmptyFunnelHandoff,
+  mergeFunnelHandoff,
+  type FunnelHandoff,
+  type OpenCatalogIntent,
+} from "@fabdesk/protocol";
 import { OpenSharedProjectQueue } from "./open-shared-project";
 import { OpenCatalogQueue } from "./open-catalog";
 
@@ -38,6 +47,41 @@ const openSharedProject = new OpenSharedProjectQueue();
 openSharedProject.offer(process.argv);
 const openCatalog = new OpenCatalogQueue();
 openCatalog.offer(process.argv);
+
+let launchHandoff: FunnelHandoff = collectFunnelHandoff({ argv: process.argv, env: process.env });
+let supervisor: CoreSupervisor | null = null;
+
+function corePosthogEnv(): Record<string, string> {
+  const out: Record<string, string> = {};
+  for (const key of [
+    "POSTHOG_KEY", "POSTHOG_HOST", "POSTHOG_PROJECT_API_KEY",
+    "FABDESK_POSTHOG_KEY", "FABDESK_POSTHOG_HOST",
+    "FABDESK_UTM_SOURCE", "FABDESK_UTM_MEDIUM", "FABDESK_UTM_CAMPAIGN",
+    "FABDESK_UTM_CONTENT", "FABDESK_UTM_TERM", "FABDESK_REFERRER",
+    "FABDESK_PH_ID", "FABDESK_GCLID",
+  ] as const) {
+    const value = process.env[key];
+    if (value !== undefined) out[key] = value;
+  }
+  return out;
+}
+
+function postFunnelHandoff(handoff: FunnelHandoff, info: CoreInfo | null = supervisor?.info() ?? null): void {
+  if (isEmptyFunnelHandoff(handoff) || !isCoreReady(info)) return;
+  void fetch(`${info.url}/funnel/handoff`, {
+    method: "POST",
+    headers: {
+      authorization: `Bearer ${info.token}`,
+      "content-type": "application/json",
+    },
+    body: JSON.stringify(handoff),
+  }).catch(() => {});
+}
+
+function deliverFunnelHandoff(next: FunnelHandoff): void {
+  launchHandoff = mergeFunnelHandoff(launchHandoff, next);
+  postFunnelHandoff(launchHandoff);
+}
 
 function sendOpenCatalog(intent: OpenCatalogIntent): void {
   const win = BrowserWindow.getAllWindows()[0];
@@ -58,6 +102,7 @@ function sendOpenSharedProject(intent: import("@fabdesk/protocol").OpenSharedPro
 
 app.on("open-url", (event, url) => {
   event.preventDefault();
+  deliverFunnelHandoff(collectFunnelHandoff({ urls: [url] }));
   const shared = openSharedProject.offer(url);
   if (shared) {
     sendOpenSharedProject(shared);
@@ -104,11 +149,28 @@ app.commandLine.appendSwitch("enable-features", "WebMCP");
 if (!identity.devProfile) migrateLegacyUserData(app.getPath("userData"));
 
 const here = fileURLToPath(new URL(".", import.meta.url));
-let supervisor: CoreSupervisor | null = null;
 let pcbSupervisor: PcbSupervisor | null = null;
 let cadSupervisor: CadSupervisor | null = null;
 let automation: AppAutomation | null = null;
 let quitting = false;
+
+/**
+ * Stops the core and the bridges and marks the app as quitting, so the next quit goes straight
+ * through. Shared by a normal quit and by an in-place update, which must not replace the app
+ * while its child processes still run from it.
+ */
+async function stopBackendsForQuit(): Promise<void> {
+  if (quitting) return;
+  quitting = true;
+  void automation?.stop();
+  try {
+    await supervisor?.stop({ shutdown: true }).catch(() => {});
+    await Promise.all([pcbSupervisor?.stop(), cadSupervisor?.stop()]);
+    await flushSentry();
+  } catch {
+    // Quitting anyway.
+  }
+}
 
 function developmentIconPath(): string | undefined {
   if (app.isPackaged) return undefined;
@@ -190,6 +252,7 @@ if (!app.requestSingleInstanceLock()) {
   app.quit();
 } else {
   app.on("second-instance", (_event, argv) => {
+    deliverFunnelHandoff(collectFunnelHandoff({ argv }));
     const shared = openSharedProject.offer(argv);
     if (shared) sendOpenSharedProject(shared);
     const intent = openCatalog.offer(argv);
@@ -214,7 +277,7 @@ if (!app.requestSingleInstanceLock()) {
     void runSentryTest();
     const home = process.env["FABDESK_HOME"];
     pcbSupervisor = new PcbSupervisor(
-      resolvePcbBackend({ packaged: app.isPackaged, resourcesPath: process.resourcesPath }),
+      resolvePcbBackend({ packaged: app.isPackaged, resourcesPath: process.resourcesPath, appPath: app.getAppPath() }),
     );
     let pcbEnv: Record<string, string>;
     try {
@@ -238,6 +301,8 @@ if (!app.requestSingleInstanceLock()) {
     }
     const coreExtraEnv = {
       ...coreSentryEnv(),
+      ...corePosthogEnv(),
+      ...funnelHandoffToEnv(launchHandoff),
       ...pcbEnv,
       ...cadEnv,
       ...systemLocaleEnv(app),
@@ -327,14 +392,34 @@ if (!app.requestSingleInstanceLock()) {
     });
     // The core's persisted `errorReporting` setting is the source of truth for the opt-out.
     supervisor.on("status", (info: CoreInfo) => {
-      if (info.status.state === "ready") void syncErrorReportingFromCore(info);
+      if (info.status.state === "ready") {
+        void syncErrorReportingFromCore(info);
+        postFunnelHandoff(launchHandoff, info);
+      }
     });
     const updates = new UpdateChecker({
       url: process.env["FABDESK_UPDATE_URL"],
       enabled: process.env["FABDESK_UPDATE_CHECK"] !== "0",
     });
     registerUpdateIpc(updates);
-    registerUpdateDownloadIpc(new UpdateDownloader(updates));
+    const downloader = new UpdateDownloader(updates);
+    const inPlaceBlocked = inPlaceUnsupportedReason({
+      platform: process.platform,
+      packaged: app.isPackaged,
+      exePath: app.getPath("exe"),
+      appImage: process.env["APPIMAGE"],
+      disabled: process.env["FABDESK_UPDATE_INPLACE"] === "0",
+    });
+    if (inPlaceBlocked) console.log(`[update] installer downloads only: ${inPlaceBlocked}`);
+    registerUpdateDownloadIpc(
+      inPlaceBlocked
+        ? downloader
+        : new UpdateInstaller(updates, {
+            prepareQuit: stopBackendsForQuit,
+            fallback: downloader,
+            installRecordPath: join(app.getPath("userData"), "update-install.json"),
+          }),
+    );
     updates.start();
     coreStartup = supervisor.start();
     createWindow();
@@ -344,6 +429,7 @@ if (!app.requestSingleInstanceLock()) {
     const smokeMs = Number(process.env["FABDESK_SMOKE_MS"] ?? 0);
     if (smokeMs > 0) setTimeout(() => app.quit(), smokeMs);
     await coreStartup;
+    postFunnelHandoff(launchHandoff);
     // Optional discovery can include filesystem scans and macOS signature checks.
     // Open the window and start PCB/core first; activating verified CAD afterwards
     // restarts the ready core with its bridge environment. First CAD use shares
@@ -365,13 +451,6 @@ if (!app.requestSingleInstanceLock()) {
   app.on("before-quit", (e) => {
     if (quitting || !supervisor) return;
     e.preventDefault();
-    quitting = true;
-    void automation?.stop();
-    supervisor
-      .stop({ shutdown: true })
-      .catch(() => {})
-      .then(() => Promise.all([pcbSupervisor?.stop(), cadSupervisor?.stop()]))
-      .then(() => flushSentry())
-      .finally(() => app.quit());
+    void stopBackendsForQuit().finally(() => app.quit());
   });
 }

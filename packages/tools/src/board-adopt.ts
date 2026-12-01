@@ -257,7 +257,7 @@ export async function adoptCandidate(ctx: ToolContext, input: AdoptInput): Promi
   if (!target.endsWith(".kicad_pcb") || !(await stat(target).catch(() => null))?.isFile())
     throw new ToolError(`target board not found in the project: ${input.board}`, "not_found");
   if (resolve(candidate) === resolve(target)) throw new ToolError("candidate is the target board", "invalid_args");
-  const cli = await ctx.services.kicad.resolveCli();
+  const cli = await ctx.services.kicad.resolveCli(ctx.signal);
   if (!cli) throw new ToolError("No kicad-cli found. Configure a compatible kicad-cli in Settings → KiCad CLI, then retry saving", "unavailable");
   const editContext = await candidateEdit(candidate, project.dir);
   const pcbRel = relative(project.dir, target);

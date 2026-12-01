@@ -1,3 +1,4 @@
+import { WorkHub } from "./work-hub";
 import { prepareAgentCli } from "./agent-cli";
 /** `fabdesk-core serve`: bind, write the handshake, print the ReadyLine, run until told to stop. */
 import { AGENT_OWNER_DIR, recoverAgentProcesses, stopAgentProcess } from "@fabdesk/agents";
@@ -53,10 +54,13 @@ import {
   sentryUserFromAuth,
   setSentryUser,
 } from "./sentry";
+import { ProductAnalytics, analyticsBuild } from "./product-analytics";
+import { Funnel, trackBoardBuilds } from "./funnel";
 import { RunTelemetry } from "./run-telemetry";
 import { buildInfo } from "./build-info";
 import { ArchiveConsentRevokedError, UsageArchive } from "./usage-archive";
 import { UsageApiArchiveWriter } from "./usage-api";
+import { userPathReady } from "./user-path";
 
 /** Delay before retrying a failed usage-archive backfill (rate or daily limits, an outage). */
 const BACKFILL_RETRY_MS = 30 * 60_000;
@@ -131,6 +135,12 @@ export type ServeOptions = {
   relayDiscoveryFetch?: typeof fetch;
   /** Tests: inject a speech service with a fake provider. */
   speech?: import("./speech").SpeechService;
+  /** Tests: capture PostHog `/capture/` instead of reaching the ingest host. */
+  funnelFetch?: typeof fetch;
+  /** Tests: env for PostHog key/host and FABDESK_PH_ID / UTM handoff. */
+  funnelEnv?: NodeJS.ProcessEnv;
+  /** Tests: argv that would carry `fabplane://open?ph_id=…` or `/download?ph_id=…`. */
+  funnelArgv?: readonly string[];
 };
 
 export type Daemon = {
@@ -149,6 +159,7 @@ export type Daemon = {
   finishIt: FinishItManager;
   notifier: Notifier;
   relay: RelayLink;
+  funnel: Funnel;
   close(reason?: string): Promise<void>;
   closed: Promise<string>;
 };
@@ -344,6 +355,12 @@ export async function serve(opts: ServeOptions = {}): Promise<Daemon> {
     watch: opts.watchProjects ?? true,
   });
   await projects.init();
+  const funnel = new Funnel({
+    store,
+    ...(opts.funnelFetch ? { fetch: opts.funnelFetch } : {}),
+    ...(opts.funnelEnv ? { env: opts.funnelEnv } : {}),
+  });
+  const adopted = funnel.adoptFromProcess(opts.funnelArgv ?? process.argv, opts.funnelEnv ?? process.env);
   const auth = await createAuth({
     mode: config.authMode,
     channel: config.channel,
@@ -351,16 +368,92 @@ export async function serve(opts: ServeOptions = {}): Promise<Daemon> {
     apiOrigin: config.apiOrigin,
     ...(process.env["FABPLANE_APP_ORIGIN"]?{appOrigin:process.env["FABPLANE_APP_ORIGIN"]}:{}),
     emit: (e) => bus.emit(e),
+    decorateLoginUrl: (url) => funnel.decorateLoginUrl(url),
+    onLoginStart: () => {
+      funnel.record("onboarding_sign_in_started");
+    },
   });
   archiveBearer = () => auth.token();
+  const reportsProductEvents = analyticsBuild(buildInfo().kind);
+  const productAnalytics = new ProductAnalytics({
+    apiOrigin: config.apiOrigin,
+    version: config.version,
+    store: store.settings,
+    allowed: () => reportsProductEvents && hasArchiveConsent(),
+    identity: () => {
+      const state = auth.state();
+      const accountSubject =
+        state.mode === "fabplane" && state.status === "signed_in"
+          ? state.principal?.subject?.trim()
+          : undefined;
+      return {
+        authMode: auth.mode,
+        ...(accountSubject ? { accountSubject } : {}),
+      };
+    },
+  });
+  const createProject = projects.create.bind(projects);
+  projects.create = async (name, parentDirectory, draft = false) => {
+    const created = await createProject(name, parentDirectory, draft);
+    productAnalytics.track("project_created", draft ? { draft: true } : {});
+    if (!draft) funnel.record("onboarding_first_project");
+    return created;
+  };
+  const promoteDraft = projects.promoteDraft.bind(projects);
+  projects.promoteDraft = async (id, name, parentDirectory) => {
+    const promoted = await promoteDraft(id, name, parentDirectory);
+    funnel.record("onboarding_first_project");
+    return promoted;
+  };
+  const importFromGit = projects.importFromGit.bind(projects);
+  projects.importFromGit = async (opts) => {
+    const imported = await importFromGit(opts);
+    funnel.record("onboarding_first_project");
+    return imported;
+  };
+  const pendingFunnelTools = new Map<string, string>();
+  const unsubscribeProductAnalytics = bus.subscribe(
+    ["agent.started", "agent.tool_use", "agent.tool_result", "agent.done"],
+    (events) => {
+      for (const ev of events) {
+        if (ev.event.topic === "agent.started") {
+          productAnalytics.track("ai_run", { agentId: ev.event.agentId });
+          funnel.record("onboarding_first_ai_run");
+        } else if (ev.event.topic === "agent.tool_use") {
+          const exportTool = ev.event.name.replace(/^mcp__.+?__/, "").replace(/^functions\./, "");
+          if (exportTool.startsWith("export_")) productAnalytics.track("export", { exportTool });
+          pendingFunnelTools.set(ev.event.id, ev.event.name);
+        } else if (ev.event.topic === "agent.tool_result") {
+          const name = pendingFunnelTools.get(ev.event.id);
+          pendingFunnelTools.delete(ev.event.id);
+          if (name && ev.event.isError !== true) funnel.noteTool(name);
+          else if (name && ev.event.isError === true) funnel.noteError("tool", "tool_error", name);
+        } else if (ev.event.topic === "agent.done" && ev.event.status === "failed") {
+          funnel.noteError("ai_run", "failed");
+        }
+      }
+    },
+  );
+  funnel.record("onboarding_app_launched");
+  if (adopted.phId) funnel.record("onboarding_landing");
+  const signedIn = auth.state();
+  if (signedIn.status === "signed_in" && signedIn.principal?.subject) {
+    funnel.identify(signedIn.principal.subject);
+  }
   // In the background: a large history over a slow link must not hold the daemon's startup.
   if (hasArchiveConsent()) void startArchiveBackfill();
+  productAnalytics.start();
   if (auth.mode === "local") logger.warn("running in LOCAL auth mode");
   // Sentry user = principal id + handle (never email) while signed in; cleared on logout.
   setSentryUser(sentryUserFromAuth(auth.state()));
   const unsubscribeAuth = bus.subscribe(["auth.state"], (events) => {
     for (const ev of events)
-      if (ev.event.topic === "auth.state") setSentryUser(sentryUserFromAuth(ev.event.state));
+      if (ev.event.topic === "auth.state") {
+        setSentryUser(sentryUserFromAuth(ev.event.state));
+        const subject = ev.event.state.principal?.subject?.trim();
+        if (ev.event.state.status === "signed_in" && subject) funnel.identify(subject);
+        else if (ev.event.state.status === "signed_out") funnel.resetIdentity();
+      }
   });
   const cloudSettings = new CloudSettingsSync({
     apiOrigin: config.apiOrigin,
@@ -396,6 +489,8 @@ export async function serve(opts: ServeOptions = {}): Promise<Daemon> {
           telemetry,
         });
 
+  trackBoardBuilds(services.design, funnel);
+
   // fabplane.com carts and inventory (`shopping` tools, `/cloud` routes); tests may inject their own.
   const storedToken =
     auth.mode === "local"
@@ -407,17 +502,10 @@ export async function serve(opts: ServeOptions = {}): Promise<Daemon> {
     settings: () => store.settings.get(),
   });
   if (!services.routers) {
-    const { createRouterRegistry, FREEROUTING_VERSION } = await import("@fabdesk/tools");
-    const { existsSync } = await import("node:fs");
+    const { createRouterRegistry } = await import("@fabdesk/tools");
     services.routers = createRouterRegistry({
       home: config.home,
       settings: () => store.settings.get(),
-      bundled: {
-        fab_router: { version: "bundled" },
-        ...(process.env["FREEROUTING_JAR"] && existsSync(process.env["FREEROUTING_JAR"])
-          ? { freerouting: { version: FREEROUTING_VERSION, path: process.env["FREEROUTING_JAR"] } }
-          : {}),
-      },
     });
   }
 
@@ -612,10 +700,14 @@ export async function serve(opts: ServeOptions = {}): Promise<Daemon> {
       return e ? [e] : [];
     },
     doctor,
-    agents: async () => (await import("@fabdesk/agents")).detectAgents(store.settings.get()),
+    agents: async () => {
+      await userPathReady();
+      return (await import("@fabdesk/agents")).detectAgents(store.settings.get());
+    },
     shutdown: (reason: string) => void daemon.close(reason),
     startedAt,
     privacy: () => privacy,
+    funnel,
     onSettingsChanged: () => {
       void cloudSettings.push();
       const consent = hasArchiveConsent();
@@ -626,10 +718,13 @@ export async function serve(opts: ServeOptions = {}): Promise<Daemon> {
       if (!consent && lastArchiveConsent) {
         cancelBackfillRetry();
         for (const archive of archives) archive.cancelPending();
+        productAnalytics.dropPending();
       }
       lastArchiveConsent = consent;
     },
     ...(opts.speech ? { speech: opts.speech } : {}),
+    // One hub for both listeners, so a token change on the desktop is seen by paired devices.
+    workHub: new WorkHub({ home: config.home }),
   };
   const app = createApp({ ...appDeps, listener: "local" });
   // A browser at fabplane.com pairs against the remote listener directly (docs/mobile.md, hosted
@@ -844,6 +939,7 @@ export async function serve(opts: ServeOptions = {}): Promise<Daemon> {
     finishIt,
     notifier,
     relay,
+    funnel,
     closed,
     async close(reason = "close") {
       if (closing) return;
@@ -858,6 +954,7 @@ export async function serve(opts: ServeOptions = {}): Promise<Daemon> {
       unsubscribeAuth();
       unsubscribeAuthRelay();
       unsubscribeCloud();
+      unsubscribeProductAnalytics();
       relay.stop();
       notifier.stop();
       runs.abortAll();
@@ -882,6 +979,7 @@ export async function serve(opts: ServeOptions = {}): Promise<Daemon> {
       cancelBackfillRetry();
       for (const archive of archives) archive.close();
       await telemetry.shutdown();
+      await productAnalytics.flush();
       await backfillTask;
       await Promise.allSettled([...archiveTasks]);
       store.close();

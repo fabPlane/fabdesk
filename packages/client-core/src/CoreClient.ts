@@ -17,6 +17,13 @@ import type {
   CloudStatus,
   Destination,
   InventoryItem,
+  ProjectGitHubLink,
+  PublishProject,
+  UpdateWorkConnection,
+  WorkConnection,
+  WorkOverview,
+  WorkRepoList,
+  WorkScope,
   InventoryItemInput,
   ShoppingListResponse,
   CoreEvent,
@@ -52,6 +59,9 @@ import type {
   RouteFrameLine,
   RouteResult,
   Settings,
+  ClientFunnelEvent,
+  FunnelHandoff,
+  FunnelSnapshot,
   SpeechStatus,
   SpeechTranscript,
   Run,
@@ -512,6 +522,28 @@ export class CoreClient {
       ...(signal ? { signal } : {}),
     });
   }
+  // GitHub work hub (the core holds the token)
+  workConnection(refresh = false): Promise<WorkConnection> {
+    return this.request(`/work/connection${refresh ? "?refresh=1" : ""}`);
+  }
+  updateWorkConnection(input: UpdateWorkConnection): Promise<WorkConnection> {
+    return this.request("/work/connection", { method: "PUT", json: input });
+  }
+  disconnectWork(): Promise<WorkConnection> {
+    return this.request("/work/connection", { method: "DELETE" });
+  }
+  workRepos(refresh = false): Promise<WorkRepoList> {
+    return this.request(`/work/repos${refresh ? "?refresh=1" : ""}`);
+  }
+  workOverview(scope: WorkScope, refresh = false): Promise<WorkOverview> {
+    return this.request(`/work/overview?scope=${scope}${refresh ? "&refresh=1" : ""}`);
+  }
+  projectGitHub(projectId: string): Promise<ProjectGitHubLink> {
+    return this.request(`/projects/${encodeURIComponent(projectId)}/github`);
+  }
+  publishProjectToGitHub(projectId: string, input: PublishProject): Promise<ProjectGitHubLink> {
+    return this.request(`/projects/${encodeURIComponent(projectId)}/github`, { method: "POST", json: input });
+  }
   adoptImportedBoard(projectId: string, path: string): Promise<{ project: ProjectDetail; pcbPath: string }> {
     return this.request(`/projects/${encodeURIComponent(projectId)}/adopt-board`, { method: "POST", json: { path } });
   }
@@ -706,6 +738,21 @@ export class CoreClient {
   }
   installLocalSpeech(): Promise<{ modelPath: string; status: SpeechStatus }> {
     return this.request("/v1/speech/local/install", { method: "POST" });
+  }
+  getFunnel(): Promise<FunnelSnapshot> {
+    return this.request("/funnel");
+  }
+  submitFunnelHandoff(handoff: FunnelHandoff): Promise<FunnelSnapshot> {
+    return this.request("/funnel/handoff", { method: "POST", json: handoff });
+  }
+  trackFunnelEvent(
+    event: ClientFunnelEvent,
+    properties?: Record<string, string>,
+  ): Promise<{ recorded: boolean }> {
+    return this.request("/funnel/events", {
+      method: "POST",
+      json: { event, ...(properties ? { properties } : {}) },
+    });
   }
   getSettings(): Promise<Settings> {
     return this.request("/settings");

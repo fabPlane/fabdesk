@@ -677,7 +677,7 @@ export type GateResult = { pass: boolean; reasons: string[]; newWarningSignature
 
 export interface KicadService {
   /** settings → KICAD_CLI env → bundled FabPlane KiCad → PATH / known locations; null when none work. */
-  resolveCli(): Promise<KicadCli | null>;
+  resolveCli(signal?: AbortSignal): Promise<KicadCli | null>;
   runDrc(
     cli: KicadCli,
     opts: {
@@ -722,6 +722,8 @@ export interface KicadService {
     cli: KicadCli,
     opts: { board: string; output: string; modelProjectDir?: string; mechanical?: boolean; signal?: AbortSignal },
   ): Promise<{ fused: boolean; warnings: string[] }>;
+  /** Reuse existing files; cache exact missing official models before dependency snapshots. */
+  prepareModels(cli: KicadCli, opts: { board: string; modelProjectDir?: string; signal?: AbortSignal; localOnly?: boolean; allowOffline?: boolean }): Promise<{ warnings: string[]; pendingModels?: number }>;
   /**
    * Per-footprint 3D model coverage and exact board-space bounds measured from the packaged
    * `kicad-cli pcb export glb`; `scratchDir` (temporary GLB only) must be jailed to the project.

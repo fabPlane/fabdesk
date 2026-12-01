@@ -18,7 +18,7 @@ fabPlane runs standalone or as an MCP server inside Claude Code / Codex / Cursor
 | `packages/tools`       | Tool registry (single source of truth) + MCP / HTTP / WebMCP / AGENTS.md adapters.                                                                                                                                                        |
 | `packages/kicad`       | `kicad-cli` wrappers: DRC/ERC gate, renders, SVG, exports (local CLI helpers).                                                                                                                                                   |
 | `packages/sim`         | SPICE netlist + spicey / ngspice.                                                                                                                                                                                                         |
-| `packages/agents`      | Agent adapters: claude, codex, cursor, grok.                                                                                                                                                                                              |
+| `packages/agents`      | Agent adapters: Claude, Codex, Cursor, Grok, [Google Antigravity](docs/antigravity.md).                                                                                                                                                                                              |
 | `packages/auth-client` | fabplane.com device-code login, credential store, local mode.                                                                                                                                                                             |
 | `packages/client-core` | Platform-agnostic client: `CoreClient`, the event reducer, query hooks, stores, transports. Shared by the desktop and the mobile app.                                                                                                     |
 | `packages/ui`          | React components: chat, board panel, route cinema, sketch pad.                                                                                                                                                                            |
@@ -62,6 +62,11 @@ Crash and error reports go to Sentry only when a DSN is configured (`SENTRY_DESK
 `SENTRY_DESKTOP_DSN` repo secret baked into release builds); development builds send nothing. Users can opt
 out in Settings → Privacy. Reports never include prompts, board files, tokens or project paths. See
 [docs/sentry.md](docs/sentry.md).
+
+The onboarding drop-off funnel is a separate, optional PostHog capture from `fabdesk-core` (no SDK).
+It is off unless `POSTHOG_KEY` is set; users can also turn it off in Settings → Privacy. Events never
+include prompts, board files, tokens, emails, project names or paths. See
+[docs/onboarding-funnel.md](docs/onboarding-funnel.md).
 
 Agent-run debugging is separate from crash reporting: every in-app run gets a portable `llm-dump.json`
 with its ordered agent/MCP/KiCad timeline and pre-tool project snapshots. Complete dumps are also kept

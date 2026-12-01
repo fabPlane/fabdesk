@@ -37,8 +37,8 @@ export function errorPayload(input: unknown): { raw: string; message: string; co
   return { raw, message: raw };
 }
 
-const agentNames: Record<string, string> = { claude: "Claude", codex: "Codex", cursor: "Cursor", grok: "Grok" };
-const loginCommands: Record<string, string> = { claude: "claude auth login", codex: "codex login", cursor: "agent login", grok: "grok login" };
+const agentNames: Record<string, string> = { claude: "Claude", codex: "Codex", cursor: "Cursor", grok: "Grok", antigravity: "Google Antigravity" };
+const loginCommands: Record<string, string> = { claude: "claude auth login", codex: "codex login", cursor: "agent login", grok: "grok login", antigravity: "agy acp --login" };
 const modelChangeNotice = /^This session was recorded with model \S+ but is resuming with \S+\. Consider switching back to \S+ as it may affect Codex performance\.$/;
 
 export function errorHelp(input: unknown, context: ErrorContext = {}): ErrorHelp {
@@ -114,6 +114,11 @@ export function errorHelp(input: unknown, context: ErrorContext = {}): ErrorHelp
     title: "This model is busy right now",
     message: "Try again later, or choose a different model for this chat and resend your message when you’re ready.", action: "models",
   };
+  if (/(?:not available to this Antigravity account|Google Antigravity did not confirm the selected model|Antigravity model no longer reports the requested thinking level)/i.test(text)) return {
+    title: "Antigravity could not use the selected model",
+    message: "Reopen the model picker to refresh the models on this host. Choose an available model or Antigravity’s default, then resend. No prompt was sent to the agent.",
+    action: "models",
+  };
   if (["model_not_found", "model_not_supported", "unsupported_model"].includes(code ?? "") || /model_not_found|model.*(?:does not exist|not found|not available|not supported|do not have access)|unsupported model/i.test(text)) return {
     title: "The selected model is unavailable",
     message: "Choose a different model for this chat, then send your message again. A model appearing in the picker does not guarantee access with your agent account.", action: "models",
@@ -130,7 +135,7 @@ export function errorHelp(input: unknown, context: ErrorContext = {}): ErrorHelp
     title: "The design tools are not connected",
     message: "Restart fabPlane and try again. If board tools still fail, check the KiCad setup in Settings.", action: "kicad",
   };
-  if (/failed to start.*(?:ENOENT|not found)|(?:claude|codex|cursor|grok).*could not be started|agent.*not installed/i.test(text)) return {
+  if (/failed to start.*(?:ENOENT|not found)|(?:claude|codex|cursor|grok|antigravity).*could not be started|agent.*not installed/i.test(text)) return {
     title: `${agent} could not start`,
     message: "Open Settings → Agents to check that the agent is installed and its program location is correct, then try again.", action: "agents",
   };

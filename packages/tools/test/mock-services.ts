@@ -79,6 +79,7 @@ export function mockServices(
       keepCoreRunning: false,
       webmcpWriteTools: false,
       errorReporting: true,
+      productAnalytics: true,
       usageArchiveConsent: false,
       usageArchiveChoiceComplete: false,
       theme: "system",
@@ -402,6 +403,7 @@ export function mockServices(
         return rasterizeSvg(svg, opts);
       },
       exportGlb: async () => ({ fused: false, warnings: [] }),
+      prepareModels: async () => ({ warnings: [] }),
       measureMechanical: async () => {
         throw new Error("mechanical measurement is not mocked");
       },
