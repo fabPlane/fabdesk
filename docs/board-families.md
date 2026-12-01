@@ -128,7 +128,7 @@ ground plane was added on an inner layer; and Freerouting 2.4.1, the jar fabdesk
 - Every pin in both netlists found a pad on its footprint.
 - Both boards routed completely: no unconnected items in KiCad's design-rule check.
 - The remaining errors are track-width findings: the router's 0.112 mm segments against a 0.12 mm
-  minimum (20 on the Rockchip board, 14 on the Qualcomm one), which is a rule-setup mismatch.
+  minimum (16 on the Rockchip board, 21 on the Qualcomm one), which is a rule-setup mismatch.
 - The first Qualcomm run had two courtyard overlaps around the level shifter. That was a mistake in the
   block's positions, since fixed. A build-time check would have caught it (item 6 below).
 - The two boards were routed independently, so their copper differs everywhere, including in the slots
