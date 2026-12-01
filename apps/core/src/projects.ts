@@ -323,6 +323,47 @@ export class ProjectStore implements ProjectResolver {
 
   isPromoting(id: string): boolean { return this.promoting.has(id); }
 
+  /**
+   * Register a folder on this computer as a project where it is: nothing is copied or moved.
+   * fabPlane adds its manifest and working folders; a manifest already there (or one set aside
+   * when the project was removed from the list) is kept, so its history comes back.
+   */
+  async importFromFolder(opts: { name: string; source: string }): Promise<ProjectDetail> {
+    if (!isAbsolute(opts.source)) throw new ToolError("Choose an absolute folder to import", "invalid_args");
+    const dir = await realpath(opts.source).catch(() => null);
+    if (!dir || !(await stat(dir)).isDirectory()) throw new ToolError("Choose a folder that exists on this computer", "invalid_args");
+    const within = (parent: string, child: string) => child === parent || child.startsWith(parent + sep);
+    const root = await realpath(this.rootDir).catch(() => this.rootDir);
+    if (within(dir, root)) throw new ToolError("This folder holds your fabPlane projects. Choose a single project folder inside it.", "invalid_args");
+    for (const row of this.repo.list()) {
+      const path = await realpath(row.path).catch(() => row.path);
+      if (path === dir) throw new ToolError(`This folder is already the project “${row.name}”.`, "invalid_args");
+      if (within(path, dir)) throw new ToolError(`This folder is inside the project “${row.name}”.`, "invalid_args");
+      if (within(dir, path)) throw new ToolError(`This folder contains the project “${row.name}”. Choose a folder that holds one project.`, "invalid_args");
+    }
+    const manifestPath = join(dir, PROJECT_FILES.manifest);
+    let existing = await this.readManifest(dir);
+    if (!existing && (await stat(join(dir, FORGOTTEN_MANIFEST)).catch(() => null))) {
+      await rename(join(dir, FORGOTTEN_MANIFEST), manifestPath);
+      existing = await this.readManifest(dir);
+    }
+    const ts = new Date().toISOString();
+    const manifest = ProjectManifest.parse(existing
+      // A copied project folder carries the id of the project it was copied from.
+      ? { ...existing, id: this.repo.get(existing.id) ? newId("prj") : existing.id, name: opts.name, updatedAt: ts }
+      : { schema: 1, id: newId("prj"), name: opts.name, createdAt: ts, updatedAt: ts, board: { layers: 2 }, linkedFolder: true });
+    for (const sub of [PROJECT_FILES.sketches, PROJECT_FILES.renders, PROJECT_FILES.reports, PROJECT_FILES.exports, PROJECT_FILES.runs])
+      await mkdir(join(dir, sub), { recursive: true });
+    await writeJson(manifestPath, manifest);
+    const slug = slugify(opts.name);
+    const registeredSlug = this.repo.list().some((project) => project.slug === slug) ? `${slug}-${manifest.id}` : slug;
+    this.repo.upsert({ id: manifest.id, name: opts.name, slug: registeredSlug, path: dir, createdAt: manifest.createdAt, updatedAt: ts });
+    if (manifest.ideaDraft) this.draftIds.add(manifest.id);
+    if (this.opts.watch !== false) this.watchDir(manifest.id, dir);
+    this.emit({ ts: Date.now(), topic: "project.changed", projectId: manifest.id, paths: [PROJECT_FILES.manifest] });
+    return (await this.detail(manifest.id))!;
+  }
+
   /** Clone an allowed git URL into the projects root and register it as a fabPlane project. */
   async importFromGit(opts: {
     name: string;

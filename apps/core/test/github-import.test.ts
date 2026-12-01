@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { Store } from "../src/db";
 import { parsePublicGitHubUrl } from "../src/github-import";
 import { ProjectStore } from "../src/projects";
-import { listKicadPcbFiles } from "../src/opensource/remix";
+import { boardAdoptionConflict, hydrateClonedBoard, listKicadPcbFiles } from "../src/opensource/remix";
 
 test("public GitHub URL accepts only owner/repository HTTPS paths", () => {
   expect(parsePublicGitHubUrl("https://github.com/TensorFleet/fabdesk")).toEqual({ url: "https://github.com/TensorFleet/fabdesk.git", owner: "TensorFleet", repo: "fabdesk" });
@@ -166,4 +166,43 @@ while :; do sleep 0.05; done
     else process.env["PATH"] = previousPath;
     projects.close(); store.close();
   }
+});
+
+test("a folder import opens the folder where it is and never overwrites the person's own board", async () => {
+  const root = await realpath(await mkdtemp(join(tmpdir(), "fabdesk-folder-test-"))); roots.push(root);
+  const store = Store.open(join(root, "db.sqlite"));
+  const projects = new ProjectStore(store.projects, join(root, "projects"), () => {}, { watch: false });
+  await projects.init();
+  try {
+    const source = join(root, "My Board");
+    await mkdir(join(source, "hw"), { recursive: true });
+    await Bun.write(join(source, "hw", "main.kicad_pcb"), "(kicad_pcb main)");
+    await Bun.write(join(source, "board.kicad_pcb"), "(kicad_pcb own)");
+    const made = await projects.importFromFolder({ name: "My Board", source });
+    expect(made.path).toBe(source);
+    expect(made.manifest.linkedFolder).toBe(true);
+    expect(await readdir(join(root, "projects"))).toEqual([]);
+    expect(await readFile(join(source, "hw", "main.kicad_pcb"), "utf8")).toBe("(kicad_pcb main)");
+
+    // Opening the nested board would replace the top-level one, so it is refused and nothing changes.
+    const handle = (await projects.handle(made.id))!;
+    expect(await boardAdoptionConflict(handle, "hw/main.kicad_pcb")).toBe("board.kicad_pcb");
+    expect(await boardAdoptionConflict(handle, "board.kicad_pcb")).toBeNull();
+    const never = async () => { throw new Error("must not run"); };
+    expect(await hydrateClonedBoard({ project: handle, files: [{ path: "hw/main.kicad_pcb" }], resolveCli: async () => null, exportPcbSvg: never, boardStats: never })).toBeNull();
+    expect(await readFile(join(source, "board.kicad_pcb"), "utf8")).toBe("(kicad_pcb own)");
+
+    await expect(projects.importFromFolder({ name: "Again", source })).rejects.toThrow("already the project");
+    await expect(projects.importFromFolder({ name: "Inner", source: join(source, "hw") })).rejects.toThrow("inside the project");
+    await expect(projects.importFromFolder({ name: "Outer", source: root })).rejects.toThrow("holds your fabPlane projects");
+    await expect(projects.importFromFolder({ name: "gone", source: join(root, "missing") })).rejects.toThrow("exists on this computer");
+    await expect(projects.importFromFolder({ name: "relative", source: "My Board" })).rejects.toThrow("absolute");
+
+    // Removing it from the list keeps every file; importing again brings the same project back.
+    await projects.delete(made.id);
+    expect(await readFile(join(source, "board.kicad_pcb"), "utf8")).toBe("(kicad_pcb own)");
+    const back = await projects.importFromFolder({ name: "My Board", source });
+    expect(back.id).toBe(made.id);
+    expect(projects.summaries()).toHaveLength(1);
+  } finally { projects.close(); store.close(); }
 });

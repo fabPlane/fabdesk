@@ -522,6 +522,13 @@ export class CoreClient {
       ...(signal ? { signal } : {}),
     });
   }
+  /** Opens a folder on the core's computer as a project where it is (`POST /projects/import-folder`); nothing is copied. */
+  importFolder(path: string, name: string, signal?: AbortSignal): Promise<{ project: ProjectDetail; boards: string[]; adoptedBoard: string | null }> {
+    return this.request("/projects/import-folder", {
+      method: "POST", json: { path, name },
+      ...(signal ? { signal } : {}),
+    });
+  }
   // GitHub work hub (the core holds the token)
   workConnection(refresh = false): Promise<WorkConnection> {
     return this.request(`/work/connection${refresh ? "?refresh=1" : ""}`);

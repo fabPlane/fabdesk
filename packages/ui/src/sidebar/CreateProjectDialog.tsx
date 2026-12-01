@@ -12,14 +12,24 @@ function repoNameFromUrl(url: string): string {
   try { return parsePublicGitHubUrl(url).repo; } catch { return ""; }
 }
 
-export function CreateProjectDialog({ onClose, onCreated, initialMode = "create", initialUrl = "", purpose = "import" }: { onClose: () => void; onCreated: (id: string) => void; initialMode?: "create" | "github"; /** Prefills the GitHub address, for importing a repository picked elsewhere. */ initialUrl?: string; /** `share`: the person wants the repository on the web; after the copy, its sharing settings open. */ purpose?: "import" | "share" }) {
+/** The last segment of a folder path on either platform, as the suggested project name. */
+export function folderName(path: string): string {
+  return path.replace(/[\\/]+$/, "").split(/[\\/]/).pop() ?? "";
+}
+
+type Mode = "create" | "github" | "disk";
+
+export function CreateProjectDialog({ onClose, onCreated, initialMode = "create", initialUrl = "", purpose = "import" }: { onClose: () => void; onCreated: (id: string) => void; initialMode?: Mode; /** Prefills the GitHub address, for importing a repository picked elsewhere. */ initialUrl?: string; /** `share`: the person wants the repository on the web; after the copy, its sharing settings open. */ purpose?: "import" | "share" }) {
   const { client, host } = useCore();
   const qc = useQueryClient();
-  const [mode, setMode] = useState<"create" | "github">(initialMode);
+  const [mode, setMode] = useState<Mode>(initialMode);
+  const importing = mode !== "create";
   const sharing = purpose === "share" && mode === "github";
   const [name, setName] = useState(() => repoNameFromUrl(initialUrl));
   const [nameTouched, setNameTouched] = useState(false);
   const [url, setUrl] = useState(initialUrl);
+  /** The folder on this computer to copy in, for the disk tab. */
+  const [source, setSource] = useState("");
   const [directory, setDirectory] = useState<string | null>(null);
   const [pending, setPending] = useState(false);
   const [picking, setPicking] = useState(false);
@@ -48,6 +58,16 @@ export function CreateProjectDialog({ onClose, onCreated, initialMode = "create"
     catch (e) { setError(e); }
     finally { setPicking(false); }
   };
+  const pickSource = async () => {
+    if (!canPick || !host.pickDirectory) return;
+    setPicking(true); setError(null);
+    try {
+      const path = await host.pickDirectory();
+      if (path) { setSource(path); if (!nameTouched) setName(folderName(path)); }
+    }
+    catch (e) { setError(e); }
+    finally { setPicking(false); }
+  };
   const finish = async (id: string, boardAvailable = true) => {
     await qc.invalidateQueries({ queryKey: ["projects"] });
     if (sharing && boardAvailable) useUiStore.getState().requestShare(id);
@@ -66,9 +86,12 @@ export function CreateProjectDialog({ onClose, onCreated, initialMode = "create"
         const project = await client.createProject(name.trim(), directory ?? undefined);
         await finish(project.id);
       } else {
-        if (!url.trim() || !destination || destination.exists) return;
+        const from = mode === "github" ? url.trim() : source.trim();
+        if (!from || (mode === "github" && (!destination || destination.exists))) return;
         abort.current = new AbortController();
-        const imported = await client.importGitHub(url.trim(), name.trim(), directory ?? undefined, abort.current.signal);
+        const imported = mode === "github"
+          ? await client.importGitHub(from, name.trim(), directory ?? undefined, abort.current.signal)
+          : await client.importFolder(from, name.trim(), abort.current.signal);
         await qc.invalidateQueries({ queryKey: ["projects"] });
         if (imported.boards.length !== 1 || !imported.adoptedBoard) setResult({ id: imported.project.id, boards: imported.boards });
         else await finish(imported.project.id);
@@ -84,10 +107,11 @@ export function CreateProjectDialog({ onClose, onCreated, initialMode = "create"
     catch (e) { setError(e); }
     finally { setPending(false); }
   };
-  return <Dialog open onClose={close} closeDisabled={pending || picking} title={result ? sharing ? "Choose the board to share" : "Project imported" : sharing ? "Share from GitHub" : mode === "github" ? "Import from GitHub" : "Create project"} className="!w-[520px]">
+  return <Dialog open onClose={close} closeDisabled={pending || picking} title={result ? sharing ? "Choose the board to share" : "Project imported" : sharing ? "Share from GitHub" : importing ? "Import project" : "Create project"} className="!w-[520px]">
     {!result && <div className="mb-5 flex gap-2" role="tablist" aria-label="Project setup">
       <Button type="button" role="tab" aria-selected={mode === "create"} {...(mode === "create" ? { variant: "primary" as const } : {})} disabled={pending} onClick={() => { setMode("create"); setError(null); }}>New project</Button>
-      <Button type="button" role="tab" aria-selected={mode === "github"} {...(mode === "github" ? { variant: "primary" as const } : {})} disabled={pending} onClick={() => { setMode("github"); setError(null); }}>Import from GitHub</Button>
+      <Button type="button" role="tab" aria-selected={mode === "github"} {...(mode === "github" ? { variant: "primary" as const } : {})} disabled={pending} onClick={() => { setMode("github"); setError(null); }}>From GitHub</Button>
+      {purpose !== "share" && local && <Button type="button" role="tab" aria-selected={mode === "disk"} {...(mode === "disk" ? { variant: "primary" as const } : {})} disabled={pending} onClick={() => { setMode("disk"); setError(null); }}>From this computer</Button>}
     </div>}
     {result ? <div className="space-y-4">
       {result.boards.length === 0 ? <p className="text-sm leading-6 text-muted">Project imported. No KiCad board was found. You can add one later.</p> : <>
@@ -115,12 +139,20 @@ export function CreateProjectDialog({ onClose, onCreated, initialMode = "create"
         }} placeholder="https://github.com/owner/repo" className="h-11" />
         <span className="text-xs font-normal leading-5 text-muted">{sharing ? "fabPlane copies the repository to this computer to draw its boards, then you choose who can see them. " : ""}Private repositories need GitHub connected on Home. The Git origin stays connected.</span>
       </label>}
+      {mode === "disk" && <div className="flex flex-col gap-2"><span className="text-[13px] font-medium">Folder to import</span>
+        {canPick ? <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-border bg-bg/40 p-4">
+          <div className="flex min-w-0 flex-1 items-start gap-3"><Icon name="folderOpen" className="mt-0.5 shrink-0 text-muted" />
+            <div className="min-w-0 break-all text-[13px] font-medium">{source || "No folder chosen"}</div></div>
+          <Button type="button" autoFocus={!source} disabled={pending || picking} onClick={() => void pickSource()}>{picking ? "Choosing…" : source ? "Change folder" : "Choose folder…"}</Button>
+        </div> : <Input autoFocus required value={source} disabled={pending} aria-label="Folder to import" onChange={(e) => { const next = e.target.value; setSource(next); if (!nameTouched) setName(folderName(next)); }} placeholder="/path/to/project" className="h-11" />}
+        <span className="text-xs leading-5 text-muted">fabPlane opens this folder where it is; nothing is copied or moved. It adds a fabdesk.json file and a few working folders, and a board you open is copied to board.kicad_pcb at the top level.</span>
+      </div>}
       <label className="flex flex-col gap-2 text-[13px] font-medium">Project name
         <div className="relative"><Icon name="folder" className="pointer-events-none absolute left-3 top-3 text-muted" />
           <Input autoFocus={mode === "create"} required maxLength={80} value={name} disabled={pending} onChange={(e) => { setNameTouched(true); setName(e.target.value); }} placeholder="My project" className="h-11 pl-10" data-testid="create-project-name" />
         </div>
       </label>
-      <div className="flex flex-col gap-2"><span className="text-[13px] font-medium">Project location</span>
+      {mode !== "disk" && <div className="flex flex-col gap-2"><span className="text-[13px] font-medium">Project location</span>
         <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-border bg-bg/40 p-4">
           <div className="flex min-w-0 flex-1 items-start gap-3"><Icon name="folder" className="mt-0.5 shrink-0 text-muted" />
             <div className="min-w-0 text-[13px]"><div className="break-all font-medium">{directory ?? "Default projects folder"}</div>
@@ -128,7 +160,7 @@ export function CreateProjectDialog({ onClose, onCreated, initialMode = "create"
           {canPick ? <div className="flex flex-wrap gap-2"><Button type="button" disabled={pending || picking} onClick={() => void pick()}>{picking ? "Choosing…" : directory ? "Change folder" : "Choose folder…"}</Button>
             {directory && <Button type="button" disabled={pending || picking} onClick={() => setDirectory(null)}>Use default</Button>}</div> : <p className="text-xs leading-5 text-muted">{local ? "Folder selection is available in the desktop app." : "The project will be created on the connected computer."}</p>}
         </div>
-      </div>
+      </div>}
       {mode === "github" && name.trim() && <div className="rounded-xl bg-panel-2/70 px-3 py-2 text-xs leading-5" aria-live="polite">
         {destinationQuery.isError ? <>
           <p className="font-medium text-danger">Couldn’t check the project location.</p>
@@ -137,11 +169,11 @@ export function CreateProjectDialog({ onClose, onCreated, initialMode = "create"
           <Button type="button" size="sm" disabled={pending || picking} onClick={() => void destinationQuery.refetch()}>Retry location check</Button>
         </> : <>Destination: <span className="break-all font-medium">{destination?.path ?? "Checking…"}</span>{destination?.exists && <span className="block text-danger">This folder already exists. Choose another name or location.</span>}</>}
       </div>}
-      {pending && mode === "github" && <p role="status" className="text-xs text-muted">Cloning repository and checking for KiCad boards…</p>}
+      {pending && importing && <p role="status" className="text-xs text-muted">{mode === "github" ? "Cloning repository" : "Opening folder"} and checking for KiCad boards…</p>}
       {error != null && <ErrorNotice error={error} />}
       <div className="sticky bottom-0 z-10 flex flex-wrap justify-end gap-3 border-t border-border bg-panel py-3">
-        <Button type="button" disabled={picking} onClick={() => { if (pending && abort.current) abort.current.abort(); else close(); }}>{pending && mode === "github" ? "Cancel import" : "Cancel"}</Button>
-        <Button type="submit" variant="primary" disabled={!name.trim() || pending || picking || (mode === "github" && (!url.trim() || !destination || destination.exists))}>{pending ? mode === "github" ? sharing ? "Copying…" : "Importing…" : "Creating…" : sharing ? "Continue to sharing" : mode === "github" ? "Import project" : "Create project"}</Button>
+        <Button type="button" disabled={picking} onClick={() => { if (pending && abort.current) abort.current.abort(); else close(); }}>{pending && importing ? "Cancel import" : "Cancel"}</Button>
+        <Button type="submit" variant="primary" disabled={!name.trim() || pending || picking || (mode === "github" && (!url.trim() || !destination || destination.exists)) || (mode === "disk" && !source.trim())}>{pending ? importing ? sharing ? "Copying…" : "Importing…" : "Creating…" : sharing ? "Continue to sharing" : importing ? "Import project" : "Create project"}</Button>
       </div>
     </form>}
   </Dialog>;
