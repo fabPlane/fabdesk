@@ -1,0 +1,28 @@
+{
+  "PAIR_USB": {
+    "source_class": "USB",
+    "track_width": 0.22,
+    "diff_pair_width": 0.22,
+    "diff_pair_gap": 0.18,
+    "layers": ["F.Cu", "B.Cu"],
+    "escape_layers": ["F.Cu", "B.Cu"],
+    "escape_allowance_mm": 4,
+    "inner_stray_mm": 1000000000,
+    "pairs": [
+      ["/D+", "/D-"],
+      ["/U1D+", "/U1D-"],
+      ["/U2D+", "/U2D-"],
+      ["/U3D+", "/U3D-"],
+      ["/U4D+", "/U4D-"],
+      ["/U5D+", "/U5D-"],
+      ["/U6D+", "/U6D-"],
+      ["/U7D+", "/U7D-"]
+    ],
+    "intra_pair_skew_max_mm": 2.5,
+    "min_coupled_share": 0.5,
+    "coupling_applies_from_mm": 7,
+    "neck_min_width_ratio": 0.9,
+    "neck_max_mm": 2.5,
+    "basis": "onboard from .kicad_pro class 'USB': width/gap as set there; layers = all signal layers (no impedance stack data); coupling rule as C6 (>= 7 mm pairs at least half coupled)."
+  }
+}

@@ -92,7 +92,7 @@ export function agentMcpProfile(
 
 export type ServeOptions = {
   /**
-   * Tests: override whether Finish it uses the board workflow's A1-A9 and review gate for a project (default: the
+   * Tests: override whether Finish it uses the board workflow's KiCad measurement and review gate for a project (default: the
    * project has a placed board, board_check is registered and the `boardChecksInFinishIt` setting is not off).
    */
   boardChecks?: (project: ProjectHandle) => boolean | Promise<boolean>;
@@ -621,7 +621,7 @@ export async function serve(opts: ServeOptions = {}): Promise<Daemon> {
     runs,
     projects,
     settings: () => store.settings.get(),
-    // the board's A1-A9 and review gate decide "verified" for a project with a placed board (a fresh circuit design keeps
+    // KiCad measurements and the review gate decide "verified" for a project with a placed board (a fresh circuit design keeps
     // the DRC/ERC plan until its board exists), while the board workflow is registered and the setting is not off
     boardChecks:
       opts.boardChecks ??

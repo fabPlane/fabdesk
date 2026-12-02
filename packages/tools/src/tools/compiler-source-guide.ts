@@ -11,7 +11,7 @@ export const COMPILER_SOURCE_GUIDE = {
     nets: "Each net needs name and nodes: [{ref, pin}]. Pin numbers are strings from the exact symbol; nodes are not strings or tuples.",
   },
   optional:
-    "board may specify widthMm/heightMm, outline, rules and placements; libraries registers project libraries; netlist.noConnects explicitly marks unused pins.",
+    "board may specify widthMm/heightMm, outline, rules and placements: [{ref, position: {x, y}}] in mm; libraries registers project libraries; netlist.noConnects explicitly marks unused pins.",
   example: {
     netlist: {
       components: [
@@ -45,7 +45,14 @@ export const COMPILER_SOURCE_GUIDE = {
         },
       ],
     },
-    board: { widthMm: 20, heightMm: 15 },
+    board: {
+      widthMm: 20,
+      heightMm: 15,
+      placements: [
+        { ref: "R1", position: { x: 6, y: 7.5 } },
+        { ref: "R2", position: { x: 14, y: 7.5 } },
+      ],
+    },
   } satisfies NetlistFile,
   limitation:
     "This two-resistor example illustrates the input format, not the requested circuit. Schema validity does not establish electrical correctness, routing, or release readiness.",

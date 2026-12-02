@@ -14,7 +14,7 @@ import type {
 } from "@fabdesk/protocol";
 import type { AgentEvent, AgentRun, AgentSession } from "@fabdesk/agents";
 import type { CoreServices } from "@fabdesk/tools";
-import { serve, type Daemon } from "../src/serve";
+import { serve, type Daemon } from "./serve-fixture";
 import { mockServices } from "../../../packages/tools/test/mock-services";
 
 let daemon: Daemon;

@@ -3,9 +3,8 @@ import { isAbsolute, join } from "node:path";
 import { readdir, readFile } from "node:fs/promises";
 import { readBoard, type Board } from "../board";
 import { parseSexpr, type SNode } from "../sexpr";
-import { readRequirements } from "../onboard";
-import type { Acceptance, Requirements } from "../requirements";
-import { boardHome, designHash, exists, type ProjectFiles } from "../files";
+import type { OperationRules, OperationInputs } from "../operation-input-types";
+import { boardHome, designHash, exists, readJsonOrNull, type ProjectFiles } from "../files";
 import { boardParts, type Part } from "./geometry";
 import type { Comp } from "./netlist";
 import type { CheckResult, ReviewConfig } from "./types";
@@ -80,13 +79,15 @@ export class ReviewCtx {
   bom: BomDecisions | null = null;
   oraclePins: Record<string, number> = {};
   cardsMatched: Map<string, Array<[string, string]>> = new Map();
-  impedanceRows: Array<[string, string, number, number | null]> = [];
+  impedanceRows: Array<[string, string, number | null, number | null]> = [];
   results: CheckResult[] = [];
   pcbText = "";
   root!: SNode;
   board!: Board;
-  requirements: Requirements | null = null;
-  acceptance: Acceptance | null = null;
+  requirements: OperationInputs | null = null;
+  acceptance: OperationRules | null = null;
+  ownerInputSource: string | null = null;
+  inputNotes: string[] = [];
   private _parts: Part[] | null = null;
 
   constructor(
@@ -97,11 +98,23 @@ export class ReviewCtx {
   ) {}
 
   async load(): Promise<void> {
+    this.acceptance = null;
+    this.ownerInputSource = null;
+    this.inputNotes = [];
     this.pcbText = await readFile(this.project.pcb, "utf8");
     this.root = parseSexpr(this.pcbText);
     this.board = readBoard(this.root);
-    this.requirements = await readRequirements(this.project.dir);
-    this.acceptance = this.requirements?.acceptance ?? null;
+    const intentFile = join(boardHome(this.project.dir), "review", "intent.json");
+    const intent = await readJsonOrNull<import("./types").Intent>(intentFile);
+    const input = intent?.review_inputs;
+    if (input?.source?.trim()) {
+      this.acceptance = input.data as OperationRules;
+      this.ownerInputSource = `${intentFile}#review_inputs: ${input.source}`;
+    }
+    const legacy = join(boardHome(this.project.dir), "requirements");
+    if ((await readdir(legacy).catch(() => [])).some(n => n.endsWith(".json")))
+      this.inputNotes.push("legacy requirement file present, not read");
+
   }
 
   parts(): Part[] {
@@ -113,15 +126,11 @@ export class ReviewCtx {
   }
 }
 
-/** The one design hash: board, schematics, project files, rule files and requirements, plus `review.hash_extra` files. */
+/** The one design hash: board, schematics, project files, rule files, plus `review.hash_extra` files. */
 export async function reviewHash(project: Pick<ReviewProject, "dir" | "cfg">): Promise<{ hash: string; files: Record<string, string> }> {
   const d = await designHash(project.dir);
-  const extra = project.cfg.hash_extra ?? [];
+  const extra = [...new Set([".fabdesk/board/review/intent.json", ".fabdesk/board/review/config.json", ...(project.cfg.hash_extra ?? [])])];
   const files = { ...d.files };
-  const reqDir = join(boardHome(project.dir), "requirements");
-  if (await exists(reqDir))
-    for (const n of (await readdir(reqDir)).filter((x) => x.endsWith(".json") && !x.startsWith("~")).sort())
-      files[`.fabdesk/board/requirements/${n}`] = createHash("sha256").update(await readFile(join(reqDir, n))).digest("hex");
   for (const rel of extra) {
     const p = isAbsolute(rel) ? rel : join(project.dir, rel);
     files[rel] = (await exists(p)) ? createHash("sha256").update(await readFile(p)).digest("hex") : "MISSING";

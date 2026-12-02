@@ -1,3 +1,4 @@
+
 /**
  * Rip parity: the toolkit's tools/rip_items.py (Python oracle) against lastmile/rip.ts on one routed board.
  *
@@ -17,7 +18,7 @@ import { cp, mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { basename, dirname, join } from "node:path";
 import { parseArgs } from "node:util";
 import { runDrc } from "../../kicad/src/index";
-import { checkAcceptance, lastmile as L, parseBoard, topLevelSpans, type Requirements } from "../src/index";
+import { lastmile as L, parseBoard, topLevelSpans, type OperationInputs } from "../src/index";
 import * as R from "../src/lastmile/rip";
 
 const { values: a } = parseArgs({
@@ -74,7 +75,7 @@ const req = {
   circuit: await readOr(join(root, acceptance.authority?.circuit ?? "requirements/circuit.json"), { components: [], basis: "" }),
   mechanical: await readOr(join(root, acceptance.authority?.mechanical ?? "requirements/mechanical.json"), { units: "mm", anchors: [], basis: "" }),
   heights: { entries: [], basis: "" },
-} as unknown as Requirements;
+} as unknown as OperationInputs;
 const ctx = R.ripContext(req);
 record(`context: ground ${ctx.ground}, ${ctx.stack.length} copper layers (schema ${acceptance.schema})`, true);
 
@@ -94,7 +95,7 @@ async function score(dir: string, label: string) {
   console.log(`${label}: ${r.unconnected.length} open, A8 ${a8.length} nets, A7 ${pyAcc.results.A7_widths.nets_failing}, DRC ${JSON.stringify(kinds)} (${((Date.now() - t) / 1000).toFixed(1)} s)`);
   // the port's own A8 verdict on the same DRC (rip reads the acceptance file; this row only says the two would agree)
   try {
-    const ts = checkAcceptance(parseBoard(await readFile(join(dir, pcb), "utf8")), req, { violations: r.violations, unconnected: r.unconnected.length, parity: 0 }, { parityChecked: false });
+    const ts = (await import("../src/operation-score")).operationScore(await readFile(join(dir, pcb), "utf8"), req, { violations: r.violations, unconnected: r.unconnected.length, parity: 0 });
     record(`${label}: TypeScript checkAcceptance A8 failing nets equal the oracle's (${a8.length})`, same(Object.keys(ts.results.A8_pairs["detail"] as object).sort(), [...a8].sort()), { py: a8, ts: Object.keys(ts.results.A8_pairs["detail"] as object) });
   } catch (e) {
     record(`${label}: TypeScript checkAcceptance not run (${(e as Error).message.slice(0, 80)})`, true);

@@ -284,23 +284,11 @@ export async function releaseFab(inp: FabInput): Promise<FabResult> {
   const rg = await inp.gates.review();
   const rstop = reviewStop(rg);
   if (rstop) throw new ReleaseStop("review", `STOP review gate: ${rstop}`, rg);
-  // 3. acceptance, with parity, on the acceptance's rules (a no-op for a board that keeps its native rules)
-  if (inp.gates.rules) {
-    note("acceptance rules on the project");
-    const r = await inp.gates.rules();
-    if (r?.changed)
-      throw new ReleaseStop(
-        "acceptance",
-        `STOP acceptance rules: the project's net classes and rules did not follow the acceptance (it does not keep native rules), now applied (${r.text}); the design changed, so run board_review again, then release`,
-        r,
-      );
-  }
-  note("acceptance A1-A9 with schematic parity");
-  const acc = await inp.gates.acceptance();
-  const exceptions = new Map((inp.accept ?? []).map((e) => [e.check, e]));
-  const failing = CHECK_KEYS.filter((k) => acc.summary[k] === false || acc.summary[k] === undefined);
-  const unaccepted = failing.filter((k) => !exceptions.has(k) && !exceptions.has(k.slice(0, 2)));
-  if (unaccepted.length) throw new ReleaseStop("acceptance", `STOP acceptance: failing ${unaccepted.join(", ")}`, acc.summary);
+  note("KiCad DRC with schematic parity");
+  const acc=await inp.gates.acceptance();
+  const exceptions = new Map((inp.accept ?? []).map(e=>[e.check,e]));
+  const failing=[...new Set([...Object.entries(acc.summary).filter(([,pass])=>!pass).map(([key])=>key),...["errors","unconnected","parity","current"].filter(k=>acc.summary[k]!==true)])];
+  if(!Object.keys(acc.summary).length || failing.length) throw new ReleaseStop("acceptance",`KiCad measurement not ready: ${failing.join(", ") || "missing evidence"}`,acc.summary);
   const pcbText = await readFile(inp.pcb, "utf8");
   // 4. via-in-pad and microvia bindings
   note("via process bindings");
@@ -395,7 +383,7 @@ export async function releaseFab(inp: FabInput): Promise<FabResult> {
     await rename(work, final).catch((e: unknown) => {
       throw new ReleaseStop("output", `${final} could not be written (${e instanceof Error ? e.message : String(e)})`);
     });
-    return { out: final, manifest: man, gates: [ic.text, "review gate passes", `acceptance ${failing.length ? `with ${failing.length} accepted exception(s)` : "A1-A9 pass"}`, `vias: ${viaRec.counts.require_fill_cap} bound`] };
+    return { out: final, manifest: man, gates: [ic.text, "review gate passes", `acceptance ${failing.length ? `with ${failing.length} accepted exception(s)` : "KiCad: 0 errors, 0 unconnected, no new parity items"}`, `vias: ${viaRec.counts.require_fill_cap} bound`] };
   } catch (e) {
     // a refusal leaves nothing behind: no half-package, no uploadable zip
     await rm(work, { recursive: true, force: true }).catch(() => {});

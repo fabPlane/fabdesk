@@ -1,5 +1,4 @@
-/** The board's own definition of done: what onboarding derives and the acceptance checks read. */
-
+/** Native operation settings and explicit overrides. */
 export interface PowerClass {
   source_class: string;
   track_width: number;
@@ -44,7 +43,14 @@ export interface TapPad {
   basis: string;
 }
 
-export interface Acceptance {
+export interface PairGuidance {
+  limits: { skew_max_mm?: number; coupled_share_min?: number; coupling_applies_from_mm?: number };
+  fieldBasis: { skew: string; coupling: string; from: string };
+}
+
+export interface OperationRules {
+  /** Limits only; these entries never declare pair identity or geometry. */
+  pair_guidance?: Record<string, PairGuidance>;
   schema: string;
   status: string;
   purpose: string;
@@ -102,38 +108,14 @@ export interface Acceptance {
   [extra: string]: unknown;
 }
 
-export interface CircuitRequirement {
-  components: Array<{ reference: string; value: string | null; pins: Record<string, string> }>;
-  basis: string;
-}
-
-export interface MechanicalRequirement {
-  units: string;
-  anchors: Array<{ reference: string; at: [string, string]; rotation: [string]; layer: string }>;
-  basis: string;
-}
-
-export interface HeightsRequirement {
-  entries: Array<{ ref: string; height_above_surface_mm?: number | null }>;
-  basis: string;
-}
-
-export interface Requirements {
-  acceptance: Acceptance;
-  circuit: CircuitRequirement;
-  mechanical: MechanicalRequirement;
-  heights: HeightsRequirement;
-}
-
-export const REQUIREMENT_FILES = {
-  acceptance: "acceptance.json",
-  circuit: "circuit.json",
-  mechanical: "mechanical.json",
-  heights: "heights.json",
-} as const;
+/** Ephemeral native inputs for operations, never a persisted requirement file. */
+export interface OperationInputs { acceptance: OperationRules }
 
 /** The plane layers of a stack policy, either form (`["In1.Cu"]` or `{"In1.Cu": "GND"}`), as boardctx's `set()`. */
 export function planeLayerNames(v: string[] | Record<string, string> | undefined | null): string[] {
   if (!v) return [];
   return Array.isArray(v) ? v : Object.keys(v);
 }
+
+// Validate the structures consumed by measurement and rule application. Unknown owner metadata is retained;
+// validation does not parse/rewrite files or require descriptive proposal text.

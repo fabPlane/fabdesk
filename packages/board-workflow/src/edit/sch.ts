@@ -11,7 +11,10 @@ import { g, round } from "./fmt";
 import { listSpanAt, removeSpans, topLevelSpans, type Span } from "../sexpr";
 
 export class EditStop extends Error {
-  constructor(message: string) {
+  constructor(
+    message: string,
+    readonly suggested_also_change?: { nets: string[]; reason: string },
+  ) {
     super(message);
     this.name = "EditStop";
   }

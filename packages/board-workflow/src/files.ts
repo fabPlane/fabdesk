@@ -1,5 +1,6 @@
+import { HEIGHT_INPUT_FILE } from "./height-inputs";
 /** Where the workflow keeps its records, and how it finds a project's KiCad files. */
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { mkdir, readdir, readFile, realpath, rename, stat, writeFile } from "node:fs/promises";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 
@@ -77,7 +78,7 @@ export async function readJsonOrNull<T>(path: string): Promise<T | null> {
 /** Write atomically (temp file + rename) so a concurrent reader never sees half a record. */
 export async function writeJsonFile(path: string, value: unknown): Promise<void> {
   await mkdir(join(path, ".."), { recursive: true });
-  const tmp = `${path}.${process.pid}.tmp`;
+  const tmp = `${path}.${process.pid}.${randomUUID()}.tmp`;
   await writeFile(tmp, JSON.stringify(value, null, 1) + "\n");
   await rename(tmp, path);
 }
@@ -115,13 +116,13 @@ export function sheetRefs(text: string): string[] {
 /**
  * Content hash of the design: every `.kicad_pcb`, `.kicad_sch`, `.kicad_pro` and `.kicad_dru` in the project folder,
  * schematic sheets one folder down, and every sheet the schematics reference (followed from sheet to sheet, at any depth
- * and outside the folder too; a referenced sheet that is missing hashes as "MISSING"), plus the requirements files for
- * the full hash. Keys are project-relative paths with "/" so the hash does not depend on where the project lives.
+ * and outside the folder too; a referenced sheet that is missing hashes as "MISSING"). Keys are project-relative paths with "/" so the hash does not depend on where the project lives.
  */
 export async function designHash(projectDir: string): Promise<DesignHash> {
   const files: Record<string, string> = {};
   const keyOf = (abs: string) => relative(projectDir, abs).split(sep).join("/");
   const names = await topLevel(projectDir, [".kicad_pcb", ".kicad_sch", ".kicad_pro", ".kicad_dru"]);
+  if (await exists(join(projectDir, HEIGHT_INPUT_FILE))) names.push(HEIGHT_INPUT_FILE);
   for (const n of names) files[n] = await sha256(join(projectDir, n));
   const sheets = names.filter((n) => n.endsWith(".kicad_sch")).map((n) => join(projectDir, n));
   // sheets in sub-folders: one level, which is where KiCad projects usually keep them
@@ -156,9 +157,5 @@ export async function designHash(projectDir: string): Promise<DesignHash> {
       .update(JSON.stringify(Object.fromEntries(Object.entries(m).sort(([a], [b]) => (a < b ? -1 : 1)))))
       .digest("hex");
   const board = digest(files);
-  const reqDir = join(boardHome(projectDir), "requirements");
-  const all = { ...files };
-  if (await exists(reqDir))
-    for (const n of await topLevel(reqDir, [".json"])) all[`${BOARD_DIR}/requirements/${n}`] = await sha256(join(reqDir, n));
-  return { board, design: digest(all), files };
+  return { board, design: board, files };
 }

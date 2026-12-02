@@ -6,7 +6,7 @@ import type { PairClaimResult, PairStartResult, Settings, SpeechStatus } from "@
 import type { AgentEvent, AgentRun } from "@fabdesk/agents";
 import type { CoreServices } from "@fabdesk/tools";
 import { createFakeSpeechProvider, createSpeechService } from "../src/speech";
-import { serve, type Daemon } from "../src/serve";
+import { serve, type Daemon } from "./serve-fixture";
 import { mockServices } from "../../../packages/tools/test/mock-services";
 
 const REMOTE = { enabled: true, host: "127.0.0.1", port: 47841 };

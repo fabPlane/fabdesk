@@ -12,7 +12,11 @@ import { cp, mkdir, readFile, readdir, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { parseArgs } from "node:util";
 import { runKicadCli, type KicadCli } from "../../kicad/src/index";
-import { onboard, openReviewProject, parseBoard, runReview, type BomDecisions, type ReviewEnv, type ReviewRecord } from "../src/index";
+import { openReviewProject, parseBoard, runReview, type BomDecisions, type ReviewEnv, type ReviewRecord } from "../src/index";
+
+
+
+import { onboard } from "./native-fixture";
 
 const { values: a } = parseArgs({
   options: {

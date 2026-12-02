@@ -1,3 +1,5 @@
+
+import { readOperationInputs, nativeFixed } from "@fabdesk/board-workflow";
 /**
  * board_route: the layout stage as one durable tool. `check` (preflight) -> `place` (KiCadRoutingTools seeds, each gated
  * on native courtyard DRC) -> `rank` (route the kept seeds, rank by open / A8 / A7) -> `route` (TraceMaker + KRT finish,
@@ -42,7 +44,7 @@ import { layoutHost } from "./board-host";
 import { adoptCandidate } from "../board-adopt";
 
 function describe(o: StageOutcome, st: FlowState, stage: string): string {
-  return [o.verdict, ...o.lines, "", `next: ${nextStep(st).text}`, `record: ${join(st.ws, stage, "result.json")}`].join("\n");
+  return [o.verdict, ...(st.inputNotices ?? []), ...o.lines, "", `next: ${nextStep(st).text}`, `record: ${join(st.ws, stage, "result.json")}`].join("\n");
 }
 
 const LAYOUT_ACTIONS = ["check", "place", "rank", "route", "auto", "status", "courtyards", "clean", "placement", "blocks", "floorplan", "block_eval"] as const;
@@ -73,7 +75,7 @@ const ROUTE_INPUT = {
   // layout stages
   spec: z.string().max(300).optional().describe("Layout check: a layout spec file (project-relative) to start the workspace from, instead of the one derived from the board."),
   refresh: z.boolean().default(false).describe("Layout check: derive the layout spec and base again from the board and start a fresh workspace (discards the old workspace and its seeds)."),
-  full: z.boolean().default(false).describe("Layout check: also measure A3/A4/A5/A9 on the base (one DRC run with parity)."),
+  full: z.boolean().default(false).describe("Layout check: measure KiCad DRC and schematic parity on the base."),
   seeds: z.string().regex(/^\d+(-\d+)?(,\d+(-\d+)?)*$/).default("0-7").describe("Layout place: seed list/range, e.g. 0-7 or 2,5,9-11."),
   jobs: z.number().int().min(1).max(8).optional().describe("Parallel jobs: layout place/rank (default 4), last-mile try/loop (default by memory)."),
   all: z.boolean().default(false).describe("Layout rank: route every gated seed, not only the kept ones."),
@@ -81,18 +83,25 @@ const ROUTE_INPUT = {
   finish: z.enum(["success", "failed", "blocked"]).optional().describe("Layout status: record the outcome of this layout run."),
   // last mile
   actions: z.array(z.string().max(300)).max(12).optional().describe("Last-mile try: the actions to run in parallel, e.g. ['leg', 'blockers:1.0'], ['taps+a7'] or ['escape+finish', 'pour']; fit: one nudge:/turn: action."),
+  width: z.number().positive().optional().describe("Explicit track width for the named nets in power operations."),
+  min_thickness: z.number().positive().optional().describe("Explicit zone minimum thickness for pour."),
+  target_mm: z.number().nonnegative().optional().describe("Skew target in mm; overrides a readable project skew rule. Without either, tuning reports no limit set and measured lengths."),
+  pair_specs: z.array(z.object({p:z.string(),n:z.string(),width:z.number().positive().optional(),gap:z.number().nonnegative().optional()})).optional().describe("Explicit pair members and optional width/gap; otherwise use name candidates with project class dimensions."),
+  fixed_refs: z.array(z.string()).optional().describe("Additional refs to keep fixed alongside KiCad locked footprints."),
   template: z.string().max(300).optional().describe("Last-mile loop: action template with {pair}, e.g. 'tighten:{pair}'."),
   pairs: z.string().max(200).optional().describe("Last-mile pairs / loop: only pairs whose P or N net matches this regex."),
   why: z.boolean().default(true).describe("Last-mile pairs: split each uncoupled mm by cause."),
-  nets: z.array(z.string()).max(60).optional().describe("Last-mile why: nets to inspect (default every open net); view: nets to highlight."),
+  nets: z.array(z.string()).max(60).optional().describe("Power operations: selected nets replace the default set. Why: nets to inspect; view: nets to highlight."),
   refs: z.string().max(400).optional().describe("Last-mile crossings: only these references; sweep: the parts to sweep (comma separated)."),
   items: z.array(z.string()).max(30).optional().describe("Last-mile info: part references or net regexes."),
-  box: z.array(z.number()).length(4).optional()  /* not a tuple: Codex drops tools with array-form `items` (board-edit.ts `nums`) */.describe("Last-mile view / fit, block_eval picture: window X0 Y0 X1 Y1 in mm."),
+  box: z.array(z.number()).length(4).optional()  /* not a tuple: Codex drops tools with array-form `items` (board-edit.ts `nums`) */.describe("Last-mile view / fit, block_eval picture: window X0 Y0 X1 Y1 in mm (view: the whole board when omitted)."),
   side: z.enum(["F", "B", "both"]).default("both").describe("Last-mile view: board side."),
   drc: z.boolean().default(true).describe("Last-mile view: DRC markers from the shown board's DRC run (each unconnected item a magenta line through its ends with the net's name, each violation an orange cross)."),
-  layers: z.array(z.string().max(20)).max(10).optional().describe("Last-mile view: copper layers whose tracks are drawn, e.g. ['F.Cu', 'In2.Cu'] (default all signal layers; plane layers are never drawn)."),
+  layers: z.array(z.string().max(20)).max(10).optional().describe("Routing: selected copper layers replace enabled-layer defaults. View: layers to draw."),
   candidate: z.string().optional().describe("Last-mile accept: an earlier try's folder to accept after the gate re-runs on it (no re-route); view: show that try folder's board instead of the current step."),
   adopt: z.boolean().default(true).describe("Last-mile accept: also write the current board into the project."),
+  locks_approved: z.string().trim().min(1).optional().describe("The user’s words approving these KiCad locked changes; ask first, or quote their original request if it names the locked change."),
+  replaceNewer: z.boolean().default(false).describe("Last-mile accept with adopt, courtyards: save even though project files changed since the candidate was made (the replaced version stays in history)."),
   reason: z.string().max(200).optional().describe("Last-mile accept: what the change is, for the checkpoint."),
   router: z.string().default("fab_router").describe("Last-mile router for `finish` when KiCadRoutingTools is not configured: fab_router, freerouting or tracemaker (fill:ROUTER names its own)."),
   span: z.number().positive().max(10).optional().describe("Last-mile sweep: half-width of the pose grid round each part, mm (default 1)."),
@@ -100,7 +109,7 @@ const ROUTE_INPUT = {
   rotations: z.enum(["keep", "flip", "all"]).default("flip").describe("Last-mile sweep: rotations tried at each pose."),
   then: z.string().max(300).optional().describe("Last-mile sweep: repair chain after each pose, e.g. 'blockers:1.0'."),
   noAccept: z.boolean().default(false).describe("Last-mile try: score the candidates but do not accept."),
-  slackA8: z.number().int().min(0).default(0).describe("Last-mile try/accept: A8 nets the gate may let get worse."),
+  slackA8: z.number().int().min(0).default(0).describe("Legacy option, accepted for compatibility; ranking uses KiCad unconnected items and DRC errors."),
   budget: z.number().positive().optional().describe("Last-mile: seconds per action; default max(180, 6 per open, up to 1800)."),
   maxRounds: z.number().int().min(1).max(20).default(6).describe("Last-mile loop: rounds."),
   pcb: z.string().optional().describe("Last-mile new: board file in the project. Placement / blocks: the board to check (default the project board; blocks: the layout base). Block_eval: a placed board, whose folder is evaluated (default the layout base)."),
@@ -126,7 +135,7 @@ export const board_route = defineTool({
   toolset: "board",
   title: "Layout and last mile: check, place, rank, route, tighten and finish",
   description:
-    "Everything between a placed board and a routed one. Two stages share the `workspace` folder argument (project-relative; default .fabdesk/board/layout/ws for the layout stages, .fabdesk/board/lastmile/main for the last mile). LAYOUT (needs board_check to have onboarded the board; the groups and keep-outs it proposes are in .fabdesk/board/layout/ for you to edit): check: seconds, fail-fast preflight (engines present, disk, fixed anchors, courtyards, groups, plans, pairs). place: KiCadRoutingTools seeds, each gated on KiCad courtyard DRC and fixed parts unmoved (minutes). rank: route the kept seeds and rank by open connections, then A8 pair nets, then A7 width nets (10-20 min). route: best seed through TraceMaker and KRT finishing, hedged; STOP when too many connections are open (that is a placement problem: change groups, then place again) (15-25 min). auto: the remaining layout stages up to `until`. courtyards: a courtyard (pad extent + margin) for every footprint with pads and none, and inverted courtyard rectangles put right, written into the board (the layout check flags parts without one: courtyard DRC cannot see them); with halo, escape halos on the layout base only (placement room round escape-heavy parts); with refit (REF,..), only those footprints' own-side courtyards are rebuilt, as pads + margin or, with bodies (a project JSON of datasheet bodies in the footprint frame), as the union of pads + margin and body + margin, the body drawn once on Fab (a pad-only courtyard can be smaller than the part); nothing else changes. status: stages, figures and next step (`finish` records the outcome); on a last-mile workspace, the bench figures and steps. FLOORPLAN PATH (the toolkit's block passes, beside the KRT seeds; TraceMaker's placer tracemaker-place must sit next to TraceMaker or be TRACEMAKER_PLACE_BIN): blocks: BLOCKS.json from the layout base (or pcb): one block per schematic sheet, `split` sheets one per anchor IC, with courtyard area per side (seconds). floorplan: you write FLOORPLAN.json (groups of blocks or explicit parts, each with a region, in order; pinned poses; sub-groups with `of`); each group is placed by TraceMaker inside its region with everything else locked and keep-outs over fixed connectors, poses copied back, verified (all placed, nothing else moved), then test points legalised and native courtyard DRC; a gated result joins the place pool as seed 1000+seed (kept), so rank routes it with the KRT seeds (minutes). block_eval: one block judged alone: optionally re-place its groups (replace), then TraceMaker routes only its nets on the copper-free board; failed connections with reasons and eval.svg (minutes; optimistic, ground drops left out). placement: score a placement before routing (no router, seconds): HPWL per net and per block, parts whose best 90-degree turn saves >= 15 % of their nets' HPWL, RUDY congestion, through-via site share near each net; on the project board or pcb. Each layout stage writes WS/<stage>/result.json and ends PASS, FAIL <reason> or STOP <decision for you>. The route stage's board is the last mile's input. LAST MILE (a workspace of accepted steps on a routed board): new: start from the project's board (scored). try: run `actions` in parallel from the current board, score each whole board (A1-A9, native DRC with refilled zones), accept the best that passes the gate (fewer opens, DRC errors, A7/A8 nets; no new DRC class; no failing pair worse), leave the board unchanged otherwise. Actions chain with '+': finish, opens (finish limited to the nets open now: on a large board much faster; first in a chain), rip, taps, leg, blockers:R, window:X0,Y0,X1,Y1, a7, shorts, legs:R, tighten[:REGEX] (pair ops vias, mirror, retune, width, tighten, skew), reroute[:REGEX], mirror[:REGEX], pairs, pairs-m, pairs-all, pairs-fix, bundle:REGEX[@BOX], fence:BOX=NETREGEX, fill:ROUTER, nudge:REF@X,Y[@ROT][~R], turn:REF@ROT, plan:FILE; an action that routes pairs as pairs (pairs, pairs-all, bundle, reroute, route, region, nudge, plan) takes modifiers after its argument: !short (couple the short fan-out legs KiCadRoutingTools would route single-ended, its short-leg rule lowered from max(5 x setback, 3 mm) to 1 x setback / 1 mm, installed KRT untouched), !match[=MM] (P/N length matching as they route, default 1.0 mm), !outer=COST (F.Cu/B.Cu layer cost in the pair stages, templates 20), e.g. bundle:HDMI!short!match!outer=2 for pairs routed apart through a 0.5 mm pitch connector fan-out; power copper, no router: escape[:STUB,CLEARANCE] (pad-width bridges and stubs at fine-pitch power pins narrower than their class, within the 1 mm neck rule; chain a router after it, e.g. escape+finish), planes:FILE (split power plane on an inner layer from a plan JSON in the project), pour[:GLOB,..][~MARGIN][@SCALE] (net zones over open power connections on the outer layer both ends share, never thinner than class width); replace:GROUP[,GROUP][@FLOORPLAN][#SEED] (the per-block loop: rip the floorplan groups' regions, re-place them there with the rest locked, gate, route); region:X0,Y0,X1,Y1[;BOX|;opens~MM][!escape] (cut every track and via in the boxes, all nets, or round each open end; !escape adds the power escapes on the ripped board; then route: cut pairs as pairs, then the rest), cut:BOX (the cut alone, no router) and route (the after-cut routing) to compose your own (an unknown name lists the vocabulary). Order: rip, taps, pairs-all, leg | blockers:1.0, a7, bundle per pair bundle, pairs, validate; then crossings, fit, nudge. loop: one candidate per failing pair from a `template` with {pair} (e.g. 'reroute:{pair}+shorts+blockers:1.0+tighten'). sweep: grid of courtyard-gated poses round each of `refs` (span, step, rotations), each followed by `then`, best accepted. why: what walls each open end (KRT net_forensics) and TraceMaker's cause class of each open. pairs: per-pair coupled share and each uncoupled mm by cause (loose, on_pad, between, escape, apart), and the connected path pad to pad of each net (tails left out; the P/N lengths are segment sums). crossings: parts whose connections cross and the rotation that fixes it. fit: placement dry run of one nudge/turn action (poses or what blocks them, courtyard gate, a picture). validate: full proof with schematic parity, TraceMaker's pair report and the return-path audit of every declared pair net. accept: adopt the current board into the project (one KiCad commit, checkpointed). undo, view (SVG window of `box`: DRC markers, `layers`, a try's board with `candidate`), info (parts and nets), prune (delete this workspace's candidate folders). HOUSEKEEPING: clean: every board stage's reproducible copies in .fabdesk/board/ (review runs beyond the newest `keep`, edit candidates that can no longer be adopted, old adopt backups, layout seeds and routes once the route stage finished, unaccepted last-mile tries, one-shot adopt inputs), each with size and reason; a dry run unless apply: true. Engines install themselves on first use: the first step that needs KiCadRoutingTools or TraceMaker downloads and sets it up (sha256-checked; KRT gets its own hash-locked Python, nothing has to be preinstalled; minutes the first time, progress lines meanwhile); board_engines shows them or installs ahead. A set TRACEMAKER_BIN / FABDESK_KRT_DIR / Settings krtDir is used as given and never installed over. Router, rip and nudge steps run KiCadRoutingTools plans; when KRT cannot be had only finish (on `router`), fill:ROUTER, the in-place pair steps and the power steps run, and the others fail naming why. One TraceMaker job runs at a time on the machine; long actions keep running as a board job (board_job).",
+    "Routing defaults come from enabled KiCad copper layers and project net classes; explicit arguments override them. KiCad locked items are the owner's: the save stops and lists changes to them; ask the user, then repeat with locks_approved quoting their approval. Everything between a placed board and a routed one. Two stages share the `workspace` folder argument (project-relative; default .fabdesk/board/layout/ws for the layout stages, .fabdesk/board/lastmile/main for the last mile). LAYOUT (needs board_check to have onboarded the board; the groups and keep-outs it proposes are in .fabdesk/board/layout/ for you to edit): check: seconds, fail-fast preflight (engines present, disk, KiCad locked footprints and explicit fixed refs, courtyards, groups, plans, pairs). place: KiCadRoutingTools seeds, each gated on KiCad courtyard DRC and fixed parts unmoved (minutes). rank: route the kept seeds and rank by open connections, then KiCad DRC errors (10-20 min). route: best seed through TraceMaker and KRT finishing, hedged; STOP when too many connections are open (that is a placement problem: change groups, then place again) (15-25 min). auto: the remaining layout stages up to `until`. courtyards: a courtyard (pad extent + margin) for every footprint with pads and none, and inverted courtyard rectangles put right, written into the board (the layout check flags parts without one: courtyard DRC cannot see them); with halo, escape halos on the layout base only (placement room round escape-heavy parts); with refit (REF,..), only those footprints' own-side courtyards are rebuilt, as pads + margin or, with bodies (a project JSON of datasheet bodies in the footprint frame), as the union of pads + margin and body + margin, the body drawn once on Fab (a pad-only courtyard can be smaller than the part); nothing else changes. status: stages, figures and next step (`finish` records the outcome); on a last-mile workspace, the bench figures and steps. FLOORPLAN PATH (the toolkit's block passes, beside the KRT seeds; TraceMaker's placer tracemaker-place must sit next to TraceMaker or be TRACEMAKER_PLACE_BIN): blocks: BLOCKS.json from the layout base (or pcb): one block per schematic sheet, `split` sheets one per anchor IC, with courtyard area per side (seconds). floorplan: you write FLOORPLAN.json (groups of blocks or explicit parts, each with a region, in order; pinned poses; sub-groups with `of`); each group is placed by TraceMaker inside its region with everything else locked and keep-outs over fixed connectors, poses copied back, verified (all placed, nothing else moved), then test points legalised and native courtyard DRC; a gated result joins the place pool as seed 1000+seed (kept), so rank routes it with the KRT seeds (minutes). block_eval: one block judged alone: optionally re-place its groups (replace), then TraceMaker routes only its nets on the copper-free board; failed connections with reasons and eval.svg (minutes; optimistic, ground drops left out). placement: score a placement before routing (no router, seconds): HPWL per net and per block, parts whose best 90-degree turn saves >= 15 % of their nets' HPWL, RUDY congestion, through-via site share near each net; on the project board or pcb. Each layout stage writes WS/<stage>/result.json and ends PASS, FAIL <reason> or STOP <decision for you>. The route stage's board is the last mile's input. LAST MILE (a workspace of accepted steps on a routed board): new: start from the project's board (scored). try: run `actions` in parallel from the current board, score each whole board (native DRC with refilled zones), accept the best that passes the gate (fewer opens and KiCad DRC errors), leave the board unchanged otherwise. Candidates report pair length differences. Actions chain with '+': finish, opens (finish limited to the nets open now: on a large board much faster; first in a chain), rip, taps, leg, blockers:R, window:X0,Y0,X1,Y1, a7, shorts, legs:R, tighten[:REGEX] (pair ops vias, mirror, retune, width, tighten, skew), reroute[:REGEX], mirror[:REGEX], pairs, pairs-m, pairs-all, pairs-fix, bundle:REGEX[@BOX], fence:BOX=NETREGEX, fill:ROUTER, nudge:REF@X,Y[@ROT][~R], turn:REF@ROT, plan:FILE; an action that routes pairs as pairs (pairs, pairs-all, bundle, reroute, route, region, nudge, plan) takes modifiers after its argument: !short (couple the short fan-out legs KiCadRoutingTools would route single-ended, its short-leg rule lowered from max(5 x setback, 3 mm) to 1 x setback / 1 mm, installed KRT untouched), !match[=MM] (P/N length matching as they route, default 1.0 mm), !outer=COST (F.Cu/B.Cu layer cost in the pair stages, templates 20), e.g. bundle:HDMI!short!match!outer=2 for pairs routed apart through a 0.5 mm pitch connector fan-out; power copper, no router: escape[:STUB,CLEARANCE] (pad-width bridges and stubs at fine-pitch power pins narrower than their class, within the 1 mm neck rule; chain a router after it, e.g. escape+finish), planes:FILE (split power plane on an inner layer from a plan JSON in the project), pour[:GLOB,..][~MARGIN][@SCALE] (net zones over open power connections on the outer layer both ends share, never thinner than class width); replace:GROUP[,GROUP][@FLOORPLAN][#SEED] (the per-block loop: rip the floorplan groups' regions, re-place them there with the rest locked, gate, route); region:X0,Y0,X1,Y1[;BOX|;opens~MM][!escape] (cut every track and via in the boxes, all nets, or round each open end; !escape adds the power escapes on the ripped board; then route: cut pairs as pairs, then the rest), cut:BOX (the cut alone, no router) and route (the after-cut routing) to compose your own (an unknown name lists the vocabulary). Order: rip, taps, pairs-all, leg | blockers:1.0, a7, bundle per pair bundle, pairs, validate; then crossings, fit, nudge. loop: one candidate per failing pair from a `template` with {pair} (e.g. 'reroute:{pair}+shorts+blockers:1.0+tighten'). sweep: grid of courtyard-gated poses round each of `refs` (span, step, rotations), each followed by `then`, best accepted. why: what walls each open end (KRT net_forensics) and TraceMaker's cause class of each open. pairs: per-pair coupled share and each uncoupled mm by cause (loose, on_pad, between, escape, apart), and the connected path pad to pad of each net (tails left out; the P/N lengths are segment sums). crossings: parts whose connections cross and the rotation that fixes it. fit: placement dry run of one nudge/turn action (poses or what blocks them, courtyard gate, a picture). validate: full proof with schematic parity, TraceMaker's pair report and the return-path audit of every declared pair net. accept: adopt the current board into the project (one KiCad commit, checkpointed). undo, view (SVG window of `box`, the whole board when omitted: DRC markers, `layers`, a try's board with `candidate`), info (parts and nets), prune (delete this workspace's candidate folders). HOUSEKEEPING: clean: every board stage's reproducible copies in .fabdesk/board/ (review runs beyond the newest `keep`, edit candidates that can no longer be adopted, old adopt backups, layout seeds and routes once the route stage finished, unaccepted last-mile tries, one-shot adopt inputs), each with size and reason; a dry run unless apply: true. Engines install themselves on first use: the first step that needs KiCadRoutingTools or TraceMaker downloads and sets it up (sha256-checked; KRT gets its own hash-locked Python, nothing has to be preinstalled; minutes the first time, progress lines meanwhile); board_engines shows them or installs ahead. A set TRACEMAKER_BIN / FABDESK_KRT_DIR / Settings krtDir is used as given and never installed over. Router, rip and nudge steps run KiCadRoutingTools plans; when KRT cannot be had only finish (on `router`), fill:ROUTER, the in-place pair steps and the power steps run, and the others fail naming why. One TraceMaker job runs at a time on the machine; long actions keep running as a board job (board_job).",
   inputSchema: ROUTE_INPUT,
   annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: false, idempotentHint: false },
   longRunning: true,
@@ -136,6 +145,9 @@ export const board_route = defineTool({
 
 const routeHandler = durable("board_route", async (args: RouteArgs, ctx: ToolContext) => {
   const project = ctx.requireProject();
+  // Prepare board_edit connect's default while board-route work starts.
+  void ctx.services.routers?.startBackground?.("krt");
+  const inputOverrides = {...(args.layers !== undefined ? {layers:args.layers} : {}),...(args.pair_specs !== undefined ? {pairs:args.pair_specs} : {}),...(args.fixed_refs !== undefined ? {fixed:args.fixed_refs} : {}),...(args.nets !== undefined ? {nets:args.nets} : {}),...(args.width !== undefined ? {width:args.width} : {}),...(args.target_mm !== undefined ? {target_mm:args.target_mm} : {})};
   const isLastmile = LASTMILE.has(args.action);
   const inProject = (rel: string) => boardWorkspace(project.dir, rel);
   if (isLastmile) return runLastmile(args as never, ctx, await inProject(args.workspace ?? LASTMILE_DEFAULT_WORKSPACE));
@@ -163,7 +175,7 @@ const routeHandler = durable("board_route", async (args: RouteArgs, ctx: ToolCon
         const s = await readJsonOrNull<LayoutSpec>(specPath);
         if (!s) throw new ToolError(`cannot read the layout spec ${args.spec}`, "invalid_args");
         spec = s;
-      } else ({ spec, specPath } = await prepareLayout(project.dir, { refresh: args.refresh, name: project.name }));
+      } else ({ spec, specPath } = await prepareLayout(project.dir, { refresh: args.refresh, name: project.name, inputs:inputOverrides, ...(args.fixed_refs ? {fixed:args.fixed_refs} : {}) }));
       if (st) {
         if (relative(layoutDir(project.dir), ws).startsWith("..")) throw new ToolError("refresh only replaces a workspace under .fabdesk/board/layout", "precondition");
         await rm(ws, { recursive: true, force: true });
@@ -171,8 +183,9 @@ const routeHandler = durable("board_route", async (args: RouteArgs, ctx: ToolCon
       await mkdir(ws, { recursive: true });
       st = await initFlow(ws, spec, specPath);
     }
+    if (st) await layout.configureFlowInputs(st,project.dir,inputOverrides);
     if (args.action === "placement" || args.action === "blocks") return await placementAction(args, ctx, st, ws);
-    if (!st) st = await loadFlow(ws);
+    if (!st) {st = await loadFlow(ws);await layout.configureFlowInputs(st,project.dir,inputOverrides);}
     if (args.action === "status") {
       const text = [...statusLines(st), "", `next: ${nextStep(st).text}`, ...(args.finish ? [await finishFlow(st, args.finish)] : [])].join("\n");
       return { text, json: { action: "status", stages: st.stages, best_seed: st.best_seed, best_board: st.best_board, finished: st.finished, next: nextStep(st).stage } };
@@ -181,7 +194,7 @@ const routeHandler = durable("board_route", async (args: RouteArgs, ctx: ToolCon
     if (args.action === "auto") {
       const r = await runAuto(host, state, { seeds: args.seeds, jobs, all: args.all, until: args.until });
       const last = r.ran[r.ran.length - 1];
-      const lines = r.ran.flatMap((x) => [`== ${x.stage}`, x.outcome.verdict, ...x.outcome.lines]);
+      const lines = [...(state.inputNotices??[]),...r.ran.flatMap((x) => [`== ${x.stage}`, x.outcome.verdict, ...x.outcome.lines])];
       return {
         text: [...lines, "", ...(last ? [`next: ${nextStep(state).text}`] : ["nothing to run: every stage up to " + args.until + " already passed"])].join("\n"),
         json: { action: "auto", ok: !r.stopped, stopped: r.stopped?.verdict ?? null, ran: r.ran.map((x) => ({ stage: x.stage, verdict: x.outcome.verdict })), best_board: state.best_board },
@@ -265,9 +278,9 @@ async function floorplanFiles(projectDir: string, args: { floorplan?: string | u
  */
 async function placementAction(args: RouteArgs, ctx: ToolContext, st: FlowState | null, ws: string) {
   const project = ctx.requireProject();
-  const spec = st?.spec ?? (await prepareLayout(project.dir, { name: project.name })).spec;
+  const spec = st?.spec ?? (await prepareLayout(project.dir, { name: project.name, ...(args.fixed_refs ? {fixed:args.fixed_refs} : {}) })).spec;
   const reqDir = isAbsolute(spec.requirements) ? spec.requirements : resolve(spec.base, "..", spec.requirements);
-  const req = await layout.readRequirementsDir(reqDir);
+  const req = await readOperationInputs(project.dir,args.pcb,{...st?.inputOverrides,...(args.layers !== undefined ? {layers:args.layers} : {}),...(args.pair_specs !== undefined ? {pairs:args.pair_specs} : {})});
   const ground = req.acceptance.stack_policy.ground_net ?? "GND";
   const base = join(ws, "base", `${spec.stem}.kicad_pcb`);
   const board = args.pcb ? await jailPath(project.dir, args.pcb) : args.action === "blocks" && (await readFile(base, "utf8").then(() => true, () => false)) ? base : (await locateProject(project.dir)).pcb;
@@ -277,14 +290,14 @@ async function placementAction(args: RouteArgs, ctx: ToolContext, st: FlowState 
   const dir = layoutDir(project.dir);
   await mkdir(dir, { recursive: true });
   if (args.action === "blocks") {
-    const r = layout.blocksFor(text, { split: (args.split ?? "").split(",").map((x) => x.trim()).filter(Boolean), ground, heights: req.heights.entries ?? [] });
+    const r = layout.blocksFor(text, { split: (args.split ?? "").split(",").map((x) => x.trim()).filter(Boolean), ground, heights: [] });
     const target = args.blocks ? await jailPath(project.dir, args.blocks) : join(dir, "blocks.json");
     await writeFile(target, JSON.stringify(r.blocks, null, 1) + "\n");
     return { text: [`${Object.keys(r.blocks).length} blocks of ${relative(project.dir, board)} -> ${relative(project.dir, target)} (a floorplan group names them in \`blocks\`):`, ...r.lines].join("\n"), json: { action: "blocks", file: relative(project.dir, target), blocks: r.blocks } };
   }
   const blocksFile = args.blocks ? await jailPath(project.dir, args.blocks) : join(dir, "blocks.json");
   const blocks = await readJsonOrNull<Record<string, { parts: string[] }>>(blocksFile);
-  const r = layout.placementFor(text, { fixed: new RegExp(spec.fixed), ground, ...(blocks ? { blocks } : {}), board: relative(project.dir, board) });
+  const r = layout.placementFor(text, { fixed: nativeFixed(text,spec.fixed), ground, ...(blocks ? { blocks } : {}), board: relative(project.dir, board) });
   const target = join(dir, "placement.json");
   await writeFile(target, JSON.stringify(r.report, null, 1) + "\n");
   return {
@@ -299,7 +312,7 @@ async function placementAction(args: RouteArgs, ctx: ToolContext, st: FlowState 
  * with `halo`, escape halos on the layout workspace's base board instead (placement only, the fab board untouched).
  */
 async function courtyardsAction(
-  args: { pcb?: string | undefined; workspace?: string | undefined; margin: number; halo?: string | undefined; haloMm: number; refit?: string | undefined; bodies?: string | undefined },
+  args: { pcb?: string | undefined; workspace?: string | undefined; margin: number; halo?: string | undefined; haloMm: number; refit?: string | undefined; bodies?: string | undefined; replaceNewer?: boolean | undefined; locks_approved?: string | undefined },
   ctx: ToolContext,
   inProject: (rel: string) => Promise<string>,
 ) {
@@ -332,7 +345,7 @@ async function courtyardsAction(
       return `${k}: courtyard ${v.courtyard.length === 4 ? "rectangle" : `${v.courtyard.length}-corner outline`} ${box} (pads ${v.pads.join(", ")}${v.body ? `; body ${v.body.join(", ")}` : ""})`;
     });
     const reason = `courtyards refit ${Object.keys(r.refitted).join(", ")}: pads${Object.values(r.refitted).some((v) => v.body) ? " and datasheet body" : ""} + ${args.margin} mm`;
-    const ad = await adoptCandidate(ctx, { candidate: cand, board: relative(project.dir, files.pcb), reason });
+    const ad = await adoptCandidate(ctx, { candidate: cand, board: relative(project.dir, files.pcb), reason, locks_approved:args.locks_approved, replaceNewer: !!args.replaceNewer, replaceNewerArg: "replaceNewer" });
     return { text: [`${reason}.`, ...lines, ad.text].join("\n"), json: { refitted: r.refitted, adopt: ad.data } };
   }
   if (args.halo) {
@@ -354,7 +367,7 @@ async function courtyardsAction(
   const cand = join(dir, `${files.stem}.kicad_pcb`);
   await writeFile(cand, r.text);
   const reason = `courtyards: ${n} added (pad extent + ${args.margin} mm), ${r.inverted_rects_fixed} inverted rectangle(s) fixed`;
-  const ad = await adoptCandidate(ctx, { candidate: cand, board: relative(project.dir, files.pcb), reason });
+  const ad = await adoptCandidate(ctx, { candidate: cand, board: relative(project.dir, files.pcb), reason, locks_approved:args.locks_approved, replaceNewer: !!args.replaceNewer, replaceNewerArg: "replaceNewer" });
   const list = Object.entries(r.added).slice(0, 12).map(([k, [w, h, l]]) => `${k} ${w} x ${h} ${l}`);
   return {
     text: [`${reason}.`, ...(n ? [`Added: ${list.join("; ")}${n > 12 ? `; ... ${n - 12} more` : ""}`] : []), ad.text].join("\n"),

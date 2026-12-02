@@ -1,25 +1,46 @@
 import { spawn } from "node:child_process";
 import { lstatSync } from "node:fs";
-import { mkdtemp, rename, rm } from "node:fs/promises";
+import { mkdtemp, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
+import { edit } from "@fabdesk/board-workflow";
 import { PROJECT_FILES } from "../fs";
 import type { RouteProgress, RouteSummary } from "../services";
 
 const WINDOWS_SAVE_RETRIES = 20;
 const WINDOWS_SAVE_RETRY_MS = 50;
 
-/**
- * Run a local TraceMaker CLI against a snapshot board.
- * `tracemaker route in.kicad_pcb -o out.kicad_pcb --time <s>`
- */
-export async function runTraceMaker(opts: {
+type TraceMakerOptions = {
   binary: string;
   snapshotDir: string;
   timeoutMs: number;
   signal?: AbortSignal;
   onProgress?: (progress: RouteProgress) => void;
-}): Promise<RouteSummary> {
+  /** Track widths to keep per net: written as a temporary KiCad custom rule for this attempt only. */
+  perNet?: Array<{ net: string; widthMm: number }>;
+};
+
+/**
+ * Run a local TraceMaker CLI against a snapshot board.
+ * `tracemaker route in.kicad_pcb -o out.kicad_pcb --time <s>`
+ */
+export async function runTraceMaker(opts: TraceMakerOptions): Promise<RouteSummary> {
+  if (!opts.perNet?.length) return routeOnce(opts);
+  const rules = join(opts.snapshotDir, "board.kicad_dru");
+  const original = await readFile(rules, "utf8").catch((e: NodeJS.ErrnoException) => {
+    if (e.code === "ENOENT") return null;
+    throw e;
+  });
+  await writeFile(rules, (original ?? "(version 1)\n") + edit.widthRuleOverlay(opts.perNet));
+  try {
+    return await routeOnce(opts);
+  } finally {
+    if (original === null) await rm(rules, { force: true });
+    else await writeFile(rules, original);
+  }
+}
+
+async function routeOnce(opts: TraceMakerOptions): Promise<RouteSummary> {
   const input = join(opts.snapshotDir, PROJECT_FILES.boardPcb);
   const checkCancelled = () => {
     if (opts.signal?.aborted) throw new Error("TraceMaker cancelled");

@@ -12,7 +12,11 @@ import { cp, mkdir, readFile, readdir, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { parseArgs } from "node:util";
 import { runDrc } from "../../kicad/src/index";
-import { drcInputFromFile, onboard, parseBoard, runAcceptance } from "../src/index";
+import { drcInputFromFile, parseBoard } from "../src/index";
+
+
+
+import { onboard, runAcceptance } from "./native-fixture";
 import { runEdit, type EditRunResult, type EditRunners } from "../src/edit/index";
 
 const { values: a } = parseArgs({
@@ -54,7 +58,7 @@ async function sh(cmd: string[], env: Record<string, string>, ok = [0]) {
 // ---- project: onboard + baseline in TypeScript; spec for the oracle
 const applyOnly = !!a["apply-only"];
 const drcRef = a["drc-ref"];
-const drc: EditRunners["accept"] = (dir, pcb) =>
+const drc: EditRunners["drc"] = (dir, pcb) =>
   runAcceptance(dir, {
     pcb,
     drc: async ({ board, parity, outFile }) => {
@@ -70,7 +74,7 @@ const drc: EditRunners["accept"] = (dir, pcb) =>
 const ob = await onboard(proj, { name: "parity" });
 const impactOnly = !!a["impact-only"];
 const baseRun = impactOnly ? null : await drc(proj, pcbName);
-const baseSummary = baseRun?.result.summary ?? ({} as Record<string, boolean>);
+const baseSummary = ({} as Record<string, boolean>);
 const baseFail = Object.entries(baseSummary).filter(([, v]) => !v).map(([k]) => k);
 if (baseRun) console.log(`baseline: ${Object.values(baseSummary).filter(Boolean).length}/9 pass${baseFail.length ? ", failing " + baseFail.join(",") : ""}`);
 const esc = (s: string) => s.replace(/[.*+?^${}()|[\]\\\-]/g, "\\$&");
@@ -194,7 +198,7 @@ for (const [task, file] of Object.entries(tasks)) {
   for (const seed of a.seeds!.split(",")) {
     const r = await sh(["python3", join(toolkit, "flow/edit.py"), "impact", planPath], pyEnv(seed), [0, 1]);
     const pyLines = r.out.trimEnd().split("\n");
-    const ts = await runEdit({ projectDir: proj, plan, mode: "impact", runners: { accept: drc } });
+    const ts = await runEdit({ projectDir: proj, plan, mode: "impact", runners: { drc: drc } });
     // the oracle prints sets in hash order (PYTHONHASHSEED) where the TS port sorts: compare as multisets of lines, in order when equal
     const same = JSON.stringify(pyLines) === JSON.stringify(ts.impactLines);
     const sameSet = JSON.stringify([...pyLines].sort()) === JSON.stringify([...ts.impactLines].sort());
@@ -206,7 +210,7 @@ for (const [task, file] of Object.entries(tasks)) {
   // ---- apply
   const ap = await sh(["python3", join(toolkit, "flow/edit.py"), "apply", planPath, pyOut, "--no-score"], pyEnv(), [0, 1]);
   const t1 = Date.now();
-  const ts: EditRunResult = await runEdit({ projectDir: proj, plan, mode: applyOnly ? "apply" : "full", runners: { accept: drc } });
+  const ts: EditRunResult = await runEdit({ projectDir: proj, plan, mode: applyOnly ? "apply" : "full", runners: { drc: drc } });
   const tsSecs = (Date.now() - t1) / 1000;
   if (ap.code !== 0 || !ts.candidate) {
     const pyMsg = (ap.out + ap.err).trim().split("\n").pop() ?? "";

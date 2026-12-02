@@ -16,7 +16,7 @@ import { devicesCommand, formatDevices, parseDevicesArgs } from "../src/cli/devi
 import { formatPairing, formatRelayLine, pairCommand, parsePairArgs } from "../src/cli/pair";
 import { persistRemoteFlags, remoteSettingFromFlags } from "../src/cli/remote";
 import { parseArgs } from "../src/main";
-import { serve, type Daemon } from "../src/serve";
+import { serve, type Daemon } from "./serve-fixture";
 import { mockServices } from "../../../packages/tools/test/mock-services";
 
 const DEFAULT_REMOTE = { enabled: false, host: "0.0.0.0", port: REMOTE_DEFAULT_PORT };
