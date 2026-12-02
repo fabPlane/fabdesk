@@ -44,3 +44,11 @@ upstream publishes a fixed release, then regenerate the standalone mobile
 lockfile and rerun the audit and Metro Android export.
 
 Source: https://github.com/advisories/GHSA-fc5q-39xc-vjpf
+
+## @expo/cli 54.0.27: tar8 input
+
+With the scoped tar@^7 override to tar 8.0.5, npm extraction uses an async pipeline
+destination that passes the source iterable to `extract({input, ...})`. Existing
+hashing, strip, filter, fileList and entry renaming remain unchanged. The root
+`scripts/test/tar-consumers.test.ts` exercises the installed consumer; see
+`patches/README.md` at the repository root for migration details and removal.
