@@ -241,6 +241,7 @@ describe("registry", () => {
     expect(names).toEqual([
       "load_toolset",
       "request_project_creation",
+      "project_create",
       "pcb_environment",
       "project_status",
       "circuit_build",
@@ -381,7 +382,7 @@ describe("registry", () => {
       "board_job",
     ]);
     for (const n of names) expect(n).toMatch(/^[a-z][a-z0-9_]*$/);
-    expect(reg.byToolset("core").length).toBe(11);
+    expect(reg.byToolset("core").length).toBe(12);
     expect(() =>
       defineTool({
         name: "bad.name",

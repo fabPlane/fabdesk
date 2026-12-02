@@ -1081,6 +1081,11 @@ export interface ProjectResolver {
   /** id, name, slug or absolute path; null when it does not exist. */
   resolve(ref: string): Promise<ProjectHandle | null>;
   list(): Promise<ProjectHandle[]>;
+  /**
+   * Create a blank registered project: a new folder under `parentDirectory` (absolute), or under the default
+   * projects folder. Never reuses a folder. Absent on hosts that cannot create projects.
+   */
+  create?(name: string, parentDirectory?: string): Promise<{ id: string; name: string }>;
 }
 
 export type AppBridgeStatus = {

@@ -12,7 +12,7 @@ import { createHash } from "node:crypto";
 import { readFile, readdir, lstat, mkdtemp, rm } from "node:fs/promises";
 import { z } from "zod/v4";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { ASSEMBLY_MANIFEST_PATH, AssemblyPcbCheckReceipt, type ProjectBoardSources, type FpPcbBoardSpec, type NetlistFile } from "@fabdesk/protocol";
 import { PROJECT_FILES, exists, jailPath, mtimeMs, readJsonOrNull, writeAtomic, writeJson } from "../fs";
 import {
@@ -77,9 +77,33 @@ export const request_project_creation = defineTool({
   annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: false, idempotentHint: true },
   handler: async ({ instruction }, ctx) => {
     const project = ctx.requireProject();
-    if (!project.manifest().ideaDraft) throw new ToolError("This is already a project. Use its existing engineering tools.", "precondition");
+    if (!project.manifest().ideaDraft) throw new ToolError("This is already a project. Use its existing engineering tools; for a second board, create its project with project_create.", "precondition");
     await project.updateManifest({ ideaDraft: { requestedBuild: instruction } });
     return ok("Project setup is ready. No engineering files have been created. The user can create the project to continue this request, or keep exploring.", { projectSetupRequired: true, projectId: project.id });
+  },
+});
+
+export const project_create = defineTool({
+  name: "project_create", toolset: "core", title: "Create a project for another board",
+  description: "Create a blank fabPlane project next to the current one. A project holds one board, so a design with more than one board (a module and its carrier, a main board and a daughterboard) needs one project per board: create the extra project here rather than asking the user to. Returns the new project's id; pass it as `project` to the project-scoped tools to build that board. Copies no files and leaves the open project unchanged. Do not use it for another revision or variant of the current board.",
+  inputSchema: {
+    name: z.string().trim().min(1).max(80).describe("Project name for the other board, e.g. the current project's name plus the board's role (\"drone-compute\")."),
+    layers: z.number().int().min(1).max(32).optional().describe("Copper layers for the new board; 2 when omitted."),
+  },
+  annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: false, idempotentHint: false },
+  handler: async ({ name, layers }, ctx) => {
+    const current = ctx.requireProject();
+    const projects = ctx.services.projects;
+    if (!projects.create) throw new ToolError("This host cannot create projects. Ask the user to create one and give you its name or id.", "unavailable");
+    if ((await projects.list()).some((p) => p.name.toLowerCase() === name.toLowerCase())) throw new ToolError(`A project named "${name}" already exists. Use it by passing it as \`project\`, or choose another name.`, "invalid_args");
+    const created = await projects.create(name, dirname(current.dir));
+    const handle = await projects.resolve(created.id);
+    if (!handle) throw new ToolError("The new project could not be opened after it was created.", "internal");
+    if (layers !== undefined) await handle.updateManifest({ board: { ...handle.manifest().board, layers } });
+    return ok(
+      `Created project "${handle.name}" (${handle.id}) at ${handle.dir} for another board of "${current.name}", ${handle.manifest().board.layers} copper layers. Pass project: "${handle.id}" to project-scoped tools to work on it; calls without \`project\` still act on "${current.name}".`,
+      { projectId: handle.id, name: handle.name, dir: handle.dir, layers: handle.manifest().board.layers, createdFromProjectId: current.id },
+    );
   },
 });
 
@@ -1071,6 +1095,7 @@ export const render_board = defineTool({
 export const coreTools = [
   load_toolset,
   request_project_creation,
+  project_create,
   pcb_environment,
   project_status,
   circuit_build,

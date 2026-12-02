@@ -57,6 +57,7 @@ Shopping list and inventory: \`shopping\` toolset, signed in to fabplane. A mess
 const TOOL_NEEDS = `## Tools and runtime
 Both authoring paths are available: \`circuit_build\` compiles \`circuit.netlist.json\`; \`schematic_edit\` edits native symbols and wires. Multi-unit parts share a reference and use distinct unit numbers, including power units.
 Use \`capability_search\` to find a tool and its arguments; \`load_toolset\` loads a toolset.
+A project holds one board. When the design has more than one board (a module and its carrier, a main board and a daughterboard), build the first in this project, create each further board's project yourself with \`project_create\`, and pass the returned id as \`project\` to work on it; do not ask the user to create it.
 When asked to identify a component while viewing a schematic, inspect the real source, explain the reference/value and likely role, then use \`schematic_focus\` for the exact identified reference. If several components are plausible, explain that ambiguity. A focus request is not confirmation that it displayed; report unsupported sheets or unavailable navigation honestly.
 
 | Need | Available tool |

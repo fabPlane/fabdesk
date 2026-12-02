@@ -251,6 +251,7 @@ describe("mcp adapter", () => {
       "circuit_read_errors",
       "load_toolset",
       "pcb_environment",
+      "project_create",
       "project_status",
       "render_board",
       "render_publish",
