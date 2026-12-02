@@ -120,7 +120,8 @@ describe("mcp adapter", () => {
         arguments: { kind: "symbol", libId: "Device:R" },
       },
     });
-    expect(undiscovered.isError).toBe(true);
+    expect(undiscovered.isError).toBeFalsy();
+    expect((undiscovered.content as Array<{ text?: string }>)[0]?.text).toContain("symbol Device:R");
     const search = await client.callTool({
       name: "capability_search",
       arguments: { query: "describe part pins" },
@@ -136,6 +137,35 @@ describe("mcp adapter", () => {
     });
     expect(called.isError).toBeFalsy();
     expect((called.content as Array<{ text?: string }>)[0]?.text).toContain("symbol Device:R");
+  });
+
+  test("capability calls report unknown names and return the schema for invalid arguments", async () => {
+    const { client, server, registry } = await pair(["project_status"]);
+    try {
+      const unknown = await client.callTool({name: "capability_call", arguments: {name: "missing_capability"}});
+      expect(unknown.isError).toBe(true);
+      expect((unknown.content as Array<{text?: string}>)[0]?.text).toContain("unknown capability missing_capability");
+      expect((unknown.content as Array<{text?: string}>)[0]?.text).toContain("capability_search");
+      for (const args of [{kind: "invalid"}, {kind: "symbol", libId: "Device:R", extra: true}]) {
+        const invalid = await client.callTool({name: "capability_call", arguments: {name: "circuit_describe_part", arguments: args}});
+        expect(invalid.isError).toBe(true);
+        expect((invalid.content as Array<{text?: string}>)[0]?.text).toContain("invalid arguments for circuit_describe_part");
+        expect(invalid.structuredContent).toMatchObject({inputSchema: registry.jsonSchema(registry.get("circuit_describe_part")!)});
+      }
+    } finally { await client.close(); await server.close(); }
+  });
+
+  test("capability_call respects session exclusions without requiring search for available names", async () => {
+    const { client, server } = await pair(["project_status"], ["load_toolset"]);
+    try {
+      const excluded = await client.callTool({name: "capability_call", arguments: {name: "load_toolset", arguments: {toolset: "board"}}});
+      expect(excluded.isError).toBe(true);
+      expect((excluded.content as Array<{text?: string}>)[0]?.text).toContain("not available in this session");
+      expect((excluded.content as Array<{text?: string}>)[0]?.text).toContain("capability_search");
+      expect((await client.listTools()).tools.some(t => t.name === "board_edit")).toBe(false);
+      const available = await client.callTool({name: "capability_call", arguments: {name: "circuit_describe_part", arguments: {kind: "symbol", libId: "Device:R"}}});
+      expect(available.isError).toBeFalsy();
+    } finally { await client.close(); await server.close(); }
   });
 
   test("native capability search hides legacy netlist compiler operations", async () => {

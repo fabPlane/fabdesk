@@ -1,4 +1,4 @@
-/** Copper left hanging by an edit: dangling tracks and vias, and routes of nets that lost every pad (the toolkit's `route_region`). */
+/** Legacy board_route geometric cleanup, and explicit deletion of padless nets. Edits use native cleanup. */
 import { pyRound } from "../accept";
 import { parseBoard } from "../board";
 import { removeSpans, topLevelSpans, type Span } from "../sexpr";
@@ -9,6 +9,7 @@ type Pt = [number, number];
  * Repeatedly drop segments with a free end (not on a pad, via or another segment of the net) and vias joined to
  * nothing. `only`: prune just these nets (the ones an edit touched); others keep their partial routes.
  */
+// Follow-up: board_route cleanup — "KiCad decides, once after routing"; used by nudge only.
 export function pruneDangling(text: string, only?: Set<string>): { text: string; pruned: number } {
   const board = parseBoard(text);
   const padAt = new Map<string, Array<[number, number, number]>>();

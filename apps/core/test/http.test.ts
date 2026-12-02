@@ -7,7 +7,7 @@ import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/
 import { PrivacyStatus, type FabQuoteHistory } from "@fabdesk/protocol";
 import type { AgentEvent, AgentRun, AgentSession } from "@fabdesk/agents";
 import { snapshotProjectDependencies, type CoreServices } from "@fabdesk/tools";
-import { serve, type Daemon } from "../src/serve";
+import { serve, type Daemon } from "./serve-fixture";
 import { SettingsRepo } from "../src/db";
 import { mockServices } from "../../../packages/tools/test/mock-services";
 
@@ -757,7 +757,7 @@ describe("http daemon", () => {
 
     const native = await connect(daemon.token, "?profile=native");
     const nativeNames = (await native.client.listTools()).tools.map((tool) => tool.name);
-    expect(nativeNames).toHaveLength(21);
+    expect(nativeNames).toHaveLength(22);
     expect(nativeNames).toContain("circuit_describe_part");
     expect(nativeNames).toContain("pcb_inspect");
     expect(nativeNames).toContain("schematic_review");

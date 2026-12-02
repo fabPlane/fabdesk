@@ -19,7 +19,7 @@ import { parseArgs } from "node:util";
 import { regionRip } from "../src/lastmile/replace";
 import { blockNets, blockPlan } from "../src/layout/blockeval";
 import { readFloorplan, selectGroups, type Blocks, type Region } from "../src/layout/floorplan";
-import type { Requirements } from "../src/requirements";
+import type { OperationInputs } from "../src/operation-input-types";
 
 const { values: a } = parseArgs({ options: { out: { type: "string" }, toolkit: { type: "string", default: "/home/shane/pcb-worktrees/heldout" }, only: { type: "string" } } });
 if (!a.out) throw new Error("--out is required");
@@ -109,7 +109,7 @@ const blocksFile = `${C6P}/review/c6-route85/blocks.json`;
 const blocks = JSON.parse(await readFile(blocksFile, "utf8")) as Blocks;
 const fp = readFloorplan(JSON.parse(await readFile(fpFile, "utf8")), blocks);
 const acceptance = JSON.parse(await readFile(`${C6P}/requirements/acceptance.json`, "utf8"));
-const req = { acceptance } as unknown as Requirements;
+const req = { acceptance } as unknown as OperationInputs;
 const basePlan = JSON.parse(await readFile(`${C6P}/review/c6-route85/plan-r6.json`, "utf8"));
 for (const [groups, gnd] of [["display", false], ["charger,buck_5v", false], ["keyboard", true]] as const) {
   const d = join(out, `eval-${groups.replace(",", "+")}${gnd ? "-gnd" : ""}`);

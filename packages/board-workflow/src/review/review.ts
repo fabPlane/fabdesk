@@ -245,6 +245,7 @@ export async function runReview(project: ReviewProject, env: ReviewEnv, opts: Ru
       r = { ...newResult(name, "?"), status: "error", detail: `${e instanceof Error ? e.name : "Error"}: ${e instanceof Error ? e.message : String(e)}` };
       await writeFile(join(out, `${name}.traceback.txt`), e instanceof Error ? (e.stack ?? String(e)) : String(e));
     }
+    if (ctx.ownerInputSource) r.artifacts["owner_inputs"] = ctx.ownerInputSource;
     r.seconds = (Date.now() - t) / 1000;
     // findings so far carry their ids for the expert pack
     ctx.results.push(r);
@@ -277,6 +278,7 @@ export async function runReview(project: ReviewProject, env: ReviewEnv, opts: Ru
     checks,
     findings,
   };
+  for (const detail of ctx.inputNotes) review.checks.push({name:"review-inputs",layer:"L0",status:"skipped",seconds:0,detail,artifacts:{}});
   if (h2 !== ctx.hash) review.checks.push({ name: "hash-stable", layer: "L0", status: "error", seconds: 0, detail: `design changed during the review (${ctx.hash.slice(0, 8)} -> ${h2.slice(0, 8)})`, artifacts: {} });
   const dup = new Map<string, number>();
   for (const f of findings) dup.set(f.id, (dup.get(f.id) ?? 0) + 1);
@@ -429,7 +431,8 @@ export interface Candidate {
   newFindings?: string[];
   collateralNets?: number;
   unplannedMoved?: number;
-  proofPass?: boolean;
+  proofPass?: boolean; // legacy
+  nativePass?: boolean;
 }
 
 /**

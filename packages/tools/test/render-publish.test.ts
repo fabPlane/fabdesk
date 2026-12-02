@@ -144,16 +144,21 @@ test("an edit during completion aborts without replacing prior canonical views o
     expect(await readFile(join(f.project.dir, path), "utf8")).toBe("previous");
 });
 
-test("a stable failing measurement is published as a failing handoff, never a clean pass", async () => {
+test("publication succeeds with DRC opens and ERC errors reported as facts", async () => {
   const f = await fixture();
+  f.ctx.services.kicad.runDrc = async () => ({ violations: [], unconnected: [], schematicParity: [], counts: { errors: 1, warnings: 0, unconnected: 3 } });
   f.ctx.services.kicad.runErc = async () => ({
     violations: [],
     counts: { errors: 2, warnings: 0 },
   });
   const result = await f.run();
-  expect(result.isError).toBe(true);
+  expect(result.isError).toBeFalsy();
   expect(result.json).toMatchObject({ checksPass: false, erc: { errors: 2 } });
-  expect(result.text).toContain("Checks need attention");
+  expect(result.text).toContain("DRC: 1 errors, 3 unconnected");
+  expect(result.text).toContain("ERC: 2 errors");
+  expect(result.text).toContain("reports/drc.json");
+  expect(result.text).toContain("reports/erc.json");
+  expect(result.text).not.toContain("Checks need attention");
   expect(
     JSON.parse(await readFile(join(f.project.dir, "reports/erc.json"), "utf8")).counts.errors,
   ).toBe(2);

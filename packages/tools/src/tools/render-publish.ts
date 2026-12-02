@@ -21,7 +21,7 @@ export const render_publish = defineTool({
   toolset: "core",
   title: "Publish saved design handoff",
   description:
-    "Publish canonical PCB, complete schematic and interactive 3D previews plus DRC/ERC reports from the final saved files. Stages outputs privately and rejects intervening edits. Returns check failures and declared model coverage; does not navigate the desktop or approve manufacturing. Single-board projects only.",
+    "Publish canonical PCB, complete schematic and interactive 3D previews plus DRC/ERC reports from the final saved files. Stages outputs privately and rejects intervening edits. Returns check counts and declared model coverage; does not navigate the desktop or approve manufacturing. Single-board projects only.",
   inputSchema: { maxWidth: z.number().int().min(320).max(4096).default(1600) },
   annotations: {
     readOnlyHint: false,
@@ -249,7 +249,7 @@ export const render_publish = defineTool({
           erc.measurement?.revisionStable === true;
         return {
           ...ok(
-            `Published current PCB, schematic, interactive 3D and canonical reports. Saved-board DRC: ${drc.counts.errors} errors, ${drc.counts.unconnected} open; ERC: ${erc.counts.errors} errors. ${checksPass ? "Electrical checks passed." : "Checks need attention; inspect the canonical reports."}`,
+            `Published current PCB, schematic, interactive 3D and canonical reports. Saved-board DRC: ${drc.counts.errors} errors, ${drc.counts.unconnected} unconnected; ERC: ${erc.counts.errors} errors. Reports: reports/drc.json, reports/erc.json.`,
             {
               pcbRevision,
               schematicRevision: previewHierarchy.aggregateRevision,
@@ -262,7 +262,7 @@ export const render_publish = defineTool({
               outputs: outputs.map((output) => output.path.split(sep).join("/")),
             },
           ),
-          isError: !checksPass,
+          isError: false,
         };
       } finally {
         await rm(stage, { recursive: true, force: true });

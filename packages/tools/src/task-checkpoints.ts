@@ -735,3 +735,20 @@ export function compactTaskComparison(
       }
     : null;
 }
+
+/** Read only the requested native board from the retained task baseline, checking its recorded identity. */
+export async function readTaskStartBoard(project: ProjectHandle, path: string) {
+  const checkpoint = (await listTaskCheckpoints(project)).find(c=>c.role === "baseline");
+  const file = checkpoint?.files.find(f=>f.path === path && f.sha256 !== null);
+  if (!checkpoint || !file) return null;
+  const saved = await checkpointFiles(project, {...checkpoint,files:[file]});
+  return saved[0]?.data ? {checkpointId:checkpoint.id,createdAt:checkpoint.createdAt,text:saved[0].data.toString("utf8")} : null;
+}
+
+/** The first edit starts a retained board task. Never retroactively label an older saved task's board as its start. */
+export async function ensureEditTaskStart(project: ProjectHandle, runtimeId: string | null) {
+  return withCheckpointLock(project, async () => {
+    if ((await listTaskCheckpoints(project)).length) return;
+    await retainUnlocked(project, {name:"Before first board edit",reason:"Native board task start before board_edit changes",role:"baseline"}, runtimeId);
+  });
+}

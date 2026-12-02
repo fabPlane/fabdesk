@@ -13,7 +13,7 @@ import {
   type FinishItMilestoneId,
   type FinishItMilestoneState,
 } from "@fabdesk/protocol";
-import { acceptanceSatisfied, readAcceptanceState, readDoneMode, readReviewGate, type AcceptanceState, type DoneMode, type ReviewGate } from "@fabdesk/tools";
+import { baselineRecovery, acceptanceSatisfied, readAcceptanceState, readDoneMode, readReviewGate, type AcceptanceState, type DoneMode, type ReviewGate } from "@fabdesk/tools";
 
 export type FinishItSnapshot = {
   hasNetlist: boolean;
@@ -240,7 +240,7 @@ export async function boardPlacedByOwner(dir: string): Promise<boolean> {
   return !(await fabdeskBuiltBoard(dir));
 }
 
-/** Acceptance results are keyed `A1_connectivity`, `A2_drc`, ...: match a check by its code. */
+/** OperationRules results are keyed `A1_connectivity`, `A2_drc`, ...: match a check by its code. */
 const hasCheck = (list: string[], code: string) => list.some((k) => k === code || k.startsWith(`${code}_`));
 
 export function milestoneDone(id: FinishItMilestoneId, snap: FinishItSnapshot): boolean {
@@ -252,21 +252,17 @@ export function milestoneDone(id: FinishItMilestoneId, snap: FinishItSnapshot): 
     case "route": {
       // a measured A1 (connectivity) on this exact board outranks an earlier route report; a board that came in with
       // opens is judged by no new failure (they were there before the work)
-      const a = snap.acceptance;
-      if (a?.state === "current" && hasCheck(a.failing, "A1")) return snap.doneMode === "no-regression" && !hasCheck(a.regressions, "A1");
+      if(snap.acceptance) return snap.acceptance.state === "current" && snap.acceptance.kicad?.unconnected === 0;
       return snap.routed && (snap.routeOpen === null || snap.routeOpen === 0);
     }
     case "review":
       // every finding settled on the saved board; a board change since the last review makes it stale
       return snap.review?.state === "pass";
     case "verify":
-      // with the board workflow in use, done means A1-A9 pass on the saved board, not only DRC/ERC counts
-      if (snap.acceptance && !acceptanceSatisfied(snap.acceptance, snap.doneMode ?? "strict")) return false;
-      // no new failure: the board's own pre-existing DRC/ERC findings are judged by A1-A9, not by raw counts of zero
-      if (snap.acceptance && snap.doneMode === "no-regression") return true;
+      if(snap.acceptance) return snap.acceptance.state === "current" && snap.acceptance.pass && snap.acceptance.kicad?.errors === 0 && snap.acceptance.kicad?.unconnected === 0;
       return (
         snap.drcErrors === 0 &&
-        (snap.drcUnconnected === null || snap.drcUnconnected === 0) &&
+        snap.drcUnconnected === 0 &&
         (snap.hasSchematic ? snap.ercErrors === 0 : true)
       );
   }
@@ -358,22 +354,7 @@ export function snapshotNote(id: FinishItMilestoneId, snap: FinishItSnapshot): s
             ? "ERC not run"
             : `ERC ${snap.ercErrors} error${snap.ercErrors === 1 ? "" : "s"}`,
         );
-      if (snap.acceptance)
-        parts.push(
-          snap.acceptance.state === "none"
-            ? "A1-A9 not measured"
-            : snap.acceptance.state === "stale"
-              ? "A1-A9 stale (board changed)"
-              : snap.acceptance.pass
-                ? "A1-A9 pass"
-                : `A1-A9 failing ${snap.acceptance.failing.join(", ")}${
-                    snap.doneMode === "no-regression"
-                      ? snap.acceptance.regressions.length
-                        ? `; new: ${snap.acceptance.regressions.join(", ")}`
-                        : " (all were failing before the work: no new failure)"
-                      : ""
-                  }`,
-        );
+      if(snap.acceptance) parts.push(`KiCad measurement ${snap.acceptance.state}${snap.acceptance.kicad?`: ${snap.acceptance.kicad.errors} errors, ${snap.acceptance.kicad.unconnected} unconnected; ${snap.acceptance.newItems?.parity??0} new parity items`:""}`);
       if (snap.spiceOk === true) parts.push("SPICE ok");
       else if (snap.spiceOk === false) parts.push("SPICE failed");
       return parts.join(", ");
@@ -386,7 +367,7 @@ export function snapshotNote(id: FinishItMilestoneId, snap: FinishItSnapshot): s
  * project's runs, so the text says the tools are there rather than asking for load_toolset (kept as the fallback).
  */
 const BOARD_METHOD = `Board workflow: this project has a placed board, so the board tools (board_check, board_route, board_edit, board_review, board_release, board_job) are already loaded; only if one is missing, load_toolset {"toolset":"board"}.
-board_check measures A1-A9 on the saved board and says where it stands. Any change to the board, schematics, project files or requirements makes the review stale; long jobs return a job id (board_job waits for, reports or cancels them).
+board_check reports KiCad DRC, unconnected items and schematic parity on the saved board. Any change to the board, schematics, project files or requirements makes the review stale; long jobs return a job id (board_job waits for, reports or cancels them).
 Many opens after routing usually mean a placement problem: restructure the block or re-seed before tuning the router. Look at the board (render_view) before deciding.`;
 
 /** Prompt the existing agent to finish remaining work without asking the user. */
@@ -422,8 +403,8 @@ ${remaining || "- none — confirm verify reports are clean and stop"}
 How to finish each milestone:
 1. schematic — write or complete circuit.netlist.json (real parts and nets). Use library search tools when you need footprints.
 2. build — run circuit_build so board.kicad_pcb exists with placed footprints.
-${opts.boardChecks ? "3. route — run board_route: the layout stages (check, place, rank, route) when the board is not routed yet, then the last mile (new, try, validate, accept) until A1 (connectivity) passes; board_route status says the next step. Use board_edit for a targeted change." : "3. route — run route_run and keep going until open connections are 0. Unroute and retry a net if needed."}
-4. verify — ${opts.boardChecks ? "run board_check: done means A1-A9 pass on the saved board with schematic parity (DRC is part of it; a board that came in already failing checks is judged by no new failure against its first result; name each pre-existing failure). Also run " : "run "}verify_erc (if a schematic exists), ${opts.boardChecks ? "" : "verify_drc, "}and sim_run when the design can be simulated. Fix violations and re-run until DRC errors and unconnected items are 0 (and ERC errors are 0 when a schematic exists). SPICE is best-effort: run it, but a missing simulator is not a reason to stop.
+${opts.boardChecks ? "3. route — run board_route: the layout stages (check, place, rank, route) when the board is not routed yet, then the last mile (new, try, validate, accept) until KiCad reports 0 unconnected items; board_route status says the next step. Use board_edit for a targeted change." : "3. route — run route_run and keep going until open connections are 0. Unroute and retry a net if needed."}
+4. verify — ${opts.boardChecks ? "run board_check: verified means a current KiCad measurement with 0 errors, 0 unconnected items and no new schematic parity items. Warnings are reported. Judge whether the user’s request is met with this evidence. Also run " : "run "}verify_erc (if a schematic exists), ${opts.boardChecks ? "" : "verify_drc, "}and sim_run when the design can be simulated. Fix violations and re-run until DRC errors and unconnected items are 0 (and ERC errors are 0 when a schematic exists). SPICE is best-effort: run it, but a missing simulator is not a reason to stop.
 ${opts.boardChecks ? "5. review — run board_review (action run), then settle what it leaves: board_review fix lists each finding's proposal (apply settles what intent or evidence decides), dispose each remaining finding with evidence or fix the design, and re-run after a fix. Done when board_review gate passes. A finding only the owner can decide (spending money, changing a hard constraint) is reported, not decided: stop and list it.\n" : ""}
 ${opts.boardChecks ? BOARD_METHOD + "\n\n" : ""}Rules:
 - Use the fabPlane MCP tools. Do not invent a parallel workflow.

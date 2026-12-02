@@ -167,8 +167,9 @@ describe("board_review", () => {
     expect(d.text).toContain("recorded D1; it settles L4:MOUTH:J1*");
     expect(d.json?.["settles"]).toEqual(["L4:MOUTH:J1:-"]);
     expect((await call({ action: "intent" })).text).toContain("dec   D1");
-    const g = (await readReviewGate(project.dir)) as { state: string };
-    expect(g.state).toBe("open");
+    expect((await readReviewGate(project.dir)).state).toBe("stale");
+    await call({ action: "run", offline: true });
+    expect((await readReviewGate(project.dir)).state).toBe("open");
   });
 
   test("autopilot reviews, applies the fixes and ends with the owner's questions; try checks its inputs", async () => {

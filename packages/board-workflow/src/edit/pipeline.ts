@@ -1,28 +1,32 @@
+import { pairWidthFacts, recordMeasuredWidths } from "./repair-width";
+import { nativeProof, runMeasurement } from "../measurement";
+import { preEditOpenNets } from "./open-baseline";
+import { editLedgerFile, readEditLedger } from "./ledger";
+import { updateCandidateAllowances } from "./allowances";
+import { openConnections, boardDigest, type NativeDrc } from "./native-cleanup";
+import { editReply, measureEdit, editWideningMessage, type EditLedger, type EditMeasurements } from "./measurements";
 /**
  * The ECO pipeline: impact (what it touches; STOP = a decision) -> apply (score the unedited project, change board and
- * schematic, copy and edit the requirements) -> repair hook (the route stage's job; absent, the candidate keeps its
- * measured opens) -> A1-A9 proof against the project's baseline -> planned-vs-collateral diff.
+ * schematic, copy native design files) -> repair hook (the route stage's job; absent, the candidate keeps its
+ * measured opens) -> KiCad DRC against the saved board -> planned-vs-collateral diff.
  * The candidate is a folder with `origin.json` ({ project, files: {name: sha256} }) beside its board, which
  * `adoptCandidate` reads to write it into the project.
  */
 import { createHash } from "node:crypto";
-import { cp, mkdir, readFile, readdir, rm, writeFile } from "node:fs/promises";
-import { basename, dirname, join } from "node:path";
-import type { AcceptRun } from "../history";
-import { figures } from "../accept";
-import { acceptDir, type AcceptIndexEntry } from "../history";
-import { BOARD_DIR, designHash, exists, readJson, writeJsonFile } from "../files";
-import type { Comparison } from "../history";
+import {tmpdir} from "node:os";
+import { cp, mkdtemp, mkdir, readFile, readdir, rename, rm, writeFile } from "node:fs/promises";
+import { basename, dirname, join, relative } from "node:path";
+import { BOARD_DIR, exists, readJson, writeJsonFile } from "../files";
 import { applyEdit, type ApplyLog, type Scored } from "./apply";
 import { churn, diffBoards, revertNets, type BoardDiff, type Churn } from "./diff";
 import { loadEditEnv, type EditEnv } from "./env";
 import { fillAddDefaults, impact, impactLines, type ImpactReport } from "./impact";
 import { coordinatesInPlan, parsePlan, type EditPlan } from "./plan";
-import { judge, type Judgement } from "./proof";
+import { type Judgement } from "./proof";
 import { carryExclusions, exclusionsText, readDrcExclusions, violationId, withDrcExclusions, type CarriedExclusion, type DrcViolation } from "./exclusions";
+import { verifyRequestedMovePoses } from "./move-effects";
 import { EditStop } from "./sch";
-import { applyProjectRules } from "../rules";
-import { REQUIREMENT_FILES } from "../requirements";
+import { stackViaNets } from "./stack";
 
 export type EditMode = "impact" | "apply" | "proof" | "full";
 
@@ -32,17 +36,17 @@ export interface RepairInput {
   pcb: string;
   /** Nets whose copper the edit cut or deleted: the connections to route again. */
   routeAgain: string[];
-  ledger: { plan: EditPlan; impact: ImpactReport; applied: ApplyLog };
+  ledger: EditLedger;
 }
 
 export interface EditRunners {
-  /** A1-A9 on a project folder, recorded in that folder's history (`runAcceptance` with a DRC provider). */
-  accept(dir: string, pcb: string): Promise<AcceptRun>;
+  /** Native evidence only: refilled zones, dangling rules enabled, exclusions retained. */
+  drc?: ((dir: string, pcb: string) => Promise<NativeDrc>) | undefined;
   /**
    * The hook where the route stage plugs in: re-route what the edit opened, in the candidate, before the proof.
    * Absent, the candidate keeps its measured opens and the proof reports them.
    */
-  repair?(input: RepairInput): Promise<{ note: string } | null>;
+  repair?(input: RepairInput): Promise<{ note: string; steps?: import("../lastmile/repair").RepairStep[] } | null>;
   progress?(fraction: number, note: string): void;
 }
 
@@ -53,12 +57,16 @@ export interface EditRunInput {
   pcb?: string;
   /** For mode "proof": the candidate folder (default: the newest candidate of this plan id). */
   candidate?: string;
+  /** Internal orchestration: repair ran between apply and this proof computation. */
+  afterRepair?: boolean;
   runners: EditRunners;
   now?: () => Date;
 }
 
 export interface EditRunResult {
+  opens?: ReturnType<typeof openConnections>;
   mode: EditMode;
+  suggested_also_change?: { nets: string[]; reason: string };
   planId: string;
   /** PASS / STOP / FAIL line of the furthest stage reached. */
   verdict: string;
@@ -69,12 +77,10 @@ export interface EditRunResult {
   impactLines: string[];
   candidate?: { dir: string; pcb: string; origin: string };
   applied?: ApplyLog;
-  repair?: { available: boolean; note?: string; routeAgain: string[] };
-  proof?: Judgement & { id: string; record: string; comparison: ComparisonView | null; before: Record<string, boolean>; after: Record<string, boolean> };
+  repair?: { available: boolean; note?: string; attempts?: Array<{action:string;engines?:string[];reasons:string[];message?:string;wall_s?:number;from?:number;open?:number;applied?:boolean}>; routeAgain: string[] };
+  proof?: Judgement & { board_sha256?: string; native_evidence?: import("./native-cleanup").NativeEvidence; contract: EditMeasurements; id: string; record: string; comparison: ComparisonView | null; before: Record<string, boolean>; after: Record<string, boolean> };
   diff?: BoardDiff;
   churn?: Churn;
-  /** The churn guard: collateral nets given their source copper back; kept when the board scored no worse. */
-  guard?: { nets: string[]; kept: boolean; why?: string };
   /** DRC exclusions the edit made stale and that were re-keyed in the candidate's project file (see `exclusions.ts`). */
   exclusions?: { carried: CarriedExclusion[]; notes: string[] };
   agentCoordinates: number;
@@ -87,10 +93,12 @@ export interface ComparisonView {
   changes: Array<{ code: string; name: string; before: string; now: string; change: string }>;
 }
 
-const DESIGN_FILE = /\.(kicad_pcb|kicad_sch|kicad_sym|kicad_mod|kicad_pro|kicad_dru)$|^(sym|fp)-lib-table$/;
+const DESIGN_FILE = /\.(kicad_pcb|kicad_sch|kicad_sym|kicad_mod|kicad_pro|kicad_dru)$|^(sym|fp)-lib-table$|^component-height-screens\.json$/;
 
-/** Source revision and adoptable design/requirement files (project-relative paths). */
-export async function designFileHashes(dir: string): Promise<Record<string, string>> {
+/** Source revision and adoptable native design files (project-relative paths). */
+// `opts.pcb` names the board (project-relative) for a walk that is scoped to the board's folder; this walk covers the
+// whole tree, so it already includes that folder.
+export async function designFileHashes(dir: string, _opts: { pcb?: string } = {}): Promise<Record<string, string>> {
   const out: Record<string, string> = {};
   const native = async (rel = ""): Promise<void> => {
     for (const entry of await readdir(join(dir,rel), { withFileTypes: true }).catch(() => [])) {
@@ -101,14 +109,6 @@ export async function designFileHashes(dir: string): Promise<Record<string, stri
     }
   };
   await native();
-  const requirements = async (rel: string): Promise<void> => {
-    for (const entry of await readdir(join(dir, rel), { withFileTypes: true }).catch(() => [])) {
-      const name = join(rel, entry.name);
-      if (entry.isDirectory()) await requirements(name);
-      else if (entry.isFile()) out[name] = createHash("sha256").update(await readFile(join(dir, name))).digest("hex");
-    }
-  };
-  await requirements(join(BOARD_DIR, "requirements"));
   return out;
 }
 
@@ -120,62 +120,22 @@ async function newestCandidate(projectDir: string, id: string): Promise<string |
   return names.length ? join(editsDir(projectDir), names[names.length - 1]!) : null;
 }
 
-function view(c: Comparison | null): ComparisonView | null {
-  if (!c) return null;
-  return {
-    label: c.against,
-    newFailures: [...c.newFailures],
-    changes: c.deltas.map((d) => ({ code: d.code, name: d.name, before: d.before.pass ? "pass" : `fail(${d.before.figure})`, now: d.now.pass ? "pass" : `fail(${d.now.figure})`, change: d.change })),
-  };
-}
-
 /** Bump when the scoring basis changes (DRC flags, check set): cached before-scores are then recomputed. */
 export const SCORE_BASIS = "drc-error-parity-v1";
 
 /**
- * Score the unedited copy. The result is cached by design hash under `.fabdesk/board/edits/.before/` (every edit of one
- * source starts from the same score); the candidate's own history is seeded with it so the after-run compares with it.
+ * Measure the unedited copy and retain its native report as the candidate's before evidence.
  */
-async function beforeScore(env: EditEnv, copy: string, runners: EditRunners): Promise<{ scored: Scored; cached?: string }> {
-  const dh = (await designHash(copy)).design;
-  const cache = join(editsDir(env.projectDir), ".before", createHash("sha256").update(`${SCORE_BASIS}:${dh}`).digest("hex").slice(0, 24));
-  // the source's DRC report travels with the score: the proof reads its violations (DRC exclusions that follow the edit)
-  const drcOf = (file: string) => file.replace(/\.json$/, ".drc.json");
-  const seed = async (entry: AcceptIndexEntry, result: unknown, drc: string) => {
-    const dir = acceptDir(copy);
-    await mkdir(dir, { recursive: true });
-    await writeJsonFile(join(copy, entry.file), result);
-    await writeFile(join(copy, drcOf(entry.file)), drc);
-    await writeJsonFile(join(dir, "index.json"), [entry]);
-  };
-  const hit = await readJson<{ entry: AcceptIndexEntry; result: Scored }>(join(cache, "before.json")).catch(() => null);
-  const hitDrc = hit ? await readFile(join(cache, "before.drc.json"), "utf8").catch(() => null) : null;
-  if (hit?.result?.summary && hit.result.results && hitDrc !== null) {
-    await seed(hit.entry, hit.result, hitDrc);
-    return { scored: hit.result, cached: hit.entry.id };
-  }
-  const run = await runners.accept(copy, env.pcbName);
-  await writeJsonFile(join(cache, "before.json"), { entry: run.entry, result: run.result });
-  await cp(join(copy, drcOf(run.entry.file)), join(cache, "before.drc.json")).catch(() => {});
-  return { scored: run.result };
-}
-
-/**
- * Scoring as the toolkit's `edit.py score` did it: the folder's acceptance rules applied to its project file
- * (`apply_netclasses`), then A1-A9. A no-op for a board that keeps its native rules.
- */
-export function withProjectRules(r: EditRunners): EditRunners {
-  return {
-    ...r,
-    accept: async (dir, pcb) => {
-      await applyProjectRules(dir, pcb);
-      return r.accept(dir, pcb);
-    },
-  };
+async function beforeScore(env: EditEnv, copy: string, runners: EditRunners): Promise<{ scored: Scored; cached?: string; measurementId?: string }> {
+  if (!runners.drc) return {scored:{summary:{},results:{}} as Scored};
+  const m=await runMeasurement(copy,{pcb:env.pcbName,drc:({board})=>runners.drc!(copy,relative(copy,board))});
+  await writeJsonFile(join(copy,"before-native-drc.json"),m.report);
+  // It carries no acceptance verdicts; the native evidence above is the before measurement.
+  return {scored:{summary:{},results:{}} as Scored, measurementId:m.id};
 }
 
 export async function runEdit(input0: EditRunInput): Promise<EditRunResult> {
-  const input = { ...input0, runners: withProjectRules(input0.runners) };
+  const input = input0;
   const mode = input.mode ?? "full";
   const plan = parsePlan(input.plan);
   const t0 = Date.now();
@@ -193,7 +153,7 @@ export async function runEdit(input0: EditRunInput): Promise<EditRunResult> {
     rep = impact(plan, env);
   } catch (e) {
     if (!(e instanceof EditStop)) throw e;
-    rep = { id: plan.id, board: "", missing_refs: [], parts: {}, nets: {}, unconnected_pins: [], cascade_candidates: [], copper: { delete_on_nets: [], delete_mm: 0, delete_vias: 0, prune_on_nets: [] }, requirements: {}, contracts: [], schematic: [], review: [], identity: [], verdict: e.message };
+    rep = { id: plan.id, board: "", missing_refs: [], parts: {}, nets: {}, unconnected_pins: [], cascade_candidates: [], copper: { delete_on_nets: [], delete_mm: 0, delete_vias: 0, prune_on_nets: [] }, contracts: [], schematic: [], review: [], identity: [], verdict: e.message };
   }
   lap("impact", t);
   const stopped = !rep.verdict.startsWith("PASS");
@@ -208,14 +168,14 @@ export async function runEdit(input0: EditRunInput): Promise<EditRunResult> {
   const projectHashes = await designFileHashes(env.projectDir);
   projectHashes[env.pcbName] = createHash("sha256").update(env.pcbText).digest("hex");
   try {
-    applied = await applyEdit(plan, env, out, { score: async (d) => (await input.runners.accept(d, env.pcbName)).result, beforeScored: async (d) => (await applyProjectRules(d, env.pcbName), beforeScore(env, d, input.runners)) });
+    applied = await applyEdit(plan, env, out, { score: async (d) => (await beforeScore(env, d, input.runners)).scored, beforeScored: async (d) => beforeScore(env, d, input.runners) });
   } catch (e) {
     if (!(e instanceof EditStop)) throw e;
-    return { ...common, stage: "apply", verdict: e.message, stop: /^STOP/.test(e.message) };
+    return { ...common, stage: "apply", verdict: e.message, stop: /^STOP/.test(e.message), ...(e.suggested_also_change ? { suggested_also_change: e.suggested_also_change } : {}) };
   }
   lap("apply", t);
   const pcb = join(out, env.pcbName);
-  // files besides the board and the sheets the candidate changed (hole's library footprint, stack's acceptance.json), with
+  // files besides the board and the sheets the candidate changed (hole's library footprint, native project rules), with
   // the project's hash of each when the candidate was computed: adopt carries them, and refuses when the project's moved on
   const extra: Record<string, string | null> = {};
   const hashOf = async (path: string) => {
@@ -223,15 +183,6 @@ export async function runEdit(input0: EditRunInput): Promise<EditRunResult> {
     return b ? createHash("sha256").update(b).digest("hex") : null;
   };
   for (const rel of applied.log.extra_files ?? []) extra[rel] = await hashOf(join(env.projectDir, rel));
-  // the requirements the edit changed (an added or removed part in circuit.json, a moved anchor in mechanical.json):
-  // without them the adopted board fails A4 against the project's old circuit (an s7-whole agent copied them by hand)
-  for (const f of Object.values(REQUIREMENT_FILES)) {
-    const rel = `${BOARD_DIR}/requirements/${f}`;
-    if (rel in extra) continue;
-    const was = await hashOf(join(env.projectDir, rel));
-    const now = await hashOf(join(out, rel));
-    if (now !== null && now !== was) extra[rel] = was;
-  }
   // the project's DRC exclusions as they were: adopt carries the candidate's (re-keyed by the proof) only while they still are
   const proRel = join(dirname(env.pcbName), `${env.stem}.kicad_pro`);
   const proText = await readFile(join(env.projectDir, proRel), "utf8").catch(() => null);
@@ -239,88 +190,115 @@ export async function runEdit(input0: EditRunInput): Promise<EditRunResult> {
   await writeJsonFile(join(out, "origin.json"), { project: env.projectDir, files: projectHashes, ...(Object.keys(extra).length ? { extra } : {}), ...(exclusions ? { exclusions } : {}) });
   await mkdir(dirname(join(out, "before", env.pcbName)), { recursive: true });
   await writeFile(join(out, "before", env.pcbName), env.pcbText);
-  const ledger = { plan, impact: rep, applied: applied.log };
+  const ledger = (await readEditLedger(out))!;
+  const nativeBefore = await readJson<NativeDrc>(join(out,"before-native-drc.json")).catch(()=>null);
+  if (ledger.scope && nativeBefore) {
+    ledger.scope.requirement_nets = preEditOpenNets(env.pcbText,nativeBefore);
+    // Pre-existing opens do not erase measurements of the original copper.
+    await writeJsonFile(join(out,"edit.json"),ledger);
+  }
+  applied.pcbText=await readFile(pcb,"utf8");
   const routeAgain = routeAgainOf(applied.log, plan);
   const candidate = { dir: out, pcb, origin: join(out, "origin.json") };
-  if (mode === "apply") return { ...common, stage: "apply", verdict: "PASS apply", stop: false, candidate, applied: applied.log, repair: { available: !!input.runners.repair, routeAgain }, ...(await diffOnly(env.pcbText, applied.pcbText, ledger)) };
+  if (mode === "apply") return { ...common, stage: "apply", verdict: "PASS apply" + ((plan.also_change || plan.allow_narrower || plan.allow_pair_change) ? `; ${editWideningMessage(measureEdit(env.pcbText, applied.pcbText, ledger))}` : ""), stop: false, candidate, applied: applied.log, repair: { available: !!input.runners.repair, routeAgain }, ...(await diffOnly(env.pcbText, applied.pcbText, ledger)) };
   return finish({ ...common, candidate, applied: applied.log }, env, plan, ledger, routeAgain, input, t0);
 }
 
 /**
- * Nets the repair should look at: the ones the edit cut, and an added part's pin nets (a new part is a new connection:
- * placed off a pour, or with no direct track, its pads are open and only the repair routes them).
+ * Nets the repair should look at: the ones the edit cut (a stack plan's removed vias among them: a via that carried a
+ * connection leaves it open), and an added part's pin nets (a new part is a new connection: placed off a pour, or with
+ * no direct track, its pads are open and only the repair routes them).
  */
 export function routeAgainOf(applied: ApplyLog, plan: EditPlan): string[] {
   const added = (plan.add ?? []).flatMap((ad) => Object.values(ad.pins));
-  return [...new Set([...(applied.moves?.cut_nets ?? []), ...(applied.landing?.cut_nets ?? []), ...(applied.pad_cut?.cut_nets ?? []), ...added])].filter(Boolean).sort();
+  const viaNets = plan.stack ? stackViaNets(plan.stack) : [];
+  return [...new Set([...(applied.moves?.cut_nets ?? []), ...(applied.landing?.cut_nets ?? []), ...(applied.pad_cut?.cut_nets ?? []), ...viaNets, ...added])].filter(Boolean).sort();
 }
 
-async function diffOnly(before: string, after: string, ledger: { plan: EditPlan; impact: ImpactReport; applied: ApplyLog }) {
+async function diffOnly(before: string, after: string, ledger: EditLedger) {
   const d = diffBoards(before, after);
   return { diff: d, churn: churn(d, ledger) };
 }
 
 type Partial0 = Omit<EditRunResult, "stage" | "verdict" | "stop" | "proof" | "diff" | "churn" | "repair"> & { candidate: NonNullable<EditRunResult["candidate"]>; applied: ApplyLog };
 
-/** Repair hook, A1-A9 proof against the project before the edit, diff. */
+/** Repair hook, native KiCad proof against the project before the edit, diff. */
 async function finish(
   base: Partial0,
   env: EditEnv,
   plan: EditPlan,
-  ledger: { plan: EditPlan; impact: ImpactReport; applied: ApplyLog },
+  ledger: EditLedger,
   routeAgain: string[],
   input: EditRunInput,
   t0: number,
 ): Promise<EditRunResult> {
   void t0;
   const dir = base.candidate.dir;
+  try { verifyRequestedMovePoses(await readFile(base.candidate.pcb, "utf8"), ledger.plan, input.afterRepair ? "repair" : "apply"); }
+  catch (e) {
+    if (!(e instanceof EditStop)) throw e;
+    return { ...base, stage: "apply", verdict: e.message, stop: false };
+  }
   const say = (p: number, note: string) => input.runners.progress?.(p, note);
   let repair: EditRunResult["repair"] = { available: false, routeAgain };
   let t = Date.now();
   if (input.runners.repair && routeAgain.length) {
     say(0.55, "repair (route stage)");
     const r = await input.runners.repair({ candidateDir: dir, pcb: base.candidate.pcb, routeAgain, ledger });
-    repair = { available: true, ...(r ? { note: r.note } : {}), routeAgain };
+    repair = { available: true, ...(r ? { note: r.note, ...(r.steps ? {attempts:r.steps.flatMap(s=>s.attempts ?? [])} : {}) } : {}), routeAgain };
   } else if (input.runners.repair) repair = { available: true, routeAgain };
   base.phases["repair"] = Math.round((Date.now() - t) / 100) / 10;
-  say(0.7, "A1-A9 proof");
-  t = Date.now();
-  const beforeRec = await readJson<Scored>(join(dir, "before-acceptance.json"));
-  let run = await input.runners.accept(dir, env.pcbName);
-  base.phases["proof"] = Math.round((Date.now() - t) / 100) / 10;
-  let after = await readFile(base.candidate.pcb, "utf8");
+  try { verifyRequestedMovePoses(await readFile(base.candidate.pcb, "utf8"), ledger.plan, input.afterRepair || (input.runners.repair && routeAgain.length) ? "repair" : "apply"); }
+  catch (e) {
+    if (!(e instanceof EditStop)) throw e;
+    return { ...base, stage: "apply", verdict: e.message, stop: false, repair };
+  }
   const source = await readFile(join(dir, "before", env.pcbName), "utf8");
+  say(0.7, "KiCad DRC of the candidate");
+  t = Date.now();
+  let after = await readFile(base.candidate.pcb, "utf8");
   let d = diffBoards(source, after);
   let ch = churn(d, ledger);
-  // churn guard (editbench): nets the plan did not touch get their original copper back if the whole board stays as good
-  let guard: EditRunResult["guard"];
-  if (ch.collateral_nets) {
-    say(0.85, `churn guard: original copper back on ${ch.collateral_nets} untouched net(s), then score`);
-    t = Date.now();
-    const g = await churnGuard(dir, env.pcbName, source, after, Object.keys(ch.collateral_detail), run, input.runners);
-    base.phases["guard"] = Math.round((Date.now() - t) / 100) / 10;
-    guard = { nets: Object.keys(ch.collateral_detail).sort(), kept: g.kept, ...(g.why ? { why: g.why } : {}) };
-    if (g.kept) {
-      run = g.run;
-      after = g.text;
-      d = diffBoards(source, after);
-      ch = churn(d, ledger);
-    }
+  const ex = input.runners.drc ? await followNativeExclusions(dir, env, plan.id, source, after, input.runners.drc, say) : null;
+  const exclusions = ex && (ex.carried.length || ex.notes.length) ? ex : undefined;
+  if(ex) await writeJsonFile(join(dir,"drc-exclusions.json"),ex);
+  ledger = (await readEditLedger(dir))!;
+  const finalText = await readFile(base.candidate.pcb, "utf8");
+  let baseline = await readJson<NativeDrc>(join(dir, "before-native-drc.json")).catch(() => null);
+  if (!baseline && input.runners.drc) {
+    const scratch=await mkdtemp(join(tmpdir(),"edit-baseline-proof-"));
+    try {
+      await cp(join(dir,"before"),scratch,{recursive:true});
+      await mkdir(dirname(join(scratch,env.pcbName)),{recursive:true});
+      await writeFile(join(scratch,env.pcbName),source);
+      for(const ext of ["kicad_pro","kicad_dru"]) {
+        const rel=env.pcbName.replace(/\.kicad_pcb$/,`.${ext}`);
+        await cp(join(env.projectDir,rel),join(scratch,rel)).catch((e:NodeJS.ErrnoException)=>{if(e.code!=="ENOENT")throw e;});
+      }
+      baseline=await input.runners.drc(scratch,env.pcbName);
+      await writeJsonFile(join(dir,"before-native-drc.json"),baseline);
+    } finally {await rm(scratch,{recursive:true,force:true});}
   }
-  // DRC exclusions the edit made stale (a swapped or moved part the owner had excluded), re-keyed, then scored again
-  t = Date.now();
-  const ex = await followExclusions(dir, env, plan.id, source, after, run, input.runners, say);
-  if (ex) {
-    run = ex.run;
-    base.phases["exclusions"] = Math.round((Date.now() - t) / 100) / 10;
-    await writeJsonFile(join(dir, "drc-exclusions.json"), { carried: ex.carried, notes: ex.notes });
-  }
-  const exclusions = ex && (ex.carried.length || ex.notes.length) ? { carried: ex.carried, notes: ex.notes } : undefined;
-  const j = judge(beforeRec, run.result);
-  await writeJsonFile(join(dir, "diff.json"), { ...d, churn: ch, ...(guard ? { guard } : {}) });
-  const proof = { ...j, id: run.entry.id, record: run.recordPath, comparison: view(run.baseline ?? run.previous), before: beforeRec.summary as Record<string, boolean>, after: run.result.summary as Record<string, boolean> };
+  const measurement = input.runners.drc && baseline ? await runMeasurement(dir, {
+    pcb: env.pcbName, before: baseline,
+    drc: ({board}) => input.runners.drc!(dir, relative(dir,board)),
+  }) : null;
+  const finalDrc = measurement?.report ?? null;
+  base.phases["proof"] = Math.round((Date.now() - t) / 100) / 10;
+  const evidence =
+    baseline && finalDrc && !measurement?.changedDuringRun && boardDigest(await readFile(base.candidate.pcb,"utf8"))===boardDigest(finalText)
+      ? { before: baseline, after: finalDrc, board_sha256: boardDigest(finalText) }
+      : undefined;
+  const contract = measureEdit(source, finalText, ledger, evidence);
+  contract.pair_width_facts = pairWidthFacts(ledger.scope?.measured_widths ?? recordMeasuredWidths(source, source, [...new Set((env.pairs ?? []).flatMap(p=>[p.p,p.n]))]), env.req);
+  const workspace = relative(env.projectDir, join(dir, ".lastmile"));
+  for (const finding of contract.violations) finding.detail = editReply(finding.detail, relative(env.projectDir, dir), ledger.plan.id, workspace);
+  const j = nativeProof(evidence?.before??null, evidence?.after??null);
+  const opens = finalDrc ? openConnections(finalText, finalDrc) : [];
+  await writeJsonFile(join(dir, "diff.json"), { ...d, churn: ch });
+  const proof = { ...j, contract, opens, ...(exclusions ? {exclusions} : {}), detail_files: { edit: "edit.json", diff: "diff.json" }, board_sha256: boardDigest(finalText), ...(evidence ? {native_evidence:evidence} : {}), id: measurement?.id ?? "missing-kicad-evidence", record: measurement ? join(dir,measurement.file) : "", comparison: null, before: {}, after: {} };
   await writeJsonFile(join(dir, "proof.json"), proof);
-  return { ...base, stage: "proof", verdict: j.verdict, stop: false, repair, proof, diff: d, churn: ch, ...(guard ? { guard } : {}), ...(exclusions ? { exclusions } : {}) };
+  return { ...base, opens, stage: "proof", verdict: j.verdict, stop: false, repair, proof, diff: d, churn: ch, ...(exclusions ? { exclusions } : {}) };
 }
 
 /**
@@ -329,88 +307,34 @@ async function finish(
  * not then match is put back as it was (and the board scored once more), so the proof never counts on a guess.
  * Null when there is nothing to look at (no exclusions, no source DRC report, nothing new).
  */
-async function followExclusions(
-  dir: string,
-  env: EditEnv,
-  editId: string,
-  source: string,
-  after: string,
-  run: AcceptRun,
-  runners: EditRunners,
-  say: (p: number, note: string) => void,
-): Promise<{ run: AcceptRun; carried: CarriedExclusion[]; notes: string[] } | null> {
-  const pro = join(dir, dirname(env.pcbName), `${env.stem}.kicad_pro`);
-  const proText = await readFile(pro, "utf8").catch(() => null);
-  const exclusions = proText !== null ? readDrcExclusions(proText) : null;
-  if (proText === null || !exclusions?.length) return null;
-  const index = await readJson<AcceptIndexEntry[]>(join(acceptDir(dir), "index.json")).catch(() => [] as AcceptIndexEntry[]);
-  const first = index[0];
-  if (!first || first.id === run.entry.id) return null;
-  const violations = async (file: string) =>
-    ((JSON.parse(await readFile(join(dir, file.replace(/\.json$/, ".drc.json")), "utf8")) as { violations?: DrcViolation[] }).violations ?? []);
-  const sourceViolations = await violations(first.file).catch(() => null);
-  const afterViolations = await violations(run.entry.file).catch(() => null);
-  if (!sourceViolations || !afterViolations) return null;
-  const c = carryExclusions({ exclusions, source, after, sourceViolations, afterViolations, editId });
-  if (!c.carried.length) return c.notes.length ? { run, carried: [], notes: c.notes } : null;
-  say(0.9, `DRC exclusions: ${c.carried.length} re-keyed after the edit, scoring again`);
-  await writeFile(pro, withDrcExclusions(proText, c.entries));
-  let next = await runners.accept(dir, env.pcbName);
-  const left = new Set((await violations(next.entry.file).catch(() => [] as DrcViolation[])).filter((v) => !v.excluded).map(violationId));
-  const missed = c.carried.filter((k) => left.has(k.violation));
-  const notes = [...c.notes];
-  if (missed.length) {
-    const back = c.entries.map((e) => {
-      const m = missed.find((k) => k.to === e.key);
-      return m ? exclusions.find((o) => o.key === m.from) ?? e : e;
-    });
-    await writeFile(pro, missed.length === c.carried.length ? proText : withDrcExclusions(proText, back));
-    next = await runners.accept(dir, env.pcbName);
-    for (const k of missed) notes.push(`not carried: ${k.line}: KiCad did not match the re-keyed exclusion, so this stays a new violation`);
-  }
-  return { run: next, carried: c.carried.filter((k) => !missed.includes(k)), notes };
-}
-
-/**
- * The editbench churn guard: a copy of the candidate with the collateral nets' copper taken from the source board,
- * scored; kept only when it is no worse on A1 opens, A2 errors, A7 and A8 nets and passes at least as many checks.
- * When kept, its board and its acceptance record (with its index entry) move into the candidate.
- */
-async function churnGuard(
-  dir: string,
-  pcbName: string,
-  source: string,
-  after: string,
-  nets: string[],
-  run: AcceptRun,
-  runners: EditRunners,
-): Promise<{ kept: false; why?: string } | { kept: true; text: string; run: AcceptRun; why?: undefined }> {
-  const scratch = join(dirname(dir), `.${basename(dir)}.guard`);
-  await rm(scratch, { recursive: true, force: true });
-  try {
-    await cp(dir, scratch, { recursive: true, filter: (src) => basename(src) !== ".lastmile" });
-    const text = revertNets(source, after, nets);
-    await writeFile(join(scratch, pcbName), text);
-    const g = await runners.accept(scratch, pcbName);
-    const a = figures(g.result), b = figures(run.result);
-    const passes = (r: AcceptRun["result"]) => Object.values(r.summary).filter(Boolean).length;
-    const worse = (["A1", "A2", "A7", "A8"] as const).filter((k) => a[k] > b[k]);
-    if (worse.length || passes(g.result) < passes(run.result))
-      return { kept: false, why: worse.length ? `worse on ${worse.map((k) => `${k} ${b[k]}->${a[k]}`).join(", ")}` : "fewer checks pass" };
-    await writeFile(join(dir, pcbName), text);
-    for (const f of [g.entry.file, g.entry.file.replace(/\.json$/, ".drc.json")]) await cp(join(scratch, f), join(dir, f)).catch(() => {});
-    const index = await readJson<AcceptIndexEntry[]>(join(acceptDir(dir), "index.json")).catch(() => [] as AcceptIndexEntry[]);
-    await writeJsonFile(join(acceptDir(dir), "index.json"), [...index, g.entry]);
-    return { kept: true, text, run: { ...g, recordPath: join(dir, g.entry.file) } };
-  } finally {
-    await rm(scratch, { recursive: true, force: true });
-  }
+async function followNativeExclusions(
+ dir:string, env:EditEnv, editId:string, source:string, after:string,
+ drc:NonNullable<EditRunners["drc"]>, say:(p:number,n:string)=>void,
+):Promise<{carried:CarriedExclusion[];notes:string[]}|null> {
+ const pro=join(dir,dirname(env.pcbName),`${env.stem}.kicad_pro`), proText=await readFile(pro,"utf8").catch(()=>null);
+ const exclusions=proText!==null?readDrcExclusions(proText):null;
+ if(proText===null||!exclusions?.length) return null;
+ const baseline=await readJson<NativeDrc>(join(dir,"before-native-drc.json")).catch(()=>null);
+ if(!baseline) return null;
+ const report=await drc(dir,env.pcbName);
+ const c=carryExclusions({exclusions,source,after,sourceViolations:(baseline.violations??[]) as DrcViolation[],afterViolations:(report.violations??[]) as DrcViolation[],editId});
+ if(!c.carried.length) return {carried:[],notes:c.notes};
+ say(0.9,`DRC exclusions: ${c.carried.length} re-keyed after the edit, measuring again`);
+ await writeFile(pro,withDrcExclusions(proText,c.entries));
+ const next=await drc(dir,env.pcbName), left=new Set(((next.violations??[]) as DrcViolation[]).filter(v=>!v.excluded).map(violationId));
+ const missed=c.carried.filter(k=>left.has(k.violation)), notes=[...c.notes];
+ if(missed.length) {
+  const back=c.entries.map(e=>{const m=missed.find(k=>k.to===e.key);return m?exclusions.find(o=>o.key===m.from)??e:e;});
+  await writeFile(pro,missed.length===c.carried.length?proText:withDrcExclusions(proText,back));
+  for(const k of missed) notes.push(`not carried: ${k.line}: KiCad did not match the re-keyed exclusion, so this stays a new violation`);
+ }
+ return {carried:c.carried.filter(k=>!missed.includes(k)),notes};
 }
 
 async function proofOnly(input: EditRunInput, plan: EditPlan, env: EditEnv, base: { mode: EditMode; planId: string; agentCoordinates: number; phases: Record<string, number> }): Promise<EditRunResult> {
   const dir = input.candidate ?? (await newestCandidate(env.projectDir, plan.id));
-  if (!dir || !(await exists(join(dir, "edit.json")))) throw new EditStop(`FAIL proof: no candidate for plan ${plan.id} (run mode apply first, or name the candidate folder)`);
-  const ledger = await readJson<{ plan: EditPlan; impact: ImpactReport; applied: ApplyLog }>(join(dir, "edit.json"));
+  if (!dir || !(await editLedgerFile(dir))) throw new EditStop(`FAIL proof: no candidate for plan ${plan.id} (run mode apply first, or name the candidate folder)`);
+  const ledger = await updateCandidateAllowances(dir, plan, env.pcbName);
   const routeAgain = routeAgainOf(ledger.applied, ledger.plan);
   const candidate = { dir, pcb: join(dir, env.pcbName), origin: join(dir, "origin.json") };
   const res = await finish({ ...base, impact: ledger.impact, impactLines: impactLines(ledger.impact), candidate, applied: ledger.applied }, env, plan, ledger, routeAgain, input, Date.now());

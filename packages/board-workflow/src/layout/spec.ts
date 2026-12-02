@@ -23,6 +23,7 @@ export interface Group {
 }
 
 export interface LayoutSpec {
+  projectInputs?: 1;
   name: string;
   stem: string;
   /** Folder holding the project files the flow starts from (copied into the workspace). */

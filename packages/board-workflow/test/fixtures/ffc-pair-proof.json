@@ -1,0 +1,104 @@
+{
+  "pairs": [
+    {
+      "p": "USB_A2_DP",
+      "n": "USB_A2_DN",
+      "class": "edit_pair_0",
+      "w": 0.2,
+      "gap": 0.3,
+      "neck_w": 0.2,
+      "reach": 0.625,
+      "layers": ["F.Cu", "In2.Cu", "B.Cu"],
+      "source": "name and topology",
+      "dimensions": "pre-edit copper",
+      "baseline": {
+        "skew": 0.30000000000000426,
+        "a8_skew": 0.3,
+        "straight_skew": 0.2952228522424605,
+        "imbalance": 0,
+        "coupled": 0.09,
+        "p": 61.38,
+        "n": 61.08,
+        "viasP": 4,
+        "viasN": 4
+      }
+    },
+    {
+      "p": "USB_A_DP",
+      "n": "USB_A_DN",
+      "class": "edit_pair_1",
+      "w": 0.2,
+      "gap": 0.3,
+      "neck_w": 0.2,
+      "reach": 0.625,
+      "layers": ["F.Cu", "In1.Cu", "In2.Cu", "B.Cu"],
+      "source": "name and topology",
+      "dimensions": "pre-edit copper",
+      "baseline": {
+        "skew": 0,
+        "a8_skew": 0,
+        "straight_skew": 0.00025431120107555216,
+        "imbalance": 0,
+        "coupled": 0.07,
+        "p": 107.3,
+        "n": 107.3,
+        "viasP": 5,
+        "viasN": 5
+      }
+    }
+  ],
+  "changes": [
+    {
+      "pair": ["USB_A2_DP", "USB_A2_DN"],
+      "before": {
+        "skew": 0.30000000000000426,
+        "a8_skew": 0.3,
+        "straight_skew": 0.2952228522424605,
+        "imbalance": 0,
+        "coupled": 0.09,
+        "p": 61.38,
+        "n": 61.08,
+        "viasP": 4,
+        "viasN": 4
+      },
+      "after": {
+        "skew": 3.460000000000001,
+        "a8_skew": 3.46,
+        "straight_skew": 3.4612662883662892,
+        "imbalance": 0,
+        "coupled": 0.05,
+        "p": 53.86,
+        "n": 57.32,
+        "viasP": 4,
+        "viasN": 4
+      },
+      "assessment": "skew 0.3 \u2192 3.46 mm; coupled share 0.09 \u2192 0.05; no requirement limit"
+    },
+    {
+      "pair": ["USB_A_DP", "USB_A_DN"],
+      "before": {
+        "skew": 0,
+        "a8_skew": 0,
+        "straight_skew": 0.00025431120107555216,
+        "imbalance": 0,
+        "coupled": 0.07,
+        "p": 107.3,
+        "n": 107.3,
+        "viasP": 5,
+        "viasN": 5
+      },
+      "after": {
+        "skew": 0.6599999999999966,
+        "a8_skew": 0.66,
+        "straight_skew": 0.661672805776135,
+        "imbalance": 1,
+        "coupled": 0.04,
+        "p": 128.94,
+        "n": 129.6,
+        "viasP": 6,
+        "viasN": 5
+      },
+      "assessment": "skew 0 \u2192 0.66 mm; coupled share 0.07 \u2192 0.04; via imbalance 0 \u2192 1; no requirement limit"
+    }
+  ]
+}
