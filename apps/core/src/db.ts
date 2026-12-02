@@ -4,6 +4,7 @@ import { randomBytes } from "node:crypto";
 import { mkdirSync } from "node:fs";
 import { dirname } from "node:path";
 import { RunRetention, type RunCapture } from "./run-retention";
+import { FabQuoteRepo } from "./opensource/fab-quote-repo";
 export { RUN_DUMP_RETENTION } from "./run-retention";
 import {
   Job,
@@ -287,6 +288,18 @@ export const MIGRATIONS: Migration[] = [
         recorded_at TEXT NOT NULL,
         PRIMARY KEY (distinct_id, event)
       );
+    `,
+  },
+  {
+    version: 16,
+    sql: `
+      CREATE TABLE IF NOT EXISTS fab_quotes (
+        id TEXT PRIMARY KEY,
+        project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+        recorded_at TEXT NOT NULL,
+        quote_json TEXT NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS fab_quotes_project ON fab_quotes(project_id, recorded_at DESC);
     `,
   },
 ];
@@ -1507,6 +1520,7 @@ export class Store {
   readonly settings: SettingsRepo;
   readonly finishIt: FinishItRepo;
   readonly funnel: FunnelRepo;
+  readonly fabQuotes: FabQuoteRepo;
   constructor(readonly db: Database) {
     this.projects = new ProjectRepo(db);
     this.threads = new ThreadRepo(db);
@@ -1518,6 +1532,7 @@ export class Store {
     this.settings = new SettingsRepo(db);
     this.finishIt = new FinishItRepo(db);
     this.funnel = new FunnelRepo(db);
+    this.fabQuotes = new FabQuoteRepo(db);
   }
   static open(path: string): Store {
     return new Store(openDatabase(path));
