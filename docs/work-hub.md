@@ -52,7 +52,7 @@ answers 403. Reads are available to paired devices.
 
 ## Importing a repository
 
-**Import** on a repository card opens the usual Import from GitHub dialog with the address filled
+**Import** on a repository card opens the usual Import dialog on its From GitHub tab with the address filled
 in; pasting an address there works too. The core clones anonymously first, exactly as for a public
 repository. If GitHub refuses and GitHub is connected, it clones once more with the connection
 (`apps/core/src/github-clone.ts`). That second clone fetches every file up front rather than on

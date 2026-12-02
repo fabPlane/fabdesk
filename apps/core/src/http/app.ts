@@ -12,6 +12,7 @@ import {
   AgentEffortPreference,
   CreateProject,
   CreateThread,
+  type ProjectDetail,
   DevicePushRegistration,
   PairClaim,
   pairingUrlFromEndpoints,
@@ -83,7 +84,7 @@ import {
   orderVendors,
   startOrderSession,
 } from "../opensource/order";
-import { hydrateClonedBoard, listKicadPcbFiles, remixCatalogProject } from "../opensource/remix";
+import { boardAdoptionConflict, hydrateClonedBoard, listKicadPcbFiles, remixCatalogProject } from "../opensource/remix";
 import { parsePublicGitHubUrl } from "../github-import";
 import { applyErrorReporting, captureCoreException } from "../sentry";
 import { parseTopics, sseResponse } from "./sse";
@@ -752,6 +753,31 @@ export function createApp(deps: AppDeps): Hono<Env> {
     if (!q.trim()) return c.json([]);
     return c.json(deps.store.threads.search(q));
   });
+  /** After an import: find its KiCad boards and open the only one, or leave the choice to the person. */
+  const importedProject = async (c: Context, project: ProjectDetail, inPlace = false) => {
+    try {
+      const handle = await deps.projects.handle(project.id);
+      const boards = handle ? (await listKicadPcbFiles(handle.dir)).map((entry) => entry.path) : [];
+      let adoptedBoard: string | null = null;
+      if (handle && boards.length === 1) {
+        const adopted = await hydrateClonedBoard({
+          project: handle, files: [{ path: boards[0]! }],
+          resolveCli: () => deps.services.kicad.resolveCli(),
+          exportPcbSvg: (cli, opts) => deps.services.kicad.exportPcbSvg(cli, opts),
+          boardStats: (cli, opts) => deps.services.kicad.boardStats(cli, opts),
+        });
+        adoptedBoard = adopted?.pcbPath ?? null;
+      }
+      c.req.raw.signal.throwIfAborted();
+      deps.funnel?.record("onboarding_first_project");
+      deps.funnel?.record("onboarding_first_kicad_import");
+      return c.json({ project: (await deps.projects.detail(project.id)) ?? project, boards, adoptedBoard }, 201);
+    } catch (error) {
+      // A cloned copy is ours to remove; a folder opened in place is only forgotten, never deleted.
+      await deps.projects.delete(project.id, { purge: !inPlace });
+      throw error;
+    }
+  };
   app.get("/projects/import-github/destination", async (c) => {
     if (deps.listener === "remote" && c.req.query("parentDirectory") !== undefined) {
       return c.json({ error: "Choosing a parent directory requires the local desktop connection" }, 403);
@@ -785,27 +811,17 @@ export function createApp(deps: AppDeps): Hono<Env> {
       signal: c.req.raw.signal,
       failOnCollision: true,
     });
-    try {
-      const handle = await deps.projects.handle(project.id);
-      const boards = handle ? (await listKicadPcbFiles(handle.dir)).map((entry) => entry.path) : [];
-      let adoptedBoard: string | null = null;
-      if (handle && boards.length === 1) {
-        const adopted = await hydrateClonedBoard({
-          project: handle, files: [{ path: boards[0]! }],
-          resolveCli: () => deps.services.kicad.resolveCli(),
-          exportPcbSvg: (cli, opts) => deps.services.kicad.exportPcbSvg(cli, opts),
-          boardStats: (cli, opts) => deps.services.kicad.boardStats(cli, opts),
-        });
-        adoptedBoard = adopted?.pcbPath ?? null;
-      }
-      c.req.raw.signal.throwIfAborted();
-      deps.funnel?.record("onboarding_first_project");
-      deps.funnel?.record("onboarding_first_kicad_import");
-      return c.json({ project: (await deps.projects.detail(project.id)) ?? project, boards, adoptedBoard }, 201);
-    } catch (error) {
-      await deps.projects.delete(project.id, { purge: true });
-      throw error;
-    }
+    return importedProject(c, project);
+  });
+  app.post("/projects/import-folder", async (c) => {
+    // The path names a folder on the host, so only the local desktop connection may send one.
+    if (deps.listener === "remote") return c.json({ error: "Importing a folder requires the local desktop connection" }, 403);
+    const body = z.object({
+      path: z.string().min(1),
+      name: z.string().trim().min(1).max(80),
+    }).parse(await c.req.json());
+    const project = await deps.projects.importFromFolder({ name: body.name, source: body.path });
+    return importedProject(c, project, true);
   });
   app.post("/projects/:id/adopt-board", async (c) => {
     const body = z.object({ path: z.string().min(1) }).parse(await c.req.json());
@@ -813,6 +829,8 @@ export function createApp(deps: AppDeps): Hono<Env> {
     if (!handle) return c.json({ error: "project not found" }, 404);
     const boards = await listKicadPcbFiles(handle.dir);
     if (!boards.some((entry) => entry.path === body.path)) return c.json({ error: "board not found in this project" }, 400);
+    const conflict = await boardAdoptionConflict(handle, body.path);
+    if (conflict) return c.json({ error: `This folder already has its own ${conflict}, and opening ${body.path} would replace it. Open ${conflict} instead, or move or rename it first.` }, 409);
     const adopted = await hydrateClonedBoard({
       project: handle, files: [{ path: body.path }],
       resolveCli: () => deps.services.kicad.resolveCli(),

@@ -204,6 +204,8 @@ describe("remote listener", () => {
       const query = new URLSearchParams({ name: "Remote probe", parentDirectory });
       expect((await fetch(`${remoteUrl}/projects/import-github/destination?${query}`, { headers: H() })).status).toBe(403);
     }
+    // A folder import names a host path outright, so the remote listener refuses it whatever the path.
+    expect((await fetch(`${remoteUrl}/projects/import-folder`, { method: "POST", headers: H(), body: JSON.stringify({ name: "Remote folder", path: home }) })).status).toBe(403);
     expect(await (await local("/projects")).json()).toEqual(before);
     expect((await fetch(`${remoteUrl}/projects/import-github/destination?name=Default`, { headers: H() })).status).toBe(200);
     expect((await fetch(`${remoteUrl}/projects`, { method: "POST", headers: H(), body: JSON.stringify({ name: "Remote default" }) })).status).toBe(201);

@@ -253,6 +253,10 @@ describe("finishItPrompt", () => {
     });
     expect(prompt).toContain("Finish it mode");
     expect(prompt).toContain("Do not ask the user step-by-step");
+    expect(prompt).toContain("Ask one question with request_user_input");
+    // a question's answer cannot carry a file, so a needed document is asked for as a path
+    expect(prompt).toContain("save it in the project folder");
+    expect(prompt).not.toContain("attach the datasheet");
     expect(prompt).toContain("circuit_build");
     expect(prompt).toContain("route_run");
     expect(prompt).toContain("verify_drc");

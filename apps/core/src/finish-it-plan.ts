@@ -388,8 +388,8 @@ export function finishItPrompt(input: {
     `Verify: ${snapshotNote("verify", input.snapshot)}`,
   ].join("\n");
   const header = input.followUp
-    ? "Continue the Finish it run. Do not stop to ask questions. Finish the remaining work."
-    : "Finish it mode: take this partially done fabPlane project all the way to a manufacturable board. Do not ask the user step-by-step questions. Work autonomously with the fabPlane MCP tools.";
+    ? "Continue the Finish it run. Finish the remaining work without asking about routine steps; if the same blocker is still in the way, ask the user for what clears it (see Rules) instead of repeating the attempt."
+    : "Finish it mode: take this partially done fabPlane project all the way to a manufacturable board. Do not ask the user step-by-step questions; ask only when you are blocked on something the user alone can supply. Work autonomously with the fabPlane MCP tools.";
   return `${header}
 
 Project: ${input.projectName}
@@ -409,6 +409,7 @@ ${opts.boardChecks ? "5. review — run board_review (action run), then settle w
 ${opts.boardChecks ? BOARD_METHOD + "\n\n" : ""}Rules:
 - Use the fabPlane MCP tools. Do not invent a parallel workflow.
 - Do not wait for another user message. Keep going until the remaining milestones are done or you are blocked by a missing tool/runtime.
+- Blocked on something only the user can supply (a part with no library symbol or footprint, a missing datasheet or pinout, a choice between design approaches, a layer count or stackup the design needs but the project does not have): do not end the turn with a report. Ask one question with request_user_input, naming what is missing and offering the ways forward as options (for example: provide the datasheet or reference design, use an available alternative you name, change the constraint), then wait for the answer and continue. The answer is text only and cannot carry a file, and a chat attachment sent while you wait does not reach this turn: when you need a document, ask the user to save it in the project folder (for example sketches/) and answer with its file name, or to answer with its full path, then read it from there. Ask before writing a partial design that silently leaves the blocked part out.
 - Prefer fixing the design over declaring victory with open DRC/ERC errors.
 - When finished, reply with a short status of each milestone.`;
 }
