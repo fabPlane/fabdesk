@@ -1,8 +1,13 @@
 import {
   applyThemeId,
+  assemblySelectionState,
   browserHost,
+  Button,
+  captureAssemblySelection,
   CoreClient,
+  CoreHttpError,
   CoreStatusScreen,
+  Dialog,
   FabdeskApp,
   SharedProjectDialog,
   TeamProjectsDialog,
@@ -14,8 +19,9 @@ import {
   type CoreInfo,
   type HostAdapter,
 } from "@fabdesk/ui";
-import { ReleaseNotes, ShareId, OpenSharedProjectIntent } from "@fabdesk/protocol";
-import { useEffect, useMemo, useState } from "react";
+import { OpenSharedProjectIntent, ProjectBoardSources, ReleaseNotes, type OpenLocalBoardIntent } from "@fabdesk/protocol";
+import { useQueryClient } from "@tanstack/react-query";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import { sentryUserFromAuth } from "../shared/sentry-user";
 import { disableRendererSentry, setRendererSentryUser } from "./sentry";
 import { startWebMcp } from "./webmcp";
@@ -171,17 +177,92 @@ function OpenCatalogBridge() {
 
 function OpenSharedProjectBridge() {
   const [intent, setIntent] = useState<OpenSharedProjectIntent | null>(null);
+  const close = useCallback(() => setIntent(null), []);
   useEffect(() => {
     let mounted = true;
-    const open = (intent: OpenSharedProjectIntent) => {
-      const parsed = OpenSharedProjectIntent.safeParse(intent);
-      if (mounted && parsed.success) setIntent(parsed.data);
+    const take = () => {
+      if (!mounted) return;
+      void bridge?.pendingOpenSharedProject().then((pending) => {
+        if (!mounted || !pending) return;
+        const parsed = OpenSharedProjectIntent.safeParse(pending);
+        if (parsed.success) setIntent(parsed.data);
+      });
     };
-    const unsubscribe = bridge?.onOpenSharedProject?.(open);
-    void bridge?.pendingOpenSharedProject?.().then(intent => { if (intent) open(intent); });
+    const unsubscribe = bridge?.onOpenSharedProject?.(take);
+    queueMicrotask(take);
     return () => { mounted = false; unsubscribe?.(); };
   }, []);
-  return intent ? "projectId" in intent ? <TeamProjectsDialog key={intent.projectId} initialProjectId={intent.projectId} onClose={()=>setIntent(null)} /> : <SharedProjectDialog key={intent.shareId} shareId={intent.shareId} onClose={() => setIntent(null)} /> : null;
+  if (intent && "localBoard" in intent) {
+    return <OpenLocalBoard intent={intent} onClose={close} />;
+  }
+  if (!intent) return null;
+  return "projectId" in intent
+    ? <TeamProjectsDialog key={intent.projectId} initialProjectId={intent.projectId} onClose={close} />
+    : <SharedProjectDialog key={intent.shareId} shareId={intent.shareId} onClose={close} />;
+}
+
+function OpenLocalBoard({ intent, onClose }: { intent: OpenLocalBoardIntent; onClose: () => void }) {
+  const client = useCoreClient();
+  const queryClient = useQueryClient();
+  const signedIn = useAuthStore((s) => s.state?.status === "signed_in");
+  const [failure, setFailure] = useState<{ intent: OpenLocalBoardIntent; text: string } | null>(null);
+
+  useEffect(() => {
+    if (!signedIn) return;
+    let canceled = false;
+    const { projectId, instanceId, pcbSha256 } = intent.localBoard;
+    const fail = (text: string) => setFailure({ intent, text });
+
+    void client.inspectBoardSources(projectId).then((result) => {
+      if (canceled) return;
+      const data = ProjectBoardSources.parse(result);
+      const selection = captureAssemblySelection(data, instanceId);
+      if (!selection || selection.projectId !== projectId || assemblySelectionState(data, selection) !== "owned") {
+        fail("The board source is unavailable in this local project.");
+        return;
+      }
+      const currentHash = data.sources.find((row) => row.source.id === selection.sourceId)?.pcbSha256;
+      if (!currentHash) {
+        fail("The local PCB is unavailable.");
+        return;
+      }
+      if (currentHash !== pcbSha256) {
+        fail("The local PCB has changed. Refresh the project in Project Workspace and try again.");
+        return;
+      }
+
+      const ui = useUiStore.getState();
+      if (ui.activeProjectId && ui.activeProjectId !== projectId) {
+        const notes = ui.notesDrafts[JSON.stringify([client.baseUrl, ui.activeProjectId])];
+        const hasUnfinishedWork = (notes && notes.content !== notes.base)
+          || Object.values(ui.projectExitBlocks).some((block) => block.projectId === ui.activeProjectId);
+        if (hasUnfinishedWork || !ui.goHome(client.baseUrl)) {
+          fail("Finish your work in the current project, then open the board link again.");
+          return;
+        }
+      }
+      if (!ui.setActiveProject(projectId)) {
+        fail("Finish your work in the current project, then open the board link again.");
+        return;
+      }
+      queryClient.setQueryData(["board-sources", projectId], data);
+      ui.setAssemblyBoard(selection);
+      ui.setBoardTab("pcb");
+      onClose();
+    }).catch((error: unknown) => {
+      if (canceled) return;
+      fail(error instanceof CoreHttpError && error.status === 404
+        ? "This project is unavailable in fabPlane’s local projects. Add the project to fabPlane, then try the board link again."
+        : "fabPlane could not verify the local board source. Try opening the board from the project in fabPlane.");
+    });
+
+    return () => { canceled = true; };
+  }, [client, intent, onClose, queryClient, signedIn]);
+
+  return signedIn && failure?.intent === intent ? <Dialog open onClose={onClose} title="Could not open board">
+    <p>{failure.text}</p>
+    <div className="mt-4 flex justify-end"><Button onClick={onClose}>Done</Button></div>
+  </Dialog> : null;
 }
 
 export function App() {
