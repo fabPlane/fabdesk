@@ -55,7 +55,8 @@ export function ChatFind({ paneRef }: { paneRef: RefObject<HTMLElement | null> }
   }, [scroller]);
 
   useEffect(() => {
-    const mac = isMac(host.platform);
+    // The browser host reports "web": let isMac read the real OS so ⌘F works in a Mac browser.
+    const mac = isMac(host.platform === "web" ? undefined : host.platform);
     const onKeyDown = (event: KeyboardEvent) => {
       const mod = mac ? event.metaKey && !event.ctrlKey : event.ctrlKey && !event.metaKey;
       if (!mod || event.altKey || event.defaultPrevented) return;
