@@ -1,4 +1,5 @@
 import { z } from "zod/v4";
+import { AssemblyBoardInstance } from "./assembly";
 
 export const ShareId = z.string().regex(/^[A-Za-z0-9_-]{16,80}$/);
 export const ProjectShareState = z.discriminatedUnion("visibility", [
@@ -159,8 +160,31 @@ export const SharedProjectStatus = SharedProject.pick({
 });
 export type SharedProjectStatus = z.infer<typeof SharedProjectStatus>;
 
-/** Authenticated project intents contain only an ID, never tokens or a remote API origin. */
-export const OpenSharedProjectIntent = z.union([z.object({shareId:ShareId}).strict(),z.object({projectId:z.string().uuid()}).strict()]);
+/** Identity of an imported board and the PCB revision the link refers to. */
+export const OpenLocalBoardIntent = z.object({
+  localBoard: z.object({
+    projectId: z.string().regex(/^prj_[a-z0-9]{1,76}$/),
+    instanceId: AssemblyBoardInstance.shape.id,
+    pcbSha256: z.string().regex(/^[a-f0-9]{64}$/),
+  }).strict(),
+}).strict();
+export type OpenLocalBoardIntent = z.infer<typeof OpenLocalBoardIntent>;
+
+export function parseLocalBoardHref(raw: string): OpenLocalBoardIntent | null {
+  // Match the raw URL so normalization cannot hide dot segments or authority data.
+  const match = /^fabplane:\/\/board\/([^/]+)\/([^/]+)\/([^/]+)$/.exec(raw);
+  if (!match) return null;
+  const [, projectId, instanceId, pcbSha256] = match;
+  const parsed = OpenLocalBoardIntent.safeParse({ localBoard: { projectId, instanceId, pcbSha256 } });
+  return parsed.success ? parsed.data : null;
+}
+
+/** Project intents are resolved using the app's own authenticated connection. */
+export const OpenSharedProjectIntent = z.union([
+  z.object({ shareId: ShareId }).strict(),
+  z.object({ projectId: z.string().uuid() }).strict(),
+  OpenLocalBoardIntent,
+]);
 export type OpenSharedProjectIntent = z.infer<typeof OpenSharedProjectIntent>;
 export function parseContributionProjectHref(raw:string):{projectId:string}|null {
   try {const u=new URL(raw);

@@ -3,6 +3,8 @@
  * and are re-exported here so renderer code (and the automation API) keeps one import site.
  */
 export {
+  assemblySelectionState,
+  captureAssemblySelection,
   CoreClient,
   CoreHttpError,
   parseJsonl,

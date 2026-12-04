@@ -93,11 +93,11 @@ function sendOpenCatalog(intent: OpenCatalogIntent): void {
   openCatalog.take();
 }
 
-function sendOpenSharedProject(intent: import("@fabdesk/protocol").OpenSharedProjectIntent): void {
+function notifyOpenSharedProject(): void {
   const win = BrowserWindow.getAllWindows()[0];
   if (!win || win.isDestroyed() || win.webContents.isLoadingMainFrame()) return;
-  win.webContents.send("fabdesk:open-shared-project", intent);
-  openSharedProject.take();
+  // Keep the payload queued until the renderer calls take(), even if it isn't listening yet.
+  win.webContents.send("fabdesk:open-shared-project");
 }
 
 app.on("open-url", (event, url) => {
@@ -105,7 +105,12 @@ app.on("open-url", (event, url) => {
   deliverFunnelHandoff(collectFunnelHandoff({ urls: [url] }));
   const shared = openSharedProject.offer(url);
   if (shared) {
-    sendOpenSharedProject(shared);
+    notifyOpenSharedProject();
+    const win = BrowserWindow.getAllWindows()[0];
+    if (win && "localBoard" in shared) {
+      if (win.isMinimized()) win.restore();
+      win.focus();
+    }
     return;
   }
   const intent = openCatalog.offer(url);
@@ -254,7 +259,7 @@ if (!app.requestSingleInstanceLock()) {
   app.on("second-instance", (_event, argv) => {
     deliverFunnelHandoff(collectFunnelHandoff({ argv }));
     const shared = openSharedProject.offer(argv);
-    if (shared) sendOpenSharedProject(shared);
+    if (shared) notifyOpenSharedProject();
     const intent = openCatalog.offer(argv);
     const win = BrowserWindow.getAllWindows()[0];
     if (win) {
