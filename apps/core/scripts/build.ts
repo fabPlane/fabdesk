@@ -9,7 +9,7 @@ import { cp, mkdir, rm } from "node:fs/promises";
 import { dirname, join, resolve } from "node:path";
 import { readText, worktreeDirty } from "../src/build-info";
 
-const TARGETS = ["bun-darwin-arm64", "bun-darwin-x64", "bun-linux-x64", "bun-windows-x64"] as const;
+const TARGETS = ["bun-darwin-arm64", "bun-linux-x64", "bun-windows-x64"] as const;
 type Target = (typeof TARGETS)[number];
 
 const args = process.argv.slice(2);

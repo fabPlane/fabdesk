@@ -10,8 +10,8 @@ The private TensorFleet repository remains available until cutover is verified.
 - Set `LINUX_RUNNER=github-hosted` until an owned Linux runner is registered for
   this repository. Fork PRs always use GitHub-hosted Ubuntu. Existing NAS and
   Blacksmith overrides remain available.
-- macOS defaults to GitHub-hosted Apple Silicon (`macos-15`); Intel packaging
-  uses `macos-15-intel`. Windows uses `windows-2025`. A freshly registered shared
+- macOS defaults to GitHub-hosted Apple Silicon (`macos-15`); there is no Intel
+  macOS build. Windows uses `windows-2025`. A freshly registered shared
   Mac can still be selected using its capacity variables and reservation ref.
 - Copy static configuration for CLI sync and the TraceMaker downloads bucket.
   Do not copy heartbeat timestamps from another repository. The monitoring
