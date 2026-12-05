@@ -40,6 +40,9 @@ import type {
   Message,
   OpenCatalogEntry,
   OpenCatalogIndex,
+  FabQuote,
+  FabQuoteHistory,
+  RecordFabQuote,
   OrderReadiness,
   OrderSession,
   OrderVendorId,
@@ -426,6 +429,14 @@ export class CoreClient {
       method: "POST",
       json: { vendor },
     });
+  }
+
+  fabQuoteHistory(id: string, archive?: string): Promise<FabQuoteHistory> {
+    const search = archive ? `?${new URLSearchParams({ archive })}` : "";
+    return this.request(`/projects/${encodeURIComponent(id)}/fab-quotes${search}`);
+  }
+  recordFabQuote(id: string, input: RecordFabQuote): Promise<FabQuote> {
+    return this.request(`/projects/${encodeURIComponent(id)}/fab-quotes`, { method: "POST", json: input });
   }
 
   // fabplane.com shopping lists & inventory (proxied by the core)

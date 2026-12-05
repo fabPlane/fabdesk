@@ -387,6 +387,10 @@ export function handleCoreEvent(event: CoreEvent, ctx: HandlerCtx): void {
       void qc.invalidateQueries({ queryKey: ["comments", event.projectId] });
       void qc.invalidateQueries({ queryKey: ["notes", event.projectId] });
       void qc.invalidateQueries({ queryKey: ["project-order", event.projectId] });
+      if (event.paths.length === 0 || event.paths.some(path =>
+        path === "board.kicad_pcb" || path === "fabplane.assembly.json" || path.startsWith("exports/"))) {
+        void qc.invalidateQueries({ queryKey: ["fab-quotes", event.projectId] });
+      }
       break;
     case "thread.created":
       // The list may be filtered by project; the daemon is the only place that knows the rest of

@@ -1,10 +1,10 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
-import { mkdir, mkdtemp, writeFile, unlink } from "node:fs/promises";
+import { mkdir, mkdtemp, writeFile, unlink, symlink } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
-import { PrivacyStatus } from "@fabdesk/protocol";
+import { PrivacyStatus, type FabQuoteHistory } from "@fabdesk/protocol";
 import type { AgentEvent, AgentRun, AgentSession } from "@fabdesk/agents";
 import { snapshotProjectDependencies, type CoreServices } from "@fabdesk/tools";
 import { serve, type Daemon } from "./serve-fixture";
@@ -864,6 +864,66 @@ describe("http daemon", () => {
     await assertBlocked();
     await unlink(join(created.path, "board.kicad_pcb"));
     await assertBlocked();
+  });
+
+  test("records JLCPCB prices by exact project PCB and ZIP without attaching old prices to edits", async () => {
+    const project = await daemon.projects.create("PCB quote history fixture");
+    const another = await daemon.projects.create("Other quote history fixture");
+    const route = `/projects/${project.id}/fab-quotes`;
+    const get = async (path = route) => await (await api(path)).json() as FabQuoteHistory;
+    const save = (body: unknown) => api(route, { method: "POST", body: JSON.stringify(body) });
+    expect((await get()).currentRevision).toBeNull();
+    const pcb = join(project.path, "board.kicad_pcb");
+    const archive = join(project.path, "exports", "fabrication.zip");
+    await mkdir(join(project.path, "exports"), { recursive: true });
+    const board = "(kicad_pcb (version 20240108))";
+    const zipBytes = "fixture archive bytes";
+    const sha = (str: string) => new Bun.CryptoHasher("sha256").update(str).digest("hex");
+    const receipt = (artifact: string, artifactSha256: string, basis: string, inputs: unknown[]) =>
+      JSON.stringify({ contract: "fabplane.output-revision.v1", projectId: project.id, artifact, artifactSha256, basis, inputs, generatedAt: new Date().toISOString(), dependencies: "unverified" });
+    await writeFile(pcb, board);
+    await writeFile(archive, zipBytes);
+    expect((await get()).currentRevision).toBeNull();
+    await mkdir(join(project.path, "exports", "gerbers"));
+    const inputs = ["board-F_Cu.gbr", "board-PTH.drl"].map(name => ({ path: `exports/gerbers/${name}`, sha256: sha(name) }));
+    for (const input of inputs) {
+      await writeFile(join(project.path, `${input.path}.revision.json`),
+        receipt(input.path, input.sha256, "pcb", [{ path: "board.kicad_pcb", sha256: sha(board) }]));
+    }
+    await writeFile(`${archive}.revision.json`, receipt("exports/fabrication.zip", sha(zipBytes), "saved-files", inputs));
+    const first = await get();
+    expect(first.archivePaths).toEqual(["exports/fabrication.zip"]);
+    expect(first.currentRevision?.boardSha256).toMatch(/^[0-9a-f]{64}$/);
+    const draft = { revision: first.currentRevision, quantity: 5, amount: "12.30", currency: "usd", leadTime: "4 days", options: "2 layers; price excludes shipping" };
+    expect((await save({ ...draft, quantity: 0 })).status).toBe(400);
+    expect((await save({ ...draft, revision: { ...draft.revision, archivePath: "exports/../fabrication.zip" } })).status).toBe(400);
+    expect((await fetch(`${daemon.url}${route}`)).status).toBe(401);
+    expect((await save(draft)).status).toBe(201);
+    expect((await save({ ...draft, quantity: 10, amount: "16.80", leadTime: "5 days" })).status).toBe(201);
+    expect((await get()).quotes).toMatchObject([
+      { quantity: 10, amount: "16.80", currency: "USD", leadTime: "5 days", revision: first.currentRevision },
+      { quantity: 5, amount: "12.30", currency: "USD", revision: first.currentRevision },
+    ]);
+    expect((await get(`/projects/${another.id}/fab-quotes`)).quotes).toEqual([]);
+    const release = "exports/release-1/controller-gerbers.zip";
+    await mkdir(join(project.path, "exports", "release-1"));
+    const releaseBytes = "different CAM archive";
+    await writeFile(join(project.path, release), releaseBytes);
+    await writeFile(join(project.path, "exports", "release-1", "manifest.json"),
+      JSON.stringify({ sources: { pcb: sha(board) }, files: { "controller-gerbers.zip": sha(releaseBytes) } }));
+    expect((await get(`${route}?archive=${encodeURIComponent(release)}`)).currentRevision?.archivePath).toBe(release);
+    await writeFile(archive, "replacement archive bytes");
+    expect((await get()).currentRevision).toBeNull();
+    expect((await save(draft)).status).toBe(409);
+    await writeFile(archive, "fixture archive bytes");
+    await writeFile(pcb, "(kicad_pcb (version 20240108) (generator new))");
+    expect((await get()).currentRevision).toBeNull();
+    expect((await save(draft)).status).toBe(409);
+    await unlink(archive);
+    await symlink(join(project.path, release), archive);
+    const unavailable = await get(`${route}?archive=exports%2Ffabrication.zip`);
+    expect(unavailable.currentRevision).toBeNull();
+    expect(unavailable.quotes).toHaveLength(2);
   });
 
   test("opensource catalog, remix, and order readiness", async () => {
