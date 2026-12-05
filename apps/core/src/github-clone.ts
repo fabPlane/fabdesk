@@ -5,6 +5,7 @@
  */
 import { readdir, rm } from "node:fs/promises";
 import { join } from "node:path";
+import { defaultGit } from "./finish-it-git";
 import { defaultGitClone, gitMissingFromClone } from "./projects";
 
 type Clone = typeof defaultGitClone;
@@ -19,10 +20,19 @@ export async function cloneGitHubRepository(opts: {
   /** Git environment carrying the GitHub connection, or null when GitHub is not connected. */
   authEnv: () => Promise<NodeJS.ProcessEnv | null>;
   clone?: Clone;
+  commit?: string;
 }): Promise<{ authenticated: boolean }> {
   const clone = opts.clone ?? defaultGitClone;
+  const checkout = async () => {
+    if (!opts.commit) return;
+    opts.signal?.throwIfAborted();
+    const result = await defaultGit(["checkout", "--detach", opts.commit], { cwd: opts.dir });
+    if (result.exitCode !== 0) throw new Error("The revision from Workspace is unavailable in this repository.");
+    opts.signal?.throwIfAborted();
+  };
   try {
-    await clone(opts.url, opts.dir, opts.signal);
+    await clone(opts.url, opts.dir, opts.signal, opts.commit ? { full: true } : undefined);
+    await checkout();
     return { authenticated: false };
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
@@ -42,6 +52,7 @@ export async function cloneGitHubRepository(opts: {
         ? "Your GitHub connection cannot read this repository. Check the address, and that the connected account has access to it."
         : detail);
     }
+    await checkout();
     return { authenticated: true };
   }
 }

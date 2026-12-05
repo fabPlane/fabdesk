@@ -143,3 +143,5 @@ export type { SavedHost, SavedHosts } from "./pair/hosts";
 export { SharedProjectDialog } from "./board/SharedProjectDialog";
 
 export { TeamProjectsDialog } from "./board/TeamProjectsDialog";
+
+export { CreateProjectDialog } from "./sidebar/CreateProjectDialog";

@@ -7,6 +7,7 @@ import {
   CoreClient,
   CoreHttpError,
   CoreStatusScreen,
+  CreateProjectDialog,
   Dialog,
   FabdeskApp,
   SharedProjectDialog,
@@ -19,7 +20,7 @@ import {
   type CoreInfo,
   type HostAdapter,
 } from "@fabdesk/ui";
-import { OpenSharedProjectIntent, ProjectBoardSources, ReleaseNotes, type OpenLocalBoardIntent } from "@fabdesk/protocol";
+import { OpenSharedProjectIntent, ProjectBoardSources, ReleaseNotes, type OpenLocalBoardIntent, type OpenGitHubBoardIntent } from "@fabdesk/protocol";
 import { useQueryClient } from "@tanstack/react-query";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { sentryUserFromAuth } from "../shared/sentry-user";
@@ -192,6 +193,9 @@ function OpenSharedProjectBridge() {
     queueMicrotask(take);
     return () => { mounted = false; unsubscribe?.(); };
   }, []);
+  if (intent && "githubBoard" in intent) {
+    return <OpenGitHubBoard key={JSON.stringify(intent)} intent={intent} onClose={close} />;
+  }
   if (intent && "localBoard" in intent) {
     return <OpenLocalBoard intent={intent} onClose={close} />;
   }
@@ -201,7 +205,71 @@ function OpenSharedProjectBridge() {
     : <SharedProjectDialog key={intent.shareId} shareId={intent.shareId} onClose={close} />;
 }
 
-function OpenLocalBoard({ intent, onClose }: { intent: OpenLocalBoardIntent; onClose: () => void }) {
+function activateBoardProject(projectId: string, client: CoreClient): boolean {
+  const ui = useUiStore.getState();
+  if (ui.activeProjectId && ui.activeProjectId !== projectId) {
+    const notes = ui.notesDrafts[JSON.stringify([client.baseUrl, ui.activeProjectId])];
+    const hasUnfinishedWork = (notes && notes.content !== notes.base)
+      || Object.values(ui.projectExitBlocks).some((block) => block.projectId === ui.activeProjectId);
+    if (hasUnfinishedWork || !ui.goHome(client.baseUrl)) return false;
+  }
+  return ui.setActiveProject(projectId);
+}
+
+function OpenGitHubBoard({ intent, onClose }: { intent: OpenGitHubBoardIntent; onClose: () => void }) {
+  const client = useCoreClient();
+  const signedIn = useAuthStore((s) => s.state?.status === "signed_in");
+  const local = intent.githubBoard.local;
+  const localIntent = useMemo(() => local ? { localBoard: local } : null, [local]);
+  const [tryLocal, setTryLocal] = useState(!!localIntent);
+  const useRepository = useCallback(() => setTryLocal(false), []);
+  const [imported, setImported] = useState(false);
+  const [view, setView] = useState<{ kind: "import" } | { kind: "error"; message: string } | { kind: "preview"; svg: string } | null>(null);
+  const onImported = useCallback(() => { setView(null); setImported(true); }, []);
+
+  useEffect(() => {
+    if (!signedIn || tryLocal) return;
+    let canceled = false;
+    void client.resolveGitHubBoard(intent).then((board) => {
+      if (canceled) return;
+      if (!board) {
+        setView(imported ? { kind: "error", message: "The imported PCB could not be verified against Workspace." } : { kind: "import" });
+      } else if (board.active && activateBoardProject(board.projectId, client)) {
+        const ui = useUiStore.getState();
+        ui.setAssemblyBoard(null);
+        ui.setBoardTab("pcb");
+        onClose();
+      } else if (board.preview) {
+        setView({ kind: "preview", svg: board.preview });
+      } else {
+        setView({ kind: "error", message: board.active
+          ? "Finish your work in the current project, then open the board link again."
+          : "The exact local PCB was found, but its preview could not be rendered." });
+      }
+    }).catch(() => {
+      if (!canceled) setView({ kind: "error", message: "FabDesk could not verify this GitHub board." });
+    });
+    return () => { canceled = true; };
+  }, [client, imported, intent, onClose, signedIn, tryLocal]);
+
+  if (tryLocal && localIntent) return <OpenLocalBoard intent={localIntent} onClose={onClose} onUnavailable={useRepository} />;
+  if (!signedIn || !view) return null;
+  const { repository, commit, path } = intent.githubBoard;
+  if (view.kind === "import") return <CreateProjectDialog onClose={onClose} onCreated={onImported}
+    initialMode="github" initialUrl={`https://github.com/${repository}`} githubBoard={{ commit, path }} />;
+  if (view.kind === "preview") return <Dialog open onClose={onClose} title={path} className="!w-[min(900px,90vw)]">
+    <p className="mb-3 text-sm text-muted">PCB from Workspace · {commit.slice(0, 8)}</p>
+    <img className="h-[60vh] w-full object-contain" alt="Exact local PCB preview" src={`data:image/svg+xml,${encodeURIComponent(view.svg)}`} />
+  </Dialog>;
+  return <Dialog open onClose={onClose} title="Could not open board">
+    <p>{view.message}</p>
+    <div className="mt-4 flex justify-end"><Button onClick={onClose}>Done</Button></div>
+  </Dialog>;
+}
+
+function OpenLocalBoard({ intent, onClose, onUnavailable }: {
+  intent: OpenLocalBoardIntent; onClose: () => void; onUnavailable?: () => void;
+}) {
   const client = useCoreClient();
   const queryClient = useQueryClient();
   const signedIn = useAuthStore((s) => s.state?.status === "signed_in");
@@ -212,52 +280,44 @@ function OpenLocalBoard({ intent, onClose }: { intent: OpenLocalBoardIntent; onC
     let canceled = false;
     const { projectId, instanceId, pcbSha256 } = intent.localBoard;
     const fail = (text: string) => setFailure({ intent, text });
+    const unavailable = (text: string) => onUnavailable ? onUnavailable() : fail(text);
 
     void client.inspectBoardSources(projectId).then((result) => {
       if (canceled) return;
       const data = ProjectBoardSources.parse(result);
       const selection = captureAssemblySelection(data, instanceId);
       if (!selection || selection.projectId !== projectId || assemblySelectionState(data, selection) !== "owned") {
-        fail("The board source is unavailable in this local project.");
+        unavailable("The board source is unavailable in this local project.");
         return;
       }
       const currentHash = data.sources.find((row) => row.source.id === selection.sourceId)?.pcbSha256;
       if (!currentHash) {
-        fail("The local PCB is unavailable.");
+        unavailable("The local PCB is unavailable.");
         return;
       }
       if (currentHash !== pcbSha256) {
-        fail("The local PCB has changed. Refresh the project in Project Workspace and try again.");
+        unavailable("The local PCB has changed. Refresh the project in Project Workspace and try again.");
         return;
       }
 
-      const ui = useUiStore.getState();
-      if (ui.activeProjectId && ui.activeProjectId !== projectId) {
-        const notes = ui.notesDrafts[JSON.stringify([client.baseUrl, ui.activeProjectId])];
-        const hasUnfinishedWork = (notes && notes.content !== notes.base)
-          || Object.values(ui.projectExitBlocks).some((block) => block.projectId === ui.activeProjectId);
-        if (hasUnfinishedWork || !ui.goHome(client.baseUrl)) {
-          fail("Finish your work in the current project, then open the board link again.");
-          return;
-        }
-      }
-      if (!ui.setActiveProject(projectId)) {
+      if (!activateBoardProject(projectId, client)) {
         fail("Finish your work in the current project, then open the board link again.");
         return;
       }
+      const ui = useUiStore.getState();
       queryClient.setQueryData(["board-sources", projectId], data);
       ui.setAssemblyBoard(selection);
       ui.setBoardTab("pcb");
       onClose();
     }).catch((error: unknown) => {
       if (canceled) return;
-      fail(error instanceof CoreHttpError && error.status === 404
-        ? "This project is unavailable in fabPlane’s local projects. Add the project to fabPlane, then try the board link again."
-        : "fabPlane could not verify the local board source. Try opening the board from the project in fabPlane.");
+      if (error instanceof CoreHttpError && error.status === 404) {
+        unavailable("This project is unavailable in fabPlane’s local projects. Add the project to fabPlane, then try the board link again.");
+      } else fail("fabPlane could not verify the local board source. Try opening the board from the project in fabPlane.");
     });
 
     return () => { canceled = true; };
-  }, [client, intent, onClose, queryClient, signedIn]);
+  }, [client, intent, onClose, onUnavailable, queryClient, signedIn]);
 
   return signedIn && failure?.intent === intent ? <Dialog open onClose={onClose} title="Could not open board">
     <p>{failure.text}</p>

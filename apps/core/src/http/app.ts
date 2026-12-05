@@ -1,6 +1,7 @@
+import { tmpdir } from "node:os";
 import { snapshotProjectDependencies, visiblePublishedFile } from "@fabdesk/tools";
 /** Hono application: auth + origin guard, control API, tools/jobs, MCP, events. */
-import { readFile, stat, mkdir } from "node:fs/promises";
+import { readFile, stat, mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { threadTitleFrom } from "../thread-title";
 import { withRouterRuntime } from "./router-runtime";
 import { basename, extname, isAbsolute, join } from "node:path";
@@ -93,6 +94,8 @@ import { resolveNativeBoardBinding } from "../assembly-board-binding";
 import { commentRoutes } from "./comment-routes";
 import { outputTrashRoutes } from "./output-trash-routes";
 import { workRoutes } from "./work-routes";
+import { GitHubBoardRevision, OpenGitHubBoardIntent } from "@fabdesk/protocol";
+import { canPrepareGitHubWorkingBoard, exactGitHubBoard, githubBoardIsActive } from "../github-board";
 import { cloneGitHubRepository } from "../github-clone";
 import { WorkHub } from "../work-hub";
 import { createSpeechService, SpeechProviderError, type SpeechService } from "../speech";
@@ -754,14 +757,19 @@ export function createApp(deps: AppDeps): Hono<Env> {
     return c.json(deps.store.threads.search(q));
   });
   /** After an import: find its KiCad boards and open the only one, or leave the choice to the person. */
-  const importedProject = async (c: Context, project: ProjectDetail, inPlace = false) => {
+  const importedProject = async (c: Context, project: ProjectDetail, inPlace = false, targetPath?: string) => {
     try {
       const handle = await deps.projects.handle(project.id);
       const boards = handle ? (await listKicadPcbFiles(handle.dir)).map((entry) => entry.path) : [];
       let adoptedBoard: string | null = null;
-      if (handle && boards.length === 1) {
+      const preferred = targetPath ? boards.find((path) => path === targetPath) : boards.length === 1 ? boards[0] : undefined;
+      // A linked import can prepare an editable PCB only if it does not replace another
+      // tracked working file or follow a repository-supplied link.
+      const canAdopt = !targetPath || (handle && preferred &&
+        await canPrepareGitHubWorkingBoard(handle.dir, preferred));
+      if (handle && preferred && canAdopt) {
         const adopted = await hydrateClonedBoard({
-          project: handle, files: [{ path: boards[0]! }],
+          project: handle, files: [{ path: preferred }],
           resolveCli: () => deps.services.kicad.resolveCli(),
           exportPcbSvg: (cli, opts) => deps.services.kicad.exportPcbSvg(cli, opts),
           boardStats: (cli, opts) => deps.services.kicad.boardStats(cli, opts),
@@ -778,6 +786,35 @@ export function createApp(deps: AppDeps): Hono<Env> {
       throw error;
     }
   };
+  app.post("/projects/github-board/resolve", async (c) => {
+    if (deps.listener === "remote") return c.json({ error: "This action requires FabDesk on this computer." }, 403);
+    const { githubBoard } = OpenGitHubBoardIntent.parse(await c.req.json());
+    const repository = githubBoard.repository.toLowerCase();
+    for (const project of await deps.projects.list()) {
+      const origin = await workHub.projectLink(project.dir).catch(() => null);
+      if (origin?.repo?.fullName.toLowerCase() !== repository) continue;
+      const board = await exactGitHubBoard(project.dir, githubBoard).catch(() => null);
+      if (!board?.data) continue;
+      const active = await githubBoardIsActive(project.dir, board.sha256);
+      if (active) return c.json({ projectId: project.id, active, preview: null });
+      const cli = await deps.services.kicad.resolveCli().catch(() => null);
+      if (!cli) return c.json({ projectId: project.id, active, preview: null });
+      // Render the verified bytes in a scratch directory. Never replace a working PCB.
+      const scratch = await mkdtemp(join(tmpdir(), "fabdesk-github-board-"));
+      try {
+        const input = join(scratch, `board${extname(githubBoard.path)}`);
+        const output = join(scratch, "board.svg");
+        await writeFile(input, board.data);
+        await deps.services.kicad.exportPcbSvg(cli, { board: input, output });
+        return c.json({ projectId: project.id, active, preview: await readFile(output, "utf8") });
+      } catch {
+        return c.json({ projectId: project.id, active, preview: null });
+      } finally {
+        await rm(scratch, { recursive: true, force: true });
+      }
+    }
+    return c.json(null);
+  });
   app.get("/projects/import-github/destination", async (c) => {
     if (deps.listener === "remote" && c.req.query("parentDirectory") !== undefined) {
       return c.json({ error: "Choosing a parent directory requires the local desktop connection" }, 403);
@@ -800,18 +837,25 @@ export function createApp(deps: AppDeps): Hono<Env> {
       url: z.string().min(1),
       name: z.string().trim().min(1).max(80),
       parentDirectory: z.string().optional(),
+      board: GitHubBoardRevision.optional(),
     }).parse(input);
     const source = parsePublicGitHubUrl(body.url);
     const project = await deps.projects.importFromGit({
       name: body.name,
       gitUrl: source.url,
       // Anonymous first; a private repository is retried with the GitHub connection, if there is one.
-      clone: async (url, dir) => { await cloneGitHubRepository({ url, dir, signal: c.req.raw.signal, authEnv: () => workHub.gitEnv() }); },
+      clone: async (url, dir) => {
+        await cloneGitHubRepository({ url, dir, signal: c.req.raw.signal, authEnv: () => workHub.gitEnv(),
+          ...(body.board ? { commit: body.board.commit } : {}) });
+        if (body.board && !await exactGitHubBoard(dir, body.board)) {
+          throw new Error("The selected board does not match the revision from Workspace.");
+        }
+      },
       ...(body.parentDirectory ? { parentDirectory: body.parentDirectory } : {}),
       signal: c.req.raw.signal,
       failOnCollision: true,
     });
-    return importedProject(c, project);
+    return importedProject(c, project, false, body.board?.path);
   });
   app.post("/projects/import-folder", async (c) => {
     // The path names a folder on the host, so only the local desktop connection may send one.
