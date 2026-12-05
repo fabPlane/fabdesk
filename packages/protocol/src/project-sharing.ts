@@ -1,5 +1,5 @@
 import { z } from "zod/v4";
-import { AssemblyBoardInstance } from "./assembly";
+import { AssemblyBoardInstance, AssemblyRelativePath } from "./assembly";
 
 export const ShareId = z.string().regex(/^[A-Za-z0-9_-]{16,80}$/);
 export const ProjectShareState = z.discriminatedUnion("visibility", [
@@ -179,11 +179,41 @@ export function parseLocalBoardHref(raw: string): OpenLocalBoardIntent | null {
   return parsed.success ? parsed.data : null;
 }
 
+export const GitHubBoardRevision = z.object({
+  commit: z.string().regex(/^[a-f0-9]{40}$/),
+  path: AssemblyRelativePath.refine(path => /\.(?:kicad_pcb|brd)$/i.test(path)),
+}).strict();
+export type GitHubBoardRevision = z.infer<typeof GitHubBoardRevision>;
+
+export const OpenGitHubBoardIntent = z.object({
+  githubBoard: GitHubBoardRevision.extend({
+    repository: z.string().regex(/^[a-z0-9][a-z0-9-]{0,38}\/[a-z0-9_-][a-z0-9_.-]{0,99}$/i),
+    local: OpenLocalBoardIntent.shape.localBoard.optional(),
+  }).strict(),
+}).strict();
+export type OpenGitHubBoardIntent = z.infer<typeof OpenGitHubBoardIntent>;
+
+export function parseGitHubBoardHref(raw: string): OpenGitHubBoardIntent | null {
+  const match = /^fabplane:\/\/github-board\/([^/?#]+)\/([^/?#]+)\/([^/?#]+)\?([^#]+)$/.exec(raw);
+  if (!match || raw.length > 4600) return null;
+  const [, owner, repo, commit, query] = match;
+  const params = new URLSearchParams(query);
+  const keys = [...params.keys()];
+  if (new Set(keys).size !== keys.length || keys.some(key => !["path", "project", "instance", "sha256"].includes(key))) return null;
+  const hasLocal = ["project", "instance", "sha256"].some(key => params.has(key));
+  const parsed = OpenGitHubBoardIntent.safeParse({ githubBoard: {
+    repository: `${owner}/${repo}`, commit, path: params.get("path"),
+    ...(hasLocal ? { local: { projectId: params.get("project"), instanceId: params.get("instance"), pcbSha256: params.get("sha256") } } : {}),
+  } });
+  return parsed.success ? parsed.data : null;
+}
+
 /** Project intents are resolved using the app's own authenticated connection. */
 export const OpenSharedProjectIntent = z.union([
   z.object({ shareId: ShareId }).strict(),
   z.object({ projectId: z.string().uuid() }).strict(),
   OpenLocalBoardIntent,
+  OpenGitHubBoardIntent,
 ]);
 export type OpenSharedProjectIntent = z.infer<typeof OpenSharedProjectIntent>;
 export function parseContributionProjectHref(raw:string):{projectId:string}|null {

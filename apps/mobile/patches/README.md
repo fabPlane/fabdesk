@@ -52,3 +52,10 @@ destination that passes the source iterable to `extract({input, ...})`. Existing
 hashing, strip, filter, fileList and entry renaming remain unchanged. The root
 `scripts/test/tar-consumers.test.ts` exercises the installed consumer; see
 `patches/README.md` at the repository root for migration details and removal.
+
+## glob 14 compatibility
+
+The mobile lockfile uses glob 14.0.6 for GHSA-c6wh-w8c3-cv3g.
+`rimraf@3.0.2.patch` adapts the promise returned by glob to rimraf's existing
+callback. `test-exclude@6.0.0.patch` calls the named asynchronous and synchronous
+exports. Remove each patch once its upstream consumer supports modern glob.

@@ -107,7 +107,7 @@ app.on("open-url", (event, url) => {
   if (shared) {
     notifyOpenSharedProject();
     const win = BrowserWindow.getAllWindows()[0];
-    if (win && "localBoard" in shared) {
+    if (win && ("localBoard" in shared || "githubBoard" in shared)) {
       if (win.isMinimized()) win.restore();
       win.focus();
     }
