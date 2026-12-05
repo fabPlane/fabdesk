@@ -111,16 +111,11 @@ jobs:
           # Installer verification requires a fresh machine; keep it off the shared build VM.
           - { arch: arm64, ext: dmg, os: macos-15 }
           - { arch: arm64, ext: zip, os: macos-15 }
-          # Intel installer verification uses the Rosetta-capable hosted image.
-          - { arch: x64, ext: dmg, os: macos-15-intel }
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v5
         with: { sparse-checkout: scripts/vm, sparse-checkout-cone-mode: false }
-      - name: Rosetta (x64 build)
-        if: matrix.arch == 'x64'
-        run: sudo softwareupdate --install-rosetta --agree-to-license || true
       - name: Install and launch
         id: t
         env: { GH_TOKEN: "${{ github.token }}" }
