@@ -86,9 +86,13 @@ export function errorHelp(input: unknown, context: ErrorContext = {}): ErrorHelp
     title: "Could not verify the Workspace revision",
     message: "Refresh the repository import in Workspace, then try opening the board again.",
   };
-  if (/^could not clone https:\/\/github\.com\//i.test(text)) return /could not read Username|authentication failed|repository.*not found/i.test(text) ? {
+  if (/GitHub did not allow reading this repository|Your GitHub connection cannot read this repository/i.test(text)) return {
     title: "GitHub could not open this repository",
     message: "Check the repository URL. For a private repository, connect GitHub under Home → Work using an account with access, then retry.",
+  };
+  if (/^could not clone https:\/\/github\.com\//i.test(text)) return /could not read Username|authentication failed|repository.*not found/i.test(text) ? {
+    title: "GitHub could not open this repository",
+    message: "Check the repository URL and public visibility. This importer supports public repositories only. Your import details are kept so you can correct the URL and try again.",
   } : {
     title: "Could not import this repository",
     message: "Check your connection and the GitHub repository URL, then try again. Your import details are kept.",
