@@ -1,0 +1,21 @@
+{
+  "name": "@fabdesk/board-family",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "scripts": {
+    "typecheck": "tsc --noEmit",
+    "test": "bun test",
+    "example": "bun examples/compute-fmu/build.ts"
+  },
+  "dependencies": {
+    "@fabdesk/protocol": "workspace:*"
+  },
+  "devDependencies": {
+    "typescript": "5.9.2",
+    "@types/bun": "1.2.21"
+  }
+}
