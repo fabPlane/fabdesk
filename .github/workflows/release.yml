@@ -1,7 +1,7 @@
 name: Release
 
 # Nightly and manual public runs produce a release: version 0.<minor>.<run_number>,
-# a git tag, a GitHub Release with installers for macOS (arm64, x64), Linux and Windows,
+# a git tag, a GitHub Release with installers for macOS (arm64), Linux and Windows,
 # SHA256SUMS, and manifest.json. The website script (fabplane.com scripts/publish-desktop-release.ts)
 # consumes manifest.json to publish download links and desktop/latest.json.
 # Internal builds (workflow_dispatch channel=internal) are uploaded as workflow artifacts only.
@@ -143,8 +143,6 @@ jobs:
           - os: ${{ fromJSON(needs.select-build-macos-runner.outputs.runner) }}
             target: bun-darwin-arm64
             eb: "--mac --arm64"
-          # Intel packaging runs natively on the GitHub-hosted Intel image.
-          - { os: macos-15-intel, target: bun-darwin-x64, eb: "--mac --x64" }
           - os: ${{ fromJSON(needs.select-build-linux-runner.outputs.runner) }}
             target: bun-linux-x64
             eb: "--linux"
@@ -310,7 +308,7 @@ jobs:
             exit 1
           fi
           if ! gh release download "$tag" --repo fabPlane/fab_pcb --pattern "$asset" --dir "$RUNNER_TEMP/fp-pcb"; then
-            echo "::error title=missing FabPCB backend release::fabPlane/fab_pcb has no GitHub Release $tag for vendor/fab_pcb pin $commit. Publish that tag with fp-pcb-backend-<target>.tar.gz for linux-x64, darwin-x64, darwin-arm64, and windows-x64, or pin vendor/fab_pcb to a commit that already has a matching backend-<sha10> release. Download uses the workflow token for this public release."
+            echo "::error title=missing FabPCB backend release::fabPlane/fab_pcb has no GitHub Release $tag for vendor/fab_pcb pin $commit. Publish that tag with fp-pcb-backend-<target>.tar.gz for linux-x64, darwin-arm64, and windows-x64, or pin vendor/fab_pcb to a commit that already has a matching backend-<sha10> release. Download uses the workflow token for this public release."
             exit 1
           fi
           archive="$RUNNER_TEMP/fp-pcb/$asset"

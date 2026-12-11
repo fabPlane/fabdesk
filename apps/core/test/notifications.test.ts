@@ -61,8 +61,9 @@ const adapters: NonNullable<ServeOptions["adapters"]> = {
     run: (session: AgentSession): AgentRun => ({
       events: (async function* (): AsyncGenerator<AgentEvent> {
         yield { type: "text", delta: "ok" };
-        if (session.prompt.includes("error")) yield { type: "error", message: "boom" };
-        yield { type: "done", exitCode: /fail|error/.test(session.prompt) ? 1 : 0 };
+        const [request = ""] = session.prompt.split("\n", 1);
+        if (request.includes("error")) yield { type: "error", message: "boom" };
+        yield { type: "done", exitCode: /fail|error/.test(request) ? 1 : 0 };
       })(),
       abort() {},
     }),

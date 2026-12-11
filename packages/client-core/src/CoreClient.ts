@@ -1,3 +1,4 @@
+import type { GitHubBoardRevision, OpenGitHubBoardIntent } from "@fabdesk/protocol";
 /** Typed fetch wrapper over the fabdesk-core control API plus SSE subscription. */
 import { BoardChecks, TeamProjects, ContributionBoards, ProjectShareState, ProjectShareSnapshot, SharedProject, SharedProjectStatus, BoardSourceSelection } from "@fabdesk/protocol";
 import type {
@@ -516,11 +517,14 @@ export class CoreClient {
     if (parentDirectory) params.set("parentDirectory", parentDirectory);
     return this.request(`/projects/import-github/destination?${params}`);
   }
-  importGitHub(url: string, name: string, parentDirectory?: string, signal?: AbortSignal): Promise<{ project: ProjectDetail; boards: string[]; adoptedBoard: string | null }> {
+  importGitHub(url: string, name: string, parentDirectory?: string, signal?: AbortSignal, board?: GitHubBoardRevision): Promise<{ project: ProjectDetail; boards: string[]; adoptedBoard: string | null }> {
     return this.request("/projects/import-github", {
-      method: "POST", json: { url, name, ...(parentDirectory ? { parentDirectory } : {}) },
+      method: "POST", json: { url, name, ...(parentDirectory ? { parentDirectory } : {}), ...(board ? { board } : {}) },
       ...(signal ? { signal } : {}),
     });
+  }
+  resolveGitHubBoard(intent: OpenGitHubBoardIntent): Promise<{ projectId: string; active: boolean; preview: string | null } | null> {
+    return this.request("/projects/github-board/resolve", { method: "POST", json: intent });
   }
   /** Opens a folder on the core's computer as a project where it is (`POST /projects/import-folder`); nothing is copied. */
   importFolder(path: string, name: string, signal?: AbortSignal): Promise<{ project: ProjectDetail; boards: string[]; adoptedBoard: string | null }> {

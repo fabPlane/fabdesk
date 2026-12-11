@@ -65,7 +65,6 @@ resolve_installer() {
     local artifact
     case "$os:$arch" in
       mac:*arm64*) artifact="installers-bun-darwin-arm64" ;;
-      mac:*) artifact="installers-bun-darwin-x64" ;;
       linux:*) artifact="installers-bun-linux-x64" ;;
       win:*) artifact="installers-bun-windows-x64" ;;
       *) die "cannot map installer artifact for $os/$arch" ;;

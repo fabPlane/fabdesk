@@ -14,10 +14,10 @@ Changing this baseline or merging the PR does not itself publish a release.
    - Version is `<major>.<minor>.<run_number>` where `<major>.<minor>` comes from the root
      `package.json` (bump that to start a new minor line). `scripts/set-version.ts` stamps it
      into the app manifests before building.
-   - TypeScript is checked once on Linux before the native build matrix starts. Four runners then
+   - TypeScript is checked once on Linux before the native build matrix starts. Three runners then
      build `fabdesk-core` for their own target, stage the FabPlane KiCad fork from
      TensorFleet/kicad's rolling `nightly` release (`scripts/stage-kicad-bundle.ts --require`), and
-     package the app with electron-builder: macOS arm64 and x64 (`.dmg`, `.zip`), Linux x64
+     package the app with electron-builder: macOS arm64 (`.dmg`, `.zip`), Linux x64
      (`.AppImage`, `.deb`), Windows x64 (`.exe` installer). `after-pack` copies the staged tree to
      `Resources/kicad/`.
    - The `release` job collects the installers, runs `scripts/release-manifest.ts` to compute
@@ -136,7 +136,7 @@ identity do not reset; in-app updates fetch this feed by URL and do not use `app
 Without signing secrets the workflow still produces unsigned installers.
 
 The fab_pcb release must contain `fp-pcb-backend-<target>.tar.gz` for `linux-x64`,
-`darwin-x64`, `darwin-arm64`, and `windows-x64`, each with `bundle.json` at the archive root.
+`darwin-arm64`, and `windows-x64`, each with `bundle.json` at the archive root.
 Those artifacts must be built and smoke-tested on their native runners; cross-compilation alone is
 not release proof. Missing credentials, tag, target, or manifest fails the FabPlane release before
 electron-builder runs.
