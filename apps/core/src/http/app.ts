@@ -63,6 +63,8 @@ import {
 import { extractToken, originAllowed, type TokenSet } from "../auth";
 import type { AuthFacade } from "../auth-facade";
 import type { EventBus } from "../bus";
+import { FabQuoteArchive, RecordFabQuote, sameFabQuoteRevision, type FabQuoteHistory } from "@fabdesk/protocol";
+import { DEFAULT_QUOTE_ARCHIVE, fabQuoteArchivePaths, inspectFabQuoteRevision } from "../opensource/fab-quotes";
 import type { CoreConfig } from "../config";
 import type { Store } from "../db";
 import type { Funnel } from "../funnel";
@@ -996,6 +998,33 @@ export function createApp(deps: AppDeps): Hono<Env> {
     if (!session.enabled)
       return c.json({ error: `${session.label} ordering is not available yet`, session }, 400);
     return c.json(session);
+  });
+
+  app.get("/projects/:id/fab-quotes", async (c) => {
+    const project = await deps.projects.detail(c.req.param("id"));
+    if (!project) return c.json({ error: "not found" }, 404);
+    const requested = c.req.query("archive");
+    if (requested !== undefined && !FabQuoteArchive.safeParse(requested).success)
+      return c.json({ error: "Choose a supported fabrication ZIP." }, 400);
+    const archivePaths = fabQuoteArchivePaths(project.files);
+    const archive = requested ?? (archivePaths.includes(DEFAULT_QUOTE_ARCHIVE) ? DEFAULT_QUOTE_ARCHIVE : archivePaths[0] ?? DEFAULT_QUOTE_ARCHIVE);
+    const currentRevision = await inspectFabQuoteRevision(project.path, project.manifest.id, archive);
+    const result: FabQuoteHistory = {
+      archivePaths: currentRevision && !archivePaths.includes(archive) ? [archive, ...archivePaths] : archivePaths,
+      currentRevision,
+      quotes: deps.store.fabQuotes.list(project.manifest.id),
+      ...(!currentRevision ? { unavailableReason: "Generate a fabrication ZIP from the saved PCB with current Gerber and drill receipts, or use a current board release ZIP. ZIPs without matching PCB evidence cannot be quoted here." } : {}),
+    };
+    return c.json(result);
+  });
+  app.post("/projects/:id/fab-quotes", async (c) => {
+    const project = await deps.projects.detail(c.req.param("id"));
+    if (!project) return c.json({ error: "not found" }, 404);
+    const input = RecordFabQuote.parse(await c.req.json());
+    const current = await inspectFabQuoteRevision(project.path, project.manifest.id, input.revision.archivePath);
+    if (!current || !sameFabQuoteRevision(current, input.revision))
+      return c.json({ error: "The saved PCB or fabrication ZIP changed. Recheck the vendor quote for this package before recording it." }, 409);
+    return c.json(deps.store.fabQuotes.record(project.manifest.id, input), 201);
   });
 
   /* ---------- fabplane.com shopping lists & inventory ---------- */

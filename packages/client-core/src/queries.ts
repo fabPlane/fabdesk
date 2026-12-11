@@ -29,6 +29,7 @@ import type {
   Job,
   Message,
   OrderVendorId,
+  RecordFabQuote,
   ProjectSummary,
   RouteFrameLine,
   RouteResult,
@@ -170,6 +171,23 @@ export function useProjectOrder(projectId: string | null) {
     queryKey: ["project-order", projectId],
     queryFn: () => client.projectOrder(projectId!),
     enabled: !!projectId,
+  });
+}
+
+export function useFabQuoteHistory(projectId: string, archive?: string) {
+  const client = useCoreClient();
+  return useQuery({
+    queryKey: ["fab-quotes", projectId, archive ?? null],
+    queryFn: () => client.fabQuoteHistory(projectId, archive),
+  });
+}
+
+export function useRecordFabQuote(projectId: string) {
+  const client = useCoreClient();
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (input: RecordFabQuote) => client.recordFabQuote(projectId, input),
+    onSettled: () => void qc.invalidateQueries({ queryKey: ["fab-quotes", projectId] }),
   });
 }
 

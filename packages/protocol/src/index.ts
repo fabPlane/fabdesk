@@ -4,6 +4,7 @@ export * from "./handshake";
 export * from "./api";
 export * from "./devices";
 export * from "./opensource";
+export * from "./fab-quotes";
 export * from "./open-link";
 export * from "./funnel-handoff";
 export * from "./releases";
