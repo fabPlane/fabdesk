@@ -1,5 +1,5 @@
 import type { AgentId } from "@fabdesk/protocol";
-import { useCallback, useEffect } from "react";
+import { useCallback, useEffect, useRef } from "react";
 import { Icon } from "../components/Icon";
 import { CircuitLogo } from "../components/CircuitLogo";
 import { Badge, Button } from "../components/ui";
@@ -7,10 +7,12 @@ import { useQueryClient } from "@tanstack/react-query";
 import { useCoreClient, CoreHttpError, useMessages, useThread, useThreadMutations, useProject } from "@fabdesk/client-core";
 import { newChatDraftKey, useUiStore } from "../stores/ui";
 import { FreshStartActions } from "./FreshStartActions";
+import { ChatFind } from "./ChatFind";
 import { Composer } from "./Composer";
 import { MessageList } from "./MessageList";
 
 export function ThreadView({ presentation = "chat", referenceStart = false }: { presentation?: "chat" | "start"; referenceStart?: boolean }) {
+  const paneRef = useRef<HTMLDivElement>(null);
   const activeThreadId = useUiStore((s) => s.activeThreadId);
   const projectId = useUiStore((s) => s.activeProjectId);
   const project = useProject(projectId);
@@ -75,7 +77,7 @@ export function ThreadView({ presentation = "chat", referenceStart = false }: { 
   if (thread && thread.projectId !== projectId) return <p className="p-4 text-sm text-muted">Open other projects from Home.</p>;
 
   return (
-    <div data-board-request={preparedBoardRequest} className={`fd-chat-pane flex h-full min-w-0 flex-col bg-bg ${presentation === "start" ? "fd-start-view" : ""}`}>
+    <div ref={paneRef} data-board-request={preparedBoardRequest} className={`fd-chat-pane flex h-full min-w-0 flex-col bg-bg ${presentation === "start" ? "fd-start-view" : ""}`}>
       <div className="fd-thread-header relative flex min-h-16 shrink-0 flex-wrap items-center gap-2 py-2 pl-5 pr-[52px]">
         <div className="flex min-w-0 flex-1 items-center gap-3">
           <Icon name="folder" width={18} height={18} className="shrink-0 text-fg" />
@@ -84,6 +86,7 @@ export function ThreadView({ presentation = "chat", referenceStart = false }: { 
         {thread?.pinned && <Badge tone="accent">pinned</Badge>}
       </div>
       <div className={activeThreadId ? "fd-thread-body" : "fd-thread-body fd-new-chat-body"}>
+      {activeThreadId && <ChatFind key={activeThreadId} paneRef={paneRef} />}
       {activeThreadId ? (
         <MessageList thread={thread} messages={messages.data ?? []} loading={messages.isLoading} />
       ) : referenceStart || preparedBoardRequest ? null : (

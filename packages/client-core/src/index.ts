@@ -8,6 +8,8 @@ export { appendFunnelToLoginUrl,deviceLoginUrl,funnelHandoffFromLoginSearch } fr
 export { acceptAuthSnapshot,cloudAccountId,hasFabplaneSession } from "./auth-cache";
 export { connectionLabel } from "./connection-label";
 export { deduplicateChatNotices } from "./chat-notices";
+export { clampFindIndex,findCountLabel,findInSegments,foldForFind,stepFindIndex } from "./find-in-text";
+export type { SegmentMatch,SegmentPoint } from "./find-in-text";
 export { CoreClient,CoreHttpError,parseJsonl } from "./CoreClient";
 export type {
 CoreClientOptions,CreateThreadInput,DeviceMe,DevicePushPrefs,
