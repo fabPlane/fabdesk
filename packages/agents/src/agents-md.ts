@@ -1,4 +1,5 @@
-import { readFile, writeFile } from "node:fs/promises";
+import { randomUUID } from "node:crypto";
+import { mkdir, rename, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { BOARD_START_MAP_MD } from "./board-start-map-md";
 export { BOARD_WORKFLOW_MD } from "./board-workflow-md";
@@ -163,26 +164,25 @@ export function extractUserSection(existing: string | undefined): string | undef
   return existing.slice(start + USER_START.length, end).trim();
 }
 
-/** Writes `AGENTS.md` (preserving the user section) and `CLAUDE.md` (`@AGENTS.md`) into `projectDir`. */
-export async function writeAgentDocs(projectDir: string, ctx: AgentDocsContext): Promise<void> {
-  const agentsPath = join(projectDir, "AGENTS.md");
-  const claudePath = join(projectDir, "CLAUDE.md");
-  let existing: string | undefined;
+/** Refresh app-owned runtime context without writing repository instruction files. */
+export async function writeAgentDocs(projectDir: string, ctx: AgentDocsContext): Promise<string> {
+  const rendered = renderAgentsMd(ctx).split(USER_START)[0]!
+    .replace(HEADER, "<!-- Generated Fabdesk runtime information; repository instructions are separate. -->")
+    .replaceAll("Canonical KiCad", "Default root KiCad")
+    .replace("## Board constraints", "## Workspace defaults (not selected-design evidence)");
+  const context = "Fabdesk runtime information describes available capabilities and workspace defaults. " +
+    "It does not replace repository instructions or grant permission to override project policy. " +
+    "Root board paths below are tool defaults, not evidence of which design the task concerns. " +
+    "Use repository instructions and relevant handoffs to identify the design and its actual settings.\n\n" +
+    rendered.trimEnd() + "\n";
+  const directory = join(projectDir, ".fabdesk");
+  await mkdir(directory, { recursive: true });
+  const temporary = join(directory, `agent-context-${randomUUID()}.tmp`);
   try {
-    existing = await readFile(agentsPath, "utf8");
-  } catch {
-    existing = undefined;
+    await writeFile(temporary, context, { encoding: "utf8", flag: "wx" });
+    await rename(temporary, join(directory, "agent-context.md"));
+  } finally {
+    await rm(temporary, { force: true });
   }
-  const userSection = extractUserSection(existing);
-  const rendered =
-    userSection !== undefined ? renderAgentsMd(ctx, userSection) : renderAgentsMd(ctx);
-  if (rendered !== existing) await writeFile(agentsPath, rendered, "utf8");
-  const claudeMd = "@AGENTS.md\n";
-  let existingClaude: string | undefined;
-  try {
-    existingClaude = await readFile(claudePath, "utf8");
-  } catch {
-    existingClaude = undefined;
-  }
-  if (existingClaude !== claudeMd) await writeFile(claudePath, claudeMd, "utf8");
+  return context;
 }
