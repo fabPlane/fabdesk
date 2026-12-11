@@ -15,7 +15,8 @@
     "image-size": "2.1.0",
     "linkify-it": "5.0.2",
     "markdown-it": "14.3.3",
-    "uuid@<11.1.1": "11.1.1"
+    "uuid@<11.1.1": "11.1.1",
+    "css-what": "8.1.0"
   },
   "main": "expo-router/entry",
   "scripts": {
