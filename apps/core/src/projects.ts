@@ -323,6 +323,66 @@ export class ProjectStore implements ProjectResolver {
 
   isPromoting(id: string): boolean { return this.promoting.has(id); }
 
+  /**
+   * Register a folder on this computer as a project where it is: nothing is copied or moved.
+   * fabPlane adds its manifest and working folders; a manifest already there (or one set aside
+   * when the project was removed from the list) is kept, so its history comes back.
+   */
+  async importFromFolder(opts: { name: string; source: string }): Promise<ProjectDetail> {
+    if (!isAbsolute(opts.source)) throw new ToolError("Choose an absolute folder to import", "invalid_args");
+    const dir = await realpath(opts.source).catch(() => null);
+    if (!dir || !(await stat(dir)).isDirectory()) throw new ToolError("Choose a folder that exists on this computer", "invalid_args");
+    // Two imports of one folder would each write its manifest with a different id. No await
+    // between the check and the claim.
+    if (this.importingFolders.has(dir)) throw new ToolError("This folder is already being imported.", "precondition");
+    this.importingFolders.add(dir);
+    try { return await this.registerFolder(dir, opts.name); }
+    finally { this.importingFolders.delete(dir); }
+  }
+
+  private readonly importingFolders = new Set<string>();
+
+  private async registerFolder(dir: string, name: string): Promise<ProjectDetail> {
+    const within = (parent: string, child: string) => child === parent || child.startsWith(parent + sep);
+    const root = await realpath(this.rootDir).catch(() => this.rootDir);
+    if (within(dir, root)) throw new ToolError("This folder holds your fabPlane projects. Choose a single project folder inside it.", "invalid_args");
+    for (const row of this.repo.list()) {
+      const path = await realpath(row.path).catch(() => row.path);
+      if (path === dir) throw new ToolError(`This folder is already the project “${row.name}”.`, "invalid_args");
+      if (within(path, dir)) throw new ToolError(`This folder is inside the project “${row.name}”.`, "invalid_args");
+      if (within(dir, path)) throw new ToolError(`This folder contains the project “${row.name}”. Choose a folder that holds one project.`, "invalid_args");
+    }
+    const manifestPath = join(dir, PROJECT_FILES.manifest);
+    // A manifest this version cannot read (damaged, or written by a newer fabPlane) is the
+    // person's project data: refuse rather than replace it.
+    const unreadable = () => new ToolError(`This folder has a ${PROJECT_FILES.manifest} that fabPlane cannot read, so it was left untouched. Update fabPlane, or move that file out of the folder to import it as a new project.`, "precondition");
+    let existing = await this.readManifest(dir);
+    if (!existing && (await stat(manifestPath).catch(() => null))) throw unreadable();
+    if (!existing && (await stat(join(dir, FORGOTTEN_MANIFEST)).catch(() => null))) {
+      await rename(join(dir, FORGOTTEN_MANIFEST), manifestPath);
+      existing = await this.readManifest(dir);
+      if (!existing) {
+        await rename(manifestPath, join(dir, FORGOTTEN_MANIFEST));
+        throw unreadable();
+      }
+    }
+    const ts = new Date().toISOString();
+    const manifest = ProjectManifest.parse(existing
+      // A copied project folder carries the id of the project it was copied from.
+      ? { ...existing, id: this.repo.get(existing.id) ? newId("prj") : existing.id, name: name, updatedAt: ts }
+      : { schema: 1, id: newId("prj"), name: name, createdAt: ts, updatedAt: ts, board: { layers: 2 }, linkedFolder: true });
+    for (const sub of [PROJECT_FILES.sketches, PROJECT_FILES.renders, PROJECT_FILES.reports, PROJECT_FILES.exports, PROJECT_FILES.runs])
+      await mkdir(join(dir, sub), { recursive: true });
+    await writeJson(manifestPath, manifest);
+    const slug = slugify(name);
+    const registeredSlug = this.repo.list().some((project) => project.slug === slug) ? `${slug}-${manifest.id}` : slug;
+    this.repo.upsert({ id: manifest.id, name: name, slug: registeredSlug, path: dir, createdAt: manifest.createdAt, updatedAt: ts });
+    if (manifest.ideaDraft) this.draftIds.add(manifest.id);
+    if (this.opts.watch !== false) this.watchDir(manifest.id, dir);
+    this.emit({ ts: Date.now(), topic: "project.changed", projectId: manifest.id, paths: [PROJECT_FILES.manifest] });
+    return (await this.detail(manifest.id))!;
+  }
+
   /** Clone an allowed git URL into the projects root and register it as a fabPlane project. */
   async importFromGit(opts: {
     name: string;
@@ -567,7 +627,16 @@ export class ProjectStore implements ProjectResolver {
       this.pendingChanges.delete(id);
       this.handles.get(id); // keep handle cache; manifest edits are re-read lazily below
       if (paths.has(PROJECT_FILES.manifest)) this.handles.delete(id);
-      this.repo.touch(id);
+      // This updates list recency only. A disk I/O failure must not kill the
+      // daemon or prevent the client from refreshing files that already changed.
+      try {
+        this.repo.touch(id);
+      } catch (error) {
+        const code = error instanceof Error && "code" in error ? error.code : undefined;
+        if (typeof code !== "string" || (code !== "SQLITE_IOERR" && !code.startsWith("SQLITE_IOERR_")))
+          throw error;
+        logger.warn("project watch could not update recency", { code });
+      }
       try {
         this.emit({
           ts: Date.now(),
@@ -616,13 +685,17 @@ export function gitMissingFromClone(error: unknown): string | null {
   return null;
 }
 
-async function defaultGitClone(url: string, dir: string, signal?: AbortSignal): Promise<void> {
+/**
+ * `full` fetches every file of every commit up front instead of on demand. A private repository
+ * needs that: the later on-demand fetches would run without the credentials this clone was given.
+ */
+export async function defaultGitClone(url: string, dir: string, signal?: AbortSignal, options: { env?: NodeJS.ProcessEnv; full?: boolean } = {}): Promise<void> {
   await new Promise<void>((resolve, reject) => {
     // Full history without every old file: Board History lists commits at once and fetches a revision when it is opened.
-    const child = spawn("git", ["-c", "credential.helper=", "clone", "--filter=blob:none", "--progress", url, dir], {
+    const child = spawn("git", ["-c", "credential.helper=", "clone", ...(options.full ? [] : ["--filter=blob:none"]), "--progress", url, dir], {
       windowsHide: true,
       stdio: ["ignore", "pipe", "pipe"],
-      env: { ...process.env, GIT_TERMINAL_PROMPT: "0", GCM_INTERACTIVE: "Never" },
+      env: { ...process.env, ...options.env, GIT_TERMINAL_PROMPT: "0", GCM_INTERACTIVE: "Never" },
       ...(signal ? { signal } : {}),
     });
     let stderr = "";

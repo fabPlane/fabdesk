@@ -7,7 +7,7 @@ import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/
 import { PrivacyStatus } from "@fabdesk/protocol";
 import type { AgentEvent, AgentRun, AgentSession } from "@fabdesk/agents";
 import { snapshotProjectDependencies, type CoreServices } from "@fabdesk/tools";
-import { serve, type Daemon } from "../src/serve";
+import { serve, type Daemon } from "./serve-fixture";
 import { SettingsRepo } from "../src/db";
 import { mockServices } from "../../../packages/tools/test/mock-services";
 
@@ -551,6 +551,10 @@ describe("http daemon", () => {
     const created = (await (
       await api("/projects", { method: "POST", body: JSON.stringify({ name: "Agent Test" }) })
     ).json()) as { id: string; path: string };
+    const ownerAgents = "# Project rules\r\nPreserve existing board wiring.\r\n";
+    const ownerClaude = "# Claude instructions\nAsk before changing the board outline.\n";
+    await writeFile(join(created.path, "AGENTS.md"), ownerAgents);
+    await writeFile(join(created.path, "CLAUDE.md"), ownerClaude);
     const thread = (await (
       await api("/threads", {
         method: "POST",
@@ -601,23 +605,25 @@ describe("http daemon", () => {
       KICAD_CLI: "/mock/kicad-cli",
       FABDESK_FP_PCB_BRIDGE_URL: "http://127.0.0.1:4020",
     });
-    // AGENTS.md / CLAUDE.md regenerated before the run.
-    const agentInstructions = await Bun.file(join(created.path, "AGENTS.md")).text();
-    expect(agentInstructions).toContain("Canonical KiCad PCB");
+    const runtimeContext = await Bun.file(join(created.path, ".fabdesk", "agent-context.md")).text();
+    expect(lastSession!.prompt).toContain(runtimeContext);
+    expect(runtimeContext).toContain("Default root KiCad PCB");
     // the board start map is the one place that prescribes a method; it is present because the board toolset is registered
-    expect(agentInstructions).toContain("## Start here");
-    expect(agentInstructions).toContain("## Other toolsets");
-    expect(agentInstructions).toContain("fabdesk://docs/board-workflow");
-    expect(agentInstructions.length).toBeLessThan(9000);
-    expect(agentInstructions).toContain("board_check");
-    expect(agentInstructions).not.toMatch(/~\/pcb|FABDESK_PCB_BIN|\bpcb (run|review|flow|lastmile|edit)\b/);
-    const neutral = agentInstructions.replace(/## Start here[\s\S]*?(?=## Other toolsets)/, "");
+    expect(runtimeContext).toContain("## Start here");
+    expect(runtimeContext).toContain("## Other toolsets");
+    expect(runtimeContext).toContain("fabdesk://docs/board-workflow");
+    // Allow the ownership preamble in addition to the existing 9,000-character guidance budget.
+    expect(runtimeContext.length).toBeLessThan(9400);
+    expect(runtimeContext).toContain("board_check");
+    expect(runtimeContext).not.toMatch(/~\/pcb|FABDESK_PCB_BIN|\bpcb (run|review|flow|lastmile|edit)\b/);
+    const neutral = runtimeContext.replace(/## Start here[\s\S]*?(?=## Other toolsets)/, "");
     expect(neutral).not.toMatch(/workflow|prefer|retry|repeat until|run .* first/i);
     // Neutral discovery must give both authoring paths equal visibility.
-    expect(/circuit_build/i.test(agentInstructions)).toBe(
-      /schematic_edit/i.test(agentInstructions),
+    expect(/circuit_build/i.test(runtimeContext)).toBe(
+      /schematic_edit/i.test(runtimeContext),
     );
-    expect((await Bun.file(join(created.path, "CLAUDE.md")).text()).trim()).toBe("@AGENTS.md");
+    expect(await Bun.file(join(created.path, "AGENTS.md")).text()).toBe(ownerAgents);
+    expect(await Bun.file(join(created.path, "CLAUDE.md")).text()).toBe(ownerClaude);
 
     const msgs = (await (await api(`/threads/${thread.id}/messages`)).json()) as Array<{
       role: string;
@@ -757,7 +763,7 @@ describe("http daemon", () => {
 
     const native = await connect(daemon.token, "?profile=native");
     const nativeNames = (await native.client.listTools()).tools.map((tool) => tool.name);
-    expect(nativeNames).toHaveLength(21);
+    expect(nativeNames).toHaveLength(22);
     expect(nativeNames).toContain("circuit_describe_part");
     expect(nativeNames).toContain("pcb_inspect");
     expect(nativeNames).toContain("schematic_review");

@@ -121,14 +121,28 @@ export function placerSummary(log: string): Record<string, unknown> {
   return {};
 }
 
+/** Full KRT payload stays extensible as upstream adds facts. */
+export interface KrtRouteSummary extends Record<string, unknown> {
+  blockers?: Array<{net:string;stage?:string;blocked_by?:Array<{net:string;preexisting?:boolean}>}>;
+  boxed_in?: Array<{net:string;iterations:number;geometry:Record<string,unknown>}>;
+  rescue?: Record<string,unknown>;
+  env_knobs?: Record<string,string>;
+}
+export interface KrtStageDiagnostics extends Record<string, unknown> {
+  JSON_SUMMARY?: KrtRouteSummary;
+  JSON_SUMMARIES?: KrtRouteSummary[];
+  router_observations?: string[];
+}
+
 /** Per-stage summary lines KRT prints (`JSON_SUMMARY_MIN`, `JSON_IMPROVEMENT_GATE`, pair counts). */
-export function routeSummaries(log: string): Record<string, unknown> {
-  const out: Record<string, unknown> = {};
+export function routeSummaries(log: string): KrtStageDiagnostics {
+  const out: KrtStageDiagnostics = {};
   for (const line of log.split("\n")) {
-    for (const tag of ["JSON_SUMMARY_MIN", "JSON_IMPROVEMENT_GATE"]) {
+    for (const tag of ["JSON_SUMMARY", "JSON_SUMMARY_MIN", "JSON_IMPROVEMENT_GATE"]) {
       if (line.startsWith(tag + ":")) {
         try {
           out[tag] = JSON.parse(line.slice(tag.length + 1));
+          if (tag === "JSON_SUMMARY") (out.JSON_SUMMARIES ??= []).push(out.JSON_SUMMARY!);
         } catch {
           /* not JSON */
         }
@@ -151,7 +165,39 @@ export function routeSummaries(log: string): Record<string, unknown> {
       }
     }
   }
+  out["router_observations"] = krtDiagnosticLines(log.split("\n"));
   return out;
+}
+
+/** Diagnostics grouped by meaning; summaries and complete logs stay in artifacts.
+ * Accept our own output too: stage parsing and reply formatting both use this. */
+export function krtDiagnosticLines(lines: string[]): string[] {
+  const kept = new Map<string,string>(), blockers = new Set<string>();
+  let searches = 0;
+  for (const line of lines) {
+    const text = line.trim();
+    if (/^No route found after/i.test(text)) { searches++; continue; }
+    const count = text.match(/^No route found: (\d+) search attempts/);
+    if (count) { searches += Number(count[1]); continue; }
+    if (text.startsWith("Blocking obstacles:")) {
+      for (const n of text.slice("Blocking obstacles:".length).replace(/\([^)]*\)/g, "").split(",").map(n=>n.trim()).filter(Boolean)) blockers.add(n);
+      continue;
+    }
+    if (/^(?:CMD:|Loading |Wrote |JSON_|ENV KNOBS:|Note:)/.test(text) || text.includes("--rip-existing-nets")) continue;
+    let key: string;
+    if (/^Hint:.*(?:search exhausted|current:)/i.test(text)) key = "boxed-in-hint";
+    else if (/^[^:]+: no room for/i.test(text)) key = text.split(":")[0]!;
+    else if (/^(?:Rescue pass:|rescue failed)/i.test(text)) key = "rescue";
+    else if (/^(?:ROUTE FAILED|Dog-bone escape:|Final reconciliation:|Reconciliation rip-escalation)/i.test(text)) key = text.split(":")[0]!;
+    else continue;
+    // Rescue's final outcome supersedes its start; each escape pad is kept once.
+    if (!kept.has(key) || key === "rescue") kept.set(key,text);
+  }
+  return [
+    ...(blockers.size ? [`Blocking obstacles: ${[...blockers].join(", ")}`] : []),
+    ...(searches ? [`No route found: ${searches} search attempts.`] : []),
+    ...kept.values(),
+  ];
 }
 
 /** KRT's router tools by file name (`route`, `route_diff`, `route_planes`, ...). */

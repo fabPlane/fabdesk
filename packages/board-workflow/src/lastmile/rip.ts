@@ -22,11 +22,14 @@
  * pad or via, only on the nets that were cut. The selection and the edit are pure functions of board text and data;
  * only `ripStep` touches files.
  */
+import { copperItems as semanticCopper } from "../edit/copper-items";
+import { readRoutingKeep, adaptRoutingKeep } from "../edit/routing-keep";
+import { keepNets, readKeep } from "./keep";
 import { mkdir, readFile, readdir, stat, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { profile, pyRound, undersizeSegments } from "../accept";
 import { parseBoard, viaSpan, type Pad, type Segment, type Via } from "../board";
-import type { Acceptance, NetClassSpec, Requirements } from "../requirements";
+import type { OperationRules, NetClassSpec, OperationInputs } from "../operation-input-types";
 import { topLevelSpans, type Span } from "../sexpr";
 import { copyBoardFolder } from "./bench";
 import type { DrcRun } from "./scoring";
@@ -278,6 +281,7 @@ const segDist = (p: Pt, a: Pt, b: Pt): number => {
  * nothing; `only`: just these nets. Same as edit/prune.ts `pruneDangling` except that ends are keyed by Python's
  * round(x, 3) (prune.ts uses Math.round(x * 1000) / 1000, which differs from the toolkit at half-way coordinates).
  */
+// Follow-up: board_route cleanup — "KiCad decides, once after routing"; retain main behavior here.
 export function pruneDanglingExact(text: string, only?: ReadonlySet<string>): { text: string; pruned: number } {
   const board = parseBoard(text);
   const padAt = new Map<string, Array<[number, number, number]>>();
@@ -344,6 +348,7 @@ export function pruneDanglingExact(text: string, only?: ReadonlySet<string>): { 
 
 /** What a rip reads besides the board: the board's DRC run and acceptance result, and the spare board's DRC run. */
 export interface RipInputs {
+  keep?: import("../edit/measurements").EditMeasurements;
   drc: DrcLike;
   /** The `checkAcceptance` result of the board (only `results.A8_pairs.detail` is read). */
   acceptance: { results: { A8_pairs?: { detail?: Record<string, unknown> } } };
@@ -353,12 +358,12 @@ export interface RipInputs {
 
 /** The board facts the toolkit took from boardctx: ground net (never cut by a window) and copper stack. */
 export interface RipContext {
-  acceptance: Acceptance;
+  acceptance: OperationRules;
   ground: string;
   stack: readonly string[];
 }
 
-export function ripContext(req: Requirements): RipContext {
+export function ripContext(req: OperationInputs): RipContext {
   const p = profile(req.acceptance);
   return { acceptance: req.acceptance, ground: p.ground, stack: p.copper };
 }
@@ -429,7 +434,18 @@ export function selectRip(text: string, items: readonly RipItem[], o: RipOptions
     const pads = board.pads;
     const by = new Map<string, Pad[]>();
     for (const p of pads) (by.get(p.net) ?? by.set(p.net, []).get(p.net)!).push(p);
-    if (o.a7) {
+    if (o.a7 && acc.schema === "KiCad project inputs") {
+      const widths = new Map(Object.values(classes).flatMap(c=>(c.nets ?? []).flatMap(n=>c.track_width === undefined ? [] : [[n,c.track_width] as const])));
+      items.forEach((it,i)=>{const width=/\(width ([-\d.]+)\)/.exec(text.slice(it.span.start,it.span.end)); if (it.kind !== "via" && width && Number(width[1]) < (widths.get(it.net) ?? 0)) take(i,"project-class-width");});
+    } else if (o.a7) {
+      const narrow = new Map(Object.entries(inp.keep?.width_items ?? {}).map(([n, keys]) => [n, [...keys]]));
+      items.forEach((it,i) => {
+        const keys = narrow.get(it.net);
+        if (!keys?.length || it.kind === "via") return;
+        const key = semanticCopper(`(kicad_pcb ${text.slice(it.span.start,it.span.end)})`).get(it.net)?.[0];
+        const at = keys.indexOf(key ?? "");
+        if (at >= 0) { keys.splice(at,1); take(i,"keep-width"); }
+      });
       const bad = new Set(undersizeSegments(board.segments, board.vias, pads, acc, ctx.stack).map(([n, s]) => `${n}\u0000${s.a[0]},${s.a[1]}\u0000${s.b[0]},${s.b[1]}\u0000${s.layer}`));
       items.forEach((it, i) => {
         if (it.kind !== "segment" || !it.pts.length) return;
@@ -437,9 +453,12 @@ export function selectRip(text: string, items: readonly RipItem[], o: RipOptions
         if (bad.has(`${it.net}\u0000${a[0] + 0},${a[1] + 0}\u0000${b[0] + 0},${b[1] + 0}\u0000${it.layer}`)) take(i, "a7");
       });
     }
-    const failingAll = () => new Set(Object.keys(inp.acceptance.results.A8_pairs?.detail ?? {}));
+    const failingAll = () => acc.schema === "KiCad project inputs"
+      ? new Set([...openNetsOf(inp.drc),...inp.drc.violations.filter(v=>/diff_pair|skew|length/.test(v.rule ?? v.type ?? "")).flatMap(v=>(v.items ?? []).flatMap(i=>firstBracket(i.description) ?? []))])
+      : new Set([...keepNets(inp.keep, ["pair", "pair_baseline"]), ...Object.keys(inp.acceptance.results.A8_pairs?.detail ?? {})]);
     if (o.a8 !== undefined) {
       let failing = failingAll();
+      if (acc.schema === "KiCad project inputs") { const members=new Set(Object.values(classes).flatMap(c=>(c.pairs??[]).flat())); failing=new Set([...failing].filter(n=>members.has(n))); }
       const span = (n: string) => {
         let m = 0;
         const ps = by.get(n) ?? [];
@@ -447,8 +466,8 @@ export function selectRip(text: string, items: readonly RipItem[], o: RipOptions
         return m;
       };
       const limit = new Map<string, number>();
-      for (const c of Object.values(classes)) for (const pr of c.pairs ?? []) for (const n of pr) limit.set(n, c.coupling_applies_from_mm ?? 7.0);
-      if (o.a8 !== "all") failing = new Set([...failing].filter((n) => (span(n) < (limit.get(n) ?? 7.0)) === (o.a8 === "short")));
+      for (const c of Object.values(classes)) for (const pr of c.pairs ?? []) for (const n of pr) { if(c.coupling_applies_from_mm !== undefined || acc.schema !== "KiCad project inputs") limit.set(n, c.coupling_applies_from_mm ?? 7.0); };
+      if (o.a8 !== "all") failing = new Set([...failing].filter((n) => limit.has(n) && (span(n) < limit.get(n)!) === (o.a8 === "short")));
       a8Nets = [...failing].sort();
       items.forEach((it, i) => {
         if (failing.has(it.net)) take(i, "a8");
@@ -628,13 +647,16 @@ async function readScored(dir: string): Promise<{ drc: DrcRun; acceptance: RipIn
  * rip_items.py SRC OUT ARGS: `cur` is a scored board folder (`<pcb>`, `.lastmile/drc-run.json`, `.lastmile/acceptance.json`);
  * `out` becomes a copy of it with the ripped board and `rip.json`. Returns the record.
  */
-export async function ripStep(o: { cur: string; out: string; pcb: string; args: string[]; req: Requirements }): Promise<RipRecord> {
+export async function ripStep(o: { cur: string; out: string; pcb: string; args: string[]; req: OperationInputs }): Promise<RipRecord> {
+  const adapted = adaptRoutingKeep(await readRoutingKeep(o.cur, o.pcb), "native", o.req);
+  o = { ...o, req: adapted.req };
   const opts = parseRipArgs(o.args);
   if ((await exists(o.out)) && (await readdir(o.out)).length) throw new Error(`rip: ${o.out} exists`);
   const { drc, acceptance } = await readScored(o.cur);
   const spareDrc = opts.spareOpenNets !== undefined ? (await readScored(opts.spareOpenNets)).drc : undefined;
   const text = await readFile(join(o.cur, o.pcb), "utf8");
-  const r = ripBoard(text, opts, { drc, acceptance, ...(spareDrc ? { spareDrc } : {}) }, ripContext(o.req), o.cur);
+  const keep = await readKeep(o.cur);
+  const r = ripBoard(text, opts, { drc, acceptance, ...(keep ? {keep} : {}), ...(spareDrc ? { spareDrc } : {}) }, ripContext(o.req), o.cur);
   await mkdir(o.out, { recursive: true });
   await copyBoardFolder(o.cur, o.out);
   await writeFile(join(o.out, o.pcb), r.text);

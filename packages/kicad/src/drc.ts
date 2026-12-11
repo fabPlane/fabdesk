@@ -1,3 +1,6 @@
+import { copyFile, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { basename, dirname, join } from "node:path";
 import { runKicadCli, type KicadCli } from "./cli";
 
 export type Severity = "error" | "warning" | "exclusion";
@@ -126,17 +129,29 @@ export async function runDrc(
     severity?: "error" | "all" | "project";
     schematicParity?: boolean;
     refillZones?: boolean;
+    /** Save only a disposable measurement board, retaining KiCad filled copper as evidence. */
+    saveBoard?: boolean;
+    /** Include ignored dangling types as evidence without changing the project. */
+    includeDangling?: boolean;
     signal?: AbortSignal;
   },
 ): Promise<DrcReport> {
+  if (opts.includeDangling) return withDanglingEvidence(opts.board, board =>
+    runDrc(cli, { ...opts, board, includeDangling: false }));
   const args = ["pcb", "drc", "--format", "json", "--units", "mm", ...severityArg(opts.severity)];
   if (opts.schematicParity) args.push("--schematic-parity");
   if (opts.refillZones) args.push("--refill-zones");
+  if (opts.saveBoard) args.push("--save-board");
   args.push("-o", opts.outFile, opts.board);
   await runKicadCli(cli, args, { ...(opts.signal ? { signal: opts.signal } : {}) });
   const file = Bun.file(opts.outFile);
   if (!(await file.exists())) throw new Error(`kicad-cli pcb drc did not write ${opts.outFile}`);
-  return parseDrcJson((await file.json()) as RawDrc);
+  const raw = (await file.json()) as RawDrc;
+  if (opts.saveBoard) {
+    Object.assign(raw, { filledBoard: await readFile(opts.board, "utf8") });
+    await writeFile(opts.outFile, JSON.stringify(raw));
+  }
+  return parseDrcJson(raw);
 }
 
 export function parseDrcJson(raw: RawDrc): DrcReport {
@@ -213,4 +228,27 @@ export function gate(
     reasons.push(`${newWarningSignatures.length} DRC warning(s) not in the allowed baseline`);
   }
   return { pass: reasons.length === 0, reasons, newWarningSignatures };
+}
+
+/** --severity-all does not include ignored rules (KiCad command_pcb_drc.cpp).
+ * Promote only the two connectivity evidence types in a disposable native project. */
+export async function withDanglingEvidence<T>(board: string, run: (board: string) => Promise<T>): Promise<T> {
+  const stem = basename(board, ".kicad_pcb"), pro = join(dirname(board), `${stem}.kicad_pro`);
+  const text = await readFile(pro, "utf8").catch((e: NodeJS.ErrnoException) => {
+    if (e.code === "ENOENT") return null;
+    throw e;
+  });
+  if (!text) return run(board);
+  const settings = JSON.parse(text), levels = settings.board?.design_settings?.rule_severities;
+  const types = ["track_dangling", "via_dangling"];
+  if (!types.some(key => levels?.[key] === "ignore")) return run(board);
+  const scratch = await mkdtemp(join(tmpdir(), "edit-dangling-evidence-"));
+  try {
+    for (const key of types) if (levels[key] === "ignore") levels[key] = "warning";
+    const copy = join(scratch, basename(board));
+    await copyFile(board, copy);
+    await writeFile(join(scratch, `${stem}.kicad_pro`), JSON.stringify(settings));
+    await copyFile(join(dirname(board), `${stem}.kicad_dru`), join(scratch, `${stem}.kicad_dru`)).catch((e: NodeJS.ErrnoException) => { if (e.code !== "ENOENT") throw e; });
+    return await run(copy);
+  } finally { await rm(scratch, { recursive: true, force: true }); }
 }

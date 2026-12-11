@@ -1,0 +1,13 @@
+diff --git a/build/src/utils/npm.js b/build/src/utils/npm.js
+--- a/build/src/utils/npm.js
++++ b/build/src/utils/npm.js
+@@ -184,7 +184,8 @@
+     transformStream.on('data', (chunk)=>{
+         hash.update(chunk);
+     });
+-    await pipeline(stream, transformStream, (0, _tar().extract)({
++    await pipeline(stream, transformStream, async (source)=>await (0, _tar().extract)({
++        input: source,
+         cwd,
+         filter,
+         onentry: (0, _createFileTransform.createEntryResolver)(name),

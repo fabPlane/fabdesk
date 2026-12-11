@@ -7,7 +7,11 @@ import { afterAll, describe, expect, test } from "bun:test";
 import { mkdtemp, mkdir, readFile, readdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
-import { lastmile as L, layout, onboard, readRequirements, type Requirements } from "../src/index";
+import { lastmile as L, layout, type OperationInputs } from "../src/index";
+
+
+
+import { onboard, readRequirements } from "./native-fixture";
 import { BOARD, PRO } from "./edit-fixture";
 
 const dirs: string[] = [];
@@ -54,15 +58,17 @@ const scorer: L.Scorer = {
 };
 
 /** A project whose board is not called board.kicad_pcb (the toolkit's boards are C6.kicad_pcb, R1N...). */
-async function c6(): Promise<{ dir: string; req: Requirements }> {
+async function c6(): Promise<{ dir: string; req: OperationInputs }> {
   const dir = await tmp();
   await writeFile(join(dir, "C6.kicad_pcb"), BOARD);
   await writeFile(join(dir, "C6.kicad_pro"), PRO);
   await onboard(dir, { name: "t", pcb: "C6.kicad_pcb" });
-  return { dir, req: (await readRequirements(dir))! };
+  const req = (await readRequirements(dir))!;
+  req.acceptance.schema = "explicit test operation inputs";
+  return { dir, req };
 }
 
-function engine(req: Requirements, krt: string | null, spawns: string[][], fills: Array<{ router: string; dir: string; files: string[] }>) {
+function engine(req: OperationInputs, krt: string | null, spawns: string[][], fills: Array<{ router: string; dir: string; files: string[] }>) {
   return L.createStepEngine({
     req,
     drc: async () => ({ violations: [], unconnected: [], parity: 0 }),
@@ -203,6 +209,25 @@ describe("step engine", () => {
     expect((await readdir(out)).filter((f) => f === "tracemaker" || f === "fill")).toEqual([]);
   });
 
+  test("fill re-solves explicitly movable copper, merges it, and retains solver artifacts", async () => {
+    const {dir,req}=await c6(), out=join(await tmp(),"movable-fill");
+    const e=L.createStepEngine({req,layout:fakeLayout(null,[]),scorer,drc:async()=>({violations:[],unconnected:[],parity:0}),fallbackRouter:"fab_router",
+      fill:async(_,scratch)=>{
+        const file=join(scratch,"board.kicad_pcb"), text=await readFile(file,"utf8");
+        expect(layout.copperItems(text).map(i=>text.slice(...i.span)).join(" ")).not.toContain('(net "GND")');
+        expect(text).toContain('(net "VIN")');
+        await writeFile(join(scratch,"board.dsn"),"solver input");
+        await writeFile(join(scratch,"board.ses"),"solver output");
+        await writeFile(file,text.replace(/\)\s*$/,`(segment (start 40.5 18) (end 41 19) (width 0.2) (layer "B.Cu") (net "GND") (uuid "rerouted-ground")))`));
+        return {message:"done",report:{passes:3}};
+      }});
+    const r=await e.run({type:"fill",router:"fab_router",nets:["SIG","GND"],movableNets:["GND"]},input(dir,out));
+    expect("error" in r).toBe(false);
+    expect(await readFile(join(out,"C6.kicad_pcb"),"utf8")).toContain("rerouted-ground");
+    expect(await readFile(join(out,".lastmile","fill","board.dsn"),"utf8")).toBe("solver input");
+    expect(await readFile(join(out,".lastmile","fill","board.ses"),"utf8")).toBe("solver output");
+  });
+
   test("a missing KRT installs on first use through the host; a failed install's reason ends the step error", async () => {
     const { dir, req } = await c6();
     const krt = join(dir, "krt");
@@ -309,15 +334,16 @@ describe("step engine: plan files and aborts", () => {
     expect("error" in r).toBe(false);
     const route = spawns.find((c) => c.some((x) => /route\.py$/.test(x)))!;
     const at = route.indexOf("--layers");
-    expect(route.slice(at + 1, at + 6)).toEqual(["F.Cu", "In2.Cu", "In5.Cu", "In7.Cu", "B.Cu"]);
-    expect(route[at + 6]).toBe("--layer-costs");
-    expect(route.slice(at + 7, at + 12)).toEqual(["10", "1", "1", "1", "10"]);
+    const costsAt=route.indexOf("--layer-costs");
+    // plane layers (no_track_layers unset: the plane layers) and the avoided In4.Cu are left out
+    expect(route.slice(at+1,costsAt)).toEqual(["F.Cu", "In2.Cu", "In5.Cu", "In7.Cu", "B.Cu"]);
+    expect(route.slice(costsAt+1,costsAt+6)).toEqual(["10", "1", "1", "1", "10"]);
     expect(route).toContain("--keep-input-copper");
     expect((r as { info: Record<string, unknown> }).info["avoided"]).toEqual([{ stage: "finish", removed: ["In4.Cu"], costed: ["F.Cu", "B.Cu"] }]);
     // the plan KRT ran is written with the change and says so
     const plan = JSON.parse(await readFile(join(out, ".lastmile", "krt", "plan.json"), "utf8")) as layout.KrtPlan;
     expect(plan.note).toContain("kept out of reach: F.Cu, In4.Cu, B.Cu");
-    // without avoidLayers the same step routes on every signal layer at the default cost
+    // without avoidLayers the same step routes on every signal layer (planes excluded) at the default cost
     const plain: string[][] = [];
     await engine(req, krt, plain, []).run(L.stepsFor("opens")[0]!, input(dir, join(await tmp(), "p")));
     const r2 = plain.find((c) => c.some((x) => /route\.py$/.test(x)))!;
@@ -442,8 +468,12 @@ describe("admission names the engine", () => {
 });
 
 describe("finish changes only what was open", () => {
-  test("finish keeps new copper on the open nets only; the router's touches on other nets are counted, not kept", async () => {
+  test("finish replaces rewritten/deleted copper on the open nets only; the router's touches on other nets are counted, not kept", async () => {
     const { dir, req } = await c6();
+    const old = `(segment (start 1 1) (end 10 10) (width 0.15) (layer "F.Cu") (net "SIG") (uuid "old-long"))`;
+    const deleted = `(via (at 10 10) (size .6) (drill .3) (layers "F.Cu" "B.Cu") (net "SIG") (uuid "old-via"))`;
+    const native = BOARD.replace(/\)\s*$/, `\n${old}\n${deleted}\n)`);
+    await writeFile(join(dir, "C6.kicad_pcb"), native);
     const krt = join(dir, "krt");
     await mkdir(join(krt, "src/plugins"), { recursive: true });
     const OTHER = `(segment (start 7 7) (end 8 8) (width 0.15) (layer "F.Cu") (net "GND") (uuid "krt-gnd-stub"))`;
@@ -453,7 +483,7 @@ describe("finish changes only what was open", () => {
         const si = cmd.findIndex((c) => c.endsWith(".py"));
         if (/route(_diff)?\.py$/.test(cmd[si] ?? "")) {
           const t = await readFile(cmd[si + 1]!, "utf8");
-          await writeFile(cmd[si + 2]!, t.replace(/\)\s*$/, `\n\t${NEW_SEG}\n\t${OTHER}\n)`));
+          await writeFile(cmd[si + 2]!, t.replace(old, "").replace(deleted, "").replace(/\)\s*$/, `\n\t${NEW_SEG}\n\t${OTHER}\n)`));
         }
         await writeFile(o.log, "");
         return { code: 0, wallS: 0.1 };
@@ -472,6 +502,8 @@ describe("finish changes only what was open", () => {
     const r = await e.run(L.stepsFor("finish")[0]!, input(dir, out));
     if ("error" in r) throw new Error(r.error);
     const board = await readFile(join(out, "C6.kicad_pcb"), "utf8");
+    expect(board).not.toContain("old-long");
+    expect(board).not.toContain("old-via");
     expect(board).toContain('(net "SIG")');
     expect(board).toContain("(start 1 1) (end 2 2)");
     expect(board).not.toContain("(start 7 7) (end 8 8)");
@@ -513,4 +545,233 @@ describe("net_forensics", () => {
     );
     expect(out).toEqual(["USB_DP", "    end (10.0, 20.0): GND track F.Cu 0.2mm; VBUS via", "  GAP 3.2 mm between islands"]);
   });
+});
+
+test("KRT and host fallback receive the same pre-removal width intent", async () => {
+  const { dir, req } = await c6();
+  await writeFile(join(dir,"edit.json"),JSON.stringify({plan:{id:"width"},scope:{version:1,nets:["REMOVED"],repair_widths:{REMOVED:{width:.35,minimum:.35}}}}));
+  const krt = await tmp();
+  await mkdir(join(krt, "src", "plugins", "py_router"), { recursive: true });
+  const spawns: string[][] = [];
+  await engine(req, krt, spawns, []).run(L.stepsFor("finish")[0]!, input(dir, join(await tmp(), "krt")));
+  const cmd = spawns.find(c => c.some(x => x.endsWith("route.py")))!;
+  expect(cmd).toContain("--track-width");
+  expect(cmd[cmd.indexOf("--track-width") + 1]).toBe("0.35");
+  expect(cmd).toContain("--power-nets");
+  expect(cmd).toContain("REMOVED");
+  const widths = cmd.slice(cmd.indexOf("--power-nets-widths") + 1);
+  expect(widths).toContain("0.35");
+  await writeFile(join(dir,"C6.kicad_pro"),JSON.stringify({net_settings:{classes:[{name:"Default",track_width:.6}]}}));
+  let perNet: unknown;
+  const fallback = L.createStepEngine({ req, drc: async () => ({ violations: [], unconnected: [], parity: 0 }), scorer,
+    layout: fakeLayout(null, []), fallbackRouter: "fab_router", fill: async (_r, _d, o) => { perNet = o.perNet; return {}; } });
+  await fallback.run(L.stepsFor("finish")[0]!, input(dir, join(await tmp(), "fallback")));
+  expect(perNet).toEqual(expect.arrayContaining([{ net: "REMOVED", widthMm: .6 }]));
+});
+
+test("edit finish routes identified pairs with route_diff, never single-ended; overlay stays off disk", async () => {
+  const { dir, req } = await c6();
+  const { identifyEditPairs } = await import("../src/edit/pairs");
+  const pairBoard = (await readFile(join(dir, "C6.kicad_pcb"), "utf8")).replace(
+    /\)\s*$/,
+    `(segment (start 10 10) (end 30 10) (width .2) (layer "F.Cu") (net "P")) (segment (start 10 10.4) (end 30 10.4) (width .2) (layer "F.Cu") (net "N")))`,
+  );
+  await writeFile(join(dir, "C6.kicad_pcb"), pairBoard);
+  const pairReq = structuredClone(req);
+  pairReq.acceptance.net_classes.classes.TEST = {
+    pairs: [["P", "N"]],
+    diff_pair_width: 0.2,
+    diff_pair_gap: 0.2,
+  };
+  const pairs = identifyEditPairs(pairBoard, pairReq);
+  expect(pairs).toHaveLength(1);
+  await writeFile(join(dir, "edit.json"), JSON.stringify({ scope: { nets: ["P", "N"], pairs } }));
+  const originalReq = JSON.stringify(req),
+    requirements = await Bun.file(join(dir, ".fabdesk/board/requirements/acceptance.json")).exists();
+  const spawns: string[][] = [],
+    krt = join(dir, "krt");
+  await mkdir(join(krt, "src/plugins"), { recursive: true });
+  const out = await tmp();
+  const e = engine(req, krt, spawns, []);
+  const r = await e.run(L.stepsFor("finish")[0]!, input(dir, out));
+  expect("error" in r).toBe(false);
+  const diff = spawns.find((c) => c.some((a) => a.endsWith("route_diff.py")));
+  expect(diff).toBeDefined();
+  const layerIndex = diff!.indexOf("--layers");
+  expect(diff![layerIndex + 1]).toBe("F.Cu");
+  expect(diff![layerIndex + 2]).toBe("--track-width");
+  expect(diff).toContain("P");
+  expect(diff).toContain("N");
+  for (const cmd of spawns.filter((c) => c.some((a) => a.endsWith("/route.py")))) {
+    const index = cmd.indexOf("--nets"),
+      end = cmd.findIndex((s, i) => i > index && s.startsWith("--"));
+    expect(cmd.slice(index + 1, end < 0 ? undefined : end)).not.toContain("P");
+    expect(cmd.slice(index + 1, end < 0 ? undefined : end)).not.toContain("N");
+  }
+  expect(JSON.stringify(req)).toBe(originalReq);
+  expect(await Bun.file(join(dir, ".fabdesk/board/requirements/acceptance.json")).exists()).toBe(
+    requirements,
+  );
+  const fills: any[] = [];
+  const fallback = engine(req, null, [], fills);
+  const candidate = await tmp();
+  const filled = await fallback.run(L.stepsFor("fill:freerouting")[0]!, input(dir, candidate));
+  expect(fills).toHaveLength(1);
+  expect(await readFile(join(candidate,"C6.kicad_pcb"),"utf8")).not.toContain("fill-freerouting");
+  if ("error" in filled) throw new Error(filled.error);
+  expect(filled.info?.["pair_measurements"]).toHaveLength(1);
+});
+
+test("pair edits preserve tap and open selectors, declared pair rules, aliases, and leg stages", async () => {
+  const { dir, req } = await c6();
+  const { identifyEditPairs } = await import("../src/edit/pairs");
+  req.acceptance.net_classes.classes.D = {
+    pairs: [["USB_P", "USB_M"]],
+    diff_pair_width: 0.2,
+    diff_pair_gap: 0.15,
+    layers: ["F.Cu"],
+    router_rules: { clearance: 0.18 },
+  } as never;
+  const text = (await readFile(join(dir, "C6.kicad_pcb"), "utf8")).replace(
+    /\)\s*$/,
+    `(segment (start 0 0) (end 10 0) (width .2) (layer "F.Cu") (net "USB_P")) (segment (start 0 .35) (end 10 .35) (width .2) (layer "F.Cu") (net "USB_M")))`,
+  );
+  await writeFile(join(dir, "C6.kicad_pcb"), text);
+  await writeFile(
+    join(dir, "edit.json"),
+    JSON.stringify({
+      plan: { id: "x" },
+      scope: { nets: ["USB_P", "USB_M", "VIN"], pairs: identifyEditPairs(text, req), repair_widths:{USB_M:{width:.3,minimum:.2}} },
+    }),
+  );
+  const krt = join(dir, "krt");
+  await mkdir(join(krt, "src/plugins"), { recursive: true });
+  const spawns: string[][] = [],
+    host = fakeLayout(krt, spawns);
+  const run = async (plan: layout.KrtPlan) =>
+    layout.routeKrt(host, {
+      placed: dir,
+      out: join(await tmp(), "out"),
+      plan,
+      stem: "C6",
+      req,
+      score: false,
+    });
+  await run(L.LASTMILE_PLANS.taps as unknown as layout.KrtPlan);
+  expect(spawns.filter((s) => s.some((a) => a.endsWith("/route.py")))).toHaveLength(0);
+  spawns.length = 0;
+  await writeFile(join(dir, "rip.json"), JSON.stringify({ nets: ["USB_P"], open_before: ["VIN"] }));
+  await run(L.LASTMILE_PLANS["opens-first"] as unknown as layout.KrtPlan);
+  const opens = spawns.find((s) => s.some((a) => a.endsWith("/route.py")))!;
+  const ni = opens.indexOf("--nets");
+  expect(opens[ni + 1]).toBe("VIN");
+  expect(opens).not.toContain("USB_M");
+  spawns.length = 0;
+  await run(L.LASTMILE_PLANS["pairs-reroute"] as unknown as layout.KrtPlan);
+  const diffs = spawns.filter((s) => s.some((a) => a.endsWith("/route_diff.py")));
+  expect(diffs).toHaveLength(1);
+  expect(diffs[0]).toContain("USB_N");
+  expect(diffs[0]).not.toContain("USB_M");
+  expect(diffs[0]).toContain("--no-gnd-vias");
+  expect(diffs[0]).toContain("--clearance");
+  expect(diffs[0]).toContain("0.18");
+  expect(diffs[0]).not.toContain("--power-nets-widths");
+  const legs = spawns.filter((s) => s.some((a) => a.endsWith("/route.py")));
+  expect(legs.flat()).toContain("USB_N");
+  expect(legs.flat()).toContain("USB_P");
+  const savedLeg = legs.find(s => s.includes("USB_N"))!;
+  expect(savedLeg[savedLeg.indexOf("--power-nets")+1]).toBe("USB_N");
+  expect(savedLeg).toContain("--neckdown-length");
+  spawns.length = 0;
+  await run({
+    stages: [
+      { name: "explicit", tool: "route", args: ["--nets", "USB_P", "VIN", "--layers", "F.Cu"] },
+    ],
+  });
+  const explicit = spawns.find((s) => s.some((a) => a.endsWith("/route.py")))!;
+  expect(explicit).toContain("VIN");
+  expect(explicit).not.toContain("USB_P");
+  const addedPair=spawns.find(s=>s.some(a=>a.endsWith("/route_diff.py")))!;
+  expect(addedPair).toContain("USB_N");expect(addedPair).not.toContain("USB_M");
+});
+test('pairs without dimensions are protected but routed single-ended',async()=>{
+ const {dir,req}=await c6();const {identifyEditPairs}=await import('../src/edit/pairs');
+ const pairs=identifyEditPairs('(kicad_pcb)',{acceptance:{net_classes:{classes:{D:{pairs:[['UN_P','UN_N']]}}}}} as never);
+ req.acceptance.net_classes.classes.D={pairs:[['UN_P','UN_N']]};expect(pairs[0]?.dimensions).toBe('unavailable');await writeFile(join(dir,'edit.json'),JSON.stringify({plan:{id:'x'},scope:{nets:['UN_P','UN_N'],pairs}}));
+ const krt=await tmp();await mkdir(join(krt,'src/plugins'),{recursive:true});const spawns:string[][]=[];
+ await engine(req,krt,spawns,[]).run(L.stepsFor('pairs-all')[0]!,input(dir,await tmp()));expect(spawns.some(s=>s.some(a=>a.endsWith('/route_diff.py')))).toBe(false);
+ const fills:any[]=[];await engine(req,null,[],fills).run(L.stepsFor('finish')[0]!,input(dir,await tmp()));expect(fills).toHaveLength(1);
+});
+
+test("explicit connect routes one net at requested width without adding pair stages or changing the ledger", async()=>{
+ const {dir,req}=await c6();
+ const krt=join(dir,"krt"); await mkdir(join(krt,"src/plugins"),{recursive:true});
+ const ledger=JSON.stringify({plan:{id:"x"},scope:{nets:["VIN","SIG"],pairs:[{p:"VIN",n:"SIG",w:0.3,gap:0.15,class:"test"}],repair_widths:{VIN:{width:0.8,minimum:0.8}}}});
+ await writeFile(join(dir,"edit.json"),ledger);
+ const spawns:string[][]=[];
+ const record = await layout.routeKrt(fakeLayout(krt,spawns),{placed:dir,out:join(await tmp(),"connect"),stem:"C6",req,score:false,connect:{net:"VIN",width:0.2,layers:["F.Cu"]},plan:{merge:"replace",stages:[{name:"connect-net",tool:"route",args:["--nets","VIN","--layers","F.Cu","--track-width","0.2"]}]}});
+ expect(spawns.some(s=>s.some(a=>a.endsWith("/route_diff.py")))).toBe(false);
+ const route=spawns.find(s=>s.some(a=>a.endsWith("/route.py")))!;
+ expect(route[route.indexOf("--nets")+1]).toBe("VIN");
+ expect(route[route.indexOf("--power-nets-widths")+1]).toBe("0.2");
+ expect(record.keep_notices?.join("\n")).toContain("krt: connect requests 0.2 mm on VIN.");
+ expect(await readFile(join(dir,"edit.json"),"utf8")).toBe(ledger);
+});
+
+test('also_change aliases connect, and dropped stages remain in the KRT record',async()=>{
+ const {dir,req}=await c6();
+ req.acceptance.net_classes.classes.USB={pairs:[['USB_P','USB_M']],diff_pair_width:.2,diff_pair_gap:.15};
+ await writeFile(join(dir,'edit.json'),JSON.stringify({plan:{id:'scope',also_change:{nets:['USB_M'],reason:'repair'}},scope:{nets:['VIN'],repair_widths:{USB_M:{width:.3,minimum:.2}}}}));
+ const krt=join(dir,'krt');await mkdir(join(krt,'src/plugins'),{recursive:true});const spawns:string[][]=[];
+ const rec=await layout.routeKrt(fakeLayout(krt,spawns),{placed:dir,out:join(await tmp(),'out'),stem:'C6',req,score:false,connect:{net:'USB_M'},plan:{stages:[{name:'empty',tool:'route',args:['--nets','ABSENT']},{name:'connect',tool:'route',args:['--nets','USB_M']}]}});
+ // connect explicitly targets one authorized net, even when its native name is aliased.
+ expect(rec.stages.some(s=>s.skipped)).toBe(false);
+ expect(spawns.flat()).toContain('USB_N');expect(spawns.flat()).not.toContain('USB_M');
+ const rec2=await layout.routeKrt(fakeLayout(krt,[]),{placed:dir,out:join(await tmp(),'skipped'),stem:'C6',req,score:false,plan:{stages:[{name:'empty',tool:'route',args:['--nets','ABSENT']}]}});
+ expect(rec2.stages).toContainEqual({name:'empty',tool:'route',skipped:'nothing selected'});
+});
+
+test("keep pairs join pairs-todo without rerouting other members of the class", async () => {
+ const {dir,req}=await c6();
+ req.acceptance.net_classes.classes.USB={pairs:[["A_P","A_N"],["B_P","B_N"],["C_P","C_N"]],diff_pair_width:.2,diff_pair_gap:.2};
+ await mkdir(join(dir,".lastmile"),{recursive:true});
+ await writeFile(join(dir,".lastmile/keep.json"),JSON.stringify({pass:false,violations:[{kind:"pair",subject:"A_P / A_N",detail:"coupling regression"}]}));
+ const krt=join(await tmp(),"krt");await mkdir(join(krt,"src/plugins"),{recursive:true});
+ const spawns:string[][]=[];
+ await layout.routeKrt(fakeLayout(krt,spawns),{placed:dir,out:join(await tmp(),"routed"),stem:"C6",req,score:false,plan:{stages:[{name:"pairs",tool:"route_diff",args:["--nets","@pairs-todo=USB","--force-reroute"]}]}});
+ const pair=spawns.find(c=>c.some(a=>/route_diff\.py$/.test(a)))!;
+ expect(pair).toBeTruthy();expect(pair).toContain("A_P");expect(pair).toContain("A_N");expect(pair).not.toContain("B_P");expect(pair).not.toContain("C_P");
+});
+
+
+test("fill drops out-of-scope router copper and preserves rewritten foreign native items byte-identically",async()=>{
+  const {topLevelSpans}=await import("../src/sexpr");
+  const {dir,req}=await c6();
+  const before=(await readFile(join(dir,"C6.kicad_pcb"),"utf8")).replace(/\)\s*$/,`
+    (segment (start 0 0) (end 2 0) (width .4) (layer "F.Cu") (net "FOREIGN") (uuid "foreign-segment"))
+    (arc (start 2 0) (mid 3 1) (end 4 0) (width .4) (layer "F.Cu") (net "FOREIGN") (uuid "foreign-arc"))
+    (via (at 4 0) (size .6) (drill .3) (layers "F.Cu" "B.Cu") (net "FOREIGN") (uuid "foreign-via")))`);
+  await writeFile(join(dir,"C6.kicad_pcb"),before);
+  await writeFile(join(dir,"edit.json"),JSON.stringify({plan:{id:"selective"},scope:{version:1,nets:["SIG"]}}));
+  const host=L.createStepEngine({req,drc:async()=>({violations:[],unconnected:[],parity:0}),scorer,layout:fakeLayout(null,[]),fallbackRouter:"fab_router",
+    fill:async(_router,folder)=>{
+      const file=join(folder,"board.kicad_pcb");
+      let text=await readFile(file,"utf8");
+      for(const span of [ ...topLevelSpans(text,"segment"),...topLevelSpans(text,"arc"),...topLevelSpans(text,"via")].sort((a,b)=>b.start-a.start)){
+        const raw=text.slice(span.start,span.end);
+        if(raw.includes('(net "FOREIGN")')) text=text.slice(0,span.start)+raw.replace(/\(width .4\)/,'(width .1)').replace('(at 4 0)','(at 40 0)')+text.slice(span.end);
+      }
+      text=text.replace(/\)\s*$/,`${NEW_SEG} (segment (start 8 8) (end 9 9) (width .2) (layer "F.Cu") (net "UNSCOPED") (uuid "router-foreign")))`);
+      await writeFile(file,text);return {};
+    }});
+  const out=await tmp();
+  const result=await host.run(L.stepsFor("fill:freerouting")[0]!,input(dir,out));
+  expect("error" in result).toBe(false);
+  const after=await readFile(join(out,"C6.kicad_pcb"),"utf8");
+  const foreign=(text:string)=>["segment","arc","via"].flatMap(kind=>topLevelSpans(text,kind).map(span=>text.slice(span.start,span.end))).filter(raw=>raw.includes('(net "FOREIGN")'));
+  expect(foreign(before)).toHaveLength(3);
+  expect(foreign(after)).toEqual(foreign(before));
+  expect(after).not.toContain("router-foreign");
+  expect(after).toContain("krt-new");
+  expect(await readFile(join(dir,"C6.kicad_pcb"),"utf8")).toBe(before);
 });

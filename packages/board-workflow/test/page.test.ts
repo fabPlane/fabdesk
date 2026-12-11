@@ -1,3 +1,4 @@
+import {createHash} from "node:crypto";
 import { afterAll, describe, expect, test } from "bun:test";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -49,7 +50,7 @@ describe("board page (board_page.py)", () => {
     const dir = await mkdtemp(join(tmpdir(), "page-"));
     dirs.push(dir);
     await writeFile(join(dir, "b.kicad_pcb"), layersBlock(["F.Cu", "B.Cu"]));
-    await writeFile(join(dir, "acceptance.drc.json"), JSON.stringify({ unconnected_items: [{ items: [{ description: "[N]", pos: { x: 1, y: 1 } }] }], violations: [] }));
+    await writeFile(join(dir, "acceptance.drc.json"), JSON.stringify({ pcbRevision:{sha256:createHash("sha256").update(layersBlock(["F.Cu", "B.Cu"])).digest("hex")}, unconnected_items: [{ items: [{ description: "[N]", pos: { x: 1, y: 1 } }] }], violations: [] }));
     await writeFile(join(dir, "score.json"), JSON.stringify({ open: 1, summary: { A1_connectivity: false } }));
     const calls: string[][] = [];
     const kicad = async (args: string[]) => {
@@ -64,6 +65,10 @@ describe("board page (board_page.py)", () => {
     expect(gunzipSync(Buffer.from(b.layers[0]!.z, "base64")).toString()).toBe(`<path fill="currentColor" d="M0 0"/>`);
     expect(b.opens.map((o) => o.net)).toEqual(["N"]);
     expect(b.score).toEqual({ open: 1, summary: { A1_connectivity: false } });
+    expect(b.evidence).toBe("current");
+    await writeFile(join(dir,"b.kicad_pcb"),layersBlock(["F.Cu","B.Cu"])+"\n");
+    const stale=await boardPageData("A",dir,{kicad,no3d:true});
+    expect(stale.evidence).toBe("stale");expect(stale.opens).toEqual([]);
     expect(b.r3).toEqual({});
     expect(b.notes.join("\n")).toContain("3D render (top) failed: no GL");
     // a layer kicad-cli does not write is an error, not a blank layer

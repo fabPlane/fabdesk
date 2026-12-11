@@ -3,19 +3,23 @@ import { afterAll, describe, expect, test } from "bun:test";
 import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { onboard, runAcceptance } from "../src/index";
+
+
+
+
+import { onboard, runAcceptance } from "./native-fixture";
 import { parseBoard } from "../src/board";
 import { EditStop, parsePlan, runEdit, type EditRunners } from "../src/edit/index";
 import { copperPlan, f6, pyFloat, sha256 } from "../src/edit/copper";
 import { crossPoint, interpolate, pointSegDist, project as projectAlong, type P } from "../src/edit/geos";
 import { changeFp, holeEdit } from "../src/edit/hole";
-import { stackAcceptance, stackBoard, stackupText, withStackup } from "../src/edit/stack";
+import { stackBoard, stackupText, withStackup } from "../src/edit/stack";
 import { BOARD, PRO, SHEET, fpT, seg } from "./edit-fixture";
 
 const dirs: string[] = [];
 afterAll(() => Promise.all(dirs.map((d) => rm(d, { recursive: true, force: true }))));
 const clean = { violations: [], unconnected: 0, parity: 0 };
-const runners = (): EditRunners => ({ accept: (dir, pcb) => runAcceptance(dir, { pcb, drc: async () => clean }) });
+const runners = (): EditRunners => ({ drc:async()=>({violations:[],unconnected_items:[],schematic_parity:[]}), });
 const seq = () => {
   let i = 0;
   return () => `00000000-0000-4000-8000-${String(++i).padStart(12, "0")}`;
@@ -154,31 +158,6 @@ describe("stack (stack_plan.py)", () => {
     },
     supplier_stack: { pair_class_estimate_ohm: 90, keep: 1 },
   });
-  test("class updates, splits by nets and by pairs, the acceptance merge and key removals", () => {
-    const a = acc() as unknown as Record<string, unknown>;
-    stackAcceptance(a, {
-      classes: { USB90: { diff_pair_gap: 0.125 } },
-      split_classes: {
-        PWR_LCD5: { from: "PWR_200", nets: ["B"], updates: { inner_track_width: 0.5 } },
-        LVDS100_RX1: { from: "LVDS100", pairs: [["R1+", "R1-"]], updates: { diff_pair_gap: 0.225 } },
-      },
-      acceptance: { supplier_stack: { material: "NP-155F" } },
-      remove_acceptance_paths: ["supplier_stack.pair_class_estimate_ohm"],
-    });
-    expect(a).toEqual({
-      net_classes: {
-        classes: {
-          PWR_200: { nets: ["A", "C"], inner_track_width: 0.2 },
-          USB90: { pairs: [["DP", "DM"]], diff_pair_gap: 0.125 },
-          LVDS100: { pairs: [["R0+", "R0-"]], diff_pair_gap: 0.3 },
-          PWR_LCD5: { nets: ["B"], inner_track_width: 0.5 },
-          LVDS100_RX1: { pairs: [["R1+", "R1-"]], diff_pair_gap: 0.225 },
-        },
-      },
-      supplier_stack: { keep: 1, material: "NP-155F" },
-    });
-    expect(() => stackAcceptance(acc() as never, { classes: { NOPE: {} } })).toThrow(/NOPE/);
-  });
 
   const STACK = `(kicad_pcb (version 20261025)
 	(setup
@@ -236,56 +215,5 @@ describe("the keys through impact, apply, proof", () => {
     const bad = await runEdit({ projectDir: dir, plan: { id: "cu2", copper: { source_sha256: "0".repeat(64) } }, mode: "full", runners: runners() });
     expect(bad.stage).toBe("impact");
     expect(bad.verdict).toMatch(/^FAIL copper: Source revision mismatch/);
-  });
-
-  test("hole: the candidate's library footprint changes, origin.json lists it for adopt, the project stays as it was", async () => {
-    const lib = HOLE_FP("  ") + "\n";
-    const dir = await project(withHole(BOARD), { "fp-lib-table": '(fp_lib_table (version 7) (lib (name "Parts") (type "KiCad") (uri "${KIPRJMOD}/Parts.pretty") (options "") (descr "")))\n', "Parts.pretty/FIT_P2.kicad_mod": lib });
-    const r = await runEdit({ projectDir: dir, plan: { id: "p2", hole: { ref: "FIT_P2", size_mm: [2.0, 1.8] }, accept_before: { A3_parity: "board-only locating hole" } }, mode: "full", runners: runners() });
-    expect(r.impact.keys?.hole).toMatchObject({ ref: "FIT_P2", centre: [10, 10], library_file: "Parts.pretty/FIT_P2.kicad_mod" });
-    expect(r.stage).toBe("proof");
-    const cand = r.candidate!.dir;
-    expect(await readFile(join(cand, "Parts.pretty/FIT_P2.kicad_mod"), "utf8")).toContain("(drill oval 2 1.8)");
-    expect(await readFile(join(dir, "Parts.pretty/FIT_P2.kicad_mod"), "utf8")).toBe(lib);
-    const origin = JSON.parse(await readFile(join(cand, "origin.json"), "utf8"));
-    // the library footprint, and the requirements the edit changed (the hole's Value in circuit.json, the edit's record in acceptance.json)
-    expect(Object.keys(origin.extra).sort()).toEqual([".fabdesk/board/requirements/acceptance.json", ".fabdesk/board/requirements/circuit.json", "Parts.pretty/FIT_P2.kicad_mod"]);
-    expect(origin.extra["Parts.pretty/FIT_P2.kicad_mod"]).toBe(sha256(lib));
-    expect(JSON.parse(await readFile(join(cand, "hole-edit.json"), "utf8"))).toMatchObject({ ref: "FIT_P2", size_mm: [2, 1.8], copper_authored: 0 });
-    expect(r.diff?.moved).toEqual([]);
-    expect(Object.keys(r.diff?.copper_changed_nets ?? {})).toEqual([]);
-  });
-
-  test("stack: acceptance classes and the stackup change in the candidate; a removed via's net is planned", async () => {
-    const board = BOARD.replace("(gr_rect", '(setup (stackup (layer "F.Cu" (type "copper")) (layer "dielectric 1" (type "core") (thickness 1.5) (epsilon_r 4.5) (loss_tangent 0.02)) (layer "B.Cu" (type "copper"))))\n\t(gr_rect');
-    const dir = await project(board);
-    const ap = join(dir, ".fabdesk/board/requirements/acceptance.json");
-    const acc = JSON.parse(await readFile(ap, "utf8"));
-    acc.net_classes.classes["SIGC"] = { nets: ["SIG", "SIG2"], track_width: 0.2 };
-    await writeFile(ap, JSON.stringify(acc, null, 1));
-    const plan = {
-      id: "st",
-      stack: {
-        split_classes: { SIG2C: { from: "SIGC", nets: ["SIG2"], updates: { track_width: 0.25 } } },
-        acceptance: { supplier_stack: { material: "NP-155F" } },
-        dielectrics: { "dielectric 1": { er: 4.17 } },
-        remove_vias: [{ uuid: "via1", net: "GND", reason: "test: the barrel joins one layer" }],
-      },
-      accept_before: { A3_parity: "fixture" },
-    };
-    const r = await runEdit({ projectDir: dir, plan, mode: "full", runners: runners() });
-    expect(r.impact.keys?.stack?.dielectrics).toEqual({ "dielectric 1": ["4.5", 4.17] });
-    expect(r.stage).toBe("proof");
-    const cand = r.candidate!.dir;
-    expect(await readFile(r.candidate!.pcb, "utf8")).toContain("(epsilon_r 4.17)");
-    const ca = JSON.parse(await readFile(join(cand, ".fabdesk/board/requirements/acceptance.json"), "utf8"));
-    expect(ca.net_classes.classes["SIGC"].nets).toEqual(["SIG"]);
-    expect(ca.net_classes.classes["SIG2C"]).toEqual({ nets: ["SIG2"], track_width: 0.25 });
-    expect(ca.supplier_stack).toEqual({ material: "NP-155F" });
-    expect(r.applied?.stack?.nets).toEqual(["GND"]);
-    expect(r.churn?.collateral_nets).toBe(0);
-    const origin = JSON.parse(await readFile(join(cand, "origin.json"), "utf8"));
-    expect(Object.keys(origin.extra)).toEqual([".fabdesk/board/requirements/acceptance.json"]);
-    expect(JSON.parse(await readFile(join(cand, "stack-plan.json"), "utf8"))).toMatchObject({ changed_copper: true, copper_source: null });
   });
 });

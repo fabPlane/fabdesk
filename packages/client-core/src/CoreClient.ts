@@ -1,3 +1,4 @@
+import type { GitHubBoardRevision, OpenGitHubBoardIntent } from "@fabdesk/protocol";
 /** Typed fetch wrapper over the fabdesk-core control API plus SSE subscription. */
 import { BoardChecks, TeamProjects, ContributionBoards, ProjectShareState, ProjectShareSnapshot, SharedProject, SharedProjectStatus, BoardSourceSelection } from "@fabdesk/protocol";
 import type {
@@ -17,6 +18,13 @@ import type {
   CloudStatus,
   Destination,
   InventoryItem,
+  ProjectGitHubLink,
+  PublishProject,
+  UpdateWorkConnection,
+  WorkConnection,
+  WorkOverview,
+  WorkRepoList,
+  WorkScope,
   InventoryItemInput,
   ShoppingListResponse,
   CoreEvent,
@@ -52,6 +60,9 @@ import type {
   RouteFrameLine,
   RouteResult,
   Settings,
+  ClientFunnelEvent,
+  FunnelHandoff,
+  FunnelSnapshot,
   SpeechStatus,
   SpeechTranscript,
   Run,
@@ -506,11 +517,43 @@ export class CoreClient {
     if (parentDirectory) params.set("parentDirectory", parentDirectory);
     return this.request(`/projects/import-github/destination?${params}`);
   }
-  importGitHub(url: string, name: string, parentDirectory?: string, signal?: AbortSignal): Promise<{ project: ProjectDetail; boards: string[]; adoptedBoard: string | null }> {
+  importGitHub(url: string, name: string, parentDirectory?: string, signal?: AbortSignal, board?: GitHubBoardRevision): Promise<{ project: ProjectDetail; boards: string[]; adoptedBoard: string | null }> {
     return this.request("/projects/import-github", {
-      method: "POST", json: { url, name, ...(parentDirectory ? { parentDirectory } : {}) },
+      method: "POST", json: { url, name, ...(parentDirectory ? { parentDirectory } : {}), ...(board ? { board } : {}) },
       ...(signal ? { signal } : {}),
     });
+  }
+  resolveGitHubBoard(intent: OpenGitHubBoardIntent): Promise<{ projectId: string; active: boolean; preview: string | null } | null> {
+    return this.request("/projects/github-board/resolve", { method: "POST", json: intent });
+  }
+  /** Opens a folder on the core's computer as a project where it is (`POST /projects/import-folder`); nothing is copied. */
+  importFolder(path: string, name: string, signal?: AbortSignal): Promise<{ project: ProjectDetail; boards: string[]; adoptedBoard: string | null }> {
+    return this.request("/projects/import-folder", {
+      method: "POST", json: { path, name },
+      ...(signal ? { signal } : {}),
+    });
+  }
+  // GitHub work hub (the core holds the token)
+  workConnection(refresh = false): Promise<WorkConnection> {
+    return this.request(`/work/connection${refresh ? "?refresh=1" : ""}`);
+  }
+  updateWorkConnection(input: UpdateWorkConnection): Promise<WorkConnection> {
+    return this.request("/work/connection", { method: "PUT", json: input });
+  }
+  disconnectWork(): Promise<WorkConnection> {
+    return this.request("/work/connection", { method: "DELETE" });
+  }
+  workRepos(refresh = false): Promise<WorkRepoList> {
+    return this.request(`/work/repos${refresh ? "?refresh=1" : ""}`);
+  }
+  workOverview(scope: WorkScope, refresh = false): Promise<WorkOverview> {
+    return this.request(`/work/overview?scope=${scope}${refresh ? "&refresh=1" : ""}`);
+  }
+  projectGitHub(projectId: string): Promise<ProjectGitHubLink> {
+    return this.request(`/projects/${encodeURIComponent(projectId)}/github`);
+  }
+  publishProjectToGitHub(projectId: string, input: PublishProject): Promise<ProjectGitHubLink> {
+    return this.request(`/projects/${encodeURIComponent(projectId)}/github`, { method: "POST", json: input });
   }
   adoptImportedBoard(projectId: string, path: string): Promise<{ project: ProjectDetail; pcbPath: string }> {
     return this.request(`/projects/${encodeURIComponent(projectId)}/adopt-board`, { method: "POST", json: { path } });
@@ -706,6 +749,21 @@ export class CoreClient {
   }
   installLocalSpeech(): Promise<{ modelPath: string; status: SpeechStatus }> {
     return this.request("/v1/speech/local/install", { method: "POST" });
+  }
+  getFunnel(): Promise<FunnelSnapshot> {
+    return this.request("/funnel");
+  }
+  submitFunnelHandoff(handoff: FunnelHandoff): Promise<FunnelSnapshot> {
+    return this.request("/funnel/handoff", { method: "POST", json: handoff });
+  }
+  trackFunnelEvent(
+    event: ClientFunnelEvent,
+    properties?: Record<string, string>,
+  ): Promise<{ recorded: boolean }> {
+    return this.request("/funnel/events", {
+      method: "POST",
+      json: { event, ...(properties ? { properties } : {}) },
+    });
   }
   getSettings(): Promise<Settings> {
     return this.request("/settings");

@@ -70,7 +70,7 @@ export function TopBar({ coreStatus }: { coreStatus?: CoreStatusInfo | undefined
       {project && <span className="fd-topbar-project min-w-0 max-w-60 truncate border-l border-border pl-3 text-[12px] font-medium text-muted" title={project.name}>{project.name}</span>}
       <div data-topbar-actions className="fd-topbar-actions ml-auto flex min-w-0 items-center gap-2" style={{ WebkitAppRegion: "no-drag" } as React.CSSProperties}>
         {projectId && <WorkspaceBackButton />}
-        {projectId && <Button variant="ghost" size="sm" onClick={() => useUiStore.getState().requestProjectClose(true)}>Home</Button>}
+        {projectId && <Button variant="ghost" size="sm" onClick={() => useUiStore.getState().goHome(client.baseUrl)}>Home</Button>}
         <Button variant="ghost" size="sm" onClick={() => useUiStore.getState().setCanvasMode(true)} title="Return to the canvas workspace"><Icon name="pcb" width={16} height={16} />Canvas</Button>
         <WhatsNewLink />
         <UpdateBadge />
@@ -78,9 +78,10 @@ export function TopBar({ coreStatus }: { coreStatus?: CoreStatusInfo | undefined
           tone={connected ? "success" : coreStatus?.state === "crashed" ? "danger" : "warning"}
           title={coreStatus?.message ?? `Core ${coreStatus?.state ?? "ready"}; SSE ${sseStatus}${port ? `; port ${port}` : ""}`}
           className="fd-topbar-status"
+          data-connected={connected}
         >
           <span className="fd-topbar-status-dot mr-1.5 h-1.5 w-1.5 rounded-full bg-current" />
-          <span className="fd-topbar-status-text">{connected ? "Core connected" : `Core ${coreStatus?.state ?? sseStatus}`}</span>
+          {connected ? <span className="sr-only">Connected</span> : <span className="fd-topbar-status-text">{`Core ${coreStatus?.state ?? sseStatus}`}</span>}
         </Badge>
         <ProfileButton />
         <div className="fd-topbar-tools flex items-center gap-1">

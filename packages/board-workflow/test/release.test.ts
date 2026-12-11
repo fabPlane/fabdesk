@@ -384,7 +384,7 @@ describe("CAM helpers", () => {
 describe("release gates", () => {
   const cli = { path: "kicad-cli-not-used", version: "" };
   const pass = { pass: true, text: "ok" };
-  const allPass = Object.fromEntries(["A1_connectivity", "A2_drc", "A3_parity", "A4_circuit", "A5_anchors", "A6_stack", "A7_widths", "A8_pairs", "A9_heights"].map((k) => [k, true]));
+  const allPass = Object.fromEntries(["errors","unconnected","parity","current"].map((k) => [k, true]));
   async function setup(extra = "") {
     const dir = await mkdtemp(join(tmpdir(), "fab-"));
     await writeFile(join(dir, "b.kicad_pcb"), board(extra));
@@ -437,7 +437,7 @@ describe("release gates", () => {
       expect((await stopped(inp)).gate).toBe("review");
       expect(calls).toEqual(["interconnect", "review"]);
     });
-  test("acceptance: a failing check refuses; an owner-decided exception lets exactly that check through", async () => {
+  test("acceptance: a failing check refuses; legacy exceptions cannot substitute for native evidence", async () => {
     const { s, inp } = await input();
     inp.gates.acceptance = async () => ({ summary: { ...allPass, A8_pairs: false } });
     const e = await stopped(inp);
@@ -452,7 +452,7 @@ describe("release gates", () => {
     // with the exception the run moves on to the via gate (vias are fine here), then needs kicad-cli: it fails there, not at acceptance
     inp.accept = [ex];
     const e2 = await release.releaseFab(inp).catch((x) => x as Error);
-    expect((e2 as { gate?: string }).gate).not.toBe("acceptance");
+    expect((e2 as { gate?: string }).gate).toBe("acceptance");
   });
   test("via-in-pad without native fill and cap refuses with the vias named", async () => {
     const { inp } = await input({}, `(via micro (at 26 26) (size 0.3) (drill 0.1) (layers "F.Cu" "In1.Cu") (net "A") (uuid "v3"))`);
@@ -501,7 +501,7 @@ describe("gated BOM completeness", () => {
     const bom = await release.bomCheck({ project: dir, stem: "b", out: bomDir, fetch: { transport: transport([]), shared: null, paceMs: 0 } });
     bom.records.find(record => record.refs.includes("R1"))!.status = status;
     await writeFile(join(bomDir, "bom-decisions.json"), JSON.stringify(bom));
-    const result = await release.releaseFab({ project: dir, stem: "b", pcb, schematic: null, out, cli: { path: "must-not-export", version: "" }, bomDir, bomBoardSha: release.sha256(await readFile(pcb)), gates: { review: async () => ({ state: "pass" }), acceptance: async () => ({ summary: Object.fromEntries(["A1_connectivity", "A2_drc", "A3_parity", "A4_circuit", "A5_anchors", "A6_stack", "A7_widths", "A8_pairs", "A9_heights"].map(key => [key, true])) }) } }).catch(error => error as release.ReleaseStop);
+    const result = await release.releaseFab({ project: dir, stem: "b", pcb, schematic: null, out, cli: { path: "must-not-export", version: "" }, bomDir, bomBoardSha: release.sha256(await readFile(pcb)), gates: { review: async () => ({ state: "pass" }), acceptance: async () => ({ summary: Object.fromEntries(["errors","unconnected","parity","current"].map(key => [key, true])) }) } }).catch(error => error as release.ReleaseStop);
     expect(result).toBeInstanceOf(release.ReleaseStop);
     expect((result as release.ReleaseStop).gate).toBe("bom");
     expect((result as release.ReleaseStop).message).toContain("R1");
@@ -512,7 +512,7 @@ describe("gated BOM completeness", () => {
     const dir = await mkdtemp(join(tmpdir(), "fab-bare-"));
     const pcb = join(dir, "b.kicad_pcb"), out = join(dir, "package");
     await writeFile(pcb, board());
-    const result = await release.releaseFab({ project: dir, stem: "b", pcb, schematic: null, out, assembly, cli: { path: "must-not-export", version: "" }, gates: { review: async () => ({ state: "pass" }), acceptance: async () => ({ summary: Object.fromEntries(["A1_connectivity", "A2_drc", "A3_parity", "A4_circuit", "A5_anchors", "A6_stack", "A7_widths", "A8_pairs", "A9_heights"].map(key => [key, true])) }) } }).catch(error => error as Error);
+    const result = await release.releaseFab({ project: dir, stem: "b", pcb, schematic: null, out, assembly, cli: { path: "must-not-export", version: "" }, gates: { review: async () => ({ state: "pass" }), acceptance: async () => ({ summary: Object.fromEntries(["errors","unconnected","parity","current"].map(key => [key, true])) }) } }).catch(error => error as Error);
     // a bare-board order goes past the BOM gate to CAM (which this fake kicad-cli cannot export)
     expect(result instanceof release.ReleaseStop && result.gate === "bom").toBe(assembly);
   });
@@ -524,4 +524,15 @@ describe("gated BOM completeness", () => {
     bom.records = bom.records.filter(record => !record.refs.includes("R2"));
     expect(() => release.assertReleaseBom(bom, board())).toThrow("R2 (missing)");
   });
+});
+
+test('explicit edit height reaches the release screen with its basis and source',async()=>{
+ const {loadEditEnv,applyEdit,parsePlan}=await import('../src/edit');
+ const dir=await mkdtemp(join(tmpdir(),'height-edit-'));
+ await writeFile(join(dir,'b.kicad_pcb'),board());await writeFile(join(dir,'b.kicad_pro'),'{}');
+ const candidate=join(dir,'.fabdesk/board/edits/height');
+ const applied=await applyEdit(parsePlan({id:'height',swap:[{ref:'R1',height_mm:17,height_basis:'owner datasheet page 9'}]}),await loadEditEnv(dir),candidate,{score:async()=>({summary:{},results:{}} as any)});
+ expect(applied.log.extra_files).toContain('component-height-screens.json');
+ const checked=await release.bomCheck({project:candidate,stem:'b',out:join(dir,'bom'),fetch:{transport:transport([]),shared:null,paceMs:0}});
+ expect(checked.records.find(r=>r.refs.includes('R1'))!.checks.height).toMatchObject({mm:17,basis:'owner datasheet page 9',source:expect.stringContaining('board_edit height swap R1')});
 });

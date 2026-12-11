@@ -15,7 +15,7 @@ import {
   TAILSCALE_CLI_ENV,
   type TailscaleInfo,
 } from "../src/tailscale";
-import { serve, type Daemon } from "../src/serve";
+import { serve, type Daemon } from "./serve-fixture";
 import { mockServices } from "../../../packages/tools/test/mock-services";
 
 /** `tailscale status --json` as v1.102 prints it, trimmed to the fields read plus a few neighbours. */

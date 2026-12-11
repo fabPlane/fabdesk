@@ -7,13 +7,15 @@
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { checkPlanesPlan, powerEscape, powerPlanes, pourOpens } from "../power/index";
-import type { Requirements } from "../requirements";
+import type { OperationInputs } from "../operation-input-types";
 import type { Step } from "./actions";
 import { copyBoardFolder, type StepInput, type StepOutcome } from "./bench";
 import type { DrcRun } from "./scoring";
 
 export interface PowerStepHost {
-  req: Requirements;
+  req: OperationInputs;
+  minThickness?: number;
+  nets?: string[];
   /** A `planes:FILE` path resolved inside the project (refused outside it). */
   planFile(file: string): Promise<string>;
   /** Make sure the start board has its DRC record (`.lastmile/drc-run.json`): `pour` reads its open connections. */
@@ -27,7 +29,7 @@ export async function powerStep(step: Step, input: StepInput, h: PowerStepHost):
   let info: Record<string, unknown>;
   let record: unknown;
   if (step.type === "escape") {
-    const o = step.escape ?? { maxStub: 0.9, clearance: 0.1 };
+    const o = {...step.escape, ...(h.nets !== undefined ? {nets:h.nets} : {}), clearance:step.escape?.clearance ?? h.req.acceptance.net_classes.class_clearance ?? 0};
     const r = powerEscape(text, h.req.acceptance, o);
     next = r.text;
     info = { engine: "power_escape", ...r.stats };
@@ -48,7 +50,8 @@ export async function powerStep(step: Step, input: StepInput, h: PowerStepHost):
   } else {
     await h.scored();
     const run = JSON.parse(await readFile(join(cur, ".lastmile", "drc-run.json"), "utf8")) as DrcRun;
-    const o = step.pour ?? { nets: [], margin: 1.5, minWidthScale: 1.0 };
+    const o = {...(step.pour ?? { margin: 1.5, minWidthScale: 1.0 }), ...(h.nets !== undefined ? {nets:h.nets} : step.pour?.nets.length ? {nets:step.pour.nets} : {}),...(h.minThickness !== undefined ? {minThickness:h.minThickness} : {})};
+    if (h.nets === undefined && !step.pour?.nets.length) delete o.nets;
     const r = pourOpens(text, h.req.acceptance, run.unconnected, o);
     next = r.text;
     const made = r.made.filter((m) => "layer" in m);

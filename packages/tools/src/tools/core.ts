@@ -454,7 +454,7 @@ export const circuit_build = defineTool({
       : `Build FAILED (${result.errors.length} errors):\n${formatErrors(result.errors)}${result.rejectedSchematicPath ? `\nRejected schematic preserved at ${result.rejectedSchematicPath}; the canonical schematic was restored.` : ""}`;
     const sourceGuide = result.ok ? undefined : compilerSourceHelp(result.errors);
     return {
-      text: sourceGuide ? text + "\n\n" + formatCompilerSourceHelp(sourceGuide) : text,
+      text: text + (sourceGuide ? "\n\n" + formatCompilerSourceHelp(sourceGuide) : ""),
       json: { ...summary, ...(sourceGuide ? { sourceGuide } : {}) },
       isError: !result.ok,
     };
@@ -602,7 +602,7 @@ export const verify_drc = defineTool({
   toolset: "core",
   title: "Run KiCad DRC",
   description:
-    "Run KiCad design rule check on board.kicad_pcb. When parity is enabled, require a complete saved schematic hierarchy and bind parity evidence to its aggregate revision. Explicit assembly members currently support PCB-only DRC: provide expectedSourceSha256 and schematicParity=false. Returns violation descriptions, rule types and native item IDs with actionable geometry; responseMode=full returns all rows. Writes reports/drc.json inside the selected source directory. For a board in the board workflow, board_check supersedes this: the same DRC with refilled zones and schematic parity, plus A1-A9 recorded against the board as onboarded.",
+    "Run KiCad design rule check on board.kicad_pcb. When parity is enabled, require a complete saved schematic hierarchy and bind parity evidence to its aggregate revision. Explicit assembly members currently support PCB-only DRC: provide expectedSourceSha256 and schematicParity=false. Returns violation descriptions, rule types and native item IDs with actionable geometry; responseMode=full returns all rows. Writes reports/drc.json inside the selected source directory. For a board in the board workflow, board_check supersedes this: the same DRC with refilled zones and schematic parity, with measurements kept by native design hash.",
   inputSchema: {
     expectedSourceSha256: z.string().regex(/^[a-f0-9]{64}$/).optional().describe("Required for an assembly member: SHA256 of its inspected saved PCB"),
     severity: z

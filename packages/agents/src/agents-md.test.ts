@@ -1,7 +1,8 @@
 import { describe, expect, test } from "bun:test";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { BOARD_START_MAP_MD, BOARD_WORKFLOW_RESOURCE_URI } from "./board-start-map-md";
 import {
   extractUserSection,
   renderAgentsMd,
@@ -78,22 +79,28 @@ describe("renderAgentsMd", () => {
     // Keep the whole section factual: additions to the prerequisite, shared step,
     // or other bullets must receive the same review as the two path descriptions.
     expect(inputs.trim().split("\n").filter(Boolean)).toEqual([
-      "Before a new board's first `board_check`, it needs its parts, an outline, and connectors and other fixed parts at their intended position, rotation and side, because `board_check` records them as anchors.",
+      "Before a new board's first `board_check`, it needs its parts and an outline. In `board_edit`, fixed means KiCad locked: explicit moves run, automatic displacement leaves locked footprints in place, and overlaps and pads left alone are reported as facts.",
       '- `circuit_build`: creates the schematic and board, including an outline when none exists and board dimensions or outline points are supplied. Outside template projects, `board.placements` sets x and y only.',
       '- `schematic_edit`: edits the schematic only; `pcb_update_from_schematic` `{"apply": true}` brings parts to the board and `pcb_define_outline` sets the outline.',
       '- For either path, `pcb_place` sets position, rotation and side (`flip`).',
       '- `circuit_source {"action": "schema"}` returns the format of `circuit.netlist.json`; `{"action": "validate"}` checks a saved file.',
       '- `schematic_inspect` with `detail: "authoring"` returns pins, unit numbers and item IDs.',
-      '- Parts: `circuit_search_parts` searches footprints unless `kind` is `"symbol"`. Use exact `libId` values from its results and check pins with `circuit_describe_part`.',
+      '- Parts: `circuit_search_parts` returns symbols and footprints. Use exact `libId` values from its results and check pins with `circuit_describe_part`.',
     ]);
+  });
+
+  test("an edit starts at board_edit, which sets up a board that needs it", () => {
+    const md = renderAgentsMd({ ...ctx, boardWorkflow: true });
+    const row = md.split("\n").find((line) => line.startsWith("| Change an existing board |"))!;
+    expect(row.split("|")[2]?.trim()).toBe('`board_edit` `mode: "impact"`');
   });
 
   test("board-ready requirement precedes the first board_check in reading order", () => {
     const md = renderAgentsMd({ ...ctx, boardWorkflow: true });
     const ready = md.match(/Before a new board's first `board_check`,[^\n]+/);
     expect(ready).not.toBeNull();
-    expect(ready![0]).toMatch(/parts, an outline, and connectors and other fixed parts at their intended position, rotation and side/);
-    expect(ready![0]).toMatch(/because `board_check` records them as anchors/);
+    expect(ready![0]).toMatch(/parts and an outline.*fixed means KiCad locked/);
+    expect(ready![0]).toMatch(/automatic displacement leaves locked footprints in place/);
     expect(ready!.index).toBe(md.indexOf("`board_check`") - "Before a new board's first ".length);
     expect(md.indexOf("### New-board inputs")).toBeLessThan(ready!.index!);
   });
@@ -170,32 +177,38 @@ describe("renderAgentsMd", () => {
 });
 
 describe("writeAgentDocs", () => {
-  test("writes AGENTS.md + CLAUDE.md and preserves the user section across regeneration", async () => {
+  test("refreshes app-owned context without creating repository instruction files", async () => {
     const dir = mkdtempSync(join(tmpdir(), "fabdesk-docs-"));
     try {
-      await writeAgentDocs(dir, ctx);
-      expect(readFileSync(join(dir, "CLAUDE.md"), "utf8")).toBe("@AGENTS.md\n");
-      const first = readFileSync(join(dir, "AGENTS.md"), "utf8");
+      const first = await writeAgentDocs(dir, ctx);
       expect(first).toContain("Blinky");
-
-      // User edits the preserved section (and, wrongly, something outside it).
-      const edited = first
-        .replace(
-          /<!-- fabdesk:user-start -->[\s\S]*<!-- fabdesk:user-end -->/,
-          `${USER_START}\nUse 0603 passives only.\n${USER_END}`,
-        )
-        .replace("Copper layers: 2", "Copper layers: 99");
-      writeFileSync(join(dir, "AGENTS.md"), edited);
-      writeFileSync(join(dir, "CLAUDE.md"), "stale");
-
-      await writeAgentDocs(dir, { ...ctx, projectName: "Blinky v2" });
-      const second = readFileSync(join(dir, "AGENTS.md"), "utf8");
+      expect(first).toContain("Workspace defaults (not selected-design evidence)");
+      expect(first).not.toContain(USER_START);
+      expect(first).not.toContain("everything else is overwritten");
+      const second = await writeAgentDocs(dir, { ...ctx, projectName: "Blinky v2" });
       expect(second).toContain("# Blinky v2 — fabPlane project");
-      expect(second).toContain("Use 0603 passives only.");
-      expect(second).toContain("Copper layers: 2");
-      expect(second).not.toContain("Copper layers: 99");
-      expect(readFileSync(join(dir, "CLAUDE.md"), "utf8")).toBe("@AGENTS.md\n");
-      expect(extractUserSection(second)).toBe("Use 0603 passives only.");
+      expect(readFileSync(join(dir, ".fabdesk", "agent-context.md"), "utf8")).toBe(second);
+      expect(existsSync(join(dir, "AGENTS.md"))).toBe(false);
+      expect(existsSync(join(dir, "CLAUDE.md"))).toBe(false);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test.each([
+    "# Existing engineering policy\r\nRead hardware/README.md before board edits.\r\n",
+    `${renderAgentsMd(ctx)}\nOwner direction outside the old generated markers.\n`,
+    "",
+  ])("preserves complete existing instructions, including legacy generated files", async (original) => {
+    const dir = mkdtempSync(join(tmpdir(), "fabdesk-repository-docs-"));
+    const claude = "# Claude project policy\nRead the native project handoff.\n";
+    try {
+      writeFileSync(join(dir, "AGENTS.md"), original);
+      writeFileSync(join(dir, "CLAUDE.md"), claude);
+      await writeAgentDocs(dir, ctx);
+      await writeAgentDocs(dir, { ...ctx, board: { layers: 4 } });
+      expect(readFileSync(join(dir, "AGENTS.md"))).toEqual(Buffer.from(original));
+      expect(readFileSync(join(dir, "CLAUDE.md"))).toEqual(Buffer.from(claude));
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
@@ -206,4 +219,21 @@ describe("writeAgentDocs", () => {
     expect(extractUserSection("# hand written")).toBeUndefined();
     expect(extractUserSection(`${USER_START}\nno end`)).toBeUndefined();
   });
+});
+
+test("generated board instructions permit hand routing and point to full calls", () => {
+  for (const text of [BOARD_WORKFLOW_MD, renderAgentsMd({ ...ctx, boardWorkflow: true })]) {
+    expect(text).not.toMatch(/never splice copper by hand|not as hand edits/i);
+    expect(text).toContain("copper_source");
+  }
+  expect(BOARD_START_MAP_MD).toMatch(/route by hand or with any router/i);
+  expect(BOARD_START_MAP_MD).toContain("proof mode");
+  expect(BOARD_START_MAP_MD).toContain("proof reports KiCad");
+  expect(BOARD_START_MAP_MD).toContain(BOARD_WORKFLOW_RESOURCE_URI);
+  expect(BOARD_START_MAP_MD).not.toContain('"id":"hand-route"');
+  expect(BOARD_WORKFLOW_MD).toContain("project_write_file");
+  expect(BOARD_WORKFLOW_MD).toContain('"adopt":true');
+  expect(BOARD_WORKFLOW_MD).toContain('"mode":"proof"');
+  expect(BOARD_WORKFLOW_MD).toContain('"mode":"full"');
+  expect(BOARD_WORKFLOW_MD).toContain('"candidate":"CANDIDATE_FOLDER"');
 });

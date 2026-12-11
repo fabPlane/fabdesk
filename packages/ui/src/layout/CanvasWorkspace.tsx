@@ -1,4 +1,4 @@
-import { draftConversation as latestDraftConversation,projectSketchImagePaths,useBoardSources,useCore,useCoreIdentity,useProject,useProjects,useRunsStore,useThreads,WORKSPACE_AREAS,type WorkspaceArea } from "@fabdesk/client-core";
+import { connectionLabel,draftConversation as latestDraftConversation,projectSketchImagePaths,useAuthStore,useBoardSources,useCore,useCoreIdentity,useProject,useProjects,useRunsStore,useThreads,WORKSPACE_AREAS,type WorkspaceArea } from "@fabdesk/client-core";
 import type { ProjectDetail } from "@fabdesk/protocol";
 import { useEffect,useRef,useState } from "react";
 import { ProfileButton } from "../auth/ProfileAccountDialog";
@@ -22,19 +22,28 @@ import { ProjectActionDialog,type ProjectAction } from "../sidebar/ProjectAction
 import { ThreadSidebar } from "../sidebar/ThreadSidebar";
 import { newChatDraftKey,useUiStore } from "../stores/ui";
 import { WhatsNewLink } from "../whatsnew/WhatsNew";
+import { WorkHub } from "../work/WorkHub";
 import type { AppShellProps } from "./AppShell";
-import "./canvas-v6.css";
-import "./canvas-workspace.css";
+import "./canvas-styles.css";
 import { CreateIdeaProjectDialog } from "./CreateIdeaProjectDialog";
 import { ProjectActivity } from "./ProjectActivity";
 import { ProjectHome } from "./ProjectHome";
 import { ProjectOverview } from "./ProjectOverview";
 import { ProjectStatus } from "./ProjectStatus";
 import { SketchStartReference } from "./SketchStartReference";
-import "./workspace-bars.css";
 import { WorkspaceBackButton } from "./WorkspaceBackButton";
 import { WorkspaceMenu } from "./WorkspaceMenu";
 
+type HomeView = "all" | "projects" | "work";
+const HOME_VIEW_KEY = "fabdesk.home.view";
+const HOME_VIEWS: Array<{ id: HomeView; label: string; hint: string; icon: "library" | "folder" | "activity" }> = [
+  { id: "all", label: "Everything", hint: "Start an idea, recent projects and your team's work", icon: "library" },
+  { id: "projects", label: "Projects", hint: "Only your projects and ideas", icon: "folder" },
+  { id: "work", label: "Work", hint: "Only pull requests, issues and team activity from GitHub", icon: "activity" },
+];
+function readHomeView(): HomeView {
+  try { const saved = localStorage.getItem(HOME_VIEW_KEY); return saved === "projects" || saved === "work" ? saved : "all"; } catch { return "all"; }
+}
 
 export function CanvasWorkspace({ onNewChat, coreStatus, banner }: AppShellProps) {
   const { host, sseStatus, client } = useCore();
@@ -43,11 +52,13 @@ export function CanvasWorkspace({ onNewChat, coreStatus, banner }: AppShellProps
   const projects = useProjects();
   const coreIdentity = useCoreIdentity();
   const isDraft = project.data ? !!project.data.manifest.ideaDraft : !!projects.data?.find(item => item.id === projectId)?.isDraft;
-  const [showProjects, setShowProjects] = useState(false);
+  // Home is one page seen three ways: everything, only projects, or only the team's work.
+  const [homeView, setHomeViewState] = useState<HomeView>(readHomeView);
+  const setHomeView = (view: HomeView) => { setHomeViewState(view); try { localStorage.setItem(HOME_VIEW_KEY, view); } catch { /* not remembered */ } };
   const [setupDraft, setSetupDraft] = useState<ProjectDetail | null>(null);
   const [draftView, setDraftView] = useState<"sketch" | "conversation">("sketch");
   const seenRequest = useRef("");
-  useEffect(() => { if (!projectId) setShowProjects(false); setDraftView("sketch"); }, [projectId]);
+  useEffect(() => { setDraftView("sketch"); }, [projectId]);
   const boardSources = useBoardSources(projectId);
   useEffect(() => {
     const state = useUiStore.getState();
@@ -68,6 +79,7 @@ export function CanvasWorkspace({ onNewChat, coreStatus, banner }: AppShellProps
   const openArea = useUiStore((s) => s.setWorkspaceArea);
   const assistantOpen = useUiStore((s) => s.assistantOpen);
   const setAssistantOpen = useUiStore((s) => s.setAssistantOpen);
+  const focusConversation = () => { ui().setBoardOpen(false); setAssistantOpen(false); };
   const closeAssistant = () => {
     setAssistantOpen(false);
     requestAnimationFrame(() => document.querySelector<HTMLButtonElement>("[data-assistant-launcher]")?.focus());
@@ -81,6 +93,8 @@ export function CanvasWorkspace({ onNewChat, coreStatus, banner }: AppShellProps
   const threadId = useUiStore((s) => s.activeThreadId);
   const threads = useThreads({ ...(projectId ? { projectId } : {}) });
   const [creating, setCreating] = useState<"create" | "github" | null>(null);
+  const [importUrl, setImportUrl] = useState("");
+  const [importPurpose, setImportPurpose] = useState<"import" | "share">("import");
   const [projectAction, setProjectAction] = useState<ProjectAction | null>(null);
   const ui = () => useUiStore.getState();
   const name = project.data?.name ?? projects.data?.find((item) => item.id === projectId)?.name ?? (projectId ? "Untitled project" : "New project");
@@ -91,6 +105,17 @@ export function CanvasWorkspace({ onNewChat, coreStatus, banner }: AppShellProps
     const key = `${projectId}:${requestedBuild}`;
     if (isDraft && requestedBuild && !draftRunning && key !== seenRequest.current && project.data) { seenRequest.current = key; setSetupDraft(project.data); }
   }, [isDraft, requestedBuild, draftRunning, projectId, project.data]);
+  // Opening a project resumes its latest conversation once, so saved history is not hidden behind
+  // the blank start surface. A later "New conversation" in the same project is left alone.
+  const resumedProject = useRef<string | null>(null);
+  useEffect(() => {
+    if (!projectId) { resumedProject.current = null; return; }
+    if (resumedProject.current === projectId || !threads.data) return;
+    resumedProject.current = projectId;
+    if (threadId || sourceId || inventory || order) return;
+    const latest = latestDraftConversation(projectId, threads.data);
+    if (latest) ui().setActiveThread(latest.id);
+  }, [projectId, threads.data, threadId, sourceId, inventory, order]);
   const draftConversation = draftView === "conversation" || !sketchPaths.length;
   const conversationOnly = !boardOpen || (!projectId && !!threadId) || (isDraft && draftConversation);
   const hasNativeDesign = project.data?.files.some((file) => file.path === "board.kicad_pcb" || file.path === "board.kicad_sch");
@@ -109,6 +134,9 @@ export function CanvasWorkspace({ onNewChat, coreStatus, banner }: AppShellProps
   const home = !projectId && !threadId && !secondary;
   const local = ["localhost", "127.0.0.1", "[::1]"].includes(new URL(client.baseUrl).hostname);
   const connected = sseStatus === "open" && (coreStatus?.state ?? "ready") === "ready";
+  const authMode = useAuthStore((s) => s.state?.mode);
+  const connection = connectionLabel({ connected, localCore: local, authMode });
+  const connectionTitle = coreStatus?.message ?? `Core ${coreStatus?.state ?? "ready"}; events ${sseStatus}`;
 
   const destinations = projectId && !secondary && (!conversationOnly || isDraft) && <nav className="fd-canvas-destinations" aria-label="Project workspace">
     {isDraft ? <><Button size="sm" variant="ghost" aria-pressed={!draftConversation} onClick={() => { setDraftView("sketch"); if (!sketchPaths.length) ui().setSketchOpen(true, "draw"); }}><Icon name="compose" width={16} height={16} />Sketch</Button><Button size="sm" variant="ghost" aria-pressed={draftConversation} onClick={() => { if (!threadId) ui().setActiveThread(latestDraftConversation(projectId, threads.data ?? [])?.id ?? null); setDraftView("conversation"); }}><Icon name="sparkles" width={16} height={16} />Conversation</Button></> : <WorkspaceMenu label={<><Icon name="library" width={16} height={16} /><span>{fresh ? "Start" : areaLabel}</span><Icon name="chevronDown" width={14} height={14} /></>}>
@@ -139,33 +167,40 @@ export function CanvasWorkspace({ onNewChat, coreStatus, banner }: AppShellProps
       paddingRight: "calc(var(--fd-canvas-gutter, 24px) + max(0px, 100vw - env(titlebar-area-x, 0px) - env(titlebar-area-width, 100vw)))",
       WebkitAppRegion: "drag",
     } as React.CSSProperties}>
-      <button className="fd-canvas-brand" title="Project overview" onClick={() => { if (projectId) openArea("overview"); else { ui().setActiveThread(null); setShowProjects(false); } }}>
+      <button className="fd-canvas-brand" title="Project overview" onClick={() => { if (projectId) openArea("overview"); else { ui().setActiveThread(null); setHomeView("all"); } }}>
         <FabPlaneLogo /><span>fabPlane</span>
       </button>
-      {projectId ? <><WorkspaceBackButton /><strong className="fd-project-identity" title={name}>{name}</strong><Button className="fd-header-home" size="sm" variant="ghost" onClick={() => ui().requestProjectClose(true)} title="Close project and return to Home">Home</Button></> : <span className="fd-home-header-label">{showProjects ? "Projects" : "Home"}</span>}
+      {projectId ? <><WorkspaceBackButton /><strong className="fd-project-identity" title={name}>{name}</strong><Button className="fd-header-home" size="sm" variant="ghost" onClick={() => ui().goHome(client.baseUrl)} title="Return to Home. Running work continues.">Home</Button></> : <span className="fd-home-header-label">Home</span>}
       {isDraft && <span className="fd-idea-badge">Draft</span>}
       {referenceStart && <span className="fd-canvas-breadcrumb"><span>/</span><strong>Start with sketch</strong></span>}
       <div className="fd-canvas-header-actions">
-        {home && !showProjects && <Button size="sm" onClick={() => setCreating("create")}><Icon name="plus" width={16} height={16} />New project</Button>}
-        {home && <Button size="sm" onClick={() => setShowProjects(!showProjects)}><Icon name={showProjects ? "chevronLeft" : "folder"} width={16} height={16} />{showProjects ? "Home" : "Projects"}</Button>}
+        {home && homeView !== "projects" && <Button size="sm" onClick={() => setCreating("create")}><Icon name="plus" width={16} height={16} />New project</Button>}
+        {projectId && !boardOpen && !secondary && !isDraft && <Button size="sm" title="Return to the canvas workspace" onClick={() => { ui().setBoardOpen(true); setAssistantOpen(false); }}><Icon name="pcb" width={16} height={16} />Canvas</Button>}
         {projectId && <ProjectActivity key={`${client.baseUrl}/${projectId}`} projectId={projectId} />}
-        <span className="fd-canvas-connection" title={coreStatus?.message ?? `Core ${coreStatus?.state ?? "ready"}; events ${sseStatus}`}><i data-connected={connected} />{connected ? local ? "Local workspace" : "Remote workspace" : "Reconnecting…"}</span>
+        <span className="fd-canvas-connection" title={connectionTitle}><i data-connected={connected} />{connection ?? <span className="sr-only">Connected</span>}</span>
+        <span className="fd-canvas-update"><UpdateBadge /></span>
         {projectId && !fresh && !isDraft && <Button size="sm" variant="secondary" title="Review source and output updates" aria-current={area === "review" && boardTab === "updates" ? "page" : undefined} onClick={() => ui().setBoardTab("updates")}>Review</Button>}
         {projectId && !fresh && !isDraft && <HostedReviewTools key={projectId} projectId={projectId} shareButton />}
         <ProfileButton />
         <WorkspaceMenu className="fd-workspace-overflow" label={<span aria-label="Workspace options"><Icon name="more" width={20} height={20} /></span>}>
-          {projectId && <><div className="fd-menu-caption">Current project</div><button onClick={() => setProjectAction({ id: projectId, name, action: "rename", isDraft })}><Icon name="compose" width={16} height={16} />{isDraft ? "Rename idea" : "Rename project"}</button><button onClick={() => ui().requestProjectClose(true)}><Icon name="close" width={16} height={16} />Close project · Home</button><button onClick={() => setNavigationOpen(true)}><Icon name="sidebar" width={16} height={16} />Project conversations</button><div className="fd-menu-divider" /></>}
+          {projectId && <><div className="fd-menu-caption">Current project</div><button onClick={() => setProjectAction({ id: projectId, name, action: "rename", isDraft })}><Icon name="compose" width={16} height={16} />{isDraft ? "Rename idea" : "Rename project"}</button><button onClick={() => ui().goHome(client.baseUrl)}><Icon name="close" width={16} height={16} />Home</button><button onClick={() => setNavigationOpen(true)}><Icon name="sidebar" width={16} height={16} />Project conversations</button><div className="fd-menu-divider" /></>}
           <button onClick={() => ui().setPaletteOpen(true)}><Icon name="search" width={16} height={16} />Search commands</button>
           <button onClick={() => ui().setSettingsOpen(true)}><Icon name="settings" width={16} height={16} />Settings</button>
           <button onClick={() => ui().setInventoryOpen(true)}><Icon name="library" width={16} height={16} />Parts inventory</button>
           {projectId && <button onClick={() => { ui().setBoardOpen(!boardOpen); setAssistantOpen(false); }}>{boardOpen ? "Focus conversation" : "Return to canvas"}</button>}
           <button onClick={() => ui().setCanvasMode(false)}>Use classic layout</button>
-          <div className="fd-menu-divider" /><div className="fd-workspace-update-actions"><WhatsNewLink /><UpdateBadge /></div>
+          <div className="fd-menu-divider" /><div className="fd-workspace-update-actions"><WhatsNewLink /></div>
         </WorkspaceMenu>
       </div>
     </header>
     {banner}
-    {home ? <main className="fd-home-surface"><ProjectHome listing={showProjects} onViewProjects={() => setShowProjects(true)} onCreate={() => setCreating("create")} onImport={() => setCreating("github")} onBrowse={() => { ui().setSidebarListTab("open_source"); setNavigationOpen(true); }} /></main> : <main className="fd-canvas-main" data-draft-view={isDraft && !secondary ? conversationOnly ? "conversation" : "sketch" : undefined} data-task-toolbar={!!projectId && !secondary && (!conversationOnly || isDraft)} data-area={fresh ? "start" : area}>
+    {home ? <main className="fd-home-surface" data-home-view={homeView}>
+      <div className="fd-home-view-bar"><div className="fd-home-view-switch" role="group" aria-label="What Home shows">
+        {HOME_VIEWS.map(view => <button key={view.id} type="button" aria-pressed={homeView === view.id} title={view.hint} onClick={() => setHomeView(view.id)}><Icon name={view.icon} width={15} height={15} />{view.label}</button>)}
+      </div></div>
+      {homeView !== "work" && <ProjectHome listing={homeView === "projects"} onViewProjects={() => setHomeView("projects")} onCreate={() => setCreating("create")} onImport={() => setCreating("github")} onBrowse={() => { ui().setSidebarListTab("open_source"); setNavigationOpen(true); }} />}
+      {homeView !== "projects" && <WorkHub compact={homeView === "all"} onShowAll={() => setHomeView("work")} onImportRepo={(url, purpose) => { setImportUrl(url); setImportPurpose(purpose); setCreating("github"); }} />}
+    </main> : <main className="fd-canvas-main" data-draft-view={isDraft && !secondary ? conversationOnly ? "conversation" : "sketch" : undefined} data-task-toolbar={!!projectId && !secondary && (!conversationOnly || isDraft)} data-area={fresh ? "start" : area}>
       {!inlineBoardNavigation && destinations}
       {sketchReference && !isDraft && !fresh && !secondary && !conversationOnly && <span className="fd-reference-view-label">Project reference</span>}
       {secondary && !order && <Button className="fd-canvas-back" size="sm" onClick={() => { ui().setActiveOpenSourceId(null); ui().setInventoryOpen(false); ui().setOrderFlowOpen(false); ui().setBoardOpen(true); }}>← Return to canvas</Button>}
@@ -181,6 +216,7 @@ export function CanvasWorkspace({ onNewChat, coreStatus, banner }: AppShellProps
               {(threads.data ?? []).filter((t) => t.projectId === projectId && !t.archived).map((t) => <button key={t.id} onClick={() => ui().setActiveThread(t.id)}>{t.title || "Untitled conversation"}</button>)}
               <button onClick={onNewChat}><Icon name="plus" width={16} height={16} />New conversation</button>
             </WorkspaceMenu>
+            <IconButton size="sm" title="Expand conversation to full size" onClick={focusConversation}><Icon name="expand" width={16} height={16} /></IconButton>
             <IconButton size="sm" title="Minimize assistant" onClick={closeAssistant}><Icon name="minus" width={17} height={17} /></IconButton>
           </div></div>}
           <ThreadView presentation={fresh ? "start" : "chat"} referenceStart={referenceStart} />
@@ -192,7 +228,7 @@ export function CanvasWorkspace({ onNewChat, coreStatus, banner }: AppShellProps
       <div className="fd-canvas-drawer-inner"><div className="fd-assistant-heading"><span>{projectId ? "Project conversations" : "Projects & conversations"}</span><IconButton size="sm" title="Close navigation" onClick={() => setNavigationOpen(false)}><Icon name="close" width={17} height={17} /></IconButton></div>
       <ThreadSidebar projectOnly={!!projectId} onNewChat={onNewChat} onOpenProject={(id) => { ui().setActiveProject(id); ui().setBoardOpen(true); setNavigationOpen(false); }} /></div>
     </Dialog>
-    {creating && <CreateProjectDialog initialMode={creating} onClose={() => setCreating(null)} onCreated={(id) => { ui().setActiveProject(id); ui().setBoardOpen(true); setCreating(null); }} />}
+    {creating && <CreateProjectDialog key={`${importPurpose}:${importUrl}`} initialMode={creating} initialUrl={creating === "github" ? importUrl : ""} purpose={importUrl ? importPurpose : "import"} onClose={() => { setCreating(null); setImportUrl(""); }} onCreated={(id) => { ui().setActiveProject(id); ui().setBoardOpen(true); setCreating(null); setImportUrl(""); }} />}
     {setupDraft && <CreateIdeaProjectDialog key={setupDraft.id} project={setupDraft} threadId={threadId} onClose={() => setSetupDraft(null)} />}
     {projectAction && <ProjectActionDialog key={projectAction.id} project={projectAction} onClose={() => setProjectAction(null)} />}
     <ProjectPickerDialog />

@@ -1,10 +1,12 @@
+import {completeNativeReport} from "../native-report";
+import {createHash} from "node:crypto";
 /**
  * One interactive HTML page comparing routed boards, from KiCad's own plots (the toolkit's `tools/board_page.py`).
  *
  * For each board: every copper, fab, courtyard and edge layer is exported with kicad-cli (true geometry, board mm
  * coordinates), gzip+base64 embedded and unpacked in the browser; open connections and DRC errors come from the native
- * DRC report beside the board (`acceptance.drc.json`, what layout scoring writes) or one the caller passes; the score
- * chips (A1 A2 A6 A7 A8) from `score.json` beside it; KiCad 3D renders of both sides are embedded unless turned off.
+ * revision-bound native DRC report beside the board or one the caller passes; legacy scores remain readable but
+ * are never displayed as current verdicts. KiCad 3D renders are embedded unless turned off.
  * The page pans/zooms, toggles layers, mirrors for a bottom view, and zooms to any open or violation from the lists.
  *
  * The toolkit's layer list is its 8-layer board's (In1..In6); kicad-cli writes nothing for a layer the board lacks, so
@@ -118,6 +120,7 @@ export interface PageBoard {
   opens: PageOpen[];
   viol: PageViolation[];
   score: Record<string, unknown>;
+  evidence?: "current" | "stale" | "unavailable";
 }
 
 export type KicadRun = (args: string[]) => Promise<{ exitCode: number; stdout: string; stderr: string }>;
@@ -183,9 +186,12 @@ export async function boardPageData(label: string, path: string, o: PageBoardOpt
       }
     const drc = (await readJson(o.drc ?? join(dir, "acceptance.drc.json"))) as DrcJson | null;
     if (!drc) notes.push(`no DRC report (${o.drc ?? join(dir, "acceptance.drc.json")}): opens and DRC errors are not shown`);
-    const { opens, viol } = drc ? drcItems(drc) : { opens: [], viol: [] };
+    const reportPath=o.drc??join(dir,"acceptance.drc.json");
+    const hash=(drc as {pcbRevision?:{sha256?:string}}|null)?.pcbRevision?.sha256;
+    const evidence=!drc||!completeNativeReport(drc,false)?"unavailable":hash?hash===createHash("sha256").update(await readFile(pcb)).digest("hex")?"current":"stale":"unavailable";
+    const { opens, viol } = drc&&evidence==="current" ? drcItems(drc) : { opens: [], viol: [] };
     const score = ((await readJson(join(dir, "score.json"))) ?? {}) as Record<string, unknown>;
-    return { label, path: dir, vb, layers, r3, opens, viol, score, notes };
+    return { label, path: dir, vb, layers, r3, opens, viol, score, notes, evidence };
   } finally {
     await rm(tmp, { recursive: true, force: true });
   }
@@ -195,7 +201,7 @@ const esc = (s: string) => s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replac
 
 /** The page (the toolkit's template; a doctype and charset added so a file opened from disk reads its UTF-8 text). */
 export function boardPageHtml(boards: readonly PageBoard[], title = "Board Viewer", sub = "KiCad plots of each routed candidate, with native DRC opens and errors."): string {
-  const data = JSON.stringify(boards.map((b) => ({ label: b.label, path: b.path, vb: b.vb, layers: b.layers, r3: b.r3, opens: b.opens, viol: b.viol, score: b.score }))).replaceAll("</", "<\\/");
+  const data = JSON.stringify(boards.map((b) => ({ label: b.label, path: b.path, vb: b.vb, layers: b.layers, r3: b.r3, opens: b.opens, viol: b.viol, evidence:b.evidence??"unavailable" }))).replaceAll("</", "<\\/");
   return '<!doctype html><meta charset="utf-8">\n' + PAGE.replaceAll("__TITLE__", esc(title)).replaceAll("__SUB__", esc(sub)).replace("__DATA__", () => data);
 }
 
@@ -295,15 +301,10 @@ function setVB(v) { vb = v; svg.setAttribute('viewBox', v.join(' ')); }
 function applyFlip() {
   const [x, , w] = home; $('flipg').setAttribute('transform', flipped ? ` + "`translate(${2 * x + w} 0) scale(-1 1)`" + ` : '');
 }
-function score(b) {
-  const s = b.score || {}, sum = s.summary || {};
-  const keys = ['A1_connectivity', 'A2_drc', 'A6_stack', 'A7_widths', 'A8_pairs'];
-  return keys.filter(k => k in sum).map(k => ` + "`<span class=\"chip ${sum[k] ? 'pass' : 'fail'}\">${k.split('_')[0]}</span>`" + `).join('');
-}
 function tabs() {
   $('tabs').innerHTML = BOARDS.map((b, i) => {
-    const o = (b.score && 'open' in b.score) ? b.score.open : b.opens.length;
-    return ` + "`<button class=\"tab\" role=\"tab\" aria-selected=\"${i === cur}\" data-i=\"${i}\"><b>${esc(b.label)}</b><span class=\"num ${o ? '' : 'zero'}\">${o} open</span><span class=\"chips\">${score(b)}</span></button>`" + `;
+    const o = b.evidence==='current'?b.opens.length:'unavailable ('+b.evidence+')';
+    return ` + "`<button class=\"tab\" role=\"tab\" aria-selected=\"${i === cur}\" data-i=\"${i}\"><b>${esc(b.label)}</b><span class=\"num ${o ? '' : 'zero'}\">${o} open</span><span class=\"chips\">${esc(b.evidence)}</span></button>`" + `;
   }).join('');
   $('tabs').querySelectorAll('.tab').forEach(t => t.onclick = () => show(+t.dataset.i));
 }
