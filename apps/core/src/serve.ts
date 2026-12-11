@@ -1,3 +1,4 @@
+import { WorkHub } from "./work-hub";
 import { prepareAgentCli } from "./agent-cli";
 /** `fabdesk-core serve`: bind, write the handshake, print the ReadyLine, run until told to stop. */
 import { AGENT_OWNER_DIR, recoverAgentProcesses, stopAgentProcess } from "@fabdesk/agents";
@@ -91,7 +92,7 @@ export function agentMcpProfile(
 
 export type ServeOptions = {
   /**
-   * Tests: override whether Finish it uses the board workflow's A1-A9 and review gate for a project (default: the
+   * Tests: override whether Finish it uses the board workflow's KiCad measurement and review gate for a project (default: the
    * project has a placed board, board_check is registered and the `boardChecksInFinishIt` setting is not off).
    */
   boardChecks?: (project: ProjectHandle) => boolean | Promise<boolean>;
@@ -620,7 +621,7 @@ export async function serve(opts: ServeOptions = {}): Promise<Daemon> {
     runs,
     projects,
     settings: () => store.settings.get(),
-    // the board's A1-A9 and review gate decide "verified" for a project with a placed board (a fresh circuit design keeps
+    // KiCad measurements and the review gate decide "verified" for a project with a placed board (a fresh circuit design keeps
     // the DRC/ERC plan until its board exists), while the board workflow is registered and the setting is not off
     boardChecks:
       opts.boardChecks ??
@@ -722,6 +723,8 @@ export async function serve(opts: ServeOptions = {}): Promise<Daemon> {
       lastArchiveConsent = consent;
     },
     ...(opts.speech ? { speech: opts.speech } : {}),
+    // One hub for both listeners, so a token change on the desktop is seen by paired devices.
+    workHub: new WorkHub({ home: config.home }),
   };
   const app = createApp({ ...appDeps, listener: "local" });
   // A browser at fabplane.com pairs against the remote listener directly (docs/mobile.md, hosted

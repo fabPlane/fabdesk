@@ -33,7 +33,7 @@ contains a short start map pointing to that resource.
 
 | Stage | Tool |
 | --- | --- |
-| 1 onboard + check | `board_check`: requirements on first use, then the A1-A9 checks of the saved board |
+| 1 check | `board_check`: native project facts, KiCad DRC, unconnected items and schematic parity |
 | 2 layout | `board_route` check · place · rank · route · auto · status |
 | 3 last mile | `board_route` new · try · loop · sweep · pairs · why · crossings · fit · validate · accept |
 | 4 edit | `board_edit`: an ECO as a plan, proven before it is adopted |
@@ -41,10 +41,8 @@ contains a short start map pointing to that resource.
 | 5b silkscreen | `board_silk` |
 | 6 release | `board_release`: BOM, Gerber check, readiness, the fabrication package behind its gates |
 
-- **Done** is the board's own acceptance checks **A1-A9** passing (connectivity, DRC, parity,
-  circuit, anchors, stack, widths, pairs, heights), measured by `board_check` against the
-  requirements written at onboarding. Owner intent lives in `.fabdesk/board/review/intent.json`;
-  ask the owner only for what it does not decide.
+- The agent judges completion against the user's request with KiCad's report in front of it.
+  Owner intent lives in `.fabdesk/board/review/intent.json`; ask the owner only for what it does not decide.
 - Engines a stage needs (routers, KiCadRoutingTools) install on demand; a call that cannot get one
   names it.
 - **Long calls return a job id.** Board jobs keep running; `board_job {"jobId": "..."}` waits for

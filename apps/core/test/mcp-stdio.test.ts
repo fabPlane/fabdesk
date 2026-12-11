@@ -7,7 +7,7 @@ import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js"
 import { MCP_APPS_EXTENSION, MCP_APP_MIME, type CoreServices } from "@fabdesk/tools";
 import { BOARD_WORKFLOW_MD } from "@fabdesk/agents";
 import { BOARD_WORKFLOW_PROMPT, BOARD_WORKFLOW_RESOURCE_URI } from "../src/mcp-sessions";
-import { serve, type Daemon } from "../src/serve";
+import { serve, type Daemon } from "./serve-fixture";
 import { mockServices } from "../../../packages/tools/test/mock-services";
 
 let home: string;
@@ -112,7 +112,7 @@ describe("stdio proxy: a board project for an external agent", () => {
     for (const n of ["verify_drc", "schematic_edit", "pcb_update_from_schematic"]) expect(names).not.toContain(n);
     const instructions = board.getInstructions() ?? "";
     expect(instructions).toContain("Board workflow");
-    expect(instructions).toContain("A1-A9");
+    expect(instructions).toContain("KiCad");
     expect(instructions).toContain("listed from the start");
     expect(instructions).toContain(BOARD_WORKFLOW_RESOURCE_URI);
     const doc = await board.readResource({ uri: BOARD_WORKFLOW_RESOURCE_URI });

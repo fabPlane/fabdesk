@@ -1,6 +1,7 @@
+import { tmpdir } from "node:os";
 import { snapshotProjectDependencies, visiblePublishedFile } from "@fabdesk/tools";
 /** Hono application: auth + origin guard, control API, tools/jobs, MCP, events. */
-import { readFile, stat, mkdir } from "node:fs/promises";
+import { readFile, stat, mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { threadTitleFrom } from "../thread-title";
 import { withRouterRuntime } from "./router-runtime";
 import { basename, extname, isAbsolute, join } from "node:path";
@@ -12,6 +13,7 @@ import {
   AgentEffortPreference,
   CreateProject,
   CreateThread,
+  type ProjectDetail,
   DevicePushRegistration,
   PairClaim,
   pairingUrlFromEndpoints,
@@ -83,7 +85,7 @@ import {
   orderVendors,
   startOrderSession,
 } from "../opensource/order";
-import { hydrateClonedBoard, listKicadPcbFiles, remixCatalogProject } from "../opensource/remix";
+import { boardAdoptionConflict, hydrateClonedBoard, listKicadPcbFiles, remixCatalogProject } from "../opensource/remix";
 import { parsePublicGitHubUrl } from "../github-import";
 import { applyErrorReporting, captureCoreException } from "../sentry";
 import { parseTopics, sseResponse } from "./sse";
@@ -91,6 +93,11 @@ import { cloudRoutes } from "./cloud-routes";
 import { resolveNativeBoardBinding } from "../assembly-board-binding";
 import { commentRoutes } from "./comment-routes";
 import { outputTrashRoutes } from "./output-trash-routes";
+import { workRoutes } from "./work-routes";
+import { GitHubBoardRevision, OpenGitHubBoardIntent } from "@fabdesk/protocol";
+import { canPrepareGitHubWorkingBoard, exactGitHubBoard, githubBoardIsActive } from "../github-board";
+import { cloneGitHubRepository } from "../github-clone";
+import { WorkHub } from "../work-hub";
 import { createSpeechService, SpeechProviderError, type SpeechService } from "../speech";
 
 export type AppDeps = {
@@ -134,6 +141,8 @@ export type AppDeps = {
   speech?: SpeechService;
   /** Onboarding funnel snapshot + website handoff. */
   funnel?: Funnel;
+  /** GitHub work hub. Tests inject one with a fake fetch; otherwise built on the data folder. */
+  workHub?: WorkHub;
 };
 
 export type Env = { Variables: { token?: string; principalSubject?: string } };
@@ -443,6 +452,8 @@ export function createApp(deps: AppDeps): Hono<Env> {
 
   commentRoutes(app, deps);
   outputTrashRoutes(app, deps);
+  const workHub = deps.workHub ?? new WorkHub({ home: deps.config.home });
+  workRoutes(app, { projects: deps.projects, listener: deps.listener, workHub });
 
   app.get("/projects/:id/sketches", async (c) => {
     const h = await deps.projects.handle(c.req.param("id"));
@@ -745,6 +756,65 @@ export function createApp(deps: AppDeps): Hono<Env> {
     if (!q.trim()) return c.json([]);
     return c.json(deps.store.threads.search(q));
   });
+  /** After an import: find its KiCad boards and open the only one, or leave the choice to the person. */
+  const importedProject = async (c: Context, project: ProjectDetail, inPlace = false, targetPath?: string) => {
+    try {
+      const handle = await deps.projects.handle(project.id);
+      const boards = handle ? (await listKicadPcbFiles(handle.dir)).map((entry) => entry.path) : [];
+      let adoptedBoard: string | null = null;
+      const preferred = targetPath ? boards.find((path) => path === targetPath) : boards.length === 1 ? boards[0] : undefined;
+      // A linked import can prepare an editable PCB only if it does not replace another
+      // tracked working file or follow a repository-supplied link.
+      const canAdopt = !targetPath || (handle && preferred &&
+        await canPrepareGitHubWorkingBoard(handle.dir, preferred));
+      if (handle && preferred && canAdopt) {
+        const adopted = await hydrateClonedBoard({
+          project: handle, files: [{ path: preferred }],
+          resolveCli: () => deps.services.kicad.resolveCli(),
+          exportPcbSvg: (cli, opts) => deps.services.kicad.exportPcbSvg(cli, opts),
+          boardStats: (cli, opts) => deps.services.kicad.boardStats(cli, opts),
+        });
+        adoptedBoard = adopted?.pcbPath ?? null;
+      }
+      c.req.raw.signal.throwIfAborted();
+      deps.funnel?.record("onboarding_first_project");
+      deps.funnel?.record("onboarding_first_kicad_import");
+      return c.json({ project: (await deps.projects.detail(project.id)) ?? project, boards, adoptedBoard }, 201);
+    } catch (error) {
+      // A cloned copy is ours to remove; a folder opened in place is only forgotten, never deleted.
+      await deps.projects.delete(project.id, { purge: !inPlace });
+      throw error;
+    }
+  };
+  app.post("/projects/github-board/resolve", async (c) => {
+    if (deps.listener === "remote") return c.json({ error: "This action requires FabDesk on this computer." }, 403);
+    const { githubBoard } = OpenGitHubBoardIntent.parse(await c.req.json());
+    const repository = githubBoard.repository.toLowerCase();
+    for (const project of await deps.projects.list()) {
+      const origin = await workHub.projectLink(project.dir).catch(() => null);
+      if (origin?.repo?.fullName.toLowerCase() !== repository) continue;
+      const board = await exactGitHubBoard(project.dir, githubBoard).catch(() => null);
+      if (!board?.data) continue;
+      const active = await githubBoardIsActive(project.dir, board.sha256);
+      if (active) return c.json({ projectId: project.id, active, preview: null });
+      const cli = await deps.services.kicad.resolveCli().catch(() => null);
+      if (!cli) return c.json({ projectId: project.id, active, preview: null });
+      // Render the verified bytes in a scratch directory. Never replace a working PCB.
+      const scratch = await mkdtemp(join(tmpdir(), "fabdesk-github-board-"));
+      try {
+        const input = join(scratch, `board${extname(githubBoard.path)}`);
+        const output = join(scratch, "board.svg");
+        await writeFile(input, board.data);
+        await deps.services.kicad.exportPcbSvg(cli, { board: input, output });
+        return c.json({ projectId: project.id, active, preview: await readFile(output, "utf8") });
+      } catch {
+        return c.json({ projectId: project.id, active, preview: null });
+      } finally {
+        await rm(scratch, { recursive: true, force: true });
+      }
+    }
+    return c.json(null);
+  });
   app.get("/projects/import-github/destination", async (c) => {
     if (deps.listener === "remote" && c.req.query("parentDirectory") !== undefined) {
       return c.json({ error: "Choosing a parent directory requires the local desktop connection" }, 403);
@@ -767,36 +837,35 @@ export function createApp(deps: AppDeps): Hono<Env> {
       url: z.string().min(1),
       name: z.string().trim().min(1).max(80),
       parentDirectory: z.string().optional(),
+      board: GitHubBoardRevision.optional(),
     }).parse(input);
     const source = parsePublicGitHubUrl(body.url);
     const project = await deps.projects.importFromGit({
       name: body.name,
       gitUrl: source.url,
+      // Anonymous first; a private repository is retried with the GitHub connection, if there is one.
+      clone: async (url, dir) => {
+        await cloneGitHubRepository({ url, dir, signal: c.req.raw.signal, authEnv: () => workHub.gitEnv(),
+          ...(body.board ? { commit: body.board.commit } : {}) });
+        if (body.board && !await exactGitHubBoard(dir, body.board)) {
+          throw new Error("The selected board does not match the revision from Workspace.");
+        }
+      },
       ...(body.parentDirectory ? { parentDirectory: body.parentDirectory } : {}),
       signal: c.req.raw.signal,
       failOnCollision: true,
     });
-    try {
-      const handle = await deps.projects.handle(project.id);
-      const boards = handle ? (await listKicadPcbFiles(handle.dir)).map((entry) => entry.path) : [];
-      let adoptedBoard: string | null = null;
-      if (handle && boards.length === 1) {
-        const adopted = await hydrateClonedBoard({
-          project: handle, files: [{ path: boards[0]! }],
-          resolveCli: () => deps.services.kicad.resolveCli(),
-          exportPcbSvg: (cli, opts) => deps.services.kicad.exportPcbSvg(cli, opts),
-          boardStats: (cli, opts) => deps.services.kicad.boardStats(cli, opts),
-        });
-        adoptedBoard = adopted?.pcbPath ?? null;
-      }
-      c.req.raw.signal.throwIfAborted();
-      deps.funnel?.record("onboarding_first_project");
-      deps.funnel?.record("onboarding_first_kicad_import");
-      return c.json({ project: (await deps.projects.detail(project.id)) ?? project, boards, adoptedBoard }, 201);
-    } catch (error) {
-      await deps.projects.delete(project.id, { purge: true });
-      throw error;
-    }
+    return importedProject(c, project, false, body.board?.path);
+  });
+  app.post("/projects/import-folder", async (c) => {
+    // The path names a folder on the host, so only the local desktop connection may send one.
+    if (deps.listener === "remote") return c.json({ error: "Importing a folder requires the local desktop connection" }, 403);
+    const body = z.object({
+      path: z.string().min(1),
+      name: z.string().trim().min(1).max(80),
+    }).parse(await c.req.json());
+    const project = await deps.projects.importFromFolder({ name: body.name, source: body.path });
+    return importedProject(c, project, true);
   });
   app.post("/projects/:id/adopt-board", async (c) => {
     const body = z.object({ path: z.string().min(1) }).parse(await c.req.json());
@@ -804,6 +873,8 @@ export function createApp(deps: AppDeps): Hono<Env> {
     if (!handle) return c.json({ error: "project not found" }, 404);
     const boards = await listKicadPcbFiles(handle.dir);
     if (!boards.some((entry) => entry.path === body.path)) return c.json({ error: "board not found in this project" }, 400);
+    const conflict = await boardAdoptionConflict(handle, body.path);
+    if (conflict) return c.json({ error: `This folder already has its own ${conflict}, and opening ${body.path} would replace it. Open ${conflict} instead, or move or rename it first.` }, 409);
     const adopted = await hydrateClonedBoard({
       project: handle, files: [{ path: body.path }],
       resolveCli: () => deps.services.kicad.resolveCli(),

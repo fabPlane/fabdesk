@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { CoreServices } from "@fabdesk/tools";
 import { mockServices } from "../../../packages/tools/test/mock-services";
-import { serve, type Daemon } from "../src/serve";
+import { serve, type Daemon } from "./serve-fixture";
 import { Store } from "../src/db";
 import { RUN_DUMP_RETENTION } from "../src/run-retention";
 import { UsageArchive } from "../src/usage-archive";

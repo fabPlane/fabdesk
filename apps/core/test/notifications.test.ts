@@ -20,7 +20,7 @@ import type {
 import type { AgentEvent, AgentRun, AgentSession } from "@fabdesk/agents";
 import type { CoreServices } from "@fabdesk/tools";
 import { machineName } from "../src/net";
-import { serve, type Daemon, type ServeOptions } from "../src/serve";
+import { serve, type Daemon, type ServeOptions } from "./serve-fixture";
 import { mockServices } from "../../../packages/tools/test/mock-services";
 
 /** Where the daemon believes fabplane.com is. Nothing listens there; the injected fetch answers instead. */

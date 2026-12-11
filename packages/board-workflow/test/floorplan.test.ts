@@ -28,7 +28,7 @@ import {
 import { footprintSpans, lockedRefs, pose, setPose } from "../src/layout/text";
 import { regionRip } from "../src/lastmile/replace";
 import { stepsFor } from "../src/lastmile/actions";
-import type { Requirements } from "../src/requirements";
+import type { OperationInputs } from "../src/operation-input-types";
 
 const fp = (ref: string, x: number, y: number, pads: Array<[string, string, number, number]>, o: { side?: "F" | "B"; tht?: boolean } = {}) => `
   (footprint "Lib:${ref}"
@@ -254,25 +254,6 @@ describe("tracemakerPlacer: where the floorplan passes find tracemaker-place", (
 });
 
 describe("stageFloorplan (board_route floorplan)", () => {
-  test("a gated result joins the place pool as seed 1000 + seed, kept, with placement figures", async () => {
-    const ws = join(tmp, "ws");
-    const reqDir = join(tmp, "req");
-    await mkdir(join(ws, "base"), { recursive: true });
-    await mkdir(reqDir, { recursive: true });
-    await writeFile(join(ws, "base", "b.kicad_pcb"), BOARD);
-    const acc = { stack_policy: { ground_net: "GND" }, net_classes: { classes: {} } };
-    for (const [f, v] of [["acceptance.json", acc], ["circuit.json", { components: [] }], ["mechanical.json", { anchors: [] }], ["heights.json", { entries: [] }]] as const) await writeFile(join(reqDir, f), JSON.stringify(v));
-    await writeFile(join(tmp, "fp.json"), JSON.stringify({ courtyard_clearance_mm: 0.3, groups: [plan.groups[0], plan.groups[1]] }));
-    await writeFile(join(tmp, "blocks.json"), JSON.stringify(blocks));
-    const st = { ws, spec: { stem: "b", base: join(ws, "base"), requirements: reqDir, fixed: "^J" }, stages: { check: { status: "pass", started: 0 } }, decisions: [], place_pool: [{ seed: 3, gate: true, kept: true }] } as unknown as FlowState;
-    const o = await stageFloorplan(fakeHost(), st, { floorplan: join(tmp, "fp.json"), blocks: join(tmp, "blocks.json"), seed: 2 });
-    expect(o.ok).toBe(true);
-    expect(o.verdict).toMatch(/^PASS floorplan fp-s2/);
-    expect(st.place_pool!.map((s) => [s.seed, s.kept])).toEqual([[3, true], [FLOORPLAN_POOL_BASE + 2, true]]);
-    expect(st.place_pool![1]!.placed).toBe(join(ws, "floorplan", "fp-s2"));
-    expect(o.lines.some((l) => l.startsWith("HPWL"))).toBe(true);
-    expect(JSON.parse(await readFile(join(ws, "flow.json"), "utf8")).place_pool).toHaveLength(2);
-  });
 });
 
 describe("route_region --replace pieces", () => {
@@ -298,7 +279,7 @@ describe("block_eval plan", () => {
   test("base plan stages restricted to the block's nets, then the rest in calls of 60", () => {
     const acc = { stack_policy: { no_track_layers: ["In1.Cu"], ground_net: "GND" }, net_classes: { classes: { USB: { pairs: [["DP", "DN"]] } } } };
     const nets = ["DP", "DN", "A", ...Array.from({ length: 61 }, (_, i) => `N${String(i).padStart(2, "0")}`)].sort();
-    const p = blockPlan({ session: [{ name: "small", nets: ["A", "Z"], work: 1 }, { name: "pairs", nets: "@pairs", work: 2 }] }, nets, { acceptance: acc } as unknown as Requirements, ["g"], true);
+    const p = blockPlan({ session: [{ name: "small", nets: ["A", "Z"], work: 1 }, { name: "pairs", nets: "@pairs", work: 2 }] }, nets, { acceptance: acc } as unknown as OperationInputs, ["g"], true);
     expect(p.session.map((s) => [s.name, (s.nets as string[]).length])).toEqual([["gnd-drops", 1], ["small", 1], ["pairs", 2], ["rest-0", 60], ["rest-1", 1]]);
     expect(p.session[3]!.hints).toEqual({ layers: { no_tracks: ["In1.Cu"] } });
   });

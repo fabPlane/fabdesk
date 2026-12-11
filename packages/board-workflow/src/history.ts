@@ -1,15 +1,15 @@
 /**
- * Acceptance records: every A1-A9 result is kept under `.fabdesk/board/accept/`, keyed by the
+ * Legacy records: old A1-A9 results remain under `.fabdesk/board/accept/`, keyed by the
  * design hash, and compared with the board as onboarded (the baseline) and with the previous result.
  */
-import { join, relative, sep } from "node:path";
+import { basename, join, relative, sep } from "node:path";
 import { createHash } from "node:crypto";
 import { mkdir, readFile } from "node:fs/promises";
-import { checkAcceptance, CHECK_KEYS, CHECK_NAMES, figures, toAcceptResults, type AcceptCode, type AcceptResult, type AcceptanceResult, type CheckCode, type CheckKey, type DrcInput } from "./accept";
+import { CHECK_KEYS, CHECK_NAMES, type AcceptCode, type AcceptResult, type AcceptanceResult, type CheckCode, type CheckKey, type DrcInput } from "./accept";
 import { legacyNetRefs, parseBoard } from "./board";
 import { boardHome, designHash, locateProject, readJsonOrNull, writeJsonFile } from "./files";
-import { readOnboardRecord, readRequirements, type OnboardRecord } from "./onboard";
-import type { Requirements } from "./requirements";
+import { readOnboardRecord, type OnboardRecord } from "./onboard";
+import type { OperationInputs } from "./operation-input-types";
 
 export interface AcceptIndexEntry {
   id: string;
@@ -91,14 +91,27 @@ export function compare(
   };
 }
 
-/** The result for the board as onboarded: the first run on the onboarded board hash, else the first run. */
-export function pickBaseline(index: readonly AcceptIndexEntry[], onboarded: Pick<OnboardRecord, "boardHash"> | null): AcceptIndexEntry | null {
-  if (onboarded) {
-    const hit = index.find((e) => e.boardHash === onboarded.boardHash);
-    if (hit) return hit;
-  }
-  return index[0] ?? null;
+/** Only a measurement of the onboarded design and board can serve as its baseline. */
+export function pickBaseline(index: readonly AcceptIndexEntry[], onboarded: Pick<OnboardRecord, "boardHash" | "pcb"> | null, pcb?: string | null): AcceptIndexEntry | null {
+  if (onboarded?.pcb && pcb && onboarded.pcb !== pcb) return null;
+  return onboarded?.boardHash ? index.find((e) => e.boardHash === onboarded.boardHash && (!onboarded.pcb || !e.pcb || e.pcb === onboarded.pcb)) ?? null : null;
 }
+
+/** Measure an unmeasured board before editing; this never substitutes for a lost onboarding baseline. */
+export async function baselineMissing(projectDir: string, pcb?: string): Promise<boolean> {
+  const onboarded = await readOnboardRecord(projectDir);
+  if (!onboarded) return true;
+  const files = await locateProject(projectDir, pcb);
+  const board = relative(projectDir, files.pcb).split(sep).join("/");
+  const was = onboarded.pcb ?? basename(onboarded.source.replaceAll("\\", "/"));
+  if (board !== was) return false;
+  return !(await readIndex(projectDir)).some((e) => !e.pcb || e.pcb === board);
+}
+
+export function baselineRecovery(hasOnboarding: boolean): string {
+  return "Run board_check to record a native KiCad measurement of the saved board.";
+}
+export const MISSING_BASELINE = `There is no record of the board as onboarded; ${baselineRecovery(true)}`;
 
 export type DrcProvider = (opts: { board: string; parity: boolean; outFile: string }) => Promise<DrcInput>;
 
@@ -107,6 +120,8 @@ export interface AcceptRun {
   result: AcceptanceResult;
   /** Against the board as onboarded; null when this run is that baseline. */
   baseline: Comparison | null;
+  /** Missing historical evidence, with an explicit recovery choice. */
+  baselineUnavailable?: string;
   /** Against the run before this one; null for the first run. */
   previous: Comparison | null;
   /** True when the design files changed while the check ran (the result is for an older state). */
@@ -118,71 +133,20 @@ async function loadResult(projectDir: string, e: AcceptIndexEntry): Promise<Acce
   return readJsonOrNull<AcceptanceResult>(join(projectDir, e.file));
 }
 
-/**
- * Run A1-A9 on the project's board and keep the result. Requires onboarded requirements
- * (call `onboard` first). `drc` runs KiCad DRC with refilled zones and schematic parity.
- */
-export async function runAcceptance(
-  projectDir: string,
-  opts: { drc: DrcProvider; parity?: boolean; pcb?: string; requirements?: Requirements; now?: () => Date },
-): Promise<AcceptRun> {
-  const files = await locateProject(projectDir, opts.pcb);
-  const req = opts.requirements ?? (await readRequirements(projectDir));
-  if (!req) throw new Error("no requirements: onboard the board first (.fabdesk/board/requirements is missing)");
-  const text = await readFile(files.pcb, "utf8");
-  const legacy = legacyNetRefs(text);
-  if (legacy)
-    throw new Error(
-      `${files.pcb} is in the pre-10 KiCad file format (tracks name nets by number); every copper-based check would pass on nothing. Upgrade it first (board_check upgrade: true).`,
-    );
-  const parity = opts.parity !== false;
-  const before = await designHash(projectDir);
-  const at = (opts.now?.() ?? new Date()).toISOString();
-  const id = `${at.replace(/[-:]/g, "").replace(/\.\d+Z$/, "Z")}-${before.design.slice(0, 8)}`;
-  const dir = acceptDir(projectDir);
-  const drcFile = join(dir, `${id}.drc.json`);
-  await mkdir(dir, { recursive: true });
-  const drc = await opts.drc({ board: files.pcb, parity, outFile: drcFile });
-  const result = checkAcceptance(parseBoard(text), req, drc, { parityChecked: parity, boardPath: files.pcb });
-  const after = await designHash(projectDir);
-  const sums = Object.fromEntries(CHECK_KEYS.map((k) => [k.slice(0, 2), result.summary[k]])) as Record<AcceptCode, boolean>;
-  const figs = figures(result);
-  const entry: AcceptIndexEntry = {
-    id,
-    at,
-    boardHash: before.board,
-    designHash: before.design,
-    sha256: createHash("sha256").update(text).digest("hex"),
-    summary: sums,
-    figures: figs,
-    results: toAcceptResults(result),
-    parityChecked: parity,
-    pcb: relative(projectDir, files.pcb).split(sep).join("/"),
-    file: `.fabdesk/board/accept/${id}.json`,
-  };
-  const recordPath = join(projectDir, entry.file);
-  await writeJsonFile(recordPath, { ...result, designHash: before.design, boardHash: before.board, at });
-  const index = await readIndex(projectDir);
-  const now = { summary: sums, figures: figs, result };
-  const onboarded = await readOnboardRecord(projectDir);
-  const baseEntry = pickBaseline(index, onboarded);
-  const prevEntry = index[index.length - 1] ?? null;
-  const baseline = baseEntry ? compare("baseline", { entry: baseEntry, result: await loadResult(projectDir, baseEntry) }, now) : null;
-  const previous =
-    prevEntry && prevEntry !== baseEntry ? compare("previous", { entry: prevEntry, result: await loadResult(projectDir, prevEntry) }, now) : null;
-  await writeJsonFile(join(dir, "index.json"), [...index, entry]);
-  return { entry, result, baseline, previous, changedDuringRun: before.design !== after.design, recordPath };
-}
-
 export interface AcceptanceState {
+  kicad?: { errors:number; warnings:number; unconnected:number; parity:number };
+  beforeKicad?: { errors:number; warnings:number; unconnected:number; parity:number };
+  newItems?: { errors:number; unconnected:number; parity:number };
   state: "none" | "current" | "stale";
-  failing: AcceptCode[];
+  failing: string[];
   pass: boolean;
-  /** Checks that failed in the baseline run. */
-  baselineFailing: AcceptCode[];
-  /** Failing now and passing in the baseline. */
-  regressions: AcceptCode[];
+  baseline: "known" | "unknown";
+  baselineFailing: string[];
+  baselineRecovery?: string;
+  /** Proven regressions only; empty when baseline is unknown. */
+  regressions: string[];
   at?: string;
+  parityChecked?: false;
 }
 
 /** What a saved acceptance result is matched against: the board file measured and the full design hash now. */
@@ -191,7 +155,7 @@ export interface SavedBoard {
   sha256: string | null;
   /** The board, project-relative with "/". */
   pcb: string | null;
-  /** `designHash(...).design`: board, schematics, project and rule files, requirements. */
+  /** `designHash(...).design`: board, schematics, project and rule files. */
   design: string | null;
 }
 
@@ -204,7 +168,7 @@ export async function savedBoard(projectDir: string, pcb?: string): Promise<Save
 
 /**
  * A saved result is of the board as it is now: the same board file (content and, when recorded, name) and the same
- * design hash (so a schematic, rule or requirements change makes it stale). Records written before the design hash was
+ * design hash (so a schematic, native rule change makes it stale). Records written before the design hash was
  * kept fall back to the board file alone.
  */
 export function matchesSavedBoard(e: { sha256?: string | null; designHash?: string; pcb?: string }, now: SavedBoard): boolean {
@@ -227,21 +191,23 @@ export function countedSummary<T extends Record<string, boolean>>(e: { summary?:
 export async function readAcceptanceState(projectDir: string, pcb?: string): Promise<AcceptanceState> {
   const index = await readIndex(projectDir);
   const last = index[index.length - 1];
-  if (!last) return { state: "none", failing: [], pass: false, baselineFailing: [], regressions: [] };
+  if (!last) return { state: "none", baseline: "unknown", failing: [], pass: false, baselineFailing: [], regressions: [] };
   const now = await savedBoard(projectDir, pcb);
   const hit = [...index].reverse().find((e) => matchesSavedBoard(e, now));
   const entry = hit ?? last;
-  const base = pickBaseline(index, await readOnboardRecord(projectDir)) ?? index[0]!;
-  const codes = CHECK_KEYS.map((k) => k.slice(0, 2) as AcceptCode);
-  const sum = countedSummary(entry);
-  const failing = codes.filter((k) => !sum[k]);
-  const baselineFailing = codes.filter((k) => !base.summary[k]);
+  const onboarding = await readOnboardRecord(projectDir);
+  const base = pickBaseline(index, onboarding, now.pcb);
+  const failing = Object.entries(countedSummary(entry)).filter(([, ok]) => !ok).map(([k]) => k);
+  const baselineFailing = Object.entries(base ? countedSummary(base) : {}).filter(([, ok]) => !ok).map(([k]) => k);
   return {
     state: hit ? "current" : "stale",
     failing,
     pass: !!hit && failing.length === 0,
+    baseline: base ? "known" : "unknown",
     baselineFailing,
-    regressions: failing.filter((k) => !baselineFailing.includes(k)),
-    at: entry.at,
+    regressions: base ? failing.filter((k) => !baselineFailing.includes(k)) : [],
+    ...(!base ? { baselineRecovery: baselineRecovery(!!onboarding?.boardHash) } : {}),
+    ...(entry.at ? { at: entry.at } : {}),
+    ...(entry.parityChecked === false ? { parityChecked: false as const } : {}),
   };
 }

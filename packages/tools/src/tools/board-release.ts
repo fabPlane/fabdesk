@@ -15,7 +15,7 @@
 import { mkdir, readdir, readFile, rename, writeFile } from "node:fs/promises";
 import { join, relative } from "node:path";
 import { z } from "zod/v4";
-import { applyProjectRules, CHECK_KEYS, locateProject, openReviewProject, readRequirements, release, reviewGate, runAcceptance, type AcceptRun } from "@fabdesk/board-workflow";
+import { runMeasurement, locateProject, openReviewProject, release, reviewGate } from "@fabdesk/board-workflow";
 import { runDurable } from "../durable";
 import { jailPath } from "../fs";
 import { boardMemGiB, governor } from "../resources";
@@ -41,9 +41,9 @@ const Input = {
   action: z.enum(["bom", "gerb", "check", "fab", "cam", "vias"]).describe("vias: every via whose drill meets SMD pad copper (via-in-pad) and every microvia needs (filling yes) (capping yes) (IPC-4761 Type VII) for the fab gate: lists them, which lack the attributes, and the pads they sit in; with apply: true, writes the two attributes on the missing ones (an attribute only, no geometry) into the project board through adopt (one KiCad commit, checkpointed) and checks the board again. Fill and cap is a fab process the order must name (costlier); moving a via out of the pad (board_edit / last mile) is the alternative. cam: the CAM set in `out` (default fab/) without the release gates, for a board the owner approved as it is or to look at the outputs: Gerbers plotted from a fresh zone fill, PTH/NPTH drill with maps, BOM (one row per value+footprint with its references), placement CSV, the Gerber render check and a README saying it is not a gated release. bom: part identity, stock, lifecycle, JLC footprint fit and CPL rotation per line. gerb: render check of Gerbers against KiCad's plot. check: release readiness (or JLC placement simulation of an existing package). fab: the fabrication package; refuses unless every gate passes (an assembly order also needs a current, complete BOM check; assembly: false for a bare-board order)."),
   pcb: z.string().optional().describe("Board file, relative to the project; default board.kicad_pcb or the project's only .kicad_pcb."),
   boards: z.number().int().min(1).max(10000).default(5).describe("bom: boards to cover with stock (+10 % and 2 spare)."),
-  fMax: z.number().positive().optional().describe("bom: height limit above the top surface in mm (from the board's own limit)."),
+  fMax: z.number().positive().optional().describe("bom: height limit above the top surface in mm (explicit input)."),
   bMax: z.number().positive().optional().describe("bom: height limit below the bottom surface in mm."),
-  heights: z.string().optional().describe("bom: a height screen JSON in the project (entries[].ref, height_above_surface_mm); default the board's own requirements/heights.json when present."),
+  heights: z.string().optional().describe("bom: an explicit height screen JSON (entries[].ref, height_above_surface_mm, basis, source). Defaults to component-height-screens.json when present; swap/add height_mm inputs are kept there."),
   ordering: z.string().optional().describe("bom: a CSV in the project (Reference, LCSC, MPN, AssemblyMPN) that names parts the footprints do not."),
   overrides: z.record(z.string(), z.object({ lcsc: z.string().regex(/^C\d{3,}$/), mpn: z.string().optional(), reason: z.string().optional() })).optional().describe("bom: your part choice for lines without identity {REF: {lcsc, reason}}; PROPOSED until written into the schematic."),
   offline: z.boolean().default(false).describe("bom: use only the evidence cache (no lookups)."),
@@ -52,11 +52,13 @@ const Input = {
   package: z.string().optional().describe("check: a fabrication package folder in the project; runs JLC's footprint on its copper (the proxies check) instead of the readiness report."),
   proxies: Proxies.optional().describe("check/fab: {LCSC: {proxy, why}} same-package stand-ins where JLC has no footprint; saved in the project for later runs."),
   out: z.string().optional().describe("fab: package folder, new, inside the project (default exports/release-<time>); cam: new or empty folder (default fab)."),
-  accept: z.array(z.string()).default([]).describe('fab: owner-accepted exceptions "CHECK=FILE#ID" (e.g. A8_pairs=notes/decisions.json#pair-spacing): a failing acceptance check passes only with an owner decision of that id in the file; recorded in the manifest.'),
+  accept: z.array(z.string()).default([]).describe('Legacy exception field. Accepted for compatibility; does not replace KiCad evidence.'),
   cpl: z.string().optional().describe("fab: a reviewed placement CSV in the project (KiCad pos format with hand corrections) used for the JLC CPL; refs must match the JLC BOM."),
   step: z.boolean().default(true).describe("fab: include the STEP model."),
   assembly: z.boolean().default(true).describe("check/fab: false for a bare-board order: the gate then needs no BOM check (no JLC BOM/CPL or placement check; the manifest says so). Default true: an assembly order, where every fitted part needs a settled BOM choice."),
   apply: z.boolean().default(false).describe("vias: write (filling yes) (capping yes) on the vias that need them and lack them, into the project board (adopt); default only lists them."),
+    locks_approved: z.string().trim().min(1).optional().describe("The user’s words approving these KiCad locked changes; ask first, or quote their original request if it names the locked change."),
+  replaceNewer: z.boolean().default(false).describe("vias with apply: save even though the board changed while saving (the replaced version stays in history)."),
 };
 
 type Args = {
@@ -73,7 +75,7 @@ async function bomAction(a: Args, ctx: ToolContext): Promise<ToolOutput> {
   const project = ctx.requireProject();
   const files = await locateProject(project.dir, a.pcb);
   const out = bomDirOf(project.dir);
-  const heights = a.heights ? await jailPath(project.dir, a.heights) : await (async () => { const f = join(project.dir, ".fabdesk", "board", "requirements", "heights.json"); return (await sha256Of(f)) ? f : undefined; })();
+  const heights = a.heights ? await jailPath(project.dir, a.heights) : undefined;
   const ordering = a.ordering ? await jailPath(project.dir, a.ordering) : undefined;
   const job = await admit(ctx, "board_release bom", [files.pcb]);
   try {
@@ -94,6 +96,7 @@ async function bomAction(a: Args, ctx: ToolContext): Promise<ToolOutput> {
     await writeBomMeta(project.dir, { at: new Date().toISOString(), boardSha256: (await sha256Of(files.pcb)) ?? "", stem: files.stem, boards: a.boards, offline: a.offline, summary: r.summary, lines: r.lines, placements: r.placements });
     const open = r.records.filter((x) => x.status !== "RESOLVED");
     const text = [
+      ...(a.fMax===undefined&&a.bMax===undefined ? ["height limit not supplied"] : [`Height limits from explicit input: top ${a.fMax??"not supplied"}, bottom ${a.bMax??"not supplied"} mm`]),
       `BOM check: ${r.lines} lines / ${r.placements} placements: ${Object.entries(r.summary).map(([k, v]) => `${k} ${v}`).join(", ")}; JLC rotation differs from KiCad on ${r.rotation_offsets} part(s), ${r.bottom_side_placements} on the bottom; lookups ${r.fetch_calls} live, ${r.reused} from the shared cache.`,
       ...lines(open.map((x) => `- ${x.status} ${x.refs.slice(0, 6).join(",")}${x.refs.length > 6 ? ",..." : ""} (${x.line}): ${x.reason ?? ""}`), 40),
       r.cplRows.filter((x) => x.jlc_offset).length ? `Rotation corrections for JLC: ${r.cplRows.filter((x) => x.jlc_offset).map((x) => `${x.ref} ${x.kicad_rot}->${x.jlc_rot}`).slice(0, 20).join(", ")}` : "No JLC rotation corrections needed.",
@@ -173,7 +176,7 @@ async function camAction(a: Args, ctx: ToolContext): Promise<ToolOutput> {
     const readme = [
       `# CAM set for ${files.stem}`,
       "",
-      "Made by board_release cam: not a gated release (the review, A1-A9 acceptance, via processing and BOM part identity were not checked here; board_release fab is the release).",
+      "Made by board_release cam: not a gated release (the review, KiCad DRC, via processing and BOM part identity were not checked here; board_release fab is the release).",
       "",
       "- gerbers/: every copper, mask, silkscreen and paste layer and the outline, plotted after a fresh zone fill (kicad-cli --check-zones)",
       "- drill/: plated and non-plated Excellon files, separate, with drill maps",
@@ -220,7 +223,7 @@ async function checkAction(a: Args, ctx: ToolContext): Promise<ToolOutput> {
     readLastFab(project.dir),
   ]);
   const ic = interconnectGate ? await interconnectGate({ projectDir: project.dir }) : { pass: true, text: "none (standalone project)" };
-  const accText = acc.state === "none" ? "not measured: board_check" : acc.state === "stale" ? "measured on an earlier board: board_check" : acc.pass ? "A1-A9 pass" : `failing ${acc.failing.join(", ")}`;
+  const accText = acc.state === "none" ? "not measured: board_check" : acc.state === "stale" ? "measured on an earlier board: board_check" : acc.pass ? `KiCad ${acc.kicad?.errors ?? "?"} errors, ${acc.kicad?.unconnected ?? "?"} unconnected; ${acc.newItems?.parity ?? "?"} new parity items` : `failing ${acc.failing.join(", ")}`;
   const gateText = gate.state === "pass" ? "passes" : gate.state === "none" ? "not run" : gate.state === "stale" ? "stale (the design changed since: board_review run)" : gate.state === "errors" ? "check errors" : `${gate.open ?? "?"} findings open (${gate.mustFix ?? 0} must-fix)`;
   let bomReady = false;
   let bomProblem = "";
@@ -236,7 +239,7 @@ async function checkAction(a: Args, ctx: ToolContext): Promise<ToolOutput> {
     `Release readiness for ${files.stem}:`,
     `1 interconnect gate: ${ic.pass ? "passes" : "STOP"} (${ic.text})`,
     `2 review gate: ${gateText}`,
-    `3 acceptance: ${accText}`,
+    `3 KiCad measurement: ${accText}`,
     `4 via-in-pad / microvia bindings: ${vias.record.counts.require_fill_cap} need fill+cap, ${vias.missing.length} missing natively`,
     a.assembly ? `BOM / JLC rotations: ${bomText}` : `BOM / JLC rotations: not required (bare-board order, assembly: false)`,
     last ? `Last package: ${relative(project.dir, last.out)} (${last.boardSha256 === (await sha256Of(files.pcb)) ? "of this board" : "of an earlier board"})` : "No package built yet.",
@@ -271,20 +274,12 @@ async function fabAction(a: Args, ctx: ToolContext): Promise<ToolOutput> {
           const g = await reviewGate(await openReviewProject(project.dir, files.pcb));
           return { state: g.state, open: g.open, mustFix: g.mustFix };
         },
-        // the acceptance's net classes and rules on the project file before A1-A9 (no-op when the board keeps its native rules)
-        rules: () => applyProjectRules(project.dir, files.pcb),
         acceptance: async () => {
-          if (!(await readRequirements(project.dir))) throw new release.ReleaseStop("acceptance", "STOP acceptance: no requirements for this board: run board_check first");
-          const run: AcceptRun = await runAcceptance(project.dir, {
-            pcb: files.pcb,
-            parity: true,
-            drc: async ({ board, parity, outFile }) => {
-              const d = await runLiveDrc(ctx, cli, { board, outFile, parity, refill: true, signal: ctx.signal });
-              return { violations: d.violations, unconnected: d.unconnected.length, parity: d.schematicParity.length };
-            },
-          });
-          const summary = Object.fromEntries(CHECK_KEYS.map((k) => [k, (run.entry.summary as Record<string, boolean>)[k.slice(0, 2)] ?? false]));
-          return { summary, designHash: run.entry.designHash, record: run.entry.file };
+          const m=await runMeasurement(project.dir,{pcb:files.pcb,drc:async({board,parity,outFile})=>{
+            await runLiveDrc(ctx,cli,{board,outFile,parity,refill:true,signal:ctx.signal});
+            return JSON.parse(await readFile(outFile,"utf8"));
+          }});
+          return {summary:{errors:m.counts.errors===0,unconnected:m.counts.unconnected===0,parity:m.parityChecked&&m.comparison.parity.added.length+m.comparison.parity.uncertain.length===0,current:!m.changedDuringRun},designHash:m.designHash,record:m.file};
         },
       },
       accept,
@@ -346,7 +341,7 @@ async function viasAction(a: Args, ctx: ToolContext): Promise<ToolOutput> {
   const cand = join(dir, `${files.stem}.kicad_pcb`);
   await writeFile(cand, release.applyViaBindings(text, missing));
   const reason = `via fill+cap: (filling yes) (capping yes) on ${missing.length} via(s) in pads or microvias`;
-  const ad = await adoptCandidate(ctx, { candidate: cand, board: relative(project.dir, files.pcb), reason });
+  const ad = await adoptCandidate(ctx, { candidate: cand, board: relative(project.dir, files.pcb), reason, locks_approved:a.locks_approved, replaceNewer: a.replaceNewer, replaceNewerArg: "replaceNewer" });
   const after = release.viaBindings(files.pcb, release.classifyVias(await readFile(files.pcb, "utf8")));
   await writeFile(join(dir, "via-process-bindings.json"), JSON.stringify(after.record, null, 1) + "\n");
   return ok(
@@ -368,7 +363,7 @@ export const board_release = defineTool({
   toolset: "board",
   title: "Release: BOM and JLC rotations, Gerber check, readiness, fabrication package",
   description:
-    "The release stage. bom: every BOM line to a manufacturable part with evidence (LCSC detail, JLC stock and library type, lifecycle, JLC's own footprint against ours, 3D model, height), RESOLVED / RISK / OWNER / PROPOSED / UNRESOLVED, and the CPL rotation JLC needs per part. gerb: Gerbers read by an independent reader and compared pixel for pixel with KiCad's plot, drill counts. vias: the vias in pads and microvias that need (filling yes) (capping yes), and with apply: true the attributes written into the board (adopt), so the fab gate's via step can pass. check: where the release stands (interconnect, review, acceptance, via bindings, BOM), or with package: JLC's footprint simulated on that package's copper (proxies = same-package stand-ins). fab: the fabrication package, written only when the gates pass in order: interconnect (none for a standalone project), review settled for this exact board, A1-A9 with parity (an exception only with an owner decision), via-in-pad and microvias filled and capped; then CAM exported twice with identical hashes, Gerber render check, JLC BOM/CPL with every row simulated on our copper. A refused release is a result: it names the gate and writes nothing (the package is built in a temporary folder and moved into place only when every check passed; proxies are saved only with a release).",
+    "The release stage. bom: every BOM line to a manufacturable part with evidence (LCSC detail, JLC stock and library type, lifecycle, JLC's own footprint against ours, 3D model, height), RESOLVED / RISK / OWNER / PROPOSED / UNRESOLVED, and the CPL rotation JLC needs per part. gerb: Gerbers read by an independent reader and compared pixel for pixel with KiCad's plot, drill counts. vias: the vias in pads and microvias that need (filling yes) (capping yes), and with apply: true the attributes written into the board (adopt), so the fab gate's via step can pass. check: where the release stands (interconnect, review, acceptance, via bindings, BOM), or with package: JLC's footprint simulated on that package's copper (proxies = same-package stand-ins). fab: the fabrication package, written only when the gates pass in order: interconnect (none for a standalone project), review settled for this exact board, KiCad DRC with 0 errors, 0 unconnected and no new parity items, via-in-pad and microvias filled and capped; then CAM exported twice with identical hashes, Gerber render check, JLC BOM/CPL with every row simulated on our copper. A refused release is a result: it names the gate and writes nothing (the package is built in a temporary folder and moved into place only when every check passed; proxies are saved only with a release).",
   inputSchema: Input,
   annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: true, idempotentHint: false },
   longRunning: true,

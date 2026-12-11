@@ -67,6 +67,11 @@ export const ProjectManifest = z.object({
     adoptedAt: z.string(),
     pcbSha256: z.string().regex(/^[a-f0-9]{64}$/),
   }).optional(),
+  /**
+   * The folder was the person's own before fabPlane opened it in place (Import → From this
+   * computer). Opening a board there must never overwrite a file fabPlane did not write.
+   */
+  linkedFolder: z.literal(true).optional(),
   /** Omitted selects Freerouting with automatic fab_router fallback. `capacity` is a legacy fab_router alias. */
   router: z.enum(["fab_router", "capacity", "freerouting", "tracemaker"]).optional(),
   agent: z.object({ lastUsed: AgentId.optional() }).default({}),

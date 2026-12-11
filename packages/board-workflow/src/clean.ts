@@ -14,7 +14,7 @@
  * - one-shot adopt inputs (`upgrade/`, `layout/courtyards/`, `release/vias/` boards) and Gerber check pictures
  *   (`release/gerb-*`, `release/cam-*`) beyond the newest `keep`.
  *
- * Kept always: requirements, onboarding, A1-A9 history, review records, dispositions and intent, layout specs, bases and
+ * Kept always: legacy records and native measurement history, review records, dispositions and intent, layout specs, bases and
  * groups, BOM evidence, every accepted last-mile step, candidates that can still be adopted. Nothing outside
  * `.fabdesk/board/` is touched.
  */
@@ -87,6 +87,24 @@ export async function cleanPlan(projectDir: string, opts: { keep?: number } = {}
     for (const n of sorted.slice(0, Math.max(0, sorted.length - keep))) remove.push({ abs: join(dir, n), why: why(keep) });
   };
 
+  // Saved model replies are diagnostics, independent of candidate design evidence.
+  const replies = join(home, "replies");
+  if (await isDir(replies)) {
+    const replyNames = await readdir(replies);
+    for(const name of replyNames.filter(n=>n.endsWith(".plan.json"))) kept.push({path:rel(join(replies,name)),why:"impact plan referenced by a returned next call"});
+    const files = await Promise.all(
+      replyNames
+        .filter((n) => n.endsWith(".json") && !n.endsWith(".plan.json"))
+        .map(async (name) => ({ name, mtime: (await lstat(join(replies, name))).mtimeMs })),
+    );
+    files.sort((a, b) => b.mtime - a.mtime || b.name.localeCompare(a.name));
+    for (const file of files.slice(keep))
+      remove.push({
+        abs: join(replies, file.name),
+        why: `older saved reply (newest ${keep} kept)`,
+      });
+  }
+
   // review runs beyond the newest `keep`; the latest run is always kept
   const runs = join(home, "review", "runs");
   const latest = (await readJson<{ run?: string }>(join(home, "review", "latest.json")))?.run;
@@ -115,10 +133,13 @@ export async function cleanPlan(projectDir: string, opts: { keep?: number } = {}
     const origin = await readJson<{ files?: Record<string, string> }>(join(dir, "origin.json"));
     const sheetMoved: string[] = [];
     for (const [n, h] of Object.entries(origin?.files ?? {})) {
+      if (n.replaceAll("\\", "/").startsWith(".fabdesk/board/requirements/")) continue;
       const cur = await sha(join(projectDir, n));
       if (cur !== h && cur !== (await sha(join(dir, n)))) sheetMoved.push(n);
     }
-    if (was !== now) remove.push({ abs: dir, why: `edit candidate for an earlier ${pcbName} (the board changed since, by this adopt or another): it can no longer be adopted` });
+    // A saved candidate advances its origin base; before/ remains immutable edit evidence.
+    const base = origin?.files?.[pcbName] ?? was;
+    if (base !== now) remove.push({ abs: dir, why: `edit candidate for an earlier ${pcbName} (the board changed since, by this adopt or another): it can no longer be adopted` });
     else if (sheetMoved.length) remove.push({ abs: dir, why: `edit candidate computed before ${sheetMoved.join(", ")} changed: adopt refuses it` });
     else kept.push({ path: rel(dir), why: "edit candidate of the board as it is: can still be adopted" });
   }

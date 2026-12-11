@@ -31,9 +31,13 @@ export function acceptSummary(results: ReadonlyArray<Pick<AcceptResult, "code" |
 export const BoardChecks = z.object({
   /** The project has used the board workflow (its folder or a recorded result exists). */
   used: z.boolean(),
+  kicad: z.object({errors:z.number(),warnings:z.number(),unconnected:z.number(),parity:z.number()}).optional(),
+  beforeKicad: z.object({errors:z.number(),warnings:z.number(),unconnected:z.number(),parity:z.number()}).optional(),
+  newItems: z.object({errors:z.number(),unconnected:z.number(),parity:z.number()}).optional(),
   /** none: never measured; stale: measured on an earlier board; current: measured on the saved board. */
   state: z.enum(["none", "stale", "current"]),
   failing: z.array(z.string()),
+  baseline: z.enum(["known", "unknown"]).optional(),
   baselineFailing: z.array(z.string()),
   regressions: z.array(z.string()),
   /** Strict, or "no new failure" for a board that came in already failing checks. */
@@ -50,12 +54,11 @@ export type BoardChecks = z.infer<typeof BoardChecks>;
 
 /** One line for the Status page; never claims manufacturing approval. */
 export function boardChecksLabel(c: BoardChecks): string {
-  if (c.state === "none") return "A1-A9 not measured yet";
-  if (c.state === "stale") return "A1-A9 measured on an earlier board";
-  if (c.failing.length === 0) return "A1-A9 pass";
-  if (c.mode === "no-regression" && c.regressions.length === 0)
-    return `No new failure; ${c.failing.length} check${c.failing.length === 1 ? "" : "s"} failed before the work (${c.failing.join(", ")})`;
-  return c.regressions.length ? `A1-A9: newly failing ${c.regressions.join(", ")}` : `A1-A9 failing ${c.failing.join(", ")}`;
+  if(c.state==="none") return "KiCad DRC not measured yet";
+  if(c.state==="stale") return "KiCad DRC measured on an earlier design";
+  if(!c.kicad) return "Legacy check record; run board_check for KiCad evidence";
+  return `KiCad: ${c.kicad.errors} errors, ${c.kicad.unconnected} unconnected, ${c.kicad.warnings} warnings${c.beforeKicad?`; before: ${c.beforeKicad.errors} errors, ${c.beforeKicad.unconnected} unconnected, ${c.beforeKicad.parity} parity`:""}; new: ${c.newItems?.errors??0} errors, ${c.newItems?.unconnected??0} unconnected, ${c.newItems?.parity??0} parity`;
+
 }
 
 /** The review gate on one line. */
