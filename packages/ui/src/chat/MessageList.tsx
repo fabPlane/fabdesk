@@ -352,7 +352,7 @@ export function MessageList({
 
   const waiting = activeMessages.some((m) => m.parts.some((p) => (p.type === "approval" && p.decision === "pending") || (p.type === "question" && p.answer === null)));
   return (
-    <div ref={ref} className="min-h-0 flex-1 overflow-y-auto px-5 py-6">
+    <div ref={ref} data-chat-find-root className="min-h-0 flex-1 overflow-y-auto px-5 py-6">
       <div className="mx-auto flex max-w-3xl flex-col gap-5">
         {thread && <BranchHeader thread={thread} />}
         {loading && messages.length === 0 && (
