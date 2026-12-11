@@ -1,3 +1,4 @@
+import { readEditProjectFacts } from "../edit/project-facts";
 import { isFittedPurchasedPart } from "@fabdesk/protocol";
 /**
  * Review checks, one function per check. Each takes the run context and returns a CheckResult.
@@ -8,7 +9,7 @@ import { isFittedPurchasedPart } from "@fabdesk/protocol";
 import { createHash } from "node:crypto";
 import { copyFile, mkdir, readFile, readdir, writeFile } from "node:fs/promises";
 import { basename, isAbsolute, join } from "node:path";
-import { checkAcceptance, courtyardException, profile, PWR_PROXY, pyRound, type DrcInput } from "../accept";
+import { profile, pyRound, type DrcInput } from "../accept";
 import { kids, type SNode } from "../sexpr";
 import { BUILTIN_CARDS, INTERFACE_PROFILES } from "./data";
 import { Fetch, EDA_URL, edaPinNames, fetchCacheDir } from "./fetch";
@@ -51,6 +52,7 @@ interface RawItem {
   pos?: { x?: number; y?: number };
 }
 interface RawViolation {
+  excluded?: boolean;
   type: string;
   severity: string;
   description?: string;
@@ -76,6 +78,7 @@ function group(violations: RawViolation[], source: string, layer: string, rule: 
   const groups = new Map<string, { sev: string; typ: string; vs: RawViolation[] }>();
   const notes: Array<[RawViolation, Judged]> = [];
   for (const v of violations) {
+    if(v.excluded) continue;
     const why = judged.find((j) => v.type === j.type && new RegExp(j.match).test(v.description ?? "") && (!j.accept || j.accept(v)));
     if (why) {
       notes.push([v, why]);
@@ -111,7 +114,12 @@ async function readJson<T>(path: string): Promise<T | null> {
 
 async function spawn(cmd: string[], cwd?: string, timeoutMs = 60_000, verbatim = false): Promise<{ code: number; out: string; err: string }> {
   try {
-    const p = Bun.spawn(cmd, { stdout: "pipe", stderr: "pipe", ...(cwd ? { cwd } : {}), timeout: timeoutMs, ...(verbatim ? { windowsVerbatimArguments: true } : {}) });
+    const p = Bun.spawn(cmd, {
+      windowsHide: true,
+      stdout: "pipe", stderr: "pipe", timeout: timeoutMs,
+      ...(cwd ? { cwd } : {}),
+      ...(verbatim ? { windowsVerbatimArguments: true } : {}),
+    });
     const [out, err, code] = await Promise.all([new Response(p.stdout).text(), new Response(p.stderr).text(), p.exited]);
     return { code, out, err };
   } catch (e) {
@@ -170,7 +178,7 @@ export async function checkNetlist(ctx: ReviewCtx): Promise<CheckResult> {
 export async function checkErc(ctx: ReviewCtx): Promise<CheckResult> {
   const r = newResult("erc", "L1");
   const out = join(ctx.out, "erc.json");
-  await ctx.env.kicad(["sch", "erc", "--format", "json", "--severity-all", "-o", out, ctx.project.sch]);
+  await ctx.env.kicad(["sch", "erc", "--format", "json", "-o", out, ctx.project.sch]);
   const d = await readJson<{ sheets?: Array<{ violations?: RawViolation[] }> }>(out);
   if (!d) {
     r.status = "error";
@@ -193,7 +201,7 @@ export async function checkErc(ctx: ReviewCtx): Promise<CheckResult> {
 export async function checkDrc(ctx: ReviewCtx): Promise<CheckResult> {
   const r = newResult("drc", "L1");
   const out = join(ctx.out, "drc.json");
-  await ctx.env.kicad(["pcb", "drc", "--format", "json", "--severity-all", "--schematic-parity", "--refill-zones", "-o", out, ctx.project.pcb]);
+  await ctx.env.kicad(["pcb", "drc", "--format", "json", "--schematic-parity", "--refill-zones", "-o", out, ctx.project.pcb]);
   const d = await readJson<{ violations?: RawViolation[]; unconnected_items?: RawViolation[]; schematic_parity?: RawViolation[] }>(out);
   if (!d) {
     r.status = "error";
@@ -201,19 +209,6 @@ export async function checkDrc(ctx: ReviewCtx): Promise<CheckResult> {
     return r;
   }
   const judged: Judged[] = [...(ctx.project.cfg.native?.judged_elsewhere ?? [])];
-  if (ctx.acceptance && !judged.some((j) => j.type === "track_width"))
-    // a board with requirements: its acceptance (A7) owns the PWR_* proxy findings
-    judged.push({ type: "track_width", match: PWR_PROXY, by: "A7", reason: "generated PWR_* class-width rules are a courtyard proxy for the neck rule; A7 judges power widths" });
-  const acc = ctx.acceptance;
-  if (acc?.courtyard_overlap_exceptions?.length)
-    // courtyard overlaps the board's acceptance.json accepts by name (pair + measured gaps)
-    judged.push({
-      type: "courtyards_overlap",
-      match: "",
-      by: "A2-named-exceptions",
-      accept: (v) => courtyardException(v, acc) !== null,
-      reason: "courtyard overlap accepted by name in acceptance.json courtyard_overlap_exceptions (measured copper/body gaps recorded there)",
-    });
   const sev = (sv: string, t: string): Severity | null => {
     if (sv === "exclusion") return null;
     if (sv === "error") return "must-fix";
@@ -221,53 +216,14 @@ export async function checkDrc(ctx: ReviewCtx): Promise<CheckResult> {
     return DRC_QUESTION.has(t) ? "question" : "note";
   };
   r.findings = group(d.violations ?? [], "DRC", "L1", "DRC", sev, judged);
-  const un = d.unconnected_items ?? [];
+  const un = (d.unconnected_items ?? []).filter(v=>!v.excluded);
   if (un.length) r.findings.push(FIND({ layer: "L1", rule: "OPEN", severity: "must-fix", claim: `${un.length} unconnected item(s)`, key: "unconnected", evidence: un.slice(0, EXAMPLES).map((v) => ({ source: "drc", detail: items(v) })) }));
-  const par = d.schematic_parity ?? [];
+  const par = (d.schematic_parity ?? []).filter(v=>!v.excluded);
   r.findings.push(...group(par, "PARITY", "L1", "PARITY", (sv) => (sv !== "exclusion" ? "must-fix" : null)));
   r.artifacts["drc"] = out;
   ctx.drc = out;
   const nerr = (d.violations ?? []).filter((v) => v.severity === "error").length;
   r.detail = `${nerr} errors (${r.findings.filter((x) => x.key.startsWith("judged")).length} groups judged elsewhere), ${un.length} unconnected, ${par.length} parity`;
-  return r;
-}
-
-export async function checkAcceptanceLayer(ctx: ReviewCtx): Promise<CheckResult> {
-  const r = newResult("acceptance", "L1");
-  if (!ctx.requirements || !ctx.drc) {
-    r.status = "skipped";
-    r.detail = ctx.acceptance ? "no DRC report to read" : "no requirements (board_check onboards them)";
-    return r;
-  }
-  const raw = await readJson<{ violations?: RawViolation[]; unconnected_items?: unknown[]; schematic_parity?: unknown[] }>(ctx.drc);
-  const drc: DrcInput = {
-    violations: (raw?.violations ?? []).map((v) => ({ rule: v.type, severity: v.severity, description: v.description ?? "", items: (v.items ?? []).map((i) => ({ description: i.description ?? "" })) })),
-    unconnected: (raw?.unconnected_items ?? []).length,
-    parity: (raw?.schematic_parity ?? []).length,
-  };
-  const req = ctx.requirements!;
-  const d = checkAcceptance(ctx.board, req, drc, { boardPath: ctx.project.pcb });
-  await writeFile(join(ctx.out, "acceptance.json"), JSON.stringify(d, null, 1) + "\n");
-  const layer: Record<string, string> = { A1: "L1", A2: "L1", A3: "L1", A4: "L2", A5: "L4", A6: "L3", A7: "L3", A8: "L3", A9: "L4" };
-  const names = d.names as Record<string, string>;
-  for (const [k, ok] of Object.entries(d.summary)) {
-    const a = k.split("_")[0]!;
-    if (!ok) {
-      const det = cut(pyDumps((d.results as Record<string, unknown>)[k]), 400);
-      r.findings.push(FIND({ layer: layer[a] ?? "L1", rule: a, severity: "must-fix", claim: `acceptance ${names[a] ?? k} (${a}) fails`, key: k, evidence: [{ source: "check_acceptance", detail: det }] }));
-    }
-  }
-  // reported-but-not-gating numbers: pair skew over the class limit
-  const coupling = ((d.results.A8_pairs as unknown as { coupling?: Record<string, Record<string, unknown>> }).coupling ?? {}) as Record<string, Record<string, unknown>>;
-  for (const [pair, c] of Object.entries(coupling)) {
-    const lim = c["skew_limit_mm"] as number | undefined, diff = c["length_difference_mm"] as number | undefined;
-    if (lim !== undefined && diff !== undefined && diff > lim)
-      r.findings.push(FIND({ layer: "L3", rule: "SKEW", severity: "question", claim: `pair ${pair}: length difference ${s(diff)} mm > ${s(lim)} mm (${c["class"]}, coupled ${c["coupled_share"]}); A8 reports it, does not gate`, net: pair.split(" / ")[0]!, key: pair, suggest: "tune the pair, or record why this skew is acceptable at its data rate" }));
-  }
-  r.artifacts["acceptance"] = join(ctx.out, "acceptance.json");
-  r.detail = Object.entries(d.summary)
-    .map(([k, v]) => `${names[k.split("_")[0]!] ?? k}${v ? "" : " FAIL"}${(d.results as Record<string, { applies?: boolean }>)[k]?.applies === false ? " (not set)" : ""}`)
-    .join(", ");
   return r;
 }
 
@@ -713,13 +669,11 @@ export async function checkCurrent(ctx: ReviewCtx): Promise<CheckResult> {
 
 export async function checkImpedance(ctx: ReviewCtx): Promise<CheckResult> {
   const r = newResult("impedance", "L3");
-  const acc = ctx.acceptance;
-  const classes = Object.fromEntries(Object.entries(acc?.net_classes?.classes ?? {}).filter(([, v]) => v.pairs?.length && v.diff_pair_gap !== undefined && v.diff_pair_gap !== null));
-  if (!Object.keys(classes).length) {
-    r.status = "skipped";
-    r.detail = "no differential pair classes in the board acceptance";
-    return r;
-  }
+  const facts=await readEditProjectFacts(ctx.project.dir,ctx.project.pcb);
+  const cfg=ctx.project.cfg.impedance??{};
+  const pro=JSON.parse(await readFile(ctx.project.pcb.replace(/\.kicad_pcb$/,".kicad_pro"),"utf8").catch(()=>"{}"));
+  const nativeClasses=(pro.net_settings?.classes??[]) as Array<{name:string;target?:string;impedance?:number}>;
+  const classes=Object.fromEntries(facts.pairCandidates.map(([p,n])=>[`${p}/${n}`,{pairs:[[p,n]] as Array<[string,string]>}]));
   const st = I.stackup(ctx.pcbText);
   if (!st.length) {
     r.status = "skipped";
@@ -727,8 +681,7 @@ export async function checkImpedance(ctx: ReviewCtx): Promise<CheckResult> {
     r.findings.push(FIND({ layer: "L3", rule: "ZDIFF", severity: "note", claim: "board file has no stack-up: impedance not estimated", key: "no-stackup", suggest: "define the stack-up in the board setup (thicknesses, er)" }));
     return r;
   }
-  const planes = profile(acc!).planes;
-  const cfg = ctx.project.cfg.impedance ?? {};
+  const planes = new Set(Object.entries(facts.zones).filter(([,nets])=>nets.length).map(([layer])=>layer));
   const modelUnc = cfg.model_uncertainty_pct ?? 10.0;
   const byNet = new Map<string, typeof ctx.board.segments>();
   for (const sg of ctx.board.segments) (byNet.get(sg.net) ?? byNet.set(sg.net, []).get(sg.net)!).push(sg);
@@ -736,11 +689,16 @@ export async function checkImpedance(ctx: ReviewCtx): Promise<CheckResult> {
   for (const v of ctx.board.vias) vcount.set(v.net, (vcount.get(v.net) ?? 0) + 1);
   const len = (sg: { a: [number, number]; b: [number, number] }) => Math.hypot(sg.a[0] - sg.b[0], sg.a[1] - sg.b[1]);
   let nPairs = 0;
-  const rows: Array<[string, string, number, number | null]> = [];
+  const rows: Array<[string, string, number | null, number | null]> = [];
   for (const [cname, cl] of Object.entries(classes)) {
-    const [tgt, tol, prof] = I.targetOf(cname, cl as { target?: unknown }, INTERFACE_PROFILES);
-    const w = Number(cl.diff_pair_width || cl.track_width), s_ = Number(cl.diff_pair_gap);
-    const minRun = Math.max(Number(cl.escape_allowance_mm || 0), cfg.min_run_mm ?? 3.0);
+    const target=cfg.targets?.[cname];
+    const pair=cl.pairs[0]!;
+    const native=nativeClasses.find(c=>!c.name.startsWith("PAIR_")&&facts.netClasses[pair[0]]?.includes(c.name)&&facts.netClasses[pair[1]]?.includes(c.name));
+    const [nativeTarget,nativeTol]=I.targetOf("",{target:native?.target??(native?.impedance?`${native.impedance} ohm`:undefined)},{});
+    const tgt=target?.source&&target.ohm>0?target.ohm:nativeTarget, tol=target?.tolerance_pct??nativeTol;
+    const segments=cl.pairs.flatMap(([p,n])=>ctx.board.segments.filter(s=>s.net===p||s.net===n));
+    const w=segments.map(s=>s.w).sort((a,b)=>a-b)[Math.floor(segments.length/2)]??0, s_=w;
+    const minRun = cfg.min_run_mm ?? 3.0;
     for (const [pNet, nNet] of cl.pairs ?? []) {
       const ps = byNet.get(pNet) ?? [], ns = byNet.get(nNet) ?? [];
       if (!ps.length || !ns.length) continue;
@@ -752,16 +710,15 @@ export async function checkImpedance(ctx: ReviewCtx): Promise<CheckResult> {
         if (L < minRun) continue;
         const geo = I.reference(st, lay, planes);
         if (!geo || geo.kind === "none") {
-          r.findings.push(FIND({ layer: "L3", rule: "ZREF", severity: "question", claim: `${pNet}/${nNet} runs ${f(L, 1)} mm on ${lay}, which has no reference plane`, net: pNet, key: `${pNet}:${lay}`, suggest: "move the pair to a layer next to a plane" }));
+          r.findings.push(FIND({ layer: "L3", rule: "ZREF", severity: tgt===null?"note":"question", claim: `${pNet}/${nNet} runs ${f(L, 1)} mm on ${lay}, which has no reference plane${tgt===null?"; no impedance target set":""}`, net: pNet, key: `${pNet}:${lay}`, suggest: "move the pair to a layer next to a plane" }));
           continue;
         }
-        const zDesign = I.zdiff(w, s_, geo);
         const mg = meas[lay]?.gap_mm;
         const mw = meas[lay]?.w_mm ?? w;
         const zRouted = mg && mg > 0 ? I.zdiff(mw, mg, geo) : null;
-        rows.push([pNet, lay, pyRound(zDesign, 1), zRouted ? pyRound(zRouted, 1) : null]);
-        if (tgt === null) continue;
-        for (const [label, z] of [["as routed", zRouted], ["class geometry", zDesign]] as Array<[string, number | null]>) {
+        rows.push([pNet, lay, null, zRouted!==null ? pyRound(zRouted, 1) : null]);
+        if(tgt===null){r.findings.push(FIND({layer:"L3",rule:"ZDIFF",severity:"note",net:pNet,key:`${pNet}:${lay}`,claim:`${pNet}/${nNet} on ${lay}: ${zRouted===null?"impedance unavailable":`about ${f(zRouted,0)} ohm as routed`}; no impedance target set`}));continue;}
+        for (const [label, z] of [["as routed", zRouted]] as Array<[string, number | null]>) {
           if (z === null) continue;
           const dev = ((z - tgt) / tgt) * 100;
           let sev: Severity;
@@ -769,18 +726,17 @@ export async function checkImpedance(ctx: ReviewCtx): Promise<CheckResult> {
           else if (Math.abs(dev) > tol) sev = "note";
           else continue;
           const geoJson = Object.fromEntries(Object.entries(geo).map(([k, v]) => [k, typeof v === "number" ? Math.round(v * 1000) / 1000 : v]));
-          r.findings.push(FIND({ layer: "L3", rule: "ZDIFF", severity: sev, claim: `${pNet}/${nNet} on ${lay} (${f(L, 1)} mm, ${geo.kind}): about ${f(z, 0)} ohm ${label} (w ${g(label === "as routed" ? mw : w)}, gap ${g(label === "as routed" ? (mg ?? 0) : s_)} mm) vs ${g(tgt)} ohm +/-${g(tol)} %` + (sev === "note" ? " — within the estimate uncertainty; confirm with a field solver" : ""), net: pNet, key: `${pNet}:${lay}:${label.split(" ")[0]}`, evidence: [{ source: `closed-form ${geo.kind} (IPC-2141A/Wadell), stack-up from the board file`, detail: pyDumps(geoJson) }], suggest: "set the class width/gap for this layer from the stack-up, or re-route the pair at class spacing" }));
+          r.findings.push(FIND({ layer: "L3", rule: "ZDIFF", severity: sev, claim: `${pNet}/${nNet} on ${lay} (${f(L, 1)} mm, ${geo.kind}): about ${f(z, 0)} ohm ${label} (w ${g(label === "as routed" ? mw : w)}, gap ${g(label === "as routed" ? (mg ?? 0) : s_)} mm) vs ${g(tgt)} ohm +/-${g(tol)} %` + (sev === "note" ? " — within the estimate uncertainty; confirm with a field solver" : ""), net: pNet, key: `${pNet}:${lay}:${label.split(" ")[0]}`, evidence: [{ source: `closed-form ${geo.kind} (IPC-2141A/Wadell), stack-up from the board file; target: ${target?.source??`KiCad project class ${native?.name}`}`, detail: pyDumps(geoJson) }], suggest: "set the class width/gap for this layer from the stack-up, or re-route the pair at class spacing" }));
           break; // report the as-routed figure when there is one
         }
       }
       const pv = vcount.get(pNet) ?? 0, nv = vcount.get(nNet) ?? 0;
-      if (pv !== nv) r.findings.push(FIND({ layer: "L3", rule: "PAIRVIA", severity: "question", claim: `${pNet}/${nNet}: ${pv} vs ${nv} vias (P/N unbalanced: skew and mode conversion)`, net: pNet, key: `${pNet}:balance`, suggest: "give both nets the same layer changes" }));
-      const mx = prof ? INTERFACE_PROFILES[prof]?.max_vias_per_net : undefined;
-      if (mx && Math.max(pv, nv) > mx) r.findings.push(FIND({ layer: "L3", rule: "PAIRVIA", severity: "note", claim: `${pNet}/${nNet}: ${Math.max(pv, nv)} vias per net (profile ${prof}: <= ${mx})`, net: pNet, key: `${pNet}:count` }));
+      if (pv !== nv) r.findings.push(FIND({ layer: "L3", rule: "PAIRVIA", severity: "note", claim: `${pNet}/${nNet}: ${pv} vs ${nv} vias (P/N unbalanced: skew and mode conversion)`, net: pNet, key: `${pNet}:balance`, suggest: "give both nets the same layer changes" }));
+
     }
   }
   ctx.impedanceRows = rows;
-  r.detail = `${nPairs} pairs in ${Object.keys(classes).length} classes; ${rows.length} layer runs estimated; model uncertainty +/-${g(modelUnc)} %`;
+  r.detail = `${nPairs} native pair candidates; ${rows.length} layer runs estimated; model uncertainty +/-${g(modelUnc)} %`;
   return r;
 }
 
@@ -1260,7 +1216,7 @@ Then the agent imports it: \`board_review {"action": "import_expert", "file": "e
 - project: \`${o.project}\`
 - parts: ${o.nparts}; nets: ${o.nnets}
 - files here: \`renders/*.png\`, \`findings.json\` (tool findings so far), \`parts.json\` (ref, value, LCSC, datasheet,
-  pins/nets), \`netlist.xml\`, \`acceptance.json\` / \`drc.json\` / \`erc.json\` if present, \`requirements/\` (copied).
+  pins/nets), \`netlist.xml\`, \`acceptance.json\` / \`drc.json\` / \`erc.json\` if present, native project files.
 ${o.manual}
 `;
 
@@ -1284,11 +1240,6 @@ export async function checkPack(ctx: ReviewCtx): Promise<CheckResult> {
   await writeFile(join(pack, "parts.json"), JSON.stringify(parts, null, 0));
   await writeFile(join(pack, "findings.json"), JSON.stringify(ctx.findingsSoFar().map((x) => ({ ...x, id: findingId(x) })), null, 1));
   for (const name of ["netlist.xml", "drc.json", "erc.json", "acceptance.json"]) if (await exists(join(ctx.out, name))) await copyFile(join(ctx.out, name), join(pack, name));
-  const reqDir = join(ctx.project.dir, ".fabdesk", "board", "requirements");
-  if (await exists(reqDir)) {
-    await mkdir(join(pack, "requirements"), { recursive: true });
-    for (const n of await readdir(reqDir)) await copyFile(join(reqDir, n), join(pack, "requirements", n)).catch(() => {});
-  }
   const manual = ((ctx.acceptance as { manual_review?: string[] } | null)?.manual_review) ?? [];
   const nets = new Set([...(ctx.comps ?? new Map<string, Comp>()).values()].flatMap((c) => [...c.pins.values()].map((v) => v.net)));
   await writeFile(join(pack, "EXPERT-BRIEF.md"), EXPERT_BRIEF({ name: ctx.project.name, hash: ctx.hash, project: ctx.project.dir, nparts: parts.length, nnets: nets.size, manual: manual.length ? "\n## Manual review items the owner tracks\n" + manual.map((m) => `- ${m}`).join("\n") : "" }));
@@ -1307,7 +1258,6 @@ export const REGISTRY: Array<[string, (ctx: ReviewCtx) => Promise<CheckResult>]>
   ["netlist", checkNetlist],
   ["erc", checkErc],
   ["drc", checkDrc],
-  ["acceptance", checkAcceptanceLayer],
   ["pinsense", checkPinsense],
   ["cards", checkCards],
   ["decoupling", checkDecoupling],

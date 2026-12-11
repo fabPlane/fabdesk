@@ -1,3 +1,4 @@
+import { stockModelCacheRoot, withModelCache } from "@fabdesk/kicad";
 import { beginPublicationVisibility } from "../publication-visibility";
 import { snapshotProjectDependencies, assertProjectDependencies } from "../project-dependencies";
 /** Prepare a saved-file handoff privately, then publish only if every captured input is unchanged. */
@@ -20,16 +21,16 @@ export const render_publish = defineTool({
   toolset: "core",
   title: "Publish saved design handoff",
   description:
-    "Publish canonical PCB, complete schematic and interactive 3D previews plus DRC/ERC reports from the final saved files. Stages outputs privately and rejects intervening edits. Returns check failures and declared model coverage; does not navigate the desktop or approve manufacturing. Single-board projects only.",
+    "Publish canonical PCB, complete schematic and interactive 3D previews plus DRC/ERC reports from the final saved files. Stages outputs privately and rejects intervening edits. Returns check counts and declared model coverage; does not navigate the desktop or approve manufacturing. Single-board projects only.",
   inputSchema: { maxWidth: z.number().int().min(320).max(4096).default(1600) },
   annotations: {
     readOnlyHint: false,
     destructiveHint: true,
-    openWorldHint: false,
+    openWorldHint: true,
     idempotentHint: true,
   },
   longRunning: true,
-  handler: async ({ maxWidth }, ctx) => {
+  handler: async ({ maxWidth }, ctx) => withModelCache(stockModelCacheRoot(), async () => {
     if (ctx.board)
       throw new ToolError(
         "Combined handoff publishing is not yet supported for assembly members; use the source-qualified render and check tools.",
@@ -64,6 +65,12 @@ export const render_publish = defineTool({
           "Publishing requires a complete project-owned preview hierarchy",
           "precondition",
         );
+      const imported = project.manifest().importedBoard;
+      await ctx.services.kicad.prepareModels(cli, {
+        board: await jailPath(project.dir, "board.kicad_pcb"),
+        modelProjectDir: imported ? dirname(await jailPath(project.dir, imported.path)) : project.dir,
+        signal: ctx.signal,
+      });
       const dependencies = await snapshotProjectDependencies(project.dir);
       const inputs = new Map<string, Buffer>();
       for (const path of new Set([
@@ -242,7 +249,7 @@ export const render_publish = defineTool({
           erc.measurement?.revisionStable === true;
         return {
           ...ok(
-            `Published current PCB, schematic, interactive 3D and canonical reports. Saved-board DRC: ${drc.counts.errors} errors, ${drc.counts.unconnected} open; ERC: ${erc.counts.errors} errors. ${checksPass ? "Electrical checks passed." : "Checks need attention; inspect the canonical reports."}`,
+            `Published current PCB, schematic, interactive 3D and canonical reports. Saved-board DRC: ${drc.counts.errors} errors, ${drc.counts.unconnected} unconnected; ERC: ${erc.counts.errors} errors. Reports: reports/drc.json, reports/erc.json.`,
             {
               pcbRevision,
               schematicRevision: previewHierarchy.aggregateRevision,
@@ -255,7 +262,7 @@ export const render_publish = defineTool({
               outputs: outputs.map((output) => output.path.split(sep).join("/")),
             },
           ),
-          isError: !checksPass,
+          isError: false,
         };
       } finally {
         await rm(stage, { recursive: true, force: true });
@@ -263,5 +270,5 @@ export const render_publish = defineTool({
     } finally {
       activePublications.delete(project.dir);
     }
-  },
+  }),
 });

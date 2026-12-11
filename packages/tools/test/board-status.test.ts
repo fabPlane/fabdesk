@@ -3,22 +3,17 @@ import { describe, expect, test } from "bun:test";
 import { mkdir, mkdtemp, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import type { AcceptRun } from "@fabdesk/board-workflow";
+import type { Measurement } from "@fabdesk/board-workflow";
 import { statusLines, workflowStatus } from "../src/tools/board-status";
 
-const CODES = ["A1", "A2", "A3", "A4", "A5", "A6", "A7", "A8", "A9"] as const;
-const run = (failing: string[], regressed: string[] = [], designHash = "d1"): AcceptRun =>
-  ({
-    entry: { designHash, summary: Object.fromEntries(CODES.map((c) => [c, !failing.includes(c)])) },
-    baseline: regressed.length ? { newFailures: regressed } : null,
-  }) as unknown as AcceptRun;
+const run = (failing:string[],regressed:string[]=[],designHash="d1"):Measurement => ({designHash,counts:{errors:failing.includes("A7")?1:0,unconnected:failing.includes("A1")?1:0},comparison:{parity:{added:[],uncertain:[]}}}) as unknown as Measurement;
 
 describe("workflowStatus", () => {
   test("opens come first, then what got worse since onboarding", async () => {
     const dir = await mkdtemp(join(tmpdir(), "fd-status-"));
-    expect((await workflowStatus(dir, run(["A1", "A7"], ["A7"]))).next).toMatch(/^close the open connections: board_route/);
+    expect((await workflowStatus(dir, run(["A1", "A7"], ["A7"]))).next).toContain("unconnected items");
     const s = await workflowStatus(dir, run(["A7"], ["A7"]));
-    expect(s.next).toMatch(/^fix what got worse since onboarding \(A7\): A7: board_route .*a7/);
+    expect(s.next).toContain("KiCad's errors");
   });
   test("with no review the next step is the review; a release of another design is not current", async () => {
     const dir = await mkdtemp(join(tmpdir(), "fd-status-"));

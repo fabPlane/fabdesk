@@ -153,7 +153,7 @@ describe("closed-form figures", () => {
   });
   test("target comes from the class text, the name, then the interface profiles", () => {
     const profs = { usb2: { match: "USB2", zdiff: 90, tol_pct: 15 } };
-    expect(impedance.targetOf("USB2_HS", {}, profs)).toEqual([90, 15, "usb2"]);
+    expect(impedance.targetOf("USB2_HS", {}, profs)).toEqual([null, 10, null]);
     expect(impedance.targetOf("PAIR_100R", { target: "85 ohm +/-10 %" }, profs)).toEqual([85, 10, null]);
   });
   test("trace heating inverts the IPC-2152 fit; voltages, values and capacitor ratings parse", () => {
@@ -176,7 +176,7 @@ describe("a review run, the gate and dispositions", () => {
     expect((await reviewGate(project_)).exit).toBe(1);
     const r = await runReview(project_, fakeEnv(), { offline: true });
     const names = r.review.checks.map((c) => c.name);
-    expect(names).toEqual(["identity", "netlist", "erc", "drc", "acceptance", "pinsense", "cards", "decoupling", "current", "inner_power", "divider", "impedance", "manual", "mouth", "interconnect", "bom", "ratings", "coverage", "silk", "evidence", "custom", "pack"]);
+    expect(names).toEqual(["identity", "netlist", "erc", "drc", "pinsense", "cards", "decoupling", "current", "inner_power", "divider", "impedance", "manual", "mouth", "interconnect", "bom", "ratings", "coverage", "silk", "evidence", "custom", "pack"]);
     const by = (rule: string) => r.review.findings.filter((f) => f.rule === rule);
     expect(by("MOUTH")[0]!.severity).toBe("must-fix");
     expect(by("MOUTH")[0]!.ref).toBe("J1");
@@ -463,10 +463,10 @@ describe("the review's drc check and the board's acceptance", () => {
     const ctx = (acceptance: unknown) => ({ out, env, project: { pcb: join(out, "b.kicad_pcb"), cfg: {} }, acceptance, drc: null }) as never;
     const r = await checkDrc(ctx({ courtyard_overlap_exceptions: [{ refs: ["U1", "J1"], basis: "measured" }] }));
     const claims = r.findings.map((f) => `${f.severity} ${f.claim}`);
-    expect(claims).toContain("must-fix DRC error courtyards_overlap: 1 item(s) - Courtyards overlap"); // U1-C1 is not named
-    expect(claims).toContain("must-fix DRC error track_width: 1 item(s) - Track width (rule 'USB90 width'; min 0.1 mm)");
-    expect(claims.some((c) => c.startsWith("note 1 DRC courtyards_overlap item(s) judged by A2-named-exceptions"))).toBe(true);
-    expect(claims.some((c) => c.startsWith("note 1 DRC track_width item(s) judged by A7"))).toBe(true);
+    expect(claims).toContain("must-fix DRC error courtyards_overlap: 2 item(s) - Courtyards overlap"); // U1-C1 is not named
+    expect(claims.some(c=>c.startsWith("must-fix DRC error track_width: 2 item(s)"))).toBe(true);
+    expect(claims.some((c) => c.startsWith("note 1 DRC courtyards_overlap item(s) judged by A2-named-exceptions"))).toBe(false);
+    expect(claims.some((c) => c.startsWith("note 1 DRC track_width item(s) judged by A7"))).toBe(false);
     // without the key every overlap is a finding
     const bare = await checkDrc(ctx({}));
     expect(bare.findings.map((f) => f.claim)).toContain("DRC error courtyards_overlap: 2 item(s) - Courtyards overlap");

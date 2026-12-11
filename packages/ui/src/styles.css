@@ -165,6 +165,9 @@ select option:disabled {
 .fd-setup-notice[open] .fd-setup-chevron { transform: rotate(180deg); }
 .fd-icon-button { padding: 0; }
 .fd-icon-button svg { flex-shrink: 0; }
+/* A healthy connection is just the dot; the badge only spells out a problem. */
+.fd-topbar-status[data-connected=true] { height: 25px; width: 25px; justify-content: center; padding: 0; }
+.fd-topbar-status[data-connected=true] .fd-topbar-status-dot { height: 8px; width: 8px; margin: 0; }
 @media (max-width: 1000px) {
   .fd-topbar-project { max-width: 10rem; }
   .fd-topbar-status { height: 25px; width: 25px; justify-content: center; padding: 0; }
@@ -251,7 +254,15 @@ select option:disabled {
     animation: fd-title-scroll var(--title-duration) linear 600ms forwards;
   }
 }
-.fd-thread-body { display: flex; min-height: 0; flex: 1; flex-direction: column; }
+.fd-thread-body { position: relative; display: flex; min-height: 0; flex: 1; flex-direction: column; }
+/* Find in chat: a small bar over the top right of the message list; matches are CSS highlights. */
+.fd-find-bar { position: absolute; top: 8px; right: 20px; z-index: 20; display: flex; align-items: center; gap: 4px; max-width: calc(100% - 32px); padding: 4px 4px 4px 10px; border: 1px solid var(--fd-border); border-radius: 10px; background: var(--fd-panel); color: var(--fd-fg); box-shadow: 0 6px 20px rgb(0 0 0 / 0.16); }
+.fd-find-bar input { width: 190px; min-width: 60px; flex: 1; height: 26px; padding: 0 4px; border: 0; background: transparent; color: inherit; font-size: 13px; outline: none; }
+.fd-find-bar:focus-within { border-color: var(--fd-accent); }
+.fd-find-count { min-width: 62px; padding-right: 4px; color: var(--fd-muted); font-size: 12px; font-variant-numeric: tabular-nums; text-align: right; white-space: nowrap; }
+.fd-find-count[data-empty] { color: var(--fd-danger, var(--fd-muted)); }
+::highlight(fd-find) { background-color: rgb(255 214 64 / 0.5); }
+::highlight(fd-find-current) { background-color: #ff9632; color: #1a1a1a; }
 .fd-search-highlight { outline: 2px solid var(--fd-accent); outline-offset: 5px; background: color-mix(in srgb, var(--fd-accent) 10%, transparent); }
 /* Reserve one compact footer row so revealing actions never moves messages. */
 .fd-message-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; min-height: 32px; max-width: 100%; margin-top: 4px; color: var(--fd-muted); }

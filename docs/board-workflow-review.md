@@ -127,7 +127,7 @@ committed evidence file. The other stages: `parity-stage1.ts`, `parity-edit.ts`,
 Use the current [design doc → Known gaps](board-workflow-design.md#known-gaps) as the source of truth. In particular:
 text → placed board handoff; unpublished TraceMaker placer binaries (an explicit `TRACEMAKER_PLACE_BIN` works);
 ARM KRT source builds and macOS x86_64; candidate adopt/undo/diff in the UI; jobs not persisted across a daemon restart.
-Courtyard refit, planes/escape steps, edit repair/churn guard, intent and review autopilot are implemented and should be reviewed.
+Courtyard refit, planes/escape steps, edit repair, intent and review autopilot are implemented and should be reviewed.
 Flag a documented gap if the code or agent text claims otherwise.
 
 ## Reporting

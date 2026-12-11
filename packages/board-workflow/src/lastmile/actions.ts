@@ -23,10 +23,13 @@ export interface Step {
   moves?: { clearance: number; edge: number; moves: NudgeMove[] };
   /** `fill`: which router fills the opens. */
   router?: string;
+  /** Explicit fill output selection; all other native copper stays byte-identical. */
+  nets?: string[];
+  movableNets?: string[] | undefined;
   /** `pairfix`: arguments (`--pairs REGEX`, `--ops mirror-force`). */
   args?: string[];
   /** `escape`: how far a stub reaches beyond the pad edge and the clearance it keeps, mm. */
-  escape?: { maxStub: number; clearance: number };
+  escape?: { maxStub: number; clearance?: number };
   /** `pour`: more nets as shell globs, the margin round an open's ends and the min_thickness scale (`planes` uses `planFile`). */
   pour?: { nets: string[]; margin: number; minWidthScale: number };
   /** `replace`: floorplan groups to rip and re-place (route_region --replace), the floorplan file, the placer seed. */
@@ -127,18 +130,18 @@ export const ACTIONS: Record<string, { help: string; steps: Builder | null }> = 
   fence: { help: "fence:X0,Y0,X1,Y1=NETREGEX  reserved corridor for the rest of the chain: matching nets may not route inside the box (router copy only)", steps: null },
   "pairs-m": { help: "as pairs, with P/N length matching, then repair what the meanders collide with", steps: () => [K("pairs-todo-m"), REP(["--drc", SHORTS, "--spare-pairs"])] },
   "pairs-all": { help: "rip and route every pair again as a pair (first pair pass on a board routed single-ended)", steps: () => [K("pairs-g2")] },
-  legs: { help: "legs:R  short pair legs failing A8: cut them and the copper within R mm of their pads, route them first", steps: (a) => [REP(["--a8", "short", "--around-ripped", a || "1.0", "--spare-pairs"], "opens-first")] },
+  legs: { help: "legs:R  selected short pair legs: cut them and the copper within R mm of their pads, route them first", steps: (a) => [REP(["--a8", "short", "--around-ripped", a || "1.0", "--spare-pairs"], "opens-first")] },
   fill: { help: `fill:${FILL_ROUTERS.join("|")}  another router fills the opens, everything else fixed`, steps: (a) => [{ type: "fill", router: a }] },
   nudge: { help: "nudge:REF@X,Y[@ROT[/ROT..]][~RADIUS][&REF2@..]  re-seat parts near points (pose computed, courtyard-gated), cut pairs re-routed as pairs", steps: null },
   turn: { help: "turn:REF@ROT[/ROT..][~RADIUS]  re-seat a part where it is at another rotation (see `crossings`)", steps: null },
   plan: { help: "plan:FILE  any router plan", steps: (a) => [{ type: "krt", planFile: a }] },
   escape: {
     help:
-      "escape[:STUB[,CLEARANCE]]  fine-pitch power escapes, no router: pad-width bridges between adjacent same-net pins and pad-width stubs out from power pins narrower than their class (STUB mm beyond the pad, default 0.9, never past 1.0 mm from its centre: the neck rule), each clear of other-net copper by CLEARANCE (default 0.1); chain a router after it, e.g. escape+finish",
+      "escape[:STUB[,CLEARANCE]]  fine-pitch power escapes, no router: pad-width bridges between adjacent same-net pins and pad-width stubs out from power pins narrower than their class (STUB mm beyond the pad, default 0.9, never past 1.0 mm from its centre: the neck rule), each clear of other-net copper by CLEARANCE (default project class clearance); chain a router after it, e.g. escape+finish",
     steps: (a) => {
       const [s, c, ...more] = a ? a.split(",") : [];
       if (more.length) throw new ActionError(`escape:${a}: escape[:STUB[,CLEARANCE]]`);
-      return [{ type: "escape", escape: { maxStub: s ? num(`escape:${a}`, s) : 0.9, clearance: c ? num(`escape:${a}`, c) : 0.1 } }];
+      return [{ type: "escape", escape: { maxStub: s ? num(`escape:${a}`, s) : 0.9, ...(c ? {clearance:num(`escape:${a}`, c)} : {}) } }];
     },
   },
   planes: {

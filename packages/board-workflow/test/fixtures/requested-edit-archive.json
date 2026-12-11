@@ -1,0 +1,53 @@
+{
+  "source": "VAIO Build B 2026-11-19; reduced setup blocks and native USB opens only",
+  "before_setup": "(stackup\n\t\t\t(layer \"F.SilkS\"\n\t\t\t\t(type \"Top Silk Screen\")\n\t\t\t)\n\t\t\t(layer \"F.Paste\"\n\t\t\t\t(type \"Top Solder Paste\")\n\t\t\t)\n\t\t\t(layer \"F.Mask\"\n\t\t\t\t(type \"Top Solder Mask\")\n\t\t\t\t(thickness 0.01524)\n\t\t\t)\n\t\t\t(layer \"F.Cu\"\n\t\t\t\t(type \"copper\")\n\t\t\t\t(thickness 0.035)\n\t\t\t)\n\t\t\t(layer \"dielectric 1\"\n\t\t\t\t(type \"prepreg\")\n\t\t\t\t(thickness 0.06)\n\t\t\t\t(material \"FR4 engineering model; pressed build pending\")\n\t\t\t\t(epsilon_r 4.2)\n\t\t\t\t(loss_tangent 0.02)\n\t\t\t\t(spec_frequency 1000000000)\n\t\t\t\t(dielectric_model constant)\n\t\t\t)\n\t\t\t(layer \"In1.Cu\"\n\t\t\t\t(type \"copper\")\n\t\t\t\t(thickness 0.035)\n\t\t\t)\n\t\t\t(layer \"dielectric 2\"\n\t\t\t\t(type \"core\")\n\t\t\t\t(thickness 0.125)\n\t\t\t\t(material \"FR4 engineering model; pressed build pending\")\n\t\t\t\t(epsilon_r 4.2)\n\t\t\t\t(loss_tangent 0.02)\n\t\t\t\t(spec_frequency 1000000000)\n\t\t\t\t(dielectric_model constant)\n\t\t\t)\n\t\t\t(layer \"In2.Cu\"\n\t\t\t\t(type \"copper\")\n\t\t\t\t(thickness 0.035)\n\t\t\t)\n\t\t\t(layer \"dielectric 3\"\n\t\t\t\t(type \"prepreg\")\n\t\t\t\t(thickness 0.077)\n\t\t\t\t(material \"FR4 engineering model; pressed build pending\")\n\t\t\t\t(epsilon_r 4.2)\n\t\t\t\t(loss_tangent 0.02)\n\t\t\t\t(spec_frequency 1000000000)\n\t\t\t\t(dielectric_model constant)\n\t\t\t)\n\t\t\t(layer \"In3.Cu\"\n\t\t\t\t(type \"copper\")\n\t\t\t\t(thickness 0.035)\n\t\t\t)\n\t\t\t(layer \"dielectric 4\"\n\t\t\t\t(type \"core\")\n\t\t\t\t(thickness 0.159)\n\t\t\t\t(material \"FR4 engineering model; pressed build pending\")\n\t\t\t\t(epsilon_r 4.2)\n\t\t\t\t(loss_tangent 0.02)\n\t\t\t\t(spec_frequency 1000000000)\n\t\t\t\t(dielectric_model constant)\n\t\t\t)\n\t\t\t(layer \"In4.Cu\"\n\t\t\t\t(type \"copper\")\n\t\t\t\t(thickness 0.035)\n\t\t\t)\n\t\t\t(layer \"dielectric 5\"\n\t\t\t\t(type \"prepreg\")\n\t\t\t\t(thickness 0.077)\n\t\t\t\t(material \"FR4 engineering model; pressed build pending\")\n\t\t\t\t(epsilon_r 4.2)\n\t\t\t\t(loss_tangent 0.02)\n\t\t\t\t(spec_frequency 1000000000)\n\t\t\t\t(dielectric_model constant)\n\t\t\t)\n\t\t\t(layer \"In5.Cu\"\n\t\t\t\t(type \"copper\")\n\t\t\t\t(thickness 0.035)\n\t\t\t)\n\t\t\t(layer \"dielectric 6\"\n\t\t\t\t(type \"core\")\n\t\t\t\t(thickness 0.125)\n\t\t\t\t(material \"FR4 engineering model; pressed build pending\")\n\t\t\t\t(epsilon_r 4.2)\n\t\t\t\t(loss_tangent 0.02)\n\t\t\t\t(spec_frequency 1000000000)\n\t\t\t\t(dielectric_model constant)\n\t\t\t)\n\t\t\t(layer \"In6.Cu\"\n\t\t\t\t(type \"copper\")\n\t\t\t\t(thickness 0.035)\n\t\t\t)\n\t\t\t(layer \"dielectric 7\"\n\t\t\t\t(type \"prepreg\")\n\t\t\t\t(thickness 0.06)\n\t\t\t\t(material \"FR4 engineering model; pressed build pending\")\n\t\t\t\t(epsilon_r 4.2)\n\t\t\t\t(loss_tangent 0.02)\n\t\t\t\t(spec_frequency 1000000000)\n\t\t\t\t(dielectric_model constant)\n\t\t\t)\n\t\t\t(layer \"B.Cu\"\n\t\t\t\t(type \"copper\")\n\t\t\t\t(thickness 0.035)\n\t\t\t)\n\t\t\t(layer \"B.Mask\"\n\t\t\t\t(type \"Bottom Solder Mask\")\n\t\t\t\t(thickness 0.01524)\n\t\t\t)\n\t\t\t(layer \"B.Paste\"\n\t\t\t\t(type \"Bottom Solder Paste\")\n\t\t\t)\n\t\t\t(layer \"B.SilkS\"\n\t\t\t\t(type \"Bottom Silk Screen\")\n\t\t\t)\n\t\t\t(copper_finish \"ENIG\")\n\t\t\t(dielectric_constraints yes)\n\t\t)",
+  "after_setup": "(stackup\n\t\t\t(layer \"F.SilkS\"\n\t\t\t\t(type \"Top Silk Screen\")\n\t\t\t)\n\t\t\t(layer \"F.Paste\"\n\t\t\t\t(type \"Top Solder Paste\")\n\t\t\t)\n\t\t\t(layer \"F.Mask\"\n\t\t\t\t(type \"Top Solder Mask\")\n\t\t\t\t(thickness 0.01524)\n\t\t\t)\n\t\t\t(layer \"F.Cu\"\n\t\t\t\t(type \"copper\")\n\t\t\t\t(thickness 0.035)\n\t\t\t)\n\t\t\t(layer \"dielectric 1\"\n\t\t\t\t(type \"prepreg\")\n\t\t\t\t(thickness 0.0994)\n\t\t\t\t(material \"JLC08101H-3313; cart table 2026-11-12\")\n\t\t\t\t(epsilon_r 4.1)\n\t\t\t\t(loss_tangent 0.02)\n\t\t\t\t(spec_frequency 1000000000)\n\t\t\t\t(dielectric_model constant)\n\t\t\t)\n\t\t\t(layer \"In1.Cu\"\n\t\t\t\t(type \"copper\")\n\t\t\t\t(thickness 0.0152)\n\t\t\t)\n\t\t\t(layer \"dielectric 2\"\n\t\t\t\t(type \"core\")\n\t\t\t\t(thickness 0.13)\n\t\t\t\t(material \"JLC08101H-3313; cart table 2026-11-12\")\n\t\t\t\t(epsilon_r 4.6)\n\t\t\t\t(loss_tangent 0.02)\n\t\t\t\t(spec_frequency 1000000000)\n\t\t\t\t(dielectric_model constant)\n\t\t\t)\n\t\t\t(layer \"In2.Cu\"\n\t\t\t\t(type \"copper\")\n\t\t\t\t(thickness 0.0152)\n\t\t\t)\n\t\t\t(layer \"dielectric 3\"\n\t\t\t\t(type \"prepreg\")\n\t\t\t\t(thickness 0.1088)\n\t\t\t\t(material \"JLC08101H-3313; cart table 2026-11-12\")\n\t\t\t\t(epsilon_r 4.1)\n\t\t\t\t(loss_tangent 0.02)\n\t\t\t\t(spec_frequency 1000000000)\n\t\t\t\t(dielectric_model constant)\n\t\t\t)\n\t\t\t(layer \"In3.Cu\"\n\t\t\t\t(type \"copper\")\n\t\t\t\t(thickness 0.0152)\n\t\t\t)\n\t\t\t(layer \"dielectric 4\"\n\t\t\t\t(type \"core\")\n\t\t\t\t(thickness 0.13)\n\t\t\t\t(material \"JLC08101H-3313; cart table 2026-11-12\")\n\t\t\t\t(epsilon_r 4.6)\n\t\t\t\t(loss_tangent 0.02)\n\t\t\t\t(spec_frequency 1000000000)\n\t\t\t\t(dielectric_model constant)\n\t\t\t)\n\t\t\t(layer \"In4.Cu\"\n\t\t\t\t(type \"copper\")\n\t\t\t\t(thickness 0.0152)\n\t\t\t)\n\t\t\t(layer \"dielectric 5\"\n\t\t\t\t(type \"prepreg\")\n\t\t\t\t(thickness 0.1088)\n\t\t\t\t(material \"JLC08101H-3313; cart table 2026-11-12\")\n\t\t\t\t(epsilon_r 4.1)\n\t\t\t\t(loss_tangent 0.02)\n\t\t\t\t(spec_frequency 1000000000)\n\t\t\t\t(dielectric_model constant)\n\t\t\t)\n\t\t\t(layer \"In5.Cu\"\n\t\t\t\t(type \"copper\")\n\t\t\t\t(thickness 0.0152)\n\t\t\t)\n\t\t\t(layer \"dielectric 6\"\n\t\t\t\t(type \"core\")\n\t\t\t\t(thickness 0.13)\n\t\t\t\t(material \"JLC08101H-3313; cart table 2026-11-12\")\n\t\t\t\t(epsilon_r 4.6)\n\t\t\t\t(loss_tangent 0.02)\n\t\t\t\t(spec_frequency 1000000000)\n\t\t\t\t(dielectric_model constant)\n\t\t\t)\n\t\t\t(layer \"In6.Cu\"\n\t\t\t\t(type \"copper\")\n\t\t\t\t(thickness 0.0152)\n\t\t\t)\n\t\t\t(layer \"dielectric 7\"\n\t\t\t\t(type \"prepreg\")\n\t\t\t\t(thickness 0.0994)\n\t\t\t\t(material \"JLC08101H-3313; cart table 2026-11-12\")\n\t\t\t\t(epsilon_r 4.1)\n\t\t\t\t(loss_tangent 0.02)\n\t\t\t\t(spec_frequency 1000000000)\n\t\t\t\t(dielectric_model constant)\n\t\t\t)\n\t\t\t(layer \"B.Cu\"\n\t\t\t\t(type \"copper\")\n\t\t\t\t(thickness 0.035)\n\t\t\t)\n\t\t\t(layer \"B.Mask\"\n\t\t\t\t(type \"Bottom Solder Mask\")\n\t\t\t\t(thickness 0.01524)\n\t\t\t)\n\t\t\t(layer \"B.Paste\"\n\t\t\t\t(type \"Bottom Solder Paste\")\n\t\t\t)\n\t\t\t(layer \"B.SilkS\"\n\t\t\t\t(type \"Bottom Silk Screen\")\n\t\t\t)\n\t\t\t(copper_finish \"ENIG\")\n\t\t\t(dielectric_constraints yes)\n\t\t)",
+  "opens": [
+    {
+      "description": "Missing connection between items",
+      "items": [
+        {
+          "description": "Pad 4 [USB_DM] of U7 on F.Cu",
+          "pos": {
+            "x": 123.4375,
+            "y": 131.75
+          },
+          "uuid": "48474945-aa38-40ab-8585-f99c49cea63d"
+        },
+        {
+          "description": "Pad 22 [USB_DM] of U1 on F.Cu",
+          "pos": {
+            "x": 143.4375,
+            "y": 83.25
+          },
+          "uuid": "91c4169f-8670-4046-8eb0-c607b28b1be1"
+        }
+      ],
+      "severity": "error",
+      "type": "unconnected_items"
+    },
+    {
+      "description": "Missing connection between items",
+      "items": [
+        {
+          "description": "Pad 6 [USB_DP] of U7 on F.Cu",
+          "pos": {
+            "x": 123.4375,
+            "y": 129.85
+          },
+          "uuid": "d9ed039e-7761-4664-89cc-32d4af8aaa81"
+        },
+        {
+          "description": "Pad 23 [USB_DP] of U1 on F.Cu",
+          "pos": {
+            "x": 143.4375,
+            "y": 82.75
+          },
+          "uuid": "abfb1969-230a-4a27-bf38-bb62f858da92"
+        }
+      ],
+      "severity": "error",
+      "type": "unconnected_items"
+    }
+  ]
+}

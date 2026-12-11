@@ -1,3 +1,4 @@
+import { HEIGHT_INPUT_FILE, type HeightScreen } from "../height-inputs";
 /**
  * bomcheck: every BOM line to a manufacturable part, with evidence; JLC placement rotation predicted per part.
  *
@@ -192,7 +193,10 @@ export async function bomCheck(o: BomOptions): Promise<BomResult> {
   if (o.ordering) for (const row of parseCsv(await readFile(o.ordering, "utf8"))) ordering[row["Reference"] || row["Ref"] || ""] = row;
   const overrides = o.overrides ?? {};
   const screens: Record<string, number | null> = {};
-  if (o.heights) for (const e of (JSON.parse(await readFile(o.heights, "utf8")) as { entries: JsonObj[] }).entries) screens[e["ref"]] = e["height_above_surface_mm"] ?? null;
+  const heightFile = o.heights ?? join(o.project, HEIGHT_INPUT_FILE);
+  const heightScreen = await readFile(heightFile,"utf8").then(t=>JSON.parse(t) as HeightScreen,(e:NodeJS.ErrnoException)=>{if(o.heights || e.code!=="ENOENT") throw e;return {entries:[]};});
+  const heightInputs = new Map(heightScreen.entries.map(e=>[e.ref,e]));
+  for (const e of heightScreen.entries) screens[e.ref] = e.height_above_surface_mm ?? null;
   const sheets: string[] = [];
   for (const n of readdirSync(o.project).filter((x) => x.endsWith(".kicad_sch")).sort()) sheets.push(await readFile(join(o.project, n), "utf8"));
   const parts = boardParts(parseSexpr(await readFile(join(o.project, `${o.stem}.kicad_pcb`), "utf8"))).filter(assembled);
@@ -310,7 +314,7 @@ export async function bomCheck(o: BomOptions): Promise<BomResult> {
     if (!p0.models.length) rec.notes.push("no 3D model referenced");
     else if (!mp.some(Boolean)) rec.notes.push("3D model file not installed on this machine");
     let h: number | null | undefined = screens[p0.ref];
-    let hsrc = "height screen";
+    let hsrc = `${heightFile}${heightInputs.get(p0.ref)?.source ? `: ${heightInputs.get(p0.ref)!.source}` : ""}`;
     if (h === null || h === undefined) {
       let hm: number | null = null;
       for (const m of mp) if (m && /\.(step|stp)$/i.test(m)) { hm = await stepHeight(m); break; }
@@ -318,13 +322,13 @@ export async function bomCheck(o: BomOptions): Promise<BomResult> {
       hsrc = "STEP Z extent (approximate)";
     }
     const lim = p0.side === "F" ? o.fMax : o.bMax;
-    rec.checks["height"] = { mm: h ?? null, source: hsrc, side: p0.side, limit: lim ?? null };
+    rec.checks["height"] = { mm: h ?? null, source: hsrc, ...(heightInputs.get(p0.ref)?.basis ? {basis:heightInputs.get(p0.ref)!.basis} : {}), side: p0.side, limit: lim ?? null, limit_source: lim === undefined ? "height limit not supplied" : `explicit input ${p0.side === "F" ? "fMax" : "bMax"}` };
     if ((h === null || h === undefined) && lim !== undefined) rec.risks.push("height not verified (no height screen and no 3D model)");
     if (h !== null && h !== undefined && lim !== undefined && h > lim + 1e-6) rec.owner.push(`height ${h} mm > ${p0.side} limit ${lim}`);
     rec.status = rec.owner.length ? "OWNER" : rec.risks.length ? "RISK" : "RESOLVED";
     if (String(rec.code_source ?? "").startsWith("agent decision") && rec.status !== "OWNER") rec.status = "PROPOSED"; // becomes RESOLVED once written into the schematic
     rec.choice = `${code} ${mpnL ?? L.mpn} (${d["brandNameEn"]}, ${d["encapStandard"]}, JLC ${rec.checks["stock"].jlc_library || d["smtLabel"]})`;
-    rec.reason = [...rec.owner, ...rec.risks].join("; ") || "identity, stock, lifecycle, JLC footprint, model and height checked";
+    rec.reason = [...rec.owner, ...rec.risks].join("; ") || `identity, stock, lifecycle, JLC footprint and model checked; ${lim === undefined ? "height limit not supplied" : "height checked against explicit input"}`;
     recs.push(rec);
   }
   // proposals for lines without identity: a resolved line on this board with the same value and package

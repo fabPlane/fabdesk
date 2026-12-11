@@ -103,8 +103,8 @@ describe("board_review cable / page / diff", () => {
     await writeFile(join(project.dir, "cand", "board.kicad_pcb"), board("J1", 30, 0));
     await writeFile(join(project.dir, "cand", "acceptance.drc.json"), JSON.stringify({ unconnected_items: [{ items: [{ description: "Pad 1 [A]", pos: { x: 1, y: 2 } }, { description: "Pad 2 [A]", pos: { x: 3, y: 4 } }] }], violations: [] }));
     const r = await call({ action: "page", compare: ["now=board.kicad_pcb", "cand=cand"], out: "pages/cmp.html", render3d: true, drc: false });
-    expect(r.text).toContain("now: 7 layers, 0 open, 0 DRC errors");
-    expect(r.text).toContain("cand: 7 layers, 1 open, 0 DRC errors");
+    expect(r.text).toContain("now: 7 layers, KiCad evidence unavailable");
+    expect(r.text).toContain("cand: 7 layers, KiCad evidence unavailable");
     expect(r.text).toContain("3D render (top) failed: no GL");
     const html = await readFile(join(project.dir, "pages/cmp.html"), "utf8");
     const data = JSON.parse(/const BOARDS = (.*);\n/.exec(html)![1]!) as Array<{ label: string; layers: Array<{ z: string }> }>;

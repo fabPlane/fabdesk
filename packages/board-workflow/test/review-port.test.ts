@@ -6,27 +6,11 @@ import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import {
-  autopilot,
-  classify,
-  combinePlans,
-  evaluate,
-  fixProposals,
-  intentDecide,
-  intentInit,
-  intentShow,
-  loadCurrent,
-  openReviewProject,
-  planSig,
-  reviewGate,
-  runReview,
-  silkFindings,
-  tryPlan,
-  type Candidate,
-  type EditCandidateBuilder,
-  type EditPlan,
-  type FindingRecord,
-} from "../src/index";
+import { autopilot, classify, combinePlans, evaluate, fixProposals, intentDecide, intentInit, intentShow, loadCurrent, openReviewProject, planSig, reviewGate, runReview, silkFindings, tryPlan, type Candidate, type EditCandidateBuilder, type EditPlan, type FindingRecord } from "../src/index";
+
+
+
+import { onboard, readRequirements } from "./native-fixture";
 import { writeJsonFile } from "../src/files";
 import { FIXTURE_BOARD } from "./fixtures";
 import { PCB, fakeEnv } from "./review-fixture";
@@ -304,26 +288,6 @@ describe("autopilot (pcb run)", () => {
 });
 
 describe("the owner's intent file", () => {
-  test("init writes a skeleton once, with constraints from the requirements", async () => {
-    const dir = await project();
-    const req = join(dir, ".fabdesk", "board", "requirements");
-    await writeJsonFile(join(req, "acceptance.json"), { heights: { F_max_mm: 6.5, B_max_mm: 1e9 } });
-    await writeJsonFile(join(req, "circuit.json"), { components: [], basis: "t" });
-    await writeJsonFile(join(req, "mechanical.json"), { units: "mm", anchors: [{ reference: "J1", at: ["2", "15"], rotation: ["0"], layer: "F.Cu" }], basis: "t" });
-    await writeJsonFile(join(req, "heights.json"), { entries: [], basis: "t" });
-    const p = await openReviewProject(dir);
-    expect((await intentShow(p)).intent).toBeNull();
-    const r = await intentInit(p);
-    expect(r.intent.goal).toContain("TODO (owner)");
-    expect(r.intent.constraints).toEqual([
-      { id: "fixed", kind: "hard", text: 'fixed parts keep pose and face (requirements fixed: ["J1"])', source: join(req, "mechanical.json") },
-      { id: "heights", kind: "hard", text: "top <= 6.5 mm, bottom <= 1000000000 mm", source: join(req, "acceptance.json") },
-    ]);
-    expect(r.intent.preferences?.ask_owner_for).toContain("accepting a must-fix");
-    expect(JSON.parse(await readFile(r.path, "utf8")).schema).toBe("INTENT_V1");
-    await expect(intentInit(p)).rejects.toThrow("exists");
-    expect((await intentShow(p)).lines).toContain("  hard  heights: top <= 6.5 mm, bottom <= 1000000000 mm");
-  });
 
   test("decide records an owner answer that settles the findings it covers, in this and every later review", async () => {
     const dir = await project();

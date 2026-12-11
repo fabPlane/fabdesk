@@ -18,7 +18,7 @@ import {
   type McpClientHint,
   type ToolRegistry,
 } from "@fabdesk/tools";
-import { BOARD_WORKFLOW_MD, PERMISSION_PROMPT_TOOL } from "@fabdesk/agents";
+import { BOARD_WORKFLOW_MD, BOARD_WORKFLOW_RESOURCE_URI, PERMISSION_PROMPT_TOOL } from "@fabdesk/agents";
 import type { PermissionPromptResult } from "./agent-runs";
 import { logger, errMsg } from "./log";
 import { MCP_MAX_REQUEST_BYTES, MCP_MAX_TOOL_INPUT_ELEMENTS } from "./mcp-limits";
@@ -41,6 +41,7 @@ export const NATIVE_AGENT_TOOLS = [
   "project_status",
   "circuit_search_parts",
   "circuit_describe_part",
+  "circuit_source",
   "circuit_build",
   "circuit_read_errors",
   "schematic_inspect",
@@ -97,7 +98,7 @@ export const BOARD_START_TOOLS = ["pcb_environment", "project_status", "pcb_insp
 export const BOARD_START_TOOLSETS = ["core", "render", "board"] as const;
 /**
  * Tools of the start toolsets that a board tool replaces for the same job, so the run does not see two ways to do it:
- * `verify_drc` (board_check measures the same DRC with parity and A1-A9). Still loadable (`load_toolset`, `capability_search`).
+ * `verify_drc` (board_check measures the same DRC with parity and connectivity). Still loadable (`load_toolset`, `capability_search`).
  * Not listed here because the board tools do not cover the whole job: `route_run` (the single autoroute of the live board),
  * `verify_erc`, `render_*`, `pcb_inspect`, `schematic_inspect`. The `verify` toolset is not a start toolset: `verify_gate` and
  * `release_build` are covered by `board_release`; `verify_erc` and `verify_viagrid` are named in BOARD_START_TOOLS.
@@ -173,10 +174,10 @@ export function durableWaitForClient(
   return DURABLE_WAIT_SHORT_MS;
 }
 
-export const BOARD_WORKFLOW_RESOURCE_URI = "fabdesk://docs/board-workflow";
+export { BOARD_WORKFLOW_RESOURCE_URI };
 export const BOARD_WORKFLOW_PROMPT = "board_workflow";
 
-/** The stage table of the workflow text: `| 1 onboard + check | \`board_check\` | ...`. */
+/** The stage table of the workflow text: `| 1 check | \`board_check\` | ...`. */
 export function boardWorkflowStages(md: string = BOARD_WORKFLOW_MD): Array<{ stage: string; tool: string }> {
   const rows: Array<{ stage: string; tool: string }> = [];
   for (const line of md.split("\n")) {
@@ -187,9 +188,9 @@ export function boardWorkflowStages(md: string = BOARD_WORKFLOW_MD): Array<{ sta
 }
 
 /**
- * The board-workflow pointer in the server instructions: what an external agent (Codex, Claude Code through the plugin)
- * otherwise never learns, since the full text reaches only the AGENTS.md of desktop runs. Stages come from the workflow
- * text; the full text is the resource and the prompt.
+ * The board-workflow pointer in the server instructions for desktop and external agents.
+ * Stages come from the full workflow text, served by the resource and prompt and mirrored in docs/board-workflow.md;
+ * generated project AGENTS.md contains a short start map pointing to that resource.
  */
 export function boardWorkflowInstructions(opts: { listed?: boolean } = {}): string {
   const stages = boardWorkflowStages()
@@ -197,7 +198,7 @@ export function boardWorkflowInstructions(opts: { listed?: boolean } = {}): stri
     .join(" · ");
   return [
     ` Board workflow (a placed board to a releasable one): ${stages}.`,
-    "Done is the board's own acceptance checks A1-A9 passing, as board_check measures them against the requirements written at onboarding.",
+    "board_check reports KiCad DRC, unconnected items and schematic parity; the agent judges whether the user’s request is met with this evidence. board_edit reports KiCad project facts; explicit moves run, automatic displacement leaves locked footprints in place, and overlaps and pads left alone are facts for the agent to assess against the request.",
     "Engines a stage needs (routers, KiCadRoutingTools) install on demand; a call that cannot get one names it.",
     "A long call returns a job id; board_job waits for it, reports it or cancels it.",
     opts.listed
@@ -217,14 +218,14 @@ export function boardWorkflowPromptText(project?: string, request?: string): str
   ].join("\n");
 }
 
-/** The workflow text as a resource and a prompt, generated from BOARD_WORKFLOW_MD (the AGENTS.md section desktop runs get). */
+/** The workflow text as a resource and a prompt, generated from the complete BOARD_WORKFLOW_MD. */
 export function registerBoardWorkflowDocs(server: McpServer): void {
   server.registerResource(
     "board-workflow",
     BOARD_WORKFLOW_RESOURCE_URI,
     {
       title: "Board workflow",
-      description: "The board toolset's method: stages, tools, gates, the A1-A9 acceptance checks and working rules.",
+      description: "The board toolset's method: stages, tools, gates, KiCad measurements and working rules.",
       mimeType: "text/markdown",
     },
     async (uri): Promise<ReadResourceResult> => ({

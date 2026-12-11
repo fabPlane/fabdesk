@@ -20,7 +20,7 @@ import type {
 import type { AgentEvent, AgentRun, AgentSession } from "@fabdesk/agents";
 import type { CoreServices } from "@fabdesk/tools";
 import { machineName } from "../src/net";
-import { serve, type Daemon, type ServeOptions } from "../src/serve";
+import { serve, type Daemon, type ServeOptions } from "./serve-fixture";
 import { mockServices } from "../../../packages/tools/test/mock-services";
 
 /** Where the daemon believes fabplane.com is. Nothing listens there; the injected fetch answers instead. */
@@ -61,8 +61,9 @@ const adapters: NonNullable<ServeOptions["adapters"]> = {
     run: (session: AgentSession): AgentRun => ({
       events: (async function* (): AsyncGenerator<AgentEvent> {
         yield { type: "text", delta: "ok" };
-        if (session.prompt.includes("error")) yield { type: "error", message: "boom" };
-        yield { type: "done", exitCode: /fail|error/.test(session.prompt) ? 1 : 0 };
+        const [request = ""] = session.prompt.split("\n", 1);
+        if (request.includes("error")) yield { type: "error", message: "boom" };
+        yield { type: "done", exitCode: /fail|error/.test(request) ? 1 : 0 };
       })(),
       abort() {},
     }),

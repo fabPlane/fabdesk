@@ -3,14 +3,13 @@
  * preferences (how far the agent's own judgement goes) and decisions (owner answers that settle the findings they cover
  * in every later review, read by `evaluate` and `propose`).
  *
- *   intentInit    a skeleton: constraints taken from the requirements (fixed parts, height limits), the goal left to the
+ *   intentInit    a skeleton: constraints are supplied by the owner (fixed parts, height limits), the goal left to the
  *                 owner, the default preferences (ask the owner for hard-constraint changes, spending, accepting a must-fix)
  *   intentDecide  record one owner answer with the finding-id patterns it covers
  *   intentShow    the file as lines
  */
 import { join } from "node:path";
 import { exists, readJsonOrNull, writeJsonFile } from "../files";
-import { readRequirements, requirementsDir } from "../onboard";
 import { coveringDecision } from "./proposals";
 import { intentPath, loadCurrent } from "./store";
 import type { ReviewProject } from "./context";
@@ -24,21 +23,7 @@ const DEFAULT_ASK = ["changes to a hard constraint", "anything that spends money
 export async function intentInit(project: ReviewProject): Promise<{ path: string; intent: Intent; lines: string[] }> {
   const path = intentPath(project.dir);
   if (await exists(path)) throw new Error(`${path} exists: it is the owner's file (intent_decide adds to it)`);
-  const req = await readRequirements(project.dir);
-  const rdir = requirementsDir(project.dir);
-  const fixed = req ? req.mechanical.anchors.map((a) => a.reference) : null;
-  const cons: NonNullable<Intent["constraints"]> = [
-    {
-      id: "fixed",
-      kind: "hard",
-      text: `fixed parts keep pose and face (requirements fixed: ${fixed ? JSON.stringify(fixed) : "? (not onboarded: board_check onboards the board)"})`,
-      source: req ? join(rdir, "mechanical.json") : "",
-    },
-  ];
-  const h = req?.acceptance.heights;
-  // 1e9 = unset in onboarded boards
-  if (h && [h.F_max_mm, h.B_max_mm].some((v) => 0 < (v || 0) && (v || 0) < 1e6))
-    cons.push({ id: "heights", kind: "hard", text: `top <= ${h.F_max_mm} mm, bottom <= ${h.B_max_mm} mm`, source: join(rdir, "acceptance.json") });
+  const cons: NonNullable<Intent["constraints"]> = [];
   const intent: Intent = {
     schema: "INTENT_V1",
     board: project.name,
@@ -48,7 +33,7 @@ export async function intentInit(project: ReviewProject): Promise<{ path: string
     decisions: [],
   };
   await writeJsonFile(path, intent);
-  return { path, intent, lines: [`wrote ${path}: fill the goal; constraints taken from the requirements`, ...showLines(project.name, intent)] };
+  return { path, intent, lines: [`wrote ${path}: fill the goal; constraints are supplied by the owner`, ...showLines(project.name, intent)] };
 }
 
 export interface DecideInput {

@@ -7,7 +7,27 @@ Ubuntu and Windows runners, which are fresh VMs per job: no image to prepare or 
 It runs after every successful Release (testing that tag), weekly against what fabplane.com
 serves, and on demand (`gh workflow run installer-test.yml -f tag=v0.1.42`). Each job uploads
 `report.json`, `app.png`, `screen.png` and logs as a seven-day artifact, and fails when the guest
-reports a failure. The macOS x64 build is exercised under Rosetta on the arm64 runner.
+reports a failure.
+
+### In-place update test
+
+After every public Release the workflow also updates the previous published release to the new
+one, next to the install test: the `select` job resolves the Release run to its tag and picks the
+newest published release before it (`scripts/vm/resolve-run-release.py --previous`), which is what
+most users are running when the new one arrives. Internal and branch runs publish nothing and get
+no update test.
+
+`gh workflow run installer-test.yml -f upgrade_from=v0.4.21` runs only the update test, from that
+release to the site's latest, on the same fresh runners (macOS arm64 zip, Linux AppImage, Windows NSIS; `platform`
+narrows it). Each job installs that older release, launches it with the automation bridge and the
+update check on. `scripts/vm/guest/upgrade-drive.py` then makes the calls the update badge makes
+(a fresh profile is at the sign-in screen, where the badge is not drawn): it starts the download,
+follows the download state, asks the app to restart into the update, and requires the app to come
+back on the version `fabplane.com/desktop/latest.json` serves. It fails when the update reports an
+error, when the app falls back to the installer file, or when the app does not
+return. Artifacts hold `upgrade-report.json` (versions and a timed step log), screenshots before
+and after, the install folder listing and, on macOS, ShipIt's log. The older release must already
+contain in-place updates (0.4.21 or later).
 
 ## Daily job on agent1 (OpenClaw)
 

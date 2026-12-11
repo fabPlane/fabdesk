@@ -10,8 +10,8 @@ The private TensorFleet repository remains available until cutover is verified.
 - Set `LINUX_RUNNER=github-hosted` until an owned Linux runner is registered for
   this repository. Fork PRs always use GitHub-hosted Ubuntu. Existing NAS and
   Blacksmith overrides remain available.
-- macOS defaults to GitHub-hosted Apple Silicon (`macos-15`); Intel packaging
-  uses `macos-15-intel`. Windows uses `windows-2025`. A freshly registered shared
+- macOS defaults to GitHub-hosted Apple Silicon (`macos-15`); there is no Intel
+  macOS build. Windows uses `windows-2025`. A freshly registered shared
   Mac can still be selected using its capacity variables and reservation ref.
 - Copy static configuration for CLI sync and the TraceMaker downloads bucket.
   Do not copy heartbeat timestamps from another repository. The monitoring
@@ -70,9 +70,10 @@ Verify the returned checks and the rule in GitHub Settings before accepting code
 
 ## Source preparation
 
-Original FabDesk code uses Apache-2.0 as the proposed release default. Review
-`LICENSE`, `NOTICE`, `THIRD_PARTY_NOTICES.md`, `CONTRIBUTING.md` and `SECURITY.md`
-before public switch. Separately licensed source/assets keep their original terms.
+Original FabDesk source in this repository is licensed under Apache-2.0. See
+`LICENSE` and `NOTICE` for the license and attribution, and review
+`THIRD_PARTY_NOTICES.md`, `CONTRIBUTING.md` and `SECURITY.md` before public switch.
+Separately licensed source/assets keep their original terms.
 The FabPlane PCB/CAD submodules are public but have no root license at the pinned
 revisions; this repository's license does not relicense them. Owners should settle
 those upstream license declarations before redistributing their source or binaries

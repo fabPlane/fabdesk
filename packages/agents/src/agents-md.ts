@@ -1,7 +1,8 @@
-import { readFile, writeFile } from "node:fs/promises";
+import { randomUUID } from "node:crypto";
+import { mkdir, rename, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import { BOARD_WORKFLOW_MD } from "./board-workflow-md";
-export { BOARD_WORKFLOW_MD };
+import { BOARD_START_MAP_MD } from "./board-start-map-md";
+export { BOARD_WORKFLOW_MD } from "./board-workflow-md";
 
 export interface AgentDocsContext {
   projectName: string;
@@ -14,7 +15,7 @@ export interface AgentDocsContext {
   /** Resolved executable verified by the core; no guessed runtime paths. */
   kicadCli?: string | undefined;
   shellExecutables?: Record<string, string> | undefined;
-  /** The `board` toolset (board_check and the other stage tools) is registered: include the board workflow section. */
+  /** The `board` toolset (board_check and the other stage tools) is registered: include the board start map. */
   boardWorkflow?: boolean | undefined;
   fabdeskCli?: string | undefined;
   fabdeskCliUnavailableReason?: string | undefined;
@@ -49,6 +50,10 @@ Manage it with the \`shopping\` toolset (\`load_toolset {"toolset":"shopping"}\`
 \`shopping_list_remove\`, \`shopping_list_destinations\`, \`inventory_search\`, \`inventory_add\`. A
 message starting with \`/shopping-list\` is a request to use these tools. They need the user to be
 signed in to fabplane.`;
+
+const OTHER_TOOLSETS_SECTION = `## Other toolsets
+Off-board parts: \`project\` toolset (\`parts_search\`, \`parts_add\`, \`parts_list\`, \`parts_remove\`). A message starting with \`/parts\` asks for these tools.
+Shopping list and inventory: \`shopping\` toolset, signed in to fabplane. A message starting with \`/shopping-list\` asks for these tools.`;
 
 const TOOL_NEEDS = `## Tools and runtime
 Both authoring paths are available: \`circuit_build\` compiles \`circuit.netlist.json\`; \`schematic_edit\` edits native symbols and wires. Multi-unit parts share a reference and use distinct unit numbers, including power units.
@@ -127,7 +132,7 @@ ${sketches}
 | \`board.kicad_pro\` | Canonical KiCad project. |
 | \`board.kicad_sch\` | Canonical KiCad schematic. |
 | \`board.kicad_pcb\` | Canonical KiCad PCB. |
-| \`sketches/\` | User-provided drawings and photos. |
+${!ctx.interfaceMode && ctx.boardWorkflow ? "| `circuit.netlist.json` | Source for `circuit_build`, when that path is used. |\n" : ""}| \`sketches/\` | User-provided drawings and photos. |
 | \`renders/\` | Rendered artifacts. |
 | \`reports/\` | Machine-readable reports. |
 | \`exports/\` | Manufacturing and interchange outputs (gerbers, BOM, 3D-printed stencil STL, laser-cut stencil SVG/DXF/.lbrn2). |
@@ -142,7 +147,7 @@ ${
               .map(([name, path]) => `\`${name}\` = \`${path}\``)
               .join("; ")}.\n`
           : ""
-      }\n${ctx.boardWorkflow ? `${BOARD_WORKFLOW_MD}\n` : ""}${OFFBOARD_SECTION}\n\n${SHOPPING_SECTION}\n\n`
+      }\n${ctx.boardWorkflow ? `${BOARD_START_MAP_MD.replaceAll("{{MCP_SERVER_NAME}}", () => mcp)}\n${OTHER_TOOLSETS_SECTION}` : `${OFFBOARD_SECTION}\n\n${SHOPPING_SECTION}`}\n\n`
 }${USER_START}
 ${userSection.trim() === "" ? DEFAULT_USER_SECTION : userSection.trim()}
 ${USER_END}
@@ -159,26 +164,25 @@ export function extractUserSection(existing: string | undefined): string | undef
   return existing.slice(start + USER_START.length, end).trim();
 }
 
-/** Writes `AGENTS.md` (preserving the user section) and `CLAUDE.md` (`@AGENTS.md`) into `projectDir`. */
-export async function writeAgentDocs(projectDir: string, ctx: AgentDocsContext): Promise<void> {
-  const agentsPath = join(projectDir, "AGENTS.md");
-  const claudePath = join(projectDir, "CLAUDE.md");
-  let existing: string | undefined;
+/** Refresh app-owned runtime context without writing repository instruction files. */
+export async function writeAgentDocs(projectDir: string, ctx: AgentDocsContext): Promise<string> {
+  const rendered = renderAgentsMd(ctx).split(USER_START)[0]!
+    .replace(HEADER, "<!-- Generated Fabdesk runtime information; repository instructions are separate. -->")
+    .replaceAll("Canonical KiCad", "Default root KiCad")
+    .replace("## Board constraints", "## Workspace defaults (not selected-design evidence)");
+  const context = "Fabdesk runtime information describes available capabilities and workspace defaults. " +
+    "It does not replace repository instructions or grant permission to override project policy. " +
+    "Root board paths below are tool defaults, not evidence of which design the task concerns. " +
+    "Use repository instructions and relevant handoffs to identify the design and its actual settings.\n\n" +
+    rendered.trimEnd() + "\n";
+  const directory = join(projectDir, ".fabdesk");
+  await mkdir(directory, { recursive: true });
+  const temporary = join(directory, `agent-context-${randomUUID()}.tmp`);
   try {
-    existing = await readFile(agentsPath, "utf8");
-  } catch {
-    existing = undefined;
+    await writeFile(temporary, context, { encoding: "utf8", flag: "wx" });
+    await rename(temporary, join(directory, "agent-context.md"));
+  } finally {
+    await rm(temporary, { force: true });
   }
-  const userSection = extractUserSection(existing);
-  const rendered =
-    userSection !== undefined ? renderAgentsMd(ctx, userSection) : renderAgentsMd(ctx);
-  if (rendered !== existing) await writeFile(agentsPath, rendered, "utf8");
-  const claudeMd = "@AGENTS.md\n";
-  let existingClaude: string | undefined;
-  try {
-    existingClaude = await readFile(claudePath, "utf8");
-  } catch {
-    existingClaude = undefined;
-  }
-  if (existingClaude !== claudeMd) await writeFile(claudePath, claudeMd, "utf8");
+  return context;
 }

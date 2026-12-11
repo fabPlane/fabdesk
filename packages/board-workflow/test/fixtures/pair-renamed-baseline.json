@@ -1,0 +1,41 @@
+{
+  "classes": {
+    "PWR_1000": {
+      "source_class": "Power",
+      "track_width": 1,
+      "inner_track_width": 1,
+      "nets": [
+        "MOTOR_N",
+        "MOTOR_P",
+        "VBAT_N",
+        "VBAT_P"
+      ],
+      "basis": "onboard from .kicad_pro class 'Power' (width 1 mm). Current not supplied: the agent should confirm the width from the expected current (IPC-2221)."
+    }
+  },
+  "rank": {
+    "note": "rank a placement seed: each pair class as pairs (escape F/B cost 5), then everything; class widths, 0.9 mm necks",
+    "common": [
+      "--escalation",
+      "off",
+      "--no-fix-drc-settings"
+    ],
+    "stages": [
+      {
+        "name": "all",
+        "tool": "route",
+        "args": [
+          "--layers",
+          "F.Cu",
+          "B.Cu",
+          "--neckdown-length",
+          "0.9",
+          "--neckdown-taper-length",
+          "0"
+        ]
+      }
+    ],
+    "aliases": [],
+    "unaliases": []
+  }
+}

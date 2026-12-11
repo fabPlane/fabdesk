@@ -1,40 +1,21 @@
 /**
- * Specctra SES result merged onto a native board as new copper (port of `ses_import.py`), and the DSN policy edit
+ * Specctra SES result imported onto a native board by selected net (port of `ses_import.py`), and the DSN policy edit
  * (`dsn_rules.py`). The DSN itself is exported with `kicad-cli pcb export specctra` (no pcbnew).
  */
 import { randomUUID } from "node:crypto";
 import { parseSexpr, kids, type SNode } from "../sexpr";
-import { topLevel } from "./text";
+import { copperByNet, copperItems, nameCopperNets, replaceCopper, topLevel } from "./text";
 
 export interface SesStats {
   segments: number;
   vias: Record<string, number>;
   skipped_existing_segments: number;
   skipped_existing_vias: number;
+  /** Legacy counter name: protected records decoded as part of the complete result. */
   protected_skipped: number;
 }
 
 const q = (s: string) => JSON.stringify(s);
-
-function existingCopper(board: string) {
-  const segs = new Map<string, Array<[number, number, number, number]>>();
-  const vias = new Set<string>();
-  // board-level items only (spans, not a free regex over the file): no lazy match can run on into the next item
-  const segRe = /^\(segment\s+\(start ([-\d.]+) ([-\d.]+)\)\s+\(end ([-\d.]+) ([-\d.]+)\)\s+\(width [-\d.]+\)\s+\(layer "([^"]+)"\)\s+\(net "((?:[^"\\]|\\.)*)"\)/;
-  for (const [a, b] of topLevel(board, "segment")) {
-    const m = segRe.exec(board.slice(a, b));
-    if (!m) continue;
-    const k = `${m[5]}\u0000${m[6]}`;
-    (segs.get(k) ?? segs.set(k, []).get(k)!).push([Number(m[1]), Number(m[2]), Number(m[3]), Number(m[4])]);
-  }
-  for (const [a, b] of topLevel(board, "via")) {
-    const body = board.slice(a, b);
-    const at = /^\(via(?:\s+\w+)?\s+\(at ([-\d.]+) ([-\d.]+)\)/.exec(body);
-    const net = /\(net "((?:[^"\\]|\\.)*)"\)/.exec(body);
-    if (at && net) vias.add(`${Math.round(Number(at[1]) * 1000) / 1000},${Math.round(Number(at[2]) * 1000) / 1000},${net[1]}`);
-  }
-  return { segs, vias };
-}
 
 /**
  * The board's copper layers in stack order (F.Cu, In1.Cu .. InN.Cu, B.Cu) from its `(layers ...)` table; empty when
@@ -46,15 +27,6 @@ export function boardCopperLayers(board: string): string[] {
   const names = [...board.slice(...table).matchAll(/\(\s*\d+\s+"?((?:F|B|In\d+)\.Cu)"?/g)].map((m) => m[1]!);
   const rank = (l: string) => (l === "F.Cu" ? 0 : l === "B.Cu" ? 1e6 : Number(/^In(\d+)/.exec(l)![1]));
   return [...new Set(names)].sort((x, y) => rank(x) - rank(y));
-}
-
-function onSegment(p: [number, number], s: [number, number, number, number], tol = 0.002): boolean {
-  const [x, y] = p;
-  const [x1, y1, x2, y2] = s;
-  const dx = x2 - x1, dy = y2 - y1;
-  const L = dx * dx + dy * dy;
-  const t = L === 0 ? 0 : Math.max(0, Math.min(1, ((x - x1) * dx + (y - y1) * dy) / L));
-  return Math.hypot(x - (x1 + t * dx), y - (y1 + t * dy)) <= tol;
 }
 
 export function viaKind(padstack: string, layers: readonly string[]): { kind: "through" | "micro" | "blind"; l1: string; l2: string; d: number; h: number } {
@@ -70,7 +42,8 @@ export function viaKind(padstack: string, layers: readonly string[]): { kind: "t
 const isProtected = (n: SNode) => n.some((x) => Array.isArray(x) && x[0] === "type" && x[1] === "protect");
 
 /**
- * Existing copper stays byte-exact; only SES wires and vias not already present are appended. Via padstacks
+ * Each network_out net is a complete copper result; unchanged items retain their native UUIDs.
+ * Protected wires/vias are still part of that result and are decoded too. Via padstacks
  * (`Via[a-b]_...`) name copper layers by index, so the stack must be the board's: `layers` (stack order) when given,
  * else the board's own `(layers ...)` table. A board without either, a via index past the stack, or a wire on a layer
  * the stack lacks is refused (the toolkit assumed an 8-layer stack and mislabelled vias on any other board).
@@ -84,15 +57,21 @@ export function sesImport(board: string, sesText: string, layers?: readonly stri
   const unit = { um: 1e-3, mm: 1, mil: 0.0254, inch: 25.4 }[String(res[1])];
   if (unit === undefined) throw new Error("unknown SES resolution unit " + String(res[1]));
   const scale = unit / Number(res[2]);
-  const { segs, vias } = existingCopper(board);
+  const named = nameCopperNets(board).text;
+  const key = (item: string) => JSON.stringify([...copperByNet(`(kicad_pcb ${item})`)]);
+  const existing = new Map(copperItems(named).map(({span}) => {
+    const item = named.slice(...span);
+    return [key(item), item];
+  }));
+  const selected = new Set<string>();
   const out: string[] = [];
   const stats: SesStats = { segments: 0, vias: {}, skipped_existing_segments: 0, skipped_existing_vias: 0, protected_skipped: 0 };
   for (const net of kids(kids(routes, "network_out")[0]!, "net")) {
     const name = String(net[1]);
+    selected.add(name.replace(/\\/g, "\\\\").replace(/"/g, '\\"'));
     for (const w of kids(net, "wire")) {
       if (isProtected(w)) {
         stats.protected_skipped++;
-        continue;
       }
       for (const path of kids(w, "path")) {
         const layer = String(path[1]);
@@ -103,34 +82,29 @@ export function sesImport(board: string, sesText: string, layers?: readonly stri
         for (let i = 0; i + 1 < pts.length; i++) {
           const p1 = pts[i]!, p2 = pts[i + 1]!;
           if (p1[0] === p2[0] && p1[1] === p2[1]) continue;
-          if ((segs.get(`${layer}\u0000${name}`) ?? []).some((s) => onSegment(p1, s) && onSegment(p2, s))) {
-            stats.skipped_existing_segments++;
-            continue;
-          }
           out.push(`  (segment (start ${p1[0].toFixed(4)} ${p1[1].toFixed(4)}) (end ${p2[0].toFixed(4)} ${p2[1].toFixed(4)}) (width ${width.toFixed(4)}) (layer ${q(layer)}) (net ${q(name)}) (uuid ${q(randomUUID())}))`);
-          stats.segments++;
+          const prior = existing.get(key(out[out.length - 1]!));
+          if (prior) { out[out.length - 1] = prior; stats.skipped_existing_segments++; }
+          else stats.segments++;
         }
       }
     }
     for (const v of kids(net, "via")) {
       if (isProtected(v)) {
         stats.protected_skipped++;
-        continue;
       }
       const x = Number(v[2]) * scale, y = -Number(v[3]) * scale;
-      if (vias.has(`${Math.round(x * 1000) / 1000},${Math.round(y * 1000) / 1000},${name}`)) {
-        stats.skipped_existing_vias++;
-        continue;
-      }
       const k = viaKind(String(v[1]), stack);
       const head = k.kind === "through" ? "(via" : `(via ${k.kind}`;
       const fill = k.kind === "through" ? "" : " (capping yes) (filling yes)";
       out.push(`  ${head} (at ${x.toFixed(4)} ${y.toFixed(4)}) (size ${k.d}) (drill ${k.h}) (layers ${q(k.l1)} ${q(k.l2)})${fill} (net ${q(name)}) (uuid ${q(randomUUID())}))`);
-      const key = `${k.kind}:${k.l1}-${k.l2}`;
-      stats.vias[key] = (stats.vias[key] ?? 0) + 1;
+      const viaType = `${k.kind}:${k.l1}-${k.l2}`;
+      const prior = existing.get(key(out[out.length - 1]!));
+      if (prior) { out[out.length - 1] = prior; stats.skipped_existing_vias++; }
+      else stats.vias[viaType] = (stats.vias[viaType] ?? 0) + 1;
     }
   }
-  const text = board.slice(0, board.trimEnd().lastIndexOf(")")).trimEnd() + "\n" + out.join("\n") + "\n)\n";
+  const text = replaceCopper(board, `(kicad_pcb ${out.join("\n")})`, selected).text;
   return { text, stats };
 }
 

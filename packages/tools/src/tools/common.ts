@@ -62,7 +62,7 @@ export async function saveProjectParts(project: ProjectHandle, file: ProjectPart
 }
 
 export async function requireKicad(ctx: ToolContext): Promise<KicadCli> {
-  const cli = await ctx.services.kicad.resolveCli();
+  const cli = await ctx.services.kicad.resolveCli(ctx.signal);
   if (!cli) {
     throw new ToolError(
       "kicad-cli not found. The FabPlane KiCad fork should ship with the app; reinstall fabPlane, or set Settings.kicadCliPath / KICAD_CLI to override. Verify, render and export tools need it.",
@@ -175,14 +175,16 @@ export function trim(s: string, max = 20_000): string {
 export async function runLiveDrc(
   ctx: ToolContext,
   cli: KicadCli,
-  opts: { board: string; outFile: string; parity: boolean; refill: boolean; signal?: AbortSignal | undefined },
+  opts: { board: string; outFile: string; parity: boolean; refill: boolean; allSeverities?: boolean; includeDangling?: boolean; saveBoard?: boolean; signal?: AbortSignal | undefined },
 ): Promise<DrcReport> {
   const report = await ctx.services.kicad.runDrc(cli, {
     board: opts.board,
     outFile: opts.outFile,
-    severity: "project",
+    severity: opts.allSeverities ? "all" : "project",
     schematicParity: opts.parity,
     refillZones: opts.refill,
+    ...(opts.saveBoard ? {saveBoard:true} : {}),
+    ...(opts.allSeverities || opts.includeDangling ? { includeDangling: true } : {}),
     ...(opts.signal ? { signal: opts.signal } : {}),
   });
   type Raw = { violations?: Array<{ excluded?: boolean }>; unconnected_items?: Array<{ excluded?: boolean }>; schematic_parity?: Array<{ excluded?: boolean }> };

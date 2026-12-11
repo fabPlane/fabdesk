@@ -54,7 +54,7 @@ export interface FabdeskBridge extends CadRuntimeBridge {
   /** Deep link queued from `fabplane://open` before the renderer subscribed. */
   pendingOpenCatalog(): Promise<{ catalogId: string; remix: boolean } | null>;
   pendingOpenSharedProject(): Promise<import("@fabdesk/protocol").OpenSharedProjectIntent | null>;
-  onOpenSharedProject(cb: (intent: import("@fabdesk/protocol").OpenSharedProjectIntent) => void): () => void;
+  onOpenSharedProject(cb: () => void): () => void;
   onOpenCatalog(cb: (intent: { catalogId: string; remix: boolean }) => void): () => void;
 }
 

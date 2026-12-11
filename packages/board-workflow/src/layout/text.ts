@@ -1,9 +1,10 @@
+import { parseBoard } from "../board";
 /**
  * Text-level board edits for the layout stage. Boards are edited as text, not re-serialised, so every byte outside
  * the edit stays as KiCad wrote it (the toolkit's `block_pass.py` / `board_new_copper.py` / `score_route.py` did the same).
  */
 import { randomUUID } from "node:crypto";
-import { topLevelSpans } from "../sexpr";
+import { childLists, listSpanAt, splice, topLevelSpans, type TextEdit } from "../sexpr";
 
 export type Span = [number, number];
 
@@ -62,14 +63,53 @@ export function footprintSpans(text: string): Map<string, Span> {
 
 export type Pose = [number, number, number];
 
+const mod360 = (x: number) => ((x % 360) + 360) % 360;
+// KiCad board coordinates use integer nanometres (one millionth of a mm).
+export const POSE_MM_TOLERANCE = 0.50001e-6;
+// KiCad saves angles with 10 significant digits. On [0, 360), the largest step is 1e-7 degrees.
+export const POSE_ANGLE_TOLERANCE = 0.5e-7 + 4 * Number.EPSILON * 360;
+const coordinate = (x: number) => String(Number(x.toFixed(6)));
+const angle = (x: number) => String(Number(mod360(x).toPrecision(10)));
+const number = "([+-]?(?:\\d+(?:\\.\\d*)?|\\.\\d+)(?:[eE][+-]?\\d+)?)";
+const atPattern = new RegExp(`^\\(at\\s+${number}\\s+${number}(?:\\s+${number})?\\s*\\)$`);
+const childAtPattern = new RegExp(`^\\(at\\s+${number}\\s+${number}(?:\\s+${number})?(\\s+unlocked)?\\s*\\)$`);
+const direct = (body: string, key: string) => childLists(body, listSpanAt(body, body.indexOf("(")))
+  .filter((s) => new RegExp(`^\\(${key}(?:\\s|\\))`).test(body.slice(s.start, s.end)));
+
+function poseNode(body: string) {
+  const ts = direct(body, "transform");
+  const ats = direct(body, "at");
+  if (ts.length + ats.length !== 1) throw new Error("footprint must have exactly one direct pose");
+  const span = (ts[0] ?? ats[0])!;
+  const raw = body.slice(span.start, span.end);
+  if (ts.length) {
+    const translate = direct(raw, "translate");
+    const rotate = direct(raw, "rotate");
+    const xy = new RegExp(`^\\(translate\\s+${number}\\s+${number}\\s*\\)$`).exec(translate[0] ? raw.slice(translate[0].start, translate[0].end) : "");
+    const r = rotate[0] ? new RegExp(`^\\(rotate\\s+${number}\\s*\\)$`).exec(raw.slice(rotate[0].start, rotate[0].end)) : null;
+    if (translate.length !== 1 || rotate.length > 1 || !xy || (rotate.length && !r)) throw new Error("unsupported footprint transform pose");
+    return { span, raw, translate: translate[0]!, rotate: rotate[0], value: [Number(xy[1]), Number(xy[2]), Number(r?.[1] ?? 0)] as Pose };
+  }
+  const at = atPattern.exec(raw);
+  if (!at) throw new Error("unsupported footprint at pose");
+  return { span, raw, value: [Number(at[1]), Number(at[2]), Number(at[3] ?? 0)] as Pose };
+}
+
 export function pose(body: string): Pose {
-  // KiCad leaves `(rotate)` out of a transform at 0 degrees (C6's C18_IC201); block_pass.pose then found no pose
-  const t = /\(transform\s+\(translate ([-\d.]+) ([-\d.]+)\)(?:\s+\(rotate ([-\d.]+)\))?/.exec(body);
-  if (t) return [Number(t[1]), Number(t[2]), Number(t[3] ?? 0)];
-  const head = body.slice(0, body.indexOf("(property") < 0 ? body.length : body.indexOf("(property"));
-  const at = /\(at ([-\d.]+) ([-\d.]+)(?: ([-\d.]+))?\)/.exec(head);
-  if (!at) throw new Error("footprint without a pose");
-  return [Number(at[1]), Number(at[2]), Number(at[3] ?? 0)];
+  const p = poseNode(body).value;
+  if (!p.every(Number.isFinite)) throw new Error("footprint pose must be finite");
+  return p;
+}
+
+/** Undefined means the caller must refuse version-dependent geometry. */
+export const boardFileVersion = (text: string): number | undefined => {
+  const version = /\(version\s+(\d+)\)/.exec(text);
+  return version ? Number(version[1]) : undefined;
+};
+
+export function samePose(a: Pose, b: Pose): boolean {
+  return [...a, ...b].every(Number.isFinite) && Math.abs(a[0] - b[0]) <= POSE_MM_TOLERANCE && Math.abs(a[1] - b[1]) <= POSE_MM_TOLERANCE
+    && Math.abs(mod360(a[2] - b[2] + 180) - 180) <= POSE_ANGLE_TOLERANCE;
 }
 
 export function side(body: string): "F" | "B" {
@@ -79,35 +119,55 @@ export function side(body: string): "F" | "B" {
 }
 
 const f4 = (x: number) => x.toFixed(4);
-const g = (x: number) => String(Number(x.toPrecision(12)));
-const mod360 = (x: number) => ((x % 360) + 360) % 360;
-
-const AT = /\(at ([-\d.]+) ([-\d.]+)(?: ([-\d.]+))?\)/g;
-const turn = (d: number) => (_m: string, x: string, y: string, a?: string) => `(at ${x} ${y} ${g(mod360(Number(a ?? 0) + d))})`;
-
-/**
- * Footprint body moved to (x1, y1) at rotation r1; child `(at ...)` angles turn by the rotation delta (KiCad stores them
- * absolutely). Handles both pose spellings: `(transform (translate ..) (rotate ..))` and the footprint's own `(at x y r)`.
- * The toolkit's `block_pass.set_pose` handled only the transform spelling: on a board written with `(at ...)` poses its
- * transfer turned the footprint but never moved it.
- */
-export function setPose(body: string, x1: number, y1: number, r1: number): string {
-  const [x0, y0, r0] = pose(body);
-  if (x0 === x1 && y0 === y1 && mod360(r0) === mod360(r1)) return body;
-  const d = mod360(r1 - r0);
-  if (/\(transform\s+\(translate/.test(body)) {
-    let out = body.replace(/\(translate [-\d.]+ [-\d.]+\)/, `(translate ${f4(x1)} ${f4(y1)})`);
-    if (d) {
-      if (/\(transform\s+\(translate [-\d.]+ [-\d.]+\)\s+\(rotate /.test(out)) out = out.replace(/\(rotate [-\d.]+\)/, `(rotate ${g(mod360(r1))})`);
-      else out = out.replace(/(\(translate [-\d.]+ [-\d.]+\))/, `$1 (rotate ${g(mod360(r1))})`);
-      out = out.replace(AT, turn(d));
-    }
-    return out;
+/** Move the direct footprint pose; pad and text angles in either file spelling are board-absolute, on both sides. */
+export function setPose(body: string, x1: number, y1: number, r1: number, boardVersion?: number): string {
+  if (![x1, y1, r1].every(Number.isFinite)) throw new Error("target pose must be finite");
+  const node = poseNode(body);
+  const old = pose(body);
+  if (samePose(old, [x1, y1, r1])) return body;
+  const d = mod360(r1 - old[2]);
+  const edits: TextEdit[] = [];
+  // Fills always use board coordinates; outlines did too before 20260616.
+  const zones = direct(body, "zone");
+  if (zones.length && boardVersion === undefined) throw new Error("footprint zones require the board file version before moving");
+  if (zones.length) {
+    const c = Math.cos(d * Math.PI / 180), s = Math.sin(d * Math.PI / 180);
+    const visit = (span: { start: number; end: number }, geometry = false) => {
+      const raw = body.slice(span.start, span.end);
+      if (/^\(polygon\b/.test(raw) && boardVersion! >= 20260616) return;
+      geometry ||= /^\((?:polygon|filled_polygon|fill_segments)\b/.test(raw);
+      if (/^\(xy\b/.test(raw)) {
+        if (!geometry) throw new Error("unsupported footprint zone coordinate outside outline or fill; upgrade the board in KiCad before moving");
+        const m = new RegExp(`^\\(xy\\s+${number}\\s+${number}\\s*\\)$`).exec(raw);
+        if (!m || ![Number(m[1]), Number(m[2])].every(Number.isFinite)) throw new Error("unsupported footprint zone coordinate");
+        const dx = Number(m[1]) - old[0], dy = Number(m[2]) - old[1];
+        edits.push({ ...span, text: `(xy ${coordinate(x1 + dx * c + dy * s)} ${coordinate(y1 - dx * s + dy * c)})` });
+      } else {
+        if (/^\((?:arc|start|end|center|mid|at)\b/.test(raw)) throw new Error("unsupported legacy footprint zone geometry; upgrade the board in KiCad before moving");
+        for (const child of childLists(body, span)) visit(child, geometry);
+      }
+    };
+    for (const zone of zones) visit(zone);
   }
-  const hi = body.indexOf("(property");
-  const split = hi < 0 ? body.length : hi;
-  const head = body.slice(0, split).replace(/\(at ([-\d.]+) ([-\d.]+)(?: ([-\d.]+))?\)/, `(at ${g(x1)} ${g(y1)} ${g(mod360(r1))})`);
-  return head + (d ? body.slice(split).replace(AT, turn(d)) : body.slice(split));
+
+  if ("translate" in node) {
+    const scales = direct(node.raw, "scale");
+    if (scales.some((s) => !/^\(scale\s+1(?:\.0*)?\s+1(?:\.0*)?\s*\)$/.test(node.raw.slice(s.start, s.end)))) throw new Error("scaled footprint pose is not supported");
+    const inner: TextEdit[] = [{ ...node.translate, text: `(translate ${x1 === Number(x1.toFixed(4)) ? x1.toFixed(4) : coordinate(x1)} ${y1 === Number(y1.toFixed(4)) ? y1.toFixed(4) : coordinate(y1)})` }];
+    if (node.rotate) inner.push({ ...node.rotate, text: `(rotate ${angle(r1)})` });
+    else inner.push({ start: node.translate.end, end: node.translate.end, text: ` (rotate ${angle(r1)})` });
+    edits.push({ ...node.span, text: splice(node.raw, inner) });
+  } else edits.push({ ...node.span, text: `(at ${coordinate(x1)} ${coordinate(y1)} ${angle(r1)})` });
+  if (d) for (const key of ["pad", "property", "fp_text"]) for (const child of direct(body, key)) {
+    const raw = body.slice(child.start, child.end);
+    const ats = direct(raw, "at");
+    for (const at of ats) {
+      const m = childAtPattern.exec(raw.slice(at.start, at.end));
+      if (!m) throw new Error(`unsupported ${key} angle`);
+      edits.push({ start: child.start + at.start, end: child.start + at.end, text: `(at ${m[1]} ${m[2]} ${angle(Number(m[3] ?? 0) + d)}${m[4] ?? ""})` });
+    }
+  }
+  return splice(body, edits);
 }
 
 /** Copy the placed pose of `refs` from `placed` onto `native`. Side changes are refused. */
@@ -123,7 +183,7 @@ export function transferPoses(native: string, placed: string, refs: string[]): {
     const body = text.slice(nf[0], nf[1]);
     const pbody = placed.slice(pp[0], pp[1]);
     if (side(body) !== side(pbody)) throw new Error(`${ref}: side change not supported`);
-    const next = setPose(body, ...pose(pbody));
+    const next = setPose(body, ...pose(pbody), boardFileVersion(native));
     if (next !== body) changed++;
     text = text.slice(0, nf[0]) + next + text.slice(nf[1]);
   }
@@ -151,9 +211,7 @@ export function lockFootprints(text: string, refs: Iterable<string>): string {
 
 /** Locked footprints of a board (the toolkit's test: `(locked` within the first 400 characters). */
 export function lockedRefs(text: string): Set<string> {
-  const out = new Set<string>();
-  for (const [ref, [s]] of footprintSpans(text)) if (/\(locked( yes)?\)/.test(text.slice(s, s + 400))) out.add(ref);
-  return out;
+  return new Set([...parseBoard(text).footprints.values()].filter(f=>f.locked).map(f=>f.ref));
 }
 
 const ATOM_TRANSFORM = /\(transform\s+\(translate ([-\d.]+) ([-\d.]+)\)(?:\s*\(rotate ([-\d.]+)\))?(?:\s*\(scale 1(?:\.0*)? 1(?:\.0*)?\))?\s*\)/g;
@@ -184,17 +242,6 @@ export function keepoutZone(layer: string, x0: number, y0: number, x1: number, y
 // ---------------------------------------------------------------- merging router results
 
 const UUID_NODE = /\(uuid "?[^")\s]+"?\)/g;
-
-/** Items keyed by whitespace-normalised content without uuid (a router run with one seed reuses uuids). */
-function itemsByContent(text: string): Map<string, string> {
-  const out = new Map<string, string>();
-  for (const { span } of copperItems(text, ["segment", "via"])) {
-    const item = text.slice(...span);
-    const key = item.replace(UUID_NODE, "").split(/\s+/).filter(Boolean).join(" ");
-    if (!out.has(key)) out.set(key, item);
-  }
-  return out;
-}
 
 const NET_OF = /\(net "((?:[^"\\]|\\.)*)"\)/;
 const NUMBER = /-?\d+(?:\.\d+)?(?:e-?\d+)?/gi;
@@ -272,40 +319,52 @@ export interface MergeStats {
   [k: string]: unknown;
 }
 
-/** Copper in `routed` that `source` lacks (segments and vias, keyed by content), appended to `native`. */
+/** Compatibility entry point: router output is a complete result, including removals, for its input nets. */
 export function addNewCopper(native: string, source: string, routed: string): { text: string; stats: MergeStats } {
-  const old = itemsByContent(source);
-  // the routed board's items once: rebuilding them inside the filter re-parsed the whole board per source item
-  // (quadratic: 25k items x an 86 MB board held the daemon at 100% CPU for over 10 min in the eval)
-  const now = itemsByContent(routed);
-  const added = [...now].filter(([k]) => !old.has(k)).map(([, s]) => s.replace(UUID_NODE, () => `(uuid "${randomUUID()}")`));
-  const removed = [...old.keys()].filter((k) => !now.has(k)).length;
-  const vias: Record<string, number> = {};
-  for (const s of added) {
-    if (!s.startsWith("(via")) continue;
-    const l = /\(layers "([^"]+)" "([^"]+)"\)/.exec(s);
-    const kind = /\(via\s+(micro|blind)?/.exec(s)?.[1] ?? "through";
-    const key = `${kind}:${l?.[1]}-${l?.[2]}`;
-    vias[key] = (vias[key] ?? 0) + 1;
-  }
-  const text = native.slice(0, native.trimEnd().lastIndexOf(")")).trimEnd() + (added.length ? "\n" + added.map((s) => "  " + s).join("\n") : "") + "\n)\n";
-  return { text, stats: { mode: "add", added_segments: added.filter((s) => s.startsWith("(segment")).length, added_vias: vias, source_items_missing_in_routed: removed } };
+  const nets = new Set([...copperByNet(nameCopperNets(source).text).keys(), ...copperByNet(nameCopperNets(routed).text).keys()]);
+  return replaceCopper(native, routed, nets);
 }
 
-/** The routed board's copper is the whole result: every native segment/via/arc is removed and all routed copper appended. */
-export function replaceCopper(native: string, routed: string): { text: string; stats: MergeStats } {
-  const count = (t: string) => {
-    const c: Record<CopperKind, number> = { segment: 0, via: 0, arc: 0 };
-    for (const { kind } of copperItems(t)) c[kind]++;
-    return c;
-  };
-  const before = count(native);
-  const bare = withoutCopper(native).text;
-  const items = copperItems(routed);
-  const cu = items.map(({ span }) => routed.slice(...span));
-  const text = bare.slice(0, bare.trimEnd().lastIndexOf(")")).trimEnd() + "\n" + cu.join("\n") + "\n)\n";
-  const routedItems = count(routed);
-  return { text, stats: { mode: "replace", native_removed: before, routed_items: routedItems } };
+/**
+ * Import a complete router result for the selected nets (all nets when omitted). Selected segments, vias and arcs
+ * are replaced, including deletions; every unselected item and all non-copper text remain native. Net numbers are
+ * resolved against each board's own table. No cleanup or UUID regeneration occurs at this boundary.
+ */
+export function replaceCopper(native: string, routed: string, nets?: ReadonlySet<string>): { text: string; stats: MergeStats } {
+  const namedNative = nameCopperNets(native).text;
+  const namedRouted = nameCopperNets(routed).text;
+  const before = copperItems(native);
+  const namedBefore = copperItems(namedNative);
+  const selected = (item: string) => !nets || nets.has(NET_OF.exec(item)?.[1] ?? "");
+  const removed: Record<CopperKind, number> = { segment: 0, via: 0, arc: 0 };
+  const imported: Record<CopperKind, number> = { segment: 0, via: 0, arc: 0 };
+  const edits: TextEdit[] = [];
+  for (let i = 0; i < before.length; i++) {
+    const { kind, span: [start, end] } = before[i]!;
+    if (selected(namedNative.slice(...namedBefore[i]!.span))) {
+      edits.push({ start, end, text: "" });
+      removed[kind]++;
+    }
+  }
+  const copper = copperItems(namedRouted).filter(({kind, span}) => {
+    if (!selected(namedRouted.slice(...span))) return false;
+    imported[kind]++;
+    return true;
+  }).map(({span}) => namedRouted.slice(...span));
+  // Preserve byte-level idempotence too: don't move already imported copper or accumulate whitespace.
+  const old = edits.map(({start, end}) => native.slice(start, end));
+  if (old.length === copper.length && old.every((item, i) => item === copper[i]))
+    return { text: native, stats: { mode: "replace", native_removed: removed, routed_items: imported } };
+  // Take preceding whitespace with removed items, but never consume another item.
+  let previousEnd = 0;
+  for (const edit of edits) {
+    const end = edit.end;
+    while (edit.start > previousEnd && /\s/.test(native[edit.start - 1]!)) edit.start--;
+    previousEnd = end;
+  }
+  const bare = splice(native, edits);
+  const text = copper.length ? appendBeforeClose(bare, "\n" + copper.join("\n")) : bare;
+  return { text, stats: { mode: "replace", native_removed: removed, routed_items: imported } };
 }
 
 /**
@@ -315,7 +374,10 @@ export function replaceCopper(native: string, routed: string): { text: string; s
  */
 export function nameCopperNets(text: string): { text: string; renamed: number } {
   const table = new Map<string, string>();
-  for (const m of text.matchAll(/^\t\(net (\d+) "((?:[^"\\]|\\.)*)"\)/gm)) table.set(m[1]!, m[2]!);
+  for (const [a, b] of topLevel(text, "net")) {
+    const m = /^\(net\s+(\d+)\s+"((?:[^"\\]|\\.)*)"\s*\)$/.exec(text.slice(a, b));
+    if (m) table.set(m[1]!, m[2]!);
+  }
   if (!table.size) return { text, renamed: 0 };
   let renamed = 0;
   const parts: string[] = [];

@@ -13,7 +13,7 @@
  * moves with the chip). The agent can edit or drop any row.
  */
 import type { Board, Footprint, Pad } from "../board";
-import type { Acceptance } from "../requirements";
+import type { OperationRules } from "../operation-input-types";
 import type { Group } from "./spec";
 
 const GAP = 0.35;
@@ -52,10 +52,10 @@ function rotPt(px: number, py: number, deg: number): [number, number] {
 }
 
 const round4 = (x: number) => Number(x.toFixed(4));
-const pairNetsOf = (acc: Acceptance) => new Set(Object.values(acc.net_classes.classes).flatMap((c) => (c.pairs ?? []).flat()));
+const pairNetsOf = (acc: OperationRules) => new Set(Object.values(acc.net_classes.classes).flatMap((c) => (c.pairs ?? []).flat()));
 
 /** chip -> template row for its pass-through parts (empty when the board has none). `fixed` is matched with `test`. */
-export function pairSeat(board: Board, acc: Acceptance, fixed: RegExp): Record<string, SeatRow> {
+export function pairSeat(board: Board, acc: OperationRules, fixed: RegExp): Record<string, SeatRow> {
   const fps = board.footprints;
   const byNet = new Map<string, Pad[]>();
   for (const p of board.pads) if (p.net) (byNet.get(p.net) ?? byNet.set(p.net, []).get(p.net)!).push(p);

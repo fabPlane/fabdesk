@@ -2,25 +2,11 @@ import { afterAll, describe, expect, test } from "bun:test";
 import { mkdir, mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import {
-  checkAcceptance,
-  deriveRequirements,
-  designHash,
-  locateProject,
-  findPairs,
-  legacyNetRefs,
-  onboard,
-  parseBoard,
-  parseSexpr,
-  profile,
-  pyRound,
-  readAcceptanceState,
-  readProjectSettings,
-  readRequirements,
-  runAcceptance,
-  toAcceptResults,
-  valueSi,
-} from "../src/index";
+import { drcInputFromFile, designHash, locateProject, findPairs, legacyNetRefs, parseBoard, parseSexpr, profile, pyRound, readAcceptanceState, readProjectSettings, valueSi } from "../src/index";
+
+
+
+import { onboard, readRequirements, runAcceptance } from "./native-fixture";
 
 const fp = (ref: string, x: number, y: number, pads: Array<[string, string, number, number]>, extra = "", value = "10k") => `
 	(footprint "Lib:${ref}"
@@ -93,21 +79,6 @@ describe("onboarding", () => {
     expect(valueSi("100n")).toBeCloseTo(1e-7);
     expect(valueSi("DNP")).toBeNull();
   });
-  test("derives fixed parts, planes, classes, pairs and taps", () => {
-    const d = deriveRequirements(BOARD, readProjectSettings(PRO), { pcbName: "board.kicad_pcb", name: "t" });
-    expect(d.fixed).toEqual(["H1", "J1"]);
-    expect(d.requirements.acceptance.stack_policy.plane_layers).toEqual(["In1.Cu"]);
-    const cls = d.requirements.acceptance.net_classes.classes;
-    expect(Object.keys(cls)).toEqual(["PWR_400", "PAIR_USB"]);
-    expect(cls["PAIR_USB"]!.pairs).toEqual([["USB_DP", "USB_DN"]]);
-    expect(cls["PAIR_USB"]!.layers).toEqual(["F.Cu", "B.Cu"]);
-    expect(cls["PWR_400"]!.nets).toEqual(["VIN"]);
-    expect(d.requirements.acceptance.net_classes.tap_pads["VIN"]).toMatchObject({ "R1.1": { width: 0.15 } });
-    expect(d.requirements.mechanical.anchors[1]).toMatchObject({ reference: "J1", at: ["5", "5"], rotation: ["90"], layer: "F.Cu" });
-  });
-  test("refuses the pre-10 file format", () => {
-    expect(() => deriveRequirements("(kicad_pcb\n\t(segment\n\t\t(net 3)\n\t)\n)", readProjectSettings(PRO), { pcbName: "b" })).toThrow(/pre-10/);
-  });
 });
 
 describe("acceptance", () => {
@@ -119,104 +90,9 @@ describe("acceptance", () => {
     expect([...asList.planes].sort()).toEqual(["In1.Cu", "In2.Cu"]);
   });
   const settings = readProjectSettings(PRO);
-  const reqs = () => deriveRequirements(BOARD, settings, { pcbName: "b" }).requirements;
+
   const clean = { violations: [], unconnected: 0, parity: 0 };
   const board = parseBoard(BOARD);
-
-  test("a board passes its own onboarded requirements except where it really fails", () => {
-    const r = checkAcceptance(board, reqs(), clean);
-    expect(r.summary.A4_circuit && r.summary.A5_anchors && r.summary.A6_stack && r.summary.A9_heights).toBe(true);
-    // VIN is 0.1 mm on a 0.4 mm class and not within a pad neck: A7 fails, as the toolkit would say
-    expect(r.results.A7_widths).toMatchObject({ pass: false, nets_failing: 1 });
-    expect(Object.keys(r.results.A7_widths["undersize_length_mm"] as object)).toEqual(["VIN"]);
-    // the pair is coupled (0.3 mm apart) and the right width, but short of 7 mm limit so coupling is not required
-    expect(r.results.A8_pairs["pass"]).toBe(true);
-  });
-  test("A1-A3 come from the DRC input; the PWR proxy findings go to A7", () => {
-    const r = checkAcceptance(board, reqs(), {
-      violations: [
-        { rule: "clearance", severity: "error", description: "x" },
-        { rule: "track_width", severity: "error", description: "Track width (rule 'PWR_400 outer width'; min 0.4)" },
-        { rule: "silk_overlap", severity: "warning", description: "w" },
-      ],
-      unconnected: 2,
-      parity: 1,
-    });
-    expect(r.results.A1_connectivity).toMatchObject({ pass: false, unconnected: 2 });
-    expect(r.results.A2_drc).toMatchObject({ pass: false, errors: { clearance: 1 }, class_width_proxy_findings_judged_by_A7: 1 });
-    expect(r.results.A3_parity).toMatchObject({ pass: false, items: 1 });
-  });
-  test("A4 A5 A6 A9 failures", () => {
-    const q = reqs();
-    q.circuit.components[0]!.value = "changed";
-    q.circuit.components.push({ reference: "ZZ", value: null, pins: {} });
-    q.mechanical.anchors[0]!.at = ["9", "9"];
-    q.acceptance.stack_policy.no_track_layers = ["F.Cu"];
-    q.acceptance.stack_policy.plane_layers = ["F.Cu"];
-    q.acceptance.heights = { F_max_mm: 3, B_max_mm: 3 };
-    q.heights.entries = [{ ref: "R1", height_above_surface_mm: 5 }];
-    const r = checkAcceptance(board, q, clean);
-    expect(r.results.A4_circuit).toMatchObject({ pass: false, missing: ["ZZ"], value_diff: ["H1"] });
-    expect(r.results.A5_anchors).toMatchObject({ pass: false, failed: ["H1"] });
-    expect(r.results.A6_stack["non_gnd_plane_track_segments"]).toBe(3);
-    expect(r.results.A9_heights).toMatchObject({ pass: false, over_limit: { R1: { side: "F", height_mm: 5, limit_mm: 3 } } });
-    const na = toAcceptResults(checkAcceptance(board, reqs(), clean)).find((x) => x.code === "A9");
-    expect(na?.status).toBe("na");
-  });
-  test("a tap branch is accepted at its tap width", () => {
-    const q = reqs();
-    // R1.1 is a tap pad (0.15 mm); a 0.15 mm stub from VIN's trunk to R1 is judged as a tap, not an undersize track
-    const b = parseBoard(BOARD.replace(seg(0, 0, 10, 0, 0.1, "F.Cu", "VIN"), seg(19, 10, 19.2, 10, 0.15, "F.Cu", "VIN")));
-    expect(checkAcceptance(b, q, clean).results.A7_widths["pass"]).toBe(true);
-  });
-  test("named PWR classes are courtyard proxies too (PWR_LOGIC_3313), not only PWR_<digits>", () => {
-    const r = checkAcceptance(board, reqs(), {
-      violations: [
-        { rule: "track_width", severity: "error", description: "Track width (rule 'PWR_LOGIC_3313 inner width'; min 0.2)" },
-        { rule: "track_width", severity: "error", description: "Track width (rule 'PWR_LCD33_3313 neck in courtyard'; min 0.2)" },
-        { rule: "track_width", severity: "error", description: "Track width (rule 'USB90 width'; min 0.1)" },
-      ],
-      unconnected: 0,
-      parity: 0,
-    });
-    expect(r.results.A2_drc).toMatchObject({ pass: false, errors: { track_width: 1 }, class_width_proxy_findings_judged_by_A7: 2 });
-  });
-  test("courtyard overlaps are accepted only for the footprint pairs acceptance.json names; gone ones are reported", () => {
-    const q = reqs();
-    q.acceptance.courtyard_overlap_exceptions = [
-      { refs: ["U1", "R1"], gap_mm: 0.2, basis: "measured" },
-      { refs: ["J1", "H1"], basis: "measured" },
-    ];
-    const overlap = (a: string, b: string) => ({ rule: "courtyards_overlap", severity: "error", description: "Courtyards overlap", items: [{ description: `Footprint ${a} [x]` }, { description: `Footprint ${b}` }] });
-    const r = checkAcceptance(board, q, {
-      violations: [overlap("R1", "U1"), overlap("R1", "J1"), { rule: "courtyards_overlap", severity: "error", description: "Courtyards overlap" }, { ...overlap("R1", "U1"), severity: "warning" }],
-      unconnected: 0,
-      parity: 0,
-    });
-    expect(r.results.A2_drc).toEqual({
-      pass: false,
-      errors: { courtyards_overlap: 2 }, // R1-J1 is not named; an overlap without items names no pair
-      class_width_proxy_findings_judged_by_A7: 0,
-      accepted_courtyard_overlaps: [["R1", "U1"]],
-      courtyard_exceptions_not_present: [["H1", "J1"]],
-    });
-    expect(toAcceptResults(r).find((x) => x.code === "A2")!.figures["accepted_courtyard_overlaps"]).toBe(1);
-    // without the key the result keeps its old shape
-    expect(Object.keys(checkAcceptance(board, reqs(), clean).results.A2_drc)).toEqual(["pass", "errors", "class_width_proxy_findings_judged_by_A7"]);
-  });
-  test("inner_neck_allowance_mm 0: an under-width inner segment fails A7 even within the neck of a pad", () => {
-    const q = reqs();
-    const vin = Object.values(q.acceptance.net_classes.classes).find((c) => c.nets?.includes("VIN"))!;
-    vin.inner_track_width = 0.4;
-    // a 0.2 mm inner stub from J1.1 (5,5): within the 1 mm neck allowance, so it passes until the allowance is 0
-    const b = parseBoard(BOARD.replace(seg(0, 0, 10, 0, 0.1, "F.Cu", "VIN"), seg(5, 5, 5.5, 5, 0.2, "In1.Cu", "VIN")));
-    expect(checkAcceptance(b, q, clean).results.A7_widths["pass"]).toBe(true);
-    vin.inner_neck_allowance_mm = 0;
-    expect(checkAcceptance(b, q, clean).results.A7_widths).toMatchObject({ pass: false, undersize_length_mm: { VIN: 0.5 } });
-    // outer copper keeps its neck allowance
-    const outer = parseBoard(BOARD.replace(seg(0, 0, 10, 0, 0.1, "F.Cu", "VIN"), seg(5, 5, 5.5, 5, 0.2, "F.Cu", "VIN")));
-    expect(checkAcceptance(outer, q, clean).results.A7_widths["pass"]).toBe(true);
-  });
   test("pyRound follows Python on ties and exact values", () => {
     expect(pyRound(0.125, 2)).toBe(0.12);
     expect(pyRound(0.375, 2)).toBe(0.38);
@@ -229,36 +105,6 @@ describe("acceptance", () => {
 describe("onboard + runAcceptance on a project", () => {
   let dir = "";
   afterAll(async () => dir && (await rm(dir, { recursive: true, force: true })));
-  test("stores requirements, keeps history by design hash and compares with the onboarded board", async () => {
-    dir = await mkdtemp(join(tmpdir(), "bw-"));
-    await writeFile(join(dir, "board.kicad_pcb"), BOARD);
-    await writeFile(join(dir, "board.kicad_pro"), PRO);
-    const ob = await onboard(dir, { name: "t" });
-    expect(ob.record.confirmed).toBe(false);
-    await expect(onboard(dir)).rejects.toThrow(/already exist/);
-    expect((await readRequirements(dir))!.mechanical.anchors).toHaveLength(2);
-    expect((await readAcceptanceState(dir)).state).toBe("none");
-
-    const drc = async () => ({ violations: [], unconnected: 0, parity: 0 });
-    const first = await runAcceptance(dir, { drc, now: () => new Date("2026-01-01T00:00:00Z") });
-    expect(first.baseline).toBeNull(); // the first run is the baseline
-    expect(first.previous).toBeNull();
-    expect(first.entry.results.map((r) => r.code)).toEqual(["A1", "A2", "A3", "A4", "A5", "A6", "A7", "A8", "A9"]);
-    expect((await readAcceptanceState(dir)).state).toBe("current");
-
-    // an edit that disconnects a pair: A1 now fails, A8 stays; the second run names A1 as new
-    const second = await runAcceptance(dir, { drc: async () => ({ violations: [], unconnected: 3, parity: 0 }), now: () => new Date("2026-01-01T00:01:00Z") });
-    expect(second.baseline?.newFailures).toEqual(["A1"]);
-    expect(second.baseline?.deltas.find((d) => d.code === "A1")).toMatchObject({ change: "regressed", before: { pass: true }, now: { pass: false, figure: 3 } });
-    const idx = JSON.parse(await readFile(join(dir, ".fabdesk/board/accept/index.json"), "utf8"));
-    expect(idx).toHaveLength(2);
-    expect(idx[1]).toMatchObject({ summary: { A1: false }, sha256: expect.stringMatching(/^[0-9a-f]{64}$/) });
-
-    await writeFile(join(dir, "board.kicad_pcb"), BOARD + "\n");
-    const st = await readAcceptanceState(dir);
-    expect(st).toMatchObject({ state: "stale", regressions: ["A1"] });
-    expect(parseBoard(BOARD).routedItems).toBe(4);
-  });
 });
 
 describe("design hash and project confinement", () => {
