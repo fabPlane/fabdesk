@@ -1,4 +1,6 @@
 import { describe, expect, test } from "bun:test";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join, win32 } from "node:path";
 import {
   DEFAULT_DEV_CORE_PORT,
@@ -7,18 +9,22 @@ import {
   DEV_DESKTOP_NAME,
   DEV_LINUX_WM_CLASS,
   DEV_PRODUCT_NAME,
+  LINUX_DEV_DESKTOP_ENTRY_MARKER,
   PROD_APP_USER_MODEL_ID,
   PROD_CORE_HOME_DIR,
   PROD_PRODUCT_NAME,
   applyDesktopIdentity,
   desktopIdentity,
   explicitUserDataDir,
+  linuxDesktopEntryDir,
+  linuxDevDesktopEntry,
   parseDevProfileFlag,
   platformAppDataDir,
   resolveCoreHome,
   resolveDevCorePort,
   resolveUserDataPath,
   spawnCorePort,
+  syncLinuxDevDesktopEntry,
   useDevProfile,
   type IdentityApp,
   developmentIconFile,
@@ -247,5 +253,89 @@ describe("applyDesktopIdentity", () => {
     });
     expect(calls.setName).toBe(DEV_PRODUCT_NAME);
     expect(calls.userData).toBeUndefined();
+  });
+});
+
+describe("syncLinuxDevDesktopEntry", () => {
+  test("linuxDesktopEntryDir honors XDG_DATA_HOME and falls back to ~/.local/share", () => {
+    expect(linuxDesktopEntryDir({ HOME: "/home/me", XDG_DATA_HOME: "/home/me/.data" })).toBe(
+      "/home/me/.data/applications",
+    );
+    expect(linuxDesktopEntryDir({ HOME: "/home/me" })).toBe("/home/me/.local/share/applications");
+  });
+
+  test("linuxDevDesktopEntry writes a valid desktop file", () => {
+    const content = linuxDevDesktopEntry({
+      name: DEV_PRODUCT_NAME,
+      wmClass: DEV_LINUX_WM_CLASS,
+      iconPath: "/opt/repo/apps/desktop/build/dev/icon-512.png",
+    });
+    expect(content).toContain(LINUX_DEV_DESKTOP_ENTRY_MARKER);
+    expect(content).toContain("StartupWMClass=fabplane-dev");
+    expect(content).toContain("NoDisplay=true");
+    if (process.platform === "linux" && Bun.which("desktop-file-validate")) {
+      const dir = mkdtempSync(join(tmpdir(), "fabdesk-desktop-validate-"));
+      try {
+        const file = join(dir, DEV_DESKTOP_NAME);
+        writeFileSync(file, content, "utf8");
+        const check = Bun.spawnSync(["desktop-file-validate", file], { stdout: "pipe", stderr: "pipe" });
+        expect(check.exitCode).toBe(0);
+      } finally {
+        rmSync(dir, { recursive: true, force: true });
+      }
+    }
+  });
+
+  test("writes, updates on opt-out, skips packaged/non-linux, and preserves unmanaged files", () => {
+    const root = mkdtempSync(join(tmpdir(), "fabdesk-desktop-entry-"));
+    try {
+      const env = { HOME: root, XDG_DATA_HOME: join(root, "xdg-data") };
+      const dev = desktopIdentity(true);
+      const prod = desktopIdentity(false);
+
+      expect(
+        syncLinuxDevDesktopEntry({ packaged: true, platform: "linux", identity: dev, iconPath: "/x.png", env }),
+      ).toBeUndefined();
+      expect(
+        syncLinuxDevDesktopEntry({ packaged: false, platform: "darwin", identity: dev, iconPath: "/x.png", env }),
+      ).toBeUndefined();
+      expect(
+        syncLinuxDevDesktopEntry({ packaged: false, platform: "linux", identity: prod, iconPath: "/x.png", env }),
+      ).toBeUndefined();
+
+      const target = syncLinuxDevDesktopEntry({
+        packaged: false,
+        platform: "linux",
+        identity: dev,
+        iconPath: "/repo/apps/desktop/build/dev/icon-512.png",
+        env,
+      });
+      expect(target).toBe(join(root, "xdg-data", "applications", DEV_DESKTOP_NAME));
+      expect(readFileSync(target!, "utf8")).toContain("Icon=/repo/apps/desktop/build/dev/icon-512.png");
+
+      const updated = syncLinuxDevDesktopEntry({
+        packaged: false,
+        platform: "linux",
+        identity: dev,
+        iconPath: "/repo/apps/desktop/build/icons/512x512.png",
+        env,
+      });
+      expect(updated).toBe(target);
+      expect(readFileSync(target!, "utf8")).toContain("Icon=/repo/apps/desktop/build/icons/512x512.png");
+
+      writeFileSync(target!, "[Desktop Entry]\nName=Custom\n", "utf8");
+      expect(
+        syncLinuxDevDesktopEntry({
+          packaged: false,
+          platform: "linux",
+          identity: dev,
+          iconPath: "/repo/apps/desktop/build/dev/icon-512.png",
+          env,
+        }),
+      ).toBeUndefined();
+      expect(readFileSync(target!, "utf8")).toBe("[Desktop Entry]\nName=Custom\n");
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
   });
 });

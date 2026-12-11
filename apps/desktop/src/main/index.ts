@@ -5,7 +5,7 @@ import { randomUUID } from "node:crypto";
 import { fileURLToPath } from "node:url";
 import type { CoreInfo } from "../shared/core-info";
 import { CoreSupervisor } from "./core-supervisor";
-import { applyDesktopIdentity, developmentIconFile } from "./dev-profile";
+import { applyDesktopIdentity, developmentIconFile, syncLinuxDevDesktopEntry } from "./dev-profile";
 import { registerIpc } from "./ipc";
 import { installAppMenu } from "./app-menu";
 import { automationEnabled, startAppAutomation, type AppAutomation } from "./automation";
@@ -114,6 +114,14 @@ function developmentIconPath(): string | undefined {
   const file = developmentIconFile({ packaged: app.isPackaged, platform: process.platform, env: process.env });
   return file ? join(here, "../../build", file) : undefined;
 }
+
+syncLinuxDevDesktopEntry({
+  packaged: app.isPackaged,
+  platform: process.platform,
+  identity,
+  iconPath: developmentIconPath(),
+  env: process.env,
+});
 
 function createWindow(): BrowserWindow {
   const theme = resolveWindowTheme(app.getPath("userData"), nativeTheme.shouldUseDarkColors);

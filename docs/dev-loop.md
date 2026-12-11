@@ -29,7 +29,9 @@ Options (environment variables for `bun run dev`):
 - `FABDESK_DEV_PROFILE=1` forces the isolated "fabPlane Dev" identity on a packaged nightly;
   `FABDESK_DEV_PROFILE=0` forces the production identity even when unpackaged.
 - Unpackaged runs show the app icon with a "DEV" band. `FABDESK_DEV_ICON=0` shows the plain icon
-  (screen recordings); it does not change the app name or the data folders.
+  (screen recordings); it does not change the app name or the data folders. On Linux, unpackaged
+  dev runs also maintain `$XDG_DATA_HOME/applications/fabplane-dev.desktop` (`NoDisplay=true`) so
+  GNOME/Wayland docks show the dev icon.
 
 ## Running next to an installed fabPlane
 

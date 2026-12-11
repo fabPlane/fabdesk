@@ -8,13 +8,17 @@ import { rasterizeSvg } from "@fabdesk/kicad";
 
 const build = join(import.meta.dir, "../apps/desktop/build");
 const out = join(build, "dev");
-const source = `data:image/png;base64,${readFileSync(join(build, "icon.png")).toString("base64")}`;
 
 const BAND = "#ffb020";
 const INK = "#1a1300";
 
+function dataUrl(path: string): string {
+  return `data:image/png;base64,${readFileSync(path).toString("base64")}`;
+}
+
 // 1024-unit artwork. The band is masked by the icon's own alpha, so it follows the rounded shape.
-const svg = `<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="1024" height="1024" viewBox="0 0 1024 1024">
+function renderSvg(source: string): string {
+  return `<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="1024" height="1024" viewBox="0 0 1024 1024">
   <defs>
     <filter id="alpha" x="0" y="0" width="1" height="1" color-interpolation-filters="sRGB">
       <feColorMatrix type="matrix" values="0 0 0 0 1  0 0 0 0 1  0 0 0 0 1  0 0 0 1 0"/>
@@ -33,9 +37,10 @@ const svg = `<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.
     </g>
   </g>
 </svg>`;
+}
 
-async function png(width: number): Promise<Uint8Array> {
-  return (await rasterizeSvg(svg, { maxWidth: width, background: "rgba(0,0,0,0)" })).png;
+async function png(source: string, width: number): Promise<Uint8Array> {
+  return (await rasterizeSvg(renderSvg(source), { maxWidth: width, background: "rgba(0,0,0,0)" })).png;
 }
 
 /** A single-image .ico that stores the 256 px PNG as is. */
@@ -51,8 +56,11 @@ function ico(png256: Uint8Array): Uint8Array {
   return new Uint8Array([...new Uint8Array(head.buffer), ...png256]);
 }
 
+const mainSource = dataUrl(join(build, "icon.png"));
+const linuxSource = dataUrl(join(build, "icons/512x512.png"));
+
 mkdirSync(out, { recursive: true });
-writeFileSync(join(out, "icon.png"), await png(1024));
-writeFileSync(join(out, "icon-512.png"), await png(512));
-writeFileSync(join(out, "icon.ico"), ico(await png(256)));
+writeFileSync(join(out, "icon.png"), await png(mainSource, 1024));
+writeFileSync(join(out, "icon-512.png"), await png(linuxSource, 512));
+writeFileSync(join(out, "icon.ico"), ico(await png(mainSource, 256)));
 console.log(`wrote ${out}/{icon.png,icon-512.png,icon.ico}`);
