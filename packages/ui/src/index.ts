@@ -3,6 +3,8 @@
  * and are re-exported here so renderer code (and the automation API) keeps one import site.
  */
 export {
+  assemblySelectionState,
+  captureAssemblySelection,
   CoreClient,
   CoreHttpError,
   parseJsonl,
@@ -141,3 +143,5 @@ export type { SavedHost, SavedHosts } from "./pair/hosts";
 export { SharedProjectDialog } from "./board/SharedProjectDialog";
 
 export { TeamProjectsDialog } from "./board/TeamProjectsDialog";
+
+export { CreateProjectDialog } from "./sidebar/CreateProjectDialog";

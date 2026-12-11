@@ -102,7 +102,6 @@ describe("nonEmptySetting", () => {
 describe("nightlyAssetName", () => {
   test.each([
     ["bun-darwin-arm64", "kicad-cli-macos-arm64.tar.gz"],
-    ["bun-darwin-x64", "kicad-cli-macos-x86_64.tar.gz"],
     ["bun-linux-x64", "kicad-cli-linux-x86_64.tar.gz"],
     ["bun-windows-x64", "kicad-cli-windows-x86_64.zip"],
   ] as const)("%s → %s", (target, name) => {
@@ -122,7 +121,6 @@ describe("pickKicadReleaseAsset", () => {
 
   test.each([
     ["bun-darwin-arm64", "kicad-cli-macos-arm64.tar.gz"],
-    ["bun-darwin-x64", "kicad-cli-macos-x86_64.tar.gz"],
     ["bun-linux-x64", "kicad-cli-linux-x86_64.tar.gz"],
     ["bun-windows-x64", "kicad-cli-windows-x86_64.zip"],
   ] as const)("%s → %s", (target, name) => {

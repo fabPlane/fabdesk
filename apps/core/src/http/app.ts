@@ -1,6 +1,7 @@
+import { tmpdir } from "node:os";
 import { snapshotProjectDependencies, visiblePublishedFile } from "@fabdesk/tools";
 /** Hono application: auth + origin guard, control API, tools/jobs, MCP, events. */
-import { readFile, stat, mkdir } from "node:fs/promises";
+import { readFile, stat, mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { threadTitleFrom } from "../thread-title";
 import { withRouterRuntime } from "./router-runtime";
 import { basename, extname, isAbsolute, join } from "node:path";
@@ -12,6 +13,7 @@ import {
   AgentEffortPreference,
   CreateProject,
   CreateThread,
+  type ProjectDetail,
   DevicePushRegistration,
   PairClaim,
   pairingUrlFromEndpoints,
@@ -23,6 +25,9 @@ import {
   SendMessage,
   RouterCatalogId,
   Settings,
+  CLIENT_FUNNEL_EVENTS,
+  funnelHandoffFromRecord,
+  type ClientFunnelEvent,
   SpeechCloudSecret,
   StartFinishIt,
   StartOrder,
@@ -58,8 +63,11 @@ import {
 import { extractToken, originAllowed, type TokenSet } from "../auth";
 import type { AuthFacade } from "../auth-facade";
 import type { EventBus } from "../bus";
+import { FabQuoteArchive, RecordFabQuote, sameFabQuoteRevision, type FabQuoteHistory } from "@fabdesk/protocol";
+import { DEFAULT_QUOTE_ARCHIVE, fabQuoteArchivePaths, inspectFabQuoteRevision } from "../opensource/fab-quotes";
 import type { CoreConfig } from "../config";
 import type { Store } from "../db";
+import type { Funnel } from "../funnel";
 import type { JobRunner } from "../jobs";
 import type { McpSessionManager } from "../mcp-sessions";
 import { InvalidParentDirectory, type ProjectStore } from "../projects";
@@ -79,7 +87,7 @@ import {
   orderVendors,
   startOrderSession,
 } from "../opensource/order";
-import { hydrateClonedBoard, listKicadPcbFiles, remixCatalogProject } from "../opensource/remix";
+import { boardAdoptionConflict, hydrateClonedBoard, listKicadPcbFiles, remixCatalogProject } from "../opensource/remix";
 import { parsePublicGitHubUrl } from "../github-import";
 import { applyErrorReporting, captureCoreException } from "../sentry";
 import { parseTopics, sseResponse } from "./sse";
@@ -87,6 +95,11 @@ import { cloudRoutes } from "./cloud-routes";
 import { resolveNativeBoardBinding } from "../assembly-board-binding";
 import { commentRoutes } from "./comment-routes";
 import { outputTrashRoutes } from "./output-trash-routes";
+import { workRoutes } from "./work-routes";
+import { GitHubBoardRevision, OpenGitHubBoardIntent } from "@fabdesk/protocol";
+import { canPrepareGitHubWorkingBoard, exactGitHubBoard, githubBoardIsActive } from "../github-board";
+import { cloneGitHubRepository } from "../github-clone";
+import { WorkHub } from "../work-hub";
 import { createSpeechService, SpeechProviderError, type SpeechService } from "../speech";
 
 export type AppDeps = {
@@ -128,6 +141,10 @@ export type AppDeps = {
   privacy?: () => PrivacyStatus;
   /** Speak-to-the-agent transcription. Tests inject a fake provider. */
   speech?: SpeechService;
+  /** Onboarding funnel snapshot + website handoff. */
+  funnel?: Funnel;
+  /** GitHub work hub. Tests inject one with a fake fetch; otherwise built on the data folder. */
+  workHub?: WorkHub;
 };
 
 export type Env = { Variables: { token?: string; principalSubject?: string } };
@@ -343,7 +360,9 @@ export function createApp(deps: AppDeps): Hono<Env> {
       return c.json({ error: "Choosing a parent directory requires the local desktop connection" }, 403);
     }
     const body = CreateProject.parse(input);
-    return c.json(await deps.projects.create(body.name, body.parentDirectory, body.draft), 201);
+    const created = await deps.projects.create(body.name, body.parentDirectory, body.draft);
+    if (!created.isDraft) deps.funnel?.record("onboarding_first_project");
+    return c.json(created, 201);
   });
   app.post("/projects/:id/promote", async c => {
     const id = c.req.param("id"), input = await c.req.json();
@@ -352,7 +371,9 @@ export function createApp(deps: AppDeps): Hono<Env> {
     const body = CreateProject.omit({ draft: true }).parse(input);
     const busy = deps.runs?.projectBusyMessage(id);
     if (busy || deps.jobs.list().some(job => job.projectId === id && ["queued", "running"].includes(job.status))) return c.json({ error: "Wait for the current reply or task to finish before creating the project.", code: "precondition" }, 412);
-    return c.json(await deps.projects.promoteDraft(id, body.name, body.parentDirectory));
+    const promoted = await deps.projects.promoteDraft(id, body.name, body.parentDirectory);
+    deps.funnel?.record("onboarding_first_project");
+    return c.json(promoted);
   });
   app.get("/projects/:id", async (c) => {
     const d = await deps.projects.detail(c.req.param("id"));
@@ -433,6 +454,8 @@ export function createApp(deps: AppDeps): Hono<Env> {
 
   commentRoutes(app, deps);
   outputTrashRoutes(app, deps);
+  const workHub = deps.workHub ?? new WorkHub({ home: deps.config.home });
+  workRoutes(app, { projects: deps.projects, listener: deps.listener, workHub });
 
   app.get("/projects/:id/sketches", async (c) => {
     const h = await deps.projects.handle(c.req.param("id"));
@@ -735,6 +758,65 @@ export function createApp(deps: AppDeps): Hono<Env> {
     if (!q.trim()) return c.json([]);
     return c.json(deps.store.threads.search(q));
   });
+  /** After an import: find its KiCad boards and open the only one, or leave the choice to the person. */
+  const importedProject = async (c: Context, project: ProjectDetail, inPlace = false, targetPath?: string) => {
+    try {
+      const handle = await deps.projects.handle(project.id);
+      const boards = handle ? (await listKicadPcbFiles(handle.dir)).map((entry) => entry.path) : [];
+      let adoptedBoard: string | null = null;
+      const preferred = targetPath ? boards.find((path) => path === targetPath) : boards.length === 1 ? boards[0] : undefined;
+      // A linked import can prepare an editable PCB only if it does not replace another
+      // tracked working file or follow a repository-supplied link.
+      const canAdopt = !targetPath || (handle && preferred &&
+        await canPrepareGitHubWorkingBoard(handle.dir, preferred));
+      if (handle && preferred && canAdopt) {
+        const adopted = await hydrateClonedBoard({
+          project: handle, files: [{ path: preferred }],
+          resolveCli: () => deps.services.kicad.resolveCli(),
+          exportPcbSvg: (cli, opts) => deps.services.kicad.exportPcbSvg(cli, opts),
+          boardStats: (cli, opts) => deps.services.kicad.boardStats(cli, opts),
+        });
+        adoptedBoard = adopted?.pcbPath ?? null;
+      }
+      c.req.raw.signal.throwIfAborted();
+      deps.funnel?.record("onboarding_first_project");
+      deps.funnel?.record("onboarding_first_kicad_import");
+      return c.json({ project: (await deps.projects.detail(project.id)) ?? project, boards, adoptedBoard }, 201);
+    } catch (error) {
+      // A cloned copy is ours to remove; a folder opened in place is only forgotten, never deleted.
+      await deps.projects.delete(project.id, { purge: !inPlace });
+      throw error;
+    }
+  };
+  app.post("/projects/github-board/resolve", async (c) => {
+    if (deps.listener === "remote") return c.json({ error: "This action requires FabDesk on this computer." }, 403);
+    const { githubBoard } = OpenGitHubBoardIntent.parse(await c.req.json());
+    const repository = githubBoard.repository.toLowerCase();
+    for (const project of await deps.projects.list()) {
+      const origin = await workHub.projectLink(project.dir).catch(() => null);
+      if (origin?.repo?.fullName.toLowerCase() !== repository) continue;
+      const board = await exactGitHubBoard(project.dir, githubBoard).catch(() => null);
+      if (!board?.data) continue;
+      const active = await githubBoardIsActive(project.dir, board.sha256);
+      if (active) return c.json({ projectId: project.id, active, preview: null });
+      const cli = await deps.services.kicad.resolveCli().catch(() => null);
+      if (!cli) return c.json({ projectId: project.id, active, preview: null });
+      // Render the verified bytes in a scratch directory. Never replace a working PCB.
+      const scratch = await mkdtemp(join(tmpdir(), "fabdesk-github-board-"));
+      try {
+        const input = join(scratch, `board${extname(githubBoard.path)}`);
+        const output = join(scratch, "board.svg");
+        await writeFile(input, board.data);
+        await deps.services.kicad.exportPcbSvg(cli, { board: input, output });
+        return c.json({ projectId: project.id, active, preview: await readFile(output, "utf8") });
+      } catch {
+        return c.json({ projectId: project.id, active, preview: null });
+      } finally {
+        await rm(scratch, { recursive: true, force: true });
+      }
+    }
+    return c.json(null);
+  });
   app.get("/projects/import-github/destination", async (c) => {
     if (deps.listener === "remote" && c.req.query("parentDirectory") !== undefined) {
       return c.json({ error: "Choosing a parent directory requires the local desktop connection" }, 403);
@@ -757,34 +839,35 @@ export function createApp(deps: AppDeps): Hono<Env> {
       url: z.string().min(1),
       name: z.string().trim().min(1).max(80),
       parentDirectory: z.string().optional(),
+      board: GitHubBoardRevision.optional(),
     }).parse(input);
     const source = parsePublicGitHubUrl(body.url);
     const project = await deps.projects.importFromGit({
       name: body.name,
       gitUrl: source.url,
+      // Anonymous first; a private repository is retried with the GitHub connection, if there is one.
+      clone: async (url, dir) => {
+        await cloneGitHubRepository({ url, dir, signal: c.req.raw.signal, authEnv: () => workHub.gitEnv(),
+          ...(body.board ? { commit: body.board.commit } : {}) });
+        if (body.board && !await exactGitHubBoard(dir, body.board)) {
+          throw new Error("The selected board does not match the revision from Workspace.");
+        }
+      },
       ...(body.parentDirectory ? { parentDirectory: body.parentDirectory } : {}),
       signal: c.req.raw.signal,
       failOnCollision: true,
     });
-    try {
-      const handle = await deps.projects.handle(project.id);
-      const boards = handle ? (await listKicadPcbFiles(handle.dir)).map((entry) => entry.path) : [];
-      let adoptedBoard: string | null = null;
-      if (handle && boards.length === 1) {
-        const adopted = await hydrateClonedBoard({
-          project: handle, files: [{ path: boards[0]! }],
-          resolveCli: () => deps.services.kicad.resolveCli(),
-          exportPcbSvg: (cli, opts) => deps.services.kicad.exportPcbSvg(cli, opts),
-          boardStats: (cli, opts) => deps.services.kicad.boardStats(cli, opts),
-        });
-        adoptedBoard = adopted?.pcbPath ?? null;
-      }
-      c.req.raw.signal.throwIfAborted();
-      return c.json({ project: (await deps.projects.detail(project.id)) ?? project, boards, adoptedBoard }, 201);
-    } catch (error) {
-      await deps.projects.delete(project.id, { purge: true });
-      throw error;
-    }
+    return importedProject(c, project, false, body.board?.path);
+  });
+  app.post("/projects/import-folder", async (c) => {
+    // The path names a folder on the host, so only the local desktop connection may send one.
+    if (deps.listener === "remote") return c.json({ error: "Importing a folder requires the local desktop connection" }, 403);
+    const body = z.object({
+      path: z.string().min(1),
+      name: z.string().trim().min(1).max(80),
+    }).parse(await c.req.json());
+    const project = await deps.projects.importFromFolder({ name: body.name, source: body.path });
+    return importedProject(c, project, true);
   });
   app.post("/projects/:id/adopt-board", async (c) => {
     const body = z.object({ path: z.string().min(1) }).parse(await c.req.json());
@@ -792,6 +875,8 @@ export function createApp(deps: AppDeps): Hono<Env> {
     if (!handle) return c.json({ error: "project not found" }, 404);
     const boards = await listKicadPcbFiles(handle.dir);
     if (!boards.some((entry) => entry.path === body.path)) return c.json({ error: "board not found in this project" }, 400);
+    const conflict = await boardAdoptionConflict(handle, body.path);
+    if (conflict) return c.json({ error: `This folder already has its own ${conflict}, and opening ${body.path} would replace it. Open ${conflict} instead, or move or rename it first.` }, 409);
     const adopted = await hydrateClonedBoard({
       project: handle, files: [{ path: body.path }],
       resolveCli: () => deps.services.kicad.resolveCli(),
@@ -799,6 +884,8 @@ export function createApp(deps: AppDeps): Hono<Env> {
       boardStats: (cli, opts) => deps.services.kicad.boardStats(cli, opts),
     });
     if (!adopted) return c.json({ error: "could not load this KiCad board" }, 422);
+    deps.funnel?.record("onboarding_first_project");
+    deps.funnel?.record("onboarding_first_kicad_import");
     return c.json({ project: await deps.projects.detail(c.req.param("id")), pcbPath: adopted.pcbPath });
   });
   app.get("/projects/:id/finish-it", async (c) => {
@@ -885,6 +972,7 @@ export function createApp(deps: AppDeps): Hono<Env> {
       projects: deps.projects,
       services: deps.services,
     });
+    deps.funnel?.record("onboarding_first_project");
     return c.json(remixed, 201);
   });
 
@@ -910,6 +998,33 @@ export function createApp(deps: AppDeps): Hono<Env> {
     if (!session.enabled)
       return c.json({ error: `${session.label} ordering is not available yet`, session }, 400);
     return c.json(session);
+  });
+
+  app.get("/projects/:id/fab-quotes", async (c) => {
+    const project = await deps.projects.detail(c.req.param("id"));
+    if (!project) return c.json({ error: "not found" }, 404);
+    const requested = c.req.query("archive");
+    if (requested !== undefined && !FabQuoteArchive.safeParse(requested).success)
+      return c.json({ error: "Choose a supported fabrication ZIP." }, 400);
+    const archivePaths = fabQuoteArchivePaths(project.files);
+    const archive = requested ?? (archivePaths.includes(DEFAULT_QUOTE_ARCHIVE) ? DEFAULT_QUOTE_ARCHIVE : archivePaths[0] ?? DEFAULT_QUOTE_ARCHIVE);
+    const currentRevision = await inspectFabQuoteRevision(project.path, project.manifest.id, archive);
+    const result: FabQuoteHistory = {
+      archivePaths: currentRevision && !archivePaths.includes(archive) ? [archive, ...archivePaths] : archivePaths,
+      currentRevision,
+      quotes: deps.store.fabQuotes.list(project.manifest.id),
+      ...(!currentRevision ? { unavailableReason: "Generate a fabrication ZIP from the saved PCB with current Gerber and drill receipts, or use a current board release ZIP. ZIPs without matching PCB evidence cannot be quoted here." } : {}),
+    };
+    return c.json(result);
+  });
+  app.post("/projects/:id/fab-quotes", async (c) => {
+    const project = await deps.projects.detail(c.req.param("id"));
+    if (!project) return c.json({ error: "not found" }, 404);
+    const input = RecordFabQuote.parse(await c.req.json());
+    const current = await inspectFabQuoteRevision(project.path, project.manifest.id, input.revision.archivePath);
+    if (!current || !sameFabQuoteRevision(current, input.revision))
+      return c.json({ error: "The saved PCB or fabrication ZIP changed. Recheck the vendor quote for this package before recording it." }, 409);
+    return c.json(deps.store.fabQuotes.record(project.manifest.id, input), 201);
   });
 
   /* ---------- fabplane.com shopping lists & inventory ---------- */
@@ -1052,6 +1167,7 @@ export function createApp(deps: AppDeps): Hono<Env> {
         return c.json(deps.auth.state());
       }
     }
+    deps.funnel?.record("onboarding_sign_in_started");
     // Kick off the device flow; state transitions arrive via auth.state events. Respond immediately
     // with the pending state (user code) when available within a short window.
     const first = await Promise.race([
@@ -1092,6 +1208,41 @@ export function createApp(deps: AppDeps): Hono<Env> {
     return c.json(next);
   });
   app.get("/privacy", (c) => (deps.privacy ? c.json(deps.privacy()) : c.json({ error: "not found" }, 404)));
+  app.get("/funnel", (c) => {
+    if (!deps.funnel) return c.json({ error: "not found" }, 404);
+    const snap = deps.funnel.snapshot();
+    if ((c.req.query("format") ?? "").toLowerCase() === "html") {
+      return c.html(deps.funnel.renderHtml(snap));
+    }
+    return c.json(snap);
+  });
+  app.post("/funnel/handoff", async (c) => {
+    if (!deps.funnel) return c.json({ error: "not found" }, 404);
+    const raw: unknown = await c.req.json().catch(() => ({}));
+    const record = typeof raw === "object" && raw !== null ? (raw as Record<string, unknown>) : {};
+    deps.funnel.adopt(funnelHandoffFromRecord(record));
+    return c.json(deps.funnel.snapshot());
+  });
+  app.post("/funnel/events", async (c) => {
+    if (!deps.funnel) return c.json({ error: "not found" }, 404);
+    const raw: unknown = await c.req.json().catch(() => ({}));
+    const parsed = z
+      .object({
+        event: z.string().min(1),
+        properties: z.record(z.string(), z.string()).optional(),
+      })
+      .safeParse(raw);
+    if (!parsed.success) return c.json({ error: "invalid body" }, 400);
+    if (!CLIENT_FUNNEL_EVENTS.includes(parsed.data.event as ClientFunnelEvent)) {
+      return c.json({ recorded: false }, 400);
+    }
+    const extra = parsed.data.properties;
+    return c.json({
+      recorded: extra
+        ? deps.funnel.record(parsed.data.event as ClientFunnelEvent, extra)
+        : deps.funnel.record(parsed.data.event as ClientFunnelEvent),
+    });
+  });
   app.patch("/settings", async (c) => {
     const raw: unknown = await c.req.json();
     // `.partial()` still fills every defaulted key, so a `{ theme }` patch would otherwise reset the

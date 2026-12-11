@@ -626,7 +626,7 @@ export const release_build = defineTool({
       checks,
       inventory,
       missing,
-      // what the board workflow knows about the saved board (A1-A9, review, onboarding); never blocking here:
+      // what the board workflow knows about the saved board (KiCad measurement and review); never blocking here:
       // board_release is the hard gate for the fabrication package
       ...(boardChecks.length ? { boardChecks: { status: "advisory" as const, lines: boardChecks } } : {}),
     };

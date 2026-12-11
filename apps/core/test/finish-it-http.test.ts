@@ -6,7 +6,7 @@ import { join } from "node:path";
 import type { AgentEvent, AgentRun, AgentSession } from "@fabdesk/agents";
 import type { FinishItSession } from "@fabdesk/protocol";
 import type { CoreServices } from "@fabdesk/tools";
-import { serve, type Daemon } from "../src/serve";
+import { serve, type Daemon } from "./serve-fixture";
 import { mockServices } from "../../../packages/tools/test/mock-services";
 
 const NETLIST = {
@@ -302,7 +302,7 @@ describe("finish-it HTTP", () => {
       8000,
     );
     expect(session?.status).toBe("failed");
-    expect(session?.error).toContain("verify");
+    expect(session?.error).toContain("Verify DRC / ERC / SPICE");
     const verify = session?.milestones.find((m) => m.id === "verify");
     expect(verify?.status).toBe("failed");
     expect(verify?.note).toContain("DRC 4 errors");

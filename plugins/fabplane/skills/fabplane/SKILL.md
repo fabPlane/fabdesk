@@ -28,11 +28,12 @@ A project with a placed board is taken to a releasable one with the `board_*` to
 such a project folder (or with `fabdesk mcp --project <dir>`), the session lists them from the
 start, as fabPlane's own agent sees them; elsewhere, `load_toolset {"toolset":"board"}`. The server
 instructions repeat the stages; the full method is the resource `fabdesk://docs/board-workflow`
-and the prompt `board_workflow` (the same text fabPlane's agent reads in AGENTS.md).
+and the prompt `board_workflow` (also in `docs/board-workflow.md`). Generated project AGENTS.md
+contains a short start map pointing to that resource.
 
 | Stage | Tool |
 | --- | --- |
-| 1 onboard + check | `board_check`: requirements on first use, then the A1-A9 checks of the saved board |
+| 1 check | `board_check`: native project facts, KiCad DRC, unconnected items and schematic parity |
 | 2 layout | `board_route` check · place · rank · route · auto · status |
 | 3 last mile | `board_route` new · try · loop · sweep · pairs · why · crossings · fit · validate · accept |
 | 4 edit | `board_edit`: an ECO as a plan, proven before it is adopted |
@@ -40,10 +41,8 @@ and the prompt `board_workflow` (the same text fabPlane's agent reads in AGENTS.
 | 5b silkscreen | `board_silk` |
 | 6 release | `board_release`: BOM, Gerber check, readiness, the fabrication package behind its gates |
 
-- **Done** is the board's own acceptance checks **A1-A9** passing (connectivity, DRC, parity,
-  circuit, anchors, stack, widths, pairs, heights), measured by `board_check` against the
-  requirements written at onboarding. Owner intent lives in `.fabdesk/board/review/intent.json`;
-  ask the owner only for what it does not decide.
+- The agent judges completion against the user's request with KiCad's report in front of it.
+  Owner intent lives in `.fabdesk/board/review/intent.json`; ask the owner only for what it does not decide.
 - Engines a stage needs (routers, KiCadRoutingTools) install on demand; a call that cannot get one
   names it.
 - **Long calls return a job id.** Board jobs keep running; `board_job {"jobId": "..."}` waits for

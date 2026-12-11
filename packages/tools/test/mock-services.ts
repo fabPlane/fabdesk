@@ -1,7 +1,7 @@
 /** In-memory CoreServices + ProjectHandle for tests (no KiCad, no router worker). */
 import { mkdtemp, mkdir, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import type { CoreEvent, NetlistFile, ProjectManifest } from "@fabdesk/protocol";
 import {
   makeContext,
@@ -79,6 +79,7 @@ export function mockServices(
       keepCoreRunning: false,
       webmcpWriteTools: false,
       errorReporting: true,
+      productAnalytics: true,
       usageArchiveConsent: false,
       usageArchiveChoiceComplete: false,
       theme: "system",
@@ -349,12 +350,14 @@ export function mockServices(
     },
     kicad: {
       resolveCli: async () => ({ path: "/mock/kicad-cli", version: "10.99.0" }),
-      runDrc: async () => ({
+      runDrc: async (_cli, opts) => {
+        if (opts.outFile) { await mkdir(dirname(opts.outFile),{recursive:true}); await writeFile(opts.outFile,JSON.stringify({violations:[],unconnected_items:[],schematic_parity:[]})); }
+        return ({
         violations: [],
         unconnected: [],
         schematicParity: [],
         counts: { errors: 0, warnings: 0, unconnected: 0 },
-      }),
+      }); },
       runErc: async () => ({ violations: [], counts: { errors: 0, warnings: 0 } }),
       inspectSchematicHierarchy: async (cli) => ({
         rootFile: "board.kicad_sch",
@@ -400,6 +403,7 @@ export function mockServices(
         return rasterizeSvg(svg, opts);
       },
       exportGlb: async () => ({ fused: false, warnings: [] }),
+      prepareModels: async () => ({ warnings: [] }),
       measureMechanical: async () => {
         throw new Error("mechanical measurement is not mocked");
       },

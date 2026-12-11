@@ -15,7 +15,7 @@ TESTS="${FABDESK_VM_DAILY_TESTS:-}"; SEL=(--latest); EXTRA=()
 while [ $# -gt 0 ]; do case "$1" in --tests) TESTS="$2"; shift 2 ;; --tag) SEL=(--tag "$2"); shift 2 ;; --latest) SEL=(--latest); shift ;; *) EXTRA+=("$1"); shift ;; esac; done
 if [ -z "$TESTS" ]; then
   TESTS="linux:appimage linux:deb"
-  if [ "$(uname -s)" = Darwin ] && [ "$(uname -m)" = arm64 ]; then TESTS="mac:arm64:dmg mac:x64:dmg mac:arm64:zip $TESTS"; fi
+  if [ "$(uname -s)" = Darwin ] && [ "$(uname -m)" = arm64 ]; then TESTS="mac:arm64:dmg mac:arm64:zip $TESTS"; fi
   [ -f "${FABDESK_VM_DIR:-$HOME/.fabdesk-vm}/windows-x86_64/base.qcow2" ] && TESTS="$TESTS windows:nsis"
 fi
 LOG="${FABDESK_VM_DIR:-$HOME/.fabdesk-vm}/daily-$(date +%Y%m%d-%H%M%S).log"; mkdir -p "$(dirname "$LOG")"

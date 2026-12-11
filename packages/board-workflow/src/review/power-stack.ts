@@ -20,7 +20,7 @@ import { createHash } from "node:crypto";
 import { writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import type { Board, Segment, Via } from "../board";
-import type { Acceptance } from "../requirements";
+import type { OperationRules } from "../operation-input-types";
 import { kid, kids, num, type SNode } from "../sexpr";
 import { pyDumps, rise2221, traceRiseC } from "./checks";
 import type { ReviewCtx } from "./context";
@@ -72,13 +72,13 @@ export interface StackCensus {
 
 const OUTER = new Set(["F.Cu", "B.Cu"]);
 
-export const supplierStack = (acc: Acceptance | null): SupplierStack | null => ((acc?.["supplier_stack"] as SupplierStack | undefined) ?? null);
+export const supplierStack = (acc: OperationRules | null): SupplierStack | null => ((acc?.["supplier_stack"] as SupplierStack | undefined) ?? null);
 
 /**
  * stack_audit `inspect`: the read-only census. `copper` is the stack a `*.Cu` pad spans (the acceptance's
  * `stack_policy.copper_layers`, else the board's copper layers).
  */
-export function stackCensus(text: string, root: SNode, board: Board, acc: Acceptance, comps: Map<string, Comp>, boardPath = ""): StackCensus {
+export function stackCensus(text: string, root: SNode, board: Board, acc: OperationRules, comps: Map<string, Comp>, boardPath = ""): StackCensus {
   const copper = acc.stack_policy?.copper_layers ?? board.copperLayers;
   const radii = new Map<string, number>();
   const shapes = new Map<string, ContactShape>();
@@ -272,14 +272,14 @@ export async function checkInnerPower(ctx: ReviewCtx): Promise<CheckResult> {
   const r = newResult("inner_power", "L3");
   const cfg = ctx.project.cfg.inner_power;
   const acc = ctx.acceptance;
-  if (cfg === false || (!cfg && !supplierStack(acc))) {
+  if (cfg === false || !supplierStack(acc)) {
     r.status = "skipped";
-    r.detail = cfg === false ? "turned off (review.inner_power: false)" : "no supplier_stack in the acceptance and review.inner_power not set";
+    r.detail = cfg === false ? "turned off (review.inner_power: false)" : "unknown: supplier stack and current data not supplied";
     return r;
   }
   if (!acc) {
-    r.status = "error";
-    r.detail = "no acceptance.json: the audit needs the declared currents";
+    r.status = "skipped";
+    r.detail = "unknown: declared currents not supplied";
     return r;
   }
   if (!ctx.comps) {
@@ -295,6 +295,9 @@ export async function checkInnerPower(ctx: ReviewCtx): Promise<CheckResult> {
     r.status = "error";
     r.detail = `inner-power audit failed: ${e instanceof Error ? e.message : String(e)}`;
     return r;
+  }
+  if(!audit.rows.length) {
+    r.status="skipped"; r.detail="unknown: no current-declared inner power nets"; return r;
   }
   const out = join(ctx.out, "inner-power-complete.json");
   await writeFile(out, JSON.stringify(audit, null, 2) + "\n");

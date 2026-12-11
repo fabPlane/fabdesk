@@ -67,6 +67,11 @@ export const ProjectManifest = z.object({
     adoptedAt: z.string(),
     pcbSha256: z.string().regex(/^[a-f0-9]{64}$/),
   }).optional(),
+  /**
+   * The folder was the person's own before fabPlane opened it in place (Import → From this
+   * computer). Opening a board there must never overwrite a file fabPlane did not write.
+   */
+  linkedFolder: z.literal(true).optional(),
   /** Omitted selects Freerouting with automatic fab_router fallback. `capacity` is a legacy fab_router alias. */
   router: z.enum(["fab_router", "capacity", "freerouting", "tracemaker"]).optional(),
   agent: z.object({ lastUsed: AgentId.optional() }).default({}),
@@ -322,6 +327,11 @@ export const Settings = z.object({
   webmcpWriteTools: z.boolean().default(false),
   /** Send crash/error reports to Sentry (only when a DSN is configured; see docs/sentry.md). */
   errorReporting: z.boolean().default(true),
+  /**
+   * Local, device-only onboarding funnel (PostHog capture). Default on. Not part of Cloud Settings.
+   * Capture is still a no-op when `POSTHOG_KEY` is unset.
+   */
+  productAnalytics: z.boolean().default(true),
   /**
    * Local, installation-wide consent to back up stored conversations and tool traces for analysis.
    * Only meaningful once `usageArchiveChoiceComplete` is set; read it through `usageArchiveAllowed`.

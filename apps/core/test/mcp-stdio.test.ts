@@ -7,7 +7,7 @@ import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js"
 import { MCP_APPS_EXTENSION, MCP_APP_MIME, type CoreServices } from "@fabdesk/tools";
 import { BOARD_WORKFLOW_MD } from "@fabdesk/agents";
 import { BOARD_WORKFLOW_PROMPT, BOARD_WORKFLOW_RESOURCE_URI } from "../src/mcp-sessions";
-import { serve, type Daemon } from "../src/serve";
+import { serve, type Daemon } from "./serve-fixture";
 import { mockServices } from "../../../packages/tools/test/mock-services";
 
 let home: string;
@@ -112,13 +112,13 @@ describe("stdio proxy: a board project for an external agent", () => {
     for (const n of ["verify_drc", "schematic_edit", "pcb_update_from_schematic"]) expect(names).not.toContain(n);
     const instructions = board.getInstructions() ?? "";
     expect(instructions).toContain("Board workflow");
-    expect(instructions).toContain("A1-A9");
+    expect(instructions).toContain("KiCad");
     expect(instructions).toContain("listed from the start");
     expect(instructions).toContain(BOARD_WORKFLOW_RESOURCE_URI);
     const doc = await board.readResource({ uri: BOARD_WORKFLOW_RESOURCE_URI });
     expect((doc.contents[0] as { text: string }).text).toBe(BOARD_WORKFLOW_MD);
     const prompt = await board.getPrompt({ name: BOARD_WORKFLOW_PROMPT, arguments: { project: "Placed Board" } });
-    expect((prompt.messages[0]!.content as { text: string }).text).toContain(BOARD_WORKFLOW_MD);
+    expect((prompt.messages[0]!.content as { text: string }).text.endsWith(BOARD_WORKFLOW_MD)).toBe(true);
     // tool calls still carry the proxy's project, alongside the host hint in _meta
     const status = await board.callTool({ name: "project_status", arguments: {} });
     expect(status.isError).toBeFalsy();

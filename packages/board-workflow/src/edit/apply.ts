@@ -1,31 +1,36 @@
+import { moveClearance } from "./move-clearance";
+import { HEIGHT_INPUT_FILE, type HeightScreen } from "../height-inputs";
+import { EDIT_NECKDOWN_LENGTH_MM } from "../lastmile/plans";
+import { identifyEditPairs } from "./pairs";
+import { ambiguousEffectReferences } from "./meaning";
+import { copperChanges, netResolver } from "./copper-items";
+import { recordEditScope } from "./measurements";
 /**
- * Apply: an isolated copy of the project with the change made on the board AND the schematic sheets, the requirements
- * copied and edited with a ledger. The unedited project is scored first so a failure after the edit can be attributed.
+ * Apply: an isolated copy of the project with the change made on the board AND the schematic sheets, with native design copies and a ledger. The unedited project is scored first so a failure after the edit can be attributed.
  * Repair (re-routing what the edit opened) is the route stage's job; `edit.json` records what it should look at.
  */
-import { existsSync, readFileSync, writeFileSync } from "node:fs";
+import { writeFileSync } from "node:fs";
 import { copyFile, cp, mkdir, readFile, readdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import type { AcceptanceResults, CheckKey } from "../accept";
-import { BOARD_DIR, exists } from "../files";
-import type { Acceptance, CircuitRequirement, HeightsRequirement, MechanicalRequirement } from "../requirements";
-import { REQUIREMENT_FILES } from "../requirements";
-import { pairsOf, type EditEnv } from "./env";
+import { exists } from "../files";
+import { type EditEnv } from "./env";
 import { fillAddDefaults, impact, boardModel, type ImpactReport } from "./impact";
 import { planMoves, cutPads, type MoveLedger } from "./move";
 import { addFootprint, ensureNetDeclared, fpInfo, setFpDnp, setPadNet, setValue, swapFootprint, type SwapLog } from "./ops";
-import { pruneDangling, deletePadless } from "./prune";
+import { deletePadless } from "./prune";
 import type { EditPlan } from "./plan";
 import { splitPin } from "./plan";
 import { SheetSet, addSymbol, relabel, removePinOrphans, setSymFlags, setSymProps, stop, EditStop } from "./sch";
-import { footprintSpans, refOf, removeBlocks, sideOf } from "./text";
+import { footprintSpans, refOf, removeBlocks } from "./text";
+import { moveEntries, finalMoveLedgers, verifyRequestedMovePoses } from "./move-effects";
 import { readBoard } from "../board";
 import { parseSexpr } from "../sexpr";
 import { readProjectSettings } from "../project";
 import { sha256 } from "./copper";
 import { directLink, type LinkLog } from "./link";
-import { applyCopper, applyHole, applyStackBoard, holeRecord, stackAcceptance, type CopperLog, type StackLog } from "./keys";
-import { holeValue, type HoleRecord } from "./hole";
+import { applyCopper, applyHole, applyStackBoard, holeRecord, type CopperLog, type StackLog } from "./keys";
+import { type HoleRecord } from "./hole";
 import { dirname } from "node:path";
 
 /** What a scoring run returns (an `AcceptanceResult` fits). */
@@ -38,17 +43,17 @@ export type ScoreFn = (dir: string) => Promise<Scored>;
 export interface ApplyLog {
   before?: Record<CheckKey, boolean>;
   before_cached?: string;
+  /** KiCad record of the unedited copy; excluded from candidate reply history. */
+  before_measurement_id?: string;
   accepted_before?: Record<string, string>;
   footprints?: number;
   segments_deleted?: number;
   vias_deleted?: number;
   arcs_deleted?: number;
-  pruned_items?: number;
-  pad_cut?: { removed: number; pruned: number; cut_nets: string[] };
+  pad_cut?: { removed: number; cut_nets: string[] };
   swaps: SwapLog[];
   adds: Array<{ ref: string; footprint_file: string; schematic: string; near: unknown; link?: LinkLog }>;
   net_changes: Array<{ pin: string; from: string; to: string; schematic: string; label_was: string }>;
-  net_change_pruned?: number;
   net_change_padless_deleted?: number;
   net_change_padless_nets?: string[];
   landing?: MoveLedger;
@@ -61,7 +66,7 @@ export interface ApplyLog {
   hole?: HoleRecord;
   /** plan.stack (stack_plan): what changed; the record is stack-plan.json. */
   stack?: StackLog;
-  /** Project-relative files besides the board and the sheets that the candidate changed (a library footprint, acceptance.json): adopt carries them. */
+  /** Project-relative files besides the board and the sheets that the candidate changed (a library footprint): adopt carries them. */
   extra_files?: string[];
 }
 
@@ -81,9 +86,6 @@ export async function copyProject(src: string, dest: string): Promise<void> {
   }
 }
 
-const BAD_BEFORE: CheckKey[] = ["A3_parity", "A4_circuit", "A5_anchors", "A9_heights"];
-
-const jsonIn = <T>(p: string): T => JSON.parse(readFileSync(p, "utf8")) as T;
 const jsonOut = (p: string, v: unknown) => writeFileSync(p, JSON.stringify(v, null, 1) + "\n");
 
 /**
@@ -94,37 +96,39 @@ export async function applyEdit(
   plan: EditPlan,
   env: EditEnv,
   out: string,
-  opts: { score: ScoreFn; beforeScored?: (dir: string) => Promise<{ scored: Scored; cached?: string }> },
+  opts: { score: ScoreFn; beforeScored?: (dir: string) => Promise<{ scored: Scored; cached?: string; measurementId?: string }> },
 ): Promise<{ rep: ImpactReport; log: ApplyLog; pcbText: string }> {
+  const identifiedPairs = env.pairs ?? identifyEditPairs(env.pcbText, env.req);
+  env = { ...env, pairs: identifiedPairs };
+  const known = new Set<string>(Object.keys(copperChanges("(kicad_pcb)", env.pcbText)));
+  const root = parseSexpr(env.pcbText),
+    resolveNet = netResolver(root);
+  const collect = (node: import("../sexpr").SNode) => {
+    if (node[0] === "net" && node.length > 2) known.add(String(node[2]));
+    if (node.some((v) => Array.isArray(v) && v[0] === "net")) known.add(resolveNet(node));
+    for (const v of node) if (Array.isArray(v)) collect(v);
+  };
+  collect(root);
+  for (const a of plan.add ?? []) for (const n of Object.values(a.pins)) known.add(n);
+  for (const n of plan.net ?? []) known.add(n.to);
+  const unknown = (plan.also_change?.nets ?? []).filter((n) => !known.has(n));
+  if (unknown.length && !plan.stack?.copper_source)
+    throw new EditStop(`FAIL plan.also_change.nets: unknown nets ${unknown.join(", ")}`);
+  const ambiguous=ambiguousEffectReferences(env.pcbText,{plan,applied:{swaps:[],adds:[],net_changes:[],symbols:0}});
+  if(ambiguous.length)throw new EditStop(`FAIL ambiguous footprint references: ${ambiguous.slice(0,12).join(", ")}; assign unique references before applying this plan`);
   fillAddDefaults(plan, env.pcbText);
   const rep = impact(plan, env);
   if (!rep.verdict.startsWith("PASS")) throw new EditStop(rep.verdict);
   if (await exists(out)) throw new EditStop(`${out} exists`);
   await mkdir(join(out, ".."), { recursive: true });
   await copyProject(env.projectDir, out);
-  // the candidate is its own project: requirements and onboarding record travel with it
-  const home = join(out, BOARD_DIR);
-  await mkdir(home, { recursive: true });
-  await cp(join(env.projectDir, BOARD_DIR, "requirements"), join(home, "requirements"), { recursive: true });
-  if (await exists(join(env.projectDir, BOARD_DIR, "onboard.json"))) await cp(join(env.projectDir, BOARD_DIR, "onboard.json"), join(home, "onboard.json"));
   const gone = new Set(plan.remove ?? []);
   const log: ApplyLog = { swaps: [], adds: [], net_changes: [], symbols: 0 };
-  // Fail fast on inherited mismatches: the assembled project must pass parity/circuit/anchors/heights BEFORE the edit, or
-  // after-edit failures cannot be attributed.
+  // The unedited project is measured first: the "before" every later comparison shows. What it already fails is a fact
+  // about the board, not a reason to stop the edit.
   const b = opts.beforeScored ? await opts.beforeScored(out) : { scored: await opts.score(out) };
-  const before = b.scored;
   if (b.cached) log.before_cached = b.cached;
-  log.before = before.summary;
-  jsonOut(join(out, "before-acceptance.json"), { summary: before.summary, results: before.results });
-  let bad = BAD_BEFORE.filter((k) => !before.summary[k]);
-  // a board that already fails a check can be edited when the plan names the failure with a reason; the judgement is then "no new failure"
-  const accepted = Object.fromEntries(Object.entries(plan.accept_before ?? {}).filter(([k]) => bad.includes(k as CheckKey)));
-  if (Object.keys(accepted).length) {
-    log.accepted_before = accepted;
-    bad = bad.filter((k) => !(k in accepted));
-  }
-  if (bad.length)
-    throw new EditStop(`STOP the source project fails [${bad.map((k) => `'${k}'`).join(", ")}] before the edit (see ${join(home, "accept")}): name each in plan.accept_before with the reason, or fix the source first so an after-edit failure can be attributed`);
+  if (b.measurementId) log.before_measurement_id = b.measurementId;
   const sheets = new SheetSet(out);
   const pcbPath = join(out, env.pcbName);
   let text = await readFile(pcbPath, "utf8");
@@ -132,6 +136,10 @@ export async function applyEdit(
   let stackLog: ReturnType<typeof applyStackBoard>["log"] | null = null;
   if (plan.stack) {
     const r = applyStackBoard(text, plan, env);
+    if (plan.stack.copper_source) {
+      const missing = unknown.filter(n => !r.source_nets.includes(n));
+      if (missing.length) throw new EditStop(`FAIL plan.also_change.nets: unknown nets ${missing.join(", ")}`);
+    }
     text = r.text;
     stackLog = r.log;
   }
@@ -145,18 +153,16 @@ export async function applyEdit(
     text = r.text;
     log[`${kind}s_deleted` as "segments_deleted" | "vias_deleted" | "arcs_deleted"] = r.removed;
   }
-  const pr = pruneDangling(text, new Set(rep.copper.prune_on_nets));
-  text = pr.text;
-  log.pruned_items = pr.pruned;
-  const pairs0 = pairsOf(env.req);
+  const pairs0 = identifiedPairs.map(p => [p.p,p.n]);
   const isFixed = (r: string) => env.fixed.has(r);
+  const anchorRefs = new Set([...env.fixed]);
   // copper first, on the old geometry: pads whose net changes and every pad of a swapped footprint
   const fps0 = boardModel(text, env.pcbName).board.footprints;
   const targets: Array<[string, string]> = (plan.net ?? []).map((nc) => splitPin(nc.pin));
   const copperPreserving = new Set((plan.swap ?? []).filter(sw => sw.footprint && swapFootprint(text, out, sw.ref, sw.footprint, sw.side).log.copper_preserved).map(sw => sw.ref));
   for (const sw of plan.swap ?? []) if (sw.footprint && !copperPreserving.has(sw.ref)) for (const p of Object.keys(fps0.get(sw.ref)!.pins)) targets.push([sw.ref, p]);
   if (targets.length) {
-    const r = cutPads(text, targets, pairs0);
+    const r = cutPads(text, targets, pairs0, true);
     text = r.text;
     log.pad_cut = r.log;
   }
@@ -190,16 +196,13 @@ export async function applyEdit(
   if (plan.net?.length) {
     // the old net's stub to the pad dangles only once the pad has its new net
     const froms = new Set(log.net_changes.map((c) => c.from));
-    const p2 = pruneDangling(text, froms);
-    text = p2.text;
-    log.net_change_pruned = p2.pruned;
     const dp = deletePadless(text, froms);
     text = dp.text;
     log.net_change_padless_deleted = dp.deleted;
     log.net_change_padless_nets = dp.nets;
   }
-  type Landing = import("./move").MoveSpec;
-  const landing: Landing[] = (plan.swap ?? []).filter((sw) => sw.footprint && !copperPreserving.has(sw.ref)).map((sw) => ({ ref: sw.ref, to: [fps0.get(sw.ref)!.x, fps0.get(sw.ref)!.y, fps0.get(sw.ref)!.rot] as [number, number, number] }));
+  type Landing = import("./move").PlacementSpec;
+  const landing: Landing[] = (plan.swap ?? []).filter((sw) => sw.footprint && !copperPreserving.has(sw.ref)).map((sw) => ({ ref: sw.ref, footprintChanged: true, to: [fps0.get(sw.ref)!.x, fps0.get(sw.ref)!.y, fps0.get(sw.ref)!.rot] as [number, number, number] }));
   for (const ad of plan.add ?? []) {
     const fpsNow = boardModel(text, env.pcbName).board;
     const likeFp = fpsNow.footprints.has(ad.like) ? fpInfo(text, ad.like) : null;
@@ -232,11 +235,11 @@ export async function applyEdit(
       const b3 = text.slice(sp.start, sp.end).replace(`(layer "${side}.Cu")`, () => `(layer "${side}.Cu")\n    (path "${sheet}/${symUuid}")`);
       text = text.slice(0, sp.start) + b3 + text.slice(sp.end);
     }
-    landing.push({ ref: ad.ref, near: [tx, ty], radius: ad.radius ?? 10, rotations: ad.rotations ?? "any", basis: `added part near ${Array.isArray(tgt) ? `[${tgt.join(", ")}]` : tgt}` });
+    landing.push({ ref: ad.ref, footprintChanged: true, near: [tx, ty], radius: ad.radius ?? 10, rotations: ad.rotations ?? "any", basis: `added part near ${Array.isArray(tgt) ? `[${tgt.join(", ")}]` : tgt}` });
     log.adds.push({ ref: ad.ref, footprint_file: af.src, schematic: schName, near: tgt });
   }
   if (landing.length) {
-    const r = planMoves(text, isFixed, landing, plan.displace ?? { radius: 6 }, pairs0);
+    const r = planMoves(text, isFixed, landing, plan.displace ?? { radius: 6 }, pairs0, true, anchorRefs, moveClearance(env.projectDir, env.stem).clearance);
     text = r.text;
     log.landing = r.led;
   }
@@ -245,7 +248,7 @@ export async function applyEdit(
   const linkAdds = (plan.add ?? []).filter((ad) => typeof ad.near === "string" && ad.near.includes(".") && ad.link !== false);
   if (linkAdds.length) {
     const ps = readProjectSettings(await readFile(join(env.projectDir, `${env.stem}.kicad_pro`), "utf8").catch(() => "{}"));
-    const clearance = Math.max(ps.classes.find((c) => c.name === "Default")?.clearance ?? 0, ps.minClearance ?? 0) || 0.2;
+    const clearance = Math.max(ps.classes.find((c) => c.name === "Default")?.clearance ?? ps.minClearance ?? 0.2, ps.minClearance ?? 0);
     for (const ad of linkAdds) {
       let lk = directLink(text, ad.ref, ad.near as string, clearance);
       // blocked where the landing put it: try poses round the target pad, nearest first, each through the same
@@ -265,7 +268,7 @@ export async function applyEdit(
         for (const to of tries) {
           let pm: ReturnType<typeof planMoves>;
           try {
-            pm = planMoves(text, isFixed, [{ ref: ad.ref, to }], null, pairs0);
+            pm = planMoves(text, isFixed, [{ ref: ad.ref, to }], null, pairs0, true, anchorRefs, moveClearance(env.projectDir, env.stem).clearance);
           } catch (e) {
             if (!(e instanceof EditStop)) throw e;
             if (!best) for (const m of e.message.matchAll(/(?:^|[:;,] )([A-Z]{1,4}\d+[A-Z]?) \(/g)) if (m[1] !== ad.ref) nearerBlocked.add(m[1]!);
@@ -275,7 +278,7 @@ export async function applyEdit(
           if (best && cut.length >= best.extra) continue;
           const l2 = directLink(pm.text, ad.ref, near, clearance);
           if ("skipped" in l2.log) continue;
-          best = { text: l2.text, log: { ...l2.log, placed: to.map((v) => Math.round(v * 1e4) / 1e4) as [number, number, number], ...(nearerBlocked.size ? { nearer_blocked_by: [...nearerBlocked].sort().slice(0, 8) } : {}) }, cut: pm.led.cut_nets, extra: cut.length };
+          best = { text: l2.text, log: { ...l2.log, placed: moveEntries(pm.led).find((m) => m.ref === ad.ref)?.to ?? to, ...(nearerBlocked.size ? { nearer_blocked_by: [...nearerBlocked].sort().slice(0, 8) } : {}) }, cut: pm.led.cut_nets, extra: cut.length };
           if (!cut.length) break;
         }
         if (best) {
@@ -289,7 +292,7 @@ export async function applyEdit(
     }
   }
   if (plan.move?.length) {
-    const r = planMoves(text, isFixed, plan.move, plan.displace, pairs0);
+    const r = planMoves(text, isFixed, plan.move, plan.displace, pairs0, true, anchorRefs, moveClearance(env.projectDir, env.stem).clearance);
     text = r.text;
     log.moves = r.led;
   }
@@ -311,6 +314,11 @@ export async function applyEdit(
     copperLedger = r.ledger;
   }
   await writeFile(pcbPath, text);
+  const saved = await readFile(pcbPath, "utf8");
+  const { board: finalBoard, ledgers } = finalMoveLedgers(saved, [log.landing, log.moves]);
+  verifyRequestedMovePoses(finalBoard, plan);
+  if (log.landing) log.landing = ledgers[0]!;
+  if (log.moves) log.moves = ledgers[1]!;
   if (hole) {
     log.hole = holeRecord(plan, env.pcbText, text, hole.centre, hole.libRel);
     jsonOut(join(out, "hole-edit.json"), log.hole);
@@ -328,93 +336,28 @@ export async function applyEdit(
     }
   }
   sheets.flush();
-  // requirements: proposed copy with the change and its ledger
-  const rq = join(home, "requirements");
-  const c = jsonIn<CircuitRequirement & { components: Array<Record<string, unknown>> }>(join(rq, REQUIREMENT_FILES.circuit));
-  c.components = c.components.filter((x) => !gone.has(x["reference"] as string));
-  const comp = new Map<string, Record<string, unknown>>(c.components.map((x) => [x["reference"] as string, x as Record<string, unknown>]));
-  for (const sw of plan.swap ?? []) {
-    if (sw.value !== undefined) comp.get(sw.ref)!["value"] = sw.value;
-    if (sw.footprint) comp.get(sw.ref)!["footprint"] = sw.footprint;
+  if (plan.stack && stackLog) {
+    const appliedChanges = copperChanges(env.pcbText, text);
+    if (stackLog.source_nets) stackLog.source_nets = stackLog.source_nets.filter(net => appliedChanges[net]);
+    log.stack = stackLog;
   }
-  // the hole's new Value (fabdesk's circuit.json lists board-only parts too; the toolkit's does not)
-  if (plan.hole && comp.has(plan.hole.ref)) comp.get(plan.hole.ref)!["value"] = holeValue(plan.hole.ref, plan.hole.size_mm);
-  for (const nc of plan.net ?? []) {
-    const [r, pd] = splitPin(nc.pin);
-    const x = comp.get(r)!;
-    (x["pins"] as Record<string, string>)[pd] = nc.to;
-  }
-  for (const ad of plan.add ?? [])
-    c.components.push({ reference: ad.ref, value: ad.value ?? "", footprint: ad.footprint, baseline: `edit ${plan.id}`, source_reference: null, original_footprint: null, pins: ad.pins, approved_geometry_exception: null, basis: ad.basis ?? plan.reason });
-  jsonOut(join(rq, REQUIREMENT_FILES.circuit), c);
-  const finalBoard = readBoard(parseSexpr(text));
-  const m = jsonIn<MechanicalRequirement>(join(rq, REQUIREMENT_FILES.mechanical));
-  m.anchors = m.anchors.filter((a) => !gone.has(a.reference));
-  for (const mv of (plan.move ?? []).filter((x) => x.to)) {
-    const to = mv.to!;
-    const ent = { reference: mv.ref, at: [String(Number(to[0].toFixed(6))), String(Number(to[1].toFixed(6)))] as [string, string], rotation: [String(Number((((to[2] % 360) + 360) % 360).toFixed(6)))] as [string], layer: finalBoard.footprints.get(mv.ref)?.layer ?? "F.Cu", basis: mv.basis ?? plan.authority ?? null };
-    const had = m.anchors.some((a) => a.reference === mv.ref);
-    if (had || mv.anchor) m.anchors = [...m.anchors.filter((a) => a.reference !== mv.ref), ent];
-  }
-  jsonOut(join(rq, REQUIREMENT_FILES.mechanical), m);
-  const acc = jsonIn<Acceptance>(join(rq, REQUIREMENT_FILES.acceptance));
-  const hp = join(rq, REQUIREMENT_FILES.heights);
-  if (existsSync(hp)) {
-    const h = jsonIn<HeightsRequirement & { entries: Array<Record<string, unknown>> }>(hp);
-    h.entries = h.entries.filter((e) => !gone.has(e["ref"] as string));
-    const spans = footprintSpans(text);
-    const partSide = (ref: string) => {
-      const sp = spans.get(ref);
-      return sp ? sideOf(text.slice(sp.start, sp.end)) : "B";
-    };
-    for (const x of [...(plan.swap ?? []), ...(plan.add ?? [])])
-      if (x.height_mm !== undefined) {
-        h.entries = [...h.entries.filter((e) => e["ref"] !== x.ref), { ref: x.ref, side: ("side" in x && x.side) || partSide(x.ref), height_above_surface_mm: x.height_mm, basis: x.height_basis ?? `edit ${plan.id}` }];
-      }
-    jsonOut(hp, h);
-  }
-  for (const cl of Object.values(acc.net_classes.classes)) {
-    if (cl.pairs) cl.pairs = cl.pairs.filter((p) => !p.some((n) => dead.has(n)));
-    if (cl.nets) cl.nets = cl.nets.filter((n) => !dead.has(n));
-  }
-  for (const [net, d] of Object.entries(acc.net_classes.tap_pads ?? {})) {
-    if (d && typeof d === "object" && !net.startsWith("_")) for (const k of Object.keys(d)) if (gone.has(k.split(".")[0]!)) delete d[k];
-  }
-  const newAnchors = (plan.move ?? []).filter((mv) => mv.anchor).map((mv) => mv.ref);
-  if (newAnchors.length) {
-    const fx = ((acc as Record<string, unknown>)["fixed"] ??= {}) as Record<string, string>;
-    fx["anchors"] = (fx["anchors"] ?? "") + ` Edit ${plan.id}: ${newAnchors.join(", ")} are anchors at their edited poses.`;
-  }
-  const mvLog = log.moves;
-  for (const nc of plan.net ?? []) {
-    // a pad joining a power class can be a tap (acceptance tap_rule), with its width basis
-    if (nc.tap_width) {
-      const tp = (acc.net_classes.tap_pads ??= {});
-      const cur = (tp[nc.to] ??= {}) as Record<string, { width: number; basis: string }>;
-      cur[nc.pin] = { width: nc.tap_width, basis: nc.tap_basis ?? plan.reason ?? "" };
-    }
-  }
-  if (plan.stack) {
-    const r = stackAcceptance(acc as unknown as Record<string, unknown>, plan.stack);
-    log.stack = { classes_updated: r.updated, classes_split: r.split, removed_paths: r.removed_paths, ...stackLog! };
-    extra.push(join(BOARD_DIR, "requirements", REQUIREMENT_FILES.acceptance));
-  }
-  const edits = ((acc as Record<string, unknown>)["edits"] ??= []) as unknown[];
-  edits.push({
-    id: plan.id, authority: plan.authority ?? null, reason: plan.reason ?? null,
-    moved: mvLog?.moved ?? [], carried: mvLog?.carried ?? [], near: mvLog?.near ?? [], displaced: mvLog?.displaced ?? [], anchors_added: newAnchors,
-    swapped: [...log.swaps, ...(plan.swap ?? []).filter((s) => !s.footprint).map((s) => ({ ref: s.ref, value: s.value ?? null, fields: s.fields ?? null }))],
-    added: log.adds, net_changes: log.net_changes, removed: [...gone].sort(), nets_deleted: [...dead].sort(),
-    accepted_unconnected: plan.accept_unconnected ?? [], notes: plan.notes ?? {},
-    ...(log.copper ? { copper: log.copper } : {}), ...(log.hole ? { hole: log.hole } : {}), ...(log.stack ? { stack: log.stack } : {}),
-  });
-  jsonOut(join(rq, REQUIREMENT_FILES.acceptance), acc);
   if (log.stack)
     jsonOut(join(out, "stack-plan.json"), {
       plan: plan.id, source: env.projectDir, out, source_pcb_sha256: sha256(env.pcbText), pcb_sha256: sha256(text),
       copper_source: log.stack.copper_source, changed_copper: log.stack.changed_copper, removed_vias: log.stack.removed_vias,
     });
+  const heights = [...(plan.swap ?? []).map(x=>({...x,operation:"swap"})), ...(plan.add ?? []).map(x=>({...x,operation:"add"}))].filter(x=>x.height_mm !== undefined);
+  if (heights.length) {
+    const path = join(out, HEIGHT_INPUT_FILE);
+    const screen = await readFile(path,"utf8").then(t=>JSON.parse(t) as HeightScreen,(e:NodeJS.ErrnoException)=>{if(e.code!=="ENOENT") throw e;return {entries:[]};});
+    for (const x of heights) screen.entries = [...screen.entries.filter(e=>e.ref!==x.ref), {
+      ref:x.ref,height_above_surface_mm:x.height_mm!,basis:x.height_basis ?? "height explicitly supplied in edit plan",
+      source:`board_edit ${plan.id} ${x.operation} ${x.ref}`,
+    }];
+    await writeFile(path,JSON.stringify(screen,null,2)+"\n");
+    extra.push(HEIGHT_INPUT_FILE);
+  }
   if (extra.length) log.extra_files = extra;
-  jsonOut(join(out, "edit.json"), { plan, impact: rep, applied: log });
+  jsonOut(join(out, "edit.json"), { plan, impact: rep, applied: log, scope: { ...recordEditScope(env.pcbText, text, { plan, impact: rep, applied: log }, identifiedPairs), neck_allowance_mm: EDIT_NECKDOWN_LENGTH_MM } });
   return { rep, log, pcbText: text };
 }

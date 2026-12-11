@@ -35,6 +35,7 @@ type PersistedRouter = {
 };
 
 type InstallJob = {
+  startedAt: number;
   abort: AbortController;
   promise: Promise<RouterSnapshot>;
   received: number;
@@ -86,6 +87,8 @@ export type EngineEnsureOptions = RouterInstallOptions & {
 
 export type RouterRegistryDeps = {
   home: string;
+  /** Monotonic clock for measured install elapsed time. */
+  now?: () => number;
   fetch?: typeof fetch;
   catalog?: RouterCatalogEntry[];
   bundled?: Partial<Record<RouterCatalogId, BundledRouter>>;
@@ -120,6 +123,15 @@ export async function buildAtlc(srcDir: string, log: (line: string) => void, sig
   }
 }
 
+/** Bridge capabilities used by both connect choices and readiness text. */
+export type BridgeRouterStatus = {
+  ok: boolean;
+  routers?: Partial<Record<"fab_router" | "freerouting", {ok: boolean}>>;
+};
+export function bridgeRouterReady(bridge: BridgeRouterStatus | null | undefined, id: "fab_router" | "freerouting"): boolean {
+  return bridge?.ok === true && bridge.routers?.[id]?.ok === true;
+}
+
 export interface RouterRegistry {
   list(preferredRouter?: RouterCatalogId): RouterList;
   get(id: RouterCatalogId): RouterSnapshot;
@@ -130,6 +142,11 @@ export interface RouterRegistry {
    * FABDESK_KRT_DIR, TRACEMAKER_BIN, FREEROUTING_JAR): that is reported instead. Automatic calls honour
    * `autoInstallEngines` and do not retry an install that already failed in this process.
    */
+  canAutoInstall?(id: RouterCatalogId): boolean;
+  /** Opportunistic first-use install; never blocks the tool or retries a failed background attempt. */
+  startBackground?(id: RouterCatalogId): Promise<EngineEnsureResult> | null;
+  /** A fact for the agent, including measured elapsed install time and the opt-out / failure reason. */
+  readinessLine?(bridge?: BridgeRouterStatus): string;
   ensure(id: RouterCatalogId, opts?: EngineEnsureOptions): Promise<EngineEnsureResult>;
   /**
    * TraceMaker's placer (`tracemaker-place`): TRACEMAKER_PLACE_BIN when set (never installed over when broken), else
@@ -173,7 +190,7 @@ export function traceMakerPlacerNear(tracemaker: string, root?: string | null): 
 export function probeTraceMakerCliVersion(path: string): string | null {
   for (const args of [["version"], ["--version"]] as const) {
     try {
-      const out = spawnSync(path, args, { timeout: 1500, encoding: "utf8" });
+      const out = spawnSync(path, args, { timeout: 1500, encoding: "utf8", windowsHide: true });
       const parsed = parseTraceMakerVersion(`${out.stdout ?? ""} ${out.stderr ?? ""}`);
       if (parsed) return parsed;
     } catch {
@@ -190,6 +207,8 @@ class FileRouterRegistry implements RouterRegistry {
   private readonly env: NodeJS.ProcessEnv;
   private readonly inflight = new Map<RouterCatalogId, InstallJob>();
   private readonly versionProbes = new Map<string, string | null>();
+  /** Background preparation is attempted only once per engine in this registry. */
+  private readonly backgroundStarted = new Set<RouterCatalogId>();
   /** Automatic installs that failed in this process: not retried until an explicit install. */
   private readonly autoFailed = new Map<RouterCatalogId, string>();
   /** Why the last placer upgrade (TraceMaker reinstall for tracemaker-place) did not add it; not retried automatically. */
@@ -198,9 +217,15 @@ class FileRouterRegistry implements RouterRegistry {
 
   constructor(private readonly deps: RouterRegistryDeps) {
     this.root = routersRoot(deps.home);
-    this.catalog = deps.catalog ?? defaultRouterCatalog(deps.env ?? process.env);
-    this.bundled = { fab_router: { version: "bundled" }, ...deps.bundled };
     this.env = deps.env ?? process.env;
+    this.catalog = deps.catalog ?? defaultRouterCatalog(this.env);
+    const version = this.env["FABDESK_BUNDLED_FREEROUTING_VERSION"]?.trim();
+    const jar = this.env["FREEROUTING_JAR"];
+    this.bundled = {
+      fab_router: { version: "bundled" },
+      ...(version && jar && isFile(jar) ? { freerouting: { version, path: jar } } : {}),
+      ...deps.bundled,
+    };
     this.persisted = this.readState();
   }
 
@@ -219,6 +244,47 @@ class FileRouterRegistry implements RouterRegistry {
     return snap.ready && snap.path ? snap.path : null;
   }
 
+  canAutoInstall(id: RouterCatalogId): boolean {
+    return this.entry(id).install !== "bundled" &&
+      this.deps.settings?.().autoInstallEngines !== false &&
+      !this.overrideProblem(id) && !this.autoFailed.has(id);
+  }
+
+  startBackground(id: RouterCatalogId): Promise<EngineEnsureResult> | null {
+    if (!this.catalog.some(entry => entry.id === id)) return null;
+    if (this.backgroundStarted.has(id) || this.inflight.has(id) || this.get(id).ready || !this.canAutoInstall(id)) return null;
+    this.backgroundStarted.add(id);
+    // ensure owns the opt-out, override checks, shared install and automatic-failure policy.
+    return this.ensure(id).catch((error: unknown) => {
+      const why = `${this.entry(id).displayName} did not install: ${error instanceof Error ? error.message : String(error)}`;
+      this.autoFailed.set(id, why);
+      return { id, path: null, why };
+    });
+  }
+
+  readinessLine(bridge?: BridgeRouterStatus): string {
+    return "Routers: " + this.catalog.filter(e => ["fab_router", "freerouting", "krt", "tracemaker"].includes(e.id)).map(entry => {
+      const id = entry.id;
+      const name = id === "krt" ? "KRT" : entry.displayName;
+      const snap = this.get(id);
+      if (id === "fab_router" || id === "freerouting") return bridgeRouterReady(bridge, id) ? `${name} ready (PCB bridge)` : `${name} unavailable (PCB bridge${bridge ? " reports unavailable" : " status not checked"})`;
+      if (snap.ready) return `${name} ready`;
+      const job = this.inflight.get(id);
+      if (job && !job.done) return `${name} installing (${this.installSeconds(job)} s so far)`;
+      const problem = this.overrideProblem(id);
+      if (problem) return `${name} unavailable: ${problem}`;
+      const failed = this.autoFailed.get(id);
+      if (failed) return `${failed} (not retried automatically; board_engines {"action":"install","engine":"${id}"} retries)`;
+      if (this.deps.settings?.().autoInstallEngines === false)
+        return `${name} not installed; automatic installs are off: board_engines {"action":"install","engine":"${id}"}`;
+      return `${name} ${snap.state === "failed" ? `install failed: ${snap.error ?? snap.installHint}` : "not installed"}`;
+    }).join("; ");
+  }
+
+  private installSeconds(job: InstallJob): number {
+    return Math.max(0, Math.floor(((this.deps.now?.() ?? performance.now()) - job.startedAt) / 1000));
+  }
+
   async ensure(id: RouterCatalogId, opts: EngineEnsureOptions = {}): Promise<EngineEnsureResult> {
     const entry = this.entry(id);
     const snap = this.snapshot(entry);
@@ -233,7 +299,8 @@ class FileRouterRegistry implements RouterRegistry {
       if (failed) return { id, path: null, why: `${failed} (not retried automatically; board_engines {"action":"install","engine":"${id}"} retries)` };
     }
     this.autoFailed.delete(id);
-    opts.onLine?.(`${entry.displayName} is not installed: installing it now (one time${entry.id === "krt" ? ", a few minutes cold" : ""})`);
+    const waiting = this.inflight.get(id);
+    if (!waiting) opts.onLine?.(`${entry.displayName} is not installed: installing it now (0 s so far)`);
     const done = await this.install(id, opts.onLine ? { onLine: opts.onLine } : {});
     if (done.ready && done.path) {
       opts.onLine?.(`${entry.displayName} ${done.versionInstalled ?? ""} installed at ${done.path}`.replace(/\s+/g, " "));
@@ -295,7 +362,7 @@ class FileRouterRegistry implements RouterRegistry {
     if (existing) {
       if (opts.onLine) {
         existing.listeners.add(opts.onLine);
-        opts.onLine(`joining the ${id} install already running (${existing.phase})`);
+        opts.onLine(`${this.entry(id).displayName}: waiting for the install already running (${this.installSeconds(existing)} s so far; ${existing.phase})`);
       }
       return existing.promise;
     }
@@ -320,6 +387,7 @@ class FileRouterRegistry implements RouterRegistry {
     }
     const abort = new AbortController();
     const job: InstallJob = {
+      startedAt: this.deps.now?.() ?? performance.now(),
       abort,
       promise: Promise.resolve(this.snapshot(entry)),
       received: 0,
@@ -444,7 +512,8 @@ class FileRouterRegistry implements RouterRegistry {
         state: "installed",
         ready: true,
         installHint: envName === PATH_ATLC ? `Using the atlc on PATH at ${local}.` : `Using ${envName}=${local}. ${clear} to manage ${entry.displayName} from Settings.`,
-        versionInstalled: probed ?? entry.version,
+        // A user-supplied JAR may differ from the catalog download.
+        ...(entry.id === "freerouting" ? {} : { versionInstalled: probed ?? entry.version }),
         path: local,
         overriddenBy: envName,
       };
@@ -846,7 +915,7 @@ function findNamedFile(
 }
 
 async function defaultSpawn(cmd: string, args: string[]): Promise<number> {
-  const proc = Bun.spawn([cmd, ...args], { stdout: "ignore", stderr: "pipe" });
+  const proc = Bun.spawn([cmd, ...args], { stdout: "ignore", stderr: "pipe", windowsHide: true });
   return proc.exited;
 }
 

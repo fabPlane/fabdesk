@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { mockServices } from "../../../packages/tools/test/mock-services";
 import { Store } from "../src/db";
-import { serve, type Daemon } from "../src/serve";
+import { serve, type Daemon } from "./serve-fixture";
 
 test("Settings opt-out cancels a pending retry, and opting back in resumes the unsent backfill", async () => {
   const root = await mkdtemp(join(tmpdir(), "fabdesk-usage-consent-"));

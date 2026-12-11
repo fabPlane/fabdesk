@@ -53,6 +53,8 @@ export const ToolsetIdOrAlias = z
         : (id as ToolsetId),
   );
 
+export const TOOL_CONTRACT_VERSION = "option-1-mcp/1.0.0";
+
 export const TOOL_NAME_RE = /^[a-z][a-z0-9_]*$/;
 
 export type ToolAnnotations = {
@@ -181,6 +183,7 @@ export class ToolError extends Error {
       | "cancelled"
       | "unavailable"
       | "internal" = "internal",
+    readonly data?: Record<string, unknown>,
   ) {
     super(message);
     this.name = "ToolError";
@@ -318,7 +321,7 @@ export class ToolRegistry {
     if (!this.contractCache) {
       const encoded = JSON.stringify(this.manifest());
       this.contractCache = {
-        version: "option-1-mcp/1.0.0",
+        version: TOOL_CONTRACT_VERSION,
         sha256: createHash("sha256").update(encoded).digest("hex"),
       };
     }
