@@ -129,8 +129,18 @@ export const FpPcbBoardSpec = z.object({
     )
     .optional(),
   holes: z.array(z.object({ x: z.number(), y: z.number(), diameterMm: z.number() })).optional(),
+  /**
+   * `rotationDeg` is counter-clockwise as KiCad shows it. It is carried in the file for board families
+   * (`docs/board-families.md`); the compiler does not apply it yet and places every footprint unrotated.
+   */
   placements: z
-    .array(z.object({ ref: z.string(), position: z.object({ x: z.number(), y: z.number() }) }))
+    .array(
+      z.object({
+        ref: z.string(),
+        position: z.object({ x: z.number(), y: z.number() }),
+        rotationDeg: z.number().optional(),
+      }),
+    )
     .optional(),
 });
 export type FpPcbBoardSpec = z.infer<typeof FpPcbBoardSpec>;

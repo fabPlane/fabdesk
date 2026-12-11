@@ -1,0 +1,82 @@
+{
+  "schema": "fabdesk.board-family-lock/1",
+  "family": "compute-fmu",
+  "variant": "qcs6490-h743",
+  "slots": {
+    "usb_compute": {
+      "option": "default",
+      "block": "usb-c-device-port",
+      "version": "1.0.0",
+      "hash": "0106963efd4afedb4737e6ad84441b6899e812a622636beb54c77d965cd1c5fc",
+      "pinmap": "verified",
+      "refs": [
+        "J101",
+        "R101",
+        "R102"
+      ]
+    },
+    "usb_fmu": {
+      "option": "default",
+      "block": "usb-c-device-port",
+      "version": "1.0.0",
+      "hash": "0106963efd4afedb4737e6ad84441b6899e812a622636beb54c77d965cd1c5fc",
+      "pinmap": "verified",
+      "refs": [
+        "J201",
+        "R201",
+        "R202"
+      ]
+    },
+    "power": {
+      "option": "default",
+      "block": "power-dual-usb-3v3",
+      "version": "1.0.0",
+      "hash": "5542b1c67d2a53d2143bb09f574e4d897d29f10b6c5dc803d9ed1ea61abbcf15",
+      "pinmap": "verified",
+      "refs": [
+        "D301",
+        "D302",
+        "U301",
+        "C301",
+        "C302"
+      ]
+    },
+    "fmu": {
+      "option": "h743",
+      "block": "fmu-stm32h743vitx",
+      "version": "1.0.0",
+      "hash": "07b0d1c1585f4f2e665878032293ce52086c89aa0b87b35a1a54762fabb56870",
+      "pinmap": "verified",
+      "refs": [
+        "U401",
+        "C401",
+        "C402",
+        "C403",
+        "C404",
+        "C405",
+        "C406",
+        "C407",
+        "C408",
+        "C409",
+        "R401",
+        "J401"
+      ]
+    },
+    "compute": {
+      "option": "qcs6490",
+      "block": "compute-qualcomm-qcs6490-som",
+      "version": "0.2.0",
+      "hash": "595a93f4c2aa78131f44a789e86893a4dea3f98946404f14987b1d29250a70f8",
+      "pinmap": "placeholder",
+      "refs": [
+        "J501",
+        "J502",
+        "C501",
+        "U501",
+        "C502",
+        "C503"
+      ]
+    }
+  },
+  "netlistSha256": "0eadedcd5607e96a2f86084de2010ca7b25aa0a3ecd16d26830307221f402c14"
+}
