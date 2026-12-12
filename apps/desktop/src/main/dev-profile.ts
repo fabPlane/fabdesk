@@ -7,6 +7,7 @@
  * Default: unpackaged = dev profile. `FABDESK_DEV_PROFILE=1` forces it on a packaged nightly;
  * `FABDESK_DEV_PROFILE=0` forces the production identity (useful for side-by-side tests).
  */
+import { mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { posix, win32 } from "node:path";
 
@@ -20,6 +21,7 @@ export const PROD_LINUX_WM_CLASS = "fabPlane";
 export const DEV_LINUX_WM_CLASS = "fabplane-dev";
 export const PROD_CORE_HOME_DIR = "fabdesk";
 export const DEV_CORE_HOME_DIR = "fabdesk-dev";
+export const LINUX_DEV_DESKTOP_ENTRY_MARKER = "# Managed by fabPlane dev launch";
 /** Fixed loopback port for a dev-profile core so MCP configs survive `bun --watch` reloads. */
 export const DEFAULT_DEV_CORE_PORT = "47831";
 
@@ -53,6 +55,90 @@ export function useDevProfile(opts: { packaged: boolean; env?: NodeJS.ProcessEnv
   const flag = parseDevProfileFlag(opts.env?.["FABDESK_DEV_PROFILE"]);
   if (flag !== undefined) return flag;
   return !opts.packaged;
+}
+
+/**
+ * Icon an unpackaged run shows, relative to `apps/desktop/build`: the "DEV" band artwork by default,
+ * the plain shipped artwork with `FABDESK_DEV_ICON=0` (screen recordings). Packaged apps use the
+ * icon in their bundle, so they get none.
+ */
+export function developmentIconFile(opts: {
+  packaged: boolean;
+  platform: NodeJS.Platform;
+  env?: NodeJS.ProcessEnv;
+}): string | undefined {
+  if (opts.packaged) return undefined;
+  const banner = parseDevProfileFlag(opts.env?.["FABDESK_DEV_ICON"]) !== false;
+  if (opts.platform === "win32") return banner ? "dev/icon.ico" : "icon.ico";
+  if (opts.platform === "linux") return banner ? "dev/icon-512.png" : "icons/512x512.png";
+  return banner ? "dev/icon.png" : "icon.png";
+}
+
+function sanitizeDesktopField(value: string): string {
+  return value.replaceAll(/[\r\n]+/g, " ").trim();
+}
+
+/** XDG applications folder where GNOME/Wayland shells look up desktop entries by `StartupWMClass`. */
+export function linuxDesktopEntryDir(env: NodeJS.ProcessEnv = {}): string {
+  const home = env["HOME"] && env["HOME"] !== "" ? env["HOME"] : homedir();
+  const dataHome = env["XDG_DATA_HOME"] && env["XDG_DATA_HOME"] !== "" ? env["XDG_DATA_HOME"] : posix.join(home, ".local", "share");
+  return posix.join(dataHome, "applications");
+}
+
+export function linuxDevDesktopEntry(opts: { name: string; wmClass: string; iconPath: string }): string {
+  return [
+    LINUX_DEV_DESKTOP_ENTRY_MARKER,
+    "[Desktop Entry]",
+    "Type=Application",
+    `Name=${sanitizeDesktopField(opts.name)}`,
+    "Exec=/usr/bin/env true",
+    `Icon=${sanitizeDesktopField(opts.iconPath)}`,
+    `StartupWMClass=${sanitizeDesktopField(opts.wmClass)}`,
+    "NoDisplay=true",
+    "",
+  ].join("\n");
+}
+
+/**
+ * Ensures `$XDG_DATA_HOME/applications/fabplane-dev.desktop` points at the unpackaged dev icon so
+ * GNOME/Wayland docks show it instead of a generic gear. Never overwrites an unmanaged user file.
+ */
+export function syncLinuxDevDesktopEntry(opts: {
+  packaged: boolean;
+  platform: NodeJS.Platform;
+  identity: DesktopIdentity;
+  iconPath: string | undefined;
+  env?: NodeJS.ProcessEnv;
+}): string | undefined {
+  if (opts.packaged || opts.platform !== "linux" || !opts.identity.devProfile || !opts.iconPath) {
+    return undefined;
+  }
+  const dir = linuxDesktopEntryDir(opts.env);
+  const target = posix.join(dir, opts.identity.desktopName);
+  const content = linuxDevDesktopEntry({
+    name: opts.identity.productName,
+    wmClass: opts.identity.linuxWmClass,
+    iconPath: opts.iconPath,
+  });
+  try {
+    let existing: string | null = null;
+    try {
+      existing = readFileSync(target, "utf8");
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "ENOENT") return undefined;
+    }
+    if (existing !== null) {
+      if (!existing.includes(LINUX_DEV_DESKTOP_ENTRY_MARKER)) return undefined;
+      if (existing === content) return target;
+    }
+    mkdirSync(dir, { recursive: true });
+    const tmp = `${target}.${process.pid}.tmp`;
+    writeFileSync(tmp, content, "utf8");
+    renameSync(tmp, target);
+    return target;
+  } catch {
+    return undefined;
+  }
 }
 
 export function desktopIdentity(devProfile: boolean): DesktopIdentity {
