@@ -130,8 +130,8 @@ identity do not reset; in-app updates fetch this feed by URL and do not use `app
 | `CSC_LINK`, `CSC_KEY_PASSWORD` | macOS Developer ID certificate (base64 .p12) |
 | `APPLE_ID`, `APPLE_APP_SPECIFIC_PASSWORD`, `APPLE_TEAM_ID` | Notarization |
 | `AZURE_TENANT_ID`, `AZURE_CLIENT_ID`, `AZURE_CLIENT_SECRET` | Azure Trusted Signing (Entra app registration; service principal with secret) |
-| `AZURE_CODE_SIGNING_ENDPOINT`, `AZURE_CODE_SIGNING_ACCOUNT_NAME`, `AZURE_CODE_SIGNING_CERT_PROFILE_NAME` | Azure Trusted Signing account: regional endpoint (for example `https://eus.codesigning.azure.net/`), account name, certificate profile name. Injected as electron-builder `win.azureSignOptions` only when all six Azure secrets are set. |
-| `AZURE_CODE_SIGNING_PUBLISHER_NAME` | Optional. Certificate CN / publisher name passed through to `win.azureSignOptions.publisherName`. |
+| `AZURE_CODE_SIGNING_ENDPOINT`, `AZURE_CODE_SIGNING_ACCOUNT_NAME`, `AZURE_CODE_SIGNING_CERT_PROFILE_NAME` | Azure Trusted Signing account: regional endpoint (for example `https://eus.codesigning.azure.net/`), account name, certificate profile name. |
+| `AZURE_CODE_SIGNING_PUBLISHER_NAME` | Certificate CN / publisher name. Required by electron-builder 26 `win.azureSignOptions` (must match the signing certificate). Injected only when all seven Azure secrets are set. |
 | `WIN_CSC_LINK`, `WIN_CSC_KEY_PASSWORD` | Windows PFX/OV code-signing certificate. Used when Azure Trusted Signing is not fully configured. |
 | `REQUIRE_WIN_SIGNING` | Optional secret or Actions variable. When `1`/`true`, the Windows Authenticode step fails if the `.exe` is not `Valid` even without signing credentials. |
 | `FAB_PCB_RELEASE_TOKEN` | Fine-grained contents-read token for private `fabPlane/fab_pcb`. Workflows use it to check out the exact submodule commit and desktop builds download tag `backend-<vendor/fab_pcb commit prefix>`, refusing an unpinned/latest bundle. A missing token or missing tag fails the build before packaging. |

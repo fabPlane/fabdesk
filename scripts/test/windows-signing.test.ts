@@ -6,14 +6,13 @@ import { join } from "node:path";
 const require = createRequire(import.meta.url);
 const signing = require("../windows-signing.cjs") as {
   AZURE_REQUIRED: string[];
-  AZURE_PUBLISHER: string;
   windowsSigningFromEnv: (env: Record<string, string | undefined>) => {
     mode: "azure" | "pfx" | "unsigned" | "misconfigured";
     azureSignOptions?: {
       endpoint: string;
       codeSigningAccountName: string;
       certificateProfileName: string;
-      publisherName?: string;
+      publisherName: string;
     };
     error?: string;
     warning?: string;
@@ -38,6 +37,7 @@ const azureEnv = {
   AZURE_CODE_SIGNING_ENDPOINT: "https://eus.codesigning.azure.net/",
   AZURE_CODE_SIGNING_ACCOUNT_NAME: "fabdesk",
   AZURE_CODE_SIGNING_CERT_PROFILE_NAME: "fabdesk-cert",
+  AZURE_CODE_SIGNING_PUBLISHER_NAME: "TensorFleet",
 };
 
 describe("windowsSigningFromEnv", () => {
@@ -66,16 +66,16 @@ describe("windowsSigningFromEnv", () => {
       endpoint: "https://eus.codesigning.azure.net/",
       codeSigningAccountName: "fabdesk",
       certificateProfileName: "fabdesk-cert",
+      publisherName: "TensorFleet",
     });
-    expect(state.azureSignOptions).not.toHaveProperty("publisherName");
   });
 
-  test("passes optional publisherName through when set", () => {
-    const state = signing.windowsSigningFromEnv({
-      ...azureEnv,
-      AZURE_CODE_SIGNING_PUBLISHER_NAME: "TensorFleet",
-    });
-    expect(state.azureSignOptions?.publisherName).toBe("TensorFleet");
+  test("treats a missing publisher name as a partial Azure configuration", () => {
+    const { AZURE_CODE_SIGNING_PUBLISHER_NAME: _, ...withoutPublisher } = azureEnv;
+    const state = signing.windowsSigningFromEnv(withoutPublisher);
+    expect(state.mode).toBe("misconfigured");
+    expect(state.error).toContain("AZURE_CODE_SIGNING_PUBLISHER_NAME");
+    expect(state.azureSignOptions).toBeUndefined();
   });
 
   test("rejects a partial Azure configuration instead of shipping unsigned", () => {
@@ -159,7 +159,7 @@ describe("electron-builder config overlay", () => {
 
   test("config function extends YAML and stays inert without secrets", () => {
     const saved = { ...process.env };
-    for (const name of [...signing.AZURE_REQUIRED, signing.AZURE_PUBLISHER, "WIN_CSC_LINK", "REQUIRE_WIN_SIGNING"])
+    for (const name of [...signing.AZURE_REQUIRED, "WIN_CSC_LINK", "REQUIRE_WIN_SIGNING"])
       delete process.env[name];
     try {
       expect(loadBuilderConfig()).toEqual({ extends: "./electron-builder.yml" });
@@ -178,6 +178,7 @@ describe("electron-builder config overlay", () => {
         endpoint: "https://eus.codesigning.azure.net/",
         codeSigningAccountName: "fabdesk",
         certificateProfileName: "fabdesk-cert",
+        publisherName: "TensorFleet",
       });
     } finally {
       for (const name of Object.keys(azureEnv)) delete process.env[name];
@@ -236,7 +237,6 @@ describe("release workflow Windows signing", () => {
   test("docs list the GitHub Actions secret names", () => {
     for (const name of [
       ...signing.AZURE_REQUIRED,
-      signing.AZURE_PUBLISHER,
       "WIN_CSC_LINK",
       "WIN_CSC_KEY_PASSWORD",
       "REQUIRE_WIN_SIGNING",

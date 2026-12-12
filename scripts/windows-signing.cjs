@@ -12,7 +12,7 @@
  *   AZURE_CODE_SIGNING_ENDPOINT
  *   AZURE_CODE_SIGNING_ACCOUNT_NAME
  *   AZURE_CODE_SIGNING_CERT_PROFILE_NAME
- *   AZURE_CODE_SIGNING_PUBLISHER_NAME   (optional; certificate CN)
+ *   AZURE_CODE_SIGNING_PUBLISHER_NAME   (certificate CN; required by electron-builder 26 schema)
  *   WIN_CSC_LINK, WIN_CSC_KEY_PASSWORD  (PFX/OV fallback)
  *   REQUIRE_WIN_SIGNING                 (optional; fail if the .exe is not Valid)
  */
@@ -26,9 +26,8 @@ const AZURE_REQUIRED = [
   "AZURE_CODE_SIGNING_ENDPOINT",
   "AZURE_CODE_SIGNING_ACCOUNT_NAME",
   "AZURE_CODE_SIGNING_CERT_PROFILE_NAME",
+  "AZURE_CODE_SIGNING_PUBLISHER_NAME",
 ];
-
-const AZURE_PUBLISHER = "AZURE_CODE_SIGNING_PUBLISHER_NAME";
 
 /** @param {string | undefined} value */
 function nonempty(value) {
@@ -44,7 +43,7 @@ function truthy(value) {
  * @param {NodeJS.ProcessEnv | Record<string, string | undefined>} env
  * @returns {{
  *   mode: "azure" | "pfx" | "unsigned" | "misconfigured",
- *   azureSignOptions?: { endpoint: string, codeSigningAccountName: string, certificateProfileName: string, publisherName?: string },
+ *   azureSignOptions?: { endpoint: string, codeSigningAccountName: string, certificateProfileName: string, publisherName: string },
  *   error?: string,
  *   warning?: string,
  *   requireValidSignature: boolean,
@@ -63,21 +62,19 @@ function windowsSigningFromEnv(env) {
       mode: "misconfigured",
       error:
         `Azure Trusted Signing is partially configured (missing ${missing.join(", ")}). ` +
-        `Set all of: ${AZURE_REQUIRED.join(", ")}. ` +
-        `Optional: ${AZURE_PUBLISHER}.`,
+        `Set all of: ${AZURE_REQUIRED.join(", ")}.`,
       requireValidSignature: true,
     };
   }
 
   if (azureComplete) {
-    const publisherName = nonempty(env[AZURE_PUBLISHER]) ? env[AZURE_PUBLISHER].trim() : "";
     return {
       mode: "azure",
       azureSignOptions: {
         endpoint: env.AZURE_CODE_SIGNING_ENDPOINT.trim(),
         codeSigningAccountName: env.AZURE_CODE_SIGNING_ACCOUNT_NAME.trim(),
         certificateProfileName: env.AZURE_CODE_SIGNING_CERT_PROFILE_NAME.trim(),
-        ...(publisherName ? { publisherName } : {}),
+        publisherName: env.AZURE_CODE_SIGNING_PUBLISHER_NAME.trim(),
       },
       ...(pfx
         ? {
@@ -97,7 +94,7 @@ function windowsSigningFromEnv(env) {
     mode: "unsigned",
     warning:
       "Windows installer is unsigned. Add Azure Trusted Signing secrets " +
-      `(${AZURE_REQUIRED.join(", ")}, optional ${AZURE_PUBLISHER}) ` +
+      `(${AZURE_REQUIRED.join(", ")}) ` +
       "or WIN_CSC_LINK + WIN_CSC_KEY_PASSWORD. Set REQUIRE_WIN_SIGNING=1 to fail unsigned releases.",
     requireValidSignature: requireSigning,
   };
@@ -160,7 +157,6 @@ function printCli() {
 
 module.exports = {
   AZURE_REQUIRED,
-  AZURE_PUBLISHER,
   windowsSigningFromEnv,
   evaluateAuthenticode,
 };
