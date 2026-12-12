@@ -129,11 +129,21 @@ identity do not reset; in-app updates fetch this feed by URL and do not use `app
 | `FABDESK_SUBMODULE_SSH_KEY` | Read-only deploy key for the private `TensorFleet/fabplane.com` submodule. The fabPlane organization disables deploy keys, so this secret must not be used for `fabPlane/fab_pcb`. |
 | `CSC_LINK`, `CSC_KEY_PASSWORD` | macOS Developer ID certificate (base64 .p12) |
 | `APPLE_ID`, `APPLE_APP_SPECIFIC_PASSWORD`, `APPLE_TEAM_ID` | Notarization |
-| `WIN_CSC_LINK`, `WIN_CSC_KEY_PASSWORD` | Windows code-signing certificate |
+| `AZURE_TENANT_ID`, `AZURE_CLIENT_ID`, `AZURE_CLIENT_SECRET` | Azure Trusted Signing (Entra app registration; service principal with secret) |
+| `AZURE_CODE_SIGNING_ENDPOINT`, `AZURE_CODE_SIGNING_ACCOUNT_NAME`, `AZURE_CODE_SIGNING_CERT_PROFILE_NAME` | Azure Trusted Signing account: regional endpoint (for example `https://eus.codesigning.azure.net/`), account name, certificate profile name. |
+| `AZURE_CODE_SIGNING_PUBLISHER_NAME` | Certificate CN / publisher name. Required by electron-builder 26 `win.azureSignOptions` (must match the signing certificate). Injected only when all seven Azure secrets are set. |
+| `WIN_CSC_LINK`, `WIN_CSC_KEY_PASSWORD` | Windows PFX/OV code-signing certificate. Used when Azure Trusted Signing is not fully configured. |
+| `REQUIRE_WIN_SIGNING` | Optional secret or Actions variable. When `1`/`true`, the Windows Authenticode step fails if the `.exe` is not `Valid` even without signing credentials. |
 | `FAB_PCB_RELEASE_TOKEN` | Fine-grained contents-read token for private `fabPlane/fab_pcb`. Workflows use it to check out the exact submodule commit and desktop builds download tag `backend-<vendor/fab_pcb commit prefix>`, refusing an unpinned/latest bundle. A missing token or missing tag fails the build before packaging. |
 | `FABPLANE_RELEASE_DISPATCH_TOKEN` | Fine-grained token with **Actions read+write** on **only `TensorFleet/fabplane.com`**. The `website` job uses it to dispatch `desktop-release.yml`, poll that run with `gh run view`, and fail if the public feed does not update. |
 
-Without signing secrets the workflow still produces unsigned installers.
+Without signing secrets the workflow still produces unsigned installers. The Windows
+job then records `Get-AuthenticodeSignature` (signer subject, thumbprint, timestamp,
+Status) and **warns that the artifact is unsigned** rather than claiming it was signed.
+Once Azure Trusted Signing or `WIN_CSC_LINK` is configured, that step fails unless
+Status is `Valid`. electron-builder 26 uses the `TrustedSigning` PowerShell module
+(`Invoke-TrustedSigning`); hosted `windows-latest` / `windows-2025` runners do not
+need an extra Azure.CodeSigning.Dlib or Windows SDK signtool install for that path.
 
 The fab_pcb release must contain `fp-pcb-backend-<target>.tar.gz` for `linux-x64`,
 `darwin-arm64`, and `windows-x64`, each with `bundle.json` at the archive root.
@@ -152,7 +162,8 @@ certutil -hashfile fabPlane-0.1.42-win-x64.exe SHA256   # Windows
 
 - Every release run verifies its own installers on the runner (`scripts/verify-installers.ts`:
   `hdiutil verify`, mount, `codesign`, the bundled core runs; `unzip -t`, AppImage extract, `dpkg-deb`,
-  `7z t`) and the release job compares the transferred artifacts against per-runner checksums before
+  `7z t`). Windows then runs `scripts/verify-windows-signature.ps1` (`Get-AuthenticodeSignature` on
+  the NSIS `.exe`). The release job compares the transferred artifacts against per-runner checksums before
   tagging. A build that fails either step is not released.
 - Public installer workflow artifacts are retained for one day because the permanent GitHub
   Release receives the same files immediately. Internal-build artifacts are retained for seven days.

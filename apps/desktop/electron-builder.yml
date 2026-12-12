@@ -88,6 +88,15 @@ linux:
 win:
   icon: build/icon.ico
   executableName: fabplane
+  # Windows Authenticode: do not put azureSignOptions here. Packaging uses
+  # electron-builder.config.cjs, which injects win.azureSignOptions only when every
+  # Azure Trusted Signing env var is set (AZURE_TENANT_ID, AZURE_CLIENT_ID,
+  # AZURE_CLIENT_SECRET, AZURE_CODE_SIGNING_ENDPOINT, AZURE_CODE_SIGNING_ACCOUNT_NAME,
+  # AZURE_CODE_SIGNING_CERT_PROFILE_NAME, AZURE_CODE_SIGNING_PUBLISHER_NAME).
+  # electron-builder 26 then installs the TrustedSigning PowerShell module and calls
+  # Invoke-TrustedSigning (no Azure.CodeSigning.Dlib / extra signtool setup).
+  # Otherwise WIN_CSC_LINK + WIN_CSC_KEY_PASSWORD (PFX/OV) are used when set.
+  # Local and CI builds with none of those secrets stay unsigned. See docs/releases.md.
   # NSIS only: a portable target shares the artifact name and overwrote the installer in releases
   # (a portable exe ignores /S and runs from %TEMP%).
   target: [nsis]

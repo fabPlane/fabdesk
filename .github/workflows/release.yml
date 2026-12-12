@@ -336,21 +336,65 @@ jobs:
           S_APPLE_ID: ${{ secrets.APPLE_ID }}
           S_APPLE_APP_SPECIFIC_PASSWORD: ${{ secrets.APPLE_APP_SPECIFIC_PASSWORD }}
           S_APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          S_AZURE_TENANT_ID: ${{ secrets.AZURE_TENANT_ID }}
+          S_AZURE_CLIENT_ID: ${{ secrets.AZURE_CLIENT_ID }}
+          S_AZURE_CLIENT_SECRET: ${{ secrets.AZURE_CLIENT_SECRET }}
+          S_AZURE_CODE_SIGNING_ENDPOINT: ${{ secrets.AZURE_CODE_SIGNING_ENDPOINT }}
+          S_AZURE_CODE_SIGNING_ACCOUNT_NAME: ${{ secrets.AZURE_CODE_SIGNING_ACCOUNT_NAME }}
+          S_AZURE_CODE_SIGNING_CERT_PROFILE_NAME: ${{ secrets.AZURE_CODE_SIGNING_CERT_PROFILE_NAME }}
+          S_AZURE_CODE_SIGNING_PUBLISHER_NAME: ${{ secrets.AZURE_CODE_SIGNING_PUBLISHER_NAME }}
+          S_REQUIRE_WIN_SIGNING: ${{ secrets.REQUIRE_WIN_SIGNING || vars.REQUIRE_WIN_SIGNING }}
         run: |
           # CSC_LINK is the Apple Developer ID certificate. electron-builder on Windows falls back to it
           # when WIN_CSC_LINK is absent, which produced installers with an untrusted Authenticode
           # signature, so the Apple certificate is exported on macOS only. Windows signing uses
-          # WIN_CSC_LINK / WIN_CSC_KEY_PASSWORD (a code-signing certificate for Windows) when set.
+          # Azure Trusted Signing when the AZURE_* secrets below are complete, else
+          # WIN_CSC_LINK / WIN_CSC_KEY_PASSWORD (a PFX/OV certificate) when set.
           names="APPLE_ID APPLE_APP_SPECIFIC_PASSWORD APPLE_TEAM_ID"
           case "$RUNNER_OS" in
             macOS) names="CSC_LINK CSC_KEY_PASSWORD $names" ;;
-            Windows) names="WIN_CSC_LINK WIN_CSC_KEY_PASSWORD" ;;
+            Windows) names="WIN_CSC_LINK WIN_CSC_KEY_PASSWORD AZURE_TENANT_ID AZURE_CLIENT_ID AZURE_CLIENT_SECRET AZURE_CODE_SIGNING_ENDPOINT AZURE_CODE_SIGNING_ACCOUNT_NAME AZURE_CODE_SIGNING_CERT_PROFILE_NAME AZURE_CODE_SIGNING_PUBLISHER_NAME REQUIRE_WIN_SIGNING" ;;
           esac
           for name in $names; do
             value="$(printenv "S_$name" || true)"
             if [ -n "$value" ]; then echo "$name=$value" >> "$GITHUB_ENV"; echo "$name: set"; else echo "$name: unset"; fi
           done
           if [ "$RUNNER_OS" != macOS ] || [ -z "$S_CSC_LINK" ]; then echo "CSC_IDENTITY_AUTO_DISCOVERY=false" >> "$GITHUB_ENV"; fi
+
+      # electron-builder 26 Azure Trusted Signing (win.azureSignOptions) runs
+      # Invoke-TrustedSigning from the TrustedSigning PowerShell module. It does not
+      # need Azure.CodeSigning.Dlib, Azure PowerShell (Az), or an extra signtool install
+      # on windows-latest / windows-2025; the module is installed here so a PSGallery
+      # failure is visible before packaging. PFX signing uses electron-builder's bundled
+      # signtool. See scripts/windows-signing.cjs.
+      - name: Prepare Windows Trusted Signing
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $false
+          $raw = & bun scripts/windows-signing.cjs --json
+          if ($LASTEXITCODE -ne 0) {
+            Write-Host "::error::$raw"
+            exit $LASTEXITCODE
+          }
+          $state = $raw | ConvertFrom-Json
+          Write-Host "Windows signing mode: $($state.mode)"
+          "WIN_SIGN_MODE=$($state.mode)" >> $env:GITHUB_ENV
+          if ($state.mode -ne 'azure') {
+            Write-Host "Skipping TrustedSigning module install (mode=$($state.mode))."
+            if ($state.mode -eq 'pfx') { Write-Host "PFX/OV signing will use WIN_CSC_LINK via electron-builder signtool." }
+            else { Write-Host "No Windows signing credentials; the installer will be unsigned." }
+            exit 0
+          }
+          Write-Host "Installing TrustedSigning PowerShell module (>= 0.5.0) for Invoke-TrustedSigning"
+          try {
+            Install-PackageProvider -Name NuGet -MinimumVersion 2.8.5.201 -Force -Scope CurrentUser
+          } catch {
+            Write-Host "NuGet provider already present or install skipped: $($_.Exception.Message)"
+          }
+          Set-PSRepository -Name PSGallery -InstallationPolicy Trusted
+          Install-Module -Name TrustedSigning -MinimumVersion 0.5.0 -Force -Repository PSGallery -Scope CurrentUser
+          Get-Module -ListAvailable TrustedSigning | Format-Table Name, Version -AutoSize
 
       - name: Package
         shell: bash
@@ -362,7 +406,7 @@ jobs:
           # need a larger process-local file limit before that scan.
           if [ "$RUNNER_OS" = macOS ]; then ulimit -Sn 65536; fi
           cd apps/desktop
-          bunx electron-builder ${{ matrix.eb }} --publish never
+          bunx electron-builder --config electron-builder.config.cjs ${{ matrix.eb }} --publish never
 
       - name: Collect installers
         shell: bash
@@ -375,6 +419,14 @@ jobs:
       - name: Verify installers on the runner
         shell: bash
         run: bun run scripts/verify-installers.ts release-out --target ${{ matrix.target }}
+
+      # Real Authenticode check on the generated NSIS .exe (Get-AuthenticodeSignature).
+      # Fails when Azure/PFX credentials are configured or REQUIRE_WIN_SIGNING is set and
+      # Status is not Valid. Warns that the artifact is unsigned when no credentials exist.
+      - name: Verify Windows Authenticode signature
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: ./scripts/verify-windows-signature.ps1 -InstallerDir release-out
 
       - name: Stage public installers on the draft release
         if: github.ref == 'refs/heads/main' && env.CHANNEL == 'public'
