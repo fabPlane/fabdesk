@@ -202,7 +202,15 @@ export const board_review = defineTool({
           if (input.apply) await recordGate(project, await reviewGate(project));
           return ok(r.lines.join("\n"), r);
         } catch (e) {
-          throw new ToolError(e instanceof Error ? e.message : String(e), "precondition");
+          const msg = e instanceof Error ? e.message : String(e);
+          if (/review is (stale|no review)/i.test(msg)) {
+            const st = await reviewStatus(project).catch(() => null);
+            return ok(
+              `Review gate is not current (${msg}). Run board_review {"action": "run"} to refresh findings for the current board.`,
+              { ok: false, stale: true, state: st?.state ?? "stale", reason: msg, nextAction: 'board_review {"action": "run"}' },
+            );
+          }
+          throw new ToolError(msg, "precondition");
         }
       }
       case "try": {
@@ -214,7 +222,15 @@ export const board_review = defineTool({
             const r = await tryPlan(project, { plan, ids: input.ids ?? [] }, candidateBuilder(c, project, cli));
             return ok(r.lines.join("\n"), r);
           } catch (e) {
-            throw new ToolError(e instanceof Error ? e.message : String(e), "precondition");
+            const msg = e instanceof Error ? e.message : String(e);
+            if (/review is (stale|no review)/i.test(msg)) {
+              const st = await reviewStatus(project).catch(() => null);
+              return ok(
+                `Review gate is not current (${msg}). Run board_review {"action": "run"} to refresh findings for the current board.`,
+                { ok: false, stale: true, state: st?.state ?? "stale", reason: msg, nextAction: 'board_review {"action": "run"}' },
+              );
+            }
+            throw new ToolError(msg, "precondition");
           }
         });
       }

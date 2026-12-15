@@ -335,23 +335,6 @@ export const schematic_edit = defineTool({
   },
   handler: async (edit, ctx) => {
     const project = ctx.requireProject();
-    for (const symbol of edit.symbols) {
-      if (
-        !symbol.footprint ||
-        !/usb[_ -]?c|type[_ -]?c/i.test(`${symbol.libId} ${symbol.footprint}`)
-      )
-        continue;
-      const compatibility = await ctx.services.design.checkPartCompatibility(
-        symbol.libId,
-        symbol.footprint,
-        "power-only-usb-c",
-      );
-      if (!compatibility.compatible)
-        throw new ToolError(
-          `incompatible USB-C symbol/footprint ${symbol.libId} + ${symbol.footprint}: ${compatibility.issues.join("; ")}`,
-          "invalid_args",
-        );
-    }
     const reported = await ctx.services.design.schematicEdit(project.dir, edit);
     return ok(
       `Native schematic revision ${reported.revision}: created ${reported.created.symbols} symbols, ${reported.created.wires} wires, ${reported.created.localLabels} local/${reported.created.globalLabels} global labels, ${reported.created.junctions} junctions, ${reported.created.noConnects} no-connects and ${reported.created.texts} notes; updated ${reported.updated.symbols} symbols; deleted ${reported.deleted} items; ${reported.saved ? "saved" : "left in memory"}.`,

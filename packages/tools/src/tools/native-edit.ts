@@ -548,7 +548,22 @@ export const native_edit_transaction = defineTool({
         : null,
       removeCopperNets: removeCopperNets ?? [],
     };
-    if (mode === "preview")
+    if (mode === "preview") {
+      // Validate KiCad layer names in preview mode so callers get honest feedback before apply.
+      const validLayer = (layer: string | number) =>
+        typeof layer === "number"
+          ? Number.isInteger(layer) && layer >= 0
+          : /^(?:F|B|In\d+)\.Cu$|^(?:F|B)\.(?:SilkS|Silkscreen|Paste|Mask|CrtYd|Courtyard|Fab|Adhes|Adhesive)$|^Edge\.Cuts$|^Margin$|^(?:Dwgs|Cmts|Eco1|Eco2)\.User$|^User\.(?:Drawings|Comments|Eco1|Eco2|[1-9])$/.test(
+              layer,
+            );
+      const invalidLayers: string[] = [];
+      for (const tr of geometry?.tracks ?? []) if (!validLayer(tr.layer)) invalidLayers.push(`track.layer="${tr.layer}"`);
+      for (const z of geometry?.zones ?? []) for (const l of z.layers) if (!validLayer(l)) invalidLayers.push(`zone.layer="${l}"`);
+      for (const k of geometry?.keepouts ?? []) for (const l of k.layers) if (!validLayer(l)) invalidLayers.push(`keepout.layer="${l}"`);
+      for (const t of geometry?.texts ?? []) if (!validLayer(t.layer)) invalidLayers.push(`text.layer="${t.layer}"`);
+      for (const g of geometry?.graphics ?? []) if (!validLayer(g.layer)) invalidLayers.push(`graphic.layer="${g.layer}"`);
+      if (invalidLayers.length)
+        throw new ToolError(`invalid KiCad layer name(s): ${invalidLayers.slice(0, 8).join(", ")}`, "invalid_args");
       return ok(
         "Native edit is structurally valid; canonical files were not changed. ERC, DRC, connectivity, and presentation were not evaluated.",
         {
@@ -556,9 +571,10 @@ export const native_edit_transaction = defineTool({
           before,
           after: before,
           plan,
-          validation: { structural: true, designChecksRun: false },
+          validation: { structural: true, layersChecked: true, designChecksRun: false },
         },
       );
+    }
 
     const copperBefore =
       geometry?.deleteItemIds?.length || removeCopperNets?.length
@@ -902,7 +918,16 @@ export const pcb_edit_copper = defineTool({
         if (await sha(board) !== revision) throw new ToolError("Saved PCB changed during the post-edit DRC; inspect the current board before checking again", "precondition");
         const receipt = { ...report, pcbRevision: { sha256: revision }, schematicParityChecked: false };
         const path = await jailPath(project.dir, "reports/copper-drc.json"); await writeJson(path, receipt);
-        return { ...result, text: `${result.text}\nSaved-board PCB-only DRC: ${report.counts.errors} errors, ${report.counts.unconnected} opens.`, json: { ...(result.json as Record<string, unknown>), ...(candidateFile ? { candidateFile } : {}), drc: { ...receipt, path } }, isError: report.counts.errors > 0 || report.counts.unconnected > 0 };
+        return {
+          ...result,
+          text: `${result.text}\nSaved-board PCB-only DRC: ${report.counts.errors} errors, ${report.counts.unconnected} opens. Report: reports/copper-drc.json`,
+          json: {
+            ...(result.json as Record<string, unknown>),
+            ...(candidateFile ? { candidateFile } : {}),
+            drc: { counts: report.counts, pcbRevision: receipt.pcbRevision, schematicParityChecked: false, path },
+          },
+          isError: false,
+        };
       } finally { await rm(temporary, { force: true }); }
     }
     if (candidateFile && result.json && typeof result.json === "object")

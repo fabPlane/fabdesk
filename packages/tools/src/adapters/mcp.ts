@@ -41,6 +41,8 @@ const heartbeatMs = (): number =>
   Number(process.env["FABDESK_MCP_HEARTBEAT_MS"]) || MCP_PROGRESS_HEARTBEAT_MS;
 
 export const MAX_INLINE_IMAGE_BYTES = 2 * 1024 * 1024;
+/** Avoid dumping 100 KB–1 MB raw SVG XML text straight into LLM tool-result context. */
+export const MAX_INLINE_SVG_BYTES = 16 * 1024;
 
 /**
  * The client a session serves. A proxy (the stdio `fabdesk mcp`) opens the session itself, so it names the host it
@@ -417,7 +419,10 @@ export function wantsStructured(output: ToolOutput, clientName: string | undefin
   return !(output.text !== undefined && clientName !== undefined && STRUCTURED_FIRST_CLIENTS.test(clientName));
 }
 
-export async function toCallToolResult(output: ToolOutput, opts: { structured?: boolean } = {}): Promise<CallToolResult> {
+export async function toCallToolResult(
+  output: ToolOutput,
+  opts: { structured?: boolean } = {},
+): Promise<CallToolResult> {
   const content: CallToolResult["content"] = [];
   const text =
     output.text ?? (output.json !== undefined ? JSON.stringify(output.json, null, 2) : "ok");
@@ -436,14 +441,21 @@ export async function toCallToolResult(output: ToolOutput, opts: { structured?: 
       continue;
     }
     if (img.mime === "image/svg+xml") {
-      content.push({
-        type: "resource",
-        resource: {
-          uri: `file://${img.path}`,
-          mimeType: img.mime,
-          text: await readFile(img.path, "utf8"),
-        },
-      });
+      if (st.size > MAX_INLINE_SVG_BYTES && !img.requiredInline) {
+        content.push({
+          type: "text",
+          text: `SVG saved to ${img.path} (${st.size} bytes; omitted inline to keep context bounded).`,
+        });
+      } else {
+        content.push({
+          type: "resource",
+          resource: {
+            uri: `file://${img.path}`,
+            mimeType: img.mime,
+            text: await readFile(img.path, "utf8"),
+          },
+        });
+      }
     } else {
       content.push({
         type: "image",
@@ -459,12 +471,15 @@ export async function toCallToolResult(output: ToolOutput, opts: { structured?: 
     output.json !== null &&
     typeof output.json === "object" &&
     !Array.isArray(output.json)
-      ? (output.json as Record<string, unknown>)
+      ? ({
+          ...(output.json as Record<string, unknown>),
+          ...(output.imagePresentation ? { _imagePresentation: output.imagePresentation } : {}),
+        } as Record<string, unknown>)
       : undefined;
   return {
     content,
     ...(output.imagePresentation ? { _meta: { "fabplane/imagePresentation": output.imagePresentation } } : {}),
-    ...(structured ? { structuredContent: { ...structured, ...(output.imagePresentation ? { _imagePresentation: output.imagePresentation } : {}) } } : {}),
+    ...(structured ? { structuredContent: structured } : {}),
     ...(output.isError ? { isError: true } : {}),
   };
 }
@@ -498,9 +513,17 @@ function registerResources(
     const ctx = await contextFor(ctxFactory, registry, session, sessionId, undefined);
     return ctx.services.projects.list();
   };
-  const project = async (id: string) => {
-    const ctx = await contextFor(ctxFactory, registry, session, sessionId, id);
-    if (!ctx.project) throw new ToolError(`project not found: ${id}`, "not_found");
+  const project = async (rawId: string) => {
+    const decoded = (() => {
+      try {
+        return decodeURIComponent(rawId);
+      } catch {
+        return rawId;
+      }
+    })();
+    const ref = decoded === "current" || decoded === "default" ? undefined : decoded;
+    const ctx = await contextFor(ctxFactory, registry, session, sessionId, ref);
+    if (!ctx.project) throw new ToolError(`project not found: ${decoded}`, "not_found");
     return ctx;
   };
   const text = (uri: URL, mimeType: string, body: string): ReadResourceResult => ({
@@ -597,7 +620,14 @@ function registerResources(
     },
     async (uri, vars) => {
       const ctx = await project(String(vars["id"]));
-      const name = String(vars["name"]).replace(/[^a-z0-9_-]/gi, "");
+      const rawName = (() => {
+        try {
+          return decodeURIComponent(String(vars["name"]));
+        } catch {
+          return String(vars["name"]);
+        }
+      })();
+      const name = rawName.replace(/[^a-z0-9_-]/gi, "");
       const path = p(ctx.project!, PROJECT_FILES.reports, `${name}.json`);
       if (!(await exists(path))) throw new ToolError(`no report ${name}`, "not_found");
       return text(uri, "application/json", await readFile(path, "utf8"));

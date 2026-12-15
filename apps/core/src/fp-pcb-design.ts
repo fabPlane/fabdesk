@@ -585,10 +585,26 @@ export function createFpPcbDesign(deps: FpPcbDesignDeps): DesignService {
       if (parsed && (parsed["libraries"] === undefined || Array.isArray(parsed["libraries"]))) {
         // The bridge already supports frontend libraries after its bundled defaults. Supply
         // project table overrides there so symbol generation/import use them, not just final tables.
-        const libraries = [...(parsed["libraries"] as unknown[] ?? []), ...registered.filter(({ row }) => !row.disabled).map(({ kind, row }) => {
-          if (row.type !== "KiCad" || row.options) throw new ToolError(`compile cannot represent project library ${row.name} (${row.type}, options=${row.options}); use native editing`, "precondition");
-          return { kind, nickname: row.name, uri: row.uri, description: row.descr };
-        })];
+        // Deduplicate case-colliding library names (e.g. Power vs power) so exports never collide.
+        const seenLibs = new Set<string>();
+        const libraries = [
+          ...((parsed["libraries"] as Array<{ kind?: string; nickname?: string }> | undefined) ?? []),
+          ...registered
+            .filter(({ row }) => !row.disabled)
+            .map(({ kind, row }) => {
+              if (row.type !== "KiCad" || row.options)
+                throw new ToolError(
+                  `compile cannot represent project library ${row.name} (${row.type}, options=${row.options}); use native editing`,
+                  "precondition",
+                );
+              return { kind, nickname: row.name, uri: row.uri, description: row.descr };
+            }),
+        ].filter((entry) => {
+          const key = `${String(entry.kind ?? "").toLowerCase()}:${String(entry.nickname ?? "").toLowerCase()}`;
+          if (seenLibs.has(key)) return false;
+          seenLibs.add(key);
+          return true;
+        });
         const components = (parsed["netlist"] as { components?: Array<{ footprint?: string; libSource?: { lib?: string } }> } | undefined)?.components ?? [];
         for (const { kind, row } of registered.filter(({ row }) => row.disabled))
           if (components.some(component => kind === "footprint" ? component.footprint?.split(":")[0] === row.name : component.libSource?.lib === row.name))
@@ -610,9 +626,7 @@ export function createFpPcbDesign(deps: FpPcbDesignDeps): DesignService {
         await rm(join(opts.projectDir, f), { force: true });
     }
     opts.progress?.(0.05, "session");
-    let sessionWasBare = false;
     const job = await deps.sessions.withRetry(opts.projectDir, (s) => {
-      sessionWasBare = !s.path;
       // The compile registers libraries, which saves KiCad's in-memory tables over the saved ones.
       return deps.sessions.preservingProjectLibraries(opts.projectDir, s, () => deps.bridge().compile(
         s.id,
@@ -637,16 +651,10 @@ export function createFpPcbDesign(deps: FpPcbDesignDeps): DesignService {
     const durationMs = Math.round(performance.now() - started);
     const empty = { components: 0, nets: 0, footprintsAdded: 0, footprintsPlaced: 0 };
     if (!job.result) {
-      // NewProject can write its stub files before a later backend-load failure. The session is
-      // still recorded as bare in that case; release it so the next build reconnects through the
-      // generated board instead of calling NewProject again and getting "already exists" forever.
-      if (
-        sessionWasBare &&
-        /^NewProject:/i.test(job.error ?? "") &&
-        (await exists(join(opts.projectDir, BOARD_PCB)))
-      ) {
-        await deps.sessions.release(opts.projectDir);
-      }
+      // A failed compile job may have created stub files or left dirty in-memory state on the
+      // session; release it so the next tool reconnects cleanly from disk instead of hitting
+      // disk/session conflicts or "already exists" errors.
+      await deps.sessions.release(opts.projectDir).catch(() => undefined);
       return {
         ok: false,
         errors: [
@@ -666,7 +674,16 @@ export function createFpPcbDesign(deps: FpPcbDesignDeps): DesignService {
       .filter((d) => d.severity === "warning")
       .map(toBuildError);
     const ok = job.result.ok && errors.length === 0;
-    if (ok) await afterSuccessfulBuild(opts, source.files[entrypoint], warnings);
+    if (ok) {
+      await deps.sessions.adoptSaved?.(opts.projectDir, BOARD_PCB);
+      await deps.sessions.adoptSaved?.(opts.projectDir, "board.kicad_sch");
+      await afterSuccessfulBuild(opts, source.files[entrypoint], warnings);
+    } else {
+      // A rejected compile (e.g. schematic_parity conflict) can leave the live KiCad session
+      // modified in memory relative to disk; restart so follow-up inspection/placement tools
+      // never wedge on disk/session conflicts.
+      await deps.sessions.restart(opts.projectDir).catch(() => undefined);
+    }
     // The stackup the compile actually left on the board, so circuit_build can keep fabdesk.json
     // in step with it. Best effort: a build is not failed because this read failed.
     const copperLayers = ok
@@ -744,18 +761,24 @@ export function createFpPcbDesign(deps: FpPcbDesignDeps): DesignService {
     const rules = opts.board?.rules ?? fileRules(netlistText);
     if (rules) rulesByProject.set(opts.projectDir, rules);
     await keepNetClass(opts.projectDir);
+    await ensureSchematicSheetFits(opts.projectDir, { readText, writeText })
+      .then(async (resized) => {
+        if (resized) await deps.sessions.adoptSaved?.(opts.projectDir, "board.kicad_sch");
+      })
+      .catch(() => undefined);
   };
 
   const schematicInspect = async (
     projectDir: string,
     selectedSheet?: string,
   ): Promise<NativeSchematicSnapshot> => {
-    const { schematic, board } = await deps.sessions.ensureProject(projectDir, {
+    const { session, schematic, board } = await deps.sessions.ensureProject(projectDir, {
       registerLibraries: false,
     });
     const hierarchy = await schematic.hierarchy();
     const { selected: selectedEntry } = resolveSchematicSheet(hierarchy, selectedSheet);
     const root = schematic.sheet(selectedEntry.path, selectedEntry);
+    const wasClean = (await schematic.modified().catch(() => undefined)) === false;
     const [symbols, items, nets, erc, revision, pcbRevision] = await Promise.all([
       root.getSymbols(),
       root.getAllItems(),
@@ -764,6 +787,14 @@ export function createFpPcbDesign(deps: FpPcbDesignDeps): DesignService {
       schematic.revision(),
       board.revision(),
     ]);
+    // Read-only ERC in KiCad 10 can mark a clean schematic modified in memory (ERC markers).
+    // Reload it from disk when it was clean beforehand so read-only inspection never poisons
+    // subsequent save/adoption checks.
+    if (wasClean && (await schematic.modified().catch(() => false)) === true) {
+      const schPath = join(projectDir, "board.kicad_sch");
+      await schematic.close().catch(() => undefined);
+      await session.kicad.openSchematic(schPath).catch(() => undefined);
+    }
     const netByItem = new Map<string, string>();
     for (const net of nets)
       for (const sheet of net.sheets)
@@ -1441,11 +1472,13 @@ export function createFpPcbDesign(deps: FpPcbDesignDeps): DesignService {
     };
     if (applied.errorCount) {
       await board.undo().catch(() => undefined);
+      await deps.sessions.restart(projectDir).catch(() => undefined);
       return { ok: false, dryRun: false, erc: blocked.erc, update: appliedUpdate, saved: false };
     }
     const parity = await board.drc.run({ testFootprintsAgainstSchematic: true });
     if (parity.parityCount) {
       await board.undo().catch(() => undefined);
+      await deps.sessions.restart(projectDir).catch(() => undefined);
       return {
         ok: false,
         dryRun: false,
@@ -2368,6 +2401,8 @@ export function createFpPcbDesign(deps: FpPcbDesignDeps): DesignService {
     hooks: { onProgress?: (p: RouteProgress) => void; signal?: AbortSignal },
   ): Promise<RouteSummary> => {
     await deps.sessions.board(projectDir); // fails early with a precondition when nothing is built
+    const proPath = join(projectDir, BOARD_PRO);
+    const beforePro = await readFile(proPath).catch(() => null);
     const job = await deps.sessions.withRetry(projectDir, async (s) => {
       active.set(projectDir, s.id);
       try {
@@ -2397,6 +2432,14 @@ export function createFpPcbDesign(deps: FpPcbDesignDeps): DesignService {
           },
         );
       } finally {
+        // The bridge route job calls SaveDocument directly; restore any existing .kicad_pro it
+        // silently rewrote before adopting the saved PCB revision.
+        if (beforePro !== null) {
+          const afterPro = await readFile(proPath).catch(() => null);
+          if (afterPro === null || !afterPro.equals(beforePro)) {
+            await writeFile(proPath, beforePro).catch(() => undefined);
+          }
+        }
         // The job saved the live board itself; adopt that revision while routing still owns it.
         await deps.sessions.adoptSaved?.(projectDir, BOARD_PCB);
         active.delete(projectDir);
@@ -2411,6 +2454,13 @@ export function createFpPcbDesign(deps: FpPcbDesignDeps): DesignService {
     // The route job saves before routing (for the DSN export), not after applying: every tool
     // downstream reads the file, so persist what the job put on the board.
     await saveBoard(projectDir);
+    if (beforePro !== null) {
+      const afterPro = await readFile(proPath).catch(() => null);
+      if (afterPro === null || !afterPro.equals(beforePro)) {
+        await writeFile(proPath, beforePro).catch(() => undefined);
+      }
+      await keepNetClass(projectDir);
+    }
     const s = job.summary;
     return {
       ...(s.diagnostics ? { diagnostics: s.diagnostics } : {}),
@@ -2956,6 +3006,71 @@ export function evaluatePartCompatibility(
     issues,
     warnings,
   };
+}
+
+const KICAD_SHEET_SIZES: ReadonlyArray<{ name: string; width: number; height: number }> = [
+  { name: "A4", width: 297, height: 210 },
+  { name: "A3", width: 420, height: 297 },
+  { name: "A2", width: 594, height: 420 },
+  { name: "A1", width: 841, height: 594 },
+  { name: "A0", width: 1189, height: 841 },
+];
+
+/**
+ * Expand `board.kicad_sch`'s `(paper ...)` declaration when placed symbols extend beyond the
+ * sheet's drawable area (leaving a 15 mm border margin), preventing `S1_sheet_bounds` overflows
+ * on larger `circuit_build` designs without altering symbol coordinates.
+ */
+export function fitSchematicPaperDeclaration(schText: string): string | null {
+  const paperMatch = /\(paper\s+(?:"([^"]+)"(?:\s+([0-9.]+)\s+([0-9.]+))?)\)/.exec(schText);
+  if (!paperMatch) return null;
+  const currentName = paperMatch[1]!;
+  let curW = 297;
+  let curH = 210;
+  if (currentName === "User" && paperMatch[2] && paperMatch[3]) {
+    curW = Number(paperMatch[2]);
+    curH = Number(paperMatch[3]);
+  } else {
+    const known = KICAD_SHEET_SIZES.find((s) => s.name === currentName);
+    if (!known) return null;
+    curW = known.width;
+    curH = known.height;
+  }
+
+  let maxX = 0;
+  let maxY = 0;
+  const symRe = /\(symbol\s+\(lib_id\s+"[^"]+"\)\s+\(at\s+(-?[0-9.]+)\s+(-?[0-9.]+)/g;
+  let m: RegExpExecArray | null;
+  while ((m = symRe.exec(schText)) !== null) {
+    const x = Number(m[1]);
+    const y = Number(m[2]);
+    if (Number.isFinite(x) && x > maxX) maxX = x;
+    if (Number.isFinite(y) && y > maxY) maxY = y;
+  }
+  const margin = 20;
+  const neededW = maxX + margin;
+  const neededH = maxY + margin;
+  if (neededW <= curW && neededH <= curH) return null;
+
+  const standard = KICAD_SHEET_SIZES.find((s) => s.width >= neededW && s.height >= neededH);
+  const replacement = standard
+    ? `(paper "${standard.name}")`
+    : `(paper "User" ${Math.ceil(Math.max(curW, neededW) / 10) * 10} ${Math.ceil(Math.max(curH, neededH) / 10) * 10})`;
+  if (replacement === paperMatch[0]) return null;
+  return schText.slice(0, paperMatch.index) + replacement + schText.slice(paperMatch.index + paperMatch[0].length);
+}
+
+async function ensureSchematicSheetFits(
+  projectDir: string,
+  io: { readText: (p: string) => Promise<string>; writeText: (p: string, text: string) => Promise<void> },
+): Promise<boolean> {
+  const schPath = join(projectDir, "board.kicad_sch");
+  const text = await io.readText(schPath).catch(() => null);
+  if (!text) return false;
+  const updated = fitSchematicPaperDeclaration(text);
+  if (!updated) return false;
+  await io.writeText(schPath, updated);
+  return true;
 }
 
 /** Exposed for tests. */

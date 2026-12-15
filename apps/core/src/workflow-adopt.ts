@@ -14,7 +14,7 @@
 import { spawn, type ChildProcess } from "node:child_process";
 import { createHash } from "node:crypto";
 import { createServer } from "node:net";
-import { mkdtemp, readFile, rm, stat } from "node:fs/promises";
+import { mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { KiCad, type Board } from "@fp-pcb/client";
@@ -209,6 +209,29 @@ export async function releaseHeld(held: Held): Promise<void> {
   await Promise.all(held.dirs.map((d) => rm(d, { recursive: true, force: true })));
 }
 
+/**
+ * Snapshot the adjacent `.kicad_pro` beside `pcbPath` before `fn` runs and restore its exact bytes
+ * afterwards if KiCad's `SaveDocument` rewrote/upgraded it (e.g., KiCad 10 upgrading v1/v3 -> v4
+ * and dropping `hole_near_hole`). Leaves non-existent `.kicad_pro` files alone.
+ */
+export async function preservingAdjacentProjectFile<T>(
+  pcbPath: string,
+  fn: () => Promise<T>,
+): Promise<T> {
+  const proPath = pcbPath.replace(/\.kicad_pcb$/i, ".kicad_pro");
+  const beforePro = proPath !== pcbPath ? await readFile(proPath).catch(() => null) : null;
+  try {
+    return await fn();
+  } finally {
+    if (beforePro !== null) {
+      const afterPro = await readFile(proPath).catch(() => null);
+      if (afterPro === null || !afterPro.equals(beforePro)) {
+        await writeFile(proPath, beforePro).catch(() => undefined);
+      }
+    }
+  }
+}
+
 export async function adoptBoard(input: {
   target: string;
   candidate: string;
@@ -250,7 +273,7 @@ export async function adoptBoard(input: {
     }
     if (hasZones || d.removed.length || d.added.length || d.changed.length) {
       t0 = performance.now();
-      await target.doc.save();
+      await preservingAdjacentProjectFile(input.target, () => target.doc.save());
       lap("save", t0);
     }
     const residual = diffItems(await snapshot(target.doc), b).summary;

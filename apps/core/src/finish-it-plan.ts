@@ -246,7 +246,7 @@ const hasCheck = (list: string[], code: string) => list.some((k) => k === code |
 export function milestoneDone(id: FinishItMilestoneId, snap: FinishItSnapshot): boolean {
   switch (id) {
     case "schematic":
-      return snap.hasNetlist && snap.netlistComponents > 0;
+      return (snap.hasNetlist && snap.netlistComponents > 0) || (snap.hasSchematic && snap.hasBoard);
     case "build":
       return snap.hasBoard;
     case "route": {
@@ -325,7 +325,9 @@ export function snapshotNote(id: FinishItMilestoneId, snap: FinishItSnapshot): s
     case "schematic":
       return snap.hasNetlist
         ? `Netlist has ${snap.netlistComponents} component${snap.netlistComponents === 1 ? "" : "s"}`
-        : "No circuit.netlist.json yet";
+        : snap.hasSchematic
+          ? "Native board.kicad_sch present (no circuit.netlist.json)"
+          : "No circuit.netlist.json yet";
     case "build":
       return snap.hasBoard ? "board.kicad_pcb is present" : "Board not built";
     case "route":

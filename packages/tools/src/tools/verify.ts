@@ -123,8 +123,22 @@ export const verify_erc = defineTool({
     const lines = [
       `Complete saved-hierarchy ERC measured by packaged kicad-cli ${cli.version} for aggregate revision ${checkedRevision} across ${checkedHierarchy.sheets.length} referenced sheet(s): ${report.counts.errors} errors, ${report.counts.warnings} warnings${checkedRevision === currentRevision ? "" : " (STALE: a referenced schematic changed during measurement)"}`,
     ];
-    for (const v of report.violations.slice(0, limit)) lines.push(`- ${describeViolation(v)}`);
-    return { text: lines.join("\n"), json: result, isError: report.counts.errors > 0 };
+    const shownViolations = report.violations.slice(0, limit);
+    const truncatedViolations = Math.max(0, report.violations.length - shownViolations.length);
+    for (const v of shownViolations) lines.push(`- ${describeViolation(v)}`);
+    if (truncatedViolations > 0)
+      lines.push(`... (${truncatedViolations} more violations in reports/erc.json)`);
+    return {
+      text: lines.join("\n"),
+      json: {
+        counts: report.counts,
+        reportPath: "reports/erc.json",
+        violations: shownViolations,
+        truncatedViolations,
+        measurement: result.measurement,
+      },
+      isError: false,
+    };
   },
 });
 

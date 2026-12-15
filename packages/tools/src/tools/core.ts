@@ -449,10 +449,18 @@ export const circuit_build = defineTool({
     await writeReport(project, "build", summary);
     ctx.progress(1, "done");
     const c = result.counts;
+    const missingEntrypoint = !result.ok && result.errors.some((e) => e.type === "missing_entrypoint");
+    const hasNativeFiles =
+      missingEntrypoint &&
+      ((await exists(p(project, PROJECT_FILES.boardPcb))) ||
+        (await exists(p(project, "board.kicad_sch"))));
+    const nativeNote = hasNativeFiles
+      ? "\nThis project already has native KiCad files (board.kicad_sch / board.kicad_pcb) and no circuit.netlist.json; edit it directly with schematic_edit, pcb_update_from_schematic, pcb_place, or board_edit instead of circuit_build."
+      : "";
     const text = result.ok
       ? `Build OK (${rebuild} rebuild) in ${Math.round(result.durationMs)} ms: ${c.components} components, ${c.nets} nets, ${c.footprintsAdded} footprints added, ${c.footprintsPlaced} placed${result.removedCopper ? `, ${result.removedCopper.tracks} old tracks/arcs and ${result.removedCopper.vias} routed vias removed` : ""}${c.viasAdded ? `, blank drawn (${c.viasAdded} free vias, ${c.holesAdded ?? 0} holes)` : ""}.${project.manifest().board.template ? ` Template ${project.manifest().board.template}: the netlist's own board spec was replaced by the blank.` : ""}${warnings.length ? `\nWarnings:\n${formatErrors(warnings)}` : ""}`
-      : `Build FAILED (${result.errors.length} errors):\n${formatErrors(result.errors)}${result.rejectedSchematicPath ? `\nRejected schematic preserved at ${result.rejectedSchematicPath}; the canonical schematic was restored.` : ""}`;
-    const sourceGuide = result.ok ? undefined : compilerSourceHelp(result.errors);
+      : `Build FAILED (${result.errors.length} errors):\n${formatErrors(result.errors)}${result.rejectedSchematicPath ? `\nRejected schematic preserved at ${result.rejectedSchematicPath}; the canonical schematic was restored.` : ""}${nativeNote}`;
+    const sourceGuide = result.ok || hasNativeFiles ? undefined : compilerSourceHelp(result.errors);
     return {
       text: text + (sourceGuide ? "\n\n" + formatCompilerSourceHelp(sourceGuide) : ""),
       json: { ...summary, ...(sourceGuide ? { sourceGuide } : {}) },

@@ -26,6 +26,8 @@ export interface Step {
   /** Explicit fill output selection; all other native copper stays byte-identical. */
   nets?: string[];
   movableNets?: string[] | undefined;
+  /** Optional explicit connect width override forwarded to fill routers via perNet. */
+  connect?: { net: string; width?: number | undefined; movable_nets?: string[] | undefined } | undefined;
   /** `pairfix`: arguments (`--pairs REGEX`, `--ops mirror-force`). */
   args?: string[];
   /** `escape`: how far a stub reaches beyond the pad edge and the clearance it keeps, mm. */

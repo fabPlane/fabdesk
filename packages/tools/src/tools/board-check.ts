@@ -199,6 +199,26 @@ export const board_check = defineTool({
       });
       const facts = await edit.readEditProjectFacts(dir, pcb);
       ctx.progress(1, "done");
+      const violations = run.report.violations ?? [];
+      const unconnected = run.report.unconnected_items ?? [];
+      const parityItems = run.report.schematic_parity ?? [];
+      const compactJson = {
+        id: run.id,
+        file: run.file,
+        pcb: run.pcb,
+        changedDuringRun: run.changedDuringRun,
+        counts: {
+          violations: violations.length,
+          errors: violations.filter((v) => v.severity === "error" && !v.excluded).length,
+          warnings: violations.filter((v) => v.severity === "warning" && !v.excluded).length,
+          unconnected: unconnected.filter((u) => !u.excluded).length,
+          parity: parityItems.filter((pItem) => !pItem.excluded).length,
+        },
+        ...(run.comparison ? { comparison: run.comparison } : {}),
+        violationsSample: violations.slice(0, 30),
+        unconnectedSample: unconnected.slice(0, 30),
+        paritySample: parityItems.slice(0, 30),
+      };
       return {
         text: [
           ...(upgraded ?? []),
@@ -206,7 +226,7 @@ export const board_check = defineTool({
           ...(ctx.services.routers?.readinessLine ? [await routerReadinessLine(ctx)] : []),
           ...measurementLines(run),
         ].join("\n"),
-        json: run,
+        json: compactJson,
       };
     } catch (e) {
       if (e instanceof ToolError) throw e;

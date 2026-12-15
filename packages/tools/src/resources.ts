@@ -114,8 +114,10 @@ export class ResourceGovernor {
     const base = RESOURCE_NEEDS[input.cls];
     const need = { ...base, memGiB: Math.max(base.memGiB, input.memGiB ?? 0) };
     let lastReason = "";
+    let waited = false;
     for (;;) {
-      if (input.signal?.aborted) throw new ToolError("cancelled while waiting for resources", "cancelled");
+      if (input.signal?.aborted)
+        throw new ToolError(waited ? "cancelled while waiting for resources" : "cancelled", "cancelled");
       const host = await this.sample(input.paths);
       const lowDisk = host.disk.find((d) => d.freeGiB < need.diskGiB || (input.cls !== "light" && d.freeShare < 0.1));
       if (lowDisk)
@@ -171,6 +173,7 @@ export class ResourceGovernor {
       const reason = why.replace(/[\d.]+/g, "#");
       if (reason !== lastReason) input.onWait?.(why);
       lastReason = reason;
+      waited = true;
       await new Promise<void>((resolve) => {
         const w: Waiter = () => {
           this.waiters.delete(w);

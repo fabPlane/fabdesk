@@ -461,6 +461,7 @@ export const board_edit = defineTool({
             if (input.connect) {
               try { copperNote = await connectCandidate(c, candidate, target, input.connect); }
               catch (e) {
+                if (c.signal?.aborted || (e instanceof ToolError && e.code === "cancelled")) throw e;
                 const reason=e instanceof Error ? e.message : String(e);
                 copperNote = (!input.connect.router || input.connect.router === "krt")
                   ? `${KRT_SETTINGS}\nKRT connect failed: ${reason}\nRouter: ${JSON.stringify(reason)}\nRetry board_edit: ${JSON.stringify(krtRetry(input.connect,reason,relative(project.dir,candidate),ledger.plan.id))}`

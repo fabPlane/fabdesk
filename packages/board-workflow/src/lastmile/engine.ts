@@ -154,9 +154,9 @@ async function krtRoute(h: StepEngineHost, src: string, out: string, pcb: string
  * Run a host router on a board folder whose board may have any name: the host's routers work on `board.kicad_pcb`, so
  * the board and its project files are routed in a scratch folder under that name and the result is copied back.
  */
-async function fillRoute(h: StepEngineHost, router: string, src: string, out: string, pcb: string, signal: AbortSignal, nets?: string[], movableNets?: string[]): Promise<Record<string, unknown>> {
+async function fillRoute(h: StepEngineHost, router: string, src: string, out: string, pcb: string, signal: AbortSignal, nets?: string[], movableNets?: string[], connect?: Step["connect"]): Promise<Record<string, unknown>> {
   const keep = await readRoutingKeep(src, pcb);
-  const adapted = adaptRoutingKeep(keep, router, h.req, undefined, undefined, [...(nets ?? []), ...(movableNets ?? [])]);
+  const adapted = adaptRoutingKeep(keep, router, h.req, undefined, connect, [...(nets ?? []), ...(movableNets ?? [])]);
   await copyBoardFolder(src, out);
   const stem = stemOf(pcb);
   // a whole project copy (the host may read more than the board), under .lastmile so router output is never copied on
@@ -279,7 +279,7 @@ export function createStepEngine(host: StepEngineHost): StepEngine {
         }
         case "fill": {
           if (!step.router) return { error: `fill needs a router: ${FILL_ROUTERS.map((r) => `fill:${r}`).join(", ")}` };
-          return { dir: out, info: await fillRoute(h, step.router, cur, out, pcb, signal, step.nets, step.movableNets) };
+          return { dir: out, info: await fillRoute(h, step.router, cur, out, pcb, signal, step.nets, step.movableNets, step.connect) };
         }
         case "krt": {
           const k = await krt();
