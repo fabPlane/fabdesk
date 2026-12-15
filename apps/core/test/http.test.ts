@@ -752,8 +752,10 @@ describe("http daemon", () => {
     // A second session gets the same flat v2 surface and optional domains add CAD/Sim cleanly.
     const b = await connect(daemon.token, "?domains=cad,sim");
     const domainNames = (await b.client.listTools()).tools.map((tool) => tool.name);
-    expect(domainNames).toHaveLength(24);
-    expect(domainNames).toEqual(expect.arrayContaining(["cad_python", "cad_export", "cad_enclosure", "sim_run"]));
+    expect(domainNames).toHaveLength(25);
+    expect(domainNames).toEqual(
+      expect.arrayContaining(["cad_status", "cad_python", "cad_export", "cad_enclosure", "sim_run"]),
+    );
     expect(daemon.mcp.activeCount()).toBe(2);
 
     const planning = await connect(daemon.token, "?profile=planning");
