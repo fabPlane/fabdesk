@@ -50,9 +50,9 @@ describe("http adapter", () => {
     const noProject = await app.request("/tools/project_status", { method: "POST", body: "{}" });
     expect(noProject.status).toBe(412);
 
-    const invalid = await app.request("/tools/circuit_query", {
+    const invalid = await app.request("/tools/pcb_inspect", {
       method: "POST",
-      body: JSON.stringify({ project: project.id, select: "zzz" }),
+      body: JSON.stringify({ project: project.id, kinds: ["zzz"] }),
     });
     expect(invalid.status).toBe(400);
 

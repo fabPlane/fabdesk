@@ -400,4 +400,4 @@ export const verify_viagrid = defineTool({
   },
 });
 
-export const verifyTools = [verify_erc, verify_gate, verify_viagrid];
+export const verifyTools = [verify_erc, verify_gate];

@@ -626,6 +626,5 @@ export const schematicTools = [
   schematic_focus,
   schematic_inspect,
   schematic_edit,
-  schematic_review,
   pcb_update_from_schematic,
 ];

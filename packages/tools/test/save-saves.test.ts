@@ -8,7 +8,7 @@ import { mkdtemp, readFile, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createHash } from "node:crypto";
-import { createRegistry, type BoardAdoptResult, type CoreServices, type DrcViolation } from "../src";
+import { createV2Registry, type BoardAdoptResult, type CoreServices, type DrcViolation } from "../src";
 import { adoptCandidate } from "../src/board-adopt";
 import { contextFactory, mockServices, tempProject } from "./mock-services";
 
@@ -32,7 +32,7 @@ async function setup() {
     await writeFile(i.target, await readFile(i.candidate, "utf8"));
     return result();
   } } };
-  const def = createRegistry().get("board_job")!;
+  const def = createV2Registry().get("job_control")!;
   const ctx = () => contextFactory(services, project)({ def, projectRef: undefined, signal: new AbortController().signal, progress: () => {} } as never);
   return { project, services, writes, ctx };
 }
@@ -59,7 +59,7 @@ test("a candidate with a new via in a pad and open connections saves; the reply 
   expect(r.text).toContain("unconnected_items: Track [GND] on B.Cu @(90.2206, 72.5956) / Track [GND] on F.Cu @(88.575, 70.3767)");
   expect(r.text).toContain("unconnected_items: Pad 5 [USB_A2_DP] of U1 on F.Cu @(83.0875, 58.9) / PTH pad 3 [USB_A2_DP] of J8 @(110.9, 72.6)");
   expect(r.text).toContain("Copper/items: removed trace 2; added trace 5, via 1");
-  expect(r.text).toMatch(/Undo: project_checkpoint \{"action":"compare","checkpointId":"task-[^"]+"\}/);
+  expect(r.text).toMatch(/Undo: board_revision \{"action":"compare","checkpointId":"task-[^"]+"\}/);
   for (const verdict of ["unfinished", "to go", "Not saveable", "Save check", "refused", "residual", "Adopted"]) expect(r.text).not.toContain(verdict);
 });
 
@@ -145,22 +145,23 @@ test("the saved-board report lists every finding with KiCad's own description", 
   expect(r.text).not.toContain("more");
 });
 
-test("the undo text is two valid project_checkpoint calls", async () => {
+test("the undo text is two valid board_revision calls", async () => {
   const { project, ctx } = await setup();
   await writeFile(join(project.dir, "board.kicad_pcb"), "(kicad_pcb saved)");
   const candidate = join(await mkdtemp(join(tmpdir(), "cand-")), "board.kicad_pcb");
   await writeFile(candidate, "(kicad_pcb candidate)");
   const r = await adoptCandidate(await ctx(), { candidate, board: "board.kicad_pcb", reason: "undo" });
-  const calls = [...r.text.matchAll(/project_checkpoint (\{[^}]*\})/g)].map((m) => JSON.parse(m[1]!));
+  const calls = [...r.text.matchAll(/board_revision (\{[^}]*\})/g)].map((m) => JSON.parse(m[1]!));
   expect(calls[0]).toEqual({ action: "compare", checkpointId: r.data.checkpointId });
   expect(calls[1]).toMatchObject({ action: "restore", checkpointId: r.data.checkpointId, reason: "undo this save" });
   expect(calls[1].expectedRevision).toContain("currentRevision");
 });
 
-test("every tool that saves takes the newer-work override, under its own spelling", () => {
-  const registry = createRegistry();
-  expect(Object.keys(registry.get("board_edit")!.inputSchema)).toContain("replace_newer");
-  for (const name of ["board_route", "board_silk", "board_release"]) expect(Object.keys(registry.get(name)!.inputSchema)).toContain("replaceNewer");
+test("every v2 tool that adopts takes the KiCad locksApproved override", () => {
+  const registry = createV2Registry();
+  for (const name of ["board_eco", "board_route", "board_silk", "board_export"]) {
+    expect(Object.keys(registry.get(name)!.inputSchema)).toContain("locksApproved");
+  }
 });
 
 test('save reports persisted lock removals and locked geometry immediately after DRC',async()=>{

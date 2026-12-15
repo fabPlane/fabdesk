@@ -513,7 +513,7 @@ export async function adoptCandidate(ctx: ToolContext, input: AdoptInput): Promi
           : []),
       ...(stackupWritten ? ["Stackup written from the candidate (board setup; the KiCad commit carries items only)."] : []),
       ...(exclusions ? [`DRC exclusions written to ${exclusions.rel} from the candidate (that key only; ${exclusions.entries.length} entries).`] : []),
-      `Undo: project_checkpoint ${JSON.stringify({ action: "compare", checkpointId: checkpoint.id })}, then project_checkpoint ${JSON.stringify({ action: "restore", checkpointId: checkpoint.id, expectedRevision: "<currentRevision from compare>", reason: "undo this save" })}.`,
+      `Undo: board_revision ${JSON.stringify({ action: "compare", checkpointId: checkpoint.id })}, then board_revision ${JSON.stringify({ action: "restore", checkpointId: checkpoint.id, expectedRevision: "<currentRevision from compare>", reason: "undo this save" })}.`,
     ].join("\n");
     return {
       text,

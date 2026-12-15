@@ -87,16 +87,18 @@ describe("Fabdesk v2 MCP session, prompt, and adapter integration", () => {
     }
   });
 
-  test("FABDESK_MCP_V2=1 activates v2 by default, adds ?domains=cad,sim on demand, and respects FABDESK_NONINTERACTIVE=1", async () => {
-    process.env["FABDESK_MCP_V2"] = "1";
+  test("v2 is active by default without env flags, adds ?domains=cad,sim on demand, and respects FABDESK_NONINTERACTIVE=1", async () => {
+    delete process.env["FABDESK_MCP_V2"];
     const srv = await startMcpServer({ interactive: true });
     try {
-      // Interactive session gets 20 core + request_user_input = 21
+      // Interactive session gets 20 core + request_user_input = 21 by default
       delete process.env["FABDESK_NONINTERACTIVE"];
       const interactive = await connectMcp(srv.url);
       try {
         const names = (await interactive.client.listTools()).tools.map((t) => t.name);
         expect(names).toContain("request_user_input");
+        expect(names).not.toContain("capability_search");
+        expect(names).not.toContain("load_toolset");
         expect(names.length).toBe(V2_CORE_TOOL_NAMES.length + 1);
       } finally {
         await interactive.close();
@@ -117,13 +119,13 @@ describe("Fabdesk v2 MCP session, prompt, and adapter integration", () => {
         await headlessDomains.close();
       }
 
-      // Explicit ?profile=v1 still yields v1 discovery tools even when env is set
-      const v1 = await connectMcp(`${srv.url}?profile=v1`);
+      // Planning profile exposes only request_project_creation
+      const planning = await connectMcp(`${srv.url}?profile=planning`);
       try {
-        const names = (await v1.client.listTools()).tools.map((t) => t.name);
-        expect(names).toContain("capability_search");
+        const names = (await planning.client.listTools()).tools.map((t) => t.name);
+        expect(names).toEqual(["request_project_creation"]);
       } finally {
-        await v1.close();
+        await planning.close();
       }
     } finally {
       await srv.close();
@@ -177,12 +179,8 @@ describe("Fabdesk v2 MCP session, prompt, and adapter integration", () => {
     };
 
     delete process.env["FABDESK_MCP_V2"];
-    const v1Args = codexArgs(baseSession, "codex");
-    expect(v1Args.join(" ")).toContain("profile=native");
-
-    process.env["FABDESK_MCP_V2"] = "1";
-    const v2Args = codexArgs(baseSession, "codex");
-    expect(v2Args.join(" ")).toContain("profile=v2");
-    expect(v2Args.join(" ")).not.toContain("profile=native");
+    const defaultArgs = codexArgs(baseSession, "codex");
+    expect(defaultArgs.join(" ")).toContain("profile=v2");
+    expect(defaultArgs.join(" ")).not.toContain("profile=native");
   });
 });

@@ -12,7 +12,7 @@ import {
   V2_SIM_TOOLS,
   v2ToolsMarkdown,
 } from "../src/v2/index";
-import { createRegistry } from "../src";
+import { createRegistry, createUiToolRegistry } from "../src";
 import { exportGerbers } from "@fabdesk/kicad";
 import { contextFactory, mockServices, tempProject } from "./mock-services";
 
@@ -126,7 +126,8 @@ describe("Fabdesk v2 tool surface contract", () => {
       expect(text).not.toContain("release_build");
     }
     expect(isMcpV2Enabled({ FABDESK_MCP_V2: "1" })).toBe(true);
-    expect(isMcpV2Enabled({})).toBe(false);
+    expect(isMcpV2Enabled({})).toBe(true);
+    expect(V2_INSTRUCTIONS).toContain("Freedom by default");
   });
 });
 
@@ -275,5 +276,138 @@ describe("CP3 underlying root-cause engine fixes", () => {
     );
     expect(removed).toEqual(["Enclosure"]);
     expect(removed).not.toContain("EnclosureLidCustom");
+  });
+});
+
+describe("CP4 v2 ergonomic fixes & UI registry isolation", () => {
+  test("part_describe auto-resolves symbol vs footprint when kind is omitted, and parts_search clamps limit", async () => {
+    const project = await tempProject("cp4-parts");
+    const calls: Array<{ kind: string; libId: string }> = [];
+    let searchLimit = 0;
+    const base = mockServices([project]);
+    const services = mockServices([project], {
+      design: {
+        ...base.design,
+        searchSymbols: async (_q, limit) => {
+          searchLimit = limit ?? 0;
+          return [{ libId: "Device:R", description: "Resistor" }];
+        },
+        searchFootprints: async () => [],
+        describePart: async (kind, libId) => {
+          calls.push({ kind, libId });
+          if (kind === "symbol" && libId.startsWith("Resistor_SMD:")) {
+            throw new Error(`symbol ${libId} not found`);
+          }
+          return {
+            kind,
+            libId,
+            description: `${kind} desc`,
+            pins: kind === "symbol" ? [{ number: "1", name: "~", type: "passive", at: { x: 0, y: 0 } }] : [],
+            pads: kind === "footprint" ? [{ number: "1", type: "smd", shape: "rect", at: { x: 0, y: 0 }, size: { x: 1, y: 1 }, layers: ["F.Cu"] }] : [],
+          };
+        },
+      },
+    });
+    const reg = createV2Registry();
+    const factory = contextFactory(services, project);
+    const call = (name: string, args: Record<string, unknown>) =>
+      reg.invoke(name, args, (ref) => factory({ def: reg.get(name)!, projectRef: ref }));
+
+    await call("parts_search", { query: "R", kind: "symbol", limit: 500 });
+    expect(searchLimit).toBe(50);
+
+    const sym = await call("part_describe", { libId: "Device:R" });
+    expect((sym.json as Record<string, unknown>)["kind"]).toBe("symbol");
+
+    const fp = await call("part_describe", { libId: "Resistor_SMD:R_0603_1608Metric" });
+    expect((fp.json as Record<string, unknown>)["kind"]).toBe("footprint");
+    expect(calls).toEqual([
+      { kind: "symbol", libId: "Device:R" },
+      { kind: "symbol", libId: "Resistor_SMD:R_0603_1608Metric" },
+      { kind: "footprint", libId: "Resistor_SMD:R_0603_1608Metric" },
+    ]);
+  });
+
+  test("pcb_inspect accepts optional pcb path, clamps limitPerKind, and filters nets by references", async () => {
+    const project = await tempProject("cp4-inspect");
+    await writeFile(
+      join(project.dir, "board.kicad_pcb"),
+      `(kicad_pcb (version 20260101) (layers (0 "F.Cu" signal)) (net 0 "") (net 1 "ROOT_NET")
+        (footprint "R:R_0603" (layer "F.Cu") (at 10 10) (property "Reference" "R1") (pad "1" smd rect (at 0 0) (size 1 1) (layers "F.Cu") (net 1 "ROOT_NET"))))`,
+    );
+    await mkdir(join(project.dir, "sub"), { recursive: true });
+    await writeFile(
+      join(project.dir, "sub", "alt.kicad_pcb"),
+      `(kicad_pcb (version 20260101) (layers (0 "F.Cu" signal)) (net 0 "") (net 1 "ALT_NET") (net 2 "OTHER_NET")
+        (footprint "R:R_0603" (layer "F.Cu") (at 20 20) (property "Reference" "U9") (pad "1" smd rect (at 0 0) (size 1 1) (layers "F.Cu") (net 1 "ALT_NET"))))`,
+    );
+    const services = mockServices([project]);
+    const reg = createV2Registry();
+    const factory = contextFactory(services, project);
+    const res = await reg.invoke(
+      "pcb_inspect",
+      { pcb: "sub/alt.kicad_pcb", kinds: ["components", "nets"], references: ["U9"], limitPerKind: 1000 },
+      (ref) => factory({ def: reg.get("pcb_inspect")!, projectRef: ref }),
+    );
+    const json = res.json as { pcb: string; results: { components: { rows: Array<{ ref?: string; reference?: string }> }; nets: { rows: Array<{ name?: string; net?: string }> } } };
+    expect(json.pcb).toBe("sub/alt.kicad_pcb");
+    expect(json.results.components.rows.some((r) => (r.ref ?? r.reference) === "U9")).toBe(true);
+    expect(json.results.nets.rows.map((r) => r.name ?? r.net)).toEqual(["ALT_NET"]);
+  });
+
+  test("schematic_inspect enriches unknown sheet and unknown reference errors with actionable hints", async () => {
+    const project = await tempProject("cp4-sch-hints");
+    await writeFile(join(project.dir, "board.kicad_sch"), `(kicad_sch (version 20260101) (uuid "root-u"))\n`);
+    const base = mockServices([project]);
+    const services = mockServices([project], {
+      design: {
+        ...base.design,
+        schematicInspect: async (_dir, sheet) => {
+          if (sheet === "missing-sheet") throw new Error("sheet: schematic sheet not found: missing-sheet");
+          return {
+            ...(await base.design.schematicInspect(project.dir)),
+            symbols: [
+              {
+                id: "s1",
+                reference: "U1",
+                value: "RP2040",
+                libId: "MCU:RP2040",
+                footprint: "",
+                position: { x: 10, y: 10 },
+                rotation: 0,
+                unit: 1,
+                pins: [],
+              },
+            ],
+          };
+        },
+      },
+    });
+    const reg = createV2Registry();
+    const factory = contextFactory(services, project);
+    await expect(
+      reg.invoke("schematic_inspect", { detail: "full", sheet: "missing-sheet" }, (ref) =>
+        factory({ def: reg.get("schematic_inspect")!, projectRef: ref }),
+      ),
+    ).rejects.toThrow(/Available sheets:/);
+
+    await expect(
+      reg.invoke("schematic_inspect", { detail: "authoring", references: ["U99"] }, (ref) =>
+        factory({ def: reg.get("schematic_inspect")!, projectRef: ref }),
+      ),
+    ).rejects.toThrow(/References on this sheet: U1/);
+  });
+
+  test("createUiToolRegistry isolates Desktop UI RPCs cleanly from the v2 agent registry", () => {
+    const ui = createUiToolRegistry();
+    const agent = createV2Registry();
+    for (const uiOnly of ["silk_art", "render_pcb_readiness", "shopping_list_get", "cad_fit"]) {
+      expect(ui.get(uiOnly)).toBeDefined();
+      expect(agent.get(uiOnly)).toBeUndefined();
+    }
+    for (const retired of ["board_review", "board_engines", "circuit_query", "design_inspect", "kicad_stats", "verify_viagrid", "schematic_review", "load_toolset"]) {
+      expect(ui.get(retired)).toBeUndefined();
+      expect(agent.get(retired)).toBeUndefined();
+    }
   });
 });

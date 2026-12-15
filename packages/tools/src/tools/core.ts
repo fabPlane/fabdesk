@@ -1081,13 +1081,10 @@ export const render_board = defineTool({
 });
 
 export const coreTools = [
-  load_toolset,
   request_project_creation,
-  pcb_environment,
   project_status,
   circuit_build,
   circuit_place,
-  circuit_read_errors,
   route_run,
   verify_drc,
   render_board,

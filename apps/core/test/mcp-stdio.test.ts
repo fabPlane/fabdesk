@@ -6,8 +6,6 @@ import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 import { MCP_APPS_EXTENSION, MCP_APP_MIME, V2_CORE_TOOL_NAMES, V2_INSTRUCTIONS, type CoreServices } from "@fabdesk/tools";
-import { BOARD_WORKFLOW_MD } from "@fabdesk/agents";
-import { BOARD_WORKFLOW_PROMPT, BOARD_WORKFLOW_RESOURCE_URI } from "../src/mcp-sessions";
 import { serve, type Daemon } from "./serve-fixture";
 import { mockServices } from "../../../packages/tools/test/mock-services";
 
@@ -72,6 +70,7 @@ describe("stdio proxy and MCP Apps", () => {
     const names = (await host.listTools()).tools.map((t) => t.name);
     expect(names).toContain("board_viewer");
     expect(names).toContain("shopping_list_viewer");
+    expect(names).not.toContain("shopping_list_get");
     const ui = await host.readResource({ uri: "ui://fabdesk/boards" });
     expect(ui.contents[0]!.mimeType).toBe(MCP_APP_MIME);
     await host.close();
@@ -88,7 +87,7 @@ describe("stdio proxy and MCP Apps", () => {
   }, 60_000);
 });
 
-describe("stdio proxy: a board project for an external agent", () => {
+describe("stdio proxy: flat v2 surface for an external agent", () => {
   const api = (path: string, init: RequestInit = {}) =>
     fetch(`${daemon.url}${path}`, {
       ...init,
@@ -96,53 +95,38 @@ describe("stdio proxy: a board project for an external agent", () => {
     });
   const project = async (name: string, pcb: string | null) => {
     const created = (await (await api("/projects", { method: "POST", body: JSON.stringify({ name }) })).json()) as { path: string };
-    // a project folder as the desktop writes it (the proxy names it by path, which needs the KiCad project files)
     await writeFile(join(created.path, "board.kicad_pro"), "{}\n");
     await writeFile(join(created.path, "board.kicad_sch"), "(kicad_sch (version 20231120))\n");
     await writeFile(join(created.path, "board.kicad_pcb"), pcb ?? "(kicad_pcb (version 20240108))\n");
     return created.path;
   };
 
-  test("a placed board starts with the board tools, the workflow pointer, resource and prompt; no board keeps the defaults", async () => {
+  test("both placed and empty projects expose the flat 20-tool v2 surface and bind the proxy project", async () => {
     const placed = await project("Placed Board", '(kicad_pcb (version 20240108)\n  (footprint "Resistor_SMD:R_0402"\n  )\n)\n');
     const board = await connect(["--project", placed], false, "codex-mcp-client");
-    const names = (await board.listTools()).tools.map((t) => t.name);
-    for (const n of ["board_check", "board_route", "board_edit", "board_review", "board_silk", "board_release", "board_job", "pcb_inspect", "render_view"])
-      expect(names).toContain(n);
-    // the desktop's board start set: board_check supersedes verify_drc, no schematic authoring
-    for (const n of ["verify_drc", "schematic_edit", "pcb_update_from_schematic"]) expect(names).not.toContain(n);
-    const instructions = board.getInstructions() ?? "";
-    expect(instructions).toContain("Board workflow");
-    expect(instructions).toContain("KiCad");
-    expect(instructions).toContain("listed from the start");
-    expect(instructions).toContain(BOARD_WORKFLOW_RESOURCE_URI);
-    const doc = await board.readResource({ uri: BOARD_WORKFLOW_RESOURCE_URI });
-    expect((doc.contents[0] as { text: string }).text).toBe(BOARD_WORKFLOW_MD);
-    const prompt = await board.getPrompt({ name: BOARD_WORKFLOW_PROMPT, arguments: { project: "Placed Board" } });
-    expect((prompt.messages[0]!.content as { text: string }).text.endsWith(BOARD_WORKFLOW_MD)).toBe(true);
-    // tool calls still carry the proxy's project, alongside the host hint in _meta
+    const names = (await board.listTools()).tools.map((t) => t.name).sort();
+    expect(names).toEqual([...V2_CORE_TOOL_NAMES].sort());
+    expect(board.getInstructions() ?? "").toBe(V2_INSTRUCTIONS);
     const status = await board.callTool({ name: "project_status", arguments: {} });
     expect(status.isError).toBeFalsy();
     await board.close();
 
     const empty = await project("No Board Yet", null);
     const plain = await connect(["--project", empty], false);
-    const plainNames = (await plain.listTools()).tools.map((t) => t.name);
-    expect(plainNames).toContain("circuit_build");
-    expect(plainNames).toContain("verify_drc");
-    expect(plainNames).not.toContain("board_check");
-    // the pointer is there too, naming how to reach the board toolset
-    expect(plain.getInstructions() ?? "").toContain('load_toolset {"toolset":"board"}');
+    const plainNames = (await plain.listTools()).tools.map((t) => t.name).sort();
+    expect(plainNames).toEqual([...V2_CORE_TOOL_NAMES].sort());
+    expect(plain.getInstructions() ?? "").not.toContain("load_toolset");
     await plain.close();
     for (let i = 0; i < 50 && daemon.mcp.activeCount() > 0; i++) await new Promise((r) => setTimeout(r, 100));
   }, 60_000);
 });
 
-describe("stdio standalone mode matches daemon app toolset exclusion", () => {
+describe("stdio standalone mode matches daemon v2 default and app toolset exclusion", () => {
   async function connectStandalone(extraEnv: Record<string, string | undefined> = {}) {
     const standaloneHome = await mkdtemp(join(tmpdir(), "fabdesk-stdio-standalone-"));
     const env: Record<string, string> = { ...(process.env as Record<string, string>), FABDESK_LOG_LEVEL: "error" };
     delete env["FABDESK_MCP_ALLOW_APP_TOOLS"];
+    delete env["FABDESK_MCP_V2"];
     for (const [k, v] of Object.entries(extraEnv)) {
       if (v === undefined) delete env[k];
       else env[k] = v;
@@ -158,28 +142,21 @@ describe("stdio standalone mode matches daemon app toolset exclusion", () => {
     return client;
   }
 
-  test("excludes app toolset from list, load_toolset, capability_search, and capability_call by default; env opt-in re-enables", async () => {
+  test("excludes app toolset and v1 discovery tools by default; FABDESK_MCP_ALLOW_APP_TOOLS=1 re-enables app tools", async () => {
     const client = await connectStandalone();
     try {
       const listed = (await client.listTools()).tools.map((t) => t.name);
       expect(listed.filter((n) => n.startsWith("app_"))).toEqual([]);
-
-      const loaded = await client.callTool({ name: "load_toolset", arguments: { toolset: "app" } });
-      expect(loaded.isError).toBe(true);
-
-      const search = await client.callTool({ name: "capability_search", arguments: { query: "screenshot" } });
-      expect(JSON.stringify(search)).not.toContain("app_screenshot");
-
-      const called = await client.callTool({ name: "capability_call", arguments: { name: "app_state", arguments: {} } });
-      expect(called.isError).toBe(true);
+      expect(listed).not.toContain("load_toolset");
+      expect(listed).not.toContain("capability_search");
+      expect(listed).not.toContain("capability_call");
+      expect(listed.sort()).toEqual([...V2_CORE_TOOL_NAMES].sort());
     } finally {
       await client.close();
     }
 
     const optedIn = await connectStandalone({ FABDESK_MCP_ALLOW_APP_TOOLS: "1" });
     try {
-      const loaded = await optedIn.callTool({ name: "load_toolset", arguments: { toolset: "app" } });
-      expect(loaded.isError).toBeFalsy();
       const listed = (await optedIn.listTools()).tools.map((t) => t.name);
       expect(listed).toContain("app_state");
     } finally {
@@ -187,10 +164,8 @@ describe("stdio standalone mode matches daemon app toolset exclusion", () => {
     }
   }, 60_000);
 
-  test("Item 7: standalone stdio and HTTP daemon expose identical v2 surface under FABDESK_MCP_V2=1", async () => {
-    const prevV2 = process.env["FABDESK_MCP_V2"];
+  test("standalone stdio and HTTP daemon expose identical flat v2 surface by default", async () => {
     const prevNonInteractive = process.env["FABDESK_NONINTERACTIVE"];
-    process.env["FABDESK_MCP_V2"] = "1";
     process.env["FABDESK_NONINTERACTIVE"] = "1";
 
     const v2Home = await mkdtemp(join(tmpdir(), "fabdesk-http-v2-"));
@@ -215,7 +190,6 @@ describe("stdio standalone mode matches daemon app toolset exclusion", () => {
       requestInit: { headers: { authorization: `Bearer ${v2Daemon.token}` } },
     });
     const stdioClient = await connectStandalone({
-      FABDESK_MCP_V2: "1",
       FABDESK_NONINTERACTIVE: "1",
     });
 
@@ -228,29 +202,14 @@ describe("stdio standalone mode matches daemon app toolset exclusion", () => {
 
       expect(stdioTools).toEqual(expectedTools);
       expect(httpTools).toEqual(expectedTools);
-      expect(stdioTools).toEqual(httpTools);
-
-      for (const forbidden of [
-        "load_toolset",
-        "capability_search",
-        "capability_call",
-        "route_run",
-        "board_viewer",
-        "request_user_input",
-      ]) {
-        expect(stdioTools).not.toContain(forbidden);
-        expect(httpTools).not.toContain(forbidden);
-      }
-
-      expect(stdioClient.getInstructions()).toBe(V2_INSTRUCTIONS);
-      expect(httpClient.getInstructions()).toBe(V2_INSTRUCTIONS);
+      expect(stdioClient.getInstructions() ?? "").toBe(V2_INSTRUCTIONS);
+      expect(httpClient.getInstructions() ?? "").toBe(V2_INSTRUCTIONS);
     } finally {
-      await stdioClient.close().catch(() => {});
-      await httpTransport.terminateSession().catch(() => {});
-      await httpClient.close().catch(() => {});
-      await v2Daemon.close("v2 parity test done");
-      if (prevV2 === undefined) delete process.env["FABDESK_MCP_V2"];
-      else process.env["FABDESK_MCP_V2"] = prevV2;
+      await Promise.all([
+        httpClient.close().catch(() => {}),
+        stdioClient.close().catch(() => {}),
+        v2Daemon.close("v2 stdio parity test done").catch(() => {}),
+      ]);
       if (prevNonInteractive === undefined) delete process.env["FABDESK_NONINTERACTIVE"];
       else process.env["FABDESK_NONINTERACTIVE"] = prevNonInteractive;
     }

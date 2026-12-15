@@ -9,10 +9,8 @@ import type { DaemonHandshake, DoctorReport, ReadyLine, Settings } from "@fabdes
 import { usageArchiveAllowed } from "@fabdesk/protocol";
 import {
   ToolError,
-  createRegistry,
+  createUiToolRegistry,
   createV2Registry,
-  isMcpV2Enabled,
-  toolsMarkdown,
   v2ToolsMarkdown,
   type CoreServices,
   type ProjectHandle,
@@ -45,7 +43,7 @@ import type { Hono } from "hono";
 import { createApp, type Env } from "./http/app";
 import { JobRunner } from "./jobs";
 import { logger, errMsg } from "./log";
-import { McpSessionManager, projectStartToolsets, RAISED_TOOL_TIMEOUT_AGENTS } from "./mcp-sessions";
+import { McpSessionManager, RAISED_TOOL_TIMEOUT_AGENTS } from "./mcp-sessions";
 import { machineName } from "./net";
 import { Notifier } from "./notifier";
 import { ProjectStore } from "./projects";
@@ -512,14 +510,12 @@ export async function serve(opts: ServeOptions = {}): Promise<Daemon> {
     });
   }
 
-  const registry = createRegistry({ channel: config.channel });
+  const registry = createUiToolRegistry();
   const v2AllRegistry = createV2Registry({ includeCad: true, includeSim: true });
   const v2CoreRegistry = createV2Registry();
-  /** The board workflow stage tools are registered (board_check is the first of them). */
-  const boardWorkflowReady = () => registry.get("board_check") !== undefined;
   const ctxFactory = createContextFactory({ services, projects, tokens, telemetry });
   const mcp = new McpSessionManager({
-    registry,
+    uiRegistry: registry,
     ctxFactory,
     version: config.version,
     userInput: {
@@ -531,8 +527,6 @@ export async function serve(opts: ServeOptions = {}): Promise<Daemon> {
       enabledFor: (token) => runs.isSupervisedRunToken(token),
       handle: (token, req) => runs.permissionPrompt(token, req),
     },
-    // an external session (stdio proxy, `?project=`) starts with the toolsets a desktop run on that project gets
-    startToolsets: async (ref) => projectStartToolsets(registry, await projects.resolve(ref)),
     // only agents whose tool timeout fabdesk raised wait the full durable wait (Cursor and Grok keep their default)
     ownRun: (token) => RAISED_TOOL_TIMEOUT_AGENTS.has(runs.activeRunAgent(token) ?? ""),
   });
@@ -552,10 +546,6 @@ export async function serve(opts: ServeOptions = {}): Promise<Daemon> {
     ...(agentMcpProfile(agentInterface) ? { mcpProfile: agentMcpProfile(agentInterface)! } : {}),
     adapters,
     settings: () => store.settings.get(),
-    // a project that already has a placed board starts with the board toolset loaded, not behind load_toolset;
-    // only once the board workflow's check stage is registered (the set is board_job alone before that)
-    // (projectStartToolsets: the same decision external MCP sessions get through `startToolsets` below)
-    extraToolsets: (project) => projectStartToolsets(registry, project),
     workspaceDir: join(config.home, "workspace"),
     telemetry,
     agentEnvironment: async ({ cwd, project }) => {
@@ -582,9 +572,7 @@ export async function serve(opts: ServeOptions = {}): Promise<Daemon> {
     // Only fabdesk's own tools have annotations the classifier trusts; another server's tool is a write.
     annotationsFor: (tool, server) =>
       server === null || server === "fabdesk"
-        ? isMcpV2Enabled()
-          ? (v2AllRegistry.get(tool)?.annotations ?? registry.get(tool)?.annotations)
-          : registry.get(tool)?.annotations
+        ? (v2AllRegistry.get(tool)?.annotations ?? registry.get(tool)?.annotations)
         : undefined,
     resolveProject: (id) => projects.handle(id),
     projectTransitioning: (id) => projects.isPromoting(id),
@@ -599,17 +587,15 @@ export async function serve(opts: ServeOptions = {}): Promise<Daemon> {
         .map((f) => join(project.dir, "sketches", f.path));
       const board = project.manifest().board;
       const cli = await services.kicad.resolveCli().catch(() => null);
-      const v2Mode = isMcpV2Enabled();
       return agents.writeAgentDocs(project.dir, {
         projectName: project.name,
-        toolsMarkdown: v2Mode ? v2ToolsMarkdown(v2CoreRegistry) : toolsMarkdown(registry),
-        boardWorkflow: v2Mode ? false : boardWorkflowReady(),
-        v2Mode,
+        toolsMarkdown: v2ToolsMarkdown(v2CoreRegistry),
+        boardWorkflow: false,
+        v2Mode: true,
         ...(agentId === "codex" && store.settings.get().agents.codex?.permissionMode !== "bypass"
           ? {
-              fabdeskCliUnavailableReason: v2Mode
-                ? "Codex workspace shell networking does not reach the desktop loopback endpoint. Use the direct Fabdesk MCP tools directly; do not retry fabpcb tool requests from the shell."
-                : "Codex workspace shell networking does not reach the desktop loopback endpoint. Use MCP capability_search/capability_call or direct MCP tools for tool discovery and execution; do not retry fabpcb tool requests from the shell.",
+              fabdeskCliUnavailableReason:
+                "Codex workspace shell networking does not reach the desktop loopback endpoint. Use the direct Fabdesk MCP tools directly; do not retry fabpcb tool requests from the shell.",
             }
           : { fabdeskCli: await activeCli() }),
         ...(cli ? { kicadCli: cli.path } : {}),
@@ -641,7 +627,7 @@ export async function serve(opts: ServeOptions = {}): Promise<Daemon> {
     // the DRC/ERC plan until its board exists), while the board workflow is registered and the setting is not off
     boardChecks:
       opts.boardChecks ??
-      ((project) => boardChecksApply(project.dir, { workflowReady: boardWorkflowReady(), settings: store.settings.get() })),
+      ((project) => boardChecksApply(project.dir, { workflowReady: true, settings: store.settings.get() })),
   });
 
   let resolveClosed!: (reason: string) => void;

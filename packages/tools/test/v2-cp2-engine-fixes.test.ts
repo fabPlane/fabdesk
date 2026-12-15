@@ -42,25 +42,6 @@ describe("v2 CP2: MCP resources, review gate, native build guidance, and payload
     }
   });
 
-  test("board_review fix returns structured stale-review facts instead of throwing precondition error", async () => {
-    const registry = createRegistry();
-    const project = await tempProject("cp2-stale-review");
-    await writeFile(join(project.dir, "board.kicad_pcb"), "(kicad_pcb (version 20240101))\n");
-    await writeFile(join(project.dir, "board.kicad_pro"), "{}\n");
-    const services = mockServices([project]);
-    const makeCtx = contextFactory(services, project);
-
-    const out = await registry.invoke(
-      "board_review",
-      { action: "fix", apply: false },
-      (ref, def, board) =>
-        makeCtx({ def, projectRef: ref, board, signal: new AbortController().signal, progress: () => {} }),
-    );
-    expect(out.isError).not.toBe(true);
-    expect(out.json).toMatchObject({ ok: false, stale: true });
-    expect(out.text).toContain("board_review");
-  });
-
   test("circuit_build on an existing native project without circuit.netlist.json points to native editing tools", async () => {
     const registry = createRegistry();
     const project = await tempProject("cp2-native-build");

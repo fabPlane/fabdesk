@@ -11,6 +11,7 @@
  * - Desktop UI HTTP routes & v1 default remain untouched until benchmark graduation.
  */
 import { ToolRegistry, type ToolDef } from "../registry";
+import { appTools } from "../tools/app";
 import { request_project_creation } from "../tools/core";
 import { v2InspectTools } from "./inspect";
 import { v2CheckTools } from "./check";
@@ -59,20 +60,24 @@ export const V2_INSTRUCTIONS = [
   "Authoring: both schematic_edit (native KiCad schematic edits) and circuit_build (circuit.netlist.json compiler) are first-class; choose whichever fits the task, then run pcb_update_from_schematic if editing the schematic directly.",
   "Layout & routing: use pcb_place, pcb_outline, and pcb_copper for direct PCB edits; use board_eco for coordinated routed-board ECOs across schematic+PCB; use board_route for any installed router (freerouting, fab_router, krt, tracemaker) with automatic seed-width preservation and side-by-side variants; use job_control for long-running job IDs.",
   "Verification & delivery: board_check runs refilled-zone project-severity KiCad DRC (with schematic parity) and ERC, returning facts (isError=false on design findings) with full reports under reports/. Use render_view for bounded visual checks, board_export for refilled-zone CAM/Gerbers/BOM/CPL/stencils, and board_revision for checkpoints/diffs.",
+  "Freedom by default: direct native KiCad file edits, Python scripts, and kicad-cli via shell are also valid whenever an operation (such as editing footprint pad geometry in place) is not covered by a dedicated MCP tool; always verify the saved board afterward with board_check.",
   "Never create symlinks in the project root. Respect KiCad locked items unless the user approves unlocking them.",
 ].join(" ");
 
-/** True when the flat direct-engine v2 MCP surface is enabled via environment variable. */
-export function isMcpV2Enabled(env: NodeJS.ProcessEnv = process.env): boolean {
-  return env["FABDESK_MCP_V2"] === "1";
+/** True: the flat direct-engine v2 MCP surface is the default agent surface (CP4). */
+export function isMcpV2Enabled(_env: NodeJS.ProcessEnv = process.env): boolean {
+  return true;
 }
 
-/** Build a flat v2 ToolRegistry containing all 20 core tools plus optional CAD/Sim domain tools. */
-export function createV2Registry(opts: { includeCad?: boolean; includeSim?: boolean } = {}): ToolRegistry {
+/** Build a flat v2 ToolRegistry containing all 20 core tools plus optional CAD/Sim/App tools. */
+export function createV2Registry(
+  opts: { includeCad?: boolean; includeSim?: boolean; includeApp?: boolean } = {},
+): ToolRegistry {
   const defs: ToolDef[] = [
     ...V2_CORE_TOOLS,
     ...(opts.includeSim ? V2_SIM_TOOLS : []),
     ...(opts.includeCad ? V2_CAD_TOOLS : []),
+    ...(opts.includeApp ? (appTools as unknown as ToolDef[]) : []),
   ];
   return new ToolRegistry(defs);
 }

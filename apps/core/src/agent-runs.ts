@@ -21,7 +21,7 @@ import type {
   RuntimeMode,
   Settings,
 } from "@fabdesk/protocol";
-import { ToolError, isMcpV2Enabled, type ProjectHandle, type ToolAnnotations } from "@fabdesk/tools";
+import { ToolError, type ProjectHandle, type ToolAnnotations } from "@fabdesk/tools";
 import type { Store } from "./db";
 import { newId } from "./db";
 import { logger, errMsg } from "./log";
@@ -735,9 +735,7 @@ export class AgentRunManager {
           ? appendMcpProfile(this.deps.mcpUrl, "planning")
           : this.deps.mcpProfile
             ? appendMcpProfile(this.deps.mcpUrl, this.deps.mcpProfile)
-            : isMcpV2Enabled()
-              ? appendMcpProfile(this.deps.mcpUrl, "v2")
-              : appendToolsets(this.deps.mcpUrl, (await this.deps.extraToolsets?.(input.project ?? null).catch(() => [])) ?? []),
+            : appendMcpProfile(this.deps.mcpUrl, "v2"),
         token,
       },
       ...(resume ? { resume } : {}),

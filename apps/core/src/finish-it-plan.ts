@@ -364,14 +364,6 @@ export function snapshotNote(id: FinishItMilestoneId, snap: FinishItSnapshot): s
   }
 }
 
-/**
- * The board plan applies only to a project with a placed board, and the daemon preloads the `board` toolset for such a
- * project's runs, so the text says the tools are there rather than asking for load_toolset (kept as the fallback).
- */
-const BOARD_METHOD = `Board workflow: this project has a placed board, so the board tools (board_check, board_route, board_edit, board_review, board_release, board_job) are already loaded; only if one is missing, load_toolset {"toolset":"board"}.
-board_check reports KiCad DRC, unconnected items and schematic parity on the saved board. Any change to the board, schematics, project files or requirements makes the review stale; long jobs return a job id (board_job waits for, reports or cancels them).
-Many opens after routing usually mean a placement problem: restructure the block or re-seed before tuning the router. Look at the board (render_view) before deciding.`;
-
 /** Prompt the existing agent to finish remaining work without asking the user. */
 export function finishItPrompt(input: {
   projectName: string;
@@ -380,7 +372,6 @@ export function finishItPrompt(input: {
   followUp?: boolean;
 }, opts: { boardChecks?: boolean; nonInteractive?: boolean; v2Mode?: boolean } = {}): string {
   const nonInteractive = opts.nonInteractive ?? process.env["FABDESK_NONINTERACTIVE"] === "1";
-  const v2Mode = opts.v2Mode ?? process.env["FABDESK_MCP_V2"] === "1";
   const remaining = input.remaining
     .map((id) => `- ${FINISH_IT_MILESTONE_LABELS[id]} (${id})`)
     .join("\n");
@@ -394,26 +385,12 @@ export function finishItPrompt(input: {
   const header = input.followUp
     ? "Continue the Finish it run. Finish the remaining work without asking about routine steps; if the same blocker is still in the way, ask the user for what clears it (see Rules) instead of repeating the attempt."
     : "Finish it mode: take this partially done fabPlane project all the way to a manufacturable board. Do not ask the user step-by-step questions; ask only when you are blocked on something the user alone can supply. Work autonomously with the fabPlane MCP tools.";
-  const steps = v2Mode
-    ? [
-        "1. schematic — author the circuit using schematic_edit (native KiCad) or circuit.netlist.json + circuit_build; search libraries with parts_search and inspect pinouts with part_describe.",
-        "2. build — run circuit_build (or pcb_update_from_schematic after schematic_edit), set board bounds with pcb_outline, and place components with pcb_place.",
-        "3. route — run board_route (freerouting, fab_router, krt, or tracemaker; supports side-by-side variants and automatic seed-width preservation) until KiCad reports 0 unconnected items. Use pcb_copper for hand copper edits, board_eco for coordinated routed-board ECOs, and job_control for long-running job IDs.",
-        "4. verify — run board_check (refilled-zone project-severity KiCad DRC + parity + ERC) until DRC errors, unconnected items, parity issues, and ERC errors are 0. Use render_view to visually inspect layout/silkscreen and board_export when deliverables are requested.",
-      ].join("\n")
-    : [
-        "1. schematic — write or complete circuit.netlist.json (real parts and nets). Use library search tools when you need footprints.",
-        "2. build — run circuit_build so board.kicad_pcb exists with placed footprints.",
-        opts.boardChecks
-          ? "3. route — run board_route: the layout stages (check, place, rank, route) when the board is not routed yet, then the last mile (new, try, validate, accept) until KiCad reports 0 unconnected items; board_route status says the next step. Use board_edit for a targeted change."
-          : "3. route — run route_run and keep going until open connections are 0. Unroute and retry a net if needed.",
-        `4. verify — ${opts.boardChecks ? "run board_check: verified means a current KiCad measurement with 0 errors, 0 unconnected items and no new schematic parity items. Warnings are reported. Judge whether the user’s request is met with this evidence. Also run " : "run "}verify_erc (if a schematic exists), ${opts.boardChecks ? "" : "verify_drc, "}and sim_run when the design can be simulated. Fix violations and re-run until DRC errors and unconnected items are 0 (and ERC errors are 0 when a schematic exists). SPICE is best-effort: run it, but a missing simulator is not a reason to stop.`,
-        ...(opts.boardChecks
-          ? [
-              "5. review — run board_review (action run), then settle what it leaves: board_review fix lists each finding's proposal (apply settles what intent or evidence decides), dispose each remaining finding with evidence or fix the design, and re-run after a fix. Done when board_review gate passes. A finding only the owner can decide (spending money, changing a hard constraint) is reported, not decided: stop and list it.",
-            ]
-          : []),
-      ].join("\n");
+  const steps = [
+    "1. schematic — author the circuit using schematic_edit (native KiCad) or circuit.netlist.json + circuit_build; search libraries with parts_search and inspect pinouts with part_describe.",
+    "2. build — run circuit_build (or pcb_update_from_schematic after schematic_edit), set board bounds with pcb_outline, and place components with pcb_place.",
+    "3. route — run board_route (freerouting, fab_router, krt, or tracemaker; supports side-by-side variants and automatic seed-width preservation) until KiCad reports 0 unconnected items. Use pcb_copper for hand copper edits, board_eco for coordinated routed-board ECOs, and job_control for long-running job IDs.",
+    "4. verify — run board_check (refilled-zone project-severity KiCad DRC + parity + ERC) until DRC errors, unconnected items, parity issues, and ERC errors are 0. Use render_view to visually inspect layout/silkscreen and board_export when deliverables are requested.",
+  ].join("\n");
   return `${header}
 
 Project: ${input.projectName}
@@ -426,7 +403,6 @@ ${remaining || "- none — confirm verify reports are clean and stop"}
 
 How to finish each milestone:
 ${steps}
-${!v2Mode && opts.boardChecks ? "\n" + BOARD_METHOD + "\n" : ""}
 Rules:
 - Use the fabPlane MCP tools. Do not invent a parallel workflow.
 - Do not wait for another user message. Keep going until the remaining milestones are done or you are blocked by a missing tool/runtime.

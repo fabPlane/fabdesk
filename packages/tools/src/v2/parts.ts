@@ -23,17 +23,18 @@ export const parts_search = defineTool({
   inputSchema: {
     query: z.string().min(1).max(200),
     kind: z.enum(["symbol", "footprint"]).optional().describe("Omit to search both symbols and footprints."),
-    limit: z.number().int().min(1).max(50).default(15),
+    limit: z.number().int().min(1).default(15).describe("Maximum hits per kind (clamped to 50)."),
   },
   annotations: READ_ONLY,
   handler: async ({ query, kind, limit }, ctx) => {
+    const cappedLimit = Math.min(limit, 50);
     const kinds = kind ? [kind] : (["symbol", "footprint"] as const);
     const settled = await Promise.allSettled(
       kinds.map(async (searched) => {
         const matches = await (searched === "symbol"
-          ? ctx.services.design.searchSymbols(query, limit, ctx.project?.dir)
-          : ctx.services.design.searchFootprints(query, limit, ctx.project?.dir));
-        const hits = matches.slice(0, limit).map(({ libId, description }) => ({
+          ? ctx.services.design.searchSymbols(query, cappedLimit, ctx.project?.dir)
+          : ctx.services.design.searchFootprints(query, cappedLimit, ctx.project?.dir));
+        const hits = matches.slice(0, cappedLimit).map(({ libId, description }) => ({
           ...(kind ? {} : { kind: searched }),
           libId,
           description,
@@ -75,29 +76,51 @@ export const part_describe = defineTool({
   scope: "global",
   title: "Describe a KiCad symbol or footprint",
   description:
-    "Inspect exact pin numbers/names/positions of a KiCad symbol or exact pad numbers/sizes/courtyard/3D availability of a footprint. Pass checkFootprintLibId with kind='symbol' to verify pin-to-pad compatibility in the same call.",
+    "Inspect exact pin numbers/names/positions of a KiCad symbol or exact pad numbers/sizes/courtyard/3D availability of a footprint. Omit kind to auto-detect symbol vs footprint. Pass checkFootprintLibId to verify pin-to-pad compatibility in the same call.",
   inputSchema: {
-    kind: z.enum(["symbol", "footprint"]),
+    kind: z.enum(["symbol", "footprint"]).optional().describe("Optional; omit to auto-resolve symbol then footprint."),
     libId: z.string().min(3).max(300).describe("Exact Library:Name identifier from parts_search."),
     checkFootprintLibId: z
       .string()
       .min(3)
       .max(300)
       .optional()
-      .describe("Optional footprint Library:Name (with kind='symbol') to check exact pin-to-pad compatibility."),
+      .describe("Optional footprint Library:Name (for a symbol) to check exact pin-to-pad compatibility."),
   },
   annotations: READ_ONLY,
   handler: async ({ kind, libId, checkFootprintLibId }, ctx) => {
-    const part = await ctx.services.design.describePart(kind, libId, ctx.project?.dir);
+    let resolvedKind: "symbol" | "footprint";
+    let part: Awaited<ReturnType<typeof ctx.services.design.describePart>>;
+    if (kind) {
+      resolvedKind = kind;
+      part = await ctx.services.design.describePart(kind, libId, ctx.project?.dir);
+    } else if (checkFootprintLibId) {
+      resolvedKind = "symbol";
+      part = await ctx.services.design.describePart("symbol", libId, ctx.project?.dir);
+    } else {
+      try {
+        resolvedKind = "symbol";
+        part = await ctx.services.design.describePart("symbol", libId, ctx.project?.dir);
+      } catch (symErr) {
+        try {
+          resolvedKind = "footprint";
+          part = await ctx.services.design.describePart("footprint", libId, ctx.project?.dir);
+        } catch (fpErr) {
+          throw new Error(
+            `Could not describe "${libId}" as symbol (${symErr instanceof Error ? symErr.message : String(symErr)}) or footprint (${fpErr instanceof Error ? fpErr.message : String(fpErr)}).`,
+          );
+        }
+      }
+    }
     const compatibility =
-      kind === "symbol" && checkFootprintLibId
+      resolvedKind === "symbol" && checkFootprintLibId
         ? await ctx.services.design.checkPartCompatibility(libId, checkFootprintLibId, undefined, ctx.project?.dir)
         : undefined;
 
-    const rows = kind === "symbol" ? (part.pins ?? []) : (part.pads ?? []);
+    const rows = resolvedKind === "symbol" ? (part.pins ?? []) : (part.pads ?? []);
     const lines = [
-      `${kind} ${libId}: ${part.description || "(no description)"}`,
-      ...(kind === "footprint"
+      `${resolvedKind} ${libId}: ${part.description || "(no description)"}`,
+      ...(resolvedKind === "footprint"
         ? [
             `Package: ${JSON.stringify(part.package ?? { status: "unsupported" })}`,
             `Fabrication: ${JSON.stringify(part.fabrication ?? { status: "unsupported" })}`,
@@ -114,6 +137,7 @@ export const part_describe = defineTool({
     ];
 
     return ok(lines.join("\n"), {
+      kind: resolvedKind,
       part,
       ...(compatibility ? { compatibility } : {}),
     });

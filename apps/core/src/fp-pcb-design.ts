@@ -2924,15 +2924,10 @@ export function createFpPcbDesign(deps: FpPcbDesignDeps): DesignService {
         return await operation(dir, ...args);
       } catch (error) {
         if (error instanceof CommitRecoveryError) {
-          const recovery = JSON.stringify({
-            name: "project_import_kicad",
-            arguments: { project: "<new-project-id>", path: join(dir, "board.kicad_pcb") },
-          });
           throw new ToolError(
-            `${error.message} To resume from saved files only: create a fresh project, find ` +
-              `project_import_kicad with capability_search, call it through capability_call with ` +
-              `${recovery}, then schematic_inspect on the new project. This retains the original ` +
-              `live session; it does not recover unsaved edits.`,
+            `${error.message} To resume from saved files only: open or import ` +
+              `${join(dir, "board.kicad_pcb")} in a fresh project, then run schematic_inspect on the new project. ` +
+              `This retains the original live session; it does not recover unsaved edits.`,
             "internal",
           );
         }

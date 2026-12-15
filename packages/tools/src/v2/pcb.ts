@@ -681,7 +681,7 @@ export const board_silk = defineTool({
     maxGapMm: z.number().nonnegative().optional(),
     side: z.enum(["F", "B", "both"]).default("both"),
     dpi: z.number().int().min(100).max(1200).default(400),
-    limit: z.number().int().min(1).max(200).default(30),
+    limit: z.number().int().min(1).default(30).describe("Max silkscreen issues returned inline (clamped to 200)."),
   },
   annotations: {
     readOnlyHint: false,
@@ -751,8 +751,9 @@ export const board_silk = defineTool({
           const reportPath = join(work, "silk-check.json");
           await writeJson(reportPath, verdict);
           const issueRows = verdict.rows.filter((row) => row.issues.length > 0);
-          const shownRows = issueRows.slice(0, args.limit);
-          const shownTexts = verdict.text_rows.filter((row) => row.issues.length > 0).slice(0, args.limit);
+          const cappedLimit = Math.min(args.limit, 200);
+          const shownRows = issueRows.slice(0, cappedLimit);
+          const shownTexts = verdict.text_rows.filter((row) => row.issues.length > 0).slice(0, cappedLimit);
           const relReport = relative(project.dir, reportPath);
           const lines = [
             `Silkscreen ${files.stem}: ${verdict.labels} labels (${verdict.clean} clean, ${verdict.bad} with issues); ${verdict.wanted} wanted; free texts ${verdict.texts} (${verdict.texts_bad} with issues). Report: ${relReport}`,
@@ -836,8 +837,8 @@ export const board_silk = defineTool({
           onlyLabelsChanged: placed.only_labels_changed,
           before: { labels: placed.before.labels, bad: placed.before.bad },
           after: { labels: placed.after.labels, bad: placed.after.bad },
-          fitNowhere: placed.fit_nowhere.slice(0, args.limit),
-          truncatedFitNowhere: Math.max(0, placed.fit_nowhere.length - args.limit),
+          fitNowhere: placed.fit_nowhere.slice(0, Math.min(args.limit, 200)),
+          truncatedFitNowhere: Math.max(0, placed.fit_nowhere.length - Math.min(args.limit, 200)),
           ...(adoption ? { adoption: adoption.data } : {}),
         });
       } finally {

@@ -5,15 +5,15 @@
 import { createHash } from "node:crypto";
 import { mkdtemp, readdir, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, relative } from "node:path";
 import { z } from "zod/v4";
 import { readSavedBoardModels } from "@fabdesk/kicad";
 import { parseBoard } from "@fabdesk/board-workflow";
 import { formatTooNew } from "../board-adopt";
 import { boardFileRows, FILE_READER_UNAVAILABLE, type BoardFileRows } from "../board-file-rows";
-import { PROJECT_FILES, exists, readJsonOrNull } from "../fs";
+import { PROJECT_FILES, exists, jailPath, readJsonOrNull } from "../fs";
 import { defineTool, ToolError } from "../registry";
-import { quality, qualityText, readCopper, referenceFacts } from "../routing-quality";
+import { copperBoard, quality, qualityText, referenceFacts } from "../routing-quality";
 import type { DesignRow, DesignSelect, DrcReport } from "../services";
 import { compactTaskComparison, compareTaskCheckpoint, taskCheckpointText } from "../task-checkpoints";
 import { compactHierarchy, inspectSavedHierarchy, ok, p, table } from "../tools/common";
@@ -174,7 +174,7 @@ const DEFAULT_PCB_KINDS: z.infer<typeof PcbInspectKind>[] = [
   "unrouted",
 ];
 
-const REFERENCE_UNSUPPORTED = new Set<string>(["nets", "keepouts", "board_geometry", "texts", "outline"]);
+const REFERENCE_UNSUPPORTED = new Set<string>(["keepouts", "board_geometry", "texts", "outline"]);
 const REFERENCE_COPPER = new Set<string>(["tracks", "vias", "zones", "unrouted"]);
 
 type DesignRulesSummary = {
@@ -184,8 +184,15 @@ type DesignRulesSummary = {
   netClasses: Array<Record<string, unknown>>;
 };
 
-async function readNativeRulesSummary(projectDir: string, boardText: string): Promise<DesignRulesSummary | null> {
-  const proPath = join(projectDir, PROJECT_FILES.boardPro);
+async function readNativeRulesSummary(
+  projectDir: string,
+  boardPath: string,
+  boardText: string,
+): Promise<DesignRulesSummary | null> {
+  const adjacentPro = boardPath.replace(/\.kicad_pcb$/i, ".kicad_pro");
+  const rootPro = join(projectDir, PROJECT_FILES.boardPro);
+  const proPath = (await exists(adjacentPro)) ? adjacentPro : rootPro;
+  const projectFile = relative(projectDir, proPath) || PROJECT_FILES.boardPro;
   const pro = await readJsonOrNull<Record<string, unknown>>(proPath);
   const copperLayers = (() => {
     try {
@@ -195,7 +202,7 @@ async function readNativeRulesSummary(projectDir: string, boardText: string): Pr
     }
   })();
   if (!pro) {
-    return copperLayers.length ? { projectFile: PROJECT_FILES.boardPro, copperLayers, rules: {}, netClasses: [] } : null;
+    return copperLayers.length ? { projectFile, copperLayers, rules: {}, netClasses: [] } : null;
   }
   const boardSection = (pro["board"] ?? {}) as Record<string, unknown>;
   const designSettings = (boardSection["design_settings"] ?? {}) as Record<string, unknown>;
@@ -215,7 +222,7 @@ async function readNativeRulesSummary(projectDir: string, boardText: string): Pr
     };
   });
   return {
-    projectFile: PROJECT_FILES.boardPro,
+    projectFile,
     copperLayers,
     rules,
     netClasses,
@@ -258,14 +265,16 @@ export const pcb_inspect = defineTool({
       .boolean()
       .default(false)
       .describe("Measure 3D model coverage, board-space bounds, and overlap candidates via kicad-cli."),
-    limitPerKind: z.number().int().min(1).max(200).default(50),
+    pcb: z.string().min(1).optional().describe("Project-relative .kicad_pcb path; defaults to board.kicad_pcb."),
+    limitPerKind: z.number().int().min(1).default(50).describe("Max rows returned per kind (clamped to 200)."),
   },
   annotations: READ_ONLY,
   handler: async (
-    { kinds, references, nets, layers, region, near, islandsOfNet, includeRules, mechanical, limitPerKind },
+    { kinds, references, nets, layers, region, near, islandsOfNet, includeRules, mechanical, pcb, limitPerKind },
     ctx,
   ) => {
     const project = ctx.requireProject();
+    const cappedLimit = Math.min(limitPerKind, 200);
     if (region && (region.maxX < region.minX || region.maxY < region.minY)) {
       throw new ToolError("region max coordinates must be >= min coordinates", "invalid_args");
     }
@@ -277,7 +286,10 @@ export const pcb_inspect = defineTool({
       (k): k is Exclude<DesignSelect, "outline"> => k !== "routing_quality" && k !== "outline",
     );
 
-    const boardPath = p(project, PROJECT_FILES.boardPcb);
+    const rootBoardPath = p(project, PROJECT_FILES.boardPcb);
+    const boardPath = pcb ? await jailPath(project.dir, pcb) : rootBoardPath;
+    const boardRel = relative(project.dir, boardPath) || PROJECT_FILES.boardPcb;
+    const isNonRootBoard = boardPath !== rootBoardPath;
     let boardBytes: Buffer | null = null;
     let revision: string | null = null;
     try {
@@ -288,7 +300,8 @@ export const pcb_inspect = defineTool({
     }
 
     if (revision === null || !boardBytes) {
-      return ok("PCB file board.kicad_pcb does not exist yet.", {
+      return ok(`PCB file ${boardRel} does not exist yet.`, {
+        pcb: boardRel,
         revision: null,
         results: {},
       });
@@ -309,7 +322,11 @@ export const pcb_inspect = defineTool({
       }
     }
 
-    const fallback: { reader: { reason: string; rows: BoardFileRows } | null } = { reader: null };
+    const fallback: { reader: { reason: string; rows: BoardFileRows } | null } = {
+      reader: isNonRootBoard
+        ? { reason: `selected non-root PCB ${boardRel}`, rows: boardFileRows(boardText) }
+        : null,
+    };
     const runQuery = async (kind: Exclude<DesignSelect, "outline">): Promise<DesignRow[] | null> => {
       if (!fallback.reader) {
         try {
@@ -323,7 +340,7 @@ export const pcb_inspect = defineTool({
       return fallback.reader.rows.rows(kind);
     };
 
-    const sections: string[] = [`PCB revision: ${revision}`];
+    const sections: string[] = [`PCB (${boardRel}) revision: ${revision}`];
     const results: Record<string, { total: number; returned: number; truncated: boolean; rows: DesignRow[] }> = {};
     const unavailable: Record<string, string> = {};
     const allPoints: Array<{ x: number; y: number }> = [];
@@ -332,6 +349,9 @@ export const pcb_inspect = defineTool({
     const referencedPads = allPads && refSet
       ? allPads.filter((row) => values(row, ["component"]).some((v) => refSet.has(v.toLowerCase())))
       : [];
+    const referencedNetNames = new Set(
+      referencedPads.flatMap((pad) => values(pad, ["net", "name"]).map((v) => v.toLowerCase())).filter(Boolean),
+    );
 
     for (const kind of queryKinds) {
       const rows = kind === "pads" && allPads ? allPads : await runQuery(kind);
@@ -341,14 +361,17 @@ export const pcb_inspect = defineTool({
       }
       const filtered = rows.filter((row) => {
         if (refSet) {
-          const matched = REFERENCE_COPPER.has(kind)
-            ? rowTouchesReferencedPads(kind, row, referencedPads)
-            : values(row, [
-                "ref",
-                "reference",
-                "component",
-                ...(kind === "footprint_geometry" ? ["owner"] : []),
-              ]).some((v) => refSet.has(v.toLowerCase()));
+          const matched =
+            kind === "nets"
+              ? values(row, ["net", "name"]).some((v) => referencedNetNames.has(v.toLowerCase()))
+              : REFERENCE_COPPER.has(kind)
+                ? rowTouchesReferencedPads(kind, row, referencedPads)
+                : values(row, [
+                    "ref",
+                    "reference",
+                    "component",
+                    ...(kind === "footprint_geometry" ? ["owner"] : []),
+                  ]).some((v) => refSet.has(v.toLowerCase()));
           if (!matched) return false;
         }
         if (netSet && !values(row, ["net", "name"]).some((v) => netSet.has(v.toLowerCase()))) return false;
@@ -358,7 +381,7 @@ export const pcb_inspect = defineTool({
         if (near && (pts.length === 0 || distanceToRow({ x: near.x, y: near.y }, pts) > near.radius)) return false;
         return true;
       });
-      const shown = filtered.slice(0, limitPerKind);
+      const shown = filtered.slice(0, cappedLimit);
       allPoints.push(...shown.flatMap(rowPoints));
       results[kind] = {
         total: filtered.length,
@@ -402,7 +425,7 @@ export const pcb_inspect = defineTool({
       const edgeIds = edgeRows
         .map((row) => String(row["id"] ?? row["uuid"] ?? ""))
         .filter(Boolean);
-      outlineInfo = { edgeIds, bounds, edges: edgeRows.slice(0, limitPerKind) };
+      outlineInfo = { edgeIds, bounds, edges: edgeRows.slice(0, cappedLimit) };
       sections.push(
         bounds
           ? `outline: ${bounds.widthMm} x ${bounds.heightMm} mm (${bounds.minX},${bounds.minY})..(${bounds.maxX},${bounds.maxY}), ${edgeIds.length} edge primitive(s)`
@@ -412,7 +435,7 @@ export const pcb_inspect = defineTool({
 
     let routingQualityData: unknown;
     if (wantQuality) {
-      const copper = await readCopper(project.dir);
+      const copper = copperBoard(boardText);
       const facts = quality(copper, nets ?? copper.nets, [], await referenceFacts(project.dir, copper.revision));
       routingQualityData = facts;
       sections.push(qualityText(facts));
@@ -438,7 +461,7 @@ export const pcb_inspect = defineTool({
 
     let rulesSummary: DesignRulesSummary | null | undefined;
     if (includeRules) {
-      rulesSummary = await readNativeRulesSummary(project.dir, boardText);
+      rulesSummary = await readNativeRulesSummary(project.dir, boardPath, boardText);
       if (rulesSummary) {
         sections.push(
           `rules (${rulesSummary.projectFile}): copper layers=[${rulesSummary.copperLayers.join(", ")}], ${rulesSummary.netClasses.length} netclass(es)`,
@@ -473,6 +496,7 @@ export const pcb_inspect = defineTool({
     }
 
     return ok(sections.join("\n\n"), {
+      pcb: boardRel,
       revision,
       coordinateSystem: { units: "mm", origin: "KiCad board origin", x: "right", y: "down" },
       bounds: pointBounds(allPoints),
@@ -505,9 +529,9 @@ export const schematic_inspect = defineTool({
       .array(z.enum(["symbols", "pins", "wires", "labels", "junctions", "noConnects", "texts"]))
       .default(["symbols", "pins", "wires", "labels", "junctions", "noConnects", "texts"]),
     expand: z.enum(["none", "nets"]).default("none"),
-    limit: z.number().int().min(1).max(2000).optional(),
+    limit: z.number().int().min(1).optional().describe("Max returned objects (clamped to 2000)."),
     sheetOffset: z.number().int().nonnegative().default(0),
-    sheetLimit: z.number().int().min(1).max(50).default(25),
+    sheetLimit: z.number().int().min(1).default(25).describe("Max sheets in hierarchy summary (clamped to 50)."),
   },
   annotations: READ_ONLY,
   handler: async (
@@ -515,6 +539,7 @@ export const schematic_inspect = defineTool({
     ctx,
   ) => {
     const project = ctx.requireProject();
+    const cappedSheetLimit = Math.min(sheetLimit, 50);
     const targeted = references.length + netNames.length + objectIds.length > 0;
     if (ctx.board && (detail !== "summary" || sheet || targeted)) {
       throw new ToolError(
@@ -525,7 +550,7 @@ export const schematic_inspect = defineTool({
 
     const hierarchy = await inspectSavedHierarchy(ctx, project);
     if (ctx.board) await ctx.runInScope!(async () => {});
-    const hierarchySummary = compactHierarchy(hierarchy, sheetOffset, sheetLimit);
+    const hierarchySummary = compactHierarchy(hierarchy, sheetOffset, cappedSheetLimit);
 
     if (detail === "summary" && !targeted) {
       const text = `Saved schematic hierarchy ${hierarchy.complete ? "complete" : "INCOMPLETE"} (${hierarchy.aggregateRevision.slice(0, 12)}): ${hierarchy.counts.components} components, ${hierarchy.counts.nets} nets, ${hierarchy.counts.sheets} sheet(s).`;
@@ -539,16 +564,47 @@ export const schematic_inspect = defineTool({
       };
     }
 
-    const source = await ctx.services.design.schematicInspect(project.dir, sheet);
-    const effectiveLimit = limit ?? (targeted ? 500 : 200);
-    const selection = selectSchematic(source, {
-      references,
-      netNames,
-      objectIds,
-      kinds: detail === "authoring" && !targeted ? kinds.filter((k) => k === "symbols" || k === "pins") : kinds,
-      expand,
-      limit: effectiveLimit,
-    });
+    const formatSheetHints = () => {
+      const sheets = hierarchySummary.sheets ?? [];
+      if (!sheets.length) return "";
+      const list = sheets
+        .slice(0, 15)
+        .map((s) => `${s.hierarchyPath}${s.name ? ` (${s.name})` : ""}${s.nativePath ? ` [${s.nativePath}]` : ""}`)
+        .join(", ");
+      return ` Available sheets: ${list}.`;
+    };
+
+    let source: Awaited<ReturnType<typeof ctx.services.design.schematicInspect>>;
+    try {
+      source = await ctx.services.design.schematicInspect(project.dir, sheet);
+    } catch (error) {
+      const msg = error instanceof Error ? error.message : String(error);
+      if (sheet && /sheet.*not found/i.test(msg)) {
+        throw new ToolError(`${msg}.${formatSheetHints()}`, "invalid_args");
+      }
+      throw error;
+    }
+    const effectiveLimit = Math.min(limit ?? (targeted ? 500 : 200), 2000);
+    let selection: ReturnType<typeof selectSchematic>;
+    try {
+      selection = selectSchematic(source, {
+        references,
+        netNames,
+        objectIds,
+        kinds: detail === "authoring" && !targeted ? kinds.filter((k) => k === "symbols" || k === "pins") : kinds,
+        expand,
+        limit: effectiveLimit,
+      });
+    } catch (error) {
+      const msg = error instanceof Error ? error.message : String(error);
+      if (/unknown component/i.test(msg)) {
+        const refsOnSheet = [...new Set(source.symbols.map((s) => s.reference))].slice(0, 40);
+        const refHint = refsOnSheet.length ? ` References on this sheet: ${refsOnSheet.join(", ")}.` : "";
+        const multiHint = hierarchy.counts.sheets > 1 ? formatSheetHints() : "";
+        throw new ToolError(`${msg}.${refHint}${multiHint}`, "invalid_args");
+      }
+      throw error;
+    }
     const snapshot = { ...source, ...selection };
     const symbolRows = snapshot.symbols.map((symbol) => ({
       ref: symbol.reference,

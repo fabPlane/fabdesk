@@ -36,7 +36,7 @@ export const board_check = defineTool({
       .default("project")
       .describe("DRC rule severity mode; default 'project' respects the board's own .kicad_pro severities."),
     ercSeverity: z.enum(["all", "error"]).default("all"),
-    limit: z.number().int().min(1).max(200).default(30).describe("Max findings returned inline per section."),
+    limit: z.number().int().min(1).default(30).describe("Max findings returned inline per section (clamped to 200)."),
     pcb: z.string().min(1).optional().describe("Project-relative .kicad_pcb path; defaults to board.kicad_pcb."),
     upgradePre10: z
       .boolean()
@@ -59,6 +59,7 @@ export const board_check = defineTool({
   handler: (args, outerCtx) =>
     runDurable(outerCtx, "board_check", async (ctx) => {
       const project = ctx.requireProject();
+      const effectiveLimit = Math.min(args.limit, 200);
       const cli = await requireKicad(ctx);
       const files = args.drc || args.pcb ? await locateProject(project.dir, args.pcb).catch(() => null) : null;
       const schematicPath = files ? join(dirname(files.pcb), `${files.stem}.kicad_sch`) : p(project, PROJECT_FILES.boardSch);
@@ -137,9 +138,9 @@ export const board_check = defineTool({
         await writeJson(drcOut, persistedDrc);
 
         const parityCount = drc.schematicParity.length;
-        const shownViolations = drc.violations.slice(0, args.limit);
-        const shownUnconnected = drc.unconnected.slice(0, args.limit);
-        const shownParity = drc.schematicParity.slice(0, args.limit);
+        const shownViolations = drc.violations.slice(0, effectiveLimit);
+        const shownUnconnected = drc.unconnected.slice(0, effectiveLimit);
+        const shownParity = drc.schematicParity.slice(0, effectiveLimit);
 
         lines.push(
           `DRC (${relative(project.dir, boardPath)}, severity=${args.drcSeverity}, zones refilled, parity=${schematicParityChecked ? "checked" : "skipped"}): ` +
@@ -212,7 +213,7 @@ export const board_check = defineTool({
               signal: ctx.signal,
             });
             await writeJson(ercOut, erc);
-            const shown = erc.violations.slice(0, args.limit);
+            const shown = erc.violations.slice(0, effectiveLimit);
             lines.push(
               `ERC (${hierarchy.counts.sheets} sheet(s), ${hierarchy.counts.components} components): ` +
                 `${erc.counts.errors} errors, ${erc.counts.warnings} warnings. Report: reports/erc.json`,

@@ -133,13 +133,6 @@ describe("registry", () => {
     });
   });
 
-  test("native part search guidance does not steer agents to the legacy compiler", () => {
-    const tool = createRegistry().get("circuit_search_parts");
-    expect(tool?.description).toContain("native schematic and PCB operations");
-    expect(tool?.description).not.toContain("circuit_build");
-    expect(tool?.description).not.toContain("libSource");
-  });
-
   test("atomic PCB contracts make direct apply normal and keep preview explicit", () => {
     const reg = createRegistry();
     for (const name of ["pcb_edit_copper", "pcb_edit_graphics"]) {
@@ -235,170 +228,6 @@ describe("registry", () => {
     });
   });
 
-  test("v1 tool set and naming", () => {
-    const reg = createRegistry();
-    const names = reg.list().map((t) => t.name);
-    expect(names).toEqual([
-      "load_toolset",
-      "request_project_creation",
-      "pcb_environment",
-      "project_status",
-      "circuit_build",
-      "circuit_place",
-      "circuit_read_errors",
-      "route_run",
-      "verify_drc",
-      "render_board",
-      "render_publish",
-      "project_checkpoint",
-      "project_read_file",
-      "project_write_file",
-      "project_list_sketches",
-      "project_set_board",
-      "project_import_kicad",
-      "parts_search",
-      "parts_add",
-      "parts_list",
-      "parts_remove",
-      "bom_read",
-      "comment_list",
-      "comment_pin",
-      "comment_answer",
-      "comment_resolve",
-      "notes_read",
-      "notes_write",
-      "board_list",
-      "board_view",
-      "board_revision_timeline",
-      "board_revision_compare",
-      "board_revision_save",
-      "connection_list",
-      "connection_add",
-      "connection_remove",
-      "connection_review",
-      "connection_set_pins",
-      "connection_suggest",
-      "circuit_source",
-      "circuit_library",
-      "circuit_query",
-      "circuit_search_parts",
-      "circuit_describe_part",
-      "circuit_check_part_compatibility",
-      "design_inspect",
-      "pcb_inspect",
-      "native_edit_transaction",
-      "native_edit_rollback",
-      "pcb_edit_copper",
-      "pcb_edit_graphics",
-      "schematic_focus",
-      "schematic_inspect",
-      "schematic_edit",
-      "schematic_review",
-      "pcb_update_from_schematic",
-      "pcb_define_outline",
-      "pcb_resize_outline",
-      "pcb_place",
-      "route_status",
-      "route_cancel",
-      "route_apply",
-      "route_unroute",
-      "route_scope",
-      "kicad_stats",
-      "board_revision_list",
-      "board_revision_checkpoint",
-      "board_revision_diff",
-      "verify_erc",
-      "verify_gate",
-      "verify_viagrid",
-      "board_check",
-      "board_review",
-      "board_edit",
-      "board_release",
-      "board_silk",
-      "board_route",
-      "board_engines",
-      "release_build",
-      "render_pcb_readiness",
-      "render_pcb_display",
-      "render_schematic_svg",
-      "render_pcb_svg",
-      "render_board_layers",
-      "render_view",
-      "render_glb",
-      "render_product_video",
-      "export_schematic_pdf",
-      "export_gerbers",
-      "export_drill",
-      "export_pos",
-      "export_bom",
-      "export_netlist",
-      "export_zip",
-      "export_dxf",
-      "silk_art",
-      "export_stencil",
-      "export_laser_stencil",
-      "sim_spice_netlist",
-      "sim_run",
-      "app_state",
-      "app_screenshot",
-      "app_find",
-      "app_click",
-      "app_type",
-      "app_key",
-      "app_select_project",
-      "app_clear_selection",
-      "app_open_tab",
-      "app_open_thread",
-      "app_new_chat",
-      "app_send_message",
-      "app_cinema",
-      "app_wait_for",
-      "app_eval",
-      "shopping_list_get",
-      "shopping_list_add",
-      "shopping_list_update",
-      "shopping_list_remove",
-      "shopping_list_sync_bom",
-      "shopping_list_destinations",
-      "inventory_search",
-      "inventory_add",
-      "cad_status",
-      "cad_model",
-      "cad_properties",
-      "cad_add_object",
-      "cad_set_properties",
-      "cad_remove_object",
-      "cad_recompute",
-      "cad_undo",
-      "cad_export",
-      "cad_python",
-      "cad_view",
-      "cad_kernels",
-      "cad_build_part",
-      "cad_combine_parts",
-      "cad_enclosure",
-      "cad_fit",
-      "board_job",
-    ]);
-    for (const n of names) expect(n).toMatch(/^[a-z][a-z0-9_]*$/);
-    expect(reg.byToolset("core").length).toBe(11);
-    expect(() =>
-      defineTool({
-        name: "bad.name",
-        toolset: "core",
-        title: "",
-        description: "",
-        inputSchema: {},
-        annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: false },
-        handler: async () => ({}),
-      }),
-    ).toThrow();
-  });
-
-  // Reported from PCBGolf leftover routing: a region query over a 0.4 mm lane came back empty
-  // while real copper occupied it, so the model could not see what to rip and guessed instead.
-  // Cause: region filtering tested zero-area representative points, ignoring pad/via bodies and
-  // treating a pour as its outline vertices only.
   test("pcb_inspect region reports copper that actually occupies the region", async () => {
     const reg = createRegistry();
     const project = await tempProject("region-occupancy");
@@ -1290,14 +1119,6 @@ describe("registry", () => {
     const fullInspect = await call("schematic_inspect", { detail: "full" });
     expect((fullInspect.json as any).nets).toHaveLength(1);
     expect((fullInspect.json as any).erc).toBeUndefined();
-    const review = await call("schematic_review");
-    expect(review.text).toContain(
-      "Schematic presentation review of current/root sheet at live IPC revision 4",
-    );
-    expect(review.text).not.toContain("ERC");
-    expect((review.json as any).erc).toBeUndefined();
-    expect((review.json as any).sessionDiagnostics.source).toBe("kicad-ipc-session");
-    expect(await Bun.file(join(project.dir, "reports/schematic-review.json")).exists()).toBe(true);
     const preview = await call("pcb_update_from_schematic", { apply: false });
     expect(preview.text).toContain("Preview: OK");
     expect(preview.text).toContain("KiCad IPC session diagnostics");
@@ -1309,53 +1130,6 @@ describe("registry", () => {
     expect(applied.text).toContain("Native schematic and PCB saved");
     expect(syncModes).toEqual([true, false]);
     expect(await Bun.file(join(project.dir, "reports/schematic-sync.json")).exists()).toBe(true);
-  });
-
-  test("presentation review cannot conflict with saved-file CLI ERC", async () => {
-    const reg = createRegistry();
-    const project = await tempProject("diagnostic-provenance");
-    await writeFile(join(project.dir, "board.kicad_sch"), "(kicad_sch (version 20260831))\n");
-    const base = mockServices([project]);
-    for (const warnings of [3, 13]) {
-      const services = mockServices([project], {
-        design: {
-          ...base.design,
-          schematicInspect: async () => ({
-            ...(await base.design.schematicInspect(project.dir)),
-            revision: warnings === 3 ? 7 : 10,
-            erc: { errors: 0, warnings },
-          }),
-        },
-        kicad: {
-          ...base.kicad,
-          runErc: async () => ({ violations: [], counts: { errors: 0, warnings: 0 } }),
-        },
-      });
-      const factory = contextFactory(services, project);
-      const call = (name: string) =>
-        reg.invoke(name, {}, (ref) =>
-          factory({
-            def: reg.get(name)!,
-            projectRef: ref,
-            signal: new AbortController().signal,
-            progress: () => {},
-          }),
-        );
-      const review = await call("schematic_review");
-      const verified = await call("verify_erc");
-      expect(review.text).toContain(
-        `Schematic presentation review of current/root sheet at live IPC revision ${warnings === 3 ? 7 : 10}`,
-      );
-      expect((review.json as any).sessionDiagnostics.counts).toEqual({ errors: 0, warnings });
-      expect(verified.text).toMatch(
-        /^Complete saved-hierarchy ERC measured by packaged kicad-cli 10\.99\.0 for aggregate revision [0-9a-f]{64} across 1 referenced sheet\(s\): 0 errors, 0 warnings$/,
-      );
-      expect((verified.json as any).measurement).toMatchObject({
-        source: "packaged-kicad-cli",
-        scope: "complete saved hierarchy",
-        revisionStable: true,
-      });
-    }
   });
 
   test("ERC on a schematic with no placed symbols is not applicable, never a clean pass", async () => {
@@ -1525,386 +1299,6 @@ describe("registry", () => {
         }),
       ),
     ).rejects.toThrow(/native sheet changed/);
-  });
-
-  test("revision-bound native inspection separates session diagnostics from saved-file checks", async () => {
-    const reg = createRegistry();
-    const project = await tempProject("revision-inspection");
-    await writeFile(join(project.dir, "board.kicad_sch"), "(kicad_sch (version 20260831))\n");
-    await writeFile(join(project.dir, "board.kicad_pcb"), "(kicad_pcb (version 20260831))\n");
-    const base = mockServices([project]);
-    const queriedGeometry: string[] = [];
-    const boardGeometry = {
-      id: "edge-1",
-      owner: "board",
-      start: { x: 0, y: 0 },
-      end: { x: 10, y: 0 },
-    };
-    const footprintGeometry = {
-      id: "courtyard-1",
-      owner: "R1",
-      start: { x: 1, y: 1 },
-      end: { x: 2, y: 1 },
-    };
-    const services = mockServices([project], {
-      design: {
-        ...base.design,
-        query: async (dir, select, filter) => {
-          if (select === "board_geometry") {
-            queriedGeometry.push(select);
-            return [boardGeometry];
-          }
-          if (select === "footprint_geometry") {
-            queriedGeometry.push(select);
-            return [footprintGeometry];
-          }
-          return base.design.query(dir, select, filter);
-        },
-      },
-    });
-    const factory = contextFactory(services, project);
-    const inspected = await reg.invoke("design_inspect", {}, (ref) =>
-      factory({
-        def: reg.get("design_inspect")!,
-        projectRef: ref,
-        signal: new AbortController().signal,
-        progress: () => {},
-      }),
-    );
-    const json = inspected.json as Record<string, any>;
-    expect(json.contract).toEqual({ name: "fabdesk.native-inspection", version: "2.1.0" });
-    expect(json.mechanical).toMatchObject({
-      contract: { name: "fabdesk.mechanical", version: "1.0.0" },
-      status: "not-requested",
-      source: { pcbRevision: json.revisions.pcb.sha256 },
-    });
-    expect(json.runtime.runtimeId).toBe("test-runtime");
-    expect(json.revisions.schematic.sha256).toHaveLength(64);
-    expect(json.revisions.pcb.sha256).toHaveLength(64);
-    expect(json.schematic.authoring.sessionDiagnostics.source).toBe("kicad-ipc-session");
-    expect(json.checks.savedFileErc).toMatchObject({
-      source: "packaged-kicad-cli",
-      scope: "complete saved hierarchy",
-      revision: json.revisions.schematic.sha256,
-    });
-    expect(json.checks.savedFileDrc.report.schematicParityChecked).toBe(true);
-    expect(json.pcb.remainingConnections).toHaveLength(1);
-    expect(json.pcb.geometry).toEqual([boardGeometry, footprintGeometry]);
-    expect(queriedGeometry).toEqual(["board_geometry", "footprint_geometry"]);
-    expect(await Bun.file(join(project.dir, "reports/native-inspection.json")).exists()).toBe(true);
-  });
-
-  test("native inspection report references are bounded, exact, and hierarchy-revision bound", async () => {
-    const reg = createRegistry();
-    const project = await tempProject("referenced-native-inspection");
-    await writeFile(join(project.dir, "board.kicad_sch"), "root-sheet");
-    await writeFile(join(project.dir, "board.kicad_pcb"), "board");
-    await writeFile(join(project.dir, "board.kicad_pro"), "project");
-    const childPaths = [
-      "power.kicad_sch",
-      "nested/io.kicad_sch",
-      "nested/control.kicad_sch",
-      "nested/deeper/channels.kicad_sch",
-    ];
-    for (const [index, path] of childPaths.entries()) {
-      await mkdir(join(project.dir, path, ".."), { recursive: true });
-      await writeFile(join(project.dir, path), `child-${index}`);
-    }
-    const referencedFiles = ["board.kicad_sch", ...childPaths];
-    const base = mockServices([project]);
-    const rows = {
-      components: Array.from({ length: 245 }, (_, index) => ({
-        ref: `R${index + 1}`,
-        x: index * 2,
-        y: 0,
-      })),
-      nets: Array.from({ length: 297 }, (_, index) => ({ name: `N${index + 1}` })),
-      pads: Array.from({ length: 1_078 }, (_, index) => ({
-        component: `R${(index % 245) + 1}`,
-        number: String(index + 1),
-        net: `N${(index % 297) + 1}`,
-      })),
-      tracks: [] as Array<Record<string, unknown>>,
-      vias: [] as Array<Record<string, unknown>>,
-      zones: [] as Array<Record<string, unknown>>,
-      keepouts: [] as Array<Record<string, unknown>>,
-      board_geometry: Array.from({ length: 900 }, (_, index) => ({ id: `b${index}` })),
-      footprint_geometry: Array.from({ length: 771 }, (_, index) => ({ id: `f${index}` })),
-      texts: [] as Array<Record<string, unknown>>,
-      unrouted: Array.from({ length: 732 }, (_, index) => ({ net: `N${index}` })),
-    };
-    const mechanicalCalls: Array<{ projectDir: string; board: string; scratchDir: string }> = [];
-    const services = mockServices([project], {
-      design: {
-        ...base.design,
-        query: async (_dir, select) => rows[select as keyof typeof rows] ?? [],
-      },
-      kicad: {
-        ...base.kicad,
-        measureMechanical: async (_cli, { projectDir, board, scratchDir }) => {
-          mechanicalCalls.push({ projectDir, board, scratchDir });
-          const bytes = await readFile(board);
-          return syntheticMechanical(createHash("sha256").update(bytes).digest("hex"), 245);
-        },
-        inspectSchematicHierarchy: async (cli) => {
-          const sheets = await Promise.all(
-            referencedFiles.map(async (nativePath, index) => {
-              const data = await readFile(join(project.dir, nativePath));
-              return {
-                hierarchyPath: index === 0 ? "/" : `/sheet-${index}/`,
-                nativePath,
-                identity: `sheet-${index}`,
-                name: `sheet-${index}`,
-                depth: nativePath.split("/").length - 1,
-                sha256: createHash("sha256").update(data).digest("hex"),
-                bytes: data.byteLength,
-                components: index === 0 ? 49 : 49,
-                nets: index === 0 ? 61 : 59,
-              };
-            }),
-          );
-          return {
-            rootFile: "board.kicad_sch",
-            projectFile: "board.kicad_pro",
-            aggregateRevision: createHash("sha256")
-              .update(sheets.map((sheet) => sheet.sha256).join(""))
-              .digest("hex"),
-            complete: true,
-            counts: { components: 245, nets: 297, sheets: 5 },
-            sheets,
-            referencedFiles,
-            orphanFiles: [],
-            issues: [],
-            source: {
-              hierarchy: "native-kicad-project",
-              electrical: "packaged-kicad-cli-netlist",
-              kicadCli: { path: cli.path, version: cli.version },
-            },
-          };
-        },
-      },
-    });
-    const factory = contextFactory(services, project);
-    const inspect = (args: Record<string, unknown>) =>
-      reg.invoke("design_inspect", { refreshChecks: false, ...args }, (ref) =>
-        factory({
-          def: reg.get("design_inspect")!,
-          projectRef: ref,
-          signal: new AbortController().signal,
-          progress: () => {},
-        }),
-      );
-    const reference = await inspect({ responseMode: "report-reference" });
-    const referenceJson = reference.json as any;
-    expect(referenceJson.status).toBe("report-reference");
-    expect(referenceJson.report.path).toBe("reports/native-inspection.json");
-    expect(referenceJson.counts).toMatchObject({
-      components: 245,
-      nets: 297,
-      sheets: 5,
-      pads: 1_078,
-      geometry: 1_671,
-      remainingConnections: 732,
-    });
-    const reportPath = join(project.dir, referenceJson.report.path);
-    const referenceBytes = await readFile(reportPath);
-    const referenceReport = JSON.parse(referenceBytes.toString("utf8"));
-    expect(referenceJson.report.bytes).toBe(referenceBytes.byteLength);
-    expect(referenceJson.report.sha256).toBe(
-      createHash("sha256").update(referenceBytes).digest("hex"),
-    );
-    const readReference = await reg.invoke(
-      "project_read_file",
-      { path: referenceJson.report.path },
-      (ref) =>
-        factory({
-          def: reg.get("project_read_file")!,
-          projectRef: ref,
-          signal: new AbortController().signal,
-          progress: () => {},
-        }),
-    );
-    expect(readReference.json).toMatchObject({
-      path: "reports/native-inspection.json",
-      size: referenceBytes.byteLength,
-    });
-    expect(Buffer.byteLength(JSON.stringify(await toCallToolResult(reference)))).toBeLessThan(
-      8_192,
-    );
-    expect(referenceJson.mechanical).toEqual({
-      status: "not-requested",
-      contract: { name: "fabdesk.mechanical", version: "1.0.0" },
-    });
-    expect(referenceReport.mechanical.status).toBe("not-requested");
-    expect(mechanicalCalls).toHaveLength(0);
-
-    const measured = await inspect({ responseMode: "report-reference", mechanical: true });
-    const measuredJson = measured.json as any;
-    expect(mechanicalCalls).toEqual([
-      {
-        projectDir: project.dir,
-        board: join(project.dir, "board.kicad_pcb"),
-        scratchDir: join(project.dir, ".fabdesk/cache/mechanical"),
-      },
-    ]);
-    expect(measuredJson.mechanical).toEqual({
-      status: "partial",
-      contract: { name: "fabdesk.mechanical", version: "1.0.0" },
-      coverage: expect.objectContaining({ placedFootprints: 245, footprintsWithBounds: 240 }),
-      broadPhaseOverlapCandidates: 3,
-      collision: "unsupported",
-      issues: 5,
-      cache: "miss",
-    });
-    expect(Buffer.byteLength(JSON.stringify(await toCallToolResult(measured)))).toBeLessThan(8_192);
-    const measuredReport = JSON.parse(await readFile(reportPath, "utf8"));
-    expect(measuredReport.mechanical.footprints).toHaveLength(245);
-    expect(measuredReport.mechanical.source.pcbRevision).toBe(measuredJson.revisions.pcb.sha256);
-    expect(measuredJson.report.sha256).toBe(
-      createHash("sha256")
-        .update(await readFile(reportPath))
-        .digest("hex"),
-    );
-
-    const full = await inspect({});
-    const fullJson = { ...(full.json as Record<string, unknown>) } as any;
-    delete fullJson._contract;
-    const fullReport = JSON.parse(await readFile(reportPath, "utf8"));
-    expect(fullJson).toEqual(fullReport);
-    const comparableReference = { ...referenceReport, capturedAt: "normalized" };
-    const comparableFull = { ...fullReport, capturedAt: "normalized" };
-    expect(comparableReference).toEqual(comparableFull);
-
-    const priorRevision = referenceJson.revisions.schematic.aggregateRevision;
-    await writeFile(join(project.dir, childPaths[0]!), "child-only-change");
-    const changed = await inspect({ responseMode: "report-reference" });
-    expect((changed.json as any).revisions.schematic.aggregateRevision).not.toBe(priorRevision);
-    expect((changed.json as any).revisions.schematic.rootFileRevision.sha256).toBe(
-      referenceJson.revisions.schematic.rootFileRevision.sha256,
-    );
-  });
-
-  test("native inspection refuses mechanical evidence bound to a different PCB revision", async () => {
-    const reg = createRegistry();
-    const project = await tempProject("stale-mechanical-inspection");
-    await writeFile(join(project.dir, "board.kicad_sch"), "schematic");
-    await writeFile(join(project.dir, "board.kicad_pcb"), "board");
-    const base = mockServices([project]);
-    const services = mockServices([project], {
-      kicad: {
-        ...base.kicad,
-        measureMechanical: async () => syntheticMechanical("0".repeat(64), 2),
-      },
-    });
-    const factory = contextFactory(services, project);
-    await expect(
-      reg.invoke("design_inspect", { refreshChecks: false, mechanical: true }, (ref) =>
-        factory({
-          def: reg.get("design_inspect")!,
-          projectRef: ref,
-          signal: new AbortController().signal,
-          progress: () => {},
-        }),
-      ),
-    ).rejects.toThrow(/changed during native inspection/);
-  });
-
-  test("native inspection refuses mechanical evidence when models change during measurement", async () => {
-    const reg = createRegistry();
-    const project = await tempProject("model-changed-mechanical-inspection");
-    await writeFile(join(project.dir, "board.kicad_sch"), "schematic");
-    await writeFile(join(project.dir, "board.kicad_pcb"), "board");
-    const base = mockServices([project]);
-    const services = mockServices([project], {
-      kicad: {
-        ...base.kicad,
-        measureMechanical: async () => {
-          throw new Error(
-            "model files changed during mechanical measurement; re-run design_inspect",
-          );
-        },
-      },
-    });
-    const factory = contextFactory(services, project);
-    await expect(
-      reg.invoke("design_inspect", { refreshChecks: false, mechanical: true }, (ref) =>
-        factory({
-          def: reg.get("design_inspect")!,
-          projectRef: ref,
-          signal: new AbortController().signal,
-          progress: () => {},
-        }),
-      ),
-    ).rejects.toMatchObject({
-      code: "precondition",
-      message: expect.stringMatching(/changed during native inspection/),
-    });
-    expect(await Bun.file(join(project.dir, "reports/native-inspection.json")).exists()).toBe(
-      false,
-    );
-  });
-
-  test("native inspection reports a failed mechanical measurement as missing, not zero", async () => {
-    const reg = createRegistry();
-    const project = await tempProject("failed-mechanical-inspection");
-    await writeFile(join(project.dir, "board.kicad_sch"), "schematic");
-    await writeFile(join(project.dir, "board.kicad_pcb"), "board");
-    const base = mockServices([project]);
-    const services = mockServices([project], {
-      kicad: {
-        ...base.kicad,
-        measureMechanical: async () => {
-          throw new Error("pcb export glb wrote no file (1)");
-        },
-      },
-    });
-    const factory = contextFactory(services, project);
-    const result = await reg.invoke(
-      "design_inspect",
-      { refreshChecks: false, mechanical: true, responseMode: "report-reference" },
-      (ref) =>
-        factory({
-          def: reg.get("design_inspect")!,
-          projectRef: ref,
-          signal: new AbortController().signal,
-          progress: () => {},
-        }),
-    );
-    expect((result.json as any).mechanical).toEqual({
-      status: "missing",
-      contract: { name: "fabdesk.mechanical", version: "1.0.0" },
-    });
-    const report = JSON.parse(
-      await readFile(join(project.dir, "reports/native-inspection.json"), "utf8"),
-    );
-    expect(report.mechanical.reason).toContain("pcb export glb wrote no file");
-    expect(report.mechanical).not.toHaveProperty("coverage");
-  });
-
-  test("native inspection cannot return a report reference when the atomic report write fails", async () => {
-    const reg = createRegistry();
-    const project = await tempProject("failed-inspection-report-write");
-    await writeFile(join(project.dir, "board.kicad_sch"), "schematic");
-    await writeFile(join(project.dir, "board.kicad_pcb"), "board");
-    await mkdir(join(project.dir, "reports", "native-inspection.json"), { recursive: true });
-    const services = mockServices([project]);
-    const factory = contextFactory(services, project);
-    await expect(
-      reg.invoke(
-        "design_inspect",
-        { refreshChecks: false, responseMode: "report-reference" },
-        (ref) =>
-          factory({
-            def: reg.get("design_inspect")!,
-            projectRef: ref,
-            signal: new AbortController().signal,
-            progress: () => {},
-          }),
-      ),
-    ).rejects.toThrow();
-    const entries = await readdir(join(project.dir, "reports"));
-    expect(entries).toContain("native-inspection.json");
-    await rm(join(project.dir, "reports"), { recursive: true, force: true });
   });
 
   test("verify_drc binds actionable violations to the exact PCB geometry", async () => {
@@ -3507,29 +2901,6 @@ describe("registry", () => {
       Number(labels) + Number(stubs),
     );
     if (labels || stubs) expect(release.text).toContain("advisories (non-blocking)");
-    const review = await reg.invoke("schematic_review", {}, (ref) =>
-      factory({
-        def: reg.get("schematic_review")!,
-        projectRef: ref,
-        signal: new AbortController().signal,
-        progress: () => {},
-      }),
-    );
-    const presentationFindings = (review.json as any).findings.filter((finding: any) =>
-      ["label-density", "stub-dominated-connectivity", "label-only-connectivity"].includes(
-        finding.code,
-      ),
-    );
-    expect(presentationFindings.map((finding: any) => finding.code)).toEqual([
-      ...(labels ? ["label-density"] : []),
-      ...(stubs ? ["stub-dominated-connectivity"] : []),
-      ...(labels && !stubs ? ["label-only-connectivity"] : []),
-    ]);
-    for (const finding of presentationFindings) {
-      expect(finding.severity).toBe("info");
-      expect(finding.message).toContain("Review the render");
-      expect(finding.message).not.toMatch(/use direct|add direct|add short|hard to scan/);
-    }
     expect((release.json as any).pass).toBe(true);
     expect((release.json as any).contract.version).toBe("2.0.0");
     expect((release.json as any).verification).toEqual({
@@ -3654,9 +3025,8 @@ describe("registry", () => {
     const build = m.find((e) => e.name === "circuit_build")!;
     expect(build.longRunning).toBe(true);
     expect((build.inputSchema["properties"] as Record<string, unknown>)["project"]).toBeDefined();
-    const load = m.find((e) => e.name === "load_toolset")!;
-    expect((load.inputSchema["properties"] as Record<string, unknown>)["project"]).toBeUndefined();
-    expect(load.inputSchema["required"] as string[]).toEqual(["toolset"]);
+    const globalTool = m.find((e) => e.name === "part_describe")!;
+    expect((globalTool.inputSchema["properties"] as Record<string, unknown>)["project"]).toBeUndefined();
     expect(reg.contract().version).toBe("option-1-mcp/1.0.0");
     expect(reg.contract().sha256).toMatch(/^[0-9a-f]{64}$/);
   });
@@ -3835,43 +3205,13 @@ describe("registry", () => {
       }),
     );
     expect(out.text).toContain(`Project "demo"`);
-    const environment = await reg.invoke("pcb_environment", { project: project.id }, (ref) =>
-      noProject({
-        def: reg.get("pcb_environment")!,
-        projectRef: ref,
-        signal: new AbortController().signal,
-        progress: () => {},
-      }),
-    );
-    expect(environment.text).toContain("/mock/kicad-cli (10.99.0)");
-    expect(environment.text).toContain("State visibility:");
-    expect(environment.text).not.toContain("deliberately");
-    expect(environment.json).toMatchObject({
-      project: { dir: project.dir },
-      kicadCli: { path: "/mock/kicad-cli", version: "10.99.0" },
-      bridge: { url: "http://127.0.0.1:4020", ok: true },
-      uiConventions: { canonicalFiles: { board: join(project.dir, "board.kicad_pcb") } },
-    });
     expect((out.json as any)._contract).toEqual(reg.contract());
-    const symbols = await reg.invoke(
-      "circuit_search_parts",
-      { query: "resistor", kind: "symbol" },
-      (ref) =>
-        noProject({
-          def: reg.get("circuit_search_parts")!,
-          projectRef: ref,
-          signal: new AbortController().signal,
-          progress: () => {},
-        }),
-    );
-    expect(symbols.text).toContain("Device:R");
-    expect(symbols.json).toMatchObject({ kind: "symbol" });
     const part = await reg.invoke(
-      "circuit_describe_part",
+      "part_describe",
       { kind: "symbol", libId: "Device:R" },
       (ref) =>
         noProject({
-          def: reg.get("circuit_describe_part")!,
+          def: reg.get("part_describe")!,
           projectRef: ref,
           signal: new AbortController().signal,
           progress: () => {},
@@ -3880,9 +3220,9 @@ describe("registry", () => {
     expect(part.text).toContain("number");
     expect(part.text).toContain("PT_PASSIVE");
     await expect(
-      reg.invoke("circuit_query", { select: "nope", project: project.id }, (ref) =>
+      reg.invoke("pcb_inspect", { kinds: ["nope"], project: project.id }, (ref) =>
         noProject({
-          def: reg.get("circuit_query")!,
+          def: reg.get("pcb_inspect")!,
           projectRef: ref,
           signal: new AbortController().signal,
           progress: () => {},
@@ -3983,10 +3323,8 @@ describe("registry", () => {
     ]);
     const status = await call("route_status");
     expect(status.text).toContain("completed");
-    const q = await call("circuit_query", { select: "components" });
+    const q = await call("pcb_inspect", { kinds: ["components"] });
     expect(q.text).toContain("R1");
-    const errs = await call("circuit_read_errors");
-    expect(errs.text).toContain("ok");
     // Broken build
     await writeFile(join(project.dir, "circuit.netlist.json"), "BROKEN");
     const bad = await call("circuit_build");

@@ -1,7 +1,7 @@
-import { capabilityScore } from "../capability-ranking";
 /**
- * MCP adapter: registers the registry on an `McpServer`. The core toolset is enabled; other
- * toolsets are registered disabled and switched on by `load_toolset` (list_changed fires).
+ * MCP adapter: registers the agent ToolRegistry on an `McpServer` (flat v2 tools by default).
+ * Desktop/MCP-Apps UI callbacks dispatch through an isolated `uiRegistry` without leaking UI tools
+ * into the agent's `tools/list`.
  */
 import { readFile, stat } from "node:fs/promises";
 import {
@@ -74,16 +74,14 @@ export type AttachOptions = {
   initialToolsets?: ToolsetId[];
   /** Exact initial registry tools. Used by clients that snapshot the list at turn start. */
   initialTools?: string[];
-  /** Toolsets excluded from MCP registration, load_toolset, capability_search and capability_call. */
+  /** Toolsets excluded from MCP registration. */
   excludeToolsets?: readonly ToolsetId[];
-  /** Registry tools hidden from capability discovery for a specialized profile. */
-  capabilityExclude?: string[];
-  /** Expose capability_search/call. Disable for a substrate-only control condition. */
-  capabilities?: boolean;
   /** Skip resources (e.g. lightweight test servers). */
   toolsOnly?: boolean;
   /** MCP Apps views and OpenAI extensions (`mcp-apps.ts`). Default `auto`; off with `toolsOnly`. */
   apps?: McpAppsMode;
+  /** Isolated UI-only registry used by MCP Apps (`fabdesk_ui_call`); defaults to `registry`. */
+  uiRegistry?: ToolRegistry;
   /** The durable wait for this session's client (`ToolSession.durableWaitMs`); undefined keeps the default. */
   durableWaitMs?: (client: McpClientHint | undefined) => number | undefined;
 };
@@ -203,30 +201,13 @@ export function attachToRegistry(
     if (initialTools ? !initialTools.has(def.name) : !enabled.has(def.toolset)) tool.disable();
   }
 
-  if (opts.capabilities !== false) {
-    const capabilityExcluded = new Set(opts.capabilityExclude ?? []);
-    for (const def of registry.list()) {
-      if (excludedToolsets.has(def.toolset)) capabilityExcluded.add(def.name);
-    }
-    registerCapabilityTools(
-      server,
-      registry,
-      ctxFactory,
-      session,
-      sessionId,
-      registered,
-      initialTools,
-      capabilityExcluded,
-      noteClient,
-      clientName,
-    );
-  }
-
   if (!opts.toolsOnly) {
     registerResources(server, registry, ctxFactory, session, sessionId);
     registerShoppingPrompt(server);
     const apps = opts.apps ?? "auto";
-    if (apps !== "off") registerMcpApps(server, { registry, ctxFactory, session, sessionId }, apps);
+    if (apps !== "off") {
+      registerMcpApps(server, { registry: opts.uiRegistry ?? registry, ctxFactory, session, sessionId }, apps);
+    }
   }
 
   return { session, registered };
@@ -235,16 +216,14 @@ export function attachToRegistry(
 /** What `/shopping-list <text>` (fabPlane composer) and the `shopping_list` MCP prompt ask of the agent. */
 export function shoppingListPromptText(request?: string, project?: string): string {
   return [
-    "Manage this project's fabplane.com shopping list with the fabdesk `shopping` tools.",
+    "Manage this project's fabplane.com shopping list and BOM.",
     project
-      ? `Project: ${project} (pass project="${project}" to the shopping_list_* tools).`
+      ? `Project: ${project}.`
       : "Use the currently selected project.",
-    'First make the tools available: call load_toolset {"toolset":"shopping"}, or if load_toolset is not offered, find them with capability_search "shopping list" and run them through capability_call.',
-    "Tools: shopping_list_get (show the list), shopping_list_sync_bom (rebuild part lines from the netlist and project.parts.json off-board hardware, keeping edits), shopping_list_add / shopping_list_update / shopping_list_remove (edit lines: quantity, destination such as JLCPCB, a distributor or \"manual\", status needed/ordered/received, notes), shopping_list_destinations (list or add purchase destinations), inventory_search / inventory_add (the team's parts on hand).",
-    "Check inventory_search before buying parts the team may already have. Finish with a short summary of the list grouped by destination and the dashboard link.",
+    "Use board_export (target='bom' or 'bom_jlc') to inspect or regenerate the board BOM, and project.parts.json for off-board hardware.",
     request?.trim()
       ? `Request: ${request.trim()}`
-      : "Request: show the current shopping list, sync it from the BOM if it is missing or stale, and point out anything that needs a decision.",
+      : "Request: show the current BOM / shopping list status and point out anything that needs a decision.",
   ].join("\n");
 }
 
@@ -275,130 +254,6 @@ function registerShoppingPrompt(server: McpServer): void {
       ],
     }),
   );
-}
-
-function registerCapabilityTools(
-  server: McpServer,
-  registry: ToolRegistry,
-  ctxFactory: ContextFactory,
-  session: ToolSession,
-  sessionId: string,
-  registered: Map<string, RegisteredTool>,
-  initialTools: Set<string> | null,
-  excluded: Set<string>,
-  noteClient: (meta: Record<string, unknown> | undefined) => void,
-  clientName: () => string | undefined,
-): void {
-  const search = server.registerTool(
-    "capability_search",
-    {
-      title: "Search additional Fabdesk capabilities",
-      description:
-        "Find infrequent Fabdesk operations by capability. Returns only matching names, descriptions, and input schemas.",
-      inputSchema: {
-        query: z.string().min(1).max(200).describe("Words describing the operation you need"),
-        limit: z.number().int().min(1).max(20).default(8),
-      } as unknown as ZodRawShapeCompat,
-      annotations: {
-        title: "Search additional Fabdesk capabilities",
-        readOnlyHint: false,
-        destructiveHint: false,
-        openWorldHint: false,
-        idempotentHint: true,
-      },
-    },
-    async (rawArgs: Record<string, unknown>): Promise<CallToolResult> => {
-      const query = String(rawArgs["query"]);
-      const limit = Number(rawArgs["limit"] ?? 8);
-      const terms = query.toLowerCase().split(/\s+/).filter(Boolean);
-      const matches = registry
-        .list()
-        .filter((def) => !initialTools?.has(def.name) && !excluded.has(def.name))
-        .map((def) => {
-          const score = capabilityScore(query, def);
-          return { def, score };
-        })
-        .filter(({ score }) => score > 0)
-        .sort((a, b) => b.score - a.score || a.def.name.localeCompare(b.def.name))
-        .slice(0, limit)
-        .map(({ def }) => {
-          return {
-            name: def.name,
-            title: def.title,
-            description: def.description,
-            inputSchema: registry.jsonSchema(def),
-            annotations: def.annotations,
-            longRunning: def.longRunning ?? false,
-          };
-        });
-      return toCallToolResult({
-        text: matches.length
-          ? `Found ${matches.length} matching additional capabilities.`
-          : `No additional capabilities matched "${query}".`,
-        json: { query, matches },
-      });
-    },
-  );
-  registered.set("capability_search", search);
-
-  const call = server.registerTool(
-    "capability_call",
-    {
-      title: "Call an additional Fabdesk capability",
-      description:
-        'Invoke a registered operation with {"name":"render_glb","arguments":{}}. Use its returned schema; project arguments go inside arguments.',
-      inputSchema: {
-        name: z.string().min(1).describe("Exact registered operation name (use capability_search to find names and schemas)"),
-        arguments: z.record(z.string(), z.unknown()).default({}),
-      } as unknown as ZodRawShapeCompat,
-      annotations: {
-        title: "Call an additional Fabdesk capability",
-        readOnlyHint: false,
-        destructiveHint: true,
-        openWorldHint: true,
-        idempotentHint: false,
-      },
-    },
-    async (
-      rawArgs: Record<string, unknown>,
-      extra: RequestHandlerExtra<ServerRequest, ServerNotification>,
-    ): Promise<CallToolResult> => {
-      noteClient(extra._meta);
-      const name = String(rawArgs["name"]);
-      const args = (rawArgs["arguments"] ?? {}) as Record<string, unknown>;
-      if (name === "capability_search" || name === "capability_call")
-        return errorResult(new ToolError(`cannot dispatch ${name}`, "invalid_args"));
-      const def = registry.get(name);
-      if (!def || excluded.has(name))
-        return errorResult(new ToolError(`unknown capability ${name} or not available in this session; use capability_search to find registered operations`, "not_found"));
-      try {
-        const output = await registry.invoke(name, args, (projectRef, def, board) =>
-          ctxFactory({
-            def,
-            projectRef,
-            ...(board ? { board } : {}),
-            signal: extra.signal,
-            progress: () => {},
-            session,
-            sessionId,
-            ...(extra.authInfo?.token ? { token: extra.authInfo.token } : {}),
-          }),
-        );
-        return toCallToolResult(output, { structured: wantsStructured(output, clientName()) });
-      } catch (error) {
-        if (error instanceof ToolError && error.code === "invalid_args") {
-          const inputSchema = registry.jsonSchema(def);
-          return errorResult(new ToolError(
-            `${error.message}\nInput schema for ${name}: ${JSON.stringify(inputSchema)}`,
-            "invalid_args",
-            { ...error.data, inputSchema },
-          ));
-        }
-        return errorResult(error);
-      }
-    },
-  );
-  registered.set("capability_call", call);
 }
 
 export function errorResult(e: unknown): CallToolResult {

@@ -24,25 +24,21 @@ export const SLASH_COMMANDS: readonly SlashCommand[] = [
 
 function partsPrompt(request: string): string {
   return [
-    "Use the fabdesk `project` MCP tools to manage this project's off-board parts (motors, displays, standoffs, screws and similar hardware that is not placed on the PCB).",
-    'Load them with load_toolset {"toolset":"project"}.',
-    "Tools: parts_search (library), parts_add (catalogId from search, or name + kind), parts_list (project BOM: electrical + off-board), parts_remove.",
-    "Do not put off-board hardware in the electrical netlist. End with the updated BOM.",
+    "Manage this project's off-board parts in project.parts.json (motors, displays, standoffs, screws and similar hardware that is not placed on the PCB).",
+    "Do not put off-board hardware in the electrical netlist. End with the updated BOM (board_export target='bom').",
     request
       ? `Request: ${request}`
-      : "Request: search the off-board library for the hardware this project needs and add it so the BOM lists it next to the board parts.",
+      : "Request: identify the off-board hardware this project needs and update project.parts.json so the BOM lists it next to the board parts.",
   ].join("\n");
 }
 
 function shoppingListPrompt(request: string): string {
   return [
-    "Use the fabdesk `shopping` MCP tools to manage this project's fabplane.com shopping list.",
-    'Load them with load_toolset {"toolset":"shopping"} (or capability_search "shopping list" + capability_call when load_toolset is not offered).',
-    "Tools: shopping_list_get, shopping_list_sync_bom, shopping_list_add, shopping_list_update, shopping_list_remove, shopping_list_destinations, inventory_search, inventory_add.",
-    "Check inventory_search for parts the team already has. End with a short summary grouped by destination and the dashboard link.",
+    "Manage this project's fabplane.com BOM / shopping list.",
+    "Use board_export (target='bom' or 'bom_jlc') to inspect or regenerate the board BOM alongside project.parts.json for off-board hardware.",
     request
       ? `Request: ${request}`
-      : "Request: show the current shopping list, sync it from the BOM if it is missing or stale, and point out anything that needs a decision.",
+      : "Request: show the current BOM / shopping list status and point out anything that needs a decision.",
   ].join("\n");
 }
 

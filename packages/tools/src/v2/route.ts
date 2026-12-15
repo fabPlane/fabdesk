@@ -625,7 +625,7 @@ export const board_route = defineTool({
     pairs: z.array(PairRule).max(100).optional(),
     layers: z.array(z.string().min(1)).min(1).max(32).optional(),
     freeroutingPasses: z.number().int().min(1).max(1000).default(100),
-    timeoutSeconds: z.number().int().min(5).max(1800).default(300),
+    timeoutSeconds: z.number().int().min(1).default(300).describe("Router time budget in seconds (clamped to 5..1800)."),
     variants: z.array(RouteVariant).min(1).max(4).optional().describe("Run up to 4 router/setting variants side-by-side and compare KiCad DRC + routing quality."),
     adopt: z
       .enum(["if_better", "always", "never"])
@@ -839,7 +839,7 @@ export const board_route = defineTool({
             pairs: args.pairs,
             layers: spec.layers ?? args.layers,
             freeroutingPasses: spec.freeroutingPasses ?? args.freeroutingPasses,
-            timeoutMs: args.timeoutSeconds * 1000,
+            timeoutMs: Math.min(1800, Math.max(5, args.timeoutSeconds)) * 1000,
             krtGridMm: spec.krtGridMm,
             krtViaCost: spec.krtViaCost,
           });
@@ -975,7 +975,7 @@ export const job_control = defineTool({
   inputSchema: {
     action: z.enum(["wait", "status", "cancel", "list"]).default("wait"),
     jobId: z.string().min(1).optional(),
-    waitSeconds: z.number().int().min(1).max(1500).default(60),
+    waitSeconds: z.number().int().min(1).default(60).describe("Wait timeout in seconds (clamped to 1..1500)."),
   },
   annotations: {
     readOnlyHint: false,
@@ -1021,7 +1021,7 @@ export const job_control = defineTool({
       return stillRunning(job);
     }
 
-    const done = await waitJob(job, waitSeconds * 1000, ctx.signal);
+    const done = await waitJob(job, Math.min(1500, Math.max(1, waitSeconds)) * 1000, ctx.signal);
     return done ? settled(job) : stillRunning(job);
   },
 });

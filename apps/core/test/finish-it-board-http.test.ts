@@ -115,7 +115,7 @@ describe("Finish it with the board workflow on", () => {
     for (let i = 0; i < 100 && runsIn(project.path) === 0; i++) await Bun.sleep(25);
     expect(runsIn(project.path)).toBeGreaterThan(0);
     expect(lastPrompt).toContain("board_check");
-    expect(lastPrompt).toContain("5. review");
+    expect(lastPrompt).toContain("board_route");
     // let the run and its follow-ups end before the daemon is closed
     for (let i = 0; i < 400; i++) {
       const body = (await (await api(`/projects/${project.id}/finish-it`)).json()) as { session: FinishItSession | null };

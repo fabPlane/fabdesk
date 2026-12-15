@@ -1,4 +1,3 @@
-import { project_checkpoint } from "./task-checkpoint";
 /** Project toolset: files, sketches and board settings. All paths are jailed under the project dir. */
 import { readdir, readFile, stat } from "node:fs/promises";
 import { basename, dirname, isAbsolute, join, resolve } from "node:path";
@@ -330,7 +329,6 @@ export function mimeFor(name: string): string {
 }
 
 export const projectTools = [
-  project_checkpoint,
   project_read_file,
   project_write_file,
   project_list_sketches,

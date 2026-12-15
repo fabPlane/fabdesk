@@ -8,7 +8,7 @@ import {
   type MeasurementProvider,
 } from "@fabdesk/board-workflow";
 /** KiCad project facts and native measurements, retained with before/after identities. */
-import { readFile } from "node:fs/promises";
+import { mkdir, readFile } from "node:fs/promises";
 import { join, relative } from "node:path";
 import { z } from "zod/v4";
 import { runKicadCli } from "@fabdesk/kicad";
@@ -19,10 +19,25 @@ import {
 } from "@fabdesk/board-workflow";
 import { replaceBoardFile } from "../board-adopt";
 import { durable } from "../durable";
+import { jailPath } from "../fs";
 import { ToolError, defineTool, type ToolContext } from "../registry";
 import type { KicadCli } from "../services";
 import { requireKicad, runLiveDrc } from "./common";
-import { boardWorkspace } from "./board-route";
+
+/**
+ * A `workspace` argument as an absolute folder: project-relative, and (by real path, so a symlink cannot lead out) inside
+ * `<project>/.fabdesk/board/`, where every board stage writes until a candidate is adopted.
+ */
+export async function boardWorkspace(projectDir: string, rel: string): Promise<string> {
+  const inProject = await jailPath(projectDir, rel);
+  const root = await jailPath(projectDir, join(".fabdesk", "board"));
+  await mkdir(root, { recursive: true });
+  try {
+    return await jailPath(root, inProject);
+  } catch {
+    throw new ToolError(`workspace must be a folder under .fabdesk/board/ in the project: ${rel}`, "invalid_args");
+  }
+}
 
 async function rejectLegacyBoard(projectDir: string, pcb: string | undefined): Promise<void> {
   const files = await locateProject(projectDir, pcb);

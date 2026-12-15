@@ -706,6 +706,12 @@ export const board_revision = defineTool({
     name: z.string().min(1).max(100).optional(),
     reason: z.string().min(1).max(1000).optional(),
     role: z.enum(["checkpoint", "baseline"]).default("checkpoint"),
+    scope: z
+      .strictObject({
+        nets: z.array(z.string().min(1)).optional(),
+        references: z.array(z.string().min(1)).optional(),
+      })
+      .optional(),
     checkpointId: z.string().regex(/^task-[a-z0-9-]+$/).optional(),
     expectedRevision: z.string().regex(/^[0-9a-f]{64}$/).optional(),
     from: z.string().min(1).optional().describe("For action='diff': older ref (default 'HEAD')."),
@@ -732,7 +738,14 @@ export const board_revision = defineTool({
       const reason = args.reason ?? "saved checkpoint";
       const checkpoint = await retainTaskCheckpoint(
         project,
-        { name, reason, role: args.role },
+        {
+          name,
+          reason,
+          role: args.role,
+          ...(args.scope
+            ? { scope: { nets: args.scope.nets ?? [], references: args.scope.references ?? [] } }
+            : {}),
+        },
         ctx.services.runtimeId,
       );
       return ok(`Saved ${args.role} checkpoint ${checkpoint.id} ("${name}").`, checkpoint);

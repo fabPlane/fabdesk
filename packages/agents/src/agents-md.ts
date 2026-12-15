@@ -1,8 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { mkdir, rename, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import { BOARD_START_MAP_MD } from "./board-start-map-md";
-export { BOARD_WORKFLOW_MD } from "./board-workflow-md";
 
 export interface AgentDocsContext {
   projectName: string;
@@ -37,46 +35,6 @@ the fabrication method. Layer changes are physically limited to the factory vias
   with |y| < 14. Mounting-hole centres are (±38.75, ±18.25), with a 2 mm component clearance.
 - KiCad-frame coordinates are x = blank x + 45, y = 27.5 − blank y.`,
 };
-
-const OFFBOARD_SECTION = `## Off-board parts
-Motors, displays, standoffs, screws and similar hardware live in \`project.parts.json\` and appear
-on the project BOM next to electrical parts. The \`project\` toolset exposes \`parts_search\`,
-\`parts_add\`, \`parts_list\` and \`parts_remove\`. A message starting with \`/parts\` is a request to
-use these tools.`;
-
-const SHOPPING_SECTION = `## Shopping list
-The project's parts order lives on fabplane.com as a shopping list (a cart grouped by where each
-line is bought: JLCPCB, a distributor, or manual purchase), next to the team's parts inventory.
-Manage it with the \`shopping\` toolset (\`load_toolset {"toolset":"shopping"}\`): \`shopping_list_get\`,
-\`shopping_list_sync_bom\` (netlist plus off-board parts), \`shopping_list_add\`, \`shopping_list_update\`,
-\`shopping_list_remove\`, \`shopping_list_destinations\`, \`inventory_search\`, \`inventory_add\`. A
-message starting with \`/shopping-list\` is a request to use these tools. They need the user to be
-signed in to fabplane.`;
-
-const OTHER_TOOLSETS_SECTION = `## Other toolsets
-Off-board parts: \`project\` toolset (\`parts_search\`, \`parts_add\`, \`parts_list\`, \`parts_remove\`). A message starting with \`/parts\` asks for these tools.
-Shopping list and inventory: \`shopping\` toolset, signed in to fabplane. A message starting with \`/shopping-list\` asks for these tools.`;
-
-const TOOL_NEEDS = `## Tools and runtime
-Both authoring paths are available: \`circuit_build\` compiles \`circuit.netlist.json\`; \`schematic_edit\` edits native symbols and wires. Multi-unit parts share a reference and use distinct unit numbers, including power units.
-Use \`capability_search\` to find a tool and its arguments; \`load_toolset\` loads a toolset.
-When asked to identify a component while viewing a schematic, inspect the real source, explain the reference/value and likely role, then use \`schematic_focus\` for the exact identified reference. If several components are plausible, explain that ambiguity. A focus request is not confirmation that it displayed; report unsupported sheets or unavailable navigation honestly.
-
-| Need | Available tool |
-| --- | --- |
-| Board geometry, pads, copper and object IDs | \`pcb_inspect\` (references/nets/kinds, region/near, limitPerKind) |
-| Show an identified component on the schematic canvas | \`schematic_focus\` with its exact reference after source inspection; single saved root sheet only. Report requested versus visibly confirmed navigation honestly |
-| Schematic pins, unit numbers, dangling item IDs | \`schematic_inspect\` (detail=authoring/full, selectors); live session diagnostics are informational |
-| Saved DRC/ERC results by item | \`verify_drc\` (responseMode=full for all geometry); \`verify_erc\` |
-| Router progress and terminal result | \`route_status\` (latest or runId); returns final state and application outcome |
-| Fabrication files and named archive | \`export_gerbers\`, \`export_drill\`, \`export_pos\`, \`export_bom\`, \`export_zip\` (filename), \`export_stencil\`, \`export_laser_stencil\`; \`release_build\` checks and packages a release |
-| Board/schematic images | \`render_view\`, \`render_pcb_svg\`, \`render_schematic_svg\` |
-| Interactive desktop 3D | \`render_glb\` writes renders/board.glb; \`render_board\` produces an image only. Disclose model coverage and warnings |
-| Final saved-file handoff | \`render_publish\` publishes current PCB, schematic, interactive 3D and canonical DRC/ERC together. Run after the last edit and disclose check failures |
-| Symbols, footprints and pins | \`circuit_describe_part\`, \`circuit_search_parts\`; register project libraries with \`circuit_library\` action=register |
-
-Shell file reads and scripts are available too. The agent environment exposes the resolved CLI as \`$KICAD_CLI\`: \`"$KICAD_CLI" version\`, \`"$KICAD_CLI" --help\`.
-Shell executables and Python modules come from the host. A host \`pcbnew\` may use a different KiCad format; native tools use the packaged KiCad API. No Python/pcbnew runtime is supplied by the PCB bundle.`;
 
 export const USER_START = "<!-- fabdesk:user-start -->";
 export const USER_END = "<!-- fabdesk:user-end -->";
@@ -143,26 +101,18 @@ ${!ctx.interfaceMode && ctx.boardWorkflow ? "| `circuit.netlist.json` | Source f
 ${
   ctx.interfaceMode
     ? ""
-    : ctx.v2Mode
-      ? `${ctx.toolsMarkdown ? `${ctx.toolsMarkdown}\n\n` : ""}## Working guidelines
+    : `${ctx.toolsMarkdown ? `${ctx.toolsMarkdown}\n\n` : ""}## Working guidelines
 - All core PCB MCP tools are already loaded on \`${mcp}\`; no discovery or toolset loading is needed.
 - Both authoring paths are first-class: \`schematic_edit\` (direct native KiCad schematic) and \`circuit_build\` (\`circuit.netlist.json\` compiler).
 - \`board_check\` measures refilled-zone project-severity KiCad DRC (with schematic parity) and ERC, returning facts (\`isError=false\`) with full JSON under \`reports/\`.
-- Never create symlinks in the project root. Respect KiCad locked items unless explicitly approved.
-- Shell reads/scripts and \`$KICAD_CLI\` are available when helpful.${ctx.kicadCli ? `\n- Resolved KiCad CLI: \`${ctx.kicadCli}\`.` : ""}${
-          ctx.shellExecutables
-            ? `\n- Host executables: ${Object.entries(ctx.shellExecutables)
-                .map(([name, path]) => `\`${name}\` = \`${path}\``)
-                .join("; ")}.`
-            : ""
-        }\n\n`
-      : `${TOOL_NEEDS}\n${ctx.kicadCli ? `Resolved KiCad CLI: \`${ctx.kicadCli}\`.\n` : ""}${
-          ctx.shellExecutables
-            ? `Host executables available to the agent: ${Object.entries(ctx.shellExecutables)
-                .map(([name, path]) => `\`${name}\` = \`${path}\``)
-                .join("; ")}.\n`
-            : ""
-        }\n${ctx.boardWorkflow ? `${BOARD_START_MAP_MD.replaceAll("{{MCP_SERVER_NAME}}", () => mcp)}\n${OTHER_TOOLSETS_SECTION}` : `${OFFBOARD_SECTION}\n\n${SHOPPING_SECTION}`}\n\n`
+- Freedom by default: direct native KiCad file edits, Python scripts, and \`$KICAD_CLI\` via shell are also valid whenever an operation (such as editing footprint pad geometry in place) is not covered by a dedicated MCP tool; verify the saved board afterward with \`board_check\`.
+- Never create symlinks in the project root. Respect KiCad locked items unless explicitly approved.${ctx.kicadCli ? `\n- Resolved KiCad CLI: \`${ctx.kicadCli}\`.` : ""}${
+        ctx.shellExecutables
+          ? `\n- Host executables: ${Object.entries(ctx.shellExecutables)
+              .map(([name, path]) => `\`${name}\` = \`${path}\``)
+              .join("; ")}.`
+          : ""
+      }\n\n`
 }${USER_START}
 ${userSection.trim() === "" ? DEFAULT_USER_SECTION : userSection.trim()}
 ${USER_END}

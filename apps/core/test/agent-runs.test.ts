@@ -434,14 +434,14 @@ describe("captured workspace context", () => {
   });
 });
 
-test("a run starts with the toolsets the project asks for, and without them when it asks for none or fails", async () => {
-  const asked: Array<string | null> = [];
-  const h = await harness({ extraToolsets: async (p) => { asked.push(p?.id ?? null); if (p?.id === "boom") throw new Error("x"); return p?.id === "board" ? ["board"] : []; } });
-  const url = () => new URL(h.runs.at(-1)!.session.mcp.url).searchParams.get("toolsets");
-  await h.start(h.thread().id, h.project("board")); expect(url()).toBe("board"); expect(new URL(h.runs.at(-1)!.session.mcp.url).searchParams.get("start")).toBe("board"); h.runs.at(-1)!.finish(); await settle();
-  await h.start(h.thread().id, h.project("blank")); expect(url()).toBeNull(); h.runs.at(-1)!.finish(); await settle();
-  await h.start(h.thread().id, h.project("boom")); expect(url()).toBeNull(); h.runs.at(-1)!.finish(); await settle();
-  expect(asked).toEqual(["board", "blank", "boom"]);
+test("normal engineering runs connect directly with the flat v2 MCP profile", async () => {
+  const h = await harness();
+  const profile = () => new URL(h.runs.at(-1)!.session.mcp.url).searchParams.get("profile");
+  await h.start(h.thread().id, h.project("board"));
+  expect(profile()).toBe("v2");
+  expect(new URL(h.runs.at(-1)!.session.mcp.url).searchParams.get("toolsets")).toBeNull();
+  h.runs.at(-1)!.finish();
+  await settle();
 });
 
 test("idea planning is restricted and promotion carries history into a fresh engineering session once", async () => {

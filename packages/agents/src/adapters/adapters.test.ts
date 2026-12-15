@@ -174,7 +174,7 @@ describe("codex adapter", () => {
     for (const resume of [undefined, "existing-thread"]) {
       const args = codexArgs(session(resume ? { resume } : {}), "codex", [], true);
       expect(args.slice(0, 3)).toEqual(["codex", "--no-daemon", "exec"]);
-      expect(args).toContain('mcp_servers.fabdesk.url="http://127.0.0.1:4321/mcp?profile=native"');
+      expect(args).toContain('mcp_servers.fabdesk.url="http://127.0.0.1:4321/mcp?profile=v2"');
     }
     expect(codexArgs(session(), "codex")).not.toContain("--no-daemon");
   });
@@ -196,7 +196,7 @@ describe("codex adapter", () => {
     expect(args).not.toContain("--approve-for-me");
     expect(args[args.indexOf("-C") + 1]).toBe(dir);
     expect(args).toContain('sandbox_mode="workspace-write"');
-    expect(args).toContain('mcp_servers.fabdesk.url="http://127.0.0.1:4321/mcp?profile=native"');
+    expect(args).toContain('mcp_servers.fabdesk.url="http://127.0.0.1:4321/mcp?profile=v2"');
     expect(args).toContain('mcp_servers.fabdesk.bearer_token_env_var="FABDESK_TOKEN"');
     expect(args).toContain("mcp_servers.fabdesk.tool_timeout_sec=1830");
     expect(args[args.indexOf("-i") + 1]).toBe("/p/sketches/a.png");

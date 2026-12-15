@@ -710,7 +710,7 @@ export async function compareTaskCheckpoint(project: ProjectHandle, checkpointId
 }
 export function taskCheckpointText(comparison: Awaited<ReturnType<typeof compareTaskCheckpoint>>) {
   if (!comparison)
-    return "Task baseline: none retained; project_checkpoint can retain explicit scope and native files.";
+    return "Task baseline: none retained; board_revision (action='save') can retain explicit scope and native files.";
   return `Task baseline ${comparison.checkpointId}: ${comparison.files.length} native file(s) changed, ${comparison.changeCount} measured PCB object changes (${comparison.identityChangeCount} equivalent-content identity replacements), ${comparison.outsideScopeCount} outside declared scope${comparison.scope === null ? "; scope undeclared" : ""}. Native checks not run; schematic/zone-fill changes are not semantically measured.`;
 }
 

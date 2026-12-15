@@ -17,7 +17,7 @@ import { DaemonHandshake } from "@fabdesk/protocol";
 import {
   attachToRegistry,
   clientSupportsApps,
-  createRegistry,
+  createUiToolRegistry,
   FABDESK_SERVER_ICONS,
   MCP_CLIENT_META,
   type McpClientHint,
@@ -36,8 +36,6 @@ import {
   DURABLE_WAIT_MAX_MS,
   durableWaitForClient,
   INSTRUCTIONS,
-  projectStartToolsets,
-  registerBoardWorkflowDocs,
   resolveMcpSessionSurface,
 } from "./mcp-sessions";
 import { MCP_MAX_TOOL_INPUT_ELEMENTS } from "./mcp-limits";
@@ -350,13 +348,10 @@ async function standalone(opts: McpStdioOptions, projectDir: string | null): Pro
     tokens: new TokenSet(config.token),
     defaultProject: async () => defaultProject,
   });
-  // Share exact v1/v2 registry, profile, instructions, apps, and headless selection with the HTTP daemon.
+  // Share exact v2 agent registry, isolated UI registry, apps, and headless selection with the HTTP daemon.
   const surface = await resolveMcpSessionSurface({
-    baseRegistry: () => createRegistry({ channel: config.channel }),
+    uiRegistry: () => createUiToolRegistry(),
     defaultApps: opts.apps ? "on" : "auto",
-    ...(defaultProject
-      ? { resolveStartToolsets: (reg) => projectStartToolsets(reg, defaultProject) }
-      : {}),
   });
   const server = new McpServer(
     { name: "fabdesk", title: "fabPlane", version: config.version, icons: FABDESK_SERVER_ICONS },
@@ -370,7 +365,6 @@ async function standalone(opts: McpStdioOptions, projectDir: string | null): Pro
     durableWaitMs: (client) =>
       durableWaitForClient(client, { ...(opts.toolTimeoutSec ? { toolTimeoutSec: opts.toolTimeoutSec } : {}) }),
   });
-  if (surface.boardDocs) registerBoardWorkflowDocs(server);
   const stdio = new StdioServerTransport();
   await server.connect(stdio);
   await new Promise<void>((resolveDone) => {
