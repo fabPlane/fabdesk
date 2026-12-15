@@ -129,7 +129,7 @@ export class FpPcbSessions {
   async assertSchematicSaved(projectDir: string): Promise<void> {
     const session = await this.session(projectDir);
     const schematic = await session.kicad.currentSchematic();
-    if (schematic && (await this.hasUnsavedChanges(projectDir, "board.kicad_sch", schematic)))
+    if (schematic && (await isDocumentUnsaved(this.loadDirtyRevisions, projectDir, "board.kicad_sch", schematic)))
       throw new NativeRevisionConflict(
         "save the open schematic before placing footprints; placement recovery may restart KiCad",
       );
@@ -437,7 +437,7 @@ export class FpPcbSessions {
           { filename: "board.kicad_sch", doc: await session.kicad.currentSchematic() },
         ];
         for (const { filename, doc } of documents)
-          if (doc && (await this.hasUnsavedChanges(projectDir, filename, doc)))
+          if (doc && (await isDocumentUnsaved(this.loadDirtyRevisions, projectDir, filename, doc)))
             throw new NativeRevisionConflict(
               "checkpoint restore refused: live document has unsaved or unknown changes; save or preserve that work before restoring",
             );
@@ -505,7 +505,7 @@ export class FpPcbSessions {
           ? await session.kicad.currentBoard()
           : await session.kicad.currentSchematic();
       if (document) {
-        if (await this.hasUnsavedChanges(projectDir, filename, document))
+        if (await isDocumentUnsaved(this.loadDirtyRevisions, projectDir, filename, document))
           throw new NativeRevisionConflict(
             `${filename} disk/session conflict: saved revision ${disk ?? "missing"}, loaded revision ${known.get(filename) ?? "unknown"}; live document has unsaved or unknown changes. Preserve both versions and explicitly resolve them before continuing.`,
           );
@@ -527,7 +527,7 @@ export class FpPcbSessions {
           `${filename} changed before reconciliation; retry after the external writer finishes`,
         );
       if (document) {
-        if (await this.hasUnsavedChanges(projectDir, filename, document))
+        if (await isDocumentUnsaved(this.loadDirtyRevisions, projectDir, filename, document))
           throw new NativeRevisionConflict(
             `${filename} became modified during reconciliation; preserve live work before continuing`,
           );
@@ -742,23 +742,24 @@ export class FpPcbSessions {
     }
     map.delete(filename);
   }
+}
 
-  private async hasUnsavedChanges(
-    projectDir: string,
-    filename: string,
-    document: Board | Schematic,
-  ): Promise<boolean> {
-    const mod = await document.modified();
-    if (mod === false) return false;
-    if (mod === true && typeof document.revision === "function") {
-      const baseline = this.loadDirtyRevisions.get(projectDir)?.get(filename);
-      if (baseline !== undefined) {
-        const current = await document.revision().catch(() => null);
-        if (current === baseline) return false;
-      }
+async function isDocumentUnsaved(
+  loadDirtyRevisions: Map<string, Map<string, bigint>> | undefined,
+  projectDir: string,
+  filename: string,
+  document: Board | Schematic,
+): Promise<boolean> {
+  const mod = await document.modified();
+  if (mod === false) return false;
+  if (mod === true && typeof document.revision === "function") {
+    const baseline = loadDirtyRevisions?.get(projectDir)?.get(filename);
+    if (baseline !== undefined) {
+      const current = await document.revision().catch(() => null);
+      if (current === baseline) return false;
     }
-    return true;
   }
+  return true;
 }
 
 function isGone(e: unknown): boolean {
