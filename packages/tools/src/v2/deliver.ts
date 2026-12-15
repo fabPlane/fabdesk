@@ -393,6 +393,7 @@ export const board_export = defineTool({
         const cli = await requireKicad(ctx);
         const board = args.pcb ? await jailPath(project.dir, args.pcb) : await requireBoard(project);
         const outDir = await ensureDir(p(project, PROJECT_FILES.exports, "gerbers"));
+        const pcbSha256 = createHash("sha256").update(await readFile(board)).digest("hex");
         const { paths } = await ctx.services.kicad.exportGerbers(cli, {
           board,
           outDir,
@@ -400,16 +401,24 @@ export const board_export = defineTool({
           signal: ctx.signal,
         });
         const relFiles = paths.map((f) => relative(project.dir, f));
-        await writeJson(join(outDir, "gerbers.inventory.json"), {
+        const inventoryPath = join(outDir, "gerbers.inventory.json");
+        await writeJson(inventoryPath, {
           contract: "fabplane.cam-inventory.v1",
-          pcbSha256: createHash("sha256").update(await readFile(board)).digest("hex"),
+          pcbSha256,
           preset: args.gerberPreset,
           checkZones: true,
+          options: {
+            layers:
+              args.gerberPreset === "all"
+                ? "all enabled"
+                : "*.Cu,F.Mask,B.Mask,F.Paste,B.Paste,F.Silkscreen,B.Silkscreen,Edge.Cuts",
+          },
           files: paths.map((f) => basename(f)),
         });
         return ok(`Exported ${relFiles.length} refilled-zone Gerber file(s) to exports/gerbers/.`, {
           files: relFiles,
           preset: args.gerberPreset,
+          inventoryPath: relative(project.dir, inventoryPath),
         });
       }
 
@@ -417,9 +426,22 @@ export const board_export = defineTool({
         const cli = await requireKicad(ctx);
         const board = args.pcb ? await jailPath(project.dir, args.pcb) : await requireBoard(project);
         const outDir = await ensureDir(p(project, PROJECT_FILES.exports, "gerbers"));
+        const pcbSha256 = createHash("sha256").update(await readFile(board)).digest("hex");
         const { paths } = await ctx.services.kicad.exportDrill(cli, { board, outDir, signal: ctx.signal });
         const relFiles = paths.map((f) => relative(project.dir, f));
-        return ok(`Exported ${relFiles.length} Excellon drill file(s) to exports/gerbers/.`, { files: relFiles });
+        const inventoryPath = join(outDir, "drills.inventory.json");
+        await writeJson(inventoryPath, {
+          contract: "fabplane.cam-inventory.v1",
+          pcbSha256,
+          options: { format: "excellon", separatePthNpth: true, mapFormat: "svg", report: true },
+          files: paths.map((f) => basename(f)),
+        });
+        return ok(`Exported ${relFiles.length} Excellon drill file(s) to exports/gerbers/.`, {
+          files: relFiles,
+          separatedPthNpth: true,
+          mapFormat: "svg",
+          inventoryPath: relative(project.dir, inventoryPath),
+        });
       }
 
       if (args.target === "bom") {

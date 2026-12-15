@@ -38,6 +38,8 @@ export interface DrcReport {
   unconnected: DrcViolation[];
   schematicParity: DrcViolation[];
   counts: { errors: number; warnings: number; unconnected: number };
+  /** True only when this report was produced with PCB-to-schematic parity enabled. */
+  schematicParityChecked?: boolean;
   raw: unknown;
 }
 
@@ -151,7 +153,10 @@ export async function runDrc(
     Object.assign(raw, { filledBoard: await readFile(opts.board, "utf8") });
     await writeFile(opts.outFile, JSON.stringify(raw));
   }
-  return parseDrcJson(raw);
+  return {
+    ...parseDrcJson(raw),
+    schematicParityChecked: Boolean(opts.schematicParity),
+  };
 }
 
 export function parseDrcJson(raw: RawDrc): DrcReport {

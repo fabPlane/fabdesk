@@ -7,8 +7,8 @@
  * project-severity DRC scoring, `.kicad_pro` preservation, and ONE unified durable job controller.
  */
 import { randomUUID } from "node:crypto";
-import { copyFile, mkdir, readFile, writeFile } from "node:fs/promises";
-import { basename, join, relative } from "node:path";
+import { copyFile, mkdir, readFile, rename, writeFile } from "node:fs/promises";
+import { basename, dirname, join, relative } from "node:path";
 import { z } from "zod/v4";
 import {
   edit,
@@ -34,7 +34,7 @@ import { PROJECT_FILES, exists, jailPath, writeJson } from "../fs";
 import { defineTool, mutationInputObject, ToolError, type ToolContext } from "../registry";
 import { boardMemGiB, governor } from "../resources";
 import { runTraceMaker } from "../routers";
-import { quality, qualityText, readCopper, recordRemoval } from "../routing-quality";
+import { copperBoard, quality, qualityText, recordRemoval } from "../routing-quality";
 import type { DrcViolation, KicadCli } from "../services";
 import { layoutHost } from "../tools/board-host";
 import { ok, requireKicad, runLiveDrc } from "../tools/common";
@@ -77,12 +77,52 @@ type ScoreSummary = {
   unconnectedItems: DrcViolation[];
 };
 
-async function stageBoardDir(projectDir: string, stem: string, pcbName: string, stageDir: string): Promise<void> {
+async function readCopperFile(pcbPath: string) {
+  return copperBoard(await readFile(pcbPath, "utf8"));
+}
+
+async function stageBoardDir(
+  sourceDir: string,
+  sourceStem: string,
+  sourcePcbName: string,
+  stageDir: string,
+  stageStem: string,
+  stagePcbName: string,
+): Promise<void> {
   await mkdir(stageDir, { recursive: true });
-  for (const name of [pcbName, `${stem}.kicad_pro`, `${stem}.kicad_sch`, `${stem}.kicad_dru`]) {
-    const src = join(projectDir, name);
+  // Stage only PCB, project settings, and design rules from the selected board's folder;
+  // never copy .kicad_sch so routing adoption can never overwrite schematic edits.
+  const pairs: Array<[string, string]> = [
+    [sourcePcbName, stagePcbName],
+    [`${sourceStem}.kicad_pro`, `${stageStem}.kicad_pro`],
+    [`${sourceStem}.kicad_dru`, `${stageStem}.kicad_dru`],
+  ];
+  for (const [srcName, dstName] of pairs) {
+    const src = join(sourceDir, srcName);
     if (await exists(src)) {
-      await copyFile(src, join(stageDir, name));
+      await copyFile(src, join(stageDir, dstName));
+    }
+  }
+}
+
+async function finalizeStageNames(
+  stageDir: string,
+  stageStem: string,
+  stagePcbName: string,
+  finalStem: string,
+  finalPcbName: string,
+): Promise<void> {
+  if (stagePcbName === finalPcbName && stageStem === finalStem) return;
+  const pairs: Array<[string, string]> = [
+    [stagePcbName, finalPcbName],
+    [`${stageStem}.kicad_pro`, `${finalStem}.kicad_pro`],
+    [`${stageStem}.kicad_dru`, `${finalStem}.kicad_dru`],
+  ];
+  for (const [fromName, toName] of pairs) {
+    if (fromName === toName) continue;
+    const from = join(stageDir, fromName);
+    if (await exists(from)) {
+      await rename(from, join(stageDir, toName));
     }
   }
 }
@@ -227,10 +267,18 @@ type VariantOutcome = {
   narrowedNets: string[];
 };
 
-function isVariantBetter(v: VariantOutcome, before: ScoreSummary): boolean {
+export function isVariantBetter(v: VariantOutcome, before: ScoreSummary): boolean {
   if (v.error || !v.after) return false;
+  if (v.narrowedNets.length > 0) return false;
   if (v.after.errors > before.errors) return false;
-  return v.after.unconnected < before.unconnected || (v.after.unconnected === 0 && v.after.errors <= before.errors);
+  if (v.after.unconnected > before.unconnected) return false;
+  return (
+    v.after.unconnected < before.unconnected ||
+    v.after.errors < before.errors ||
+    (v.after.unconnected === before.unconnected &&
+      v.after.errors === before.errors &&
+      v.after.warnings < before.warnings)
+  );
 }
 
 function rankVariants(candidates: VariantOutcome[]): VariantOutcome | null {
@@ -252,9 +300,11 @@ async function runSingleVariant(
   cli: KicadCli,
   params: {
     projectDir: string;
+    sourceDir: string;
     stem: string;
     pcbName: string;
     stageDir: string;
+    originFiles: Record<string, string>;
     label: string;
     router: ConcreteRouter;
     before: ScoreSummary;
@@ -267,6 +317,7 @@ async function runSingleVariant(
     viaDiameterMm?: number | undefined;
     viaDrillMm?: number | undefined;
     perNet: Array<{ net: string; widthMm: number; viaDiameterMm?: number; viaDrillMm?: number }>;
+    explicitPerNet?: Array<z.infer<typeof PerNetRule>> | undefined;
     pairs?: Array<z.infer<typeof PairRule>> | undefined;
     layers?: string[] | undefined;
     freeroutingPasses: number;
@@ -276,23 +327,51 @@ async function runSingleVariant(
   },
 ): Promise<VariantOutcome> {
   const started = Date.now();
-  const boardPath = join(params.stageDir, params.pcbName);
-  const proPath = join(params.stageDir, `${params.stem}.kicad_pro`);
+  const toClear = [...new Set([...(params.unrouteFirst ? (params.nets ?? []) : []), ...(params.ripNets ?? [])])];
+  const usesCanonicalStageName =
+    params.router === "freerouting" ||
+    params.router === "fab_router" ||
+    params.router === "tracemaker" ||
+    toClear.length > 0;
+  const stagePcbName = usesCanonicalStageName ? PROJECT_FILES.boardPcb : params.pcbName;
+  const stageStem = usesCanonicalStageName ? "board" : params.stem;
+  const activeBoardPath = join(params.stageDir, stagePcbName);
+  const activeProPath = join(params.stageDir, `${stageStem}.kicad_pro`);
+  const finalBoardPath = join(params.stageDir, params.pcbName);
 
-  await stageBoardDir(params.projectDir, params.stem, params.pcbName, params.stageDir);
-  const savedProBytes = (await exists(proPath)) ? await readFile(proPath) : null;
-  const beforeCopper = await readCopper(params.stageDir).catch(() => null);
+  await stageBoardDir(
+    params.sourceDir,
+    params.stem,
+    params.pcbName,
+    params.stageDir,
+    stageStem,
+    stagePcbName,
+  );
+  // Persist the pre-routing origin snapshot captured before staging/routing any variant.
+  await writeJson(join(params.stageDir, "origin.json"), {
+    project: params.projectDir,
+    files: params.originFiles,
+  });
+  const savedProBytes = (await exists(activeProPath)) ? await readFile(activeProPath) : null;
+  const beforeCopper = await readCopperFile(activeBoardPath).catch(() => null);
 
   const restorePro = async () => {
-    if (savedProBytes) await writeFile(proPath, savedProBytes);
+    if (savedProBytes) await writeFile(activeProPath, savedProBytes);
+  };
+
+  let bridgeOpen = false;
+  const releaseStageBridge = async () => {
+    if (!bridgeOpen) return;
+    bridgeOpen = false;
+    await ctx.services.design.release(params.stageDir).catch(() => undefined);
   };
 
   try {
     // Optional targeted copper clearing on the isolated stage copy only.
     const rippedBlockerNets: string[] = [];
     if (params.ripBlockersRadiusMm !== undefined && params.before.unconnectedItems.length > 0) {
-      const reqForRip = await readOperationInputs(params.stageDir, params.pcbName);
-      const curText = await readFile(boardPath, "utf8");
+      const reqForRip = await readOperationInputs(params.stageDir, stagePcbName);
+      const curText = await readFile(activeBoardPath, "utf8");
       const ripped = L.ripBoard(
         curText,
         { window: [], aroundOpens: params.ripBlockersRadiusMm },
@@ -307,12 +386,12 @@ async function runSingleVariant(
         params.stageDir,
       );
       if (ripped.record.removed > 0) {
-        await writeFile(boardPath, ripped.text, "utf8");
+        await writeFile(activeBoardPath, ripped.text, "utf8");
         rippedBlockerNets.push(...ripped.record.nets);
       }
     }
-    const toClear = [...new Set([...(params.unrouteFirst ? (params.nets ?? []) : []), ...(params.ripNets ?? [])])];
     if (toClear.length) {
+      bridgeOpen = true;
       await ctx.services.design.unroute(params.stageDir, toClear);
       await restorePro();
     }
@@ -324,10 +403,12 @@ async function runSingleVariant(
 
     let message = "";
     if (params.router === "freerouting" || params.router === "fab_router") {
+      bridgeOpen = true;
       const targetNets = effectiveNets;
       const settings: Record<string, unknown> = {
         ...(params.perNet.length ? { perNet: params.perNet } : {}),
-        ...(params.widthMm !== undefined ? { widthMm: params.widthMm } : {}),
+        ...(params.pairs?.length ? { differentialPairs: params.pairs } : {}),
+        ...(params.widthMm !== undefined ? { trackWidthMm: params.widthMm } : {}),
         ...(params.clearanceMm !== undefined ? { clearanceMm: params.clearanceMm } : {}),
         ...(params.viaDiameterMm !== undefined ? { viaDiameterMm: params.viaDiameterMm } : {}),
         ...(params.viaDrillMm !== undefined ? { viaDrillMm: params.viaDrillMm } : {}),
@@ -385,7 +466,7 @@ async function runSingleVariant(
       if (!krtReady.path) {
         throw new Error(krtReady.why ?? "KiCadRoutingTools (krt) is not installed or unavailable offline.");
       }
-      const req = await readOperationInputs(params.stageDir, params.pcbName, {
+      const req = await readOperationInputs(params.stageDir, stagePcbName, {
         ...(params.nets?.length ? { nets: params.nets } : {}),
         ...(params.widthMm !== undefined ? { width: params.widthMm } : {}),
         ...(params.layers?.length ? { layers: params.layers } : {}),
@@ -430,10 +511,10 @@ async function runSingleVariant(
       };
       const record = await layout.routeKrt(host, {
         placed: params.stageDir,
-        pcbName: params.pcbName,
+        pcbName: stagePcbName,
         out: krtWork,
         plan,
-        stem: params.stem,
+        stem: stageStem,
         req,
         score: false,
         ...(effectiveNets?.length ? { selectedNets: effectiveNets } : {}),
@@ -441,21 +522,38 @@ async function runSingleVariant(
       if (record.error) throw new Error(`KRT: ${record.error}`);
       const routedFile = join(krtWork, "routed-native-names.kicad_pcb");
       if (await exists(routedFile)) {
-        const native = await readFile(boardPath, "utf8");
+        const native = await readFile(activeBoardPath, "utf8");
         const routed = layout.nameCopperNets(await readFile(routedFile, "utf8")).text;
         const merged = effectiveNets?.length
           ? layout.replaceCopper(native, routed, new Set(effectiveNets))
           : layout.replaceCopper(native, routed);
-        await writeFile(boardPath, merged.text, "utf8");
+        await writeFile(activeBoardPath, merged.text, "utf8");
       }
       message = `KRT completed (${record.stages.length} stage(s))`;
     }
 
     await restorePro();
-    const after = await scoreStageBoard(ctx, cli, boardPath, join(params.stageDir, "drc-after.json"));
-    const afterCopper = await readCopper(params.stageDir).catch(() => null);
+    await releaseStageBridge();
+    await finalizeStageNames(params.stageDir, stageStem, stagePcbName, params.stem, params.pcbName);
 
-    // Measure any narrowed nets honestly against beforeCopper.
+    const after = await scoreStageBoard(ctx, cli, finalBoardPath, join(params.stageDir, "drc-after.json"));
+    const afterCopper = await readCopperFile(finalBoardPath).catch(() => null);
+
+    // Measure any unintended narrowed nets honestly against beforeCopper.
+    const explicitWidthByNet = new Map<string, number>();
+    if (params.widthMm !== undefined && params.nets?.length) {
+      for (const net of params.nets) explicitWidthByNet.set(net, params.widthMm);
+    }
+    for (const pair of params.pairs ?? []) {
+      if (pair.widthMm !== undefined) {
+        explicitWidthByNet.set(pair.p, pair.widthMm);
+        explicitWidthByNet.set(pair.n, pair.widthMm);
+      }
+    }
+    for (const entry of params.explicitPerNet ?? []) {
+      if (entry.widthMm !== undefined) explicitWidthByNet.set(entry.net, entry.widthMm);
+    }
+
     const narrowedNets: string[] = [];
     if (beforeCopper && afterCopper) {
       const beforeFact = quality(beforeCopper, beforeCopper.nets, []);
@@ -463,23 +561,24 @@ async function runSingleVariant(
       const afterByNet = new Map(afterFact.nets.map((n) => [n.net, n]));
       for (const prev of beforeFact.nets) {
         const next = afterByNet.get(prev.net);
-        if (prev.minWidthMm !== null && next?.minWidthMm !== null && next && next.minWidthMm + 1e-4 < prev.minWidthMm) {
+        const requested = explicitWidthByNet.get(prev.net);
+        const minAllowed =
+          prev.minWidthMm === null
+            ? null
+            : requested !== undefined
+              ? Math.min(prev.minWidthMm, requested)
+              : prev.minWidthMm;
+        if (minAllowed !== null && next?.minWidthMm !== null && next && next.minWidthMm + 1e-4 < minAllowed) {
           narrowedNets.push(`${prev.net} (${prev.minWidthMm}->${next.minWidthMm} mm)`);
         }
       }
     }
 
-    // Write origin hashes for clean adoptCandidate support.
-    await writeJson(join(params.stageDir, "origin.json"), {
-      project: params.projectDir,
-      files: await designFileHashes(params.projectDir),
-    });
-
     return {
       label: params.label,
       router: params.router,
       stageDir: params.stageDir,
-      boardPath,
+      boardPath: finalBoardPath,
       wallMs: Date.now() - started,
       message,
       before: params.before,
@@ -492,13 +591,15 @@ async function runSingleVariant(
       label: params.label,
       router: params.router,
       stageDir: params.stageDir,
-      boardPath,
+      boardPath: finalBoardPath,
       wallMs: Date.now() - started,
       message: "",
       error: error instanceof Error ? error.message : String(error),
       before: params.before,
       narrowedNets: [],
     };
+  } finally {
+    await releaseStageBridge();
   }
 }
 
@@ -547,6 +648,7 @@ export const board_route = defineTool({
     runDurable(outerCtx, "board_route", async (ctx) => {
       const project = ctx.requireProject();
       const files = await locateProject(project.dir, args.pcb);
+      const boardDir = dirname(files.pcb);
       const pcbRel = relative(project.dir, files.pcb);
       const pcbName = basename(files.pcb);
 
@@ -557,17 +659,31 @@ export const board_route = defineTool({
             "precondition",
           );
         }
-        const before = await readCopper(project.dir).catch(() => null);
-        const removed = await ctx.services.design.unroute(project.dir, args.nets);
-        const after = before ? await readCopper(project.dir).catch(() => null) : null;
-        const removedFacts = before && after ? await recordRemoval(project.dir, before, after) : null;
+        if (pcbName !== PROJECT_FILES.boardPcb) {
+          throw new ToolError(
+            `action='unroute' requires a board named ${PROJECT_FILES.boardPcb} (got ${pcbRel}); the design bridge targets ${PROJECT_FILES.boardPcb} within the selected board directory.`,
+            "precondition",
+          );
+        }
+        const before = await readCopperFile(files.pcb).catch(() => null);
+        let removed: Awaited<ReturnType<typeof ctx.services.design.unroute>>;
+        try {
+          removed = await ctx.services.design.unroute(boardDir, args.nets);
+        } finally {
+          if (boardDir !== project.dir) {
+            await ctx.services.design.release(boardDir).catch(() => undefined);
+          }
+        }
+        const after = before ? await readCopperFile(files.pcb).catch(() => null) : null;
+        const removedFacts = before && after ? await recordRemoval(boardDir, before, after) : null;
         const lines = [
-          `Unrouted ${args.nets?.length ? args.nets.join(", ") : "ALL nets"}: removed ${removed.tracks} track(s) and ${removed.vias} via(s).`,
+          `Unrouted ${args.nets?.length ? args.nets.join(", ") : "ALL nets"} (${pcbRel}): removed ${removed.tracks} track(s) and ${removed.vias} via(s).`,
           ...(removedFacts
             ? [qualityText({ nets: removedFacts.nets, pairs: [], reference: [], lengthConvention: "chord" })]
             : []),
         ];
         return ok(lines.join("\n"), {
+          pcb: pcbRel,
           removed,
           nets: args.nets ?? "all",
           ...(removedFacts ? { removedCopperFacts: removedFacts } : {}),
@@ -658,6 +774,8 @@ export const board_route = defineTool({
 
       try {
         ctx.progress(0.05, "measuring baseline DRC before routing");
+        // Capture one consistent pre-routing origin snapshot before staging or routing any variant.
+        const originFiles = await designFileHashes(project.dir, { pcb: pcbRel });
         const before = await scoreStageBoard(ctx, cli, files.pcb, join(runDir, "drc-before.json"));
         const boardText = await readFile(files.pcb, "utf8");
         const perNet = buildPerNetWidths(boardText, {
@@ -700,9 +818,11 @@ export const board_route = defineTool({
 
           const outcome = await runSingleVariant(ctx, cli, {
             projectDir: project.dir,
+            sourceDir: boardDir,
             stem: files.stem,
             pcbName,
             stageDir,
+            originFiles,
             label,
             router: spec.router,
             before,
@@ -715,6 +835,7 @@ export const board_route = defineTool({
             viaDiameterMm: args.viaDiameterMm,
             viaDrillMm: args.viaDrillMm,
             perNet: variantPerNet,
+            explicitPerNet: args.perNet,
             pairs: args.pairs,
             layers: spec.layers ?? args.layers,
             freeroutingPasses: spec.freeroutingPasses ?? args.freeroutingPasses,
@@ -726,21 +847,26 @@ export const board_route = defineTool({
         }
 
         const winner = rankVariants(outcomes);
+        const adoptTarget =
+          args.adopt === "always"
+            ? winner
+            : args.adopt === "if_better"
+              ? rankVariants(outcomes.filter((o) => isVariantBetter(o, before)))
+              : null;
         let adoption: Awaited<ReturnType<typeof adoptCandidate>> | null = null;
         let adoptedLabel: string | null = null;
 
-        if (
-          winner &&
-          (args.adopt === "always" || (args.adopt === "if_better" && isVariantBetter(winner, before)))
-        ) {
-          ctx.progress(0.92, `adopting winning candidate ${winner.label}`);
+        if (adoptTarget) {
+          ctx.progress(0.92, `adopting winning candidate ${adoptTarget.label}`);
           adoption = await adoptCandidate(ctx, {
-            candidate: winner.boardPath,
+            candidate: adoptTarget.boardPath,
             board: pcbRel,
-            reason: args.reason ?? `route (${winner.router}: ${before.unconnected}->${winner.after!.unconnected} opens)`,
+            reason:
+              args.reason ??
+              `route (${adoptTarget.router}: ${before.unconnected}->${adoptTarget.after!.unconnected} opens)`,
             ...(args.locksApproved ? { locks_approved: args.locksApproved } : {}),
           });
-          adoptedLabel = winner.label;
+          adoptedLabel = adoptTarget.label;
         }
 
         type VariantSummaryRow =
@@ -789,6 +915,14 @@ export const board_route = defineTool({
               },
         );
 
+        const nextAdoptArgs = winner
+          ? {
+              action: "adopt" as const,
+              candidatePath: relative(project.dir, winner.boardPath),
+              ...(args.pcb ? { pcb: args.pcb } : {}),
+            }
+          : null;
+
         const lines = [
           `Baseline (${pcbRel}): ${before.errors} DRC errors, ${before.unconnected} unconnected.`,
           ...summaryRows.map((row) =>
@@ -800,9 +934,9 @@ export const board_route = defineTool({
           ),
           ...(adoption
             ? [adoption.text]
-            : winner
+            : nextAdoptArgs
               ? [
-                  `Candidate not auto-adopted (adopt=${args.adopt}). To apply best candidate: board_route {"action":"adopt","candidatePath":${JSON.stringify(relative(project.dir, winner.boardPath))}}`,
+                  `Candidate not auto-adopted (adopt=${args.adopt}). To apply best candidate: board_route ${JSON.stringify(nextAdoptArgs)}`,
                 ]
               : ["All routing attempts failed; canonical board unchanged."]),
         ];
@@ -815,11 +949,11 @@ export const board_route = defineTool({
             adopted: adoptedLabel,
             variants: summaryRows,
             ...(adoption ? { adoption: adoption.data } : {}),
-            ...(!adoption && winner
+            ...(!adoption && nextAdoptArgs
               ? {
                   nextCall: {
                     tool: "board_route",
-                    arguments: { action: "adopt", candidatePath: relative(project.dir, winner.boardPath) },
+                    arguments: nextAdoptArgs,
                   },
                 }
               : {}),
@@ -893,4 +1027,3 @@ export const job_control = defineTool({
 });
 
 export const v2RouteTools = [board_route, job_control] as const;
-void PROJECT_FILES;

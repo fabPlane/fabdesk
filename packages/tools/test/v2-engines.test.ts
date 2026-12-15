@@ -1,6 +1,8 @@
 import { describe, expect, test } from "bun:test";
-import { readFile, rm, writeFile } from "node:fs/promises";
+import { createHash } from "node:crypto";
+import { copyFile, mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
+import { exportDrill, exportGerbers, findKicadCli, runDrc } from "@fabdesk/kicad";
 import { createV2Registry } from "../src/v2/index";
 import { contextFactory, mockServices, tempProject } from "./mock-services";
 
@@ -369,5 +371,718 @@ describe("Fabdesk v2 direct-engine tools", () => {
 
     const jobs = await invoke("job_control", { action: "list" });
     expect(jobs.isError).not.toBe(true);
+  });
+});
+
+function zipEntryNames(bytes: Uint8Array): string[] {
+  // Parse ZIP central directory local filenames (PK\x01\x02 headers).
+  const names: string[] = [];
+  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  for (let i = 0; i <= bytes.byteLength - 46; i++) {
+    if (view.getUint32(i, true) === 0x02014b50) {
+      const nameLen = view.getUint16(i + 28, true);
+      const nameStart = i + 46;
+      names.push(new TextDecoder().decode(bytes.subarray(nameStart, nameStart + nameLen)));
+    }
+  }
+  return names.sort();
+}
+
+function attachMockBoardAdopt(services: ReturnType<typeof mockServices>) {
+  const empty = { removed: {}, added: {}, changed: {} };
+  const adoptedTargets: string[] = [];
+  services.boardAdopt = {
+    adopt: async ({ target, candidate }) => {
+      adoptedTargets.push(target);
+      const before = createHash("sha256").update(await readFile(target)).digest("hex");
+      await copyFile(candidate, target);
+      const after = createHash("sha256").update(await readFile(target)).digest("hex");
+      return {
+        zoneRefill: { refilled: true },
+        delta: empty,
+        residual: empty,
+        targetSha256Before: before,
+        targetSha256After: after,
+        timingsMs: { adopt: 1 },
+        kicadCli: "kicad-cli",
+      };
+    },
+  };
+  return adoptedTargets;
+}
+
+const VALID_KICAD_BOARD_WITH_HOLES = `(kicad_pcb
+  (version 20241229)
+  (generator "pcbnew")
+  (generator_version "9.0")
+  (general (thickness 1.6))
+  (paper "A4")
+  (layers
+    (0 "F.Cu" signal)
+    (31 "B.Cu" signal)
+    (36 "B.SilkS" user "B.Silkscreen")
+    (37 "F.SilkS" user "F.Silkscreen")
+    (38 "B.Mask" user)
+    (39 "F.Mask" user)
+    (44 "Edge.Cuts" user)
+    (48 "B.Fab" user)
+    (49 "F.Fab" user)
+  )
+  (setup (pad_to_mask_clearance 0))
+  (net 0 "")
+  (net 1 "VCC")
+  (net 2 "GND")
+  (gr_rect (start 0 0) (end 30 20) (stroke (width 0.1) (type solid)) (fill none) (layer "Edge.Cuts") (uuid "11111111-1111-4111-8111-111111111111"))
+  (footprint "MountingHole:MountingHole_3.2mm_M3"
+    (layer "F.Cu")
+    (uuid "22222222-2222-4222-8222-222222222222")
+    (at 5 5)
+    (property "Reference" "H1" (at 0 0 0) (layer "F.SilkS") (uuid "22222222-2222-4222-8222-222222222223"))
+    (property "Value" "M3" (at 0 0 0) (layer "F.Fab") (uuid "22222222-2222-4222-8222-222222222224"))
+    (pad "" np_thru_hole circle (at 0 0) (size 3.2 3.2) (drill 3.2) (layers "*.Cu" "*.Mask") (uuid "22222222-2222-4222-8222-222222222225"))
+  )
+  (footprint "Connector_PinHeader_2.54mm:PinHeader_1x02_P2.54mm_Vertical"
+    (layer "F.Cu")
+    (uuid "33333333-3333-4333-8333-333333333333")
+    (at 15 10)
+    (property "Reference" "J1" (at 0 0 0) (layer "F.SilkS") (uuid "33333333-3333-4333-8333-333333333334"))
+    (property "Value" "Conn" (at 0 0 0) (layer "F.Fab") (uuid "33333333-3333-4333-8333-333333333335"))
+    (pad "1" thru_hole rect (at 0 0) (size 1.7 1.7) (drill 1.0) (layers "*.Cu" "*.Mask") (net 1 "VCC") (uuid "33333333-3333-4333-8333-333333333336"))
+    (pad "2" thru_hole oval (at 0 2.54) (size 1.7 1.7) (drill 1.0) (layers "*.Cu" "*.Mask") (net 2 "GND") (uuid "33333333-3333-4333-8333-333333333337"))
+  )
+)
+`;
+
+describe("PR #122 root-cause regressions", () => {
+  test("Item 1 (mocked): board_export gerbers -> drill -> zip writes drills.inventory.json, bundles all 15 entries, and rejects stale PCB", async () => {
+    const { project, services, invoke } = await makeV2Fixture("v2-export-zip-mock");
+    const gerberNames = [
+      "board-F_Cu.gtl",
+      "board-B_Cu.gbl",
+      "board-F_Mask.gts",
+      "board-B_Mask.gbs",
+      "board-F_Paste.gtp",
+      "board-B_Paste.gbp",
+      "board-F_Silkscreen.gto",
+      "board-B_Silkscreen.gbo",
+      "board-Edge_Cuts.gm1",
+      "board-job.gbrjob",
+    ];
+    const drillNames = [
+      "board-PTH.drl",
+      "board-NPTH.drl",
+      "board-PTH-drl_map.svg",
+      "board-NPTH-drl_map.svg",
+      "board-drl_rpt.txt",
+    ];
+    services.kicad.exportGerbers = async (_cli, opts) => {
+      const paths: string[] = [];
+      for (const name of gerberNames) {
+        const p = join(opts.outDir, name);
+        await writeFile(p, `G04 ${name}*\n`);
+        paths.push(p);
+      }
+      return { paths };
+    };
+    services.kicad.exportDrill = async (_cli, opts) => {
+      const paths: string[] = [];
+      for (const name of drillNames) {
+        const p = join(opts.outDir, name);
+        await writeFile(p, `drill ${name}\n`);
+        paths.push(p);
+      }
+      return { paths };
+    };
+
+    const gRes = await invoke("board_export", { target: "gerbers" });
+    expect(gRes.isError).not.toBe(true);
+
+    const dRes = await invoke("board_export", { target: "drill" });
+    expect(dRes.isError).not.toBe(true);
+
+    const pcbSha = createHash("sha256")
+      .update(await readFile(join(project.dir, "board.kicad_pcb")))
+      .digest("hex");
+    const drillInv = JSON.parse(
+      await readFile(join(project.dir, "exports/gerbers/drills.inventory.json"), "utf8"),
+    ) as { contract: string; pcbSha256: string; files: string[]; options: Record<string, unknown> };
+    expect(drillInv.contract).toBe("fabplane.cam-inventory.v1");
+    expect(drillInv.pcbSha256).toBe(pcbSha);
+    expect(drillInv.options).toEqual({
+      format: "excellon",
+      separatePthNpth: true,
+      mapFormat: "svg",
+      report: true,
+    });
+    expect(drillInv.files).toEqual(drillNames);
+
+    const zRes = await invoke("board_export", { target: "zip" });
+    expect(zRes.isError).not.toBe(true);
+    const zipBytes = new Uint8Array(await readFile(join(project.dir, "exports/fabrication.zip")));
+    const entries = zipEntryNames(zipBytes);
+    expect(entries.length).toBe(15);
+    for (const expected of [...gerberNames, ...drillNames]) {
+      expect(entries).toContain(`gerbers/${expected}`);
+    }
+
+    // Mutate PCB after export: zip must reject stale CAM inventory before packaging.
+    await writeFile(join(project.dir, "board.kicad_pcb"), SAMPLE_PCB + "\n; edited\n");
+    await expect(invoke("board_export", { target: "zip" })).rejects.toThrow(/stale/i);
+  });
+
+  test("Item 1 (real kicad-cli): board_export gerbers -> drill -> zip packages PTH/NPTH drills, maps, report, and rejects stale PCB", async () => {
+    const realCli = await findKicadCli();
+    if (!realCli) return;
+    const { project, services, invoke } = await makeV2Fixture("v2-export-zip-real");
+    await writeFile(join(project.dir, "board.kicad_pcb"), VALID_KICAD_BOARD_WITH_HOLES);
+    services.kicad.resolveCli = async () => realCli;
+    services.kicad.exportGerbers = (cli, opts) => exportGerbers(cli, opts);
+    services.kicad.exportDrill = (cli, opts) => exportDrill(cli, opts);
+
+    const gRes = await invoke("board_export", { target: "gerbers" });
+    expect(gRes.isError).not.toBe(true);
+    const dRes = await invoke("board_export", { target: "drill" });
+    expect(dRes.isError).not.toBe(true);
+    const zRes = await invoke("board_export", { target: "zip" });
+    expect(zRes.isError).not.toBe(true);
+
+    const entries = zipEntryNames(new Uint8Array(await readFile(join(project.dir, "exports/fabrication.zip"))));
+    expect(entries.some((e) => e.endsWith("-PTH.drl"))).toBe(true);
+    expect(entries.some((e) => e.endsWith("-NPTH.drl"))).toBe(true);
+    expect(entries.some((e) => e.endsWith("-PTH-drl_map.svg"))).toBe(true);
+    expect(entries.some((e) => e.endsWith("-NPTH-drl_map.svg"))).toBe(true);
+    expect(entries.some((e) => /drl.*rpt/i.test(e) || e.endsWith(".txt"))).toBe(true);
+    expect(entries.some((e) => e.includes("F_Cu"))).toBe(true);
+    expect(entries.some((e) => e.includes("Edge_Cuts"))).toBe(true);
+
+    // Editing the PCB after exporting must make zip reject the stale inventory.
+    await writeFile(join(project.dir, "board.kicad_pcb"), VALID_KICAD_BOARD_WITH_HOLES + "\n");
+    await expect(invoke("board_export", { target: "zip" })).rejects.toThrow(/stale/i);
+  }, 60_000);
+
+  test("Item 2: routing and unrouting nested pcb targets sub/board.kicad_pcb and keeps root board byte-identical", async () => {
+    const { project, services, invoke } = await makeV2Fixture("v2-nested-pcb");
+    const adoptedTargets = attachMockBoardAdopt(services);
+
+    const rootPcb = `(kicad_pcb
+  (version 20241229)
+  (layers (0 "F.Cu" signal) (31 "B.Cu" signal) (44 "Edge.Cuts" user))
+  (net 0 "")
+  (net 1 "ROOT_NET")
+  (segment (start 0 0) (end 10 0) (width 0.5) (layer "F.Cu") (net "ROOT_NET") (uuid "10000000-0000-4000-8000-000000000001"))
+)\n`;
+    const subPcbBefore = `(kicad_pcb
+  (version 20241229)
+  (layers (0 "F.Cu" signal) (31 "B.Cu" signal) (44 "Edge.Cuts" user))
+  (net 0 "")
+  (net 1 "SUB_NET")
+  (segment (start 0 0) (end 10 0) (width 0.35) (layer "F.Cu") (net "SUB_NET") (uuid "20000000-0000-4000-8000-000000000001"))
+)\n`;
+    const subPcbRouted = `(kicad_pcb
+  (version 20241229)
+  (layers (0 "F.Cu" signal) (31 "B.Cu" signal) (44 "Edge.Cuts" user))
+  (net 0 "")
+  (net 1 "SUB_NET")
+  (segment (start 0 0) (end 10 0) (width 0.35) (layer "F.Cu") (net "SUB_NET") (uuid "20000000-0000-4000-8000-000000000001"))
+  (segment (start 10 0) (end 20 0) (width 0.35) (layer "F.Cu") (net "SUB_NET") (uuid "20000000-0000-4000-8000-000000000002"))
+)\n`;
+    await writeFile(join(project.dir, "board.kicad_pcb"), rootPcb);
+    await mkdir(join(project.dir, "sub"), { recursive: true });
+    await writeFile(join(project.dir, "sub/board.kicad_pcb"), subPcbBefore);
+    await writeFile(join(project.dir, "sub/board.kicad_pro"), SAMPLE_PRO);
+    await writeFile(join(project.dir, "sub/alt.kicad_pcb"), subPcbBefore);
+
+    let stagedText = "";
+    services.design.route = async (stageDir) => {
+      stagedText = await readFile(join(stageDir, "board.kicad_pcb"), "utf8");
+      await writeFile(join(stageDir, "board.kicad_pcb"), subPcbRouted);
+      return {
+        tracks: 2,
+        vias: 0,
+        claimedVias: 0,
+        routed: 1,
+        total: 1,
+        trackLengthNm: 20_000_000,
+        elapsedMs: 10,
+        wallMs: 10,
+        timedOut: false,
+        message: "routed sub",
+        unrouted: [],
+        log: [],
+      };
+    };
+
+    let drcCalls = 0;
+    services.kicad.runDrc = async () => {
+      drcCalls++;
+      // Call 1 = baseline (1 open), Call 2 = after route (0 opens), Call 3 = canonical adoption DRC (0 opens)
+      const unconnected = drcCalls === 1 ? 1 : 0;
+      return {
+        violations: [],
+        unconnected: unconnected
+          ? [
+              {
+                rule: "unconnected_items",
+                severity: "error",
+                description: "open SUB_NET",
+                items: [],
+                coordinates: [],
+                layers: [],
+                nets: ["SUB_NET"],
+                objectIds: [],
+                affectedGeometry: [],
+                signature: "open:SUB_NET",
+              },
+            ]
+          : [],
+        schematicParity: [],
+        counts: { errors: 0, warnings: 0, unconnected },
+      };
+    };
+
+    const routeRes = await invoke("board_route", {
+      action: "route",
+      pcb: "sub/board.kicad_pcb",
+      router: "freerouting",
+      adopt: "if_better",
+    });
+    expect(routeRes.isError).toBe(false);
+    expect(stagedText).toContain("SUB_NET");
+    expect(stagedText).not.toContain("ROOT_NET");
+    expect(adoptedTargets).toEqual([join(project.dir, "sub/board.kicad_pcb")]);
+    expect(await readFile(join(project.dir, "sub/board.kicad_pcb"), "utf8")).toBe(subPcbRouted);
+    expect(await readFile(join(project.dir, "board.kicad_pcb"), "utf8")).toBe(rootPcb);
+
+    // Unroute on nested sub/board.kicad_pcb passes sub/ dir and releases it, never touching root board.
+    const unroutedDirs: string[] = [];
+    const releasedDirs: string[] = [];
+    services.design.unroute = async (dir) => {
+      unroutedDirs.push(dir);
+      return { tracks: 2, vias: 0 };
+    };
+    services.design.release = async (dir) => {
+      releasedDirs.push(dir);
+    };
+
+    const unrouteRes = await invoke("board_route", {
+      action: "unroute",
+      pcb: "sub/board.kicad_pcb",
+      nets: ["SUB_NET"],
+    });
+    expect(unrouteRes.isError).not.toBe(true);
+    expect(unroutedDirs).toEqual([join(project.dir, "sub")]);
+    expect(releasedDirs).toEqual([join(project.dir, "sub")]);
+    expect(await readFile(join(project.dir, "board.kicad_pcb"), "utf8")).toBe(rootPcb);
+
+    // Unsupported non-canonical basename on unroute is rejected cleanly BEFORE any mutation.
+    await expect(
+      invoke("board_route", { action: "unroute", pcb: "sub/alt.kicad_pcb", nets: ["SUB_NET"] }),
+    ).rejects.toThrow(/board\.kicad_pcb/i);
+    expect(unroutedDirs.length).toBe(1);
+    expect(await readFile(join(project.dir, "board.kicad_pcb"), "utf8")).toBe(rootPcb);
+  });
+
+  test("Item 3: edits saved to board.kicad_sch during routing are never overwritten on adopt and reject stale adoption", async () => {
+    const { project, services, invoke } = await makeV2Fixture("v2-origin-race");
+    attachMockBoardAdopt(services);
+
+    const originalSch = '(kicad_sch (version 20231120) (title_block (title "Before Route")))\n';
+    const editedSch = '(kicad_sch (version 20231120) (title_block (title "Edited During Route")))\n';
+    await writeFile(join(project.dir, "board.kicad_sch"), originalSch);
+    const originalSchSha = createHash("sha256").update(originalSch).digest("hex");
+
+    let stageDirUsed = "";
+    services.design.route = async (stageDir) => {
+      stageDirUsed = stageDir;
+      // Simulate user saving a schematic edit while routing is running!
+      await writeFile(join(project.dir, "board.kicad_sch"), editedSch);
+      return {
+        tracks: 2,
+        vias: 0,
+        claimedVias: 0,
+        routed: 1,
+        total: 1,
+        trackLengthNm: 10000,
+        elapsedMs: 10,
+        wallMs: 10,
+        timedOut: false,
+        message: "routed",
+        unrouted: [],
+        log: [],
+      };
+    };
+
+    let drcCalls = 0;
+    services.kicad.runDrc = async () => {
+      drcCalls++;
+      return {
+        violations: [],
+        unconnected:
+          drcCalls === 1
+            ? [
+                {
+                  rule: "unconnected_items",
+                  severity: "error",
+                  description: "open",
+                  items: [],
+                  coordinates: [],
+                  layers: [],
+                  nets: ["LED_A"],
+                  objectIds: [],
+                  affectedGeometry: [],
+                  signature: "open:1",
+                },
+              ]
+            : [],
+        schematicParity: [],
+        counts: { errors: 0, warnings: 0, unconnected: drcCalls === 1 ? 1 : 0 },
+      };
+    };
+
+    const routeRes = await invoke("board_route", {
+      action: "route",
+      router: "freerouting",
+      adopt: "never",
+    });
+    expect(routeRes.isError).toBe(false);
+
+    // Stage directory must NEVER contain a stale copy of board.kicad_sch.
+    expect(await Bun.file(join(stageDirUsed, "board.kicad_sch")).exists()).toBe(false);
+
+    // origin.json must record the PRE-routing schematic hash, not the post-routing edit.
+    const origin = JSON.parse(await readFile(join(stageDirUsed, "origin.json"), "utf8")) as {
+      files: Record<string, string>;
+    };
+    expect(origin.files["board.kicad_sch"]).toBe(originalSchSha);
+
+    // Attempting to adopt the stale candidate must fail BEFORE any write and preserve editedSch.
+    const candidatePath = (routeRes.json as { nextCall: { arguments: { candidatePath: string } } }).nextCall.arguments
+      .candidatePath;
+    await expect(invoke("board_route", { action: "adopt", candidatePath })).rejects.toThrow(/changed in the project/i);
+    expect(await readFile(join(project.dir, "board.kicad_sch"), "utf8")).toBe(editedSch);
+  });
+
+  test("Item 4: default adoption rejects narrowed copper and unchanged already-connected boards, and forwards trackWidthMm + differentialPairs", async () => {
+    const { project, services, invoke } = await makeV2Fixture("v2-adopt-narrow-settings");
+    const adoptedTargets = attachMockBoardAdopt(services);
+
+    const seededBoard = `(kicad_pcb
+  (version 20241229)
+  (layers (0 "F.Cu" signal) (31 "B.Cu" signal) (44 "Edge.Cuts" user))
+  (net 0 "")
+  (net 1 "VCC")
+  (net 2 "SIG")
+  (net 3 "USB_DP")
+  (net 4 "USB_DN")
+  (segment (start 0 0) (end 10 0) (width 0.6) (layer "F.Cu") (net "VCC") (uuid "40000000-0000-4000-8000-000000000001"))
+)\n`;
+    const narrowedBoard = seededBoard.replace("(width 0.6)", "(width 0.2)");
+    await writeFile(join(project.dir, "board.kicad_pcb"), seededBoard);
+
+    const capturedSettings: Array<Record<string, unknown>> = [];
+    services.design.route = async (stageDir, opts) => {
+      capturedSettings.push(opts.settings ?? {});
+      await writeFile(join(stageDir, "board.kicad_pcb"), narrowedBoard);
+      return {
+        tracks: 1,
+        vias: 0,
+        claimedVias: 0,
+        routed: 1,
+        total: 1,
+        trackLengthNm: 10000,
+        elapsedMs: 10,
+        wallMs: 10,
+        timedOut: false,
+        message: "routed",
+        unrouted: [],
+        log: [],
+      };
+    };
+
+    // Case A: Already connected (0 errors, 0 opens) -> router narrows VCC 0.6 -> 0.2mm with no improvement.
+    services.kicad.runDrc = async () => ({
+      violations: [],
+      unconnected: [],
+      schematicParity: [],
+      counts: { errors: 0, warnings: 0, unconnected: 0 },
+    });
+
+    const narrowZeroRes = await invoke("board_route", {
+      action: "route",
+      router: "fab_router",
+      widthMm: 0.3,
+      pairs: [{ p: "USB_DP", n: "USB_DN", widthMm: 0.22, gapMm: 0.15, skewToleranceMm: 0.1 }],
+      adopt: "if_better",
+    });
+    expect(narrowZeroRes.isError).toBe(false);
+    expect((narrowZeroRes.json as { adopted: string | null }).adopted).toBeNull();
+    expect(adoptedTargets.length).toBe(0);
+    expect(await readFile(join(project.dir, "board.kicad_pcb"), "utf8")).toBe(seededBoard);
+
+    // Bridge settings must use `trackWidthMm` (never `widthMm`) and `differentialPairs`!
+    const s0 = capturedSettings[0]!;
+    expect(s0["trackWidthMm"]).toBe(0.3);
+    expect(s0["widthMm"]).toBeUndefined();
+    expect(s0["differentialPairs"]).toEqual([
+      { p: "USB_DP", n: "USB_DN", widthMm: 0.22, gapMm: 0.15, skewToleranceMm: 0.1 },
+    ]);
+    const perNet = s0["perNet"] as Array<{ net: string; widthMm: number }>;
+    // Seeded VCC keeps 0.6 mm; unseeded SIG is NOT forced into perNet so trackWidthMm applies to it.
+    expect(perNet.find((n) => n.net === "VCC")?.widthMm).toBe(0.6);
+    expect(perNet.find((n) => n.net === "SIG")).toBeUndefined();
+
+    // Case B: Even when opens drop (2 -> 0), unintended narrowing of VCC still blocks auto-adoption!
+    let drcCalls = 0;
+    services.kicad.runDrc = async () => {
+      drcCalls++;
+      return {
+        violations: [],
+        unconnected: [],
+        schematicParity: [],
+        counts: { errors: 0, warnings: 0, unconnected: drcCalls === 1 ? 2 : 0 },
+      };
+    };
+    const narrowImproveRes = await invoke("board_route", {
+      action: "route",
+      router: "fab_router",
+      adopt: "if_better",
+    });
+    expect((narrowImproveRes.json as { adopted: string | null }).adopted).toBeNull();
+    expect(adoptedTargets.length).toBe(0);
+
+    // Case C: Already connected (0 errors, 0 warnings, 0 opens) with NO narrowing and NO improvement -> do NOT adopt.
+    services.design.route = async (stageDir) => {
+      await writeFile(join(stageDir, "board.kicad_pcb"), seededBoard);
+      return {
+        tracks: 1,
+        vias: 0,
+        claimedVias: 0,
+        routed: 1,
+        total: 1,
+        trackLengthNm: 10000,
+        elapsedMs: 10,
+        wallMs: 10,
+        timedOut: false,
+        message: "unchanged",
+        unrouted: [],
+        log: [],
+      };
+    };
+    services.kicad.runDrc = async () => ({
+      violations: [],
+      unconnected: [],
+      schematicParity: [],
+      counts: { errors: 0, warnings: 0, unconnected: 0 },
+    });
+    const unchangedRes = await invoke("board_route", {
+      action: "route",
+      router: "fab_router",
+      adopt: "if_better",
+    });
+    expect((unchangedRes.json as { adopted: string | null }).adopted).toBeNull();
+    expect(adoptedTargets.length).toBe(0);
+
+    // Case D: Already connected (before.unconnected === 0) with DRC error reduction (2 -> 0) and no narrowing -> DOES adopt!
+    let drcErrCalls = 0;
+    services.kicad.runDrc = async () => {
+      drcErrCalls++;
+      return {
+        violations: [],
+        unconnected: [],
+        schematicParity: [],
+        counts: { errors: drcErrCalls === 1 ? 2 : 0, warnings: 0, unconnected: 0 },
+      };
+    };
+    const errorFixedRes = await invoke("board_route", {
+      action: "route",
+      router: "fab_router",
+      adopt: "if_better",
+    });
+    expect((errorFixedRes.json as { adopted: string | null }).adopted).toBe("fab_router");
+    expect(adoptedTargets.length).toBe(1);
+  });
+
+  test("Item 5 (mocked + real kicad-cli): board_check persists schematicParityChecked and pcbRevision in reports/drc.json and fixes summary text", async () => {
+    // Part A: mocked runDrc returning parity findings without schematicParityChecked property
+    const { project, services, invoke } = await makeV2Fixture("v2-parity-meta");
+    services.kicad.runDrc = async () => ({
+      violations: [],
+      unconnected: [],
+      schematicParity: [
+        {
+          rule: "extra_footprint",
+          severity: "warning",
+          description: "Extra footprint J1",
+          items: [],
+          coordinates: [],
+          layers: [],
+          nets: [],
+          objectIds: [],
+          affectedGeometry: [],
+          signature: "extra_footprint:J1",
+        },
+        {
+          rule: "extra_footprint",
+          severity: "warning",
+          description: "Extra footprint H1",
+          items: [],
+          coordinates: [],
+          layers: [],
+          nets: [],
+          objectIds: [],
+          affectedGeometry: [],
+          signature: "extra_footprint:H1",
+        },
+        {
+          rule: "net_mismatch",
+          severity: "error",
+          description: "Net mismatch VCC",
+          items: [],
+          coordinates: [],
+          layers: [],
+          nets: ["VCC"],
+          objectIds: [],
+          affectedGeometry: [],
+          signature: "net_mismatch:VCC",
+        },
+      ],
+      counts: { errors: 1, warnings: 2, unconnected: 0 },
+    });
+
+    const expectedBytes = await readFile(join(project.dir, "board.kicad_pcb"));
+    const expectedSha = createHash("sha256").update(expectedBytes).digest("hex");
+
+    const res = await invoke("board_check", { erc: false });
+    expect(res.isError).toBe(false);
+    expect(res.text).toContain("parity=checked");
+    expect(res.text).not.toContain("parity=skipped");
+    expect(res.text).toContain("3 parity");
+
+    const saved = JSON.parse(await readFile(join(project.dir, "reports/drc.json"), "utf8")) as {
+      schematicParityChecked: boolean;
+      pcbRevision: { sha256: string; bytes: number };
+      schematicParity: unknown[];
+    };
+    expect(saved.schematicParityChecked).toBe(true);
+    expect(saved.pcbRevision).toEqual({ sha256: expectedSha, bytes: expectedBytes.byteLength });
+    expect(saved.schematicParity.length).toBe(3);
+
+    // Part B: real kicad-cli on a valid board with an empty schematic
+    const realCli = await findKicadCli();
+    if (!realCli) return;
+    const realFix = await makeV2Fixture("v2-parity-real");
+    await writeFile(join(realFix.project.dir, "board.kicad_pcb"), VALID_KICAD_BOARD_WITH_HOLES);
+    realFix.services.kicad.resolveCli = async () => realCli;
+    realFix.services.kicad.runDrc = (cli, opts) => runDrc(cli, opts);
+
+    const realRes = await realFix.invoke("board_check", { erc: false });
+    expect(realRes.isError).toBe(false);
+    expect(realRes.text).toContain("parity=checked");
+    expect(realRes.text).not.toContain("parity=skipped");
+    const realSaved = JSON.parse(
+      await readFile(join(realFix.project.dir, "reports/drc.json"), "utf8"),
+    ) as {
+      schematicParityChecked: boolean;
+      pcbRevision: { sha256: string; bytes: number };
+      schematicParity: unknown[];
+    };
+    const realBoardBytes = await readFile(join(realFix.project.dir, "board.kicad_pcb"));
+    expect(realSaved.schematicParityChecked).toBe(true);
+    expect(realSaved.pcbRevision.sha256).toBe(createHash("sha256").update(realBoardBytes).digest("hex"));
+    expect(realSaved.schematicParity.length).toBeGreaterThan(0);
+  }, 60_000);
+
+  test("Item 6: board_route always releases staged bridge sessions on success, failure, and cancellation", async () => {
+    const { project, services, invoke, reg } = await makeV2Fixture("v2-stage-release");
+    const released: string[] = [];
+    const staged: string[] = [];
+    services.design.release = async (dir) => {
+      released.push(dir);
+    };
+    services.kicad.runDrc = async () => ({
+      violations: [],
+      unconnected: [],
+      schematicParity: [],
+      counts: { errors: 0, warnings: 0, unconnected: 0 },
+    });
+
+    // 1. Success path (freerouting + unrouteFirst)
+    services.design.unroute = async (dir) => {
+      staged.push(dir);
+      return { tracks: 1, vias: 0 };
+    };
+    services.design.route = async (dir) => {
+      if (!staged.includes(dir)) staged.push(dir);
+      return {
+        tracks: 1,
+        vias: 0,
+        claimedVias: 0,
+        routed: 1,
+        total: 1,
+        trackLengthNm: 1000,
+        elapsedMs: 5,
+        wallMs: 5,
+        timedOut: false,
+        message: "ok",
+        unrouted: [],
+        log: [],
+      };
+    };
+    const okRes = await invoke("board_route", {
+      action: "route",
+      router: "freerouting",
+      nets: ["LED_A"],
+      unrouteFirst: true,
+      adopt: "never",
+    });
+    expect(okRes.isError).toBe(false);
+    expect(released).toEqual([staged[0]!]);
+
+    // 2. Failure path (fab_router throws)
+    services.design.route = async (dir) => {
+      staged.push(dir);
+      throw new Error("router crashed");
+    };
+    const failRes = await invoke("board_route", {
+      action: "route",
+      router: "fab_router",
+      adopt: "never",
+    });
+    expect(failRes.isError).toBe(true);
+    expect(released).toEqual([staged[0]!, staged[1]!]);
+
+    // 3. Cancellation path (durable job cancelled via job_control while design.route is in flight)
+    let routeStarted!: () => void;
+    const routeStartedPromise = new Promise<void>((r) => {
+      routeStarted = r;
+    });
+    services.design.route = async (dir, _opts, hooks) => {
+      staged.push(dir);
+      routeStarted();
+      await new Promise<void>((_resolve, reject) => {
+        if (hooks.signal?.aborted) {
+          reject(new Error("route cancelled"));
+          return;
+        }
+        hooks.signal?.addEventListener("abort", () => reject(new Error("route cancelled")), { once: true });
+      });
+      throw new Error("unreachable");
+    };
+    const factory = contextFactory(services, project);
+    const waitAc = new AbortController();
+    const bgPromise = reg.invoke(
+      "board_route",
+      { action: "route", router: "freerouting", adopt: "never" },
+      async (ref) => ({ ...(await factory({ def: reg.get("board_route")!, projectRef: ref })), signal: waitAc.signal }),
+    );
+    await routeStartedPromise;
+    waitAc.abort();
+    const running = await bgPromise;
+    const jobId = (running.json as { jobId: string }).jobId;
+    expect(jobId).toBeTruthy();
+
+    const cancelled = await invoke("job_control", { action: "cancel", jobId });
+    expect(cancelled.isError).not.toBe(true);
+    expect(released).toEqual([staged[0]!, staged[1]!, staged[2]!]);
   });
 });

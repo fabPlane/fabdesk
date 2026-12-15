@@ -158,6 +158,45 @@ function copperLayerUserName(id: BoardLayer): string {
   return BoardLayer[id] ?? String(id);
 }
 
+function copperLayerIdFromInput(layer: unknown): BoardLayer | undefined {
+  if (typeof layer === "number") return layer as BoardLayer;
+  if (layer === "F.Cu") return BoardLayer.BL_F_Cu;
+  if (layer === "B.Cu") return BoardLayer.BL_B_Cu;
+  if (typeof layer === "string") {
+    const inner = /^In(\d+)\.Cu$/.exec(layer);
+    if (inner) {
+      const n = Number(inner[1]);
+      if (n >= 1 && n <= 30) return (BoardLayer.BL_In1_Cu + n - 1) as BoardLayer;
+    }
+  }
+  return undefined;
+}
+
+/** Normalize caller route settings onto the bridge `FpPcbRouteRequest.options` contract. */
+export function normalizeBridgeRouteSettings(
+  settings: Record<string, unknown> | undefined,
+): Record<string, unknown> {
+  if (!settings) return {};
+  const { widthMm, layers, ...rest } = settings;
+  const mappedLayers = Array.isArray(layers)
+    ? layers.map(copperLayerIdFromInput).filter((id): id is BoardLayer => id !== undefined)
+    : undefined;
+  return {
+    ...rest,
+    ...(rest["trackWidthMm"] === undefined && typeof widthMm === "number"
+      ? { trackWidthMm: widthMm }
+      : {}),
+    ...(mappedLayers?.length ? { layers: mappedLayers } : {}),
+    ...(typeof settings["viaDiameterMm"] === "number" &&
+    typeof settings["viaDrillMm"] === "number"
+      ? {
+          viaDiameterNm: settings["viaDiameterMm"] * 1e6,
+          viaDrillNm: settings["viaDrillMm"] * 1e6,
+        }
+      : {}),
+  };
+}
+
 function arcPoints(start: CopperPoint, mid: CopperPoint, end: CopperPoint): CopperPoint[] {
   const d = 2 * (start.x * (mid.y - end.y) + mid.x * (end.y - start.y) + end.x * (start.y - mid.y));
   if (Math.abs(d) < 1) return [start, end];
@@ -2414,14 +2453,7 @@ export function createFpPcbDesign(deps: FpPcbDesignDeps): DesignService {
             options: {
               ...(opts.nets ? { nets: opts.nets } : {}),
               ...(opts.maxTimeMs ? { maxTimeMs: opts.maxTimeMs } : {}),
-              ...(opts.settings ?? {}),
-              ...(typeof opts.settings?.["viaDiameterMm"] === "number" &&
-              typeof opts.settings?.["viaDrillMm"] === "number"
-                ? {
-                    viaDiameterNm: opts.settings["viaDiameterMm"] * 1e6,
-                    viaDrillNm: opts.settings["viaDrillMm"] * 1e6,
-                  }
-                : {}),
+              ...normalizeBridgeRouteSettings(opts.settings),
             },
             ...(opts.refillZones !== undefined ? { refillZones: opts.refillZones } : {}),
           },

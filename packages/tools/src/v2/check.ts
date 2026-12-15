@@ -3,7 +3,9 @@
  * Measures KiCad DRC (refilled zones + project severities + schematic parity) and saved-hierarchy ERC.
  * Normal electrical/DRC findings are design facts (`isError: false`); full reports live under `reports/`.
  */
-import { readFile } from "node:fs/promises";
+import { createHash } from "node:crypto";
+import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
 import { dirname, join, relative } from "node:path";
 import { z } from "zod/v4";
 import { runKicadCli } from "@fabdesk/kicad";
@@ -105,16 +107,34 @@ export const board_check = defineTool({
         }
 
         const drcOut = await jailPath(project.dir, `${PROJECT_FILES.reports}/drc.json`);
+        const checkedBoardBytes = await readFile(boardPath);
+        const pcbRevision = {
+          sha256: createHash("sha256").update(checkedBoardBytes).digest("hex"),
+          bytes: checkedBoardBytes.byteLength,
+        };
+        const schematicParityRequested = Boolean(hasSchematic && args.parity && !ctx.board);
         ctx.progress(0.3, "running KiCad DRC with refilled zones");
-        const drc = await ctx.services.kicad.runDrc(cli, {
-          board: boardPath,
-          outFile: drcOut,
-          severity: args.drcSeverity,
-          refillZones: true,
-          schematicParity: Boolean(hasSchematic && args.parity && !ctx.board),
-          signal: ctx.signal,
-        });
-        await writeJson(drcOut, drc);
+        const scratch = await mkdtemp(join(tmpdir(), "fabdesk-v2-drc-"));
+        let drc: Awaited<ReturnType<typeof ctx.services.kicad.runDrc>>;
+        try {
+          drc = await ctx.services.kicad.runDrc(cli, {
+            board: boardPath,
+            outFile: join(scratch, "drc.json"),
+            severity: args.drcSeverity,
+            refillZones: true,
+            schematicParity: schematicParityRequested,
+            signal: ctx.signal,
+          });
+        } finally {
+          await rm(scratch, { recursive: true, force: true }).catch(() => undefined);
+        }
+        const schematicParityChecked = schematicParityRequested && drc.schematicParityChecked !== false;
+        const persistedDrc = {
+          ...drc,
+          schematicParityChecked,
+          pcbRevision,
+        };
+        await writeJson(drcOut, persistedDrc);
 
         const parityCount = drc.schematicParity.length;
         const shownViolations = drc.violations.slice(0, args.limit);
@@ -122,9 +142,9 @@ export const board_check = defineTool({
         const shownParity = drc.schematicParity.slice(0, args.limit);
 
         lines.push(
-          `DRC (${relative(project.dir, boardPath)}, severity=${args.drcSeverity}, zones refilled, parity=${drc.schematicParityChecked ? "checked" : "skipped"}): ` +
+          `DRC (${relative(project.dir, boardPath)}, severity=${args.drcSeverity}, zones refilled, parity=${schematicParityChecked ? "checked" : "skipped"}): ` +
             `${drc.counts.errors} errors, ${drc.counts.warnings} warnings, ${drc.counts.unconnected} unconnected` +
-            `${drc.schematicParityChecked ? `, ${parityCount} parity` : ""}. Report: reports/drc.json`,
+            `${schematicParityChecked ? `, ${parityCount} parity` : ""}. Report: reports/drc.json`,
         );
         for (const v of shownViolations) lines.push(`  [DRC ${v.severity}] ${describeViolation(v)}`);
         if (drc.violations.length > shownViolations.length) {
@@ -141,9 +161,10 @@ export const board_check = defineTool({
 
         payload["drc"] = {
           pcb: relative(project.dir, boardPath),
+          pcbRevision,
           severity: args.drcSeverity,
           refillZones: true,
-          schematicParityChecked: Boolean(drc.schematicParityChecked),
+          schematicParityChecked,
           counts: { ...drc.counts, parity: parityCount },
           violations: shownViolations,
           unconnected: shownUnconnected,

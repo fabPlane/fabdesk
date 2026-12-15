@@ -313,6 +313,111 @@ const PERMISSION_PROMPT_INPUT = {
   tool_use_id: z.string().optional(),
 };
 
+export type ResolvedMcpSessionSurface = {
+  useV2: boolean;
+  nonInteractive: boolean;
+  canAsk: boolean;
+  boardDocs: boolean;
+  registry: ToolRegistry;
+  instructions: string;
+  attachOptions: Pick<
+    NonNullable<Parameters<typeof attachToRegistry>[3]>,
+    "apps" | "excludeToolsets" | "initialToolsets" | "initialTools" | "capabilities" | "capabilityExclude" | "toolsOnly"
+  >;
+};
+
+/**
+ * Shared MCP surface selection for both the HTTP daemon (`McpSessionManager`) and `--standalone`
+ * stdio (`mcp-stdio.ts`): v2 registry/profile/instructions, headless/non-interactive gating,
+ * MCP Apps mode, and v1 board-start / excluded-toolset handling.
+ */
+export async function resolveMcpSessionSurface(opts: {
+  baseRegistry: ToolRegistry | (() => ToolRegistry);
+  query?: URLSearchParams;
+  env?: NodeJS.ProcessEnv;
+  canAsk?: boolean;
+  defaultApps?: McpAppsMode;
+  resolveStartToolsets?: (registry: ToolRegistry) => Promise<readonly string[]>;
+}): Promise<ResolvedMcpSessionSurface> {
+  const env = opts.env ?? process.env;
+  const query = new URLSearchParams(opts.query ?? undefined);
+  const nonInteractive = env["FABDESK_NONINTERACTIVE"] === "1";
+  const canAsk = !nonInteractive && opts.canAsk === true;
+  const profile = query.get("profile");
+  const useV2 = profile === "v2" || (!profile && isMcpV2Enabled(env));
+
+  const domainsRaw = query.get("domains") ?? env["FABDESK_MCP_V2_DOMAINS"] ?? "";
+  const domains = new Set(
+    domainsRaw
+      .split(",")
+      .map((d) => d.trim().toLowerCase())
+      .filter(Boolean),
+  );
+
+  const registry = useV2
+    ? createV2Registry({
+        includeCad: domains.has("cad"),
+        includeSim: domains.has("sim"),
+      })
+    : typeof opts.baseRegistry === "function"
+      ? opts.baseRegistry()
+      : opts.baseRegistry;
+
+  if (!useV2 && opts.resolveStartToolsets && !profile && !query.has("toolsets") && !query.has("start")) {
+    applyStartToolsets(query, await opts.resolveStartToolsets(registry).catch(() => []));
+  }
+
+  const agentProfile = profile === "planning" || profile === "substrate" || useV2;
+  const boardDocs = !agentProfile && registry.get("board_check") !== undefined;
+  const instructions = useV2
+    ? V2_INSTRUCTIONS + (canAsk ? USER_INPUT_INSTRUCTIONS : "")
+    : INSTRUCTIONS +
+      (boardDocs ? boardWorkflowInstructions({ listed: query.get("start") === "board" }) : "") +
+      (canAsk ? USER_INPUT_INSTRUCTIONS : "");
+
+  const initialToolsets = useV2 ? (["core"] as ToolsetId[]) : initialToolsetsFor(query.get("toolsets"));
+  const initialTools = useV2
+    ? registry.list().map((t) => t.name)
+    : profile === "planning"
+      ? ["request_project_creation"]
+      : profile === "native"
+        ? nativeToolsFor(query.get("toolsets"), registry)
+        : profile === "substrate"
+          ? []
+          : query.get("start") === "board"
+            ? boardStartTools(registry)
+            : undefined;
+
+  const appsParam = query.get("apps");
+  const apps: McpAppsMode =
+    useV2 || profile === "native" || profile === "substrate" || profile === "planning"
+      ? "off"
+      : appsParam === "on" || appsParam === "off"
+        ? appsParam
+        : (opts.defaultApps ?? "auto");
+
+  const excludeToolsets = useV2 ? (["app"] as const) : defaultMcpExcludedToolsets(env);
+
+  return {
+    useV2,
+    nonInteractive,
+    canAsk,
+    boardDocs,
+    registry,
+    instructions,
+    attachOptions: {
+      apps,
+      ...(excludeToolsets.length ? { excludeToolsets } : {}),
+      ...(initialToolsets ? { initialToolsets } : {}),
+      ...(initialTools ? { initialTools } : {}),
+      ...(useV2 ? { capabilities: false } : {}),
+      ...(!useV2 && profile === "native" ? { capabilityExclude: [...NATIVE_CAPABILITY_EXCLUDE] } : {}),
+      ...(profile === "substrate" ? { capabilities: false, toolsOnly: true } : {}),
+      ...(profile === "planning" ? { capabilities: false, toolsOnly: true } : {}),
+    },
+  };
+}
+
 export class McpSessionManager {
   private readonly sessions = new Map<string, Session>();
   private sweeper: ReturnType<typeof setInterval> | null = null;
@@ -368,34 +473,19 @@ export class McpSessionManager {
         id: null,
       });
     // New session: the transport validates that the body is an initialize request.
-    const nonInteractive = process.env["FABDESK_NONINTERACTIVE"] === "1";
     const userInput = this.opts.userInput;
-    const canAsk = !nonInteractive && userInput?.enabledFor(opts.token ?? null) === true;
     // Codex snapshots MCP tools when a turn starts and currently ignores tools/list_changed.
     // Let clients that cannot refresh opt into the complete inventory at initialization.
     const query = new URL(req.url).searchParams;
-    const profile = query.get("profile");
-    const useV2 =
-      profile === "v2" ||
-      (!profile && isMcpV2Enabled());
-    // An external session names its project (the stdio proxy's folder): it starts as a desktop run on it would.
     const projectRef = query.get("project");
-    if (!useV2 && projectRef && this.opts.startToolsets && !profile && !query.has("toolsets") && !query.has("start"))
-      applyStartToolsets(query, await this.opts.startToolsets(projectRef).catch(() => []));
-    const agentProfile = profile === "planning" || profile === "substrate" || useV2;
-    const boardDocs = !agentProfile && this.opts.registry.get("board_check") !== undefined;
-    const domains = new Set(
-      (query.get("domains") ?? "")
-        .split(",")
-        .map((d) => d.trim().toLowerCase())
-        .filter(Boolean),
-    );
-    const activeRegistry = useV2
-      ? createV2Registry({
-          includeCad: domains.has("cad"),
-          includeSim: domains.has("sim"),
-        })
-      : this.opts.registry;
+    const surface = await resolveMcpSessionSurface({
+      baseRegistry: this.opts.registry,
+      query,
+      canAsk: userInput?.enabledFor(opts.token ?? null) === true,
+      ...(projectRef && this.opts.startToolsets
+        ? { resolveStartToolsets: () => this.opts.startToolsets!(projectRef) }
+        : {}),
+    });
     const server = new McpServer(
       {
         name: "fabdesk",
@@ -404,11 +494,7 @@ export class McpSessionManager {
         icons: FABDESK_SERVER_ICONS,
       },
       {
-        instructions: useV2
-          ? V2_INSTRUCTIONS + (canAsk ? USER_INPUT_INSTRUCTIONS : "")
-          : INSTRUCTIONS +
-            (boardDocs ? boardWorkflowInstructions({ listed: query.get("start") === "board" }) : "") +
-            (canAsk ? USER_INPUT_INSTRUCTIONS : ""),
+        instructions: surface.instructions,
         maxToolInputElements: MCP_MAX_TOOL_INPUT_ELEMENTS,
       },
     );
@@ -436,47 +522,18 @@ export class McpSessionManager {
     transport.onclose = () => {
       if (transport.sessionId) this.sessions.delete(transport.sessionId);
     };
-    const initialToolsets = useV2 ? ["core" as ToolsetId] : initialToolsetsFor(query.get("toolsets"));
-    const initialTools = useV2
-      ? activeRegistry.list().map((t) => t.name)
-      : profile === "planning"
-        ? ["request_project_creation"]
-        : profile === "native"
-          ? nativeToolsFor(query.get("toolsets"), this.opts.registry)
-          : profile === "substrate"
-            ? []
-            : query.get("start") === "board"
-              ? boardStartTools(this.opts.registry)
-              : undefined;
-    // MCP Apps views: `auto` lists them for clients that advertise io.modelcontextprotocol/ui;
-    // `?apps=on` forces them (stdio proxy started with --apps). The agent profiles never get them.
-    const appsParam = query.get("apps");
-    const apps: McpAppsMode =
-      useV2 || profile === "native" || profile === "substrate" || profile === "planning"
-        ? "off"
-        : appsParam === "on" || appsParam === "off"
-          ? appsParam
-          : "auto";
     const ownRun = this.opts.ownRun?.(opts.token ?? null) === true;
     const declaredTimeout = Number(query.get("toolTimeoutSec"));
-    const excludeToolsets = useV2 ? (["app"] as const) : defaultMcpExcludedToolsets();
-    attachToRegistry(server, activeRegistry, this.opts.ctxFactory, {
-      apps,
-      ...(excludeToolsets.length ? { excludeToolsets } : {}),
+    attachToRegistry(server, surface.registry, this.opts.ctxFactory, {
+      ...surface.attachOptions,
       durableWaitMs: (client) =>
         durableWaitForClient(client, {
           ownRun,
           ...(declaredTimeout > 0 ? { toolTimeoutSec: declaredTimeout } : {}),
         }),
-      ...(initialToolsets ? { initialToolsets } : {}),
-      ...(initialTools ? { initialTools } : {}),
-      ...(useV2 ? { capabilities: false } : {}),
-      ...(!useV2 && profile === "native" ? { capabilityExclude: [...NATIVE_CAPABILITY_EXCLUDE] } : {}),
-      ...(profile === "substrate" ? { capabilities: false, toolsOnly: true } : {}),
-      ...(profile === "planning" ? { capabilities: false, toolsOnly: true } : {}),
     });
     const prompt = this.opts.permissionPrompt;
-    if (userInput && canAsk) {
+    if (userInput && surface.canAsk) {
       const sessionToken = opts.token ?? null;
       server.registerTool(
         "request_user_input",
@@ -560,7 +617,7 @@ export class McpSessionManager {
     }
     if (prompt && prompt.enabledFor(opts.token ?? null))
       this.registerPermissionPrompt(server, (token, req) => prompt.handle(token, req));
-    if (boardDocs) registerBoardWorkflowDocs(server);
+    if (surface.boardDocs) registerBoardWorkflowDocs(server);
     await server.connect(transport);
     return transport.handleRequest(
       req,

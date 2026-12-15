@@ -4,7 +4,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
-import { MCP_APPS_EXTENSION, MCP_APP_MIME, type CoreServices } from "@fabdesk/tools";
+import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
+import { MCP_APPS_EXTENSION, MCP_APP_MIME, V2_CORE_TOOL_NAMES, V2_INSTRUCTIONS, type CoreServices } from "@fabdesk/tools";
 import { BOARD_WORKFLOW_MD } from "@fabdesk/agents";
 import { BOARD_WORKFLOW_PROMPT, BOARD_WORKFLOW_RESOURCE_URI } from "../src/mcp-sessions";
 import { serve, type Daemon } from "./serve-fixture";
@@ -183,6 +184,75 @@ describe("stdio standalone mode matches daemon app toolset exclusion", () => {
       expect(listed).toContain("app_state");
     } finally {
       await optedIn.close();
+    }
+  }, 60_000);
+
+  test("Item 7: standalone stdio and HTTP daemon expose identical v2 surface under FABDESK_MCP_V2=1", async () => {
+    const prevV2 = process.env["FABDESK_MCP_V2"];
+    const prevNonInteractive = process.env["FABDESK_NONINTERACTIVE"];
+    process.env["FABDESK_MCP_V2"] = "1";
+    process.env["FABDESK_NONINTERACTIVE"] = "1";
+
+    const v2Home = await mkdtemp(join(tmpdir(), "fabdesk-http-v2-"));
+    const v2Daemon = await serve({
+      port: 0,
+      dataDir: v2Home,
+      handshakeFile: join(v2Home, "daemon.json"),
+      localAuth: true,
+      parentPid: process.pid,
+      quiet: true,
+      watchProjects: false,
+      services: async ({ projects, bus, store }) =>
+        mockServices([], {
+          projects,
+          bus: { emit: (e) => bus.emit(e) },
+          routeRuns: store.routeRuns,
+        }) as unknown as CoreServices,
+    });
+
+    const httpClient = new Client({ name: "v2-http-agent", version: "0" }, {});
+    const httpTransport = new StreamableHTTPClientTransport(new URL(`${v2Daemon.url}/mcp`), {
+      requestInit: { headers: { authorization: `Bearer ${v2Daemon.token}` } },
+    });
+    const stdioClient = await connectStandalone({
+      FABDESK_MCP_V2: "1",
+      FABDESK_NONINTERACTIVE: "1",
+    });
+
+    try {
+      await httpClient.connect(httpTransport);
+
+      const httpTools = (await httpClient.listTools()).tools.map((t) => t.name).sort();
+      const stdioTools = (await stdioClient.listTools()).tools.map((t) => t.name).sort();
+      const expectedTools = [...V2_CORE_TOOL_NAMES].sort();
+
+      expect(stdioTools).toEqual(expectedTools);
+      expect(httpTools).toEqual(expectedTools);
+      expect(stdioTools).toEqual(httpTools);
+
+      for (const forbidden of [
+        "load_toolset",
+        "capability_search",
+        "capability_call",
+        "route_run",
+        "board_viewer",
+        "request_user_input",
+      ]) {
+        expect(stdioTools).not.toContain(forbidden);
+        expect(httpTools).not.toContain(forbidden);
+      }
+
+      expect(stdioClient.getInstructions()).toBe(V2_INSTRUCTIONS);
+      expect(httpClient.getInstructions()).toBe(V2_INSTRUCTIONS);
+    } finally {
+      await stdioClient.close().catch(() => {});
+      await httpTransport.terminateSession().catch(() => {});
+      await httpClient.close().catch(() => {});
+      await v2Daemon.close("v2 parity test done");
+      if (prevV2 === undefined) delete process.env["FABDESK_MCP_V2"];
+      else process.env["FABDESK_MCP_V2"] = prevV2;
+      if (prevNonInteractive === undefined) delete process.env["FABDESK_NONINTERACTIVE"];
+      else process.env["FABDESK_NONINTERACTIVE"] = prevNonInteractive;
     }
   }, 60_000);
 });
