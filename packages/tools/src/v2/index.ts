@@ -8,7 +8,7 @@
  * - Zero Desktop QA/UI RPCs (`app_*`, `silk_art`, `render_pcb_readiness`, `render_board_layers` omitted).
  * - Equal authoring choice (`schematic_edit` and `circuit_build` both first-class).
  * - Facts, not workflow policing: KiCad/router measurements are bounded data (`isError: false`).
- * - Desktop UI HTTP routes & v1 default remain untouched until benchmark graduation.
+ * - Desktop UI HTTP routes are isolated behind `createUiToolRegistry()`; v2 is the default agent surface.
  */
 import { ToolRegistry, type ToolDef } from "../registry";
 import { appTools } from "../tools/app";

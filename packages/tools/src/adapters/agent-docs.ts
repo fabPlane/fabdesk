@@ -27,9 +27,7 @@ export function toolsMarkdown(registry: ToolRegistry, opts: { serverName?: strin
   for (const ts of TOOLSETS) {
     const tools = registry.byToolset(ts);
     if (tools.length === 0) continue;
-    lines.push(
-      `### ${ts} — ${TOOLSET_BLURB[ts] ?? ""}${ts === "core" ? "" : ` (\`load_toolset {"toolset":"${ts}"}\`)`}`,
-    );
+    lines.push(`### ${ts} — ${TOOLSET_BLURB[ts] ?? ""}`);
     lines.push("");
     lines.push("| tool | arguments | what it does |");
     lines.push("| --- | --- | --- |");

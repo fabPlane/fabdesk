@@ -368,7 +368,7 @@ describe("pairing over http", () => {
     expect(names.map((t) => t.name)).not.toContain("cad_python");
     expect(names.map((t) => t.name)).not.toContain("app_eval");
     // Ordinary tools still work for the phone.
-    expect((await fetch(`${daemon.url}/tools/load_toolset`, { method: "POST", headers: asDevice, body: JSON.stringify({ toolset: "cad" }) })).status).not.toBe(403);
+    expect((await fetch(`${daemon.url}/tools/project_status`, { method: "POST", headers: asDevice, body: JSON.stringify({}) })).status).not.toBe(403);
   });
 
   test("the event socket admits a native client's own-host Origin and nothing foreign", async () => {

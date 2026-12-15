@@ -17,8 +17,6 @@ import { ASSEMBLY_MANIFEST_PATH, AssemblyPcbCheckReceipt, type ProjectBoardSourc
 import { PROJECT_FILES, exists, jailPath, mtimeMs, readJsonOrNull, writeAtomic, writeJson } from "../fs";
 import {
   ToolError,
-  ToolsetIdOrAlias,
-  TOOLSET_ALIASES,
   defineTool,
   TOOLSETS,
   type ProjectHandle,
@@ -40,36 +38,6 @@ import { ROUTE_RUN_DEFAULT_WAIT_MS, ROUTE_RUN_MAX_WAIT_MS, runRoute, RouteRunArg
 import { inspectProjectBoardSources } from "../assembly";
 import { compilerSourceHelp, formatCompilerSourceHelp } from "./compiler-source-guide";
 
-export const load_toolset = defineTool({
-  name: "load_toolset",
-  toolset: "core",
-  scope: "global",
-  title: "Load a toolset",
-  description:
-    "Enable an additional group of fabdesk tools for this session. Available toolsets are project (files, board settings, off-board parts library), circuit, route, kicad, verify, render, export, sim, app, shopping (fabplane.com shopping list and team inventory), cad (the mechanical model in FreeCAD), and board (board workflow jobs and stages). Core tools are always available.",
-  inputSchema: {
-    toolset: ToolsetIdOrAlias.describe(
-      `Toolset to enable. Aliases ${Object.entries(TOOLSET_ALIASES)
-        .map(([alias, id]) => `${alias}=${id}`)
-        .join(", ")} are accepted; the result reports the canonical id.`,
-    ),
-  },
-  annotations: {
-    readOnlyHint: false,
-    destructiveHint: false,
-    openWorldHint: false,
-    idempotentHint: true,
-  },
-  handler: async ({ toolset }, ctx) => {
-    if (ctx.session) ctx.session.enableToolset(toolset);
-    const enabled = ctx.session ? ctx.session.enabledToolsets() : [...TOOLSETS];
-    return ok(
-      `Toolset "${toolset}" enabled. Enabled toolsets: ${enabled.join(", ")}. Tool list has been refreshed.`,
-      { toolset, enabled },
-    );
-  },
-});
-
 export const request_project_creation = defineTool({
   name: "request_project_creation", toolset: "core", title: "Prepare an idea for project setup",
   description: "When a user asks to generate or edit engineering files in an idea draft, record the requested next action and show project setup in fabPlane. This does not create a board or run engineering tools. After this call, stop and explain that the user can create the project or keep exploring.",
@@ -80,84 +48,6 @@ export const request_project_creation = defineTool({
     if (!project.manifest().ideaDraft) throw new ToolError("This is already a project. Use its existing engineering tools.", "precondition");
     await project.updateManifest({ ideaDraft: { requestedBuild: instruction } });
     return ok("Project setup is ready. No engineering files have been created. The user can create the project to continue this request, or keep exploring.", { projectSetupRequired: true, projectId: project.id });
-  },
-});
-
-/** Describe the available workbench interfaces. */
-export const pcb_environment = defineTool({
-  name: "pcb_environment",
-  toolset: "core",
-  title: "Inspect the PCB workbench and script interface",
-  description:
-    "Return current project paths, kicad-cli identity, FabPCB bridge status, desktop-UI availability, and available interfaces.",
-  inputSchema: {},
-  annotations: {
-    readOnlyHint: true,
-    destructiveHint: false,
-    openWorldHint: false,
-    idempotentHint: true,
-  },
-  handler: async (_args, ctx) => {
-    const project = ctx.requireProject();
-    const [cli, bridge, app] = await Promise.all([
-      ctx.services.kicad.resolveCli(ctx.signal).catch(() => null),
-      ctx.services.design.status(),
-      ctx.services.appBridge?.status().catch((error) => ({
-        running: false,
-        reason: error instanceof Error ? error.message : String(error),
-      })) ?? Promise.resolve({ running: false, reason: "desktop automation is not enabled" }),
-    ]);
-    const files = {
-      project: p(project, PROJECT_FILES.boardPro),
-      schematic: p(project, PROJECT_FILES.boardSch),
-      board: p(project, PROJECT_FILES.boardPcb),
-    };
-    const present: Record<string, boolean> = Object.fromEntries(
-      await Promise.all(
-        Object.entries(files).map(async ([name, path]) => [name, await exists(path)]),
-      ),
-    );
-    const interfaces = {
-      mcp: "Structured KiCad, FabPCB, project, render, verification, and export operations.",
-      cli: "Bundled kicad-cli path and version.",
-      script:
-        "Shell registry access has not been preflighted in this session; use MCP tools.",
-      ui: "Desktop application automation status.",
-      files: "Project-local files are directly accessible.",
-    };
-    const json = {
-      project: { id: project.id, name: project.name, dir: project.dir, files, present },
-      kicadCli: cli ? { path: cli.path, version: cli.version } : null,
-      bridge,
-      desktopUi: app,
-      interfaces,
-      scriptCli: { status: "unverified", reason: "The shell executable and authenticated core endpoint have not been preflighted in this session." },
-      uiConventions: {
-        canonicalFiles: files,
-        renders: p(project, PROJECT_FILES.renders),
-        reports: p(project, PROJECT_FILES.reports),
-        exports: p(project, PROJECT_FILES.exports),
-      },
-      stateVisibility:
-        "MCP operations may address live KiCad state; CLI and direct-file operations address persisted files.",
-    };
-    return ok(
-      [
-        `PCB workbench for ${project.name} at ${project.dir}`,
-        `KiCad CLI: ${cli ? `${cli.path} (${cli.version})` : "not found"}`,
-        `FabPCB bridge: ${bridge.ok ? "ready" : "unavailable"} at ${bridge.url}${bridge.reason ? ` — ${bridge.reason}` : ""}`,
-        "Shell registry: unverified in this session; use structured tools until its endpoint is preflighted.",
-        `Routers (default freerouting → fab_router fallback): fab_router=${bridge.routers?.fab_router?.ok ? "ready" : `unavailable${bridge.routers?.fab_router?.reason ? ` — ${bridge.routers.fab_router.reason}` : ""}`}; freerouting=${bridge.routers?.freerouting?.ok ? "ready" : `unavailable${bridge.routers?.freerouting?.reason ? ` — ${bridge.routers.freerouting.reason}` : ""}`}; tracemaker=${ctx.services.routers?.get("tracemaker").ready ? "ready" : "not installed — Settings → Routers or TRACEMAKER_BIN"}`,
-        `Desktop UI automation: ${app.running ? "available" : `unavailable${app.reason ? ` — ${app.reason}` : ""}`}`,
-        `Project files: ${Object.entries(files)
-          .map(([name, path]) => `${name}=${path}${present[name] ? "" : " (missing)"}`)
-          .join(", ")}`,
-        "Available interfaces: MCP, bundled kicad-cli, desktop UI automation, and direct project files.",
-        "Fabdesk UI directories: renders/, reports/, exports/.",
-        "State visibility: MCP operations may address live KiCad state; CLI and file operations address persisted state.",
-      ].join("\n"),
-      json,
-    );
   },
 });
 
@@ -459,7 +349,7 @@ export const circuit_build = defineTool({
       ((await exists(p(project, PROJECT_FILES.boardPcb))) ||
         (await exists(p(project, "board.kicad_sch"))));
     const nativeNote = hasNativeFiles
-      ? "\nThis project already has native KiCad files (board.kicad_sch / board.kicad_pcb) and no circuit.netlist.json; edit it directly with schematic_edit, pcb_update_from_schematic, pcb_place, or board_edit instead of circuit_build."
+      ? "\nThis project already has native KiCad files (board.kicad_sch / board.kicad_pcb) and no circuit.netlist.json; edit it directly with schematic_edit, pcb_update_from_schematic, pcb_place, or board_eco instead of circuit_build."
       : "";
     const text = result.ok
       ? `Build OK (${rebuild} rebuild) in ${Math.round(result.durationMs)} ms: ${c.components} components, ${c.nets} nets, ${c.footprintsAdded} footprints added, ${c.footprintsPlaced} placed${result.removedCopper ? `, ${result.removedCopper.tracks} old tracks/arcs and ${result.removedCopper.vias} routed vias removed` : ""}${c.viasAdded ? `, blank drawn (${c.viasAdded} free vias, ${c.holesAdded ?? 0} holes)` : ""}.${project.manifest().board.template ? ` Template ${project.manifest().board.template}: the netlist's own board spec was replaced by the blank.` : ""}${warnings.length ? `\nWarnings:\n${formatErrors(warnings)}` : ""}`
@@ -530,33 +420,6 @@ export function formatErrors(errs: BuildResult["errors"]): string {
     )
     .join("\n");
 }
-
-export const circuit_read_errors = defineTool({
-  name: "circuit_read_errors",
-  toolset: "core",
-  title: "Read build errors",
-  description: "Return errors and warnings from reports/build.json.",
-  inputSchema: {},
-  annotations: {
-    readOnlyHint: true,
-    destructiveHint: false,
-    openWorldHint: false,
-    idempotentHint: true,
-  },
-  handler: async (_args, ctx) => {
-    const project = ctx.requireProject();
-    const build = await readJsonOrNull<BuildSummary>(
-      p(project, PROJECT_FILES.reports, "build.json"),
-    );
-    if (!build) return ok("No build yet. Run circuit_build.", { build: null });
-    const parts = [
-      `Last source/compiler build (${build.at}): ${build.ok ? "ok" : "failed"}, ${build.errors.length} errors, ${build.warnings.length} warnings`,
-    ];
-    if (build.errors.length) parts.push(`Errors:\n${formatErrors(build.errors)}`);
-    if (build.warnings.length) parts.push(`Warnings:\n${formatErrors(build.warnings)}`);
-    return ok(parts.join("\n\n"), { build });
-  },
-});
 
 function routeRunTool(inputSchema: typeof RouteRunArgs) {
   return defineTool({
