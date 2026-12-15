@@ -45,28 +45,59 @@ function supportsStandalone(bin: string, env: Record<string, string>): boolean {
   return supported;
 }
 
-function supportsMcpApprovalMode(bin: string, env: Record<string, string>): boolean {
+const MCP_APPROVAL_PROBE_SERVER = "__fabdesk_approval_probe__";
+const MCP_APPROVAL_PROBE_CONFIG = [
+  "-c",
+  `mcp_servers.${MCP_APPROVAL_PROBE_SERVER}.url="http://127.0.0.1:1/mcp"`,
+  "-c",
+  `mcp_servers.${MCP_APPROVAL_PROBE_SERVER}.default_tools_approval_mode="approve"`,
+];
+
+function readCodexInventory(
+  bin: string,
+  cwd: string,
+  env: Record<string, string>,
+): { foreignServers: string[]; mcpApprovalMode: boolean } {
   const meta = binaryStamp(bin, env);
-  if (!meta) return false;
-  const cached = mcpApprovalCapabilities.get(meta.path);
-  if (cached?.stamp === meta.stamp) return cached.supported;
-  const probe = Bun.spawnSync(
-    [
-      bin,
-      "mcp",
-      "list",
-      "--json",
-      ...ISOLATION_CONFIG,
-      "-c",
-      `mcp_servers.${MCP_SERVER_NAME}.url="http://127.0.0.1:1/mcp"`,
-      "-c",
-      `mcp_servers.${MCP_SERVER_NAME}.default_tools_approval_mode="approve"`,
-    ],
-    { env, windowsHide: true, stdout: "ignore", stderr: "ignore", timeout: 5_000 },
-  );
-  const supported = probe.exitCode === 0;
-  mcpApprovalCapabilities.set(meta.path, { stamp: meta.stamp, supported });
-  return supported;
+  const cached = meta ? mcpApprovalCapabilities.get(meta.path) : undefined;
+  const knownApproval = cached && cached.stamp === meta?.stamp ? cached.supported : undefined;
+
+  const spawnInventory = (extraArgs: string[] = []) =>
+    Bun.spawnSync([bin, "mcp", "list", "--json", ...ISOLATION_CONFIG, ...extraArgs], {
+      cwd,
+      env,
+      windowsHide: true,
+      stdout: "pipe",
+      stderr: "pipe",
+      timeout: 10_000,
+    });
+
+  if (knownApproval !== undefined) {
+    const inventory = spawnInventory();
+    // Never fall back to an unisolated launch when the CLI cannot enumerate its config.
+    if (inventory.exitCode !== 0) throw new Error("Codex MCP isolation: inventory command failed");
+    return {
+      foreignServers: codexForeignServers(inventory.stdout.toString()),
+      mcpApprovalMode: knownApproval,
+    };
+  }
+
+  // Piggyback the default_tools_approval_mode capability check onto the inventory call so modern
+  // Codex CLIs pay zero extra subprocess spawns while older CLIs fall back cleanly to guardian.
+  const probed = spawnInventory(MCP_APPROVAL_PROBE_CONFIG);
+  if (probed.exitCode === 0) {
+    const foreignServers = codexForeignServers(probed.stdout.toString()).filter(
+      (name) => name !== MCP_APPROVAL_PROBE_SERVER,
+    );
+    if (meta) mcpApprovalCapabilities.set(meta.path, { stamp: meta.stamp, supported: true });
+    return { foreignServers, mcpApprovalMode: true };
+  }
+
+  const fallback = spawnInventory();
+  if (fallback.exitCode !== 0) throw new Error("Codex MCP isolation: inventory command failed");
+  const foreignServers = codexForeignServers(fallback.stdout.toString());
+  if (meta) mcpApprovalCapabilities.set(meta.path, { stamp: meta.stamp, supported: false });
+  return { foreignServers, mcpApprovalMode: false };
 }
 
 export const CODEX_NONINTERACTIVE_INSTRUCTIONS =
@@ -323,22 +354,11 @@ export const codexAdapter: AgentAdapter = {
     const env = codexEnv(session, (warning) => {
       isolationWarning = warning;
     });
-    const inventory = Bun.spawnSync([bin, "mcp", "list", "--json", ...ISOLATION_CONFIG], {
-      cwd: session.cwd,
-      env,
-      windowsHide: true,
-      stdout: "pipe",
-      stderr: "pipe",
-      timeout: 10_000,
-    });
-    // Never fall back to an unisolated launch when the CLI cannot enumerate its config.
-    if (inventory.exitCode !== 0) throw new Error("Codex MCP isolation: inventory command failed");
-    const foreignServers = codexForeignServers(inventory.stdout.toString());
+    const { foreignServers, mcpApprovalMode } = readCodexInventory(bin, session.cwd, env);
     // New desktop CLIs otherwise reuse the app's shared server, which has its own tool
     // inventory and ignores this child process's per-run MCP setup. Older CLIs already run
     // standalone and do not recognize this flag, so detect support instead of version-guessing.
     const standalone = supportsStandalone(bin, env);
-    const mcpApprovalMode = supportsMcpApprovalMode(bin, env);
     const nonInteractive = process.env["FABDESK_NONINTERACTIVE"] === "1";
     const args = codexArgs(session, bin, foreignServers, standalone, mcpApprovalMode);
     const configArgs: string[] = [];

@@ -251,6 +251,44 @@ describe("codex adapter", () => {
       expect(instructions).not.toContain("mcp__fabdesk__request_user_input");
     } finally { if(old===undefined) delete process.env["FABDESK_NONINTERACTIVE"]; else process.env["FABDESK_NONINTERACTIVE"]=old; }
   });
+  test("older Codex CLI rejecting default_tools_approval_mode falls back to guardian and caches capability", async () => {
+    const cli = join(dir, "legacy-codex");
+    const log = join(dir, "legacy-codex.jsonl");
+    const home = join(dir, "legacy-codex-home");
+    mkdirSync(home, { recursive: true });
+    writeFileSync(
+      cli,
+      `#!/usr/bin/env bun
+const fs = require("node:fs");
+const args = process.argv.slice(2);
+if (args[0] === "--help") process.exit(0);
+fs.appendFileSync(${JSON.stringify(log)}, JSON.stringify(args) + "\\n");
+if (args[0] === "mcp") {
+  if (args.some((a) => a.includes("default_tools_approval_mode"))) process.exit(1);
+  console.log("[]");
+  process.exit(0);
+}
+console.log(JSON.stringify({ type: "thread.started", thread_id: "legacy-1" }));
+console.log(JSON.stringify({ type: "turn.completed", usage: { input_tokens: 1, output_tokens: 1 } }));
+`,
+      { mode: 0o755 },
+    );
+    for (let i = 0; i < 2; i++) {
+      const run = codexAdapter.run({ ...session({ env: { CODEX_HOME: home } }), binaryPath: cli });
+      const events = [];
+      for await (const e of run.events) events.push(e);
+      expect(events.at(-1)).toMatchObject({ type: "done", exitCode: 0 });
+    }
+    const calls = readFileSync(log, "utf8").trim().split("\n").map((l) => JSON.parse(l) as string[]);
+    // Run 1: probed mcp list (rejected) + plain mcp list + exec; Run 2: plain mcp list (cached) + exec.
+    expect(calls).toHaveLength(5);
+    expect(calls[0]!.some((a) => a.includes("default_tools_approval_mode"))).toBe(true);
+    expect(calls[1]![0]).toBe("mcp");
+    expect(calls[2]!).toContain("--approve-for-me");
+    expect(calls[3]![0]).toBe("mcp");
+    expect(calls[3]!.some((a) => a.includes("default_tools_approval_mode"))).toBe(false);
+    expect(calls[4]!).toContain("--approve-for-me");
+  });
 });
 
 describe("grok adapter", () => {
