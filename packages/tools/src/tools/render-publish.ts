@@ -66,11 +66,14 @@ export const render_publish = defineTool({
           "precondition",
         );
       const imported = project.manifest().importedBoard;
-      await ctx.services.kicad.prepareModels(cli, {
+      const prepared = await ctx.services.kicad.prepareModels(cli, {
         board: await jailPath(project.dir, "board.kicad_pcb"),
         modelProjectDir: imported ? dirname(await jailPath(project.dir, imported.path)) : project.dir,
         signal: ctx.signal,
+        allowOffline: true,
+        localOnly: process.env["FABDESK_OFFLINE"] === "1",
       });
+      const warnings = prepared?.warnings ?? [];
       const dependencies = await snapshotProjectDependencies(project.dir);
       const inputs = new Map<string, Buffer>();
       for (const path of new Set([
@@ -249,12 +252,16 @@ export const render_publish = defineTool({
           erc.measurement?.revisionStable === true;
         return {
           ...ok(
-            `Published current PCB, schematic, interactive 3D and canonical reports. Saved-board DRC: ${drc.counts.errors} errors, ${drc.counts.unconnected} unconnected; ERC: ${erc.counts.errors} errors. Reports: reports/drc.json, reports/erc.json.`,
+            [
+              `Published current PCB, schematic, interactive 3D and canonical reports. Saved-board DRC: ${drc.counts.errors} errors, ${drc.counts.unconnected} unconnected; ERC: ${erc.counts.errors} errors. Reports: reports/drc.json, reports/erc.json.`,
+              ...(warnings.length ? [`Model warnings (${warnings.length}): ${warnings.slice(0, 5).join("; ")}`] : []),
+            ].join("\n"),
             {
               pcbRevision,
               schematicRevision: previewHierarchy.aggregateRevision,
               checkedSchematicRevision: hierarchy.aggregateRevision,
               modelCoverage,
+              ...(warnings.length ? { warnings } : {}),
               dependencies,
               checksPass,
               drc: drc.counts,

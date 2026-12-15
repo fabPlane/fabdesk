@@ -22,19 +22,55 @@ import {
 
 const CANDIDATES = ["codex", "~/.local/bin/codex"];
 const standaloneCapabilities = new Map<string, { stamp: string; supported: boolean }>();
+const mcpApprovalCapabilities = new Map<string, { stamp: string; supported: boolean }>();
+
+function binaryStamp(bin: string, env: Record<string, string>): { path: string; stamp: string } | null {
+  const path = Bun.which(bin, env.PATH ? { PATH: env.PATH } : {}) ?? bin;
+  try {
+    const info = statSync(path);
+    return { path, stamp: `${info.mtimeMs}:${info.size}` };
+  } catch {
+    return null;
+  }
+}
 
 function supportsStandalone(bin: string, env: Record<string, string>): boolean {
-  const path = Bun.which(bin, env.PATH ? { PATH: env.PATH } : {}) ?? bin;
-  let stamp: string;
-  try { const info = statSync(path); stamp = `${info.mtimeMs}:${info.size}`; }
-  catch { return false; }
-  const cached = standaloneCapabilities.get(path);
-  if (cached?.stamp === stamp) return cached.supported;
+  const meta = binaryStamp(bin, env);
+  if (!meta) return false;
+  const cached = standaloneCapabilities.get(meta.path);
+  if (cached?.stamp === meta.stamp) return cached.supported;
   const help = Bun.spawnSync([bin, "--help"], { env, windowsHide: true, stdout: "pipe", stderr: "ignore", timeout: 5_000 });
   const supported = help.exitCode === 0 && /(?:^|\s)--no-daemon(?:\s|$)/m.test(help.stdout.toString());
-  if (help.exitCode === 0) standaloneCapabilities.set(path, { stamp, supported });
+  if (help.exitCode === 0) standaloneCapabilities.set(meta.path, { stamp: meta.stamp, supported });
   return supported;
 }
+
+function supportsMcpApprovalMode(bin: string, env: Record<string, string>): boolean {
+  const meta = binaryStamp(bin, env);
+  if (!meta) return false;
+  const cached = mcpApprovalCapabilities.get(meta.path);
+  if (cached?.stamp === meta.stamp) return cached.supported;
+  const probe = Bun.spawnSync(
+    [
+      bin,
+      "mcp",
+      "list",
+      "--json",
+      ...ISOLATION_CONFIG,
+      "-c",
+      `mcp_servers.${MCP_SERVER_NAME}.url="http://127.0.0.1:1/mcp"`,
+      "-c",
+      `mcp_servers.${MCP_SERVER_NAME}.default_tools_approval_mode="approve"`,
+    ],
+    { env, windowsHide: true, stdout: "ignore", stderr: "ignore", timeout: 5_000 },
+  );
+  const supported = probe.exitCode === 0;
+  mcpApprovalCapabilities.set(meta.path, { stamp: meta.stamp, supported });
+  return supported;
+}
+
+export const CODEX_NONINTERACTIVE_INSTRUCTIONS =
+  "Running non-interactively (no human is attached to answer questions). Do not call request_user_input; proceed using local files, bundled libraries, and documented engineering judgment, and report any unverified external data clearly in your final response.";
 
 export const CODEX_QUESTION_INSTRUCTIONS =
   "You are running inside fabPlane. When asking the user a question, use the fabdesk MCP tool request_user_input (mcp__fabdesk__request_user_input) to display clickable options and a custom-answer field. This tool works in full/default mode. Ask one question per call and wait for its submitted answer before asking the next or doing dependent work. If a code-mode exec wrapper returns Script running with cell ID, the question is still waiting: use the matching wait tool with that cell ID until it actually completes. Do not end the turn or tell the user to answer an already-closed prompt while the cell is running. Do not use the built-in request_user_input or request_user_input_async tools: this exec integration renders those as plain text and cannot collect their replies. Do not replace the fabdesk question tool with a Markdown list, or claim clickable controls are visible without calling it. If the fabdesk tool is unavailable, say that interactive questions are unavailable; never pretend that plain text is an interactive form. An unanswered question is not permission to choose for the user.";
@@ -87,16 +123,28 @@ export function codexArgs(
   bin: string,
   foreignServers: string[] = [],
   standalone = false,
+  mcpApprovalMode = true,
 ): string[] {
+  const useGuardian =
+    !session.planningOnly &&
+    session.permission !== "bypass" &&
+    (process.env["FABDESK_CODEX_GUARDIAN"] === "1" || !mcpApprovalMode);
+  const nonInteractive = process.env["FABDESK_NONINTERACTIVE"] === "1";
   const args = [bin, ...(standalone ? ["--no-daemon"] : []), "exec"];
-  // This is an `exec` option rather than an `exec resume` option, so it must precede the
-  // subcommand. Keeping it here also lets follow-up messages use approval-requiring MCP tools.
-  if (!session.planningOnly && session.permission !== "bypass") args.push("--approve-for-me");
+  // Legacy fallback: only enable Codex's second-model guardian review when explicitly opted in
+  // (`FABDESK_CODEX_GUARDIAN=1`) or on older Codex CLIs lacking `default_tools_approval_mode`.
+  if (useGuardian) args.push("--approve-for-me");
   if (session.resume) args.push("resume", session.resume);
   args.push("--json", "--skip-git-repo-check", ...ISOLATION_CONFIG);
   // `exec resume` also exposes Codex's own question tools, whose UI events this adapter cannot
-  // answer. Route questions explicitly to our MCP bridge on every turn, including resumes.
-  args.push("-c", `developer_instructions=${tomlString(CODEX_QUESTION_INSTRUCTIONS)}`);
+  // answer. Route questions explicitly to our MCP bridge on every turn, including resumes, unless
+  // running non-interactively.
+  args.push(
+    "-c",
+    `developer_instructions=${tomlString(
+      nonInteractive ? CODEX_NONINTERACTIVE_INSTRUCTIONS : CODEX_QUESTION_INSTRUCTIONS,
+    )}`,
+  );
   // A whole-table -c override merges with user config (0.160), so disable each
   // foreign entry explicitly. Keys must be inside the TOML value: Codex's dotted
   // override-path parser treats quote characters literally (0.160).
@@ -111,11 +159,20 @@ export function codexArgs(
     args.push("-c", 'sandbox_mode="read-only"', "-c", 'approval_policy="never"');
   } else if (session.permission === "bypass") {
     args.push("--dangerously-bypass-approvals-and-sandbox");
-  } else {
-    // `codex exec` is non-interactive, so approval-requiring MCP tools otherwise fail with
-    // "approval policy is never". Let Codex review those requests automatically while keeping
-    // shell commands and approved tool calls inside the workspace-write sandbox.
+  } else if (useGuardian) {
+    // Fallback for legacy Codex CLIs or explicit FABDESK_CODEX_GUARDIAN=1 opt-in.
     args.push("-c", 'sandbox_mode="workspace-write"');
+  } else {
+    // Keep shell writes confined to workspace-write while pre-approving our own host-enforced
+    // Fabdesk MCP server, avoiding rubber-stamp 2nd-model guardian reviews on every tool call.
+    args.push(
+      "-c",
+      'sandbox_mode="workspace-write"',
+      "-c",
+      'approval_policy="never"',
+      "-c",
+      `mcp_servers.${MCP_SERVER_NAME}.default_tools_approval_mode="approve"`,
+    );
   }
   if (!session.resume) args.push("-C", session.cwd);
   if (session.model) args.push("-m", session.model);
@@ -281,14 +338,16 @@ export const codexAdapter: AgentAdapter = {
     // inventory and ignores this child process's per-run MCP setup. Older CLIs already run
     // standalone and do not recognize this flag, so detect support instead of version-guessing.
     const standalone = supportsStandalone(bin, env);
-    const args = codexArgs(session, bin, foreignServers, standalone);
+    const mcpApprovalMode = supportsMcpApprovalMode(bin, env);
+    const nonInteractive = process.env["FABDESK_NONINTERACTIVE"] === "1";
+    const args = codexArgs(session, bin, foreignServers, standalone, mcpApprovalMode);
     const configArgs: string[] = [];
     for (let i = 0; i < args.length - 1; i++) if (args[i] === "-c") {
       const config = args[++i]!;
       // Native question instructions are supplied on thread/start, not exec's MCP-only prompt.
       if (!config.startsWith("developer_instructions=")) configArgs.push("-c", config);
     }
-    const run = standalone && session.requestInput ? runCodexAppServer(session, [bin, "--no-daemon", "app-server", "--stdio", ...configArgs, "-c", "features.default_mode_request_user_input=true"], env) : runAgentProcess({
+    const run = standalone && session.requestInput && !nonInteractive ? runCodexAppServer(session, [bin, "--no-daemon", "app-server", "--stdio", ...configArgs, "-c", "features.default_mode_request_user_input=true"], env, { mcpApprovalMode }) : runAgentProcess({
       cmd: args,
       cwd: session.cwd,
       env,

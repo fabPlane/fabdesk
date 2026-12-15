@@ -19,11 +19,50 @@ export type JsonObj = Record<string, any>;
 
 const isError = (b: unknown) => !!b && typeof b === "object" && "_error" in (b as object);
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+const NETWORK_CODES = new Set([
+  "ENOTFOUND",
+  "EAI_AGAIN",
+  "ETIMEDOUT",
+  "ENETUNREACH",
+  "EHOSTUNREACH",
+  "ECONNREFUSED",
+  "ECONNRESET",
+  "ConnectionRefused",
+  "FailedToOpenSocket",
+  "TimeoutError",
+]);
+
+function isNetworkError(err: unknown): boolean {
+  const seen = new Set<unknown>();
+  let cur: unknown = err;
+  while (cur && !seen.has(cur)) {
+    seen.add(cur);
+    if (cur instanceof TypeError) return true;
+    if (typeof cur === "object") {
+      const obj = cur as { code?: unknown; name?: unknown; message?: unknown; cause?: unknown };
+      if (typeof obj.code === "string" && NETWORK_CODES.has(obj.code)) return true;
+      if (typeof obj.name === "string" && NETWORK_CODES.has(obj.name)) return true;
+      if (
+        typeof obj.message === "string" &&
+        /\b(ENOTFOUND|EAI_AGAIN|ETIMEDOUT|ENETUNREACH|EHOSTUNREACH|ECONNREFUSED|getaddrinfo|fetch failed|timed out)\b/i.test(
+          obj.message,
+        )
+      )
+        return true;
+      cur = obj.cause;
+      continue;
+    }
+    break;
+  }
+  return false;
+}
 
 export interface FetchOptions {
   offline?: boolean;
   shared?: string | null;
   maxAgeDays?: number;
+  /** Per-request network timeout in ms (default 10_000). */
+  timeoutMs?: number;
   /** Replace the network (tests). */
   transport?: (url: string, data: unknown) => Promise<unknown>;
   /** Pause between live requests in ms (default 300; EasyEDA 1200). Tests pass 0. */
@@ -36,12 +75,15 @@ export class Fetch {
   reused = 0;
   private readonly shared: string | null;
   private readonly maxAgeMs: number;
+  private readonly offline: boolean;
+  private offlineTripped = false;
   constructor(
     readonly cacheDir: string,
     private readonly opts: FetchOptions = {},
   ) {
     this.shared = opts.shared !== undefined ? opts.shared : process.env["FABDESK_BOARD_FETCH_CACHE"] || null;
     this.maxAgeMs = (opts.maxAgeDays ?? Number(process.env["FABDESK_BOARD_FETCH_MAX_DAYS"] ?? 7)) * 86400_000;
+    this.offline = opts.offline === true || process.env["FABDESK_OFFLINE"] === "1";
   }
 
   private async read(path: string): Promise<FetchRecord | null> {
@@ -57,7 +99,7 @@ export class Fetch {
     const name = key.replace(/[^A-Za-z0-9_.-]+/g, "_") + ".json";
     const f = join(this.cacheDir, name);
     const local = await this.read(f);
-    if (local && (!isError(local.body) || this.opts.offline)) return local; // failed fetches are retried, not trusted
+    if (local && (!isError(local.body) || this.offline || this.offlineTripped)) return local; // failed fetches are retried, not trusted
     if (this.shared) {
       const sf = join(this.shared, name);
       const rec = await this.read(sf);
@@ -70,22 +112,28 @@ export class Fetch {
         }
       }
     }
-    if (this.opts.offline) return null;
+    if (this.offline || this.offlineTripped) return null;
     let body: unknown = null;
     for (let attempt = 0; attempt < 3; attempt++) {
       try {
-        body = this.opts.transport ? await this.opts.transport(url, data) : await liveFetch(url, data, this.opts.signal);
+        body = this.opts.transport
+          ? await this.opts.transport(url, data)
+          : await liveFetch(url, data, this.opts.signal, this.opts.timeoutMs);
         break;
       } catch (e) {
         const msg = e instanceof Error ? e.message : String(e);
         body = { _error: msg };
         if (this.opts.signal?.aborted) break;
+        if (isNetworkError(e)) {
+          this.offlineTripped = true;
+          break;
+        }
         // 403/429 = rate limit: back off
         await sleep((this.opts.paceMs === 0 ? 0 : /403|429/.test(msg) ? 12_000 : 1_500) * (attempt + 1));
       }
     }
     this.calls++;
-    await sleep(this.opts.paceMs ?? (url.includes("easyeda") ? 1200 : 300));
+    if (!this.offlineTripped) await sleep(this.opts.paceMs ?? (url.includes("easyeda") ? 1200 : 300));
     const rec: FetchRecord = { url, post: data ?? null, fetched: new Date().toISOString(), body };
     await writeFile(f, JSON.stringify(rec) + "\n");
     if (this.shared && !isError(body)) {
@@ -96,8 +144,8 @@ export class Fetch {
   }
 }
 
-async function liveFetch(url: string, data: unknown, signal?: AbortSignal): Promise<unknown> {
-  const timeout = AbortSignal.timeout(25_000);
+async function liveFetch(url: string, data: unknown, signal?: AbortSignal, timeoutMs = 10_000): Promise<unknown> {
+  const timeout = AbortSignal.timeout(timeoutMs);
   const r = await fetch(url, {
     method: data ? "POST" : "GET",
     headers: { ...UA, ...(data ? { "Content-Type": "application/json" } : {}) },

@@ -376,7 +376,8 @@ export function finishItPrompt(input: {
   snapshot: FinishItSnapshot;
   remaining: FinishItMilestoneId[];
   followUp?: boolean;
-}, opts: { boardChecks?: boolean } = {}): string {
+}, opts: { boardChecks?: boolean; nonInteractive?: boolean } = {}): string {
+  const nonInteractive = opts.nonInteractive ?? process.env["FABDESK_NONINTERACTIVE"] === "1";
   const remaining = input.remaining
     .map((id) => `- ${FINISH_IT_MILESTONE_LABELS[id]} (${id})`)
     .join("\n");
@@ -409,7 +410,9 @@ ${opts.boardChecks ? "5. review — run board_review (action run), then settle w
 ${opts.boardChecks ? BOARD_METHOD + "\n\n" : ""}Rules:
 - Use the fabPlane MCP tools. Do not invent a parallel workflow.
 - Do not wait for another user message. Keep going until the remaining milestones are done or you are blocked by a missing tool/runtime.
-- Blocked on something only the user can supply (a part with no library symbol or footprint, a missing datasheet or pinout, a choice between design approaches, a layer count or stackup the design needs but the project does not have): do not end the turn with a report. Ask one question with request_user_input, naming what is missing and offering the ways forward as options (for example: provide the datasheet or reference design, use an available alternative you name, change the constraint), then wait for the answer and continue. The answer is text only and cannot carry a file, and a chat attachment sent while you wait does not reach this turn: when you need a document, ask the user to save it in the project folder (for example sketches/) and answer with its file name, or to answer with its full path, then read it from there. Ask before writing a partial design that silently leaves the blocked part out.
+${nonInteractive
+  ? "- Running non-interactively (no human is attached to answer questions): do not call request_user_input or wait for human replies. Use local files, bundled libraries, and documented engineering judgment, and report any unverified external data clearly in your final summary."
+  : "- Blocked on something only the user can supply (a part with no library symbol or footprint, a missing datasheet or pinout, a choice between design approaches, a layer count or stackup the design needs but the project does not have): do not end the turn with a report. Ask one question with request_user_input, naming what is missing and offering the ways forward as options (for example: provide the datasheet or reference design, use an available alternative you name, change the constraint), then wait for the answer and continue. The answer is text only and cannot carry a file, and a chat attachment sent while you wait does not reach this turn: when you need a document, ask the user to save it in the project folder (for example sketches/) and answer with its file name, or to answer with its full path, then read it from there. Ask before writing a partial design that silently leaves the blocked part out."}
 - Prefer fixing the design over declaring victory with open DRC/ERC errors.
 - When finished, reply with a short status of each milestone.`;
 }

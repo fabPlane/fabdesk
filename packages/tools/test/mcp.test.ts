@@ -10,6 +10,7 @@ async function pair(
   initialTools?: string[],
   capabilityExclude?: string[],
   channel?: "public" | "internal",
+  excludeToolsets?: readonly import("../src").ToolsetId[],
 ) {
   const registry = createRegistry(channel ? { channel } : {});
   const project = await tempProject("mcp");
@@ -17,6 +18,7 @@ async function pair(
   const server = new McpServer({ name: "fabdesk-test", version: "0.0.0" });
   const attachment = attachToRegistry(server, registry, contextFactory(services, project), {
     ...(initialTools ? { initialTools } : {}),
+    ...(excludeToolsets ? { excludeToolsets } : {}),
     ...(capabilityExclude ? { capabilityExclude } : {}),
   });
   const [clientT, serverT] = InMemoryTransport.createLinkedPair();
@@ -502,4 +504,17 @@ test("inspection markers survive the actual Messages-stream content-only boundar
  const events=new MessagesStreamParser().feed({type:"user",message:{content:[{type:"tool_result",tool_use_id:"wrapped",content:mcp.content}]}});
  const result=events.find(e=>e.type==="tool_result");expect(result?.type).toBe("tool_result");
  const image=(result as {output:Array<{type:string;_meta?:Record<string,unknown>}>}).output.find(block=>block.type==="image");expect(image?._meta?.["fabplane/imagePresentation"]).toBe("inspection");
+});
+
+test("excluded app tools cannot be listed, loaded, discovered or dispatched", async () => {
+  const f=await pair(undefined,undefined,undefined,["app"]);
+  try {
+    expect([...f.attachment.registered.keys()].some(n=>n.startsWith("app_"))).toBe(false);
+    expect((await f.client.listTools()).tools.some(t=>t.name.startsWith("app_"))).toBe(false);
+    expect((await f.client.callTool({name:"load_toolset",arguments:{toolset:"app"}})).isError).toBe(true);
+    const search=await f.client.callTool({name:"capability_search",arguments:{query:"screenshot"}});
+    expect(JSON.stringify(search)).not.toContain('"app_screenshot"');
+    expect((await f.client.callTool({name:"capability_call",arguments:{name:"app_state"}})).isError).toBe(true);
+    expect(f.registry.manifest().filter(t=>t.toolset==="app")).toHaveLength(15);
+  } finally { await f.client.close(); await f.server.close(); }
 });

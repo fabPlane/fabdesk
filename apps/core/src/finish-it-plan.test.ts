@@ -251,6 +251,9 @@ describe("finishItPrompt", () => {
       snapshot: snap,
       remaining: ["build", "route", "verify"],
     });
+    const headless=finishItPrompt({projectName:"Blinky",snapshot:snap,remaining:["build"]},{nonInteractive:true});
+    expect(headless).toContain("Running non-interactively");
+    expect(headless).not.toContain("Ask one question with request_user_input");
     expect(prompt).toContain("Finish it mode");
     expect(prompt).toContain("Do not ask the user step-by-step");
     expect(prompt).toContain("Ask one question with request_user_input");

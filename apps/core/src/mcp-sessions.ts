@@ -360,8 +360,9 @@ export class McpSessionManager {
         id: null,
       });
     // New session: the transport validates that the body is an initialize request.
+    const nonInteractive = process.env["FABDESK_NONINTERACTIVE"] === "1";
     const userInput = this.opts.userInput;
-    const canAsk = userInput?.enabledFor(opts.token ?? null) === true;
+    const canAsk = !nonInteractive && userInput?.enabledFor(opts.token ?? null) === true;
     // Codex snapshots MCP tools when a turn starts and currently ignores tools/list_changed.
     // Let clients that cannot refresh opt into the complete inventory at initialization.
     const query = new URL(req.url).searchParams;
@@ -433,8 +434,11 @@ export class McpSessionManager {
           : "auto";
     const ownRun = this.opts.ownRun?.(opts.token ?? null) === true;
     const declaredTimeout = Number(query.get("toolTimeoutSec"));
+    const excludeToolsets: readonly ToolsetId[] =
+      process.env["FABDESK_MCP_ALLOW_APP_TOOLS"] === "1" ? [] : ["app"];
     attachToRegistry(server, this.opts.registry, this.opts.ctxFactory, {
       apps,
+      ...(excludeToolsets.length ? { excludeToolsets } : {}),
       durableWaitMs: (client) =>
         durableWaitForClient(client, {
           ownRun,

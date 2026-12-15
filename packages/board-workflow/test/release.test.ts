@@ -536,3 +536,24 @@ test('explicit edit height reaches the release screen with its basis and source'
  const checked=await release.bomCheck({project:candidate,stem:'b',out:join(dir,'bom'),fetch:{transport:transport([]),shared:null,paceMs:0}});
  expect(checked.records.find(r=>r.refs.includes('R1'))!.checks.height).toMatchObject({mm:17,basis:'owner datasheet page 9',source:expect.stringContaining('board_edit height swap R1')});
 });
+
+test("DNS failures trip the lookup circuit once across twenty parts", async () => {
+ for (const error of [Object.assign(new Error("DNS"),{code:"ENOTFOUND"}),new Error("network",{cause:{code:"EAI_AGAIN"}})]) {
+  const dir=await mkdtemp(join(tmpdir(),"offline-lookup-")); let calls=0;
+  const fx=new release.Fetch(dir,{shared:null,paceMs:0,transport:async()=>{calls++;throw error;}});
+  const start=performance.now();
+  for(let i=0;i<20;i++) await fx.get(`part-${i}`,"https://example.invalid");
+  expect(calls).toBe(1); expect(performance.now()-start).toBeLessThan(100);
+ }
+});
+test("environment offline mode keeps local/shared evidence without transport", async()=>{
+ const dir=await mkdtemp(join(tmpdir(),"offline-cache-")); const shared=join(dir,"shared");
+ await new release.Fetch(join(dir,"a"),{shared,paceMs:0,transport:async()=>({ok:1})}).get("part","url");
+ const old=process.env["FABDESK_OFFLINE"]; let calls=0;
+ try { process.env["FABDESK_OFFLINE"]="1";
+ const fx=new release.Fetch(join(dir,"b"),{shared,paceMs:0,transport:async()=>{calls++;return {};}});
+ expect((await fx.get("part","url"))?.body).toEqual({ok:1});
+ expect((await fx.get("part","url"))?.body).toEqual({ok:1});
+ expect(await fx.get("missing","url")).toBeNull(); expect(calls).toBe(0);
+ } finally {if(old===undefined) delete process.env["FABDESK_OFFLINE"]; else process.env["FABDESK_OFFLINE"]=old;}
+});

@@ -502,10 +502,12 @@ export async function serve(opts: ServeOptions = {}): Promise<Daemon> {
     settings: () => store.settings.get(),
   });
   if (!services.routers) {
-    const { createRouterRegistry } = await import("@fabdesk/tools");
+    const { createRouterRegistry, findBundledKrtDir } = await import("@fabdesk/tools");
+    const bundledKrt = findBundledKrtDir();
     services.routers = createRouterRegistry({
       home: config.home,
       settings: () => store.settings.get(),
+      ...(bundledKrt ? { bundled: { krt: { path: bundledKrt } } } : {}),
     });
   }
 
@@ -518,7 +520,8 @@ export async function serve(opts: ServeOptions = {}): Promise<Daemon> {
     ctxFactory,
     version: config.version,
     userInput: {
-      enabledFor: (token) => runs.isActiveRunToken(token),
+      enabledFor: (token) =>
+        process.env["FABDESK_NONINTERACTIVE"] !== "1" && runs.isActiveRunToken(token),
       handle: (token, req, signal) => runs.requestUserInput(token, req, signal),
     },
     permissionPrompt: {

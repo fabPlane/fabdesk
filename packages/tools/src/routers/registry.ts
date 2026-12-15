@@ -292,6 +292,15 @@ class FileRouterRegistry implements RouterRegistry {
     if (snap.ready && entry.install === "bundled") return { id, path: null, why: `${entry.displayName} is bundled; it has no separate path` };
     const problem = this.overrideProblem(id);
     if (problem) return { id, path: null, why: `${problem} Fix or clear it; an installed copy is not used while it is set.` };
+    if (this.env["FABDESK_OFFLINE"] === "1") {
+      const envName = this.overrideEnv(id);
+      const hint = envName ? ` set ${envName} or` : "";
+      return {
+        id,
+        path: null,
+        why: `Offline mode (FABDESK_OFFLINE=1): ${entry.displayName} is not installed locally;${hint} install when online.`,
+      };
+    }
     if (!opts.explicit) {
       if (this.deps.settings?.().autoInstallEngines === false)
         return { id, path: null, why: `${entry.displayName} is not installed and automatic installs are off (Settings autoInstallEngines). board_engines {"action":"install","engine":"${id}"} installs it.` };
@@ -375,6 +384,17 @@ class FileRouterRegistry implements RouterRegistry {
       this.persisted.routers[id] = { state: "installed", version: entry.version, path: local };
       await this.writeState();
       return this.snapshot(entry);
+    }
+    if (this.env["FABDESK_OFFLINE"] === "1") {
+      const envName = this.overrideEnv(id);
+      const hint = envName ? ` set ${envName} or` : "";
+      return {
+        ...this.base(entry),
+        state: "failed",
+        ready: false,
+        installHint: installHintFor(entry.id),
+        error: `Offline mode (FABDESK_OFFLINE=1): ${entry.displayName} is not installed locally;${hint} install when online.`,
+      };
     }
     const artifact = entry.artifact;
     if (!artifact) {
@@ -473,9 +493,37 @@ class FileRouterRegistry implements RouterRegistry {
 
   private engineSnapshot(entry: RouterCatalogEntry): RouterSnapshot {
     const bundled = this.bundled[entry.id];
+    const override = this.overrideSource(entry.id);
     const local = this.localOverride(entry.id);
+    const problem = this.overrideProblem(entry.id);
     const job = this.inflight.get(entry.id);
     const saved = this.persisted.routers[entry.id];
+    const isExplicitOverride =
+      override !== null &&
+      !(entry.id === "freerouting" && bundled?.path && override.value === bundled.path);
+    if (isExplicitOverride && problem) {
+      return {
+        ...this.base(entry),
+        state: "not_installed",
+        ready: false,
+        installHint: installHintFor(entry.id),
+        notice: problem,
+      };
+    }
+    if (isExplicitOverride && local) {
+      const envName = override.name;
+      const probed = this.probeVersion(entry.id, local);
+      const clear = envName.startsWith("Settings") ? "Clear that setting" : `Unset ${envName}`;
+      return {
+        ...this.base(entry),
+        state: "installed",
+        ready: true,
+        installHint: envName === PATH_ATLC ? `Using the atlc on PATH at ${local}.` : `Using ${envName}=${local}. ${clear} to manage ${entry.displayName} from Settings.`,
+        ...(entry.id === "freerouting" ? {} : { versionInstalled: probed ?? entry.version }),
+        path: local,
+        overriddenBy: envName,
+      };
+    }
     if (bundled || entry.install === "bundled") {
       const path = bundled?.path ?? local;
       return {

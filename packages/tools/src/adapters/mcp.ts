@@ -72,6 +72,8 @@ export type AttachOptions = {
   initialToolsets?: ToolsetId[];
   /** Exact initial registry tools. Used by clients that snapshot the list at turn start. */
   initialTools?: string[];
+  /** Toolsets excluded from MCP registration, load_toolset, capability_search and capability_call. */
+  excludeToolsets?: readonly ToolsetId[];
   /** Registry tools hidden from capability discovery for a specialized profile. */
   capabilityExclude?: string[];
   /** Expose capability_search/call. Disable for a substrate-only control condition. */
@@ -90,11 +92,18 @@ export function attachToRegistry(
   ctxFactory: ContextFactory,
   opts: AttachOptions = {},
 ): McpAttachment {
+  const excludedToolsets = new Set<ToolsetId>(opts.excludeToolsets ?? []);
   const initialTools = opts.initialTools ? new Set(opts.initialTools) : null;
   // With an exact start list, a toolset counts as enabled only when that list exposes all of it; otherwise
   // `load_toolset` on a half-listed toolset (circuit, verify in a `start=board` session) would look done and add nothing.
-  const covered = (id: ToolsetId) => !initialTools || registry.byToolset(id).every((def) => initialTools.has(def.name));
-  const enabled = new Set<ToolsetId>(["core", ...(opts.initialToolsets ?? []).filter(covered)]);
+  const covered = (id: ToolsetId) =>
+    !excludedToolsets.has(id) &&
+    (!initialTools || registry.byToolset(id).every((def) => initialTools.has(def.name)));
+  const enabled = new Set<ToolsetId>(
+    (["core", ...(opts.initialToolsets ?? [])] as ToolsetId[]).filter(
+      (id) => !excludedToolsets.has(id) && (id === "core" || covered(id)),
+    ),
+  );
   const registered = new Map<string, RegisteredTool>();
   const sessionId = opts.sessionId ?? crypto.randomUUID();
   let announced: McpClientHint | undefined;
@@ -106,8 +115,11 @@ export function attachToRegistry(
 
   const session: ToolSession = {
     id: sessionId,
-    enabledToolsets: () => TOOLSETS.filter((t) => enabled.has(t)),
+    enabledToolsets: () => TOOLSETS.filter((t) => enabled.has(t) && !excludedToolsets.has(t)),
     enableToolset(id) {
+      if (excludedToolsets.has(id)) {
+        throw new ToolError(`Toolset "${id}" is not available in this MCP session.`, "not_found");
+      }
       enabled.add(id);
       // Every tool of the toolset, even when it is already counted enabled: `core` is, while a start list may hide some
       // of it. `enable()` on a hidden tool emits tools/list_changed; listed tools are left alone.
@@ -122,6 +134,7 @@ export function attachToRegistry(
   };
 
   for (const def of registry.list()) {
+    if (excludedToolsets.has(def.toolset)) continue;
     const tool = server.registerTool(
       def.name,
       {
@@ -188,7 +201,11 @@ export function attachToRegistry(
     if (initialTools ? !initialTools.has(def.name) : !enabled.has(def.toolset)) tool.disable();
   }
 
-  if (opts.capabilities !== false)
+  if (opts.capabilities !== false) {
+    const capabilityExcluded = new Set(opts.capabilityExclude ?? []);
+    for (const def of registry.list()) {
+      if (excludedToolsets.has(def.toolset)) capabilityExcluded.add(def.name);
+    }
     registerCapabilityTools(
       server,
       registry,
@@ -197,10 +214,11 @@ export function attachToRegistry(
       sessionId,
       registered,
       initialTools,
-      new Set(opts.capabilityExclude ?? []),
+      capabilityExcluded,
       noteClient,
       clientName,
     );
+  }
 
   if (!opts.toolsOnly) {
     registerResources(server, registry, ctxFactory, session, sessionId);
