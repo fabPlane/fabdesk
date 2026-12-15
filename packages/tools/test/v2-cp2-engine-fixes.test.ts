@@ -12,8 +12,8 @@ import {
 } from "../src/adapters/mcp";
 import { ResourceGovernor } from "../src/resources";
 import { measuredWidthDeltaLine } from "../src/candidate-copper";
-import { hostFill } from "../src/tools/board-lastmile-actions";
 import { createRegistry } from "../src";
+import { hostFill } from "../src/tools/board-lastmile-actions";
 import { contextFactory, mockServices, tempProject } from "./mock-services";
 
 describe("v2 CP2: MCP resources, review gate, native build guidance, and payload hygiene", () => {

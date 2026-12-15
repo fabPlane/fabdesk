@@ -460,7 +460,7 @@ export const circuit_build = defineTool({
     const text = result.ok
       ? `Build OK (${rebuild} rebuild) in ${Math.round(result.durationMs)} ms: ${c.components} components, ${c.nets} nets, ${c.footprintsAdded} footprints added, ${c.footprintsPlaced} placed${result.removedCopper ? `, ${result.removedCopper.tracks} old tracks/arcs and ${result.removedCopper.vias} routed vias removed` : ""}${c.viasAdded ? `, blank drawn (${c.viasAdded} free vias, ${c.holesAdded ?? 0} holes)` : ""}.${project.manifest().board.template ? ` Template ${project.manifest().board.template}: the netlist's own board spec was replaced by the blank.` : ""}${warnings.length ? `\nWarnings:\n${formatErrors(warnings)}` : ""}`
       : `Build FAILED (${result.errors.length} errors):\n${formatErrors(result.errors)}${result.rejectedSchematicPath ? `\nRejected schematic preserved at ${result.rejectedSchematicPath}; the canonical schematic was restored.` : ""}${nativeNote}`;
-    const sourceGuide = result.ok || hasNativeFiles ? undefined : compilerSourceHelp(result.errors);
+    const sourceGuide = result.ok ? undefined : compilerSourceHelp(result.errors);
     return {
       text: text + (sourceGuide ? "\n\n" + formatCompilerSourceHelp(sourceGuide) : ""),
       json: { ...summary, ...(sourceGuide ? { sourceGuide } : {}) },
