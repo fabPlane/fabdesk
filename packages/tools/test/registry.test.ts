@@ -3025,7 +3025,7 @@ describe("registry", () => {
     const build = m.find((e) => e.name === "circuit_build")!;
     expect(build.longRunning).toBe(true);
     expect((build.inputSchema["properties"] as Record<string, unknown>)["project"]).toBeDefined();
-    const globalTool = m.find((e) => e.name === "part_describe")!;
+    const globalTool = m.find((e) => e.name === "inventory_search")!;
     expect((globalTool.inputSchema["properties"] as Record<string, unknown>)["project"]).toBeUndefined();
     expect(reg.contract().version).toBe("option-1-mcp/1.0.0");
     expect(reg.contract().sha256).toMatch(/^[0-9a-f]{64}$/);

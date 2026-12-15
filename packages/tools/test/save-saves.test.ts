@@ -209,7 +209,7 @@ test('owner locks stop before project writes; approval repeats and is recorded; 
  const candidate=join(await mkdtemp(join(tmpdir(),'owner-lock-')),'board.kicad_pcb');
  await writeFile(candidate,before.replace('segment locked','segment'));
  const hashes=await edit.designFileHashes(project.dir);
- await expect(adoptCandidate(await ctx(),{candidate,board:'board.kicad_pcb',reason:'flip'})).rejects.toThrow('repeat this call with `locks_approved`');
+ await expect(adoptCandidate(await ctx(),{candidate,board:'board.kicad_pcb',reason:'flip'})).rejects.toThrow('repeat this call with `locksApproved`');
  expect(await edit.designFileHashes(project.dir)).toEqual(hashes);
  expect(await readFile(board,'utf8')).toBe(before);
  const saved=await adoptCandidate(await ctx(),{candidate,board:'board.kicad_pcb',reason:'flip',locks_approved:'Please unlock N'});

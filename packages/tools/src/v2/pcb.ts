@@ -5,9 +5,9 @@
 import { randomUUID } from "node:crypto";
 import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { dirname, join, relative } from "node:path";
+import { dirname, isAbsolute, join, relative } from "node:path";
 import { z } from "zod/v4";
-import { edit, locateProject, silk } from "@fabdesk/board-workflow";
+import { edit, locateProject, parseBoard, silk } from "@fabdesk/board-workflow";
 import { adoptCandidate, designFileHashes } from "../board-adopt";
 import { runDurable } from "../durable";
 import { PROJECT_FILES, jailPath, writeJson } from "../fs";
@@ -521,6 +521,14 @@ export const board_eco = defineTool({
       const convertNear = (target: z.infer<typeof NearTarget> | undefined) =>
         target && typeof target === "object" ? [target.x, target.y] : target;
 
+      // Support in-place rotation (`move: [{ ref, rotation }]` without repeating x/y) by reading current poses.
+      const needsCurrentPose = Boolean(
+        args.move?.some((m) => m.x === undefined && m.y === undefined && m.near === undefined && m.rotation !== undefined),
+      );
+      const currentFootprints = needsCurrentPose
+        ? parseBoard(await readFile(files.pcb, "utf8")).footprints
+        : null;
+
       const plan: Record<string, unknown> = {
         id: planId,
         ...(args.move?.length
@@ -528,6 +536,20 @@ export const board_eco = defineTool({
               move: args.move.map(({ x, y, rotation, near, carryAuto, ...rest }) => {
                 if ((x !== undefined) !== (y !== undefined)) {
                   throw new ToolError(`move ${rest.ref}: provide both x and y when specifying coordinates.`, "invalid_args");
+                }
+                if (x === undefined && y === undefined && near === undefined) {
+                  if (rotation === undefined) {
+                    throw new ToolError(`move ${rest.ref}: provide x and y, rotation, or near.`, "invalid_args");
+                  }
+                  const fp = currentFootprints?.get(rest.ref);
+                  if (!fp) {
+                    throw new ToolError(`move ${rest.ref}: footprint not found on ${relative(project.dir, files.pcb)}.`, "not_found");
+                  }
+                  return {
+                    ...rest,
+                    to: [fp.x, fp.y, rotation],
+                    ...(carryAuto !== undefined ? { carry_auto: carryAuto } : {}),
+                  };
                 }
                 return {
                   ...rest,
@@ -613,10 +635,16 @@ export const board_eco = defineTool({
         );
       }
 
+      const candidatePcbPath = result.candidate
+        ? isAbsolute(result.candidate.pcb)
+          ? result.candidate.pcb
+          : join(result.candidate.dir, result.candidate.pcb)
+        : null;
+
       let adoption: Awaited<ReturnType<typeof adoptCandidate>> | null = null;
-      if (args.apply && args.adopt && result.candidate) {
+      if (args.apply && args.adopt && candidatePcbPath) {
         adoption = await adoptCandidate(ctx, {
-          candidate: join(result.candidate.dir, result.candidate.pcb),
+          candidate: candidatePcbPath,
           board: relative(project.dir, files.pcb),
           reason: `ECO ${planId}`,
           ...(args.locksApproved ? { locks_approved: args.locksApproved } : {}),
@@ -627,7 +655,7 @@ export const board_eco = defineTool({
         ...(setup ? describeEditSetup(setup) : []),
         `ECO ${planId} (${args.apply ? "applied" : "impact"}): ${result.verdict || result.stage}`,
         ...(result.repair?.note ? [`Repair: ${result.repair.note}`] : []),
-        ...(result.candidate ? [`Candidate: ${relative(project.dir, join(result.candidate.dir, result.candidate.pcb))}`] : []),
+        ...(candidatePcbPath ? [`Candidate: ${relative(project.dir, candidatePcbPath)}`] : []),
         ...(adoption ? [adoption.text] : []),
       ];
 
@@ -636,10 +664,10 @@ export const board_eco = defineTool({
         stage: result.stage,
         verdict: result.verdict,
         stop: result.stop ?? null,
-        candidate: result.candidate
+        candidate: result.candidate && candidatePcbPath
           ? {
               dir: relative(project.dir, result.candidate.dir),
-              pcb: result.candidate.pcb,
+              pcb: relative(project.dir, candidatePcbPath),
             }
           : null,
         repair: result.repair ?? null,

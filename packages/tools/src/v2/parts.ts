@@ -3,8 +3,11 @@
  * Direct KiCad library queries with zero hardcoded eval role filters.
  */
 import { z } from "zod/v4";
-import { defineTool } from "../registry";
+import { defineTool, ToolError } from "../registry";
 import { ok, table } from "../tools/common";
+
+const LIKELY_FOOTPRINT_LIBRARY_RE =
+  /^(?:Audio_Module|Battery|Button_Switch_|Capacitor_|Connector_|Converter_|Crystal|Diode_|Display_|Fiducial|Filter|Fuse|Heatsink|Inductor_|Jumper|LED_|Module|MountingHole|OptoDevice|Oscillator|Package_|Potentiometer_|RF_|Relay_|Resistor_|Rotary_Encoder|Sensor_|Socket|Symbol|TerminalBlock|TestPoint|Transformer_|Valve|Varistor)/i;
 
 const READ_ONLY = {
   readOnlyHint: true,
@@ -24,6 +27,11 @@ export const parts_search = defineTool({
     query: z.string().min(1).max(200),
     kind: z.enum(["symbol", "footprint"]).optional().describe("Omit to search both symbols and footprints."),
     limit: z.number().int().min(1).default(15).describe("Maximum hits per kind (clamped to 50)."),
+    project: z
+      .string()
+      .min(1)
+      .optional()
+      .describe("Optional project selector (active project libraries are searched automatically when a project is open)."),
   },
   annotations: READ_ONLY,
   handler: async ({ query, kind, limit }, ctx) => {
@@ -76,9 +84,9 @@ export const part_describe = defineTool({
   scope: "global",
   title: "Describe a KiCad symbol or footprint",
   description:
-    "Inspect exact pin numbers/names/positions of a KiCad symbol or exact pad numbers/sizes/courtyard/3D availability of a footprint. Omit kind to auto-detect symbol vs footprint. Pass checkFootprintLibId to verify pin-to-pad compatibility in the same call.",
+    "Inspect an exact Library:Name identifier (use parts_search first to search by keyword). Returns exact symbol pin numbers/names/positions or footprint pad numbers/sizes/courtyard/3D availability. Omit kind to auto-detect symbol vs footprint. Pass checkFootprintLibId to verify pin-to-pad compatibility in the same call.",
   inputSchema: {
-    kind: z.enum(["symbol", "footprint"]).optional().describe("Optional; omit to auto-resolve symbol then footprint."),
+    kind: z.enum(["symbol", "footprint"]).optional().describe("Optional; omit to auto-detect symbol vs footprint."),
     libId: z.string().min(3).max(300).describe("Exact Library:Name identifier from parts_search."),
     checkFootprintLibId: z
       .string()
@@ -86,9 +94,20 @@ export const part_describe = defineTool({
       .max(300)
       .optional()
       .describe("Optional footprint Library:Name (for a symbol) to check exact pin-to-pad compatibility."),
+    project: z
+      .string()
+      .min(1)
+      .optional()
+      .describe("Optional project selector (active project libraries are searched automatically when a project is open)."),
   },
   annotations: READ_ONLY,
   handler: async ({ kind, libId, checkFootprintLibId }, ctx) => {
+    if (!libId.includes(":")) {
+      throw new ToolError(
+        `libId must be an exact "Library:Name" identifier (got "${libId}"); use parts_search first to find matching Library:Name IDs.`,
+        "invalid_args",
+      );
+    }
     let resolvedKind: "symbol" | "footprint";
     let part: Awaited<ReturnType<typeof ctx.services.design.describePart>>;
     if (kind) {
@@ -98,14 +117,19 @@ export const part_describe = defineTool({
       resolvedKind = "symbol";
       part = await ctx.services.design.describePart("symbol", libId, ctx.project?.dir);
     } else {
+      const order: readonly ["symbol" | "footprint", "symbol" | "footprint"] = LIKELY_FOOTPRINT_LIBRARY_RE.test(libId)
+        ? ["footprint", "symbol"]
+        : ["symbol", "footprint"];
       try {
-        resolvedKind = "symbol";
-        part = await ctx.services.design.describePart("symbol", libId, ctx.project?.dir);
-      } catch (symErr) {
+        resolvedKind = order[0];
+        part = await ctx.services.design.describePart(order[0], libId, ctx.project?.dir);
+      } catch (firstErr) {
         try {
-          resolvedKind = "footprint";
-          part = await ctx.services.design.describePart("footprint", libId, ctx.project?.dir);
-        } catch (fpErr) {
+          resolvedKind = order[1];
+          part = await ctx.services.design.describePart(order[1], libId, ctx.project?.dir);
+        } catch (secondErr) {
+          const symErr = order[0] === "symbol" ? firstErr : secondErr;
+          const fpErr = order[0] === "footprint" ? firstErr : secondErr;
           throw new Error(
             `Could not describe "${libId}" as symbol (${symErr instanceof Error ? symErr.message : String(symErr)}) or footprint (${fpErr instanceof Error ? fpErr.message : String(fpErr)}).`,
           );

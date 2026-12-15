@@ -4,9 +4,9 @@
  * Normal electrical/DRC findings are design facts (`isError: false`); full reports live under `reports/`.
  */
 import { createHash } from "node:crypto";
-import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { copyFile, mkdir, mkdtemp, readdir, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { dirname, join, relative } from "node:path";
+import { basename, dirname, join, relative } from "node:path";
 import { z } from "zod/v4";
 import { runKicadCli } from "@fabdesk/kicad";
 import { legacyNetRefs, locateProject, upgradeCopy } from "@fabdesk/board-workflow";
@@ -17,13 +17,35 @@ import { defineTool, ToolError } from "../registry";
 import { inspectSavedHierarchy, ok, p, requireKicad } from "../tools/common";
 import { describeViolation } from "../tools/core";
 
+async function copySiblingDesignFiles(sourceDir: string, targetDir: string, skipBoardName: string): Promise<void> {
+  const skipDirs = new Set([".git", ".fabdesk", "node_modules", "reports", "renders", "exports", "releases"]);
+  const walk = async (rel: string) => {
+    const dir = rel ? join(sourceDir, rel) : sourceDir;
+    const entries = await readdir(dir, { withFileTypes: true }).catch(() => []);
+    for (const entry of entries) {
+      if (entry.isSymbolicLink()) continue;
+      if (entry.isDirectory()) {
+        if (!rel && skipDirs.has(entry.name)) continue;
+        await walk(rel ? join(rel, entry.name) : entry.name);
+        continue;
+      }
+      if (!rel && entry.name === skipBoardName) continue;
+      if (!/\.(kicad_pro|kicad_dru|kicad_sch)$/i.test(entry.name)) continue;
+      const dest = rel ? join(targetDir, rel, entry.name) : join(targetDir, entry.name);
+      await mkdir(dirname(dest), { recursive: true });
+      await copyFile(join(dir, entry.name), dest);
+    }
+  };
+  await walk("");
+}
+
 export const board_check = defineTool({
   name: "board_check",
   boardScoped: true,
   toolset: "core",
   title: "Run KiCad DRC, parity, and ERC",
   description:
-    "Measure saved-board KiCad DRC (with refilled zones, project rule severities, unconnected items, and schematic parity) and/or saved-hierarchy ERC in one call. Writes full JSON reports to reports/drc.json and reports/erc.json and returns bounded counts + top findings with isError=false. Pre-KiCad-10 numeric-net boards can be upgraded with upgradePre10=true.",
+    "Measure saved-board KiCad DRC (with refilled zones, project rule severities, unconnected items, and schematic parity) and/or saved-hierarchy ERC in one call. Writes full JSON reports to reports/drc.json and reports/erc.json and returns bounded counts + top findings with isError=false. Pre-KiCad-10 numeric-net boards are checked automatically on a temporary upgraded copy without modifying disk (pass upgradePre10=true to upgrade in place).",
   inputSchema: {
     drc: z.boolean().default(true).describe("Run KiCad PCB DRC with refilled zones."),
     erc: z
@@ -74,13 +96,9 @@ export const board_check = defineTool({
         const boardText = await readFile(boardPath, "utf8");
         const legacyCount = legacyNetRefs(boardText);
 
-        if (legacyCount > 0) {
-          if (!args.upgradePre10) {
-            throw new ToolError(
-              `${relative(project.dir, boardPath)} uses the pre-KiCad-10 numeric net format (${legacyCount} copper items). Re-run board_check with {"upgradePre10": true} to upgrade a verified copy while keeping a backup.`,
-              "precondition",
-            );
-          }
+        let pre10TemporaryUpgrade: { legacyItems: number; method: string } | undefined;
+
+        if (legacyCount > 0 && args.upgradePre10) {
           ctx.progress(0.1, "upgrading pre-10 board format");
           const outDir = join(
             project.dir,
@@ -93,7 +111,7 @@ export const board_check = defineTool({
             kicad: async (file) => {
               await runKicadCli(cli, ["pcb", "upgrade", "--force", file], {
                 ...(ctx.signal ? { signal: ctx.signal } : {}),
-              });
+              }).catch(() => undefined);
             },
           });
           const replaced = await replaceBoardFile(ctx, {
@@ -114,12 +132,30 @@ export const board_check = defineTool({
           bytes: checkedBoardBytes.byteLength,
         };
         const schematicParityRequested = Boolean(hasSchematic && args.parity && !ctx.board);
-        ctx.progress(0.3, "running KiCad DRC with refilled zones");
         const scratch = await mkdtemp(join(tmpdir(), "fabdesk-v2-drc-"));
         let drc: Awaited<ReturnType<typeof ctx.services.kicad.runDrc>>;
         try {
+          let drcBoardPath = boardPath;
+          if (legacyCount > 0 && !args.upgradePre10) {
+            ctx.progress(0.15, "upgrading temporary copy of pre-10 board for read-only DRC");
+            const tempBoardDir = join(scratch, "board");
+            await copySiblingDesignFiles(dirname(boardPath), tempBoardDir, basename(boardPath));
+            const upgraded = await upgradeCopy(boardPath, tempBoardDir, {
+              kicad: async (file) => {
+                await runKicadCli(cli, ["pcb", "upgrade", "--force", file], {
+                  ...(ctx.signal ? { signal: ctx.signal } : {}),
+                }).catch(() => undefined);
+              },
+            });
+            drcBoardPath = upgraded.board;
+            pre10TemporaryUpgrade = { legacyItems: legacyCount, method: upgraded.method };
+            lines.push(
+              `Note: ${relative(project.dir, boardPath)} uses the pre-KiCad-10 numeric net format (${legacyCount} copper items); DRC ran on a temporary upgraded copy (${upgraded.method}) without modifying disk (pass upgradePre10=true to upgrade in place).`,
+            );
+          }
+          ctx.progress(0.3, "running KiCad DRC with refilled zones");
           drc = await ctx.services.kicad.runDrc(cli, {
-            board: boardPath,
+            board: drcBoardPath,
             outFile: join(scratch, "drc.json"),
             severity: args.drcSeverity,
             refillZones: true,
@@ -163,6 +199,7 @@ export const board_check = defineTool({
         payload["drc"] = {
           pcb: relative(project.dir, boardPath),
           pcbRevision,
+          ...(pre10TemporaryUpgrade ? { pre10TemporaryUpgrade } : {}),
           severity: args.drcSeverity,
           refillZones: true,
           schematicParityChecked,

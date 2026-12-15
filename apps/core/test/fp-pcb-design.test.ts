@@ -4,6 +4,7 @@ import { FpPcbHealth } from "@fabdesk/protocol";
 import { create } from "@bufbuild/protobuf";
 import {
   BoardLayer,
+  DrcErrorType,
   FootprintInstanceSchema,
   PadSchema,
   PadStackShape,
@@ -1154,5 +1155,82 @@ describe("embedded footprint placement recovery", () => {
     expect(state.live().equals(state.original)).toBe(true);
     expect(state.routeIds()).toEqual(["fanout"]);
     expect(state.calls).toContain("delete fanout");
+  });
+
+  test("circuit_build enriches schematic_parity failures with concrete live DRC parity markers before restarting session", async () => {
+    const { mkdtemp, rm, writeFile } = await import("node:fs/promises");
+    const { tmpdir } = await import("node:os");
+    const { join } = await import("node:path");
+    const dir = await mkdtemp(join(tmpdir(), "parity-build-test-"));
+    try {
+      await writeFile(
+        join(dir, "circuit.netlist.json"),
+        JSON.stringify({
+          format: "fabplane.netlist.v1",
+          netlist: {
+            components: [{ ref: "U1", value: "RS485", footprint: "Package_SO:SOIC-8" }],
+            nets: [{ name: "GND", pins: ["U1.1"] }],
+          },
+        }),
+      );
+      const events: string[] = [];
+      const job: FpPcbCompileJob = {
+        id: "job-parity-1",
+        state: "succeeded",
+        result: {
+          ok: false,
+          diagnostics: [
+            {
+              severity: "error",
+              code: "schematic_parity",
+              message: "PCB does not match schematic",
+            },
+          ],
+          counts: { components: 1, nets: 1, footprintsAdded: 0, footprintsPlaced: 0 },
+        },
+      };
+      const bridge = {
+        compile: async () => job,
+      } as unknown as FpPcbBridgeClient;
+      const sessions = {
+        withRetry: async (_dir: string, fn: (s: { id: string; path: string }) => unknown) =>
+          fn({ id: "sess-1", path: join(dir, "board.kicad_pro") }),
+        board: async () => ({
+          drc: {
+            run: async (opts: { testFootprintsAgainstSchematic?: boolean }) => {
+              events.push(`drc:${opts.testFootprintsAgainstSchematic}`);
+              return {
+                markers: [
+                  {
+                    errorType: DrcErrorType.DRCET_MISSING_FOOTPRINT,
+                    violatingRule: "missing_footprint",
+                    description: "Missing footprint for U1 (SOIC-8)",
+                    excluded: false,
+                  },
+                  {
+                    errorType: DrcErrorType.DRCET_NET_CONFLICT,
+                    violatingRule: "net_conflict",
+                    description: "Pad U1:3 net mismatch (schematic=TXD, pcb=GND)",
+                    excluded: false,
+                  },
+                ],
+              };
+            },
+          },
+        }),
+        restart: async () => {
+          events.push("restart");
+        },
+        preservingProjectLibraries: async (_dir: string, _session: unknown, fn: () => unknown) => fn(),
+      } as unknown as FpPcbSessions;
+      const design = createFpPcbDesign({ bridge: () => bridge, sessions });
+      const res = await design.build({ projectDir: dir });
+      expect(res.ok).toBe(false);
+      expect(events).toEqual(["drc:true", "restart"]);
+      expect(res.errors[0]?.message).toContain("Missing footprint for U1 (SOIC-8)");
+      expect(res.errors[0]?.message).toContain("Pad U1:3 net mismatch");
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
   });
 });

@@ -312,16 +312,6 @@ export const pcb_inspect = defineTool({
     const netSet = nets ? new Set(nets.map((v) => v.toLowerCase())) : null;
     const layerSet = layers ? new Set(layers.map(String)) : null;
 
-    if (refSet) {
-      const bad = queryKinds.filter((k) => REFERENCE_UNSUPPORTED.has(k));
-      if (bad.length) {
-        throw new ToolError(
-          `references cannot filter kind(s): ${bad.join(", ")}; omit them or filter by nets, region, or near instead.`,
-          "invalid_args",
-        );
-      }
-    }
-
     const fallback: { reader: { reason: string; rows: BoardFileRows } | null } = {
       reader: isNonRootBoard
         ? { reason: `selected non-root PCB ${boardRel}`, rows: boardFileRows(boardText) }
@@ -359,8 +349,9 @@ export const pcb_inspect = defineTool({
         unavailable[kind] = FILE_READER_UNAVAILABLE[kind] ?? `${kind} requires the PCB bridge`;
         continue;
       }
+      const boardWideUnfiltered = Boolean(refSet && REFERENCE_UNSUPPORTED.has(kind));
       const filtered = rows.filter((row) => {
-        if (refSet) {
+        if (refSet && !boardWideUnfiltered) {
           const matched =
             kind === "nets"
               ? values(row, ["net", "name"]).some((v) => referencedNetNames.has(v.toLowerCase()))
@@ -395,8 +386,8 @@ export const pcb_inspect = defineTool({
       };
       sections.push(
         `${kind}: ${filtered.length}${filtered.length > shown.length ? ` (showing ${shown.length})` : ""}${
-          shown.length ? `\n${table(shown)}` : ""
-        }`,
+          boardWideUnfiltered ? " (board-wide; references filter not applied)" : ""
+        }${shown.length ? `\n${table(shown)}` : ""}`,
       );
     }
 
@@ -602,6 +593,20 @@ export const schematic_inspect = defineTool({
         const refHint = refsOnSheet.length ? ` References on this sheet: ${refsOnSheet.join(", ")}.` : "";
         const multiHint = hierarchy.counts.sheets > 1 ? formatSheetHints() : "";
         throw new ToolError(`${msg}.${refHint}${multiHint}`, "invalid_args");
+      }
+      if (/unknown net/i.test(msg)) {
+        const allNets = [...new Set(source.nets.map((n) => n.name).filter(Boolean))];
+        const needles = netNames.map((n) => n.toLowerCase());
+        const close = allNets.filter((name) => {
+          const lower = name.toLowerCase();
+          return needles.some((q) => lower.includes(q) || q.includes(lower));
+        });
+        const shownNets = [...new Set([...close, ...allNets])].slice(0, 25);
+        const netHint = shownNets.length
+          ? ` Available nets on this sheet: ${shownNets.join(", ")}${allNets.length > shownNets.length ? ` (+${allNets.length - shownNets.length} more)` : ""}.`
+          : "";
+        const multiHint = hierarchy.counts.sheets > 1 ? formatSheetHints() : "";
+        throw new ToolError(`${msg}.${netHint}${multiHint}`, "invalid_args");
       }
       throw error;
     }

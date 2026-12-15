@@ -12,10 +12,12 @@ import { basename, dirname, join, relative } from "node:path";
 import { z } from "zod/v4";
 import {
   edit,
+  kids,
   lastmile as L,
   layout,
   locateProject,
   parseBoard,
+  parseSexpr,
   profile,
   readOperationInputs,
 } from "@fabdesk/board-workflow";
@@ -169,11 +171,20 @@ function buildPerNetWidths(
   const byNet = new Map<string, { net: string; widthMm: number; viaDiameterMm?: number; viaDrillMm?: number }>();
 
   // Preserve existing seed widths for every net currently routed on the board.
+  // Normalize pre-KiCad-10 numeric copper net refs (`(net 1)`) to their declared net names first,
+  // and skip any net name that is not declared in the board's `(net N "name")` table.
   try {
-    const parsed = parseBoard(boardText);
+    const normalizedText = layout.nameCopperNets(boardText).text;
+    const declaredNets = new Set<string>();
+    for (const netNode of kids(parseSexpr(normalizedText), "net")) {
+      const name = typeof netNode[2] === "string" ? netNode[2] : "";
+      if (name) declaredNets.add(name);
+    }
+    const parsed = parseBoard(normalizedText);
     const seedLengths = new Map<string, Map<number, number>>();
     for (const seg of parsed.segments) {
       if (!seg.net || !(seg.w > 0)) continue;
+      if (declaredNets.size > 0 && !declaredNets.has(seg.net)) continue;
       const len = Math.hypot(seg.b[0] - seg.a[0], seg.b[1] - seg.a[1]);
       const rounded = Number(seg.w.toFixed(4));
       let bucket = seedLengths.get(seg.net);
@@ -844,6 +855,52 @@ export const board_route = defineTool({
             krtViaCost: spec.krtViaCost,
           });
           outcomes.push(outcome);
+        }
+
+        // When router='auto' picked freerouting and it failed or timed out, fall back automatically to fab_router
+        // if available so the agent doesn't lose 5 minutes to a Freerouting hang on a large board.
+        if (
+          args.router === "auto" &&
+          !args.variants?.length &&
+          outcomes.length === 1 &&
+          outcomes[0]!.error &&
+          outcomes[0]!.router === "freerouting"
+        ) {
+          const status = await ctx.services.design.status().catch(() => null);
+          const fabRouterAvailable = status
+            ? status.routers?.fab_router
+              ? status.routers.fab_router.ok
+              : status.ok
+            : false;
+          if (fabRouterAvailable) {
+            ctx.progress(0.75, "freerouting failed; trying fab_router fallback");
+            const fallbackOutcome = await runSingleVariant(ctx, cli, {
+              projectDir: project.dir,
+              sourceDir: boardDir,
+              stem: files.stem,
+              pcbName,
+              stageDir: join(runDir, "v1-fab_router-fallback"),
+              originFiles,
+              label: "auto-fallback-fab_router",
+              router: "fab_router",
+              before,
+              nets: args.nets,
+              unrouteFirst: args.unrouteFirst,
+              ripNets: args.ripNets,
+              ripBlockersRadiusMm: args.ripBlockersRadiusMm,
+              widthMm: args.widthMm,
+              clearanceMm: args.clearanceMm,
+              viaDiameterMm: args.viaDiameterMm,
+              viaDrillMm: args.viaDrillMm,
+              perNet,
+              explicitPerNet: args.perNet,
+              pairs: args.pairs,
+              layers: args.layers,
+              freeroutingPasses: args.freeroutingPasses,
+              timeoutMs: Math.min(1800, Math.max(5, args.timeoutSeconds)) * 1000,
+            });
+            outcomes.push(fallbackOutcome);
+          }
         }
 
         const winner = rankVariants(outcomes);

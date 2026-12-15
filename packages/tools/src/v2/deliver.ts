@@ -28,7 +28,7 @@ import {
   retainTaskCheckpoint,
   taskCheckpointText,
 } from "../task-checkpoints";
-import { board_revision_diff } from "../tools/board-diff";
+import { board_revision_diff, isGitRepo } from "../tools/board-diff";
 import { inspectSavedHierarchy, ok, p, requireBoard, requireKicad, requireSchematic } from "../tools/common";
 import { export_zip } from "../tools/export";
 import { render_glb, render_view as v1_render_view } from "../tools/render";
@@ -128,7 +128,7 @@ export const render_view = defineTool({
     if (args.kind === "schematic") {
       const cli = await requireKicad(ctx);
       await requireSchematic(project);
-      const hierarchy = await inspectSavedHierarchy(ctx, project, cli);
+      const hierarchy = await inspectSavedHierarchy(ctx, project, cli, { ownedFilesOnly: true });
       const exported = await ctx.services.kicad.exportOwnedSchematicSvg(cli, {
         projectDir: project.dir,
         hierarchy,
@@ -712,8 +712,17 @@ export const board_revision = defineTool({
         references: z.array(z.string().min(1)).optional(),
       })
       .optional(),
-    checkpointId: z.string().regex(/^task-[a-z0-9-]+$/).optional(),
-    expectedRevision: z.string().regex(/^[0-9a-f]{64}$/).optional(),
+    checkpointId: z
+      .string()
+      .min(1)
+      .max(200)
+      .optional()
+      .describe("Checkpoint ID (e.g. task-...) or saved checkpoint name."),
+    expectedRevision: z
+      .string()
+      .regex(/^[0-9a-f]{64}$/)
+      .optional()
+      .describe("Optional current revision guard for action='restore'; auto-computed from current saved files when omitted."),
     from: z.string().min(1).optional().describe("For action='diff': older ref (default 'HEAD')."),
     to: z.string().min(1).optional().describe("For action='diff': newer ref (default 'worktree')."),
   },
@@ -726,7 +735,40 @@ export const board_revision = defineTool({
   handler: async (args, ctx) => {
     const project = ctx.requireProject();
 
+    const resolveCheckpointId = async (raw: string): Promise<string> => {
+      const checkpoints = await listTaskCheckpoints(project);
+      const exactId = checkpoints.find((c) => c.id === raw);
+      if (exactId) return exactId.id;
+      const byName = [...checkpoints]
+        .reverse()
+        .find((c) => c.name === raw || c.name.toLowerCase() === raw.toLowerCase());
+      if (byName) return byName.id;
+      const available = checkpoints.length
+        ? ` Available checkpoints: ${checkpoints.map((c) => `${c.id} ("${c.name}")`).join(", ")}.`
+        : " No checkpoints have been saved yet.";
+      throw new ToolError(`Checkpoint "${raw}" was not found.${available}`, "not_found");
+    };
+
     if (args.action === "diff") {
+      const usingDefaultGitDiff = (!args.from || args.from === "HEAD") && (!args.to || args.to === "worktree");
+      if (usingDefaultGitDiff && !(await isGitRepo(project.dir, ctx.signal))) {
+        const checkpoints = await listTaskCheckpoints(project);
+        if (!checkpoints.length) {
+          throw new ToolError(
+            "Project is not a git repository and no checkpoints have been saved yet. Run board_revision with action='save' to save a baseline checkpoint first.",
+            "precondition",
+          );
+        }
+        const target = checkpoints.find((c) => c.role === "baseline") ?? checkpoints[checkpoints.length - 1]!;
+        const comparison = await compareTaskCheckpoint(project, target.id);
+        if (!comparison) return ok(taskCheckpointText(comparison), null);
+        const reportRel = `.fabdesk/task-checkpoints/comparisons/${comparison.checkpointId}-${comparison.currentRevision}.json`;
+        await writeJson(await jailPath(project.dir, reportRel), comparison);
+        return ok(
+          `Project is not a git repository; comparing against saved checkpoint ${comparison.checkpointId} ("${target.name}") instead.\n${taskCheckpointText(comparison)}`,
+          { ...compactTaskComparison(comparison), report: reportRel, fallback: "checkpoint" },
+        );
+      }
       return board_revision_diff.handler(
         { from: args.from ?? "HEAD", to: args.to ?? "worktree" },
         ctx,
@@ -762,11 +804,21 @@ export const board_revision = defineTool({
     }
 
     if (args.action === "restore") {
-      if (!args.checkpointId || !args.expectedRevision) {
+      const rawTarget = args.checkpointId ?? args.name;
+      if (!rawTarget) {
         throw new ToolError(
-          "action='restore' requires checkpointId and expectedRevision (from action='compare').",
+          "action='restore' requires checkpointId (or checkpoint name from action='list').",
           "invalid_args",
         );
+      }
+      const targetId = await resolveCheckpointId(rawTarget);
+      let expectedRevision = args.expectedRevision;
+      if (!expectedRevision) {
+        const current = await compareTaskCheckpoint(project, targetId);
+        if (!current) {
+          throw new ToolError(`Could not compute current revision for checkpoint ${targetId}.`, "precondition");
+        }
+        expectedRevision = current.currentRevision;
       }
       const recovery = ctx.services.design.withSavedFilesRecovery;
       if (!recovery) {
@@ -774,20 +826,27 @@ export const board_revision = defineTool({
       }
       const restored = await restoreTaskCheckpoint(
         project,
-        args.checkpointId,
-        args.expectedRevision,
-        args.reason ?? `restore ${args.checkpointId}`,
+        targetId,
+        expectedRevision,
+        args.reason ?? `restore ${targetId}`,
         ctx.services.runtimeId,
         (replace) => recovery(project.dir, replace),
       );
       return ok(
-        `Restored checkpoint ${args.checkpointId}; displaced work saved as ${restored.displacedCheckpointId}.`,
+        `Restored checkpoint ${targetId}; displaced work saved as ${restored.displacedCheckpointId}.`,
         restored,
       );
     }
 
     // compare
-    const comparison = await compareTaskCheckpoint(project, args.checkpointId);
+    const rawCompareTarget = args.checkpointId ?? args.name;
+    let compareId = rawCompareTarget ? await resolveCheckpointId(rawCompareTarget) : undefined;
+    if (!compareId) {
+      const checkpoints = await listTaskCheckpoints(project);
+      const fallback = checkpoints.find((c) => c.role === "baseline") ?? checkpoints[checkpoints.length - 1];
+      compareId = fallback?.id;
+    }
+    const comparison = await compareTaskCheckpoint(project, compareId);
     if (!comparison) return ok(taskCheckpointText(comparison), null);
     const reportRel = `.fabdesk/task-checkpoints/comparisons/${comparison.checkpointId}-${comparison.currentRevision}.json`;
     await writeJson(await jailPath(project.dir, reportRel), comparison);

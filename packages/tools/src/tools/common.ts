@@ -93,13 +93,14 @@ export async function inspectSavedHierarchy(
   ctx: ToolContext,
   project: ProjectHandle,
   cli?: KicadCli,
+  opts?: { ownedFilesOnly?: boolean },
 ): Promise<SchematicHierarchy> {
   const packagedCli = cli ?? (await requireKicad(ctx));
   const schematic = await requireSchematic(project);
   const projectFile = p(project, PROJECT_FILES.boardPro);
   return ctx.services.kicad.inspectSchematicHierarchy(packagedCli, {
     projectDir: project.dir,
-    ...(ctx.board ? { ownedFilesOnly: true } : {}),
+    ...(ctx.board || opts?.ownedFilesOnly ? { ownedFilesOnly: true } : {}),
     rootSchematic: schematic,
     ...((await exists(projectFile)) ? { projectFile } : {}),
     signal: ctx.signal,

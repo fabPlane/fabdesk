@@ -20,6 +20,7 @@ import { tmpdir } from "node:os";
 import { basename, join, resolve } from "node:path";
 import { create } from "@bufbuild/protobuf";
 import {
+  DrcErrorType,
   ElectricalPinType,
   ErcErrorType,
   BoardGraphicShapeSchema,
@@ -718,6 +719,41 @@ export function createFpPcbDesign(deps: FpPcbDesignDeps): DesignService {
       await deps.sessions.adoptSaved?.(opts.projectDir, "board.kicad_sch");
       await afterSuccessfulBuild(opts, source.files[entrypoint], warnings);
     } else {
+      if (errors.some((e) => e.type === "schematic_parity")) {
+        const parityDetails = await deps.sessions
+          .board(opts.projectDir)
+          .then((board) => board.drc.run({ testFootprintsAgainstSchematic: true }))
+          .then((drc) => {
+            const parityTypes = new Set<DrcErrorType>([
+              DrcErrorType.DRCET_MISSING_FOOTPRINT,
+              DrcErrorType.DRCET_DUPLICATE_FOOTPRINT,
+              DrcErrorType.DRCET_NET_CONFLICT,
+              DrcErrorType.DRCET_EXTRA_FOOTPRINT,
+              DrcErrorType.DRCET_SCHEMATIC_PARITY,
+              DrcErrorType.DRCET_SCHEMATIC_FIELDS_PARITY,
+            ]);
+            return (drc.markers ?? [])
+              .filter(
+                (m) =>
+                  !m.excluded &&
+                  (parityTypes.has(m.errorType) ||
+                    /parity|footprint|net conflict|missing|extra|duplicate/i.test(
+                      `${m.violatingRule ?? ""} ${m.description ?? ""}`,
+                    )),
+              )
+              .map((m) => m.description?.trim() || m.violatingRule?.trim())
+              .filter((d): d is string => Boolean(d))
+              .slice(0, 10);
+          })
+          .catch(() => [] as string[]);
+        if (parityDetails.length) {
+          for (const err of errors) {
+            if (err.type === "schematic_parity") {
+              err.message = `${err.message} Details: ${parityDetails.join("; ")}`;
+            }
+          }
+        }
+      }
       // A rejected compile (e.g. schematic_parity conflict) can leave the live KiCad session
       // modified in memory relative to disk; restart so follow-up inspection/placement tools
       // never wedge on disk/session conflicts.
@@ -2688,7 +2724,22 @@ export function createFpPcbDesign(deps: FpPcbDesignDeps): DesignService {
       const primary = !projectNicknames && !/\s/.test(query.trim())
         ? query.trim().toLocaleLowerCase("en-US")
         : (numeric ?? [...rest].sort((a, b) => b.length - a.length || (a < b ? -1 : a > b ? 1 : 0))[0] ?? "");
-      const entries = await kicad.libraries.entries(kind, n, primary);
+      let entries: Awaited<ReturnType<typeof kicad.libraries.entries>>;
+      try {
+        entries = await kicad.libraries.entries(kind, n, primary);
+      } catch (error) {
+        const msg = error instanceof Error ? error.message : String(error);
+        // A broken/missing library row in a project's fp-lib-table/sym-lib-table should not
+        // abort searching the rest of the project and bundled libraries.
+        if (
+          /AS_BAD_REQUEST|not found|no such|does not exist|unable to load|cannot open|failed to load|invalid.*librar/i.test(
+            msg,
+          )
+        ) {
+          continue;
+        }
+        throw error;
+      }
       for (const e of entries) {
         candidates.push({
           libId: `${n}:${e.name}`,

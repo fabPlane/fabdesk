@@ -236,7 +236,7 @@ export const locksApprovalDescription = "The user’s non-empty words approving 
 export async function checkOwnerLocks(target: string, candidate: string, words?: string) {
   const locks = edit.boardLockFacts(layout.convertTransforms(await readFile(target,"utf8")).text,layout.convertTransforms(await readFile(candidate,"utf8")).text);
   if ((locks.removed.length || locks.deleted.length || locks.changed.length) && !words?.trim())
-    throw new ToolError([...edit.boardLockLines(locks), "These items are locked in KiCad by the owner. Ask the user; if they agree, repeat this call with `locks_approved` set to their words."].join("\n"),"precondition",{locks,repeat:{locks_approved:"<the user’s words>"}});
+    throw new ToolError([...edit.boardLockLines(locks), "These items are locked in KiCad by the owner. Ask the user; if they agree, repeat this call with `locksApproved` set to their words."].join("\n"),"precondition",{locks,repeat:{locksApproved:"<the user’s words>"}});
   return {words:words?.trim() || null,locks};
 }
 export type AdoptInput = { locks_approved?: string | undefined; candidate: string; board: string; reason: string; replaceNewer?: boolean;

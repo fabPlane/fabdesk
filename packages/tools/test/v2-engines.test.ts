@@ -2,7 +2,14 @@ import { describe, expect, test } from "bun:test";
 import { createHash } from "node:crypto";
 import { copyFile, mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import { exportDrill, exportGerbers, findKicadCli, runDrc } from "@fabdesk/kicad";
+import {
+  exportDrill,
+  exportGerbers,
+  exportOwnedSchematicSvg,
+  findKicadCli,
+  inspectSchematicHierarchy,
+  runDrc,
+} from "@fabdesk/kicad";
 import { createV2Registry } from "../src/v2/index";
 import { contextFactory, mockServices, tempProject } from "./mock-services";
 
@@ -1084,5 +1091,278 @@ describe("PR #122 root-cause regressions", () => {
     const cancelled = await invoke("job_control", { action: "cancel", jobId });
     expect(cancelled.isError).not.toBe(true);
     expect(released).toEqual([staged[0]!, staged[1]!, staged[2]!]);
+  });
+
+  test("Trace Fix 1: board_route normalizes pre-KiCad-10 numeric net refs and auto-falls back from freerouting to fab_router", async () => {
+    const { project, services, invoke } = await makeV2Fixture("v2-route-fixes");
+    const pre10Board = SAMPLE_PCB.replace('(net "LED_A")', "\n    (net 1)\n  ");
+    await writeFile(join(project.dir, "board.kicad_pcb"), pre10Board);
+
+    const calls: Array<{ router: string; perNet?: Array<{ net: string; widthMm?: number }> }> = [];
+    services.design.route = async (_dir, opts) => {
+      calls.push({ router: opts.router ?? "default", perNet: opts.settings?.perNet });
+      if (opts.router === "freerouting") {
+        throw new Error("freerouting timed out after 300s");
+      }
+      return {
+        tracks: 2,
+        vias: 0,
+        claimedVias: 0,
+        routed: 1,
+        total: 1,
+        trackLengthNm: 2000,
+        elapsedMs: 10,
+        wallMs: 10,
+        timedOut: false,
+        message: "ok",
+        unrouted: [],
+        log: [],
+      };
+    };
+    services.kicad.runDrc = async () => ({
+      violations: [],
+      unconnected: [],
+      schematicParity: [],
+      counts: { errors: 0, warnings: 0, unconnected: 0 },
+    });
+
+    const res = await invoke("board_route", { action: "route", router: "auto", adopt: "never" });
+    expect(res.isError).not.toBe(true);
+    expect(calls.map((c) => c.router)).toEqual(["freerouting", "fab_router"]);
+    // Must normalize numeric net `1` to declared net name `"LED_A"` (never `"1"`).
+    for (const call of calls) {
+      expect(call.perNet?.map((w) => w.net)).toContain("LED_A");
+      expect(call.perNet?.map((w) => w.net)).not.toContain("1");
+    }
+  });
+
+  test("Trace Fix 2: board_eco supports in-place rotation and does not double-join absolute candidate paths", async () => {
+    const { project, invoke } = await makeV2Fixture("v2-eco-fixes");
+    const boardWithFp = `(kicad_pcb
+  (version 20241229)
+  (generator "pcbnew")
+  (layers
+    (0 "F.Cu" signal)
+    (31 "B.Cu" signal)
+    (44 "Edge.Cuts" user)
+  )
+  (net 0 "")
+  (net 1 "LED_A")
+  (gr_rect (start 0 0) (end 50 40) (stroke (width 0.1) (type default)) (layer "Edge.Cuts") (uuid "edge-1"))
+  (footprint "Resistor_SMD:R_0603_1608Metric"
+    (layer "F.Cu")
+    (uuid "fp-u1")
+    (at 20 15 0)
+    (property "Reference" "U1" (at 0 0 0) (layer "F.SilkS") (uuid "p1"))
+    (property "Value" "R" (at 0 0 0) (layer "F.Fab") (uuid "p2"))
+    (pad "1" smd rect (at -0.8 0) (size 0.8 0.9) (layers "F.Cu" "F.Paste" "F.Mask") (net 1 "LED_A") (uuid "pad-1"))
+  )
+)\n`;
+    await writeFile(join(project.dir, "board.kicad_pcb"), boardWithFp);
+
+    // Partial coordinates (x without y) should give a clean v2 error without leaking v1 tuple syntax.
+    await expect(
+      invoke("board_eco", {
+        move: [{ ref: "U1", x: 25 }],
+        adopt: false,
+      }),
+    ).rejects.toThrow("provide both x and y");
+
+    // In-place rotation without x/y should succeed using current (20, 15).
+    const rotRes = await invoke("board_eco", {
+      move: [{ ref: "U1", rotation: 90 }],
+      adopt: false,
+    });
+    expect(rotRes.isError).not.toBe(true);
+    const rotJson = rotRes.json as { candidate?: { pcb: string } | null };
+    expect(rotJson.candidate?.pcb).toBeTruthy();
+    const candText = await readFile(join(project.dir, rotJson.candidate!.pcb), "utf8");
+    expect(candText).toContain("(at 20 15 90)");
+  });
+
+  test("Trace Fix 3B: board_check checks pre-KiCad-10 boards on a temporary upgraded copy without mutating disk", async () => {
+    const { project, services, invoke } = await makeV2Fixture("v2-check-pre10");
+    const pre10Board = SAMPLE_PCB.replace('(net "LED_A")', "\n    (net 1)\n  ");
+    await writeFile(join(project.dir, "board.kicad_pcb"), pre10Board);
+
+    let checkedBoardText = "";
+    let checkedBoardPath = "";
+    services.kicad.runDrc = async (_cli, opts) => {
+      checkedBoardPath = opts.board;
+      checkedBoardText = await readFile(opts.board, "utf8");
+      return {
+        violations: [],
+        unconnected: [],
+        schematicParity: [],
+        counts: { errors: 0, warnings: 0, unconnected: 0 },
+        schematicParityChecked: true,
+      };
+    };
+
+    const res = await invoke("board_check", { erc: false });
+    expect(res.isError).toBe(false);
+    expect(res.text).toContain("temporary upgraded copy");
+    expect(checkedBoardPath).not.toBe(join(project.dir, "board.kicad_pcb"));
+    expect(checkedBoardText).toContain('(net "LED_A")');
+    expect(checkedBoardText).not.toContain("(net 1)");
+    // Original board on disk must remain untouched.
+    expect(await readFile(join(project.dir, "board.kicad_pcb"), "utf8")).toBe(pre10Board);
+  });
+
+  test("Trace Fix 4: render_view(kind='schematic') inspects hierarchy with ownedFilesOnly=true so board.kicad_pro hash matches exportOwnedSchematicSvg", async () => {
+    const { project, services, invoke } = await makeV2Fixture("v2-render-sch-owned");
+    let sawOwnedFilesOnly: boolean | undefined;
+    services.kicad.inspectSchematicHierarchy = async (_cli, opts) => {
+      sawOwnedFilesOnly = opts.ownedFilesOnly;
+      return {
+        rootFile: "board.kicad_sch",
+        projectFile: "board.kicad_pro",
+        aggregateRevision: "b".repeat(64),
+        complete: true,
+        counts: { components: 1, nets: 1, sheets: 1 },
+        sheets: [],
+        referencedFiles: ["board.kicad_sch"],
+        orphanFiles: [],
+        issues: [],
+        source: {
+          hierarchy: "native-kicad-project",
+          electrical: "packaged-kicad-cli-netlist",
+          kicadCli: { path: "kicad-cli", version: "10.0.0" },
+        },
+      };
+    };
+    services.kicad.exportOwnedSchematicSvg = async () => ({
+      sourceRevision: "b".repeat(64),
+      sourceFiles: [],
+      sheets: [{ name: "board.svg", svg: new TextEncoder().encode("<svg/>") }],
+    });
+    services.kicad.rasterizeSvg = async () => ({
+      png: new Uint8Array([137, 80, 78, 71]),
+      width: 640,
+      height: 480,
+    });
+
+    const mockRes = await invoke("render_view", { kind: "schematic", inlineImage: false });
+    expect(mockRes.isError).not.toBe(true);
+    expect(sawOwnedFilesOnly).toBe(true);
+
+    // Real kicad-cli integration check when available: verifies no aggregateRevision mismatch with board.kicad_pro!
+    const realCli = await findKicadCli();
+    if (!realCli) return;
+    const realFix = await makeV2Fixture("v2-render-sch-real");
+    await writeFile(
+      join(realFix.project.dir, "board.kicad_sch"),
+      '(kicad_sch (version 20231120) (generator "eeschema") (uuid "11111111-1111-1111-1111-111111111111") (paper "A4"))\n',
+    );
+    realFix.services.kicad.resolveCli = async () => realCli;
+    realFix.services.kicad.inspectSchematicHierarchy = (cli, opts) => inspectSchematicHierarchy(cli, opts);
+    realFix.services.kicad.exportOwnedSchematicSvg = (cli, opts) => exportOwnedSchematicSvg(cli, opts);
+    realFix.services.kicad.rasterizeSvg = async () => ({
+      png: new Uint8Array([137, 80, 78, 71]),
+      width: 640,
+      height: 480,
+    });
+    const realRes = await realFix.invoke("render_view", { kind: "schematic", inlineImage: false });
+    expect(realRes.isError).not.toBe(true);
+    expect(realRes.text).toContain("Rendered 1 schematic sheet(s)");
+  }, 30_000);
+
+  test("Trace Fix 5: board_revision resolves names, auto-computes expectedRevision on restore, and falls back to checkpoint diff outside git", async () => {
+    const { project, services, invoke } = await makeV2Fixture("v2-revision-fixes");
+    services.design.withSavedFilesRecovery = async (_dir, replace) => replace();
+
+    const saved = await invoke("board_revision", { action: "save", name: "pre-route", reason: "baseline" });
+    expect(saved.isError).not.toBe(true);
+
+    // Mutate board on disk in this non-git temp dir (valid S-expr edit)
+    await writeFile(join(project.dir, "board.kicad_pcb"), SAMPLE_PCB.replace("(width 0.35)", "(width 0.45)"));
+
+    // Non-git diff falls back cleanly to latest checkpoint comparison
+    const diffRes = await invoke("board_revision", { action: "diff" });
+    expect(diffRes.isError).not.toBe(true);
+    expect(diffRes.text).toContain("Project is not a git repository");
+
+    // Restore by checkpoint name WITHOUT providing expectedRevision
+    const restoreRes = await invoke("board_revision", { action: "restore", checkpointId: "pre-route" });
+    expect(restoreRes.isError).not.toBe(true);
+    expect(restoreRes.text).toContain("Restored checkpoint");
+    expect(await readFile(join(project.dir, "board.kicad_pcb"), "utf8")).toBe(SAMPLE_PCB);
+  });
+
+  test("Trace Fix 6: parts_search and part_describe accept optional project, and part_describe tries footprint first for footprint libraries", async () => {
+    const { services, invoke } = await makeV2Fixture("v2-parts-fixes");
+    services.design.searchSymbols = async () => [{ libId: "Device:R", nickname: "Device", name: "R", description: "Resistor" }];
+    services.design.searchFootprints = async () => [];
+    const describeCalls: Array<{ kind: string; libId: string }> = [];
+    services.design.describePart = async (kind, libId) => {
+      describeCalls.push({ kind, libId });
+      return { kind, libId, description: "0603", pads: [] };
+    };
+
+    const searchRes = await invoke("parts_search", { query: "R", project: "ignored-project-arg" });
+    expect(searchRes.isError).not.toBe(true);
+
+    const fpRes = await invoke("part_describe", { libId: "Resistor_SMD:R_0603_1608Metric", project: "ignored-project-arg" });
+    expect(fpRes.isError).not.toBe(true);
+    expect(describeCalls).toEqual([{ kind: "footprint", libId: "Resistor_SMD:R_0603_1608Metric" }]);
+
+    await expect(invoke("part_describe", { libId: "STM32F405" })).rejects.toThrow("parts_search");
+  });
+
+  test("Trace Fix 7: pcb_inspect allows board-wide kinds with references and schematic_inspect lists available nets on unknown netNames", async () => {
+    const { services, invoke } = await makeV2Fixture("v2-inspect-fixes");
+    services.design.query = async (_dir, select) => {
+      if (select === "components") return [{ ref: "U1", value: "MCU" }, { ref: "R1", value: "10k" }];
+      if (select === "pads") return [{ component: "U1", pad: "1", net: "VCC" }];
+      if (select === "board_geometry") return [{ id: "edge-1", layer: "Edge.Cuts", start: { x: 0, y: 0 }, end: { x: 50, y: 40 } }];
+      if (select === "keepouts") return [{ id: "ko-1", layer: "F.Cu" }];
+      return [];
+    };
+    const pcbRes = await invoke("pcb_inspect", {
+      kinds: ["components", "board_geometry", "keepouts"],
+      references: ["U1"],
+    });
+    expect(pcbRes.isError).not.toBe(true);
+    const pcbJson = pcbRes.json as { results: Record<string, { total: number }> };
+    expect(pcbJson.results["components"]?.total).toBe(1);
+    expect(pcbJson.results["board_geometry"]?.total).toBe(1);
+    expect(pcbJson.results["keepouts"]?.total).toBe(1);
+    expect(pcbRes.text).toContain("board-wide; references filter not applied");
+
+    services.kicad.inspectSchematicHierarchy = async () => ({
+      rootFile: "board.kicad_sch",
+      projectFile: "board.kicad_pro",
+      aggregateRevision: "c".repeat(64),
+      complete: true,
+      counts: { components: 1, nets: 2, sheets: 1 },
+      sheets: [],
+      referencedFiles: ["board.kicad_sch"],
+      orphanFiles: [],
+      issues: [],
+      source: {
+        hierarchy: "native-kicad-project",
+        electrical: "packaged-kicad-cli-netlist",
+        kicadCli: { path: "kicad-cli", version: "10.0.0" },
+      },
+    });
+    services.design.schematicInspect = async () => ({
+      revision: "1",
+      pcbRevision: "1",
+      symbols: [],
+      wires: [],
+      localLabels: [],
+      globalLabels: [],
+      junctions: [],
+      noConnects: [],
+      texts: [],
+      nets: [
+        { name: "VCC_IN", itemIds: [] },
+        { name: "GND", itemIds: [] },
+      ],
+      erc: { errors: 0, warnings: 0, markers: [] },
+    });
+    await expect(invoke("schematic_inspect", { netNames: ["VCC"] })).rejects.toThrow(
+      "Available nets on this sheet: VCC_IN, GND",
+    );
   });
 });

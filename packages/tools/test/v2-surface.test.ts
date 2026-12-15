@@ -295,7 +295,7 @@ describe("CP4 v2 ergonomic fixes & UI registry isolation", () => {
         searchFootprints: async () => [],
         describePart: async (kind, libId) => {
           calls.push({ kind, libId });
-          if (kind === "symbol" && libId.startsWith("Resistor_SMD:")) {
+          if (kind === "symbol" && (libId.startsWith("Resistor_SMD:") || libId.startsWith("CustomLib:"))) {
             throw new Error(`symbol ${libId} not found`);
           }
           return {
@@ -321,10 +321,14 @@ describe("CP4 v2 ergonomic fixes & UI registry isolation", () => {
 
     const fp = await call("part_describe", { libId: "Resistor_SMD:R_0603_1608Metric" });
     expect((fp.json as Record<string, unknown>)["kind"]).toBe("footprint");
+
+    const customFp = await call("part_describe", { libId: "CustomLib:MyFootprint" });
+    expect((customFp.json as Record<string, unknown>)["kind"]).toBe("footprint");
     expect(calls).toEqual([
       { kind: "symbol", libId: "Device:R" },
-      { kind: "symbol", libId: "Resistor_SMD:R_0603_1608Metric" },
       { kind: "footprint", libId: "Resistor_SMD:R_0603_1608Metric" },
+      { kind: "symbol", libId: "CustomLib:MyFootprint" },
+      { kind: "footprint", libId: "CustomLib:MyFootprint" },
     ]);
   });
 
