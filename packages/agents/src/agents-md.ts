@@ -21,6 +21,8 @@ export interface AgentDocsContext {
   fabdeskCliUnavailableReason?: string | undefined;
   /** Experimental interfaces without Fabdesk MCP tools. */
   interfaceMode?: "substrate" | "programmable";
+  /** Flat direct-engine v2 MCP surface (`FABDESK_MCP_V2=1`): concise reference, zero v1 discovery/ceremony. */
+  v2Mode?: boolean | undefined;
 }
 
 /** Design rules for prefab blanks, keyed by `fabdesk.json` `board.template`. */
@@ -141,13 +143,26 @@ ${!ctx.interfaceMode && ctx.boardWorkflow ? "| `circuit.netlist.json` | Source f
 ${
   ctx.interfaceMode
     ? ""
-    : `${TOOL_NEEDS}\n${ctx.kicadCli ? `Resolved KiCad CLI: \`${ctx.kicadCli}\`.\n` : ""}${
-        ctx.shellExecutables
-          ? `Host executables available to the agent: ${Object.entries(ctx.shellExecutables)
-              .map(([name, path]) => `\`${name}\` = \`${path}\``)
-              .join("; ")}.\n`
-          : ""
-      }\n${ctx.boardWorkflow ? `${BOARD_START_MAP_MD.replaceAll("{{MCP_SERVER_NAME}}", () => mcp)}\n${OTHER_TOOLSETS_SECTION}` : `${OFFBOARD_SECTION}\n\n${SHOPPING_SECTION}`}\n\n`
+    : ctx.v2Mode
+      ? `${ctx.toolsMarkdown ? `${ctx.toolsMarkdown}\n\n` : ""}## Working guidelines
+- All core PCB MCP tools are already loaded on \`${mcp}\`; no discovery or toolset loading is needed.
+- Both authoring paths are first-class: \`schematic_edit\` (direct native KiCad schematic) and \`circuit_build\` (\`circuit.netlist.json\` compiler).
+- \`board_check\` measures refilled-zone project-severity KiCad DRC (with schematic parity) and ERC, returning facts (\`isError=false\`) with full JSON under \`reports/\`.
+- Never create symlinks in the project root. Respect KiCad locked items unless explicitly approved.
+- Shell reads/scripts and \`$KICAD_CLI\` are available when helpful.${ctx.kicadCli ? `\n- Resolved KiCad CLI: \`${ctx.kicadCli}\`.` : ""}${
+          ctx.shellExecutables
+            ? `\n- Host executables: ${Object.entries(ctx.shellExecutables)
+                .map(([name, path]) => `\`${name}\` = \`${path}\``)
+                .join("; ")}.`
+            : ""
+        }\n\n`
+      : `${TOOL_NEEDS}\n${ctx.kicadCli ? `Resolved KiCad CLI: \`${ctx.kicadCli}\`.\n` : ""}${
+          ctx.shellExecutables
+            ? `Host executables available to the agent: ${Object.entries(ctx.shellExecutables)
+                .map(([name, path]) => `\`${name}\` = \`${path}\``)
+                .join("; ")}.\n`
+            : ""
+        }\n${ctx.boardWorkflow ? `${BOARD_START_MAP_MD.replaceAll("{{MCP_SERVER_NAME}}", () => mcp)}\n${OTHER_TOOLSETS_SECTION}` : `${OFFBOARD_SECTION}\n\n${SHOPPING_SECTION}`}\n\n`
 }${USER_START}
 ${userSection.trim() === "" ? DEFAULT_USER_SECTION : userSection.trim()}
 ${USER_END}

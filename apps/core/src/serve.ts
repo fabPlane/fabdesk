@@ -10,7 +10,10 @@ import { usageArchiveAllowed } from "@fabdesk/protocol";
 import {
   ToolError,
   createRegistry,
+  createV2Registry,
+  isMcpV2Enabled,
   toolsMarkdown,
+  v2ToolsMarkdown,
   type CoreServices,
   type ProjectHandle,
   type ToolRegistry,
@@ -510,6 +513,8 @@ export async function serve(opts: ServeOptions = {}): Promise<Daemon> {
   }
 
   const registry = createRegistry({ channel: config.channel });
+  const v2AllRegistry = createV2Registry({ includeCad: true, includeSim: true });
+  const v2CoreRegistry = createV2Registry();
   /** The board workflow stage tools are registered (board_check is the first of them). */
   const boardWorkflowReady = () => registry.get("board_check") !== undefined;
   const ctxFactory = createContextFactory({ services, projects, tokens, telemetry });
@@ -576,7 +581,11 @@ export async function serve(opts: ServeOptions = {}): Promise<Daemon> {
     },
     // Only fabdesk's own tools have annotations the classifier trusts; another server's tool is a write.
     annotationsFor: (tool, server) =>
-      server === null || server === "fabdesk" ? registry.get(tool)?.annotations : undefined,
+      server === null || server === "fabdesk"
+        ? isMcpV2Enabled()
+          ? (v2AllRegistry.get(tool)?.annotations ?? registry.get(tool)?.annotations)
+          : registry.get(tool)?.annotations
+        : undefined,
     resolveProject: (id) => projects.handle(id),
     projectTransitioning: (id) => projects.isPromoting(id),
     ...(opts.approvalTimeoutMs !== undefined ? { approvalTimeoutMs: opts.approvalTimeoutMs } : {}),
@@ -590,12 +599,18 @@ export async function serve(opts: ServeOptions = {}): Promise<Daemon> {
         .map((f) => join(project.dir, "sketches", f.path));
       const board = project.manifest().board;
       const cli = await services.kicad.resolveCli().catch(() => null);
+      const v2Mode = isMcpV2Enabled();
       return agents.writeAgentDocs(project.dir, {
         projectName: project.name,
-        toolsMarkdown: toolsMarkdown(registry),
-        boardWorkflow: boardWorkflowReady(),
+        toolsMarkdown: v2Mode ? v2ToolsMarkdown(v2CoreRegistry) : toolsMarkdown(registry),
+        boardWorkflow: v2Mode ? false : boardWorkflowReady(),
+        v2Mode,
         ...(agentId === "codex" && store.settings.get().agents.codex?.permissionMode !== "bypass"
-          ? { fabdeskCliUnavailableReason: "Codex workspace shell networking does not reach the desktop loopback endpoint. Use MCP capability_search/capability_call or direct MCP tools for tool discovery and execution; do not retry fabpcb tool requests from the shell." }
+          ? {
+              fabdeskCliUnavailableReason: v2Mode
+                ? "Codex workspace shell networking does not reach the desktop loopback endpoint. Use the direct Fabdesk MCP tools directly; do not retry fabpcb tool requests from the shell."
+                : "Codex workspace shell networking does not reach the desktop loopback endpoint. Use MCP capability_search/capability_call or direct MCP tools for tool discovery and execution; do not retry fabpcb tool requests from the shell.",
+            }
           : { fabdeskCli: await activeCli() }),
         ...(cli ? { kicadCli: cli.path } : {}),
         shellExecutables: Object.fromEntries(

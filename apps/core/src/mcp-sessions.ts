@@ -9,9 +9,12 @@ import type { GetPromptResult, ReadResourceResult } from "@modelcontextprotocol/
 import { z } from "zod/v4";
 import {
   attachToRegistry,
+  createV2Registry,
   FABDESK_SERVER_ICONS,
+  isMcpV2Enabled,
   projectHasPlacedBoard,
   TOOLSETS,
+  V2_INSTRUCTIONS,
   type ToolsetId,
   type ContextFactory,
   type McpAppsMode,
@@ -372,12 +375,27 @@ export class McpSessionManager {
     // Let clients that cannot refresh opt into the complete inventory at initialization.
     const query = new URL(req.url).searchParams;
     const profile = query.get("profile");
+    const useV2 =
+      profile === "v2" ||
+      (!profile && isMcpV2Enabled());
     // An external session names its project (the stdio proxy's folder): it starts as a desktop run on it would.
     const projectRef = query.get("project");
-    if (projectRef && this.opts.startToolsets && !profile && !query.has("toolsets") && !query.has("start"))
+    if (!useV2 && projectRef && this.opts.startToolsets && !profile && !query.has("toolsets") && !query.has("start"))
       applyStartToolsets(query, await this.opts.startToolsets(projectRef).catch(() => []));
-    const agentProfile = profile === "planning" || profile === "substrate";
+    const agentProfile = profile === "planning" || profile === "substrate" || useV2;
     const boardDocs = !agentProfile && this.opts.registry.get("board_check") !== undefined;
+    const domains = new Set(
+      (query.get("domains") ?? "")
+        .split(",")
+        .map((d) => d.trim().toLowerCase())
+        .filter(Boolean),
+    );
+    const activeRegistry = useV2
+      ? createV2Registry({
+          includeCad: domains.has("cad"),
+          includeSim: domains.has("sim"),
+        })
+      : this.opts.registry;
     const server = new McpServer(
       {
         name: "fabdesk",
@@ -386,10 +404,11 @@ export class McpSessionManager {
         icons: FABDESK_SERVER_ICONS,
       },
       {
-        instructions:
-          INSTRUCTIONS +
-          (boardDocs ? boardWorkflowInstructions({ listed: query.get("start") === "board" }) : "") +
-          (canAsk ? USER_INPUT_INSTRUCTIONS : ""),
+        instructions: useV2
+          ? V2_INSTRUCTIONS + (canAsk ? USER_INPUT_INSTRUCTIONS : "")
+          : INSTRUCTIONS +
+            (boardDocs ? boardWorkflowInstructions({ listed: query.get("start") === "board" }) : "") +
+            (canAsk ? USER_INPUT_INSTRUCTIONS : ""),
         maxToolInputElements: MCP_MAX_TOOL_INPUT_ELEMENTS,
       },
     );
@@ -417,9 +436,10 @@ export class McpSessionManager {
     transport.onclose = () => {
       if (transport.sessionId) this.sessions.delete(transport.sessionId);
     };
-    const initialToolsets = initialToolsetsFor(query.get("toolsets"));
-    const initialTools =
-      profile === "planning"
+    const initialToolsets = useV2 ? ["core" as ToolsetId] : initialToolsetsFor(query.get("toolsets"));
+    const initialTools = useV2
+      ? activeRegistry.list().map((t) => t.name)
+      : profile === "planning"
         ? ["request_project_creation"]
         : profile === "native"
           ? nativeToolsFor(query.get("toolsets"), this.opts.registry)
@@ -432,15 +452,15 @@ export class McpSessionManager {
     // `?apps=on` forces them (stdio proxy started with --apps). The agent profiles never get them.
     const appsParam = query.get("apps");
     const apps: McpAppsMode =
-      profile === "native" || profile === "substrate" || profile === "planning"
+      useV2 || profile === "native" || profile === "substrate" || profile === "planning"
         ? "off"
         : appsParam === "on" || appsParam === "off"
           ? appsParam
           : "auto";
     const ownRun = this.opts.ownRun?.(opts.token ?? null) === true;
     const declaredTimeout = Number(query.get("toolTimeoutSec"));
-    const excludeToolsets = defaultMcpExcludedToolsets();
-    attachToRegistry(server, this.opts.registry, this.opts.ctxFactory, {
+    const excludeToolsets = useV2 ? (["app"] as const) : defaultMcpExcludedToolsets();
+    attachToRegistry(server, activeRegistry, this.opts.ctxFactory, {
       apps,
       ...(excludeToolsets.length ? { excludeToolsets } : {}),
       durableWaitMs: (client) =>
@@ -450,7 +470,8 @@ export class McpSessionManager {
         }),
       ...(initialToolsets ? { initialToolsets } : {}),
       ...(initialTools ? { initialTools } : {}),
-      ...(profile === "native" ? { capabilityExclude: [...NATIVE_CAPABILITY_EXCLUDE] } : {}),
+      ...(useV2 ? { capabilities: false } : {}),
+      ...(!useV2 && profile === "native" ? { capabilityExclude: [...NATIVE_CAPABILITY_EXCLUDE] } : {}),
       ...(profile === "substrate" ? { capabilities: false, toolsOnly: true } : {}),
       ...(profile === "planning" ? { capabilities: false, toolsOnly: true } : {}),
     });

@@ -1,0 +1,222 @@
+/**
+ * Fabdesk v2 unified verification tool: `board_check`.
+ * Measures KiCad DRC (refilled zones + project severities + schematic parity) and saved-hierarchy ERC.
+ * Normal electrical/DRC findings are design facts (`isError: false`); full reports live under `reports/`.
+ */
+import { readFile } from "node:fs/promises";
+import { dirname, join, relative } from "node:path";
+import { z } from "zod/v4";
+import { runKicadCli } from "@fabdesk/kicad";
+import { legacyNetRefs, locateProject, upgradeCopy } from "@fabdesk/board-workflow";
+import { replaceBoardFile } from "../board-adopt";
+import { runDurable } from "../durable";
+import { PROJECT_FILES, exists, jailPath, writeJson } from "../fs";
+import { defineTool, ToolError } from "../registry";
+import { inspectSavedHierarchy, ok, p, requireKicad } from "../tools/common";
+import { describeViolation } from "../tools/core";
+
+export const board_check = defineTool({
+  name: "board_check",
+  boardScoped: true,
+  toolset: "core",
+  title: "Run KiCad DRC, parity, and ERC",
+  description:
+    "Measure saved-board KiCad DRC (with refilled zones, project rule severities, unconnected items, and schematic parity) and/or saved-hierarchy ERC in one call. Writes full JSON reports to reports/drc.json and reports/erc.json and returns bounded counts + top findings with isError=false. Pre-KiCad-10 numeric-net boards can be upgraded with upgradePre10=true.",
+  inputSchema: {
+    drc: z.boolean().default(true).describe("Run KiCad PCB DRC with refilled zones."),
+    erc: z
+      .boolean()
+      .optional()
+      .describe("Run KiCad schematic ERC. Defaults to true when a saved schematic exists."),
+    parity: z.boolean().default(true).describe("Include PCB-to-schematic parity in DRC when a schematic exists."),
+    drcSeverity: z
+      .enum(["project", "error", "all"])
+      .default("project")
+      .describe("DRC rule severity mode; default 'project' respects the board's own .kicad_pro severities."),
+    ercSeverity: z.enum(["all", "error"]).default("all"),
+    limit: z.number().int().min(1).max(200).default(30).describe("Max findings returned inline per section."),
+    pcb: z.string().min(1).optional().describe("Project-relative .kicad_pcb path; defaults to board.kicad_pcb."),
+    upgradePre10: z
+      .boolean()
+      .default(false)
+      .describe("Upgrade a pre-KiCad-10 numeric-net board copy via kicad-cli before running DRC."),
+    locksApproved: z
+      .string()
+      .trim()
+      .min(1)
+      .optional()
+      .describe("Explicit user approval wording if upgrading a board with locked items."),
+  },
+  annotations: {
+    readOnlyHint: false,
+    destructiveHint: false,
+    openWorldHint: false,
+    idempotentHint: true,
+  },
+  longRunning: true,
+  handler: (args, outerCtx) =>
+    runDurable(outerCtx, "board_check", async (ctx) => {
+      const project = ctx.requireProject();
+      const cli = await requireKicad(ctx);
+      const files = args.drc || args.pcb ? await locateProject(project.dir, args.pcb).catch(() => null) : null;
+      const schematicPath = files ? join(dirname(files.pcb), `${files.stem}.kicad_sch`) : p(project, PROJECT_FILES.boardSch);
+      const hasSchematic = await exists(schematicPath);
+      const runErcFlag = args.erc ?? hasSchematic;
+      const lines: string[] = [];
+      const payload: Record<string, unknown> = { kicadCli: cli.version };
+
+      if (args.drc) {
+        const located = files ?? (await locateProject(project.dir, args.pcb));
+        const boardPath = located.pcb;
+        const boardText = await readFile(boardPath, "utf8");
+        const legacyCount = legacyNetRefs(boardText);
+
+        if (legacyCount > 0) {
+          if (!args.upgradePre10) {
+            throw new ToolError(
+              `${relative(project.dir, boardPath)} uses the pre-KiCad-10 numeric net format (${legacyCount} copper items). Re-run board_check with {"upgradePre10": true} to upgrade a verified copy while keeping a backup.`,
+              "precondition",
+            );
+          }
+          ctx.progress(0.1, "upgrading pre-10 board format");
+          const outDir = join(
+            project.dir,
+            ".fabdesk",
+            "board",
+            "upgrade",
+            new Date().toISOString().replace(/[:.]/g, "-"),
+          );
+          const upgraded = await upgradeCopy(boardPath, outDir, {
+            kicad: async (file) => {
+              await runKicadCli(cli, ["pcb", "upgrade", "--force", file], {
+                ...(ctx.signal ? { signal: ctx.signal } : {}),
+              });
+            },
+          });
+          const replaced = await replaceBoardFile(ctx, {
+            ...(args.locksApproved ? { locks_approved: args.locksApproved } : {}),
+            candidate: upgraded.board,
+            board: relative(project.dir, boardPath),
+            reason: `pre-10 format upgrade (${upgraded.method})`,
+          });
+          lines.push(
+            `Upgraded ${relative(project.dir, boardPath)} from pre-KiCad-10 (${upgraded.legacyBefore} numeric-net items): ${replaced.text}`,
+          );
+        }
+
+        const drcOut = await jailPath(project.dir, `${PROJECT_FILES.reports}/drc.json`);
+        ctx.progress(0.3, "running KiCad DRC with refilled zones");
+        const drc = await ctx.services.kicad.runDrc(cli, {
+          board: boardPath,
+          outFile: drcOut,
+          severity: args.drcSeverity,
+          refillZones: true,
+          schematicParity: Boolean(hasSchematic && args.parity && !ctx.board),
+          signal: ctx.signal,
+        });
+        await writeJson(drcOut, drc);
+
+        const parityCount = drc.schematicParity.length;
+        const shownViolations = drc.violations.slice(0, args.limit);
+        const shownUnconnected = drc.unconnected.slice(0, args.limit);
+        const shownParity = drc.schematicParity.slice(0, args.limit);
+
+        lines.push(
+          `DRC (${relative(project.dir, boardPath)}, severity=${args.drcSeverity}, zones refilled, parity=${drc.schematicParityChecked ? "checked" : "skipped"}): ` +
+            `${drc.counts.errors} errors, ${drc.counts.warnings} warnings, ${drc.counts.unconnected} unconnected` +
+            `${drc.schematicParityChecked ? `, ${parityCount} parity` : ""}. Report: reports/drc.json`,
+        );
+        for (const v of shownViolations) lines.push(`  [DRC ${v.severity}] ${describeViolation(v)}`);
+        if (drc.violations.length > shownViolations.length) {
+          lines.push(`  ... (${drc.violations.length - shownViolations.length} more DRC items in reports/drc.json)`);
+        }
+        for (const u of shownUnconnected) lines.push(`  [OPEN] ${describeViolation(u)}`);
+        if (drc.unconnected.length > shownUnconnected.length) {
+          lines.push(`  ... (${drc.unconnected.length - shownUnconnected.length} more opens in reports/drc.json)`);
+        }
+        for (const item of shownParity) lines.push(`  [PARITY] ${describeViolation(item)}`);
+        if (parityCount > shownParity.length) {
+          lines.push(`  ... (${parityCount - shownParity.length} more parity items in reports/drc.json)`);
+        }
+
+        payload["drc"] = {
+          pcb: relative(project.dir, boardPath),
+          severity: args.drcSeverity,
+          refillZones: true,
+          schematicParityChecked: Boolean(drc.schematicParityChecked),
+          counts: { ...drc.counts, parity: parityCount },
+          violations: shownViolations,
+          unconnected: shownUnconnected,
+          schematicParity: shownParity,
+          truncated: {
+            violations: Math.max(0, drc.violations.length - shownViolations.length),
+            unconnected: Math.max(0, drc.unconnected.length - shownUnconnected.length),
+            parity: Math.max(0, parityCount - shownParity.length),
+          },
+          reportPath: `${PROJECT_FILES.reports}/drc.json`,
+        };
+      }
+
+      if (runErcFlag) {
+        if (!hasSchematic) {
+          throw new ToolError("Cannot run ERC: board.kicad_sch does not exist.", "precondition");
+        }
+        if (ctx.board) {
+          lines.push("ERC: skipped (assembly member DRC is PCB-only).");
+        } else {
+          ctx.progress(0.7, "running KiCad ERC");
+          const hierarchy = await inspectSavedHierarchy(ctx, project, cli);
+          const ercOut = await jailPath(project.dir, `${PROJECT_FILES.reports}/erc.json`);
+          if (!hierarchy.complete || hierarchy.counts.components === 0) {
+            const reason = !hierarchy.complete
+              ? `incomplete schematic hierarchy (${hierarchy.issues.map((i) => `${i.kind}: ${i.path}`).join(", ")})`
+              : "saved schematic has 0 components";
+            const summary = {
+              applicable: false,
+              reason,
+              counts: { errors: 0, warnings: 0 },
+              hierarchyComplete: hierarchy.complete,
+              sheets: hierarchy.counts.sheets,
+              components: hierarchy.counts.components,
+              reportPath: `${PROJECT_FILES.reports}/erc.json`,
+            };
+            await writeJson(ercOut, summary);
+            lines.push(`ERC not applicable: ${reason}.`);
+            payload["erc"] = summary;
+          } else {
+            const erc = await ctx.services.kicad.runErc(cli, {
+              schematic: schematicPath,
+              outFile: ercOut,
+              severity: args.ercSeverity,
+              signal: ctx.signal,
+            });
+            await writeJson(ercOut, erc);
+            const shown = erc.violations.slice(0, args.limit);
+            lines.push(
+              `ERC (${hierarchy.counts.sheets} sheet(s), ${hierarchy.counts.components} components): ` +
+                `${erc.counts.errors} errors, ${erc.counts.warnings} warnings. Report: reports/erc.json`,
+            );
+            for (const v of shown) lines.push(`  [ERC ${v.severity}] ${describeViolation(v)}`);
+            if (erc.violations.length > shown.length) {
+              lines.push(`  ... (${erc.violations.length - shown.length} more ERC items in reports/erc.json)`);
+            }
+            payload["erc"] = {
+              applicable: true,
+              counts: erc.counts,
+              hierarchyComplete: hierarchy.complete,
+              sheets: hierarchy.counts.sheets,
+              components: hierarchy.counts.components,
+              violations: shown,
+              truncatedViolations: Math.max(0, erc.violations.length - shown.length),
+              reportPath: `${PROJECT_FILES.reports}/erc.json`,
+            };
+          }
+        }
+      }
+
+      ctx.progress(1, "done");
+      return { ...ok(lines.join("\n"), payload), isError: false };
+    }),
+});
+
+export const v2CheckTools = [board_check] as const;

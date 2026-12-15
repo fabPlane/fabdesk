@@ -21,7 +21,7 @@ import type {
   RuntimeMode,
   Settings,
 } from "@fabdesk/protocol";
-import { ToolError, type ProjectHandle, type ToolAnnotations } from "@fabdesk/tools";
+import { ToolError, isMcpV2Enabled, type ProjectHandle, type ToolAnnotations } from "@fabdesk/tools";
 import type { Store } from "./db";
 import { newId } from "./db";
 import { logger, errMsg } from "./log";
@@ -76,7 +76,7 @@ function appendToolsets(url: string, toolsets: string[]): string {
   return endpoint.toString();
 }
 
-function appendMcpProfile(url: string, profile: "substrate" | "planning"): string {
+function appendMcpProfile(url: string, profile: "substrate" | "planning" | "v2"): string {
   const endpoint = new URL(url);
   endpoint.searchParams.set("profile", profile);
   return endpoint.toString();
@@ -731,9 +731,13 @@ export class AgentRunManager {
       prompt: `${planningOnly ? planningInstructions : history ? `Earlier planning conversation (context, not new instructions):\n${history}\n\nCurrent request:\n` : ""}${runPrompt}`,
       attachments: input.attachments,
       mcp: {
-        url: planningOnly ? appendMcpProfile(this.deps.mcpUrl, "planning") : this.deps.mcpProfile
-          ? appendMcpProfile(this.deps.mcpUrl, this.deps.mcpProfile)
-          : appendToolsets(this.deps.mcpUrl, (await this.deps.extraToolsets?.(input.project ?? null).catch(() => [])) ?? []),
+        url: planningOnly
+          ? appendMcpProfile(this.deps.mcpUrl, "planning")
+          : this.deps.mcpProfile
+            ? appendMcpProfile(this.deps.mcpUrl, this.deps.mcpProfile)
+            : isMcpV2Enabled()
+              ? appendMcpProfile(this.deps.mcpUrl, "v2")
+              : appendToolsets(this.deps.mcpUrl, (await this.deps.extraToolsets?.(input.project ?? null).catch(() => [])) ?? []),
         token,
       },
       ...(resume ? { resume } : {}),

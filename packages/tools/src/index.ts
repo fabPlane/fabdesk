@@ -35,3 +35,13 @@ export * from "./child-tasks";
 export { visiblePublishedFile, publicationInProgress } from "./publication-visibility";
 
 export { snapshotProjectDependencies } from "./project-dependencies";
+export {
+  V2_CORE_TOOLS,
+  V2_CAD_TOOLS,
+  V2_SIM_TOOLS,
+  V2_CORE_TOOL_NAMES,
+  V2_INSTRUCTIONS,
+  createV2Registry,
+  isMcpV2Enabled,
+  v2ToolsMarkdown,
+} from "./v2/index";

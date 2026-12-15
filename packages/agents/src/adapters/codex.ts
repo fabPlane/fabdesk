@@ -232,7 +232,9 @@ export function codexArgs(
 
 function withNativeProfile(url: string): string {
   const endpoint = new URL(url);
-  if (!endpoint.searchParams.has("profile")) endpoint.searchParams.set("profile", "native");
+  if (!endpoint.searchParams.has("profile")) {
+    endpoint.searchParams.set("profile", process.env["FABDESK_MCP_V2"] === "1" ? "v2" : "native");
+  }
   return endpoint.toString();
 }
 

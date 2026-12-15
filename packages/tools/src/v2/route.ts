@@ -1,0 +1,896 @@
+/**
+ * Fabdesk v2 routing & durable job tools: `board_route` and `job_control`.
+ *
+ * Replaces v1's split routing engines (`route_run`/`route_*` + 27-action `board_route` + `board_job` +
+ * `board_engines` + `board_edit.connect`) with ONE direct-engine routing tool supporting all 4 routers
+ * (`freerouting`, `fab_router`, `krt`, `tracemaker`), seed-width preservation, side-by-side variants,
+ * project-severity DRC scoring, `.kicad_pro` preservation, and ONE unified durable job controller.
+ */
+import { randomUUID } from "node:crypto";
+import { copyFile, mkdir, readFile, writeFile } from "node:fs/promises";
+import { basename, join, relative } from "node:path";
+import { z } from "zod/v4";
+import {
+  edit,
+  lastmile as L,
+  layout,
+  locateProject,
+  parseBoard,
+  profile,
+  readOperationInputs,
+} from "@fabdesk/board-workflow";
+import { adoptCandidate, designFileHashes } from "../board-adopt";
+import {
+  cancelDurableJob,
+  getDurableJob,
+  listDurableJobs,
+  runDurable,
+  settled,
+  stillRunning,
+  unknownJobReason,
+  waitJob,
+} from "../durable";
+import { PROJECT_FILES, exists, jailPath, writeJson } from "../fs";
+import { defineTool, mutationInputObject, ToolError, type ToolContext } from "../registry";
+import { boardMemGiB, governor } from "../resources";
+import { runTraceMaker } from "../routers";
+import { quality, qualityText, readCopper, recordRemoval } from "../routing-quality";
+import type { DrcViolation, KicadCli } from "../services";
+import { layoutHost } from "../tools/board-host";
+import { ok, requireKicad, runLiveDrc } from "../tools/common";
+
+type ConcreteRouter = "freerouting" | "fab_router" | "krt" | "tracemaker";
+
+const RouterChoice = z.enum(["auto", "freerouting", "fab_router", "krt", "tracemaker"]);
+const ConcreteRouterSchema = z.enum(["freerouting", "fab_router", "krt", "tracemaker"]);
+
+const PerNetRule = mutationInputObject({
+  net: z.string().min(1),
+  widthMm: z.number().positive().optional(),
+  viaDiameterMm: z.number().positive().optional(),
+  viaDrillMm: z.number().positive().optional(),
+});
+
+const PairRule = mutationInputObject({
+  p: z.string().min(1),
+  n: z.string().min(1),
+  widthMm: z.number().positive().optional(),
+  gapMm: z.number().nonnegative().optional(),
+  skewToleranceMm: z.number().nonnegative().optional(),
+});
+
+const RouteVariant = mutationInputObject({
+  label: z.string().min(1).max(60).optional(),
+  router: ConcreteRouterSchema,
+  freeroutingPasses: z.number().int().min(1).max(1000).optional(),
+  widthMm: z.number().positive().optional(),
+  layers: z.array(z.string().min(1)).min(1).max(32).optional(),
+  krtGridMm: z.number().positive().optional(),
+  krtViaCost: z.number().nonnegative().optional(),
+});
+
+type ScoreSummary = {
+  errors: number;
+  warnings: number;
+  unconnected: number;
+  openNets: string[];
+  unconnectedItems: DrcViolation[];
+};
+
+async function stageBoardDir(projectDir: string, stem: string, pcbName: string, stageDir: string): Promise<void> {
+  await mkdir(stageDir, { recursive: true });
+  for (const name of [pcbName, `${stem}.kicad_pro`, `${stem}.kicad_sch`, `${stem}.kicad_dru`]) {
+    const src = join(projectDir, name);
+    if (await exists(src)) {
+      await copyFile(src, join(stageDir, name));
+    }
+  }
+}
+
+async function scoreStageBoard(
+  ctx: ToolContext,
+  cli: KicadCli,
+  boardPath: string,
+  outFile: string,
+): Promise<ScoreSummary> {
+  const report = await runLiveDrc(ctx, cli, {
+    board: boardPath,
+    outFile,
+    parity: false,
+    refill: true,
+    signal: ctx.signal,
+  });
+  const openNets = [
+    ...new Set(
+      report.unconnected
+        .flatMap((u) => u.nets)
+        .filter((n): n is string => Boolean(n)),
+    ),
+  ].sort();
+  return {
+    errors: report.counts.errors,
+    warnings: report.counts.warnings,
+    unconnected: report.counts.unconnected,
+    openNets,
+    unconnectedItems: report.unconnected,
+  };
+}
+
+/** Merge seed widths from existing copper + explicit perNet/pair/widthMm overrides. */
+function buildPerNetWidths(
+  boardText: string,
+  opts: {
+    widthMm?: number | undefined;
+    nets?: string[] | undefined;
+    perNet?: Array<z.infer<typeof PerNetRule>> | undefined;
+    pairs?: Array<z.infer<typeof PairRule>> | undefined;
+  },
+): Array<{ net: string; widthMm: number; viaDiameterMm?: number; viaDrillMm?: number }> {
+  const byNet = new Map<string, { net: string; widthMm: number; viaDiameterMm?: number; viaDrillMm?: number }>();
+
+  // Preserve existing seed widths for every net currently routed on the board.
+  try {
+    const parsed = parseBoard(boardText);
+    const seedLengths = new Map<string, Map<number, number>>();
+    for (const seg of parsed.segments) {
+      if (!seg.net || !(seg.w > 0)) continue;
+      const len = Math.hypot(seg.b[0] - seg.a[0], seg.b[1] - seg.a[1]);
+      const rounded = Number(seg.w.toFixed(4));
+      let bucket = seedLengths.get(seg.net);
+      if (!bucket) {
+        bucket = new Map();
+        seedLengths.set(seg.net, bucket);
+      }
+      bucket.set(rounded, (bucket.get(rounded) ?? 0) + Math.max(len, 0.01));
+    }
+    for (const [net, widths] of seedLengths) {
+      let bestW = 0;
+      let bestLen = -1;
+      for (const [w, len] of widths) {
+        if (len > bestLen) {
+          bestW = w;
+          bestLen = len;
+        }
+      }
+      if (bestW > 0) byNet.set(net, { net, widthMm: bestW });
+    }
+  } catch {
+    /* ignore unparseable mock/stub boards */
+  }
+
+  // Apply explicit global widthMm to explicitly requested nets.
+  if (opts.widthMm !== undefined && opts.nets?.length) {
+    for (const net of opts.nets) {
+      const prev = byNet.get(net);
+      byNet.set(net, { ...prev, net, widthMm: opts.widthMm });
+    }
+  }
+
+  // Apply explicit pair widths.
+  for (const pair of opts.pairs ?? []) {
+    if (pair.widthMm !== undefined) {
+      for (const net of [pair.p, pair.n]) {
+        const prev = byNet.get(net);
+        byNet.set(net, { ...prev, net, widthMm: pair.widthMm });
+      }
+    }
+  }
+
+  // Explicit per-net overrides win over everything.
+  for (const entry of opts.perNet ?? []) {
+    const prev = byNet.get(entry.net);
+    const widthMm = entry.widthMm ?? prev?.widthMm;
+    if (widthMm !== undefined) {
+      byNet.set(entry.net, {
+        ...prev,
+        net: entry.net,
+        widthMm,
+        ...(entry.viaDiameterMm !== undefined ? { viaDiameterMm: entry.viaDiameterMm } : {}),
+        ...(entry.viaDrillMm !== undefined ? { viaDrillMm: entry.viaDrillMm } : {}),
+      });
+    }
+  }
+
+  return [...byNet.values()];
+}
+
+async function pickAutoRouter(
+  ctx: ToolContext,
+  opts: { wantKrtFeatures: boolean },
+): Promise<ConcreteRouter> {
+  if (opts.wantKrtFeatures) {
+    const krtSnap = ctx.services.routers?.get("krt");
+    if (krtSnap?.ready) return "krt";
+  }
+  const designStatus = await ctx.services.design.status().catch(() => null);
+  if (designStatus?.routers?.freerouting?.ok !== false && designStatus?.ok !== false) {
+    return "freerouting";
+  }
+  if (designStatus?.routers?.fab_router?.ok !== false && designStatus?.ok !== false) {
+    return "fab_router";
+  }
+  if (ctx.services.routers?.get("krt")?.ready) return "krt";
+  if (ctx.services.routers?.get("tracemaker")?.ready) return "tracemaker";
+  return "freerouting";
+}
+
+type VariantOutcome = {
+  label: string;
+  router: ConcreteRouter;
+  stageDir: string;
+  boardPath: string;
+  wallMs: number;
+  message: string;
+  error?: string;
+  before: ScoreSummary;
+  after?: ScoreSummary;
+  narrowedNets: string[];
+};
+
+function isVariantBetter(v: VariantOutcome, before: ScoreSummary): boolean {
+  if (v.error || !v.after) return false;
+  if (v.after.errors > before.errors) return false;
+  return v.after.unconnected < before.unconnected || (v.after.unconnected === 0 && v.after.errors <= before.errors);
+}
+
+function rankVariants(candidates: VariantOutcome[]): VariantOutcome | null {
+  const valid = candidates.filter((c) => !c.error && c.after);
+  if (!valid.length) return null;
+  return [...valid].sort((a, b) => {
+    const ae = a.after!.errors - b.after!.errors;
+    if (ae !== 0) return ae;
+    const au = a.after!.unconnected - b.after!.unconnected;
+    if (au !== 0) return au;
+    const an = a.narrowedNets.length - b.narrowedNets.length;
+    if (an !== 0) return an;
+    return a.wallMs - b.wallMs;
+  })[0]!;
+}
+
+async function runSingleVariant(
+  ctx: ToolContext,
+  cli: KicadCli,
+  params: {
+    projectDir: string;
+    stem: string;
+    pcbName: string;
+    stageDir: string;
+    label: string;
+    router: ConcreteRouter;
+    before: ScoreSummary;
+    nets?: string[] | undefined;
+    unrouteFirst: boolean;
+    ripNets?: string[] | undefined;
+    ripBlockersRadiusMm?: number | undefined;
+    widthMm?: number | undefined;
+    clearanceMm?: number | undefined;
+    viaDiameterMm?: number | undefined;
+    viaDrillMm?: number | undefined;
+    perNet: Array<{ net: string; widthMm: number; viaDiameterMm?: number; viaDrillMm?: number }>;
+    pairs?: Array<z.infer<typeof PairRule>> | undefined;
+    layers?: string[] | undefined;
+    freeroutingPasses: number;
+    timeoutMs: number;
+    krtGridMm?: number | undefined;
+    krtViaCost?: number | undefined;
+  },
+): Promise<VariantOutcome> {
+  const started = Date.now();
+  const boardPath = join(params.stageDir, params.pcbName);
+  const proPath = join(params.stageDir, `${params.stem}.kicad_pro`);
+
+  await stageBoardDir(params.projectDir, params.stem, params.pcbName, params.stageDir);
+  const savedProBytes = (await exists(proPath)) ? await readFile(proPath) : null;
+  const beforeCopper = await readCopper(params.stageDir).catch(() => null);
+
+  const restorePro = async () => {
+    if (savedProBytes) await writeFile(proPath, savedProBytes);
+  };
+
+  try {
+    // Optional targeted copper clearing on the isolated stage copy only.
+    const rippedBlockerNets: string[] = [];
+    if (params.ripBlockersRadiusMm !== undefined && params.before.unconnectedItems.length > 0) {
+      const reqForRip = await readOperationInputs(params.stageDir, params.pcbName);
+      const curText = await readFile(boardPath, "utf8");
+      const ripped = L.ripBoard(
+        curText,
+        { window: [], aroundOpens: params.ripBlockersRadiusMm },
+        {
+          drc: {
+            violations: [],
+            unconnected: params.before.unconnectedItems,
+          },
+          acceptance: { results: {} },
+        },
+        L.ripContext(reqForRip),
+        params.stageDir,
+      );
+      if (ripped.record.removed > 0) {
+        await writeFile(boardPath, ripped.text, "utf8");
+        rippedBlockerNets.push(...ripped.record.nets);
+      }
+    }
+    const toClear = [...new Set([...(params.unrouteFirst ? (params.nets ?? []) : []), ...(params.ripNets ?? [])])];
+    if (toClear.length) {
+      await ctx.services.design.unroute(params.stageDir, toClear);
+      await restorePro();
+    }
+
+    const effectiveNets =
+      params.nets?.length || params.ripNets?.length || rippedBlockerNets.length
+        ? [...new Set([...(params.nets ?? []), ...(params.ripNets ?? []), ...rippedBlockerNets])]
+        : undefined;
+
+    let message = "";
+    if (params.router === "freerouting" || params.router === "fab_router") {
+      const targetNets = effectiveNets;
+      const settings: Record<string, unknown> = {
+        ...(params.perNet.length ? { perNet: params.perNet } : {}),
+        ...(params.widthMm !== undefined ? { widthMm: params.widthMm } : {}),
+        ...(params.clearanceMm !== undefined ? { clearanceMm: params.clearanceMm } : {}),
+        ...(params.viaDiameterMm !== undefined ? { viaDiameterMm: params.viaDiameterMm } : {}),
+        ...(params.viaDrillMm !== undefined ? { viaDrillMm: params.viaDrillMm } : {}),
+        ...(params.layers?.length ? { layers: params.layers } : {}),
+      };
+      const summary = await ctx.services.design.route(
+        params.stageDir,
+        {
+          router: params.router,
+          ...(params.router === "freerouting" ? { freerouting: { passes: params.freeroutingPasses } } : {}),
+          ...(targetNets ? { nets: targetNets } : {}),
+          maxTimeMs: params.timeoutMs,
+          refillZones: true,
+          ...(Object.keys(settings).length ? { settings } : {}),
+        },
+        {
+          signal: ctx.signal,
+          onProgress: (prog) => {
+            const detail = [
+              prog.phase,
+              prog.pass !== undefined ? `pass ${prog.pass}` : null,
+              prog.routed !== undefined && prog.total !== undefined ? `${prog.routed}/${prog.total} routed` : null,
+              prog.violations !== undefined ? `${prog.violations} violations` : null,
+              prog.message,
+            ]
+              .filter(Boolean)
+              .join(", ");
+            ctx.progress(
+              prog.percent !== undefined ? Math.max(0.05, Math.min(0.95, prog.percent / 100)) : 0.5,
+              `${params.label} (${params.router}): ${detail || prog.state}`,
+            );
+          },
+        },
+      );
+      message = summary.message || `${params.router}: ${summary.routed}/${summary.total} routed`;
+    } else if (params.router === "tracemaker") {
+      const host = layoutHost(ctx, cli.path);
+      const tm = await layout.engineReady(host, "tracemaker");
+      if (!tm.path) {
+        throw new Error(tm.why ?? "TraceMaker is not installed or unavailable offline.");
+      }
+      const summary = await runTraceMaker({
+        binary: tm.path,
+        snapshotDir: params.stageDir,
+        timeoutMs: params.timeoutMs,
+        signal: ctx.signal,
+        ...(params.perNet.length ? { perNet: params.perNet.map(({ net, widthMm }) => ({ net, widthMm })) } : {}),
+        onProgress: (prog) => ctx.progress(0.5, `${params.label} (tracemaker): ${prog.message ?? prog.state}`),
+      });
+      message = summary.message;
+    } else {
+      // KRT direct routing engine
+      const host = layoutHost(ctx, cli.path);
+      const krtReady = await layout.engineReady(host, "krt");
+      if (!krtReady.path) {
+        throw new Error(krtReady.why ?? "KiCadRoutingTools (krt) is not installed or unavailable offline.");
+      }
+      const req = await readOperationInputs(params.stageDir, params.pcbName, {
+        ...(params.nets?.length ? { nets: params.nets } : {}),
+        ...(params.widthMm !== undefined ? { width: params.widthMm } : {}),
+        ...(params.layers?.length ? { layers: params.layers } : {}),
+      });
+      const krtWork = join(params.stageDir, ".krt-work");
+      const krtArgs: string[] = [];
+      if (params.krtGridMm !== undefined) krtArgs.push("--grid-step", String(params.krtGridMm));
+      if (params.krtViaCost !== undefined) krtArgs.push("--via-cost", String(params.krtViaCost));
+      const pairStages: layout.KrtPlan["stages"] = (params.pairs ?? []).map((pair, idx) => ({
+        name: `pair-${idx}`,
+        tool: "route_diff",
+        args: [
+          "--nets",
+          pair.p,
+          pair.n,
+          ...(params.layers?.length ? ["--layers", ...params.layers] : []),
+          ...(pair.widthMm !== undefined ? ["--track-width", String(pair.widthMm)] : []),
+          ...(pair.gapMm !== undefined ? ["--diff-pair-gap", String(pair.gapMm)] : []),
+          ...krtArgs,
+        ],
+      }));
+      const pairNetSet = new Set((params.pairs ?? []).flatMap((p) => [p.p, p.n]));
+      const singleNets = effectiveNets?.filter((n) => !pairNetSet.has(n));
+      const plan: layout.KrtPlan = {
+        stages: [
+          ...pairStages,
+          ...(singleNets === undefined || singleNets.length > 0 || pairStages.length === 0
+            ? [
+                {
+                  name: "route",
+                  tool: "route",
+                  args: [
+                    ...(singleNets?.length ? ["--nets", ...singleNets] : []),
+                    ...(params.layers?.length ? ["--layers", ...params.layers] : []),
+                    ...(params.widthMm !== undefined ? ["--track-width", String(params.widthMm)] : []),
+                    ...krtArgs,
+                  ],
+                },
+              ]
+            : []),
+        ],
+      };
+      const record = await layout.routeKrt(host, {
+        placed: params.stageDir,
+        pcbName: params.pcbName,
+        out: krtWork,
+        plan,
+        stem: params.stem,
+        req,
+        score: false,
+        ...(effectiveNets?.length ? { selectedNets: effectiveNets } : {}),
+      });
+      if (record.error) throw new Error(`KRT: ${record.error}`);
+      const routedFile = join(krtWork, "routed-native-names.kicad_pcb");
+      if (await exists(routedFile)) {
+        const native = await readFile(boardPath, "utf8");
+        const routed = layout.nameCopperNets(await readFile(routedFile, "utf8")).text;
+        const merged = effectiveNets?.length
+          ? layout.replaceCopper(native, routed, new Set(effectiveNets))
+          : layout.replaceCopper(native, routed);
+        await writeFile(boardPath, merged.text, "utf8");
+      }
+      message = `KRT completed (${record.stages.length} stage(s))`;
+    }
+
+    await restorePro();
+    const after = await scoreStageBoard(ctx, cli, boardPath, join(params.stageDir, "drc-after.json"));
+    const afterCopper = await readCopper(params.stageDir).catch(() => null);
+
+    // Measure any narrowed nets honestly against beforeCopper.
+    const narrowedNets: string[] = [];
+    if (beforeCopper && afterCopper) {
+      const beforeFact = quality(beforeCopper, beforeCopper.nets, []);
+      const afterFact = quality(afterCopper, afterCopper.nets, []);
+      const afterByNet = new Map(afterFact.nets.map((n) => [n.net, n]));
+      for (const prev of beforeFact.nets) {
+        const next = afterByNet.get(prev.net);
+        if (prev.minWidthMm !== null && next?.minWidthMm !== null && next && next.minWidthMm + 1e-4 < prev.minWidthMm) {
+          narrowedNets.push(`${prev.net} (${prev.minWidthMm}->${next.minWidthMm} mm)`);
+        }
+      }
+    }
+
+    // Write origin hashes for clean adoptCandidate support.
+    await writeJson(join(params.stageDir, "origin.json"), {
+      project: params.projectDir,
+      files: await designFileHashes(params.projectDir),
+    });
+
+    return {
+      label: params.label,
+      router: params.router,
+      stageDir: params.stageDir,
+      boardPath,
+      wallMs: Date.now() - started,
+      message,
+      before: params.before,
+      after,
+      narrowedNets,
+    };
+  } catch (error) {
+    await restorePro().catch(() => undefined);
+    return {
+      label: params.label,
+      router: params.router,
+      stageDir: params.stageDir,
+      boardPath,
+      wallMs: Date.now() - started,
+      message: "",
+      error: error instanceof Error ? error.message : String(error),
+      before: params.before,
+      narrowedNets: [],
+    };
+  }
+}
+
+export const board_route = defineTool({
+  name: "board_route",
+  boardScoped: true,
+  toolset: "core",
+  title: "Route, unroute, adopt, or diagnose PCB nets",
+  description:
+    "Direct PCB routing across freerouting, fab_router, krt, and tracemaker. Automatically preserves existing seed trace widths and .kicad_pro rules, scores every attempt with refilled-zone project-severity KiCad DRC, and supports up to 4 side-by-side variants. action='route' routes on an isolated copy and adopts per adopt policy; 'adopt' applies a retained candidatePath; 'unroute' clears named nets (or all with confirmAll=true); 'diagnose' reports open-net walls, crossings, and diff-pair lengths/skews.",
+  inputSchema: {
+    action: z.enum(["route", "adopt", "unroute", "diagnose"]).default("route"),
+    router: RouterChoice.default("auto"),
+    nets: z.array(z.string().min(1)).max(500).optional(),
+    unrouteFirst: z.boolean().default(false).describe("Clear existing copper on `nets` before routing."),
+    ripNets: z.array(z.string().min(1)).max(200).optional().describe("Additional nets whose copper may be ripped and rerouted."),
+    ripBlockersRadiusMm: z.number().positive().max(20).optional().describe("When KRT is available, rip blocking copper within this radius of open pads."),
+    widthMm: z.number().positive().optional(),
+    clearanceMm: z.number().nonnegative().optional(),
+    viaDiameterMm: z.number().positive().optional(),
+    viaDrillMm: z.number().positive().optional(),
+    perNet: z.array(PerNetRule).max(200).optional(),
+    pairs: z.array(PairRule).max(100).optional(),
+    layers: z.array(z.string().min(1)).min(1).max(32).optional(),
+    freeroutingPasses: z.number().int().min(1).max(1000).default(100),
+    timeoutSeconds: z.number().int().min(5).max(1800).default(300),
+    variants: z.array(RouteVariant).min(1).max(4).optional().describe("Run up to 4 router/setting variants side-by-side and compare KiCad DRC + routing quality."),
+    adopt: z
+      .enum(["if_better", "always", "never"])
+      .default("if_better")
+      .describe("if_better: adopt winning candidate if DRC errors do not regress and opens improve/reach 0; always: adopt winning candidate; never: keep candidates on disk for inspection."),
+    candidatePath: z.string().min(1).optional().describe("action='adopt': project-relative path to a retained candidate .kicad_pcb."),
+    confirmAll: z.boolean().default(false).describe("action='unroute': required to unroute every net on the board when nets is omitted."),
+    locksApproved: z.string().trim().min(1).optional(),
+    reason: z.string().max(300).optional(),
+    pcb: z.string().min(1).optional(),
+  },
+  annotations: {
+    readOnlyHint: false,
+    destructiveHint: false,
+    openWorldHint: false,
+    idempotentHint: false,
+  },
+  longRunning: true,
+  handler: (args, outerCtx) =>
+    runDurable(outerCtx, "board_route", async (ctx) => {
+      const project = ctx.requireProject();
+      const files = await locateProject(project.dir, args.pcb);
+      const pcbRel = relative(project.dir, files.pcb);
+      const pcbName = basename(files.pcb);
+
+      if (args.action === "unroute") {
+        if (!args.nets?.length && !args.confirmAll) {
+          throw new ToolError(
+            "Unrouting all nets requires confirmAll=true, or specify nets: ['NET1', ...].",
+            "precondition",
+          );
+        }
+        const before = await readCopper(project.dir).catch(() => null);
+        const removed = await ctx.services.design.unroute(project.dir, args.nets);
+        const after = before ? await readCopper(project.dir).catch(() => null) : null;
+        const removedFacts = before && after ? await recordRemoval(project.dir, before, after) : null;
+        const lines = [
+          `Unrouted ${args.nets?.length ? args.nets.join(", ") : "ALL nets"}: removed ${removed.tracks} track(s) and ${removed.vias} via(s).`,
+          ...(removedFacts
+            ? [qualityText({ nets: removedFacts.nets, pairs: [], reference: [], lengthConvention: "chord" })]
+            : []),
+        ];
+        return ok(lines.join("\n"), {
+          removed,
+          nets: args.nets ?? "all",
+          ...(removedFacts ? { removedCopperFacts: removedFacts } : {}),
+        });
+      }
+
+      if (args.action === "adopt") {
+        if (!args.candidatePath) {
+          throw new ToolError("action='adopt' requires candidatePath.", "invalid_args");
+        }
+        const candidateAbs = await jailPath(project.dir, args.candidatePath);
+        if (!(await exists(candidateAbs))) {
+          throw new ToolError(`Candidate board not found: ${args.candidatePath}`, "not_found");
+        }
+        const adopted = await adoptCandidate(ctx, {
+          candidate: candidateAbs,
+          board: pcbRel,
+          reason: args.reason ?? `route adopt ${args.candidatePath}`,
+          ...(args.locksApproved ? { locks_approved: args.locksApproved } : {}),
+        });
+        return ok(adopted.text, { adopted: true, candidatePath: args.candidatePath, adoption: adopted.data });
+      }
+
+      const cli = await requireKicad(ctx);
+
+      if (args.action === "diagnose") {
+        const work = await jailPath(project.dir, `.fabdesk/v2-routes/diag-${randomUUID().slice(0, 8)}`);
+        await mkdir(work, { recursive: true });
+        const drc = await scoreStageBoard(ctx, cli, files.pcb, join(work, "drc.json"));
+        const boardText = await readFile(files.pcb, "utf8");
+        const parsed = parseBoard(boardText);
+        const req = await readOperationInputs(project.dir, args.pcb);
+        const targetNets = args.nets?.length ? args.nets : drc.openNets;
+
+        const host = layoutHost(ctx, cli.path);
+        const walls =
+          targetNets.length > 0
+            ? (await L.krtForensics(host, files.pcb, targetNets).catch(() => null)) ??
+              L.whyLines(
+                L.whyOpen(
+                  parsed,
+                  L.opensOf(drc.unconnectedItems),
+                  targetNets,
+                ),
+              )
+            : ["No open nets detected by KiCad DRC."];
+
+        const crossings = L.findCrossings(parsed, {
+          ground: profile(req.acceptance).ground,
+          fixed: (ref) => parsed.footprints.get(ref)?.locked === true,
+        });
+        const pairFilter = args.pairs?.length
+          ? args.pairs.map((pair) => `${pair.p}/${pair.n}`).join(",")
+          : undefined;
+        const specs = L.classesAndPairs(req, pairFilter);
+        const stack = profile(req.acceptance).copper;
+        const pairMeasures = L.measurePairs(parsed, specs, stack, false);
+        const pairPaths = L.measurePairPaths(parsed, specs, stack);
+
+        const lines = [
+          `Route diagnostics (${pcbRel}): ${drc.errors} DRC errors, ${drc.unconnected} unconnected (${drc.openNets.length} open net(s)).`,
+          ...walls.slice(0, 40),
+          ...(crossings.length ? [`Crossings (${crossings.length}):`, ...L.crossingLines(crossings).slice(0, 20)] : []),
+          ...(Object.keys(pairMeasures).length ? ["Diff pairs:", ...L.measureLines(pairMeasures, false).slice(0, 20)] : []),
+        ];
+        return ok(lines.join("\n"), {
+          drc,
+          walls: walls.slice(0, 40),
+          crossings: crossings.slice(0, 30),
+          pairs: pairMeasures,
+          pairPaths,
+        });
+      }
+
+      // action === "route"
+      const runId = `r-${Date.now().toString(36)}-${randomUUID().slice(0, 6)}`;
+      const runDir = await jailPath(project.dir, `.fabdesk/v2-routes/${runId}`);
+      await mkdir(runDir, { recursive: true });
+
+      const job = await governor().admit({
+        cls: "router",
+        label: `board_route ${args.router}`,
+        paths: [files.pcb],
+        signal: ctx.signal,
+        memGiB: await boardMemGiB([files.pcb]),
+        onWait: (w) => ctx.progress(0, w),
+      });
+
+      try {
+        ctx.progress(0.05, "measuring baseline DRC before routing");
+        const before = await scoreStageBoard(ctx, cli, files.pcb, join(runDir, "drc-before.json"));
+        const boardText = await readFile(files.pcb, "utf8");
+        const perNet = buildPerNetWidths(boardText, {
+          widthMm: args.widthMm,
+          nets: args.nets,
+          perNet: args.perNet,
+          pairs: args.pairs,
+        });
+
+        const variantSpecs = args.variants?.length
+          ? args.variants
+          : [
+              {
+                label: args.router === "auto" ? "auto" : args.router,
+                router:
+                  args.router === "auto"
+                    ? await pickAutoRouter(ctx, {
+                        wantKrtFeatures: Boolean(args.ripBlockersRadiusMm || args.pairs?.length),
+                      })
+                    : args.router,
+                freeroutingPasses: args.freeroutingPasses,
+                widthMm: args.widthMm,
+                layers: args.layers,
+              },
+            ];
+
+        const outcomes: VariantOutcome[] = [];
+        for (const [index, spec] of variantSpecs.entries()) {
+          const label = spec.label ?? `v${index}-${spec.router}`;
+          const stageDir = join(runDir, `v${index}-${spec.router}`);
+          const variantPerNet =
+            spec.widthMm !== undefined && spec.widthMm !== args.widthMm
+              ? buildPerNetWidths(boardText, {
+                  widthMm: spec.widthMm,
+                  nets: args.nets,
+                  perNet: args.perNet,
+                  pairs: args.pairs,
+                })
+              : perNet;
+
+          const outcome = await runSingleVariant(ctx, cli, {
+            projectDir: project.dir,
+            stem: files.stem,
+            pcbName,
+            stageDir,
+            label,
+            router: spec.router,
+            before,
+            nets: args.nets,
+            unrouteFirst: args.unrouteFirst,
+            ripNets: args.ripNets,
+            ripBlockersRadiusMm: args.ripBlockersRadiusMm,
+            widthMm: spec.widthMm ?? args.widthMm,
+            clearanceMm: args.clearanceMm,
+            viaDiameterMm: args.viaDiameterMm,
+            viaDrillMm: args.viaDrillMm,
+            perNet: variantPerNet,
+            pairs: args.pairs,
+            layers: spec.layers ?? args.layers,
+            freeroutingPasses: spec.freeroutingPasses ?? args.freeroutingPasses,
+            timeoutMs: args.timeoutSeconds * 1000,
+            krtGridMm: spec.krtGridMm,
+            krtViaCost: spec.krtViaCost,
+          });
+          outcomes.push(outcome);
+        }
+
+        const winner = rankVariants(outcomes);
+        let adoption: Awaited<ReturnType<typeof adoptCandidate>> | null = null;
+        let adoptedLabel: string | null = null;
+
+        if (
+          winner &&
+          (args.adopt === "always" || (args.adopt === "if_better" && isVariantBetter(winner, before)))
+        ) {
+          ctx.progress(0.92, `adopting winning candidate ${winner.label}`);
+          adoption = await adoptCandidate(ctx, {
+            candidate: winner.boardPath,
+            board: pcbRel,
+            reason: args.reason ?? `route (${winner.router}: ${before.unconnected}->${winner.after!.unconnected} opens)`,
+            ...(args.locksApproved ? { locks_approved: args.locksApproved } : {}),
+          });
+          adoptedLabel = winner.label;
+        }
+
+        type VariantSummaryRow =
+          | {
+              label: string;
+              router: ConcreteRouter;
+              wallSec: number;
+              candidatePath: string;
+              status: "failed";
+              error: string;
+            }
+          | {
+              label: string;
+              router: ConcreteRouter;
+              wallSec: number;
+              candidatePath: string;
+              status: "adopted" | "candidate";
+              errors: number;
+              warnings: number;
+              unconnected: number;
+              narrowedNets: string[];
+              message: string;
+            };
+
+        const summaryRows: VariantSummaryRow[] = outcomes.map((o): VariantSummaryRow =>
+          o.error
+            ? {
+                label: o.label,
+                router: o.router,
+                wallSec: Number((o.wallMs / 1000).toFixed(1)),
+                candidatePath: relative(project.dir, o.boardPath),
+                status: "failed",
+                error: o.error,
+              }
+            : {
+                label: o.label,
+                router: o.router,
+                wallSec: Number((o.wallMs / 1000).toFixed(1)),
+                candidatePath: relative(project.dir, o.boardPath),
+                status: adoptedLabel === o.label ? "adopted" : "candidate",
+                errors: o.after!.errors,
+                warnings: o.after!.warnings,
+                unconnected: o.after!.unconnected,
+                narrowedNets: o.narrowedNets,
+                message: o.message,
+              },
+        );
+
+        const lines = [
+          `Baseline (${pcbRel}): ${before.errors} DRC errors, ${before.unconnected} unconnected.`,
+          ...summaryRows.map((row) =>
+            row.status === "failed"
+              ? `- ${row.label} (${row.router}, ${row.wallSec}s): FAILED — ${row.error}`
+              : `- ${row.label} (${row.router}, ${row.wallSec}s): ${row.errors} errors, ${row.unconnected} unconnected [${row.status}] (${row.candidatePath})${
+                  row.narrowedNets.length ? ` | WARNING narrowed: ${row.narrowedNets.join(", ")}` : ""
+                }`,
+          ),
+          ...(adoption
+            ? [adoption.text]
+            : winner
+              ? [
+                  `Candidate not auto-adopted (adopt=${args.adopt}). To apply best candidate: board_route {"action":"adopt","candidatePath":${JSON.stringify(relative(project.dir, winner.boardPath))}}`,
+                ]
+              : ["All routing attempts failed; canonical board unchanged."]),
+        ];
+
+        ctx.progress(1, "done");
+        return {
+          ...ok(lines.join("\n"), {
+            runId,
+            before,
+            adopted: adoptedLabel,
+            variants: summaryRows,
+            ...(adoption ? { adoption: adoption.data } : {}),
+            ...(!adoption && winner
+              ? {
+                  nextCall: {
+                    tool: "board_route",
+                    arguments: { action: "adopt", candidatePath: relative(project.dir, winner.boardPath) },
+                  },
+                }
+              : {}),
+          }),
+          isError: !winner && outcomes.every((o) => Boolean(o.error)),
+        };
+      } finally {
+        job.release();
+      }
+    }),
+});
+
+export const job_control = defineTool({
+  name: "job_control",
+  toolset: "core",
+  title: "Wait for, inspect, list, or cancel durable jobs",
+  description:
+    "Manage long-running background jobs returned by board_route, board_eco, board_check, board_silk, or board_export. action='wait' blocks until completion or waitSeconds; 'status' reports current state and recent progress notes; 'cancel' stops a running job; 'list' lists this project's jobs.",
+  inputSchema: {
+    action: z.enum(["wait", "status", "cancel", "list"]).default("wait"),
+    jobId: z.string().min(1).optional(),
+    waitSeconds: z.number().int().min(1).max(1500).default(60),
+  },
+  annotations: {
+    readOnlyHint: false,
+    destructiveHint: false,
+    openWorldHint: false,
+    idempotentHint: true,
+  },
+  handler: async ({ action, jobId, waitSeconds }, ctx) => {
+    const projectId = ctx.project?.id ?? null;
+    if (action === "list") {
+      const jobs = listDurableJobs(projectId).map((j) => ({
+        jobId: j.id,
+        tool: j.tool,
+        state: j.state,
+        elapsedSeconds: Math.round(((j.endedAt ?? Date.now()) - j.startedAt) / 1000),
+        lastNotes: j.notes.slice(-5),
+      }));
+      return ok(
+        jobs.length
+          ? jobs.map((j) => `${j.jobId} (${j.tool}): ${j.state}, ${j.elapsedSeconds}s`).join("\n")
+          : "No durable jobs for this project.",
+        { jobs },
+      );
+    }
+
+    if (!jobId) throw new ToolError(`action='${action}' requires jobId.`, "invalid_args");
+    const job = getDurableJob(jobId);
+    if (!job || (projectId && job.projectId && job.projectId !== projectId)) {
+      throw new ToolError(unknownJobReason(jobId), "not_found");
+    }
+
+    if (action === "cancel") {
+      const res = await cancelDurableJob(job);
+      return ok(`Job ${jobId} (${job.tool}): ${res.state}${res.already ? " (already finished)" : ""}.`, {
+        jobId,
+        tool: job.tool,
+        ...res,
+      });
+    }
+
+    if (action === "status") {
+      if (job.state !== "running") return settled(job);
+      return stillRunning(job);
+    }
+
+    const done = await waitJob(job, waitSeconds * 1000, ctx.signal);
+    return done ? settled(job) : stillRunning(job);
+  },
+});
+
+export const v2RouteTools = [board_route, job_control] as const;
+void PROJECT_FILES;

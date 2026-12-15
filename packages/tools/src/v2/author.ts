@@ -1,0 +1,334 @@
+/**
+ * Fabdesk v2 authoring tools: `schematic_edit`, `circuit_build`, and `pcb_update_from_schematic`.
+ * Equal first-class authoring choice between native schematic editing and JSON netlist compilation.
+ */
+import { readFile } from "node:fs/promises";
+import { z } from "zod/v4";
+import { NetlistFile } from "@fabdesk/protocol";
+import { PROJECT_FILES, exists, jailPath } from "../fs";
+import { defineTool, mutationInputObject, ToolError } from "../registry";
+import { buildBoardSpec, checkBoardLayers, escapedNetNames } from "../tools/core";
+import { COMPILER_SOURCE_GUIDE, formatCompilerSourceHelp } from "../tools/compiler-source-guide";
+import { ok, p, writeReport } from "../tools/common";
+
+const Point = mutationInputObject({
+  x: z.number().finite().describe("Schematic X coordinate in millimetres"),
+  y: z.number().finite().describe("Schematic Y coordinate in millimetres"),
+});
+
+export const schematic_edit = defineTool({
+  name: "schematic_edit",
+  toolset: "core",
+  title: "Edit native schematic",
+  description:
+    "Apply an atomic undoable edit batch directly to board.kicad_sch (symbols, multi-unit parts, symbol updates, pin-stub connections, wires, local/global labels, junctions, no-connects, notes, deletions). Optionally register project-local .kicad_sym/.pretty libraries first.",
+  inputSchema: {
+    sheet: z.string().min(1).optional().describe("Target sheet identity, hierarchy path, name, or filename (default root)."),
+    registerLibraries: z
+      .array(
+        mutationInputObject({
+          kind: z.enum(["symbol", "footprint"]),
+          nickname: z.string().min(1).max(200),
+          path: z.string().min(1).describe("Project-relative .kicad_sym file or .pretty directory"),
+        }),
+      )
+      .max(20)
+      .optional(),
+    symbols: z
+      .array(
+        mutationInputObject({
+          libId: z.string().min(3).describe("Exact KiCad symbol ID, e.g. Device:R"),
+          reference: z.string().min(1),
+          value: z.string(),
+          footprint: z.union([z.literal(""), z.string().min(3)]).optional(),
+          position: Point,
+          unit: z.number().int().positive().optional(),
+          bodyStyle: z.number().int().positive().optional(),
+          rotation: z.union([z.literal(0), z.literal(90), z.literal(180), z.literal(270)]).default(0),
+          mirrorX: z.boolean().default(false),
+          mirrorY: z.boolean().default(false),
+          fields: z.record(z.string(), z.string()).optional(),
+        }),
+      )
+      .max(200)
+      .default([]),
+    symbolUpdates: z
+      .array(
+        mutationInputObject({
+          reference: z.string().min(1),
+          unit: z.number().int().positive().optional(),
+          newReference: z.string().min(1).optional(),
+          position: Point.optional(),
+          rotation: z.union([z.literal(0), z.literal(90), z.literal(180), z.literal(270)]).optional(),
+          mirrorX: z.boolean().optional(),
+          mirrorY: z.boolean().optional(),
+          value: z.string().optional(),
+          footprint: z.union([z.literal(""), z.string().min(3)]).optional(),
+          fields: z.record(z.string(), z.string()).optional(),
+        }),
+      )
+      .max(200)
+      .default([]),
+    connections: z
+      .array(
+        mutationInputObject({
+          name: z.string().min(1).describe("Electrical net name"),
+          nodes: z
+            .array(mutationInputObject({ reference: z.string().min(1), pin: z.string().min(1) }))
+            .min(1),
+          label: z.enum(["local", "global", "none"]).default("local"),
+        }).refine((conn) => conn.label !== "none" || conn.nodes.length >= 2, {
+          message: "direct wire connections (label='none') require at least two nodes",
+          path: ["nodes"],
+        }),
+      )
+      .max(500)
+      .default([]),
+    wires: z.array(mutationInputObject({ start: Point, end: Point })).max(1000).default([]),
+    localLabels: z.array(mutationInputObject({ text: z.string().min(1), position: Point })).max(500).default([]),
+    globalLabels: z.array(mutationInputObject({ text: z.string().min(1), position: Point })).max(500).default([]),
+    junctions: z.array(Point).max(1000).default([]),
+    noConnects: z.array(Point).max(1000).default([]),
+    texts: z.array(mutationInputObject({ text: z.string().min(1), position: Point })).max(200).default([]),
+    deleteItemIds: z.array(z.string().min(1)).max(1000).default([]),
+    save: z.boolean().default(true),
+  },
+  annotations: {
+    readOnlyHint: false,
+    destructiveHint: true,
+    openWorldHint: false,
+    idempotentHint: false,
+  },
+  handler: async ({ registerLibraries, ...edit }, ctx) => {
+    const project = ctx.requireProject();
+    const registered: Array<{ kind: "symbol" | "footprint"; nickname: string; uri: string }> = [];
+    if (registerLibraries?.length) {
+      if (!ctx.services.design.registerLibrary) {
+        throw new ToolError("Project library registration is unavailable in this runtime.", "unavailable");
+      }
+      for (const lib of registerLibraries) {
+        const res = await ctx.services.design.registerLibrary(project.dir, lib.kind, lib.nickname, lib.path);
+        registered.push({ kind: lib.kind, nickname: res.nickname, uri: res.uri });
+      }
+    }
+    const reported = await ctx.services.design.schematicEdit(project.dir, edit);
+    const libLine = registered.length
+      ? `Registered ${registered.length} library(ies): ${registered.map((l) => l.nickname).join(", ")}.\n`
+      : "";
+    return ok(
+      `${libLine}Schematic revision ${reported.revision}: created ${reported.created.symbols} symbols, ${reported.created.wires} wires, ${reported.created.localLabels} local/${reported.created.globalLabels} global labels, ${reported.created.junctions} junctions, ${reported.created.noConnects} no-connects, ${reported.created.texts} notes; updated ${reported.updated.symbols}; deleted ${reported.deleted}; ${reported.saved ? "saved" : "unsaved"}.`,
+      { ...reported, ...(registered.length ? { registeredLibraries: registered } : {}) },
+    );
+  },
+});
+
+export const circuit_build = defineTool({
+  name: "circuit_build",
+  toolset: "core",
+  title: "Build or validate netlist JSON circuit",
+  description:
+    "Compile circuit.netlist.json (or custom entrypoint) into board.kicad_sch and board.kicad_pcb. Equal alternative to schematic_edit. Set validateOnly=true for fast structural validation without starting KiCad, or showSchema=true to inspect the JSON format and example.",
+  inputSchema: {
+    entrypoint: z.string().min(1).optional().describe("Project-relative netlist JSON path (default circuit.netlist.json)."),
+    rebuild: z.enum(["preserve", "clean"]).default("preserve"),
+    fresh: z.boolean().optional().describe("Discard existing board outline/placement/copper and rebuild from scratch."),
+    validateOnly: z.boolean().default(false).describe("Validate netlist JSON structure/refs/nets without running KiCad."),
+    showSchema: z.boolean().default(false).describe("Return the circuit.netlist.json schema and minimal example."),
+  },
+  annotations: {
+    readOnlyHint: false,
+    destructiveHint: true,
+    openWorldHint: false,
+    idempotentHint: false,
+  },
+  longRunning: true,
+  handler: async ({ entrypoint, rebuild, fresh, validateOnly, showSchema }, ctx) => {
+    if (showSchema) {
+      const example = {
+        netlist: {
+          components: [
+            {
+              ref: "R1",
+              value: "1k",
+              footprint: "Resistor_SMD:R_0603_1608Metric",
+              libSource: { lib: "Device", part: "R" },
+            },
+          ],
+          nets: [{ name: "SIG", nodes: [{ ref: "R1", pin: "1" }, { ref: "R1", pin: "2" }] }],
+        },
+        board: { widthMm: 30, heightMm: 20, copperLayers: 2 },
+      };
+      return ok(formatCompilerSourceHelp(COMPILER_SOURCE_GUIDE), {
+        schema: z.toJSONSchema(NetlistFile, { io: "input", unrepresentable: "any" }),
+        example,
+      });
+    }
+
+    const project = ctx.requireProject();
+    const relEntry = entrypoint ?? PROJECT_FILES.netlistJson;
+    const absEntry = await jailPath(project.dir, relEntry);
+    const hasEntry = await exists(absEntry);
+
+    if (!hasEntry) {
+      const [hasPcb, hasSch] = await Promise.all([
+        exists(p(project, PROJECT_FILES.boardPcb)),
+        exists(p(project, PROJECT_FILES.boardSch)),
+      ]);
+      const nativeHint =
+        hasPcb || hasSch
+          ? `This project already has native KiCad files (${[hasSch && "board.kicad_sch", hasPcb && "board.kicad_pcb"].filter(Boolean).join(", ")}) and no ${relEntry}. Edit them directly with schematic_edit, pcb_place, pcb_copper, board_eco, or board_route — or create ${relEntry} if you intentionally want netlist compilation.\n\n`
+          : "";
+      return {
+        ...ok(`${nativeHint}Missing netlist entrypoint ${relEntry}.\n\n${formatCompilerSourceHelp(COMPILER_SOURCE_GUIDE)}`, {
+          ok: false,
+          missingEntrypoint: relEntry,
+          hasNativeFiles: hasPcb || hasSch,
+          sourceGuide: COMPILER_SOURCE_GUIDE,
+        }),
+        isError: true,
+      };
+    }
+
+    let rawJson: unknown;
+    try {
+      rawJson = JSON.parse(await readFile(absEntry, "utf8"));
+    } catch (error) {
+      return {
+        ...ok(`Invalid JSON in ${relEntry}: ${error instanceof Error ? error.message : String(error)}`, {
+          ok: false,
+          valid: false,
+          issues: [`Invalid JSON: ${error instanceof Error ? error.message : String(error)}`],
+        }),
+        isError: true,
+      };
+    }
+
+    const parsed = NetlistFile.safeParse(rawJson);
+    if (!parsed.success) {
+      const issues = parsed.error.issues.map((i) => `${i.path.join(".") || "(root)"}: ${i.message}`);
+      return {
+        ...ok(`Schema validation failed for ${relEntry}:\n- ${issues.slice(0, 20).join("\n- ")}`, {
+          ok: false,
+          valid: false,
+          issues,
+        }),
+        isError: true,
+      };
+    }
+
+    const file = parsed.data;
+    const issues: string[] = [];
+    const refs = new Set<string>();
+    const nets = new Set<string>();
+    const pins = new Set<string>();
+    for (const c of file.netlist.components) {
+      if (refs.has(c.ref)) issues.push(`duplicate component reference ${c.ref}`);
+      refs.add(c.ref);
+    }
+    for (const n of file.netlist.nets) {
+      if (nets.has(n.name)) issues.push(`duplicate net ${n.name}`);
+      nets.add(n.name);
+      for (const node of n.nodes) {
+        if (!refs.has(node.ref)) issues.push(`net ${n.name} references unknown component ${node.ref}`);
+        const key = `${node.ref}:${node.pin}`;
+        if (pins.has(key)) issues.push(`pin ${key} appears on multiple nets`);
+        pins.add(key);
+      }
+    }
+
+    const board = await buildBoardSpec(project);
+    const rules = board?.rules ?? file.board?.rules;
+    const writesRules = Boolean(rules && Object.values(rules).some((v) => v !== undefined));
+    const escaped = escapedNetNames(file);
+    if (escaped.length && writesRules) {
+      issues.push(
+        `net names contain "{" or "}" which cannot be saved when board rules are set: ${escaped.join(", ")}. Replace "/" or braces with "_".`,
+      );
+    }
+
+    if (issues.length || validateOnly) {
+      return {
+        ...ok(
+          issues.length
+            ? `Netlist validation failed (${issues.length} issue(s)):\n- ${issues.slice(0, 20).join("\n- ")}`
+            : `Netlist ${relEntry} is structurally valid (${refs.size} components, ${nets.size} nets).`,
+          { valid: !issues.length, issues, components: refs.size, nets: nets.size },
+        ),
+        isError: issues.length > 0,
+      };
+    }
+
+    ctx.progress(0.1, "compiling netlist");
+    const result = await ctx.services.design.build({
+      projectDir: project.dir,
+      ...(entrypoint ? { entrypoint } : {}),
+      ...(board ? { board } : {}),
+      rebuild,
+      ...(fresh !== undefined ? { fresh } : {}),
+      signal: ctx.signal,
+      progress: (fraction, note) => ctx.progress(0.1 + fraction * 0.85, note),
+    });
+
+    const layerCheck = checkBoardLayers(project.manifest().board.layers, result.copperLayers);
+    const warnings = [
+      ...result.warnings,
+      ...(escaped.length && !writesRules
+        ? [{ type: "net_name_escape", file: relEntry, message: `Net names contain braces (${escaped.join(", ")}); avoid if adding board.rules.` }]
+        : []),
+      ...(layerCheck.warning ? [layerCheck.warning] : []),
+    ];
+
+    const summary = {
+      ok: result.ok,
+      at: new Date().toISOString(),
+      rebuild,
+      durationMs: result.durationMs,
+      errors: result.errors,
+      warnings,
+      counts: result.counts,
+      ...(result.revision !== undefined ? { revision: result.revision } : {}),
+      ...(result.removedCopper ? { removedCopper: result.removedCopper } : {}),
+      ...(result.rejectedSchematicPath ? { rejectedSchematicPath: result.rejectedSchematicPath } : {}),
+      ...(layerCheck.layers ? { copperLayers: layerCheck.layers } : {}),
+    };
+    await writeReport(project, "build", summary);
+    ctx.progress(1, "done");
+
+    const lines = [
+      result.ok
+        ? `Build succeeded in ${result.durationMs} ms: ${result.counts.components} components, ${result.counts.nets} nets, ${result.counts.footprintsAdded} added, ${result.counts.footprintsPlaced} placed.`
+        : `Build FAILED (${result.errors.length} error(s)):`,
+      ...result.errors.slice(0, 20).map((e) => `- ${e.type ? `[${e.type}] ` : ""}${e.message}`),
+      ...warnings.slice(0, 10).map((w) => `Warning: ${w.message}`),
+    ];
+    return { ...ok(lines.join("\n"), summary), isError: !result.ok };
+  },
+});
+
+export const pcb_update_from_schematic = defineTool({
+  name: "pcb_update_from_schematic",
+  toolset: "core",
+  title: "Update PCB from schematic",
+  description:
+    "Forward-annotate the saved schematic into board.kicad_pcb (equivalent to KiCad's Update PCB from Schematic). Pass dryRun=true to preview changes without saving.",
+  inputSchema: {
+    dryRun: z.boolean().default(false),
+  },
+  annotations: {
+    readOnlyHint: false,
+    destructiveHint: true,
+    openWorldHint: false,
+    idempotentHint: false,
+  },
+  handler: async ({ dryRun }, ctx) => {
+    const project = ctx.requireProject();
+    const res = await ctx.services.design.syncSchematicToPcb(project.dir, dryRun);
+    const text = [
+      `${dryRun ? "Dry-run" : "Update"} PCB from schematic: ${res.ok ? "ok" : "BLOCKED"} (${res.update.newFootprints} new footprint(s), ${res.update.errors} update errors, ${res.update.warnings} warnings; ERC ${res.erc.errors} errors / ${res.erc.warnings} warnings${res.parity !== undefined ? `; parity ${res.parity}` : ""}; ${res.saved ? "saved" : "not saved"}).`,
+      ...(res.update.report?.trim() ? [res.update.report.trim().slice(0, 4000)] : []),
+    ].join("\n");
+    return { ...ok(text, res), isError: !res.ok };
+  },
+});
+
+export const v2AuthorTools = [schematic_edit, circuit_build, pcb_update_from_schematic] as const;

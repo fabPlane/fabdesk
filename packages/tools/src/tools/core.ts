@@ -13,7 +13,7 @@ import { readFile, readdir, lstat, mkdtemp, rm } from "node:fs/promises";
 import { z } from "zod/v4";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { ASSEMBLY_MANIFEST_PATH, AssemblyPcbCheckReceipt, type ProjectBoardSources, type FpPcbBoardSpec, type NetlistFile } from "@fabdesk/protocol";
+import { ASSEMBLY_MANIFEST_PATH, AssemblyPcbCheckReceipt, type ProjectBoardSources, type FpPcbBoardSpec, NetlistFile } from "@fabdesk/protocol";
 import { PROJECT_FILES, exists, jailPath, mtimeMs, readJsonOrNull, writeAtomic, writeJson } from "../fs";
 import {
   ToolError,
@@ -375,7 +375,11 @@ export const circuit_build = defineTool({
   handler: async ({ entrypoint, rebuild, fresh }, ctx) => {
     const project = ctx.requireProject();
     ctx.progress(0.05, "building");
-    const file = entrypoint ? null : await loadNetlist(project).catch(() => null);
+    const file = entrypoint
+      ? await readFile(await jailPath(project.dir, entrypoint), "utf8")
+          .then((raw) => NetlistFile.parse(JSON.parse(raw)))
+          .catch(() => null)
+      : await loadNetlist(project).catch(() => null);
     const escaped = file ? escapedNetNames(file) : [];
     const board = await buildBoardSpec(project);
     const rules = board?.rules ?? file?.board?.rules;

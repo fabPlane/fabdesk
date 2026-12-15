@@ -22,6 +22,7 @@ import {
   mutationInputObject,
   type ProjectHandle,
   type ToolContext,
+  type ToolHandler,
 } from "../registry";
 import type { NativeSchematicEdit, PcbFootprintEdit, PcbGeometryEdit } from "../services";
 import { inspectSavedHierarchy, ok, p, requireKicad } from "./common";
@@ -394,7 +395,7 @@ export function layerId(layer: string | number): number {
   if (value === undefined) throw new ToolError(`unknown KiCad PCB layer ${layer}`, "invalid_args");
   return value;
 }
-const PcbGeometry = mutationInputObject({
+export const PcbGeometry = mutationInputObject({
   tracks: z
     .array(
       mutationInputObject({
@@ -481,13 +482,7 @@ const PcbGeometry = mutationInputObject({
   deleteItemIds: z.array(z.string().min(1)).max(5000).optional(),
 });
 
-export const native_edit_transaction = defineTool({
-  name: "native_edit_transaction",
-  toolset: "circuit",
-  title: "Preview or apply an atomic native edit",
-  description:
-    "Preview or atomically apply explicit native KiCad schematic, footprint, outline, copper, zone, keepout, text, and graphic changes. Revision mismatches reject the transaction; ordinary failures restore the prior files. Saved-revision or unsaved-work conflicts preserve the live session and may leave earlier operations applied; the error identifies the backup record.",
-  inputSchema: {
+const NativeEditInput = {
     mode: z.enum(["preview", "apply"]).default("preview"),
     expectedSchematicRevision: z.string().length(64).nullable().optional(),
     expectedPcbRevision: z.string().length(64).nullable().optional(),
@@ -499,14 +494,8 @@ export const native_edit_transaction = defineTool({
     footprints: z.array(FootprintEdit).max(500).optional(),
     geometry: PcbGeometry.optional(),
     removeCopperNets: z.array(z.string().min(1)).max(500).optional(),
-  },
-  annotations: {
-    readOnlyHint: false,
-    destructiveHint: true,
-    openWorldHint: false,
-    idempotentHint: false,
-  },
-  handler: async (
+  };
+export const applyNativeEdit: ToolHandler<typeof NativeEditInput> = async (
     {
       mode,
       expectedSchematicRevision,
@@ -723,7 +712,34 @@ export const native_edit_transaction = defineTool({
         error instanceof ToolError ? error.code : "internal",
       );
     }
+  };
+
+export const native_edit_transaction = defineTool({
+  name: "native_edit_transaction",
+  toolset: "circuit",
+  title: "Preview or apply an atomic native edit",
+  description:
+    "Preview or atomically apply explicit native KiCad schematic, footprint, outline, copper, zone, keepout, text, and graphic changes. Revision mismatches reject the transaction; ordinary failures restore the prior files. Saved-revision or unsaved-work conflicts preserve the live session and may leave earlier operations applied; the error identifies the backup record.",
+  inputSchema: {
+    mode: z.enum(["preview", "apply"]).default("preview"),
+    expectedSchematicRevision: z.string().length(64).nullable().optional(),
+    expectedPcbRevision: z.string().length(64).nullable().optional(),
+    schematic: SchematicEdit.optional(),
+    outline: mutationInputObject({
+      points: z.array(Point).min(3).max(100),
+      replace: z.boolean().default(false),
+    }).optional(),
+    footprints: z.array(FootprintEdit).max(500).optional(),
+    geometry: PcbGeometry.optional(),
+    removeCopperNets: z.array(z.string().min(1)).max(500).optional(),
   },
+  annotations: {
+    readOnlyHint: false,
+    destructiveHint: true,
+    openWorldHint: false,
+    idempotentHint: false,
+  },
+  handler: applyNativeEdit,
 });
 
 export const native_edit_rollback = defineTool({
@@ -914,7 +930,7 @@ export const pcb_edit_copper = defineTool({
       const temporary = await jailPath(project.dir, `.fabdesk/native-checks/${randomUUID()}.json`);
       await mkdir(dirname(temporary), { recursive: true });
       try {
-        const report = await ctx.services.kicad.runDrc(cli, { board, outFile: temporary, severity: "all", schematicParity: false, signal: ctx.signal });
+        const report = await ctx.services.kicad.runDrc(cli, { board, outFile: temporary, severity: "project", refillZones: true, schematicParity: false, signal: ctx.signal });
         if (await sha(board) !== revision) throw new ToolError("Saved PCB changed during the post-edit DRC; inspect the current board before checking again", "precondition");
         const receipt = { ...report, pcbRevision: { sha256: revision }, schematicParityChecked: false };
         const path = await jailPath(project.dir, "reports/copper-drc.json"); await writeJson(path, receipt);

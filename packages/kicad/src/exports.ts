@@ -31,7 +31,7 @@ export async function exportGerbers(
   const started = Date.now();
   await runKicadCli(
     cli,
-    ["pcb", "export", "gerbers", ...(opts.preset === "all" ? [] : ["--layers", "*.Cu,F.Mask,B.Mask,F.Paste,B.Paste,F.Silkscreen,B.Silkscreen,Edge.Cuts"]), "-o", withTrailingSep(opts.outDir), opts.board],
+    ["pcb", "export", "gerbers", "--check-zones", ...(opts.preset === "all" ? [] : ["--layers", "*.Cu,F.Mask,B.Mask,F.Paste,B.Paste,F.Silkscreen,B.Silkscreen,Edge.Cuts"]), "-o", withTrailingSep(opts.outDir), opts.board],
     sig(opts),
   );
   return { paths: await filesWrittenSince(opts.outDir, started, /\.(g[a-z0-9]+|gbr|gbrjob)$/i) };
