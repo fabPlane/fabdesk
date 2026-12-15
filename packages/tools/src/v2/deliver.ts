@@ -30,7 +30,7 @@ import {
 } from "../task-checkpoints";
 import { board_revision_diff, isGitRepo } from "../tools/board-diff";
 import { inspectSavedHierarchy, ok, p, requireBoard, requireKicad, requireSchematic } from "../tools/common";
-import { export_zip } from "../tools/export";
+import { export_zip, zipFiles } from "../tools/export";
 import { render_glb, render_view as v1_render_view } from "../tools/render";
 import { render_publish } from "../tools/render-publish";
 
@@ -583,7 +583,79 @@ export const board_export = defineTool({
       }
 
       if (args.target === "zip") {
-        return export_zip.handler({ filename: args.zipFilename, package: args.zipPackage }, ctx);
+        if (args.zipPackage === "handoff") {
+          return export_zip.handler({ filename: args.zipFilename, package: "handoff" }, ctx);
+        }
+        const collectCamEntries = async (dirAbs: string): Promise<Array<{ name: string; path: string }>> => {
+          const entries: Array<{ name: string; path: string }> = [];
+          const walk = async (rel: string) => {
+            const cur = rel ? join(dirAbs, rel) : dirAbs;
+            const list = await readdir(cur, { withFileTypes: true }).catch(() => []);
+            for (const entry of list) {
+              if (entry.isSymbolicLink()) continue;
+              const nextRel = rel ? `${rel}/${entry.name}` : entry.name;
+              const abs = join(cur, entry.name);
+              if (entry.isDirectory()) {
+                await walk(nextRel);
+              } else if (entry.isFile() && !/\.zip$/i.test(entry.name)) {
+                entries.push({ name: nextRel, path: abs });
+              }
+            }
+          };
+          await walk("");
+          return entries;
+        };
+
+        if (args.outDir) {
+          const srcAbs = await jailPath(project.dir, args.outDir);
+          const entries = await collectCamEntries(srcAbs);
+          if (!entries.length) {
+            throw new ToolError(`No fabrication files found under ${args.outDir}.`, "precondition");
+          }
+          const exportsDir = await ensureDir(p(project, PROJECT_FILES.exports));
+          const output = join(exportsDir, args.zipFilename);
+          await zipFiles(output, entries);
+          const size = (await stat(output)).size;
+          return ok(
+            `Wrote exports/${args.zipFilename} from ${args.outDir} (${entries.length} files, ${size} bytes).`,
+            { path: output, sourceDir: args.outDir, files: entries.map((e) => e.name), size },
+          );
+        }
+
+        try {
+          return await export_zip.handler({ filename: args.zipFilename, package: "fabrication" }, ctx);
+        } catch (err) {
+          const msg = err instanceof Error ? err.message : String(err);
+          if (!/no fabrication outputs found/i.test(msg)) throw err;
+          // If the user ran board_export(target='cam') (default exports/cam or custom exports/<dir>/gerbers),
+          // package that CAM directory cleanly instead of failing.
+          const exportsDir = p(project, PROJECT_FILES.exports);
+          const subdirs = await readdir(exportsDir, { withFileTypes: true }).catch(() => []);
+          const camCandidates: string[] = [];
+          if (await exists(join(exportsDir, "cam", "gerbers"))) {
+            camCandidates.push("exports/cam");
+          }
+          for (const d of subdirs) {
+            if (!d.isDirectory() || d.name === "cam" || d.name === "gerbers") continue;
+            if (await exists(join(exportsDir, d.name, "gerbers"))) {
+              camCandidates.push(`${PROJECT_FILES.exports}/${d.name}`);
+            }
+          }
+          if (camCandidates.length === 1) {
+            const camRel = camCandidates[0]!;
+            const entries = await collectCamEntries(join(project.dir, camRel));
+            if (entries.length) {
+              const output = join(exportsDir, args.zipFilename);
+              await zipFiles(output, entries);
+              const size = (await stat(output)).size;
+              return ok(
+                `Wrote exports/${args.zipFilename} from ${camRel} (${entries.length} files, ${size} bytes).`,
+                { path: output, sourceDir: camRel, files: entries.map((e) => e.name), size },
+              );
+            }
+          }
+          throw err;
+        }
       }
 
       if (args.target === "dxf") {

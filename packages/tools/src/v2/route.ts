@@ -644,6 +644,7 @@ export const board_route = defineTool({
       .describe("if_better: adopt winning candidate if DRC errors do not regress and opens improve/reach 0; always: adopt winning candidate; never: keep candidates on disk for inspection."),
     candidatePath: z.string().min(1).optional().describe("action='adopt': project-relative path to a retained candidate .kicad_pcb."),
     confirmAll: z.boolean().default(false).describe("action='unroute': required to unroute every net on the board when nets is omitted."),
+    replaceNewer: z.boolean().default(false).describe("Adopt candidate even if board.kicad_pcb changed since it was generated."),
     locksApproved: z.string().trim().min(1).optional(),
     reason: z.string().max(300).optional(),
     pcb: z.string().min(1).optional(),
@@ -713,6 +714,8 @@ export const board_route = defineTool({
           candidate: candidateAbs,
           board: pcbRel,
           reason: args.reason ?? `route adopt ${args.candidatePath}`,
+          ...(args.replaceNewer ? { replaceNewer: true } : {}),
+          replaceNewerArg: "replaceNewer",
           ...(args.locksApproved ? { locks_approved: args.locksApproved } : {}),
         });
         return ok(adopted.text, { adopted: true, candidatePath: args.candidatePath, adoption: adopted.data });
@@ -921,6 +924,8 @@ export const board_route = defineTool({
             reason:
               args.reason ??
               `route (${adoptTarget.router}: ${before.unconnected}->${adoptTarget.after!.unconnected} opens)`,
+            ...(args.replaceNewer ? { replaceNewer: true } : {}),
+            replaceNewerArg: "replaceNewer",
             ...(args.locksApproved ? { locks_approved: args.locksApproved } : {}),
           });
           adoptedLabel = adoptTarget.label;

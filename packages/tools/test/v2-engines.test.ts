@@ -1365,4 +1365,69 @@ describe("PR #122 root-cause regressions", () => {
       "Available nets on this sheet: VCC_IN, GND",
     );
   });
+
+  test("Trace Fix 9: board_route(action='adopt') tells agent replaceNewer: true and accepts replaceNewer=true on newer project board", async () => {
+    const { project, services, invoke } = await makeV2Fixture("v2-route-replace-newer");
+    const candDir = join(project.dir, ".fabdesk", "v2-routes", "cand-1");
+    await mkdir(candDir, { recursive: true });
+    const candBoard = join(candDir, "board.kicad_pcb");
+    await writeFile(candBoard, SAMPLE_PCB.replace("(width 0.35)", "(width 0.45)"));
+    await writeFile(
+      join(candDir, "origin.json"),
+      JSON.stringify({
+        project: project.dir,
+        files: { "board.kicad_pcb": createHash("sha256").update(SAMPLE_PCB).digest("hex") },
+      }),
+    );
+    // Simulate newer edit on board.kicad_pcb after candidate creation
+    await writeFile(join(project.dir, "board.kicad_pcb"), SAMPLE_PCB.replace("(width 0.35)", "(width 0.5)"));
+    attachMockBoardAdopt(services);
+    services.design.withSavedFilesRecovery = async (_dir, replace) => replace();
+    services.kicad.runDrc = async () => ({
+      violations: [],
+      unconnected: [],
+      schematicParity: [],
+      counts: { errors: 0, warnings: 0, unconnected: 0 },
+    });
+
+    await expect(
+      invoke("board_route", {
+        action: "adopt",
+        candidatePath: ".fabdesk/v2-routes/cand-1/board.kicad_pcb",
+      }),
+    ).rejects.toThrow("replaceNewer: true");
+
+    const adopted = await invoke("board_route", {
+      action: "adopt",
+      candidatePath: ".fabdesk/v2-routes/cand-1/board.kicad_pcb",
+      replaceNewer: true,
+    });
+    expect(adopted.isError).not.toBe(true);
+    expect(await readFile(join(project.dir, "board.kicad_pcb"), "utf8")).toContain("(width 0.45)");
+  });
+
+  test("Trace Fix 10: board_export(target='zip') packages CAM output directories written by board_export(target='cam')", async () => {
+    const { project, invoke } = await makeV2Fixture("v2-export-zip-cam");
+    const camGerbers = join(project.dir, "exports", "jlc-order", "gerbers");
+    const camDrill = join(project.dir, "exports", "jlc-order", "drill");
+    await mkdir(camGerbers, { recursive: true });
+    await mkdir(camDrill, { recursive: true });
+    await writeFile(join(camGerbers, "board-F_Cu.gbr"), "G04 test*\n");
+    await writeFile(join(camDrill, "board-PTH.drl"), "M48\n");
+
+    const autoZip = await invoke("board_export", { target: "zip", zipFilename: "order.zip" });
+    expect(autoZip.isError).not.toBe(true);
+    expect(autoZip.text).toContain("exports/jlc-order");
+    const autoJson = autoZip.json as { files: string[]; size: number };
+    expect(autoJson.files.sort()).toEqual(["drill/board-PTH.drl", "gerbers/board-F_Cu.gbr"]);
+    expect(autoJson.size).toBeGreaterThan(0);
+
+    const explicitZip = await invoke("board_export", {
+      target: "zip",
+      outDir: "exports/jlc-order",
+      zipFilename: "explicit.zip",
+    });
+    expect(explicitZip.isError).not.toBe(true);
+    expect(explicitZip.text).toContain("Wrote exports/explicit.zip from exports/jlc-order");
+  });
 });

@@ -487,6 +487,7 @@ export const board_eco = defineTool({
       clearanceMm: z.number().nonnegative().optional(),
       keepout: z.boolean().optional(),
     }).optional(),
+    replaceNewer: z.boolean().default(false).describe("Adopt candidate even if board.kicad_pcb changed since it was generated."),
     locksApproved: z.string().trim().min(1).optional(),
     pcb: z.string().min(1).optional(),
   },
@@ -647,6 +648,8 @@ export const board_eco = defineTool({
           candidate: candidatePcbPath,
           board: relative(project.dir, files.pcb),
           reason: `ECO ${planId}`,
+          ...(args.replaceNewer ? { replaceNewer: true } : {}),
+          replaceNewerArg: "replaceNewer",
           ...(args.locksApproved ? { locks_approved: args.locksApproved } : {}),
         });
       }
@@ -687,6 +690,7 @@ export const board_silk = defineTool({
     pcb: z.string().min(1).optional(),
     dryRun: z.boolean().default(false),
     adopt: z.boolean().default(false),
+    replaceNewer: z.boolean().default(false).describe("Adopt candidate even if board.kicad_pcb changed since it was generated."),
     locksApproved: z.string().trim().min(1).optional(),
     reason: z.string().max(300).default("silkscreen labels placed"),
     heightsMm: z.array(z.number().positive()).min(1).max(8).optional(),
@@ -840,6 +844,8 @@ export const board_silk = defineTool({
             candidate: placed.board,
             board: relative(project.dir, files.pcb),
             reason: args.reason,
+            ...(args.replaceNewer ? { replaceNewer: true } : {}),
+            replaceNewerArg: "replaceNewer",
             ...(args.locksApproved ? { locks_approved: args.locksApproved } : {}),
           });
         }
