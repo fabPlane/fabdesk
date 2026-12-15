@@ -61,6 +61,11 @@ export const NATIVE_AGENT_TOOLS = [
 
 export const NATIVE_CAPABILITY_EXCLUDE = ["load_toolset"] as const;
 
+/** Toolsets excluded from agent MCP sessions unless explicitly opted in. */
+export function defaultMcpExcludedToolsets(env: NodeJS.ProcessEnv = process.env): readonly ToolsetId[] {
+  return env["FABDESK_MCP_ALLOW_APP_TOOLS"] === "1" ? [] : ["app"];
+}
+
 /**
  * Toolsets every other client starts with besides `core`. `core` holds `circuit_build`; these hold
  * `schematic_edit` and the tools both paths share, so neither path waits behind `load_toolset`.
@@ -434,8 +439,7 @@ export class McpSessionManager {
           : "auto";
     const ownRun = this.opts.ownRun?.(opts.token ?? null) === true;
     const declaredTimeout = Number(query.get("toolTimeoutSec"));
-    const excludeToolsets: readonly ToolsetId[] =
-      process.env["FABDESK_MCP_ALLOW_APP_TOOLS"] === "1" ? [] : ["app"];
+    const excludeToolsets = defaultMcpExcludedToolsets();
     attachToRegistry(server, this.opts.registry, this.opts.ctxFactory, {
       apps,
       ...(excludeToolsets.length ? { excludeToolsets } : {}),

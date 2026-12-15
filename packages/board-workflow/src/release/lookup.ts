@@ -32,7 +32,7 @@ const NETWORK_CODES = new Set([
   "TimeoutError",
 ]);
 
-function isNetworkError(err: unknown): boolean {
+export function isNetworkError(err: unknown): boolean {
   const seen = new Set<unknown>();
   let cur: unknown = err;
   while (cur && !seen.has(cur)) {
@@ -44,7 +44,7 @@ function isNetworkError(err: unknown): boolean {
       if (typeof obj.name === "string" && NETWORK_CODES.has(obj.name)) return true;
       if (
         typeof obj.message === "string" &&
-        /\b(ENOTFOUND|EAI_AGAIN|ETIMEDOUT|ENETUNREACH|EHOSTUNREACH|ECONNREFUSED|getaddrinfo|fetch failed|timed out)\b/i.test(
+        /\b(ENOTFOUND|EAI_AGAIN|ETIMEDOUT|ENETUNREACH|EHOSTUNREACH|ECONNREFUSED|ECONNRESET|getaddrinfo|fetch failed|timed out)\b/i.test(
           obj.message,
         )
       )
@@ -55,6 +55,14 @@ function isNetworkError(err: unknown): boolean {
     break;
   }
   return false;
+}
+
+export function hostKey(url: string): string {
+  try {
+    return new URL(url).host.toLowerCase();
+  } catch {
+    return url;
+  }
 }
 
 export interface FetchOptions {
@@ -76,7 +84,7 @@ export class Fetch {
   private readonly shared: string | null;
   private readonly maxAgeMs: number;
   private readonly offline: boolean;
-  private offlineTripped = false;
+  private readonly failedHosts = new Set<string>();
   constructor(
     readonly cacheDir: string,
     private readonly opts: FetchOptions = {},
@@ -98,8 +106,10 @@ export class Fetch {
     await mkdir(this.cacheDir, { recursive: true });
     const name = key.replace(/[^A-Za-z0-9_.-]+/g, "_") + ".json";
     const f = join(this.cacheDir, name);
+    const host = hostKey(url);
+    const hostDown = this.failedHosts.has(host);
     const local = await this.read(f);
-    if (local && (!isError(local.body) || this.offline || this.offlineTripped)) return local; // failed fetches are retried, not trusted
+    if (local && (!isError(local.body) || this.offline || hostDown)) return local; // failed fetches are retried, not trusted
     if (this.shared) {
       const sf = join(this.shared, name);
       const rec = await this.read(sf);
@@ -112,7 +122,7 @@ export class Fetch {
         }
       }
     }
-    if (this.offline || this.offlineTripped) return null;
+    if (this.offline || hostDown) return null;
     let body: unknown = null;
     for (let attempt = 0; attempt < 3; attempt++) {
       try {
@@ -125,7 +135,7 @@ export class Fetch {
         body = { _error: msg };
         if (this.opts.signal?.aborted) break;
         if (isNetworkError(e)) {
-          this.offlineTripped = true;
+          this.failedHosts.add(host);
           break;
         }
         // 403/429 = rate limit: back off
@@ -133,7 +143,7 @@ export class Fetch {
       }
     }
     this.calls++;
-    if (!this.offlineTripped) await sleep(this.opts.paceMs ?? (url.includes("easyeda") ? 1200 : 300));
+    if (!this.failedHosts.has(host)) await sleep(this.opts.paceMs ?? (url.includes("easyeda") ? 1200 : 300));
     const rec: FetchRecord = { url, post: data ?? null, fetched: new Date().toISOString(), body };
     await writeFile(f, JSON.stringify(rec) + "\n");
     if (this.shared && !isError(body)) {

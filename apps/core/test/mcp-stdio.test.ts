@@ -136,3 +136,53 @@ describe("stdio proxy: a board project for an external agent", () => {
     for (let i = 0; i < 50 && daemon.mcp.activeCount() > 0; i++) await new Promise((r) => setTimeout(r, 100));
   }, 60_000);
 });
+
+describe("stdio standalone mode matches daemon app toolset exclusion", () => {
+  async function connectStandalone(extraEnv: Record<string, string | undefined> = {}) {
+    const standaloneHome = await mkdtemp(join(tmpdir(), "fabdesk-stdio-standalone-"));
+    const env: Record<string, string> = { ...(process.env as Record<string, string>), FABDESK_LOG_LEVEL: "error" };
+    delete env["FABDESK_MCP_ALLOW_APP_TOOLS"];
+    for (const [k, v] of Object.entries(extraEnv)) {
+      if (v === undefined) delete env[k];
+      else env[k] = v;
+    }
+    const transport = new StdioClientTransport({
+      command: process.execPath,
+      args: ["run", join(import.meta.dir, "../src/main.ts"), "mcp", "--standalone", "--data-dir", standaloneHome],
+      env,
+      stderr: "ignore",
+    });
+    const client = new Client({ name: "standalone-agent", version: "0" }, {});
+    await client.connect(transport);
+    return client;
+  }
+
+  test("excludes app toolset from list, load_toolset, capability_search, and capability_call by default; env opt-in re-enables", async () => {
+    const client = await connectStandalone();
+    try {
+      const listed = (await client.listTools()).tools.map((t) => t.name);
+      expect(listed.filter((n) => n.startsWith("app_"))).toEqual([]);
+
+      const loaded = await client.callTool({ name: "load_toolset", arguments: { toolset: "app" } });
+      expect(loaded.isError).toBe(true);
+
+      const search = await client.callTool({ name: "capability_search", arguments: { query: "screenshot" } });
+      expect(JSON.stringify(search)).not.toContain("app_screenshot");
+
+      const called = await client.callTool({ name: "capability_call", arguments: { name: "app_state", arguments: {} } });
+      expect(called.isError).toBe(true);
+    } finally {
+      await client.close();
+    }
+
+    const optedIn = await connectStandalone({ FABDESK_MCP_ALLOW_APP_TOOLS: "1" });
+    try {
+      const loaded = await optedIn.callTool({ name: "load_toolset", arguments: { toolset: "app" } });
+      expect(loaded.isError).toBeFalsy();
+      const listed = (await optedIn.listTools()).tools.map((t) => t.name);
+      expect(listed).toContain("app_state");
+    } finally {
+      await optedIn.close();
+    }
+  }, 60_000);
+});

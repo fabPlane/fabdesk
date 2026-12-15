@@ -557,3 +557,32 @@ test("environment offline mode keeps local/shared evidence without transport", a
  expect(await fx.get("missing","url")).toBeNull(); expect(calls).toBe(0);
  } finally {if(old===undefined) delete process.env["FABDESK_OFFLINE"]; else process.env["FABDESK_OFFLINE"]=old;}
 });
+
+test("transient network error on one provider host does not suppress healthy lookups on another host", async () => {
+  const oldOffline = process.env["FABDESK_OFFLINE"];
+  try {
+    delete process.env["FABDESK_OFFLINE"];
+    const dir = await mkdtemp(join(tmpdir(), "per-host-lookup-"));
+    const requested: string[] = [];
+    const fx = new release.Fetch(dir, {
+      shared: null,
+      paceMs: 0,
+      transport: async (url) => {
+        requested.push(url);
+        if (url.includes("wmsc.lcsc.com")) throw Object.assign(new Error("reset"), { code: "ECONNRESET" });
+        return { ok: true, url };
+      },
+    });
+    const failedLcsc = await fx.get("lcsc-C1", release.LCSC_URL("C1"));
+    expect(failedLcsc?.body).toMatchObject({ _error: "reset" });
+    // EasyEDA is on a different host and must still reach its healthy transport.
+    const healthyEda = await fx.get("eda-C1", release.EDA_URL("C1"));
+    expect(healthyEda?.body).toEqual({ ok: true, url: release.EDA_URL("C1") });
+    // Subsequent lookups to the failed LCSC host remain circuit-broken.
+    expect(await fx.get("lcsc-C2", release.LCSC_URL("C2"))).toBeNull();
+    expect(requested).toEqual([release.LCSC_URL("C1"), release.EDA_URL("C1")]);
+  } finally {
+    if (oldOffline === undefined) delete process.env["FABDESK_OFFLINE"];
+    else process.env["FABDESK_OFFLINE"] = oldOffline;
+  }
+});

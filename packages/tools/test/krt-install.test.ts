@@ -390,12 +390,13 @@ test("bundled KRT discovery preserves explicit override precedence and offline e
  expect(findBundledKrtDir({KICAD_CLI:join(home,"kicad/bin/kicad-cli")})).toBe(bundle);
  let setting:string|null=override;
  const env={FABDESK_KRT_DIR:override};
- const registry=createRouterRegistry({home,env,bundled:{krt:{path:bundle}},settings:()=>({krtDir:setting})});
+ const registry=createRouterRegistry({home,env:{...env,FABDESK_BUNDLED_KRT_DIR:bundle},settings:()=>({krtDir:setting})});
  expect(registry.get("krt")).toMatchObject({path:override,overriddenBy:"Settings krtDir"});
  setting=null; expect(registry.get("krt")).toMatchObject({path:override,overriddenBy:"FABDESK_KRT_DIR"});
- delete (env as NodeJS.ProcessEnv)["FABDESK_KRT_DIR"];
- expect(registry.get("krt")).toMatchObject({path:bundle,state:"bundled",ready:true});
- setting="/missing-krt";expect(registry.get("krt").ready).toBe(false);
+ const auto=createRouterRegistry({home,env:{FABDESK_BUNDLED_KRT_DIR:bundle,FABDESK_OFFLINE:"1"},settings:()=>({krtDir:setting})});
+ expect(auto.get("krt")).toMatchObject({path:bundle,state:"bundled",ready:true});
+ expect(await auto.ensure("krt")).toEqual({id:"krt",path:bundle});
+ setting="/missing-krt";expect(auto.get("krt").ready).toBe(false);
  let calls=0;
  const offline=createRouterRegistry({home,env:{FABDESK_OFFLINE:"1"},fetch:async()=>{calls++;throw Error("must not fetch");}});
  expect((await offline.ensure("krt")).why).toContain("Offline mode");

@@ -31,6 +31,7 @@ function harness(
     detect?: NonNullable<AgentAdapterLike["detect"]>;
     prepareProject?: RunDeps["prepareProject"];
     extraToolsets?: (project: ProjectHandle | null) => Promise<string[]>;
+    approvalTimeoutMs?: number;
   } = {},
 ) {
   return (async () => {
@@ -59,15 +60,17 @@ function harness(
         } satisfies AgentRun;
       });
     const agentId = opts.agentId ?? "claude";
-    const manager = new AgentRunManager({
+  const emitEvents: Array<{ topic: string; [k: string]: unknown }> = [];
+  const manager = new AgentRunManager({
       store,
-      emit: () => {},
+      emit: (e) => emitEvents.push(e as { topic: string; [k: string]: unknown }),
       tokens: new TokenSet("daemon-token"),
       mcpUrl: "http://localhost/mcp",
       adapters: { [agentId]: { id: agentId, run, supportsSupervised: true, ...(opts.detect ? { detect: opts.detect } : {}) } },
       settings: () => store.settings.get(),
       workspaceDir: dir,
       abortSettleTimeoutMs: 100,
+      ...(opts.approvalTimeoutMs !== undefined ? { approvalTimeoutMs: opts.approvalTimeoutMs } : {}),
       ...(opts.resolveProject ? { resolveProject: opts.resolveProject } : {}),
       ...(opts.prepareProject ? { prepareProject: opts.prepareProject } : {}),
       ...(opts.extraToolsets ? { extraToolsets: opts.extraToolsets } : {}),
@@ -77,7 +80,7 @@ function harness(
     const thread = (title = "chat") => store.threads.create({ agentId, title });
     const start = (threadId: string, p: ProjectHandle | null, prompt = "go") =>
       manager.start({ threadId, project: p, agentId, prompt, attachments: [] });
-    return { dir, store, manager, runs, project, thread, start };
+    return { dir, store, manager, runs, project, thread, start, events: emitEvents };
   })();
 }
 
@@ -498,4 +501,40 @@ test("a run token names its agent; only agents whose tool timeout fabdesk raised
   h.runs.at(-1)!.finish();
   await settle();
   expect(h.manager.activeRunAgent(token)).toBeNull();
+});
+
+test("FABDESK_NONINTERACTIVE=1 immediately denies AskUserQuestion and leaves requestInput unanswered without cards or pending state", async () => {
+  const old = process.env["FABDESK_NONINTERACTIVE"];
+  try {
+    process.env["FABDESK_NONINTERACTIVE"] = "1";
+    const h = await harness({ approvalTimeoutMs: 100 });
+    const t = h.store.threads.create({ agentId: "claude", runtimeMode: "supervised" });
+    await h.start(t.id, null, "go");
+    const run = h.runs.at(-1)!;
+    const token = run.session.mcp.token;
+
+    const asked = await h.manager.permissionPrompt(token, {
+      toolName: "AskUserQuestion",
+      input: { questions: [{ question: "Layers?", options: [{ label: "2" }, { label: "4" }] }] },
+    });
+    expect(asked.behavior).toBe("deny");
+    expect(await h.manager.requestUserInput(token, { question: "Which LDO?" })).toEqual({
+      status: "unanswered",
+      answer: null,
+    });
+    expect(await run.session.requestInput!({ question: "Which connector?" })).toBe("");
+    expect(h.events.filter((e) => e.topic === "agent.input_requested")).toHaveLength(0);
+    expect(h.manager.pending(t.id).inputs).toHaveLength(0);
+    const questionParts = h.store.threads
+      .messages(t.id)
+      .flatMap((m) => m.parts)
+      .filter((p) => p.type === "question");
+    expect(questionParts).toHaveLength(0);
+
+    run.finish();
+    await settle();
+  } finally {
+    if (old === undefined) delete process.env["FABDESK_NONINTERACTIVE"];
+    else process.env["FABDESK_NONINTERACTIVE"] = old;
+  }
 });

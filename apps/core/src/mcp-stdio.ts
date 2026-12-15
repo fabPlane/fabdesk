@@ -35,6 +35,7 @@ import { logger, errMsg } from "./log";
 import {
   applyStartToolsets,
   boardWorkflowInstructions,
+  defaultMcpExcludedToolsets,
   DURABLE_WAIT_MAX_MS,
   durableWaitForClient,
   INSTRUCTIONS,
@@ -365,8 +366,10 @@ async function standalone(opts: McpStdioOptions, projectDir: string | null): Pro
       maxToolInputElements: MCP_MAX_TOOL_INPUT_ELEMENTS,
     },
   );
+  const excludeToolsets = defaultMcpExcludedToolsets();
   attachToRegistry(server, registry, ctxFactory, {
     ...startOptionsFor(start, registry),
+    ...(excludeToolsets.length ? { excludeToolsets } : {}),
     apps: opts.apps ? "on" : "auto",
     durableWaitMs: (client) =>
       durableWaitForClient(client, { ...(opts.toolTimeoutSec ? { toolTimeoutSec: opts.toolTimeoutSec } : {}) }),

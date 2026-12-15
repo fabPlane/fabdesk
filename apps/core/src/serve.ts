@@ -502,12 +502,10 @@ export async function serve(opts: ServeOptions = {}): Promise<Daemon> {
     settings: () => store.settings.get(),
   });
   if (!services.routers) {
-    const { createRouterRegistry, findBundledKrtDir } = await import("@fabdesk/tools");
-    const bundledKrt = findBundledKrtDir();
+    const { createRouterRegistry } = await import("@fabdesk/tools");
     services.routers = createRouterRegistry({
       home: config.home,
       settings: () => store.settings.get(),
-      ...(bundledKrt ? { bundled: { krt: { path: bundledKrt } } } : {}),
     });
   }
 

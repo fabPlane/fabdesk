@@ -15,7 +15,7 @@ import {
   type RouterCatalogEntry,
 } from "./catalog";
 import { bundledHint, installHintFor } from "./hints";
-import { krtRootProblem, krtVersionAt, setupKrt, type KrtSetupDeps, type KrtSetupResult } from "./krt";
+import { findBundledKrtDir, krtRootProblem, krtVersionAt, setupKrt, type KrtSetupDeps, type KrtSetupResult } from "./krt";
 import { parseTraceMakerVersion, resolveTraceMakerInstallArtifact } from "./tracemaker-release";
 import { extractZipArchive } from "./zip";
 
@@ -221,9 +221,14 @@ class FileRouterRegistry implements RouterRegistry {
     this.catalog = deps.catalog ?? defaultRouterCatalog(this.env);
     const version = this.env["FABDESK_BUNDLED_FREEROUTING_VERSION"]?.trim();
     const jar = this.env["FREEROUTING_JAR"];
+    const bundledKrt = findBundledKrtDir(this.env);
+    const bundledKrtVersion = bundledKrt ? krtVersionAt(bundledKrt) : null;
     this.bundled = {
       fab_router: { version: "bundled" },
       ...(version && jar && isFile(jar) ? { freerouting: { version, path: jar } } : {}),
+      ...(bundledKrt
+        ? { krt: { path: bundledKrt, ...(bundledKrtVersion ? { version: bundledKrtVersion } : {}) } }
+        : {}),
       ...deps.bundled,
     };
     this.persisted = this.readState();

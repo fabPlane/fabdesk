@@ -432,7 +432,8 @@ export class AgentRunManager {
     req: { question: string; options?: string[] },
     signal?: AbortSignal,
   ): Promise<string> {
-    if (signal?.aborted || run.stopping) return Promise.resolve("");
+    if (signal?.aborted || run.stopping || process.env["FABDESK_NONINTERACTIVE"] === "1")
+      return Promise.resolve("");
     const requestId = newId("ask");
     const event: InputRequestedEvent = {
       ts: Date.now(),
@@ -500,6 +501,13 @@ export class AgentRunManager {
     if (req.toolName === "AskUserQuestion") {
       const questions = parseAskUserQuestion(req.input);
       if (!questions) return { behavior: "deny", message: "AskUserQuestion without questions" };
+      if (process.env["FABDESK_NONINTERACTIVE"] === "1") {
+        return {
+          behavior: "deny",
+          message:
+            "Running non-interactively (no human is attached to answer questions). Proceed using local files and engineering judgment.",
+        };
+      }
       const answers: Record<string, string> = {};
       for (const q of questions) {
         const answer = await this.requestInput(run, {
