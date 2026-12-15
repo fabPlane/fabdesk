@@ -110,11 +110,12 @@ describe("Fabdesk v2 MCP session, prompt, and adapter integration", () => {
       try {
         const names = (await headlessDomains.client.listTools()).tools.map((t) => t.name);
         expect(names).not.toContain("request_user_input");
+        expect(names).toContain("cad_status");
         expect(names).toContain("cad_python");
         expect(names).toContain("cad_export");
         expect(names).toContain("cad_enclosure");
         expect(names).toContain("sim_run");
-        expect(names.length).toBe(V2_CORE_TOOL_NAMES.length + 4);
+        expect(names.length).toBe(V2_CORE_TOOL_NAMES.length + 5);
       } finally {
         await headlessDomains.close();
       }

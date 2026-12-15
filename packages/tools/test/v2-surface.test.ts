@@ -410,4 +410,48 @@ describe("CP4 v2 ergonomic fixes & UI registry isolation", () => {
       expect(agent.get(retired)).toBeUndefined();
     }
   });
+
+  test("optional v2 domain packs expose consolidated comments, connections, shopping, and CAD status without tuple schemas", async () => {
+    const reg = createV2Registry({
+      includeCad: true,
+      includeSim: true,
+      includeComments: true,
+      includeConnections: true,
+      includeShopping: true,
+    });
+    const names = reg.list().map((t) => t.name);
+    for (const expected of [
+      "cad_status",
+      "cad_python",
+      "cad_export",
+      "cad_enclosure",
+      "sim_run",
+      "board_comments",
+      "board_connections",
+      "shopping_list",
+      "inventory_search",
+      "inventory_add",
+    ]) {
+      expect(names).toContain(expected);
+      const schema = reg.jsonSchema(reg.get(expected)!);
+      expect(JSON.stringify(schema)).not.toContain('"items":[');
+    }
+
+    // Round-trip board_comments pin -> list -> answer -> resolve
+    const project = await tempProject("v2-comments");
+    const services = mockServices([project]);
+    const factory = contextFactory(services, project);
+    const invoke = (args: Record<string, unknown>) =>
+      reg.invoke("board_comments", args, (ref) =>
+        factory({ def: reg.get("board_comments")!, projectRef: ref }),
+      );
+    const pinned = await invoke({ action: "pin", view: "pcb", ref: "U1", question: "Verify decoupling" });
+    const id = (pinned.json as { comment: { id: string } }).comment.id;
+    const listed = await invoke({ action: "list" });
+    expect(listed.text).toContain("Verify decoupling");
+    const answered = await invoke({ action: "answer", id, answer: "100nF C1 is 1.5mm from VCC pin" });
+    expect(answered.text).toContain("Answered");
+    const resolved = await invoke({ action: "resolve", id });
+    expect(resolved.text).toContain("Resolved");
+  });
 });

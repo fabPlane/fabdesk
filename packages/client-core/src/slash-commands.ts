@@ -34,11 +34,11 @@ function partsPrompt(request: string): string {
 
 function shoppingListPrompt(request: string): string {
   return [
-    "Manage this project's fabplane.com BOM / shopping list.",
-    "Use board_export (target='bom' or 'bom_jlc') to inspect or regenerate the board BOM alongside project.parts.json for off-board hardware.",
+    "Manage this project's fabplane.com BOM shopping list and team inventory.",
+    "Use shopping_list (actions: get, sync_bom, add, update, remove, destinations), inventory_search, and inventory_add, alongside board_export (target='bom') and project.parts.json when BOM changes are needed.",
     request
       ? `Request: ${request}`
-      : "Request: show the current BOM / shopping list status and point out anything that needs a decision.",
+      : "Request: show the current shopping list status and point out anything that needs a decision.",
   ].join("\n");
 }
 

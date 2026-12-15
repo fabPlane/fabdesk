@@ -163,6 +163,9 @@ export async function resolveMcpSessionSurface(opts: {
   const registry = createV2Registry({
     includeCad: useV2 && domains.has("cad"),
     includeSim: useV2 && domains.has("sim"),
+    includeComments: useV2 && domains.has("comments"),
+    includeConnections: useV2 && domains.has("connections"),
+    includeShopping: useV2 && domains.has("shopping"),
     includeApp,
   });
 

@@ -21,8 +21,19 @@ import { v2PcbTools } from "./pcb";
 import { v2RouteTools } from "./route";
 import { v2DeliverTools } from "./deliver";
 import { V2_CAD_TOOLS, V2_SIM_TOOLS } from "./domains";
+import {
+  V2_COMMENTS_TOOLS,
+  V2_CONNECTIONS_TOOLS,
+  V2_SHOPPING_TOOLS,
+} from "./workspace";
 
-export { V2_CAD_TOOLS, V2_SIM_TOOLS };
+export {
+  V2_CAD_TOOLS,
+  V2_SIM_TOOLS,
+  V2_COMMENTS_TOOLS,
+  V2_CONNECTIONS_TOOLS,
+  V2_SHOPPING_TOOLS,
+};
 export * from "./inspect";
 export * from "./check";
 export * from "./parts";
@@ -30,6 +41,7 @@ export * from "./author";
 export * from "./pcb";
 export * from "./route";
 export * from "./deliver";
+export * from "./workspace";
 
 function asV2Core(def: unknown): ToolDef {
   return { ...(def as ToolDef), toolset: "core" };
@@ -69,14 +81,24 @@ export function isMcpV2Enabled(_env: NodeJS.ProcessEnv = process.env): boolean {
   return true;
 }
 
-/** Build a flat v2 ToolRegistry containing all 20 core tools plus optional CAD/Sim/App tools. */
+/** Build a flat v2 ToolRegistry containing all 20 core tools plus optional domain packs. */
 export function createV2Registry(
-  opts: { includeCad?: boolean; includeSim?: boolean; includeApp?: boolean } = {},
+  opts: {
+    includeCad?: boolean;
+    includeSim?: boolean;
+    includeComments?: boolean;
+    includeConnections?: boolean;
+    includeShopping?: boolean;
+    includeApp?: boolean;
+  } = {},
 ): ToolRegistry {
   const defs: ToolDef[] = [
     ...V2_CORE_TOOLS,
     ...(opts.includeSim ? V2_SIM_TOOLS : []),
     ...(opts.includeCad ? V2_CAD_TOOLS : []),
+    ...(opts.includeComments ? V2_COMMENTS_TOOLS : []),
+    ...(opts.includeConnections ? V2_CONNECTIONS_TOOLS : []),
+    ...(opts.includeShopping ? V2_SHOPPING_TOOLS : []),
     ...(opts.includeApp ? (appTools as unknown as ToolDef[]) : []),
   ];
   return new ToolRegistry(defs);

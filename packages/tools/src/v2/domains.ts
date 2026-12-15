@@ -3,7 +3,7 @@
  * Re-scopes the fixed CAD and SPICE simulation tools under `core` with zero dynamic discovery.
  */
 import type { ToolDef } from "../registry";
-import { cad_export, cad_python } from "../tools/cad";
+import { cad_export, cad_python, cad_status } from "../tools/cad";
 import { cad_enclosure } from "../tools/cad-enclosure";
 import { sim_run } from "../tools/sim";
 
@@ -12,6 +12,7 @@ function asCore(def: unknown): ToolDef {
 }
 
 export const V2_CAD_TOOLS: readonly ToolDef[] = [
+  asCore(cad_status),
   asCore(cad_python),
   asCore(cad_export),
   asCore(cad_enclosure),

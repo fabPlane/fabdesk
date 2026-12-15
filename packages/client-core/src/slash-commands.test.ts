@@ -11,11 +11,11 @@ describe("slash commands", () => {
 
   test("/shopping-list expands into a shopping-tools instruction with the request", () => {
     const out = expandSlashCommand("/shopping-list move all passives to LCSC")!;
-    expect(out).toContain("board_export");
-    expect(out).toContain("project.parts.json");
+    expect(out).toContain("shopping_list");
+    expect(out).toContain("inventory_search");
     expect(out).toContain("Request: move all passives to LCSC");
     const bare = expandSlashCommand("  /shopping-list  ")!;
-    expect(bare).toContain("BOM / shopping list status");
+    expect(bare).toContain("shopping list status");
     expect(expandSlashCommand("/shopping-list\nline two")).toContain("Request: line two");
   });
 
