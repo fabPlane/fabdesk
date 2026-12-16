@@ -11,7 +11,7 @@ const cues: Record<string, string> = {
   schematic_inspect:
     "Inspect sheets or filtered symbols and wires. Use traces alone to follow pins through fitted R/L/FB parts.",
   board_check:
-    "Check saved KiCad DRC, parity and ERC. Use mating for pad centers and axes, pinChecks for nets. Findings are data. JSON in reports/.",
+    "KiCad DRC, parity and ERC. Use drc=false for only mating (pad centers, axes, rigid fit) or pinChecks (nets, resistors).",
   part_describe:
     "Inspect symbol pins or footprint geometry by library ID. Check pin-to-pad compatibility or batch up to 25 IDs.",
   schematic_edit:
@@ -31,7 +31,7 @@ const cues: Record<string, string> = {
   board_silk:
     "Check, solve or render silkscreen placement and clearance. Review the candidate before adoption.",
   board_route:
-    "Route isolated variants, adopt a candidate or unroute nets. Diagnose opens and crossings. Use pathPairs for branched differential paths.",
+    "Route, adopt, unroute or diagnose opens. Measure pin paths and skew with action=measure and pathPairs (no DRC).",
   job_control: "List, inspect, wait for or cancel project jobs.",
   render_view: "Render PCB, schematic, 3D or handoff views. Use inlineImage=false for paths only.",
   board_export:
@@ -62,7 +62,7 @@ export const examples: Record<string, Record<string, unknown>> = {
   "board_check.pinChecks": { pinChecks: [{ pad: "U1.3", through: ["R2"], net: "+3V3" }] },
   "schematic_inspect.traces": { traces: [{ pin: "U1.18", targetNet: "+5V" }] },
   "board_route.pathPairs": {
-    action: "diagnose",
+    action: "measure",
     pathPairs: [{ p: "D+", n: "D-", pPads: ["J1.1", "R1.1"], nPads: ["J1.2", "R2.1"] }],
   },
   "pcb_update_from_schematic.preview": {

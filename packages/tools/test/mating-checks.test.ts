@@ -61,3 +61,15 @@ test("ambiguous references, axes and missing coordinates stay unknown", () => {
   }
   expect(read(pcb, { ...target, pads: [...target.pads, target.pads[0]!] }).status).toBe("unknown");
 });
+
+test("offer a placement only for verified axes and distinguish a proven impossible drawing", () => {
+  const shifted = pcb.replace("20 30 90", "10 12 90");
+  const row = read(shifted);
+  expect(row.placement?.position.x).toBeCloseTo(20);
+  expect(matingLines([row]).join(" ")).toContain("pcb_place");
+  expect(read(shifted.replace("2 -90", "2 0")).placement).toBeUndefined();
+  const reflected = read(shifted, { ...target, pads: target.pads.map(p => ({ ...p, x: 40 - p.x })) });
+  expect(reflected.incompatible?.rmsMm).toBeGreaterThan(target.toleranceMm);
+  expect(matingLines([reflected]).join(" ")).toContain("No rigid fit");
+  expect(read(shifted, { ...target, pads: target.pads.slice(0, 1) }).incompatible).toBeUndefined();
+});

@@ -704,9 +704,9 @@ export const board_route = defineTool({
   toolset: "core",
   title: "Route, unroute, adopt, or diagnose PCB nets and pad-to-pad skew",
   description:
-    "Direct PCB routing across freerouting, fab_router, krt, and tracemaker. Automatically preserves existing seed trace widths and .kicad_pro rules, scores every attempt with refilled-zone project-severity KiCad DRC, and supports up to 4 side-by-side variants. action='route' routes on an isolated copy and adopts per adopt policy; 'adopt' applies a retained candidatePath; 'unroute' clears named nets (or all with confirmAll=true); 'diagnose' reports open-net walls, crossings, and diff-pair paths vs total lengths. Use pathPairs to compare specific pin paths on branched nets.",
+    "Direct PCB routing across freerouting, fab_router, krt, and tracemaker. Automatically preserves existing seed trace widths and .kicad_pro rules, scores every attempt with refilled-zone project-severity KiCad DRC, and supports up to 4 side-by-side variants. action='route' routes on an isolated copy and adopts per adopt policy; 'adopt' applies a retained candidatePath; 'unroute' clears named nets (or all with confirmAll=true); 'diagnose' reports open-net walls, crossings, and diff-pair paths vs total lengths. Use 'measure' with pathPairs for read-only pin paths without DRC.",
   inputSchema: {
-    action: z.enum(["route", "adopt", "unroute", "diagnose"]).default("route"),
+    action: z.enum(["route", "adopt", "unroute", "diagnose", "measure"]).default("route"),
     router: RouterChoice.default("auto"),
     nets: z.array(z.string().min(1)).max(500).optional(),
     unrouteFirst: z.boolean().default(false).describe("Clear existing copper on `nets` before routing."),
@@ -722,10 +722,11 @@ export const board_route = defineTool({
     pathPairs: z.array(mutationInputObject({
       p: z.string().min(1),
       n: z.string().min(1),
+      viaMm: z.number().nonnegative().optional(),
       pPads: z.array(z.string().min(1)).length(2),
       nPads: z.array(z.string().min(1)).length(2),
     })).min(1).max(20).optional().describe(
-      "Diagnose only. Each row names two nets and their respective [from, to] REF.PAD endpoints. Repeat for each branch. Measures planar paths, excluding via barrels.",
+      "Measure or diagnose two nets between [from,to] REF.PAD endpoints. viaMm adds mm per via traversal (default 0).",
     ),
     layers: z.array(z.string().min(1)).min(1).max(32).optional(),
     freeroutingPasses: z.number().int().min(1).max(1000).default(100),
@@ -757,8 +758,8 @@ export const board_route = defineTool({
       const pcbRel = relative(project.dir, files.pcb);
       const pcbName = basename(files.pcb);
 
-      if (args.pathPairs && args.action !== "diagnose")
-        throw new ToolError("pathPairs requires action=diagnose.", "invalid_args");
+      if (args.pathPairs && args.action !== "diagnose" && args.action !== "measure")
+        throw new ToolError("pathPairs requires action=measure or diagnose.", "invalid_args");
       if (args.pathPairs?.some(pair => pair.p === pair.n))
         throw new ToolError("pathPairs requires two different nets per comparison.", "invalid_args");
       if (args.ripConflicting && (args.action !== "route" || args.unrouteFirst || args.ripNets?.length || args.ripBlockersRadiusMm))
@@ -820,12 +821,7 @@ export const board_route = defineTool({
         return ok(adopted.text, { adopted: true, candidatePath: args.candidatePath, adoption: adopted.data });
       }
 
-      const cli = await requireKicad(ctx);
-
-      if (args.action === "diagnose") {
-        const work = await jailPath(project.dir, `.fabdesk/v2-routes/diag-${randomUUID().slice(0, 8)}`);
-        await mkdir(work, { recursive: true });
-        const drc = await scoreStageBoard(ctx, cli, files.pcb, join(work, "drc.json"));
+      const pathInputs = async () => {
         const boardText = await readFile(files.pcb, "utf8");
         const root = parseSexpr(boardText);
         const resolve = edit.netResolver(root);
@@ -837,6 +833,25 @@ export const board_route = defineTool({
         }
         const parsed = readBoard(root);
         const arcs = new Set(kids(root, "arc").map(resolve));
+        const explicit = args.pathPairs?.map(({ p, n, pPads, nPads, viaMm }) => ({
+          p, n, ...(viaMm !== undefined ? { viaMm } : {}), terminals: { p: pPads, n: nPads },
+        })) ?? [];
+        return { parsed, arcs, explicit };
+      };
+      if (args.action === "measure") {
+        if (!args.pathPairs) throw new ToolError("measure requires pathPairs.", "invalid_args");
+        const { parsed, arcs, explicit } = await pathInputs();
+        const pairPaths = L.measurePairPaths(parsed, explicit, parsed.copperLayers, arcs);
+        return ok(L.pairPathLines(pairPaths).join("\n"), { pairPaths });
+      }
+
+      const cli = await requireKicad(ctx);
+
+      if (args.action === "diagnose") {
+        const work = await jailPath(project.dir, `.fabdesk/v2-routes/diag-${randomUUID().slice(0, 8)}`);
+        await mkdir(work, { recursive: true });
+        const drc = await scoreStageBoard(ctx, cli, files.pcb, join(work, "drc.json"));
+        const { parsed, arcs, explicit } = await pathInputs();
         const req = await readOperationInputs(project.dir, args.pcb);
         const targetNets = args.nets?.length ? args.nets : drc.openNets;
 
@@ -859,9 +874,6 @@ export const board_route = defineTool({
         });
         // Net names are literal (including +, / and brackets). A requested pair
         // can have a measurable path even without a spacing rule in the project.
-        const explicit = args.pathPairs?.map(({ p, n, pPads, nPads }) => ({
-          p, n, terminals: { p: pPads, n: nPads },
-        })) ?? [];
         const requested = [...(args.pairs ?? []), ...explicit];
         const specs = L.classesAndPairs(req).filter(({ p, n }) =>
           !requested.length || requested.some(row => row.p === p && row.n === n),

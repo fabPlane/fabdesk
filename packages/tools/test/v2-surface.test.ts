@@ -603,6 +603,11 @@ test("board_route diagnose measures literal path pairs without net classes", asy
   const pathPairs = [{ p: nets[0], n: nets[1], pPads: ["J0.1", "R0.1"], nPads: ["J1.1", "R1.1"] }];
   const run = (args: Record<string, unknown>) => reg.invoke("board_route", args, (ref) =>
     factory({ def: reg.get("board_route")!, projectRef: ref }));
+  const quick = await run({ action: "measure", pathPairs: [{ ...pathPairs[0], viaMm: 1.6 }] });
+  expect(quick.text).toContain("path pad-to-pad mismatch 1.000 mm");
+  expect(quick.text).toContain("via traversals 0");
+  expect(quick.json).not.toHaveProperty("drc");
+  await expect(run({ action: "measure" })).rejects.toThrow("requires pathPairs");
   const result = await run({ action: "diagnose", pathPairs });
   expect(result.text).toContain("path pad-to-pad mismatch 1.000 mm");
   expect((result.json as { pairPaths: unknown[] }).pairPaths).toHaveLength(1);
@@ -627,4 +632,29 @@ test("compact help examples validate, and compact mode retains all argument cons
  expect(toolHelp("differential paths",full.list())).toContain("board_route");
  expect(()=>toolHelp("board_check.__proto__",full.list())).toThrow("Unknown input");
  expect(Buffer.byteLength(JSON.stringify(compact.manifest()))).toBeLessThan(58000);
+});
+
+test("target-only checks read external edits without KiCad or overwriting DRC", async () => {
+  const project = await tempProject("target-only");
+  const services = mockServices([project]);
+  services.kicad.resolveCli = async () => { throw Error("must not launch KiCad"); };
+  const reg = createV2Registry();
+  const factory = contextFactory(services, project);
+  const run = () => reg.invoke("board_check", {
+    drc: false, pinChecks: [{pad:"J1.1", net:"A"}],
+    mating: [{ref:"J1", side:"F.Cu", toleranceMm:0.01, pads:[{pad:"1", x:1, y:2}]}],
+  }, ref => factory({def:reg.get("board_check")!,projectRef:ref}));
+  const report = join(project.dir, "reports/drc.json");
+  await mkdir(join(project.dir,"reports"), {recursive:true});
+  await writeFile(report, "previous");
+  for (const x of [1, 4]) {
+    await writeFile(join(project.dir, "board.kicad_pcb"), `(kicad_pcb (net "A")
+      (footprint "socket" (layer "F.Cu") (at ${x} 2) (property "Reference" "J1")
+      (pad "1" smd rect (at 0 0) (size 1 1) (layers "F.Cu") (net "A"))))`);
+    const result = await run();
+    expect(result.text).toContain(x === 1 ? "[MATING match]" : "[MATING mismatch]");
+    expect(result.text).toContain("[PIN match]");
+    expect(result.json).toHaveProperty("pcbRevision.sha256");
+    expect(await Bun.file(report).text()).toBe("previous");
+  }
 });

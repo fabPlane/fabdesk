@@ -14,6 +14,8 @@ The result reports direct membership, one shortest passive path, or unknown. The
 
 ## Verify a mating target
 
+For a quick check after any edit, set `drc: false` with `mating` or `pinChecks`. This reads the saved PCB and returns its SHA-256 without changing the prior DRC report. ERC runs only if explicitly requested in this mode.
+
 Use `board_check` with `mating` for a dimensioned drawing. Supply board coordinates in millimetres. No net names are required. An elongated pad can be rotated around its correct center and still miss its intended contact area.
 
 ```json
@@ -31,7 +33,7 @@ Use `board_check` with `mating` for a dimensioned drawing. Supply board coordina
 
 The axis is the long dimension of the saved copper land in KiCad board coordinates. Horizontal is 0°, vertical is 90° and reversing by 180° gives the same axis. Supported shapes are elongated rectangles, rounded rectangles and ovals. Square, circular or custom pads have no supported long axis. Omit `axisDeg` to check centers only. Orientation cannot establish pin polarity.
 
-For misplaced centers, the checker fits a rotation and translation to the named pad correspondences. It reports a candidate footprint origin and absolute angle only if the fit meets every center tolerance on the requested side. Check three non-collinear pads where possible. A center fit ignores the individual pad angles and all unrelated geometry. The tool never applies it. Check clearance and routing before moving anything, then verify again. Full contact measurements are in `reports/drc.json`, together with the PCB revision. A clean DRC and a mating mismatch can coexist.
+For misplaced centers, the checker fits a rotation and translation to the named pad correspondences. It reports a candidate footprint origin and absolute angle only if the fit meets every center tolerance on the requested side. Check three non-collinear pads where possible. When all requested axes also agree after rotation, the result includes proposed `pcb_place` arguments. A minimum RMS error above tolerance rules out every rigid pose. An inconclusive fit produces no placement. The tool never applies it. Check clearance and routing before moving anything, then verify again. Full contact measurements are in `reports/drc.json`, together with the PCB revision. A clean DRC and a mating mismatch can coexist.
 
 Use `pinChecks` to verify net assignments alongside mechanical targets.
 
@@ -50,10 +52,10 @@ The preview maps schematic pin numbers, reports unpaired pins, checks the propos
 ## Measure connected copper
 
 ```json
-{"action":"diagnose","pathPairs":[{"p":"D+","n":"D-","pPads":["J1.1","R1.1"],"nPads":["J1.2","R2.1"]}]}
+{"action":"measure","pathPairs":[{"p":"D+","n":"D-","pPads":["J1.1","R1.1"],"nPads":["J1.2","R2.1"]}]}
 ```
 
-Use `board_route` for each branch. Explicit paths require centerline contact. They count planar distance with zero via barrel length. An unknown result needs inspection. A contract adding stack-up or contact length requires its own measurement.
+Use `board_route` for each branch. Explicit paths require centerline contact. By default they count planar distance. Set `viaMm` inside a pair to include a specified length per via traversal during shortest-path selection. Plated pads add zero. Use `diagnose` to include DRC and open-net analysis. Offset contacts and arcs may need separate inspection.
 
 ## Check the assembly export
 

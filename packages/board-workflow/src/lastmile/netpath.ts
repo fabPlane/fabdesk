@@ -27,6 +27,8 @@ export interface NetPath {
   branches: Array<{ pad: string; branch_mm: number | null }>;
   terminal_basis: string;
   path_segments?: Board["segments"];
+  via_transitions?: number;
+  via_allowance_mm?: number;
   path_vias?: Board["vias"];
 }
 
@@ -249,7 +251,9 @@ const r6 = (v: number) => String(Number(v.toFixed(6)));
  * copper path (tree diameter among pads); report every other pad's shortest branch to that path.
  * Explicit endpoints override terminal selection without removing other pads from connectivity.
  */
-export function measureNetPath(board: Board, net: string, stack: readonly string[], endpoints?: readonly string[], details=false, centerContacts=false): NetPath {
+export function measureNetPath(board: Board, net: string, stack: readonly string[], endpoints?: readonly string[], details=false, centerContacts=false, viaMm=0): NetPath {
+  if (!Number.isFinite(viaMm) || viaMm < 0 || (viaMm && !centerContacts))
+    throw new Error("A nonnegative via allowance requires centerline measurements");
   const ps: Pad[] = board.pads.filter((p) => p.net === net);
   const names = ps.map(p => `${p.ref}.${p.pad}`);
   if (ps.length < 2) throw new Error(`${net}: expected at least 2 pads, got ${ps.length}`);
@@ -267,6 +271,14 @@ export function measureNetPath(board: Board, net: string, stack: readonly string
   };
   const lidx = (l: string) => stack.indexOf(l);
   const span = (v: (typeof vs)[number]) => viaSpan(v, stack).map(lidx) as [number, number];
+  // Every copper layer touches its own port. Traversing the hub costs two
+  // half-edges, so touching a via on the same layer incurs no extra length.
+  const port = (i: number, layer: string) => viaMm ? `port:${i}:${layer}` : `via:${i}`;
+  if (viaMm) for (const [i, v] of vs.entries()) {
+    const [lo, hi] = span(v);
+    if (lo < 0 || hi < lo) throw new Error("Unknown via span");
+    for (const layer of stack.slice(lo, hi + 1)) edge(port(i, layer), `via:${i}`, viaMm / 2);
+  }
   for (const [i, s] of ss.entries()) {
     const L = s.layer;
     const cuts = new Set<number>([0.0, segLen(s.a, s.b)]);
@@ -307,7 +319,7 @@ export function measureNetPath(board: Board, net: string, stack: readonly string
       const d = pointToSegment(pt, s.a, s.b);
       if (d <= (centerContacts ? 1e-6 : v.size / 2 + s.w / 2)) {
         cuts.add(x);
-        attachments.push([x, `via:${vi}`, d]);
+        attachments.push([x, port(vi, L), d]);
       }
     }
     const cs = [...cuts].sort((a, b) => a - b);
@@ -317,8 +329,9 @@ export function measureNetPath(board: Board, net: string, stack: readonly string
   for (const [pi, p] of ps.entries())
     for (const [vi, v] of vs.entries()) {
       const [lo, hi] = span(v);
-      const on = padLayers(p, stack).some((l) => lo <= lidx(l) && lidx(l) <= hi);
-      if (on && Math.hypot(p.x - v.x, p.y - v.y) <= (centerContacts ? 1e-6 : p.r + v.size / 2)) edge(`pad:${pi}`, `via:${vi}`, 0.0);
+      if (Math.hypot(p.x - v.x, p.y - v.y) > (centerContacts ? 1e-6 : p.r + v.size / 2)) continue;
+      for (const layer of padLayers(p, stack))
+        if (lo <= lidx(layer) && lidx(layer) <= hi) edge(`pad:${pi}`, port(vi, layer), 0);
     }
   // Include isolated pads and vias in the component count, including copper detached from all pads.
   for (let i = 0; i < ps.length; i++) if (!adj.has(`pad:${i}`)) adj.set(`pad:${i}`, []);
@@ -379,12 +392,15 @@ export function measureNetPath(board: Board, net: string, stack: readonly string
   const connected = (endpoints?.length || islands === 1) ? dist.get(`pad:${end}`) ?? null : null;
   const branchDistances = connected !== null ? shortest([...pathNodes]).dist : new Map<string, number>();
   return {
+    ...(viaMm && connected !== null ? { via_transitions: selectedVias.size, via_allowance_mm: viaMm } : {}),
     ...(details ? { path_segments: selected, path_vias: [...selectedVias].map(i => vs[i]!) } : {}),
     net, pads: [names[start]!, names[end]!], islands,
     branches: names.flatMap((pad, i) => i === start || i === end ? [] : [{pad, branch_mm: branchDistances.get(`pad:${i}`) ?? null}]),
     terminal_basis: endpoints?.length ? "explicit endpoints" : "longest shortest copper path between pads (tree diameter on a tree; topology, not component function)",
     connected_path_mm: connected,
-    all_segments_mm: ss.reduce((total, s) => total + segLen(s.a, s.b), 0), note: centerContacts ? CENTER_NOTE : NETPATH_NOTE,
+    all_segments_mm: ss.reduce((total, s) => total + segLen(s.a, s.b), 0), note: viaMm
+      ? `Centerline path includes ${viaMm} mm per via traversal. Plated pads add zero. Segment totals are planar.`
+      : centerContacts ? CENTER_NOTE : NETPATH_NOTE,
   };
 
 }
@@ -404,12 +420,13 @@ export interface PairPath {
 export function measurePairPaths(board: Board, pairs: ReadonlyArray<{
   p: string;
   n: string;
+  viaMm?: number;
   terminals?: { p: readonly string[]; n: readonly string[] };
 }>, stack: readonly string[], arcNets: ReadonlySet<string> = new Set()): PairPath[] {
-  const one = (net: string, endpoints?: readonly string[], centers = false) => {
+  const one = (net: string, endpoints?: readonly string[], centers = false, viaMm = 0) => {
     try {
       if (arcNets.has(net)) return { net, error: "Arc copper requires a separate length check" };
-      const result = measureNetPath(board, net, stack, endpoints, false, centers);
+      const result = measureNetPath(board, net, stack, endpoints, false, centers, viaMm);
       if (centers && result.connected_path_mm === null)
         return { net, error: `No centerline path for ${endpoints?.join(" to ")}. Check offsets and DRC.` };
       return result;
@@ -417,9 +434,9 @@ export function measurePairPaths(board: Board, pairs: ReadonlyArray<{
       return { net, error: e instanceof Error ? e.message : String(e) };
     }
   };
-  return pairs.map(({ p, n, terminals }) => {
-    const mp = one(p, terminals?.p, !!terminals);
-    let mn = one(n, terminals?.n, !!terminals);
+  return pairs.map(({ p, n, terminals, viaMm }) => {
+    const mp = one(p, terminals?.p, !!terminals, viaMm);
+    let mn = one(n, terminals?.n, !!terminals, viaMm);
     const ok = (m: typeof mp): m is NetPath => "pads" in m;
     // P establishes terminal parts. A long shunt on N must not silently change the route being compared.
     if (!terminals && ok(mp) && ok(mn) && mp.connected_path_mm !== null && mn.islands === 1) {
@@ -456,7 +473,8 @@ export function pairPathLines(rows: readonly PairPath[]): string[] {
   const side = (m: PairPath["p"]) => {
     if ("error" in m) return `${m.net} not measured (${m.error.replace(`${m.net}: `, "")})`;
     const branches = m.branches.length ? `; branches ${m.branches.map(b => `${b.pad} ${b.branch_mm === null ? "unconnected" : f(b.branch_mm) + " mm"}`).join(", ")}` : "";
-    return `${m.net} ${m.connected_path_mm === null ? `not connected: ${m.islands} islands` : f(m.connected_path_mm) + " mm"} (${m.pads.join(" -> ")}; segments ${f(m.all_segments_mm)}${branches})`;
+    const vias = m.via_transitions === undefined ? "" : `; via traversals ${m.via_transitions}`;
+    return `${m.net} ${m.connected_path_mm === null ? `not connected: ${m.islands} islands` : f(m.connected_path_mm) + " mm"} (${m.pads.join(" -> ")}; segments ${f(m.all_segments_mm)}${vias}${branches})`;
   };
   if (!rows.length) return [];
   const lines = rows.map((r) => {

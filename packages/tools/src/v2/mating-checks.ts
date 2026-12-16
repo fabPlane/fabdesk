@@ -56,11 +56,15 @@ function fit(local: Point[], target: Drawing) {
   if (!Number.isFinite(dot + cross) || Math.hypot(dot, cross) < 1e-10) return;
   const angle = Math.atan2(cross, dot);
   const origin = offset(to, rotate(from, angle));
-  const maxResidualMm = Math.max(
-    ...local.map((p, i) => distance(rotate(p, angle), offset(target.pads[i]!, origin))),
-  );
-  if (!valid(origin) || !(maxResidualMm <= target.toleranceMm + 1e-9)) return;
-  return { ...origin, rotation: wrap((angle * 180) / Math.PI, 360), maxResidualMm };
+  const residuals = local.map((p, i) => distance(rotate(p, angle), offset(target.pads[i]!, origin)));
+  const maxResidualMm = Math.max(...residuals);
+  const rmsMm = Math.hypot(...residuals) / Math.sqrt(local.length);
+  if (!valid(origin) || !Number.isFinite(rmsMm)) return;
+  // Minimum RMS bounds every rigid pose's worst error from below.
+  // A single bad least-squares residual alone is insufficient to prove incompatibility.
+  if (rmsMm > target.toleranceMm + 1e-9) return { incompatible: { rmsMm, toleranceMm: target.toleranceMm } };
+  if (maxResidualMm > target.toleranceMm + 1e-9) return;
+  return { centerFit: { ...origin, rotation: wrap((angle * 180) / Math.PI, 360), maxResidualMm } };
 }
 
 function axis(pad: SNode) {
@@ -151,11 +155,17 @@ export function inspectMating(text: string, drawings: Drawing[]) {
         : contacts.some((c) => c.status === "unknown")
           ? "unknown"
           : "match";
-    const centerFit =
+    const solution =
       side === target.side && contacts.some((c) => c.errorMm > target.toleranceMm + 1e-9)
         ? fit(local, target)
         : undefined;
-    return { ref: target.ref, side, expectedSide: target.side, status, contacts, centerFit };
+    const pose = solution?.centerFit;
+    const placement = pose && contacts.every(({ target: t, axisDeg }) =>
+      t.axisDeg === undefined || (axisDeg !== undefined &&
+        Math.abs(wrap(axisDeg + pose.rotation - rotation - t.axisDeg + 90, 180) - 90) <= target.toleranceDeg + 1e-9))
+      ? { reference: target.ref, position: { x: pose.x, y: pose.y }, rotation: pose.rotation }
+      : undefined;
+    return { ref: target.ref, side, expectedSide: target.side, status, contacts, centerFit: pose, incompatible: solution?.incompatible, placement };
   });
 }
 
@@ -173,7 +183,12 @@ export function matingLines(rows: ReturnType<typeof inspectMating>) {
           (c) =>
             `${r.ref}.${c.target.pad}: center (${c.x.toFixed(4)}, ${c.y.toFixed(4)}) off by ${c.errorMm.toFixed(4)} mm${c.target.axisDeg === undefined ? "" : ", long axis " + (c.axisDeg?.toFixed(3) ?? "unknown") + "° expected " + c.target.axisDeg + "°"}`,
         ),
-      ...(fit
+      ...(r.incompatible ? [
+        `No rigid fit. Minimum RMS center error ${r.incompatible.rmsMm.toPrecision(5)} mm exceeds ${r.incompatible.toleranceMm} mm tolerance.`,
+      ] : []),
+      ...(r.placement ? [
+        `Proposed pcb_place input ${JSON.stringify({ placements: [r.placement] })}. Check locks, clearance and routing before moving.`,
+      ] : fit
         ? [
             `Center fit only: origin (${fit.x.toFixed(5)}, ${fit.y.toFixed(5)}) mm at ${fit.rotation.toFixed(5)}°. Recheck individual pad axes, clearance and routing after edits.`,
           ]

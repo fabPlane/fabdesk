@@ -51,13 +51,13 @@ export const board_check = defineTool({
   inputSchema: {
     mating: z.array(drawing).min(1).max(8).optional().describe("Compare named pad centers in board mm and optional long axes against an independent mating drawing. No net names required."),
     pinChecks: z.array(pinCheck).min(1).max(32).optional().describe(
-      "With DRC, compare exact pad nets, optional resistor paths and pad centers against supplied expectations. Repeat after edits.",
+      "Compare exact pad nets, optional resistor paths and pad centers against supplied expectations. Repeat after edits.",
     ),
-    drc: z.boolean().default(true).describe("Run KiCad PCB DRC with refilled zones."),
+    drc: z.boolean().default(true).describe("Set false for targets only (mating/pinChecks), skipping KiCad unless erc=true."),
     erc: z
       .boolean()
       .optional()
-      .describe("Run KiCad schematic ERC. Defaults to true when a saved schematic exists."),
+      .describe("Run KiCad schematic ERC. Defaults on with a saved schematic except for targets only."),
     parity: z.boolean().default(true).describe("Include PCB-to-schematic parity in DRC when a schematic exists."),
     drcSeverity: z
       .enum(["project", "error", "all"])
@@ -87,16 +87,33 @@ export const board_check = defineTool({
   handler: (args, outerCtx) =>
     runDurable(outerCtx, "board_check", async (ctx) => {
       const project = ctx.requireProject();
-      if (args.mating && !args.drc) throw new ToolError("mating requires drc=true.", "invalid_args");
-      if (args.pinChecks && !args.drc) throw new ToolError("pinChecks requires drc=true.", "invalid_args");
+      const targets = (bytes: Buffer) => {
+        const pins = args.pinChecks ? inspectPins(bytes.toString("utf8"), args.pinChecks) : undefined;
+        const mating = args.mating ? inspectMating(bytes.toString("utf8"), args.mating) : undefined;
+        return {
+          data: { ...(mating ? { mating } : {}), ...(pins ? { pinChecks: pins, pinScope } : {}) },
+          lines: [...(mating ? matingLines(mating) : []), ...(pins ? [pinScope, ...pinLines(pins)] : [])],
+        };
+      };
+      const lines: string[] = [];
+      const payload: Record<string, unknown> = {};
+      if (!args.drc && (args.pinChecks || args.mating)) {
+        if (args.upgradePre10) throw new ToolError("Upgrading requires drc=true.", "invalid_args");
+        const { pcb } = await locateProject(project.dir, args.pcb);
+        const bytes = await readFile(pcb);
+        const result = targets(bytes);
+        const pcbRevision = { sha256: createHash("sha256").update(bytes).digest("hex"), bytes: bytes.length };
+        Object.assign(payload, result.data, { pcbRevision });
+        lines.push(`Saved PCB ${pcbRevision.sha256} (DRC skipped)`, ...result.lines);
+        if (!args.erc) return ok(lines.join("\n"), payload);
+      }
       const effectiveLimit = Math.min(args.limit, 200);
       const cli = await requireKicad(ctx);
       const files = args.drc || args.pcb ? await locateProject(project.dir, args.pcb).catch(() => null) : null;
       const schematicPath = files ? join(dirname(files.pcb), `${files.stem}.kicad_sch`) : p(project, PROJECT_FILES.boardSch);
       const hasSchematic = await exists(schematicPath);
       const runErcFlag = args.erc ?? hasSchematic;
-      const lines: string[] = [];
-      const payload: Record<string, unknown> = { kicadCli: cli.version };
+      payload["kicadCli"] = cli.version;
 
       if (args.drc) {
         const located = files ?? (await locateProject(project.dir, args.pcb));
@@ -176,11 +193,9 @@ export const board_check = defineTool({
         const schematicParityChecked = schematicParityRequested && drc.schematicParityChecked !== false;
         if ((args.pinChecks || args.mating) && !(await readFile(boardPath)).equals(checkedBoardBytes))
           throw new ToolError("PCB changed during verification. Repeat board_check on the saved revision.", "invalid_args");
-        const pins = args.pinChecks ? inspectPins(checkedBoardBytes.toString("utf8"), args.pinChecks) : undefined;
-        const mating = args.mating ? inspectMating(checkedBoardBytes.toString("utf8"), args.mating) : undefined;
+        const result = targets(checkedBoardBytes);
         const persistedDrc = {
-          ...(mating ? { mating } : {}),
-          ...(pins ? { pinChecks: pins, pinScope } : {}),
+          ...result.data,
           ...drc,
           schematicParityChecked,
           pcbRevision,
@@ -197,15 +212,8 @@ export const board_check = defineTool({
             `${drc.counts.errors} errors, ${drc.counts.warnings} warnings, ${drc.counts.unconnected} unconnected` +
             `${schematicParityChecked ? `, ${parityCount} parity` : ""}. Report: reports/drc.json`,
         );
-        if (mating) {
-          payload["mating"] = mating;
-          lines.push(...matingLines(mating));
-        }
-        if (pins) {
-          payload["pinChecks"] = pins;
-          payload["pinScope"] = pinScope;
-          lines.push(pinScope, ...pinLines(pins));
-        }
+        Object.assign(payload, result.data);
+        lines.push(...result.lines);
         for (const v of shownViolations) lines.push(`  [DRC ${v.severity}] ${describeViolation(v)}`);
         if (drc.violations.length > shownViolations.length) {
           lines.push(`  ... (${drc.violations.length - shownViolations.length} more DRC items in reports/drc.json)`);
