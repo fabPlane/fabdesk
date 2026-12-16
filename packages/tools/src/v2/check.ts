@@ -3,6 +3,7 @@
  * Measures KiCad DRC (refilled zones + project severities + schematic parity) and saved-hierarchy ERC.
  * Normal electrical/DRC findings are design facts (`isError: false`); full reports live under `reports/`.
  */
+import { drawing, inspectMating, matingLines } from "./mating-checks";
 import { pinCheck, inspectPins, pinLines, pinScope } from "./pin-checks";
 import { createHash } from "node:crypto";
 import { copyFile, mkdir, mkdtemp, readdir, readFile, rm } from "node:fs/promises";
@@ -46,8 +47,9 @@ export const board_check = defineTool({
   toolset: "core",
   title: "Run KiCad DRC, parity, and ERC",
   description:
-    "Measure saved-board KiCad DRC (with refilled zones, project rule severities, unconnected items, and schematic parity) and/or saved-hierarchy ERC in one call. Use pinChecks for expected pin nets, named resistor paths and mechanical pad targets. Writes full JSON reports to reports/drc.json and reports/erc.json and returns bounded counts + top findings with isError=false. Pre-KiCad-10 numeric-net boards are checked automatically on a temporary upgraded copy without modifying disk (pass upgradePre10=true to upgrade in place).",
+    "Measure saved-board KiCad DRC (with refilled zones, project rule severities, unconnected items, and schematic parity) and/or saved-hierarchy ERC in one call. Use mating for drawing-based pad centers, long copper axes and a rigid pose fit. Use pinChecks for expected pin nets, named resistor paths and mechanical pad targets. Writes full JSON reports to reports/drc.json and reports/erc.json and returns bounded counts + top findings with isError=false. Pre-KiCad-10 numeric-net boards are checked automatically on a temporary upgraded copy without modifying disk (pass upgradePre10=true to upgrade in place).",
   inputSchema: {
+    mating: z.array(drawing).min(1).max(8).optional().describe("Compare named pad centers in board mm and optional long axes against an independent mating drawing. No net names required."),
     pinChecks: z.array(pinCheck).min(1).max(32).optional().describe(
       "With DRC, compare exact pad nets, optional resistor paths and pad centers against supplied expectations. Repeat after edits.",
     ),
@@ -85,6 +87,7 @@ export const board_check = defineTool({
   handler: (args, outerCtx) =>
     runDurable(outerCtx, "board_check", async (ctx) => {
       const project = ctx.requireProject();
+      if (args.mating && !args.drc) throw new ToolError("mating requires drc=true.", "invalid_args");
       if (args.pinChecks && !args.drc) throw new ToolError("pinChecks requires drc=true.", "invalid_args");
       const effectiveLimit = Math.min(args.limit, 200);
       const cli = await requireKicad(ctx);
@@ -171,10 +174,12 @@ export const board_check = defineTool({
           await rm(scratch, { recursive: true, force: true }).catch(() => undefined);
         }
         const schematicParityChecked = schematicParityRequested && drc.schematicParityChecked !== false;
-        if (args.pinChecks && !(await readFile(boardPath)).equals(checkedBoardBytes))
+        if ((args.pinChecks || args.mating) && !(await readFile(boardPath)).equals(checkedBoardBytes))
           throw new ToolError("PCB changed during verification. Repeat board_check on the saved revision.", "invalid_args");
         const pins = args.pinChecks ? inspectPins(checkedBoardBytes.toString("utf8"), args.pinChecks) : undefined;
+        const mating = args.mating ? inspectMating(checkedBoardBytes.toString("utf8"), args.mating) : undefined;
         const persistedDrc = {
+          ...(mating ? { mating } : {}),
           ...(pins ? { pinChecks: pins, pinScope } : {}),
           ...drc,
           schematicParityChecked,
@@ -192,6 +197,10 @@ export const board_check = defineTool({
             `${drc.counts.errors} errors, ${drc.counts.warnings} warnings, ${drc.counts.unconnected} unconnected` +
             `${schematicParityChecked ? `, ${parityCount} parity` : ""}. Report: reports/drc.json`,
         );
+        if (mating) {
+          payload["mating"] = mating;
+          lines.push(...matingLines(mating));
+        }
         if (pins) {
           payload["pinChecks"] = pins;
           payload["pinScope"] = pinScope;

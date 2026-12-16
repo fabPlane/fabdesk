@@ -1586,13 +1586,16 @@ describe("PR #122 root-cause regressions", () => {
 test("board_check binds pin expectations to the checked PCB and refuses a concurrent change", async () => {
   const { project, services, invoke } = await makeV2Fixture("pin-expectations");
   const file = join(project.dir, "board.kicad_pcb");
-  const pcb = '(kicad_pcb (layers (0 "F.Cu" signal) (31 "B.Cu" signal)) (footprint "x" (at 0 0) (layer "F.Cu") (property "Reference" "J1") (pad "A" smd rect (at 1 2) (net "SDA"))))';
+  const pcb = '(kicad_pcb (layers (0 "F.Cu" signal) (31 "B.Cu" signal)) (footprint "x" (at 0 0) (layer "F.Cu") (property "Reference" "J1") (pad "A" smd rect (at 1 2) (size 2 1) (layers "F.Cu") (net "SDA"))))';
   await writeFile(file, pcb);
-  const args = { erc: false, pinChecks: [{ pad: "J1.A", net: "SCL" }] };
+  const mating = [{ ref: "J1", side: "F.Cu", toleranceMm: 0.01, pads: [{ pad: "A", x: 1, y: 2, axisDeg: 90 }] }];
+  const args = { erc: false, mating, pinChecks: [{ pad: "J1.A", net: "SCL" }] };
   const result = await invoke("board_check", args);
   expect(result.text).toContain("[PIN mismatch]");
   const report = JSON.parse(await readFile(join(project.dir,"reports/drc.json"), "utf8"));
   expect(report.pcbRevision.sha256).toBe(createHash("sha256").update(pcb).digest("hex"));
+  expect(result.text).toContain("[MATING mismatch]");
+  expect(report.mating[0].contacts[0].errorDeg).toBe(90);
   expect(report.pinChecks[0].status).toBe("mismatch");
   await invoke("board_revision", { action: "save", name: "before-pin-fix", reason: "check recovery" });
   await writeFile(file, pcb.replace("SDA","SCL"));
@@ -1606,5 +1609,7 @@ test("board_check binds pin expectations to the checked PCB and refuses a concur
     await writeFile(file, pcb + "\n");
     return drc;
   };
+  await expect(invoke("board_check", { erc: false, mating })).rejects.toThrow("changed during verification");
+  await writeFile(file, pcb);
   await expect(invoke("board_check", args)).rejects.toThrow("changed during verification");
 });
