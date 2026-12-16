@@ -2518,7 +2518,7 @@ describe("registry", () => {
           end: { x: 15, y: 12 },
           width: 0.25,
           layer: "F.Cu",
-          net: "GND",
+          net: "N1",
         },
       ],
     };

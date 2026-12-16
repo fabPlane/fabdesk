@@ -1,3 +1,4 @@
+import { parseCopperCandidate } from "./copper-candidate";
 /**
  * Fabdesk v2 PCB editing tools: `pcb_place`, `pcb_outline`, `pcb_copper`, `board_eco`, and `board_silk`.
  * Flat, strictly typed schemas calling underlying KiCad IPC / board-workflow engines directly.
@@ -515,7 +516,7 @@ export const pcb_copper = defineTool({
       .string()
       .min(1)
       .optional()
-      .describe("Project-relative JSON file containing {tracks, vias} for large hand-generated routes."),
+      .describe("Project JSON {tracks?, vias?, paths?, expectedPcbRevision?}. Path = {net,layer,width,points:[\"J1.1\",[x,y],\"U1.2\"]}."),
     cleanDanglingNets: z
       .array(z.string().min(1))
       .max(200)
@@ -566,21 +567,19 @@ export const pcb_copper = defineTool({
           "invalid_args",
         );
       }
-      const parsed = PcbGeometry.pick({ tracks: true, vias: true }).strict().safeParse(raw);
-      if (!parsed.success) {
-        throw new ToolError(
-          `Invalid copper candidate: ${parsed.error.issues.map((i) => `${i.path.join(".")}: ${i.message}`).join("; ")}`,
-          "invalid_args",
-        );
-      }
-      fileTracks = parsed.data.tracks;
-      fileVias = parsed.data.vias;
+      const parsed = parseCopperCandidate(raw);
+      if (expectedPcbRevision && parsed.expectedPcbRevision && expectedPcbRevision !== parsed.expectedPcbRevision)
+        throw new ToolError("The candidate and request name different PCB revisions.", "invalid_args");
+      expectedPcbRevision ??= parsed.expectedPcbRevision;
+      fileTracks = parsed.tracks;
+      fileVias = parsed.vias;
     }
 
-    const replacementCount = (fileTracks?.length ?? 0) + (fileVias?.length ?? 0);
-    if ((removeNets?.length ?? 0) > 0 && replacementCount === 0 && !commitRemovalOnly) {
-      throw new ToolError(
-        "Removing named nets without replacement tracks/vias requires commitRemovalOnly=true.",
+    if (removeNets?.length && !commitRemovalOnly) {
+      const replacements = new Set([...(fileTracks ?? []), ...(fileVias ?? [])].map(item => item.net));
+      const missing = removeNets.filter(net => !replacements.has(net));
+      if (missing.length) throw new ToolError(
+        `No named replacement for ${missing.join(", ")}. Specify net on replacement tracks or vias, or set commitRemovalOnly=true for intentional removal.`,
         "precondition",
       );
     }

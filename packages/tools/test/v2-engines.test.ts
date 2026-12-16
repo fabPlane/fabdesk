@@ -1691,3 +1691,40 @@ test("checking an alternate design uses its hierarchy and leaves both main repor
   expect(await original()).toEqual(saved);
   await expect(invoke("board_check", { pcb:"missing.kicad_pcb", drc:false, erc:true })).rejects.toThrow();
 });
+
+test("a waypoint file resolves pads before removing routes and uses the normal transaction", async () => {
+  const { project, services, invoke } = await makeV2Fixture("path-file");
+  const file = join(project.dir, "route.json");
+  const calls: string[] = [];
+  const pad = { component: "J1", number: "1", net: "P", x: 2, y: 3, layers: [3] };
+  let pads = [pad];
+  services.design.query = async () => pads;
+  services.design.unroute = async () => {
+    calls.push("remove");
+    return { tracks: 1, vias: 0, revision: 1 };
+  };
+  const edit = services.design.editBoardGeometry;
+  services.design.editBoardGeometry = async (dir, geometry) => {
+    calls.push("edit");
+    expect(geometry.tracks).toEqual([
+      {start:{x:2,y:3},end:{x:4,y:3},net:"P",width:0.2,layer:3},
+      {start:{x:4,y:3},end:{x:5,y:4},net:"P",width:0.2,layer:3},
+    ]);
+    return edit(dir, geometry);
+  };
+  const path = { net: "P", width: 0.2, layer: "F.Cu", points: ["J1.1",[4,3],[5,4]] };
+  const apply = (input: unknown, removeNets=["P"]) => writeFile(file,JSON.stringify(input)).then(() =>
+    invoke("pcb_copper",{candidateFile:"route.json",removeNets}));
+  await expect(apply({paths:[path],expectedPcbRevision:"0".repeat(64)})).rejects.toThrow(/stale PCB/);
+  await expect(apply({paths:[path]},["P","N"])).rejects.toThrow("No named replacement for N");
+  await expect(apply({paths:[{...path,points:["J1.1",[2,3]]}]})).rejects.toThrow("Zero-length");
+  await expect(apply({paths:[{...path,layer:"B.Cu"}]})).rejects.toThrow("no pad copper");
+  pads = [pad,pad];
+  await expect(apply({paths:[path]})).rejects.toThrow("2 matching pads");
+  pads = [{...pad,net:"N"}];
+  await expect(apply({paths:[path]})).rejects.toThrow("conflicts with track P");
+  expect(calls).toEqual([]);
+  pads = [pad];
+  await apply({paths:[path]});
+  expect(calls).toEqual(["remove","edit"]);
+});

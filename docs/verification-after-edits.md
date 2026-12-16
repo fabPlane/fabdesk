@@ -80,3 +80,13 @@ For live tools, active local project runs use the core agent schemas through `fa
 Run PCB checks before and after an edit when the baseline matters. On comparable checks, the agent sees new findings first within each category, even with a low result limit. The desktop's saved findings list can filter to new PCB findings. The original report order and board links remain intact.
 
 Comparison uses rule, severity and affected item identities, falling back to descriptions and positions when IDs are unavailable. A regenerated ID may look new. A finding no longer listed could also reflect a changed exclusion. The comparison describes the reports and cannot establish that the circuit works. The first check, an older unsupported report, a different check scope or changed project dependencies provides no comparison.
+
+## Apply a route from Python or another script
+
+Use the same board hash from `inspect` as `expectedPcbRevision` in a candidate file or the tool call. Put one path per continuous layer and width in the project-relative JSON file. Endpoints and intermediate points may be pad names or absolute millimetre coordinates. For example, save the following as `route.json` in a suitable project.
+
+```json
+{"paths":[{"net":"SDA","layer":"F.Cu","width":0.2,"points":["J1.3",[12,5],[13,6],"U1.7"]}]}
+```
+
+Call `pcb_copper` with `{"candidateFile":"route.json","checkDrc":true}`. Add `removeNets:["SDA"]` only for a complete reroute. Every removed net needs a named replacement unless you explicitly request deletion. The file also accepts ordinary tracks and vias. Layer changes require explicit vias or plated pads. Choose exact coordinates when several physical pads share a number. FabDesk checks the pad, net, layer and revision before replacing copper. Review the resulting DRC and check any separate length or impedance requirements.

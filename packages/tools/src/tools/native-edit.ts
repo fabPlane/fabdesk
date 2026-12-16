@@ -607,42 +607,47 @@ export const applyNativeEdit: ToolHandler<typeof NativeEditInput> = async (
           throw new ToolError(`unknown footprints: ${placed.missing.join(", ")}`, "invalid_args");
         changes["footprints"] = placed;
       }
-      // Replacement copper must remove the old route before creating the candidate. The surrounding
-      // native-file backup makes both operations one recoverable transaction if either step fails.
-      if (removeCopperNets?.length)
-        changes["removedCopper"] = await ctx.services.design.unroute(project.dir, removeCopperNets);
+      // Resolve endpoints before removing any existing copper.
+      let resolvedGeometry: PcbGeometryEdit | undefined;
       if (geometry) {
         const pads = geometry.tracks?.some(
           (track) => "reference" in track.start || "reference" in track.end,
         )
           ? await ctx.services.design.query(project.dir, "pads")
           : [];
-        const padPosition = (endpoint: z.infer<typeof CopperEndpoint>) => {
-          if (!("reference" in endpoint)) return endpoint;
-          const pad = pads.find(
-            (row) =>
-              String(row["component"]) === endpoint.reference &&
-              String(row["number"]) === endpoint.pad,
-          );
-          if (!pad)
-            throw new ToolError(
-              `unknown PCB pad ${endpoint.reference}:${endpoint.pad}`,
-              "invalid_args",
-            );
-          return { x: Number(pad["x"]), y: Number(pad["y"]) };
+        const resolveTrack = (track: NonNullable<typeof geometry.tracks>[number]) => {
+          const layer = layerId(track.layer);
+          let net = track.net;
+          const position = (endpoint: z.infer<typeof CopperEndpoint>) => {
+            if (!("reference" in endpoint)) return endpoint;
+            const name = endpoint.reference + "." + endpoint.pad;
+            const matches = pads.filter(row =>
+              row["component"] === endpoint.reference && String(row["number"]) === endpoint.pad);
+            if (matches.length !== 1)
+              throw new ToolError(`${name}: ${matches.length} matching pads. Use an exact point for a duplicated pad number.`, "invalid_args");
+            const pad = matches[0]!;
+            const assigned = pad["net"];
+            if (typeof assigned === "string") {
+              if (!assigned || (net && assigned !== net))
+                throw new ToolError(`${name}: pad net ${assigned || "(unassigned)"} conflicts with track ${net ?? "(unspecified)"}.`, "invalid_args");
+              net = assigned;
+            }
+            const layers = pad["layers"];
+            if (Array.isArray(layers) && layers.length && layers.every(Number.isInteger) && !layers.includes(layer))
+              throw new ToolError(`${name}: no pad copper on ${track.layer}.`, "invalid_args");
+            const x = pad["x"], y = pad["y"];
+            if (typeof x !== "number" || typeof y !== "number" || !Number.isFinite(x) || !Number.isFinite(y))
+              throw new ToolError(`${name}: missing pad coordinates.`, "invalid_args");
+            return { x, y };
+          };
+          const start = position(track.start), end = position(track.end);
+          if (Math.round(start.x * 1e6) === Math.round(end.x * 1e6) && Math.round(start.y * 1e6) === Math.round(end.y * 1e6))
+            throw new ToolError(`Zero-length track on ${net ?? track.layer} at (${start.x}, ${start.y}).`, "invalid_args");
+          return { ...track, start, end, layer, ...(net ? { net } : {}) };
         };
-        const resolved = {
+        resolvedGeometry = {
           ...geometry,
-          ...(geometry.tracks
-            ? {
-                tracks: geometry.tracks.map((track) => ({
-                  ...track,
-                  start: padPosition(track.start),
-                  end: padPosition(track.end),
-                  layer: layerId(track.layer),
-                })),
-              }
-            : {}),
+          ...(geometry.tracks ? { tracks: geometry.tracks.map(resolveTrack) } : {}),
           ...(geometry.vias
             ? { vias: geometry.vias.map((via) => ({ ...via, layers: via.layers.map(layerId) })) }
             : {}),
@@ -674,8 +679,11 @@ export const applyNativeEdit: ToolHandler<typeof NativeEditInput> = async (
               }
             : {}),
         } as PcbGeometryEdit;
-        changes["geometry"] = await ctx.services.design.editBoardGeometry(project.dir, resolved);
       }
+      if (removeCopperNets?.length)
+        changes["removedCopper"] = await ctx.services.design.unroute(project.dir, removeCopperNets);
+      if (resolvedGeometry)
+        changes["geometry"] = await ctx.services.design.editBoardGeometry(project.dir, resolvedGeometry);
       const removedCopperFacts = copperBefore
         ? await recordRemoval(project.dir, copperBefore, await readCopper(project.dir))
         : null;

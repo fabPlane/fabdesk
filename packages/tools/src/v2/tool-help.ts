@@ -25,7 +25,7 @@ const cues: Record<string, string> = {
   pcb_outline:
     "Create rectangular or polygon Edge.Cuts, or resize using edge IDs and the source hash from pcb_inspect.",
   pcb_copper:
-    "Atomically edit tracks, vias, zones, keepouts, graphics and text. Supports pad endpoints, net removal and optional DRC.",
+    "Edit tracks, vias, zones, keepouts, graphics or text. Use candidateFile for waypoint paths, removeNets for reroutes.",
   board_eco:
     "Preview a coordinated schematic and board edit. apply builds a DRC-checked candidate, adopt commits it.",
   board_silk:
