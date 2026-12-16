@@ -805,8 +805,9 @@ function polygonOvershoot(box: Rect, edges: Array<[Point, Point]>) {
       for (const [a, b] of edges) {
         const dx = b.x - a.x, dy = b.y - a.y;
         if ((a.y > y) !== (b.y > y) && x < a.x + dx * (y - a.y) / dy) inside = !inside;
-        const t = Math.max(0, Math.min(1, ((x - a.x)*dx + (y - a.y)*dy) / (dx*dx + dy*dy)));
-        nearest = Math.min(nearest, Math.hypot(x - a.x - t*dx, y - a.y - t*dy));
+        const len2 = dx * dx + dy * dy;
+        const t = len2 > 0 ? Math.max(0, Math.min(1, ((x - a.x) * dx + (y - a.y) * dy) / len2)) : 0;
+        nearest = Math.min(nearest, Math.hypot(x - a.x - t * dx, y - a.y - t * dy));
       }
       if (!inside) maximum = Math.max(maximum, nearest);
     }
@@ -820,6 +821,7 @@ export function placementSummary(text: string) {
   const outside = [];
   const sorted = footprints.filter(f => f.courtyardBbox)
     .sort((a,b) => a.courtyardBbox!.minX - b.courtyardBbox!.minX);
+  const skippedNoCourtyard = footprints.filter(f => !f.courtyardBbox).map(f => f.ref).sort();
   for (const [i, first] of sorted.entries()) {
     const a = first.courtyardBbox!;
     for (let j = i + 1; j < sorted.length; j++) {
@@ -841,6 +843,11 @@ export function placementSummary(text: string) {
     ])));
     if (overshootMm > 0) outside.push({ ref: f.ref, overshootMm });
   }
-  return { method: "axis-aligned bounds", edgeCuts: !outline ? "missing" : rectangular ? "rectangle" : edges.length ? "polygon, sampled box" : "bounding box",
-    overlaps, outside };
+  return {
+    method: "axis-aligned bounds",
+    edgeCuts: !outline ? "missing" : rectangular ? "rectangle" : edges.length ? "polygon, sampled box" : "bounding box",
+    overlaps,
+    outside,
+    ...(skippedNoCourtyard.length ? { skippedNoCourtyard } : {}),
+  };
 }

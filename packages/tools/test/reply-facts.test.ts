@@ -54,10 +54,10 @@ test('post-save detailed readback failures return one plain line',async()=>{
    expect(result.changed).toContain('details unavailable');
  }
 });
-test('pcb_place description is concise and factual',async()=>{
- const {pcb_place}=await import('../src/v2/pcb');
- expect(pcb_place.description).not.toMatch(/contracts|STOP|budget|allowance|proposed by rank|a verdict/);
- expect(pcb_place.description.length).toBeLessThan(1200);
+test('board_eco description is concise and factual',async()=>{
+ const {board_eco}=await import('../src/v2/pcb');
+ expect(board_eco.description).not.toMatch(/contracts|STOP|budget|allowance|proposed by rank|a verdict/);
+ expect(board_eco.description.length).toBeLessThan(1200);
 });
 
 test('zone coordinates compare in board space with footprint rotation',()=>{

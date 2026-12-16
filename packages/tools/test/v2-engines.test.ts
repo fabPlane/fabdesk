@@ -1136,7 +1136,7 @@ describe("PR #122 root-cause regressions", () => {
     }
   });
 
-  test("Trace Fix 2: pcb_place supports in-place rotation and does not double-join absolute candidate paths", async () => {
+  test("Trace Fix 2: board_eco supports in-place rotation and does not double-join absolute candidate paths", async () => {
     const { project, invoke } = await makeV2Fixture("v2-eco-fixes");
     const boardWithFp = `(kicad_pcb
   (version 20241229)
@@ -1162,14 +1162,14 @@ describe("PR #122 root-cause regressions", () => {
 
     // Partial coordinates (x without y) should give a clean v2 error without leaking v1 tuple syntax.
     await expect(
-      invoke("pcb_place", {
+      invoke("board_eco", {
         move: [{ ref: "U1", x: 25 }],
         adopt: false,
       }),
     ).rejects.toThrow("provide both x and y");
 
     // In-place rotation without x/y should succeed using current (20, 15).
-    const rotRes = await invoke("pcb_place", {
+    const rotRes = await invoke("board_eco", {
       move: [{ ref: "U1", rotation: 90 }],
       adopt: false,
     });

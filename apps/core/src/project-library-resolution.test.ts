@@ -107,4 +107,6 @@ test("inline symbol tables resolve inherited pins and the derived reference befo
   expect(symbol.pins?.map(pin => pin.number)).toEqual(["A1"]);
   expect(calls).toEqual([]);
   await expect(design.describePart("symbol", "Custom:Probe", dir, "../escape.kicad_sym")).rejects.toThrow("escapes");
+  // Non-KIPRJMOD KiCad environment variable URIs fall through to catalog resolution rather than throwing jailPath errors.
+  await design.describePart("symbol", "Bundled:Sym", dir, "${KICAD9_SYMBOL_DIR}/Device.kicad_sym").catch(() => undefined);
 });

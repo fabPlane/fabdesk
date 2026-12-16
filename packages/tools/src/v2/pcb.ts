@@ -1,5 +1,5 @@
 /**
- * Fabdesk v2 PCB editing tools: `pcb_place`, `pcb_outline`, `pcb_copper`, and `board_silk`.
+ * Fabdesk v2 PCB editing tools: `pcb_place`, `pcb_outline`, `pcb_copper`, `board_eco`, and `board_silk`.
  * Flat, strictly typed schemas calling underlying KiCad IPC / board-workflow engines directly.
  */
 import { placementSummary } from "@fabdesk/kicad";
@@ -118,7 +118,7 @@ const changes = {
     pcb: z.string().min(1).optional(),
 };
 const changeInput = mutationInputObject(changes);
-function applyChanges(args: z.output<typeof changeInput>, outerCtx: ToolContext, tool: "pcb_place" | "pcb_outline") {
+function applyChanges(args: z.output<typeof changeInput>, outerCtx: ToolContext, tool: "board_eco") {
   return runDurable(outerCtx, tool, async (ctx) => {
       const project = ctx.requireProject();
       const hasOps = Boolean(
@@ -305,10 +305,8 @@ export const pcb_place = defineTool({
   toolset: "core",
   title: "Place PCB footprints",
   description:
-    "Move, rotate, flip, lock/unlock, or reposition reference fields of PCB footprints at exact mm coordinates. Reports stale/shorted copper; pass staleCopper='remove' to strip stale fan-out in the same atomic transaction (recording removed copper widths). Locked footprints require explicit lock=false. Alternatively omit placements for a coordinated schematic+PCB candidate: move with carry/displace, swap, add, remove, reassignPins or resizeHole. apply=false previews, adopt=true commits.",
+    "Move, rotate, flip, lock/unlock, or reposition reference fields of PCB footprints at exact mm coordinates. Reports stale/shorted copper; pass staleCopper='remove' to strip stale fan-out in the same atomic transaction (recording removed copper widths). Pass geometry=true for post-save courtyard overlap and Edge.Cuts overshoot facts. Locked footprints require explicit lock=false.",
   inputSchema: {
-    ...changes,
-    geometry: z.boolean().default(false).describe("Return post-save courtyard overlaps and Edge.Cuts overshoot using axis-aligned boxes in mm."),
     placements: z
       .array(
         mutationInputObject({
@@ -325,21 +323,16 @@ export const pcb_place = defineTool({
         }),
       )
       .min(1)
-      .max(500).optional(),
+      .max(500),
+    geometry: z
+      .boolean()
+      .default(false)
+      .describe("Return post-save courtyard overlaps and Edge.Cuts overshoot using axis-aligned boxes in mm."),
     expectedSourceSha256: z.string().regex(/^[a-f0-9]{64}$/).optional(),
     staleCopper: z.enum(["keep", "remove"]).default("keep"),
   },
-  longRunning: true,
-  annotations: MUTATING,
-  handler: async ({ placements, staleCopper, expectedSourceSha256, geometry, ...change }, ctx) => {
-    if (!placements) {
-      if (ctx.board || expectedSourceSha256 || geometry || staleCopper === "remove")
-        throw new ToolError("Member boards, source hashes, staleCopper and geometry require direct placements.", "invalid_args");
-      return applyChanges(change, ctx, "pcb_place");
-    }
-    if (change.move || change.swap || change.add || change.remove || change.reassignPins || change.resizeHole ||
-        change.displace || change.adopt || !change.apply || change.pcb || change.id || change.locksApproved || change.replaceNewer || !change.repair)
-      throw new ToolError("Use either direct placements or coordinated changes in one call.", "invalid_args");
+  annotations: { ...MUTATING, idempotentHint: true },
+  handler: async ({ placements, staleCopper, expectedSourceSha256, geometry }, ctx) => {
     if (ctx.board && !expectedSourceSha256) {
       throw new ToolError(
         "Assembly member placement requires expectedSourceSha256 from pcb_inspect.",
@@ -395,6 +388,8 @@ export const pcb_place = defineTool({
           lines.push(hit.refs.join(" / ") + " overlap: " + hit.xMm + " × " + hit.yMm + " mm.");
         for (const hit of spatial.outside.slice(0, 20))
           lines.push(hit.ref + " extends outside by " + hit.overshootMm + " mm.");
+        if (spatial.skippedNoCourtyard?.length)
+          lines.push("Footprints without courtyard (not overlap-checked): " + spatial.skippedNoCourtyard.slice(0, 20).join(", ") + (spatial.skippedNoCourtyard.length > 20 ? ` (+${spatial.skippedNoCourtyard.length - 20} more)` : "") + ".");
       } catch (error) {
         lines.push("Placement saved. Geometry unavailable: " + String(error));
       }
@@ -407,19 +402,26 @@ export const pcb_place = defineTool({
   },
 });
 
+export const board_eco = defineTool({
+  name: "board_eco",
+  toolset: "core",
+  title: "Apply coordinated schematic+PCB ECO on routed board",
+  description:
+    "Run a coordinated schematic+PCB ECO candidate on a routed board: move with carry/displace, swap value/footprint/side, add/remove part, reassignPins, or resizeHole (NPTH mounting hole). apply=false previews impact; apply=true builds a KiCad-DRC-verified candidate (with optional repair); adopt=true commits atomically.",
+  inputSchema: changes,
+  longRunning: true,
+  annotations: MUTATING,
+  handler: async (args, ctx) => applyChanges(args, ctx, "board_eco"),
+});
+
 export const pcb_outline = defineTool({
   name: "pcb_outline",
   boardScoped: true,
   toolset: "core",
   title: "Define or resize PCB outline",
   description:
-    "Resize an NPTH mounting hole via resizeHole (candidate, adopt=true to commit), or create/replace Edge.Cuts outline (rectangle via widthMm/heightMm + optional origin, or polygon via points), OR resize an existing rectangular outline in-place by passing edgeIds (1 or 4 unique IDs from pcb_inspect kinds=['outline']) with widthMm, heightMm, and expectedSourceSha256.",
+    "Create/replace Edge.Cuts outline (rectangle via widthMm/heightMm + optional origin, or polygon via points), OR resize an existing rectangular outline in-place by passing edgeIds (1 or 4 unique IDs from pcb_inspect kinds=['outline']) with widthMm, heightMm, and expectedSourceSha256.",
   inputSchema: {
-    resizeHole: changes.resizeHole,
-    apply: changes.apply,
-    adopt: changes.adopt,
-    repair: changes.repair,
-    locksApproved: changes.locksApproved,
     widthMm: z.number().positive().max(1000).optional(),
     heightMm: z.number().positive().max(1000).optional(),
     origin: Point.optional().describe("Rectangle origin in mm; default (0, 0)."),
@@ -433,18 +435,9 @@ export const pcb_outline = defineTool({
       .describe("1 rectangle or 4 segment edge IDs from pcb_inspect to resize in-place preserving IDs."),
     expectedSourceSha256: z.string().regex(/^[a-f0-9]{64}$/).optional(),
   },
-  longRunning: true,
-  annotations: MUTATING,
+  annotations: { ...MUTATING, idempotentHint: true },
   handler: async (args, ctx) => {
     const project = ctx.requireProject();
-    if (args.resizeHole) {
-      if (ctx.board || args.edgeIds || args.points || args.widthMm || args.heightMm || args.origin || args.replace || args.expectedSourceSha256)
-        throw new ToolError("Resize a mounting hole separately from outline edits on the root board.", "invalid_args");
-      const { resizeHole, apply, adopt, repair, locksApproved } = args;
-      return applyChanges({ resizeHole, apply, adopt, repair, locksApproved, replaceNewer: false }, ctx, "pcb_outline");
-    }
-    if (args.adopt || !args.apply || !args.repair || args.locksApproved)
-      throw new ToolError("Candidate controls require resizeHole.", "invalid_args");
     if (args.edgeIds) {
       if (
         !args.widthMm ||
@@ -917,5 +910,5 @@ export const board_silk = defineTool({
     }),
 });
 
-export const v2PcbTools = [pcb_place, pcb_outline, pcb_copper, board_silk] as const;
+export const v2PcbTools = [pcb_place, pcb_outline, pcb_copper, board_eco, board_silk] as const;
 void dirname;

@@ -59,7 +59,7 @@ async function connectMcp(url: string) {
 }
 
 describe("Fabdesk v2 MCP session, prompt, and adapter integration", () => {
-  test("?profile=v2 lists exact 18 flat core tools with zero discovery/app tools and concise v2 instructions", async () => {
+  test("?profile=v2 lists exact 19 flat core tools with zero discovery/app tools and concise v2 instructions", async () => {
     const srv = await startMcpServer({ interactive: false });
     try {
       const { client, close } = await connectMcp(`${srv.url}?profile=v2&project=active`);

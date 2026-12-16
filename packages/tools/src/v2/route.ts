@@ -623,7 +623,8 @@ async function runSingleVariant(
     await restorePro();
     await releaseStageBridge();
     if (params.repair) {
-      const repaired = mergeConflictRepair(untouchedBoardText, await readFile(activeBoardPath, "utf8"), effectiveNets ?? []);
+      const merged = mergeConflictRepair(untouchedBoardText, await readFile(activeBoardPath, "utf8"), effectiveNets ?? []);
+      const repaired = dedupeCoLocatedVias(merged).text;
       await writeFile(activeBoardPath, repaired, "utf8");
     }
     await finalizeStageNames(params.stageDir, stageStem, stagePcbName, params.stem, params.pcbName);
@@ -881,7 +882,12 @@ export const board_route = defineTool({
           : undefined;
         const conflictReport = repair && { removed: repair.removed, skippedLocked: repair.skippedLocked, nets: repair.nets };
         if (repair) {
-          const targets = before.shortIds?.length ? repair.nets : before.openNets.filter(n => !args.nets?.length || args.nets.includes(n));
+          const openTargets = before.openNets.filter((n) => !args.nets?.length || args.nets.includes(n));
+          const targets = repair.nets.length
+            ? repair.nets
+            : repair.skippedLocked.length
+              ? []
+              : openTargets;
           if (!targets.length)
             return ok("No eligible repair targets in scope. Board unchanged.", { before, conflictReport, variants: [] });
           args = { ...args, nets: targets };
@@ -1144,7 +1150,7 @@ export const job_control = defineTool({
   toolset: "core",
   title: "Wait for, inspect, list, or cancel durable jobs",
   description:
-    "Manage long-running background jobs returned by board_route, pcb_place, board_check, board_silk, or board_export. action='wait' blocks until completion or waitSeconds; 'status' reports current state and recent progress notes; 'cancel' stops a running job; 'list' lists this project's jobs.",
+    "Manage long-running background jobs returned by board_route, board_eco, board_check, board_silk, or board_export. action='wait' blocks until completion or waitSeconds; 'status' reports current state and recent progress notes; 'cancel' stops a running job; 'list' lists this project's jobs.",
   inputSchema: {
     action: z.enum(["wait", "status", "cancel", "list"]).default("wait"),
     jobId: z.string().min(1).optional(),

@@ -10,7 +10,7 @@ import {
   exportPcbSvg,
 } from "@fabdesk/kicad";
 import { createV2Registry } from "../src/v2";
-import { conflictingCopper } from "../src/v2/conflicts";
+import { conflictingCopper, mergeConflictRepair } from "../src/v2/conflicts";
 import { contextFactory, mockServices, tempProject } from "./mock-services";
 
 import { board, clean, via, id } from "./cp5-fixture";
@@ -191,3 +191,101 @@ test.skipIf(!cli)(
   },
   30000,
 );
+
+test("mergeConflictRepair replaces moved segments on repaired nets without duplicating old copper", () => {
+  const oldSeg =
+    '(segment (start 1 3) (end 4 3) (width 0.2) (layer "F.Cu") (net 1) (uuid "44444444-4444-4444-8444-444444444444"))';
+  const movedSeg =
+    '(segment (start 1 2) (end 9 2) (width 0.2) (layer "F.Cu") (net 1) (uuid "55555555-5555-4555-8555-555555555555"))';
+  const baseWithRemainingA = board.replace(
+    `(segment (start 1 5) (end 9 5) (width 0.2) (layer "F.Cu") (net 1) (uuid "${id}"))`,
+    oldSeg,
+  );
+  // Simulate router shifting Net A from oldSeg to movedSeg AND touching unrelated Net B.
+  const routed = baseWithRemainingA.replace(oldSeg, movedSeg).replace(clean, "").replace(via, "");
+  const merged = mergeConflictRepair(baseWithRemainingA, routed, ["A"]);
+  expect(merged).not.toContain("44444444-4444-4444-8444-444444444444");
+  expect(merged).toContain("55555555-5555-4555-8555-555555555555");
+  expect(merged).toContain(clean);
+  expect(merged).toContain(via);
+});
+
+test("board_route(ripConflicting=true) routes open nets in scope when shorting_items only references pads", async () => {
+  const { services, invoke } = await fixture();
+  services.kicad.runDrc = async () => ({
+    counts: { errors: 1, warnings: 0, unconnected: 1 },
+    violations: [
+      {
+        rule: "shorting_items",
+        severity: "error",
+        description: "Items shorting two nets",
+        items: [{ description: "Pad 1 [A] of J1", uuid: "pad-only-uuid-1" }],
+        coordinates: [{ x: 1, y: 5 }],
+        layers: ["F.Cu"],
+        nets: ["A", "B"],
+        objectIds: ["pad-only-uuid-1"],
+        affectedGeometry: [],
+        signature: "shorting_items:pad-1",
+      },
+    ],
+    unconnected: [
+      {
+        rule: "unconnected_items",
+        severity: "error",
+        description: "Missing connection",
+        items: [{ description: "Pad 1 [A] of J1" }, { description: "Pad 1 [A] of J2" }],
+        coordinates: [{ x: 1, y: 5 }, { x: 9, y: 5 }],
+        layers: ["F.Cu"],
+        nets: ["A"],
+        objectIds: [],
+        affectedGeometry: [],
+        signature: "unconnected:A",
+      },
+    ],
+    schematicParity: [],
+  });
+  let routedNets: string[] | undefined;
+  const origRoute = services.design.route;
+  services.design.route = async (dir, opts, progress) => {
+    routedNets = opts.nets;
+    return origRoute(dir, opts, progress);
+  };
+  const res = await invoke("board_route", {
+    router: "fab_router",
+    ripConflicting: true,
+    adopt: "never",
+  });
+  expect(res.isError).toBe(false);
+  expect(routedNets).toEqual(["A"]);
+});
+
+test("placementSummary handles zero-length Edge.Cuts segments without NaN and reports footprints missing courtyards", () => {
+  const polyWithDegenerateEdge = `(kicad_pcb (version 20241229) (generator "pcbnew")
+    (gr_line (start 0 0) (end 10 0) (layer "Edge.Cuts"))
+    (gr_line (start 10 0) (end 10 0) (layer "Edge.Cuts"))
+    (gr_line (start 10 0) (end 10 10) (layer "Edge.Cuts"))
+    (gr_line (start 10 10) (end 0 10) (layer "Edge.Cuts"))
+    (gr_line (start 0 10) (end 0 0) (layer "Edge.Cuts"))
+    (footprint "Test:PadOnly" (layer "F.Cu") (at 12 5)
+      (property "Reference" "J9")
+      (pad "1" smd rect (at 0 0) (size 2 2) (layers "F.Cu"))))`;
+  const summary = placementSummary(polyWithDegenerateEdge);
+  expect(summary.outside).toEqual([{ ref: "J9", overshootMm: 3 }]);
+  expect(summary.skippedNoCourtyard).toEqual(["J9"]);
+});
+
+test("pcb_place, pcb_outline, and board_eco have clean single-mode schemas", () => {
+  const reg = createV2Registry();
+  const placeKeys = Object.keys(reg.get("pcb_place")!.inputSchema);
+  const outlineKeys = Object.keys(reg.get("pcb_outline")!.inputSchema);
+  const ecoKeys = Object.keys(reg.get("board_eco")!.inputSchema);
+  expect(placeKeys).toContain("placements");
+  expect(placeKeys).toContain("geometry");
+  expect(placeKeys).not.toContain("move");
+  expect(placeKeys).not.toContain("adopt");
+  expect(outlineKeys).not.toContain("resizeHole");
+  expect(outlineKeys).not.toContain("adopt");
+  expect(ecoKeys).toContain("move");
+  expect(ecoKeys).toContain("resizeHole");
+  expect(ecoKeys).toContain("adopt");
+});

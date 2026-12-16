@@ -101,7 +101,7 @@ describe("stdio proxy: flat v2 surface for an external agent", () => {
     return created.path;
   };
 
-  test("both placed and empty projects expose the flat 18-tool v2 surface and bind the proxy project", async () => {
+  test("both placed and empty projects expose the flat 19-tool v2 surface and bind the proxy project", async () => {
     const placed = await project("Placed Board", '(kicad_pcb (version 20240108)\n  (footprint "Resistor_SMD:R_0402"\n  )\n)\n');
     const board = await connect(["--project", placed], false, "codex-mcp-client");
     const names = (await board.listTools()).tools.map((t) => t.name).sort();

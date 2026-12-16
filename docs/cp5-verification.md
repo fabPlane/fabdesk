@@ -11,14 +11,14 @@
 | Tool | How to use it |
 | --- | --- |
 | `pcb_inspect` | Request `kinds: ["components"]` for board-space `padBbox` and, when present, `courtyardBbox`. Coordinates are minX, minY, maxX and maxY in mm. A padless footprint has a null pad box. |
-| `pcb_place` | Use `placements` with `geometry: true` for a post-save summary. Overlap reports include both dimensions and their minimum. Touching edges are excluded. The copper counts deduplicate displaced items by ID. Findings do not reject placement. |
-| `pcb_place` candidate operations | Omit `placements` to use the former flat ECO inputs. These include `move` with carry or displacement, `swap`, `add`, `remove`, `reassignPins` and `resizeHole`. Use `apply: false` to preview and `adopt: true` to commit a candidate. |
-| `pcb_outline` | Use `resizeHole` for an NPTH mounting hole independently of outline edits. A coordinated change can still include the hole operation in `pcb_place`. |
-| `circuit_build` | Mark individual nets with `powerDriven: true` to compile a schematic PWR_FLAG. Explicit flags remain valid. The saved JSON keeps the shorthand. `validateOnly` also checks resolved symbol reference prefixes and connected and unused pin numbers. |
-| `board_route` | Set `ripConflicting: true` for UUID-based removal of directly shorted tracks, arcs and vias on isolated candidates. The optional `nets` filter limits scope. The result includes `conflictReport` with nets, removed items and skipped locks. Normal adoption and lock approval apply. Other rip modes are separate. |
+| `pcb_place` | Use `placements` with `geometry: true` for a post-save summary. Overlap reports include both dimensions and their minimum, plus `skippedNoCourtyard` for pad-only footprints. Touching edges are excluded. The copper counts deduplicate displaced items by ID. Findings do not reject placement. |
+| `board_eco` | Coordinated schematic+PCB candidate ECOs (`move` with carry/displace, `swap`, `add`, `remove`, `reassignPins`, `resizeHole`). Kept separate from direct `pcb_place` / `pcb_outline` so every tool has one crisp, unambiguous mode. Use `apply: false` to preview and `adopt: true` to commit. |
+| `pcb_outline` | Create, replace, or in-place resize `Edge.Cuts` outlines (`widthMm`/`heightMm`/`points`/`edgeIds`). |
+| `circuit_build` | Mark individual nets with `powerDriven: true` to compile a schematic PWR_FLAG. Explicit flags remain valid. The saved JSON keeps the shorthand. `validateOnly` checks resolved symbol reference prefixes and connected/unused pin numbers concurrently across distinct parts. |
+| `board_route` | Set `ripConflicting: true` for UUID-based removal of directly shorted tracks, arcs and vias on isolated candidates. The optional `nets` filter limits scope. Non-repaired nets stay byte-identical while repaired nets cleanly take the router's replacement (with co-located via deduplication). Pad-only shorts fall through to open nets in scope. |
 | `render_view` | For `kind: "pcb"`, choose any of `overlays: ["courtyards", "ratsnest", "refdes"]`. Only the ratsnest needs the extra refilled-zone DRC pass. The labelled view does not replace the canonical preview. |
 
-Project sessions expose 18 core tools. Workspace sessions add `request_project_creation`. Planning sessions retain only the creation handoff. Desktop UI RPCs remain on their own registry.
+Project sessions expose 19 core tools. Workspace sessions add `request_project_creation` (20 total). Planning sessions retain only the creation handoff. Desktop UI RPCs remain on their own registry.
 
 Geometry uses saved KiCad coordinates after the native commit. Courtyard comparisons use same-side axis-aligned boxes. Rectangular Edge.Cuts use exact axial overshoot. Straight-sided polygon outlines sample box corners, midpoints and center against the contour. Curved outlines fall back to the outline bounds. Narrow notches, complex custom pads and nonrectangular courtyards may require KiCad DRC for an exact answer. The repair option uses `shorting_items` with identified copper and does not infer conflicts from clearance prose or move overlapping pads.
 

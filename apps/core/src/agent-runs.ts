@@ -88,7 +88,7 @@ function appendMcpProfile(
   return endpoint.toString();
 }
 
-/** Detect optional v2 domain tool packs relevant to this project/prompt so pure PCB runs load 18 core tools. */
+/** Detect optional v2 domain tool packs relevant to this project/prompt so pure PCB runs load 19 core tools. */
 export function detectV2Domains(cwd: string, prompt: string): string[] {
   const domains: string[] = [];
   if (existsSync(join(cwd, "comments.json")) || /\b(board_comments|pinned comment|cmt_[a-z0-9._-]+)\b/i.test(prompt)) {

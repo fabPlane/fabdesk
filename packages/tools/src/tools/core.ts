@@ -349,7 +349,7 @@ export const circuit_build = defineTool({
       ((await exists(p(project, PROJECT_FILES.boardPcb))) ||
         (await exists(p(project, "board.kicad_sch"))));
     const nativeNote = hasNativeFiles
-      ? "\nThis project already has native KiCad files (board.kicad_sch / board.kicad_pcb) and no circuit.netlist.json; edit it directly with schematic_edit, pcb_update_from_schematic, or pcb_place instead of circuit_build."
+      ? "\nThis project already has native KiCad files (board.kicad_sch / board.kicad_pcb) and no circuit.netlist.json; edit it directly with schematic_edit, pcb_update_from_schematic, pcb_place, or board_eco instead of circuit_build."
       : "";
     const text = result.ok
       ? `Build OK (${rebuild} rebuild) in ${Math.round(result.durationMs)} ms: ${c.components} components, ${c.nets} nets, ${c.footprintsAdded} footprints added, ${c.footprintsPlaced} placed${result.removedCopper ? `, ${result.removedCopper.tracks} old tracks/arcs and ${result.removedCopper.vias} routed vias removed` : ""}${c.viasAdded ? `, blank drawn (${c.viasAdded} free vias, ${c.holesAdded ?? 0} holes)` : ""}.${project.manifest().board.template ? ` Template ${project.manifest().board.template}: the netlist's own board spec was replaced by the blank.` : ""}${warnings.length ? `\nWarnings:\n${formatErrors(warnings)}` : ""}`

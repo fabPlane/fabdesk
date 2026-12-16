@@ -33,12 +33,12 @@ function findTupleSchemas(node: unknown, path = "$"): string[] {
 }
 
 describe("Fabdesk v2 tool surface contract", () => {
-  test("exposes exact flat 18 core tools with zero dynamic discovery or app_* UI tools", () => {
+  test("exposes exact flat 19 core tools with zero dynamic discovery or app_* UI tools", () => {
     const reg = createV2Registry();
     const names = reg.list().map((t) => t.name);
     expect(names).toEqual([...V2_CORE_TOOL_NAMES]);
-    expect(names.length).toBe(18);
-    expect(names).not.toContain("board_eco");
+    expect(names.length).toBe(19);
+    expect(names).toContain("board_eco");
     expect(names).not.toContain("request_project_creation");
 
     // Equal first-class authoring choice

@@ -1,6 +1,6 @@
 /**
  * Streamable-HTTP MCP sessions: one McpServer + transport per `mcp-session-id`.
- * All default agent sessions expose the flat 18-tool direct-engine v2 MCP surface (`createV2Registry`).
+ * All default agent sessions expose the flat 19-tool direct-engine v2 MCP surface (`createV2Registry`).
  * Desktop UI / MCP Apps callbacks (`fabdesk_ui_call`) dispatch against an isolated `uiRegistry`
  * without leaking UI tools into the agent's `tools/list`.
  */
@@ -131,7 +131,7 @@ export type ResolvedMcpSessionSurface = {
 
 /**
  * Shared MCP surface selection for both the HTTP daemon (`McpSessionManager`) and `--standalone`
- * stdio (`mcp-stdio.ts`): flat 18-tool direct-engine v2 agent registry by default, optional
+ * stdio (`mcp-stdio.ts`): flat 19-tool direct-engine v2 agent registry by default, optional
  * domain packs (`?domains=cad,sim`), specialized `planning`/`substrate` profiles, headless guard,
  * and isolated UI-only registry for MCP Apps.
  */

@@ -654,8 +654,12 @@ export function createFpPcbDesign(deps: FpPcbDesignDeps): DesignService {
       }
     }
     if (sourceText.includes("powerDriven")) {
-      const raw = JSON.parse(sourceText);
-      if (NetlistFile.safeParse(raw).success) sourceText = JSON.stringify(expandPowerFlags(raw));
+      try {
+        const raw = JSON.parse(sourceText);
+        if (NetlistFile.safeParse(raw).success) sourceText = JSON.stringify(expandPowerFlags(raw));
+      } catch {
+        /* Let the compiler diagnose malformed sources. */
+      }
     }
     const source = {
       kind: NETLIST_JSON_KIND,
@@ -2861,7 +2865,7 @@ export function createFpPcbDesign(deps: FpPcbDesignDeps): DesignService {
     projectDir?: string,
     symbolUri?: string,
   ): Promise<PartDescription> => {
-    if (kind === "symbol" && projectDir && symbolUri !== undefined) {
+    if (kind === "symbol" && projectDir && symbolUri !== undefined && !/^\$\{(?!KIPRJMOD\})/.test(symbolUri)) {
       const relative = symbolUri.replace(/^\$\{KIPRJMOD\}[\\/]/, "");
       const path = await jailPath(projectDir, relative);
       const item = describeSourceSymbol(libId, await readText(path));

@@ -72,21 +72,8 @@ export function conflictIds(violations: DrcViolation[]) {
   ];
 }
 
-/** Keep even clean segments of a conflicting net. Routers may rewrite unrelated items on save. */
+/** Preserve all non-repaired nets byte-for-byte while cleanly accepting the router's replacement for repaired nets. */
 export function mergeConflictRepair(base: string, routed: string, nets: string[]) {
-  const named = layout.nameCopperNets(base).text;
-  const candidate = layout.nameCopperNets(routed).text;
-  const retained = new Set(
-    layout.copperItems(base).map(({ span }) => {
-      const node = parseSexpr(base.slice(...span));
-      return atoms(kid(node, "uuid") ?? kid(node, "tstamp"))[0];
-    }),
-  );
-  const additions = layout.newCopperItems(named, candidate).filter((raw) => {
-    const node = parseSexpr(raw);
-    const id = atoms(kid(node, "uuid") ?? kid(node, "tstamp"))[0];
-    if (id && retained.has(id)) return false;
-    return nets.includes(String(kid(node, "net")?.[1]));
-  });
-  return additions.length ? layout.appendBeforeClose(base, "\n" + additions.join("\n")) : base;
+  if (!nets.length) return base;
+  return layout.replaceCopper(base, routed, new Set(nets)).text;
 }

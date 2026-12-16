@@ -708,7 +708,7 @@ describe("http daemon", () => {
     const a = await connect(daemon.token);
     const names = (await a.client.listTools()).tools.map((t) => t.name);
     expect(new Set(names).size).toBe(names.length);
-    expect(names).toHaveLength(19);
+    expect(names).toHaveLength(20);
     expect(names).toEqual(
       expect.arrayContaining([
         "project_status",
@@ -723,6 +723,7 @@ describe("http daemon", () => {
         "pcb_place",
         "pcb_outline",
         "pcb_copper",
+        "board_eco",
         "board_silk",
         "board_route",
         "job_control",
@@ -751,7 +752,7 @@ describe("http daemon", () => {
     // A second session gets the same flat v2 surface and optional domains add CAD/Sim cleanly.
     const b = await connect(daemon.token, "?domains=cad,sim");
     const domainNames = (await b.client.listTools()).tools.map((tool) => tool.name);
-    expect(domainNames).toHaveLength(24);
+    expect(domainNames).toHaveLength(25);
     expect(domainNames).toEqual(
       expect.arrayContaining(["cad_status", "cad_python", "cad_export", "cad_enclosure", "sim_run"]),
     );
@@ -778,9 +779,9 @@ describe("http daemon", () => {
     });
     const c = await connect(runToken);
     const projectTools = (await c.client.listTools()).tools.map(tool => tool.name);
-    expect(projectTools).toHaveLength(18);
+    expect(projectTools).toHaveLength(19);
     expect(projectTools).not.toContain("request_project_creation");
-    expect(projectTools).not.toContain("board_eco");
+    expect(projectTools).toContain("board_eco");
     const pinned = await c.client.callTool({ name: "project_status", arguments: {} });
     expect(pinned.isError).toBeFalsy();
     expect((pinned.structuredContent as { id: string }).id).toBe(created.id);

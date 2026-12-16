@@ -21,8 +21,8 @@ test("deletion includes arcs and old unquoted UUIDs; writer retains numeric net 
  const out=manualCopper(old,{deleteIds:["abc"],tracks:[{net:"N",layer:"F.Cu",points:[[0,0],[2,0]],width:0.2}]});
  expect(out).not.toContain('(arc '); expect(out).toContain('(net 1)'); expect(edit.copperItems(out).get("N")).toHaveLength(1);
 });
-test("draw validation rejects NaN points and pcb_place exposes flat ECO inputs",()=>{
- const schema=z.object(createV2Registry().get("pcb_place")!.inputSchema as z.ZodRawShape);
+test("draw validation rejects NaN points and board_eco exposes flat ECO inputs",()=>{
+ const schema=z.object(createV2Registry().get("board_eco")!.inputSchema as z.ZodRawShape);
  expect(schema.parse({apply:false,adopt:false})).toHaveProperty("apply");
  expect(Draw.safeParse({tracks:[{net:"N",layer:"F.Cu",points:[[NaN,0],[1,0]],width:0.2}]}).success).toBe(false);
 });
