@@ -596,7 +596,7 @@ export async function serve(opts: ServeOptions = {}): Promise<Daemon> {
         ...(agentId === "codex" && store.settings.get().agents.codex?.permissionMode !== "bypass"
           ? {
               fabdeskCliUnavailableReason:
-                "Use MCP for desktop tools (shell loopback blocked). For offline PCB JSON use `\"$FABDESK_CLI\" inspect --help`.",
+                "Desktop calls use MCP (loopback blocked). Get offline pad JSON with `\"$FABDESK_CLI\" inspect --pad J1.1`.",
             }
           : { fabdeskCli: await activeCli() }),
         ...(cli ? { kicadCli: cli.path } : {}),

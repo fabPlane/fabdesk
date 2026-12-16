@@ -53,6 +53,17 @@ const request = z.strictObject({
   nets: names.optional(),
   references: names.optional(),
   pads: names.optional(),
+  paths: z
+    .array(
+      z.strictObject({
+        from: z.string().min(1),
+        to: z.string().min(1),
+        viaMm: z.number().nonnegative().optional(),
+      }),
+    )
+    .min(1)
+    .max(40)
+    .optional(),
   pathPairs: pathPairs.optional(),
   pinChecks: z.array(pinCheck).min(1).max(32).optional(),
   mating: z.array(drawing).min(1).max(8).optional(),
@@ -116,6 +127,44 @@ export function inspectBoardFile(bytes: Buffer, input: unknown) {
           vias: parsed.vias.filter((v) => nets.has(v.net)),
           arcNets: [...arcs].filter((n) => nets.has(n)),
           zoneNets: [...new Set(parsed.zones.filter((z) => nets.has(z.net)).map((z) => z.net))],
+        }
+      : {}),
+    ...(q.paths
+      ? {
+          paths: q.paths.map(({ from, to, viaMm }) => {
+            const endpoints = [from, to];
+            const nets = new Set<string>();
+            for (const id of endpoints) {
+              const lands = parsed.pads.filter((p) => p.ref + "." + p.pad === id);
+              if (lands.length !== 1 || !lands[0]!.net)
+                return {
+                  pads: endpoints,
+                  error: `${id}: expected one pad with a net, found ${lands.length} pad(s)`,
+                };
+              nets.add(lands[0]!.net);
+            }
+            if (nets.size !== 1)
+              return { pads: endpoints, error: "Endpoints are on different nets" };
+            const [net] = nets;
+            if (parsed.zones.some((zone) => zone.net === net))
+              return {
+                pads: endpoints,
+                net,
+                error: "Zone copper requires a separate length check",
+              };
+            return {
+              pads: endpoints,
+              ...lastmile.measureCheckedPath(
+                parsed,
+                net!,
+                parsed.copperLayers,
+                arcs,
+                endpoints,
+                true,
+                viaMm,
+              ),
+            };
+          }),
         }
       : {}),
     ...(q.pathPairs

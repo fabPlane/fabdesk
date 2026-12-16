@@ -65,3 +65,30 @@ test("agent shell reads a reusable request after an external edit with no endpoi
     await rm(dir, { recursive: true, force: true });
   }
 });
+
+test("single paths resolve pad nets and keep branch lengths separate from main copper", () => {
+  const end =
+    '(footprint "Test:End" (layer "F.Cu") (at 22 35) (property "Reference" "U1") (pad "1" smd rect (at 0 0) (size 1 1) (layers "F.Cu") (net 1)))';
+  const branch =
+    '(footprint "Test:Tap" (layer "F.Cu") (at 26 32) (property "Reference" "TP1") (pad "1" smd rect (at 0 0) (size 1 1) (layers "F.Cu") (net 1))) (segment (start 22 32) (end 26 32) (width 0.2) (layer "F.Cu") (net 1))';
+  const base = board.slice(0, -1) + end + branch;
+  const read = (text: string) =>
+    inspectBoardFile(Buffer.from(text + ")"), {
+      paths: ["U1.1", "J1.2", "J1.3", "U9.1", "J1.1"].map((to) => ({ from: "J1.1", to })),
+    }).paths!;
+  const rows = read(base);
+  expect(rows[0]).toMatchObject({
+    net: "P",
+    connected_path_mm: 6,
+    all_segments_mm: 10,
+    branches: [{ pad: "TP1.1", branch_mm: 4 }],
+  });
+  for (const row of rows.slice(1)) expect(row).toHaveProperty("error");
+  for (const bad of [
+    base + end,
+    base.replace("end 22 35", "end 22 34"),
+    base + '(arc (start 22 29) (mid 24 30) (end 22 35) (layer "F.Cu") (net 1))',
+    base + '(zone (net 1) (layer "F.Cu") (polygon (pts (xy 10 10) (xy 20 10) (xy 20 30))))',
+  ])
+    expect(read(bad)[0]).toHaveProperty("error");
+});

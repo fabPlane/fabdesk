@@ -67,11 +67,14 @@ The desktop supplies `FABDESK_CLI` to agent shells. The `inspect` command reads 
 
 ```bash
 "$FABDESK_CLI" inspect --pad U1.18
+"$FABDESK_CLI" inspect --from J1.1 --to U1.2 --via-mm 1.6
 "$FABDESK_CLI" inspect --board candidate.kicad_pcb --net /D+ --net /D-
 "$FABDESK_CLI" inspect --request @contacts.json
 ```
 
-A request can combine `references`, `pads`, `nets`, `pinChecks`, `mating` and `pathPairs`. Each invocation reads the current bytes and returns their SHA-256. Check the reported missing selectors, DNP flags and individual results. The segment list excludes arcs and zones. Pad dimensions describe the base land. Review custom stacks and shapes in KiCad.
+For one connection use `--from` and `--to`. Batch several with `{"paths":[{"from":"J1.1","to":"U1.2","viaMm":1.6}]}`. Check each result for an error before using the length. Both endpoints must be unique and on the same net. Arcs, zones and missing centerline contact require separate inspection.
+
+A request can combine `references`, `pads`, `nets`, `pinChecks`, `mating`, `paths` and `pathPairs`. Each invocation reads the current bytes and returns their SHA-256. Check the reported missing selectors, DNP flags and individual results. The segment list excludes arcs and zones. Pad dimensions describe the base land. Review custom stacks and shapes in KiCad.
 
 For live tools, active local project runs use the core agent schemas through `fabpcb tool`. Append `--ui` for desktop RPCs. Use direct MCP when the shell cannot reach the desktop. Supervised and constrained sessions keep their existing access.
 

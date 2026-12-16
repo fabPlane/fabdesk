@@ -416,6 +416,22 @@ export interface PairPath {
   segment_mismatch_mm: number | null;
 }
 
+/** Shared evidence rules for single-net queries and pair comparisons. */
+export function measureCheckedPath(
+  board: Board, net: string, stack: readonly string[], arcNets: ReadonlySet<string>,
+  endpoints?: readonly string[], centers = false, viaMm = 0,
+): NetPath | { net: string; error: string } {
+  try {
+    if (arcNets.has(net)) return { net, error: "Arc copper requires a separate length check" };
+    const result = measureNetPath(board, net, stack, endpoints, false, centers, viaMm);
+    if (centers && result.connected_path_mm === null)
+      return { net, error: `No centerline path for ${endpoints?.join(" to ")}. Check offsets and DRC.` };
+    return result;
+  } catch (e) {
+    return { net, error: e instanceof Error ? e.message : String(e) };
+  }
+}
+
 /** Connected terminal-path lengths of each pair's two nets, with branch and connectivity evidence. */
 export function measurePairPaths(board: Board, pairs: ReadonlyArray<{
   p: string;
@@ -423,17 +439,8 @@ export function measurePairPaths(board: Board, pairs: ReadonlyArray<{
   viaMm?: number;
   terminals?: { p: readonly string[]; n: readonly string[] };
 }>, stack: readonly string[], arcNets: ReadonlySet<string> = new Set()): PairPath[] {
-  const one = (net: string, endpoints?: readonly string[], centers = false, viaMm = 0) => {
-    try {
-      if (arcNets.has(net)) return { net, error: "Arc copper requires a separate length check" };
-      const result = measureNetPath(board, net, stack, endpoints, false, centers, viaMm);
-      if (centers && result.connected_path_mm === null)
-        return { net, error: `No centerline path for ${endpoints?.join(" to ")}. Check offsets and DRC.` };
-      return result;
-    } catch (e) {
-      return { net, error: e instanceof Error ? e.message : String(e) };
-    }
-  };
+  const one = (net: string, endpoints?: readonly string[], centers = false, viaMm = 0) =>
+    measureCheckedPath(board, net, stack, arcNets, endpoints, centers, viaMm);
   return pairs.map(({ p, n, terminals, viaMm }) => {
     const mp = one(p, terminals?.p, !!terminals, viaMm);
     let mn = one(n, terminals?.n, !!terminals, viaMm);
