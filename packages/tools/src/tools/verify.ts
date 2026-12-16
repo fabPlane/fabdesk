@@ -104,6 +104,7 @@ export const verify_erc = defineTool({
         kicadCli: { path: cli.path, version: cli.version },
         hierarchy: {
           rootFile: checkedHierarchy.rootFile,
+          counts: checkedHierarchy.counts,
           referencedSheetCount: checkedHierarchy.sheets.length,
           complete: checkedHierarchy.complete,
           referencedFiles: checkedHierarchy.referencedFiles,

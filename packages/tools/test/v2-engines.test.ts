@@ -1671,3 +1671,23 @@ test("agent ERC preserves measured desktop evidence when a later CLI fails", asy
   await expect(invoke("board_check", { drc: false, erc: true })).rejects.toThrow("interrupted");
   expect(await readFile(report, "utf8")).toBe(prior);
 });
+
+test("checking an alternate design uses its hierarchy and leaves both main reports intact", async () => {
+  const { project, services, invoke } = await makeV2Fixture("alternate-reports");
+  await writeFile(join(project.dir, "board.kicad_sch"), "(kicad_sch)");
+  await invoke("board_check", {});
+  const original = () => Promise.all(["drc", "erc"].map(name =>
+    readFile(join(project.dir, "reports", name + ".json"), "utf8")));
+  const saved = await original();
+  const inspect = services.kicad.inspectSchematicHierarchy;
+  services.kicad.inspectSchematicHierarchy = async (cli, opts) => {
+    expect(opts.rootSchematic).toBe(join(project.dir, "candidate.kicad_sch"));
+    return inspect(cli, opts);
+  };
+  await writeFile(join(project.dir, "candidate.kicad_pcb"), SAMPLE_PCB);
+  await writeFile(join(project.dir, "candidate.kicad_sch"), "(kicad_sch)");
+  const result = await invoke("board_check", { pcb: "candidate.kicad_pcb" });
+  expect(result.text).toContain("reports/boards/");
+  expect(await original()).toEqual(saved);
+  await expect(invoke("board_check", { pcb:"missing.kicad_pcb", drc:false, erc:true })).rejects.toThrow();
+});

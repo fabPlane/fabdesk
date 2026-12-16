@@ -50,7 +50,7 @@ export const board_check = defineTool({
   toolset: "core",
   title: "Run KiCad DRC, parity, and ERC",
   description:
-    "Measure saved-board KiCad DRC (with refilled zones, project rule severities, unconnected items, and schematic parity) and/or saved-hierarchy ERC in one call. Use mating for drawing-based pad centers, long copper axes and a rigid pose fit. Use pinChecks for expected pin nets, named resistor paths and mechanical pad targets. Writes full JSON reports to reports/drc.json and reports/erc.json and returns bounded counts + top findings with isError=false. Pre-KiCad-10 numeric-net boards are checked automatically on a temporary upgraded copy without modifying disk (pass upgradePre10=true to upgrade in place).",
+    "Measure saved-board KiCad DRC (with refilled zones, project rule severities, unconnected items, and schematic parity) and/or saved-hierarchy ERC in one call. Use mating for drawing-based pad centers, long copper axes and a rigid pose fit. Use pinChecks for expected pin nets, named resistor paths and mechanical pad targets. Writes full JSON to reports/drc.json and reports/erc.json (alternate boards use reports/boards/<id>/) and returns bounded counts + top findings with isError=false. Pre-KiCad-10 numeric-net boards are checked automatically on a temporary upgraded copy without modifying disk (pass upgradePre10=true to upgrade in place).",
   inputSchema: {
     mating: z.array(drawing).min(1).max(8).optional().describe("Compare named pad centers in board mm and optional long axes against an independent mating drawing. No net names required."),
     pinChecks: z.array(pinCheck).min(1).max(32).optional().describe(
@@ -112,7 +112,14 @@ export const board_check = defineTool({
       }
       const effectiveLimit = Math.min(args.limit, 200);
       const cli = await requireKicad(ctx);
-      const files = args.drc || args.pcb ? await locateProject(project.dir, args.pcb).catch(() => null) : null;
+      const files = args.drc || args.pcb ? await locateProject(project.dir, args.pcb) : null;
+      // Never publish a candidate's measurements as evidence for the main design.
+      const alternate = files && files.pcb !== p(project, PROJECT_FILES.boardPcb);
+      const reportDir = alternate
+        ? `reports/boards/${createHash("sha256").update(relative(project.dir, files.pcb)).digest("hex").slice(0, 20)}`
+        : PROJECT_FILES.reports;
+      const drcPath = `${reportDir}/drc.json`;
+      const ercPath = `${reportDir}/erc.json`;
       const schematicPath = files ? join(dirname(files.pcb), `${files.stem}.kicad_sch`) : p(project, PROJECT_FILES.boardSch);
       const hasSchematic = await exists(schematicPath);
       const runErcFlag = args.erc ?? hasSchematic;
@@ -153,7 +160,7 @@ export const board_check = defineTool({
           );
         }
 
-        const drcOut = await jailPath(project.dir, `${PROJECT_FILES.reports}/drc.json`);
+        const drcOut = await jailPath(project.dir, drcPath);
         const checkedBoardBytes = await readFile(boardPath);
         const pcbRevision = {
           sha256: createHash("sha256").update(checkedBoardBytes).digest("hex"),
@@ -219,7 +226,7 @@ export const board_check = defineTool({
           refill: true, dependencies: dependencies.revision,
         }) : undefined;
         ctx.signal.throwIfAborted();
-        await jailPath(project.dir, `${PROJECT_FILES.reports}/drc.json`);
+        await jailPath(project.dir, drcPath);
         await writeJson(drcOut, { ...persistedDrc, ...comparison });
 
         const ordered = prioritizeChanges(drc, comparison);
@@ -231,22 +238,22 @@ export const board_check = defineTool({
         lines.push(
           `DRC (${relative(project.dir, boardPath)}, severity=${args.drcSeverity}, zones refilled, parity=${schematicParityChecked ? "checked" : "skipped"}): ` +
             `${drc.counts.errors} errors, ${drc.counts.warnings} warnings, ${drc.counts.unconnected} unconnected` +
-            `${schematicParityChecked ? `, ${parityCount} parity` : ""}. Report: reports/drc.json`,
+            `${schematicParityChecked ? `, ${parityCount} parity` : ""}. Report: ${drcPath}`,
         );
         if (comparison) lines.push(...changeSummary(comparison));
         Object.assign(payload, result.data);
         lines.push(...result.lines);
         for (const v of shownViolations) lines.push(`  ${ordered.label(v)}[DRC ${v.severity}] ${describeViolation(v)}`);
         if (drc.violations.length > shownViolations.length) {
-          lines.push(`  ... (${drc.violations.length - shownViolations.length} more DRC items in reports/drc.json)`);
+          lines.push(`  ... (${drc.violations.length - shownViolations.length} more DRC items in ${drcPath})`);
         }
         for (const u of shownUnconnected) lines.push(`  ${ordered.label(u)}[OPEN] ${describeViolation(u)}`);
         if (drc.unconnected.length > shownUnconnected.length) {
-          lines.push(`  ... (${drc.unconnected.length - shownUnconnected.length} more opens in reports/drc.json)`);
+          lines.push(`  ... (${drc.unconnected.length - shownUnconnected.length} more opens in ${drcPath})`);
         }
         for (const item of shownParity) lines.push(`  ${ordered.label(item)}[PARITY] ${describeViolation(item)}`);
         if (parityCount > shownParity.length) {
-          lines.push(`  ... (${parityCount - shownParity.length} more parity items in reports/drc.json)`);
+          lines.push(`  ... (${parityCount - shownParity.length} more parity items in ${drcPath})`);
         }
 
         payload["drc"] = {
@@ -268,7 +275,7 @@ export const board_check = defineTool({
             unconnected: Math.max(0, drc.unconnected.length - shownUnconnected.length),
             parity: Math.max(0, parityCount - shownParity.length),
           },
-          reportPath: `${PROJECT_FILES.reports}/drc.json`,
+          reportPath: drcPath,
         };
       }
 
@@ -281,12 +288,24 @@ export const board_check = defineTool({
         } else if (schematicPath === p(project, PROJECT_FILES.boardSch)) {
           const erc = await verify_erc.handler({ severity: args.ercSeverity, limit: effectiveLimit }, ctx);
           if (erc.text) lines.push(erc.text);
-          const { measurement, ...summary } = erc.json as { measurement: { applicability: boolean; revisionStable: boolean } };
-          payload["erc"] = { ...summary, applicable: measurement.applicability, revisionStable: measurement.revisionStable };
+          const { measurement, ...summary } = erc.json as {
+            measurement: { applicability: boolean; revisionStable: boolean; hierarchy: {
+              complete: boolean; sheets: unknown[]; counts: { components: number };
+            } };
+          };
+          payload["erc"] = {
+            ...summary, reportPath: ercPath, applicable: measurement.applicability,
+            revisionStable: measurement.revisionStable, hierarchyComplete: measurement.hierarchy.complete,
+            sheets: measurement.hierarchy.sheets.length, components: measurement.hierarchy.counts.components,
+          };
         } else {
           ctx.progress(0.7, "running KiCad ERC");
-          const hierarchy = await inspectSavedHierarchy(ctx, project, cli);
-          const ercOut = await jailPath(project.dir, `${PROJECT_FILES.reports}/erc.json`);
+          const inspectCandidate = () => ctx.services.kicad.inspectSchematicHierarchy(cli, {
+            projectDir: project.dir, rootSchematic: schematicPath, ownedFilesOnly: true,
+            ...(files?.pro ? { projectFile: files.pro } : {}), signal: ctx.signal,
+          });
+          const hierarchy = await inspectCandidate();
+          const ercOut = await jailPath(project.dir, ercPath);
           if (!hierarchy.complete || hierarchy.counts.components === 0) {
             const reason = !hierarchy.complete
               ? `incomplete schematic hierarchy (${hierarchy.issues.map((i) => `${i.kind}: ${i.path}`).join(", ")})`
@@ -298,27 +317,35 @@ export const board_check = defineTool({
               hierarchyComplete: hierarchy.complete,
               sheets: hierarchy.counts.sheets,
               components: hierarchy.counts.components,
-              reportPath: `${PROJECT_FILES.reports}/erc.json`,
+              reportPath: ercPath,
             };
             await writeJson(ercOut, summary);
             lines.push(`ERC not applicable: ${reason}.`);
             payload["erc"] = summary;
           } else {
-            const erc = await ctx.services.kicad.runErc(cli, {
-              schematic: schematicPath,
-              outFile: ercOut,
-              severity: args.ercSeverity,
-              signal: ctx.signal,
-            });
+            const scratch = await mkdtemp(join(tmpdir(), "fabdesk-candidate-erc-"));
+            let erc;
+            try {
+              erc = await ctx.services.kicad.runErc(cli, {
+                schematic: schematicPath, outFile: join(scratch, "erc.json"),
+                severity: args.ercSeverity, signal: ctx.signal,
+              });
+            } finally {
+              await rm(scratch, { recursive: true, force: true });
+            }
+            if ((await inspectCandidate()).aggregateRevision !== hierarchy.aggregateRevision)
+              throw new ToolError("Schematic changed during verification. Repeat board_check.", "precondition");
+            ctx.signal.throwIfAborted();
+            await jailPath(project.dir, ercPath);
             await writeJson(ercOut, erc);
             const shown = erc.violations.slice(0, effectiveLimit);
             lines.push(
               `ERC (${hierarchy.counts.sheets} sheet(s), ${hierarchy.counts.components} components): ` +
-                `${erc.counts.errors} errors, ${erc.counts.warnings} warnings. Report: reports/erc.json`,
+                `${erc.counts.errors} errors, ${erc.counts.warnings} warnings. Report: ${ercPath}`,
             );
             for (const v of shown) lines.push(`  [ERC ${v.severity}] ${describeViolation(v)}`);
             if (erc.violations.length > shown.length) {
-              lines.push(`  ... (${erc.violations.length - shown.length} more ERC items in reports/erc.json)`);
+              lines.push(`  ... (${erc.violations.length - shown.length} more ERC items in ${ercPath})`);
             }
             payload["erc"] = {
               applicable: true,
@@ -328,7 +355,7 @@ export const board_check = defineTool({
               components: hierarchy.counts.components,
               violations: shown,
               truncatedViolations: Math.max(0, erc.violations.length - shown.length),
-              reportPath: `${PROJECT_FILES.reports}/erc.json`,
+              reportPath: ercPath,
             };
           }
         }
