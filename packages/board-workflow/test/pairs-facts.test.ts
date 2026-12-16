@@ -135,3 +135,20 @@ test("explicit paths do not jump from a long pad to a nearby parallel trace", ()
   pin.x = -0.05;
   expect(L.measurePairPaths(board, queries, stack)[0]?.mismatch_mm).toBeNull();
 });
+
+test("a via joins layers but adds no invented barrel delay to planar length", () => {
+  const stack = ["F.Cu", "B.Cu"];
+  const pcb = `(kicad_pcb (layers (0 "F.Cu" signal) (2 "B.Cu" signal))
+    (footprint "a" (layer "F.Cu") (at 0 0) (property "Reference" "J")
+      (pad "1" smd rect (at 0 0) (size 1 1) (layers "F.Cu") (net "P")))
+    (footprint "b" (layer "B.Cu") (at 3 4) (property "Reference" "U")
+      (pad "1" smd rect (at 0 0) (size 1 1) (layers "B.Cu") (net "P")))
+    (segment (start 0 0) (end 3 0) (width 0.2) (layer "F.Cu") (net "P"))
+    (segment (start 3 0) (end 3 4) (width 0.2) (layer "B.Cu") (net "P"))
+    (via (at 3 0) (size 0.6) (drill 0.3) (layers "F.Cu" "B.Cu") (net "P"))) `;
+  const b = parseBoard(pcb);
+  const measure = () => L.measureNetPath(b, "P", stack, ["J.1", "U.1"], true, true);
+  expect(measure().connected_path_mm).toBeCloseTo(7);
+  b.vias.length = 0;
+  expect(measure().connected_path_mm).toBeNull();
+});

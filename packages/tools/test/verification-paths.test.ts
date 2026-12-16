@@ -52,6 +52,12 @@ test("preview of a missing footprint maps pins and reports the introduced overla
     };
     const result = await previewInsertions(dir, pcb, xml, [q]);
     expect(result.placements[0]?.pads).toEqual([{ pad: "1", net: "/alert", x: 10, y: 9 }]);
+    const pose = { x: 10, y: 9, toleranceMm: 0.01, side: "F.Cu" as const };
+    const pinChecks = [{ pad: "J1.1", net: "/alert", position: pose }];
+    for (const rotation of [90, 270]) {
+      const preview = await previewInsertions(dir, pcb, xml, [{ ...q, rotation, pinChecks }]);
+      expect(preview.checks[0]?.status).toBe(rotation === 90 ? "match" : "mismatch");
+    }
     expect(result.overlaps).toHaveLength(1);
     expect((await previewInsertions(dir, pcb, xml, [{ ...q, side: "B" }])).overlaps).toHaveLength(
       0,

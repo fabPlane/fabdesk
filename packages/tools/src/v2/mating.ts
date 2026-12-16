@@ -3,6 +3,7 @@ import { placementSummary } from "@fabdesk/kicad";
 import { randomUUID } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { z } from "zod/v4";
+import { inspectPins, pinCheck } from "./pin-checks";
 import { jailPath } from "../fs";
 
 export const insertion = z.strictObject({
@@ -14,6 +15,7 @@ export const insertion = z.strictObject({
   x: z.number(),
   y: z.number(),
   rotation: z.number(),
+  pinChecks: z.array(pinCheck).min(1).max(64).optional().describe("Check target pad positions and nets against the proposed pose using independent mating specifications."),
   side: z.enum(["F", "B"]),
 });
 export async function previewInsertions(
@@ -27,6 +29,8 @@ export async function previewInsertions(
   const added = new Set<string>();
   let candidate = pcb;
   for (const row of requests) {
+    if (row.pinChecks?.some((q) => !q.pad.startsWith(row.ref + ".")))
+      throw Error("Mating targets must refer to " + row.ref);
     const c = comps.get(row.ref);
     if (!c || refs.has(row.ref) || added.has(row.ref))
       throw Error("Expected one missing schematic reference: " + row.ref);
@@ -69,6 +73,7 @@ export async function previewInsertions(
   });
   return {
     placements,
+    checks: inspectPins(candidate, requests.flatMap((r) => r.pinChecks ?? [])),
     overlaps: spatial.overlaps.filter((o) => o.refs.some((r) => added.has(r))),
     outside: spatial.outside.filter((o) => added.has(o.ref)),
     skippedNoCourtyard: spatial.skippedNoCourtyard,

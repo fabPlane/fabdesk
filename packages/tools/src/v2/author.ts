@@ -11,6 +11,7 @@ import { PROJECT_FILES, exists, jailPath, writeAtomic } from "../fs";
 import { defineTool, mutationInputObject, ToolError } from "../registry";
 import { buildBoardSpec, checkBoardLayers, describeViolation, escapedNetNames } from "../tools/core";
 import { COMPILER_SOURCE_GUIDE, formatCompilerSourceHelp } from "../tools/compiler-source-guide";
+import { pinLines } from "./pin-checks";
 import { insertion, previewInsertions } from "./mating";
 import { savedXml } from "./schematic-paths";
 import { inspectSavedHierarchy, ok, p, writeReport } from "../tools/common";
@@ -454,6 +455,7 @@ export const pcb_update_from_schematic = defineTool({
       ...(warning ? [warning] : []),
       ...(geometry ? ["In-memory pose preview only. ERC and sync gates unchanged.",
         ...geometry.placements.map(r=>`${r.ref} ${r.side} ${r.rotation}°: ${r.pads.length} pad positions, ${r.unmapped.length} unmapped pins`),
+        ...pinLines(geometry.checks).slice(0,32),
         ...geometry.overlaps.slice(0,16).map(o=>`Courtyard overlap ${o.refs.join(" / ")}: ${o.xMm} × ${o.yMm} mm`)] : []),
       ...(res.update.report?.trim() ? [res.update.report.trim().slice(0, 4000)] : []),
     ].join("\n");
