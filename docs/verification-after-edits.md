@@ -14,7 +14,26 @@ The result reports direct membership, one shortest passive path, or unknown. The
 
 ## Verify a mating target
 
-Pass independently specified pad targets to `board_check`. Set the required side in board coordinates.
+Use `board_check` with `mating` for a dimensioned drawing. Supply board coordinates in millimetres. No net names are required. An elongated pad can be rotated around its correct center and still miss its intended contact area.
+
+```json
+{
+  "mating": [{
+    "ref": "J1", "side": "F.Cu", "toleranceMm": 0.01, "toleranceDeg": 0.1,
+    "pads": [
+      {"pad":"1","x":120,"y":103,"axisDeg":90},
+      {"pad":"2","x":120,"y":99,"axisDeg":90},
+      {"pad":"3","x":122,"y":97,"axisDeg":0}
+    ]
+  }]
+}
+```
+
+The axis is the long dimension of the saved copper land in KiCad board coordinates. Horizontal is 0°, vertical is 90° and reversing by 180° gives the same axis. Supported shapes are elongated rectangles, rounded rectangles and ovals. Square, circular or custom pads have no supported long axis. Omit `axisDeg` to check centers only. Orientation cannot establish pin polarity.
+
+For misplaced centers, the checker fits a rotation and translation to the named pad correspondences. It reports a candidate footprint origin and absolute angle only if the fit meets every center tolerance on the requested side. Check three non-collinear pads where possible. A center fit ignores the individual pad angles and all unrelated geometry. The tool never applies it. Check clearance and routing before moving anything, then verify again. Full contact measurements are in `reports/drc.json`, together with the PCB revision. A clean DRC and a mating mismatch can coexist.
+
+Use `pinChecks` to verify net assignments alongside mechanical targets.
 
 ```json
 {"pinChecks":[{"pad":"J1.1","net":"A","position":{"x":120,"y":103,"side":"F.Cu","toleranceMm":0.01}}]}
