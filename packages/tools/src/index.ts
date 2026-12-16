@@ -44,3 +44,4 @@ export {
   isMcpV2Enabled,
   v2ToolsMarkdown,
 } from "./v2/index";
+export { inspectBoardFile } from "./v2/saved-board";

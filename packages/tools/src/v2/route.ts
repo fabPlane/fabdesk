@@ -1,3 +1,4 @@
+import { pathInputs, pathPairs } from "./saved-board";
 /**
  * Fabdesk v2 routing & durable job tools: `board_route` and `job_control`.
  *
@@ -12,10 +13,7 @@ import { copyFile, mkdir, readFile, rename, writeFile } from "node:fs/promises";
 import { basename, dirname, join, relative } from "node:path";
 import { z } from "zod/v4";
 import {
-  edit,
-  kid,
   kids,
-  readBoard,
   lastmile as L,
   layout,
   locateProject,
@@ -719,13 +717,7 @@ export const board_route = defineTool({
     viaDrillMm: z.number().positive().optional(),
     perNet: z.array(PerNetRule).max(200).optional(),
     pairs: z.array(PairRule).max(100).optional(),
-    pathPairs: z.array(mutationInputObject({
-      p: z.string().min(1),
-      n: z.string().min(1),
-      viaMm: z.number().nonnegative().optional(),
-      pPads: z.array(z.string().min(1)).length(2),
-      nPads: z.array(z.string().min(1)).length(2),
-    })).min(1).max(20).optional().describe(
+    pathPairs: pathPairs.optional().describe(
       "Measure or diagnose two nets between [from,to] REF.PAD endpoints. viaMm adds mm per via traversal (default 0).",
     ),
     layers: z.array(z.string().min(1)).min(1).max(32).optional(),
@@ -821,26 +813,10 @@ export const board_route = defineTool({
         return ok(adopted.text, { adopted: true, candidatePath: args.candidatePath, adoption: adopted.data });
       }
 
-      const pathInputs = async () => {
-        const boardText = await readFile(files.pcb, "utf8");
-        const root = parseSexpr(boardText);
-        const resolve = edit.netResolver(root);
-        // Resolve legacy codes on the in-memory tree only, including pad references.
-        for (const item of [...kids(root, "segment"), ...kids(root, "via"),
-          ...kids(root, "footprint").flatMap(fp => kids(fp, "pad"))]) {
-          const net = kid(item, "net");
-          if (net?.length === 2) net[1] = resolve(item);
-        }
-        const parsed = readBoard(root);
-        const arcs = new Set(kids(root, "arc").map(resolve));
-        const explicit = args.pathPairs?.map(({ p, n, pPads, nPads, viaMm }) => ({
-          p, n, ...(viaMm !== undefined ? { viaMm } : {}), terminals: { p: pPads, n: nPads },
-        })) ?? [];
-        return { parsed, arcs, explicit };
-      };
+      const readPaths = async () => pathInputs(await readFile(files.pcb, "utf8"), args.pathPairs);
       if (args.action === "measure") {
         if (!args.pathPairs) throw new ToolError("measure requires pathPairs.", "invalid_args");
-        const { parsed, arcs, explicit } = await pathInputs();
+        const { parsed, arcs, explicit } = await readPaths();
         const pairPaths = L.measurePairPaths(parsed, explicit, parsed.copperLayers, arcs);
         return ok(L.pairPathLines(pairPaths).join("\n"), { pairPaths });
       }
@@ -851,7 +827,7 @@ export const board_route = defineTool({
         const work = await jailPath(project.dir, `.fabdesk/v2-routes/diag-${randomUUID().slice(0, 8)}`);
         await mkdir(work, { recursive: true });
         const drc = await scoreStageBoard(ctx, cli, files.pcb, join(work, "drc.json"));
-        const { parsed, arcs, explicit } = await pathInputs();
+        const { parsed, arcs, explicit } = await readPaths();
         const req = await readOperationInputs(project.dir, args.pcb);
         const targetNets = args.nets?.length ? args.nets : drc.openNets;
 

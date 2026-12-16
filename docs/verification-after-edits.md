@@ -60,3 +60,23 @@ Use `board_route` for each branch. Explicit paths require centerline contact. By
 ## Check the assembly export
 
 Run `board_export` for `pos` with `includeJlcPos: true`. Compare the returned failure list with `exports/placement-verification.json` and the marked `exports/placement-overlay.svg`. Verify each missing vendor footprint independently. The simulation uses copper from Gerbers and available assembly footprint evidence. It cannot certify a separately edited CSV or a manufacturer's final placement.
+
+## Inspect a working file from a script
+
+The desktop supplies `FABDESK_CLI` to agent shells. The `inspect` command reads a saved PCB locally, including an uncommitted copy. It works without loopback access or credentials. Use selectors for small answers.
+
+```bash
+"$FABDESK_CLI" inspect --pad U1.18
+"$FABDESK_CLI" inspect --board candidate.kicad_pcb --net /D+ --net /D-
+"$FABDESK_CLI" inspect --request @contacts.json
+```
+
+A request can combine `references`, `pads`, `nets`, `pinChecks`, `mating` and `pathPairs`. Each invocation reads the current bytes and returns their SHA-256. Check the reported missing selectors, DNP flags and individual results. The segment list excludes arcs and zones. Pad dimensions describe the base land. Review custom stacks and shapes in KiCad.
+
+For live tools, active local project runs use the core agent schemas through `fabpcb tool`. Append `--ui` for desktop RPCs. Use direct MCP when the shell cannot reach the desktop. Supervised and constrained sessions keep their existing access.
+
+## Review a repair
+
+Run PCB checks before and after an edit when the baseline matters. On comparable checks, the agent sees new findings first within each category, even with a low result limit. The desktop's saved findings list can filter to new PCB findings. The original report order and board links remain intact.
+
+Comparison uses rule, severity and affected item identities, falling back to descriptions and positions when IDs are unavailable. A regenerated ID may look new. A finding no longer listed could also reflect a changed exclusion. The comparison describes the reports and cannot establish that the circuit works. The first check, an older unsupported report, a different check scope or changed project dependencies provides no comparison.
