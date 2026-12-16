@@ -1615,3 +1615,59 @@ test("board_check binds pin expectations to the checked PCB and refuses a concur
   await writeFile(file, pcb);
   await expect(invoke("board_check", args)).rejects.toThrow("changed during verification");
 });
+
+test("external edits put new PCB findings first even with limit one, preserving saved order", async () => {
+  const { invoke, services, project } = await makeV2Fixture("edit-check-loop");
+  const finding = (id: string) => ({
+    rule: "clearance", severity: "error" as const, description: "Clearance " + id,
+    items: [{ uuid: id, description: "Pad " + id, pos: { x: 1, y: 2 } }],
+    coordinates: [], layers: [], nets: [], objectIds: [id], affectedGeometry: [], signature: "clearance:" + id,
+  });
+  let ids = ["a", "b", "b"];
+  services.kicad.runDrc = async () => ({
+    violations: ids.map(finding), unconnected: [], schematicParity: [],
+    counts: { errors: ids.length, warnings: 0, unconnected: 0 },
+  });
+  const check = () => invoke("board_check", { erc: false, parity: false, limit: 1 });
+  const saved = () => Bun.file(join(project.dir, "reports/drc.json")).json();
+  await check();
+  const initial = await saved();
+  expect(initial.changes).toBeUndefined();
+  await writeFile(join(project.dir, "board.kicad_pcb"), SAMPLE_PCB + "\n");
+  ids = ["a", "c", "b"];
+  const result = await check();
+  expect(result.text).toContain("1 new, 2 repeated, 1 no longer reported");
+  expect(result.text).toContain("[NEW]");
+  expect(result.text).toContain("Pad c");
+  const after = await saved();
+  expect(after.changes).toEqual({ from: initial.pcbRevision.sha256, added: [1], retained: 2, removed: 1 });
+  expect(after.violations[0].description).toBe("Clearance a");
+  expect(after.projectDependencies.revision).toBe(initial.projectDependencies.revision);
+  await writeFile(join(project.dir, "board.kicad_dru"), "(version 1)");
+  await check();
+  expect((await saved()).changes).toBeUndefined();
+  services.kicad.runDrc = async () => {
+    await writeFile(join(project.dir, "board.kicad_pcb"), SAMPLE_PCB);
+    return after;
+  };
+  await expect(check()).rejects.toThrow("changed during verification");
+});
+
+test("agent ERC preserves measured desktop evidence when a later CLI fails", async () => {
+  const { invoke, project, services } = await makeV2Fixture("erc-receipt");
+  await writeFile(join(project.dir, "board.kicad_sch"), "(kicad_sch)");
+  const report = join(project.dir, "reports/erc.json");
+  await invoke("board_check", {});
+  const prior = await readFile(report, "utf8");
+  const drc = await Bun.file(join(project.dir, "reports/drc.json")).json();
+  const erc = JSON.parse(prior);
+  expect(erc.measurement.checkedRevision).toBe(drc.schematicHierarchy.aggregateRevision);
+  expect(erc.measurement.revisionStable).toBe(true);
+  expect(erc.projectDependencies.revision).toBe(drc.projectDependencies.revision);
+  services.kicad.runErc = async (_, opts) => {
+    await writeFile(opts.outFile!, "partial");
+    throw Error("interrupted native check");
+  };
+  await expect(invoke("board_check", { drc: false, erc: true })).rejects.toThrow("interrupted");
+  expect(await readFile(report, "utf8")).toBe(prior);
+});

@@ -197,6 +197,7 @@ export async function main(argv: string[] = process.argv.slice(2)): Promise<numb
       const action = f._[1] as "search" | "describe" | "call" | "batch" | undefined;
       const positional = f._.slice(2);
       return runToolCli({
+        ui: flag(f, "ui"),
         ...(action ? { action } : {}),
         ...(action === "search" ? { query: str(f, "query") ?? positional.join(" ") } : {}),
         ...((action === "describe" || action === "call") && positional[0]

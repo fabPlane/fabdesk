@@ -1,3 +1,6 @@
+import { compareDrc, changeSummary, prioritizeChanges } from "../drc-changes";
+import { snapshotProjectDependencies, assertProjectDependencies } from "../project-dependencies";
+import { verify_erc } from "../tools/verify";
 /**
  * Fabdesk v2 unified verification tool: `board_check`.
  * Measures KiCad DRC (refilled zones + project severities + schematic parity) and saved-hierarchy ERC.
@@ -157,6 +160,9 @@ export const board_check = defineTool({
           bytes: checkedBoardBytes.byteLength,
         };
         const schematicParityRequested = Boolean(hasSchematic && args.parity && !ctx.board);
+        const rootBoard = !ctx.board && boardPath === p(project, PROJECT_FILES.boardPcb);
+        const dependencies = rootBoard ? await snapshotProjectDependencies(project.dir) : undefined;
+        const hierarchy = rootBoard && schematicParityRequested ? await inspectSavedHierarchy(ctx, project, cli) : undefined;
         const scratch = await mkdtemp(join(tmpdir(), "fabdesk-v2-drc-"));
         let drc: Awaited<ReturnType<typeof ctx.services.kicad.runDrc>>;
         try {
@@ -191,43 +197,62 @@ export const board_check = defineTool({
           await rm(scratch, { recursive: true, force: true }).catch(() => undefined);
         }
         const schematicParityChecked = schematicParityRequested && drc.schematicParityChecked !== false;
-        if ((args.pinChecks || args.mating) && !(await readFile(boardPath)).equals(checkedBoardBytes))
+        if (dependencies) await assertProjectDependencies(project.dir, dependencies);
+        if (hierarchy && (await inspectSavedHierarchy(ctx, project, cli)).aggregateRevision !== hierarchy.aggregateRevision)
+          throw new ToolError("Schematic changed during verification. Repeat board_check.", "precondition");
+        if (!(await readFile(boardPath)).equals(checkedBoardBytes))
           throw new ToolError("PCB changed during verification. Repeat board_check on the saved revision.", "invalid_args");
         const result = targets(checkedBoardBytes);
         const persistedDrc = {
+          ...(dependencies ? { projectDependencies: dependencies } : {}),
+          ...(hierarchy && schematicParityChecked ? { schematicHierarchy: {
+            scope: "complete saved hierarchy", aggregateRevision: hierarchy.aggregateRevision,
+            referencedSheetCount: hierarchy.sheets.length, complete: hierarchy.complete, source: hierarchy.source,
+          } } : {}),
           ...result.data,
           ...drc,
           schematicParityChecked,
           pcbRevision,
         };
-        await writeJson(drcOut, persistedDrc);
+        const comparison = dependencies ? await compareDrc(drcOut, persistedDrc, {
+          cli: cli.version, severity: args.drcSeverity, parity: schematicParityChecked,
+          refill: true, dependencies: dependencies.revision,
+        }) : undefined;
+        ctx.signal.throwIfAborted();
+        await jailPath(project.dir, `${PROJECT_FILES.reports}/drc.json`);
+        await writeJson(drcOut, { ...persistedDrc, ...comparison });
 
+        const ordered = prioritizeChanges(drc, comparison);
         const parityCount = drc.schematicParity.length;
-        const shownViolations = drc.violations.slice(0, effectiveLimit);
-        const shownUnconnected = drc.unconnected.slice(0, effectiveLimit);
-        const shownParity = drc.schematicParity.slice(0, effectiveLimit);
+        const shownViolations = ordered.violations.slice(0, effectiveLimit);
+        const shownUnconnected = ordered.unconnected.slice(0, effectiveLimit);
+        const shownParity = ordered.schematicParity.slice(0, effectiveLimit);
 
         lines.push(
           `DRC (${relative(project.dir, boardPath)}, severity=${args.drcSeverity}, zones refilled, parity=${schematicParityChecked ? "checked" : "skipped"}): ` +
             `${drc.counts.errors} errors, ${drc.counts.warnings} warnings, ${drc.counts.unconnected} unconnected` +
             `${schematicParityChecked ? `, ${parityCount} parity` : ""}. Report: reports/drc.json`,
         );
+        if (comparison) lines.push(...changeSummary(comparison));
         Object.assign(payload, result.data);
         lines.push(...result.lines);
-        for (const v of shownViolations) lines.push(`  [DRC ${v.severity}] ${describeViolation(v)}`);
+        for (const v of shownViolations) lines.push(`  ${ordered.label(v)}[DRC ${v.severity}] ${describeViolation(v)}`);
         if (drc.violations.length > shownViolations.length) {
           lines.push(`  ... (${drc.violations.length - shownViolations.length} more DRC items in reports/drc.json)`);
         }
-        for (const u of shownUnconnected) lines.push(`  [OPEN] ${describeViolation(u)}`);
+        for (const u of shownUnconnected) lines.push(`  ${ordered.label(u)}[OPEN] ${describeViolation(u)}`);
         if (drc.unconnected.length > shownUnconnected.length) {
           lines.push(`  ... (${drc.unconnected.length - shownUnconnected.length} more opens in reports/drc.json)`);
         }
-        for (const item of shownParity) lines.push(`  [PARITY] ${describeViolation(item)}`);
+        for (const item of shownParity) lines.push(`  ${ordered.label(item)}[PARITY] ${describeViolation(item)}`);
         if (parityCount > shownParity.length) {
           lines.push(`  ... (${parityCount - shownParity.length} more parity items in reports/drc.json)`);
         }
 
         payload["drc"] = {
+          ...(comparison?.changes ? { changes: {
+            ...comparison.changes, added: comparison.changes.added.length,
+          } } : {}),
           pcb: relative(project.dir, boardPath),
           pcbRevision,
           ...(pre10TemporaryUpgrade ? { pre10TemporaryUpgrade } : {}),
@@ -253,6 +278,11 @@ export const board_check = defineTool({
         }
         if (ctx.board) {
           lines.push("ERC: skipped (assembly member DRC is PCB-only).");
+        } else if (schematicPath === p(project, PROJECT_FILES.boardSch)) {
+          const erc = await verify_erc.handler({ severity: args.ercSeverity, limit: effectiveLimit }, ctx);
+          if (erc.text) lines.push(erc.text);
+          const { measurement, ...summary } = erc.json as { measurement: { applicability: boolean; revisionStable: boolean } };
+          payload["erc"] = { ...summary, applicable: measurement.applicability, revisionStable: measurement.revisionStable };
         } else {
           ctx.progress(0.7, "running KiCad ERC");
           const hierarchy = await inspectSavedHierarchy(ctx, project, cli);

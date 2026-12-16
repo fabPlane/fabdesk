@@ -1,10 +1,12 @@
 import { publicationInProgress } from "../publication-visibility";
 import { snapshotProjectDependencies, assertProjectDependencies, type ProjectDependencies } from "../project-dependencies";
 import { createHash } from "node:crypto";
-import { readFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { mkdtemp, rm, readFile } from "node:fs/promises";
 /** Verify toolset: ERC and the release gate (kicad-automation semantics). */
 import { z } from "zod/v4";
-import { PROJECT_FILES, readJsonOrNull, writeJson } from "../fs";
+import { PROJECT_FILES, jailPath, readJsonOrNull, writeJson } from "../fs";
 import { ToolError, defineTool } from "../registry";
 import type { DrcReport, ErcReport } from "../services";
 import { describeViolation } from "./core";
@@ -39,7 +41,7 @@ export const verify_erc = defineTool({
     const dependencies = await snapshotProjectDependencies(project.dir);
     const cli = await requireKicad(ctx);
     const schematic = await requireSchematic(project);
-    const outFile = p(project, PROJECT_FILES.reports, "erc.json");
+    const outFile = await jailPath(project.dir, "reports/erc.json");
     const checkedHierarchy = await inspectSavedHierarchy(ctx, project, cli);
     // A hierarchy with no placed symbols gives kicad-cli nothing to check, so its ERC is
     // vacuously clean. Report it as not applicable (same shape as an incomplete hierarchy)
@@ -73,12 +75,16 @@ export const verify_erc = defineTool({
       };
     }
     ctx.progress(0.3, "measuring saved-file ERC with packaged kicad-cli");
-    const report = await ctx.services.kicad.runErc(cli, {
-      schematic,
-      outFile,
-      severity,
-      signal: ctx.signal,
-    });
+    // The native CLI writes before we can verify the hierarchy and dependency hashes.
+    const scratch = await mkdtemp(join(tmpdir(), "fabdesk-erc-"));
+    let report: ErcReport;
+    try {
+      report = await ctx.services.kicad.runErc(cli, {
+        schematic, outFile: join(scratch, "erc.json"), severity, signal: ctx.signal,
+      });
+    } finally {
+      await rm(scratch, { recursive: true, force: true });
+    }
     const currentHierarchy = await inspectSavedHierarchy(ctx, project, cli);
     const checkedRevision = checkedHierarchy.aggregateRevision;
     const currentRevision = currentHierarchy.aggregateRevision;
@@ -111,6 +117,8 @@ export const verify_erc = defineTool({
         },
       },
     };
+    ctx.signal.throwIfAborted();
+    await jailPath(project.dir, "reports/erc.json");
     await writeJson(outFile, result);
     ctx.progress(1, "done");
     const lines = [

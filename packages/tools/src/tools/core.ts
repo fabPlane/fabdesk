@@ -1,3 +1,4 @@
+import { compareDrc, changeSummary, prioritizeChanges } from "../drc-changes";
 import { snapshotProjectDependencies, assertProjectDependencies } from "../project-dependencies";
 import { canonicalReportStatus } from "../canonical-report-status";
 import { outputRevision } from "../output-revision";
@@ -481,9 +482,10 @@ export const verify_drc = defineTool({
   inputSchema: {
     expectedSourceSha256: z.string().regex(/^[a-f0-9]{64}$/).optional().describe("Required for an assembly member: SHA256 of its inspected saved PCB"),
     severity: z
-      .enum(["all", "error"])
+      .enum(["all", "error", "project"])
       .default("all")
       .describe("Report all severities or errors only"),
+    refillZones: z.boolean().default(false),
     schematicParity: z.boolean().default(true).describe("Include PCB↔schematic parity checks"),
     limit: z
       .number()
@@ -508,7 +510,7 @@ export const verify_drc = defineTool({
     idempotentHint: true,
   },
   longRunning: true,
-  handler: async ({ severity, schematicParity, limit, responseMode, expectedSourceSha256 }, ctx) => {
+  handler: async ({ severity, schematicParity, limit, responseMode, expectedSourceSha256, refillZones }, ctx) => {
     const project = ctx.requireProject();
     if (ctx.board && !expectedSourceSha256) throw new ToolError("Inspect the selected member PCB and provide expectedSourceSha256 before running its check.", "precondition");
     if (ctx.board && schematicParity) throw new ToolError("Member checks currently support PCB-only DRC. Set schematicParity=false explicitly; member schematic parity is not yet available.", "precondition");
@@ -535,6 +537,7 @@ export const verify_drc = defineTool({
         board,
         outFile: join(scratch, "drc.json"),
         severity,
+        ...(refillZones ? { refillZones } : {}),
         schematicParity,
         signal: ctx.signal,
       });
@@ -578,11 +581,14 @@ export const verify_drc = defineTool({
         : {}),
     };
     if (ctx.board) AssemblyPcbCheckReceipt.parse(checkedReport);
+    const comparison = ctx.board ? undefined : await compareDrc(outFile, checkedReport, {
+      cli: cli.version, severity, parity: schematicParity, refill: refillZones, dependencies: dependencies.revision,
+    });
     // Revalidate the output jail and captured native ownership immediately before publication.
     await jailPath(project.dir, reportPath);
     await ctx.runInScope?.(async () => {});
     ctx.signal.throwIfAborted();
-    await writeJson(outFile, checkedReport);
+    await writeJson(outFile, { ...checkedReport, ...comparison });
     ctx.progress(1, "done");
     const c = enriched.counts;
     const savedReport = await readFile(outFile);
@@ -591,6 +597,7 @@ export const verify_drc = defineTool({
     lines.push(
       `Check completed on PCB ${afterRevision.sha256.slice(0, 12)}; outcome: ${outcome}. This result is a measurement, not a tool failure.`,
     );
+    if (comparison) lines.push(...changeSummary(comparison));
     // A completed check is reported as a successful result whatever it found: the model must be able
     // to ask "how many opens?" without a failed tool call. Enforcement lives in verify_gate and
     // release_build, which read reports/drc.json independently.
@@ -647,17 +654,18 @@ export const verify_drc = defineTool({
       }
       return { rows, described, total: items.length, stop };
     };
+    const ordered = prioritizeChanges(enriched, comparison);
     const sampled = {
-      violations: sample(enriched.violations),
-      unconnected: sample(enriched.unconnected),
-      schematicParity: sample(enriched.schematicParity),
+      violations: sample(ordered.violations),
+      unconnected: sample(ordered.unconnected),
+      schematicParity: sample(ordered.schematicParity),
     };
     const show = (label: string, part: ReturnType<typeof sample>) => {
       if (!part.total) return;
       lines.push(
         `${label} (${part.total}${part.rows.length < part.total ? `, showing ${part.rows.length}` : ""}):`,
       );
-      for (const v of part.described) lines.push(`- ${describeViolation(v)}`);
+      for (const v of part.described) lines.push(`- ${ordered.label(v)}${describeViolation(v)}`);
     };
     show("Violations", sampled.violations);
     show("Unconnected", sampled.unconnected);

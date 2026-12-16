@@ -688,6 +688,7 @@ export async function serve(opts: ServeOptions = {}): Promise<Daemon> {
     projects,
     tokens,
     registry,
+    ...(!agentInterface ? { agentCliRegistry: v2CoreRegistry } : {}),
     ctxFactory,
     services,
     mcp,

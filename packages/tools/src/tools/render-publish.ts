@@ -174,6 +174,7 @@ export const render_publish = defineTool({
         const model = await render_glb.handler({ expectedSourceSha256: pcbRevision }, staged);
         await verify_drc.handler(
           {
+            refillZones: false,
             severity: "all",
             schematicParity: true,
             limit: 30,
