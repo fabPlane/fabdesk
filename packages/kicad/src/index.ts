@@ -17,7 +17,7 @@ export {
   type RunOptions,
   type RunResult,
 } from "./cli";
-export { boardPreviewLayers } from "./board-features";
+export { boardPreviewLayers, placementGeometry, placementSummary } from "./board-features";
 export {
   placeFootprints,
   readFootprintPlacements,
@@ -60,6 +60,7 @@ export {
   exportOwnedSchematicSvg,
   exportOwnedSchematicPage,
   exportOwnedSchematicBom,
+  exportOwnedNetlist,
   type OwnedSchematicBom,
   type OwnedSchematicSvg,
   type SchematicHierarchy,

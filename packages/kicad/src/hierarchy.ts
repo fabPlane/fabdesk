@@ -318,6 +318,17 @@ export async function exportOwnedSchematicPage(cli: KicadCli, opts: { projectDir
   return { sourceRevision: captured.sourceRevision, sourceFiles: captured.sourceFiles, sheets: captured.result };
 }
 
+/** Export connectivity from the captured hierarchy without rewriting project files. */
+export async function exportOwnedNetlist(cli: KicadCli, opts: { projectDir: string; hierarchy: SchematicHierarchy; signal?: AbortSignal }) {
+  return withCapturedSchematic(opts, async (source, scratch) => {
+    const output = join(scratch, "pins.xml");
+    await runKicadCli(cli, ["sch", "export", "netlist", "--format", "kicadxml", "-o", output, source],
+      { ...(opts.signal ? { signal: opts.signal } : {}), cwd: dirname(source) });
+    if ((await stat(output)).size > 32 * 1024 * 1024) throw new Error("Netlist exceeds 32 MB");
+    return readFile(output, "utf8");
+  });
+}
+
 export type OwnedSchematicBom = { sourceRevision: string; sourceFiles: Array<{ path: string; sha256: string }>; csv: string };
 
 /** Native default-variant BOM, with explicit fields and Do-Not-Populate exclusion. */

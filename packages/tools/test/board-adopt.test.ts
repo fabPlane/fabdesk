@@ -3,7 +3,7 @@ import { describe, expect, test } from "bun:test";
 import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { createRegistry, ToolError, type BoardAdoptResult, type CoreServices } from "../src";
+import { createV2Registry, ToolError, type BoardAdoptResult, type CoreServices } from "../src";
 import { edit } from "@fabdesk/board-workflow";
 import { adoptCandidate, designFileHashes } from "../src/board-adopt";
 import { contextFactory, mockServices, tempProject } from "./mock-services";
@@ -23,7 +23,7 @@ async function setup(adopt?: (i: { target: string; candidate: string }) => Promi
     ...(recovery ? { design: { ...base.design, withSavedFilesRecovery: recovery } } : {}),
     boardAdopt: { adopt: async (i) => (seen.push(i), adopt ? adopt(i) : result()) },
   };
-  const def = createRegistry().get("board_job")!;
+  const def = createV2Registry().get("job_control")!;
   const ctx = () => contextFactory(services, project)({ def, projectRef: undefined, signal: new AbortController().signal, progress: () => {} } as never);
   return { project, seen, ctx, services };
 }
@@ -40,7 +40,7 @@ describe("adoptCandidate", () => {
     expect(seen[0]!.target).toBe(join(project.dir, "board.kicad_pcb"));
     expect(r.text).toContain("removed trace 10; added trace 14; changed none");
     expect(r.text).toStartWith("Saved board.kicad_pcb");
-    expect(r.text).toContain("Undo: project_checkpoint");
+    expect(r.text).toContain("Undo: board_revision");
     expect(r.clean).toBe(true);
     expect(r.data.checkpointId).toMatch(/^task-/);
   });

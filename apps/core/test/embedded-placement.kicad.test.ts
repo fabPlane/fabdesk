@@ -116,7 +116,7 @@ describe.skipIf(!haveKicad())("embedded placement against KiCad", () => {
       unsavedFootprint.locked = true;
       await unsavedBoard.commit("unsaved GUI-like edit", (tx) => tx.update([unsavedFootprint]));
       await expect(
-        design.placeFootprints(dir, [{ reference: "J13", rotation: 90 }]),
+        design.placeFootprints(dir, [{ reference: "J13", rotation: 90, lock: false }]),
       ).rejects.toThrow("save the open PCB");
       expect(await readFile(path, "utf8")).toBe(unsavedFile);
       expect(
@@ -126,6 +126,7 @@ describe.skipIf(!haveKicad())("embedded placement against KiCad", () => {
       const moved = await design.placeFootprints(dir, [
         {
           reference: "J13",
+          lock: false,
           position: { x: 20, y: 30 },
           rotation: 90,
           referenceField: { position: { x: 21, y: 34 } },

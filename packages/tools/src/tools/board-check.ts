@@ -1,28 +1,33 @@
-import { routerReadinessLine } from "./edit-output";
 import {
   runMeasurement,
-  measurementLines,
   readMeasurements,
-  edit,
+  legacyNetRefs,
+  locateProject,
   type Measurement,
   type MeasurementProvider,
 } from "@fabdesk/board-workflow";
 /** KiCad project facts and native measurements, retained with before/after identities. */
-import { readFile } from "node:fs/promises";
+import { mkdir, readFile } from "node:fs/promises";
 import { join, relative } from "node:path";
-import { z } from "zod/v4";
-import { runKicadCli } from "@fabdesk/kicad";
-import {
-  legacyNetRefs,
-  locateProject,
-  upgradeCopy,
-} from "@fabdesk/board-workflow";
-import { replaceBoardFile } from "../board-adopt";
-import { durable } from "../durable";
-import { ToolError, defineTool, type ToolContext } from "../registry";
+import { jailPath } from "../fs";
+import { ToolError, type ToolContext } from "../registry";
 import type { KicadCli } from "../services";
-import { requireKicad, runLiveDrc } from "./common";
-import { boardWorkspace } from "./board-route";
+import { runLiveDrc } from "./common";
+
+/**
+ * A `workspace` argument as an absolute folder: project-relative, and (by real path, so a symlink cannot lead out) inside
+ * `<project>/.fabdesk/board/`, where every board stage writes until a candidate is adopted.
+ */
+export async function boardWorkspace(projectDir: string, rel: string): Promise<string> {
+  const inProject = await jailPath(projectDir, rel);
+  const root = await jailPath(projectDir, join(".fabdesk", "board"));
+  await mkdir(root, { recursive: true });
+  try {
+    return await jailPath(root, inProject);
+  } catch {
+    throw new ToolError(`workspace must be a folder under .fabdesk/board/ in the project: ${rel}`, "invalid_args");
+  }
+}
 
 async function rejectLegacyBoard(projectDir: string, pcb: string | undefined): Promise<void> {
   const files = await locateProject(projectDir, pcb);
@@ -98,120 +103,3 @@ export function describeEditSetup({ run }: EditSetup): string[] {
       : []),
   ];
 }
-
-/**
- * The toolkit's `pcb upgrade` on the onboarding path: a pre-10 board (copper names its net by number) is upgraded on a copy
- * in `.fabdesk/board/upgrade/<stamp>/` (KiCad, checked item by item; text rewrite when KiCad would change a net), then
- * written over the project board with the previous one kept. Only when asked (`upgrade: true`); the result says what changed.
- */
-async function upgradeBoard(
-  ctx: ToolContext,
-  cli: KicadCli,
-  projectDir: string,
-  pcb: string | undefined,
-  locks_approved?: string,
-): Promise<string[] | null> {
-  const files = await locateProject(projectDir, pcb);
-  if (!legacyNetRefs(await readFile(files.pcb, "utf8"))) return null;
-  ctx.progress(0.05, "upgrading a copy of the board to the current KiCad format");
-  const out = join(
-    projectDir,
-    ".fabdesk",
-    "board",
-    "upgrade",
-    new Date().toISOString().replace(/[:.]/g, "-"),
-  );
-  const r = await upgradeCopy(files.pcb, out, {
-    kicad: async (file) => {
-      await runKicadCli(cli, ["pcb", "upgrade", "--force", file], {
-        ...(ctx.signal ? { signal: ctx.signal } : {}),
-      });
-    },
-  });
-  const w = await replaceBoardFile(ctx, { locks_approved,
-    candidate: r.board,
-    board: relative(projectDir, files.pcb),
-    reason: `file format upgrade (${r.method === "kicad" ? "KiCad" : "net names"})`,
-  });
-  return [
-    `UPGRADED ${relative(projectDir, files.pcb)} from the pre-10 KiCad format (${r.legacyBefore} copper items named their net by number):`,
-    ...r.changed.map((c) => `- ${c}`),
-    `- ${w.text}`,
-  ];
-}
-
-export const board_check = defineTool({
-  name: "board_check",
-  toolset: "board",
-  title: "Measure KiCad DRC, connectivity and schematic parity",
-  description:
-    "Refills zones and reports KiCad DRC, every error and unconnected item, and schematic parity against the saved board's history point or the first measurement. Keeps evidence by design hash. The agent judges whether the user's request is met with KiCad's report in front of it. Pre-10 boards require upgrade: true. Legacy onboard, currents, fixed, confirm, by and note fields are accepted and ignored.",
-  inputSchema: {
-    locks_approved: z.string().trim().min(1).optional().describe("The user’s words approving these KiCad locked changes; ask first, or quote their original request if it names the locked change."),
-    pcb: z.string().optional(),
-    candidate: z.string().max(300).optional(),
-    parity: z
-      .boolean()
-      .default(true)
-      .describe("Include schematic parity; skipped parity cannot verify a board."),
-    onboard: z.enum(["auto", "keep", "refresh"]).default("auto").describe("Legacy field; ignored."),
-    currents: z
-      .record(z.string(), z.number().positive())
-      .optional()
-      .describe("Legacy field; ignored."),
-    fixed: z.array(z.string()).optional().describe("Legacy field; ignored."),
-    confirm: z.boolean().default(false).describe("Legacy field; ignored."),
-    by: z.enum(["agent", "owner"]).default("agent").describe("Legacy field; ignored."),
-    note: z.string().max(2000).optional().describe("Legacy field; ignored."),
-    upgrade: z
-      .boolean()
-      .default(false)
-      .describe("Upgrade a checked copy of a pre-10 board, keeping the previous board."),
-  },
-  annotations: {
-    readOnlyHint: false,
-    destructiveHint: false,
-    openWorldHint: false,
-    idempotentHint: true,
-  },
-  longRunning: true,
-  // native measurement with DRC with refilled zones and parity can outlast a client's tool timeout: a board job past the wait
-  handler: durable("board_check", async ({ pcb, candidate, parity, upgrade, locks_approved }, ctx) => {
-    const project = ctx.requireProject();
-    // KRT is board_edit connect's default (not a configurable default).
-    void ctx.services.routers?.startBackground?.("krt");
-    const cli = await requireKicad(ctx);
-    try {
-      const upgraded =
-        upgrade && !candidate ? await upgradeBoard(ctx, cli, project.dir, pcb, locks_approved) : null;
-      const dir = candidate ? await boardWorkspace(project.dir, candidate) : project.dir;
-      await rejectLegacyBoard(dir, pcb);
-      const drc = liveMeasurementDrc(ctx, cli);
-      const before = candidate
-        ? (await runMeasurement(project.dir, { drc, ...(pcb ? { pcb } : {}) })).report
-        : undefined;
-      ctx.progress(0.2, "KiCad DRC with refilled zones");
-      const run = await runMeasurement(dir, {
-        drc,
-        parity,
-        ...(pcb ? { pcb } : {}),
-        ...(before ? { before } : {}),
-      });
-      const facts = await edit.readEditProjectFacts(dir, pcb);
-      ctx.progress(1, "done");
-      return {
-        text: [
-          ...(upgraded ?? []),
-          ...edit.projectFactsLines(facts),
-          ...(ctx.services.routers?.readinessLine ? [await routerReadinessLine(ctx)] : []),
-          ...measurementLines(run),
-        ].join("\n"),
-        json: run,
-      };
-    } catch (e) {
-      if (e instanceof ToolError) throw e;
-      throw new ToolError(e instanceof Error ? e.message : String(e), "precondition");
-    }
-  }),
-});
-export const boardCheckTools = [board_check];

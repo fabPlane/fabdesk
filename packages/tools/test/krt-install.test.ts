@@ -381,3 +381,24 @@ describe("registry install of KRT (no network, no Python)", () => {
     expect(snap.notice).toMatch(/FABDESK_KRT_DIR is set to .*not a KiCadRoutingTools build/);
   });
 });
+
+test("bundled KRT discovery preserves explicit override precedence and offline ensure never fetches",async()=>{
+ const {findBundledKrtDir}=await import("../src/routers/krt");
+ const home=await mkdtemp(join(tmpdir(),"krt-bundle-")),bundle=fakeRoot(join(home,"krt")),override=fakeRoot(join(home,"override"));
+ expect(findBundledKrtDir({FABDESK_BUNDLED_KRT_DIR:bundle})).toBe(bundle);
+ expect(findBundledKrtDir({FABDESK_FP_PCB_BUNDLE:join(home,"bundle.json")})).toBe(bundle);
+ expect(findBundledKrtDir({KICAD_CLI:join(home,"kicad/bin/kicad-cli")})).toBe(bundle);
+ let setting:string|null=override;
+ const env={FABDESK_KRT_DIR:override};
+ const registry=createRouterRegistry({home,env:{...env,FABDESK_BUNDLED_KRT_DIR:bundle},settings:()=>({krtDir:setting})});
+ expect(registry.get("krt")).toMatchObject({path:override,overriddenBy:"Settings krtDir"});
+ setting=null; expect(registry.get("krt")).toMatchObject({path:override,overriddenBy:"FABDESK_KRT_DIR"});
+ const auto=createRouterRegistry({home,env:{FABDESK_BUNDLED_KRT_DIR:bundle,FABDESK_OFFLINE:"1"},settings:()=>({krtDir:setting})});
+ expect(auto.get("krt")).toMatchObject({path:bundle,state:"bundled",ready:true});
+ expect(await auto.ensure("krt")).toEqual({id:"krt",path:bundle});
+ setting="/missing-krt";expect(auto.get("krt").ready).toBe(false);
+ let calls=0;
+ const offline=createRouterRegistry({home,env:{FABDESK_OFFLINE:"1"},fetch:async()=>{calls++;throw Error("must not fetch");}});
+ expect((await offline.ensure("krt")).why).toContain("Offline mode");
+ expect((await offline.install("krt")).error).toContain("Offline mode");expect(calls).toBe(0);
+});

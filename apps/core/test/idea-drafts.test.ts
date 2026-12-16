@@ -6,9 +6,9 @@ import { Store } from "../src/db";
 import { ProjectStore } from "../src/projects";
 import { createContextFactory } from "../src/context";
 import { TokenSet } from "../src/auth";
-import { request_project_creation, coreTools } from "../../../packages/tools/src/tools/core";
+import { request_project_creation } from "../../../packages/tools/src/tools/core";
 import { mockServices } from "../../../packages/tools/test/mock-services";
-import { ToolRegistry } from "@fabdesk/tools";
+import { createV2Registry } from "@fabdesk/tools";
 
 const cleanups: (() => Promise<void>)[] = [];
 afterEach(async () => { for (const cleanup of cleanups.splice(0)) await cleanup(); });
@@ -70,11 +70,11 @@ test("draft tool boundary blocks engineering, global tools and cross-project sel
   const tokens = new TokenSet("draft-test-token");
   const token = tokens.mintRunToken({ runId: "run-draft", threadId: "thread-draft", projectId: draft.id });
   const factory = createContextFactory({ projects, tokens, services: mockServices() as never });
-  const registry = new ToolRegistry(); for (const def of coreTools) registry.add(def);
+  const registry = createV2Registry({ workspace: true });
   const call = (name: string, args = {}, auth = token) => registry.invoke(name, args, (projectRef, def) => factory({ token: auth, ...(projectRef ? { projectRef } : {}), def, signal: new AbortController().signal, progress: () => {} }));
-  await expect(call("circuit_build", { description: "LED" })).rejects.toThrow();
+  await expect(call("circuit_build", {})).rejects.toThrow();
   await expect(call("project_status")).rejects.toThrow("idea draft");
-  await expect(call("load_toolset", { toolset: "circuit" })).rejects.toThrow("idea draft");
+  await expect(call("parts_search", { query: "R" })).rejects.toThrow("idea draft");
   await expect(call("project_status", { project: other.id })).rejects.toThrow("idea draft");
   await expect(call("request_project_creation", { project: other.id, instruction: "Build" })).rejects.toThrow("idea draft");
   await call(request_project_creation.name, { instruction: "Generate the agreed USB sensor schematic" });

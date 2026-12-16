@@ -137,6 +137,7 @@ export interface CplRowIn {
 }
 
 export interface SimPart {
+  overlay?: { copper: JlcPad[]; placed: JlcPad[] };
   ref: string;
   side: "F" | "B";
   lcsc: string | undefined;
@@ -156,6 +157,7 @@ export interface SimPart {
 }
 
 export interface SimInput {
+  captureOverlay?: boolean;
   cpl: CplRowIn[];
   /** Designator -> LCSC code (from the JLC BOM). */
   codes: Record<string, string | undefined>;
@@ -246,6 +248,10 @@ export function simulatePlacement(inp: SimInput): SimResult {
       pin1_on_pin1: pin1,
       verdict: ok ? "PASS" : "FAIL",
     });
+    if (!ok && inp.captureOverlay) rec.overlay = {
+      copper:Object.entries(ours).flatMap(([n,pts])=>pts.map(([x,y])=>({n,x,y}))),
+      placed:jp.map(q=>{const [x,y]=place(q,C,R,bottom);return {n:q.n,x,y};}),
+    };
     if (ok && land > LAND_NOTE) rec.note = `lands differ from JLC footprint (RMS ${land.toFixed(2)} mm): pins correct`;
     let best = fl[0]!;
     const key = (x: Fit) => [Number(!good(x[2], x[3], x[4])), x[2]] as const;
@@ -273,4 +279,22 @@ export function simulatePlacement(inp: SimInput): SimResult {
     parts,
     solved_rows: solvedRows,
   };
+}
+
+/** Render failed placements in Gerber coordinates. No correction is applied to the CPL. */
+export function placementOverlay(parts: SimPart[]): string {
+  const failures=parts.filter(p=>p.overlay).slice(0,40);
+  const label=(v:string)=>v.replaceAll("&","&amp;").replaceAll("<","&lt;").replaceAll(">","&gt;");
+  const rows=failures.map((p,i)=>{
+    const {copper,placed}=p.overlay!;
+    const pts=[...copper,...placed];
+    const center=p.cpl_xy;
+    const scale=80/Math.max(0.1,...pts.map(q=>Math.hypot(q.x-center[0],q.y-center[1])));
+    const marks=(points:typeof copper,color:string,r:number)=>points.map(q=>{
+      const x=355+(q.x-center[0])*scale, y=128-(q.y-center[1])*scale;
+      return `<circle cx="${x}" cy="${y}" r="${r}" stroke="${color}" stroke-width="2" fill="none"><title>${label(q.n)} (${q.x}, ${q.y})</title></circle><text fill="${color}" x="${x+6}" y="${y+(r===5?-5:10)}">${label(q.n)}</text>`;
+    }).join("");
+    return `<g transform="translate(0 ${i*225+40})"><text x="12" y="20">${label(p.ref)} · ${p.side} · ${p.cpl_rot}° · land RMS ${p.land_rms} mm · suggested shift ${p.solved?.moved_mm??"?"} mm</text>${marks(copper,"#046b68",5)}${marks(placed,"#b93e20",3)}</g>`;
+  });
+  return `<svg xmlns="http://www.w3.org/2000/svg" width="720" height="${60+225*rows.length}" style="font:13px sans-serif"><rect width="100%" height="100%" fill="white"/><text x="12" y="25"><tspan fill="#046b68">Gerber pads (large)</tspan> · <tspan fill="#b93e20">CPL footprint (small)</tspan> · ${rows.length} of ${parts.filter(p=>p.verdict==="FAIL").length} failures</text>${rows.join("")}</svg>`;
 }

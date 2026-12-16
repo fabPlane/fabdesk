@@ -8,7 +8,7 @@ export type AgentEvent =
       model?: string;
       mcpServers?: Array<{ name: string; status: string }>;
     }
-  | { type: "text"; delta: string }
+  | { type: "text"; delta: string; messageStart?: true }
   | { type: "thinking"; delta: string }
   | { type: "tool_use"; id: string; name: string; input: unknown }
   | { type: "tool_result"; id: string; output: unknown; isError?: boolean }

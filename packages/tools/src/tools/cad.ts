@@ -336,7 +336,7 @@ export const cad_python = defineTool({
   toolset: "cad",
   title: "Run FreeCAD Python",
   description:
-    "Run Python in the project's FreeCAD session (`FreeCAD`/`App`, `Part`, `Sketcher`, `PartDesign` importable; the model is `App.ActiveDocument`), for work the other cad tools do not cover: sketches with constraints, pads and pockets, booleans, fillets. The model is recomputed and saved afterwards. Returns stdout, stderr, an expression's repr, or the exception.",
+    "Run Python in the project's FreeCAD session (`FreeCAD`/`App`, `Part`, `Sketcher`, `PartDesign` importable; the model is `App.ActiveDocument`), for work the other cad tools do not cover: sketches with constraints, pads and pockets, booleans, fillets. Successful exec/auto calls recompute and save; eval and exceptions do not save. Returns stdout, stderr, an expression's repr, or the exception.",
   inputSchema: {
     code: z.string().min(1),
     mode: z
@@ -351,7 +351,9 @@ export const cad_python = defineTool({
     const project = ctx.requireProject();
     const cad = requireCad(ctx);
     const result = await cad.python(project.dir, code, mode);
-    const { recompute } = await commit(cad, project.dir);
+    const recompute = !result.exception && mode !== "eval"
+      ? (await commit(cad, project.dir)).recompute
+      : { recomputed: 0, errors: [] };
     const parts = [
       result.stdout && `stdout:\n${trim(result.stdout, 8_000)}`,
       result.stderr && `stderr:\n${trim(result.stderr, 8_000)}`,

@@ -10,6 +10,7 @@
  * `board()` re-asks KiCad for the current board every time rather than caching what may not
  * exist yet.
  */
+import { captureProjectSettings } from "./project-settings-guard";
 import { join } from "node:path";
 import { assertNativeBoardOwnership } from "./assembly-board-binding";
 import { readFile, mkdir, writeFile, rm, readdir, stat } from "node:fs/promises";
@@ -42,6 +43,12 @@ export interface ProjectSession {
 export class FpPcbSessions {
   private readonly open = new Map<string, Promise<ProjectSession>>();
   private readonly revisions = new Map<string, Map<string, string | null>>();
+  /**
+   * Revision recorded when a document was already marked `modified() === true` immediately on open
+   * (e.g., KiCad 10 loading a KiCad 7/8/9 file in memory with zero user edits). Once any commit
+   * increments `revision()`, the document is treated as genuinely modified.
+   */
+  private readonly loadDirtyRevisions = new Map<string, Map<string, bigint>>();
   private readonly guarded = new WeakSet<Board | Schematic>();
   private readonly generations = new Map<string, number>();
   private readonly documentGenerations = new Map<string, number>();
@@ -86,8 +93,11 @@ export class FpPcbSessions {
       // A session started on the .kicad_pro (or bare, then given a project) has the project but no
       // board document open yet.
       const pcb = join(projectDir, BOARD_PCB);
-      if (s.path && (await exists(pcb)))
-        return this.guardSave(projectDir, BOARD_PCB, await s.kicad.openBoard(pcb));
+      if (s.path && (await exists(pcb))) {
+        const opened = await s.kicad.openBoard(pcb);
+        await this.recordLoadState(projectDir, BOARD_PCB, opened);
+        return this.guardSave(projectDir, BOARD_PCB, opened);
+      }
       return null;
     });
     if (!board) throw new ToolError("no board is open for this project yet", "precondition");
@@ -101,9 +111,12 @@ export class FpPcbSessions {
       const open = await s.kicad.currentSchematic();
       if (open) return this.guardSave(projectDir, "board.kicad_sch", open);
       const path = join(projectDir, "board.kicad_sch");
-      return (await exists(path))
-        ? this.guardSave(projectDir, "board.kicad_sch", await s.kicad.openSchematic(path))
-        : null;
+      if (await exists(path)) {
+        const opened = await s.kicad.openSchematic(path);
+        await this.recordLoadState(projectDir, "board.kicad_sch", opened);
+        return this.guardSave(projectDir, "board.kicad_sch", opened);
+      }
+      return null;
     });
     if (!schematic)
       throw new ToolError(
@@ -113,11 +126,38 @@ export class FpPcbSessions {
     return schematic;
   }
 
+  /** True when the open schematic has genuine unsaved edits (ignoring KiCad 10 load-dirty state). */
+  async isSchematicUnsaved(projectDir: string): Promise<boolean> {
+    const session = await this.session(projectDir);
+    const schematic = await session.kicad.currentSchematic();
+    return Boolean(
+      schematic &&
+        (await isDocumentUnsaved(this.loadDirtyRevisions, projectDir, "board.kicad_sch", schematic)),
+    );
+  }
+
+  /**
+   * Reload `board.kicad_sch` from disk after a read-only operation (such as `schematic.erc.run()`)
+   * bumped KiCad's in-memory modified/revision state, preserving accurate load-dirty provenance so
+   * subsequent `assertSchematicSaved` checks do not report false unsaved-edit conflicts.
+   */
+  async reloadSchematicFromDisk(
+    projectDir: string,
+    session: ProjectSession,
+    schematic: Schematic,
+  ): Promise<void> {
+    const schPath = join(projectDir, "board.kicad_sch");
+    this.documentGenerations.set(schPath, (this.documentGenerations.get(schPath) ?? 0) + 1);
+    await schematic.close().catch(() => undefined);
+    const reopened = await session.kicad.openSchematic(schPath).catch(() => null);
+    await this.recordLoadState(projectDir, "board.kicad_sch", reopened);
+  }
+
   /** Placement recovery may restart KiCad; never discard unsaved schematic work. */
   async assertSchematicSaved(projectDir: string): Promise<void> {
     const session = await this.session(projectDir);
     const schematic = await session.kicad.currentSchematic();
-    if (schematic && (await schematic.modified()) !== false)
+    if (schematic && (await isDocumentUnsaved(this.loadDirtyRevisions, projectDir, "board.kicad_sch", schematic)))
       throw new NativeRevisionConflict(
         "save the open schematic before placing footprints; placement recovery may restart KiCad",
       );
@@ -150,16 +190,20 @@ export class FpPcbSessions {
       if (options.registerLibraries !== false) await this.ensureBundledLibraries(projectDir, s);
       let schematic = await s.kicad.currentSchematic();
       if (!schematic) {
-        if (await exists(sch)) schematic = await s.kicad.openSchematic(sch);
-        else {
+        if (await exists(sch)) {
+          schematic = await s.kicad.openSchematic(sch);
+          await this.recordLoadState(projectDir, "board.kicad_sch", schematic);
+        } else {
           schematic = await s.kicad.newDocument(DocumentType.DOCTYPE_SCHEMATIC, sch);
           this.revisions.get(projectDir)?.set("board.kicad_sch", await this.diskRevision(sch));
         }
       }
       let board = await s.kicad.currentBoard();
       if (!board) {
-        if (await exists(pcb)) board = await s.kicad.openBoard(pcb);
-        else {
+        if (await exists(pcb)) {
+          board = await s.kicad.openBoard(pcb);
+          await this.recordLoadState(projectDir, BOARD_PCB, board);
+        } else {
           board = await s.kicad.newDocument(DocumentType.DOCTYPE_PCB, pcb);
           this.revisions.get(projectDir)?.set(BOARD_PCB, await this.diskRevision(pcb));
         }
@@ -265,15 +309,25 @@ export class FpPcbSessions {
     await this.withRetry(projectDir, async session => {
       const previous = this.lookupLibraryRevisions.get(session), current = await this.libraryRevision(projectDir);
       if (previous === current) return;
+      if (previous !== undefined) {
+        // Modern KiCad refuses to rewrite a table changed by another editor. Reopen
+        // from disk after verifying both documents are saved, including when only
+        // a library file changed and the native cache would serve stale pins.
+        await this.withSavedFilesRecovery(projectDir, async () => {});
+        const reopened = await this.session(projectDir);
+        this.lookupLibraryRevisions.set(reopened, current);
+        return;
+      }
       const rows = await captureProjectLibraryRows(projectDir);
       const updates: Array<{ kind: "footprint" | "symbol"; row: ProjectLibraryRow }> = [];
       for (const kind of ["footprint", "symbol"] as const) {
         // On the first lookup compare against the table KiCad loaded. Re-adding an identical
         // row saves/reformats the whole table and needlessly invalidates handoff receipts.
-        const memory: ProjectLibraryRow[] | null = previous === undefined
-          ? (await session.kicad.libraries.tables(kind, "project")).map(entry => ({ name: entry.nickname, uri: entry.uri, type: entry.type || "KiCad", options: entry.options, descr: entry.description, disabled: !entry.enabled, hidden: entry.hidden }))
-          : null;
-        const changed = previous === undefined ? rowsToRestore(rows[kind], memory) : rows[kind] ?? [];
+        const memory = (await session.kicad.libraries.tables(kind, "project")).map(entry => ({
+          name: entry.nickname, uri: entry.uri, type: entry.type || "KiCad", options: entry.options,
+          descr: entry.description, disabled: !entry.enabled, hidden: entry.hidden,
+        }));
+        const changed = rowsToRestore(rows[kind], memory);
         for (const row of changed) if (!isManagedLibraryRow(kind, row)) updates.push({ kind, row });
       }
       if (updates.length) await this.preservingProjectLibraries(projectDir, session, async () => {
@@ -351,6 +405,7 @@ export class FpPcbSessions {
         `fp-pcb session for ${projectDir} is gone (${e instanceof Error ? e.message : String(e)}); reconnecting`,
       );
       await this.release(projectDir);
+      await new Promise((r) => setTimeout(r, 250));
       const replacement = await this.session(projectDir);
       await this.reconcile(projectDir, replacement);
       return fn(replacement);
@@ -367,6 +422,7 @@ export class FpPcbSessions {
     const pending = this.open.get(projectDir);
     this.open.delete(projectDir);
     this.revisions.delete(projectDir);
+    this.loadDirtyRevisions.delete(projectDir);
     if (!pending) return;
     const s = await pending.catch(() => null);
     await s?.ws.close().catch(() => undefined);
@@ -382,6 +438,7 @@ export class FpPcbSessions {
     const pending = this.open.get(projectDir);
     this.open.delete(projectDir);
     this.revisions.delete(projectDir);
+    this.loadDirtyRevisions.delete(projectDir);
     if (!pending) return;
     const session = await pending.catch(() => null);
     if (!session) return;
@@ -401,24 +458,24 @@ export class FpPcbSessions {
       throw new NativeRevisionConflict("native project recovery is already active");
     this.recovering.add(projectDir);
     try {
-      // Also inspect an adopted bridge session after a core restart; absence from our map
-      // does not prove there is no live work.
+      // Also inspect an already-live bridge session after a core restart without spawning a new
+      // kicad-cli api-server when no session exists for this project.
       let pending = this.open.get(projectDir);
       if (!pending) {
-        pending = this.connect(projectDir).catch((error) => {
-          this.open.delete(projectDir);
-          throw error;
-        });
-        this.open.set(projectDir, pending);
+        const existing = await this.findExistingSession(projectDir).catch(() => null);
+        if (existing) {
+          pending = Promise.resolve(existing);
+          this.open.set(projectDir, pending);
+        }
       }
-      const session = await pending;
+      const session = pending ? await pending : null;
       if (session) {
-        const documents = [
-          await session.kicad.currentBoard(),
-          await session.kicad.currentSchematic(),
+        const documents: Array<{ filename: string; doc: Board | Schematic | null | undefined }> = [
+          { filename: BOARD_PCB, doc: await session.kicad.currentBoard() },
+          { filename: "board.kicad_sch", doc: await session.kicad.currentSchematic() },
         ];
-        for (const document of documents)
-          if (document && (await document.modified()) !== false)
+        for (const { filename, doc } of documents)
+          if (doc && (await isDocumentUnsaved(this.loadDirtyRevisions, projectDir, filename, doc)))
             throw new NativeRevisionConflict(
               "checkpoint restore refused: live document has unsaved or unknown changes; save or preserve that work before restoring",
             );
@@ -428,6 +485,7 @@ export class FpPcbSessions {
         this.open.delete(projectDir);
       }
       this.revisions.delete(projectDir);
+      this.loadDirtyRevisions.delete(projectDir);
       this.generations.set(projectDir, (this.generations.get(projectDir) ?? 0) + 1);
       return await replace();
     } finally {
@@ -485,7 +543,7 @@ export class FpPcbSessions {
           ? await session.kicad.currentBoard()
           : await session.kicad.currentSchematic();
       if (document) {
-        if ((await document.modified()) !== false)
+        if (await isDocumentUnsaved(this.loadDirtyRevisions, projectDir, filename, document))
           throw new NativeRevisionConflict(
             `${filename} disk/session conflict: saved revision ${disk ?? "missing"}, loaded revision ${known.get(filename) ?? "unknown"}; live document has unsaved or unknown changes. Preserve both versions and explicitly resolve them before continuing.`,
           );
@@ -507,14 +565,17 @@ export class FpPcbSessions {
           `${filename} changed before reconciliation; retry after the external writer finishes`,
         );
       if (document) {
-        if ((await document.modified()) !== false)
+        if (await isDocumentUnsaved(this.loadDirtyRevisions, projectDir, filename, document))
           throw new NativeRevisionConflict(
             `${filename} became modified during reconciliation; preserve live work before continuing`,
           );
         this.documentGenerations.set(path, (this.documentGenerations.get(path) ?? 0) + 1);
         await document.close();
-        if (filename === BOARD_PCB) await session.kicad.openBoard(path);
-        else await session.kicad.openSchematic(path);
+        const reopened =
+          filename === BOARD_PCB
+            ? await session.kicad.openBoard(path)
+            : await session.kicad.openSchematic(path);
+        await this.recordLoadState(projectDir, filename, reopened);
         if ((await this.diskRevision(path)) !== disk)
           throw new NativeRevisionConflict(
             `${filename} changed while reopening; retry after the external writer finishes`,
@@ -570,12 +631,57 @@ export class FpPcbSessions {
         throw new NativeRevisionConflict(
           `${filename} changed on disk since this document was acquired (expected ${expected ?? "missing"}, found ${disk ?? "missing"}); refusing stale save. Live edits and saved file are preserved.`,
         );
-      await save();
+      const restore = await captureProjectSettings(join(projectDir, BOARD_PRO));
+      try {
+        await save();
+      } finally {
+        await restore?.();
+      }
       expected = await this.diskRevision(path);
       this.revisions.get(projectDir)?.set(filename, expected);
+      this.loadDirtyRevisions.get(projectDir)?.delete(filename);
     };
     this.guarded.add(document);
     return document;
+  }
+
+  /** Attach to an already-live bridge session for `projectDir`, or return null without creating one. */
+  private async findExistingSession(projectDir: string): Promise<ProjectSession | null> {
+    const exists = this.opts.exists ?? ((p: string) => Bun.file(p).exists());
+    const pro = join(projectDir, BOARD_PRO);
+    const pcb = join(projectDir, BOARD_PCB);
+    const path = (await exists(pcb)) ? pcb : (await exists(pro)) ? pro : null;
+    if (!path) return null;
+    const bridge = this.bridge();
+    if (typeof bridge.sessions !== "function") return null;
+    const clientName = this.opts.clientName ?? `fabdesk/core/${process.pid}`;
+    const attach = async (id: string): Promise<{ kicad: KiCad; ws: WebSocketTransport }> => {
+      const ws = await WebSocketTransport.connect(bridgeWsUrl(bridge.url, id));
+      try {
+        return { kicad: await KiCad.connect(ws, { clientName }), ws };
+      } catch (e) {
+        await ws.close().catch(() => undefined);
+        throw e;
+      }
+    };
+    const sessions = await bridge.sessions();
+    const live = (s: { state: string }) => !["failed", "stopped", "exited"].includes(s.state);
+    const byPath = sessions.find((s) => (s.path === pcb || s.path === pro) && live(s));
+    if (byPath) return { id: byPath.id, ...(await attach(byPath.id)), path };
+    for (const s of sessions.filter((x) => x.path === null && live(x))) {
+      const a = await attach(s.id).catch(() => null);
+      if (!a) continue;
+      const open = await a.kicad
+        .projectInfo()
+        .then((i) => i.kicadProPath)
+        .catch(() => "");
+      if (open === pro) {
+        this.opts.log?.(`fp-pcb: adopting bare session ${s.id} that holds ${path}`);
+        return { id: s.id, ...a, path };
+      }
+      await a.ws.close().catch(() => undefined);
+    }
+    return null;
   }
 
   private async connect(projectDir: string): Promise<ProjectSession> {
@@ -634,14 +740,61 @@ export class FpPcbSessions {
     }
     // Only a session we just launched has known provenance. Adopted sessions still reconcile.
     this.revisions.set(projectDir, initial);
+    const loadedBoard = await connection.kicad.currentBoard().catch(() => null);
+    if (loadedBoard) await this.recordLoadState(projectDir, BOARD_PCB, loadedBoard);
+    const loadedSch = await connection.kicad.currentSchematic().catch(() => null);
+    if (loadedSch) await this.recordLoadState(projectDir, "board.kicad_sch", loadedSch);
     return { id: session.id, ...connection, path };
   }
+
+  private async recordLoadState(
+    projectDir: string,
+    filename: string,
+    document: Board | Schematic | null | undefined,
+  ): Promise<void> {
+    let map = this.loadDirtyRevisions.get(projectDir);
+    if (!map) {
+      map = new Map();
+      this.loadDirtyRevisions.set(projectDir, map);
+    }
+    if (!document || typeof document.modified !== "function") {
+      map.delete(filename);
+      return;
+    }
+    const mod = await document.modified().catch(() => undefined);
+    if (mod === true && typeof document.revision === "function") {
+      const rev = await document.revision().catch(() => null);
+      if (typeof rev === "bigint") {
+        map.set(filename, rev);
+        return;
+      }
+    }
+    map.delete(filename);
+  }
+}
+
+async function isDocumentUnsaved(
+  loadDirtyRevisions: Map<string, Map<string, bigint>> | undefined,
+  projectDir: string,
+  filename: string,
+  document: Board | Schematic,
+): Promise<boolean> {
+  const mod = await document.modified();
+  if (mod === false) return false;
+  if (mod === true && typeof document.revision === "function") {
+    const baseline = loadDirtyRevisions?.get(projectDir)?.get(filename);
+    if (baseline !== undefined) {
+      const current = await document.revision().catch(() => null);
+      if (current === baseline) return false;
+    }
+  }
+  return true;
 }
 
 function isGone(e: unknown): boolean {
   if (e instanceof ToolError) return e.code === "not_found";
   const message = e instanceof Error ? e.message : String(e);
-  return /closed|not connected|ECONNRESET|unknown session|server restarted|kicad_token/i.test(
+  return /closed|not connected|ECONNRESET|ECONNREFUSED|EPIPE|ETIMEDOUT|unknown session|server restarted|kicad_token|unreachable|websocket|code 1001|fetch failed/i.test(
     message,
   );
 }

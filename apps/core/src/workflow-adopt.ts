@@ -11,10 +11,11 @@
  * skipped because footprint updates carry them. Measured on C6 (318 footprints, 5047 tracks): a
  * one-part move with 24 tracks gives an identical A1-A9 to the file path (io-c6/work/ipc01).
  */
+import { captureProjectSettings } from "./project-settings-guard";
 import { spawn, type ChildProcess } from "node:child_process";
 import { createHash } from "node:crypto";
 import { createServer } from "node:net";
-import { mkdtemp, readFile, rm, stat } from "node:fs/promises";
+import { mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { KiCad, type Board } from "@fp-pcb/client";
@@ -209,6 +210,24 @@ export async function releaseHeld(held: Held): Promise<void> {
   await Promise.all(held.dirs.map((d) => rm(d, { recursive: true, force: true })));
 }
 
+/**
+ * Snapshot the adjacent `.kicad_pro` beside `pcbPath` before `fn` runs and restore its exact bytes
+ * afterwards if KiCad's `SaveDocument` rewrote/upgraded it (e.g., KiCad 10 upgrading v1/v3 -> v4
+ * and dropping `hole_near_hole`). Leaves non-existent `.kicad_pro` files alone.
+ */
+export async function preservingAdjacentProjectFile<T>(
+  pcbPath: string,
+  fn: () => Promise<T>,
+): Promise<T> {
+  const proPath = pcbPath.replace(/\.kicad_pcb$/i, ".kicad_pro");
+  const restore = proPath !== pcbPath ? await captureProjectSettings(proPath) : null;
+  try {
+    return await fn();
+  } finally {
+    await restore?.();
+  }
+}
+
 export async function adoptBoard(input: {
   target: string;
   candidate: string;
@@ -250,7 +269,7 @@ export async function adoptBoard(input: {
     }
     if (hasZones || d.removed.length || d.added.length || d.changed.length) {
       t0 = performance.now();
-      await target.doc.save();
+      await preservingAdjacentProjectFile(input.target, () => target.doc.save());
       lap("save", t0);
     }
     const residual = diffItems(await snapshot(target.doc), b).summary;

@@ -96,3 +96,78 @@ test('matching footprint names without connected copper are not comparable',()=>
  expect(lines).toContain('not connected:');
  expect(lines).toContain('not comparable (P: J.1→U.1, N: J.2→U.2)');
 });
+
+test("explicit endpoints compare different branches even with equal segment sums", () => {
+  const terminals = { p: ["JP.1", "UP.1"], n: ["JN.1", "DN.1"] };
+  const rows = L.measurePairPaths(fixture(), [{ ...pair, terminals }], ["F.Cu", "B.Cu"]);
+  expect(rows[0]?.segment_mismatch_mm).toBe(0);
+  expect(rows[0]?.mismatch_mm).toBeCloseTo(4);
+  const text = L.pairPathLines(rows).join("\n");
+  expect(text).toContain("JN.1 -> DN.1");
+  expect(text).toContain("zero barrel length");
+  expect(L.measurePairPaths(fixture(true), [{ ...pair, terminals }], ["F.Cu", "B.Cu"])[0]?.mismatch_mm).toBeNull();
+  terminals.n[1] = "missing.1";
+  const invalid = L.measurePairPaths(fixture(), [{ ...pair, terminals }], ["F.Cu", "B.Cu"]);
+  expect(invalid[0]?.mismatch_mm).toBeNull();
+  expect(L.pairPathLines(invalid).join("\n")).toContain("not measured");
+});
+
+test("a duplicated pad number cannot silently pick one physical endpoint", () => {
+  const board = fixture();
+  board.pads.push({ ...board.pads[0]! });
+  expect(() => L.measureNetPath(board, "P", ["F.Cu", "B.Cu"], ["JP.1", "UP.1"])).toThrow("multiple pads");
+});
+
+test("explicit paths do not jump from a long pad to a nearby parallel trace", () => {
+  const board = fixture();
+  const pin = board.pads.find(p => p.ref === "JP")!;
+  pin.r = 0.8;
+  board.segments = [
+    ...board.segments.filter(s => s.net !== "P"),
+    { net: "P", layer: "F.Cu", w: 0.1, a: [0, 0], b: [0, 0.6] },
+    { net: "P", layer: "F.Cu", w: 0.1, a: [0, 0.6], b: [10, 0.6] },
+    { net: "P", layer: "F.Cu", w: 0.1, a: [10, 0.6], b: [10, 0] },
+  ];
+  const queries = [{ ...pair, terminals: { p: ["JP.1", "UP.1"], n: ["JN.1", "UN.1"] } }];
+  const stack = ["F.Cu", "B.Cu"];
+  expect(L.measurePairPaths(board, queries, stack)[0]?.mismatch_mm).toBeCloseTo(1.2);
+  expect(L.measurePairPaths(board, queries, stack, new Set(["P"]))[0]?.mismatch_mm).toBeNull();
+  pin.x = -0.05;
+  expect(L.measurePairPaths(board, queries, stack)[0]?.mismatch_mm).toBeNull();
+});
+
+test("a via joins layers but adds no invented barrel delay to planar length", () => {
+  const stack = ["F.Cu", "B.Cu"];
+  const pcb = `(kicad_pcb (layers (0 "F.Cu" signal) (2 "B.Cu" signal))
+    (footprint "a" (layer "F.Cu") (at 0 0) (property "Reference" "J")
+      (pad "1" smd rect (at 0 0) (size 1 1) (layers "F.Cu") (net "P")))
+    (footprint "b" (layer "B.Cu") (at 3 4) (property "Reference" "U")
+      (pad "1" smd rect (at 0 0) (size 1 1) (layers "B.Cu") (net "P")))
+    (segment (start 0 0) (end 3 0) (width 0.2) (layer "F.Cu") (net "P"))
+    (segment (start 3 0) (end 3 4) (width 0.2) (layer "B.Cu") (net "P"))
+    (via (at 3 0) (size 0.6) (drill 0.3) (layers "F.Cu" "B.Cu") (net "P"))) `;
+  const b = parseBoard(pcb);
+  const measure = () => L.measureNetPath(b, "P", stack, ["J.1", "U.1"], true, true);
+  expect(measure().connected_path_mm).toBeCloseTo(7);
+  const weighted = () => L.measureNetPath(b, "P", stack, ["J.1", "U.1"], true, true, 1.6);
+  expect(weighted().connected_path_mm).toBeCloseTo(8.6);
+  expect(weighted().via_transitions).toBe(1);
+  b.vias.length = 0;
+  expect(weighted().connected_path_mm).toBeNull();
+  expect(measure().connected_path_mm).toBeNull();
+});
+
+test("via cost affects route selection and ignores unused and same-layer vias", () => {
+  const board = parseBoard(`(kicad_pcb (layers (0 "F.Cu" signal) (2 "B.Cu" signal))
+    ${[0, 10].map(x => `(footprint "a" (layer "F.Cu") (at ${x} 0) (property "Reference" "J${x}")
+      (pad "1" smd rect (at 0 0) (size 1 1) (layers "F.Cu") (net "P")))
+      (via (at ${x} 0) (size 0.6) (drill 0.3) (layers "F.Cu" "B.Cu") (net "P"))
+      (segment (start ${x} 0) (end ${x} 1) (width 0.2) (layer "F.Cu") (net "P"))`).join("")}
+    (via (at 5 1) (size 0.6) (drill 0.3) (layers "F.Cu" "B.Cu") (net "P"))
+    (segment (start 0 1) (end 10 1) (width 0.2) (layer "F.Cu") (net "P"))
+    (segment (start 0 0) (end 10 0) (width 0.2) (layer "B.Cu") (net "P")))`);
+  const measure = (cost: number) => L.measureNetPath(board, "P", board.copperLayers, ["J0.1", "J10.1"], true, true, cost);
+  expect(measure(0).connected_path_mm).toBeCloseTo(10);
+  expect(measure(0.5)).toMatchObject({ connected_path_mm: 11, via_transitions: 2 });
+  expect(measure(1.6)).toMatchObject({ connected_path_mm: 12, via_transitions: 0 });
+});

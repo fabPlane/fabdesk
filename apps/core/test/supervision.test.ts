@@ -38,7 +38,7 @@ describe("classifyToolCall", () => {
       "project_read_file",
       "render_board",
       "route_status",
-      "circuit_read_errors",
+      "pcb_inspect",
     ]) {
       expect({ t, needs: needs(`mcp__fabdesk__${t}`) }).toEqual({ t, needs: false });
     }

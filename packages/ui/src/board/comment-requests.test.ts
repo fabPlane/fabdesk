@@ -19,7 +19,7 @@ test("batch includes only unanswered open pins in the current view", () => {
   for (const comment of pending) expect(prompt).toContain(buildCommentAskPrompt(comment));
   expect(prompt).not.toContain("Question for resolved");
   expect(prompt).not.toContain("Question for schematic");
-  expect(prompt).toContain("comment_answer separately for every comment id");
+  expect(prompt).toContain("board_comments (action='answer') separately for every comment id");
 });
 
 test("single pin keeps its exact targeted prompt and empty batches send nothing", () => {

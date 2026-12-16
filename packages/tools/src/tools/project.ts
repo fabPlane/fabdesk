@@ -1,4 +1,3 @@
-import { project_checkpoint } from "./task-checkpoint";
 /** Project toolset: files, sketches and board settings. All paths are jailed under the project dir. */
 import { readdir, readFile, stat } from "node:fs/promises";
 import { basename, dirname, isAbsolute, join, resolve } from "node:path";
@@ -294,7 +293,7 @@ export const project_import_kicad = defineTool({
         })
         .catch(() => ({}))) as Record<string, unknown>;
       const n = Number(stats["copperLayers"] ?? stats["copper_layers"] ?? stats["layers"]);
-      if (Number.isInteger(n) && n >= 1 && n <= 8) layers = n;
+      if (Number.isInteger(n) && n >= 1 && n <= 32) layers = n;
     }
     if (layers !== undefined)
       await project.updateManifest({ board: { ...project.manifest().board, layers } });
@@ -330,7 +329,6 @@ export function mimeFor(name: string): string {
 }
 
 export const projectTools = [
-  project_checkpoint,
   project_read_file,
   project_write_file,
   project_list_sketches,

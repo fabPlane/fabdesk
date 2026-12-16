@@ -41,10 +41,10 @@ describe("board comments protocol", () => {
     expect(commentAnchorLabel(parsed.comments[0]!.anchor)).toBe("U12 · pad 1 · SPI.CS");
   });
 
-  test("ask prompt names the inspect tool and comment_answer", () => {
+  test("ask prompt names the inspect tool and board_comments", () => {
     const prompt = buildCommentAskPrompt(pin);
     expect(prompt).toContain("pcb_inspect");
-    expect(prompt).toContain("comment_answer");
+    expect(prompt).toContain("board_comments");
     expect(prompt).toContain("cmt_u12");
   });
 

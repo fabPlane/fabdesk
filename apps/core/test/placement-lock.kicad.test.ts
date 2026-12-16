@@ -20,6 +20,8 @@ describe.skipIf(!haveKicad())("native placement group locks", () => {
       const group = new BoardGroup(); group.id = randomUUID(); group.name = "Protected placement"; group.items = [part.id]; group.locked = true;
       await board.commit("Fixture: lock placement group", async tx => { await tx.create([group]); }); await board.save();
       const saved = await readFile(path);
+      // Some KiCad versions expose the effective inherited lock on the child itself.
+      const grouped = (await board.getFootprints()).find(item => item.id === part.id)!;
       expect((await board.getGroups()).find(item => item.id === group.id)?.locked).toBe(true);
       const design = createFpPcbDesign({ bridge: () => ({}) as never, sessions: { board: async () => board } as never });
       expect((await design.query(dir, "components")).find(row => row.ref === "R1")?.locked).toBe(true);
@@ -27,7 +29,7 @@ describe.skipIf(!haveKicad())("native placement group locks", () => {
         await expect(design.placeFootprints(dir, [{ reference: "R1", position: { x: 106, y: 100 }, ...(unlock ? { lock: false } : {}) }])).rejects.toThrow("locked group");
         expect(await readFile(path)).toEqual(saved);
         const unchanged = (await board.getFootprints()).find(item => item.id === part.id)!;
-        expect(unchanged.position).toEqual(part.position); expect(unchanged.locked).toBe(false);
+        expect(unchanged.position).toEqual(part.position); expect(unchanged.locked).toBe(grouped.locked);
       }
     } finally { await server?.stop(); await rm(dir, { recursive: true, force: true }); }
   }, 120_000);

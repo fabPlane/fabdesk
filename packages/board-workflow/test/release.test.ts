@@ -257,6 +257,17 @@ describe("fetch cache", () => {
 describe("jlcsim", () => {
   const edaRec = (pads: Array<[number, number, string]>) => ({ url: "u", post: null, fetched: "t", body: eda("T", pads) });
   const top = new Map<string, Array<[number, number]>>([["R1\u00001", [[10, -10.5]]], ["R1\u00002", [[10, -9.5]]]]);
+  test("asymmetric CPL mistakes retain side, copper and actual placed pads for a marked overlay",()=>{
+    const x2 = new Map<string,Array<[number,number]>>([["J1\u00001",[[10,-10]]],["J1\u00002",[[11,-10]]],["J1\u00003",[[10,-8]]]]);
+    const input = {top:x2,bottom:new Map(),codes:{J1:"C1"},captureOverlay:true,eda:()=>edaRec([[0,0,"1"],[4,0,"2"],[0,8,"3"]]),
+      cpl:[{Designator:"J1","Mid X":"15","Mid Y":"-10",Layer:"Top",Rotation:"90"}]};
+    const sim=release.simulatePlacement(input);
+    expect(sim.parts[0]!.verdict).toBe("FAIL");
+    expect(sim.parts[0]!.overlay?.copper).toHaveLength(3);
+    expect(sim.parts[0]!.overlay?.placed).toHaveLength(3);
+    expect(release.placementOverlay(sim.parts)).toContain("J1 · F · 90°");
+    expect(input.cpl[0]!.Rotation).toBe("90");
+  });
   test("rotation JLC needs puts its footprint on our lands; a CPL with the wrong rotation fails and is solved", () => {
     // our copper: pads stacked in y around (10,-10); JLC footprint pads along x: JLC needs it turned by 90 from its own frame
     const jlcPads: Array<[number, number, string]> = [[-2, 0, "1"], [2, 0, "2"]];
@@ -535,4 +546,54 @@ test('explicit edit height reaches the release screen with its basis and source'
  expect(applied.log.extra_files).toContain('component-height-screens.json');
  const checked=await release.bomCheck({project:candidate,stem:'b',out:join(dir,'bom'),fetch:{transport:transport([]),shared:null,paceMs:0}});
  expect(checked.records.find(r=>r.refs.includes('R1'))!.checks.height).toMatchObject({mm:17,basis:'owner datasheet page 9',source:expect.stringContaining('board_edit height swap R1')});
+});
+
+test("DNS failures trip the lookup circuit once across twenty parts", async () => {
+ for (const error of [Object.assign(new Error("DNS"),{code:"ENOTFOUND"}),new Error("network",{cause:{code:"EAI_AGAIN"}})]) {
+  const dir=await mkdtemp(join(tmpdir(),"offline-lookup-")); let calls=0;
+  const fx=new release.Fetch(dir,{shared:null,paceMs:0,transport:async()=>{calls++;throw error;}});
+  const start=performance.now();
+  for(let i=0;i<20;i++) await fx.get(`part-${i}`,"https://example.invalid");
+  expect(calls).toBe(1); expect(performance.now()-start).toBeLessThan(100);
+ }
+});
+test("environment offline mode keeps local/shared evidence without transport", async()=>{
+ const dir=await mkdtemp(join(tmpdir(),"offline-cache-")); const shared=join(dir,"shared");
+ await new release.Fetch(join(dir,"a"),{shared,paceMs:0,transport:async()=>({ok:1})}).get("part","url");
+ const old=process.env["FABDESK_OFFLINE"]; let calls=0;
+ try { process.env["FABDESK_OFFLINE"]="1";
+ const fx=new release.Fetch(join(dir,"b"),{shared,paceMs:0,transport:async()=>{calls++;return {};}});
+ expect((await fx.get("part","url"))?.body).toEqual({ok:1});
+ expect((await fx.get("part","url"))?.body).toEqual({ok:1});
+ expect(await fx.get("missing","url")).toBeNull(); expect(calls).toBe(0);
+ } finally {if(old===undefined) delete process.env["FABDESK_OFFLINE"]; else process.env["FABDESK_OFFLINE"]=old;}
+});
+
+test("transient network error on one provider host does not suppress healthy lookups on another host", async () => {
+  const oldOffline = process.env["FABDESK_OFFLINE"];
+  try {
+    delete process.env["FABDESK_OFFLINE"];
+    const dir = await mkdtemp(join(tmpdir(), "per-host-lookup-"));
+    const requested: string[] = [];
+    const fx = new release.Fetch(dir, {
+      shared: null,
+      paceMs: 0,
+      transport: async (url) => {
+        requested.push(url);
+        if (url.includes("wmsc.lcsc.com")) throw Object.assign(new Error("reset"), { code: "ECONNRESET" });
+        return { ok: true, url };
+      },
+    });
+    const failedLcsc = await fx.get("lcsc-C1", release.LCSC_URL("C1"));
+    expect(failedLcsc?.body).toMatchObject({ _error: "reset" });
+    // EasyEDA is on a different host and must still reach its healthy transport.
+    const healthyEda = await fx.get("eda-C1", release.EDA_URL("C1"));
+    expect(healthyEda?.body).toEqual({ ok: true, url: release.EDA_URL("C1") });
+    // Subsequent lookups to the failed LCSC host remain circuit-broken.
+    expect(await fx.get("lcsc-C2", release.LCSC_URL("C2"))).toBeNull();
+    expect(requested).toEqual([release.LCSC_URL("C1"), release.EDA_URL("C1")]);
+  } finally {
+    if (oldOffline === undefined) delete process.env["FABDESK_OFFLINE"];
+    else process.env["FABDESK_OFFLINE"] = oldOffline;
+  }
 });

@@ -331,7 +331,7 @@ export const export_zip = defineTool({
     if (!sourceCtx.board) {
       const reports = await canonicalReportStatus(sourceCtx);
       if (reports.drc.status === "stale" || reports.erc.status === "stale")
-        throw new ToolError("Canonical DRC/ERC reports are stale. Run render_publish (or verify_drc and verify_erc) after the last edit before packaging.", "precondition");
+        throw new ToolError("Canonical DRC/ERC reports are stale. Run board_check (or render_view with kind='publish') after the last edit before packaging.", "precondition");
     }
     const exportsDir = p(project, PROJECT_FILES.exports);
     const gerbersDir = join(exportsDir, "gerbers");

@@ -14,6 +14,7 @@ export type ToolCliOptions = {
   baseUrl?: string;
   token?: string;
   limit?: number;
+  ui?: boolean;
 };
 
 export const TOOL_CLI_USAGE = `Usage:
@@ -22,6 +23,7 @@ export const TOOL_CLI_USAGE = `Usage:
   fabpcb tool call <name> [--request '<json>' | --request @file.json]
   fabpcb tool batch --input @calls.jsonl
 
+Active project runs use core MCP tools. Append --ui for desktop RPCs.
 Each batch line is {"name":"pcb_inspect","arguments":{...}}. Output is JSON or JSONL.
 Defaults: FABDESK_CORE_URL, FABDESK_TOKEN, FABDESK_PROJECT_DIR.
 `;
@@ -35,8 +37,11 @@ export async function runToolCli(options: ToolCliOptions, deps: ToolCliDeps = {}
   if (!baseUrl || !token)
     return writeJson({ ok: false, error: "FABDESK_CORE_URL and FABDESK_TOKEN are required" }, 2);
   const fetchImpl = deps.fetch ?? fetch;
-  const headers = { authorization: `Bearer ${token}`, "content-type": "application/json" };
-  const unavailable = { ok: false, code: "endpoint_unavailable", error: "Cannot reach the active desktop tool endpoint. A network-isolated shell can block loopback access; use MCP capability_search/capability_call or direct MCP tools instead of retrying the same endpoint." };
+  const headers = {
+    authorization: `Bearer ${token}`, "content-type": "application/json",
+    ...(!options.ui ? { "X-Fabdesk-Tools": "agent" } : {}),
+  };
+  const unavailable = { ok: false, code: "endpoint_unavailable", error: "Cannot reach the active desktop tool endpoint. A network-isolated shell can block loopback access; use the direct Fabdesk MCP tools instead of retrying the same endpoint." };
   const manifestResponse = await fetchImpl(new URL("/tools/manifest", baseUrl), { headers }).catch(() => null);
   if (!manifestResponse) return writeJson(unavailable, 1);
   if (!manifestResponse.ok)
@@ -74,7 +79,7 @@ export async function runToolCli(options: ToolCliOptions, deps: ToolCliDeps = {}
 
   const call = async (name: string, supplied: Record<string, unknown>) => {
     const tool = manifest.find((entry) => entry.name === name);
-    if (!tool) return { ok: false, name, status: 404, error: `unknown tool ${name}` };
+    if (!tool) return { ok: false, name, status: 404, error: `unknown tool ${name}. Use tool search or append --ui for desktop RPCs.` };
     const properties = (tool.inputSchema as { properties?: Record<string, unknown> }).properties;
     const body = {
       ...supplied,
