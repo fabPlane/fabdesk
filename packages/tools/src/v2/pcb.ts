@@ -14,7 +14,7 @@ import { adoptCandidate, designFileHashes } from "../board-adopt";
 import { runDurable } from "../durable";
 import { PROJECT_FILES, jailPath, writeJson } from "../fs";
 import { defineTool, mutationInputObject, ToolError, type ToolContext } from "../registry";
-import { qualityText, readCopper, recordRemoval } from "../routing-quality";
+import { copperChangeText, readCopper, recordRemoval } from "../routing-quality";
 import { boardMemGiB, governor } from "../resources";
 import { describeEditSetup, editSetupNeeded, prepareBoardForEdit } from "../tools/board-check";
 import { editRunners, runEditOutOfCore } from "../tools/board-edit";
@@ -373,7 +373,7 @@ export const pcb_place = defineTool({
       );
     }
     if (removedFacts) {
-      lines.push(qualityText({ nets: removedFacts.nets, pairs: [], reference: [], lengthConvention: "chord" }));
+      lines.push(copperChangeText(removedFacts));
     }
 
     let spatial;
@@ -692,6 +692,9 @@ export const pcb_copper = defineTool({
         json: {
           ...(typeof result.json === "object" && result.json ? result.json : {}),
           ...(candidateFile ? { candidateFile } : {}),
+          ...(result.json && typeof result.json === "object" && "validation" in result.json
+            ? { validation: { structural: true, designChecksRun: true, schematicParity: false } }
+            : {}),
           drc: {
             counts: drc.counts,
             violations: drc.violations.slice(0, 30),

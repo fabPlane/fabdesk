@@ -37,7 +37,7 @@ import { PROJECT_FILES, exists, jailPath, writeJson } from "../fs";
 import { defineTool, mutationInputObject, ToolError, type ToolContext } from "../registry";
 import { boardMemGiB, governor } from "../resources";
 import { runTraceMaker } from "../routers";
-import { copperBoard, quality, qualityText, recordRemoval } from "../routing-quality";
+import { copperBoard, quality, copperChangeText, recordRemoval } from "../routing-quality";
 import type { DrcViolation, KicadCli } from "../services";
 import { layoutHost } from "../tools/board-host";
 import { ok, requireKicad, runLiveDrc } from "../tools/common";
@@ -783,7 +783,7 @@ export const board_route = defineTool({
         const lines = [
           `Unrouted ${args.nets?.length ? args.nets.join(", ") : "ALL nets"} (${pcbRel}): removed ${removed.tracks} track(s) and ${removed.vias} via(s).`,
           ...(removedFacts
-            ? [qualityText({ nets: removedFacts.nets, pairs: [], reference: [], lengthConvention: "chord" })]
+            ? [copperChangeText(removedFacts)]
             : []),
         ];
         return ok(lines.join("\n"), {

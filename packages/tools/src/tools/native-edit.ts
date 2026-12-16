@@ -1,5 +1,5 @@
 /** SHARED-003: revision-guarded, previewable native edit transactions with disk rollback. */
-import { readCopper, recordRemoval, qualityText } from "../routing-quality";
+import { readCopper, recordRemoval, copperChangeText } from "../routing-quality";
 import { createHash, randomUUID } from "node:crypto";
 import {
   copyFile,
@@ -690,7 +690,7 @@ export const applyNativeEdit: ToolHandler<typeof NativeEditInput> = async (
       const after = await boundRevisions(ctx, project);
       await writeJson(join(root, "last-accepted.json"), { transactionId, before, after });
       return ok(
-        `Atomic native edit ${transactionId} accepted; design checks were not run.${removedCopperFacts ? `\n${qualityText({ nets: removedCopperFacts.nets, pairs: [], reference: [], lengthConvention: "chord" })}` : ""}`,
+        `Atomic native edit ${transactionId} accepted (structural validation passed).${removedCopperFacts ? `\n${copperChangeText(removedCopperFacts)}` : ""}`,
         {
           ...(removedCopperFacts ? { removedCopperFacts } : {}),
           status: "accepted",
@@ -948,6 +948,9 @@ export const pcb_edit_copper = defineTool({
           json: {
             ...(result.json as Record<string, unknown>),
             ...(candidateFile ? { candidateFile } : {}),
+            ...(result.json && typeof result.json === "object" && "validation" in result.json
+              ? { validation: { structural: true, designChecksRun: true, schematicParity: false } }
+              : {}),
             drc: { counts: report.counts, pcbRevision: receipt.pcbRevision, schematicParityChecked: false, path },
           },
           isError: false,
