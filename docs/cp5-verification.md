@@ -4,7 +4,7 @@
 
 ## Decision
 
-**Hold the merge of #120 through #123.** The user prioritized implementation. The paired model comparison remains pending and no merge was performed.
+**Hold the merge of #120 through #123.** The user prioritized implementation. At the initial checkpoint the paired comparison was pending. See the follow-up below.
 
 ## Tool changes
 
@@ -32,6 +32,43 @@ The complete monorepo test command passed with 4,839 tests passed, 37 skipped an
 - Headless KiCad SVG export and WASM rasterization produced byte-identical repeated PNGs for each overlay. Each differed from the plain render.
 - The packaged CP4 baseline ran with a temporary local profile in Bubblewrap and Xvfb using SwiftShader. Interactive automation verified chat draft entry and clearing, the board canvas and three component references, placement nets, render artifacts, and successful readiness and board-layer HTTP calls. No model message was sent. This exercise covered the existing packaged baseline. The new code was tested from source.
 
-## Paired evaluation status
+## Original paired evaluation plan
 
 The stabilized evaluation checkout at `1819165` reported 42 of 42 benchmark tasks qualified. The packaged CLI passed doctor and fixtures were present. The benchmark dry run selected 42 tasks. The planned arms are stock Codex, v1 at `2271c5e2` and CP4 at `9daaa286`, each with GPT-6 Luna low and GPT-6.1 Sol. The 252 executions were not launched. There are no paired pass rates, timings, token counts, MCP error rates or rule and copper integrity aggregates to report. Review those results and obtain explicit approval before merging.
+
+## Follow-up verification after direct edits
+
+The original campaign plan above is historical. A separate paired evaluation completed on the earlier CP5 build. Its results do not measure the changes below. Keep the historical deliveries and grades separate from development replays.
+
+### Check the requested pinout and placement
+
+Take pad numbers, expected nets and physical coordinates from the engineering requirement or an independent drawing. On an existing board save a baseline with `board_revision` action `save`. After a script, native KiCad edit or FabDesk operation, call `board_check` with the same expectations.
+
+```json
+{
+  "pinChecks": [
+    {"pad": "U1.3", "net": "+3V3", "through": ["R1"]},
+    {"pad": "J1.1", "net": "SDA", "position": {"x": 11, "y": 18, "toleranceMm": 0.05, "side": "F.Cu"}}
+  ]
+}
+```
+
+The first row follows R1 from U1.3 to the specified net. Omit `through` to require a direct net assignment. A direct mismatch can identify up to five candidate single-resistor links. Paths contain at most eight ordered two-terminal R references. The checker reads component labels, does not calculate resistance, and cannot establish power availability, polarity or correct circuit function. A missing component, unassigned pad, duplicate identifier, DNP part or unsupported path can yield `unknown`. Check actual routes with DRC and compare against schematic parity.
+
+The second row checks the pad center in board coordinates and the footprint side. Use at least two asymmetric mechanical targets when orientation matters. This does not simulate an assembler's placement file or certify mating. The result and PCB hash are stored in `reports/drc.json`. Read each row's `match`, `mismatch` or `unknown` status. A successful tool invocation can contain mismatches. Fix the issue, recheck and compare with the checkpoint. If restoring, verify the checkpoint identity and recheck the restored design.
+
+### Compare branches independently
+
+Use `board_route` for a read-only diagnosis. Supply one entry per intended path. Net names are literal, including brackets and plus signs.
+
+```json
+{
+  "action": "diagnose",
+  "pathPairs": [
+    {"p": "D+", "n": "D-", "pPads": ["J1.A", "R1.1"], "nPads": ["J1.B", "R2.1"]},
+    {"p": "D+", "n": "D-", "pPads": ["J1.C", "R1.1"], "nPads": ["J1.D", "R2.1"]}
+  ]
+}
+```
+
+Read `pairPaths[].mismatch_mm` separately from `segment_mismatch_mm`. An unavailable measurement is null. Explicit paths follow planar centerlines through pad centers and exclude via barrel lengths. A trace ending off center can be electrically valid yet unmeasurable. Arc-bearing nets are unsupported in this diagnostic. Automatic terminal selection remains an estimate based on topology. Verify the terminal identities before using a measurement. Neither measurement models propagation delay.

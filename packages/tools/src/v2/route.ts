@@ -13,7 +13,9 @@ import { basename, dirname, join, relative } from "node:path";
 import { z } from "zod/v4";
 import {
   edit,
+  kid,
   kids,
+  readBoard,
   lastmile as L,
   layout,
   locateProject,
@@ -700,9 +702,9 @@ export const board_route = defineTool({
   name: "board_route",
   boardScoped: true,
   toolset: "core",
-  title: "Route, unroute, adopt, or diagnose PCB nets",
+  title: "Route, unroute, adopt, or diagnose PCB nets and pad-to-pad skew",
   description:
-    "Direct PCB routing across freerouting, fab_router, krt, and tracemaker. Automatically preserves existing seed trace widths and .kicad_pro rules, scores every attempt with refilled-zone project-severity KiCad DRC, and supports up to 4 side-by-side variants. action='route' routes on an isolated copy and adopts per adopt policy; 'adopt' applies a retained candidatePath; 'unroute' clears named nets (or all with confirmAll=true); 'diagnose' reports open-net walls, crossings, and diff-pair lengths/skews.",
+    "Direct PCB routing across freerouting, fab_router, krt, and tracemaker. Automatically preserves existing seed trace widths and .kicad_pro rules, scores every attempt with refilled-zone project-severity KiCad DRC, and supports up to 4 side-by-side variants. action='route' routes on an isolated copy and adopts per adopt policy; 'adopt' applies a retained candidatePath; 'unroute' clears named nets (or all with confirmAll=true); 'diagnose' reports open-net walls, crossings, and diff-pair paths vs total lengths. Use pathPairs to compare specific pin paths on branched nets.",
   inputSchema: {
     action: z.enum(["route", "adopt", "unroute", "diagnose"]).default("route"),
     router: RouterChoice.default("auto"),
@@ -717,6 +719,14 @@ export const board_route = defineTool({
     viaDrillMm: z.number().positive().optional(),
     perNet: z.array(PerNetRule).max(200).optional(),
     pairs: z.array(PairRule).max(100).optional(),
+    pathPairs: z.array(mutationInputObject({
+      p: z.string().min(1),
+      n: z.string().min(1),
+      pPads: z.array(z.string().min(1)).length(2),
+      nPads: z.array(z.string().min(1)).length(2),
+    })).min(1).max(20).optional().describe(
+      "Diagnose only. Each row names two nets and their respective [from, to] REF.PAD endpoints. Repeat for each branch. Measures planar paths, excluding via barrels.",
+    ),
     layers: z.array(z.string().min(1)).min(1).max(32).optional(),
     freeroutingPasses: z.number().int().min(1).max(1000).default(100),
     timeoutSeconds: z.number().int().min(1).default(300).describe("Router time budget in seconds (clamped to 5..1800)."),
@@ -747,6 +757,10 @@ export const board_route = defineTool({
       const pcbRel = relative(project.dir, files.pcb);
       const pcbName = basename(files.pcb);
 
+      if (args.pathPairs && args.action !== "diagnose")
+        throw new ToolError("pathPairs requires action=diagnose.", "invalid_args");
+      if (args.pathPairs?.some(pair => pair.p === pair.n))
+        throw new ToolError("pathPairs requires two different nets per comparison.", "invalid_args");
       if (args.ripConflicting && (args.action !== "route" || args.unrouteFirst || args.ripNets?.length || args.ripBlockersRadiusMm))
         throw new ToolError("ripConflicting requires action=route and cannot be combined with explicit rip modes.", "invalid_args");
       if (args.action === "unroute") {
@@ -813,7 +827,16 @@ export const board_route = defineTool({
         await mkdir(work, { recursive: true });
         const drc = await scoreStageBoard(ctx, cli, files.pcb, join(work, "drc.json"));
         const boardText = await readFile(files.pcb, "utf8");
-        const parsed = parseBoard(boardText);
+        const root = parseSexpr(boardText);
+        const resolve = edit.netResolver(root);
+        // Resolve legacy codes on the in-memory tree only, including pad references.
+        for (const item of [...kids(root, "segment"), ...kids(root, "via"),
+          ...kids(root, "footprint").flatMap(fp => kids(fp, "pad"))]) {
+          const net = kid(item, "net");
+          if (net?.length === 2) net[1] = resolve(item);
+        }
+        const parsed = readBoard(root);
+        const arcs = new Set(kids(root, "arc").map(resolve));
         const req = await readOperationInputs(project.dir, args.pcb);
         const targetNets = args.nets?.length ? args.nets : drc.openNets;
 
@@ -834,16 +857,23 @@ export const board_route = defineTool({
           ground: profile(req.acceptance).ground,
           fixed: (ref) => parsed.footprints.get(ref)?.locked === true,
         });
-        const pairFilter = args.pairs?.length
-          ? args.pairs.map((pair) => `${pair.p}/${pair.n}`).join(",")
-          : undefined;
-        const specs = L.classesAndPairs(req, pairFilter);
+        // Net names are literal (including +, / and brackets). A requested pair
+        // can have a measurable path even without a spacing rule in the project.
+        const explicit = args.pathPairs?.map(({ p, n, pPads, nPads }) => ({
+          p, n, terminals: { p: pPads, n: nPads },
+        })) ?? [];
+        const requested = [...(args.pairs ?? []), ...explicit];
+        const specs = L.classesAndPairs(req).filter(({ p, n }) =>
+          !requested.length || requested.some(row => row.p === p && row.n === n),
+        );
         const stack = profile(req.acceptance).copper;
         const pairMeasures = L.measurePairs(parsed, specs, stack, false);
-        const pairPaths = L.measurePairPaths(parsed, specs, stack);
+        const pairPaths = L.measurePairPaths(parsed, requested.length ? requested : specs, stack, arcs);
 
         const lines = [
           `Route diagnostics (${pcbRel}): ${drc.errors} DRC errors, ${drc.unconnected} unconnected (${drc.openNets.length} open net(s)).`,
+          ...L.pairPathLines(pairPaths.slice(0, 20)),
+          ...(pairPaths.length > 20 ? [`Showing 20 of ${pairPaths.length} paths. See pairPaths for all.`] : []),
           ...walls.slice(0, 40),
           ...(crossings.length ? [`Crossings (${crossings.length}):`, ...L.crossingLines(crossings).slice(0, 20)] : []),
           ...(Object.keys(pairMeasures).length ? ["Diff pairs:", ...L.measureLines(pairMeasures, false).slice(0, 20)] : []),

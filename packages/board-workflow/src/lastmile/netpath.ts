@@ -32,6 +32,8 @@ export interface NetPath {
 
 export const NETPATH_NOTE = "Pad-centre contact region omitted; vias have zero barrel length. Compare with native DRC and geometry.";
 
+const CENTER_NOTE = "Explicit pad paths require centerline contact at pad centers (1 nm tolerance). Offset lands may be unmeasurable. Vias have zero barrel length.";
+
 type P = readonly [number, number];
 
 // ---- GEOS on one segment (algorithm::Distance, LengthIndexedLine, LineIntersector)
@@ -247,12 +249,14 @@ const r6 = (v: number) => String(Number(v.toFixed(6)));
  * copper path (tree diameter among pads); report every other pad's shortest branch to that path.
  * Explicit endpoints override terminal selection without removing other pads from connectivity.
  */
-export function measureNetPath(board: Board, net: string, stack: readonly string[], endpoints?: readonly string[], details=false): NetPath {
+export function measureNetPath(board: Board, net: string, stack: readonly string[], endpoints?: readonly string[], details=false, centerContacts=false): NetPath {
   const ps: Pad[] = board.pads.filter((p) => p.net === net);
   const names = ps.map(p => `${p.ref}.${p.pad}`);
   if (ps.length < 2) throw new Error(`${net}: expected at least 2 pads, got ${ps.length}`);
   if (endpoints?.length && (endpoints.length !== 2 || new Set(endpoints).size !== 2 || endpoints.some(p => !names.includes(p))))
     throw new Error(`${net}: endpoints must name two distinct pads on this net`);
+  if (endpoints?.some(name => names.indexOf(name) !== names.lastIndexOf(name)))
+    throw new Error(`${net}: endpoint has multiple pads with the same reference and number`);
   const ss = board.segments.filter((s) => s.net === net);
   const vs = board.vias.filter((v) => v.net === net);
   const adj = new Map<string, Array<[string, number, number | undefined]>>();
@@ -287,7 +291,9 @@ export function measureNetPath(board: Board, net: string, stack: readonly string
       const x = project(s.a, s.b, pt);
       const d = pointToSegment(pt, s.a, s.b);
       // a conservative circular pad radius, for contacts near the pad centre only
-      if (d <= p.r + s.w / 2) {
+      // For explicit pin comparisons, the bounding circle of a long rectangular pad
+      // can reach unrelated same-net tracks. Require a centerline landing instead.
+      if (d <= (centerContacts ? 1e-6 : p.r + s.w / 2)) {
         cuts.add(x);
         attachments.push([x, `pad:${pi}`, 0.0]);
       }
@@ -299,7 +305,7 @@ export function measureNetPath(board: Board, net: string, stack: readonly string
       const pt: P = [v.x, v.y];
       const x = project(s.a, s.b, pt);
       const d = pointToSegment(pt, s.a, s.b);
-      if (d <= v.size / 2 + s.w / 2) {
+      if (d <= (centerContacts ? 1e-6 : v.size / 2 + s.w / 2)) {
         cuts.add(x);
         attachments.push([x, `via:${vi}`, d]);
       }
@@ -312,7 +318,7 @@ export function measureNetPath(board: Board, net: string, stack: readonly string
     for (const [vi, v] of vs.entries()) {
       const [lo, hi] = span(v);
       const on = padLayers(p, stack).some((l) => lo <= lidx(l) && lidx(l) <= hi);
-      if (on && Math.hypot(p.x - v.x, p.y - v.y) <= p.r + v.size / 2) edge(`pad:${pi}`, `via:${vi}`, 0.0);
+      if (on && Math.hypot(p.x - v.x, p.y - v.y) <= (centerContacts ? 1e-6 : p.r + v.size / 2)) edge(`pad:${pi}`, `via:${vi}`, 0.0);
     }
   // Include isolated pads and vias in the component count, including copper detached from all pads.
   for (let i = 0; i < ps.length; i++) if (!adj.has(`pad:${i}`)) adj.set(`pad:${i}`, []);
@@ -378,7 +384,7 @@ export function measureNetPath(board: Board, net: string, stack: readonly string
     branches: names.flatMap((pad, i) => i === start || i === end ? [] : [{pad, branch_mm: branchDistances.get(`pad:${i}`) ?? null}]),
     terminal_basis: endpoints?.length ? "explicit endpoints" : "longest shortest copper path between pads (tree diameter on a tree; topology, not component function)",
     connected_path_mm: connected,
-    all_segments_mm: ss.reduce((total, s) => total + segLen(s.a, s.b), 0), note: NETPATH_NOTE,
+    all_segments_mm: ss.reduce((total, s) => total + segLen(s.a, s.b), 0), note: centerContacts ? CENTER_NOTE : NETPATH_NOTE,
   };
 
 }
@@ -395,20 +401,28 @@ export interface PairPath {
 }
 
 /** Connected terminal-path lengths of each pair's two nets, with branch and connectivity evidence. */
-export function measurePairPaths(board: Board, pairs: ReadonlyArray<{ p: string; n: string }>, stack: readonly string[]): PairPath[] {
-  const one = (net: string, endpoints?: readonly string[]) => {
+export function measurePairPaths(board: Board, pairs: ReadonlyArray<{
+  p: string;
+  n: string;
+  terminals?: { p: readonly string[]; n: readonly string[] };
+}>, stack: readonly string[], arcNets: ReadonlySet<string> = new Set()): PairPath[] {
+  const one = (net: string, endpoints?: readonly string[], centers = false) => {
     try {
-      return measureNetPath(board, net, stack, endpoints);
+      if (arcNets.has(net)) return { net, error: "Arc copper requires a separate length check" };
+      const result = measureNetPath(board, net, stack, endpoints, false, centers);
+      if (centers && result.connected_path_mm === null)
+        return { net, error: `No centerline path for ${endpoints?.join(" to ")}. Check offsets and DRC.` };
+      return result;
     } catch (e) {
       return { net, error: e instanceof Error ? e.message : String(e) };
     }
   };
-  return pairs.map(({ p, n }) => {
-    const mp = one(p);
-    let mn = one(n);
+  return pairs.map(({ p, n, terminals }) => {
+    const mp = one(p, terminals?.p, !!terminals);
+    let mn = one(n, terminals?.n, !!terminals);
     const ok = (m: typeof mp): m is NetPath => "pads" in m;
     // P establishes terminal parts. A long shunt on N must not silently change the route being compared.
-    if (ok(mp) && ok(mn) && mp.connected_path_mm !== null && mn.islands === 1) {
+    if (!terminals && ok(mp) && ok(mn) && mp.connected_path_mm !== null && mn.islands === 1) {
       const refs = mp.pads.map(pad => pad.slice(0, pad.lastIndexOf(".")));
       const candidates = refs.map(ref => board.pads.filter(pad => pad.net === n && pad.ref === ref));
       let aligned: NetPath | undefined;
@@ -424,7 +438,7 @@ export function measurePairPaths(board: Board, pairs: ReadonlyArray<{ p: string;
     const partner = mn;
     const both = ok(mp) && ok(partner);
     const refs = (m: NetPath) => m.pads.map(pad => pad.slice(0, pad.lastIndexOf("."))).sort().join(" / ");
-    const comparable = both && mp.connected_path_mm !== null && partner.connected_path_mm !== null && refs(mp) === refs(partner);
+    const comparable = both && mp.connected_path_mm !== null && partner.connected_path_mm !== null && (terminals !== undefined || refs(mp) === refs(partner));
     return {
       pair: `${p} / ${n}`,
       p: mp,
@@ -451,6 +465,9 @@ export function pairPathLines(rows: readonly PairPath[]): string[] {
     return `  ${r.pair}: ${side(r.p)}, ${side(r.n)}; path pad-to-pad mismatch ${mismatch}` +
       (r.segment_mismatch_mm !== null ? `; segment-sum mismatch ${f(r.segment_mismatch_mm)} mm` : "");
   });
-  return [...lines, "Terminal basis: P uses the longest shortest copper path between pads (tree diameter on a tree; topology, not component function); N uses pads on the same two footprints as P (maximum shortest-path length if multiple pads match). If no comparable path exists, N shows its independent terminals and path mismatch is not comparable."];
+  const notes = new Set(rows.flatMap(r => [r.p, r.n].flatMap(m => "note" in m ? [m.note] : [])));
+  if (notes.has(NETPATH_NOTE))
+    notes.add("Terminal basis: P uses the longest shortest copper path between pads (tree diameter on a tree; topology, not component function); N uses pads on the same two footprints as P (maximum shortest-path length if multiple pads match). If no comparable path exists, N shows its independent terminals and path mismatch is not comparable.");
+  return [...lines, ...notes];
 
 }

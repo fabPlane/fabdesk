@@ -587,3 +587,24 @@ describe("CP4 v2 ergonomic fixes & UI registry isolation", () => {
     expect(res.text).toContain("ripConflicting=true");
   });
 });
+
+test("board_route diagnose measures literal path pairs without net classes", async () => {
+  const project = await tempProject("pair-diagnostics");
+  await writeFile(join(project.dir, "board.kicad_pro"), "{}");
+  const nets = ["D+[0]", "D-[0]"];
+  await writeFile(join(project.dir, "board.kicad_pcb"), `(kicad_pcb (version 20260101)
+    (layers (0 "F.Cu" signal) (31 "B.Cu" signal))
+    ${nets.map((net, i) => `(net "${net}")
+      ${["J", "R"].map((ref, j) => `(footprint "x" (layer "F.Cu") (at ${j * (10 + i)} ${i * 3})
+        (property "Reference" "${ref}${i}") (pad "1" smd circle (at 0 0) (size 0.2 0.2) (layers "F.Cu") (net "${net}")))`).join("\n")}
+      (segment (start 0 ${i * 3}) (end ${10 + i} ${i * 3}) (width 0.2) (layer "F.Cu") (net "${net}"))`).join("\n")})`);
+  const reg = createV2Registry();
+  const factory = contextFactory(mockServices([project]), project);
+  const pathPairs = [{ p: nets[0], n: nets[1], pPads: ["J0.1", "R0.1"], nPads: ["J1.1", "R1.1"] }];
+  const run = (args: Record<string, unknown>) => reg.invoke("board_route", args, (ref) =>
+    factory({ def: reg.get("board_route")!, projectRef: ref }));
+  const result = await run({ action: "diagnose", pathPairs });
+  expect(result.text).toContain("path pad-to-pad mismatch 1.000 mm");
+  expect((result.json as { pairPaths: unknown[] }).pairPaths).toHaveLength(1);
+  expect((await run({ action: "diagnose", pairs: [{ p: nets[0], n: nets[1] }] })).text).toContain("J0.1");
+});

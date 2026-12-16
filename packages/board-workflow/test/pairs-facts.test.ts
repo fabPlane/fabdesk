@@ -96,3 +96,42 @@ test('matching footprint names without connected copper are not comparable',()=>
  expect(lines).toContain('not connected:');
  expect(lines).toContain('not comparable (P: J.1→U.1, N: J.2→U.2)');
 });
+
+test("explicit endpoints compare different branches even with equal segment sums", () => {
+  const terminals = { p: ["JP.1", "UP.1"], n: ["JN.1", "DN.1"] };
+  const rows = L.measurePairPaths(fixture(), [{ ...pair, terminals }], ["F.Cu", "B.Cu"]);
+  expect(rows[0]?.segment_mismatch_mm).toBe(0);
+  expect(rows[0]?.mismatch_mm).toBeCloseTo(4);
+  const text = L.pairPathLines(rows).join("\n");
+  expect(text).toContain("JN.1 -> DN.1");
+  expect(text).toContain("zero barrel length");
+  expect(L.measurePairPaths(fixture(true), [{ ...pair, terminals }], ["F.Cu", "B.Cu"])[0]?.mismatch_mm).toBeNull();
+  terminals.n[1] = "missing.1";
+  const invalid = L.measurePairPaths(fixture(), [{ ...pair, terminals }], ["F.Cu", "B.Cu"]);
+  expect(invalid[0]?.mismatch_mm).toBeNull();
+  expect(L.pairPathLines(invalid).join("\n")).toContain("not measured");
+});
+
+test("a duplicated pad number cannot silently pick one physical endpoint", () => {
+  const board = fixture();
+  board.pads.push({ ...board.pads[0]! });
+  expect(() => L.measureNetPath(board, "P", ["F.Cu", "B.Cu"], ["JP.1", "UP.1"])).toThrow("multiple pads");
+});
+
+test("explicit paths do not jump from a long pad to a nearby parallel trace", () => {
+  const board = fixture();
+  const pin = board.pads.find(p => p.ref === "JP")!;
+  pin.r = 0.8;
+  board.segments = [
+    ...board.segments.filter(s => s.net !== "P"),
+    { net: "P", layer: "F.Cu", w: 0.1, a: [0, 0], b: [0, 0.6] },
+    { net: "P", layer: "F.Cu", w: 0.1, a: [0, 0.6], b: [10, 0.6] },
+    { net: "P", layer: "F.Cu", w: 0.1, a: [10, 0.6], b: [10, 0] },
+  ];
+  const queries = [{ ...pair, terminals: { p: ["JP.1", "UP.1"], n: ["JN.1", "UN.1"] } }];
+  const stack = ["F.Cu", "B.Cu"];
+  expect(L.measurePairPaths(board, queries, stack)[0]?.mismatch_mm).toBeCloseTo(1.2);
+  expect(L.measurePairPaths(board, queries, stack, new Set(["P"]))[0]?.mismatch_mm).toBeNull();
+  pin.x = -0.05;
+  expect(L.measurePairPaths(board, queries, stack)[0]?.mismatch_mm).toBeNull();
+});

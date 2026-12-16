@@ -1582,3 +1582,29 @@ describe("PR #122 root-cause regressions", () => {
     expect(await readFile(join(project.dir, "circuit.netlist.json"), "utf8")).toContain('"ref": "R1"');
   });
 });
+
+test("board_check binds pin expectations to the checked PCB and refuses a concurrent change", async () => {
+  const { project, services, invoke } = await makeV2Fixture("pin-expectations");
+  const file = join(project.dir, "board.kicad_pcb");
+  const pcb = '(kicad_pcb (layers (0 "F.Cu" signal) (31 "B.Cu" signal)) (footprint "x" (at 0 0) (layer "F.Cu") (property "Reference" "J1") (pad "A" smd rect (at 1 2) (net "SDA"))))';
+  await writeFile(file, pcb);
+  const args = { erc: false, pinChecks: [{ pad: "J1.A", net: "SCL" }] };
+  const result = await invoke("board_check", args);
+  expect(result.text).toContain("[PIN mismatch]");
+  const report = JSON.parse(await readFile(join(project.dir,"reports/drc.json"), "utf8"));
+  expect(report.pcbRevision.sha256).toBe(createHash("sha256").update(pcb).digest("hex"));
+  expect(report.pinChecks[0].status).toBe("mismatch");
+  await invoke("board_revision", { action: "save", name: "before-pin-fix", reason: "check recovery" });
+  await writeFile(file, pcb.replace("SDA","SCL"));
+  expect((await invoke("board_check", args)).text).toContain("[PIN match]");
+  await invoke("board_revision", { action: "restore", checkpointId: "before-pin-fix" });
+  expect((await invoke("board_check", args)).text).toContain("[PIN mismatch]");
+  expect(await readFile(file, "utf8")).toBe(pcb);
+  const run = services.kicad.runDrc;
+  services.kicad.runDrc = async (...params) => {
+    const drc = await run(...params);
+    await writeFile(file, pcb + "\n");
+    return drc;
+  };
+  await expect(invoke("board_check", args)).rejects.toThrow("changed during verification");
+});

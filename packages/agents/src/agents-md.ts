@@ -105,6 +105,7 @@ ${
 - All core PCB MCP tools are already loaded on \`${mcp}\`; no discovery or toolset loading is needed.
 - Both authoring paths are first-class: \`schematic_edit\` (direct native KiCad schematic) and \`circuit_build\` (\`circuit.netlist.json\` compiler).
 - \`board_check\` measures refilled-zone project-severity KiCad DRC (with schematic parity) and ERC, returning facts (\`isError=false\`) with full JSON under \`reports/\`.
+- Verify critical nets, resistor paths and pad positions with pinChecks in \`board_check\`. For branched pairs, compare named pads via \`board_route\` (action=diagnose, pathPairs). Recheck after edits.
 - Freedom by default: direct native KiCad file edits, Python scripts, and \`$KICAD_CLI\` via shell are also valid whenever an operation (such as editing footprint pad geometry in place) is not covered by a dedicated MCP tool; verify the saved board afterward with \`board_check\`.
 - Never create symlinks in the project root. Respect KiCad locked items unless explicitly approved.${ctx.kicadCli ? `\n- Resolved KiCad CLI: \`${ctx.kicadCli}\`.` : ""}${
         ctx.shellExecutables
