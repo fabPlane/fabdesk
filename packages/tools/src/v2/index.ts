@@ -13,6 +13,7 @@
 import { ToolRegistry, type ToolDef } from "../registry";
 import { appTools } from "../tools/app";
 import { request_project_creation } from "../tools/core";
+import { conciseTool } from "./tool-help";
 import { v2InspectTools } from "./inspect";
 import { v2CheckTools } from "./check";
 import { v2PartsTools } from "./parts";
@@ -67,7 +68,7 @@ export const V2_CORE_TOOL_NAMES: readonly string[] = V2_CORE_TOOLS.map((t) => t.
 
 /** Concise, non-prescriptive MCP instructions (<240 chars so Codex never truncates them). */
 export const V2_INSTRUCTIONS =
-  "All 19 core PCB tools are loaded. Author with schematic_edit or circuit_build; inspect/verify with pcb_inspect & board_check; route with board_route; export with board_export. Freedom by default: shell/Python/kicad-cli edits are valid too.";
+  "Use schematic_edit or circuit_build. Freedom by default: shell and Python are valid. project_status help accepts keywords, a tool name or tool.field.";
 
 /** True: the flat direct-engine v2 MCP surface is the default agent surface (CP4). */
 export function isMcpV2Enabled(_env: NodeJS.ProcessEnv = process.env): boolean {
@@ -77,6 +78,7 @@ export function isMcpV2Enabled(_env: NodeJS.ProcessEnv = process.env): boolean {
 /** Build a flat v2 ToolRegistry containing all 19 core tools plus optional domain packs. */
 export function createV2Registry(
   opts: {
+    compact?: boolean;
     workspace?: boolean;
     includeCad?: boolean;
     includeSim?: boolean;
@@ -87,7 +89,7 @@ export function createV2Registry(
   } = {},
 ): ToolRegistry {
   const defs: ToolDef[] = [
-    ...V2_CORE_TOOLS,
+    ...(opts.compact ? V2_CORE_TOOLS.map(conciseTool) : V2_CORE_TOOLS),
     ...(opts.workspace ? [asV2Core(request_project_creation)] : []),
     ...(opts.includeSim ? V2_SIM_TOOLS : []),
     ...(opts.includeCad ? V2_CAD_TOOLS : []),
@@ -99,13 +101,7 @@ export function createV2Registry(
   return new ToolRegistry(defs);
 }
 
-/** Compact Markdown tool cheat-sheet for v2 agent context files (`.fabdesk/agent-context.md`). */
-export function v2ToolsMarkdown(registry: ToolRegistry = createV2Registry()): string {
-  const rows = registry.list().map((def) => `| \`${def.name}\` | ${def.title} |`);
-  return [
-    "## Fabdesk v2 MCP tools (all loaded from turn 0)",
-    "| Tool | Purpose |",
-    "| --- | --- |",
-    ...rows,
-  ].join("\n");
+/** The MCP client already lists tools and typed inputs. Avoid sending a second catalog. */
+export function v2ToolsMarkdown(_registry?: ToolRegistry): string {
+  return "## Fabdesk v2 MCP tools";
 }

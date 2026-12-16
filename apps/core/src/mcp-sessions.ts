@@ -163,6 +163,7 @@ export async function resolveMcpSessionSurface(opts: {
   const includeApp = useV2 && env["FABDESK_MCP_ALLOW_APP_TOOLS"] === "1";
 
   const registry = createV2Registry({
+    compact: useV2,
     workspace: isPlanning || !(opts.inProject || query.get("project")),
     includeCad: useV2 && domains.has("cad"),
     includeSim: useV2 && domains.has("sim"),

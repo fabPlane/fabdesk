@@ -526,3 +526,26 @@ test("KiCad strings with raw tabs (part fields) parse: JSON.parse would fail wit
   const board = '(kicad_pcb (version 20260206) (net 0 "") (net 1 "GND") (footprint "R" (property "Description" "\t10uF X7R")))';
   expect(copperBoard(board).nets).toContain("GND");
 });
+
+test("recommendations distinguish silk text movement from copper, pad and unmeasured edits", async () => {
+  const {project,call} = await harness("focus");
+  const pcb = join(project.dir,"board.kicad_pcb");
+  const silk = '(gr_text "ID" (at 1 2) (layer "F.SilkS"))';
+  const start = board(track("data","TX")+silk);
+  await writeFile(pcb,start);
+  await call("board_revision",{action:"save",role:"baseline",name:"start",reason:"test"});
+  const focus = async(text:string) => {
+    await writeFile(pcb,text);
+    return (await compareTaskCheckpoint(project))!.verification.focus;
+  };
+  expect(await focus(start)).toBe("unchanged");
+  const moved = start.replace("at 1 2","at 5 2");
+  expect(await focus(moved)).toBe("silkscreen");
+  expect((await call("board_revision",{action:"compare"})).text).toContain("board_silk check");
+  expect(await focus(moved.replace("F.SilkS","F.Cu"))).toBe("board");
+  expect(await focus(moved.replace("width .2","width .4"))).toBe("routing");
+  expect(await focus(moved.replace("size 1 1","size 2 1"))).toBe("placement");
+  expect(await focus(moved.replace("size 1 1","size 2 1").replace("width .2","width .4"))).toBe("mixed");
+  await writeFile(join(project.dir,"board.kicad_dru"),"(version 1)");
+  expect(await focus(moved)).toBe("project");
+});

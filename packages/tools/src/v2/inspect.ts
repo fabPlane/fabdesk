@@ -2,6 +2,7 @@
  * Fabdesk v2 inspection tools: `project_status`, `pcb_inspect`, and `schematic_inspect`.
  * Direct-engine, bounded outputs, flat typed schemas, zero v1 workflow ceremony.
  */
+import { toolHelp } from "./tool-help";
 import { traceQuery, traceLines, traceNets, savedXml } from "./schematic-paths";
 import { placementGeometry } from "@fabdesk/kicad";
 import { createHash } from "node:crypto";
@@ -56,9 +57,15 @@ export const project_status = defineTool({
   title: "Project, KiCad, and router status",
   description:
     "Inspect project files (with SHA-256 hashes), KiCad CLI version, PCB bridge readiness, installed/bundled routers (freerouting, fab_router, krt, tracemaker), latest DRC summary, and baseline checkpoint comparison.",
-  inputSchema: {},
+  inputSchema: {
+    help: z.string().trim().min(1).max(120).optional().describe("PCB keywords, tool or tool.field, e.g. board_check.mating."),
+  },
   annotations: READ_ONLY,
-  handler: async (_args, ctx) => {
+  handler: async ({ help }, ctx) => {
+    if (help) {
+      const { V2_CORE_TOOLS } = await import("./index");
+      return ok(toolHelp(help, V2_CORE_TOOLS));
+    }
     const project = ctx.requireProject();
     const manifest = project.manifest();
     const [pcb, sch, pro, netlist, cli, designStatus] = await Promise.all([
@@ -77,7 +84,12 @@ export const project_status = defineTool({
     const sketches = (await readdir(p(project, PROJECT_FILES.sketches)).catch(() => [])).filter((f) =>
       /\.(png|jpe?g|svg)$/i.test(f),
     );
-    const drc = await readJsonOrNull<DrcReport>(p(project, PROJECT_FILES.reports, "drc.json"));
+    const drc = await readJsonOrNull<DrcReport & {pcbRevision?: {sha256?: string}}>(
+      p(project, PROJECT_FILES.reports, "drc.json"),
+    );
+    const checkedHash = drc?.pcbRevision?.sha256;
+    const drcBoard = !checkedHash || !pcb.sha256 ? "unverified"
+      : checkedHash === pcb.sha256 ? "same PCB bytes" : "different PCB bytes";
 
     let taskComparison: Awaited<ReturnType<typeof compareTaskCheckpoint>> = null;
     let taskComparisonError: string | null = null;
@@ -141,7 +153,7 @@ export const project_status = defineTool({
       `Routers: ${routerSummary}`,
       ...(sketches.length ? [`Sketches: ${sketches.map((s) => `${PROJECT_FILES.sketches}/${s}`).join(", ")}`] : []),
       ...(drc?.counts
-        ? [`Last DRC: ${drc.counts.errors} errors, ${drc.counts.warnings} warnings, ${drc.counts.unconnected} unconnected`]
+        ? [`Last DRC (${drcBoard}): ${drc.counts.errors} errors, ${drc.counts.warnings} warnings, ${drc.counts.unconnected} unconnected`]
         : []),
       ...(taskComparisonError
         ? [`Baseline comparison unavailable: ${taskComparisonError}`]
@@ -161,6 +173,7 @@ export const project_status = defineTool({
       routers,
       sketches: sketches.map((s) => `${PROJECT_FILES.sketches}/${s}`),
       lastDrc: drc?.counts ?? null,
+      lastDrcBoard: drc?.counts ? drcBoard : null,
       taskComparison: taskComparisonError ? { error: taskComparisonError } : compactTaskComparison(taskComparison),
     });
   },

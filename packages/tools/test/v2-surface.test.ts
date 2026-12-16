@@ -608,3 +608,23 @@ test("board_route diagnose measures literal path pairs without net classes", asy
   expect((result.json as { pairPaths: unknown[] }).pairPaths).toHaveLength(1);
   expect((await run({ action: "diagnose", pairs: [{ p: nets[0], n: nets[1] }] })).text).toContain("J0.1");
 });
+
+test("compact help examples validate, and compact mode retains all argument constraints", async()=>{
+ const { examples, toolHelp } = await import("../src/v2/tool-help");
+ const full=createV2Registry(),compact=createV2Registry({compact:true});
+ expect(compact.list().map(t=>t.name)).toEqual(full.list().map(t=>t.name));
+ for(const t of compact.list()){
+   const original=full.get(t.name)!;
+   expect(compact.jsonSchema(t)).toEqual(full.jsonSchema(original));
+   expect(t.handler).toBe(original.handler);
+   expect(toolHelp(t.name,full.list())).toContain(original.description);
+ }
+ for(const [key,args] of Object.entries(examples)){
+   const t=compact.get(key.split(".")[0]!)!;
+   expect(compact.inputObject(t).parse(args)).toBeDefined();
+   expect(toolHelp(key,full.list())).toContain(JSON.stringify(args));
+ }
+ expect(toolHelp("differential paths",full.list())).toContain("board_route");
+ expect(()=>toolHelp("board_check.__proto__",full.list())).toThrow("Unknown input");
+ expect(Buffer.byteLength(JSON.stringify(compact.manifest()))).toBeLessThan(58000);
+});

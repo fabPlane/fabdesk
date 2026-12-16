@@ -14,7 +14,8 @@ test("v2 agent instructions stay compact and well below the size budget", () => 
     board: { layers: 2 },
     mcpServerName: MCP_SERVER_NAME,
   });
-  expect(md.length).toBeLessThan(4000);
+  expect(Buffer.byteLength(md)).toBeLessThan(2300);
+  expect(md).not.toContain("| Tool | Purpose |");
   expect(md).toContain("Fabdesk v2 MCP tools");
   expect(md).not.toContain("load_toolset");
   expect(md).not.toContain("capability_search");

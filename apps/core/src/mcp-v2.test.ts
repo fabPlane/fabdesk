@@ -73,6 +73,11 @@ describe("Fabdesk v2 MCP session, prompt, and adapter integration", () => {
         expect(names).not.toContain("app_state");
         expect(names).not.toContain("board_edit");
 
+        const help = await client.callTool({name:"project_status",arguments:{help:"board_check.mating"}});
+        expect(help.isError).not.toBe(true);
+        expect(JSON.stringify(help.content)).toContain("axisDeg");
+        expect(JSON.stringify(help.content)).not.toContain("Routers:");
+        expect(listed.tools.find(t=>t.name==="board_check")?.description).toContain("mating");
         const instructions = client.getInstructions() ?? "";
         expect(instructions).toContain("schematic_edit");
         expect(instructions).toContain("circuit_build");

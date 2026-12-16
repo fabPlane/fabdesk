@@ -1596,9 +1596,11 @@ test("board_check binds pin expectations to the checked PCB and refuses a concur
   expect(report.pcbRevision.sha256).toBe(createHash("sha256").update(pcb).digest("hex"));
   expect(result.text).toContain("[MATING mismatch]");
   expect(report.mating[0].contacts[0].errorDeg).toBe(90);
+  expect((await invoke("project_status", {})).text).toContain("same PCB bytes");
   expect(report.pinChecks[0].status).toBe("mismatch");
   await invoke("board_revision", { action: "save", name: "before-pin-fix", reason: "check recovery" });
   await writeFile(file, pcb.replace("SDA","SCL"));
+  expect((await invoke("project_status", {})).text).toContain("different PCB bytes");
   expect((await invoke("board_check", args)).text).toContain("[PIN match]");
   await invoke("board_revision", { action: "restore", checkpointId: "before-pin-fix" });
   expect((await invoke("board_check", args)).text).toContain("[PIN mismatch]");
