@@ -351,6 +351,7 @@ async function standalone(opts: McpStdioOptions, projectDir: string | null): Pro
   // Share exact v2 agent registry, isolated UI registry, apps, and headless selection with the HTTP daemon.
   const surface = await resolveMcpSessionSurface({
     uiRegistry: () => createUiToolRegistry(),
+    inProject: Boolean(defaultProject),
     defaultApps: opts.apps ? "on" : "auto",
   });
   const server = new McpServer(

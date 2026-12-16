@@ -388,7 +388,7 @@ export function finishItPrompt(input: {
   const steps = [
     "1. schematic — author the circuit using schematic_edit (native KiCad) or circuit.netlist.json + circuit_build; search libraries with parts_search and inspect pinouts with part_describe.",
     "2. build — run circuit_build (or pcb_update_from_schematic after schematic_edit), set board bounds with pcb_outline, and place components with pcb_place.",
-    "3. route — run board_route (freerouting, fab_router, krt, or tracemaker; supports side-by-side variants and automatic seed-width preservation) until KiCad reports 0 unconnected items. Use pcb_copper for hand copper edits, board_eco for coordinated routed-board ECOs, and job_control for long-running job IDs.",
+    "3. route — run board_route (freerouting, fab_router, krt, or tracemaker; supports side-by-side variants and automatic seed-width preservation) until KiCad reports 0 unconnected items. Use pcb_copper for hand copper edits, pcb_place for coordinated routed-board ECOs, and job_control for long-running job IDs.",
     "4. verify — run board_check (refilled-zone project-severity KiCad DRC + parity + ERC) until DRC errors, unconnected items, parity issues, and ERC errors are 0. Use render_view to visually inspect layout/silkscreen and board_export when deliverables are requested.",
   ].join("\n");
   return `${header}

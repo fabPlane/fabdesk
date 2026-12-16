@@ -2,6 +2,7 @@
  * Fabdesk v2 inspection tools: `project_status`, `pcb_inspect`, and `schematic_inspect`.
  * Direct-engine, bounded outputs, flat typed schemas, zero v1 workflow ceremony.
  */
+import { placementGeometry } from "@fabdesk/kicad";
 import { createHash } from "node:crypto";
 import { mkdtemp, readdir, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -249,7 +250,7 @@ export const pcb_inspect = defineTool({
   toolset: "core",
   title: "Inspect PCB geometry, nets, outline, rules, and routing quality",
   description:
-    "Inspect bounded facts from the saved PCB by kind, reference, net, layer, region, or point/radius. Supports outline (exact bounds + edgeIds for pcb_outline), routing_quality (per-net widths, lengths, vias, diff pairs), islandsOfNet (copper connectivity islands), includeRules (.kicad_pro design rules & netclasses), and mechanical (3D model bounds/coverage).",
+    "Inspect bounded facts from the saved PCB by kind, reference, net, layer, region, or point/radius. Components include padBbox and available courtyardBbox in board mm. Supports outline (exact bounds + edgeIds for pcb_outline), routing_quality (per-net widths, lengths, vias, diff pairs), islandsOfNet (copper connectivity islands), includeRules (.kicad_pro design rules & netclasses), and mechanical (3D model bounds/coverage).",
   inputSchema: {
     kinds: z.array(PcbInspectKind).min(1).max(13).optional(),
     references: z.array(z.string().min(1)).max(100).optional(),
@@ -413,6 +414,13 @@ export const pcb_inspect = defineTool({
         return true;
       });
       const shown = filtered.slice(0, cappedLimit).map(formatRowLayers);
+      if (kind === "components" && shown.length && boardText.includes("(kicad_pcb")) {
+        const bounds = new Map(placementGeometry(boardText).footprints.map(f => [f.ref, f]));
+        for (const row of shown) {
+          const f = bounds.get(String(row["ref"] ?? row["reference"]));
+          if (f) Object.assign(row, { padBbox: f.padBbox, ...(f.courtyardBbox ? { courtyardBbox: f.courtyardBbox } : {}) });
+        }
+      }
       allPoints.push(...shown.flatMap(rowPoints));
       results[kind] = {
         total: filtered.length,

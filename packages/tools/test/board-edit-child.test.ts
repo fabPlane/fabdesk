@@ -17,7 +17,7 @@ describe("board_edit out of the core", () => {
     const calls: EditChildInput[] = [];
     const run = async (task: string, input: unknown) => {
       expect(task).toBe("edit");
-      expect([...governor().running.values()].map((j) => j.label)).toContain("board_eco");
+      expect([...governor().running.values()].map((j) => j.label)).toContain("coordinated change");
       const i = input as EditChildInput;
       calls.push(i);
       if (i.mode === "apply") return { stage: "apply", verdict: "PASS apply", stop: false, phases: { impact: 1, apply: 2 }, candidate: { dir: "/p/.fabdesk/board/edits/x", pcb: "/p/.fabdesk/board/edits/x/board.kicad_pcb", origin: "o" }, repair: { available: false, routeAgain: [] } };

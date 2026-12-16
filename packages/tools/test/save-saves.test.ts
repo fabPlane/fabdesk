@@ -159,7 +159,7 @@ test("the undo text is two valid board_revision calls", async () => {
 
 test("every v2 tool that adopts takes the KiCad locksApproved override", () => {
   const registry = createV2Registry();
-  for (const name of ["board_eco", "board_route", "board_silk", "board_export"]) {
+  for (const name of ["pcb_place", "board_route", "board_silk", "board_export"]) {
     expect(Object.keys(registry.get(name)!.inputSchema)).toContain("locksApproved");
   }
 });

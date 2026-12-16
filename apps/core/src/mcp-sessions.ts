@@ -1,6 +1,6 @@
 /**
  * Streamable-HTTP MCP sessions: one McpServer + transport per `mcp-session-id`.
- * All default agent sessions expose the flat 20-tool direct-engine v2 MCP surface (`createV2Registry`).
+ * All default agent sessions expose the flat 18-tool direct-engine v2 MCP surface (`createV2Registry`).
  * Desktop UI / MCP Apps callbacks (`fabdesk_ui_call`) dispatch against an isolated `uiRegistry`
  * without leaking UI tools into the agent's `tools/list`.
  */
@@ -82,6 +82,7 @@ export type McpSessionOptions = {
   /** Hosts accepted in the `Host` header (DNS rebinding protection). Set after bind. */
   allowedHosts?: string[];
   idleMs?: number;
+  hasProject?: (token: string | null) => boolean;
   /**
    * The token belongs to a run fabdesk launched whose agent it raised the tool timeout for (RAISED_TOOL_TIMEOUT_AGENTS);
    * see `durableWaitForClient`.
@@ -130,7 +131,7 @@ export type ResolvedMcpSessionSurface = {
 
 /**
  * Shared MCP surface selection for both the HTTP daemon (`McpSessionManager`) and `--standalone`
- * stdio (`mcp-stdio.ts`): flat 20-tool direct-engine v2 agent registry by default, optional
+ * stdio (`mcp-stdio.ts`): flat 18-tool direct-engine v2 agent registry by default, optional
  * domain packs (`?domains=cad,sim`), specialized `planning`/`substrate` profiles, headless guard,
  * and isolated UI-only registry for MCP Apps.
  */
@@ -139,6 +140,7 @@ export async function resolveMcpSessionSurface(opts: {
   uiRegistry?: ToolRegistry | (() => ToolRegistry);
   query?: URLSearchParams;
   env?: NodeJS.ProcessEnv;
+  inProject?: boolean;
   canAsk?: boolean;
   defaultApps?: McpAppsMode;
 } = {}): Promise<ResolvedMcpSessionSurface> {
@@ -161,6 +163,7 @@ export async function resolveMcpSessionSurface(opts: {
   const includeApp = useV2 && env["FABDESK_MCP_ALLOW_APP_TOOLS"] === "1";
 
   const registry = createV2Registry({
+    workspace: isPlanning || !(opts.inProject || query.get("project")),
     includeCad: useV2 && domains.has("cad"),
     includeSim: useV2 && domains.has("sim"),
     includeComments: useV2 && domains.has("comments"),
@@ -277,6 +280,7 @@ export class McpSessionManager {
         ? { uiRegistry: this.opts.uiRegistry ?? this.opts.registry }
         : {}),
       query,
+      inProject: this.opts.hasProject?.(opts.token ?? null) === true,
       canAsk: userInput?.enabledFor(opts.token ?? null) === true,
     });
     const server = new McpServer(

@@ -31,6 +31,7 @@ import {
 import { board_revision_diff, isGitRepo } from "../tools/board-diff";
 import { inspectSavedHierarchy, ok, p, requireBoard, requireKicad, requireSchematic } from "../tools/common";
 import { export_zip, zipFiles } from "../tools/export";
+import { pcbOverlays } from "../tools/pcb-overlays";
 import { render_glb, render_view as v1_render_view } from "../tools/render";
 import { render_publish } from "../tools/render-publish";
 
@@ -47,13 +48,14 @@ export const render_view = defineTool({
   toolset: "core",
   title: "Render PCB, schematic, 3D view, or publish handoff",
   description:
-    "Render 2D PCB views (optional region crop, layers, reference/net highlights), rasterized schematic sheet PNGs (never raw SVG dumps), 3D raytraced PNG or GLB model (offline-safe), or publish canonical handoff previews+reports. Writes artifacts to renders/. Defaults to maxWidth=1024; set inlineImage=false to save tokens and return disk paths only.",
+    "Render 2D PCB views (optional region crop, layers, courtyard/ratsnest/refdes overlays, reference/net highlights), rasterized schematic sheet PNGs (never raw SVG dumps), 3D raytraced PNG or GLB model (offline-safe), or publish canonical handoff previews+reports. Writes artifacts to renders/. Defaults to maxWidth=1024; set inlineImage=false to save tokens and return disk paths only.",
   inputSchema: {
     kind: z.enum(["pcb", "schematic", "3d", "publish"]).default("pcb"),
     view: z.enum(["top", "bottom", "perspective", "side"]).default("top").describe("3D raytraced PNG view angle (when kind='3d' and format='png')."),
     format: z.enum(["png", "glb"]).default("png").describe("3D output format (when kind='3d')."),
     quality: z.enum(["basic", "high"]).default("basic").describe("3D raytrace quality (when kind='3d' and format='png')."),
     region: Region.optional(),
+    overlays: pcbOverlays,
     layers: z.array(z.string().min(1)).min(1).max(32).optional(),
     highlightReferences: z.array(z.string().min(1)).max(100).optional(),
     highlightNets: z.array(z.string().min(1)).max(100).optional(),
@@ -71,6 +73,8 @@ export const render_view = defineTool({
   },
   longRunning: true,
   handler: async (args, ctx) => {
+    if (args.overlays?.length && args.kind !== "pcb")
+      throw new ToolError("Overlays require kind=pcb.", "invalid_args");
     const project = ctx.requireProject();
 
     if (args.kind === "publish") {
@@ -168,6 +172,7 @@ export const render_view = defineTool({
     const res = await v1_render_view.handler(
       {
         document: "pcb",
+        ...(args.overlays ? { overlays: args.overlays } : {}),
         ...(args.region ? { region: args.region } : {}),
         ...(args.layers ? { layers: args.layers } : {}),
         ...(args.highlightReferences ? { highlightReferences: args.highlightReferences } : {}),

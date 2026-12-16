@@ -79,6 +79,7 @@ import {
   type Board,
   type KiCad,
 } from "@fp-pcb/client";
+import { expandPowerFlags, NetlistFile } from "@fabdesk/protocol";
 import { readFootprintPlacements, stackedFootprints } from "@fabdesk/kicad";
 import type {
   FpPcbBoardSpec,
@@ -112,7 +113,7 @@ import {
 } from "@fabdesk/tools";
 import type { FpPcbBridgeClient } from "./fp-pcb-bridge";
 import { BOARD_PCB, BOARD_PRO, NativeRevisionConflict, type FpPcbSessions } from "./fp-pcb-session";
-import type { KicadLibraryCatalog } from "./kicad-library-catalog";
+import { describeSourceSymbol, type KicadLibraryCatalog } from "./kicad-library-catalog";
 import { partSearchTokens, rankPartSearch } from "./part-search-ranking";
 import {
   analyzeStaleCopper,
@@ -651,6 +652,10 @@ export function createFpPcbDesign(deps: FpPcbDesignDeps): DesignService {
             throw new ToolError(`project library ${row.name} is disabled; compile refused`, "precondition");
         sourceText = JSON.stringify({ ...parsed, libraries });
       }
+    }
+    if (sourceText.includes("powerDriven")) {
+      const raw = JSON.parse(sourceText);
+      if (NetlistFile.safeParse(raw).success) sourceText = JSON.stringify(expandPowerFlags(raw));
     }
     const source = {
       kind: NETLIST_JSON_KIND,
@@ -2854,7 +2859,15 @@ export function createFpPcbDesign(deps: FpPcbDesignDeps): DesignService {
     kind: "footprint" | "symbol",
     libId: string,
     projectDir?: string,
+    symbolUri?: string,
   ): Promise<PartDescription> => {
+    if (kind === "symbol" && projectDir && symbolUri !== undefined) {
+      const relative = symbolUri.replace(/^\$\{KIPRJMOD\}[\\/]/, "");
+      const path = await jailPath(projectDir, relative);
+      const item = describeSourceSymbol(libId, await readText(path));
+      if (!item) throw new ToolError("Unknown symbol " + libId + " in " + symbolUri, "not_found");
+      return item;
+    }
     const nickname = libId.split(":")[0];
     const row = projectDir ? (await projectRows(projectDir, kind)).find((row) => row.name === nickname) : undefined;
     if (row?.disabled) throw new ToolError(`${kind} library ${nickname} is disabled in this project`, "not_found");
@@ -2877,6 +2890,7 @@ export function createFpPcbDesign(deps: FpPcbDesignDeps): DesignService {
         kind,
         libId,
         description: item.description,
+        referencePrefix: item.reference,
         pins: pins.map((pin) => ({
           number: pin.number,
           name: pin.name,

@@ -70,7 +70,7 @@ test("draft tool boundary blocks engineering, global tools and cross-project sel
   const tokens = new TokenSet("draft-test-token");
   const token = tokens.mintRunToken({ runId: "run-draft", threadId: "thread-draft", projectId: draft.id });
   const factory = createContextFactory({ projects, tokens, services: mockServices() as never });
-  const registry = createV2Registry();
+  const registry = createV2Registry({ workspace: true });
   const call = (name: string, args = {}, auth = token) => registry.invoke(name, args, (projectRef, def) => factory({ token: auth, ...(projectRef ? { projectRef } : {}), def, signal: new AbortController().signal, progress: () => {} }));
   await expect(call("circuit_build", {})).rejects.toThrow();
   await expect(call("project_status")).rejects.toThrow("idea draft");

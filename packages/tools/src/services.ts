@@ -163,6 +163,7 @@ export type PartRoleSuitability = {
   reasons: string[];
 };
 export type PartDescription = {
+  referencePrefix?: string;
   kind: "footprint" | "symbol";
   libId: string;
   description: string;
@@ -585,7 +586,7 @@ export interface DesignService {
   /** Symbols in the KiCad libraries the bridge's server can see. */
   searchSymbols(query: string, limit: number, projectDir?: string): Promise<FootprintHit[]>;
   /** Pin/pad geometry needed to connect and place one exact library id safely. */
-  describePart(kind: "footprint" | "symbol", libId: string, projectDir?: string): Promise<PartDescription>;
+  describePart(kind: "footprint" | "symbol", libId: string, projectDir?: string, symbolUri?: string): Promise<PartDescription>;
   /** Validate a symbol/footprint pair without placing or changing either one. */
   checkPartCompatibility(
     symbolLibId: string,

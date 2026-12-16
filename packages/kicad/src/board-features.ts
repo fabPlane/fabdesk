@@ -437,7 +437,7 @@ function nearestEdge(outline: Rect, point: Point, bounds: Rect): { edge: BoardEd
   return gaps.reduce((best, cur) => (cur.gap < best.gap ? cur : best));
 }
 
-function outlineFromGraphics(root: Sexpr[]): {
+function outlineFromGraphics(root: Sexpr[], placementEdges?: Array<[Point, Point]>): {
   outline: BoardOutline | null;
   circles: MountingHole[];
   rectangular: boolean;
@@ -566,12 +566,15 @@ function outlineFromGraphics(root: Sexpr[]): {
         (near(a.x, b.x) && (near(a.x, box.minX) || near(a.x, box.maxX))) ||
         (near(a.y, b.y) && (near(a.y, box.minY) || near(a.y, box.maxY))),
     );
+  if (closed && !curved && !rectangular && placementEdges)
+    for (const edge of edges) placementEdges.push(edge);
+  const measure = placementEdges ? nmPrecision : mm;
   return {
     outline: {
-      minX: mm(box.minX),
-      minY: mm(box.minY),
-      maxX: mm(box.maxX),
-      maxY: mm(box.maxY),
+      minX: measure(box.minX),
+      minY: measure(box.minY),
+      maxX: measure(box.maxX),
+      maxY: measure(box.maxY),
       widthMm: mm(widthOf(box)),
       heightMm: mm(heightOf(box)),
       closed,
@@ -763,4 +766,81 @@ export function extractBoardFeatures(boardText: string): BoardFeatures {
     footprints: footprints.length,
     warnings,
   };
+}
+
+const nmPrecision = (n: number) => Math.round(n * 1e6) / 1e6;
+function placementBox(r: Rect): Rect | null {
+  return validRect(r) ? {
+    minX: nmPrecision(r.minX), minY: nmPrecision(r.minY),
+    maxX: nmPrecision(r.maxX), maxY: nmPrecision(r.maxY),
+  } : null;
+}
+
+/** KiCad saves flipped graphics in footprint-local coordinates already mirrored. */
+export function placementGeometry(text: string) {
+  const root = parseSexpr(text).find((n): n is Sexpr[] => head(n) === "kicad_pcb");
+  if (!root) throw new Error("Expected a KiCad board");
+  const footprints = children(root, "footprint").flatMap(fp => {
+    const pose = footprintPlacement(fp);
+    const ref = footprintRef(fp);
+    if (!pose || !ref) return [];
+    return [{
+      ref, x: pose.x, y: pose.y, layer: layerOf(fp),
+      courtyardBbox: placementBox(courtyardBounds(fp, pose, pose.rotationDeg)),
+      padBbox: placementBox(padBounds(fp, pose, pose.rotationDeg)),
+    }];
+  });
+  const edges: Array<[Point, Point]> = [];
+  const { outline, rectangular } = outlineFromGraphics(root, edges);
+  return { footprints, outline, rectangular, edges };
+}
+
+/** Even-odd containment also handles cutouts and unordered line segments. */
+function polygonOvershoot(box: Rect, edges: Array<[Point, Point]>) {
+  let maximum = 0;
+  for (const x of [box.minX, box.maxX, (box.minX + box.maxX) / 2]) {
+    for (const y of [box.minY, box.maxY, (box.minY + box.maxY) / 2]) {
+      let inside = false;
+      let nearest = Infinity;
+      for (const [a, b] of edges) {
+        const dx = b.x - a.x, dy = b.y - a.y;
+        if ((a.y > y) !== (b.y > y) && x < a.x + dx * (y - a.y) / dy) inside = !inside;
+        const t = Math.max(0, Math.min(1, ((x - a.x)*dx + (y - a.y)*dy) / (dx*dx + dy*dy)));
+        nearest = Math.min(nearest, Math.hypot(x - a.x - t*dx, y - a.y - t*dy));
+      }
+      if (!inside) maximum = Math.max(maximum, nearest);
+    }
+  }
+  return maximum;
+}
+
+export function placementSummary(text: string) {
+  const { footprints, outline, rectangular, edges } = placementGeometry(text);
+  const overlaps = [];
+  const outside = [];
+  const sorted = footprints.filter(f => f.courtyardBbox)
+    .sort((a,b) => a.courtyardBbox!.minX - b.courtyardBbox!.minX);
+  for (const [i, first] of sorted.entries()) {
+    const a = first.courtyardBbox!;
+    for (let j = i + 1; j < sorted.length; j++) {
+      const second = sorted[j]!;
+      const b = second.courtyardBbox!;
+      if (b.minX >= a.maxX) break;
+      if (first.layer !== second.layer) continue;
+      const y = Math.min(a.maxY,b.maxY) - Math.max(a.minY,b.minY);
+      if (y <= 0) continue;
+      const x = Math.min(a.maxX,b.maxX) - b.minX;
+      overlaps.push({ refs: [first.ref, second.ref], overlapMm: nmPrecision(Math.min(x,y)),
+        xMm: nmPrecision(x), yMm: nmPrecision(y) });
+    }
+  }
+  if (outline) for (const f of footprints) {
+    const boxes = [f.courtyardBbox, f.padBbox].filter((b): b is Rect => !!b);
+    const overshootMm = nmPrecision(Math.max(0, ...boxes.flatMap(b => edges.length ? [polygonOvershoot(b, edges)] : [
+      outline.minX - b.minX, outline.minY - b.minY, b.maxX - outline.maxX, b.maxY - outline.maxY,
+    ])));
+    if (overshootMm > 0) outside.push({ ref: f.ref, overshootMm });
+  }
+  return { method: "axis-aligned bounds", edgeCuts: !outline ? "missing" : rectangular ? "rectangle" : edges.length ? "polygon, sampled box" : "bounding box",
+    overlaps, outside };
 }

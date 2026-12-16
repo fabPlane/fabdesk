@@ -6,6 +6,7 @@
  * (`freerouting`, `fab_router`, `krt`, `tracemaker`), seed-width preservation, side-by-side variants,
  * project-severity DRC scoring, `.kicad_pro` preservation, and ONE unified durable job controller.
  */
+import { conflictingCopper, conflictIds, mergeConflictRepair } from "./conflicts";
 import { randomUUID } from "node:crypto";
 import { copyFile, mkdir, readFile, rename, writeFile } from "node:fs/promises";
 import { basename, dirname, join, relative } from "node:path";
@@ -77,6 +78,7 @@ type ScoreSummary = {
   unconnected: number;
   openNets: string[];
   unconnectedItems: DrcViolation[];
+  shortIds?: string[];
   errorTypes: Record<string, number>;
 };
 
@@ -170,6 +172,7 @@ async function scoreStageBoard(
     unconnected: report.counts.unconnected,
     openNets,
     unconnectedItems: report.unconnected,
+    shortIds: conflictIds(report.violations),
     errorTypes,
   };
 }
@@ -375,6 +378,7 @@ async function runSingleVariant(
     before: ScoreSummary;
     nets?: string[] | undefined;
     unrouteFirst: boolean;
+    repair?: ReturnType<typeof conflictingCopper> | undefined;
     ripNets?: string[] | undefined;
     ripBlockersRadiusMm?: number | undefined;
     widthMm?: number | undefined;
@@ -432,7 +436,13 @@ async function runSingleVariant(
   };
 
   try {
-    const untouchedBoardText = await readFile(activeBoardPath, "utf8");
+    let untouchedBoardText = await readFile(activeBoardPath, "utf8");
+    if (params.repair) {
+      if (untouchedBoardText !== params.repair.original)
+        throw new Error("Board changed after conflict measurement. Retry routing.");
+      untouchedBoardText = params.repair.text;
+      await writeFile(activeBoardPath, untouchedBoardText, "utf8");
+    }
     // Optional targeted copper clearing on the isolated stage copy only.
     const rippedBlockerNets: string[] = [];
     if (params.ripBlockersRadiusMm !== undefined && params.before.unconnectedItems.length > 0) {
@@ -612,6 +622,10 @@ async function runSingleVariant(
 
     await restorePro();
     await releaseStageBridge();
+    if (params.repair) {
+      const repaired = mergeConflictRepair(untouchedBoardText, await readFile(activeBoardPath, "utf8"), effectiveNets ?? []);
+      await writeFile(activeBoardPath, repaired, "utf8");
+    }
     await finalizeStageNames(params.stageDir, stageStem, stagePcbName, params.stem, params.pcbName);
 
     const after = await scoreStageBoard(ctx, cli, finalBoardPath, join(params.stageDir, "drc-after.json"));
@@ -693,6 +707,7 @@ export const board_route = defineTool({
     router: RouterChoice.default("auto"),
     nets: z.array(z.string().min(1)).max(500).optional(),
     unrouteFirst: z.boolean().default(false).describe("Clear existing copper on `nets` before routing."),
+    ripConflicting: z.boolean().default(false).describe("Route only nets with shorting_items tracks/arcs/vias in scope. Remove those UUIDs only, preserving clean copper. If no shorts are reported, route known open nets in scope. Cannot combine with other rip modes."),
     ripNets: z.array(z.string().min(1)).max(200).optional().describe("Additional nets whose copper may be ripped and rerouted."),
     ripBlockersRadiusMm: z.number().positive().max(20).optional().describe("When KRT is available, rip blocking copper within this radius of open pads."),
     widthMm: z.number().positive().optional(),
@@ -731,6 +746,8 @@ export const board_route = defineTool({
       const pcbRel = relative(project.dir, files.pcb);
       const pcbName = basename(files.pcb);
 
+      if (args.ripConflicting && (args.action !== "route" || args.unrouteFirst || args.ripNets?.length || args.ripBlockersRadiusMm))
+        throw new ToolError("ripConflicting requires action=route and cannot be combined with explicit rip modes.", "invalid_args");
       if (args.action === "unroute") {
         if (!args.nets?.length && !args.confirmAll) {
           throw new ToolError(
@@ -857,8 +874,18 @@ export const board_route = defineTool({
         ctx.progress(0.05, "measuring baseline DRC before routing");
         // Capture one consistent pre-routing origin snapshot before staging or routing any variant.
         const originFiles = await designFileHashes(project.dir, { pcb: pcbRel });
-        const before = await scoreStageBoard(ctx, cli, files.pcb, join(runDir, "drc-before.json"));
         const boardText = await readFile(files.pcb, "utf8");
+        const before = await scoreStageBoard(ctx, cli, files.pcb, join(runDir, "drc-before.json"));
+        const repair = args.ripConflicting
+          ? conflictingCopper(boardText, before.shortIds ?? [], args.nets, args.locksApproved)
+          : undefined;
+        const conflictReport = repair && { removed: repair.removed, skippedLocked: repair.skippedLocked, nets: repair.nets };
+        if (repair) {
+          const targets = before.shortIds?.length ? repair.nets : before.openNets.filter(n => !args.nets?.length || args.nets.includes(n));
+          if (!targets.length)
+            return ok("No eligible repair targets in scope. Board unchanged.", { before, conflictReport, variants: [] });
+          args = { ...args, nets: targets };
+        }
         const perNet = buildPerNetWidths(boardText, {
           widthMm: args.widthMm,
           nets: args.nets,
@@ -909,6 +936,7 @@ export const board_route = defineTool({
             before,
             nets: args.nets,
             unrouteFirst: args.unrouteFirst,
+            repair,
             ripNets: args.ripNets,
             ripBlockersRadiusMm: args.ripBlockersRadiusMm,
             widthMm: spec.widthMm ?? args.widthMm,
@@ -956,6 +984,7 @@ export const board_route = defineTool({
               before,
               nets: args.nets,
               unrouteFirst: args.unrouteFirst,
+              repair,
               ripNets: args.ripNets,
               ripBlockersRadiusMm: args.ripBlockersRadiusMm,
               widthMm: args.widthMm,
@@ -1057,12 +1086,14 @@ export const board_route = defineTool({
         const shortsNote =
           baselineShorts > 0 && !args.unrouteFirst && (!winner || winnerShorts > 0)
             ? [
-                `Note: baseline already had ${baselineShorts} shorting_items error(s) on existing copper/footprints; pass unrouteFirst=true (or ripNets) to clear displaced tracks before routing, or separate overlapping pads via pcb_place.`,
+                `Note: baseline already had ${baselineShorts} shorting_items error(s) on existing copper/footprints; pass ripConflicting=true (or ripNets) to clear displaced tracks before routing, or separate overlapping pads via pcb_place.`,
               ]
             : [];
 
         const lines = [
           `Baseline (${pcbRel}): ${before.errors} DRC errors${formatErrorBreakdown(before.errorTypes)}, ${before.unconnected} unconnected.`,
+          ...(repair ? ["Conflict rip-up on staged copies: " + repair.removed.length + " item(s) on " + (repair.nets.join(", ") || "no nets") + ". Locked items skipped: " + repair.skippedLocked.length + "."] : []),
+          ...(repair?.removed.slice(0, 30).map(item => "Removed " + item.net + " " + item.kind + " " + item.id) ?? []),
           ...summaryRows.map((row) =>
             row.status === "failed"
               ? `- ${row.label} (${row.router}, ${row.wallSec}s): FAILED — ${row.error}`
@@ -1087,6 +1118,7 @@ export const board_route = defineTool({
           ...ok(lines.join("\n"), {
             runId,
             before,
+            ...(conflictReport ? { conflictReport } : {}),
             adopted: adoptedLabel,
             variants: summaryRows,
             ...(adoption ? { adoption: adoption.data } : {}),
@@ -1112,7 +1144,7 @@ export const job_control = defineTool({
   toolset: "core",
   title: "Wait for, inspect, list, or cancel durable jobs",
   description:
-    "Manage long-running background jobs returned by board_route, board_eco, board_check, board_silk, or board_export. action='wait' blocks until completion or waitSeconds; 'status' reports current state and recent progress notes; 'cancel' stops a running job; 'list' lists this project's jobs.",
+    "Manage long-running background jobs returned by board_route, pcb_place, board_check, board_silk, or board_export. action='wait' blocks until completion or waitSeconds; 'status' reports current state and recent progress notes; 'cancel' stops a running job; 'list' lists this project's jobs.",
   inputSchema: {
     action: z.enum(["wait", "status", "cancel", "list"]).default("wait"),
     jobId: z.string().min(1).optional(),

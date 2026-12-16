@@ -308,15 +308,25 @@ export class FpPcbSessions {
     await this.withRetry(projectDir, async session => {
       const previous = this.lookupLibraryRevisions.get(session), current = await this.libraryRevision(projectDir);
       if (previous === current) return;
+      if (previous !== undefined) {
+        // Modern KiCad refuses to rewrite a table changed by another editor. Reopen
+        // from disk after verifying both documents are saved, including when only
+        // a library file changed and the native cache would serve stale pins.
+        await this.withSavedFilesRecovery(projectDir, async () => {});
+        const reopened = await this.session(projectDir);
+        this.lookupLibraryRevisions.set(reopened, current);
+        return;
+      }
       const rows = await captureProjectLibraryRows(projectDir);
       const updates: Array<{ kind: "footprint" | "symbol"; row: ProjectLibraryRow }> = [];
       for (const kind of ["footprint", "symbol"] as const) {
         // On the first lookup compare against the table KiCad loaded. Re-adding an identical
         // row saves/reformats the whole table and needlessly invalidates handoff receipts.
-        const memory: ProjectLibraryRow[] | null = previous === undefined
-          ? (await session.kicad.libraries.tables(kind, "project")).map(entry => ({ name: entry.nickname, uri: entry.uri, type: entry.type || "KiCad", options: entry.options, descr: entry.description, disabled: !entry.enabled, hidden: entry.hidden }))
-          : null;
-        const changed = previous === undefined ? rowsToRestore(rows[kind], memory) : rows[kind] ?? [];
+        const memory = (await session.kicad.libraries.tables(kind, "project")).map(entry => ({
+          name: entry.nickname, uri: entry.uri, type: entry.type || "KiCad", options: entry.options,
+          descr: entry.description, disabled: !entry.enabled, hidden: entry.hidden,
+        }));
+        const changed = rowsToRestore(rows[kind], memory);
         for (const row of changed) if (!isManagedLibraryRow(kind, row)) updates.push({ kind, row });
       }
       if (updates.length) await this.preservingProjectLibraries(projectDir, session, async () => {

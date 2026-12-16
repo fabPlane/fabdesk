@@ -1,7 +1,8 @@
 /**
- * Fabdesk v2 PCB editing tools: `pcb_place`, `pcb_outline`, `pcb_copper`, `board_eco`, and `board_silk`.
+ * Fabdesk v2 PCB editing tools: `pcb_place`, `pcb_outline`, `pcb_copper`, and `board_silk`.
  * Flat, strictly typed schemas calling underlying KiCad IPC / board-workflow engines directly.
  */
+import { placementSummary } from "@fabdesk/kicad";
 import { randomUUID } from "node:crypto";
 import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -11,7 +12,7 @@ import { edit, locateProject, parseBoard, silk } from "@fabdesk/board-workflow";
 import { adoptCandidate, designFileHashes } from "../board-adopt";
 import { runDurable } from "../durable";
 import { PROJECT_FILES, jailPath, writeJson } from "../fs";
-import { defineTool, mutationInputObject, ToolError } from "../registry";
+import { defineTool, mutationInputObject, ToolError, type ToolContext } from "../registry";
 import { qualityText, readCopper, recordRemoval } from "../routing-quality";
 import { boardMemGiB, governor } from "../resources";
 import { describeEditSetup, editSetupNeeded, prepareBoardForEdit } from "../tools/board-check";
@@ -31,14 +32,283 @@ const MUTATING = {
   idempotentHint: false,
 } as const;
 
+const NearTarget = z.union([z.string().min(1), Point]);
+const changes = {
+    id: z.string().regex(/^[A-Za-z0-9._-]+$/).max(80).optional().describe("Optional candidate folder label; auto-generated if omitted."),
+    apply: z.boolean().default(true).describe("false = read-only impact preview; true = apply edit to candidate and prove with KiCad DRC."),
+    adopt: z.boolean().default(false).describe("Adopt the candidate into the project board + schematics atomically over KiCad IPC."),
+    repair: z.boolean().default(true).describe("Auto-reroute nets cut by the edit while preserving seed copper widths."),
+    move: z
+      .array(
+        mutationInputObject({
+          ref: z.string().min(1),
+          x: z.number().finite().optional(),
+          y: z.number().finite().optional(),
+          rotation: z.number().finite().optional(),
+          near: NearTarget.optional(),
+          carry: z.array(z.string().min(1)).optional(),
+          carryAuto: z.union([z.array(z.string().min(1)), z.boolean()]).optional(),
+          anchor: z.boolean().optional(),
+          clear: z.boolean().optional(),
+          radius: z.number().positive().optional(),
+          rotations: z.enum(["keep", "any"]).optional(),
+          clearance: z.number().nonnegative().optional(),
+          edge: z.number().nonnegative().optional(),
+        }),
+      )
+      .optional(),
+    swap: z
+      .array(
+        mutationInputObject({
+          ref: z.string().min(1),
+          value: z.string().optional(),
+          footprint: z.string().min(3).optional(),
+          side: z.enum(["F", "B"]).optional(),
+          dnp: z.boolean().optional(),
+          fields: z.record(z.string(), z.string()).optional(),
+          heightMm: z.number().positive().optional(),
+        }),
+      )
+      .optional(),
+    add: z
+      .array(
+        mutationInputObject({
+          ref: z.string().min(1),
+          like: z.string().min(1).describe("Existing placed part reference to clone sheet/layout defaults from."),
+          value: z.string().optional(),
+          footprint: z.string().min(3).optional(),
+          symbol: z.string().min(3).optional(),
+          pins: z.record(z.string(), z.string()).describe("Pad number -> net name."),
+          near: NearTarget.optional(),
+          link: z.boolean().optional(),
+          side: z.enum(["F", "B"]).optional(),
+          rotation: z.number().finite().optional(),
+          fields: z.record(z.string(), z.string()).optional(),
+          heightMm: z.number().positive().optional(),
+        }),
+      )
+      .optional(),
+    remove: z.array(z.string().min(1)).optional(),
+    reassignPins: z
+      .array(
+        mutationInputObject({
+          ref: z.string().min(1),
+          pad: z.string().min(1),
+          net: z.string().min(1),
+          tapWidthMm: z.number().positive().optional(),
+        }),
+      )
+      .optional(),
+    displace: mutationInputObject({
+      radius: z.number().positive().optional(),
+      clearance: z.number().nonnegative().optional(),
+      padClearance: z.number().nonnegative().optional(),
+      edge: z.number().nonnegative().optional(),
+      rotations: z.enum(["keep", "any"]).optional(),
+    }).optional(),
+    resizeHole: mutationInputObject({
+      ref: z.string().min(1),
+      widthMm: z.number().positive(),
+      heightMm: z.number().positive(),
+      clearanceMm: z.number().nonnegative().optional(),
+      keepout: z.boolean().optional(),
+    }).optional(),
+    replaceNewer: z.boolean().default(false).describe("Adopt candidate even if board.kicad_pcb changed since it was generated."),
+    locksApproved: z.string().trim().min(1).optional(),
+    pcb: z.string().min(1).optional(),
+};
+const changeInput = mutationInputObject(changes);
+function applyChanges(args: z.output<typeof changeInput>, outerCtx: ToolContext, tool: "pcb_place" | "pcb_outline") {
+  return runDurable(outerCtx, tool, async (ctx) => {
+      const project = ctx.requireProject();
+      const hasOps = Boolean(
+        args.move?.length ||
+          args.swap?.length ||
+          args.add?.length ||
+          args.remove?.length ||
+          args.reassignPins?.length ||
+          args.resizeHole,
+      );
+      if (!hasOps) {
+        throw new ToolError(
+          "Provide at least one ECO operation (move, swap, add, remove, reassignPins, or resizeHole).",
+          "invalid_args",
+        );
+      }
+
+      const cli = await requireKicad(ctx);
+      const files = await locateProject(project.dir, args.pcb);
+      const planId = args.id ?? `eco-${randomUUID().slice(0, 8)}`;
+      const convertNear = (target: z.infer<typeof NearTarget> | undefined) =>
+        target && typeof target === "object" ? [target.x, target.y] : target;
+
+      // Support in-place rotation (`move: [{ ref, rotation }]` without repeating x/y) by reading current poses.
+      const needsCurrentPose = Boolean(
+        args.move?.some((m) => m.x === undefined && m.y === undefined && m.near === undefined && m.rotation !== undefined),
+      );
+      const currentFootprints = needsCurrentPose
+        ? parseBoard(await readFile(files.pcb, "utf8")).footprints
+        : null;
+
+      const plan: Record<string, unknown> = {
+        id: planId,
+        ...(args.move?.length
+          ? {
+              move: args.move.map(({ x, y, rotation, near, carryAuto, ...rest }) => {
+                if ((x !== undefined) !== (y !== undefined)) {
+                  throw new ToolError(`move ${rest.ref}: provide both x and y when specifying coordinates.`, "invalid_args");
+                }
+                if (x === undefined && y === undefined && near === undefined) {
+                  if (rotation === undefined) {
+                    throw new ToolError(`move ${rest.ref}: provide x and y, rotation, or near.`, "invalid_args");
+                  }
+                  const fp = currentFootprints?.get(rest.ref);
+                  if (!fp) {
+                    throw new ToolError(`move ${rest.ref}: footprint not found on ${relative(project.dir, files.pcb)}.`, "not_found");
+                  }
+                  return {
+                    ...rest,
+                    to: [fp.x, fp.y, rotation],
+                    ...(carryAuto !== undefined ? { carry_auto: carryAuto } : {}),
+                  };
+                }
+                return {
+                  ...rest,
+                  ...(x !== undefined && y !== undefined ? { to: [x, y, rotation ?? 0] } : {}),
+                  ...(near !== undefined ? { near: convertNear(near) } : {}),
+                  ...(carryAuto !== undefined ? { carry_auto: carryAuto } : {}),
+                };
+              }),
+            }
+          : {}),
+        ...(args.swap?.length
+          ? {
+              swap: args.swap.map(({ heightMm, ...rest }) => ({
+                ...rest,
+                ...(heightMm !== undefined ? { height_mm: heightMm } : {}),
+              })),
+            }
+          : {}),
+        ...(args.add?.length
+          ? {
+              add: args.add.map(({ near, rotation, heightMm, ...rest }) => ({
+                ...rest,
+                ...(near !== undefined ? { near: convertNear(near) } : {}),
+                ...(rotation !== undefined ? { rot: rotation } : {}),
+                ...(heightMm !== undefined ? { height_mm: heightMm } : {}),
+              })),
+            }
+          : {}),
+        ...(args.remove?.length ? { remove: args.remove } : {}),
+        ...(args.reassignPins?.length
+          ? {
+              net: args.reassignPins.map((entry) => ({
+                pin: `${entry.ref}.${entry.pad}`,
+                to: entry.net,
+                ...(entry.tapWidthMm !== undefined ? { tap_width: entry.tapWidthMm } : {}),
+              })),
+            }
+          : {}),
+        ...(args.displace
+          ? {
+              displace: {
+                ...(args.displace.radius !== undefined ? { radius: args.displace.radius } : {}),
+                ...(args.displace.clearance !== undefined ? { clearance: args.displace.clearance } : {}),
+                ...(args.displace.padClearance !== undefined ? { pad_clearance: args.displace.padClearance } : {}),
+                ...(args.displace.edge !== undefined ? { edge: args.displace.edge } : {}),
+                ...(args.displace.rotations !== undefined ? { rotations: args.displace.rotations } : {}),
+              },
+            }
+          : {}),
+        ...(args.resizeHole
+          ? {
+              hole: {
+                ref: args.resizeHole.ref,
+                size_mm: [args.resizeHole.widthMm, args.resizeHole.heightMm],
+                ...(args.resizeHole.clearanceMm !== undefined ? { clearance_mm: args.resizeHole.clearanceMm } : {}),
+                ...(args.resizeHole.keepout !== undefined ? { keepout: args.resizeHole.keepout } : {}),
+              },
+            }
+          : {}),
+      };
+
+      const mode: edit.EditMode = !args.apply ? "impact" : args.repair ? "full" : "apply";
+      const setup = (await editSetupNeeded(project.dir, mode, args.pcb, args.adopt))
+        ? await prepareBoardForEdit(ctx, cli, project.dir, args.pcb, args.locksApproved)
+        : null;
+
+      let result: edit.EditRunResult;
+      if (args.apply && !args.repair) {
+        const runners = editRunners(ctx, cli);
+        delete runners.repair;
+        result = await edit.runEdit({
+          projectDir: project.dir,
+          plan,
+          mode: "full",
+          ...(args.pcb ? { pcb: args.pcb } : {}),
+          runners,
+        });
+      } else {
+        result = await runEditOutOfCore(
+          ctx,
+          { projectDir: project.dir, plan, mode, ...(args.pcb ? { pcb: args.pcb } : {}) },
+          cli,
+        );
+      }
+
+      const candidatePcbPath = result.candidate
+        ? isAbsolute(result.candidate.pcb)
+          ? result.candidate.pcb
+          : join(result.candidate.dir, result.candidate.pcb)
+        : null;
+
+      let adoption: Awaited<ReturnType<typeof adoptCandidate>> | null = null;
+      if (args.apply && args.adopt && candidatePcbPath) {
+        adoption = await adoptCandidate(ctx, {
+          candidate: candidatePcbPath,
+          board: relative(project.dir, files.pcb),
+          reason: `ECO ${planId}`,
+          ...(args.replaceNewer ? { replaceNewer: true } : {}),
+          replaceNewerArg: "replaceNewer",
+          ...(args.locksApproved ? { locks_approved: args.locksApproved } : {}),
+        });
+      }
+
+      const lines = [
+        ...(setup ? describeEditSetup(setup) : []),
+        `ECO ${planId} (${args.apply ? "applied" : "impact"}): ${result.verdict || result.stage}`,
+        ...(result.repair?.note ? [`Repair: ${result.repair.note}`] : []),
+        ...(candidatePcbPath ? [`Candidate: ${relative(project.dir, candidatePcbPath)}`] : []),
+        ...(adoption ? [adoption.text] : []),
+      ];
+
+      return ok(lines.join("\n"), {
+        planId: result.planId,
+        stage: result.stage,
+        verdict: result.verdict,
+        stop: result.stop ?? null,
+        candidate: result.candidate && candidatePcbPath
+          ? {
+              dir: relative(project.dir, result.candidate.dir),
+              pcb: relative(project.dir, candidatePcbPath),
+            }
+          : null,
+        repair: result.repair ?? null,
+        ...(adoption ? { adoption: adoption.data } : {}),
+      });
+    });
+}
+
 export const pcb_place = defineTool({
   name: "pcb_place",
   boardScoped: true,
   toolset: "core",
   title: "Place PCB footprints",
   description:
-    "Move, rotate, flip, lock/unlock, or reposition reference fields of PCB footprints at exact mm coordinates. Reports stale/shorted copper; pass staleCopper='remove' to strip stale fan-out in the same atomic transaction (recording removed copper widths). Locked footprints require explicit lock=false.",
+    "Move, rotate, flip, lock/unlock, or reposition reference fields of PCB footprints at exact mm coordinates. Reports stale/shorted copper; pass staleCopper='remove' to strip stale fan-out in the same atomic transaction (recording removed copper widths). Locked footprints require explicit lock=false. Alternatively omit placements for a coordinated schematic+PCB candidate: move with carry/displace, swap, add, remove, reassignPins or resizeHole. apply=false previews, adopt=true commits.",
   inputSchema: {
+    ...changes,
+    geometry: z.boolean().default(false).describe("Return post-save courtyard overlaps and Edge.Cuts overshoot using axis-aligned boxes in mm."),
     placements: z
       .array(
         mutationInputObject({
@@ -55,12 +325,21 @@ export const pcb_place = defineTool({
         }),
       )
       .min(1)
-      .max(500),
+      .max(500).optional(),
     expectedSourceSha256: z.string().regex(/^[a-f0-9]{64}$/).optional(),
     staleCopper: z.enum(["keep", "remove"]).default("keep"),
   },
-  annotations: { ...MUTATING, idempotentHint: true },
-  handler: async ({ placements, staleCopper, expectedSourceSha256 }, ctx) => {
+  longRunning: true,
+  annotations: MUTATING,
+  handler: async ({ placements, staleCopper, expectedSourceSha256, geometry, ...change }, ctx) => {
+    if (!placements) {
+      if (ctx.board || expectedSourceSha256 || geometry || staleCopper === "remove")
+        throw new ToolError("Member boards, source hashes, staleCopper and geometry require direct placements.", "invalid_args");
+      return applyChanges(change, ctx, "pcb_place");
+    }
+    if (change.move || change.swap || change.add || change.remove || change.reassignPins || change.resizeHole ||
+        change.displace || change.adopt || !change.apply || change.pcb || change.id || change.locksApproved || change.replaceNewer || !change.repair)
+      throw new ToolError("Use either direct placements or coordinated changes in one call.", "invalid_args");
     if (ctx.board && !expectedSourceSha256) {
       throw new ToolError(
         "Assembly member placement requires expectedSourceSha256 from pcb_inspect.",
@@ -91,7 +370,7 @@ export const pcb_place = defineTool({
     }
     if (staleEntries.length > 0 && staleCopper === "keep") {
       lines.push(
-        `Displaced copper was kept (staleCopper="keep"). Pass staleCopper="remove" on pcb_place or unrouteFirst=true on board_route before rerouting.`,
+        `Displaced copper was kept (staleCopper="keep"). Pass staleCopper="remove" on pcb_place or ripConflicting=true on board_route before rerouting.`,
       );
     }
     if (result.removedCopper) {
@@ -103,9 +382,26 @@ export const pcb_place = defineTool({
       lines.push(qualityText({ nets: removedFacts.nets, pairs: [], reference: [], lengthConvention: "chord" }));
     }
 
+    let spatial;
+    if (geometry && !result.missing.length) {
+      try {
+        spatial = {
+          ...placementSummary(await readFile(p(project, PROJECT_FILES.boardPcb), "utf8")),
+          staleCount: new Set(staleEntries.flatMap(([, r]) => r.stale.map(item => item.id))).size,
+          shortedCount: new Set(staleEntries.flatMap(([, r]) => r.shorted.map(item => item.id))).size,
+        };
+        lines.push("Courtyard box overlaps: " + spatial.overlaps.length + ". Outside Edge.Cuts (" + spatial.edgeCuts + "): " + spatial.outside.length + ".");
+        for (const hit of spatial.overlaps.slice(0, 20))
+          lines.push(hit.refs.join(" / ") + " overlap: " + hit.xMm + " × " + hit.yMm + " mm.");
+        for (const hit of spatial.outside.slice(0, 20))
+          lines.push(hit.ref + " extends outside by " + hit.overshootMm + " mm.");
+      } catch (error) {
+        lines.push("Placement saved. Geometry unavailable: " + String(error));
+      }
+    }
     return {
       text: lines.join("\n"),
-      json: { ...result, ...(removedFacts ? { removedCopperFacts: removedFacts } : {}) },
+      json: { ...result, ...(spatial ? { geometry: spatial } : {}), ...(removedFacts ? { removedCopperFacts: removedFacts } : {}) },
       isError: result.missing.length > 0,
     };
   },
@@ -117,8 +413,13 @@ export const pcb_outline = defineTool({
   toolset: "core",
   title: "Define or resize PCB outline",
   description:
-    "Create/replace Edge.Cuts outline (rectangle via widthMm/heightMm + optional origin, or polygon via points), OR resize an existing rectangular outline in-place by passing edgeIds (1 or 4 unique IDs from pcb_inspect kinds=['outline']) with widthMm, heightMm, and expectedSourceSha256.",
+    "Resize an NPTH mounting hole via resizeHole (candidate, adopt=true to commit), or create/replace Edge.Cuts outline (rectangle via widthMm/heightMm + optional origin, or polygon via points), OR resize an existing rectangular outline in-place by passing edgeIds (1 or 4 unique IDs from pcb_inspect kinds=['outline']) with widthMm, heightMm, and expectedSourceSha256.",
   inputSchema: {
+    resizeHole: changes.resizeHole,
+    apply: changes.apply,
+    adopt: changes.adopt,
+    repair: changes.repair,
+    locksApproved: changes.locksApproved,
     widthMm: z.number().positive().max(1000).optional(),
     heightMm: z.number().positive().max(1000).optional(),
     origin: Point.optional().describe("Rectangle origin in mm; default (0, 0)."),
@@ -132,9 +433,18 @@ export const pcb_outline = defineTool({
       .describe("1 rectangle or 4 segment edge IDs from pcb_inspect to resize in-place preserving IDs."),
     expectedSourceSha256: z.string().regex(/^[a-f0-9]{64}$/).optional(),
   },
-  annotations: { ...MUTATING, idempotentHint: true },
+  longRunning: true,
+  annotations: MUTATING,
   handler: async (args, ctx) => {
     const project = ctx.requireProject();
+    if (args.resizeHole) {
+      if (ctx.board || args.edgeIds || args.points || args.widthMm || args.heightMm || args.origin || args.replace || args.expectedSourceSha256)
+        throw new ToolError("Resize a mounting hole separately from outline edits on the root board.", "invalid_args");
+      const { resizeHole, apply, adopt, repair, locksApproved } = args;
+      return applyChanges({ resizeHole, apply, adopt, repair, locksApproved, replaceNewer: false }, ctx, "pcb_outline");
+    }
+    if (args.adopt || !args.apply || !args.repair || args.locksApproved)
+      throw new ToolError("Candidate controls require resizeHole.", "invalid_args");
     if (args.edgeIds) {
       if (
         !args.widthMm ||
@@ -405,286 +715,6 @@ export const pcb_copper = defineTool({
   },
 });
 
-const NearTarget = z.union([z.string().min(1), Point]);
-
-export const board_eco = defineTool({
-  name: "board_eco",
-  toolset: "core",
-  title: "Apply a routed-board ECO across schematic and PCB",
-  description:
-    "Coordinated engineering change on a routed board: move parts (with optional rigid carry/auto-displace), swap footprint/value/side across schematic+PCB, add parts like an existing part, remove parts+symbols+copper, reassign pad nets, or resize NPTH mounting/locating holes. Cuts only conflicting copper, preserves seed widths and .kicad_pro, measures before/after KiCad DRC, and optionally adopts in one call (adopt=true).",
-  inputSchema: {
-    id: z.string().regex(/^[A-Za-z0-9._-]+$/).max(80).optional().describe("Optional candidate folder label; auto-generated if omitted."),
-    apply: z.boolean().default(true).describe("false = read-only impact preview; true = apply edit to candidate and prove with KiCad DRC."),
-    adopt: z.boolean().default(false).describe("Adopt the candidate into the project board + schematics atomically over KiCad IPC."),
-    repair: z.boolean().default(true).describe("Auto-reroute nets cut by the edit while preserving seed copper widths."),
-    move: z
-      .array(
-        mutationInputObject({
-          ref: z.string().min(1),
-          x: z.number().finite().optional(),
-          y: z.number().finite().optional(),
-          rotation: z.number().finite().optional(),
-          near: NearTarget.optional(),
-          carry: z.array(z.string().min(1)).optional(),
-          carryAuto: z.union([z.array(z.string().min(1)), z.boolean()]).optional(),
-          anchor: z.boolean().optional(),
-          clear: z.boolean().optional(),
-          radius: z.number().positive().optional(),
-          rotations: z.enum(["keep", "any"]).optional(),
-          clearance: z.number().nonnegative().optional(),
-          edge: z.number().nonnegative().optional(),
-        }),
-      )
-      .optional(),
-    swap: z
-      .array(
-        mutationInputObject({
-          ref: z.string().min(1),
-          value: z.string().optional(),
-          footprint: z.string().min(3).optional(),
-          side: z.enum(["F", "B"]).optional(),
-          dnp: z.boolean().optional(),
-          fields: z.record(z.string(), z.string()).optional(),
-          heightMm: z.number().positive().optional(),
-        }),
-      )
-      .optional(),
-    add: z
-      .array(
-        mutationInputObject({
-          ref: z.string().min(1),
-          like: z.string().min(1).describe("Existing placed part reference to clone sheet/layout defaults from."),
-          value: z.string().optional(),
-          footprint: z.string().min(3).optional(),
-          symbol: z.string().min(3).optional(),
-          pins: z.record(z.string(), z.string()).describe("Pad number -> net name."),
-          near: NearTarget.optional(),
-          link: z.boolean().optional(),
-          side: z.enum(["F", "B"]).optional(),
-          rotation: z.number().finite().optional(),
-          fields: z.record(z.string(), z.string()).optional(),
-          heightMm: z.number().positive().optional(),
-        }),
-      )
-      .optional(),
-    remove: z.array(z.string().min(1)).optional(),
-    reassignPins: z
-      .array(
-        mutationInputObject({
-          ref: z.string().min(1),
-          pad: z.string().min(1),
-          net: z.string().min(1),
-          tapWidthMm: z.number().positive().optional(),
-        }),
-      )
-      .optional(),
-    displace: mutationInputObject({
-      radius: z.number().positive().optional(),
-      clearance: z.number().nonnegative().optional(),
-      padClearance: z.number().nonnegative().optional(),
-      edge: z.number().nonnegative().optional(),
-      rotations: z.enum(["keep", "any"]).optional(),
-    }).optional(),
-    resizeHole: mutationInputObject({
-      ref: z.string().min(1),
-      widthMm: z.number().positive(),
-      heightMm: z.number().positive(),
-      clearanceMm: z.number().nonnegative().optional(),
-      keepout: z.boolean().optional(),
-    }).optional(),
-    replaceNewer: z.boolean().default(false).describe("Adopt candidate even if board.kicad_pcb changed since it was generated."),
-    locksApproved: z.string().trim().min(1).optional(),
-    pcb: z.string().min(1).optional(),
-  },
-  annotations: {
-    readOnlyHint: false,
-    destructiveHint: false,
-    openWorldHint: false,
-    idempotentHint: false,
-  },
-  longRunning: true,
-  handler: (args, outerCtx) =>
-    runDurable(outerCtx, "board_eco", async (ctx) => {
-      const project = ctx.requireProject();
-      const hasOps = Boolean(
-        args.move?.length ||
-          args.swap?.length ||
-          args.add?.length ||
-          args.remove?.length ||
-          args.reassignPins?.length ||
-          args.resizeHole,
-      );
-      if (!hasOps) {
-        throw new ToolError(
-          "Provide at least one ECO operation (move, swap, add, remove, reassignPins, or resizeHole).",
-          "invalid_args",
-        );
-      }
-
-      const cli = await requireKicad(ctx);
-      const files = await locateProject(project.dir, args.pcb);
-      const planId = args.id ?? `eco-${randomUUID().slice(0, 8)}`;
-      const convertNear = (target: z.infer<typeof NearTarget> | undefined) =>
-        target && typeof target === "object" ? [target.x, target.y] : target;
-
-      // Support in-place rotation (`move: [{ ref, rotation }]` without repeating x/y) by reading current poses.
-      const needsCurrentPose = Boolean(
-        args.move?.some((m) => m.x === undefined && m.y === undefined && m.near === undefined && m.rotation !== undefined),
-      );
-      const currentFootprints = needsCurrentPose
-        ? parseBoard(await readFile(files.pcb, "utf8")).footprints
-        : null;
-
-      const plan: Record<string, unknown> = {
-        id: planId,
-        ...(args.move?.length
-          ? {
-              move: args.move.map(({ x, y, rotation, near, carryAuto, ...rest }) => {
-                if ((x !== undefined) !== (y !== undefined)) {
-                  throw new ToolError(`move ${rest.ref}: provide both x and y when specifying coordinates.`, "invalid_args");
-                }
-                if (x === undefined && y === undefined && near === undefined) {
-                  if (rotation === undefined) {
-                    throw new ToolError(`move ${rest.ref}: provide x and y, rotation, or near.`, "invalid_args");
-                  }
-                  const fp = currentFootprints?.get(rest.ref);
-                  if (!fp) {
-                    throw new ToolError(`move ${rest.ref}: footprint not found on ${relative(project.dir, files.pcb)}.`, "not_found");
-                  }
-                  return {
-                    ...rest,
-                    to: [fp.x, fp.y, rotation],
-                    ...(carryAuto !== undefined ? { carry_auto: carryAuto } : {}),
-                  };
-                }
-                return {
-                  ...rest,
-                  ...(x !== undefined && y !== undefined ? { to: [x, y, rotation ?? 0] } : {}),
-                  ...(near !== undefined ? { near: convertNear(near) } : {}),
-                  ...(carryAuto !== undefined ? { carry_auto: carryAuto } : {}),
-                };
-              }),
-            }
-          : {}),
-        ...(args.swap?.length
-          ? {
-              swap: args.swap.map(({ heightMm, ...rest }) => ({
-                ...rest,
-                ...(heightMm !== undefined ? { height_mm: heightMm } : {}),
-              })),
-            }
-          : {}),
-        ...(args.add?.length
-          ? {
-              add: args.add.map(({ near, rotation, heightMm, ...rest }) => ({
-                ...rest,
-                ...(near !== undefined ? { near: convertNear(near) } : {}),
-                ...(rotation !== undefined ? { rot: rotation } : {}),
-                ...(heightMm !== undefined ? { height_mm: heightMm } : {}),
-              })),
-            }
-          : {}),
-        ...(args.remove?.length ? { remove: args.remove } : {}),
-        ...(args.reassignPins?.length
-          ? {
-              net: args.reassignPins.map((entry) => ({
-                pin: `${entry.ref}.${entry.pad}`,
-                to: entry.net,
-                ...(entry.tapWidthMm !== undefined ? { tap_width: entry.tapWidthMm } : {}),
-              })),
-            }
-          : {}),
-        ...(args.displace
-          ? {
-              displace: {
-                ...(args.displace.radius !== undefined ? { radius: args.displace.radius } : {}),
-                ...(args.displace.clearance !== undefined ? { clearance: args.displace.clearance } : {}),
-                ...(args.displace.padClearance !== undefined ? { pad_clearance: args.displace.padClearance } : {}),
-                ...(args.displace.edge !== undefined ? { edge: args.displace.edge } : {}),
-                ...(args.displace.rotations !== undefined ? { rotations: args.displace.rotations } : {}),
-              },
-            }
-          : {}),
-        ...(args.resizeHole
-          ? {
-              hole: {
-                ref: args.resizeHole.ref,
-                size_mm: [args.resizeHole.widthMm, args.resizeHole.heightMm],
-                ...(args.resizeHole.clearanceMm !== undefined ? { clearance_mm: args.resizeHole.clearanceMm } : {}),
-                ...(args.resizeHole.keepout !== undefined ? { keepout: args.resizeHole.keepout } : {}),
-              },
-            }
-          : {}),
-      };
-
-      const mode: edit.EditMode = !args.apply ? "impact" : args.repair ? "full" : "apply";
-      const setup = (await editSetupNeeded(project.dir, mode, args.pcb, args.adopt))
-        ? await prepareBoardForEdit(ctx, cli, project.dir, args.pcb, args.locksApproved)
-        : null;
-
-      let result: edit.EditRunResult;
-      if (args.apply && !args.repair) {
-        const runners = editRunners(ctx, cli);
-        delete runners.repair;
-        result = await edit.runEdit({
-          projectDir: project.dir,
-          plan,
-          mode: "full",
-          ...(args.pcb ? { pcb: args.pcb } : {}),
-          runners,
-        });
-      } else {
-        result = await runEditOutOfCore(
-          ctx,
-          { projectDir: project.dir, plan, mode, ...(args.pcb ? { pcb: args.pcb } : {}) },
-          cli,
-        );
-      }
-
-      const candidatePcbPath = result.candidate
-        ? isAbsolute(result.candidate.pcb)
-          ? result.candidate.pcb
-          : join(result.candidate.dir, result.candidate.pcb)
-        : null;
-
-      let adoption: Awaited<ReturnType<typeof adoptCandidate>> | null = null;
-      if (args.apply && args.adopt && candidatePcbPath) {
-        adoption = await adoptCandidate(ctx, {
-          candidate: candidatePcbPath,
-          board: relative(project.dir, files.pcb),
-          reason: `ECO ${planId}`,
-          ...(args.replaceNewer ? { replaceNewer: true } : {}),
-          replaceNewerArg: "replaceNewer",
-          ...(args.locksApproved ? { locks_approved: args.locksApproved } : {}),
-        });
-      }
-
-      const lines = [
-        ...(setup ? describeEditSetup(setup) : []),
-        `ECO ${planId} (${args.apply ? "applied" : "impact"}): ${result.verdict || result.stage}`,
-        ...(result.repair?.note ? [`Repair: ${result.repair.note}`] : []),
-        ...(candidatePcbPath ? [`Candidate: ${relative(project.dir, candidatePcbPath)}`] : []),
-        ...(adoption ? [adoption.text] : []),
-      ];
-
-      return ok(lines.join("\n"), {
-        planId: result.planId,
-        stage: result.stage,
-        verdict: result.verdict,
-        stop: result.stop ?? null,
-        candidate: result.candidate && candidatePcbPath
-          ? {
-              dir: relative(project.dir, result.candidate.dir),
-              pcb: relative(project.dir, candidatePcbPath),
-            }
-          : null,
-        repair: result.repair ?? null,
-        ...(adoption ? { adoption: adoption.data } : {}),
-      });
-    }),
-});
-
 export const board_silk = defineTool({
   name: "board_silk",
   toolset: "core",
@@ -887,5 +917,5 @@ export const board_silk = defineTool({
     }),
 });
 
-export const v2PcbTools = [pcb_place, pcb_outline, pcb_copper, board_eco, board_silk] as const;
+export const v2PcbTools = [pcb_place, pcb_outline, pcb_copper, board_silk] as const;
 void dirname;

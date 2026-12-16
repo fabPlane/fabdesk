@@ -54,30 +54,30 @@ export const V2_CORE_TOOLS: readonly ToolDef[] = [
   // Parts & Authoring (5 — equal choice of schematic_edit & circuit_build)
   ...v2PartsTools.map(asV2Core),
   ...v2AuthorTools.map(asV2Core),
-  // Direct PCB Layout, Copper, ECO & Silkscreen (5)
+  // Direct PCB Layout, Copper & Silkscreen (4)
   ...v2PcbTools.map(asV2Core),
   // Unified Routing & Durable Jobs (2)
   ...v2RouteTools.map(asV2Core),
   // Render, Export & Revision History (3)
   ...v2DeliverTools.map(asV2Core),
-  // Planning / Project Handoff (1)
-  asV2Core(request_project_creation),
+
 ];
 
 export const V2_CORE_TOOL_NAMES: readonly string[] = V2_CORE_TOOLS.map((t) => t.name);
 
 /** Concise, non-prescriptive MCP instructions (<240 chars so Codex never truncates them). */
 export const V2_INSTRUCTIONS =
-  "All 20 core PCB tools are loaded. Author with schematic_edit or circuit_build; inspect/verify with pcb_inspect & board_check; route with board_route; export with board_export. Freedom by default: shell/Python/kicad-cli edits are valid too.";
+  "All 18 core PCB tools are loaded. Author with schematic_edit or circuit_build; inspect/verify with pcb_inspect & board_check; route with board_route; export with board_export. Freedom by default: shell/Python/kicad-cli edits are valid too.";
 
 /** True: the flat direct-engine v2 MCP surface is the default agent surface (CP4). */
 export function isMcpV2Enabled(_env: NodeJS.ProcessEnv = process.env): boolean {
   return true;
 }
 
-/** Build a flat v2 ToolRegistry containing all 20 core tools plus optional domain packs. */
+/** Build a flat v2 ToolRegistry containing all 18 core tools plus optional domain packs. */
 export function createV2Registry(
   opts: {
+    workspace?: boolean;
     includeCad?: boolean;
     includeSim?: boolean;
     includeComments?: boolean;
@@ -88,6 +88,7 @@ export function createV2Registry(
 ): ToolRegistry {
   const defs: ToolDef[] = [
     ...V2_CORE_TOOLS,
+    ...(opts.workspace ? [asV2Core(request_project_creation)] : []),
     ...(opts.includeSim ? V2_SIM_TOOLS : []),
     ...(opts.includeCad ? V2_CAD_TOOLS : []),
     ...(opts.includeComments ? V2_COMMENTS_TOOLS : []),

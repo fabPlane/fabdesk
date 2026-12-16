@@ -101,7 +101,7 @@ describe("stdio proxy: flat v2 surface for an external agent", () => {
     return created.path;
   };
 
-  test("both placed and empty projects expose the flat 20-tool v2 surface and bind the proxy project", async () => {
+  test("both placed and empty projects expose the flat 18-tool v2 surface and bind the proxy project", async () => {
     const placed = await project("Placed Board", '(kicad_pcb (version 20240108)\n  (footprint "Resistor_SMD:R_0402"\n  )\n)\n');
     const board = await connect(["--project", placed], false, "codex-mcp-client");
     const names = (await board.listTools()).tools.map((t) => t.name).sort();
@@ -150,7 +150,7 @@ describe("stdio standalone mode matches daemon v2 default and app toolset exclus
       expect(listed).not.toContain("load_toolset");
       expect(listed).not.toContain("capability_search");
       expect(listed).not.toContain("capability_call");
-      expect(listed.sort()).toEqual([...V2_CORE_TOOL_NAMES].sort());
+      expect(listed.sort()).toEqual([...V2_CORE_TOOL_NAMES, "request_project_creation"].sort());
     } finally {
       await client.close();
     }
@@ -198,7 +198,7 @@ describe("stdio standalone mode matches daemon v2 default and app toolset exclus
 
       const httpTools = (await httpClient.listTools()).tools.map((t) => t.name).sort();
       const stdioTools = (await stdioClient.listTools()).tools.map((t) => t.name).sort();
-      const expectedTools = [...V2_CORE_TOOL_NAMES].sort();
+      const expectedTools = [...V2_CORE_TOOL_NAMES, "request_project_creation"].sort();
 
       expect(stdioTools).toEqual(expectedTools);
       expect(httpTools).toEqual(expectedTools);

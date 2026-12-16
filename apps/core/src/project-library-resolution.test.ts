@@ -95,3 +95,16 @@ test("missing or broken project library row does not abort searching healthy pro
   const hits = await design.searchFootprints("CM5", 10, dir);
   expect(hits.map((h) => h.libId)).toEqual(["Healthy:CM5_Socket", "Bundled:CM5"]);
 });
+
+test("inline symbol tables resolve inherited pins and the derived reference before compilation", async () => {
+  const { design, dir, calls } = await fixture();
+  await writeFile(join(dir, "Custom.kicad_sym"), `(kicad_symbol_lib
+    (symbol "Base" (property "Reference" "U") (symbol "Base_1_1"
+      (pin input line (at 0 0 0) (name "Sense") (number "A1"))))
+    (symbol "Probe" (extends "Base") (property "Reference" "TP")))`);
+  const symbol = await design.describePart("symbol", "Custom:Probe", dir, "${KIPRJMOD}/Custom.kicad_sym");
+  expect(symbol.referencePrefix).toBe("TP");
+  expect(symbol.pins?.map(pin => pin.number)).toEqual(["A1"]);
+  expect(calls).toEqual([]);
+  await expect(design.describePart("symbol", "Custom:Probe", dir, "../escape.kicad_sym")).rejects.toThrow("escapes");
+});

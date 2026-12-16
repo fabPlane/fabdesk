@@ -59,10 +59,10 @@ async function connectMcp(url: string) {
 }
 
 describe("Fabdesk v2 MCP session, prompt, and adapter integration", () => {
-  test("?profile=v2 lists exact 20 flat core tools with zero discovery/app tools and concise v2 instructions", async () => {
+  test("?profile=v2 lists exact 18 flat core tools with zero discovery/app tools and concise v2 instructions", async () => {
     const srv = await startMcpServer({ interactive: false });
     try {
-      const { client, close } = await connectMcp(`${srv.url}?profile=v2`);
+      const { client, close } = await connectMcp(`${srv.url}?profile=v2&project=active`);
       try {
         const listed = await client.listTools();
         const names = listed.tools.map((t) => t.name);
@@ -91,7 +91,7 @@ describe("Fabdesk v2 MCP session, prompt, and adapter integration", () => {
     delete process.env["FABDESK_MCP_V2"];
     const srv = await startMcpServer({ interactive: true });
     try {
-      // Interactive session gets 20 core + request_user_input = 21 by default
+      // Workspace sessions also get project creation.
       delete process.env["FABDESK_NONINTERACTIVE"];
       const interactive = await connectMcp(srv.url);
       try {
@@ -99,7 +99,8 @@ describe("Fabdesk v2 MCP session, prompt, and adapter integration", () => {
         expect(names).toContain("request_user_input");
         expect(names).not.toContain("capability_search");
         expect(names).not.toContain("load_toolset");
-        expect(names.length).toBe(V2_CORE_TOOL_NAMES.length + 1);
+        expect(names).toContain("request_project_creation");
+        expect(names.length).toBe(V2_CORE_TOOL_NAMES.length + 2);
       } finally {
         await interactive.close();
       }
@@ -115,7 +116,7 @@ describe("Fabdesk v2 MCP session, prompt, and adapter integration", () => {
         expect(names).toContain("cad_export");
         expect(names).toContain("cad_enclosure");
         expect(names).toContain("sim_run");
-        expect(names.length).toBe(V2_CORE_TOOL_NAMES.length + 5);
+        expect(names.length).toBe(V2_CORE_TOOL_NAMES.length + 6);
       } finally {
         await headlessDomains.close();
       }

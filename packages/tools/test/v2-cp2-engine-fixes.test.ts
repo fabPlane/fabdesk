@@ -75,7 +75,7 @@ describe("v2 CP2: MCP resources, review gate, native build guidance, and payload
     );
     expect(out.text).toContain("native KiCad");
     expect(out.text).toContain("schematic_edit");
-    expect(out.text).toContain("board_eco");
+    expect(out.text).toContain("pcb_place");
   });
 
   test("toCallToolResult omits giant raw inline SVGs while preserving structuredContent schema intact", async () => {

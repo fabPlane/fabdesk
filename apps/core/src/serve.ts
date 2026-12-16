@@ -528,6 +528,7 @@ export async function serve(opts: ServeOptions = {}): Promise<Daemon> {
       handle: (token, req) => runs.permissionPrompt(token, req),
     },
     // only agents whose tool timeout fabdesk raised wait the full durable wait (Cursor and Grok keep their default)
+    hasProject: token => Boolean(tokens.lookup(token)?.projectId),
     ownRun: (token) => RAISED_TOOL_TIMEOUT_AGENTS.has(runs.activeRunAgent(token) ?? ""),
   });
 

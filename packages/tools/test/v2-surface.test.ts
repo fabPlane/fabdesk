@@ -33,11 +33,13 @@ function findTupleSchemas(node: unknown, path = "$"): string[] {
 }
 
 describe("Fabdesk v2 tool surface contract", () => {
-  test("exposes exact flat ~20 core tools with zero dynamic discovery or app_* UI tools", () => {
+  test("exposes exact flat 18 core tools with zero dynamic discovery or app_* UI tools", () => {
     const reg = createV2Registry();
     const names = reg.list().map((t) => t.name);
     expect(names).toEqual([...V2_CORE_TOOL_NAMES]);
-    expect(names.length).toBe(20);
+    expect(names.length).toBe(18);
+    expect(names).not.toContain("board_eco");
+    expect(names).not.toContain("request_project_creation");
 
     // Equal first-class authoring choice
     expect(names).toContain("schematic_edit");
@@ -518,7 +520,7 @@ describe("CP4 v2 ergonomic fixes & UI registry isolation", () => {
       source: {
         netlist: {
           components: [
-            { ref: "U1", value: "MCU", footprint: "Package_SO:SOIC-8", libSource: { lib: "Device", part: "R" } },
+            { ref: "U1", value: "MCU", footprint: "Package_SO:SOIC-8", libSource: { lib: "Test", part: "MCU" } },
           ],
           nets: [
             { name: "GND", nodes: [{ ref: "U1", pin: "4" }] },
@@ -537,11 +539,15 @@ describe("CP4 v2 ergonomic fixes & UI registry isolation", () => {
     expect(bad.text).toContain("noConnect references unknown component U99");
 
     // 2. Rejected schematic ERC enrichment surfaces exact component/pin details.
+    services.design.describePart = async (kind, libId) => ({
+      kind, libId, description: "MCU", referencePrefix: "U",
+      pins: [{ number: "1", name: "GND", electricalType: "power_in", position: { x: 0, y: 0 } }],
+    });
     const failedErc = await invokeBuild({
       source: {
         netlist: {
           components: [
-            { ref: "U1", value: "MCU", footprint: "Package_SO:SOIC-8", libSource: { lib: "Device", part: "R" } },
+            { ref: "U1", value: "MCU", footprint: "Package_SO:SOIC-8", libSource: { lib: "Test", part: "MCU" } },
           ],
           nets: [{ name: "GND", nodes: [{ ref: "U1", pin: "1" }] }],
         },
@@ -578,6 +584,6 @@ describe("CP4 v2 ergonomic fixes & UI registry isolation", () => {
     );
     expect(res.isError).toBe(false);
     expect(res.text).toContain('staleCopper="remove"');
-    expect(res.text).toContain("unrouteFirst=true");
+    expect(res.text).toContain("ripConflicting=true");
   });
 });

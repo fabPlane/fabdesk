@@ -129,7 +129,7 @@ export const circuit_build = defineTool({
   toolset: "core",
   title: "Build or validate netlist JSON circuit",
   description:
-    "Compile circuit.netlist.json (or an inline `source` NetlistFile object, which is saved to `entrypoint` before compiling) into board.kicad_sch and board.kicad_pcb. Supports components, nets, noConnects, board outline/layers/rules/placements, and custom libraries. Equal alternative to schematic_edit. Set validateOnly=true for fast structural validation without starting KiCad, or showSchema=true to inspect an example.",
+    "Compile circuit.netlist.json (or an inline `source` NetlistFile object, which is saved to `entrypoint` before compiling) into board.kicad_sch and board.kicad_pcb. Set powerDriven=true only on nets requiring a PWR_FLAG. Checks resolved symbol prefixes and pin numbers. Supports components, nets, noConnects, board outline/layers/rules/placements, and custom libraries. Equal alternative to schematic_edit. Set validateOnly=true for schema and symbol validation without compiling, or showSchema=true to inspect an example.",
   inputSchema: {
     source: NetlistFile.optional().describe(
       "Optional inline netlist JSON object; when provided, it is written to `entrypoint` (default circuit.netlist.json) before validating/compiling.",
@@ -137,7 +137,7 @@ export const circuit_build = defineTool({
     entrypoint: z.string().min(1).optional().describe("Project-relative netlist JSON path (default circuit.netlist.json)."),
     rebuild: z.enum(["preserve", "clean"]).default("preserve"),
     fresh: z.boolean().optional().describe("Discard existing board outline/placement/copper and rebuild from scratch."),
-    validateOnly: z.boolean().default(false).describe("Validate netlist JSON structure/refs/nets without running KiCad."),
+    validateOnly: z.boolean().default(false).describe("Validate netlist structure, references and resolved pins without compiling."),
     showSchema: z.boolean().default(false).describe("Return the circuit.netlist.json schema and minimal example."),
   },
   annotations: {
@@ -191,7 +191,7 @@ export const circuit_build = defineTool({
       ]);
       const nativeHint =
         hasPcb || hasSch
-          ? `This project already has native KiCad files (${[hasSch && "board.kicad_sch", hasPcb && "board.kicad_pcb"].filter(Boolean).join(", ")}) and no ${relEntry}. Edit them directly with schematic_edit, pcb_place, pcb_copper, board_eco, or board_route — or write/pass ${relEntry} if you intentionally want netlist compilation.\n\n`
+          ? `This project already has native KiCad files (${[hasSch && "board.kicad_sch", hasPcb && "board.kicad_pcb"].filter(Boolean).join(", ")}) and no ${relEntry}. Edit them directly with schematic_edit, pcb_place, pcb_copper, or board_route — or write/pass ${relEntry} if you intentionally want netlist compilation.\n\n`
           : `No ${relEntry} exists yet. Create ${relEntry} (or pass the \`source\` object directly to circuit_build) to generate board.kicad_sch and board.kicad_pcb, or author the schematic directly with schematic_edit.\n\n`;
       return {
         ...ok(`${nativeHint}${formatCompilerSourceHelp(COMPILER_SOURCE_GUIDE)}`, {
@@ -268,6 +268,35 @@ export const circuit_build = defineTool({
       if (netName !== undefined) {
         issues.push(`pin ${key} is both on net ${netName} and in noConnects`);
       }
+    }
+
+    // Resolve each distinct part once, including project table overrides.
+    const symbols = new Map<string, Awaited<ReturnType<typeof ctx.services.design.describePart>>>();
+    const pins = new Map<string, Set<string>>();
+    const inline = new Map(file.libraries?.filter(l => l.kind === "symbol").map(l => [l.nickname, l.uri]));
+    const failed = new Set<string>();
+    for (const { ref, libSource: src } of file.netlist.components) {
+      if (!src) continue;
+      const id = src.lib + ":" + src.part;
+      if (failed.has(id)) continue;
+      if (!symbols.has(id)) {
+        try {
+          symbols.set(id, await ctx.services.design.describePart("symbol", id, project.dir, inline.get(src.lib)));
+        } catch (error) {
+          failed.add(id);
+          issues.push(id + ": " + (error instanceof Error ? error.message : String(error)));
+          continue;
+        }
+      }
+      const symbol = symbols.get(id)!;
+      const prefix = symbol.referencePrefix?.match(/^[^0-9?]+/)?.[0];
+      // The compiler normalizes virtual power references itself.
+      if (prefix && !(src.lib === "power" && prefix.startsWith("#")) && ref.match(/^[^0-9?]+/)?.[0] !== prefix)
+        issues.push("symbol_reference_mismatch: " + ref + " uses " + id + " which requires prefix " + prefix);
+      if (symbol.pins) pins.set(ref, new Set(symbol.pins.map(p => p.number)));
+    }
+    for (const { ref, pin } of [...file.netlist.nets.flatMap(n => n.nodes), ...(file.netlist.noConnects ?? [])]) {
+      if (pins.get(ref)?.has(pin) === false) issues.push(ref + ": unknown pin " + pin);
     }
 
     const board = await buildBoardSpec(project);

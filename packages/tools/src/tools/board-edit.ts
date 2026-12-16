@@ -1,5 +1,5 @@
 /**
- * Shared ECO execution runners (`editRunners`, `runEditOutOfCore`) used by v2 `board_eco`,
+ * Shared ECO execution runners (`editRunners`, `runEditOutOfCore`) used by v2 `pcb_place`,
  * plus factual reply formatting (`describeEdit`) retained for existing edit-reply tests.
  */
 import { readFile } from "node:fs/promises";
@@ -47,7 +47,7 @@ export function describeEdit(
       "Next steps",
       r.stop || !r.verdict.startsWith("PASS")
         ? "Resolve the reported operation issues, then rerun mode impact."
-        : nextText ?? "Run board_eco with apply=true.",
+        : nextText ?? "Run pcb_place with apply=true.",
     );
     return lines.join("\n");
   }
@@ -187,7 +187,7 @@ export async function runEditOutOfCore(
     };
     const job = await governor().admit({
       cls: "light",
-      label: "board_eco",
+      label: "coordinated change",
       paths: [o.projectDir],
       signal: c.signal,
       memGiB: await editMemGiB([o.projectDir, ...(candidate ? [candidate] : [])]),
