@@ -103,6 +103,8 @@ ${
     ? ""
     : `${ctx.toolsMarkdown ? `${ctx.toolsMarkdown}\n\n` : ""}- All core PCB MCP tools are already loaded on \`${mcp}\`. For examples use \`project_status\` with help set to a tool or tool.field.
 - Edit native sheets with \`schematic_edit\` or compile \`circuit.netlist.json\` with \`circuit_build\`.
+
+## Working guidelines
 - Freedom by default: direct edits, Python and \`$KICAD_CLI\` are valid. Verify what changed. Use \`board_check\` for DRC, parity, ERC or mating targets.
 - Never create symlinks in the project root. Respect KiCad locked items unless explicitly approved.${ctx.kicadCli ? `\n- Resolved KiCad CLI: \`${ctx.kicadCli}\`.` : ""}${
         ctx.shellExecutables
