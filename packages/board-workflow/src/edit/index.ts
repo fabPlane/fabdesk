@@ -42,3 +42,5 @@ export * from "./project-facts";
 export * from "./reply-delta";
 
 export * from "./locked-copper";
+export { boardFootprint } from "./ops";
+export { appendRaw } from "./text";

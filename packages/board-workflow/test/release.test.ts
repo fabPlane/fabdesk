@@ -257,6 +257,17 @@ describe("fetch cache", () => {
 describe("jlcsim", () => {
   const edaRec = (pads: Array<[number, number, string]>) => ({ url: "u", post: null, fetched: "t", body: eda("T", pads) });
   const top = new Map<string, Array<[number, number]>>([["R1\u00001", [[10, -10.5]]], ["R1\u00002", [[10, -9.5]]]]);
+  test("asymmetric CPL mistakes retain side, copper and actual placed pads for a marked overlay",()=>{
+    const x2 = new Map<string,Array<[number,number]>>([["J1\u00001",[[10,-10]]],["J1\u00002",[[11,-10]]],["J1\u00003",[[10,-8]]]]);
+    const input = {top:x2,bottom:new Map(),codes:{J1:"C1"},captureOverlay:true,eda:()=>edaRec([[0,0,"1"],[4,0,"2"],[0,8,"3"]]),
+      cpl:[{Designator:"J1","Mid X":"15","Mid Y":"-10",Layer:"Top",Rotation:"90"}]};
+    const sim=release.simulatePlacement(input);
+    expect(sim.parts[0]!.verdict).toBe("FAIL");
+    expect(sim.parts[0]!.overlay?.copper).toHaveLength(3);
+    expect(sim.parts[0]!.overlay?.placed).toHaveLength(3);
+    expect(release.placementOverlay(sim.parts)).toContain("J1 · F · 90°");
+    expect(input.cpl[0]!.Rotation).toBe("90");
+  });
   test("rotation JLC needs puts its footprint on our lands; a CPL with the wrong rotation fails and is solved", () => {
     // our copper: pads stacked in y around (10,-10); JLC footprint pads along x: JLC needs it turned by 90 from its own frame
     const jlcPads: Array<[number, number, string]> = [[-2, 0, "1"], [2, 0, "2"]];

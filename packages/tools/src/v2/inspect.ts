@@ -2,6 +2,7 @@
  * Fabdesk v2 inspection tools: `project_status`, `pcb_inspect`, and `schematic_inspect`.
  * Direct-engine, bounded outputs, flat typed schemas, zero v1 workflow ceremony.
  */
+import { traceQuery, traceLines, traceNets, savedXml } from "./schematic-paths";
 import { placementGeometry } from "@fabdesk/kicad";
 import { createHash } from "node:crypto";
 import { mkdtemp, readdir, readFile, rm } from "node:fs/promises";
@@ -584,8 +585,9 @@ export const schematic_inspect = defineTool({
   toolset: "core",
   title: "Inspect native schematic",
   description:
-    "Inspect the saved KiCad schematic hierarchy (detail=summary) or bounded live sheet objects (detail=authoring|full, or filtered by references/netNames/objectIds). Pin coordinates are absolute sheet millimetres.",
+    "Inspect the saved KiCad schematic hierarchy (detail=summary) or bounded live sheet objects (detail=authoring|full, or filtered by references/netNames/objectIds). Use traces to follow a pin to a supply or signal through series R/L/FB components. Pin coordinates are absolute sheet millimetres.",
   inputSchema: {
+    traces: z.array(traceQuery).min(1).max(16).optional(),
     detail: z.enum(["summary", "authoring", "full"]).default("summary"),
     sheet: z.string().min(1).optional(),
     references: z.array(z.string().min(1)).max(200).default([]),
@@ -601,7 +603,7 @@ export const schematic_inspect = defineTool({
   },
   annotations: READ_ONLY,
   handler: async (
-    { detail, sheet, references, netNames, objectIds, kinds, expand, limit, sheetOffset, sheetLimit },
+    { traces, detail, sheet, references, netNames, objectIds, kinds, expand, limit, sheetOffset, sheetLimit },
     ctx,
   ) => {
     const project = ctx.requireProject();
@@ -614,9 +616,17 @@ export const schematic_inspect = defineTool({
       );
     }
 
-    const hierarchy = await inspectSavedHierarchy(ctx, project);
+    const hierarchy = await inspectSavedHierarchy(ctx, project, undefined, {ownedFilesOnly: !!traces});
     if (ctx.board) await ctx.runInScope!(async () => {});
     const hierarchySummary = compactHierarchy(hierarchy, sheetOffset, cappedSheetLimit);
+
+    if (traces) {
+      if (ctx.board || targeted || sheet || detail !== "summary" || !hierarchy.complete)
+        throw new ToolError("Use traces alone on a complete saved project hierarchy.", "precondition");
+      const xml = await savedXml(ctx, hierarchy);
+      const rows = traceNets(xml, traces);
+      return ok(traceLines(rows).join("\n"), { hierarchy: hierarchySummary, traces: rows });
+    }
 
     if (detail === "summary" && !targeted) {
       const text = `Saved schematic hierarchy ${hierarchy.complete ? "complete" : "INCOMPLETE"} (${hierarchy.aggregateRevision.slice(0, 12)}): ${hierarchy.counts.components} components, ${hierarchy.counts.nets} nets, ${hierarchy.counts.sheets} sheet(s).`;

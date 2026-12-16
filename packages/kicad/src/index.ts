@@ -60,6 +60,7 @@ export {
   exportOwnedSchematicSvg,
   exportOwnedSchematicPage,
   exportOwnedSchematicBom,
+  exportOwnedNetlist,
   type OwnedSchematicBom,
   type OwnedSchematicSvg,
   type SchematicHierarchy,

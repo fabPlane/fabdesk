@@ -577,12 +577,12 @@ export const board_export = defineTool({
           }
         }
         return ok(
-          `Exported exports/positions.csv (${args.bomMode}; ${featureCount} PCB feature(s) excluded).${jlc ? ` JLC CPL: ${relative(project.dir, jlc.cpl)}.` : ""}`,
+          `Exported exports/positions.csv (${args.bomMode}; ${featureCount} PCB feature(s) excluded).${jlc ? ` JLC CPL: ${relative(project.dir, jlc.cpl)}. ${jlc.summary.pass} pass, ${jlc.summary.fail} failed [${jlc.failing.slice(0,15).join(", ")}], ${jlc.summary.noFootprint.length} unverified. See exports/placement-verification.json and exports/placement-overlay.svg.` : ""}`,
           {
             path: `${PROJECT_FILES.exports}/positions.csv`,
             mode: args.bomMode,
             featuresExcluded: featureCount,
-            ...(jlc ? { jlc: { cpl: relative(project.dir, jlc.cpl), bom: relative(project.dir, jlc.bom), ...jlc.summary } } : {}),
+            ...(jlc ? { jlc: { cpl: relative(project.dir, jlc.cpl), bom: relative(project.dir, jlc.bom), report: relative(project.dir,jlc.report), overlay: relative(project.dir,jlc.overlay), failing:jlc.failing, ...jlc.summary } } : {}),
           },
         );
       }

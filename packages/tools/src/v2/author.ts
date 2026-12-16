@@ -11,7 +11,9 @@ import { PROJECT_FILES, exists, jailPath, writeAtomic } from "../fs";
 import { defineTool, mutationInputObject, ToolError } from "../registry";
 import { buildBoardSpec, checkBoardLayers, describeViolation, escapedNetNames } from "../tools/core";
 import { COMPILER_SOURCE_GUIDE, formatCompilerSourceHelp } from "../tools/compiler-source-guide";
-import { ok, p, writeReport } from "../tools/common";
+import { insertion, previewInsertions } from "./mating";
+import { savedXml } from "./schematic-paths";
+import { inspectSavedHierarchy, ok, p, writeReport } from "../tools/common";
 
 const Point = mutationInputObject({
   x: z.number().finite().describe("Schematic X coordinate in millimetres"),
@@ -426,6 +428,7 @@ export const pcb_update_from_schematic = defineTool({
     "Forward-annotate the saved schematic into board.kicad_pcb (equivalent to KiCad's Update PCB from Schematic). Pass dryRun=true to preview changes without saving.",
   inputSchema: {
     dryRun: z.boolean().default(false),
+    preview: z.array(insertion).min(1).max(8).optional().describe("Dry-run only. Map missing schematic pins onto proposed footprint poses and inspect courtyard collisions even if ERC blocks sync."),
   },
   annotations: {
     readOnlyHint: false,
@@ -433,14 +436,28 @@ export const pcb_update_from_schematic = defineTool({
     openWorldHint: false,
     idempotentHint: false,
   },
-  handler: async ({ dryRun }, ctx) => {
+  handler: async ({ dryRun, preview }, ctx) => {
+    if (preview && !dryRun) throw new ToolError("Insertion preview requires dryRun=true", "invalid_args");
     const project = ctx.requireProject();
     const res = await ctx.services.design.syncSchematicToPcb(project.dir, dryRun);
+    let geometry;
+    let warning = "";
+    if (preview) {
+      try {
+        const hierarchy = await inspectSavedHierarchy(ctx,project,undefined,{ownedFilesOnly:true});
+        const xml = await savedXml(ctx,hierarchy);
+        geometry = await previewInsertions(project.dir, await readFile(await jailPath(project.dir,PROJECT_FILES.boardPcb),"utf8"), xml, preview);
+      } catch (e) { warning = "Preview unavailable: " + String(e); }
+    }
     const text = [
       `${dryRun ? "Dry-run" : "Update"} PCB from schematic: ${res.ok ? "ok" : "BLOCKED"} (${res.update.newFootprints} new footprint(s), ${res.update.errors} update errors, ${res.update.warnings} warnings; ERC ${res.erc.errors} errors / ${res.erc.warnings} warnings${res.parity !== undefined ? `; parity ${res.parity}` : ""}; ${res.saved ? "saved" : "not saved"}).`,
+      ...(warning ? [warning] : []),
+      ...(geometry ? ["In-memory pose preview only. ERC and sync gates unchanged.",
+        ...geometry.placements.map(r=>`${r.ref} ${r.side} ${r.rotation}°: ${r.pads.length} pad positions, ${r.unmapped.length} unmapped pins`),
+        ...geometry.overlaps.slice(0,16).map(o=>`Courtyard overlap ${o.refs.join(" / ")}: ${o.xMm} × ${o.yMm} mm`)] : []),
       ...(res.update.report?.trim() ? [res.update.report.trim().slice(0, 4000)] : []),
     ].join("\n");
-    return { ...ok(text, res), isError: !res.ok };
+    return { ...ok(text, geometry ? {...res,geometry} : res), isError: !res.ok || !!warning };
   },
 });
 

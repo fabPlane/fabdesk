@@ -11,6 +11,8 @@ import { release } from "@fabdesk/board-workflow";
 import { bomDirOf, readBomState, readProxies, releaseHome } from "./release-state";
 
 export interface JlcExport {
+  overlay: string;
+  report: string;
   cpl: string;
   bom: string;
   summary: { placements: number; pass: number; fail: number; noFootprint: string[]; rotationDiffers: number; noLcscCode: string[] };
@@ -57,6 +59,7 @@ export async function writeJlcExports(input: { exportGerbers: (outDir: string) =
   const codes: Record<string, string | undefined> = {};
   for (const r of rows.bom) for (const d of r[1]!.split(",")) codes[d] = r[3];
   const sim = release.simulatePlacement({
+    captureOverlay: true,
     cpl: rows.cpl.map((r) => ({ Designator: r[0]!, "Mid X": r[1]!, "Mid Y": r[2]!, Layer: r[3]!, Rotation: r[4]! })),
     codes,
     top,
@@ -70,8 +73,13 @@ export async function writeJlcExports(input: { exportGerbers: (outDir: string) =
       }
     },
   });
+  const report = join(input.outDir, "placement-verification.json");
+  const overlay = join(input.outDir, "placement-overlay.svg");
+  await writeFile(report, JSON.stringify({convention:sim.convention,summary:sim.summary,parts:sim.parts},null,2));
+  await writeFile(overlay,release.placementOverlay(sim.parts));
   await rm(gdir, { recursive: true, force: true });
   return {
+    report, overlay,
     cpl: cplPath,
     bom: bomPath,
     source,
