@@ -849,7 +849,11 @@ export class AgentRunManager {
               break;
             }
             case "text":
-              appendText("text", ev.delta);
+              // Keep the original delta in the trace. Only the rendered transcript
+              // needs a paragraph break between distinct provider messages.
+              appendText("text", ev.messageStart && contentMd && !contentMd.endsWith("\n\n")
+                ? (contentMd.endsWith("\n") ? "\n" : "\n\n") + ev.delta
+                : ev.delta);
               break;
             case "thinking":
               appendText("thinking", ev.delta);

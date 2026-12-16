@@ -157,6 +157,21 @@ test("Antigravity's native approval appears in the chat in Full mode", async () 
   }));
 });
 
+test("distinct provider messages stay readable in the persisted reply", async () => {
+  const h = await harness();
+  const t = h.thread();
+  await h.start(t.id, null);
+  h.runs[0]!.finish([
+    { type: "text", delta: "Checked.", messageStart: true },
+    { type: "text", delta: "{", messageStart: true },
+    { type: "text", delta: "}" },
+  ]);
+  await settle();
+  const reply = h.store.threads.messages(t.id).find(m => m.role === "assistant");
+  expect(reply?.contentMd).toBe("Checked.\n\n{}");
+  expect(reply?.parts).toContainEqual({ type: "text", text: reply!.contentMd });
+});
+
 describe("AgentRunManager project lease", () => {
   test("a CLI failure emitted as text and repeated errors is saved only once", async () => {
     const h = await harness();
