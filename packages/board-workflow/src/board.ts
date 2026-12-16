@@ -109,9 +109,23 @@ function copperOrder(a: string, b: string): number {
   return ka[0] - kb[0] || ka[1] - kb[1] || ka[2] - kb[2];
 }
 
-function readFootprint(fp: SNode, pads: Pad[], detailed: boolean): Footprint | null {
+/** KiCad 6 and 7 store built-in fields as fp_text. Prefer modern properties
+ * even when intentionally blank. Never infer identity from user graphics. */
+export function footprintProperties(fp: SNode): Record<string, string> {
   const props: Record<string, string> = {};
   for (const p of kids(fp, "property")) props[String(p[1])] = String(p[2] ?? "");
+  if (props["Reference"] === undefined || props["Value"] === undefined) {
+    for (const field of kids(fp, "fp_text")) {
+      if (typeof field[2] !== "string") continue;
+      if (field[1] === "reference") props["Reference"] ??= field[2];
+      if (field[1] === "value") props["Value"] ??= field[2];
+    }
+  }
+  return props;
+}
+
+function readFootprint(fp: SNode, pads: Pad[], detailed: boolean): Footprint | null {
+  const props = footprintProperties(fp);
   const ref = props["Reference"];
   if (ref === undefined) return null;
   const tr = kid(fp, "transform");

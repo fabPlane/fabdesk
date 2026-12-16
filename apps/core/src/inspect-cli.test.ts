@@ -92,3 +92,37 @@ test("single paths resolve pad nets and keep branch lengths separate from main c
   ])
     expect(read(bad)[0]).toHaveProperty("error");
 });
+
+test("legacy footprint text gives the same pin, value and mating facts as current properties", () => {
+  const fitted = board.replace("smd dnp", "smd");
+  const legacy = fitted.replace(
+    '(property "Reference" "J1")',
+    '(fp_text user "U9") (fp_text reference "J1" (at 0 1) hide) (fp_text value "Socket")',
+  );
+  const request = {
+    references: ["J1", "U9"],
+    pinChecks: [{ pad: "J1.1", net: "P" }],
+    mating: [
+      {
+        ref: "J1",
+        side: "F.Cu",
+        toleranceMm: 0.01,
+        pads: [{ pad: "1", x: 22, y: 29, axisDeg: 90 }],
+      },
+    ],
+  };
+  const read = (text: string) => inspectBoardFile(Buffer.from(text), request);
+  const result = read(legacy);
+  expect(result.counts).toMatchObject({ footprints: 1, pads: 3 });
+  expect(result.missing?.references).toEqual(["U9"]);
+  expect(result.components?.[0]?.value).toBe("Socket");
+  expect(result.pinChecks?.[0]?.status).toBe("match");
+  expect(result.mating?.[0]?.status).toBe("match");
+  const modern = read(fitted.replace("(attr smd", '(property "Value" "Socket") (attr smd'));
+  expect(result).toEqual({ ...modern, sha256: result.sha256 });
+  const mixed = read(
+    legacy.replace("(attr smd", '(property "Reference" "U9") (property "Value" "") (attr smd'),
+  );
+  expect(mixed.components?.[0]).toMatchObject({ ref: "U9", value: "" });
+  expect(mixed.pinChecks?.[0]?.status).toBe("unknown");
+});

@@ -1,4 +1,4 @@
-import { kid, kids, parseSexpr, type SNode } from "@fabdesk/board-workflow";
+import { footprintProperties, kid, kids, parseSexpr, type SNode } from "@fabdesk/board-workflow";
 import { z } from "zod/v4";
 
 export const drawing = z.strictObject({
@@ -92,9 +92,7 @@ export function inspectMating(text: string, drawings: Drawing[]) {
   const fps = kids(root, "footprint");
   return drawings.map((target) => {
     const unknown = (reason: string) => ({ ref: target.ref, status: "unknown" as const, reason });
-    const parts = fps.filter((fp) =>
-      kids(fp, "property").some((p) => p[1] === "Reference" && p[2] === target.ref),
-    );
+    const parts = fps.filter((fp) => footprintProperties(fp)["Reference"] === target.ref);
     if (parts.length !== 1) return unknown("Missing or ambiguous reference");
     const fp = parts[0]!,
       tr = kid(fp, "transform");

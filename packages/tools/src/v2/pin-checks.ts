@@ -1,4 +1,4 @@
-import { kid, kids, parseSexpr, quotedAtom, readBoard, release } from "@fabdesk/board-workflow";
+import { footprintProperties, kid, kids, parseSexpr, quotedAtom, readBoard, release } from "@fabdesk/board-workflow";
 import { z } from "zod/v4";
 
 const name = z.string().min(1).max(180);
@@ -49,7 +49,7 @@ export function inspectPins(text: string, checks: Check[]) {
     );
   // Resolve legacy numeric references in memory. A quoted numeric name is literal.
   for (const fp of kids(root, "footprint")) {
-    const ref = String(kids(fp, "property").find((p) => p[1] === "Reference")?.[2] ?? "");
+    const ref = footprintProperties(fp)["Reference"] ?? "";
     const transform = kid(fp, "transform");
     const origin = transform ? kid(transform, "translate") : kid(fp, "at");
     const rotation = transform ? kid(transform, "rotate")?.[1] : origin?.[3];

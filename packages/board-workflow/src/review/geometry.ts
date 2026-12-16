@@ -1,4 +1,5 @@
 /** Board geometry the review reads beyond the shared board model: every footprint with its flags, outline, courtyards. */
+import { footprintProperties } from "../board";
 import { kid, kids, num, type SNode } from "../sexpr";
 
 export interface PartPad {
@@ -38,8 +39,7 @@ export const mod360 = (r: number) => ((r % 360) + 360) % 360;
 export function boardParts(root: SNode): Part[] {
   const out: Part[] = [];
   for (const fp of kids(root, "footprint")) {
-    const props: Record<string, string> = {};
-    for (const p of kids(fp, "property")) props[String(p[1])] = String(p[2] ?? "");
+    const props = footprintProperties(fp);
     const attr = kid(fp, "attr") ?? [];
     const flags = new Set(attr.slice(1).filter((x): x is string => typeof x === "string"));
     const dnp = kid(fp, "dnp");
