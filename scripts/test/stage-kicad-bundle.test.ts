@@ -65,7 +65,7 @@ describe.skipIf(process.platform === "win32")("deduplicateMacKicadLibraries", ()
 describe("supplementKicadNotices", () => {
   test("adds exact-revision notices without replacing notices supplied by the archive", async () => {
     const root = mkdtempSync(join(tmpdir(), "fabdesk-kicad-notices-"));
-    const commit = "329aba9ff0f405542026dd57abeaef242e34237d";
+    const commit = "80b603ec07a37b20f1a4537c19588daee46537c3";
     try {
       await supplementKicadNotices(root, "0000000000000000000000000000000000000000");
       expect(() => statSync(join(root, "licenses"))).toThrow();
