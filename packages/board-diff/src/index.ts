@@ -25,9 +25,11 @@ export { snapshotFromNetlist } from "./netlist";
 export { mergeSnapshots, snapshotFromSources } from "./snapshot";
 export { diffBoards, diffSummary, formatDiffText } from "./diff";
 export {
+  boardChangeRegion,
   boardDrawingSvg,
   boardPadBoxes,
   boardPairDrawings,
+  boardPairFrame,
   boardPartBounds,
   boardSize,
   compareBoardPair,

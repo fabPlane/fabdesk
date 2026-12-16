@@ -1,0 +1,43 @@
+# Dogfoods the PCB diff action (packages/board-diff/action.yml) on this repository's own boards.
+# See docs/pcb-diff-action.md.
+name: PCB diff
+
+on:
+  pull_request:
+    paths:
+      - "**/*.kicad_pcb"
+      - "packages/board-diff/**"
+      - ".github/workflows/pcb-diff.yml"
+  workflow_dispatch:
+    inputs:
+      base:
+        description: Revision to compare from
+        required: true
+        type: string
+      head:
+        description: Revision to compare to (defaults to the selected branch)
+        required: false
+        type: string
+
+concurrency:
+  group: pcb-diff-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: write # push drawings to the pcb-diff-assets branch
+  pull-requests: write # keep the report comment up to date
+
+jobs:
+  diff:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          submodules: false
+          persist-credentials: false
+
+      - uses: ./packages/board-diff
+        with:
+          base: ${{ inputs.base }}
+          head: ${{ inputs.head }}
