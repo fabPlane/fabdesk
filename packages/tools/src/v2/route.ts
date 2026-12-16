@@ -77,7 +77,16 @@ type ScoreSummary = {
   unconnected: number;
   openNets: string[];
   unconnectedItems: DrcViolation[];
+  errorTypes: Record<string, number>;
 };
+
+function formatErrorBreakdown(errorTypes: Record<string, number> | undefined): string {
+  if (!errorTypes) return "";
+  const entries = Object.entries(errorTypes).sort((a, b) => b[1] - a[1]);
+  if (!entries.length) return "";
+  const top = entries.slice(0, 4).map(([type, count]) => `${count} ${type}`);
+  return ` (${top.join(", ")}${entries.length > 4 ? ", ..." : ""})`;
+}
 
 async function readCopperFile(pcbPath: string) {
   return copperBoard(await readFile(pcbPath, "utf8"));
@@ -149,12 +158,19 @@ async function scoreStageBoard(
         .filter((n): n is string => Boolean(n)),
     ),
   ].sort();
+  const errorTypes: Record<string, number> = {};
+  for (const v of report.violations) {
+    if (v.severity !== "error") continue;
+    const rule = v.rule || "error";
+    errorTypes[rule] = (errorTypes[rule] ?? 0) + 1;
+  }
   return {
     errors: report.counts.errors,
     warnings: report.counts.warnings,
     unconnected: report.counts.unconnected,
     openNets,
     unconnectedItems: report.unconnected,
+    errorTypes,
   };
 }
 
@@ -1036,15 +1052,27 @@ export const board_route = defineTool({
             }
           : null;
 
+        const baselineShorts = before.errorTypes.shorting_items ?? 0;
+        const winnerShorts = winner?.after?.errorTypes.shorting_items ?? 0;
+        const shortsNote =
+          baselineShorts > 0 && !args.unrouteFirst && (!winner || winnerShorts > 0)
+            ? [
+                `Note: baseline already had ${baselineShorts} shorting_items error(s) on existing copper/footprints; pass unrouteFirst=true (or ripNets) to clear displaced tracks before routing, or separate overlapping pads via pcb_place.`,
+              ]
+            : [];
+
         const lines = [
-          `Baseline (${pcbRel}): ${before.errors} DRC errors, ${before.unconnected} unconnected.`,
+          `Baseline (${pcbRel}): ${before.errors} DRC errors${formatErrorBreakdown(before.errorTypes)}, ${before.unconnected} unconnected.`,
           ...summaryRows.map((row) =>
             row.status === "failed"
               ? `- ${row.label} (${row.router}, ${row.wallSec}s): FAILED — ${row.error}`
-              : `- ${row.label} (${row.router}, ${row.wallSec}s): ${row.errors} errors, ${row.unconnected} unconnected [${row.status}] (${row.candidatePath})${
+              : `- ${row.label} (${row.router}, ${row.wallSec}s): ${row.errors} errors${formatErrorBreakdown(
+                  outcomes.find((o) => o.label === row.label)?.after?.errorTypes,
+                )}, ${row.unconnected} unconnected [${row.status}] (${row.candidatePath})${
                   row.narrowedNets.length ? ` | WARNING narrowed: ${row.narrowedNets.join(", ")}` : ""
                 }`,
           ),
+          ...shortsNote,
           ...(adoption
             ? [adoption.text]
             : nextAdoptArgs

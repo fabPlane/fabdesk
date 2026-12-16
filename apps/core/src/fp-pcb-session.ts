@@ -125,6 +125,33 @@ export class FpPcbSessions {
     return schematic;
   }
 
+  /** True when the open schematic has genuine unsaved edits (ignoring KiCad 10 load-dirty state). */
+  async isSchematicUnsaved(projectDir: string): Promise<boolean> {
+    const session = await this.session(projectDir);
+    const schematic = await session.kicad.currentSchematic();
+    return Boolean(
+      schematic &&
+        (await isDocumentUnsaved(this.loadDirtyRevisions, projectDir, "board.kicad_sch", schematic)),
+    );
+  }
+
+  /**
+   * Reload `board.kicad_sch` from disk after a read-only operation (such as `schematic.erc.run()`)
+   * bumped KiCad's in-memory modified/revision state, preserving accurate load-dirty provenance so
+   * subsequent `assertSchematicSaved` checks do not report false unsaved-edit conflicts.
+   */
+  async reloadSchematicFromDisk(
+    projectDir: string,
+    session: ProjectSession,
+    schematic: Schematic,
+  ): Promise<void> {
+    const schPath = join(projectDir, "board.kicad_sch");
+    this.documentGenerations.set(schPath, (this.documentGenerations.get(schPath) ?? 0) + 1);
+    await schematic.close().catch(() => undefined);
+    const reopened = await session.kicad.openSchematic(schPath).catch(() => null);
+    await this.recordLoadState(projectDir, "board.kicad_sch", reopened);
+  }
+
   /** Placement recovery may restart KiCad; never discard unsaved schematic work. */
   async assertSchematicSaved(projectDir: string): Promise<void> {
     const session = await this.session(projectDir);

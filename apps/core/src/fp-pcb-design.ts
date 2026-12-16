@@ -665,6 +665,23 @@ export function createFpPcbDesign(deps: FpPcbDesignDeps): DesignService {
       for (const f of ["board.kicad_pcb", "board.kicad_pro", "board.kicad_prl", "board.kicad_sch"])
         await rm(join(opts.projectDir, f), { force: true });
     }
+    const generatedFiles = ["board.kicad_pcb", "board.kicad_pro", "board.kicad_prl", "board.kicad_sch"] as const;
+    const existedBefore = new Map<string, boolean>();
+    for (const f of generatedFiles) {
+      existedBefore.set(
+        f,
+        await stat(join(opts.projectDir, f))
+          .then((s) => s.isFile())
+          .catch(() => false),
+      );
+    }
+    const cleanupStubsFromFailedCompile = async (): Promise<void> => {
+      for (const f of generatedFiles) {
+        if (!existedBefore.get(f)) {
+          await rm(join(opts.projectDir, f), { force: true }).catch(() => undefined);
+        }
+      }
+    };
     opts.progress?.(0.05, "session");
     const job = await deps.sessions.withRetry(opts.projectDir, (s) => {
       // The compile registers libraries, which saves KiCad's in-memory tables over the saved ones.
@@ -692,9 +709,9 @@ export function createFpPcbDesign(deps: FpPcbDesignDeps): DesignService {
     const empty = { components: 0, nets: 0, footprintsAdded: 0, footprintsPlaced: 0 };
     if (!job.result) {
       // A failed compile job may have created stub files or left dirty in-memory state on the
-      // session; release it so the next tool reconnects cleanly from disk instead of hitting
-      // disk/session conflicts or "already exists" errors.
+      // session; release it and remove any empty stubs that did not exist before the failed run.
       await deps.sessions.release(opts.projectDir).catch(() => undefined);
+      await cleanupStubsFromFailedCompile();
       return {
         ok: false,
         errors: [
@@ -754,10 +771,11 @@ export function createFpPcbDesign(deps: FpPcbDesignDeps): DesignService {
           }
         }
       }
-      // A rejected compile (e.g. schematic_parity conflict) can leave the live KiCad session
-      // modified in memory relative to disk; restart so follow-up inspection/placement tools
-      // never wedge on disk/session conflicts.
+      // A rejected compile can leave the live KiCad session dirty relative to disk or leave empty
+      // stub files behind on a first greenfield compile. Close the session and remove any stub
+      // files that did not exist before this failed compile.
       await deps.sessions.restart(opts.projectDir).catch(() => undefined);
+      await cleanupStubsFromFailedCompile();
     }
     // The stackup the compile actually left on the board, so circuit_build can keep fabdesk.json
     // in step with it. Best effort: a build is not failed because this read failed.
@@ -853,7 +871,10 @@ export function createFpPcbDesign(deps: FpPcbDesignDeps): DesignService {
     const hierarchy = await schematic.hierarchy();
     const { selected: selectedEntry } = resolveSchematicSheet(hierarchy, selectedSheet);
     const root = schematic.sheet(selectedEntry.path, selectedEntry);
-    const wasClean = (await schematic.modified().catch(() => undefined)) === false;
+    const wasUnsaved =
+      typeof deps.sessions.isSchematicUnsaved === "function"
+        ? await deps.sessions.isSchematicUnsaved(projectDir).catch(() => false)
+        : (await schematic.modified().catch(() => undefined)) !== false;
     const [symbols, items, nets, erc, revision, pcbRevision] = await Promise.all([
       root.getSymbols(),
       root.getAllItems(),
@@ -862,13 +883,22 @@ export function createFpPcbDesign(deps: FpPcbDesignDeps): DesignService {
       schematic.revision(),
       board.revision(),
     ]);
-    // Read-only ERC in KiCad 10 can mark a clean schematic modified in memory (ERC markers).
-    // Reload it from disk when it was clean beforehand so read-only inspection never poisons
-    // subsequent save/adoption checks.
-    if (wasClean && (await schematic.modified().catch(() => false)) === true) {
-      const schPath = join(projectDir, "board.kicad_sch");
-      await schematic.close().catch(() => undefined);
-      await session.kicad.openSchematic(schPath).catch(() => undefined);
+    // Read-only ERC in KiCad 10 can mark a schematic modified or increment its revision in memory
+    // (including pre-KiCad-10 schematics that were already load-dirty). Reload it from disk and
+    // re-record load state whenever it had no genuine unsaved user edits beforehand so read-only
+    // inspection never poisons subsequent save/placement checks.
+    const nowUnsaved =
+      typeof deps.sessions.isSchematicUnsaved === "function"
+        ? await deps.sessions.isSchematicUnsaved(projectDir).catch(() => false)
+        : (await schematic.modified().catch(() => false)) === true;
+    if (!wasUnsaved && nowUnsaved) {
+      if (typeof deps.sessions.reloadSchematicFromDisk === "function") {
+        await deps.sessions.reloadSchematicFromDisk(projectDir, session, schematic);
+      } else {
+        const schPath = join(projectDir, "board.kicad_sch");
+        await schematic.close().catch(() => undefined);
+        await session.kicad.openSchematic(schPath).catch(() => undefined);
+      }
     }
     const netByItem = new Map<string, string>();
     for (const net of nets)

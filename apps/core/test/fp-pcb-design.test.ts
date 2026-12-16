@@ -1,4 +1,7 @@
 import { describe, expect, test } from "bun:test";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import type { FpPcbCompileJob } from "@fabdesk/protocol";
 import { FpPcbHealth } from "@fabdesk/protocol";
 import { create } from "@bufbuild/protobuf";
@@ -1288,5 +1291,115 @@ describe("embedded footprint placement recovery", () => {
       save: false,
     });
     expect(createdTexts).toEqual(["GND", "IN+"]);
+  });
+
+  test("schematicInspect reloads pre-KiCad-10 load-dirty schematic after ERC bumps revision so assertSchematicSaved passes", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "fp-pcb-erc-reload-"));
+    try {
+      await writeFile(join(dir, "board.kicad_sch"), "(kicad_sch)\n");
+      const rootEntry = create(SheetInstanceSchema, {
+        name: "",
+        filename: "board.kicad_sch",
+        path: create(SheetPathSchema, { path: [{ value: "root" }], pathHumanReadable: "/" }),
+      });
+      let revision = 10n;
+      let closes = 0;
+      let opens = 0;
+      const makeSchematic = () => ({
+        hierarchy: async () => [rootEntry],
+        sheet: () => ({
+          getSymbols: async () => [],
+          getAllItems: async () => [],
+        }),
+        netlist: async () => [],
+        erc: {
+          run: async () => {
+            // KiCad 10 ERC increments the in-memory schematic revision when adding ERC markers.
+            revision += 1n;
+            return { errorCount: 0, warningCount: 0, markers: [] };
+          },
+        },
+        // Pre-KiCad-10 schematics are already marked modified() === true immediately on load.
+        modified: async () => true,
+        revision: async () => revision,
+        close: async () => {
+          closes += 1;
+        },
+      });
+      let liveSchematic = makeSchematic();
+      const sessions = new FpPcbSessions(() => ({}) as never);
+      const fakeSession = {
+        id: "sess-erc",
+        path: join(dir, "board.kicad_pro"),
+        kicad: {
+          currentSchematic: async () => liveSchematic,
+          openSchematic: async () => {
+            opens += 1;
+            revision = 10n;
+            liveSchematic = makeSchematic();
+            return liveSchematic;
+          },
+        },
+      } as unknown as ProjectSession;
+      sessions.session = async () => fakeSession;
+      await (sessions as unknown as { recordLoadState: (d: string, f: string, doc: unknown) => Promise<void> })
+        .recordLoadState(dir, "board.kicad_sch", liveSchematic);
+      sessions.ensureProject = async () =>
+        ({
+          session: fakeSession,
+          schematic: liveSchematic,
+          board: { revision: async () => 1n },
+        }) as never;
+
+      // Before schematicInspect, pre-10 load-dirty schematic is NOT considered unsaved.
+      await sessions.assertSchematicSaved(dir);
+      const design = createFpPcbDesign({ bridge: () => ({}) as never, sessions });
+      await design.schematicInspect(dir);
+      // schematicInspect reloaded the ERC-dirtied schematic and re-recorded load state.
+      expect(closes).toBe(1);
+      expect(opens).toBe(1);
+      // Subsequent pcb_place guard MUST still pass!
+      await sessions.assertSchematicSaved(dir);
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("failed greenfield build cleans up newly created empty stub board files", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "fp-pcb-stub-cleanup-"));
+    try {
+      await writeFile(join(dir, "circuit.netlist.json"), JSON.stringify({ netlist: { components: [], nets: [] } }));
+      const bridge = {
+        compile: async () => {
+          // Simulate KiCad creating empty stub files before failing ERC/compile.
+          await writeFile(join(dir, "board.kicad_pcb"), "(kicad_pcb)\n");
+          await writeFile(join(dir, "board.kicad_sch"), "(kicad_sch)\n");
+          await writeFile(join(dir, "board.kicad_pro"), "{}\n");
+          return {
+            id: "job-fail",
+            state: "done",
+            result: {
+              ok: false,
+              diagnostics: [{ severity: "error", code: "erc_errors", message: "Pin not connected" }],
+              counts: { components: 0, nets: 0, footprintsAdded: 0, footprintsPlaced: 0 },
+            },
+          };
+        },
+      } as unknown as FpPcbBridgeClient;
+      const sessions = {
+        withRetry: async (_dir: string, fn: (s: { id: string; path: string | null }) => unknown) =>
+          fn({ id: "sess-1", path: null }),
+        restart: async () => {},
+        preservingProjectLibraries: async (_dir: string, _session: unknown, fn: () => unknown) => fn(),
+      } as unknown as FpPcbSessions;
+      const design = createFpPcbDesign({ bridge: () => bridge, sessions });
+      const res = await design.build({ projectDir: dir });
+      expect(res.ok).toBe(false);
+      expect(await Bun.file(join(dir, "board.kicad_pcb")).exists()).toBe(false);
+      expect(await Bun.file(join(dir, "board.kicad_sch")).exists()).toBe(false);
+      expect(await Bun.file(join(dir, "board.kicad_pro")).exists()).toBe(false);
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
   });
 });

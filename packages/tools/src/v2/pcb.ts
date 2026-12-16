@@ -83,9 +83,15 @@ export const pcb_place = defineTool({
         ? `Placement blocked; unknown references: ${result.missing.join(", ")}.`
         : `Placed ${result.moved.length} footprint(s) (PCB rev ${result.revision}): ${result.moved.join(", ") || "unchanged"}.`,
     ];
-    for (const [ref, report] of Object.entries(result.staleCopper ?? {})) {
+    const staleEntries = Object.entries(result.staleCopper ?? {});
+    for (const [ref, report] of staleEntries) {
       lines.push(
         `${ref}: ${report.staleCount} stale copper item(s) on ${report.nets.length} net(s); ${report.shortedCount} touch other-net pads.`,
+      );
+    }
+    if (staleEntries.length > 0 && staleCopper === "keep") {
+      lines.push(
+        `Displaced copper was kept (staleCopper="keep"). Pass staleCopper="remove" on pcb_place or unrouteFirst=true on board_route before rerouting.`,
       );
     }
     if (result.removedCopper) {

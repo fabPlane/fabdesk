@@ -2,12 +2,14 @@
  * Fabdesk v2 authoring tools: `schematic_edit`, `circuit_build`, and `pcb_update_from_schematic`.
  * Equal first-class authoring choice between native schematic editing and JSON netlist compilation.
  */
-import { readFile } from "node:fs/promises";
+import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { isAbsolute, join } from "node:path";
 import { z } from "zod/v4";
 import { NetlistFile } from "@fabdesk/protocol";
 import { PROJECT_FILES, exists, jailPath, writeAtomic } from "../fs";
 import { defineTool, mutationInputObject, ToolError } from "../registry";
-import { buildBoardSpec, checkBoardLayers, escapedNetNames } from "../tools/core";
+import { buildBoardSpec, checkBoardLayers, describeViolation, escapedNetNames } from "../tools/core";
 import { COMPILER_SOURCE_GUIDE, formatCompilerSourceHelp } from "../tools/compiler-source-guide";
 import { ok, p, writeReport } from "../tools/common";
 
@@ -233,7 +235,7 @@ export const circuit_build = defineTool({
     const issues: string[] = [];
     const refs = new Set<string>();
     const nets = new Set<string>();
-    const pins = new Set<string>();
+    const pinToNet = new Map<string, string>();
     for (const c of file.netlist.components) {
       if (refs.has(c.ref)) issues.push(`duplicate component reference ${c.ref}`);
       refs.add(c.ref);
@@ -244,8 +246,27 @@ export const circuit_build = defineTool({
       for (const node of n.nodes) {
         if (!refs.has(node.ref)) issues.push(`net ${n.name} references unknown component ${node.ref}`);
         const key = `${node.ref}:${node.pin}`;
-        if (pins.has(key)) issues.push(`pin ${key} appears on multiple nets`);
-        pins.add(key);
+        const prevNet = pinToNet.get(key);
+        if (prevNet !== undefined) {
+          issues.push(
+            prevNet === n.name
+              ? `pin ${key} appears multiple times on net ${n.name}`
+              : `pin ${key} appears on multiple nets (${prevNet} and ${n.name})`,
+          );
+        } else {
+          pinToNet.set(key, n.name);
+        }
+      }
+    }
+    for (const nc of file.netlist.noConnects ?? []) {
+      if (!refs.has(nc.ref)) {
+        issues.push(`noConnect references unknown component ${nc.ref}`);
+        continue;
+      }
+      const key = `${nc.ref}:${nc.pin}`;
+      const netName = pinToNet.get(key);
+      if (netName !== undefined) {
+        issues.push(`pin ${key} is both on net ${netName} and in noConnects`);
       }
     }
 
@@ -291,6 +312,39 @@ export const circuit_build = defineTool({
       ...(layerCheck.warning ? [layerCheck.warning] : []),
     ];
 
+    // When the bridge rejects a generated schematic for ERC errors, its summary often omits which
+    // component/pin failed ("Pin not connected"). Run kicad-cli ERC on the preserved rejected
+    // schematic so the agent sees exact component refs, pin numbers, and coordinates immediately.
+    let rejectedErcDetails: string[] = [];
+    if (
+      !result.ok &&
+      result.rejectedSchematicPath &&
+      result.errors.some((e) => e.type === "erc_errors")
+    ) {
+      const rejectedAbs = isAbsolute(result.rejectedSchematicPath)
+        ? result.rejectedSchematicPath
+        : await jailPath(project.dir, result.rejectedSchematicPath).catch(() => null);
+      if (rejectedAbs && (await exists(rejectedAbs))) {
+        const cli = await ctx.services.kicad.resolveCli(ctx.signal).catch(() => null);
+        if (cli) {
+          const scratch = await mkdtemp(join(tmpdir(), "fabdesk-build-erc-"));
+          try {
+            const erc = await ctx.services.kicad.runErc(cli, {
+              schematic: rejectedAbs,
+              outFile: join(scratch, "erc.json"),
+              severity: "error",
+              signal: ctx.signal,
+            });
+            rejectedErcDetails = erc.violations.slice(0, 15).map((v) => describeViolation(v));
+          } catch {
+            // Best-effort diagnostic enrichment only.
+          } finally {
+            await rm(scratch, { recursive: true, force: true }).catch(() => undefined);
+          }
+        }
+      }
+    }
+
     const summary = {
       ok: result.ok,
       at: new Date().toISOString(),
@@ -302,6 +356,7 @@ export const circuit_build = defineTool({
       ...(result.revision !== undefined ? { revision: result.revision } : {}),
       ...(result.removedCopper ? { removedCopper: result.removedCopper } : {}),
       ...(result.rejectedSchematicPath ? { rejectedSchematicPath: result.rejectedSchematicPath } : {}),
+      ...(rejectedErcDetails.length ? { rejectedErcDetails } : {}),
       ...(layerCheck.layers ? { copperLayers: layerCheck.layers } : {}),
     };
     await writeReport(project, "build", summary);
@@ -312,6 +367,12 @@ export const circuit_build = defineTool({
         ? `Build succeeded in ${result.durationMs} ms: ${result.counts.components} components, ${result.counts.nets} nets, ${result.counts.footprintsAdded} added, ${result.counts.footprintsPlaced} placed.`
         : `Build FAILED (${result.errors.length} error(s)):`,
       ...result.errors.slice(0, 20).map((e) => `- ${e.type ? `[${e.type}] ` : ""}${e.message}`),
+      ...(rejectedErcDetails.length
+        ? ["Rejected schematic ERC details:", ...rejectedErcDetails.map((d) => `  - ${d}`)]
+        : []),
+      ...(!result.ok && result.rejectedSchematicPath
+        ? [`Rejected schematic preserved at ${result.rejectedSchematicPath}.`]
+        : []),
       ...warnings.slice(0, 10).map((w) => `Warning: ${w.message}`),
     ];
     return { ...ok(lines.join("\n"), summary), isError: !result.ok };

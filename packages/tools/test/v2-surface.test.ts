@@ -458,4 +458,126 @@ describe("CP4 v2 ergonomic fixes & UI registry isolation", () => {
     const resolved = await invoke({ action: "resolve", id });
     expect(resolved.text).toContain("Resolved");
   });
+
+  test("circuit_build fast-validates duplicate pin nets, noConnects conflicts, and enriches rejected schematic ERC details", async () => {
+    const project = await tempProject("v2-build-validate");
+    const rejectedSch = join(project.dir, ".fabdesk", "rejected.kicad_sch");
+    await mkdir(join(project.dir, ".fabdesk"), { recursive: true });
+    await writeFile(rejectedSch, "(kicad_sch)\n");
+    const base = mockServices([project]);
+    const services = mockServices([project], {
+      design: {
+        ...base.design,
+        build: async () => ({
+          ok: false,
+          errors: [
+            {
+              type: "erc_errors",
+              message: "Generated schematic has 1 ERC error(s) after save/reload: Pin not connected",
+            },
+          ],
+          warnings: [],
+          counts: { components: 1, nets: 1, footprintsAdded: 0, footprintsPlaced: 0 },
+          durationMs: 42,
+          rejectedSchematicPath: ".fabdesk/rejected.kicad_sch",
+        }),
+      },
+      kicad: {
+        ...base.kicad,
+        resolveCli: async () => ({ path: "kicad-cli", version: "10.0.0" }),
+        runErc: async () => ({
+          counts: { errors: 1, warnings: 0 },
+          violations: [
+            {
+              rule: "pin_not_connected",
+              severity: "error",
+              description: "Pin not connected",
+              items: [{ description: "Pin 19 (INTA) of U1", pos: { x: 10, y: 20 } }],
+              coordinates: [{ x: 10, y: 20 }],
+              layers: [],
+              nets: [],
+              objectIds: [],
+              affectedGeometry: [],
+              signature: "pin_not_connected:Pin 19 (INTA) of U1",
+            },
+          ],
+          unconnected: [],
+          schematicParity: [],
+        }),
+      },
+    });
+    const reg = createV2Registry();
+    const factory = contextFactory(services, project);
+    const invokeBuild = (args: Record<string, unknown>) =>
+      reg.invoke("circuit_build", args, (ref) =>
+        factory({ def: reg.get("circuit_build")!, projectRef: ref }),
+      );
+
+    // 1. Fast JS validation catches duplicate pin with both net names AND noConnects conflicts.
+    const bad = await invokeBuild({
+      source: {
+        netlist: {
+          components: [
+            { ref: "U1", value: "MCU", footprint: "Package_SO:SOIC-8", libSource: { lib: "Device", part: "R" } },
+          ],
+          nets: [
+            { name: "GND", nodes: [{ ref: "U1", pin: "4" }] },
+            { name: "VCC", nodes: [{ ref: "U1", pin: "4" }] },
+          ],
+          noConnects: [
+            { ref: "U1", pin: "4" },
+            { ref: "U99", pin: "1" },
+          ],
+        },
+      },
+    });
+    expect(bad.isError).toBe(true);
+    expect(bad.text).toContain("pin U1:4 appears on multiple nets (GND and VCC)");
+    expect(bad.text).toContain("pin U1:4 is both on net GND and in noConnects");
+    expect(bad.text).toContain("noConnect references unknown component U99");
+
+    // 2. Rejected schematic ERC enrichment surfaces exact component/pin details.
+    const failedErc = await invokeBuild({
+      source: {
+        netlist: {
+          components: [
+            { ref: "U1", value: "MCU", footprint: "Package_SO:SOIC-8", libSource: { lib: "Device", part: "R" } },
+          ],
+          nets: [{ name: "GND", nodes: [{ ref: "U1", pin: "1" }] }],
+        },
+      },
+    });
+    expect(failedErc.isError).toBe(true);
+    expect(failedErc.text).toContain("Pin 19 (INTA) of U1");
+    expect(failedErc.text).toContain(".fabdesk/rejected.kicad_sch");
+  });
+
+  test("pcb_place surfaces actionable hint when staleCopper='keep' leaves displaced tracks", async () => {
+    const project = await tempProject("v2-place-stale");
+    const base = mockServices([project]);
+    const services = mockServices([project], {
+      design: {
+        ...base.design,
+        placeFootprints: async () => ({
+          moved: ["D3"],
+          missing: [],
+          revision: 7,
+          saved: true,
+          staleCopper: {
+            D3: { staleCount: 2, shortedCount: 1, nets: ["SW", "GND"] },
+          },
+        }),
+      },
+    });
+    const reg = createV2Registry();
+    const factory = contextFactory(services, project);
+    const res = await reg.invoke(
+      "pcb_place",
+      { placements: [{ reference: "D3", position: { x: 12, y: 14 } }] },
+      (ref) => factory({ def: reg.get("pcb_place")!, projectRef: ref }),
+    );
+    expect(res.isError).toBe(false);
+    expect(res.text).toContain('staleCopper="remove"');
+    expect(res.text).toContain("unrouteFirst=true");
+  });
 });
