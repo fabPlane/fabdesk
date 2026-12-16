@@ -306,6 +306,44 @@ function rankVariants(candidates: VariantOutcome[]): VariantOutcome | null {
   })[0]!;
 }
 
+function dedupeCoLocatedVias(boardText: string): { text: string; removed: number } {
+  const named = layout.nameCopperNets(boardText).text;
+  const spans = layout.copperItems(boardText);
+  const namedSpans = layout.copperItems(named);
+  if (spans.length !== namedSpans.length) return { text: boardText, removed: 0 };
+
+  const seen = new Set<string>();
+  const toRemove: Array<[number, number]> = [];
+  for (let i = 0; i < spans.length; i++) {
+    const item = spans[i]!;
+    if (item.kind !== "via") continue;
+    const raw = named.slice(...namedSpans[i]!.span);
+    const at = /\(at\s+(-?[\d.]+)\s+(-?[\d.]+)\)/.exec(raw);
+    if (!at) continue;
+    const size = /\(size\s+([\d.]+)\)/.exec(raw)?.[1] ?? "";
+    const drill = /\(drill\s+([\d.]+)\)/.exec(raw)?.[1] ?? "";
+    const layers = /\(layers\s+([^)]+)\)/.exec(raw)?.[1]?.trim() ?? "";
+    const net = /\(net\s+([^)]+)\)/.exec(raw)?.[1]?.trim() ?? "";
+    const key = `${Number(at[1]).toFixed(4)},${Number(at[2]).toFixed(4)}|${size}|${drill}|${layers}|${net}`;
+    if (seen.has(key)) {
+      toRemove.push(item.span);
+    } else {
+      seen.add(key);
+    }
+  }
+  if (!toRemove.length) return { text: boardText, removed: 0 };
+  let out = "";
+  let cursor = 0;
+  for (const [start, end] of toRemove) {
+    let trimStart = start;
+    while (trimStart > cursor && /[ \t\r\n]/.test(boardText[trimStart - 1]!)) trimStart--;
+    out += boardText.slice(cursor, trimStart);
+    cursor = end;
+  }
+  out += boardText.slice(cursor);
+  return { text: out, removed: toRemove.length };
+}
+
 async function runSingleVariant(
   ctx: ToolContext,
   cli: KicadCli,
@@ -378,6 +416,7 @@ async function runSingleVariant(
   };
 
   try {
+    const untouchedBoardText = await readFile(activeBoardPath, "utf8");
     // Optional targeted copper clearing on the isolated stage copy only.
     const rippedBlockerNets: string[] = [];
     if (params.ripBlockersRadiusMm !== undefined && params.before.unconnectedItems.length > 0) {
@@ -454,6 +493,18 @@ async function runSingleVariant(
           },
         },
       );
+      // Preserve non-target copper/vias/footprints byte-for-byte on scoped routes and strip
+      // exact co-located duplicate vias emitted by fab_router when re-saving existing vias.
+      const routedBoardText = await readFile(activeBoardPath, "utf8");
+      if (routedBoardText !== untouchedBoardText) {
+        const scopedText = targetNets?.length
+          ? layout.replaceCopper(untouchedBoardText, routedBoardText, new Set(targetNets)).text
+          : routedBoardText;
+        const cleaned = dedupeCoLocatedVias(scopedText).text;
+        if (cleaned !== routedBoardText) {
+          await writeFile(activeBoardPath, cleaned, "utf8");
+        }
+      }
       message = summary.message || `${params.router}: ${summary.routed}/${summary.total} routed`;
     } else if (params.router === "tracemaker") {
       const host = layoutHost(ctx, cli.path);

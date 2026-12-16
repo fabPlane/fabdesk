@@ -607,7 +607,7 @@ describe("http daemon", () => {
     });
     const runtimeContext = await Bun.file(join(created.path, ".fabdesk", "agent-context.md")).text();
     expect(lastSession!.prompt).toContain(runtimeContext);
-    expect(runtimeContext).toContain("Default root KiCad PCB");
+    expect(runtimeContext).toContain("Canonical KiCad PCB");
     expect(runtimeContext).toContain("## Fabdesk v2 MCP tools");
     expect(runtimeContext).toContain("## Working guidelines");
     expect(runtimeContext).not.toContain("fabdesk://docs/board-workflow");

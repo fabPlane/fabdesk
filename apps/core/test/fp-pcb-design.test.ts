@@ -1233,4 +1233,60 @@ describe("embedded footprint placement recovery", () => {
       await rm(dir, { recursive: true, force: true });
     }
   });
+
+  test("schematic_edit strips leading '/' on root-sheet connection names so KiCad does not escape them to {slash}", async () => {
+    const rootEntry = create(SheetInstanceSchema, {
+      name: "",
+      filename: "board.kicad_sch",
+      path: create(SheetPathSchema, { path: [{ value: "root" }], pathHumanReadable: "/" }),
+    });
+    const symbol = new SchematicSymbol(
+      create(SchematicSymbolInstanceSchema, {
+        id: { value: "sym-d2" },
+        referenceField: { text: { text: "D2" } },
+        valueField: { text: { text: "SMBJ5.0CA" } },
+        position: { xNanometers: 50_800_000n, yNanometers: 50_800_000n },
+      }),
+    );
+    Object.defineProperty(symbol, "pins", {
+      value: [
+        { number: "1", name: "A1", position: { x: -2_540_000, y: 0 } },
+        { number: "2", name: "A2", position: { x: 2_540_000, y: 0 } },
+      ],
+    });
+    const createdTexts: string[] = [];
+    const root = {
+      getAllItems: async () => [symbol],
+      commit: async (_message: string, fn: (tx: any) => Promise<void>) => {
+        const created: any[] = [];
+        await fn({
+          create: async (items: any[]) => {
+            created.push(...items);
+            for (const item of items) {
+              const t = item?.proto?.text?.text;
+              if (typeof t === "string") createdTexts.push(t);
+            }
+          },
+        });
+        return { created, updated: [], deleted: [] };
+      },
+    };
+    const schematic = {
+      hierarchy: async () => [rootEntry],
+      sheet: () => root,
+      revision: async () => 1n,
+    };
+    const sessions = {
+      ensureProject: async () => ({ schematic, session: {} }),
+    } as unknown as FpPcbSessions;
+    const design = createFpPcbDesign({ bridge: () => ({}) as never, sessions });
+    await design.schematicEdit("/slash-test", {
+      connections: [
+        { name: "/GND", nodes: [{ reference: "D2", pin: "1" }], label: "local" },
+        { name: "/IN+", nodes: [{ reference: "D2", pin: "2" }], label: "global" },
+      ],
+      save: false,
+    });
+    expect(createdTexts).toEqual(["GND", "IN+"]);
+  });
 });

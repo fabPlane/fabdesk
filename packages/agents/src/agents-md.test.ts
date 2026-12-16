@@ -94,7 +94,7 @@ describe("writeAgentDocs", () => {
     try {
       const first = await writeAgentDocs(dir, ctx);
       expect(first).toContain("Blinky");
-      expect(first).toContain("Workspace defaults (not selected-design evidence)");
+      expect(first).toContain("## Board constraints");
       expect(first).not.toContain(USER_START);
       expect(first).not.toContain("everything else is overwritten");
       const second = await writeAgentDocs(dir, { ...ctx, projectName: "Blinky v2" });

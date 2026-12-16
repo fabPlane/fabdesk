@@ -10,7 +10,7 @@ import {
   inspectSchematicHierarchy,
   runDrc,
 } from "@fabdesk/kicad";
-import { createV2Registry } from "../src/v2/index";
+import { createV2Registry, V2_INSTRUCTIONS } from "../src/v2/index";
 import { contextFactory, mockServices, tempProject } from "./mock-services";
 
 const SAMPLE_PCB = `(kicad_pcb
@@ -1429,5 +1429,156 @@ describe("PR #122 root-cause regressions", () => {
     });
     expect(explicitZip.isError).not.toBe(true);
     expect(explicitZip.text).toContain("Wrote exports/explicit.zip from exports/jlc-order");
+  });
+
+  test("Round 2 Fix 1: pcb_inspect recognizes KiCad BoardLayer.BL_Edge_Cuts (47), formats human-readable layer names, and falls back to S-expr outline", async () => {
+    const { services, invoke } = await makeV2Fixture("v2-outline-layer47");
+    services.design.query = async (_dir, select) => {
+      if (select === "board_geometry") {
+        return [
+          { id: "edge-47", layer: 47, kind: "rectangle", start: { x: 100, y: 100 }, end: { x: 160, y: 140 } },
+          { id: "silk-40", layer: 40, kind: "segment", start: { x: 105, y: 105 }, end: { x: 115, y: 105 } },
+        ];
+      }
+      return [];
+    };
+    const res = await invoke("pcb_inspect", { kinds: ["outline", "board_geometry"] });
+    expect(res.isError).not.toBe(true);
+    const json = res.json as {
+      outline: { edgeIds: string[]; bounds: { widthMm: number; heightMm: number }; edges: Array<{ layer: string }> };
+      results: { board_geometry: { rows: Array<{ id: string; layer: string }> } };
+    };
+    expect(json.outline.edgeIds).toEqual(["edge-47"]);
+    expect(json.outline.bounds.widthMm).toBe(60);
+    expect(json.outline.bounds.heightMm).toBe(40);
+    expect(json.outline.edges[0]?.layer).toBe("Edge.Cuts");
+    expect(json.results.board_geometry.rows.map((r) => r.layer)).toEqual(["Edge.Cuts", "F.SilkS"]);
+
+    // Even when bridge returns empty board_geometry, S-expr fallback reads SAMPLE_PCB's 50x40 gr_rect
+    services.design.query = async () => [];
+    const fallbackRes = await invoke("pcb_inspect", { kinds: ["outline"] });
+    const fbJson = fallbackRes.json as { outline: { bounds: { widthMm: number; heightMm: number } } };
+    expect(fbJson.outline.bounds.widthMm).toBe(50);
+    expect(fbJson.outline.bounds.heightMm).toBe(40);
+  });
+
+  test("Round 2 Fix 2: project_status reports each router once without contradicting bridge vs bundled snapshot", async () => {
+    const { services, invoke } = await makeV2Fixture("v2-status-routers");
+    services.routers = {
+      list: () => ({
+        routers: [
+          { id: "fab_router", ready: true, state: "bundled" },
+          { id: "freerouting", ready: true, state: "bundled" },
+          { id: "krt", ready: false, state: "not_installed" },
+          { id: "atlc", ready: false, state: "not_installed" },
+        ],
+      }),
+    } as never;
+    const res = await invoke("project_status", {});
+    expect(res.isError).not.toBe(true);
+    expect(res.text).toContain("freerouting=ready (bundled)");
+    expect(res.text).toContain("fab_router=ready (bundled)");
+    expect(res.text).not.toContain("freerouting=unavailable");
+    expect(res.text).not.toContain("fab_router=unavailable");
+    expect(res.text).not.toContain("atlc=");
+  });
+
+  test("Round 2 Fix 3: board_route scoped routing preserves non-target vias and strips exact co-located duplicate vias", async () => {
+    const { project, services, invoke } = await makeV2Fixture("v2-route-scoped-vias");
+    const boardWithVia = SAMPLE_PCB.replace(
+      /\n\)\n$/,
+      `\n  (via (at 12.5 20.5) (size 0.4) (drill 0.2) (layers "F.Cu" "B.Cu") (net "GND") (uuid "via-gnd-1"))\n)\n`,
+    );
+    await writeFile(join(project.dir, "board.kicad_pcb"), boardWithVia);
+    services.kicad.runDrc = async () => ({
+      violations: [],
+      unconnected: [],
+      schematicParity: [],
+      counts: { errors: 0, warnings: 0, unconnected: 0 },
+    });
+    services.design.route = async (stageDir) => {
+      const stagePcb = join(stageDir, "board.kicad_pcb");
+      const cur = await readFile(stagePcb, "utf8");
+      // Simulate fab_router adding a routed LED_A segment AND duplicating the existing GND via
+      const mutated = cur.replace(
+        /\n\)\n$/,
+        `\n  (segment (start 20 5) (end 30 5) (width 0.35) (layer "F.Cu") (net "LED_A") (uuid "seg-2"))\n` +
+          `  (via (at 12.5 20.5) (size 0.4) (drill 0.2) (layers "F.Cu" "B.Cu") (net "GND") (uuid "via-gnd-dup"))\n)\n`,
+      );
+      await writeFile(stagePcb, mutated, "utf8");
+      return {
+        tracks: 2,
+        vias: 2,
+        claimedVias: 2,
+        routed: 1,
+        total: 1,
+        trackLengthNm: 2000,
+        elapsedMs: 10,
+        wallMs: 10,
+        timedOut: false,
+        message: "ok",
+        unrouted: [],
+        log: [],
+      };
+    };
+
+    // Scoped route on LED_A: must keep seg-2 AND keep exactly 1 GND via (never duplicate!)
+    const scopedRes = await invoke("board_route", {
+      action: "route",
+      router: "fab_router",
+      nets: ["LED_A"],
+      adopt: "never",
+    });
+    expect(scopedRes.isError).not.toBe(true);
+    const scopedCand = (scopedRes.json as { variants: Array<{ candidatePath: string }> }).variants[0]!.candidatePath;
+    const scopedText = await readFile(join(project.dir, scopedCand), "utf8");
+    expect(scopedText).toContain("seg-2");
+    expect((scopedText.match(/\(via /g) ?? []).length).toBe(1);
+
+    // Full-board route (no nets): co-located duplicate via must STILL be deduplicated to 1
+    const fullRes = await invoke("board_route", {
+      action: "route",
+      router: "fab_router",
+      adopt: "never",
+    });
+    expect(fullRes.isError).not.toBe(true);
+    const fullCand = (fullRes.json as { variants: Array<{ candidatePath: string }> }).variants[0]!.candidatePath;
+    const fullText = await readFile(join(project.dir, fullCand), "utf8");
+    expect((fullText.match(/\(via /g) ?? []).length).toBe(1);
+  });
+
+  test("Round 2 Fix 4 & 5: part_describe batches libIds, circuit_build accepts inline source, and V2_INSTRUCTIONS stays under Codex truncation limit", async () => {
+    expect(V2_INSTRUCTIONS.length).toBeLessThanOrEqual(245);
+    const { project, services, invoke } = await makeV2Fixture("v2-batch-and-inline");
+    services.design.describePart = async (kind, libId) => {
+      if (libId === "Device:Missing") throw new Error("not found");
+      return { kind, libId, description: `ok ${libId}`, pins: [], pads: [] };
+    };
+    const batch = await invoke("part_describe", {
+      libIds: ["Device:R", "Resistor_SMD:R_0603_1608Metric", "Device:Missing"],
+    });
+    expect(batch.isError).not.toBe(true);
+    const bjson = batch.json as { parts: Array<{ kind: string; libId: string }>; errors: Array<{ libId: string }> };
+    expect(bjson.parts.map((p) => `${p.kind}:${p.libId}`)).toEqual([
+      "symbol:Device:R",
+      "footprint:Resistor_SMD:R_0603_1608Metric",
+    ]);
+    expect(bjson.errors.map((e) => e.libId)).toEqual(["Device:Missing"]);
+
+    const inlineBuild = await invoke("circuit_build", {
+      source: {
+        netlist: {
+          components: [
+            { ref: "R1", value: "1k", footprint: "Resistor_SMD:R_0603_1608Metric", libSource: { lib: "Device", part: "R" } },
+          ],
+          nets: [{ name: "SIG", nodes: [{ ref: "R1", pin: "1" }, { ref: "R1", pin: "2" }] }],
+          noConnects: [],
+        },
+        board: { widthMm: 30, heightMm: 20, copperLayers: 2 },
+      },
+      validateOnly: true,
+    });
+    expect(inlineBuild.isError).not.toBe(true);
+    expect(await readFile(join(project.dir, "circuit.netlist.json"), "utf8")).toContain('"ref": "R1"');
   });
 });

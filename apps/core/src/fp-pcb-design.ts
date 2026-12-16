@@ -1381,13 +1381,26 @@ export function createFpPcbDesign(deps: FpPcbDesignDeps): DesignService {
           : dy >= 0
             ? SchematicLabelSpinStyle.SLSS_UP
             : SchematicLabelSpinStyle.SLSS_BOTTOM;
+        const sheetPath = selectedEntry?.path?.pathHumanReadable ?? "/";
+        const sheetPrefix = sheetPath.endsWith("/") ? sheetPath : `${sheetPath}/`;
+        const labelText = (() => {
+          const raw = connection.name;
+          if (labelKind === "local" && raw.startsWith(sheetPrefix)) {
+            const rest = raw.slice(sheetPrefix.length);
+            if (rest && !rest.includes("/")) return rest;
+          }
+          if (raw.startsWith("/") && raw.length > 1 && !raw.slice(1).includes("/")) {
+            return raw.slice(1);
+          }
+          return raw;
+        })();
         addWire(pin, anchor);
         if (labelKind === "global")
           globalLabels.push(
             new GlobalLabel(
               create(GlobalLabelSchema, {
                 position: toVector2(anchor),
-                text: create(TextSchema, { text: connection.name, position: toVector2(anchor) }),
+                text: create(TextSchema, { text: labelText, position: toVector2(anchor) }),
                 spinStyle,
               }),
             ),
@@ -1397,7 +1410,7 @@ export function createFpPcbDesign(deps: FpPcbDesignDeps): DesignService {
             new LocalLabel(
               create(LocalLabelSchema, {
                 position: toVector2(anchor),
-                text: create(TextSchema, { text: connection.name, position: toVector2(anchor) }),
+                text: create(TextSchema, { text: labelText, position: toVector2(anchor) }),
                 spinStyle,
               }),
             ),

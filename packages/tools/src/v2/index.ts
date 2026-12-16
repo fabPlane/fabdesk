@@ -66,15 +66,9 @@ export const V2_CORE_TOOLS: readonly ToolDef[] = [
 
 export const V2_CORE_TOOL_NAMES: readonly string[] = V2_CORE_TOOLS.map((t) => t.name);
 
-/** Concise, non-prescriptive MCP instructions for Fabdesk v2 agent sessions. */
-export const V2_INSTRUCTIONS = [
-  "Project-scoped tools operate on the selected project unless `project` is supplied. All core PCB tools are already loaded; no toolset discovery is needed.",
-  "Authoring: both schematic_edit (native KiCad schematic edits) and circuit_build (circuit.netlist.json compiler) are first-class; choose whichever fits the task, then run pcb_update_from_schematic if editing the schematic directly.",
-  "Layout & routing: use pcb_place, pcb_outline, and pcb_copper for direct PCB edits; use board_eco for coordinated routed-board ECOs across schematic+PCB; use board_route for any installed router (freerouting, fab_router, krt, tracemaker) with automatic seed-width preservation and side-by-side variants; use job_control for long-running job IDs.",
-  "Verification & delivery: board_check runs refilled-zone project-severity KiCad DRC (with schematic parity) and ERC, returning facts (isError=false on design findings) with full reports under reports/. Use render_view for bounded visual checks, board_export for refilled-zone CAM/Gerbers/BOM/CPL/stencils, and board_revision for checkpoints/diffs.",
-  "Freedom by default: direct native KiCad file edits, Python scripts, and kicad-cli via shell are also valid whenever an operation (such as editing footprint pad geometry in place) is not covered by a dedicated MCP tool; always verify the saved board afterward with board_check.",
-  "Never create symlinks in the project root. Respect KiCad locked items unless the user approves unlocking them.",
-].join(" ");
+/** Concise, non-prescriptive MCP instructions (<240 chars so Codex never truncates them). */
+export const V2_INSTRUCTIONS =
+  "All 20 core PCB tools are loaded. Author with schematic_edit or circuit_build; inspect/verify with pcb_inspect & board_check; route with board_route; export with board_export. Freedom by default: shell/Python/kicad-cli edits are valid too.";
 
 /** True: the flat direct-engine v2 MCP surface is the default agent surface (CP4). */
 export function isMcpV2Enabled(_env: NodeJS.ProcessEnv = process.env): boolean {

@@ -82,18 +82,24 @@ export const part_describe = defineTool({
   name: "part_describe",
   toolset: "core",
   scope: "global",
-  title: "Describe a KiCad symbol or footprint",
+  title: "Describe one or more KiCad symbols or footprints",
   description:
-    "Inspect an exact Library:Name identifier (use parts_search first to search by keyword). Returns exact symbol pin numbers/names/positions or footprint pad numbers/sizes/courtyard/3D availability. Omit kind to auto-detect symbol vs footprint. Pass checkFootprintLibId to verify pin-to-pad compatibility in the same call.",
+    "Inspect exact pin numbers/names/positions of KiCad symbols or pad numbers/sizes/courtyard/3D availability of footprints. Pass libId for one part or libIds (up to 25) to inspect a batch in a single call. Omit kind to auto-detect symbol vs footprint. Pass checkFootprintLibId with a single symbol libId to verify pin-to-pad compatibility in the same call.",
   inputSchema: {
     kind: z.enum(["symbol", "footprint"]).optional().describe("Optional; omit to auto-detect symbol vs footprint."),
-    libId: z.string().min(3).max(300).describe("Exact Library:Name identifier from parts_search."),
+    libId: z.string().min(3).max(300).optional().describe("Single exact Library:Name identifier from parts_search."),
+    libIds: z
+      .array(z.string().min(3).max(300))
+      .min(1)
+      .max(25)
+      .optional()
+      .describe("Batch of exact Library:Name identifiers (up to 25) to inspect in one call."),
     checkFootprintLibId: z
       .string()
       .min(3)
       .max(300)
       .optional()
-      .describe("Optional footprint Library:Name (for a symbol) to check exact pin-to-pad compatibility."),
+      .describe("Optional footprint Library:Name (for a single symbol libId) to check exact pin-to-pad compatibility."),
     project: z
       .string()
       .min(1)
@@ -101,56 +107,98 @@ export const part_describe = defineTool({
       .describe("Optional project selector (active project libraries are searched automatically when a project is open)."),
   },
   annotations: READ_ONLY,
-  handler: async ({ kind, libId, checkFootprintLibId }, ctx) => {
-    if (!libId.includes(":")) {
-      throw new ToolError(
-        `libId must be an exact "Library:Name" identifier (got "${libId}"); use parts_search first to find matching Library:Name IDs.`,
-        "invalid_args",
-      );
-    }
-    let resolvedKind: "symbol" | "footprint";
-    let part: Awaited<ReturnType<typeof ctx.services.design.describePart>>;
-    if (kind) {
-      resolvedKind = kind;
-      part = await ctx.services.design.describePart(kind, libId, ctx.project?.dir);
-    } else if (checkFootprintLibId) {
-      resolvedKind = "symbol";
-      part = await ctx.services.design.describePart("symbol", libId, ctx.project?.dir);
-    } else {
-      const order: readonly ["symbol" | "footprint", "symbol" | "footprint"] = LIKELY_FOOTPRINT_LIBRARY_RE.test(libId)
+  handler: async ({ kind, libId, libIds, checkFootprintLibId }, ctx) => {
+    const resolveOne = async (
+      id: string,
+      explicitKind?: "symbol" | "footprint",
+      forceSymbol?: boolean,
+    ): Promise<{ resolvedKind: "symbol" | "footprint"; part: Awaited<ReturnType<typeof ctx.services.design.describePart>> }> => {
+      if (!id.includes(":")) {
+        throw new ToolError(
+          `libId must be an exact "Library:Name" identifier (got "${id}"); use parts_search first to find matching Library:Name IDs.`,
+          "invalid_args",
+        );
+      }
+      if (explicitKind) {
+        return { resolvedKind: explicitKind, part: await ctx.services.design.describePart(explicitKind, id, ctx.project?.dir) };
+      }
+      if (forceSymbol) {
+        return { resolvedKind: "symbol", part: await ctx.services.design.describePart("symbol", id, ctx.project?.dir) };
+      }
+      const order: readonly ["symbol" | "footprint", "symbol" | "footprint"] = LIKELY_FOOTPRINT_LIBRARY_RE.test(id)
         ? ["footprint", "symbol"]
         : ["symbol", "footprint"];
       try {
-        resolvedKind = order[0];
-        part = await ctx.services.design.describePart(order[0], libId, ctx.project?.dir);
+        return { resolvedKind: order[0], part: await ctx.services.design.describePart(order[0], id, ctx.project?.dir) };
       } catch (firstErr) {
         try {
-          resolvedKind = order[1];
-          part = await ctx.services.design.describePart(order[1], libId, ctx.project?.dir);
+          return { resolvedKind: order[1], part: await ctx.services.design.describePart(order[1], id, ctx.project?.dir) };
         } catch (secondErr) {
           const symErr = order[0] === "symbol" ? firstErr : secondErr;
           const fpErr = order[0] === "footprint" ? firstErr : secondErr;
           throw new Error(
-            `Could not describe "${libId}" as symbol (${symErr instanceof Error ? symErr.message : String(symErr)}) or footprint (${fpErr instanceof Error ? fpErr.message : String(fpErr)}).`,
+            `Could not describe "${id}" as symbol (${symErr instanceof Error ? symErr.message : String(symErr)}) or footprint (${fpErr instanceof Error ? fpErr.message : String(fpErr)}).`,
           );
         }
       }
+    };
+
+    const formatPart = (
+      id: string,
+      resolvedKind: "symbol" | "footprint",
+      part: Awaited<ReturnType<typeof ctx.services.design.describePart>>,
+    ) => {
+      const rows = resolvedKind === "symbol" ? (part.pins ?? []) : (part.pads ?? []);
+      return [
+        `${resolvedKind} ${id}: ${part.description || "(no description)"}`,
+        ...(resolvedKind === "footprint"
+          ? [
+              `Package: ${JSON.stringify(part.package ?? { status: "unsupported" })}`,
+              `Fabrication: ${JSON.stringify(part.fabrication ?? { status: "unsupported" })}`,
+            ]
+          : []),
+        ...(rows.length ? [table(rows)] : ["(no pins/pads reported)"]),
+      ];
+    };
+
+    if (libIds?.length && !libId) {
+      const settled = await Promise.allSettled(libIds.map((id) => resolveOne(id, kind, false)));
+      const parts: Array<Record<string, unknown>> = [];
+      const errors: Array<{ libId: string; error: string }> = [];
+      const blocks: string[] = [];
+      for (let i = 0; i < libIds.length; i++) {
+        const id = libIds[i]!;
+        const res = settled[i]!;
+        if (res.status === "fulfilled") {
+          parts.push({ kind: res.value.resolvedKind, libId: id, part: res.value.part });
+          blocks.push(formatPart(id, res.value.resolvedKind, res.value.part).join("\n"));
+        } else {
+          const msg = res.reason instanceof Error ? res.reason.message : String(res.reason);
+          errors.push({ libId: id, error: msg });
+          blocks.push(`ERROR ${id}: ${msg}`);
+        }
+      }
+      if (!parts.length && errors.length === 1) {
+        throw (settled[0] as PromiseRejectedResult).reason;
+      }
+      return ok(blocks.join("\n\n"), {
+        parts,
+        ...(errors.length ? { errors } : {}),
+      });
     }
+
+    if (!libId) {
+      throw new ToolError("Provide either libId or libIds (array of Library:Name identifiers).", "invalid_args");
+    }
+
+    const { resolvedKind, part } = await resolveOne(libId, kind, Boolean(checkFootprintLibId));
     const compatibility =
       resolvedKind === "symbol" && checkFootprintLibId
         ? await ctx.services.design.checkPartCompatibility(libId, checkFootprintLibId, undefined, ctx.project?.dir)
         : undefined;
 
-    const rows = resolvedKind === "symbol" ? (part.pins ?? []) : (part.pads ?? []);
     const lines = [
-      `${resolvedKind} ${libId}: ${part.description || "(no description)"}`,
-      ...(resolvedKind === "footprint"
-        ? [
-            `Package: ${JSON.stringify(part.package ?? { status: "unsupported" })}`,
-            `Fabrication: ${JSON.stringify(part.fabrication ?? { status: "unsupported" })}`,
-          ]
-        : []),
-      ...(rows.length ? [table(rows)] : ["(no pins/pads reported)"]),
+      ...formatPart(libId, resolvedKind, part),
       ...(compatibility
         ? [
             `Compatibility with ${checkFootprintLibId}: ${compatibility.compatible ? "compatible" : "INCOMPATIBLE"} (matched: ${compatibility.pinPad.matched.join(", ") || "none"})`,

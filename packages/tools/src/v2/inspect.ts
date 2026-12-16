@@ -10,7 +10,7 @@ import { z } from "zod/v4";
 import { readSavedBoardModels } from "@fabdesk/kicad";
 import { parseBoard } from "@fabdesk/board-workflow";
 import { formatTooNew } from "../board-adopt";
-import { boardFileRows, FILE_READER_UNAVAILABLE, type BoardFileRows } from "../board-file-rows";
+import { boardFileRows, boardLayerId, boardLayerName, FILE_READER_UNAVAILABLE, type BoardFileRows } from "../board-file-rows";
 import { PROJECT_FILES, exists, jailPath, readJsonOrNull } from "../fs";
 import { defineTool, ToolError } from "../registry";
 import { copperBoard, quality, qualityText, referenceFacts } from "../routing-quality";
@@ -86,22 +86,35 @@ export const project_status = defineTool({
     }
 
     const routerSnapshots = ctx.services.routers?.list?.().routers ?? [];
+    const snapshotById = new Map(routerSnapshots.map((entry) => [entry.id, entry]));
     const bridgeRouters = "routers" in designStatus ? (designStatus.routers ?? {}) : {};
-    const routers = {
-      freerouting: bridgeRouters.freerouting ?? { ok: designStatus.ok },
-      fab_router: bridgeRouters.fab_router ?? { ok: designStatus.ok },
-      ...Object.fromEntries(
-        routerSnapshots.map((entry) => [
-          entry.id,
-          {
-            ready: entry.ready,
-            state: entry.state,
-            ...(entry.path ? { path: entry.path } : {}),
-            ...(entry.error ? { error: entry.error } : {}),
-          },
-        ]),
-      ),
+    const bridgeRouterStatus = (id: "freerouting" | "fab_router") => {
+      const bridge = bridgeRouters[id];
+      const snap = snapshotById.get(id);
+      const okFlag = bridge ? Boolean(bridge.ok) : snap ? Boolean(snap.ready) : Boolean(designStatus.ok);
+      const state = snap?.state ?? (okFlag ? "ready" : "unavailable");
+      return {
+        ok: okFlag,
+        ready: okFlag,
+        state,
+        ...(snap?.path ? { path: snap.path } : {}),
+        ...(bridge?.reason ? { reason: bridge.reason } : snap?.error ? { error: snap.error } : {}),
+      };
     };
+    const routers: Record<string, { ok?: boolean; ready?: boolean; state?: string; path?: string; error?: string; reason?: string }> = {
+      freerouting: bridgeRouterStatus("freerouting"),
+      fab_router: bridgeRouterStatus("fab_router"),
+    };
+    for (const entry of routerSnapshots) {
+      if (entry.id === "freerouting" || entry.id === "fab_router") continue;
+      routers[entry.id] = {
+        ok: entry.ready,
+        ready: entry.ready,
+        state: entry.state,
+        ...(entry.path ? { path: entry.path } : {}),
+        ...(entry.error ? { error: entry.error } : {}),
+      };
+    }
 
     const files = {
       "board.kicad_pcb": pcb,
@@ -109,6 +122,11 @@ export const project_status = defineTool({
       "board.kicad_pro": pro,
       "circuit.netlist.json": netlist,
     };
+
+    const routerSummary = Object.entries(routers)
+      .filter(([id]) => id !== "atlc")
+      .map(([id, info]) => `${id}=${info.ok ? `ready (${info.state ?? "available"})` : (info.state ?? "unavailable")}`)
+      .join(", ");
 
     const lines = [
       `Project "${project.name}" (${project.id}) at ${project.dir}`,
@@ -118,11 +136,7 @@ export const project_status = defineTool({
         .join(", ")}`,
       `KiCad CLI: ${cli ? `${cli.version} (${cli.path})` : "unavailable"}`,
       `PCB bridge: ${designStatus.ok ? `ready (${designStatus.url})` : `unavailable (${designStatus.reason ?? "not running"})`}`,
-      `Routers: freerouting=${routers.freerouting.ok ? "ready" : "unavailable"}, fab_router=${routers.fab_router.ok ? "ready" : "unavailable"}${
-        routerSnapshots.length
-          ? `, ${routerSnapshots.map((s) => `${s.id}=${s.ready ? s.state : s.state}`).join(", ")}`
-          : ""
-      }`,
+      `Routers: ${routerSummary}`,
       ...(sketches.length ? [`Sketches: ${sketches.map((s) => `${PROJECT_FILES.sketches}/${s}`).join(", ")}`] : []),
       ...(drc?.counts
         ? [`Last DRC: ${drc.counts.errors} errors, ${drc.counts.warnings} warnings, ${drc.counts.unconnected} unconnected`]
@@ -310,7 +324,33 @@ export const pcb_inspect = defineTool({
     const boardText = boardBytes.toString("utf8");
     const refSet = references ? new Set(references.map((v) => v.toLowerCase())) : null;
     const netSet = nets ? new Set(nets.map((v) => v.toLowerCase())) : null;
-    const layerSet = layers ? new Set(layers.map(String)) : null;
+    const layerSet = layers
+      ? new Set(
+          layers.flatMap((v) => {
+            const raw = String(v);
+            const id = typeof v === "number" ? v : boardLayerId(raw);
+            const name = boardLayerName(v);
+            return [raw, String(id), name];
+          }),
+        )
+      : null;
+
+    const formatRowLayers = (row: DesignRow): DesignRow => {
+      const hasNumericLayer = typeof row["layer"] === "number";
+      const hasNumericLayers = Array.isArray(row["layers"]) && row["layers"].some((l) => typeof l === "number");
+      if (!hasNumericLayer && !hasNumericLayers) return row;
+      return {
+        ...row,
+        ...(hasNumericLayer ? { layer: boardLayerName(row["layer"] as number) } : {}),
+        ...(hasNumericLayers
+          ? {
+              layers: (row["layers"] as Array<number | string>).map((l) =>
+                typeof l === "number" ? boardLayerName(l) : l,
+              ),
+            }
+          : {}),
+      };
+    };
 
     const fallback: { reader: { reason: string; rows: BoardFileRows } | null } = {
       reader: isNonRootBoard
@@ -372,7 +412,7 @@ export const pcb_inspect = defineTool({
         if (near && (pts.length === 0 || distanceToRow({ x: near.x, y: near.y }, pts) > near.radius)) return false;
         return true;
       });
-      const shown = filtered.slice(0, cappedLimit);
+      const shown = filtered.slice(0, cappedLimit).map(formatRowLayers);
       allPoints.push(...shown.flatMap(rowPoints));
       results[kind] = {
         total: filtered.length,
@@ -400,19 +440,46 @@ export const pcb_inspect = defineTool({
       | undefined;
     if (wantOutline) {
       const bg = (await runQuery("board_geometry")) ?? [];
-      const edgeRows = bg.filter((row) => {
-        const layer = String(row["layer"] ?? row["layerName"] ?? "").toLowerCase();
-        return layer.includes("edge.cuts") || layer.includes("edge_cuts") || layer === "44";
-      });
+      const edgeRows = bg
+        .filter((row) => {
+          const rawLayer = row["layer"] ?? row["layerName"] ?? "";
+          const named = (typeof rawLayer === "number" ? boardLayerName(rawLayer) : String(rawLayer)).toLowerCase();
+          return (
+            named === "edge.cuts" ||
+            named.includes("edge.cuts") ||
+            named.includes("edge_cuts") ||
+            rawLayer === 47 ||
+            String(rawLayer) === "47"
+          );
+        })
+        .map(formatRowLayers);
       const edgePoints = edgeRows.flatMap(rowPoints);
       const b = pointBounds(edgePoints);
+      const parsedOutline = !b
+        ? (() => {
+            try {
+              return parseBoard(boardText).outline;
+            } catch {
+              return null;
+            }
+          })()
+        : null;
       const bounds = b
         ? {
             ...b,
             widthMm: Number((b.maxX - b.minX).toFixed(4)),
             heightMm: Number((b.maxY - b.minY).toFixed(4)),
           }
-        : null;
+        : parsedOutline
+          ? {
+              minX: Number(parsedOutline.minX.toFixed(4)),
+              minY: Number(parsedOutline.minY.toFixed(4)),
+              maxX: Number(parsedOutline.maxX.toFixed(4)),
+              maxY: Number(parsedOutline.maxY.toFixed(4)),
+              widthMm: Number((parsedOutline.maxX - parsedOutline.minX).toFixed(4)),
+              heightMm: Number((parsedOutline.maxY - parsedOutline.minY).toFixed(4)),
+            }
+          : null;
       const edgeIds = edgeRows
         .map((row) => String(row["id"] ?? row["uuid"] ?? ""))
         .filter(Boolean);

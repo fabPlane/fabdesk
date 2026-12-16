@@ -132,14 +132,8 @@ export function extractUserSection(existing: string | undefined): string | undef
 /** Refresh app-owned runtime context without writing repository instruction files. */
 export async function writeAgentDocs(projectDir: string, ctx: AgentDocsContext): Promise<string> {
   const rendered = renderAgentsMd(ctx).split(USER_START)[0]!
-    .replace(HEADER, "<!-- Generated Fabdesk runtime information; repository instructions are separate. -->")
-    .replaceAll("Canonical KiCad", "Default root KiCad")
-    .replace("## Board constraints", "## Workspace defaults (not selected-design evidence)");
-  const context = "Fabdesk runtime information describes available capabilities and workspace defaults. " +
-    "It does not replace repository instructions or grant permission to override project policy. " +
-    "Root board paths below are tool defaults, not evidence of which design the task concerns. " +
-    "Use repository instructions and relevant handoffs to identify the design and its actual settings.\n\n" +
-    rendered.trimEnd() + "\n";
+    .replace(HEADER, "<!-- Generated Fabdesk runtime context; repository instructions are preserved separately. -->");
+  const context = rendered.trimEnd() + "\n";
   const directory = join(projectDir, ".fabdesk");
   await mkdir(directory, { recursive: true });
   const temporary = join(directory, `agent-context-${randomUUID()}.tmp`);

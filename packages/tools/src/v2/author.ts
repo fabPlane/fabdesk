@@ -5,7 +5,7 @@
 import { readFile } from "node:fs/promises";
 import { z } from "zod/v4";
 import { NetlistFile } from "@fabdesk/protocol";
-import { PROJECT_FILES, exists, jailPath } from "../fs";
+import { PROJECT_FILES, exists, jailPath, writeAtomic } from "../fs";
 import { defineTool, mutationInputObject, ToolError } from "../registry";
 import { buildBoardSpec, checkBoardLayers, escapedNetNames } from "../tools/core";
 import { COMPILER_SOURCE_GUIDE, formatCompilerSourceHelp } from "../tools/compiler-source-guide";
@@ -127,8 +127,11 @@ export const circuit_build = defineTool({
   toolset: "core",
   title: "Build or validate netlist JSON circuit",
   description:
-    "Compile circuit.netlist.json (or custom entrypoint) into board.kicad_sch and board.kicad_pcb. Equal alternative to schematic_edit. Set validateOnly=true for fast structural validation without starting KiCad, or showSchema=true to inspect the JSON format and example.",
+    "Compile circuit.netlist.json (or an inline `source` NetlistFile object, which is saved to `entrypoint` before compiling) into board.kicad_sch and board.kicad_pcb. Supports components, nets, noConnects, board outline/layers/rules/placements, and custom libraries. Equal alternative to schematic_edit. Set validateOnly=true for fast structural validation without starting KiCad, or showSchema=true to inspect an example.",
   inputSchema: {
+    source: NetlistFile.optional().describe(
+      "Optional inline netlist JSON object; when provided, it is written to `entrypoint` (default circuit.netlist.json) before validating/compiling.",
+    ),
     entrypoint: z.string().min(1).optional().describe("Project-relative netlist JSON path (default circuit.netlist.json)."),
     rebuild: z.enum(["preserve", "clean"]).default("preserve"),
     fresh: z.boolean().optional().describe("Discard existing board outline/placement/copper and rebuild from scratch."),
@@ -142,7 +145,7 @@ export const circuit_build = defineTool({
     idempotentHint: false,
   },
   longRunning: true,
-  handler: async ({ entrypoint, rebuild, fresh, validateOnly, showSchema }, ctx) => {
+  handler: async ({ source, entrypoint, rebuild, fresh, validateOnly, showSchema }, ctx) => {
     if (showSchema) {
       const example = {
         netlist: {
@@ -152,11 +155,18 @@ export const circuit_build = defineTool({
               value: "1k",
               footprint: "Resistor_SMD:R_0603_1608Metric",
               libSource: { lib: "Device", part: "R" },
+              fields: { LCSC: "C21190" },
             },
           ],
           nets: [{ name: "SIG", nodes: [{ ref: "R1", pin: "1" }, { ref: "R1", pin: "2" }] }],
+          noConnects: [],
         },
-        board: { widthMm: 30, heightMm: 20, copperLayers: 2 },
+        board: {
+          widthMm: 30,
+          heightMm: 20,
+          copperLayers: 2,
+          rules: { trackWidthMm: 0.2, clearanceMm: 0.15, viaDiameterMm: 0.6, viaDrillMm: 0.3 },
+        },
       };
       return ok(formatCompilerSourceHelp(COMPILER_SOURCE_GUIDE), {
         schema: z.toJSONSchema(NetlistFile, { io: "input", unrepresentable: "any" }),
@@ -167,7 +177,10 @@ export const circuit_build = defineTool({
     const project = ctx.requireProject();
     const relEntry = entrypoint ?? PROJECT_FILES.netlistJson;
     const absEntry = await jailPath(project.dir, relEntry);
-    const hasEntry = await exists(absEntry);
+    if (source !== undefined) {
+      await writeAtomic(absEntry, `${JSON.stringify(source, null, 2)}\n`);
+    }
+    const hasEntry = source !== undefined || (await exists(absEntry));
 
     if (!hasEntry) {
       const [hasPcb, hasSch] = await Promise.all([
@@ -176,10 +189,10 @@ export const circuit_build = defineTool({
       ]);
       const nativeHint =
         hasPcb || hasSch
-          ? `This project already has native KiCad files (${[hasSch && "board.kicad_sch", hasPcb && "board.kicad_pcb"].filter(Boolean).join(", ")}) and no ${relEntry}. Edit them directly with schematic_edit, pcb_place, pcb_copper, board_eco, or board_route — or create ${relEntry} if you intentionally want netlist compilation.\n\n`
-          : "";
+          ? `This project already has native KiCad files (${[hasSch && "board.kicad_sch", hasPcb && "board.kicad_pcb"].filter(Boolean).join(", ")}) and no ${relEntry}. Edit them directly with schematic_edit, pcb_place, pcb_copper, board_eco, or board_route — or write/pass ${relEntry} if you intentionally want netlist compilation.\n\n`
+          : `No ${relEntry} exists yet. Create ${relEntry} (or pass the \`source\` object directly to circuit_build) to generate board.kicad_sch and board.kicad_pcb, or author the schematic directly with schematic_edit.\n\n`;
       return {
-        ...ok(`${nativeHint}Missing netlist entrypoint ${relEntry}.\n\n${formatCompilerSourceHelp(COMPILER_SOURCE_GUIDE)}`, {
+        ...ok(`${nativeHint}${formatCompilerSourceHelp(COMPILER_SOURCE_GUIDE)}`, {
           ok: false,
           missingEntrypoint: relEntry,
           hasNativeFiles: hasPcb || hasSch,
