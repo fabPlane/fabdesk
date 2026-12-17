@@ -5,6 +5,7 @@ import { Button,EmptyState,LoadError,Spinner } from "../components/ui";
 import { PreviewError, PreviewRecovery } from "./AutomaticPreviewStatus";
 import { SvgViewer } from "./SvgViewer";
 import "./board-preview.css";
+import { PartSources } from "./PartSources";
 import { summarizeModelWarnings } from "./model-warnings";
 
 const ModelCanvas = lazy(() => import("./ModelCanvas"));
@@ -82,10 +83,11 @@ export function BoardPreview({ projectId, mode, directory = ".", board, sourceSt
       <div className="fd-preview-surface fd-preview-layers" style={{ visibility: layerView ? "visible" : "hidden" }} inert={!layerView || undefined} aria-hidden={!layerView}>
         {layers && <><aside aria-label="PCB layers"><header><strong>Layers</strong><Button size="sm" variant="ghost" onClick={() => setHidden(new Set())}>Show all</Button></header>{layers.layers.map(layer => <label key={layer.name}><input type="checkbox" checked={!hidden.has(layer.name)} onChange={event => setHidden(previous => { const next = new Set(previous); if (event.target.checked) next.delete(layer.name); else next.add(layer.name); return next; })} /><span className="fd-layer-swatch" style={{ background: layerColors.get(layer.name) }} /><span>{names[layer.name] ?? layer.name.replace(/^In(\d+)\.Cu$/, "Inner $1 copper")}<small>{layer.name}</small></span></label>)}</aside><div className="fd-layer-drawing"><SvgViewer svg={drawing} viewKey={`${projectId}:${directory}:layers`} fitLabel="Fit board" />{layers.layers.every(layer => hidden.has(layer.name)) && <div className="fd-preview-notice">All layers hidden. Select a layer to show it.</div>}</div></>}
       </div>
-      {!layerView && showComponents && !!previews.model.data?.warnings.length && <details className="fd-preview-model-notes"><summary>Model export notes</summary>
+      {!layerView && showComponents && !!previews.model.data?.warnings.length && <details className="fd-preview-model-notes" data-info={!notes.messages.length || undefined}><summary>{notes.sources.length ? "Model sources" : "Model export notes"}</summary>
+        <PartSources sources={notes.sources} coverage={notes.coverage} />
         {!!notes.estimates.length && <p>Approximate geometry for {notes.estimates.join(", ")}. Check the part drawings before relying on fit.</p>}
         {!!notes.absent.length && <p>Missing bodies for {notes.absent.join(", ")}.</p>}
-        <details open={!notes.estimates.length && !notes.absent.length}><summary>Exporter messages</summary><ul>{[...new Set(previews.model.data.warnings)].map(warning => <li key={warning}>{warning}</li>)}</ul></details></details>}
+        {notes.messages.length > 0 && <details open={!notes.estimates.length && !notes.absent.length}><summary>Exporter messages</summary><ul>{[...new Set(notes.messages)].map(warning => <li key={warning}>{warning}</li>)}</ul></details>}</details>}
       {!hasDrawing && !error && <div className="fd-preview-loading" role="status"><Spinner /><strong>Preparing your board</strong><span>You can switch views while previews load.</span></div>}
       {error && !hasDrawing && <div className="fd-preview-loading"><PreviewError error={error} retry={() => void current.retry()} /></div>}
     </div>

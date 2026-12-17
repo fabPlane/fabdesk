@@ -1,0 +1,28 @@
+import type { summarizeModelWarnings } from "./model-warnings";
+
+export function PartSources({
+  sources,
+  coverage,
+}: Pick<ReturnType<typeof summarizeModelWarnings>, "sources" | "coverage">) {
+  if (!sources.length) return null;
+  return (
+    <div className="fd-part-sources">
+      {!!coverage?.assigned && (
+        <div>
+          <strong>Board library</strong>
+          <span>{coverage.assigned} bodies</span>
+        </div>
+      )}
+      {sources.map(({ kind, provider, refs, url }) => (
+        <div key={url} title={url}>
+          <strong>{provider}</strong>
+          <span>{kind === "Family" ? "Family example" : kind}</span>
+          <div>{refs.join(", ")}</div>
+        </div>
+      ))}
+      {sources.some((s) => s.kind === "Family") && (
+        <p>Family models illustrate the package. Verify the ordered part against its drawing.</p>
+      )}
+    </div>
+  );
+}

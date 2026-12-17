@@ -1,3 +1,4 @@
+export type { PartVariants } from "./part-catalog";
 export { prepareBoardModels, requiresComponentBody } from "./prepare-models";
 export { withModelCache } from "./model-cache-budget";
 export { stockModelCacheRoot } from "./stock-model-cache";

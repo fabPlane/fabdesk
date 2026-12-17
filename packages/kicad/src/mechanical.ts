@@ -117,6 +117,8 @@ export type SavedModelReference = {
 };
 
 export type SavedFootprint = {
+  mpn?: string;
+  lcsc?: string;
   ref: string | null;
   value?: string;
   uuid: string | null;
@@ -147,6 +149,8 @@ export function readSavedBoardModels(boardText: string): SavedFootprint[] {
       children(fp, "fp_text").find((t) => t[1] === "reference")?.[2];
     const value = children(fp, "property").find(p => p[1] === "Value")?.[2] ??
       children(fp, "fp_text").find(t => t[1] === "value")?.[2];
+    const mpn = children(fp, "property").find(p => /^(MPN|Manufacturer Part Number|Manufacturer Part)$/i.test(String(p[1])))?.[2];
+    const lcsc = children(fp, "property").find(p => /^(LCSC|LCSC Part #|LCSC Part)$/i.test(String(p[1])))?.[2];
     const layerNode = child(fp, "layer");
     const layer = typeof layerNode?.[1] === "string" ? layerNode[1] : null;
     const transform = child(fp, "transform");
@@ -198,6 +202,8 @@ export function readSavedBoardModels(boardText: string): SavedFootprint[] {
     return {
       ref: typeof reference === "string" ? reference : null,
       ...(typeof value === "string" ? { value } : {}),
+      ...(typeof mpn === "string" ? { mpn } : {}),
+      ...(typeof lcsc === "string" ? { lcsc } : {}),
       uuid: typeof child(fp, "uuid")?.[1] === "string" ? (child(fp, "uuid")![1] as string) : null,
       footprint: typeof fp[1] === "string" ? fp[1] : "",
       layer,

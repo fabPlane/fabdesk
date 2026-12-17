@@ -4,10 +4,10 @@ import { dependenciesMatch } from "./dependency-revision";
 import { sha256Blob } from "./pcb-preview-revision";
 /** Refresh affected legacy previews once even when the PCB itself has not changed. */
 export async function needsPreviewExport(receipt: { ledLensVersion?: number | undefined; assemblyPreviewVersion?: number | undefined }, pcb: Blob) {
-  if (receipt.ledLensVersion && receipt.assemblyPreviewVersion === 3) return false;
+  if (receipt.ledLensVersion && receipt.assemblyPreviewVersion === 4) return false;
   const text = await pcb.text();
   return (!receipt.ledLensVersion && /LED_(?:THT|SMD)\.3dshapes\/LED_/i.test(text)) ||
-    (receipt.assemblyPreviewVersion !== 3 && /:(?:SW_Cherry_MX_1\.00u_PCB|SW_Push_1P1T_XKB_TS-1187A|USB_C_Receptacle_HRO_TYPE-C-31-M-12)"/.test(text)) ||
+    ((receipt.assemblyPreviewVersion ?? 0) < 4 && /\(property\s+"(?:MPN|Manufacturer Part(?: Number)?|LCSC(?: Part #?)?)"|:(?:ESP32-(?:S3-WROOM-1U?|WROOM-32U?E)|SW_Cherry_MX_1\.00u_PCB|SW_Push_1P1T_XKB_TS-1187A|USB_C_Receptacle_HRO_TYPE-C-31-M-12)"/i.test(text)) ||
     ((receipt.assemblyPreviewVersion ?? 0) < 2 && /teensy|MAX98357|speaker|breakout|devkit|\(gr_text\s+"(?:spk|(?:4|8|16|32)\s*(?:ohms?|Ω))"/i.test(text));
 }
 /** Read and return the exact model bytes whose status was inspected. No root fallback or second viewer fetch. */

@@ -42,3 +42,18 @@ test("an estimated switch is not also reported as an empty placement", () => {
   expect(html).toContain("1 component model missing");
   expect(html).toContain("could not include models for J2.");
 });
+
+test("shows the source of preview-only CAD without reporting an incomplete export", () => {
+ const warnings = [
+   "Preview bodies | 4 | 4 | 1",
+   "Preview STEP | Manufacturer | Espressif | https://example.invalid/m.step | U1",
+   "Preview STEP | Family | KiSwitch MX plate | https://example.invalid/f.step | SW1, SW2",
+ ];
+ const html=renderToStaticMarkup(<ModelExportNotes projectId="p" warnings={warnings}/>);
+ expect(html).toContain("Espressif");
+ expect(html).toContain("Board library");
+ expect(html).toContain("Family example");
+ expect(html).toContain("SW1, SW2");
+ expect(html).not.toContain("incomplete preview");
+ expect(html).not.toContain("Find missing models");
+});

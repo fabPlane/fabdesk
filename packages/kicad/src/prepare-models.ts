@@ -1,3 +1,4 @@
+import { preparePartModels } from "./part-catalog";
 import { readFile } from "node:fs/promises";
 import { withModelCache } from "./model-cache-budget";
 import { dirname } from "node:path";
@@ -13,7 +14,7 @@ export function requiresComponentBody(fp: { footprint?: string; models: readonly
 /** Resolve local models first, then fetch only exact missing official STEP models. */
 type PreparationOptions = {
   board: string; modelProjectDir?: string; signal?: AbortSignal; env?: NodeJS.ProcessEnv; fetch?: ModelFetch;
-  localOnly?: boolean; allowOffline?: boolean;
+  preview?: boolean; localOnly?: boolean; allowOffline?: boolean;
 };
 export function prepareBoardModels(cli: KicadCli, options: PreparationOptions) {
   return withModelCache(stockModelCacheRoot(options.env), () => prepare(cli, options));
@@ -22,7 +23,14 @@ async function prepare(cli: KicadCli, options: PreparationOptions) {
   const env = componentModelEnvironment(options.env ?? process.env, cli.path);
   const projectDir = options.modelProjectDir ?? dirname(options.board), warnings: string[] = [];
   const references = new Map<string, string[]>();
-  for (const fp of readSavedBoardModels(await readFile(options.board, "utf8"))) {
+  const footprints=readSavedBoardModels(await readFile(options.board, "utf8"));
+  const roots = componentModelLibraryRoots(env,cli.path);
+  const catalog=options.preview ? await preparePartModels(footprints,stockModelCacheRoot(env),options, declared=>{
+    const model = resolveModelPath(declared,projectDir,env,roots);
+    return model.status === "resolved" || model.substitutionCandidates.length > 0;
+  }) : undefined;
+  for (const [index,fp] of footprints.entries()) {
+    if (catalog?.variants.has(index)) continue;
     if (fp.dnp) continue;
     // Copper-only test pads have no separate component body to render. Other test
     // points (loops, pins, etc.) still need their own model and must remain visible gaps.
@@ -33,7 +41,7 @@ async function prepare(cli: KicadCli, options: PreparationOptions) {
       const refs = references.get(model.declared) ?? []; refs.push(fp.ref ?? "(unreferenced)"); references.set(model.declared, refs);
     }
   }
-  const queued: Array<[string, string[]]> = [], roots = componentModelLibraryRoots(env, cli.path);
+  const queued: Array<[string, string[]]> = [];
   let inspected = 0;
   for (const [declared, refs] of references) {
     options.signal?.throwIfAborted();
@@ -72,5 +80,6 @@ async function prepare(cli: KicadCli, options: PreparationOptions) {
   });
   try { await Promise.all(workers); } catch (error) { cancellation.abort(error); await Promise.allSettled(workers); throw error; }
   options.signal?.throwIfAborted();
-  return { warnings: warnings.sort(), pendingModels };
+  return { warnings: [...warnings,...(catalog?.warnings ?? [])].sort(), pendingModels:pendingModels+(catalog?.pending ?? 0),
+    ...(catalog?.variants.size ? {partModels:catalog.variants} : {}) };
 }

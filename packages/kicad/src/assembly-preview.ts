@@ -22,14 +22,14 @@ export function hasSwitchFootprints(text: string) {
   return [...switchModels.keys()].some((id) => text.includes('"' + id + '"'));
 }
 
-export function assemblyPreview(text: string, exportWarnings: readonly string[] = []): Preview {
+export function assemblyPreview(text: string, exportWarnings: readonly string[] = [], loaded?: ReadonlySet<string>): Preview {
   const missing = new Set(
     exportWarnings.flatMap((line) => {
       const ref = /^Could not add 3D model for ([A-Za-z][A-Za-z0-9_-]*)\.$/.exec(line)?.[1];
       return ref ? [ref] : [];
     }),
   );
-  const { assemblies, warnings, thickness } = detectAssemblies(text, missing);
+  const { assemblies, warnings, thickness } = detectAssemblies(text, missing, loaded);
   return {
     assemblies: assemblies.map(({ build, ...placement }) => ({ ...placement, shapes: build() })),
     warnings,
@@ -44,7 +44,7 @@ export function assemblySourcingHints(text: string): string[] {
 }
 
 type Placement = Omit<Assembly, "shapes"> & { build: () => Shape[] };
-function detectAssemblies(text: string, missing?: Set<string>) {
+function detectAssemblies(text: string, missing?: Set<string>, loaded?: ReadonlySet<string>) {
   const result = {
     assemblies: [] as Placement[],
     separate: [] as string[],
@@ -75,7 +75,7 @@ function detectAssemblies(text: string, missing?: Set<string>) {
     const build = missing && switchModels.get(id);
     if (build) {
       const ref = footprintRef(fp);
-      if (!ref || layerOf(fp) !== "F.Cu" || models.length > 1) return [];
+      if (!ref || loaded?.has(ref) || layerOf(fp) !== "F.Cu" || models.length > 1) return [];
       const model = models[0];
       if (model) {
         const declared = String(model[1]);

@@ -1,6 +1,8 @@
+import { partModelNotes } from "../part-models";
 import { createHash, randomUUID } from "node:crypto";
 import { readFile, rm, writeFile } from "node:fs/promises";
 import {
+  type PartVariants,
   stockModelCacheRoot,
   withModelCache,
   assemblyPreview,
@@ -67,14 +69,18 @@ export async function pcbModelReadiness(ctx: ToolContext, paths: string[]) {
   });
 }
 
-export function displayCoverage(board: string, roots: ReturnType<typeof measureGlb>["roots"]) {
+export function displayCoverage(board: string, roots: ReturnType<typeof measureGlb>["roots"], parts?: PartVariants) {
+  const sources = new Map(Array.from(parts?.values() ?? [], (p) => [p.ref, p.kind] as const));
   const counts = new Map<string, number>();
   for (const node of roots)
     if (node.bounds && node.vertices) counts.set(node.name, (counts.get(node.name) ?? 0) + 1);
   const footprints = readSavedBoardModels(board).filter(requiresComponentBody);
   const details: PcbModelGap[] = footprints.flatMap((f) => {
     const visible = f.models.filter((m) => !m.hidden);
-    const loaded = f.ref ? (counts.get(f.ref) ?? 0) : 0;
+    // Keep approximate family geometry out of enclosure completeness checks.
+    const source = f.ref && sources.get(f.ref);
+    const loaded = f.ref && source !== "Family" ? (counts.get(f.ref) ?? 0) : 0;
+    if (loaded && source) return [];
     const reason: PcbModelGap["reason"] | null = !f.models.length
       ? "unassigned"
       : !visible.length
@@ -121,7 +127,7 @@ async function exportDisplay(ctx: ToolContext, path: string, expected: string) {
       "precondition",
     );
   const cli = await requireKicad(ctx);
-  const prepared = await ctx.services.kicad.prepareModels(cli, { board, signal: ctx.signal, allowOffline: true });
+  const prepared = await ctx.services.kicad.prepareModels(cli, { board, signal: ctx.signal, preview: true, allowOffline: true });
   const relativePath = `renders/pcb-models/${randomUUID()}.glb`;
   const output = await jailPath(project.dir, relativePath);
   await ensureDir(await jailPath(project.dir, "renders/pcb-models"));
@@ -130,17 +136,21 @@ async function exportDisplay(ctx: ToolContext, path: string, expected: string) {
       board,
       output,
       mechanical: true,
+      ...(prepared.partModels ? {partModels:prepared.partModels} : {}),
       signal: ctx.signal,
     });
     if (revision(await readFile(board, "utf8")) !== expected)
       throw new ToolError("PCB changed during export. Refresh and try again.", "precondition");
-    const overlay = assemblyPreview(original, result.warnings);
+
     const native = await readFile(output);
     if (native.length > 50 * 1024 * 1024)
       throw new ToolError("PCB model exceeds the 50 MB viewer limit.", "precondition");
     const measured = measureGlb(native);
     if (!measured.roots.some((r) => r.bounds && r.vertices))
       throw new ToolError("KiCad exported an empty model.", "precondition");
+    const parts = partModelNotes(prepared.partModels, measured.roots, original);
+    result.warnings.push(...parts.warnings);
+    const overlay = assemblyPreview(original, result.warnings, parts.loaded);
     const bytes = await assemblyGlb(native, overlay);
     if (bytes.length > 50 * 1024 * 1024)
       throw new ToolError("PCB model exceeds the 50 MB viewer limit.", "precondition");
@@ -148,7 +158,7 @@ async function exportDisplay(ctx: ToolContext, path: string, expected: string) {
     return ok("Exported PCB geometry from the saved KiCad design.", {
       modelPath: relativePath,
       pcbRevision: expected,
-      coverage: displayCoverage(original, measured.roots),
+      coverage: displayCoverage(original, measured.roots, prepared.partModels),
       bounds: {
         minX: Math.min(...measured.roots.flatMap((r) => (r.bounds ? [r.bounds.minX] : []))),
         minY: Math.min(...measured.roots.flatMap((r) => (r.bounds ? [r.bounds.minY] : []))),
