@@ -95,6 +95,16 @@ describe("finding ids and judgement", () => {
 });
 
 describe("netlist and pin semantics", () => {
+  test("USB polarity takes precedence over fuzzy names and part-specific GPIO aliases", () => {
+    expect(pinsense.same("USB_D+", "USB_D-")).toBe(false);
+    expect(pinsense.same("USB_DP", "USB_DM")).toBe(false);
+    expect(pinsense.samePartPin("C2913198", "13", "USB_D-", "IO19")).toBe(true);
+    expect(pinsense.samePartPin("C2913198", "14", "USB_D+", "IO20")).toBe(true);
+    expect(pinsense.samePartPin("C2913198", "14", "USB_D-", "IO20")).toBe(false);
+    expect(pinsense.samePartPin("C2913198", "13", "USB_D+", "IO20")).toBe(false);
+    expect(pinsense.samePartPin("C12345", "14", "USB_D+", "IO20")).toBe(false);
+  });
+
   test("the XML netlist reads parts, pins in netlist order and generic names", () => {
     const comps = loadNetlist(NETLIST);
     expect([...comps.keys()]).toEqual(["J1", "U1", "C1"]);
