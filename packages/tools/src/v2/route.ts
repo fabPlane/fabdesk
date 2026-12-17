@@ -387,6 +387,7 @@ async function runSingleVariant(
     before: ScoreSummary;
     nets?: string[] | undefined;
     unrouteFirst: boolean;
+    locksApproved?: string | undefined;
     repair?: ReturnType<typeof conflictingCopper> | undefined;
     ripNets?: string[] | undefined;
     ripBlockersRadiusMm?: number | undefined;
@@ -428,6 +429,7 @@ async function runSingleVariant(
   // Persist the pre-routing origin snapshot captured before staging/routing any variant.
   await writeJson(join(params.stageDir, "origin.json"), {
     project: params.projectDir,
+    sourcePcb: relative(params.projectDir, join(params.sourceDir, params.pcbName)),
     files: params.originFiles,
   });
   const savedProBytes = (await exists(activeProPath)) ? await readFile(activeProPath) : null;
@@ -477,7 +479,7 @@ async function runSingleVariant(
     }
     if (toClear.length) {
       bridgeOpen = true;
-      await ctx.services.design.unroute(params.stageDir, toClear);
+      await ctx.services.design.unroute(params.stageDir, toClear, params.locksApproved);
       await restorePro();
     }
 
@@ -764,7 +766,7 @@ export const board_route = defineTool({
     candidatePath: z.string().min(1).optional().describe("action='adopt': project-relative path to a retained candidate .kicad_pcb."),
     confirmAll: z.boolean().default(false).describe("action='unroute': required to unroute every net on the board when nets is omitted."),
     replaceNewer: z.boolean().default(false).describe("Adopt candidate even if board.kicad_pcb changed since it was generated."),
-    locksApproved: z.string().trim().min(1).optional(),
+    locksApproved: z.string().trim().min(1).optional().describe("Owner’s words approving the specific locked copper changes. Ask before modifying locked items."),
     reason: z.string().max(300).optional(),
     pcb: z.string().min(1).optional(),
   },
@@ -805,7 +807,7 @@ export const board_route = defineTool({
         const before = await readCopperFile(files.pcb).catch(() => null);
         let removed: Awaited<ReturnType<typeof ctx.services.design.unroute>>;
         try {
-          removed = await ctx.services.design.unroute(boardDir, args.nets);
+          removed = await ctx.services.design.unroute(boardDir, args.nets, args.locksApproved);
         } finally {
           if (boardDir !== project.dir) {
             await ctx.services.design.release(boardDir).catch(() => undefined);
@@ -836,6 +838,7 @@ export const board_route = defineTool({
           throw new ToolError(`Candidate board not found: ${args.candidatePath}`, "not_found");
         }
         const adopted = await adoptCandidate(ctx, {
+          routeCandidate: true,
           candidate: candidateAbs,
           board: pcbRel,
           reason: args.reason ?? `route adopt ${args.candidatePath}`,
@@ -1005,6 +1008,7 @@ export const board_route = defineTool({
             before,
             nets: args.nets,
             unrouteFirst: args.unrouteFirst,
+            locksApproved: args.locksApproved,
             repair,
             ripNets: args.ripNets,
             ripBlockersRadiusMm: args.ripBlockersRadiusMm,
@@ -1054,6 +1058,7 @@ export const board_route = defineTool({
               before,
               nets: args.nets,
               unrouteFirst: args.unrouteFirst,
+              locksApproved: args.locksApproved,
               repair,
               ripNets: args.ripNets,
               ripBlockersRadiusMm: args.ripBlockersRadiusMm,
@@ -1089,6 +1094,7 @@ export const board_route = defineTool({
           releaseJob();
           ctx.progress(0.92, `adopting winning candidate ${adoptTarget.label}`);
           adoption = await adoptCandidate(ctx, {
+            routeCandidate: true,
             candidate: adoptTarget.boardPath,
             board: pcbRel,
             reason:

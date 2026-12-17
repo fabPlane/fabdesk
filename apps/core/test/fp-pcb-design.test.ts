@@ -893,6 +893,7 @@ describe("embedded footprint placement recovery", () => {
       unsavedSchematic?: boolean;
       unsavedPcb?: boolean;
       withCopper?: boolean;
+      groupLock?: boolean;
       failDelete?: boolean;
     } = {},
   ) {
@@ -944,7 +945,7 @@ describe("embedded footprint placement recovery", () => {
             width: 200_000,
             layer: BoardLayer.BL_F_Cu,
             net: { name: "GND", code: 1 },
-            locked: true,
+            locked: !options.groupLock,
           }),
         ]
       : [];
@@ -957,7 +958,10 @@ describe("embedded footprint placement recovery", () => {
     let failSave = options.failSave ?? false;
     const board = {
       getFootprints: async () => [live],
-      getGroups: async () => [],
+      getGroups: async () => options.groupLock ? [
+        { id: "inner", items: ["fanout"], locked: false },
+        { id: "outer", items: ["inner"], locked: true },
+      ] : [],
       getPads: async () => live.pads,
       getTracks: async () => routes,
       getZones: async () => [],
@@ -1023,7 +1027,8 @@ describe("embedded footprint placement recovery", () => {
             update: async (items) => {
               live = items[0]!.clone();
             },
-            delete: async (ids) => {
+            delete: async (items: Array<string | { id: string }>) => {
+              const ids = items.map(item => typeof item === "string" ? item : item.id);
               calls.push(`delete ${ids.join(",")}`);
               if (options.failDelete) throw new Error("delete failed");
               routes = routes.filter((route) => !ids.includes(route.id));
@@ -1082,6 +1087,19 @@ describe("embedded footprint placement recovery", () => {
       live: () => live,
       routeIds: () => routes.map((route) => route.id),
     };
+  }
+  for (const groupLock of [false, true]) {
+    test(`unroute requires owner approval before deleting locked copper (group=${groupLock})`, async () => {
+      const state = setup({ withCopper: true, groupLock });
+      await state.design.unroute("/p", ["OTHER"]);
+      await expect(state.design.unroute("/p", ["GND"])).rejects.toThrow("locksApproved");
+      await expect(state.design.unroute("/p", undefined, " ")).rejects.toThrow("locksApproved");
+      expect(state.calls).toEqual([]);
+      expect(state.routeIds()).toEqual(["fanout"]);
+      await state.design.unroute("/p", ["GND"], "Remove the locked GND track");
+      expect(state.calls).toContain("save");
+      expect(state.routeIds()).toEqual([]);
+    });
   }
   test("moves and physically rotates embedded pads without accessing a library", async () => {
     const state = setup();

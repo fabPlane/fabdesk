@@ -574,6 +574,7 @@ export interface DesignService {
   unroute(
     projectDir: string,
     nets?: string[],
+    locksApproved?: string,
   ): Promise<{ tracks: number; vias: number; zoneRefill?: ZoneRefill }>;
   /** Nets attached to component references (repair scope). */
   scope(

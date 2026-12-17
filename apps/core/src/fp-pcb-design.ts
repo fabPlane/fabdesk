@@ -2726,6 +2726,7 @@ export function createFpPcbDesign(deps: FpPcbDesignDeps): DesignService {
   const unroute = async (
     projectDir: string,
     nets?: string[],
+    locksApproved?: string,
   ): Promise<{
     tracks: number;
     vias: number;
@@ -2738,6 +2739,16 @@ export function createFpPcbDesign(deps: FpPcbDesignDeps): DesignService {
     const items = (await board.getTracks()).filter(
       (t) => (!(t instanceof Via) || Boolean(t.net)) && (!wanted || wanted.has(t.net ?? "")),
     );
+    if (items.length && !locksApproved?.trim()) {
+      const grouped = nativeGroupLocksAny(items.map(item => item.id), await board.getGroups());
+      if (grouped || items.some(item => item.locked)) {
+        const nets = [...new Set(items.map(item => item.net ?? "(no net)"))];
+        throw new ToolError(
+          `Unroute would delete locked copper or members of a locked group on the selected nets (${nets.join(", ")}). Ask the owner and pass their words in locksApproved.`,
+          "precondition",
+        );
+      }
+    }
     const vias = items.filter((t) => t.typeName.endsWith("Via")).length;
     let refill: { refilled: boolean; error?: string } = { refilled: false };
     if (items.length) {

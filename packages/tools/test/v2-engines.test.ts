@@ -660,10 +660,25 @@ describe("PR #122 root-cause regressions", () => {
     expect(await readFile(join(project.dir, "sub/board.kicad_pcb"), "utf8")).toBe(subPcbRouted);
     expect(await readFile(join(project.dir, "board.kicad_pcb"), "utf8")).toBe(rootPcb);
 
+    // Both boards have the same basename and both hashes are in the snapshot.
+    // Even replaceNewer must not authorize applying a sub-board to the default PCB.
+    const candidatePath = (routeRes.json as { variants: Array<{ candidatePath: string }> }).variants[0]!.candidatePath;
+    await expect(invoke("board_route", { action: "adopt", candidatePath, replaceNewer: true }))
+      .rejects.toThrow(/candidate belongs to sub/i);
+    const receiptPath = join(project.dir, candidatePath, "..", "origin.json");
+    const receipt = JSON.parse(await readFile(receiptPath, "utf8"));
+    delete receipt.sourcePcb;
+    await writeFile(receiptPath, JSON.stringify(receipt));
+    await expect(invoke("board_route", { action: "adopt", candidatePath, replaceNewer: true }))
+      .rejects.toThrow(/cannot identify/i);
+    expect(adoptedTargets).toHaveLength(1);
+    expect(await readFile(join(project.dir, "board.kicad_pcb"), "utf8")).toBe(rootPcb);
+
     // Unroute on nested sub/board.kicad_pcb passes sub/ dir and releases it, never touching root board.
     const unroutedDirs: string[] = [];
     const releasedDirs: string[] = [];
-    services.design.unroute = async (dir) => {
+    services.design.unroute = async (dir, _nets, approval) => {
+      expect(approval).toBe("Remove locked SUB_NET");
       unroutedDirs.push(dir);
       return { tracks: 2, vias: 0 };
     };
@@ -673,6 +688,7 @@ describe("PR #122 root-cause regressions", () => {
 
     const unrouteRes = await invoke("board_route", {
       action: "unroute",
+      locksApproved: "Remove locked SUB_NET",
       pcb: "sub/board.kicad_pcb",
       nets: ["SUB_NET"],
     });
