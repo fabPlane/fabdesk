@@ -19,7 +19,7 @@ export function summarizeModelWarnings(warnings: readonly string[]) {
       continue;
     }
     const source =
-      /^Preview STEP \| (Manufacturer|Supplier|Family) \| ([\w -]+) \| (https:\/\/[^\s|]+) \| ([\w-]+(?:, [\w-]+)*)$/.exec(
+      /^Preview (?:STEP|drawing) \| (Manufacturer|Supplier|Community|Candidate|Family) \| ([\w -]+) \| (https:\/\/[^\s|]+) \| ([\w-]+(?:, [\w-]+)*)$/.exec(
         warning,
       );
     if (source) {
@@ -55,12 +55,14 @@ export function summarizeModelWarnings(warnings: readonly string[]) {
   }
   const absent = [...missing].filter((ref) => !estimates.has(ref));
   const sorted = [...estimates].sort((a, b) => a.localeCompare(b, "en", { numeric: true }));
-  const counts = ["Manufacturer", "Supplier", "Family"].flatMap((kind) => {
-    const total = sources
-      .filter((source) => source.kind === kind)
-      .reduce((sum, source) => sum + source.refs.length, 0);
-    return total ? [total + " " + kind.toLowerCase()] : [];
-  });
+  const counts = ["Manufacturer", "Supplier", "Community", "Candidate", "Family"].flatMap(
+    (kind) => {
+      const total = sources
+        .filter((source) => source.kind === kind)
+        .reduce((sum, source) => sum + source.refs.length, 0);
+      return total ? [total + " " + kind.toLowerCase()] : [];
+    },
+  );
   const status = [
     review.size ? review.size + " to align" : "",
     sorted.length ? sorted.length + (sorted.length === 1 ? " estimate" : " estimates") : "",
@@ -68,7 +70,9 @@ export function summarizeModelWarnings(warnings: readonly string[]) {
     ...(coverage
       ? [
           coverage.rendered + "/" + coverage.total + (coverage.total === 1 ? " body" : " bodies"),
-          ...counts.filter((c) => c.endsWith("family")),
+          ...counts.filter(
+            (c) => c.endsWith("family") || c.endsWith("community") || c.includes("candidate"),
+          ),
         ]
       : counts),
   ]

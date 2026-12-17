@@ -1,5 +1,6 @@
-import {alignCandidates,type AlignmentOptions} from "./model-alignment";
-import { preparePartModels } from "./part-catalog";
+import {indicator,indicatorColor,alignCandidates,type AlignmentOptions} from "./model-alignment";
+import { plugInModels } from "./plug-in-models";
+import { eligible, preparePartModels } from "./part-catalog";
 import { readFile } from "node:fs/promises";
 import { withModelCache } from "./model-cache-budget";
 import { basename,dirname } from "node:path";
@@ -69,10 +70,18 @@ async function prepare(cli: KicadCli, options: PreparationOptions) {
   }
   const candidates: NonNullable<AlignmentOptions["candidates"]>=[];
   const roots = componentModelLibraryRoots(env,cli.path);
-  const catalog=options.preview ? await preparePartModels(footprints,stockModelCacheRoot(env),{...options,candidates}, declared=>{
+  const catalog=options.preview ? await preparePartModels(footprints,stockModelCacheRoot(env),{...options,localOnly,candidates}, declared=>{
     const model = resolveModelPath(declared,projectDir,env,roots);
     return model.status === "resolved" || model.substitutionCandidates.length > 0;
   }) : undefined;
+  if(catalog){
+    const hardware=await plugInModels(footprints,catalog.variants,stockModelCacheRoot(env),{...options,localOnly},declared=>{
+      const model=resolveModelPath(declared,projectDir,env,roots);
+      return model.status==="resolved"?model.path??undefined:undefined;
+    },fp=>!!eligible(fp)&&footprints.filter(f=>f.ref===fp.ref).length===1);
+    catalog.pending+=hardware.pending;
+    warnings.push(...hardware.warnings);
+  }
   if(catalog && candidates.length){
     const selected=candidates.filter(c=>!catalog.variants.has(c.index));
     const refs=selected.map(c=>footprints[c.index]!.ref).join(", ");
@@ -85,7 +94,7 @@ async function prepare(cli: KicadCli, options: PreparationOptions) {
         warnings.push(fp.ref+": cached "+c.provider+" STEP for "+c.id+". Placement needs review. "+c.url+" #"+basename(c.file,".step"));
         continue;
       }
-      catalog.variants.set(c.index,{ref:fp.ref!,path:c.file,declared:fp.models[0]?.declared??"",placement,provider:c.provider,kind:c.provider==="EasyEDA"?"Supplier":"Manufacturer",url:c.url});
+      catalog.variants.set(c.index,{lens:fp.footprint===indicator?indicatorColor(c.id):undefined,ref:fp.ref!,path:c.file,declared:fp.models[0]?.declared??"",placement,provider:c.provider,kind:c.provider==="EasyEDA"?"Supplier":"Manufacturer",url:c.url});
     }
   }
   for (const [index,fp] of footprints.entries()) {

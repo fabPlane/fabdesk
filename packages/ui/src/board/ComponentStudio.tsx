@@ -232,6 +232,15 @@ function Editor({ s, p, notes }: { s: StudioState; p: StudioComponent; notes: No
   );
 }
 
+function checkSummary({ errors, warnings }: { errors: number; warnings: number }) {
+  return (
+    errors +
+    (errors === 1 ? " error, " : " errors, ") +
+    warnings +
+    (warnings === 1 ? " warning" : " warnings")
+  );
+}
+
 export function ComponentStudio({ s, notes }: { s: StudioState; notes: Notes }) {
   const [page, setPage] = useState<"Overview" | "Parts" | "Supply">("Overview");
   const [filter, setFilter] = useState(""),
@@ -248,9 +257,12 @@ export function ComponentStudio({ s, notes }: { s: StudioState; notes: Notes }) 
   const lines = supplyLines(parts, count, stock);
   const okLines = lines.filter((l) => l.status === "In stock").length;
   const suggestions = parts.filter((p) => p.suggestion);
+  const examples = notes.sources.filter((s) => s.kind === "Candidate" || s.kind === "Community");
   const family = notes.sources.filter((t) => t.kind === "Family").flatMap((t) => t.refs);
   const absent = fit ? parts.filter((p) => !fit.refs.includes(p.ref)) : [];
-  const warnings = notes.messages.filter((m) => /review|failed|unavailable/i.test(m));
+  const warnings = notes.messages.filter((m) =>
+    /review|failed|unavailable|no exact|incomplete/i.test(m),
+  );
   const keywords = [...new Set(lines.map((l) => l.keyword).filter((k) => k.length > 1))];
   const go = (next: typeof page) => {
     s.edit(null);
@@ -334,16 +346,12 @@ export function ComponentStudio({ s, notes }: { s: StudioState; notes: Notes }) 
                 JLCPCB sourcing <b>{stock ? okLines + " / " + lines.length : "Check stock"}</b>
               </strong>
               <span>
-                {lines.length} groups for {count} boards
+                {lines.length} {lines.length === 1 ? "group" : "groups"} for {count}{" "}
+                {count === 1 ? "board" : "boards"}
               </span>
             </button>
             <h4>Electrical checks</h4>
-            <p>
-              DRC ·{" "}
-              {checks?.drc
-                ? checks.drc.errors + " errors, " + checks.drc.warnings + " warnings"
-                : "Unchecked"}
-            </p>
+            <p>DRC · {checks?.drc ? checkSummary(checks.drc) : "Unchecked"}</p>
             {checks?.drc && (
               <p>
                 {checks.drc.unconnected} unconnected ·{" "}
@@ -352,12 +360,7 @@ export function ComponentStudio({ s, notes }: { s: StudioState; notes: Notes }) 
                   : checks.drc.parity + " parity issues"}
               </p>
             )}
-            <p>
-              ERC ·{" "}
-              {checks?.erc
-                ? checks.erc.errors + " errors, " + checks.erc.warnings + " warnings"
-                : "Unchecked"}
-            </p>
+            <p>ERC · {checks?.erc ? checkSummary(checks.erc) : "Unchecked"}</p>
             {!!checks?.notes.length && (
               <details>
                 <summary>Check details</summary>
@@ -376,6 +379,15 @@ export function ComponentStudio({ s, notes }: { s: StudioState; notes: Notes }) 
                   {parts.length - absent.length} / {parts.length} linked bodies · {family.length}{" "}
                   family matches · {notes.estimates.length} estimates
                 </p>
+                {examples.map((s) => (
+                  <p key={s.url} className="fd-studio-warn">
+                    {s.refs.join(", ")}{" "}
+                    {s.kind === "Candidate"
+                      ? "uses a drawing-based candidate"
+                      : "uses community CAD"}{" "}
+                    ({s.provider}). Verify fit.
+                  </p>
+                ))}
                 {!!absent.length && (
                   <p className="fd-studio-warn">
                     No linked body for {absent.map((p) => p.ref).join(", ")}

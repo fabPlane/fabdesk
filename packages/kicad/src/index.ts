@@ -181,4 +181,5 @@ export { previewEnclosureSvg } from "./enclosure-preview";
 export { cropNativePageSvg } from "./pcb-svg-coordinates";
 
 export * from "./library-tables";
+export {checkLibraryRow} from "./check-libraries";
 export { assemblyPreview, hasSwitchFootprints, assemblySourcingHints, assemblyGlb, assemblySvg } from "./assembly-preview";

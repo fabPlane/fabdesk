@@ -2,11 +2,11 @@ import { mkdtemp, readFile, writeFile, copyFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
 
-type Variant = { socket?: {x:number;y:number;rotationDeg:number}; ref?:string; declared: string; path: string; placement?: readonly [number,number,number,number] };
+type Variant = { flipY?:boolean; socket?: {x:number;y:number;rotationDeg:number}; ref?:string; declared: string; path: string; placement?: readonly [number,number,number,number] };
 export type ModelVariants = ReadonlyMap<number, Variant>;
 function partClause(variant: Variant) {
   const [x,y,z,angle] = variant.placement!;
-  return `(model ${JSON.stringify(variant.path.replaceAll("\\", "/"))} (offset (xyz ${x} ${y} ${z})) (scale (xyz 1 1 1)) (rotate (xyz 0 0 ${angle})))`;
+  return `(model ${JSON.stringify(variant.path.replaceAll("\\", "/"))} (offset (xyz ${x} ${y} ${z})) (scale (xyz 1 1 1)) (rotate (xyz 0 ${variant.flipY?180:0} ${angle})))`;
 }
 /** Replace paths or a matched default model clause in the disposable export copy. */
 export function rewriteModelPaths(text: string, resolvePath: (declared: string) => string | null, variants?: ModelVariants): string {
@@ -23,10 +23,13 @@ export function rewriteModelPaths(text: string, resolvePath: (declared: string) 
       if (closed?.replacement) changes.push({start:closed.start,end:token.index+1,value:closed.replacement});
       if (closed?.head === "footprint" && frames.at(-1)?.head === "kicad_pcb") {
         const variant=variants?.get(footprint);
-        if (variant?.socket && variant.ref && /^[a-z0-9_-]+$/i.test(variant.ref)) {
+        if (!variant?.socket && variant?.placement && !variant.declared) changes.push({start:token.index,end:token.index,value:" "+partClause(variant)});
+      }
+      if(closed?.head==="kicad_pcb"&&!frames.length){
+        for(const variant of variants?.values()??[])if (variant.socket && variant.placement && variant.ref && /^[a-z0-9_-]+$/i.test(variant.ref)) {
           const {x,y,rotationDeg}=variant.socket;
-          changes.push({start:token.index+1,end:token.index+1,value:` (footprint "Preview:Module" (layer "F.Cu") (at ${x} ${y} ${rotationDeg}) (property "Reference" "${variant.ref}") ${partClause(variant)})`});
-        } else if (variant?.placement && !variant.declared) changes.push({start:token.index,end:token.index,value:" "+partClause(variant)});
+          changes.push({start:token.index,end:token.index,value:` (footprint "Preview:Module" (layer "F.Cu") (at ${x} ${y} ${rotationDeg}) (property "Reference" "${variant.ref}" (at 0 0) (layer "F.Fab") (hide yes)) ${partClause(variant)})`});
+        }
       }
       continue;
     }

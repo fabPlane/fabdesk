@@ -174,6 +174,58 @@ export function amp() {
   return parts;
 }
 
+// Same Sky CLS0281MAE-L152 drawing, p.2. Nominal envelope only. Internal
+// contours are illustrative and free leads are intentionally not routed.
+export function referenceDriver() {
+  const ring = (name: string, color: string, x: number, d: number, profile: Profile): Shape => ({
+    ...disk(name, color, x, 0, 0, d, 5.2),
+    profile,
+  });
+  const shapes = [
+    disk("Magnet", metal, 0, 0, 0, 16, 1.7),
+    disk("Basket", dark, 0, 0, 1.7, 25.2, 1.05),
+    ring("Rim", tin, 0, 28, [
+      [0, 2.7],
+      [13.9, 2.7],
+      [14, 2.8],
+      [14, 5.1],
+      [13.9, 5.2],
+      [12.6, 5.2],
+      [12.6, 4.8],
+      [0, 4.8],
+    ]),
+    ring("Cloth", black, 0, 25.3, [
+      [0, 4.82],
+      [12.65, 4.82],
+      [12.65, 5.08],
+      [8, 5.08],
+      [8, 4.9],
+      [0, 4.9],
+    ]),
+    ring("Diaphragm", "#343840", 0, 16, [
+      [8, 4.91],
+      [7.6, 4.96],
+      [6, 5.02],
+      [4, 5.12],
+      [2, 5.18],
+      [0, 5.2],
+    ]),
+    box("Adhesive", black, 0, 11, 5.08, 7, 4, 0.12, 0.4),
+  ];
+  for (const sign of [-1, 1]) {
+    shapes.push(
+      box("Bracket", tin, sign * 13, 0, 3.25, 2.9, 5, 0.6),
+      ring("Mounting ear", tin, sign * 16, 5.6, [
+        [1.5, 3.25],
+        [2.8, 3.25],
+        [2.8, 3.85],
+        [1.5, 3.85],
+        [1.5, 3.25],
+      ]),
+    );
+  }
+  return shapes;
+}
 export function speaker(d: number) {
   // Radius and elevation along the driver's cross section, in units of its outside radius.
   const r = d / 2;

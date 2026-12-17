@@ -1,5 +1,5 @@
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 import { tmpdir } from "node:os";
 import { measureGlb, type SavedFootprint, type GlbRootNode } from "./mechanical";
 import { exportGlb } from "./render";
@@ -13,6 +13,17 @@ export type AlignmentOptions = { candidates?: Candidate[] };
 const close = (a: number, b: number, t = 0.08) => Math.abs(a - b) <= t;
 const round = (a: number) => Math.round(a * 1000) / 1000;
 const passive = /^(?:Resistor_SMD:R|Capacitor_SMD:C)_\d{4}_(\d\d)(\d\d)Metric$/;
+export const indicator = "LED_THT:LED_D3.0mm";
+// Reviewed supplier assets. Green and red share the same red-tinted CAD.
+// The machined flat is on +X (cathode), the longer anode on -X.
+const indicatorBodies = new Map([
+  ["C85161", ["acf2e64d0d3357bff629c7217f3798c3255b446300a59ab21d883acdc75c4125", "green"]],
+  ["C84774", ["acf2e64d0d3357bff629c7217f3798c3255b446300a59ab21d883acdc75c4125", "red"]],
+  ["C440403", ["55ebf8356f17fb099e0216625c572f5a45eba87bddc59b096383419225244593", "amber"]],
+]);
+export function indicatorColor(id: string) {
+  return indicatorBodies.get(id)?.[1];
+}
 const button = "Button_Switch_THT:SW_PUSH_6mm";
 const socket = /^Connector_PinSocket_2\.54mm:PinSocket_1x(\d+)_P2\.54mm_Vertical$/;
 
@@ -22,6 +33,7 @@ export function inferPlacement(
   fp: SavedFootprint,
   node: GlbRootNode,
   id: string,
+  digest?: string,
 ): Placement | undefined {
   const pads = fp.alignmentPads,
     b = node.bounds;
@@ -81,6 +93,59 @@ export function inferPlacement(
     return [round(dx), round(-dy), 0, rotate ? 90 : 0];
   }
   if (pads.some((p, i) => p.n !== i + 1)) return;
+  if (fp.footprint === indicator) {
+    const body = indicatorBodies.get(id);
+    if (
+      !digest ||
+      !body ||
+      body[0] !== digest ||
+      pads.length !== 2 ||
+      !node.triangles ||
+      pads.some((p) => p.kind !== "thru_hole") ||
+      !close(last.x - first.x, 2.54, 0.015) ||
+      !close(last.y, first.y, 0.015) ||
+      !close(b.maxZ - z, 5.25, 0.11) ||
+      !close(b.minX - x, -1.95, 0.1) ||
+      !close(b.maxX - x, 1.54, 0.04) ||
+      !close(cy, 0, 0.02) ||
+      !close(h, 3.89, 0.13)
+    )
+      return;
+    const tips = [1.27, -1.27].map((px) => ({
+      px,
+      lo: Infinity,
+      hi: -Infinity,
+      top: Infinity,
+      bottom: -Infinity,
+      end: Infinity,
+    }));
+    for (let i = 0; i < node.triangles.length; i += 3) {
+      const a = node.triangles[i]! - x,
+        c = node.triangles[i + 1]! - y,
+        e = node.triangles[i + 2]! - z;
+      if (e >= -0.1) continue;
+      const tip = tips[a > 0 ? 0 : 1]!;
+      if (Math.abs(a - tip.px) > 0.28 || Math.abs(c) > 0.28) return;
+      tip.lo = Math.min(tip.lo, a);
+      tip.hi = Math.max(tip.hi, a);
+      tip.top = Math.min(tip.top, c);
+      tip.bottom = Math.max(tip.bottom, c);
+      tip.end = Math.min(tip.end, e);
+    }
+    if (
+      tips.some(
+        (t) =>
+          !close((t.lo + t.hi) / 2, t.px, 0.015) ||
+          !close((t.top + t.bottom) / 2, 0, 0.015) ||
+          !close(t.hi - t.lo, 0.5, 0.03) ||
+          !close(t.bottom - t.top, 0.5, 0.03) ||
+          t.end > -3,
+      ) ||
+      tips[0]!.end < tips[1]!.end - 0.05
+    )
+      return;
+    return [round(first.x + 1.27), round(-first.y), 0, 180];
+  }
   const size = passive.exec(fp.footprint);
   if (size && pads.length === 2 && pads.every((p) => p.kind === "smd")) {
     const length = Number(size[1]) / 10,
@@ -212,13 +277,21 @@ export async function alignCandidates(
       const inBatch = candidates.filter((c) => batch.includes(c.file));
       const { roots } = measureGlb(await readFile(output), {
         triangles: inBatch.some(
-          (c) => socket.test(fps[c.index]!.footprint) || fps[c.index]!.footprint === button,
+          (c) =>
+            fps[c.index]!.footprint === indicator ||
+            socket.test(fps[c.index]!.footprint) ||
+            fps[c.index]!.footprint === button,
         ),
       });
       for (const item of inBatch) {
         const matches = roots.filter((r) => r.name === "P" + batch.indexOf(item.file));
         if (matches.length !== 1) continue;
-        const placement = inferPlacement(fps[item.index]!, matches[0]!, item.id);
+        const placement = inferPlacement(
+          fps[item.index]!,
+          matches[0]!,
+          item.id,
+          basename(item.file, ".step"),
+        );
         if (placement) result.set(item.index, placement);
       }
     } catch {
@@ -232,7 +305,8 @@ export async function alignCandidates(
 export function canMeasure(fp: SavedFootprint, id: string) {
   return (
     !!fp.alignmentPads?.length &&
-    (fp.footprint === button ||
+    ((fp.footprint === indicator && indicatorBodies.has(id)) ||
+      fp.footprint === button ||
       passive.test(fp.footprint) ||
       socket.test(fp.footprint) ||
       ["Raspberry Pi Pico 2", "Seeed Studio XIAO RP2040"].includes(id))

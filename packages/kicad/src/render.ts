@@ -7,7 +7,7 @@ import { parseGlbContainer } from "./glb-container";
 import { resolveModelPath } from "./mechanical";
 import { withModelBoard } from "./model-board";
 import type { PartVariants } from "./part-catalog";
-import { ledLensModels } from "./led-lens-models";
+import { ledLensModels,tintSupplierLenses } from "./led-lens-models";
 
 export type BoardView = "top" | "bottom" | "perspective" | "side";
 
@@ -34,7 +34,7 @@ function withRenderedModelBoard<T>(board: string, modelDir: string, env: NodeJS.
   };
   return withModelBoard(board, resolvePath, run, async (text, scratch) => {
     const lenses=await ledLensModels(text, scratch, declared => resolvePath(declared,true));
-    return parts ? new Map([...lenses,...parts]) : lenses;
+    return parts ? new Map([...lenses,...await tintSupplierLenses(parts,scratch)]) : lenses;
   });
 }
 

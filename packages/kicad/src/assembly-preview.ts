@@ -9,11 +9,20 @@ import {
   parseSexpr,
 } from "./board-features";
 
-import { amp, teensy, speaker, batches, type Shape } from "./assembly-geometry";
+import { amp, teensy, speaker, referenceDriver, batches, type Shape } from "./assembly-geometry";
 
+import { finishModules, moduleRefs } from "./module-finish";
 import { switchModels } from "./switch-geometry";
 
-type Assembly = { label: string; x: number; y: number; angle: number; shapes: Shape[] };
+type Accessories = readonly { name: string; ref: string; kind?: string; qty?: number }[];
+type Assembly = {
+  reference?: boolean;
+  label: string;
+  x: number;
+  y: number;
+  angle: number;
+  shapes: Shape[];
+};
 type Preview = { assemblies: Assembly[]; warnings: string[]; thickness: number };
 
 // Export at the PCB origin whenever a fallback could be needed. A declared model
@@ -22,14 +31,19 @@ export function hasSwitchFootprints(text: string) {
   return [...switchModels.keys()].some((id) => text.includes('"' + id + '"'));
 }
 
-export function assemblyPreview(text: string, exportWarnings: readonly string[] = [], loaded?: ReadonlySet<string>): Preview {
+export function assemblyPreview(
+  text: string,
+  exportWarnings: readonly string[] = [],
+  loaded?: ReadonlySet<string>,
+  accessories: Accessories = [],
+): Preview {
   const missing = new Set(
     exportWarnings.flatMap((line) => {
       const ref = /^Could not add 3D model for ([A-Za-z][A-Za-z0-9_-]*)\.$/.exec(line)?.[1];
       return ref ? [ref] : [];
     }),
   );
-  const { assemblies, warnings, thickness } = detectAssemblies(text, missing, loaded);
+  const { assemblies, warnings, thickness } = detectAssemblies(text, missing, loaded, accessories);
   return {
     assemblies: assemblies.map(({ build, ...placement }) => ({ ...placement, shapes: build() })),
     warnings,
@@ -44,7 +58,12 @@ export function assemblySourcingHints(text: string): string[] {
 }
 
 type Placement = Omit<Assembly, "shapes"> & { build: () => Shape[] };
-function detectAssemblies(text: string, missing?: Set<string>, loaded?: ReadonlySet<string>) {
+function detectAssemblies(
+  text: string,
+  missing?: Set<string>,
+  loaded?: ReadonlySet<string>,
+  accessories: Accessories = [],
+) {
   const result = {
     assemblies: [] as Placement[],
     separate: [] as string[],
@@ -165,6 +184,12 @@ function detectAssemblies(text: string, missing?: Set<string>, loaded?: Readonly
       const b = matches[0]!;
       used.add(b);
       result.separate.push("Teensy 4.1 (" + a.ref + "/" + b.ref + ")");
+      if (loaded?.has(a.ref + "_MODULE")) {
+        used.add(a);
+        if (!loaded.has(a.ref + "_HEADER") || !loaded.has(b.ref + "_HEADER"))
+          result.warnings.push("Check both Teensy header rows. Header CAD is incomplete.");
+        continue;
+      }
       result.assemblies.push({
         label: "Teensy 4.1 (" + a.ref + "/" + b.ref + ")",
         x: a.x,
@@ -174,12 +199,39 @@ function detectAssemblies(text: string, missing?: Set<string>, loaded?: Readonly
       });
     } else if (/^MAX98357A$/i.test(a.value) && a.pins === 7) {
       result.separate.push("MAX98357A (" + a.ref + ")");
+      if (
+        loaded?.has(a.ref + "_MODULE") &&
+        loaded.has(a.ref + "_HEADER") &&
+        loaded.has(a.ref + "_TERMINAL")
+      ) {
+        used.add(a);
+        continue;
+      }
       result.assemblies.push({
-        label: loaded?.has(a.ref+"_MODULE") ? "Header and terminals ("+a.ref+")" : "MAX98357A (" + a.ref + ")",
+        label: loaded?.has(a.ref + "_MODULE")
+          ? "Header and terminals (" + a.ref + ")"
+          : "MAX98357A (" + a.ref + ")",
         x: a.x,
         y: a.y,
         angle: a.rotationDeg,
-        build: loaded?.has(a.ref+"_MODULE") ? () => amp().filter(s=>["Insulator","Plated pad","Solder","Pin","Speaker terminals","Divider","Recess","Screw","Slot","Wire entry","Clamp"].includes(s.name)) : amp,
+        build: loaded?.has(a.ref + "_MODULE")
+          ? () =>
+              amp().filter((s) =>
+                [
+                  "Insulator",
+                  "Plated pad",
+                  "Solder",
+                  "Pin",
+                  "Speaker terminals",
+                  "Divider",
+                  "Recess",
+                  "Screw",
+                  "Slot",
+                  "Wire entry",
+                  "Clamp",
+                ].includes(s.name),
+              )
+          : amp,
       });
     } else continue;
     used.add(a);
@@ -220,6 +272,42 @@ function detectAssemblies(text: string, missing?: Set<string>, loaded?: Readonly
     )
       continue;
     result.separate.push("Speaker (silkscreen seat)");
+    // Only offer a reference for a single unassigned driver and a single
+    // matching seat. A generic description cannot establish the ordered SKU.
+    const drivers = accessories.filter(
+      (a) => a.kind === "accessory" && /\bspeaker\b/i.test(a.name),
+    );
+    const candidate = drivers[0],
+      diameter = 2 * Math.min(...radii);
+    if (
+      candidate &&
+      drivers.length === 1 &&
+      candidate.qty === 1 &&
+      labels.length === 1 &&
+      diameter >= 28 &&
+      diameter <= 29.5 &&
+      /^[a-z][\w-]*$/i.test(candidate.ref) &&
+      !fps.some((f) => footprintRef(f) === candidate.ref) &&
+      /^28\s*mm\s+8\s*(?:ohms?|\u03a9)\s+2\s*w\s+(?:dynamic\s+)?speaker with leads$/i.test(
+        candidate.name.trim(),
+      )
+    ) {
+      result.assemblies.push({
+        reference: true,
+        label: "Speaker " + candidate.ref,
+        x,
+        y,
+        angle: 0,
+        build: referenceDriver,
+      });
+      result.warnings.push(
+        "Preview drawing | Candidate | Same Sky CLS0281MAE-L152 | https://www.sameskydevices.com/product/resource/cls0281mae-l152.pdf | " +
+          candidate.ref,
+        candidate.ref +
+          " has no exact speaker model. Check the candidate's 37.6 mm mounting span, 5.2 mm depth and lead routing against your part.",
+      );
+      continue;
+    }
     result.assemblies.push({
       label: "Speaker",
       x,
@@ -229,9 +317,10 @@ function detectAssemblies(text: string, missing?: Set<string>, loaded?: Readonly
     });
   }
   for (const part of result.assemblies)
-    result.warnings.push(
-      "Assembly model missing for " + part.label + ". Approximate preview only.",
-    );
+    if (!part.reference)
+      result.warnings.push(
+        "Assembly model missing for " + part.label + ". Approximate preview only.",
+      );
   return result;
 }
 
@@ -258,17 +347,25 @@ export function assemblySvg(svg: string, preview: Preview) {
 }
 
 /** Display exports only. Do not pass this geometry to measurement or fit checks. */
-export async function assemblyGlb(bytes: Uint8Array, preview: Preview): Promise<Uint8Array> {
-  if (!preview.assemblies.length) return bytes;
+export async function assemblyGlb(
+  bytes: Uint8Array,
+  preview: Preview,
+  parts?: import("./part-catalog").PartVariants,
+): Promise<Uint8Array> {
+  const refs = moduleRefs(parts);
+  if (!preview.assemblies.length && !refs.size) return bytes;
   const { WebIO } = await import("@gltf-transform/core");
   const io = new WebIO();
   const input = await io.binaryToJSON(bytes);
   if (input.json.extensionsUsed?.length) {
-    preview.warnings = preview.warnings.map((w) => w.replace(". Approximate preview only.", "."));
+    preview.warnings = preview.warnings
+      .filter((w) => !w.startsWith("Preview drawing |"))
+      .map((w) => w.replace(". Approximate preview only.", "."));
     preview.warnings.push("Skipped estimated assembly geometry to preserve GLB extensions.");
     return bytes;
   }
   const doc = await io.readJSON(input);
+  if (refs.size) finishModules(doc, refs);
   const root = doc.getRoot(),
     scene = root.getDefaultScene() ?? root.listScenes()[0];
   if (!scene || root.listExtensionsRequired().length) throw new Error("Unsupported assembly scene");
@@ -279,7 +376,7 @@ export async function assemblyGlb(bytes: Uint8Array, preview: Preview): Promise<
   for (const a of preview.assemblies) {
     const angle = (a.angle * Math.PI) / 360;
     const group = doc
-      .createNode("Approximate " + a.label)
+      .createNode((a.reference ? "Reference " : "Approximate ") + a.label)
       .setExtras({ approximate: true })
       .setTranslation([a.x / 1000, preview.thickness / 1000, a.y / 1000])
       .setRotation([0, Math.sin(angle), 0, Math.cos(angle)]);

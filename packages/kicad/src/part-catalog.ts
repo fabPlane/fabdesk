@@ -138,7 +138,7 @@ const catalog: Entry[] = [
   },
 ];
 
-function eligible(fp: SavedFootprint) {
+export function eligible(fp: SavedFootprint) {
   if (
     fp.dnp ||
     fp.side !== "top" ||
@@ -177,12 +177,14 @@ export function matchPartModel(fp: SavedFootprint) {
 }
 
 export type PartVariant = {
+  lens?:string|undefined;
+  flipY?:boolean;
   socket?: { x: number; y: number; rotationDeg: number };
   path: string;
   declared: string;
   placement: Placement;
   ref: string;
-  kind: Entry["kind"];
+  kind: Entry["kind"] | "Community";
   provider: string;
   url: string;
 };

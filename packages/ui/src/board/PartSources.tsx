@@ -10,7 +10,9 @@ export function PartSources({
       {!!coverage?.assigned && (
         <div>
           <strong>Board library</strong>
-          <span>{coverage.assigned} {coverage.assigned === 1 ? "body" : "bodies"}</span>
+          <span>
+            {coverage.assigned} {coverage.assigned === 1 ? "body" : "bodies"}
+          </span>
         </div>
       )}
       {sources.map(({ kind, provider, refs, url }) => (
@@ -20,6 +22,14 @@ export function PartSources({
           <div>{refs.join(", ")}</div>
         </div>
       ))}
+      {sources.some((s) => s.kind === "Candidate") && (
+        <p>
+          Drawing-based example. Confirm the exact part and mounting dimensions before ordering.
+        </p>
+      )}
+      {sources.some((s) => s.kind === "Community") && (
+        <p>Community CAD uses nominal socket height. Verify the installed module and headers.</p>
+      )}
       {sources.some((s) => s.kind === "Family") && (
         <p>Family models illustrate the package. Verify the ordered part against its drawing.</p>
       )}

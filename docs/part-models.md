@@ -14,7 +14,7 @@ The catalog matches a top-side KiCad footprint and a recognized part number or o
 Online completion can retrieve additional models without new code for each part.
 
 - An explicit MPN can be searched on JLCPCB. A unique exact match provides an LCSC ordering code. A saved LCSC code skips the search. EasyEDA must confirm the code and any explicit MPN and provide one 3D asset. This is supplier CAD.
-- An Adafruit product ID such as `Adafruit 3006` in the MPN, value or project accessory name selects a unique STEP file in the [manufacturer repository](https://github.com/adafruit/Adafruit_CAD_Parts). The download uses the indexed commit and is verified against the Git blob hash. For an Adafruit 3006 MAX98357A accessory, notes beginning with a socket reference such as `J3.` can place the measured module over a matching seven-pin socket. The header and terminals remain estimates.
+- An Adafruit product ID such as `Adafruit 3006` in the MPN, value or project accessory name selects a unique STEP file in the [manufacturer repository](https://github.com/adafruit/Adafruit_CAD_Parts). The download uses the indexed commit and is verified against the Git blob hash. For an Adafruit 3006 MAX98357A accessory, notes beginning with a socket reference such as `J3.` can place the measured module over a matching seven-pin socket. A complete 2.54 mm pad row adds a KiCad header and a 3.5 mm pitch terminal block as family examples. Missing assets retain the estimate.
 - A newly discovered ordering code can inherit a reviewed placement only when the footprint and STEP SHA-256 both match. Otherwise export notes report a cached file for placement review and keep the existing geometry. No automatic placement is inferred from package names alone.
 
 Online lookup sends explicit MPNs to JLCPCB, ordering codes to EasyEDA and asset requests to their hosts. It never uploads the project, paths or reference list. Local-only resolution makes no requests. Downloads reject redirects, oversized responses and incomplete STEP files. The [reviewed catalog](../packages/kicad/src/part-catalog.ts) uses pinned SHA-256 digests. New assets are checksummed in the local cache. Unsupported parts retain the normal library, estimate or missing-model behavior.
@@ -26,6 +26,17 @@ In **Assembled**, the activity panel shows active references, provider and model
 The [archive manifest](../packages/kicad/src/vendor-archives.ts) includes Raspberry Pi Pico, Pico W and Pico 2, plus Seeed Studio XIAO SAMD21, RP2040, nRF52840 Sense, ESP32S3 and ESP32S3 Sense. Both the archive and its selected STEP stream must match the reviewed hashes. The extractor never writes archive paths.
 
 For eligible top-side parts, KiCad measures temporary STEP probes. The resolver checks metric chip resistor and capacitor dimensions against pad spacing, registers single-row 2.54 mm socket tails and four-lead 6 mm switch patterns, and checks numbered direct-solder pad rows on Pico 2 and XIAO RP2040. Unknown polarity, unsupported packages and incompatible pad patterns keep the normal preview with a review note. The process computes placement for visualization only. Native fit checks still use the saved design.
+
+## Indicator and module placement
+
+- For 3 mm through-hole indicators C85161, C84774 and C440403, the supplier file checksum, cathode orientation, lead tips and numbered holes must agree. The two colors that share a STEP body get different lens materials in the export copy.
+- A unique front-side Teensy 4.1 L/R pair of 24-pin sockets at 15.24 mm spacing can load [XenGi community CAD](https://github.com/XenGi/teensy.pretty/tree/126e054a2a02426f455ef2397ee5f6cb1ae80057) with illustrative finishes and two KiCad headers. Check socket height and USB and card access. Headers assume 8.5 mm sockets and a 2.54 mm insulator.
+- A single matching 28 mm, 8 ohm, 2 W wired speaker description and round seat can show the [Same Sky CLS0281MAE-L152 drawing](https://www.sameskydevices.com/product/resource/cls0281mae-l152.pdf) as a candidate. Verify the 37.6 mm mounting span, 5.2 mm depth and wire path. This does not select an ordering code.
+- Only the original PCB references count towards body coverage. Additional modules and loose accessories require a separate fit and sourcing review.
+
+## Library checks after an installation moves
+
+DRC and ERC can recover absolute paths to bundled FabPlane libraries for flat projects. The check substitutes matching installed rows in a disposable project, including the original rule settings and schematic. Custom, disabled and missing libraries retain normal KiCad diagnostics. Saved project tables are unchanged, so opening the files directly in another KiCad installation may still require library setup.
 
 ## Adding a model
 

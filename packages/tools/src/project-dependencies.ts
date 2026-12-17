@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { readFile, readdir, stat, realpath } from "node:fs/promises";
 import { dirname, join, relative } from "node:path";
-import { componentModelEnvironment, componentModelLibraryRoots, isManagedLibraryRow, parseLibraryTable, readSavedBoardModels, resolveModelPath, stockModelCacheRoot } from "@fabdesk/kicad";
+import { componentModelEnvironment, componentModelLibraryRoots, isManagedLibraryRow, checkLibraryRow, parseLibraryTable, readSavedBoardModels, resolveModelPath, stockModelCacheRoot } from "@fabdesk/kicad";
 import { jailPath } from "./fs";
 import { ToolError } from "./registry";
 
@@ -49,12 +49,13 @@ export async function snapshotProjectDependencies(dir: string): Promise<ProjectD
   for (const path of ["board.kicad_pro", "board.kicad_dru", "fp-lib-table", "sym-lib-table"]) await add(path);
   for (const table of ["fp-lib-table", "sym-lib-table"]) {
     const text = await readFile(join(dir, table), "utf8").catch(() => "");
-    for (const row of parseLibraryTable(text)) {
+    const kind = table === "fp-lib-table" ? "footprint" : "symbol";
+    for (const saved of parseLibraryTable(text)) {
+      const row=checkLibraryRow(kind,saved);
       if (!used.has(row.name) && !row.uri.includes("${KIPRJMOD}")) continue;
       const path = row.uri.replaceAll("${KIPRJMOD}", dir);
       try {
         if (row.type !== "KiCad" || /\$[({]/.test(path)) throw Error("unresolved library");
-        const kind = table === "fp-lib-table" ? "footprint" : "symbol";
         if (!isManagedLibraryRow(kind, row)) {
           await add(path);
           continue;
