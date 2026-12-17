@@ -38,7 +38,7 @@ test("dependency walking terminates on internal directory symlink cycles and dis
   await writeFile(join(p.dir, "board.kicad_pcb"), '(kicad_pcb (footprint "External:X"))');
   const snapshot = await snapshotProjectDependencies(p.dir);
   expect(snapshot.unresolved).toContain("library:External:/outside.pretty");
-  expect(snapshot.files.length).toBe(4);
+  expect(snapshot.files.map(f=>f.path).sort()).toEqual(["board.kicad_dru","board.kicad_pro","circuit.netlist.json","fp-lib-table","sym-lib-table"]);
 });
 
 test("configured stock libraries are tracked by used member and stay confined", async () => {

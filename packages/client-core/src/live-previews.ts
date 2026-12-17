@@ -15,7 +15,7 @@ export type PreviewKind = "pcb" | "schematic" | "layers" | "model";
 export type PreviewScope = { projectId: string; directory?: string; board?: BoardSourceSelection; enabled?: boolean; foreground?: boolean };
 type PreviewResult = { model?: BoardPreviewModel; layers?: BoardLayers; svg?: string; sheets?: Array<{ path: string; nativeSheet?: { identity: string } | undefined }> };
 const priority: Record<PreviewKind, number> = { pcb: 0, schematic: 1, layers: 2, model: 3 };
-const nativeInput = /(?:\.kicad_(?:pcb|sch|pro|dru|mod|sym)$|\.(?:step|stp|wrl)$|(?:^|\/)(?:fp-lib-table|sym-lib-table|fabdesk.json|project.parts.json|fabplane.assembly.json)$)/i;
+const nativeInput = /(?:\.kicad_(?:pcb|sch|pro|dru|mod|sym)$|\.(?:step|stp|wrl)$|(?:^|\/)(?:fp-lib-table|sym-lib-table|fabdesk.json|project.parts.json|board\.components\.json|parts\.csv|ordering\.csv|circuit\.netlist\.json|fabplane.assembly.json)$)/i;
 export function previewInputStamp(files: readonly { path: string; size: number; mtime: number | string }[]) {
   return JSON.stringify(files.filter(file => nativeInput.test(file.path) && !/(?:^|\/)(?:renders|exports|reports)\//.test(file.path))
     .map(file => [file.path, file.size, file.mtime]).sort((a, b) => String(a[0]).localeCompare(String(b[0]))));

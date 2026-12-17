@@ -2,7 +2,7 @@ import {alignCandidates,type AlignmentOptions} from "./model-alignment";
 import { preparePartModels } from "./part-catalog";
 import { readFile } from "node:fs/promises";
 import { withModelCache } from "./model-cache-budget";
-import { dirname } from "node:path";
+import { basename,dirname } from "node:path";
 import { componentModelEnvironment, componentModelLibraryRoots, type KicadCli } from "./cli";
 import { readSavedBoardModels, resolveModelPath } from "./mechanical";
 import { downloadStockModel, officialStockModel, recentlyMissing, stockModelCacheRoot, type ModelFetch } from "./stock-model-cache";
@@ -14,6 +14,7 @@ export function requiresComponentBody(fp: { footprint?: string; models: readonly
 
 /** Resolve local models first, then fetch only exact missing official STEP models. */
 type PreparationOptions = {
+  identities?: ReadonlyMap<string,{mpn:string;lcsc:string;adjustment?:{candidate?:string|undefined}|null}>;
   board: string; modelProjectDir?: string; signal?: AbortSignal; env?: NodeJS.ProcessEnv; fetch?: ModelFetch;
   reportModel?: (ref:string,part?:string,source?:string,stage?:"Searching"|"Downloading"|"Aligning")=>void; accessories?: readonly {name:string;notes?:string|undefined;ref:string}[]; preview?: boolean; localOnly?: boolean; allowOffline?: boolean;
 };
@@ -58,6 +59,14 @@ async function prepare(cli: KicadCli, options: PreparationOptions) {
   const projectDir = options.modelProjectDir ?? dirname(options.board), warnings: string[] = [];
   const references = new Map<string, string[]>();
   const footprints=readSavedBoardModels(await readFile(options.board, "utf8"),!!options.preview);
+  for (const fp of footprints) {
+    const identity=fp.ref && options.identities?.get(fp.ref);
+    if(identity){
+      if(identity.adjustment?.candidate)fp.manualDigest=identity.adjustment.candidate;
+      if(identity.mpn)fp.mpn=identity.mpn;
+      if(identity.lcsc)fp.lcsc=identity.lcsc;
+    }
+  }
   const candidates: NonNullable<AlignmentOptions["candidates"]>=[];
   const roots = componentModelLibraryRoots(env,cli.path);
   const catalog=options.preview ? await preparePartModels(footprints,stockModelCacheRoot(env),{...options,candidates}, declared=>{
@@ -73,7 +82,7 @@ async function prepare(cli: KicadCli, options: PreparationOptions) {
     for(const c of selected){
       const fp=footprints[c.index]!,placement=placements.get(c.index);
       if(!placement){
-        warnings.push(fp.ref+": cached "+c.provider+" STEP for "+c.id+". Placement needs review. "+c.url);
+        warnings.push(fp.ref+": cached "+c.provider+" STEP for "+c.id+". Placement needs review. "+c.url+" #"+basename(c.file,".step"));
         continue;
       }
       catalog.variants.set(c.index,{ref:fp.ref!,path:c.file,declared:fp.models[0]?.declared??"",placement,provider:c.provider,kind:c.provider==="EasyEDA"?"Supplier":"Manufacturer",url:c.url});

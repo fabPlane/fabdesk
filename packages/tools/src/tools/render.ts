@@ -2,6 +2,7 @@ import { pcbOverlays, airwires, referenceLabels } from "./pcb-overlays";
 import { runLiveDrc } from "./common";
 import { snapshotProjectDependencies, assertProjectDependencies } from "../project-dependencies";
 import { loadProjectParts } from "./common";
+import { componentInventory } from "../component-identity";
 import { partModelNotes } from "../part-models";
 import { measureGlb, readSavedBoardModels, withModelCache, stockModelCacheRoot } from "@fabdesk/kicad";
 import { requiresComponentBody, hasSwitchFootprints, assemblyPreview, assemblyGlb, assemblySvg } from "@fabdesk/kicad";
@@ -256,9 +257,13 @@ export const render_glb = defineTool({
       ctx.progress(0.14,active.size ? "3D models\n"+[...active.values()].join("\n") : "preparing component models");
     };
     const accessories = ctx.board || imported ? [] : (await loadProjectParts(project).catch(()=>null))?.parts ?? [];
-    const prepared = await ctx.services.kicad.prepareModels(cli, { board, modelProjectDir, accessories, reportModel, signal: ctx.signal, allowOffline: true, preview: true, localOnly: !!args.localModelsOnly });
+    const inventory = await componentInventory(project.dir,text).catch(()=>null);
+    const identities = new Map(inventory?.report.parts.filter(p=>!p.issues.length).map(p=>[p.ref,p]));
+    const prepared = await ctx.services.kicad.prepareModels(cli, { board, modelProjectDir, identities, accessories, reportModel, signal: ctx.signal, allowOffline: true, preview: true, localOnly: !!args.localModelsOnly });
     if (await pcbPreviewFileHash(board) !== sourceSha256) throw new ToolError("PCB changed while preparing component models; retry the latest saved board.", "precondition");
     const dependencies = await snapshotProjectDependencies(project.dir);
+    if(inventory && inventory.report.revision!==(await componentInventory(project.dir,text)).report.revision)
+      throw new ToolError("Component assignments changed. Refresh the board.","precondition");
     if (args.completeLocalPreview) {
       const raw = await readFile(receiptPath, "utf8").then(text => JSON.parse(text)).catch(() => null);
       const receipt = (ctx.board ? AssemblyBoardModelRevision : BoardModelRevision).safeParse(raw);
@@ -293,6 +298,7 @@ export const render_glb = defineTool({
       const parts = partModelNotes(prepared.partModels, prepared.partModels ? measureGlb(native).roots : [], text);
       res.warnings.push(...parts.warnings);
       if (switches || prepared.partModels) overlay = assemblyPreview(text, res.warnings, parts.loaded);
+      if(!inventory)res.warnings.push("Component assignments unavailable. Check the project files before relying on this preview.");
       res.warnings.push(...prepared.warnings);
       if (await pcbPreviewFileHash(board) !== sourceSha256)
         throw new ToolError("PCB changed while exporting the model. The previous model was kept; review the saved PCB and try again.", "precondition");

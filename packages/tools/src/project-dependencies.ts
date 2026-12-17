@@ -34,6 +34,7 @@ export async function snapshotProjectDependencies(dir: string): Promise<ProjectD
     files.set(rel, info?.isFile() ? hash(await readFile(safe)) : null);
   };
   if (await stat(join(dir,"project.parts.json")).catch(()=>null)) await add("project.parts.json");
+  for(const file of ["board.components.json","board.kicad_sch","circuit.netlist.json"]) if(await stat(join(dir,file)).catch(()=>null)) await add(file);
   const source = await readFile(join(dir, "board.kicad_pcb"), "utf8").catch(() => "");
   const sch = await readFile(join(dir, "board.kicad_sch"), "utf8").catch(() => "");
   const manifest = JSON.parse(await readFile(join(dir, "fabdesk.json"), "utf8").catch(() => "{}"));

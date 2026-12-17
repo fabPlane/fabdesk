@@ -116,7 +116,20 @@ export type SavedModelReference = {
   issues: string[];
 };
 
+function partFields(node:Sexpr[]){
+ return Object.fromEntries(children(node,"property").filter(p=>typeof p[1]==="string"&&typeof p[2]==="string").map(p=>[String(p[1]),String(p[2])])) as Record<string,string>;
+}
+/** Only direct instances. Hierarchical sheet references require native BOM resolution. */
+export function rootSymbolFields(text:string) {
+ const root=parseSexpr(text).find((n): n is Sexpr[]=>head(n)==="kicad_sch");
+ return root?children(root,"symbol").map(partFields):[];
+}
+
 export type SavedFootprint = {
+  manualDigest?:string;
+  properties?:Record<string,string>;
+  nets?:string[];
+  excludeBom?:boolean;
   alignmentPads?: {n:number;x:number;y:number;kind:string}[];
   mpn?: string;
   lcsc?: string;
@@ -203,7 +216,9 @@ export function readSavedBoardModels(boardText: string, includePads=false): Save
     return {
       ref: typeof reference === "string" ? reference : null,
       ...(typeof value === "string" ? { value } : {}),
-      ...(includePads ? {alignmentPads:children(fp,"pad").map(p=>{
+      ...(includePads ? {properties:partFields(fp),excludeBom:child(fp,"attr")?.includes("exclude_from_bom")??false,
+        nets:[...new Set(children(fp,"pad").map(p=>child(p,"net")?.[2]??child(p,"net")?.[1]).filter((n):n is string=>typeof n==="string"))],
+        alignmentPads:children(fp,"pad").map(p=>{
         const pos=child(p,"at");
         return {n:Number(p[1]),kind:String(p[2]),x:numberAt(pos,1)??NaN,y:numberAt(pos,2)??NaN};
       }).sort((a,b)=>a.n-b.n)} : {}),

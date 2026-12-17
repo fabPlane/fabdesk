@@ -30,3 +30,13 @@ For eligible top-side parts, KiCad measures temporary STEP probes. The resolver 
 ## Adding a model
 
 Check the provider page and exact package against the footprint. Record the fixed download URL, SHA-256 digest, source class, compatible MPNs and ordering codes. Measure the STEP origin in millimeters and align the offset and Z rotation in the temporary KiCad export. Inspect the unfused GLB for pin orientation, height and individual reference meshes. Test conflicting identities, cold and offline caches, and failed verification. Do not commit vendor CAD binaries.
+
+## Board readiness
+
+Open **Readiness** from a saved board's 2D or 3D view.
+
+- **Parts** inspects fitted references, footprint, pad count, nets, MPN, and LCSC fields. It joins direct schematic symbols or the saved netlist when no schematic exists. For a hierarchical schematic, use the native project BOM for resolved sheet references. A board-local `parts.csv` or `ordering.csv` can suggest matches by designator. Use columns `Designator,LCSC,MPN`. If Scope is present, only PCB rows are considered. Review package, polarity and pinout before applying.
+- **Save changes** stores assignments and preview offsets beside the PCB in `board.components.json`. Commit it to share edits. Project BOM exports can fill missing codes from reviewed assignments. Resolve conflicting fields in KiCad before export. Native electrical and placement files remain unchanged.
+- **Load for alignment** opts a single eligible footprint into previewing its cached EasyEDA candidate by file digest. Adjust X/Y/Z in board millimetres and rotate or flip around the combined model centre. Offsets apply to the viewer and overlap scan only. Restore the original to remove a manual model. A matching model file alone cannot verify polarity.
+- **Overview** runs KiCad electrical checks on demand. The mechanical scan covers reference-linked bodies. It flags axis-aligned overlaps over 0.02 mm on all three axes and tests mesh edges against faces within a work limit. Bounds can include voids, and a mesh crossing can be intentional. Accessories, enclosures, tolerances, cable access and assembly clearances need separate checks. Continue to the release checks before ordering.
+- **Supply** sends requested search terms or identifiers to JLCPCB on demand. Prices use fitted units times board count at catalog price breaks. Stock is a timestamped observation. Review library tier, minimums, attrition, per-order charges and actual assembly support in the final quote. No orders are placed.

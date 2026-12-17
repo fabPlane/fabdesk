@@ -5,6 +5,8 @@ import { Button,EmptyState,LoadError,Spinner } from "../components/ui";
 import { PreviewError, PreviewRecovery } from "./AutomaticPreviewStatus";
 import { SvgViewer } from "./SvgViewer";
 import "./board-preview.css";
+import {ComponentStudio} from "./ComponentStudio";
+import {useComponentStudio} from "./useComponentStudio";
 import { ModelTransfers } from "./ModelTransfers";
 import { PartSources } from "./PartSources";
 import { summarizeModelWarnings } from "./model-warnings";
@@ -55,6 +57,8 @@ export function BoardPreview({ projectId, mode, directory = ".", board, sourceSt
   const pendingModels = !layerView && !previews.model.isPlaceholderData && !!previews.model.data?.pendingModels;
   const transfers = pendingModels && previews.model.isFetching && showComponents ? previews.model.data?.transfers : undefined;
   const notes = useMemo(() => summarizeModelWarnings(previews.model.data?.warnings ?? []), [previews.model.data?.warnings]);
+  const studio=useComponentStudio({projectId,...(board?{board}:{}),enabled},directory,previews.model.data?.blob,notes.manual,!previews.model.isPlaceholderData&&!previews.model.updating&&!error);
+  const expanded=studio.open&&!layerView;
   let status = "Saved board · previews ready";
   if (quickDrawing && error) status = "Showing PCB drawing · 3D unavailable";
   else if (error) status = "Preview needs attention";
@@ -75,12 +79,14 @@ export function BoardPreview({ projectId, mode, directory = ".", board, sourceSt
       </div>
       <div className="fd-preview-selection" ref={setSelectionToolbar} hidden={layerView || !showComponents} />
       <span className="fd-board-preview-status" role="status" title={error?.message}>{status}</span>
+      {mode==="3d"&&<Button size="sm" variant="ghost" aria-pressed={studio.studio} onClick={()=>studio.setStudio(!studio.studio)}>{studio.studio?"Studio light":"Standard light"}</Button>}
+      {!layerView&&<Button size="sm" aria-expanded={expanded} variant={expanded?"primary":"ghost"} onClick={()=>{studio.edit(null);studio.setOpen(!studio.open)}}>Readiness</Button>}
       {error && hasDrawing && <PreviewRecovery error={error} retry={() => void current.retry()} />}
     </div>
-    <div className="fd-preview-stage">
+    <div className="fd-studio-layout"><div className="fd-preview-stage">
       {quickDrawing && <div className="fd-preview-surface"><SvgViewer svg={quickDrawing} viewKey={`${projectId}:${directory}:quick-pcb`} fitLabel="Fit board" /></div>}
       <div className="fd-preview-surface" style={{ visibility: layerView || quickDrawing ? "hidden" : "visible" }} inert={!!quickDrawing || layerView || undefined} aria-hidden={!!quickDrawing || layerView}>
-        {modelView.current && previews.model.data && <Suspense fallback={<Spinner />}><ModelCanvas projectId={projectId} path={previews.path} blob={previews.model.data.blob} viewMode={modelView.current} side={side} viewRevision={viewRevision} showComponents={showComponents} selectionToolbar={selectionToolbar} selectionSource={{ projectId, ...(board ? { board } : {}), enabled }} /></Suspense>}
+        {modelView.current && previews.model.data && <Suspense fallback={<Spinner />}><ModelCanvas previewSettings={studio.settings} projectId={projectId} path={previews.path} blob={previews.model.data.blob} viewMode={modelView.current} side={side} viewRevision={viewRevision} showComponents={showComponents} selectionToolbar={selectionToolbar} selectionSource={{ projectId, ...(board ? { board } : {}), enabled }} /></Suspense>}
       </div>
       <div className="fd-preview-surface fd-preview-layers" style={{ visibility: layerView ? "visible" : "hidden" }} inert={!layerView || undefined} aria-hidden={!layerView}>
         {layers && <><aside aria-label="PCB layers"><header><strong>Layers</strong><Button size="sm" variant="ghost" onClick={() => setHidden(new Set())}>Show all</Button></header>{layers.layers.map(layer => <label key={layer.name}><input type="checkbox" checked={!hidden.has(layer.name)} onChange={event => setHidden(previous => { const next = new Set(previous); if (event.target.checked) next.delete(layer.name); else next.add(layer.name); return next; })} /><span className="fd-layer-swatch" style={{ background: layerColors.get(layer.name) }} /><span>{names[layer.name] ?? layer.name.replace(/^In(\d+)\.Cu$/, "Inner $1 copper")}<small>{layer.name}</small></span></label>)}</aside><div className="fd-layer-drawing"><SvgViewer svg={drawing} viewKey={`${projectId}:${directory}:layers`} fitLabel="Fit board" />{layers.layers.every(layer => hidden.has(layer.name)) && <div className="fd-preview-notice">All layers hidden. Select a layer to show it.</div>}</div></>}
@@ -92,7 +98,7 @@ export function BoardPreview({ projectId, mode, directory = ".", board, sourceSt
         {notes.messages.length > 0 && <details open={!notes.estimates.length && !notes.absent.length}><summary>Exporter messages</summary><ul>{[...new Set(notes.messages)].map(warning => <li key={warning}>{warning}</li>)}</ul></details>}</details>}
       {!hasDrawing && !error && <div className="fd-preview-loading" role="status"><Spinner /><strong>Preparing your board</strong><span>You can switch views while previews load.</span></div>}
       {error && !hasDrawing && <div className="fd-preview-loading"><PreviewError error={error} retry={() => void current.retry()} /></div>}
-    </div>
+    </div>{expanded&&<ComponentStudio s={studio} notes={notes}/>}</div>
   </div>;
 }
 

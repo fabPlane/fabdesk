@@ -14,6 +14,11 @@ function matches(color: Color, rgb: readonly number[]) {
  * known model/palette pairs. In particular, gray is not universally metal and
  * white is not universally a connector shell. Values here are linear RGB. */
 function finishFor(name: string, color: Color): Finish | undefined {
+  if (/^SW_Cherry_MX/.test(name)) {
+    if(matches(color,[1,1,1]))return { ...resin,color:0xe3e4e3,roughness:.43 };
+    if(color.r<.015 && color.g<.015 && color.b<.015)return {...resin,color:0x303338,roughness:.51};
+    return resin;
+  }
   const usb = /^(USB[-_]A|USB_C_Receptacle)/.test(name);
   const esp = /^ESP32-WROOM-32(?:E|UE|D|U)?$/.test(name);
   if (name === "USB-A-SMD_HC-USB3.0-L168-ZP") {

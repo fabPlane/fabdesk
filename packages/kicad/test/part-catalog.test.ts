@@ -177,6 +177,11 @@ test("look up an uncatalogued explicit MPN once, require exact IDs, reuse offlin
   expect(out.warnings[0]).toContain("U1, U2: cached EasyEDA");
   expect(out.variants.size).toBe(0);
   expect((await run(true)).warnings).toEqual(out.warnings);
+  const digest=out.warnings[0]!.split("#").at(-1)!;
+  expect(digest).toMatch(/^[0-9a-f]{64}$/);
+  const preview=await preparePartModels([{...fp,manualDigest:digest},{...fp,ref:"U2",manualDigest:"0".repeat(64)}],root,{fetch,localOnly:true},()=>false);
+  expect([...preview.variants.keys()]).toEqual([0]);
+  expect(preview.warnings.join(" ")).toContain("manual STEP preview");
   expect(calls).toHaveLength(3);
 });
 test("accessory discovery verifies manufacturer repository objects and rejects ambiguous revisions", async () => {

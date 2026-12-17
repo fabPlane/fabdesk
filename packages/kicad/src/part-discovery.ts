@@ -286,7 +286,15 @@ export async function discoverModels(
             const index = fps.findIndex((fp) => fp.ref === ref),
               fp = fps[index]!;
             if (!fp || !eligible(fp)) return true;
-            const placement = matchPlacement(fp, basename(file!, ".step"));
+            const digest=basename(file!, ".step");
+            // Only the exact content-addressed candidate the user chose may
+            // replace a fallback. Never accept a path or URL from a sidecar.
+            if(provider==="EasyEDA"&&fp.manualDigest===digest){
+              variants.set(index,{ref,kind:"Supplier",provider,url:url!,placement:[0,0,0,0],path:file!,declared:fp.models[0]?.declared??""});
+              warnings.push(ref+": manual STEP preview. Placement needs review. "+url+" #"+digest);
+              return false;
+            }
+            const placement = matchPlacement(fp,digest);
             if (!placement && opts.candidates && canMeasure(fp, id)) {
               opts.candidates.push({ index, file: file!, provider, url: url!, id });
               return false;
@@ -311,7 +319,7 @@ export async function discoverModels(
                 " STEP for " +
                 id +
                 ". Placement needs review. " +
-                url,
+                url+(provider==="EasyEDA"?" #"+basename(file!, ".step"):""),
             );
         }
       } catch {

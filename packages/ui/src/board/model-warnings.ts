@@ -1,6 +1,7 @@
 /** Preserve the raw export log separately. A reference can be mentioned many times. */
 export function summarizeModelWarnings(warnings: readonly string[]) {
   let coverage: { rendered: number; total: number; assigned: number } | undefined;
+  const candidates=new Map<string,string>(),manual=new Map<string,string>(),review=new Set<string>();
   const sources: Array<{ kind: string; provider: string; url: string; refs: string[] }> = [];
   const messages: string[] = [];
   const missing = new Set<string>(),
@@ -28,6 +29,11 @@ export function summarizeModelWarnings(warnings: readonly string[]) {
       });
       continue;
     }
+    const pending=/^([\w,-]+(?:, [\w-]+)*): (cached EasyEDA STEP|manual STEP preview).*Placement needs review\. .*?(?: #([a-f0-9]{64}))?$/.exec(warning);
+    if(pending)for(const ref of pending[1]!.split(", ")){
+      review.add(ref);
+      if(pending[3])(pending[2]==="manual STEP preview"?manual:candidates).set(ref,pending[3]);
+    }
     messages.push(warning);
     const ref = /^Could not add 3D model for ([A-Za-z][A-Za-z0-9_/-]*)\.$/.exec(
       warning.trim(),
@@ -47,6 +53,7 @@ export function summarizeModelWarnings(warnings: readonly string[]) {
     return total ? [total + " " + kind.toLowerCase()] : [];
   });
   const status = [
+    review.size ? review.size+" to align" : "",
     sorted.length ? sorted.length + (sorted.length === 1 ? " estimate" : " estimates") : "",
     absent.length ? absent.length + " missing" : "",
     ...(coverage
@@ -59,6 +66,7 @@ export function summarizeModelWarnings(warnings: readonly string[]) {
     .filter(Boolean)
     .join(" · ");
   return {
+    candidates,manual,review,
     coverage,
     sources,
     messages,

@@ -1,3 +1,4 @@
+import {AssemblyPose,inspectFit,type PreviewSettings} from "./assembly-fit";
 import { fitModelCamera } from "@fabdesk/client-core";
 import { alignBoardCamera, restoreBoardCamera, type BoardCameraMode, type SavedBoardCamera } from "./board-camera-mode";
 import { BoardInspectionMaterials, prepareBoardPreviewMaterials } from "./board-preview-material";
@@ -69,7 +70,10 @@ async function loadModel(bytes: ArrayBuffer, path: string): Promise<THREE.Object
 }
 
 /** View transforms affect only the camera. Model bytes and physical placement stay untouched. */
-export default function ModelCanvas({ projectId, path, blob, selectionSource, selectionToolbar, viewMode, side = "top", viewRevision = 0, showComponents = true }: { projectId: string; path: string; blob?: Blob; selectionSource?: PartSelectionSource; selectionToolbar?: HTMLElement | null; viewMode?: "2d" | "3d"; side?: "top" | "bottom"; viewRevision?: number; showComponents?: boolean }) {
+export default function ModelCanvas({ previewSettings,projectId, path, blob, selectionSource, selectionToolbar, viewMode, side = "top", viewRevision = 0, showComponents = true }: { previewSettings?:PreviewSettings;projectId: string; path: string; blob?: Blob; selectionSource?: PartSelectionSource; selectionToolbar?: HTMLElement | null; viewMode?: "2d" | "3d"; side?: "top" | "bottom"; viewRevision?: number; showComponents?: boolean }) {
+  const settings=useRef(previewSettings); settings.current=previewSettings;
+  const applyPreview=useRef<(()=>void)|null>(null);
+  useEffect(()=>{applyPreview.current?.()},[previewSettings]);
   const requestedComponents = useRef(showComponents); requestedComponents.current = showComponents;
   const changeComponents = useRef<(() => void) | null>(null);
   useEffect(() => { changeComponents.current?.(); }, [showComponents]);
@@ -146,6 +150,23 @@ export default function ModelCanvas({ projectId, path, blob, selectionSource, se
         // board camera so top/bottom views can orbit immediately in 3D.
         if (requestedView.current.viewMode) camera.up.set(0, 0, -1);
         renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true });
+        // Stable board-space key light. Rebuild its shadow map only after an
+        // assembly change, never on every pan or orbit.
+        const key=new THREE.DirectionalLight(0xfff4e4,0);
+        key.position.set(-.76*span,2*span,-.65*span);
+        const halfSpan=span*.82;
+        key.shadow.camera=new THREE.OrthographicCamera(-halfSpan,halfSpan,halfSpan,-halfSpan,span*.05,span*4);
+        key.shadow.mapSize.set(1536,1536);
+        key.shadow.bias=-.00015;key.shadow.normalBias=span*.00045;key.shadow.radius=3;
+        scene.add(key,key.target);
+        renderer.shadowMap.type=THREE.PCFShadowMap;
+        renderer.shadowMap.autoUpdate=false;
+        model.traverse(o=>{
+          if(o instanceof THREE.Mesh && settings.current){
+            o.receiveShadow=true;
+            o.castShadow=!o.userData["nativeBoardSurface"];
+          }
+        });
         renderer.setClearColor(0x000000, 0);
         renderer.outputColorSpace = THREE.SRGBColorSpace;
         renderer.toneMapping = THREE.NeutralToneMapping;
@@ -212,7 +233,13 @@ export default function ModelCanvas({ projectId, path, blob, selectionSource, se
           // CSS stretches the previous image during layout; the buffer changes
           // only when its replacement is ready to draw in this same frame.
           if (camera instanceof THREE.PerspectiveCamera) camera.aspect = w / h;
-          else { const half = (camera.top - camera.bottom) / 2; camera.left = -half * w / h; camera.right = half * w / h; }
+          else {
+            // Keep the existing zoom and orbit as the inspector changes the aspect.
+            const aspect=(camera.right-camera.left)/(camera.top-camera.bottom);
+            const scale=Math.max(size.z,size.x*h/w)/Math.max(size.z,size.x/aspect);
+            const half=(camera.top-camera.bottom)/2*(Number.isFinite(scale)?scale:1);
+            camera.top=half;camera.bottom=-half;
+            camera.left = -half * w / h; camera.right = half * w / h; }
           camera.updateProjectionMatrix();
           if (selectionIsFramed()) focusSelection.current?.(false);
         });
@@ -314,12 +341,40 @@ export default function ModelCanvas({ projectId, path, blob, selectionSource, se
         changeComponents.current = () => {
           stopMotion();
           componentVisibility.setAssembled(requestedComponents.current);
+          if(renderer)renderer.shadowMap.needsUpdate=true;
           updateSelection.current?.();
           render();
         };
         const perspective = camera;
         let flat: THREE.OrthographicCamera | null = null;
         let previousView: BoardCameraMode | null = null;
+        const lighting=()=>{
+          if(!renderer)return;
+          const flat=requestedView.current.viewMode==="2d";
+          const on=!!settings.current?.studio && !flat;
+          key.position.y=(requestedView.current.side==="bottom"?-2:2)*span;
+          key.intensity=on?2.45:0;
+          key.castShadow=renderer.shadowMap.enabled=on;
+          renderer.shadowMap.needsUpdate=true;
+          ambient.intensity=flat?1.15:on?.44:.8;
+          light.intensity=flat?.85:on?.57:1.6;
+          fill.intensity=flat?.3:on?.36:.45;
+          scene.environmentIntensity=flat?.3:on?.47:.55;
+          renderer.toneMappingExposure=on?.88:1;
+        };
+        const pose=new AssemblyPose(model);
+        let fitTimer:ReturnType<typeof setTimeout>|undefined;
+        applyPreview.current=()=>{
+          const prefs=settings.current;
+          if(!prefs||disposed)return;
+          clearTimeout(fitTimer);
+          const parts=pose.apply(prefs.refs,prefs.adjustments);
+          if(prefs.inspect)fitTimer=setTimeout(()=>{if(!disposed)prefs.onFit(inspectFit(parts))},140);
+          lighting();updateSelection.current?.();render();
+        };
+        applyPreview.current();
+        const releaseScene=stopRendering;
+        stopRendering=()=>{clearTimeout(fitTimer);key.shadow.dispose();releaseScene()};
         const setView = () => {
           if (!controls || !renderer || !perspective) return;
           stopMotion();
@@ -327,10 +382,7 @@ export default function ModelCanvas({ projectId, path, blob, selectionSource, se
           inspectionMaterials?.setFlat(isFlat);
           // The inspection view favors legible ink and pad boundaries over
           // specular highlights; 3D retains directional shape and metal reflections.
-          ambient.intensity = isFlat ? 1.15 : .8;
-          light.intensity = isFlat ? .85 : 1.6;
-          fill.intensity = isFlat ? .3 : .45;
-          scene.environmentIntensity = isFlat ? .3 : .55;
+          lighting();
           if (requestedView.current.viewMode) {
             if (!flat) {
               const aspect = Math.max(.1, target.clientWidth / Math.max(1, target.clientHeight));
@@ -374,7 +426,7 @@ export default function ModelCanvas({ projectId, path, blob, selectionSource, se
       }
     })();
     return () => {
-      disposed = true; clearTimeout(settleTimer); changeView.current = null; changeComponents.current = null; stopMotion(); stopInput(); stopRendering(); fit.current = null; zoom.current = null; updateSelection.current = null; focusSelection.current = null; cleanupSelection?.();
+      disposed = true; applyPreview.current=null; clearTimeout(settleTimer); changeView.current = null; changeComponents.current = null; stopMotion(); stopInput(); stopRendering(); fit.current = null; zoom.current = null; updateSelection.current = null; focusSelection.current = null; cleanupSelection?.();
       if (camera && controls) savedCamera.current = {
         position: camera.position.clone(), target: controls.target.clone(), up: camera.up.clone(), minDistance: controls.minDistance,
         board: camera instanceof THREE.OrthographicCamera && appliedView ? { camera: camera.clone(), target: controls.target.clone(), view: appliedView } : null,

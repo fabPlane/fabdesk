@@ -135,7 +135,7 @@ export {
   exportMechanicalGlb,
   measureGlb,
   mechanicalMemo,
-  readSavedBoardModels,
+  readSavedBoardModels, rootSymbolFields,
   resolveModelPath,
   type MechanicalSection,
   type MechanicalStatus,
