@@ -80,6 +80,12 @@ describe("resource governor", () => {
     await expect(g.admit({ cls: "router", label: "r", paths: ["/"] })).rejects.toThrow(/reproducible copies/);
   });
 
+  test("large disk with >= 20 GiB free is admitted even when free share is under 10%", async () => {
+    const g = new ResourceGovernor(async () => host(25, 40));
+    const job = await g.admit({ cls: "router", label: "r", paths: ["/"] });
+    job.release();
+  });
+
   test("board size scales the memory a job asks for (0.06 GiB per MB)", async () => {
     const dir = await mkdtemp(join(tmpdir(), "bm-"));
     await writeFile(join(dir, "a.kicad_pcb"), Buffer.alloc(50_000_000));

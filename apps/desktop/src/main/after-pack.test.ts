@@ -171,6 +171,7 @@ describe("after-pack platform mapping", () => {
       writeFileSync(notice, "notice");
       writeFileSync(java, "binary");
       writeFileSync(plain, "plist");
+      chmodSync(plain, 0o644);
       chmodSync(notice, 0o444);
       chmodSync(java, 0o555);
       chmodSync(legal, 0o555);

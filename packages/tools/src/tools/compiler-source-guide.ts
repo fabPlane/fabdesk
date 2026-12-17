@@ -11,7 +11,7 @@ export const COMPILER_SOURCE_GUIDE = {
     nets: "Each net needs name and nodes: [{ref, pin}]. Pin numbers are strings from the exact symbol; nodes are not strings or tuples.",
   },
   optional:
-    "board may specify widthMm/heightMm, outline, rules and placements: [{ref, position: {x, y}}] in mm; libraries registers project libraries; netlist.noConnects explicitly marks unused pins.",
+    "Set powerDriven=true on a net to add one schematic PWR_FLAG at compile time. board may specify widthMm/heightMm, outline, rules and placements: [{ref, position: {x, y}}] in mm; libraries registers project libraries; netlist.noConnects explicitly marks unused pins.",
   example: {
     netlist: {
       components: [

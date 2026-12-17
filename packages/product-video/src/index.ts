@@ -31,3 +31,4 @@ export { renderProductVideo, renderSceneFrames } from "./render";
 export { fixtureScene, buildBoxGlb, buildBoxStl } from "./fixture";
 export { loadGlb } from "./glb";
 export { loadStl, loadObj } from "./stl";
+export { glyphBits } from "./font";

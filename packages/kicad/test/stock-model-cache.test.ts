@@ -216,3 +216,12 @@ test("a second daemon defers cleanup until the last native reader has released t
   }
   expect(await Bun.file(temporary).exists()).toBe(false);
 });
+
+test("explicit offline env and nested timeout stop model downloads", async()=>{
+ const root=await fixture(),board=join(root,"board.kicad_pcb"),cli={path:"unused",version:"10"};
+ await writeFile(board,`(kicad_pcb ${Array.from({length:20},(_,i)=>`(footprint "R" (model "${declaration.replace("0603",String(i))}"))`).join(" ")})`);
+ let calls=0; const request=async()=>{calls++;throw new Error("socket failure",{cause:{code:"ETIMEDOUT"}});};
+ await prepareBoardModels(cli,{board,env:{FABDESK_HOME:root,FABDESK_OFFLINE:"1"},fetch:request}); expect(calls).toBe(0);
+ await prepareBoardModels(cli,{board,env:{FABDESK_HOME:root},allowOffline:true,fetch:request});
+ expect(calls).toBeGreaterThan(0);expect(calls).toBeLessThanOrEqual(3);
+});

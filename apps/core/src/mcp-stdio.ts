@@ -17,7 +17,7 @@ import { DaemonHandshake } from "@fabdesk/protocol";
 import {
   attachToRegistry,
   clientSupportsApps,
-  createRegistry,
+  createUiToolRegistry,
   FABDESK_SERVER_ICONS,
   MCP_CLIENT_META,
   type McpClientHint,
@@ -33,14 +33,10 @@ import { createContextFactory } from "./context";
 import { Store } from "./db";
 import { logger, errMsg } from "./log";
 import {
-  applyStartToolsets,
-  boardWorkflowInstructions,
   DURABLE_WAIT_MAX_MS,
   durableWaitForClient,
   INSTRUCTIONS,
-  projectStartToolsets,
-  registerBoardWorkflowDocs,
-  startOptionsFor,
+  resolveMcpSessionSurface,
 } from "./mcp-sessions";
 import { MCP_MAX_TOOL_INPUT_ELEMENTS } from "./mcp-limits";
 import { ProjectStore } from "./projects";
@@ -338,7 +334,6 @@ async function standalone(opts: McpStdioOptions, projectDir: string | null): Pro
     token: () => auth.token() ?? storedToken(),
     settings: () => store.settings.get(),
   });
-  const registry = createRegistry({ channel: config.channel });
   let defaultProject: ProjectHandle | null = null;
   if (projectDir) {
     defaultProject = await projects.resolve(projectDir);
@@ -353,25 +348,24 @@ async function standalone(opts: McpStdioOptions, projectDir: string | null): Pro
     tokens: new TokenSet(config.token),
     defaultProject: async () => defaultProject,
   });
-  // The start set and instructions a daemon session on this project gets (mcp-sessions).
-  const start = new URLSearchParams();
-  applyStartToolsets(start, await projectStartToolsets(registry, defaultProject));
-  const boardDocs = registry.get("board_check") !== undefined;
+  // Share exact v2 agent registry, isolated UI registry, apps, and headless selection with the HTTP daemon.
+  const surface = await resolveMcpSessionSurface({
+    uiRegistry: () => createUiToolRegistry(),
+    inProject: Boolean(defaultProject),
+    defaultApps: opts.apps ? "on" : "auto",
+  });
   const server = new McpServer(
     { name: "fabdesk", title: "fabPlane", version: config.version, icons: FABDESK_SERVER_ICONS },
     {
-      instructions:
-        INSTRUCTIONS + (boardDocs ? boardWorkflowInstructions({ listed: start.get("start") === "board" }) : ""),
+      instructions: surface.instructions,
       maxToolInputElements: MCP_MAX_TOOL_INPUT_ELEMENTS,
     },
   );
-  attachToRegistry(server, registry, ctxFactory, {
-    ...startOptionsFor(start, registry),
-    apps: opts.apps ? "on" : "auto",
+  attachToRegistry(server, surface.registry, ctxFactory, {
+    ...surface.attachOptions,
     durableWaitMs: (client) =>
       durableWaitForClient(client, { ...(opts.toolTimeoutSec ? { toolTimeoutSec: opts.toolTimeoutSec } : {}) }),
   });
-  if (boardDocs) registerBoardWorkflowDocs(server);
   const stdio = new StdioServerTransport();
   await server.connect(stdio);
   await new Promise<void>((resolveDone) => {

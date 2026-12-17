@@ -62,3 +62,51 @@ for (const kind of ["footprint", "symbol"] as const) test(`bundled ${kind} disco
   expect(await design.describePart(kind, hit.libId, dir)).toEqual(part);
   await expect(design.describePart(kind, "Bundled:Missing", dir)).rejects.toThrow("not found in the bundled");
 });
+
+test("missing or broken project library row does not abort searching healthy project and bundled libraries", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "broken-project-library-")); dirs.push(dir);
+  await mkdir(join(dir, "Healthy.pretty"));
+  await writeFile(
+    join(dir, "fp-lib-table"),
+    '(fp_lib_table (lib (name "BrokenMissing") (type "KiCad") (uri "${KIPRJMOD}/Missing.pretty")) (lib (name "Healthy") (type "KiCad") (uri "${KIPRJMOD}/Healthy.pretty")))',
+  );
+  const session = {
+    kicad: {
+      projectInfo: async () => ({}),
+      libraries: {
+        entries: async (_kind: string, nickname: string) => {
+          if (nickname === "BrokenMissing") throw new Error("AS_BAD_REQUEST: library BrokenMissing not found");
+          return [{ name: "CM5_Socket", description: "Compute Module 5 connector" }];
+        },
+      },
+    },
+  };
+  const design = createFpPcbDesign({
+    bridge: () => ({}) as never,
+    sessions: {
+      refreshProjectLibraries: async () => {},
+      withRetry: async (_project: string, fn: (s: typeof session) => unknown) => fn(session),
+    } as never,
+    catalog: {
+      has: () => true,
+      search: async () => [{ libId: "Bundled:CM5", nickname: "Bundled", name: "CM5", description: "bundled" }],
+    } as never,
+  });
+  const hits = await design.searchFootprints("CM5", 10, dir);
+  expect(hits.map((h) => h.libId)).toEqual(["Healthy:CM5_Socket", "Bundled:CM5"]);
+});
+
+test("inline symbol tables resolve inherited pins and the derived reference before compilation", async () => {
+  const { design, dir, calls } = await fixture();
+  await writeFile(join(dir, "Custom.kicad_sym"), `(kicad_symbol_lib
+    (symbol "Base" (property "Reference" "U") (symbol "Base_1_1"
+      (pin input line (at 0 0 0) (name "Sense") (number "A1"))))
+    (symbol "Probe" (extends "Base") (property "Reference" "TP")))`);
+  const symbol = await design.describePart("symbol", "Custom:Probe", dir, "${KIPRJMOD}/Custom.kicad_sym");
+  expect(symbol.referencePrefix).toBe("TP");
+  expect(symbol.pins?.map(pin => pin.number)).toEqual(["A1"]);
+  expect(calls).toEqual([]);
+  await expect(design.describePart("symbol", "Custom:Probe", dir, "../escape.kicad_sym")).rejects.toThrow("escapes");
+  // Non-KIPRJMOD KiCad environment variable URIs fall through to catalog resolution rather than throwing jailPath errors.
+  await design.describePart("symbol", "Bundled:Sym", dir, "${KICAD9_SYMBOL_DIR}/Device.kicad_sym").catch(() => undefined);
+});

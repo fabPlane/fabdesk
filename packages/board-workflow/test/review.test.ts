@@ -500,3 +500,60 @@ describe("the review's drc check and the board's acceptance", () => {
     expect(bare.findings.map((f) => f.claim)).toContain("DRC error courtyards_overlap: 2 item(s) - Courtyards overlap");
   });
 });
+
+describe("review Fetch offline env and per-host failure isolation", () => {
+  test("FABDESK_OFFLINE=1 makes zero network requests on cache miss even when offline=false, while serving cache hits", async () => {
+    const { Fetch: ReviewFetch, EDA_URL } = await import("../src/review/fetch");
+    const cache = await tmp();
+    await writeFile(
+      join(cache, "eda-C1.json"),
+      JSON.stringify({ url: EDA_URL("C1"), post: null, fetched: "2026-12-15T00:00:00.000Z", body: { cached: true } }) + "\n",
+    );
+    const oldOffline = process.env["FABDESK_OFFLINE"];
+    const origFetch = globalThis.fetch;
+    let calls = 0;
+    try {
+      process.env["FABDESK_OFFLINE"] = "1";
+      globalThis.fetch = (async () => {
+        calls++;
+        return new Response(JSON.stringify({ live: true }), { status: 200 });
+      }) as unknown as typeof fetch;
+      const fx = new ReviewFetch(cache, false);
+      expect((await fx.get("eda-C1", EDA_URL("C1")))?.body).toEqual({ cached: true });
+      expect(await fx.get("eda-C2", EDA_URL("C2"))).toBeNull();
+      expect(calls).toBe(0);
+    } finally {
+      globalThis.fetch = origFetch;
+      if (oldOffline === undefined) delete process.env["FABDESK_OFFLINE"];
+      else process.env["FABDESK_OFFLINE"] = oldOffline;
+    }
+  });
+
+  test("network failure on one host trips only that host and allows healthy providers to succeed", async () => {
+    const { Fetch: ReviewFetch } = await import("../src/review/fetch");
+    const cache = await tmp();
+    const oldOffline = process.env["FABDESK_OFFLINE"];
+    const origFetch = globalThis.fetch;
+    const requested: string[] = [];
+    try {
+      delete process.env["FABDESK_OFFLINE"];
+      globalThis.fetch = (async (input: string | URL | Request) => {
+        const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+        requested.push(url);
+        if (url.includes("broken.example")) throw Object.assign(new Error("reset"), { code: "ECONNRESET" });
+        return new Response(JSON.stringify({ ok: true }), { status: 200 });
+      }) as unknown as typeof fetch;
+      const fx = new ReviewFetch(cache, false, undefined, { paceMs: 0 });
+      const first = await fx.get("bad-1", "https://broken.example/a");
+      expect(first?.body).toMatchObject({ _error: "reset" });
+      const healthy = await fx.get("good-1", "https://easyeda.com/api/products/C1/components");
+      expect(healthy?.body).toEqual({ ok: true });
+      expect(await fx.get("bad-2", "https://broken.example/b")).toBeNull();
+      expect(requested).toEqual(["https://broken.example/a", "https://easyeda.com/api/products/C1/components"]);
+    } finally {
+      globalThis.fetch = origFetch;
+      if (oldOffline === undefined) delete process.env["FABDESK_OFFLINE"];
+      else process.env["FABDESK_OFFLINE"] = oldOffline;
+    }
+  });
+});

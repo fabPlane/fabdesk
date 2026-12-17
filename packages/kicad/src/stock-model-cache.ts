@@ -116,7 +116,7 @@ export async function downloadModel(model: Source, root: string, options: { sign
 }
 
 async function fetchModel(model: Source, root: string, cancellation: AbortSignal, request: ModelFetch): Promise<string | null> {
-  const signal = AbortSignal.any([cancellation, AbortSignal.timeout(30_000)]);
+  const signal = AbortSignal.any([cancellation, AbortSignal.timeout(model.discovered || model.pinned ? 30_000 : 10_000)]);
   signal.throwIfAborted();
   const source = model.discovered?.url ?? model.pinned?.url ?? stockModelUrl(model);
   const response = await request(source, { signal, redirect: "error" });

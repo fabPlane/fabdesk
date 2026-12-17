@@ -118,7 +118,21 @@ export function adaptRoutingKeep(
     return {...p,w,gap,neck_w:neckWidth,reach:(w+gap)*1.25,rule_class:name,
       ...(req.acceptance.schema === "KiCad project inputs" ? {limits:{...(c.intra_pair_skew_max_mm !== undefined ? {skew_max_mm:c.intra_pair_skew_max_mm} : {})},limits_derived:false,limits_basis:"native project constraint or explicit target"} : {})};
   });
-  const widths = Object.fromEntries((req.acceptance?.schema === "KiCad project inputs" ? nets : [...new Set([...Object.keys(scope?.repair_widths ?? {}).filter(n=>!scope?.requirement_nets?.includes(n)),...(connect ? [connect.net] : [])])]).flatMap(net => {
+  const candidateWidthNets =
+    req.acceptance?.schema === "KiCad project inputs"
+      ? nets
+      : [
+          ...new Set([
+            ...Object.keys(scope?.repair_widths ?? {}).filter(
+              (n) => !scope?.requirement_nets?.includes(n),
+            ),
+            ...Object.keys(scope?.measured_widths ?? {}),
+            ...Object.keys(scope?.requested_widths ?? {}),
+            ...Object.keys(keep.baselineWidths ?? {}),
+            ...(connect ? [connect.net] : []),
+          ]),
+        ];
+  const widths = Object.fromEntries(candidateWidthNets.flatMap(net => {
     const c=Object.values(req.acceptance?.net_classes?.classes ?? {}).find(c=>c.nets?.includes(net));
     const measured = scope?.measured_widths?.[net] ?? keep.baselineWidths?.[net];
     const legacy = !native ? scope?.repair_widths?.[net] : undefined;

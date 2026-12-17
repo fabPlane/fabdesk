@@ -1,6 +1,6 @@
 /** KiCad lock readback for saved items and original-board copper. Facts shared by proof, saved readback and the owner-approval preflight. */
 import { canonical, netResolver } from "./copper-items";
-import { kid, kids, parseSexpr, type SNode } from "../sexpr";
+import { atoms, kid, kids, parseSexpr, type SNode } from "../sexpr";
 
 export interface LockedCopperChange {
   kind: string;
@@ -11,15 +11,46 @@ export interface LockedCopperChange {
   change: "changed" | "removed" | "lock removed" | "lock removed, geometry changed";
 }
 
+function itemId(node: SNode) {
+  return atoms(kid(node, "uuid") ?? (node[0] === "group" ? kid(node, "id") : undefined) ?? kid(node, "tstamp"))[0];
+}
+
+function directlyLocked(node: SNode) {
+  const flag = kid(node, "locked");
+  // The first atom of a group is its name, which can itself be "locked".
+  return node.includes("locked", node[0] === "group" ? 2 : 1) ||
+    (flag !== undefined && !["no", "false", "0"].includes(String(flag[1])));
+}
+
+/** Resolve locks once per saved board. A locked ancestor protects every descendant. */
+export function boardLockResolver(root: SNode) {
+  const groups = kids(root, "group");
+  const byId = new Map(groups.map(group => [itemId(group), group]));
+  const pending = groups.filter(directlyLocked);
+  const protectedIds = new Set<string>();
+  while (pending.length) {
+    for (const id of atoms(kid(pending.pop()!, "members"))) {
+      if (protectedIds.has(id)) continue;
+      protectedIds.add(id);
+      const child = byId.get(id);
+      if (child) pending.push(child);
+    }
+  }
+  return (node: SNode): "direct" | "inherited" | null => {
+    if (directlyLocked(node)) return "direct";
+    return protectedIds.has(itemId(node) ?? "") ? "inherited" : null;
+  };
+}
+
 function items(text: string) {
   const root = parseSexpr(text), net = netResolver(root);
+  const lockOf = boardLockResolver(root);
   return root.filter(Array.isArray).filter(node =>
-    ["segment", "arc", "via", "zone", "footprint"].includes(String(node[0])) || kid(node,"uuid") || kid(node,"tstamp")
+    ["segment", "arc", "via", "zone", "footprint"].includes(String(node[0])) || itemId(node)
   ).flatMap(node => {
     const kind = String(node[0]);
     const layers = (kid(node, "layers")?.slice(1) ?? kid(node, "layer")?.slice(1) ?? []).map(String);
-    const flag = kid(node, "locked");
-    const locked = node.includes("locked") || (flag !== undefined && flag[1] !== "no");
+    const locked = lockOf(node);
     // Filled polygons are KiCad's derived output; compare the zone definition, not a refill's tessellation.
     const omit = new Set(["uuid", "tstamp", "net", "net_name", "locked", "filled_polygon", "filled_segments", "fill_segments", "filled_areas_thickness"]);
     let definition: SNode = node.filter(v => v !== "locked");
@@ -45,12 +76,11 @@ function items(text: string) {
     const x = Number(point?.[1]), y = Number(point?.[2]);
     return [{
       kind: kind === "segment" ? "track" as const : kind,
-      uuid: String(kid(node, "uuid")?.[1] ?? kid(node, "tstamp")?.[1] ?? "") || null,
+      uuid: itemId(node) ?? null,
       net: net(node), layers, locked,
       reference: kind === "footprint" ? String(kids(node,"property").find(p=>p[1]==="Reference")?.[2] ?? "") : "",
       geometry: JSON.stringify([net(node), canonical(definition, omit)]),
       position: Number.isFinite(x) && Number.isFinite(y) ? [x, y] as [number, number] : null,
-      definition: JSON.stringify([net(node), locked, canonical(definition, omit)]),
     }];
   });
 }
@@ -75,13 +105,17 @@ export function lockedCopperChanges(before: string, after: string): LockedCopper
     }
     return -1;
   };
-  return original.flatMap(item => {
+  return original.flatMap<LockedCopperChange>(item => {
     const sameId = item.uuid === null ? -1 : take(byId.get(JSON.stringify([item.kind, item.uuid])));
     const match = sameId >= 0 ? sameId : take(byDefinition.get(item.geometry));
     if (match >= 0) used.add(match);
-    if (match >= 0 && current[match]!.definition === item.definition) return [];
-    const { locked: _locked, definition: _definition, geometry: _geometry, reference: _reference, ...fact } = item;
-    return [{ ...fact, change: match >= 0 ? (current[match]!.locked ? "changed" as const : (current[match]!.geometry !== item.geometry ? "lock removed, geometry changed" as const : "lock removed" as const)) : "removed" as const }];
+    const now = current[match];
+    const { locked, geometry, reference: _reference, ...fact } = item;
+    if (!now) return [{ ...fact, change: "removed" as const }];
+    const lostLock = !now.locked || (locked === "direct" && now.locked !== "direct");
+    if (lostLock) return [{ ...fact, change: geometry === now.geometry
+      ? "lock removed" as const : "lock removed, geometry changed" as const }];
+    return geometry === now.geometry ? [] : [{ ...fact, change: "changed" as const }];
   });
 }
 
@@ -97,7 +131,8 @@ export function boardLockFacts(before: string, after: string) {
     const now = old.uuid !== null ? byId.get(`${old.kind}:${old.uuid}`) : b.find(i => !used.has(i) && i.kind === old.kind && i.geometry === old.geometry);
     if (now) used.add(now);
     if (old.locked && !now) deleted.push(fact(old));
-    if (old.locked && now && !now.locked) removed.push(fact(old));
+    // An inherited lock must not mask removal of an explicit item lock.
+    if (old.locked && now && (!now.locked || (old.locked === "direct" && now.locked !== "direct"))) removed.push(fact(old));
     if (!old.locked && now?.locked) added.push(fact(now));
     if (old.locked && now?.locked && old.geometry !== now.geometry) changed.push(fact(now));
   }

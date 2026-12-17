@@ -1,3 +1,5 @@
+import { pcbOverlays, airwires, referenceLabels } from "./pcb-overlays";
+import { runLiveDrc } from "./common";
 import { snapshotProjectDependencies, assertProjectDependencies } from "../project-dependencies";
 import { loadProjectParts } from "./common";
 import { partModelNotes } from "../part-models";
@@ -360,6 +362,7 @@ export const render_view = defineTool({
       .max(32)
       .optional()
       .describe("KiCad layers; defaults to copper, silkscreen, and Edge.Cuts"),
+    overlays: pcbOverlays,
     highlightReferences: z.array(z.string().min(1)).max(100).optional(),
     highlightNets: z.array(z.string().min(1)).max(100).optional(),
     maxWidth: z.number().int().min(320).max(4096).default(1600),
@@ -372,11 +375,11 @@ export const render_view = defineTool({
   },
   longRunning: true,
   handler: async (
-    { document, region, layers, highlightReferences, highlightNets, maxWidth },
+    { document, region, layers, overlays, highlightReferences, highlightNets, maxWidth },
     ctx,
   ) => {
     if (document === "schematic") {
-      if (region || layers?.length || highlightReferences?.length || highlightNets?.length)
+      if (overlays?.length || region || layers?.length || highlightReferences?.length || highlightNets?.length)
         throw new ToolError(
           "schematic crop/layers/highlight is not available yet; render the complete schematic",
           "invalid_args",
@@ -396,10 +399,13 @@ export const render_view = defineTool({
     await ensureDir(p(project, PROJECT_FILES.renders));
     const rawPath = p(project, PROJECT_FILES.renders, "pcb-view-source.svg");
     ctx.progress(0.2, "exporting svg");
+    const plotted = overlays?.includes("courtyards")
+      ? [...new Set([...(layers ?? ["F.Cu", "B.Cu", "F.SilkS", "B.SilkS", "Edge.Cuts"]), "F.CrtYd", "B.CrtYd"])]
+      : layers;
     await ctx.services.kicad.exportPcbSvg(cli, {
       board,
       output: rawPath,
-      ...(layers ? { layers } : {}),
+      ...(plotted ? { layers: plotted } : {}),
       signal: ctx.signal,
     });
     const [boardGeometry, footprintGeometry, components, pads, tracks, vias] = await Promise.all([
@@ -442,6 +448,18 @@ export const render_view = defineTool({
         "</svg>",
         `<g id="fabdesk-highlights" fill="none" stroke="#00e5ff" stroke-width="0.45" stroke-opacity="0.95">\n${overlay}\n</g>\n</svg>`,
       );
+    if (overlays?.length) {
+      const additions: string[] = [];
+      if (overlays.includes("ratsnest")) {
+        const report = await runLiveDrc(ctx, cli, {
+          board, outFile: p(project, PROJECT_FILES.renders, "pcb-view-drc.json"),
+          parity: false, refill: true, signal: ctx.signal,
+        });
+        additions.push(airwires(report.unconnected));
+      }
+      if (overlays.includes("refdes")) additions.push(referenceLabels(await readFile(board, "utf8")));
+      svg = svg.replace("</svg>", () => additions.join("\n") + "</svg>");
+    }
     const svgPath = p(project, PROJECT_FILES.renders, "pcb-view.svg");
     const pngPath = p(project, PROJECT_FILES.renders, "pcb-view.png");
     await Bun.write(svgPath, svg);
@@ -454,7 +472,7 @@ export const render_view = defineTool({
     }
     await assertProjectDependencies(project.dir, dependencies);
     let canonicalPreview: { path: string; sourceSha256: string } | undefined;
-    if (!region && !layers?.length && !highlightReferences?.length && !highlightNets?.length) {
+    if (!overlays?.length && !region && !layers?.length && !highlightReferences?.length && !highlightNets?.length) {
       const canonical = await jailPath(project.dir, "renders/pcb.svg");
       await jailPath(project.dir, PCB_PREVIEW_REVISION_PATH);
       await writeAtomic(canonical, svg);

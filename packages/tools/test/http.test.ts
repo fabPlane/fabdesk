@@ -50,9 +50,9 @@ describe("http adapter", () => {
     const noProject = await app.request("/tools/project_status", { method: "POST", body: "{}" });
     expect(noProject.status).toBe(412);
 
-    const invalid = await app.request("/tools/circuit_query", {
+    const invalid = await app.request("/tools/pcb_inspect", {
       method: "POST",
-      body: JSON.stringify({ project: project.id, select: "zzz" }),
+      body: JSON.stringify({ project: project.id, kinds: ["zzz"] }),
     });
     expect(invalid.status).toBe(400);
 
@@ -124,4 +124,30 @@ describe("http adapter", () => {
     expect(gate.status).toBe(422);
     expect(((await gate.json()) as { ok: boolean }).ok).toBe(false);
   });
+});
+
+test("agent shell manifest and invocation agree on colliding tool names without changing desktop RPCs", async () => {
+  const { createV2Registry } = await import("../src");
+  const project = await tempProject("agent-shell");
+  const agent = createV2Registry();
+  const app = toolRoutes({
+    registry: createRegistry(), ctxFactory: contextFactory(mockServices([project]), project), jobs: fakeJobs(),
+    agentRegistry: token => token === "run" ? agent : undefined,
+  });
+  const server = new Hono<{ Variables: { token?: string } }>();
+  server.use("*", async (c, next) => { c.set("token", c.req.header("Authorization")); await next(); });
+  server.route("/", app);
+  const headers = { Authorization: "run", "X-Fabdesk-Tools": "agent" };
+  const names = async (h: Record<string,string>) => {
+    const res = await server.request("/tools/manifest", {headers:h});
+    return (await res.json() as {name:string}[]).map(t => t.name);
+  };
+  expect(await names(headers)).toEqual(agent.list().map(t => t.name));
+  expect(await names({Authorization:"run"})).toContain("verify_drc");
+  expect(await names({...headers, Authorization:"desktop"})).toContain("verify_drc");
+  const result = await server.request("/tools/project_status?sync=1", {
+    method: "POST", headers, body: JSON.stringify({ project: project.id, help: "board_route.pathPairs" }),
+  });
+  expect(result.status).toBe(200);
+  expect(await result.text()).toContain("pPads");
 });

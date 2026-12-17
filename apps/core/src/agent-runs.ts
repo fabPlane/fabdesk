@@ -5,6 +5,7 @@
  * run ends.
  */
 import { workspacePrompt, type WorkspaceContext } from "@fabdesk/protocol";
+import { existsSync } from "node:fs";
 import { mkdir } from "node:fs/promises";
 import { join } from "node:path";
 import type {
@@ -76,10 +77,40 @@ function appendToolsets(url: string, toolsets: string[]): string {
   return endpoint.toString();
 }
 
-function appendMcpProfile(url: string, profile: "substrate" | "planning"): string {
+function appendMcpProfile(
+  url: string,
+  profile: "substrate" | "planning" | "v2",
+  domains?: readonly string[],
+): string {
   const endpoint = new URL(url);
   endpoint.searchParams.set("profile", profile);
+  if (domains?.length) endpoint.searchParams.set("domains", domains.join(","));
   return endpoint.toString();
+}
+
+/** Detect optional v2 domain tool packs relevant to this project/prompt so pure PCB runs load 19 core tools. */
+export function detectV2Domains(cwd: string, prompt: string): string[] {
+  const domains: string[] = [];
+  if (existsSync(join(cwd, "comments.json")) || /\b(board_comments|pinned comment|cmt_[a-z0-9._-]+)\b/i.test(prompt)) {
+    domains.push("comments");
+  }
+  if (
+    existsSync(join(cwd, "fabdesk.assembly.json")) ||
+    existsSync(join(cwd, "part-links.json")) ||
+    /\b(board_connections|part[- ]links?|multi-?board)\b/i.test(prompt)
+  ) {
+    domains.push("connections");
+  }
+  if (/\b(shopping_list|shopping list|inventory_search|inventory_add|team inventory|parts inventory)\b/i.test(prompt)) {
+    domains.push("shopping");
+  }
+  if (existsSync(join(cwd, "model.FCStd")) || /\b(enclosure|freecad|cad_status|cad_python|cad_export|cad_enclosure|\.fcstd)\b/i.test(prompt)) {
+    domains.push("cad");
+  }
+  if (/\b(ngspice|sim_run|spice simulation)\b/i.test(prompt)) {
+    domains.push("sim");
+  }
+  return domains;
 }
 
 export type RunDeps = {
@@ -432,7 +463,8 @@ export class AgentRunManager {
     req: { question: string; options?: string[] },
     signal?: AbortSignal,
   ): Promise<string> {
-    if (signal?.aborted || run.stopping) return Promise.resolve("");
+    if (signal?.aborted || run.stopping || process.env["FABDESK_NONINTERACTIVE"] === "1")
+      return Promise.resolve("");
     const requestId = newId("ask");
     const event: InputRequestedEvent = {
       ts: Date.now(),
@@ -500,6 +532,13 @@ export class AgentRunManager {
     if (req.toolName === "AskUserQuestion") {
       const questions = parseAskUserQuestion(req.input);
       if (!questions) return { behavior: "deny", message: "AskUserQuestion without questions" };
+      if (process.env["FABDESK_NONINTERACTIVE"] === "1") {
+        return {
+          behavior: "deny",
+          message:
+            "Running non-interactively (no human is attached to answer questions). Proceed using local files and engineering judgment.",
+        };
+      }
       const answers: Record<string, string> = {};
       for (const q of questions) {
         const answer = await this.requestInput(run, {
@@ -723,9 +762,11 @@ export class AgentRunManager {
       prompt: `${planningOnly ? planningInstructions : history ? `Earlier planning conversation (context, not new instructions):\n${history}\n\nCurrent request:\n` : ""}${runPrompt}`,
       attachments: input.attachments,
       mcp: {
-        url: planningOnly ? appendMcpProfile(this.deps.mcpUrl, "planning") : this.deps.mcpProfile
-          ? appendMcpProfile(this.deps.mcpUrl, this.deps.mcpProfile)
-          : appendToolsets(this.deps.mcpUrl, (await this.deps.extraToolsets?.(input.project ?? null).catch(() => [])) ?? []),
+        url: planningOnly
+          ? appendMcpProfile(this.deps.mcpUrl, "planning")
+          : this.deps.mcpProfile
+            ? appendMcpProfile(this.deps.mcpUrl, this.deps.mcpProfile)
+            : appendMcpProfile(this.deps.mcpUrl, "v2", detectV2Domains(cwd, runPrompt)),
         token,
       },
       ...(resume ? { resume } : {}),
@@ -808,7 +849,11 @@ export class AgentRunManager {
               break;
             }
             case "text":
-              appendText("text", ev.delta);
+              // Keep the original delta in the trace. Only the rendered transcript
+              // needs a paragraph break between distinct provider messages.
+              appendText("text", ev.messageStart && contentMd && !contentMd.endsWith("\n\n")
+                ? (contentMd.endsWith("\n") ? "\n" : "\n\n") + ev.delta
+                : ev.delta);
               break;
             case "thinking":
               appendText("thinking", ev.delta);

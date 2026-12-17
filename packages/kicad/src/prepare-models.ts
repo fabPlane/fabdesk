@@ -20,8 +20,41 @@ type PreparationOptions = {
 export function prepareBoardModels(cli: KicadCli, options: PreparationOptions) {
   return withModelCache(stockModelCacheRoot(options.env), () => prepare(cli, options));
 }
+const OFFLINE_CODES = new Set([
+  "TimeoutError",
+  "ETIMEDOUT",
+  "ECONNREFUSED",
+  "ENOTFOUND",
+  "EAI_AGAIN",
+  "ENETUNREACH",
+  "EHOSTUNREACH",
+  "ConnectionRefused",
+  "FailedToOpenSocket",
+]);
+
+function isOfflineModelError(error: unknown): boolean {
+  const seen = new Set<unknown>();
+  let cur: unknown = error;
+  while (cur && !seen.has(cur)) {
+    seen.add(cur);
+    if (cur instanceof TypeError) return true;
+    if (typeof cur === "object") {
+      const obj = cur as { code?: unknown; name?: unknown; message?: unknown; cause?: unknown };
+      if (typeof obj.code === "string" && OFFLINE_CODES.has(obj.code)) return true;
+      if (typeof obj.name === "string" && OFFLINE_CODES.has(obj.name)) return true;
+      if (typeof obj.message === "string" && /\b(getaddrinfo|ETIMEDOUT|ENOTFOUND|EAI_AGAIN|ENETUNREACH|EHOSTUNREACH|ECONNREFUSED|timed out)\b/i.test(obj.message)) return true;
+      cur = obj.cause;
+      continue;
+    }
+    break;
+  }
+  return false;
+}
+
 async function prepare(cli: KicadCli, options: PreparationOptions) {
-  const env = componentModelEnvironment(options.env ?? process.env, cli.path);
+  const rawEnv = options.env ?? process.env;
+  const localOnly = options.localOnly === true || rawEnv["FABDESK_OFFLINE"] === "1";
+  const env = componentModelEnvironment(rawEnv, cli.path);
   const projectDir = options.modelProjectDir ?? dirname(options.board), warnings: string[] = [];
   const references = new Map<string, string[]>();
   const footprints=readSavedBoardModels(await readFile(options.board, "utf8"),!!options.preview);
@@ -76,7 +109,7 @@ async function prepare(cli: KicadCli, options: PreparationOptions) {
       signal.throwIfAborted();
       const [declared, refs] = queued[next++]!;
       if (!officialStockModel(declared)) { warnings.push(`${refs.join(", ")}: model unavailable (${declared}); provide the original model file.`); continue; }
-      if (!recentlyMissing(declared, root) && (options.localOnly || networkUnavailable)) {
+      if (!recentlyMissing(declared, root) && (localOnly || networkUnavailable)) {
         pendingModels++;
         warnings.push(`${refs.join(", ")}: stock model is not available locally (${declared}).`);
         continue;
@@ -88,7 +121,7 @@ async function prepare(cli: KicadCli, options: PreparationOptions) {
       } catch (error) {
         signal.throwIfAborted();
         if (!options.allowOffline) throw error;
-        if (error instanceof TypeError || error instanceof Error && ["TimeoutError", "ECONNREFUSED", "ENOTFOUND", "EAI_AGAIN", "ConnectionRefused", "FailedToOpenSocket"].includes((error as NodeJS.ErrnoException).code ?? error.name)) networkUnavailable = true;
+        if (isOfflineModelError(error)) networkUnavailable = true;
         pendingModels++;
         warnings.push(`${refs.join(", ")}: could not fetch ${declared}. ${error instanceof Error ? error.message : "Try again when online."}`);
         continue;

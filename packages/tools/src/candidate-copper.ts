@@ -211,7 +211,7 @@ async function connectOne(ctx: ToolContext, dir: string, pcb: string, c: z.infer
   if (![...board.pads, ...board.segments, ...board.vias].some(p => p.net === c.net)) throw new Error("Unknown connect net " + c.net);
   if (c.layers?.some(l => !board.copperLayers.includes(l))) throw new Error("Unknown connect copper layer");
   if ((!c.router || c.router === "krt") && c.nets?.length) throw new Error("KRT connect takes one net per call; omit nets or choose a fill router");
-  if (c.router && c.router!=="krt" && (c.width!==undefined || c.layers || c.paired)) throw new Error("Fill routers use the saved widths and their supported layers; choose router krt or draw to request explicit width/layers/pair routing");
+  if (c.router && c.router!=="krt" && (c.layers || c.paired)) throw new Error("Fill routers use their supported layers and do not take pair-coupled routing; choose router krt or draw to request explicit layers/pair routing");
   if (c.paired && c.movable_nets?.length) throw new Error("movable_nets currently requires single-net KRT routing; omit paired");
   const ledger = await edit.readEditLedger(dir);
   const known = new Set([...board.pads,...board.segments,...board.vias].map(p=>p.net));
@@ -255,13 +255,14 @@ async function connectOne(ctx: ToolContext, dir: string, pcb: string, c: z.infer
   if (c.router && c.router !== "krt") {
     if (Object.keys(c.router_options ?? {}).length) throw new Error(`${c.router}: no options (bridge API does not expose CLI options)`);
     const engine = deps(c.router).engine;
-    const result = await engine.run({type:"fill",router:c.router,nets:[c.net,...(c.nets ?? []),...(c.movable_nets ?? [])],movableNets:c.movable_nets},{cur:dir,out,start:dir,pcb:relative(dir,pcb),signal:ctx.signal ?? new AbortController().signal});
+    const result = await engine.run({type:"fill",router:c.router,nets:[c.net,...(c.nets ?? []),...(c.movable_nets ?? [])],movableNets:c.movable_nets,...(c.width!==undefined ? {connect:{net:c.net,width:c.width,movable_nets:c.movable_nets}} : {})},{cur:dir,out,start:dir,pcb:relative(dir,pcb),signal:ctx.signal ?? new AbortController().signal});
     if ("error" in result) throw new Error(result.error);
     const proposed = await readFile(join(result.dir,relative(dir,pcb)),"utf8");
     await writeFile(join(out,"route-result.json"),JSON.stringify({...result.info,nets:[c.net,...(c.nets ?? []),...(c.movable_nets ?? [])],movableNets:c.movable_nets},null,2)+"\n");
     const transaction = await commit(proposed);
     const said = typeof (result.info as {message?:unknown}|undefined)?.message === "string" ? (result.info as {message:string}).message.trim() : "";
-    return boundConnectReply([transaction.line,`${c.router}: ${said || "finished without a message"}`,nativeConnectEndpoints(c,transaction.opens),fillConnectFacts(result.info ?? {}),`Its result: ${relative(dir,join(out,"route-result.json"))}.`].filter(Boolean).join("\n"));
+    const widthNote = measuredWidthDeltaLine(text, proposed, c.net, c.width ?? ledger?.scope?.measured_widths?.[c.net]?.minimum);
+    return boundConnectReply([transaction.line,`${c.router}: ${said || "finished without a message"}`,widthNote,nativeConnectEndpoints(c,transaction.opens),fillConnectFacts(result.info ?? {}),`Its result: ${relative(dir,join(out,"route-result.json"))}.`].filter(Boolean).join("\n"));
   }
   const paired = c.paired ? pairedConnectPlan(req,c) : undefined;
   const plan: layout.KrtPlan = paired?.plan ?? {
@@ -277,12 +278,37 @@ async function connectOne(ctx: ToolContext, dir: string, pcb: string, c: z.infer
   await writeFile(join(out,"route-result.json"),JSON.stringify({...r,log_tail:tail},null,2)+"\n");
   const routed = await readFile(join(out,"routed-native-names.kicad_pcb"),"utf8").catch(error=>{throw new Error(boundConnectReply(`KRT ${c.net}: connect failed; nothing else changed.\n${krtConnectFacts(c,r.stages,undefined,undefined,relative(dir,join(out,"route-result.json")),r.error ?? String(error))}\n${r.error ?? String(error)}; artifacts: ${out}`));});
   // Native merge retains footprints, zones and all non-copper content.
-  const transaction = await commit(layout.replaceCopper(text,routed,new Set(paired?.nets ?? [c.net,...(c.movable_nets ?? [])])).text);
+  const mergedText = layout.replaceCopper(text,routed,new Set(paired?.nets ?? [c.net,...(c.movable_nets ?? [])])).text;
+  const transaction = await commit(mergedText);
   const opens = transaction.opens;
   const facts = krtConnectFacts(paired ? {...c,nets:paired.nets} : c, r.stages, opens, {candidate:relative(ctx.requireProject().dir,dir), plan:{id:ledger?.plan?.id ?? "original-plan-id"}},relative(dir,join(out,"route-result.json")),r.error);
 
-  return boundConnectReply([transaction.line, krtConnectOutcome(c.net,tail,r.error,r.stages), facts, ...(r.keep_notices ?? [])].filter(Boolean).join("\n"));
+  return boundConnectReply([transaction.line, krtConnectOutcome(c.net,tail,r.error,r.stages), measuredWidthDeltaLine(text, mergedText, c.net, c.width ?? ledger?.scope?.measured_widths?.[c.net]?.minimum), facts, ...(r.keep_notices ?? [])].filter(Boolean).join("\n"));
   } finally { admission?.release(); }
+}
+
+/** Report measured copper widths for `net` after a connect step, flagging any narrowing below `expectedMinMm`. */
+export function measuredWidthDeltaLine(
+  beforePcb: string,
+  afterPcb: string,
+  net: string,
+  expectedMinMm?: number,
+): string {
+  const widthsOf = (pcb: string) =>
+    parseBoard(layout.nameCopperNets(pcb).text)
+      .segments.filter((s) => s.net === net && Number.isFinite(s.w))
+      .map((s) => s.w);
+  const before = widthsOf(beforePcb);
+  const after = widthsOf(afterPcb);
+  if (!after.length) return "";
+  const afterMin = Math.min(...after);
+  const afterMax = Math.max(...after);
+  const floor = expectedMinMm ?? (before.length ? Math.min(...before) : undefined);
+  const span = afterMin === afterMax ? `${afterMin} mm` : `${afterMin}–${afterMax} mm`;
+  if (floor !== undefined && afterMin + 1e-4 < floor) {
+    return `Measured ${net} copper width: ${span} (${after.length} segments) — WARNING: narrower than expected ${floor} mm.`;
+  }
+  return `Measured ${net} copper width: ${span} (${after.length} segments).`;
 }
 
 export function krtConnectOutcome(net: string, tail: string[], error?: string, stages: Array<Record<string, unknown>> = []): string {

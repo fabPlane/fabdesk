@@ -35,7 +35,7 @@ export function ReviewComments() {
   };
   const ask = (comment: BoardComment) => {
     if (!projectId || !ready) return;
-    const binding = board ? `Use the captured board selector ${JSON.stringify(board)} for comment_list, comment_answer and native inspection tools. Do not use a root or sibling comment.\n\n` : "";
+    const binding = board ? `Use the captured board selector ${JSON.stringify(board)} for board_comments and native inspection tools. Do not use a root or sibling comment.\n\n` : "";
     askAboutSurface({ projectId, label: "Review / Comments / Selected pin", priority: 20, details: JSON.stringify({ instructions: binding + buildCommentsAskPrompt([comment]), board, sourceDirectory: scope.row?.source.location === "project" ? scope.row.source.directory : undefined, comment: { id: comment.id, question: comment.question, anchor: comment.anchor }, scope: assembly && legacy ? "Legacy project-root pin; not qualified for an assembly member. Verify its source before answering." : "Inspect this saved source before answering; a pin is not validation evidence." }) }, buildCommentsUserPrompt([comment]));
   };
   if (!projectId) return <EmptyState title="Choose a project to review comments" />;
