@@ -50,6 +50,7 @@ export const BoardModelRevision = z.object({
   /** Recorded import directory used for KIPRJMOD; does not establish model coverage or freshness. */
   modelProjectDirectory: AssemblyRelativePath.optional(),
   ledLensVersion: z.literal(1).optional(),
+  assemblyPreviewVersion: z.literal(1).optional(),
   pendingModels: z.number().int().positive().optional(),
   warnings: z.array(z.string()).optional(),
 });

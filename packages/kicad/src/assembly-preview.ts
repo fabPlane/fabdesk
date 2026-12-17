@@ -82,7 +82,7 @@ function speaker(d: number) {
 
 export function assemblyPreview(text: string): Preview {
   const result: Preview = { assemblies: [], warnings: [], thickness: 1.6 };
-  if (!/teensy|MAX98357|speaker|ohm|Ω|breakout|devkit/i.test(text)) return result;
+  if (!/teensy|MAX98357|speaker|spk|ohm|Ω|breakout|devkit/i.test(text)) return result;
   let root;
   try {
     root = children(parseSexpr(text), "kicad_pcb")[0];
@@ -224,7 +224,7 @@ export function assemblyPreview(text: string): Preview {
     result.warnings.push(
       "Assembly model missing for " +
         part.label +
-        ". Showing approximate geometry for illustration only. Verify placement and height before checking fit.",
+        ". Approximate preview only.",
     );
   return result;
 }
@@ -280,6 +280,7 @@ export async function assemblyGlb(bytes: Uint8Array, preview: Preview): Promise<
   const io = new WebIO();
   const input = await io.binaryToJSON(bytes);
   if (input.json.extensionsUsed?.length) {
+    preview.warnings = preview.warnings.map(w => w.replace(". Approximate preview only.", "."));
     preview.warnings.push("Skipped estimated assembly geometry to preserve GLB extensions.");
     return bytes;
   }
