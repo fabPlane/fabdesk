@@ -10,3 +10,4 @@ export * from "./viaproc";
 export * from "./cam";
 export * from "./zip";
 export * from "./fab";
+export * from "./drill-screen";

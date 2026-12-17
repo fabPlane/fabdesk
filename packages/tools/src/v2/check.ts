@@ -14,7 +14,7 @@ import { tmpdir } from "node:os";
 import { basename, dirname, join, relative } from "node:path";
 import { z } from "zod/v4";
 import { findBundledKicadCli, kicadVersionAtLeast, runKicadCli } from "@fabdesk/kicad";
-import { legacyNetRefs, locateProject, upgradeCopy } from "@fabdesk/board-workflow";
+import { legacyNetRefs, locateProject, release, upgradeCopy } from "@fabdesk/board-workflow";
 import { formatTooNew, replaceBoardFile } from "../board-adopt";
 import { runDurable } from "../durable";
 import { PROJECT_FILES, exists, jailPath, writeJson } from "../fs";
@@ -55,35 +55,38 @@ export const board_check = defineTool({
   toolset: "core",
   title: "Run KiCad DRC, parity, and ERC",
   description:
-    "Measure saved-board KiCad DRC (with refilled zones, project rule severities, unconnected items, and schematic parity) and/or saved-hierarchy ERC in one call. Use mating for drawing-based pad centers, long copper axes and a rigid pose fit. Use pinChecks for expected pin nets, named resistor paths and mechanical pad targets. Writes full JSON to reports/drc.json and reports/erc.json (alternate boards use reports/boards/<id>/) and returns bounded counts + top findings with isError=false. Pre-KiCad-10 numeric-net boards are checked automatically on a temporary upgraded copy without modifying disk (pass upgradePre10=true to upgrade in place).",
+    "Measure nominal drill rings and spacing (drillProfile sets limits), via processing and saved-board KiCad DRC (with refilled zones, project rule severities, unconnected items, and schematic parity) and/or saved-hierarchy ERC in one call. Use mating for drawing-based pad centers, long copper axes and a rigid pose fit. Use pinChecks for expected pin nets, named resistor paths and mechanical pad targets. Writes full JSON to reports/drc.json and reports/erc.json (alternate boards use reports/boards/<id>/) and returns bounded counts + top findings with isError=false. Pre-KiCad-10 numeric-net boards are checked automatically on a temporary upgraded copy without modifying disk (pass upgradePre10=true to upgrade in place).",
   inputSchema: {
-    mating: z.array(drawing).min(1).max(8).optional().describe("Compare named pad centers in board mm and optional long axes against an independent mating drawing. No net names required."),
-    pinChecks: z.array(pinCheck).min(1).max(32).optional().describe(
-      "Compare exact pad nets, optional resistor paths and pad centers against supplied expectations. Repeat after edits.",
+    drillProfile: release.drillProfile.optional().describe(
+      "Round through holes. Supply 1 oz preset or sourced mm limits. Mixed pairs use pad gap.",
     ),
-    drc: z.boolean().default(true).describe("Set false for targets only (mating/pinChecks), skipping KiCad unless erc=true."),
+    mating: z.array(drawing).min(1).max(8).optional().describe("Check pad centers (board mm) and axes against a mating drawing."),
+    pinChecks: z.array(pinCheck).min(1).max(32).optional().describe(
+      "Check exact nets, resistor paths and pad centers.",
+    ),
+    drc: z.boolean().default(true).describe("False for targets only unless erc=true."),
     erc: z
       .boolean()
       .optional()
-      .describe("Run KiCad schematic ERC. Defaults on with a saved schematic except for targets only."),
-    parity: z.boolean().default(true).describe("Include PCB-to-schematic parity in DRC when a schematic exists."),
+      .describe("Defaults on with schematic except for targets only."),
+    parity: z.boolean().default(true).describe("Include schematic parity in DRC."),
     drcSeverity: z
       .enum(["project", "error", "all"])
       .default("project")
-      .describe("DRC rule severity mode; default 'project' respects the board's own .kicad_pro severities."),
+      .describe("Project mode respects .kicad_pro severities."),
     ercSeverity: z.enum(["all", "error"]).default("all"),
-    limit: z.number().int().min(1).default(30).describe("Max findings returned inline per section (clamped to 200)."),
+    limit: z.number().int().min(1).default(30).describe("Inline findings per section (cap 200)."),
     pcb: z.string().min(1).optional().describe("Project-relative .kicad_pcb path; defaults to board.kicad_pcb."),
     upgradePre10: z
       .boolean()
       .default(false)
-      .describe("Upgrade a pre-KiCad-10 numeric-net board copy via kicad-cli before running DRC."),
+      .describe("Upgrade numeric-net PCB in place before DRC."),
     locksApproved: z
       .string()
       .trim()
       .min(1)
       .optional()
-      .describe("Explicit user approval wording if upgrading a board with locked items."),
+      .describe("User approval text for locked-item upgrades."),
   },
   annotations: {
     readOnlyHint: false,
@@ -94,6 +97,7 @@ export const board_check = defineTool({
   longRunning: true,
   handler: (args, outerCtx) =>
     runDurable(outerCtx, "board_check", async (ctx) => {
+      if (args.drillProfile && !args.drc) throw new ToolError("drillProfile requires drc=true.", "invalid_args");
       const project = ctx.requireProject();
       const targets = (bytes: Buffer) => {
         const pins = args.pinChecks ? inspectPins(bytes.toString("utf8"), args.pinChecks) : undefined;
@@ -104,7 +108,12 @@ export const board_check = defineTool({
         };
       };
       const lines: string[] = [];
-      const payload: Record<string, unknown> = {};
+      // Coverage records what this invocation measured, never a release verdict.
+      const coverage = {
+        drc: "skipped", parity: "skipped", erc: "skipped", drillScreen: "skipped",
+        camReadback: "unchecked", returnPaths: "unchecked", powerDelivery: "unchecked",
+      };
+      const payload: Record<string, unknown> = { coverage };
       if (!args.drc && (args.pinChecks || args.mating)) {
         if (args.upgradePre10) throw new ToolError("Upgrading requires drc=true.", "invalid_args");
         const { pcb } = await locateProject(project.dir, args.pcb);
@@ -232,7 +241,13 @@ export const board_check = defineTool({
         if (!(await readFile(boardPath)).equals(checkedBoardBytes))
           throw new ToolError("PCB changed during verification. Repeat board_check on the saved revision.", "invalid_args");
         const result = targets(checkedBoardBytes);
+        const drillScreen = inspectDrills(checkedBoardBytes, args.drillProfile);
+        coverage.drc = "measured";
+        coverage.parity = schematicParityChecked ? "measured" : "skipped";
+        coverage.drillScreen = drillScreen.status;
+        payload["drillScreen"] = drillScreen;
         const persistedDrc = {
+          drillScreen,
           ...(dependencies ? { projectDependencies: dependencies } : {}),
           ...(hierarchy && schematicParityChecked ? { schematicHierarchy: {
             scope: "complete saved hierarchy", aggregateRevision: hierarchy.aggregateRevision,
@@ -262,6 +277,7 @@ export const board_check = defineTool({
             `${drc.counts.errors} errors, ${drc.counts.warnings} warnings, ${drc.counts.unconnected} unconnected` +
             `${schematicParityChecked ? `, ${parityCount} parity` : ""}. Report: ${drcPath}`,
         );
+        lines.push(...drillSummary(drillScreen));
         if (comparison) lines.push(...changeSummary(comparison));
         Object.assign(payload, result.data);
         lines.push(...result.lines);
@@ -315,6 +331,7 @@ export const board_check = defineTool({
               complete: boolean; sheets: unknown[]; counts: { components: number };
             } };
           };
+          coverage.erc = measurement.applicability && measurement.revisionStable ? "measured" : "incomplete";
           payload["erc"] = {
             ...summary, reportPath: ercPath, applicable: measurement.applicability,
             revisionStable: measurement.revisionStable, hierarchyComplete: measurement.hierarchy.complete,
@@ -322,6 +339,7 @@ export const board_check = defineTool({
           };
         } else {
           ctx.progress(0.7, "running KiCad ERC");
+          coverage.erc = "incomplete";
           const inspectCandidate = () => ctx.services.kicad.inspectSchematicHierarchy(cli, {
             projectDir: project.dir, rootSchematic: schematicPath, ownedFilesOnly: true,
             ...(files?.pro ? { projectFile: files.pro } : {}), signal: ctx.signal,
@@ -360,6 +378,7 @@ export const board_check = defineTool({
             ctx.signal.throwIfAborted();
             await jailPath(project.dir, ercPath);
             await writeJson(ercOut, erc);
+            coverage.erc = "measured";
             const shown = erc.violations.slice(0, effectiveLimit);
             lines.push(
               `ERC (${hierarchy.counts.sheets} sheet(s), ${hierarchy.counts.components} components): ` +
@@ -383,9 +402,36 @@ export const board_check = defineTool({
         }
       }
 
+      if (args.drc && coverage.erc === "skipped" && !ctx.board) lines.push("ERC skipped.");
       ctx.progress(1, "done");
       return { ...ok(lines.join("\n"), payload), isError: false };
     }),
 });
 
 export const v2CheckTools = [board_check] as const;
+
+function inspectDrills(bytes: Buffer, profile?: z.infer<typeof release.drillProfile>) {
+  try {
+    return release.screenDrills(bytes.toString("utf8"), profile);
+  } catch (error) {
+    // A supplemental parser must never suppress a valid native DRC report.
+    return { status: "unavailable" as const, reason: String(error).slice(0, 200) };
+  }
+}
+
+function drillSummary(screen: ReturnType<typeof inspectDrills>): string[] {
+  if ("reason" in screen) return [`Drill screen unavailable: ${screen.reason}. CAM and electrical review unchecked.`];
+  const lines = [`Drill screen: ${screen.status} (${screen.holes} holes, ${screen.skippedCount} skipped items). ${screen.scope}`];
+  if (!screen.profile) lines.push("Supply drillProfile with confirmed manufacturing limits to evaluate minima.");
+  if (screen.status === "profile_mismatch") lines.push(`Profile incompatible with ${screen.layers} copper layers. Check stackup and profile.`);
+  for (const m of screen.results) {
+    if (m.limitMm !== null && !m.belowLimit) continue;
+    const where = m.worst.map(h => `${h.id.slice(0, 48)} @ ${h.x.toFixed(3)},${h.y.toFixed(3)}`).join(" / ");
+    lines.push(`  ${m.rule}: ${m.minimumMm.toFixed(4)} mm` +
+      (m.limitMm === null ? "" : ` < ${m.limitMm} mm (${m.belowLimit} below limit)`) + ` at ${where}`);
+  }
+  if (screen.failedRules.length) lines.push("Check footprint drill/land dimensions against the drawing and nearby via placement. Recheck after edits.");
+  if (screen.viaProcess?.requireFillCap) lines.push(`Via processing: ${screen.viaProcess.requireFillCap} need fill/cap, ${screen.viaProcess.missingAttributes} missing attributes. Review board_export target=vias and confirm supplier process.`);
+  if (!screen.viaProcess) lines.push("Via processing unchecked.");
+  return lines;
+}

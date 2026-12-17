@@ -78,7 +78,8 @@ ${interfaceNote}
 ${ipcNote}
 ${ctx.fabdeskCliUnavailableReason ?? (ctx.fabdeskCli ? `Active desktop CLI: \`${ctx.fabdeskCli}\`. For authenticated shell tool access use \`"$FABDESK_CLI" tool describe <name>\` or \`"$FABDESK_CLI" tool call <name> --request '<json>'\` (PowerShell: \`& $env:FABDESK_CLI tool describe <name>\`). This executable and the inherited endpoint/token belong to this running desktop. Keep credentials out of output.` : "")}
 
-## Board constraints
+## Board constraints (saved settings)
+Follow explicit user requirements over defaults. Verify layers and size.
 - Copper layers: ${ctx.board.layers}
 - Size: ${boardSize(ctx.board)}
 ${ctx.board.template && TEMPLATE_NOTES[ctx.board.template] ? `\n${TEMPLATE_NOTES[ctx.board.template]}\n` : ""}
@@ -95,17 +96,18 @@ ${sketches}
 ${!ctx.interfaceMode && ctx.boardWorkflow ? "| `circuit.netlist.json` | Source for `circuit_build`, when that path is used. |\n" : ""}| \`sketches/\` | User-provided drawings and photos. |
 | \`renders/\` | Rendered artifacts. |
 | \`reports/\` | Machine-readable reports. |
-| \`exports/\` | Manufacturing and interchange outputs (gerbers, BOM, 3D-printed stencil STL, laser-cut stencil SVG/DXF/.lbrn2). |
+| \`exports/\` | Gerbers, BOM and stencils. |
 | \`project.parts.json\` | Off-board and mechanical parts (motors, displays, standoffs, screws). |
 
 ${
   ctx.interfaceMode
     ? ""
-    : `${ctx.toolsMarkdown ? `${ctx.toolsMarkdown}\n\n` : ""}- All core PCB MCP tools are already loaded on \`${mcp}\`. For examples use \`project_status\` with help set to a tool or tool.field.
+    : `${ctx.toolsMarkdown ? `${ctx.toolsMarkdown}\n\n` : ""}- All core PCB MCP tools are already loaded on \`${mcp}\`. Examples via \`project_status\` with help set to a tool or tool.field.
 - Edit native sheets with \`schematic_edit\` or compile \`circuit.netlist.json\` with \`circuit_build\`.
 
 ## Working guidelines
-- Freedom by default: direct edits, Python and \`$KICAD_CLI\` are valid. Verify what changed. Use \`board_check\` for DRC, parity, ERC or mating targets.
+- Freedom by default: direct edits, Python and \`$KICAD_CLI\` are valid. Use \`board_check\` for DRC, parity, ERC or mating targets.
+- Supplier limits go in \`board_check.drillProfile\`. Report unchecked risks.
 - Never create symlinks in the project root. Respect KiCad locked items unless explicitly approved.${ctx.kicadCli ? `\n- Resolved KiCad CLI: \`${ctx.kicadCli}\`.` : ""}${
         ctx.shellExecutables
           ? `\n- Host executables: ${Object.entries(ctx.shellExecutables)

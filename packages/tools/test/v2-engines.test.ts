@@ -143,6 +143,16 @@ describe("Fabdesk v2 direct-engine tools", () => {
     const json = res.json as { drc: { counts: { errors: number } }; erc: { counts: { errors: number } } };
     expect(json.drc.counts.errors).toBe(1);
     expect(json.erc.counts.errors).toBe(1);
+    expect(res.text).toContain("Drill screen: unassessed");
+    expect(res.text).toContain("exported CAM are unchecked");
+    const screened = await invoke("board_check", { drillProfile: "jlcpcb-2layer-1oz", erc: false });
+    expect(screened.json).toMatchObject({
+      drillScreen: { status: "no_measurements" },
+      coverage: { drc: "measured", erc: "skipped", camReadback: "unchecked", returnPaths: "unchecked" },
+    });
+    const report = JSON.parse(await readFile(join(project.dir, "reports/drc.json"), "utf8"));
+    expect(report.drillScreen).toEqual((screened.json as typeof report).drillScreen);
+    await expect(invoke("board_check", { drillProfile: "jlcpcb-2layer-1oz", drc: false })).rejects.toThrow("requires drc");
     expect(await readFile(join(project.dir, "reports/drc.json"), "utf8")).toContain("clearance");
     expect(await readFile(join(project.dir, "reports/erc.json"), "utf8")).toContain("pin_not_connected");
   });

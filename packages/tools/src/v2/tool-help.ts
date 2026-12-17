@@ -11,7 +11,7 @@ const cues: Record<string, string> = {
   schematic_inspect:
     "Inspect sheets or filtered symbols and wires. Use traces alone to follow pins through fitted R/L/FB parts.",
   board_check:
-    "KiCad DRC, parity and ERC. Use drc=false for only mating (pad centers, axes, rigid fit) or pinChecks (nets, resistors).",
+    "KiCad DRC, parity, ERC and drill screening (drillProfile for limits). Use drc=false for only mating (pad centers, axes, rigid fit) or pinChecks (nets, resistors).",
   part_describe:
     "Inspect symbol pins or footprint geometry by library ID. Check pin-to-pad compatibility or batch up to 25 IDs.",
   schematic_edit:
@@ -46,6 +46,7 @@ export function conciseTool(def: ToolDef): ToolDef {
 
 // Examples are hints, never dispatched. Validate them against the live schemas in tests.
 export const examples: Record<string, Record<string, unknown>> = {
+  "board_check.drillProfile": { drillProfile: "jlcpcb-multilayer-1oz" },
   "board_check.mating": {
     mating: [
       {
