@@ -1,0 +1,21 @@
+name: Pinned isolated Linux job
+on: workflow_call
+permissions: {}
+jobs:
+  isolated-vm:
+    runs-on:
+      group: fpci-fabdesk-canary
+      labels: fpci-public-canary
+    timeout-minutes: 4
+    steps:
+      - name: Prove isolated Linux VM picked this up
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ "$RUNNER_NAME" == fpci-fabdesk-* ]]
+          test "$(uname -m)" = x86_64
+          test "$(systemd-detect-virt)" = kvm
+          printf 'Runner %s on a KVM guest\n' "$RUNNER_NAME"
+          docker version --format '{{.Server.Version}}'
+          docker compose version
+          docker run --rm ubuntu:24.04 /bin/true
