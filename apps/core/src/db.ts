@@ -427,6 +427,17 @@ export class ProjectRepo {
       [p.id, p.name, p.slug, p.path, p.createdAt, p.updatedAt],
     );
   }
+  /** Free unique paths and slugs together so even two swapped folders keep their IDs. */
+  reconcilePaths(moved: ReadonlySet<string>, stale: string[], register: () => void): void {
+    this.db.transaction(() => {
+      for (const id of stale) this.delete(id);
+      for (const id of moved) {
+        const temporary = newId("moving");
+        this.db.run("UPDATE projects SET path = ?, slug = ? WHERE id = ?", [temporary, temporary, id]);
+      }
+      register();
+    })();
+  }
   touch(id: string): void {
     this.db.run("UPDATE projects SET updated_at = ? WHERE id = ?", [nowIso(), id]);
   }

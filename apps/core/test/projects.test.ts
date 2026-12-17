@@ -1,5 +1,5 @@
 import { afterAll, beforeAll, describe, expect, spyOn, test } from "bun:test";
-import { mkdir, mkdtemp, realpath, rm, stat, symlink, unlink, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, realpath, rename, rm, stat, symlink, unlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Store } from "../src/db";
@@ -229,6 +229,35 @@ describe("ProjectStore custom locations", () => {
 });
 
 describe("ProjectStore.init slug and path reconciliation", () => {
+  test("folder moves and swaps preserve thread links and saved quotes across restarts", async () => {
+    const root = await mkdtemp(join(tmpdir(), "fabdesk-move-"));
+    const store = Store.open(":memory:");
+    const projects = new ProjectStore(store.projects, root, () => {}, { watch: false });
+    try {
+      await projects.init();
+      const a = await projects.create("Alpha");
+      const b = await projects.create("Beta");
+      const thread = store.threads.create({ projectId: a.id, agentId: "codex" });
+      store.db.run("INSERT INTO fab_quotes VALUES (?, ?, ?, ?)", ["q", a.id, a.createdAt, "{}"]);
+      const moved = join(root, "moved");
+      await rename(a.path, moved);
+      await projects.init();
+      expect(store.projects.get(a.id)).toMatchObject({ path: moved, slug: "moved" });
+      await rename(moved, a.path);
+      await rename(b.path, moved);
+      await rename(a.path, b.path);
+      await projects.init();
+      expect(store.projects.get(a.id)).toMatchObject({ path: b.path, slug: "beta" });
+      expect(store.projects.get(b.id)).toMatchObject({ path: moved, slug: "moved" });
+      expect(store.threads.get(thread.id)?.projectId).toBe(a.id);
+      expect(store.db.query("SELECT project_id FROM fab_quotes WHERE id = 'q'").get()).toEqual({ project_id: a.id });
+    } finally {
+      projects.close();
+      store.close();
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
   test("reconciles colliding slugs with external projects, missing rows, and replaced manifests without crashing", async () => {
     const dir = await mkdtemp(join(tmpdir(), "fabdesk-init-reconcile-"));
     const store = Store.open(join(dir, "db.sqlite"));

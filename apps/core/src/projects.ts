@@ -4,7 +4,7 @@
  */
 import { watch, type FSWatcher } from "node:fs";
 import { mkdir, readdir, readFile, realpath, rename, rm, rmdir, stat } from "node:fs/promises";
-import { isAbsolute, join, relative, resolve, sep } from "node:path";
+import { basename, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { spawn } from "node:child_process";
 import {
   ASSEMBLY_MANIFEST_PATH,
@@ -88,58 +88,58 @@ export class ProjectStore implements ProjectResolver {
   /** Scan the projects directory and reconcile with the DB (manifests on disk win). */
   async init(): Promise<void> {
     await mkdir(this.rootDir, { recursive: true });
-    for (const p of this.repo.list()) {
-      if (!(await stat(p.path).catch(() => null))) {
-        logger.warn("project directory missing; unregistering", { id: p.id, path: p.path });
-        this.repo.delete(p.id);
-      }
-    }
-    const entries = await readdir(this.rootDir, { withFileTypes: true }).catch(() => []);
+    // Discover moves before pruning stale registrations. Deleting and re-inserting the
+    // same ID would cascade to saved quotes and unlink its conversation threads.
+    const entries = await readdir(this.rootDir, { withFileTypes: true });
+    const discovered = new Map<string, { dir: string; real: string; manifest: ProjectManifest }>();
+    const byPath = new Map<string, string>();
     for (const e of entries) {
       if (!e.isDirectory()) continue;
-      const rawDir = join(this.rootDir, e.name);
-      const realDir = await realpath(rawDir).catch(() => rawDir);
-      const manifest = await this.readManifest(rawDir);
+      const dir = join(this.rootDir, e.name);
+      const manifest = await this.readManifest(dir);
       if (!manifest) continue;
-      const existingRows = this.repo.list();
-      const existingByPath = (
-        await Promise.all(
-          existingRows.map(async (project) => ({
-            project,
-            real: await realpath(project.path).catch(() => project.path),
-          })),
-        )
-      ).find(({ project, real }) => real === realDir && project.id !== manifest.id)?.project;
-      if (existingByPath) {
-        logger.warn("project manifest id changed on disk; replacing stale entry", {
-          oldId: existingByPath.id,
-          newId: manifest.id,
-          path: rawDir,
-        });
-        this.repo.delete(existingByPath.id);
+      const real = await realpath(dir);
+      byPath.set(real, manifest.id);
+      const previous = discovered.get(manifest.id);
+      if (previous) {
+        // A copy must never take over an existing canonical registration.
+        const existing = this.repo.get(manifest.id);
+        if (!existing || (await realpath(existing.path).catch(() => existing.path)) !== real) continue;
       }
-      const existingById = this.repo.get(manifest.id);
-      if (existingById) {
-        const existingReal = await realpath(existingById.path).catch(() => existingById.path);
-        if (existingReal !== realDir && (await stat(existingById.path).catch(() => null))) {
-          logger.warn("duplicate project manifest id on disk; keeping canonical project", {
-            id: manifest.id,
-            canonicalPath: existingById.path,
-            duplicatePath: rawDir,
-          });
-          continue;
-        }
-      }
-      const slug = this.uniqueSlug(e.name, manifest.id, existingById?.slug);
-      this.repo.upsert({
-        id: manifest.id,
-        name: manifest.name,
-        slug,
-        path: existingById?.path ?? rawDir,
-        createdAt: manifest.createdAt,
-        updatedAt: manifest.updatedAt,
-      });
+      discovered.set(manifest.id, { dir, real, manifest });
     }
+
+    const moved = new Set<string>();
+    const stale: string[] = [];
+    for (const p of this.repo.list()) {
+      const real = await realpath(p.path).catch((error: NodeJS.ErrnoException) => {
+        if (error.code === "ENOENT") return null;
+        throw error;
+      });
+      const found = discovered.get(p.id);
+      if (real && (!byPath.has(real) || byPath.get(real) === p.id)) {
+        // Prefer the registered path (including external imports) over a duplicate.
+        if (found && found.real !== real) discovered.delete(p.id);
+      } else if (found) {
+        moved.add(p.id);
+      } else {
+        stale.push(p.id);
+      }
+    }
+    this.repo.reconcilePaths(moved, stale, () => {
+      for (const { dir: rawDir, manifest } of discovered.values()) {
+        const existingById = moved.has(manifest.id) ? null : this.repo.get(manifest.id);
+        const slug = this.uniqueSlug(basename(rawDir), manifest.id, existingById?.slug);
+        this.repo.upsert({
+          id: manifest.id,
+          name: manifest.name,
+          slug,
+          path: existingById?.path ?? rawDir,
+          createdAt: manifest.createdAt,
+          updatedAt: manifest.updatedAt,
+        });
+      }
+    });
     for (const p of this.repo.list()) {
       if ((await this.readManifest(p.path))?.ideaDraft) this.draftIds.add(p.id);
       if (this.opts.watch !== false) this.watchDir(p.id, p.path);
