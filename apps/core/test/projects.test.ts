@@ -227,3 +227,91 @@ describe("ProjectStore custom locations", () => {
     }
   });
 });
+
+describe("ProjectStore.init slug and path reconciliation", () => {
+  test("reconciles colliding slugs with external projects, missing rows, and replaced manifests without crashing", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "fabdesk-init-reconcile-"));
+    const store = Store.open(join(dir, "db.sqlite"));
+    const root = join(dir, "projects");
+    const external = join(dir, "external", "shared-board");
+    const now = new Date().toISOString();
+    const writeManifest = async (targetDir: string, id: string, name: string) => {
+      await mkdir(targetDir, { recursive: true });
+      await writeFile(
+        join(targetDir, "fabdesk.json"),
+        JSON.stringify({
+          schema: 1,
+          id,
+          name,
+          createdAt: now,
+          updatedAt: now,
+          board: { layers: 2 },
+        }),
+      );
+    };
+
+    const initial = new ProjectStore(store.projects, root, () => {}, { watch: false });
+    const restarted = new ProjectStore(store.projects, root, () => {}, { watch: false });
+    const restartedAgain = new ProjectStore(store.projects, root, () => {}, { watch: false });
+    try {
+      await initial.init();
+      // 1. An imported external folder owns slug "shared-board".
+      await mkdir(external, { recursive: true });
+      const imported = await initial.importFromFolder({ name: "Shared Board", source: external });
+      expect(store.projects.get(imported.id)?.slug).toBe("shared-board");
+
+      // A project inside the default root also lives in a folder named "shared-board".
+      await writeManifest(join(root, "shared-board"), "prj_root_shared", "Shared Board Local");
+
+      // 2. A stale DB row points to a deleted external directory with slug "revived-board",
+      //    while a fresh folder with that same name exists in the default root.
+      store.projects.upsert({
+        id: "prj_stale_deleted",
+        name: "Old Revived",
+        slug: "revived-board",
+        path: join(dir, "deleted-external", "revived-board"),
+        createdAt: now,
+        updatedAt: now,
+      });
+      await writeManifest(join(root, "revived-board"), "prj_revived_new", "Revived Board");
+
+      // 3. A folder in the default root was replaced in-place with a new manifest id.
+      const originalReplaced = await initial.create("Replaced Board");
+      await writeManifest(originalReplaced.path, "prj_replaced_new", "Replaced Board v2");
+
+      initial.close();
+
+      await restarted.init();
+      expect(store.projects.get(imported.id)?.slug).toBe("shared-board");
+      expect(store.projects.get("prj_root_shared")).toMatchObject({
+        id: "prj_root_shared",
+        slug: "shared-board-prj_root_shared",
+        path: join(root, "shared-board"),
+      });
+      expect(store.projects.get("prj_stale_deleted")).toBeNull();
+      expect(store.projects.get("prj_revived_new")).toMatchObject({
+        id: "prj_revived_new",
+        slug: "revived-board",
+        path: join(root, "revived-board"),
+      });
+      expect(store.projects.get(originalReplaced.id)).toBeNull();
+      expect(store.projects.get("prj_replaced_new")).toMatchObject({
+        id: "prj_replaced_new",
+        slug: "replaced-board",
+        path: originalReplaced.path,
+      });
+
+      // Restarting a second time preserves the disambiguated slug idempotently.
+      restarted.close();
+      await restartedAgain.init();
+      expect(store.projects.get("prj_root_shared")?.slug).toBe("shared-board-prj_root_shared");
+      expect(store.projects.get(imported.id)?.slug).toBe("shared-board");
+    } finally {
+      initial.close();
+      restarted.close();
+      restartedAgain.close();
+      store.close();
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+});

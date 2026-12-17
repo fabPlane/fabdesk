@@ -68,30 +68,61 @@ export class ProjectStore implements ProjectResolver {
     private readonly opts: { watch?: boolean; debounceMs?: number } = {},
   ) {}
 
+  private uniqueSlug(preferred: string, id: string, existingSlug?: string): string {
+    const taken = new Set(
+      this.repo
+        .list()
+        .filter((project) => project.id !== id)
+        .map((project) => project.slug),
+    );
+    if (!taken.has(preferred)) return preferred;
+    if (existingSlug && !taken.has(existingSlug)) return existingSlug;
+    const base = `${preferred}-${id}`;
+    if (!taken.has(base)) return base;
+    for (let i = 2; ; i++) {
+      const candidate = `${base}-${i}`;
+      if (!taken.has(candidate)) return candidate;
+    }
+  }
+
   /** Scan the projects directory and reconcile with the DB (manifests on disk win). */
   async init(): Promise<void> {
     await mkdir(this.rootDir, { recursive: true });
+    for (const p of this.repo.list()) {
+      if (!(await stat(p.path).catch(() => null))) {
+        logger.warn("project directory missing; unregistering", { id: p.id, path: p.path });
+        this.repo.delete(p.id);
+      }
+    }
     const entries = await readdir(this.rootDir, { withFileTypes: true }).catch(() => []);
     for (const e of entries) {
       if (!e.isDirectory()) continue;
       const dir = join(this.rootDir, e.name);
       const manifest = await this.readManifest(dir);
       if (!manifest) continue;
+      const existingByPath = this.repo
+        .list()
+        .find((project) => project.path === dir && project.id !== manifest.id);
+      if (existingByPath) {
+        logger.warn("project manifest id changed on disk; replacing stale entry", {
+          oldId: existingByPath.id,
+          newId: manifest.id,
+          path: dir,
+        });
+        this.repo.delete(existingByPath.id);
+      }
+      const existingById = this.repo.get(manifest.id);
+      const slug = this.uniqueSlug(e.name, manifest.id, existingById?.slug);
       this.repo.upsert({
         id: manifest.id,
         name: manifest.name,
-        slug: e.name,
+        slug,
         path: dir,
         createdAt: manifest.createdAt,
         updatedAt: manifest.updatedAt,
       });
     }
     for (const p of this.repo.list()) {
-      if (!(await stat(p.path).catch(() => null))) {
-        logger.warn("project directory missing; unregistering", { id: p.id, path: p.path });
-        this.repo.delete(p.id);
-        continue;
-      }
       if ((await this.readManifest(p.path))?.ideaDraft) this.draftIds.add(p.id);
       if (this.opts.watch !== false) this.watchDir(p.id, p.path);
     }
