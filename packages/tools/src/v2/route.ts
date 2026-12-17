@@ -902,6 +902,13 @@ export const board_route = defineTool({
         onWait: (w) => ctx.progress(0, w),
       });
 
+      let jobReleased = false;
+      const releaseJob = () => {
+        if (jobReleased) return;
+        jobReleased = true;
+        job.release();
+      };
+
       try {
         ctx.progress(0.05, "measuring baseline DRC before routing");
         // Capture one consistent pre-routing origin snapshot before staging or routing any variant.
@@ -1050,6 +1057,10 @@ export const board_route = defineTool({
         let adoptedLabel: string | null = null;
 
         if (adoptTarget) {
+          // Routing is finished and staged bridges are released; drop the router governor slot
+          // before adoptCandidate acquires its own light save slot, otherwise low-RAM hosts
+          // (< 3.5 GiB available) self-deadlock waiting for this same job to release.
+          releaseJob();
           ctx.progress(0.92, `adopting winning candidate ${adoptTarget.label}`);
           adoption = await adoptCandidate(ctx, {
             candidate: adoptTarget.boardPath,
@@ -1181,7 +1192,7 @@ export const board_route = defineTool({
           isError: !winner && outcomes.every((o) => Boolean(o.error)),
         };
       } finally {
-        job.release();
+        releaseJob();
       }
     }),
 });

@@ -1774,3 +1774,48 @@ test("a waypoint file resolves pads before removing routes and uses the normal t
   await apply({paths:[path]});
   expect(calls).toEqual(["remove","edit"]);
 });
+
+test("board_route releases its router governor slot before adoptCandidate admits a save slot", async () => {
+  const { governor } = await import("../src/resources");
+  const { services, invoke } = await makeV2Fixture("route-governor-release");
+  const baseAdopt = attachMockBoardAdopt(services);
+  let routerSlotsDuringAdopt = -1;
+  const origAdopt = services.boardAdopt!.adopt;
+  services.boardAdopt = {
+    adopt: async (input) => {
+      routerSlotsDuringAdopt = [...governor().running.values()].filter((j) => j.cls === "router").length;
+      return origAdopt(input);
+    },
+  };
+  let drcCalls = 0;
+  services.kicad.runDrc = async () => {
+    drcCalls++;
+    const unconnected = drcCalls === 1 ? 1 : 0;
+    return {
+      violations: [],
+      unconnected: unconnected
+        ? [
+            {
+              rule: "unconnected_items",
+              severity: "error" as const,
+              description: "Unconnected",
+              items: [{ description: "Pad 1 [SIG] of R1" }],
+              coordinates: [],
+              layers: [],
+              nets: ["SIG"],
+              objectIds: [],
+              affectedGeometry: [],
+              signature: "unconnected:SIG",
+            },
+          ]
+        : [],
+      schematicParity: [],
+      counts: { errors: 0, warnings: 0, unconnected },
+    };
+  };
+  const res = await invoke("board_route", { router: "fab_router", adopt: "if_better" });
+  expect(res.isError).toBe(false);
+  expect(baseAdopt.length).toBe(1);
+  expect(routerSlotsDuringAdopt).toBe(0);
+  expect(governor().running.size).toBe(0);
+});

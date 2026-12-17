@@ -789,6 +789,13 @@ export const board_silk = defineTool({
         onWait: (w) => ctx.progress(0, w),
       });
 
+      let jobReleased = false;
+      const releaseJob = () => {
+        if (jobReleased) return;
+        jobReleased = true;
+        job.release();
+      };
+
       try {
         if (args.action === "show") {
           const pictures = await silk.showSilk(
@@ -871,6 +878,9 @@ export const board_silk = defineTool({
 
         let adoption: Awaited<ReturnType<typeof adoptCandidate>> | null = null;
         if (args.adopt && placed.only_labels_changed) {
+          // Silk placement is complete; release this governor slot before adoptCandidate admits
+          // its own save slot so low-RAM hosts never self-deadlock.
+          releaseJob();
           adoption = await adoptCandidate(ctx, {
             candidate: placed.board,
             board: relative(project.dir, files.pcb),
@@ -907,7 +917,7 @@ export const board_silk = defineTool({
           ...(adoption ? { adoption: adoption.data } : {}),
         });
       } finally {
-        job.release();
+        releaseJob();
       }
     }),
 });
