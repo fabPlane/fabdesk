@@ -31,7 +31,7 @@ const cues: Record<string, string> = {
   board_silk:
     "Check, solve or render silk. Review before adoption.",
   board_route:
-    "Route, adopt, unroute or diagnose opens. action=measure with pathPairs for skew (no DRC).",
+    "Route, repair, adopt, unroute or diagnose opens. action=measure with pathPairs for skew (no DRC).",
   job_control: "List, inspect, wait for or cancel project jobs.",
   render_view: "Render PCB, schematic, 3D or handoff views. Use inlineImage=false for paths only.",
   board_export:
@@ -83,6 +83,13 @@ export const examples: Record<string, Record<string, unknown>> = {
 };
 
 export function toolHelp(query: string, defs: readonly ToolDef[]) {
+  if (query === "intent") return [
+    "Save confirmed constraints beside the PCB as <stem>.intent.json. Use exact net names and cite sources. Omit unknowns. Example only:",
+    JSON.stringify({source:"User brief", railAmps:{VCC:1}, minWidthMm:{VCC:0.4}, drillProfile:"jlcpcb-2layer-1oz",
+      pairs:[{p:"D+",n:"D-",maxSkewMm:0.3,impedanceOhms:90}],
+      requirements:[{source:"U1 datasheet §4",requirement:"Verify bypass loop"}]}),
+    "Run board_check. board_route action=repair stages up to three passes for shorts, opens or width/skew violations. Recheck after adoption.",
+  ].join("\n");
   const [name, field, ...rest] = query.split(".");
   const def = defs.find((t) => t.name === name);
   if (!def) {

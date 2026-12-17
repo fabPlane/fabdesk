@@ -1,3 +1,4 @@
+import { loadIntent, reviewIntent } from "./intent";
 import { electrical, readCam } from "./engineering";
 import { compareDrc, changeSummary, prioritizeChanges } from "../drc-changes";
 import { snapshotProjectDependencies, assertProjectDependencies } from "../project-dependencies";
@@ -245,7 +246,9 @@ export const board_check = defineTool({
         if (!(await readFile(boardPath)).equals(checkedBoardBytes))
           throw new ToolError("PCB changed during verification. Repeat board_check on the saved revision.", "invalid_args");
         const result = targets(checkedBoardBytes);
-        const drillScreen = inspectDrills(checkedBoardBytes, args.drillProfile);
+        const intent = await loadIntent(project.dir, boardPath);
+        const profile = args.drillProfile ?? intent?.data.drillProfile;
+        const drillScreen = inspectDrills(checkedBoardBytes, profile);
         coverage.drc = "measured";
         coverage.parity = schematicParityChecked ? "measured" : "skipped";
         coverage.drillScreen = drillScreen.status;
@@ -254,7 +257,7 @@ export const board_check = defineTool({
         const notes: string[] = [];
         const saved = checkedBoardBytes.toString("utf8");
         try {
-          const screen = electrical(saved, args.railAmps);
+          const screen = electrical(saved, { ...intent?.data.railAmps, ...args.railAmps });
           coverage.electricalScreen = "screened";
           engineering["electrical"] = screen.result;
           payload["electrical"] = screen.inline;
@@ -265,7 +268,7 @@ export const board_check = defineTool({
         }
         if (args.camDir) {
           try {
-            const jlc = typeof args.drillProfile === "string" &&
+            const jlc = typeof profile === "string" &&
               drillScreen.status !== "profile_mismatch" && drillScreen.status !== "unavailable";
             const cam = await readCam(project.dir, args.camDir, saved, jlc);
             engineering["cam"] = cam.result;
@@ -281,6 +284,60 @@ export const board_check = defineTool({
           if (!(await readFile(boardPath)).equals(checkedBoardBytes))
             throw new ToolError("PCB changed during CAM review. Repeat board_check.", "precondition");
         }
+        let intentRepair = false;
+        if (intent) {
+          const review = reviewIntent(saved, intent.data);
+          const findings = review.checks.filter((c) => c.status !== "within");
+          intentRepair = findings.some((c) => c.status === "outside");
+          const overrides = {
+            ...(args.drillProfile && JSON.stringify(args.drillProfile) !== JSON.stringify(intent.data.drillProfile)
+              ? { drillProfile: args.drillProfile } : {}),
+            ...(args.railAmps && Object.entries(args.railAmps).some(([net, amps]) => intent.data.railAmps?.[net] !== amps)
+              ? { railAmps: args.railAmps } : {}),
+          };
+          engineering["intent"] = { ...intent, ...review, overrides };
+          payload["intent"] = {
+            file: intent.file,
+            sha256: intent.sha256,
+            overrides,
+            findings: findings.slice(0, 10),
+            manual: review.manual.slice(0, 5),
+            count: findings.length,
+            manualCount: review.manual.length,
+          };
+          notes.push(
+            "Intent " +
+              intent.file +
+              ": " +
+              findings.length +
+              " outside or unchecked, " +
+              review.manual.length +
+              " manual. " +
+              review.scope,
+          );
+          if (overrides.railAmps || overrides.drillProfile)
+            notes.push("Explicit call values override saved settings for this check only.");
+          for (const c of findings.slice(0, 5))
+            notes.push(
+              "  " +
+                c.kind +
+                " " +
+                c.nets.join("/") +
+                " target " +
+                c.limit +
+                ", measured " +
+                (c.actual ?? "unknown"),
+            );
+          for (const item of review.manual.slice(0, 3)) notes.push("  Manual: " + item);
+        }
+        if (
+          drc.counts.unconnected ||
+          drc.violations.some((v) => v.rule === "shorting_items") ||
+          intentRepair
+        )
+          notes.push(
+            "For scoped copper fixes use board_route action=repair on this PCB, then repeat board_check.",
+          );
         const persistedDrc = {
           ...engineering,
           drillScreen,
