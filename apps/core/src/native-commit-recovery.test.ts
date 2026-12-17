@@ -28,7 +28,7 @@ for (const recoverable of [true, false])
     if (recoverable) expect(result).toBe(error);
     else {
       expect((result as Error).message).toContain("Rollback could not be confirmed");
-      expect((result as Error).message).toContain("capability_call");
+      expect((result as Error).message).toContain("schematic_inspect");
       expect((result as Error).message).toContain("/original/project/board.kicad_pcb");
       expect((result as Error).message).toContain("does not recover unsaved edits");
     }

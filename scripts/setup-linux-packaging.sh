@@ -19,7 +19,18 @@ apt_options=(
   -o "Debug::NoLocking=1"
   -o "APT::Sandbox::User=$(id -un)"
 )
-apt-get "${apt_options[@]}" update -qq
+# During mirror publication a signed Release file can briefly refer to a
+# different index size. Refresh metadata again, never trust a partial update.
+for delay in 10 30 0; do
+  if apt-get "${apt_options[@]}" -o APT::Update::Error-Mode=any update -qq; then
+    break
+  else
+    status=$?
+    if (( delay == 0 )); then exit "$status"; fi
+    echo "Package index update failed. Retrying in ${delay}s." >&2
+    sleep "$delay"
+  fi
+done
 # Reinstall also handles a package recorded as installed while its executable is
 # absent from this job's PATH (minimal runner images and isolated tool paths).
 apt-get "${apt_options[@]}" install -y -qq --reinstall --download-only --no-install-recommends "${packages[@]}"

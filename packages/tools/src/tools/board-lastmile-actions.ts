@@ -60,7 +60,24 @@ export function hostFill(ctx: ToolContext, host: layout.LayoutHost): L.FillFn {
     const s = await ctx.services.design.route(
       dir,
       { router, maxTimeMs: timeoutMs, ...(perNet ? { settings: { perNet } } : {}) },
-      { signal },
+      {
+        signal,
+        onProgress: (p) => {
+          const detail = [
+            p.phase,
+            p.pass !== undefined ? `pass ${p.pass}` : null,
+            p.routed !== undefined && p.total !== undefined ? `${p.routed}/${p.total} routed` : null,
+            p.violations !== undefined ? `${p.violations} violations` : null,
+            p.message,
+          ]
+            .filter(Boolean)
+            .join(", ");
+          ctx.progress(
+            p.percent !== undefined ? Math.max(0.05, Math.min(0.95, p.percent / 100)) : 0.5,
+            `${router}: ${detail || p.state}`,
+          );
+        },
+      },
     );
     return { message: s.message, report: s };
   };

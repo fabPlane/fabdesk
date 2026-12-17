@@ -101,7 +101,7 @@ export async function downloadStockModel(declared: string, options: { root?: str
 }
 
 async function fetchModel(model: StockModel, root: string, cancellation: AbortSignal, request: ModelFetch): Promise<string | null> {
-  const signal = AbortSignal.any([cancellation, AbortSignal.timeout(30_000)]);
+  const signal = AbortSignal.any([cancellation, AbortSignal.timeout(10_000)]);
   signal.throwIfAborted();
   const response = await request(stockModelUrl(model), { signal, redirect: "error" });
   if (response.status === 404) {

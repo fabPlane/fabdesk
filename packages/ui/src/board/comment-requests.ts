@@ -10,7 +10,7 @@ export function buildCommentsAskPrompt(comments: readonly BoardComment[]): strin
   if (comments.length === 1) return buildCommentAskPrompt(comments[0]!);
   return [
     `Review all ${comments.length} pinned board comments below in one request.`,
-    "Inspect each location and call comment_answer separately for every comment id. Keep each answer attached to its own pin.",
+    "Inspect each location and call board_comments (action='answer') separately for every comment id. Keep each answer attached to its own pin.",
     ...comments.map((comment, index) => `\n--- Pin ${index + 1} ---\n${buildCommentAskPrompt(comment)}`),
   ].join("\n");
 }

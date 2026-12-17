@@ -163,6 +163,7 @@ export type PartRoleSuitability = {
   reasons: string[];
 };
 export type PartDescription = {
+  referencePrefix?: string;
   kind: "footprint" | "symbol";
   libId: string;
   description: string;
@@ -440,6 +441,9 @@ export type PcbOutlineResult = {
 };
 
 export type PcbGeometryEdit = {
+  locksApproved?: string;
+  /** Resolve alongside explicit item IDs before committing a mixed removal. */
+  removeNets?: string[];
   tracks?: Array<{
     start: SchematicPoint;
     end: SchematicPoint;
@@ -553,7 +557,7 @@ export interface DesignService {
   placeFootprints(
     projectDir: string,
     placements: PcbFootprintEdit[],
-    options?: { staleCopper?: "keep" | "remove"; expectedSourceSha256?: string },
+    options?: { staleCopper?: "keep" | "remove"; expectedSourceSha256?: string; locksApproved?: string },
   ): Promise<PcbPlacementResult>;
   /** Create and delete explicitly named native board geometry without replacing unrelated items. */
   editBoardGeometry(projectDir: string, edit: PcbGeometryEdit): Promise<PcbGeometryEditResult>;
@@ -573,6 +577,7 @@ export interface DesignService {
   unroute(
     projectDir: string,
     nets?: string[],
+    locksApproved?: string,
   ): Promise<{ tracks: number; vias: number; zoneRefill?: ZoneRefill }>;
   /** Nets attached to component references (repair scope). */
   scope(
@@ -585,7 +590,7 @@ export interface DesignService {
   /** Symbols in the KiCad libraries the bridge's server can see. */
   searchSymbols(query: string, limit: number, projectDir?: string): Promise<FootprintHit[]>;
   /** Pin/pad geometry needed to connect and place one exact library id safely. */
-  describePart(kind: "footprint" | "symbol", libId: string, projectDir?: string): Promise<PartDescription>;
+  describePart(kind: "footprint" | "symbol", libId: string, projectDir?: string, symbolUri?: string): Promise<PartDescription>;
   /** Validate a symbol/footprint pair without placing or changing either one. */
   checkPartCompatibility(
     symbolLibId: string,

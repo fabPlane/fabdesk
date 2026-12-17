@@ -54,12 +54,10 @@ test('post-save detailed readback failures return one plain line',async()=>{
    expect(result.changed).toContain('details unavailable');
  }
 });
-test('board_edit description matches its factual replies',async()=>{
- const {board_edit}=await import('../src/tools/board-edit');
- expect(board_edit.description).not.toMatch(/contracts|STOP|budget|allowance|proposed by rank|a verdict/);
- expect(board_edit.description).toContain('kept item');
- expect(board_edit.description).toContain('length difference');
- expect(board_edit.description.length).toBeLessThan(2000);
+test('board_eco description is concise and factual',async()=>{
+ const {board_eco}=await import('../src/v2/pcb');
+ expect(board_eco.description).not.toMatch(/contracts|STOP|budget|allowance|proposed by rank|a verdict/);
+ expect(board_eco.description.length).toBeLessThan(1200);
 });
 
 test('zone coordinates compare in board space with footprint rotation',()=>{

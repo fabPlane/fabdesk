@@ -499,3 +499,11 @@ describe("cad_enclosure", () => {
     expect((out.json as { noBoard: boolean }).noBoard).toBe(true);
   });
 });
+
+test("cad_python eval and exceptions never recompute or save", async () => {
+ const cad = fakeCad(); const { invoke } = await setup(cad);
+ await invoke("cad_python", { code: "6*7", mode: "eval" });
+ expect(cad.calls).not.toContain("recompute"); expect(cad.calls).not.toContain("save");
+ cad.failPython("failed"); await invoke("cad_python", { code: "raise Exception()", mode: "exec" });
+ expect(cad.calls).not.toContain("recompute"); expect(cad.calls).not.toContain("save");
+});

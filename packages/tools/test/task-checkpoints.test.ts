@@ -37,8 +37,8 @@ test("task baseline exposes unrelated swap copper changes through product status
   const { project, call, registry } = await harness("task-swap");
   const initial = board(track("usb", "USB_DP") + track("sd", "SD_DAT0"));
   await writeFile(join(project.dir, "board.kicad_pcb"), initial);
-  const response = await call("project_checkpoint", {
-    action: "retain",
+  const response = await call("board_revision", {
+    action: "save",
     name: "before swap",
     reason: "explicit swap boundary",
     role: "baseline",
@@ -58,7 +58,7 @@ test("task baseline exposes unrelated swap copper changes through product status
   expect(
     status.taskComparison.changes.find((value: any) => value.nets.includes("SD_DAT0")).scope,
   ).toBe("outside");
-  expect(registry.get("project_checkpoint")!.annotations.readOnlyHint).toBe(false);
+  expect(registry.get("board_revision")!.annotations.readOnlyHint).toBe(false);
   expect(registry.get("project_status")!.annotations.readOnlyHint).toBe(true);
   expect(
     await readFile(
@@ -66,8 +66,8 @@ test("task baseline exposes unrelated swap copper changes through product status
       "utf8",
     ),
   ).toBe(initial);
-  await call("project_checkpoint", {
-    action: "retain",
+  await call("board_revision", {
+    action: "save",
     name: "later incomplete",
     reason: "keep experiment",
   });
@@ -75,8 +75,8 @@ test("task baseline exposes unrelated swap copper changes through product status
   expect(persisted.length).toBe(2);
   expect((await compareTaskCheckpoint({ ...project }))!.checkpointId).toBe(checkpoint.id);
   await expect(
-    call("project_checkpoint", {
-      action: "retain",
+    call("board_revision", {
+      action: "save",
       name: "widen",
       reason: "later operation",
       role: "baseline",
@@ -110,8 +110,8 @@ test("checkpoint retains child native files, shows byte-only schematic/rule chan
   await writeFile(join(project.dir, "board.kicad_dru"), "rules");
   await writeFile(join(project.dir, "board.kicad_pcb"), board(track("usb", "USB_DP")));
   const checkpoint = (
-    await call("project_checkpoint", {
-      action: "retain",
+    await call("board_revision", {
+      action: "save",
       name: "native",
       reason: "before edits",
       role: "baseline",
@@ -119,27 +119,27 @@ test("checkpoint retains child native files, shows byte-only schematic/rule chan
   ).json as any;
   expect(checkpoint.files.some((file: any) => file.path === "sheets/child.kicad_sch")).toBe(true);
   await writeFile(join(project.dir, "sheets/child.kicad_sch"), "changed connectivity");
-  const comparison = (await call("project_checkpoint", { action: "compare" })).json as any;
+  const comparison = (await call("board_revision", { action: "compare" })).json as any;
   expect(comparison.files.map((file: any) => file.path)).toEqual(["sheets/child.kicad_sch"]);
   expect(comparison.coverage.schematicConnectivity).toContain("unmeasured");
   await writeFile(
     join(project.dir, ".fabdesk/task-checkpoints", checkpoint.id, "files/board.kicad_dru"),
     "tampered",
   );
-  await expect(call("project_checkpoint", { action: "compare" })).rejects.toThrow(
+  await expect(call("board_revision", { action: "compare" })).rejects.toThrow(
     "bytes no longer match",
   );
 });
 
 test("foreign project identity and ambiguous anonymous objects fail instead of claiming preservation", async () => {
   const { project, call } = await harness("task-identity");
-  await call("project_checkpoint", {
-    action: "retain",
+  await call("board_revision", {
+    action: "save",
     name: "missing board",
     reason: "incomplete task",
     role: "baseline",
   });
-  const comparison = (await call("project_checkpoint", { action: "compare" })).json as any;
+  const comparison = (await call("board_revision", { action: "compare" })).json as any;
   expect(comparison.coverage.pcbObjects).toContain("unavailable");
   await expect(listTaskCheckpoints({ ...project, id: "other" })).rejects.toThrow(
     "identity mismatch",
@@ -176,7 +176,7 @@ test("native input symlinks and checkpoint directory escapes are rejected", asyn
   const { project, call } = await harness("task-symlink");
   await symlink("/etc/passwd", join(project.dir, "board.kicad_sch"));
   await expect(
-    call("project_checkpoint", { action: "retain", name: "unsafe", reason: "test" }),
+    call("board_revision", { action: "save", name: "unsafe", reason: "test" }),
   ).rejects.toThrow("symlink");
 });
 
@@ -201,8 +201,8 @@ test("bounded comparison retains complete detail and hidden child native files",
     board(Array.from({ length: 35 }, (_, i) => track(`t${i}`, `N${i}`)).join("")),
   );
   const checkpoint = (
-    await call("project_checkpoint", {
-      action: "retain",
+    await call("board_revision", {
+      action: "save",
       name: "bounded",
       reason: "retain all",
       role: "baseline",
@@ -214,7 +214,7 @@ test("bounded comparison retains complete detail and hidden child native files",
     join(project.dir, "board.kicad_pcb"),
     board(Array.from({ length: 35 }, (_, i) => track(`t${i}`, `N${i}`, 1)).join("")),
   );
-  const comparison = (await call("project_checkpoint", { action: "compare" })).json as any;
+  const comparison = (await call("board_revision", { action: "compare" })).json as any;
   expect(comparison.changeCount).toBe(35);
   expect(comparison.changes.length).toBe(30);
   expect(comparison.truncated).toBe(true);
@@ -239,8 +239,8 @@ test("restore retains displaced saved project, removes later child files, and su
   await writeFile(join(project.dir, "board.kicad_pcb"), original);
   await writeFile(join(project.dir, "board.kicad_sch"), "original schematic");
   const checkpoint = (
-    await call("project_checkpoint", {
-      action: "retain",
+    await call("board_revision", {
+      action: "save",
       name: "good work",
       reason: "before experiment",
       role: "baseline",
@@ -251,7 +251,7 @@ test("restore retains displaced saved project, removes later child files, and su
   await writeFile(join(project.dir, "extra.kicad_sch"), "new child sheet");
   const compare = (await compareTaskCheckpoint({ ...project }))!;
   const response = (
-    await call("project_checkpoint", {
+    await call("board_revision", {
       action: "restore",
       checkpointId: checkpoint.id,
       expectedRevision: compare.currentRevision,
@@ -281,7 +281,7 @@ test("restore retains displaced saved project, removes later child files, and su
       .map((value) => value.id),
   ).toEqual([checkpoint.id]);
   // Restore the displaced work through a fresh context: recovery is genuinely reversible.
-  await call("project_checkpoint", {
+  await call("board_revision", {
     action: "restore",
     checkpointId: response.displacedCheckpointId,
     expectedRevision: checkpoint.revision,
@@ -296,8 +296,8 @@ test("stale, tampered, foreign and unsaved restores preserve canonical files", a
   const original = board(track("usb", "USB_DP"));
   await writeFile(join(project.dir, "board.kicad_pcb"), original);
   const checkpoint = (
-    await call("project_checkpoint", {
-      action: "retain",
+    await call("board_revision", {
+      action: "save",
       name: "before",
       reason: "fixture",
       role: "baseline",
@@ -312,7 +312,7 @@ test("stale, tampered, foreign and unsaved restores preserve canonical files", a
   };
   const candidate = board(track("usb", "USB_DP", 2));
   await writeFile(join(project.dir, "board.kicad_pcb"), candidate);
-  await expect(call("project_checkpoint", args)).rejects.toThrow(
+  await expect(call("board_revision", args)).rejects.toThrow(
     "refusing stale checkpoint restore",
   );
   const fresh = (await compareTaskCheckpoint(project))!;
@@ -320,7 +320,7 @@ test("stale, tampered, foreign and unsaved restores preserve canonical files", a
     throw new NativeRevisionConflict("unsaved live conflict");
   };
   await expect(
-    call("project_checkpoint", { ...args, expectedRevision: fresh.currentRevision }),
+    call("board_revision", { ...args, expectedRevision: fresh.currentRevision }),
   ).rejects.toThrow("unsaved live conflict");
   expect((await listTaskCheckpoints(project)).length).toBe(1);
   await expect(
@@ -335,7 +335,7 @@ test("stale, tampered, foreign and unsaved restores preserve canonical files", a
   ).rejects.toThrow("identity mismatch");
   await rm(join(project.dir, ".fabdesk/task-checkpoints", checkpoint.id, "files/board.kicad_pcb"));
   await expect(
-    call("project_checkpoint", { ...args, expectedRevision: fresh.currentRevision }),
+    call("board_revision", { ...args, expectedRevision: fresh.currentRevision }),
   ).rejects.toThrow("bytes no longer match");
   expect(await readFile(join(project.dir, "board.kicad_pcb"), "utf8")).toBe(candidate);
 });
@@ -345,8 +345,8 @@ test("a racing writer during multi-file restore gives partial journal and recove
   await writeFile(join(project.dir, "board.kicad_pcb"), board(track("a", "A")));
   await writeFile(join(project.dir, "board.kicad_sch"), "A");
   const checkpoint = (
-    await call("project_checkpoint", {
-      action: "retain",
+    await call("board_revision", {
+      action: "save",
       name: "A",
       reason: "fixture",
       role: "baseline",
@@ -368,7 +368,7 @@ test("a racing writer during multi-file restore gives partial journal and recove
   services.design.withSavedFilesRecovery = async (_dir, run) => run();
   try {
     await expect(
-      call("project_checkpoint", {
+      call("board_revision", {
         action: "restore",
         checkpointId: checkpoint.id,
         expectedRevision: fresh.currentRevision,
@@ -459,8 +459,8 @@ test("checkpoint restore rejects in-project native aliases before replacing anot
   await writeFile(join(project.dir, "board.kicad_pcb"), board(track("a", "A")));
   await writeFile(join(project.dir, "board.kicad_sch"), "A");
   const checkpoint = (
-    await call("project_checkpoint", {
-      action: "retain",
+    await call("board_revision", {
+      action: "save",
       name: "A",
       reason: "fixture",
       role: "baseline",
@@ -470,7 +470,7 @@ test("checkpoint restore rejects in-project native aliases before replacing anot
   await rm(join(project.dir, "board.kicad_sch"));
   await symlink("board.kicad_pcb", join(project.dir, "board.kicad_sch"));
   await expect(
-    call("project_checkpoint", {
+    call("board_revision", {
       action: "restore",
       checkpointId: checkpoint.id,
       expectedRevision: fresh.currentRevision,
@@ -484,8 +484,8 @@ test("project_status reports an unreadable task baseline instead of failing", as
   const { project, call } = await harness("task-status-corrupt");
   await writeFile(join(project.dir, "board.kicad_pcb"), board(track("usb", "USB_DP")));
   const checkpoint = (
-    await call("project_checkpoint", {
-      action: "retain",
+    await call("board_revision", {
+      action: "save",
       name: "baseline",
       reason: "status robustness",
       role: "baseline",
@@ -525,4 +525,27 @@ test("KiCad strings with raw tabs (part fields) parse: JSON.parse would fail wit
   const { copperBoard } = await import("../src/routing-quality");
   const board = '(kicad_pcb (version 20260206) (net 0 "") (net 1 "GND") (footprint "R" (property "Description" "\t10uF X7R")))';
   expect(copperBoard(board).nets).toContain("GND");
+});
+
+test("recommendations distinguish silk text movement from copper, pad and unmeasured edits", async () => {
+  const {project,call} = await harness("focus");
+  const pcb = join(project.dir,"board.kicad_pcb");
+  const silk = '(gr_text "ID" (at 1 2) (layer "F.SilkS"))';
+  const start = board(track("data","TX")+silk);
+  await writeFile(pcb,start);
+  await call("board_revision",{action:"save",role:"baseline",name:"start",reason:"test"});
+  const focus = async(text:string) => {
+    await writeFile(pcb,text);
+    return (await compareTaskCheckpoint(project))!.verification.focus;
+  };
+  expect(await focus(start)).toBe("unchanged");
+  const moved = start.replace("at 1 2","at 5 2");
+  expect(await focus(moved)).toBe("silkscreen");
+  expect((await call("board_revision",{action:"compare"})).text).toContain("board_silk check");
+  expect(await focus(moved.replace("F.SilkS","F.Cu"))).toBe("board");
+  expect(await focus(moved.replace("width .2","width .4"))).toBe("routing");
+  expect(await focus(moved.replace("size 1 1","size 2 1"))).toBe("placement");
+  expect(await focus(moved.replace("size 1 1","size 2 1").replace("width .2","width .4"))).toBe("mixed");
+  await writeFile(join(project.dir,"board.kicad_dru"),"(version 1)");
+  expect(await focus(moved)).toBe("project");
 });

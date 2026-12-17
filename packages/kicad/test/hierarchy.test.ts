@@ -292,3 +292,65 @@ test("owned snapshots preserve repeated native sheet instances without copying u
     expect(result.sheets[1]!.sha256).toBe(result.sheets[2]!.sha256); expect(result.orphanFiles).toEqual(["right.kicad_sch"]);
   } finally { await rm(projectDir, { recursive: true, force: true }); }
 });
+
+test("sheet names containing slashes match KiCad XML pages, counts, and owned SVG binding", async () => {
+  const { exportOwnedSchematicSvg } = await import("../src/hierarchy");
+  const projectDir = await realpath(await mkdtemp(join(tmpdir(), "fabdesk-hierarchy-slash-")));
+  const rootUuid = id(1);
+  const childUuid = id(2);
+  const sheetName = "3.3 V / 3 A buck converter";
+  const xml =
+    `<export><design>` +
+    `<sheet number="1" name="/" tstamps="/"/>` +
+    `<sheet number="2" name="/${sheetName}/" tstamps="/${childUuid}/"/>` +
+    `</design><components>` +
+    `<comp ref="U2"><sheetpath names="/${sheetName}/" tstamps="/${childUuid}/"/></comp>` +
+    `</components><nets><net code="1"><node ref="U2" pin="1"/></net></nets></export>`;
+  const cli: KicadCli = {
+    path: process.execPath,
+    version: "10.99.0",
+    trace: async ({ command }) => {
+      if (command.includes("netlist")) {
+        await writeFile(command[command.indexOf("-o") + 1]!, xml);
+        return { stdout: "", stderr: "", exitCode: 0 };
+      }
+      if (command.includes("svg")) {
+        const outDir = command[command.indexOf("-o") + 1]!;
+        const pages = command[command.indexOf("--pages") + 1]!;
+        await writeFile(join(outDir, `page-${pages}.svg`), `<svg data-page="${pages}"/>`);
+        return { stdout: "", stderr: "", exitCode: 0 };
+      }
+      return { stdout: "", stderr: "", exitCode: 0 };
+    },
+  };
+  try {
+    const root = join(projectDir, "board.kicad_sch");
+    await writeFile(
+      root,
+      `(kicad_sch (version 20250114) (uuid "${rootUuid}") (sheet (uuid "${childUuid}") (property "Sheetname" "${sheetName}") (property "Sheetfile" "power.kicad_sch")))`,
+    );
+    await writeFile(join(projectDir, "power.kicad_sch"), `(kicad_sch (version 20250114) (uuid "${id(3)}"))`);
+    const hierarchy = await inspectSchematicHierarchy(cli, {
+      projectDir,
+      rootSchematic: root,
+      ownedFilesOnly: true,
+    });
+    expect(hierarchy.complete).toBe(true);
+    expect(hierarchy.sheets[1]).toMatchObject({
+      hierarchyPath: `/${sheetName}/`,
+      nativePath: "power.kicad_sch",
+      pageNumber: 2,
+      components: 1,
+      nets: 1,
+    });
+    const rendered = await exportOwnedSchematicSvg(cli, {
+      projectDir,
+      hierarchy,
+      bindNativePages: true,
+    });
+    expect(rendered.sheets.map((s) => s.nativeSheet?.pageNumber)).toEqual([1, 2]);
+    expect(rendered.sheets[1]?.nativeSheet?.hierarchyPath).toBe(`/${sheetName}/`);
+  } finally {
+    await rm(projectDir, { recursive: true, force: true });
+  }
+});

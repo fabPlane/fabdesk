@@ -193,6 +193,16 @@ describe("MessagesStreamParser (grok, recorded)", () => {
 });
 
 describe("CodexStreamParser", () => {
+  test("adjacent commentary and final items retain boundaries across streaming updates", () => {
+    const parser = new CodexStreamParser();
+    const feed = (id: string, text: string) =>
+      parser.feed({ type: "item.updated", item: { type: "agent_message", id, text } });
+    expect(feed("first", "")).toEqual([]);
+    expect(feed("first", "Checked.")).toEqual([{ type: "text", delta: "Checked.", messageStart: true }]);
+    expect(feed("answer", "{")).toEqual([{ type: "text", delta: "{", messageStart: true }]);
+    expect(feed("answer", "{}")).toEqual([{ type: "text", delta: "}" }]);
+    expect(feed("answer", "{}")).toEqual([]);
+  });
   test("model-switch advisories preserve the reply without failing a successful turn", () => {
     const notice = "This session was recorded with model `gpt-6.1-sol` but is resuming with `gpt-6-astra`. Consider switching back to `gpt-6.1-sol` as it may affect Codex performance.";
     for (const event of [{ type: "error", message: notice }, { type: "item.completed", item: { id: "notice", type: "error", message: notice } }]) {
