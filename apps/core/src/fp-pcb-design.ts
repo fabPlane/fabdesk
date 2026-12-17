@@ -18,7 +18,7 @@ import {
 } from "./schematic-symbol-update-validation";
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { basename, join, resolve } from "node:path";
+import { basename, isAbsolute, join, resolve } from "node:path";
 import { create } from "@bufbuild/protobuf";
 import {
   DrcErrorType,
@@ -621,38 +621,63 @@ export function createFpPcbDesign(deps: FpPcbDesignDeps): DesignService {
     let sourceText = await readText(entryPath);
     const registered = (await Promise.all((["footprint", "symbol"] as const).map(async kind =>
       (await projectRows(opts.projectDir, kind)).map(row => ({ kind, row }))))).flat();
-    if (registered.length) {
-      let parsed: Record<string, unknown> | null = null;
-      try { const value: unknown = JSON.parse(sourceText); if (value && typeof value === "object" && !Array.isArray(value)) parsed = value as Record<string, unknown>; } catch { /* Let the compiler diagnose malformed sources. */ }
-      if (parsed && (parsed["libraries"] === undefined || Array.isArray(parsed["libraries"]))) {
-        // The bridge already supports frontend libraries after its bundled defaults. Supply
-        // project table overrides there so symbol generation/import use them, not just final tables.
-        // Deduplicate case-colliding library names (e.g. Power vs power) so exports never collide.
-        const seenLibs = new Set<string>();
-        const libraries = [
-          ...((parsed["libraries"] as Array<{ kind?: string; nickname?: string }> | undefined) ?? []),
-          ...registered
-            .filter(({ row }) => !row.disabled)
-            .map(({ kind, row }) => {
-              if (row.type !== "KiCad" || row.options)
-                throw new ToolError(
-                  `compile cannot represent project library ${row.name} (${row.type}, options=${row.options}); use native editing`,
-                  "precondition",
-                );
-              return { kind, nickname: row.name, uri: row.uri, description: row.descr };
-            }),
-        ].filter((entry) => {
-          const key = `${String(entry.kind ?? "").toLowerCase()}:${String(entry.nickname ?? "").toLowerCase()}`;
-          if (seenLibs.has(key)) return false;
-          seenLibs.add(key);
-          return true;
-        });
-        const components = (parsed["netlist"] as { components?: Array<{ footprint?: string; libSource?: { lib?: string } }> } | undefined)?.components ?? [];
-        for (const { kind, row } of registered.filter(({ row }) => row.disabled))
-          if (components.some(component => kind === "footprint" ? component.footprint?.split(":")[0] === row.name : component.libSource?.lib === row.name))
-            throw new ToolError(`project library ${row.name} is disabled; compile refused`, "precondition");
-        sourceText = JSON.stringify({ ...parsed, libraries });
-      }
+    let parsed: Record<string, unknown> | null = null;
+    try {
+      const value: unknown = JSON.parse(sourceText);
+      if (value && typeof value === "object" && !Array.isArray(value)) parsed = value as Record<string, unknown>;
+    } catch {
+      /* Let the compiler diagnose malformed sources. */
+    }
+    if (
+      parsed &&
+      (parsed["libraries"] === undefined || Array.isArray(parsed["libraries"])) &&
+      (registered.length > 0 || (Array.isArray(parsed["libraries"]) && parsed["libraries"].length > 0))
+    ) {
+      // The bridge already supports frontend libraries after its bundled defaults. Normalize any
+      // project-relative inline library URIs to ${KIPRJMOD}/... (matching describePart and
+      // registerLibrary) and supply project table overrides so symbol generation/import use them.
+      // Deduplicate case-colliding library names (e.g. Power vs power) so exports never collide.
+      const rawInline = (parsed["libraries"] as Array<Record<string, unknown>> | undefined) ?? [];
+      const normalizedInline = await Promise.all(
+        rawInline.map(async (entry) => {
+          const uri = entry["uri"];
+          if (
+            typeof uri === "string" &&
+            uri.trim().length > 0 &&
+            !/^\$\{/.test(uri) &&
+            !isAbsolute(uri) &&
+            !/^[a-zA-Z]:[\\/]/.test(uri)
+          ) {
+            const absolute = await jailPath(opts.projectDir, uri);
+            return { ...entry, uri: "${KIPRJMOD}/" + projectRelative(opts.projectDir, absolute) };
+          }
+          return entry;
+        }),
+      );
+      const seenLibs = new Set<string>();
+      const libraries = [
+        ...normalizedInline,
+        ...registered
+          .filter(({ row }) => !row.disabled)
+          .map(({ kind, row }) => {
+            if (row.type !== "KiCad" || row.options)
+              throw new ToolError(
+                `compile cannot represent project library ${row.name} (${row.type}, options=${row.options}); use native editing`,
+                "precondition",
+              );
+            return { kind, nickname: row.name, uri: row.uri, description: row.descr };
+          }),
+      ].filter((entry) => {
+        const key = `${String(entry["kind"] ?? "").toLowerCase()}:${String(entry["nickname"] ?? "").toLowerCase()}`;
+        if (seenLibs.has(key)) return false;
+        seenLibs.add(key);
+        return true;
+      });
+      const components = (parsed["netlist"] as { components?: Array<{ footprint?: string; libSource?: { lib?: string } }> } | undefined)?.components ?? [];
+      for (const { kind, row } of registered.filter(({ row }) => row.disabled))
+        if (components.some(component => kind === "footprint" ? component.footprint?.split(":")[0] === row.name : component.libSource?.lib === row.name))
+          throw new ToolError(`project library ${row.name} is disabled; compile refused`, "precondition");
+      sourceText = JSON.stringify({ ...parsed, libraries });
     }
     if (sourceText.includes("powerDriven")) {
       try {

@@ -258,6 +258,71 @@ describe("FabPCB build recovery", () => {
     expect(unread.ok).toBe(true);
     expect(unread.copperLayers).toBeUndefined();
   });
+
+  test("normalizes project-relative inline library URIs to ${KIPRJMOD}/... even before sym-lib-table exists", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "fabdesk-compile-rel-lib-"));
+    try {
+      let sentSource = "";
+      const job = {
+        id: "compile-rel-lib",
+        state: "done",
+        result: {
+          ok: true,
+          diagnostics: [],
+          counts: { components: 1, nets: 1, viasAdded: 0, holesAdded: 0, footprintsAdded: 1, footprintsPlaced: 1 },
+          durationMs: 1,
+        },
+      } as FpPcbCompileJob;
+      const bridge = {
+        compile: async (_sid: string, req: { source: { files: Record<string, string>; entrypoint: string } }) => {
+          sentSource = req.source.files[req.source.entrypoint] ?? "";
+          return job;
+        },
+      } as unknown as FpPcbBridgeClient;
+      const session = { id: "session-rel", path: join(dir, "board.kicad_pro") } as ProjectSession;
+      const sessions = {
+        preservingProjectLibraries: async <T>(_d: string, _s: ProjectSession, write: () => Promise<T>) => write(),
+        withRetry: async (_d: string, run: (value: ProjectSession) => Promise<FpPcbCompileJob>) => run(session),
+        board: async () => ({ enabledLayers: async () => ({ copperLayerCount: 2, layers: [] }) }),
+      } as unknown as FpPcbSessions;
+      const netlist = {
+        libraries: [
+          { kind: "symbol", nickname: "RS485", uri: "libraries/RS485.kicad_sym" },
+          { kind: "footprint", nickname: "LocalFp", uri: "./footprints/Local.pretty" },
+          { kind: "symbol", nickname: "AlreadyMacro", uri: "${KIPRJMOD}/libraries/Macro.kicad_sym" },
+          { kind: "symbol", nickname: "Bundled", uri: "${KICAD9_SYMBOL_DIR}/Device.kicad_sym" },
+        ],
+        netlist: { components: [], nets: [] },
+      };
+      const entryPath = join(dir, "circuit.netlist.json");
+      await writeFile(entryPath, JSON.stringify(netlist));
+      const design = createFpPcbDesign({
+        bridge: () => bridge,
+        sessions,
+      });
+
+      const res = await design.build({ projectDir: dir });
+      expect(res.ok).toBe(true);
+      const parsed = JSON.parse(sentSource) as { libraries: Array<{ nickname: string; uri: string }> };
+      expect(parsed.libraries).toEqual([
+        { kind: "symbol", nickname: "RS485", uri: "${KIPRJMOD}/libraries/RS485.kicad_sym" },
+        { kind: "footprint", nickname: "LocalFp", uri: "${KIPRJMOD}/footprints/Local.pretty" },
+        { kind: "symbol", nickname: "AlreadyMacro", uri: "${KIPRJMOD}/libraries/Macro.kicad_sym" },
+        { kind: "symbol", nickname: "Bundled", uri: "${KICAD9_SYMBOL_DIR}/Device.kicad_sym" },
+      ]);
+
+      await writeFile(
+        entryPath,
+        JSON.stringify({
+          libraries: [{ kind: "symbol", nickname: "Escape", uri: "../outside.kicad_sym" }],
+          netlist: { components: [], nets: [] },
+        }),
+      );
+      await expect(design.build({ projectDir: dir })).rejects.toThrow(/escapes/i);
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
 });
 
 describe("PCB geometry query boundaries", () => {

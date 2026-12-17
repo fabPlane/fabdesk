@@ -658,3 +658,38 @@ test("target-only checks read external edits without KiCad or overwriting DRC", 
     expect(await Bun.file(report).text()).toBe("previous");
   }
 });
+
+test("pcb_copper accepts scalar text size shorthand and normalizes to {x, y}", async () => {
+  const project = await tempProject("copper-text-size");
+  await writeFile(join(project.dir, "board.kicad_pcb"), "(kicad_pcb (version 20260901))\n");
+  let captured: unknown = null;
+  const base = mockServices([project]);
+  const services = mockServices([project], {
+    design: {
+      ...base.design,
+      editBoardGeometry: async (_dir, edit) => {
+        captured = edit;
+        return { createdIds: ["txt-1"], deletedIds: [], revision: 2, saved: true };
+      },
+    },
+  });
+  const reg = createV2Registry();
+  const factory = contextFactory(services, project);
+  const res = await reg.invoke(
+    "pcb_copper",
+    {
+      texts: [
+        { text: "TX", position: { x: 6.5, y: 4.65 }, layer: "F.SilkS", size: 1, thickness: 0.15 },
+        { text: "RX", position: { x: 6.5, y: 7.19 }, layer: "F.SilkS", size: { x: 1.2, y: 0.9 } },
+      ],
+    },
+    (ref) => factory({ def: reg.get("pcb_copper")!, projectRef: ref }),
+  );
+  expect(res.isError).not.toBe(true);
+  expect(captured).toMatchObject({
+    texts: [
+      { text: "TX", size: { x: 1, y: 1 }, thickness: 0.15 },
+      { text: "RX", size: { x: 1.2, y: 0.9 } },
+    ],
+  });
+});

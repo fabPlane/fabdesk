@@ -453,7 +453,7 @@ export const PcbGeometry = mutationInputObject({
         text: z.string(),
         position: Point,
         layer: Layer,
-        size: Point.optional(),
+        size: z.union([Point, z.number().positive()]).optional(),
         thickness: z.number().positive().optional(),
         angle: z.number().finite().optional(),
         knockout: z.boolean().optional(),
@@ -668,7 +668,15 @@ export const applyNativeEdit: ToolHandler<typeof NativeEditInput> = async (
               }
             : {}),
           ...(geometry.texts
-            ? { texts: geometry.texts.map((item) => ({ ...item, layer: layerId(item.layer) })) }
+            ? {
+                texts: geometry.texts.map((item) => ({
+                  ...item,
+                  layer: layerId(item.layer),
+                  ...(item.size !== undefined
+                    ? { size: typeof item.size === "number" ? { x: item.size, y: item.size } : item.size }
+                    : {}),
+                })),
+              }
             : {}),
           ...(geometry.graphics
             ? {

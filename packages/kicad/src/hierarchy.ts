@@ -64,7 +64,7 @@ const hash = (data: Uint8Array | string) => createHash("sha256").update(data).di
 const uuid = (value: unknown): string =>
   /[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}/i.exec(String(value))?.[0] ?? "unknown";
 const hierarchyPath = (parent: string, name: string) =>
-  `${parent === "/" ? "/" : parent}${name.replaceAll("/", "_")}/`;
+  `${parent === "/" ? "/" : parent}${name}/`;
 const xmlDecode = (value: string) =>
   value
     .replaceAll("&quot;", '"')
