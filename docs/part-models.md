@@ -9,7 +9,15 @@ Open **3D** and select **Assembled**. The first pass can use the local library a
 
 The catalog matches a top-side KiCad footprint and a recognized part number or ordering code. An explicit conflicting MPN blocks substitution. Custom paths, hidden models, multi-model footprints, adjusted transforms, duplicate references and DNP parts stay untouched. Downloads only affect temporary preview copies. The saved PCB and its native mechanical verification remain independent.
 
-Only fixed HTTPS URLs in the [catalog](../packages/kicad/src/part-catalog.ts) are requested. Providers can see which assets are requested. No design file, reference list or project path is uploaded. Downloads reject redirects, oversized or incomplete STEP files and unexpected SHA-256 digests. Verified files can be reused offline. Unsupported or unavailable parts retain the normal library, estimate or missing-model behavior.
+## Discovery beyond the built-in catalog
+
+Online completion can retrieve additional models without new code for each part.
+
+- An explicit MPN can be searched on JLCPCB. A unique exact match provides an LCSC ordering code. A saved LCSC code skips the search. EasyEDA must confirm the code and any explicit MPN and provide one 3D asset. This is supplier CAD.
+- An Adafruit product ID such as `Adafruit 3006` in the MPN, value or project accessory name selects a unique STEP file in the [manufacturer repository](https://github.com/adafruit/Adafruit_CAD_Parts). The download uses the indexed commit and is verified against the Git blob hash. For an Adafruit 3006 MAX98357A accessory, notes beginning with a socket reference such as `J3.` can place the measured module over a matching seven-pin socket. The header and terminals remain estimates.
+- A newly discovered ordering code can inherit a reviewed placement only when the footprint and STEP SHA-256 both match. Otherwise export notes report a cached file for placement review and keep the existing geometry. No automatic placement is inferred from package names alone.
+
+Online lookup sends explicit MPNs to JLCPCB, ordering codes to EasyEDA and asset requests to their hosts. It never uploads the project, paths or reference list. Local-only resolution makes no requests. Downloads reject redirects, oversized responses and incomplete STEP files. The [reviewed catalog](../packages/kicad/src/part-catalog.ts) uses pinned SHA-256 digests. New assets are checksummed in the local cache. Unsupported parts retain the normal library, estimate or missing-model behavior.
 
 ## Adding a model
 

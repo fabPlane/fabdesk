@@ -43,7 +43,7 @@ export function partModelNotes(
     const references = new Set(fitted.map((fp) => fp.ref));
     if (!references.has(null) && references.size === fitted.length) {
       const rendered = fitted.filter((fp) => meshes.has(fp.ref!)).length;
-      warnings.push(`Preview bodies | ${rendered} | ${fitted.length} | ${rendered - loaded.size}`);
+      warnings.push(`Preview bodies | ${rendered} | ${fitted.length} | ${rendered - fitted.filter(fp=>loaded.has(fp.ref!)).length}`);
     }
   }
   return { loaded, warnings: warnings.sort() };

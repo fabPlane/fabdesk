@@ -2,7 +2,7 @@ import { mkdtemp, readFile, writeFile, copyFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
 
-type Variant = { declared: string; path: string; placement?: readonly [number,number,number,number] };
+type Variant = { socket?: {x:number;y:number;rotationDeg:number}; ref?:string; declared: string; path: string; placement?: readonly [number,number,number,number] };
 export type ModelVariants = ReadonlyMap<number, Variant>;
 function partClause(variant: Variant) {
   const [x,y,z,angle] = variant.placement!;
@@ -23,7 +23,10 @@ export function rewriteModelPaths(text: string, resolvePath: (declared: string) 
       if (closed?.replacement) changes.push({start:closed.start,end:token.index+1,value:closed.replacement});
       if (closed?.head === "footprint" && frames.at(-1)?.head === "kicad_pcb") {
         const variant=variants?.get(footprint);
-        if (variant?.placement && !variant.declared) changes.push({start:token.index,end:token.index,value:" "+partClause(variant)});
+        if (variant?.socket && variant.ref && /^[a-z0-9_-]+$/i.test(variant.ref)) {
+          const {x,y,rotationDeg}=variant.socket;
+          changes.push({start:token.index+1,end:token.index+1,value:` (footprint "Preview:Module" (layer "F.Cu") (at ${x} ${y} ${rotationDeg}) (property "Reference" "${variant.ref}") ${partClause(variant)})`});
+        } else if (variant?.placement && !variant.declared) changes.push({start:token.index,end:token.index,value:" "+partClause(variant)});
       }
       continue;
     }

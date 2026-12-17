@@ -51,7 +51,7 @@ export function summarizeModelWarnings(warnings: readonly string[]) {
     absent.length ? absent.length + " missing" : "",
     ...(coverage
       ? [
-          coverage.rendered + "/" + coverage.total + " bodies",
+          coverage.rendered + "/" + coverage.total + (coverage.total === 1 ? " body" : " bodies"),
           ...counts.filter((c) => c.endsWith("family")),
         ]
       : counts),

@@ -7,6 +7,7 @@ import { loadProgressiveBoardModel } from "./progressive-board-model";
 test.each([
   ['LED', '(model "${KICAD9_3DMODEL_DIR}/LED_THT.3dshapes/LED_D5.0mm.step")'],
   ['switch', '(footprint "Button_Switch_Keyboard:SW_Cherry_MX_1.00u_PCB")'],
+  ['discovery', '(property "Value" "Adafruit 3006")'],
   ['catalog', '(property "MPN" "ESP32-S3-WROOM-1-N8")'],
   ['socket', '(property "Value" "Teensy 4.1 L")'],
   ['speaker', '(gr_text "8 OHM" (at 2 3))'],
@@ -15,7 +16,7 @@ test.each([
   const hash = await sha256Blob(pcb);
   let glb = new Blob(["old"]);
   const receipt = { contract: "fabplane.board-model-revision.v1", source: "board.kicad_pcb", sourceSha256: hash,
-    artifact: "renders/board.glb", artifactSha256: await sha256Blob(glb), generatedAt: new Date().toISOString(), dependencies: "unverified", ledLensVersion: kind === "LED" ? undefined : 1, assemblyPreviewVersion: kind === "catalog" ? 3 : kind === "switch" ? 2 : kind === "socket" ? 1 : undefined };
+    artifact: "renders/board.glb", artifactSha256: await sha256Blob(glb), generatedAt: new Date().toISOString(), dependencies: "unverified", ledLensVersion: kind === "LED" ? undefined : 1, assemblyPreviewVersion: kind === "discovery" ? 4 : kind === "catalog" ? 3 : kind === "switch" ? 2 : kind === "socket" ? 1 : undefined };
   const client = {
     readFile: async () => JSON.stringify(receipt),
     readFileBlob: async (_id: string, path: string) => path.endsWith(".glb") ? glb : pcb,
@@ -27,7 +28,7 @@ test.each([
     glb = new Blob(["colored"]);
     receipt.artifactSha256 = await sha256Blob(glb);
     receipt.ledLensVersion = 1;
-    receipt.assemblyPreviewVersion = 4;
+    receipt.assemblyPreviewVersion = 5;
   }, () => {}, () => false);
   expect(await (await open()).blob.text()).toBe("colored");
   expect(await (await open()).blob.text()).toBe("colored");

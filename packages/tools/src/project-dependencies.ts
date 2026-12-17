@@ -33,6 +33,7 @@ export async function snapshotProjectDependencies(dir: string): Promise<ProjectD
     if (files.size >= 4096 || info && (bytes += info.size) > 250 * 1024 * 1024) throw new ToolError("Dependency snapshot exceeds 4096 files or 250 MB", "precondition");
     files.set(rel, info?.isFile() ? hash(await readFile(safe)) : null);
   };
+  if (await stat(join(dir,"project.parts.json")).catch(()=>null)) await add("project.parts.json");
   const source = await readFile(join(dir, "board.kicad_pcb"), "utf8").catch(() => "");
   const sch = await readFile(join(dir, "board.kicad_sch"), "utf8").catch(() => "");
   const manifest = JSON.parse(await readFile(join(dir, "fabdesk.json"), "utf8").catch(() => "{}"));

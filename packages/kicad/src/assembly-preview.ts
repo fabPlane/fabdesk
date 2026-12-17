@@ -175,11 +175,11 @@ function detectAssemblies(text: string, missing?: Set<string>, loaded?: Readonly
     } else if (/^MAX98357A$/i.test(a.value) && a.pins === 7) {
       result.separate.push("MAX98357A (" + a.ref + ")");
       result.assemblies.push({
-        label: "MAX98357A (" + a.ref + ")",
+        label: loaded?.has(a.ref+"_MODULE") ? "Header and terminals ("+a.ref+")" : "MAX98357A (" + a.ref + ")",
         x: a.x,
         y: a.y,
         angle: a.rotationDeg,
-        build: amp,
+        build: loaded?.has(a.ref+"_MODULE") ? () => amp().filter(s=>["Insulator","Plated pad","Solder","Pin","Speaker terminals","Divider","Recess","Screw","Slot","Wire entry","Clamp"].includes(s.name)) : amp,
       });
     } else continue;
     used.add(a);

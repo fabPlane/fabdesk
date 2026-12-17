@@ -10,7 +10,7 @@ export function PartSources({
       {!!coverage?.assigned && (
         <div>
           <strong>Board library</strong>
-          <span>{coverage.assigned} bodies</span>
+          <span>{coverage.assigned} {coverage.assigned === 1 ? "body" : "bodies"}</span>
         </div>
       )}
       {sources.map(({ kind, provider, refs, url }) => (

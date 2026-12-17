@@ -19,11 +19,21 @@ test("rules, tables, project libraries and model edits invalidate dependency evi
   }
 });
 
+test("changing the socket accessory list invalidates the saved preview dependency hash", async () => {
+  const p = await tempProject("socket-accessories");
+  const before = await snapshotProjectDependencies(p.dir);
+  await writeFile(join(p.dir, "project.parts.json"), JSON.stringify({schema: 1, parts: []}));
+  const added = await snapshotProjectDependencies(p.dir);
+  expect(added.revision).not.toBe(before.revision);
+  await writeFile(join(p.dir, "project.parts.json"), JSON.stringify({schema: 1, parts: [{ref: "A1", name: "Adafruit 3006"}]}));
+  expect((await snapshotProjectDependencies(p.dir)).revision).not.toBe(added.revision);
+});
+
 test("dependency walking terminates on internal directory symlink cycles and discloses external libraries", async () => {
   const { symlink } = await import("node:fs/promises");
   const p = await tempProject("dependency-cycle");
   await mkdir(join(p.dir, "Parts.pretty"));
-  await symlink(join(p.dir, "Parts.pretty"), join(p.dir, "Parts.pretty/again"), "dir");
+  await symlink(join(p.dir, "Parts.pretty"), join(p.dir, "Parts.pretty/again"), process.platform === "win32" ? "junction" : "dir");
   await writeFile(join(p.dir, "fp-lib-table"), '(fp_lib_table (lib (name "Parts") (uri "${KIPRJMOD}/Parts.pretty")) (lib (name "External") (uri "/outside.pretty")))');
   await writeFile(join(p.dir, "board.kicad_pcb"), '(kicad_pcb (footprint "External:X"))');
   const snapshot = await snapshotProjectDependencies(p.dir);

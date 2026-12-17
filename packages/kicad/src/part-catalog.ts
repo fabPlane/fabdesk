@@ -1,3 +1,4 @@
+import { discoverModels } from "./part-discovery";
 import { createHash } from "node:crypto";
 import type { SavedFootprint } from "./mechanical";
 import {
@@ -137,7 +138,7 @@ const catalog: Entry[] = [
   },
 ];
 
-export function matchPartModel(fp: SavedFootprint) {
+function eligible(fp: SavedFootprint) {
   if (
     fp.dnp ||
     fp.side !== "top" ||
@@ -161,6 +162,10 @@ export function matchPartModel(fp: SavedFootprint) {
     )
       return;
   }
+  return true;
+}
+export function matchPartModel(fp: SavedFootprint) {
+  if (!eligible(fp)) return;
   const part = (fp.mpn || fp.value || "").trim().toUpperCase();
   const code = fp.lcsc?.trim().toUpperCase();
   return catalog.find((entry) => {
@@ -172,6 +177,7 @@ export function matchPartModel(fp: SavedFootprint) {
 }
 
 export type PartVariant = {
+  socket?: { x: number; y: number; rotationDeg: number };
   path: string;
   declared: string;
   placement: Placement;
@@ -185,7 +191,12 @@ export type PartVariants = Map<number, PartVariant>;
 export async function preparePartModels(
   footprints: SavedFootprint[],
   root: string,
-  opts: { localOnly?: boolean; signal?: AbortSignal; fetch?: ModelFetch },
+  opts: {
+    accessories?: readonly { name: string; notes?: string | undefined; ref: string }[];
+    localOnly?: boolean;
+    signal?: AbortSignal;
+    fetch?: ModelFetch;
+  },
   available: (path: string) => boolean,
 ) {
   const groups = new Map<Entry, number[]>(),
@@ -253,5 +264,28 @@ export async function preparePartModels(
     }
   }
   await Promise.all(Array.from({ length: Math.min(3, groups.size) }, worker));
-  return { variants, pending, warnings };
+  const extra = await discoverModels(
+    footprints,
+    root,
+    opts,
+    (fp) =>
+      !!eligible(fp) &&
+      !duplicate.has(fp.ref!) &&
+      !catalog.some(
+        (entry) =>
+          Object.hasOwn(entry.parts, (fp.mpn || fp.value || "").trim().toUpperCase()) ||
+          (fp.lcsc && Object.values(entry.parts).includes(fp.lcsc)),
+      ),
+    variants,
+    (fp, digest) =>
+      fp.models[0] && available(fp.models[0].declared)
+        ? undefined
+        : catalog.find(
+            (entry) =>
+              entry.kind === "Supplier" &&
+              entry.footprint === fp.footprint &&
+              entry.digest === digest,
+          )?.placement,
+  );
+  return { variants, pending: pending + extra.pending, warnings: [...warnings, ...extra.warnings] };
 }

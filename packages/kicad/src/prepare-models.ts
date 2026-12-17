@@ -14,7 +14,7 @@ export function requiresComponentBody(fp: { footprint?: string; models: readonly
 /** Resolve local models first, then fetch only exact missing official STEP models. */
 type PreparationOptions = {
   board: string; modelProjectDir?: string; signal?: AbortSignal; env?: NodeJS.ProcessEnv; fetch?: ModelFetch;
-  preview?: boolean; localOnly?: boolean; allowOffline?: boolean;
+  accessories?: readonly {name:string;notes?:string|undefined;ref:string}[]; preview?: boolean; localOnly?: boolean; allowOffline?: boolean;
 };
 export function prepareBoardModels(cli: KicadCli, options: PreparationOptions) {
   return withModelCache(stockModelCacheRoot(options.env), () => prepare(cli, options));
@@ -30,7 +30,7 @@ async function prepare(cli: KicadCli, options: PreparationOptions) {
     return model.status === "resolved" || model.substitutionCandidates.length > 0;
   }) : undefined;
   for (const [index,fp] of footprints.entries()) {
-    if (catalog?.variants.has(index)) continue;
+    if (catalog?.variants.has(index) && !catalog.variants.get(index)?.socket) continue;
     if (fp.dnp) continue;
     // Copper-only test pads have no separate component body to render. Other test
     // points (loops, pins, etc.) still need their own model and must remain visible gaps.

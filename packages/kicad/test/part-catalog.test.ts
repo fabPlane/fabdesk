@@ -123,3 +123,116 @@ test("only the disposable copy receives matched transforms and unassigned models
   );
   expect(await readFile(src, "utf8")).toBe(board);
 });
+test("look up an uncatalogued explicit MPN once, require exact IDs, reuse offline without guessing a placement", async () => {
+  const root = await directory();
+  const fp = {
+    ...readSavedBoardModels(board)[0]!,
+    models: [],
+    mpn: "OTHER-123",
+    lcsc: "",
+    footprint: "Test:Unknown",
+    value: "Private board label",
+  };
+  const calls: string[] = [];
+  const fetch = async (url: string, opts: { redirect: string; body?: string }) => {
+    calls.push(url);
+    expect(opts.redirect).toBe("error");
+    if (url.startsWith("https://jlcpcb.com/")) {
+      expect(JSON.parse(opts.body!).keyword).toBe(fp.mpn);
+      return Response.json({
+        data: {
+          componentPageInfo: {
+            list: [
+              { componentCode: "C7777", componentModelEn: fp.mpn },
+              { componentCode: "C8888", componentModelEn: "OTHER-1234" },
+            ],
+          },
+        },
+      });
+    }
+    if (url.startsWith("https://easyeda.com/"))
+      return Response.json({
+        result: {
+          dataStr: { head: { c_para: { "Supplier Part": "C7777", "Manufacturer Part": fp.mpn } } },
+          packageDetail: {
+            dataStr: {
+              shape: [
+                "SVGNODE~" +
+                  JSON.stringify({ attrs: { c_etype: "outline3D", uuid: "b".repeat(32) } }),
+              ],
+            },
+          },
+        },
+      });
+    return new Response(step);
+  };
+  const fps = [fp, { ...fp, ref: "U2" }];
+  const run = (localOnly: boolean) =>
+    preparePartModels(fps, root, { fetch, localOnly }, () => false);
+  expect((await run(true)).pending).toBe(1);
+  expect(calls).toHaveLength(0);
+  const out = await run(false);
+  expect(calls).toHaveLength(3);
+  expect(calls[1]).toContain("C7777/");
+  expect(out.warnings[0]).toContain("U1, U2: cached EasyEDA");
+  expect(out.variants.size).toBe(0);
+  expect((await run(true)).warnings).toEqual(out.warnings);
+  expect(calls).toHaveLength(3);
+});
+test("accessory discovery verifies manufacturer repository objects and rejects ambiguous revisions", async () => {
+  const root = await directory(),
+    accessories = [{ name: "Adafruit 9999 test", ref: "A1" }];
+  const blob = createHash("sha1")
+    .update("blob " + step.length + "\0")
+    .update(step)
+    .digest("hex");
+  const item = { type: "blob", path: "9999 Board/9999 Board.step", sha: blob };
+  let calls = 0;
+  const run = (tree: (typeof item)[]) =>
+    preparePartModels(
+      [],
+      root,
+      {
+        accessories,
+        fetch: async (url) => {
+          calls++;
+          if (url.startsWith("https://api.github.com/"))
+            return Response.json({ sha: "b".repeat(40), truncated: false, tree });
+          expect(url).toContain("9999%20Board/9999%20Board.step");
+          return new Response(step);
+        },
+      },
+      () => false,
+    );
+  expect((await run([item, item])).warnings[0]).toContain("no unambiguous STEP");
+  expect(calls).toBe(1);
+  expect((await run([{ ...item, sha: "0".repeat(40) }])).pending).toBe(1);
+  expect((await run([item])).warnings[0]).toContain("cached Adafruit STEP");
+});
+test("module export adds a separate mesh without replacing the seven-pin socket", () => {
+  const pcb =
+    '(kicad_pcb (footprint "Connector_PinSocket_2.54mm:PinSocket_1x07_P2.54mm_Vertical" (layer "F.Cu")(at 10 5 90)(property "Reference" "J3")(property "Value" "MAX98357A")(model "PinSocket_1x07_P2.54mm_Vertical.step")))';
+  const rewritten = rewriteModelPaths(
+    pcb,
+    () => null,
+    new Map([
+      [
+        0,
+        {
+          socket: { x: 10, y: 5, rotationDeg: 90 },
+          ref: "J3_MODULE",
+          path: "/test.step",
+          declared: "",
+          placement: [-2.54, 1.27, 10.485, 90] as const,
+        },
+      ],
+    ]),
+  );
+  expect(readSavedBoardModels(rewritten).map((fp) => fp.ref)).toEqual(["J3", "J3_MODULE"]);
+  expect(rewritten).toContain("PinSocket_1x07_P2.54mm_Vertical.step");
+  const shapes = assemblyPreview(pcb, [], new Set(["J3_MODULE"])).assemblies[0]!.shapes.map(
+    (s) => s.name,
+  );
+  expect(shapes).toContain("Speaker terminals");
+  expect(shapes).not.toContain("MAX98357A");
+});

@@ -1,4 +1,5 @@
 import { snapshotProjectDependencies, assertProjectDependencies } from "../project-dependencies";
+import { loadProjectParts } from "./common";
 import { partModelNotes } from "../part-models";
 import { measureGlb, readSavedBoardModels, withModelCache, stockModelCacheRoot } from "@fabdesk/kicad";
 import { requiresComponentBody, hasSwitchFootprints, assemblyPreview, assemblyGlb, assemblySvg } from "@fabdesk/kicad";
@@ -242,7 +243,8 @@ export const render_glb = defineTool({
     const modelProjectDir = imported ? dirname(await jailPath(project.dir, imported.path)) : project.dir;
     if (!(await stat(modelProjectDir).catch(() => null))?.isDirectory()) throw new ToolError("The imported board's component-model directory is missing. Restore that source folder before exporting the model.", "precondition");
     ctx.progress(0.1, "preparing component models");
-    const prepared = await ctx.services.kicad.prepareModels(cli, { board, modelProjectDir, signal: ctx.signal, allowOffline: true, preview: true, localOnly: !!args.localModelsOnly });
+    const accessories = ctx.board || imported ? [] : (await loadProjectParts(project).catch(()=>null))?.parts ?? [];
+    const prepared = await ctx.services.kicad.prepareModels(cli, { board, modelProjectDir, accessories, signal: ctx.signal, allowOffline: true, preview: true, localOnly: !!args.localModelsOnly });
     if (await pcbPreviewFileHash(board) !== sourceSha256) throw new ToolError("PCB changed while preparing component models; retry the latest saved board.", "precondition");
     const dependencies = await snapshotProjectDependencies(project.dir);
     if (args.completeLocalPreview) {
@@ -251,7 +253,7 @@ export const render_glb = defineTool({
       const owner = AssemblyBoardModelRevision.safeParse(raw);
       const sameScope = ctx.board ? owner.success && owner.data.boardSource.projectId === project.id &&
         owner.data.boardSource.sourceId === ctx.board.sourceId && owner.data.boardSource.manifestSha256 === ctx.board.manifestSha256 : !owner.success;
-      if (!prepared.partModels && sameScope && receipt.success && receipt.data.assemblyPreviewVersion === 4 && receipt.data.pendingModels && receipt.data.sourceSha256 === sourceSha256 &&
+      if (!prepared.partModels && sameScope && receipt.success && receipt.data.assemblyPreviewVersion === 5 && receipt.data.pendingModels && receipt.data.sourceSha256 === sourceSha256 &&
         receipt.data.artifactSha256 === args.completeLocalPreview && receipt.data.dependencySnapshot?.revision === dependencies.revision &&
         await pcbPreviewFileHash(output) === args.completeLocalPreview) {
         // No new geometry (offline, or exact models unavailable). Keep the local GLB and camera.
@@ -299,7 +301,7 @@ export const render_glb = defineTool({
       if (await pcbPreviewFileHash(board) !== sourceSha256) throw new ToolError("PCB changed during model coverage measurement", "precondition");
       const bytes = await assemblyGlb(native, overlay);
       res.warnings.push(...overlay.warnings);
-      const receipt = (ctx.board ? AssemblyBoardModelRevision : BoardModelRevision).parse({ contract: "fabplane.board-model-revision.v1", source: "board.kicad_pcb", artifact: "renders/board.glb", ledLensVersion: 1, assemblyPreviewVersion: 4, sourceSha256, artifactSha256: createHash("sha256").update(bytes).digest("hex"), generatedAt: new Date().toISOString(), dependencies: "unverified", dependencySnapshot: dependencies, ...(prepared.pendingModels ? { pendingModels: prepared.pendingModels } : {}), warnings: res.warnings, ...(modelProjectDirectory ? { modelProjectDirectory } : {}), ...(ctx.board ? { boardSource: { projectId: project.id, ...ctx.board } } : {}) });
+      const receipt = (ctx.board ? AssemblyBoardModelRevision : BoardModelRevision).parse({ contract: "fabplane.board-model-revision.v1", source: "board.kicad_pcb", artifact: "renders/board.glb", ledLensVersion: 1, assemblyPreviewVersion: 5, sourceSha256, artifactSha256: createHash("sha256").update(bytes).digest("hex"), generatedAt: new Date().toISOString(), dependencies: "unverified", dependencySnapshot: dependencies, ...(prepared.pendingModels ? { pendingModels: prepared.pendingModels } : {}), warnings: res.warnings, ...(modelProjectDirectory ? { modelProjectDirectory } : {}), ...(ctx.board ? { boardSource: { projectId: project.id, ...ctx.board } } : {}) });
       await jailPath(project.dir, `${PROJECT_FILES.renders}/board.glb`);
       await jailPath(project.dir, BOARD_MODEL_REVISION_PATH);
       await ctx.runInScope?.(async () => {});
