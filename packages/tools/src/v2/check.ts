@@ -57,12 +57,12 @@ export const board_check = defineTool({
   toolset: "core",
   title: "Run KiCad DRC, parity, and ERC",
   description:
-    "Measure nominal drill rings and spacing (drillProfile sets limits), via processing and saved-board KiCad DRC (with refilled zones, project rule severities, unconnected items, and schematic parity) and/or saved-hierarchy ERC in one call. Use mating for drawing-based pad centers, long copper axes and a rigid pose fit. Use pinChecks for expected pin nets, named resistor paths and mechanical pad targets. Writes full JSON to reports/drc.json and reports/erc.json (alternate boards use reports/boards/<id>/) and returns bounded counts + top findings with isError=false. Pre-KiCad-10 numeric-net boards are checked automatically on a temporary upgraded copy without modifying disk (pass upgradePre10=true to upgrade in place).",
+    "Measure via drills by type, nominal rings and hole spacing (drillProfile sets limits), via processing and saved-board KiCad DRC (with refilled zones, project rule severities, unconnected items, and schematic parity) and/or saved-hierarchy ERC in one call. Use mating for drawing-based pad centers, long copper axes and a rigid pose fit. Use pinChecks for expected pin nets, named resistor paths and mechanical pad targets. Writes full JSON to reports/drc.json and reports/erc.json (alternate boards use reports/boards/<id>/) and returns bounded counts + top findings with isError=false. Pre-KiCad-10 numeric-net boards are checked automatically on a temporary upgraded copy without modifying disk (pass upgradePre10=true to upgrade in place).",
   inputSchema: {
     camDir: z.string().min(1).optional().describe("Audit saved KiCad X2 copper and drills in this project folder."),
     railAmps: z.record(z.string().min(1), z.number().positive().max(10000)).optional().describe("Full-load A by exact net for width estimates."),
     drillProfile: release.drillProfile.optional().describe(
-      "Round through holes. Supply 1 oz preset or sourced mm limits. Mixed pairs use pad gap.",
+      "1 oz ring/gap preset or sourced minima. viaDrillMm is through only. Mixed pairs use pad gap.",
     ),
     mating: z.array(drawing).min(1).max(8).optional().describe("Check pad centers (board mm) and axes against a mating drawing."),
     pinChecks: z.array(pinCheck).min(1).max(32).optional().describe(
@@ -518,12 +518,17 @@ function drillSummary(screen: ReturnType<typeof inspectDrills>): string[] {
   if (!screen.profile) lines.push("Supply drillProfile with confirmed manufacturing limits to evaluate minima.");
   if (screen.status === "profile_mismatch") lines.push(`Profile incompatible with ${screen.layers} copper layers. Check stackup and profile.`);
   for (const m of screen.results) {
+    if (m.rule.endsWith("DrillMm") && m.limitMm === null) {
+      const hole = m.worst[0]!;
+      lines.push(`  ${m.rule}: minimum ${m.minimumMm.toFixed(4)} mm across ${m.count} at ${hole.x.toFixed(3)},${hole.y.toFixed(3)}. No limit supplied.`);
+      continue;
+    }
     if (m.limitMm !== null && !m.belowLimit) continue;
     const where = m.worst.map(h => `${h.id.slice(0, 48)} @ ${h.x.toFixed(3)},${h.y.toFixed(3)}`).join(" / ");
     lines.push(`  ${m.rule}: ${m.minimumMm.toFixed(4)} mm` +
       (m.limitMm === null ? "" : ` < ${m.limitMm} mm (${m.belowLimit} below limit)`) + ` at ${where}`);
   }
-  if (screen.failedRules.length) lines.push("Check footprint drill/land dimensions against the drawing and nearby via placement. Recheck after edits.");
+  if (screen.failedRules.length) lines.push("Check drill sizes, land dimensions and hole spacing against the selected limits. Recheck after edits.");
   if (screen.viaProcess?.requireFillCap) lines.push(`Via processing: ${screen.viaProcess.requireFillCap} need fill/cap, ${screen.viaProcess.missingAttributes} missing attributes. Review board_export target=vias and confirm supplier process.`);
   if (!screen.viaProcess) lines.push("Via processing unchecked.");
   return lines;
