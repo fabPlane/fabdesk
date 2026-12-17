@@ -41,6 +41,7 @@ export async function portableHandoff(ctx: ToolContext, filename: string, zip: (
   };
   try {
     for (const path of ["fabdesk.json", "board.kicad_pcb", ...hierarchy.referencedFiles, ...(hierarchy.projectFile ? [hierarchy.projectFile] : []), ...dependencies.files.filter(f => f.sha256 !== null && (/(?:^|\/)(?:fp|sym)-lib-table$/.test(f.path) || /\.(?:kicad_(?:pro|dru|sch|pcb|mod|sym)|step|stp|wrl|vrml|iges|igs)$/i.test(f.path))).map(f => f.path)]) await add(path);
+    await add("board.components.json",false);
     for (const path of ["renders", "reports/drc.json", "reports/erc.json"]) await add(path);
     for (const path of ["bom.csv", "bom.coverage.json", "pcb-features.json", "positions.csv", "positions.csv.revision.json", "positions.contract.json", "placement-features.csv", "schematic.pdf", "schematic.pdf.revision.json"]) await add(`exports/${path}`, false);
     for (const name of ["gerbers.inventory.json", "drills.inventory.json"]) {
@@ -93,8 +94,9 @@ export async function portableHandoff(ctx: ToolContext, filename: string, zip: (
     const output = await jailPath(project.dir, `exports/${filename}`), temporary = join(stage, "handoff.zip");
     await zip(temporary, entries);
     ctx.signal.throwIfAborted();
-    await assertProjectDependencies(project.dir, dependencies);
+    // Check packaged bytes first so a changed schematic is reported as a stale archive.
     for (const [path, value] of bytes) if (hash(await readFile(await jailPath(project.dir, path))) !== hash(value)) throw new ToolError("Handoff inputs changed during packaging; previous archive kept", "precondition");
+    await assertProjectDependencies(project.dir, dependencies);
     await writeAtomic(output, await readFile(temporary));
     return ok(`Wrote editable portable handoff exports/${filename}. Stock model installation requirements and missing models remain explicit.`, { path: output, files: entries.map(e => e.name), source: inventory, size: (await stat(output)).size });
   } finally { await rm(stage, { recursive: true, force: true }); }
