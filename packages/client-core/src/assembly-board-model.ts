@@ -4,10 +4,10 @@ import { dependenciesMatch } from "./dependency-revision";
 import { sha256Blob } from "./pcb-preview-revision";
 /** Refresh affected legacy previews once even when the PCB itself has not changed. */
 export async function needsPreviewExport(receipt: { ledLensVersion?: number | undefined; assemblyPreviewVersion?: number | undefined }, pcb: Blob) {
-  if (receipt.ledLensVersion && receipt.assemblyPreviewVersion) return false;
+  if (receipt.ledLensVersion && receipt.assemblyPreviewVersion === 2) return false;
   const text = await pcb.text();
   return (!receipt.ledLensVersion && /LED_(?:THT|SMD)\.3dshapes\/LED_/i.test(text)) ||
-    (!receipt.assemblyPreviewVersion && /teensy|MAX98357|speaker|breakout|devkit|\(gr_text\s+"(?:spk|(?:4|8|16|32)\s*(?:ohms?|Ω))"/i.test(text));
+    (receipt.assemblyPreviewVersion !== 2 && /teensy|MAX98357|speaker|breakout|devkit|\(gr_text\s+"(?:spk|(?:4|8|16|32)\s*(?:ohms?|Ω))"/i.test(text));
 }
 /** Read and return the exact model bytes whose status was inspected. No root fallback or second viewer fetch. */
 export async function inspectAssemblyBoardModel(client: Pick<CoreClient, "inspectBoardSources" | "readFile" | "readFileBlob">, projectId: string, requested: BoardSourceSelection) {

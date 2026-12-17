@@ -13,7 +13,7 @@ test.each([
   const hash = await sha256Blob(pcb);
   let glb = new Blob(["old"]);
   const receipt = { contract: "fabplane.board-model-revision.v1", source: "board.kicad_pcb", sourceSha256: hash,
-    artifact: "renders/board.glb", artifactSha256: await sha256Blob(glb), generatedAt: new Date().toISOString(), dependencies: "unverified", ledLensVersion: kind === "LED" ? undefined : 1, assemblyPreviewVersion: undefined as number | undefined };
+    artifact: "renders/board.glb", artifactSha256: await sha256Blob(glb), generatedAt: new Date().toISOString(), dependencies: "unverified", ledLensVersion: kind === "LED" ? undefined : 1, assemblyPreviewVersion: kind === "socket" ? 1 : undefined };
   const client = {
     readFile: async () => JSON.stringify(receipt),
     readFileBlob: async (_id: string, path: string) => path.endsWith(".glb") ? glb : pcb,
@@ -25,7 +25,7 @@ test.each([
     glb = new Blob(["colored"]);
     receipt.artifactSha256 = await sha256Blob(glb);
     receipt.ledLensVersion = 1;
-    receipt.assemblyPreviewVersion = 1;
+    receipt.assemblyPreviewVersion = 2;
   }, () => {}, () => false);
   expect(await (await open()).blob.text()).toBe("colored");
   expect(await (await open()).blob.text()).toBe("colored");

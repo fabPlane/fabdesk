@@ -27,11 +27,38 @@ test("stock socket models do not hide missing assemblies", async () => {
     io = new WebIO();
   doc.createScene().addChild(doc.createNode("original"));
   const bytes = await assemblyGlb(await io.writeBinary(doc), p);
-  const nodes = (await io.readBinary(bytes))
+  const assembled = await io.readBinary(bytes);
+  const detail = assembled.getRoot().listMeshes();
+  expect(detail.length).toBeLessThan(90);
+  for (const mesh of detail) {
+    for (const primitive of mesh.listPrimitives()) {
+      const pos = primitive.getAttribute("POSITION")!;
+      expect(pos.getCount()).toBeLessThan(65536);
+      expect(pos.getArray()!.every(Number.isFinite)).toBe(true);
+      expect(
+        primitive
+          .getIndices()!
+          .getArray()!
+          .every((i) => i < pos.getCount()),
+      ).toBe(true);
+    }
+  }
+  const nodes = assembled
     .getRoot()
     .listNodes()
     .map((n) => n.getName());
-  for (const name of ["original", "microSD", "Micro-USB", "MAX98357A", "Cone"])
+  for (const name of [
+    "original",
+    "microSD",
+    "Micro-USB",
+    "MAX98357A",
+    "Cone",
+    "USB contact",
+    "Card rail",
+    "Dust cap",
+    "Slot",
+    "Markings",
+  ])
     expect(nodes).toContain(name);
   const bounds = measureGlb(bytes).roots.find((r) => r.name === "Approximate Speaker")?.bounds;
   expect(bounds?.minX).toBeCloseTo(58);

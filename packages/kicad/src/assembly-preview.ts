@@ -9,76 +9,10 @@ import {
   parseSexpr,
 } from "./board-features";
 
-type Shape = {
-  name: string;
-  color: string;
-  x: number;
-  y: number;
-  z: number;
-  width: number;
-  depth: number;
-  height: number;
-  round: boolean;
-};
+import { amp, teensy, speaker, batches, type Shape } from "./assembly-geometry";
+
 type Assembly = { label: string; x: number; y: number; angle: number; shapes: Shape[] };
 type Preview = { assemblies: Assembly[]; warnings: string[]; thickness: number };
-
-const metal = "#bcc5cc",
-  dark = "#252932",
-  gold = "#dda94b";
-function solid(
-  name: string,
-  color: string,
-  x: number,
-  y: number,
-  z: number,
-  width: number,
-  depth: number,
-  height: number,
-  round = false,
-): Shape {
-  return { name, color, x, y, z, width, depth, height, round };
-}
-
-// Coordinates in mm from socket pin 1, looking down on the component side.
-// These illustrative bodies are never used to infer mechanical clearances.
-function teensy() {
-  const parts = [
-    solid("Teensy 4.1", "#137761", 7.62, 29.21, 10.5, 17.78, 60.96, 1.6),
-    solid("Micro-USB", metal, 7.62, 1.6, 12.1, 7.8, 6.5, 2.8),
-    solid("USB opening", dark, 7.62, -1.68, 12.55, 6.6, 0.1, 1.7),
-    solid("microSD", metal, 7.62, 52.6, 12.1, 12, 14.4, 1.9),
-    solid("Card opening", dark, 7.62, 59.84, 12.35, 11, 0.1, 1.25),
-    solid("MCU", dark, 7.62, 24, 12.1, 10, 10, 1.2),
-    solid("Flash", dark, 7.62, 35, 12.1, 6, 5, 1),
-    solid("Program", metal, 7.62, 42, 12.1, 4, 3, 1.5),
-  ];
-  for (const x of [0, 15.24])
-    for (let i = 0; i < 24; i++)
-      parts.push(solid("Header", gold, x, i * 2.54, 8.5, 1.25, 1.25, 3.8));
-  return parts;
-}
-
-function amp() {
-  const parts = [
-    solid("MAX98357A", "#584395", 8, 7.62, 10.5, 19, 17.8, 1.6),
-    solid("Amplifier", dark, 7, 7.62, 12.1, 4, 4, 1),
-    solid("Speaker terminals", "#2774aa", 14, 7.62, 12.1, 7, 10, 7),
-  ];
-  for (const y of [5.12, 10.12]) parts.push(solid("Screw", metal, 14, y, 19.1, 3, 3, 0.3, true));
-  for (let i = 0; i < 7; i++) parts.push(solid("Header", gold, 0, i * 2.54, 8.5, 1.25, 1.25, 3.8));
-  return parts;
-}
-
-function speaker(d: number) {
-  return [
-    solid("Basket", dark, 0, 0, 0, d * 0.78, d * 0.78, 3, true),
-    solid("Rim", metal, 0, 0, 3, d, d, 1.5, true),
-    solid("Surround", "#17191d", 0, 0, 4.5, d * 0.91, d * 0.91, 0.6, true),
-    solid("Cone", "#42474e", 0, 0, 5.1, d * 0.75, d * 0.75, 0.25, true),
-    solid("Dust cap", dark, 0, 0, 5.35, d * 0.33, d * 0.33, 1, true),
-  ];
-}
 
 export function assemblyPreview(text: string): Preview {
   const result: Preview = { assemblies: [], warnings: [], thickness: 1.6 };
@@ -222,9 +156,7 @@ export function assemblyPreview(text: string): Preview {
   }
   for (const part of result.assemblies)
     result.warnings.push(
-      "Assembly model missing for " +
-        part.label +
-        ". Approximate preview only.",
+      "Assembly model missing for " + part.label + ". Approximate preview only.",
     );
   return result;
 }
@@ -234,10 +166,12 @@ export function assemblySvg(svg: string, preview: Preview) {
   if (!preview.assemblies.length || !svg.includes("data-fabplane-coordinate-system")) return svg;
   const groups = preview.assemblies.map((a) => {
     const pieces = a.shapes.map((s) => {
+      if (s.text)
+        return `<text x="${s.x}" y="${s.y}" text-anchor="middle" font-size="${s.depth}" fill="${s.color}">${s.text}</text>`;
       const common = `fill="${s.color}" stroke="${s.color}"`;
       return s.round
         ? `<circle cx="${s.x}" cy="${s.y}" r="${s.width / 2}" ${common}/>`
-        : `<rect x="${s.x - s.width / 2}" y="${s.y - s.depth / 2}" width="${s.width}" height="${s.depth}" ${common}/>`;
+        : `<rect rx="${s.radius ?? 0}" x="${s.x - s.width / 2}" y="${s.y - s.depth / 2}" width="${s.width}" height="${s.depth}" ${common}/>`;
     });
     return `<g transform="translate(${a.x} ${a.y}) rotate(${-a.angle})"><title>Approximate assembly</title>${pieces.join("")}</g>`;
   });
@@ -249,30 +183,6 @@ export function assemblySvg(svg: string, preview: Preview) {
   );
 }
 
-// Flat-shaded unit prism, with the vertical axis along glTF Y.
-function prism(round: boolean) {
-  const data: number[] = [],
-    normals: number[] = [];
-  const count = round ? 48 : 4;
-  const point = (i: number, y: number) => {
-    const a = ((i + (round ? 0 : 0.5)) * 2 * Math.PI) / count,
-      r = round ? 0.5 : Math.SQRT1_2;
-    return [Math.cos(a) * r, y, Math.sin(a) * r];
-  };
-  for (let i = 0; i < count; i++) {
-    const a = point(i, 0),
-      b = point(i + 1, 0),
-      c = point(i, 1),
-      d = point(i + 1, 1);
-    data.push(...a, ...c, ...b, ...b, ...c, ...d, 0, 1, 0, ...d, ...c, 0, 0, 0, ...a, ...b);
-    const normal = point(i + 0.5, 0);
-    const length = Math.hypot(...normal);
-    for (let j = 0; j < 6; j++) normals.push(...normal.map((x) => x / length));
-    for (const y of [1, -1]) for (let j = 0; j < 3; j++) normals.push(0, y, 0);
-  }
-  return { data, normals };
-}
-
 /** Display exports only. Do not pass this geometry to measurement or fit checks. */
 export async function assemblyGlb(bytes: Uint8Array, preview: Preview): Promise<Uint8Array> {
   if (!preview.assemblies.length) return bytes;
@@ -280,7 +190,7 @@ export async function assemblyGlb(bytes: Uint8Array, preview: Preview): Promise<
   const io = new WebIO();
   const input = await io.binaryToJSON(bytes);
   if (input.json.extensionsUsed?.length) {
-    preview.warnings = preview.warnings.map(w => w.replace(". Approximate preview only.", "."));
+    preview.warnings = preview.warnings.map((w) => w.replace(". Approximate preview only.", "."));
     preview.warnings.push("Skipped estimated assembly geometry to preserve GLB extensions.");
     return bytes;
   }
@@ -291,11 +201,7 @@ export async function assemblyGlb(bytes: Uint8Array, preview: Preview): Promise<
   const buffer = root.listBuffers()[0] ?? doc.createBuffer();
   const vec = (v: number[]) =>
     doc.createAccessor().setType("VEC3").setArray(new Float32Array(v)).setBuffer(buffer);
-  const geometry = [false, true].map((round) => {
-    const { data, normals } = prism(round);
-    return { pos: vec(data), normal: vec(normals) };
-  });
-  const meshes = new Map<string, ReturnType<typeof doc.createMesh>>();
+  const models = new Map<string, { name: string; mesh: ReturnType<typeof doc.createMesh> }[]>();
   for (const a of preview.assemblies) {
     const angle = (a.angle * Math.PI) / 360;
     const group = doc
@@ -304,36 +210,37 @@ export async function assemblyGlb(bytes: Uint8Array, preview: Preview): Promise<
       .setTranslation([a.x / 1000, preview.thickness / 1000, a.y / 1000])
       .setRotation([0, Math.sin(angle), 0, Math.cos(angle)]);
     scene.addChild(group);
-    for (const s of a.shapes) {
-      const key = s.color + String(s.round);
-      let mesh = meshes.get(key);
-      if (!mesh) {
-        const rgb = (i: number) => Math.pow(parseInt(s.color.slice(i, i + 2), 16) / 255, 2.2);
+    // Instances of the same module share buffers. Speakers may have different diameters.
+    const key = a.shapes[0]!.name + ":" + a.shapes[0]!.width;
+    let meshes = models.get(key);
+    if (!meshes) {
+      meshes = batches(a.shapes).map(({ name, color, polished, geometry }) => {
+        const rgb = (i: number) => Math.pow(parseInt(color.slice(i, i + 2), 16) / 255, 2.2);
         const mat = doc
-          .createMaterial()
+          .createMaterial(name)
           .setBaseColorFactor([rgb(1), rgb(3), rgb(5), 1])
-          .setMetallicFactor(0.15)
-          .setRoughnessFactor(0.65);
-        const g = geometry[Number(s.round)]!;
-        mesh = doc
+          .setMetallicFactor(polished ? 0.74 : 0.04)
+          .setRoughnessFactor(polished ? 0.32 : 0.62);
+        const index = doc
+          .createAccessor()
+          .setType("SCALAR")
+          .setArray(new Uint16Array(geometry.indices))
+          .setBuffer(buffer);
+        const mesh = doc
           .createMesh()
           .addPrimitive(
             doc
               .createPrimitive()
-              .setAttribute("POSITION", g.pos)
-              .setAttribute("NORMAL", g.normal)
+              .setAttribute("POSITION", vec(geometry.positions))
+              .setAttribute("NORMAL", vec(geometry.normals))
+              .setIndices(index)
               .setMaterial(mat),
           );
-        meshes.set(key, mesh);
-      }
-      group.addChild(
-        doc
-          .createNode(s.name)
-          .setMesh(mesh)
-          .setTranslation([s.x / 1000, s.z / 1000, s.y / 1000])
-          .setScale([s.width / 1000, s.height / 1000, s.depth / 1000]),
-      );
+        return { name, mesh };
+      });
+      models.set(key, meshes);
     }
+    for (const { name, mesh } of meshes) group.addChild(doc.createNode(name).setMesh(mesh));
   }
   return io.writeBinary(doc);
 }
