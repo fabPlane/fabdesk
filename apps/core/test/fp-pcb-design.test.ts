@@ -8,6 +8,7 @@ import { create } from "@bufbuild/protobuf";
 import {
   BoardLayer,
   DrcErrorType,
+  MarkerType,
   FootprintInstanceSchema,
   PadSchema,
   PadStackShape,
@@ -1322,32 +1323,29 @@ describe("embedded footprint placement recovery", () => {
       const bridge = {
         compile: async () => job,
       } as unknown as FpPcbBridgeClient;
-      const sessions = {
-        withRetry: async (_dir: string, fn: (s: { id: string; path: string }) => unknown) =>
-          fn({ id: "sess-1", path: join(dir, "board.kicad_pro") }),
-        board: async () => ({
-          drc: {
-            run: async (opts: { testFootprintsAgainstSchematic?: boolean }) => {
-              events.push(`drc:${opts.testFootprintsAgainstSchematic}`);
-              return {
-                markers: [
-                  {
-                    errorType: DrcErrorType.DRCET_MISSING_FOOTPRINT,
-                    violatingRule: "missing_footprint",
-                    description: "Missing footprint for U1 (SOIC-8)",
-                    excluded: false,
-                  },
-                  {
-                    errorType: DrcErrorType.DRCET_NET_CONFLICT,
-                    violatingRule: "net_conflict",
-                    description: "Pad U1:3 net mismatch (schematic=TXD, pcb=GND)",
-                    excluded: false,
-                  },
-                ],
-              };
-            },
+      let available = true;
+      const board = {
+        getFootprints: async () => [{ id: "fp", reference: "J8" }],
+        drc: {
+          markers: async () => {
+            events.push("markers");
+            if (!available) throw new Error("session lost");
+            return {
+              markers: [
+                { errorType: DrcErrorType.DRCET_MISSING_FOOTPRINT, description: "Missing footprint for U1 (SOIC-8)" },
+                { errorType: DrcErrorType.DRCET_NET_CONFLICT, description: "Pad U1:3 net mismatch (schematic=TXD, pcb=GND)" },
+                { markerType: MarkerType.MT_PARITY, items: [{ value: "fp" }], description: "filter mismatch" },
+                { markerType: MarkerType.MT_PARITY, excluded: true, description: "excluded" },
+                { errorType: DrcErrorType.DRCET_MISSING_COURTYARD, description: "Missing footprint courtyard" },
+              ],
+            };
           },
-        }),
+        },
+      };
+      const sessions = {
+        withRetry: async (_dir: string, fn: (s: unknown) => unknown) =>
+          fn({ id: "sess-1", path: join(dir, "board.kicad_pro"), kicad: { currentBoard: async () => board } }),
+        board: async () => { throw Error("reconciliation would reject the dirty board"); },
         restart: async () => {
           events.push("restart");
         },
@@ -1356,9 +1354,18 @@ describe("embedded footprint placement recovery", () => {
       const design = createFpPcbDesign({ bridge: () => bridge, sessions });
       const res = await design.build({ projectDir: dir });
       expect(res.ok).toBe(false);
-      expect(events).toEqual(["drc:true", "restart"]);
+      expect(events).toEqual(["markers", "restart"]);
+      expect(res.errors[0]?.message).toContain("J8: filter mismatch");
+      expect(res.errors[0]?.message).not.toContain("excluded");
+      expect(res.errors[0]?.message).not.toContain("courtyard");
       expect(res.errors[0]?.message).toContain("Missing footprint for U1 (SOIC-8)");
       expect(res.errors[0]?.message).toContain("Pad U1:3 net mismatch");
+
+      available = false;
+      const fallback = await design.build({ projectDir: dir });
+      expect(fallback.ok).toBe(false);
+      expect(fallback.errors[0]?.message).toContain("Rejected board was not saved");
+      expect(events).toEqual(["markers", "restart", "markers", "restart"]);
     } finally {
       await rm(dir, { recursive: true, force: true });
     }

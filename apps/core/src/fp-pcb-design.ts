@@ -22,6 +22,7 @@ import { basename, isAbsolute, join, resolve } from "node:path";
 import { create } from "@bufbuild/protobuf";
 import {
   DrcErrorType,
+  MarkerType,
   ElectricalPinType,
   ErcErrorType,
   BoardGraphicShapeSchema,
@@ -113,7 +114,7 @@ import {
   type RouteSummary,
 } from "@fabdesk/tools";
 import type { FpPcbBridgeClient } from "./fp-pcb-bridge";
-import { BOARD_PCB, BOARD_PRO, NativeRevisionConflict, type FpPcbSessions } from "./fp-pcb-session";
+import { BOARD_PCB, BOARD_PRO, NativeRevisionConflict, type FpPcbSessions, type ProjectSession } from "./fp-pcb-session";
 import { describeSourceSymbol, type KicadLibraryCatalog } from "./kicad-library-catalog";
 import { partSearchTokens, rankPartSearch } from "./part-search-ranking";
 import {
@@ -253,6 +254,36 @@ function copperPolygon(polygon: PolygonWithHoles): CopperPolygon {
     outline: polyLinePoints(polygon.outline),
     holes: polygon.holes.map(polyLinePoints),
   };
+}
+
+// Read the compiler's markers on the same live document. Re-entering sessions.board()
+// would reconcile the rejected, unsaved board against disk before we can inspect it.
+async function compileParityDetails(session: ProjectSession): Promise<string[]> {
+  const board = await session.kicad.currentBoard();
+  if (!board) return [];
+  const drc = await board.drc.markers();
+  const parityTypes = new Set<DrcErrorType>([
+    DrcErrorType.DRCET_MISSING_FOOTPRINT,
+    DrcErrorType.DRCET_DUPLICATE_FOOTPRINT,
+    DrcErrorType.DRCET_NET_CONFLICT,
+    DrcErrorType.DRCET_EXTRA_FOOTPRINT,
+    DrcErrorType.DRCET_SCHEMATIC_PARITY,
+    DrcErrorType.DRCET_SCHEMATIC_FIELDS_PARITY,
+    DrcErrorType.DRCET_FOOTPRINT_FILTERS,
+  ]);
+  const markers = drc.markers.filter(
+    (m) => !m.excluded && (m.markerType === MarkerType.MT_PARITY || parityTypes.has(m.errorType)),
+  );
+  const refs = new Map<string, string>();
+  if (markers.some((m) => m.items?.length)) {
+    for (const fp of await board.getFootprints().catch(() => []))
+      refs.set(fp.id, fp.reference);
+  }
+  return markers.slice(0, 10).flatMap((m) => {
+    const detail = m.description?.trim() || m.violatingRule?.trim();
+    const names = (m.items ?? []).map((id) => refs.get(id.value)).filter(Boolean);
+    return detail ? [(names.length ? names.join(", ") + ": " : "") + detail] : [];
+  });
 }
 
 async function copperPads(board: Board): Promise<CopperPad[]> {
@@ -744,25 +775,31 @@ export function createFpPcbDesign(deps: FpPcbDesignDeps): DesignService {
       }
     };
     opts.progress?.(0.05, "session");
-    const job = await deps.sessions.withRetry(opts.projectDir, (s) => {
+    const { job, parityDetails } = await deps.sessions.withRetry(opts.projectDir, (s) => {
       // The compile registers libraries, which saves KiCad's in-memory tables over the saved ones.
-      return deps.sessions.preservingProjectLibraries(opts.projectDir, s, () => deps.bridge().compile(
-        s.id,
-        {
-          source,
-          ...(s.path ? {} : { project: { path: join(opts.projectDir, BOARD_PRO) } }),
-          ...(opts.board ? { board: opts.board } : {}),
-          ...(opts.rebuild ? { rebuild: opts.rebuild } : {}),
-          autoplace: true,
-          save: true,
-          netlistPath: PROJECT_FILES.compileNet,
-        },
-        {
-          ...(opts.signal ? { signal: opts.signal } : {}),
-          onProgress: (j: FpPcbCompileJob) =>
-            opts.progress?.(STAGE_FRACTION[j.state] ?? 0.5, j.state),
-        },
-      ));
+      return deps.sessions.preservingProjectLibraries(opts.projectDir, s, async () => {
+        const job = await deps.bridge().compile(
+          s.id,
+          {
+            source,
+            ...(s.path ? {} : { project: { path: join(opts.projectDir, BOARD_PRO) } }),
+            ...(opts.board ? { board: opts.board } : {}),
+            ...(opts.rebuild ? { rebuild: opts.rebuild } : {}),
+            autoplace: true,
+            save: true,
+            netlistPath: PROJECT_FILES.compileNet,
+          },
+          {
+            ...(opts.signal ? { signal: opts.signal } : {}),
+            onProgress: (j: FpPcbCompileJob) =>
+              opts.progress?.(STAGE_FRACTION[j.state] ?? 0.5, j.state),
+          },
+        );
+        const parityDetails = job.result?.diagnostics.some((d) => d.code === "schematic_parity")
+          ? await compileParityDetails(s).catch(() => [])
+          : [];
+        return { job, parityDetails };
+      });
     });
     // The project may have been created by this job: the session now has a board and a path.
     if (job.state === "cancelled") throw new ToolError("compile cancelled", "cancelled");
@@ -797,40 +834,13 @@ export function createFpPcbDesign(deps: FpPcbDesignDeps): DesignService {
       await deps.sessions.adoptSaved?.(opts.projectDir, "board.kicad_sch");
       await afterSuccessfulBuild(opts, source.files[entrypoint], warnings);
     } else {
-      if (errors.some((e) => e.type === "schematic_parity")) {
-        const parityDetails = await deps.sessions
-          .board(opts.projectDir)
-          .then((board) => board.drc.run({ testFootprintsAgainstSchematic: true }))
-          .then((drc) => {
-            const parityTypes = new Set<DrcErrorType>([
-              DrcErrorType.DRCET_MISSING_FOOTPRINT,
-              DrcErrorType.DRCET_DUPLICATE_FOOTPRINT,
-              DrcErrorType.DRCET_NET_CONFLICT,
-              DrcErrorType.DRCET_EXTRA_FOOTPRINT,
-              DrcErrorType.DRCET_SCHEMATIC_PARITY,
-              DrcErrorType.DRCET_SCHEMATIC_FIELDS_PARITY,
-            ]);
-            return (drc.markers ?? [])
-              .filter(
-                (m) =>
-                  !m.excluded &&
-                  (parityTypes.has(m.errorType) ||
-                    /parity|footprint|net conflict|missing|extra|duplicate/i.test(
-                      `${m.violatingRule ?? ""} ${m.description ?? ""}`,
-                    )),
-              )
-              .map((m) => m.description?.trim() || m.violatingRule?.trim())
-              .filter((d): d is string => Boolean(d))
-              .slice(0, 10);
-          })
-          .catch(() => [] as string[]);
-        if (parityDetails.length) {
-          for (const err of errors) {
-            if (err.type === "schematic_parity") {
-              err.message = `${err.message} Details: ${parityDetails.join("; ")}`;
-            }
-          }
-        }
+      for (const err of errors) {
+        if (err.type !== "schematic_parity") continue;
+        // The rejected board will be discarded. DRC on disk would check another revision.
+        err.message = err.message.replace("; inspect DRC before routing or release.", ".");
+        err.message += parityDetails.length
+          ? ` Rejected board: ${parityDetails.join("; ")}`
+          : " Rejected board was not saved. Check source symbol, footprint and net assignments.";
       }
       // A rejected compile can leave the live KiCad session dirty relative to disk or leave empty
       // stub files behind on a first greenfield compile. Close the session and remove any stub
