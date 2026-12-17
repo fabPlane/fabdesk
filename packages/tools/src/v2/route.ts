@@ -1,3 +1,4 @@
+import { loadIntent, repairMetrics, regressionsSince } from "./intent";
 import { pathInputs, pathPairs } from "./saved-board";
 /**
  * Fabdesk v2 routing & durable job tools: `board_route` and `job_control`.
@@ -186,6 +187,7 @@ async function scoreStageBoard(
 function buildPerNetWidths(
   boardText: string,
   opts: {
+    minimums?: Record<string, number> | undefined;
     widthMm?: number | undefined;
     nets?: string[] | undefined;
     perNet?: Array<z.infer<typeof PerNetRule>> | undefined;
@@ -231,6 +233,12 @@ function buildPerNetWidths(
     }
   } catch {
     /* ignore unparseable mock/stub boards */
+  }
+
+  // A saved minimum is a floor, never permission to narrow wider seed copper.
+  for (const [net, width] of Object.entries(opts.minimums ?? {})) {
+    if (opts.nets?.length && !opts.nets.includes(net)) continue;
+    byNet.set(net, {net, widthMm: Math.max(width, byNet.get(net)?.widthMm ?? 0)});
   }
 
   // Apply explicit global widthMm to explicitly requested nets.
@@ -302,10 +310,11 @@ type VariantOutcome = {
   before: ScoreSummary;
   after?: ScoreSummary & { newErrors: number; newlyOpenNets: string[] };
   narrowedNets: string[];
+  regressions?: string[];
 };
 
 export function isVariantBetter(v: VariantOutcome, before: ScoreSummary): boolean {
-  if (v.error || !v.after) return false;
+  if (v.error || !v.after || v.regressions?.length) return false;
   if (v.after.newErrors || v.after.newlyOpenNets.length) return false;
   if (v.narrowedNets.length > 0) return false;
   if (v.after.errors > before.errors) return false;
@@ -377,6 +386,7 @@ async function runSingleVariant(
   cli: KicadCli,
   params: {
     projectDir: string;
+    seed?: string;
     sourceDir: string;
     stem: string;
     pcbName: string;
@@ -426,6 +436,7 @@ async function runSingleVariant(
     stageStem,
     stagePcbName,
   );
+  if (params.seed !== undefined) await writeFile(activeBoardPath, params.seed);
   // Persist the pre-routing origin snapshot captured before staging/routing any variant.
   await writeJson(join(params.stageDir, "origin.json"), {
     project: params.projectDir,
@@ -737,9 +748,9 @@ export const board_route = defineTool({
   toolset: "core",
   title: "Route, unroute, adopt, or diagnose PCB nets and pad-to-pad skew",
   description:
-    "Direct PCB routing across freerouting, fab_router, krt, and tracemaker. Automatically preserves existing seed trace widths and .kicad_pro rules, scores every attempt with refilled-zone project-severity KiCad DRC, and supports up to 4 side-by-side variants. action='route' routes on an isolated copy and adopts per adopt policy; 'adopt' applies a retained candidatePath; 'unroute' clears named nets (or all with confirmAll=true); 'diagnose' reports open-net walls, crossings, and diff-pair paths vs total lengths. Use 'measure' with pathPairs for read-only pin paths without DRC.",
+    "action=repair stages up to three scoped passes on shorts, opens and saved intent violations, stopping on regression or no progress. Direct PCB routing across freerouting, fab_router, krt, and tracemaker. Automatically preserves existing seed trace widths and .kicad_pro rules, scores every attempt with refilled-zone project-severity KiCad DRC, and supports up to 4 side-by-side variants. action='route' routes on an isolated copy and adopts per adopt policy; 'adopt' applies a retained candidatePath; 'unroute' clears named nets (or all with confirmAll=true); 'diagnose' reports open-net walls, crossings, and diff-pair paths vs total lengths. Use 'measure' with pathPairs for read-only pin paths without DRC.",
   inputSchema: {
-    action: z.enum(["route", "adopt", "unroute", "diagnose", "measure"]).default("route"),
+    action: z.enum(["route", "repair", "adopt", "unroute", "diagnose", "measure"]).default("route"),
     router: RouterChoice.default("auto"),
     nets: z.array(z.string().min(1)).max(500).optional(),
     unrouteFirst: z.boolean().default(false).describe("Clear existing copper on `nets` before routing."),
@@ -785,6 +796,8 @@ export const board_route = defineTool({
       const pcbRel = relative(project.dir, files.pcb);
       const pcbName = basename(files.pcb);
 
+      if (args.action === "repair" && (args.adopt === "always" || args.variants || args.unrouteFirst || args.ripNets || args.ripBlockersRadiusMm || args.replaceNewer))
+        throw new ToolError("Repair controls its own rip modes and requires guarded adoption or never.", "invalid_args");
       if (args.pathPairs && args.action !== "diagnose" && args.action !== "measure")
         throw new ToolError("pathPairs requires action=measure or diagnose.", "invalid_args");
       if (args.pathPairs?.some(pair => pair.p === pair.n))
@@ -942,6 +955,198 @@ export const board_route = defineTool({
         const originFiles = await designFileHashes(project.dir, { pcb: pcbRel });
         const boardText = await readFile(files.pcb, "utf8");
         const before = await scoreStageBoard(ctx, cli, files.pcb, join(runDir, "drc-before.json"));
+        const intent = await loadIntent(project.dir, files.pcb);
+        if (args.action === "repair") {
+          const router =
+            args.router === "auto"
+              ? await pickAutoRouter(ctx, { wantKrtFeatures: Boolean(args.pairs?.length) })
+              : args.router;
+          const history = [];
+          let best = before;
+          let seed = boardText;
+          let review = repairMetrics(seed, intent?.data);
+          let winner: VariantOutcome | undefined;
+          let stop = "pass limit";
+          const deadline = Date.now() + Math.min(1800, Math.max(5, args.timeoutSeconds)) * 1000;
+          const inScope = (net: string) => !args.nets?.length || args.nets.includes(net);
+          for (let pass = 1; pass <= 3; pass++) {
+            ctx.signal.throwIfAborted();
+            const repair = conflictingCopper(
+              seed,
+              best.shortIds ?? [],
+              args.nets,
+              args.locksApproved,
+            );
+            const opens = best.openNets.filter(inScope);
+            const violation = review.checks.find(
+              (c) => c.status === "outside" && c.nets.every(inScope),
+            );
+            const reroute = !repair.nets.length && !opens.length;
+            const targets = repair.nets.length
+              ? repair.nets
+              : opens.length
+                ? opens
+                : (violation?.nets ?? []);
+            if (!targets.length) {
+              stop = "no eligible routing targets";
+              break;
+            }
+            const pairs =
+              args.pairs?.filter((p) => targets.includes(p.p) && targets.includes(p.n)) ?? [];
+            for (const p of intent?.data.pairs ?? []) {
+              if (
+                targets.includes(p.p) &&
+                targets.includes(p.n) &&
+                !pairs.some((q) => q.p === p.p || q.n === p.p)
+              )
+                pairs.push({ p: p.p, n: p.n, skewToleranceMm: p.maxSkewMm });
+            }
+            const perNet = buildPerNetWidths(seed, {
+              widthMm: args.widthMm,
+              nets: targets,
+              perNet: args.perNet,
+              pairs,
+            });
+            for (const [net, width] of Object.entries(intent?.data.minWidthMm ?? {})) {
+              if (!targets.includes(net)) continue;
+              const rule = perNet.find((r) => r.net === net);
+              if (rule) rule.widthMm = Math.max(rule.widthMm ?? 0, width);
+              else perNet.push({ net, widthMm: width });
+            }
+            const timeoutMs = deadline - Date.now();
+            if (timeoutMs < 1) {
+              stop = "time limit";
+              break;
+            }
+            const attempt = await runSingleVariant(ctx, cli, {
+              projectDir: project.dir,
+              sourceDir: boardDir,
+              stem: files.stem,
+              pcbName,
+              stageDir: join(runDir, "repair-" + pass),
+              originFiles,
+              label: "repair-" + pass,
+              router,
+              before: best,
+              nets: targets,
+              repair,
+              seed,
+              unrouteFirst: reroute,
+              locksApproved: args.locksApproved,
+              widthMm: args.widthMm,
+              clearanceMm: args.clearanceMm,
+              viaDiameterMm: args.viaDiameterMm,
+              viaDrillMm: args.viaDrillMm,
+              perNet,
+              pairs,
+              layers: args.layers,
+              freeroutingPasses: args.freeroutingPasses,
+              timeoutMs,
+            });
+            const candidatePath = relative(project.dir, attempt.boardPath);
+            if (!attempt.after || attempt.error) {
+              history.push({ pass, targets, accepted: false, error: attempt.error });
+              stop = "router failed";
+              break;
+            }
+            const next = await readFile(attempt.boardPath, "utf8");
+            const measured = repairMetrics(next, intent?.data);
+            const regressions = regressionsSince(review, measured);
+            const after = attempt.after;
+            const improvedTarget =
+              reroute &&
+              measured.checks.some(
+                (c, i) => c.status === "within" && review.checks[i]?.status === "outside",
+              );
+            const safe =
+              !after.newErrors &&
+              !after.newlyOpenNets.length &&
+              !attempt.narrowedNets.length &&
+              after.errors <= best.errors &&
+              after.unconnected <= best.unconnected &&
+              after.warnings <= best.warnings &&
+              !regressions.length;
+            const accepted =
+              safe && next !== seed && (isVariantBetter(attempt, best) || improvedTarget);
+            history.push({
+              pass,
+              targets,
+              accepted,
+              candidatePath,
+              after,
+              regressions,
+              narrowed: attempt.narrowedNets,
+              checks: measured.checks,
+            });
+            if (!accepted) {
+              stop = safe ? "no progress" : "regression";
+              break;
+            }
+            best = after;
+            seed = next;
+            review = measured;
+            winner = attempt;
+          }
+          ctx.signal.throwIfAborted();
+          if (
+            (await loadIntent(project.dir, files.pcb))?.sha256 !== intent?.sha256 ||
+            (await readFile(files.pcb, "utf8")) !== boardText
+          )
+            throw new ToolError(
+              "Board or intent changed during repair. Recheck and retry.",
+              "precondition",
+            );
+          const candidatePath = winner ? relative(project.dir, winner.boardPath) : null;
+          const report = join(runDir, "repair.json");
+          await writeJson(report, { before, history, stop, candidatePath, intent });
+          let adoption;
+          if (winner && args.adopt !== "never") {
+            releaseJob();
+            if ((await readFile(winner.boardPath, "utf8")) !== seed)
+              throw new ToolError("Repair candidate changed", "precondition");
+            adoption = await adoptCandidate(ctx, {
+              routeCandidate: true,
+              candidate: winner.boardPath,
+              board: pcbRel,
+              reason: args.reason ?? "guarded routing repair",
+              ...(args.locksApproved ? { locks_approved: args.locksApproved } : {}),
+            });
+          }
+          return ok(
+            [
+              "Repair stopped: " +
+                stop +
+                ". " +
+                history.length +
+                " attempts. DRC errors " +
+                before.errors +
+                " → " +
+                best.errors +
+                ", opens " +
+                before.unconnected +
+                " → " +
+                best.unconnected +
+                ".",
+              adoption?.text ?? "Source unchanged.",
+              "Report: " +
+                relative(project.dir, report) +
+                ". Repeat board_check with parity and ERC, then re-export and check CAM. Impedance and datasheet checks remain manual.",
+            ].join("\n"),
+            {
+              before,
+              best,
+              history: history.map(step => ({
+                ...step,
+                ...("checks" in step && step.checks ? { checks: step.checks.slice(0, 10) } : {}),
+              })),
+              stop,
+              candidatePath,
+              adopted: !!adoption,
+              ...(adoption ? { adoption: adoption.data } : {}),
+              report: relative(project.dir, report),
+            },
+          );
+        }
         const repair = args.ripConflicting
           ? conflictingCopper(boardText, before.shortIds ?? [], args.nets, args.locksApproved)
           : undefined;
@@ -958,6 +1163,7 @@ export const board_route = defineTool({
           args = { ...args, nets: targets };
         }
         const perNet = buildPerNetWidths(boardText, {
+          minimums: intent?.data.minWidthMm,
           widthMm: args.widthMm,
           nets: args.nets,
           perNet: args.perNet,
@@ -989,6 +1195,7 @@ export const board_route = defineTool({
           const variantPerNet =
             spec.widthMm !== undefined && spec.widthMm !== args.widthMm
               ? buildPerNetWidths(boardText, {
+                  minimums: intent?.data.minWidthMm,
                   widthMm: spec.widthMm,
                   nets: args.nets,
                   perNet: args.perNet,
@@ -1077,6 +1284,16 @@ export const board_route = defineTool({
           }
         }
 
+        if (intent) {
+          const initial = repairMetrics(boardText, intent.data);
+          for (const outcome of outcomes) {
+            if (!outcome.after) continue;
+            const measured = repairMetrics(await readFile(outcome.boardPath, "utf8"), intent.data);
+            outcome.regressions = regressionsSince(initial, measured);
+          }
+        }
+        if ((await loadIntent(project.dir, files.pcb))?.sha256 !== intent?.sha256)
+          throw new ToolError("Board intent changed during routing. Recheck and retry.", "precondition");
         const winner = rankVariants(outcomes);
         const adoptTarget =
           args.adopt === "always"
@@ -1157,7 +1374,7 @@ export const board_route = defineTool({
               },
         );
 
-        const nextAdoptArgs = winner && args.adopt === "never"
+        const nextAdoptArgs = winner && !winner.regressions?.length && args.adopt === "never"
           ? {
               action: "adopt" as const,
               candidatePath: relative(project.dir, winner.boardPath),
@@ -1191,6 +1408,7 @@ export const board_route = defineTool({
                   row.narrowedNets.length ? ` | WARNING narrowed: ${row.narrowedNets.join(", ")}` : ""
                 }`,
           ),
+          ...outcomes.filter(o => o.regressions?.length).map(o => o.label + " regresses " + o.regressions!.slice(0,5).join(", ")),
           ...shortsNote,
           ...(adoption
             ? [adoption.text]
@@ -1210,6 +1428,7 @@ export const board_route = defineTool({
             before,
             ...(conflictReport ? { conflictReport } : {}),
             adopted: adoptedLabel,
+            ...(intent ? {intent: intent.sha256, regressions: outcomes.map(o => o.regressions ?? [])} : {}),
             variants: summaryRows,
             ...(adoption ? { adoption: adoption.data } : {}),
             ...(!adoption && nextAdoptArgs

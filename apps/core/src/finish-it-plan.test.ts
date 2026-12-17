@@ -393,3 +393,23 @@ describe("which board Finish it judges by no new failure", () => {
     expect(await boardPlacedByOwner(await board(routed, { build: { ok: false }, "schematic-sync": { saved: false } }))).toBe(true);
   });
 });
+
+test("verification uses current intent even when DRC is clean", async () => {
+  const dir = await tempDir();
+  const board = "(kicad_pcb)";
+  const intent = JSON.stringify({source:"brief",minWidthMm:{A:0.2}});
+  const hash = (s:string) => createHash("sha256").update(s).digest("hex");
+  await mkdir(join(dir,"reports"));
+  await writeFile(join(dir,"board.kicad_pcb"),board);
+  await writeFile(join(dir,"board.intent.json"),intent);
+  const report = (status:string) => writeFile(join(dir,"reports/drc.json"), JSON.stringify({
+    counts:{errors:0,unconnected:0},pcbRevision:{sha256:hash(board)},
+    intent:{sha256:hash(intent),checks:[{status}]},
+  }));
+  await report("outside");
+  expect(milestoneDone("verify",await inspectProject(dir))).toBe(false);
+  await report("within");
+  expect(milestoneDone("verify",await inspectProject(dir))).toBe(true);
+  await writeFile(join(dir,"board.intent.json"),intent.replace("0.2","0.4"));
+  expect(milestoneDone("verify",await inspectProject(dir))).toBe(false);
+});

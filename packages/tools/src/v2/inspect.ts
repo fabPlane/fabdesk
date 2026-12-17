@@ -1,3 +1,4 @@
+import { loadIntent } from "./intent";
 /**
  * Fabdesk v2 inspection tools: `project_status`, `pcb_inspect`, and `schematic_inspect`.
  * Direct-engine, bounded outputs, flat typed schemas, zero v1 workflow ceremony.
@@ -68,6 +69,7 @@ export const project_status = defineTool({
     }
     const project = ctx.requireProject();
     const manifest = project.manifest();
+    const intent = await loadIntent(project.dir, p(project, PROJECT_FILES.boardPcb));
     const [pcb, sch, pro, netlist, cli, designStatus] = await Promise.all([
       fileMeta(p(project, PROJECT_FILES.boardPcb)),
       fileMeta(p(project, PROJECT_FILES.boardSch)),
@@ -157,6 +159,7 @@ export const project_status = defineTool({
       `KiCad CLI: ${cli ? `${cli.version} (${cli.path})` : "unavailable"}`,
       `PCB bridge: ${designStatus.ok ? `ready (${designStatus.url})` : `unavailable (${designStatus.reason ?? "not running"})`}`,
       `Routers: ${routerSummary}`,
+      ...(intent ? ["Design intent " + intent.file + " (" + intent.sha256.slice(0,8) + "): " + JSON.stringify(intent.data).slice(0,1000)] : []),
       ...(sketches.length ? [`Sketches: ${sketches.map((s) => `${PROJECT_FILES.sketches}/${s}`).join(", ")}`] : []),
       ...(drc?.counts
         ? [`Last DRC (${drcBoard}): ${drc.counts.errors} errors, ${drc.counts.warnings} warnings, ${drc.counts.unconnected} unconnected`]
@@ -178,6 +181,7 @@ export const project_status = defineTool({
       bridge: designStatus,
       routers,
       sketches: sketches.map((s) => `${PROJECT_FILES.sketches}/${s}`),
+      intent,
       lastDrc: drc?.counts ?? null,
       lastDrcBoard: drc?.counts ? drcBoard : null,
       taskComparison: taskComparisonError ? { error: taskComparisonError } : compactTaskComparison(taskComparison),

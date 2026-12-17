@@ -289,3 +289,140 @@ test("pcb_place, pcb_outline, and board_eco have clean single-mode schemas", () 
   expect(ecoKeys).toContain("resizeHole");
   expect(ecoKeys).toContain("adopt");
 });
+
+test("saved intent is visible across checks, with manual targets and temporary overrides", async () => {
+  const { project, invoke } = await fixture();
+  const path = join(project.dir, "board.intent.json");
+  const data = {
+    source: "test brief",
+    railAmps: { A: 1 },
+    minWidthMm: { A: 0.3, MISSING: 0.1 },
+    pairs: [{ p: "A", n: "B", maxSkewMm: 1, impedanceOhms: 90 }],
+    requirements: [{ source: "R1 drawing", requirement: "Inspect body clearance" }],
+    drillProfile: "jlcpcb-2layer-1oz",
+  };
+  await writeFile(path, JSON.stringify(data));
+  expect((await invoke("project_status", {})).json).toMatchObject({ intent: { data } });
+  const result = await invoke("board_check", { erc: false, railAmps: { A: 2 } });
+  expect(result.json).toMatchObject({
+    intent: {
+      count: 3,
+      manualCount: 2,
+      findings: [{ status: "outside" }, { status: "unchecked" }, { actual: 4 }],
+    },
+    electrical: { power: expect.arrayContaining([expect.objectContaining({ net: "A", amps: 2 })]) },
+    drillScreen: { profile: data.drillProfile },
+  });
+  expect(result.text).toContain("action=repair");
+  await invoke("board_check", { erc: false });
+  const report = JSON.parse(await readFile(join(project.dir, "reports/drc.json"), "utf8"));
+  expect(report.intent.data).toEqual(data);
+  expect(report.electrical.power.find((p: { net: string }) => p.net === "A").amps).toBe(1);
+  await writeFile(path, JSON.stringify({ ...data, railAmp: 3 }));
+  await expect(invoke("board_route", { action: "repair", router: "fab_router" })).rejects.toThrow(
+    "Invalid board.intent.json",
+  );
+});
+
+test("repair carries forward only measured improvements and keeps the previous winner on regression", async () => {
+  const { project, services, path, invoke } = await fixture();
+  await writeFile(
+    join(project.dir, "board.intent.json"),
+    JSON.stringify({ source: "brief", minWidthMm: { A: 0.3, B: 0.3 } }),
+  );
+  const original = services.design.route;
+  const targets: string[][] = [];
+  const seeds: string[] = [];
+  services.design.route = async (dir, opts, progress) => {
+    targets.push(opts.nets ?? []);
+    const pcb = join(dir, "board.kicad_pcb");
+    const seed = await readFile(pcb, "utf8");
+    seeds.push(seed);
+    await writeFile(pcb, seed.replaceAll("(width 0.2)", "(width 0.3)"));
+    return original(dir, opts, progress);
+  };
+  services.kicad.runDrc = async () => ({
+    violations: [],
+    unconnected: [],
+    schematicParity: [],
+    counts: { errors: 0, warnings: targets.length === 2 ? 1 : 0, unconnected: 0 },
+  });
+  const result = await invoke("board_route", {
+    action: "repair",
+    router: "fab_router",
+    adopt: "never",
+  });
+  expect(targets).toEqual([["A"], ["B"]]);
+  expect(seeds[1]).toContain("(width 0.3)");
+  expect(result.json).toMatchObject({
+    adopted: false,
+    stop: "regression",
+    history: [{ accepted: true }, { accepted: false }],
+  });
+  const candidate = (result.json as { candidatePath: string }).candidatePath;
+  expect(await readFile(join(project.dir, candidate), "utf8")).toEqual(seeds[1]!);
+  expect(await readFile(path, "utf8")).toBe(board);
+});
+
+test("repair stops on unchanged copper and refuses changes to intent mid-run", async () => {
+  const { project, invoke, services, path } = await fixture();
+  const file = join(project.dir, "board.intent.json");
+  await writeFile(file, JSON.stringify({ source: "brief", minWidthMm: { A: 0.3 } }));
+  const args = { action: "repair", router: "fab_router" };
+  expect((await invoke("board_route", args)).json).toMatchObject({
+    adopted: false,
+    stop: "no progress",
+  });
+  const original = services.design.route;
+  services.design.route = async (dir, opts, progress) => {
+    await writeFile(file, JSON.stringify({ source: "changed" }));
+    return original(dir, opts, progress);
+  };
+  await expect(invoke("board_route", args)).rejects.toThrow("intent changed");
+  expect(await readFile(path, "utf8")).toBe(board);
+});
+
+test("normal routing preserves wider seeds and rejects a DRC improvement that breaks saved skew", async () => {
+  const { project, services, invoke, path } = await fixture();
+  await writeFile(join(project.dir, "board.intent.json"), JSON.stringify({
+    source: "test", minWidthMm: { A: 0.1 }, pairs: [{ p: "A", n: "B", maxSkewMm: 4 }],
+  }));
+  let routed = false;
+  let settings: unknown;
+  const original = services.design.route;
+  services.design.route = async (dir, opts, progress) => {
+    routed = true;
+    settings = opts.settings;
+    await writeFile(join(dir, "board.kicad_pcb"), board.replace("(end 9 5)", "(end 10 5)"));
+    return original(dir, opts, progress);
+  };
+  services.kicad.runDrc = async () => ({
+    violations: [], unconnected: [], schematicParity: [],
+    counts: { errors: 0, warnings: routed ? 0 : 1, unconnected: 0 },
+  });
+  const result = await invoke("board_route", { router: "fab_router" });
+  expect(settings).toMatchObject({ perNet: expect.arrayContaining([expect.objectContaining({net:"A",widthMm:0.2})]) });
+  expect(result.json).toMatchObject({ adopted: null, regressions: [['maxSkewMm["A","B"]']] });
+  expect(await readFile(path,"utf8")).toBe(board);
+});
+
+test.skipIf(!cli)("live repair resolves a measured short and checks the staged result", async () => {
+  const { services, invoke, path } = await fixture();
+  services.kicad.runDrc = (_, opts) => runDrc(cli!, opts);
+  const route = services.design.route;
+  services.design.route = async (dir, opts, progress) => {
+    const pcb = join(dir, "board.kicad_pcb");
+    const seed = await readFile(pcb, "utf8");
+    expect(seed).not.toContain(id);
+    expect(opts.nets).toEqual(["A"]);
+    const tracks = ["1 5) (end 1 2", "1 2) (end 9 2", "9 2) (end 9 5"]
+      .map(path => `(segment (start ${path}) (width 0.2) (layer "F.Cu") (net 1))`).join("\n");
+    await writeFile(pcb, seed.trimEnd().slice(0,-1) + tracks + ")");
+    return route(dir, opts, progress);
+  };
+  const result = await invoke("board_route", {action:"repair", router:"fab_router",adopt:"never"});
+  const data = result.json as {before:{errors:number},best:{errors:number}, history:{accepted:boolean}[]};
+  expect(data.best.errors).toBeLessThan(data.before.errors);
+  expect(data.history[0]?.accepted).toBe(true);
+  expect(await readFile(path,"utf8")).toBe(board);
+},30000);

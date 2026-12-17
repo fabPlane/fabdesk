@@ -13,7 +13,7 @@ import {
   type FinishItMilestoneId,
   type FinishItMilestoneState,
 } from "@fabdesk/protocol";
-import { baselineRecovery, acceptanceSatisfied, readAcceptanceState, readDoneMode, readReviewGate, type AcceptanceState, type DoneMode, type ReviewGate } from "@fabdesk/tools";
+import { loadBoardIntent, baselineRecovery, acceptanceSatisfied, readAcceptanceState, readDoneMode, readReviewGate, type AcceptanceState, type DoneMode, type ReviewGate } from "@fabdesk/tools";
 
 export type FinishItSnapshot = {
   hasNetlist: boolean;
@@ -22,6 +22,7 @@ export type FinishItSnapshot = {
   hasSchematic: boolean;
   routed: boolean;
   routeOpen: number | null;
+  intentIssue?: string;
   drcErrors: number | null;
   drcUnconnected: number | null;
   ercErrors: number | null;
@@ -163,8 +164,30 @@ export async function inspectProject(
   const drcEvidence = drcReport as {
     pcbRevision?: { sha256?: string };
     schematicParityChecked?: boolean;
+    intent?: { sha256?: string; checks?: {status:string}[]; overrides?: { drillProfile?:unknown; railAmps?:unknown } };
+    drillScreen?: { status?:string };
+    cam?: { gaps?: {below?:number}[] };
   } | null;
   const drcMatchesBoard = drcEvidence?.pcbRevision?.sha256 === boardHash && boardHash !== null;
+  let intentIssue: string | undefined;
+  try {
+    const intent = await loadBoardIntent(dir, boardPath);
+    if (intent) {
+      const evidence = drcEvidence?.intent;
+      if (!drcMatchesBoard || intent.sha256 !== evidence?.sha256 || !Array.isArray(evidence.checks))
+        intentIssue = "run board_check for current board and intent";
+      else if (evidence.overrides?.drillProfile || evidence.overrides?.railAmps)
+        intentIssue = "repeat board_check with saved intent and no temporary overrides";
+      else if (evidence.checks.some(c => c.status !== "within"))
+        intentIssue = "saved width or skew targets unmet or unchecked";
+      else if (intent.data.drillProfile && (!drcEvidence?.drillScreen?.status ||
+          ["violations","profile_mismatch","unavailable"].includes(drcEvidence.drillScreen.status) ||
+          drcEvidence.cam?.gaps?.some(g => g.below)))
+        intentIssue = "review saved manufacturing limits";
+    }
+  } catch {
+    intentIssue = "check board.intent.json and rerun board_check";
+  }
   // Legacy reports use timestamps; revision-bearing reports must describe this exact PCB.
   const drc = drcEvidence?.pcbRevision?.sha256 && !drcMatchesBoard ? null : countsOf(drcReport);
   const erc = countsOf(await readFreshJson(join(dir, "reports", "erc.json"), ercSource));
@@ -193,6 +216,7 @@ export async function inspectProject(
     hasSchematic: schematic,
     routed,
     routeOpen,
+    ...(intentIssue ? { intentIssue } : {}),
     drcErrors: drc?.errors ?? null,
     drcUnconnected: drc?.unconnected ?? null,
     ercErrors: erc?.errors ?? null,
@@ -259,6 +283,7 @@ export function milestoneDone(id: FinishItMilestoneId, snap: FinishItSnapshot): 
       // every finding settled on the saved board; a board change since the last review makes it stale
       return snap.review?.state === "pass";
     case "verify":
+      if (snap.intentIssue) return false;
       if(snap.acceptance) return snap.acceptance.state === "current" && snap.acceptance.pass && snap.acceptance.kicad?.errors === 0 && snap.acceptance.kicad?.unconnected === 0;
       return (
         snap.drcErrors === 0 &&
@@ -349,6 +374,7 @@ export function snapshotNote(id: FinishItMilestoneId, snap: FinishItSnapshot): s
           ? "DRC not run"
           : `DRC ${snap.drcErrors} error${snap.drcErrors === 1 ? "" : "s"}`,
       );
+      if (snap.intentIssue) parts.push(snap.intentIssue);
       if (snap.drcUnconnected !== null) parts.push(`${snap.drcUnconnected} unconnected`);
       if (snap.hasSchematic)
         parts.push(
@@ -386,10 +412,10 @@ export function finishItPrompt(input: {
     ? "Continue the Finish it run. Finish the remaining work without asking about routine steps; if the same blocker is still in the way, ask the user for what clears it (see Rules) instead of repeating the attempt."
     : "Finish it mode: take this partially done fabPlane project all the way to a manufacturable board. Do not ask the user step-by-step questions; ask only when you are blocked on something the user alone can supply. Work autonomously with the fabPlane MCP tools.";
   const steps = [
-    "1. schematic — author the circuit using schematic_edit (native KiCad) or circuit.netlist.json + circuit_build; search libraries with parts_search and inspect pinouts with part_describe.",
+    "1. schematic — read project_status and preserve sourced requirements in board.intent.json (project_status help=intent). Then author the circuit using schematic_edit (native KiCad) or circuit.netlist.json + circuit_build; search libraries with parts_search and inspect pinouts with part_describe.",
     "2. build — run circuit_build (or pcb_update_from_schematic after schematic_edit), set board bounds with pcb_outline, and place components with pcb_place.",
     "3. route — run board_route (freerouting, fab_router, krt, or tracemaker; supports side-by-side variants and automatic seed-width preservation) until KiCad reports 0 unconnected items. Use pcb_copper for hand copper edits, board_eco for coordinated routed-board ECOs, and job_control for long-running job IDs.",
-    "4. verify — run board_check (refilled-zone project-severity KiCad DRC + parity + ERC) until DRC errors, unconnected items, parity issues, and ERC errors are 0. Use render_view to visually inspect layout/silkscreen and board_export when deliverables are requested.",
+    "4. verify — run board_check (refilled-zone project-severity KiCad DRC + parity + ERC) until DRC errors, unconnected items, parity issues, and ERC errors are 0. Use board_route action=repair for scoped copper problems. Review the repair report, change strategy on no progress, and rerun board_check including saved intent. Re-export changed boards and check camDir. Disclose manual checks. Use render_view to visually inspect layout/silkscreen and board_export when deliverables are requested.",
   ].join("\n");
   return `${header}
 

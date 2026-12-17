@@ -44,4 +44,5 @@ export {
   isMcpV2Enabled,
   v2ToolsMarkdown,
 } from "./v2/index";
+export { loadIntent as loadBoardIntent } from "./v2/intent";
 export { inspectBoardFile } from "./v2/saved-board";
