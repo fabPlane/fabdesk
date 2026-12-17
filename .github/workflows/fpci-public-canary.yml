@@ -1,0 +1,26 @@
+name: Isolated Linux runner canary
+on:
+  push:
+    branches: [ci/fpci-public-canary]
+    paths:
+      - .github/workflows/fpci-public-canary.yml
+permissions: {}
+jobs:
+  isolated-vm:
+    if: github.event_name == 'push' && github.ref == 'refs/heads/ci/fpci-public-canary'
+    runs-on:
+      group: fpci-fabdesk-canary
+      labels: fpci-public-canary
+    timeout-minutes: 4
+    steps:
+      - name: Prove isolated Linux VM picked this up
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ "$RUNNER_NAME" == fpci-fabdesk-* ]]
+          test "$(uname -m)" = x86_64
+          test "$(systemd-detect-virt)" = kvm
+          printf 'Runner %s on a KVM guest\n' "$RUNNER_NAME"
+          docker version --format '{{.Server.Version}}'
+          docker compose version
+          docker run --rm ubuntu:24.04 /bin/true
