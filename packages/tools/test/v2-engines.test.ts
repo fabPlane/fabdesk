@@ -1943,3 +1943,23 @@ test("board_route releases its router governor slot before adoptCandidate admits
   expect(routerSlotsDuringAdopt).toBe(0);
   expect(governor().running.size).toBe(0);
 });
+
+test("repair adopts an improved stage through the normal checkpointed save", async () => {
+  const { project, invoke, services } = await makeV2Fixture("repair-adopt");
+  const path = join(project.dir, "board.kicad_pcb");
+  attachMockBoardAdopt(services);
+  await writeFile(
+    join(project.dir, "board.intent.json"),
+    JSON.stringify({ source: "brief", minWidthMm: { LED_A: 0.4 } }),
+  );
+  const original = services.design.route;
+  services.design.route = async (dir, opts, progress) => {
+    const pcb = join(dir, "board.kicad_pcb");
+    await writeFile(pcb, (await readFile(pcb, "utf8")).replace("(width 0.35)", "(width 0.4)"));
+    return original(dir, opts, progress);
+  };
+  const result = await invoke("board_route", { action: "repair", router: "fab_router" });
+  expect(result.json).toMatchObject({ adopted: true, history: [{ accepted: true }] });
+  expect(result.text).toContain("checkpoint");
+  expect(await readFile(path, "utf8")).toContain("(width 0.4)");
+});

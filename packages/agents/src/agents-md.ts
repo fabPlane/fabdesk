@@ -97,17 +97,17 @@ ${!ctx.interfaceMode && ctx.boardWorkflow ? "| `circuit.netlist.json` | Source f
 | \`renders/\` | Rendered artifacts. |
 | \`reports/\` | Machine-readable reports. |
 | \`exports/\` | Gerbers, BOM and stencils. |
-| \`project.parts.json\` | Off-board and mechanical parts (motors, displays, standoffs, screws). |
+| \`project.parts.json\` | Off-board parts. |
 
 ${
   ctx.interfaceMode
     ? ""
-    : `${ctx.toolsMarkdown ? `${ctx.toolsMarkdown}\n\n` : ""}- All core PCB MCP tools are already loaded on \`${mcp}\`. Examples via \`project_status\` with help set to a tool or tool.field.
+    : `${ctx.toolsMarkdown ? `${ctx.toolsMarkdown}\n\n` : ""}- All core PCB MCP tools are already loaded on \`${mcp}\`. Examples via project_status help=tool.field.
 - Edit native sheets with \`schematic_edit\` or compile \`circuit.netlist.json\` with \`circuit_build\`.
 
 ## Working guidelines
 - Freedom by default: direct edits, Python and \`$KICAD_CLI\` are valid. Use \`board_check\` for DRC, parity, ERC or mating targets.
-- For \`board_check\`, give confirmed drillProfile and railAmps. After export set camDir. Report unchecked risks.
+- Save confirmed drillProfile, railAmps and targets in board.intent.json (project_status help=intent). Use board_route action=repair, recheck with camDir after export. Report unchecked risks.
 - Never create symlinks in the project root. Respect KiCad locked items unless explicitly approved.${ctx.kicadCli ? `\n- Resolved KiCad CLI: \`${ctx.kicadCli}\`.` : ""}${
         ctx.shellExecutables
           ? `\n- Host executables: ${Object.entries(ctx.shellExecutables)
