@@ -12,7 +12,7 @@
 import { parseLibraryTable, type ProjectLibraryRow } from "@fabdesk/kicad";
 export { parseLibraryTable, type ProjectLibraryRow } from "@fabdesk/kicad";
 import { readFile } from "node:fs/promises";
-import { isAbsolute, join, resolve } from "node:path";
+import { join } from "node:path";
 
 export type ProjectLibraryKind = "footprint" | "symbol";
 
@@ -21,17 +21,7 @@ export const LIBRARY_TABLE_FILES: Record<ProjectLibraryKind, string> = {
   symbol: "sym-lib-table",
 };
 
-export type BundledLibraryRoots = { footprints?: string | undefined; symbols?: string | undefined };
-
-/** A description is user-editable metadata. Only the exact configured bundle URI and managed
- * metadata identify a row we may replace without restoring it. Unknown roots preserve rows. */
-export function isManagedLibraryRow(kind: ProjectLibraryKind, row: ProjectLibraryRow, roots: BundledLibraryRoots = {
-  footprints: process.env["KICAD_FOOTPRINT_DIR"], symbols: process.env["KICAD_SYMBOL_DIR"],
-}): boolean {
-  const root = kind === "footprint" ? roots.footprints : roots.symbols;
-  return Boolean(root && isAbsolute(row.uri) && resolve(row.uri) === resolve(root, row.name + (kind === "footprint" ? ".pretty" : ".kicad_sym")) &&
-    row.descr === `Bundled KiCad ${kind} library` && row.type === "KiCad" && row.options === "" && !row.disabled && !row.hidden);
-}
+export { isManagedLibraryRow, type BundledLibraryRoots } from "@fabdesk/kicad";
 
 export type ProjectLibrarySnapshot = Record<ProjectLibraryKind, ProjectLibraryRow[] | null>;
 

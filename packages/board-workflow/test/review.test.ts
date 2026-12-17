@@ -355,6 +355,7 @@ describe("a review run, the gate and dispositions", () => {
     expect(r.imported).toBe(3);
     const cur = JSON.parse(await readFile(join(r.run, "review.json"), "utf8")) as ReviewRecord;
     const ex = cur.findings.filter((f) => f.check === "expert");
+    expect(ex.map((f) => f.proposal?.action)).toEqual(["no reset pull-up", "wrong keying", undefined]);
     expect(ex.map((f) => f.severity)).toEqual(["question", "must-fix", "note"]);
     expect(cur.findings.some((f) => f.id === "L8:EXPERT:-:-:pending")).toBe(false);
     expect(cur.checks.find((c) => c.name === "expert")?.detail).toBe("3 findings from fresh");
