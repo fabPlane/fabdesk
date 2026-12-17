@@ -33,6 +33,23 @@ function findTupleSchemas(node: unknown, path = "$"): string[] {
 }
 
 describe("Fabdesk v2 tool surface contract", () => {
+  test("plugin instructions reference current tools and cover the core registry", async () => {
+    const registry = createV2Registry({
+      includeCad: true, includeSim: true, includeShopping: true, includeComments: true, includeConnections: true,
+    });
+    const names = new Set([...registry.list().map(t => t.name), "board_viewer", "shopping_list_viewer"]);
+    const guides = await Promise.all(["fabplane", "onboarding"].map(skill =>
+      Bun.file(join(import.meta.dir, "../../../plugins/fabplane/skills", skill, "SKILL.md")).text()));
+    // Inline tool examples can include a JSON argument object after the name.
+    const references = guides.map(guide =>
+      new Set(Array.from(guide.matchAll(/`([a-z]+_[a-z_]+)(?: |`)/g), match => match[1]!)));
+    for (const name of V2_CORE_TOOL_NAMES) expect(references[0]!.has(name)).toBe(true);
+    const values = new Set(["sync_bom", "bom_jlc", "laser_stencil"]);
+    for (const refs of references) {
+      expect([...refs].filter(name => !names.has(name) && !values.has(name))).toEqual([]);
+    }
+  });
+
   test("exposes exact flat 19 core tools with zero dynamic discovery or app_* UI tools", () => {
     const reg = createV2Registry();
     const names = reg.list().map((t) => t.name);
