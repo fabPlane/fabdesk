@@ -1,4 +1,5 @@
-export { prepareBoardModels } from "./prepare-models";
+export type { PartVariants } from "./part-catalog";
+export { prepareBoardModels, requiresComponentBody } from "./prepare-models";
 export { withModelCache } from "./model-cache-budget";
 export { stockModelCacheRoot } from "./stock-model-cache";
 export {
@@ -134,7 +135,7 @@ export {
   exportMechanicalGlb,
   measureGlb,
   mechanicalMemo,
-  readSavedBoardModels,
+  readSavedBoardModels, rootSymbolFields,
   resolveModelPath,
   type MechanicalSection,
   type MechanicalStatus,
@@ -180,3 +181,5 @@ export { previewEnclosureSvg } from "./enclosure-preview";
 export { cropNativePageSvg } from "./pcb-svg-coordinates";
 
 export * from "./library-tables";
+export {checkLibraryRow} from "./check-libraries";
+export { assemblyPreview, hasSwitchFootprints, assemblySourcingHints, assemblyGlb, assemblySvg } from "./assembly-preview";

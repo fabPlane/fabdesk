@@ -1,0 +1,338 @@
+import { vendorArchive } from "./vendor-archives";
+import { createHash } from "node:crypto";
+import { basename } from "node:path";
+import type { SavedFootprint } from "./mechanical";
+import type { PartVariants } from "./part-catalog";
+import { cachedModel, cachedSource, downloadModel, type ModelFetch } from "./stock-model-cache";
+
+import { canMeasure, type AlignmentOptions } from "./model-alignment";
+type Options = AlignmentOptions & {
+  signal?: AbortSignal;
+  localOnly?: boolean;
+  fetch?: ModelFetch;
+  reportModel?: (
+    ref: string,
+    part?: string,
+    source?: string,
+    stage?: "Searching" | "Downloading" | "Aligning",
+  ) => void;
+  accessories?: readonly { name: string; notes?: string | undefined; ref: string }[];
+};
+const repo = "adafruit/Adafruit_CAD_Parts";
+const raw = "https://raw.githubusercontent.com/" + repo + "/";
+const easy = "https://modules.easyeda.com/qAxj6KHrDKw4blvCG8QJPs7Y/";
+const sha = (s: string) => createHash("sha256").update(s).digest("hex");
+const pid = (s: string) => /^Adafruit\s+(?:PID\s*)?#?([1-9]\d{0,5})\b/i.exec(s.trim())?.[1];
+
+// Never request a URL, path or free-form text read from the board.
+async function metadata(url: string, opts: Options, keyword?: string) {
+  const signal = AbortSignal.any([
+    AbortSignal.timeout(15000),
+    ...(opts.signal ? [opts.signal] : []),
+  ]);
+  const init = {
+    signal,
+    redirect: "error" as const,
+    ...(keyword
+      ? {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ keyword, currentPage: 1, pageSize: 25 }),
+        }
+      : {}),
+  };
+  const response = await (opts.fetch ?? fetch)(url, init);
+  if (!response.ok || !response.body) {
+    await response.body?.cancel();
+    throw Error("Catalog unavailable");
+  }
+  const reader = response.body.getReader(),
+    chunks: Uint8Array[] = [];
+  let bytes = 0;
+  try {
+    for (;;) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      if ((bytes += value.length) > 4 * 1024 * 1024) throw Error("Catalog too large");
+      chunks.push(value);
+    }
+  } finally {
+    await reader.cancel().catch(() => {});
+    reader.releaseLock();
+  }
+  return JSON.parse(Buffer.concat(chunks).toString("utf8"));
+}
+
+export function adafruitAsset(
+  tree: { sha: string; truncated: boolean; tree: { path: string; type: string; sha: string }[] },
+  id: string,
+) {
+  if (tree.truncated || !/^[a-f0-9]{40}$/.test(tree.sha)) return;
+  const files = tree.tree.filter(
+    (f) =>
+      f.type === "blob" &&
+      f.path.startsWith(id + " ") &&
+      /\.st(e)?p$/i.test(f.path) &&
+      /^[a-f0-9]{40}$/.test(f.sha),
+  );
+  if (files.length !== 1) return;
+  const file = files[0]!,
+    segments = file.path.split("/");
+  if (segments.some((s) => !s || s === "." || s === "..")) return;
+  return { url: raw + tree.sha + "/" + segments.map(encodeURIComponent).join("/"), blob: file.sha };
+}
+export function supplierAsset(
+  data: {
+    result?: {
+      dataStr?: { head?: { c_para?: Record<string, string> } };
+      packageDetail?: { dataStr?: { shape?: string[] } };
+    };
+  },
+  code: string,
+  mpn?: string,
+) {
+  const params = data.result?.dataStr?.head?.c_para;
+  if (
+    params?.["Supplier Part"] !== code ||
+    (mpn && params["Manufacturer Part"]?.trim().toUpperCase() !== mpn.toUpperCase())
+  )
+    return;
+  const ids = new Set<string>();
+  for (const shape of data.result?.packageDetail?.dataStr?.shape ?? []) {
+    if (!shape.startsWith("SVGNODE~")) continue;
+    const attrs = JSON.parse(shape.slice(8)).attrs;
+    if (attrs?.c_etype === "outline3D") {
+      if (typeof attrs.uuid !== "string" || !/^[a-f0-9]{32}$/.test(attrs.uuid)) return;
+      ids.add(attrs.uuid);
+    }
+  }
+  if (ids.size === 1) return { url: easy + [...ids][0] };
+}
+
+// Search only explicit MPN fields. Never submit labels or schematic values as keywords.
+async function lookupCode(mpn: string, opts: Options) {
+  const result = await metadata(
+    "https://jlcpcb.com/api/overseas-pcb-order/v1/shoppingCart/smtGood/selectSmtComponentList",
+    opts,
+    mpn,
+  );
+  const codes = new Set<string>();
+  for (const row of result?.data?.componentPageInfo?.list ?? []) {
+    if (
+      row.componentModelEn?.trim().toUpperCase() === mpn.toUpperCase() &&
+      /^C[1-9]\d{2,10}$/.test(row.componentCode)
+    )
+      codes.add(row.componentCode);
+  }
+  return codes.size === 1 ? [...codes][0] : undefined;
+}
+
+export async function discoverModels(
+  fps: SavedFootprint[],
+  root: string,
+  opts: Options,
+  eligible: (fp: SavedFootprint) => boolean,
+  variants: PartVariants,
+  matchPlacement: (
+    fp: SavedFootprint,
+    digest: string,
+  ) => readonly [number, number, number, number] | undefined,
+) {
+  const warnings: string[] = [];
+  let pending = 0;
+  const requests = new Map<
+    string,
+    { id: string; ada: boolean; search?: boolean; mpn?: string; refs: string[]; socket?: number }
+  >();
+  for (const fp of fps) {
+    if (!eligible(fp)) continue;
+    const code = fp.lcsc?.trim().toUpperCase(),
+      product = pid(fp.mpn || fp.value || "");
+    const archive = vendorArchive(fp.mpn || fp.value || "");
+    if (archive) {
+      const job = requests.get(archive.name) ?? {
+        id: archive.name,
+        ada: false,
+        refs: [] as string[],
+      };
+      job.refs.push(fp.ref!);
+      requests.set(archive.name, job);
+      continue;
+    }
+    const search = !product && !code && !!fp.mpn && /^[a-z0-9][a-z0-9_+./()-]{2,63}$/i.test(fp.mpn);
+    if (!product && !search && !/^C[1-9]\d{2,10}$/.test(code ?? "")) continue;
+    const id = product ?? (search ? fp.mpn! : code!),
+      key = id + "|" + (fp.mpn ?? "");
+    const job = requests.get(key) ?? {
+      id,
+      ada: !!product,
+      search,
+      ...(fp.mpn ? { mpn: fp.mpn } : {}),
+      refs: [] as string[],
+    };
+    job.refs.push(fp.ref!);
+    requests.set(key, job);
+  }
+  for (const line of opts.accessories ?? []) {
+    const id = vendorArchive(line.name)?.name ?? pid(line.name);
+    if (!id) continue;
+    const ref = /^(J\d+)\b/.exec(line.notes?.trim() ?? "")?.[1];
+    const socket = fps.findIndex(
+      (fp) =>
+        fp.ref === ref &&
+        eligible(fp) &&
+        fp.placement &&
+        fp.value === "MAX98357A" &&
+        fp.footprint === "Connector_PinSocket_2.54mm:PinSocket_1x07_P2.54mm_Vertical",
+    );
+    const mount =
+      id === "3006" &&
+      socket >= 0 &&
+      !fps.some((fp) => fp.ref === ref + "_MODULE") &&
+      /MAX98357A/i.test(line.name);
+    requests.set("accessory|" + line.ref, {
+      id,
+      ada: true,
+      refs: [line.ref],
+      ...(mount ? { socket } : {}),
+    });
+  }
+  let tree: ReturnType<typeof metadata> | undefined;
+  const queue = requests.values();
+  const deadline = AbortSignal.timeout(45000);
+  async function worker() {
+    for (const job of queue) {
+      const { id, ada, refs } = job;
+      const archive = vendorArchive(id);
+      const provider = archive?.provider ?? (ada ? "Adafruit" : "EasyEDA");
+      const model = {
+        commit: sha("discovery-v1:" + provider).slice(0, 40),
+        path: sha((job.search ? "MPN:" : "") + id + "|" + (job.mpn ?? "")),
+      };
+      let file = cachedModel(model, root),
+        url = file && cachedSource(model, root);
+      if (!file && opts.localOnly) {
+        pending++;
+        continue;
+      }
+      try {
+        if (!file) {
+          const network = {
+            ...opts,
+            signal: AbortSignal.any([deadline, ...(opts.signal ? [opts.signal] : [])]),
+          };
+          network.signal.throwIfAborted();
+          opts.reportModel?.(refs.join(", "), id, job.search ? "JLCPCB" : provider, "Searching");
+          const code = job.search ? await lookupCode(id, network) : id;
+          const discovered = archive
+            ? { url: archive.url, zip: archive }
+            : ada
+              ? adafruitAsset(
+                  await (tree ??= metadata(
+                    "https://api.github.com/repos/" + repo + "/git/trees/main?recursive=1",
+                    network,
+                  )),
+                  id,
+                )
+              : code &&
+                supplierAsset(
+                  await metadata(
+                    "https://easyeda.com/api/products/" + code + "/components?version=6.4.19.5",
+                    network,
+                  ),
+                  code,
+                  job.mpn,
+                );
+          if (!discovered) {
+            warnings.push(
+              refs.join(", ") + ": no unambiguous STEP model from " + provider + " for " + id + ".",
+            );
+            continue;
+          }
+          url = discovered.url;
+          opts.reportModel?.(refs.join(", "), id, provider, "Downloading");
+          file = await downloadModel({ ...model, discovered }, root, network);
+        }
+        if (
+          !file ||
+          !url ||
+          (archive
+            ? url !== archive.url || basename(file, ".step") !== archive.digest
+            : !url.startsWith(ada ? raw : easy))
+        )
+          throw Error("No asset");
+        // Adafruit 3006 has a seven-pin row at y=2.54. Only the measured revision
+        // can sit on the socket. Unknown origins never replace board geometry.
+        if (
+          job.socket !== undefined &&
+          basename(file) === "bdc3c4c3dcbb7402eb73427a87efb1fe99a8b674fa7217ac56fc2315b027ec93.step"
+        ) {
+          const fp = fps[job.socket]!;
+          variants.set(job.socket, {
+            path: file,
+            declared: "",
+            placement: [-2.54, 1.27, 10.485, 90],
+            ref: fp.ref + "_MODULE",
+            kind: "Manufacturer",
+            provider,
+            url,
+            socket: fp.placement!,
+          });
+        } else {
+          // New order codes can reuse an already measured asset only when
+          // the exported STEP bytes AND the board footprint agree.
+          const unmatched = refs.filter((ref) => {
+            if (ada && !archive) return true;
+            const index = fps.findIndex((fp) => fp.ref === ref),
+              fp = fps[index]!;
+            if (!fp || !eligible(fp)) return true;
+            const digest=basename(file!, ".step");
+            // Only the exact content-addressed candidate the user chose may
+            // replace a fallback. Never accept a path or URL from a sidecar.
+            if(provider==="EasyEDA"&&fp.manualDigest===digest){
+              variants.set(index,{ref,kind:"Supplier",provider,url:url!,placement:[0,0,0,0],path:file!,declared:fp.models[0]?.declared??""});
+              warnings.push(ref+": manual STEP preview. Placement needs review. "+url+" #"+digest);
+              return false;
+            }
+            const placement = matchPlacement(fp,digest);
+            if (!placement && opts.candidates && canMeasure(fp, id)) {
+              opts.candidates.push({ index, file: file!, provider, url: url!, id });
+              return false;
+            }
+            if (!placement) return true;
+            variants.set(index, {
+              ref,
+              kind: "Supplier",
+              provider,
+              url: url!,
+              placement,
+              path: file!,
+              declared: fp.models[0]?.declared ?? "",
+            });
+            return false;
+          });
+          if (unmatched.length)
+            warnings.push(
+              unmatched.join(", ") +
+                ": cached " +
+                provider +
+                " STEP for " +
+                id +
+                ". Placement needs review. " +
+                url+(provider==="EasyEDA"?" #"+basename(file!, ".step"):""),
+            );
+        }
+      } catch {
+        opts.signal?.throwIfAborted();
+        pending++;
+        warnings.push(
+          refs.join(", ") + ": " + provider + " CAD lookup failed. Kept existing geometry.",
+        );
+      } finally {
+        opts.reportModel?.(refs.join(", "));
+      }
+    }
+  }
+  await Promise.all(Array.from({ length: Math.min(3, requests.size) }, worker));
+  return { pending, warnings };
+}

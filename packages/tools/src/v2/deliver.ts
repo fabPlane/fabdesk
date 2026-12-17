@@ -1,3 +1,4 @@
+import { assemblySourcingHints } from "@fabdesk/kicad";
 /**
  * Fabdesk v2 delivery tools: `render_view`, `board_export`, and `board_revision`.
  * Direct-engine rendering (bounded PNGs, never raw SVG dumps), flat typed fabrication exports
@@ -200,6 +201,14 @@ const OverrideEntry = mutationInputObject({
   reason: z.string().optional(),
 });
 
+function assemblyScope(pcb: string) {
+  const items = assemblySourcingHints(pcb);
+  return items.length ? {
+    notes: [`The PCB BOM covers placements only. Verify separate sourcing and installation for ${items.join(", ")}.`],
+    data: { verifySeparateSourcing: items },
+  } : { notes: [], data: {} };
+}
+
 export const board_export = defineTool({
   name: "board_export",
   boardScoped: true,
@@ -276,6 +285,7 @@ export const board_export = defineTool({
       if (args.target === "cam") {
         const files = await locateProject(project.dir, args.pcb);
         const cli = await requireKicad(ctx);
+        const scope = assemblyScope(await readFile(files.pcb,"utf8"));
         const outRel = args.outDir ?? `${PROJECT_FILES.exports}/cam`;
         const outAbs = await jailPath(project.dir, outRel);
         const existing = await readdir(outAbs).catch(() => [] as string[]);
@@ -388,8 +398,9 @@ export const board_export = defineTool({
               gerbCheckResult
                 ? `\nGerber render check (${args.dpi} dpi): ${gerbCheckResult.pass ? "PASS" : `FAIL (${failingLayers.join(", ")})`}.`
                 : ""
-            }`,
+            }` + (scope.notes.length ? "\n" + scope.notes.join("\n") : ""),
             {
+              ...scope.data,
               outDir: outRel,
               files: exportedFiles,
               camScreen: screen.inline,
@@ -519,11 +530,13 @@ export const board_export = defineTool({
           lines: r.lines,
           placements: r.placements,
         });
+        const scope = assemblyScope(await readFile(files.pcb, "utf8"));
         const unresolved = r.records.filter((rec) => rec.status !== "RESOLVED");
         const relOut = relative(project.dir, out);
         return ok(
           [
             `JLC BOM check (${offline ? "offline" : "online"}): ${r.lines} lines / ${r.placements} placements; ${Object.entries(r.summary).map(([k, v]) => `${k}=${v}`).join(", ")}; JLC rotation offsets=${r.rotation_offsets}.`,
+            ...scope.notes,
             ...unresolved.slice(0, 25).map((u) => `- ${u.status} ${u.refs.slice(0, 6).join(",")}: ${u.reason ?? u.line}`),
             `Files: ${relOut}/bom-decisions.json, ${relOut}/bom-decisions.csv, ${relOut}/cpl-jlc.csv`,
           ].join("\n"),
@@ -532,6 +545,7 @@ export const board_export = defineTool({
             summary: r.summary,
             lines: r.lines,
             placements: r.placements,
+            ...scope.data,
             rotationOffsets: r.rotation_offsets,
             unresolved: unresolved.slice(0, 30),
             dir: relOut,

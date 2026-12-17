@@ -116,7 +116,23 @@ export type SavedModelReference = {
   issues: string[];
 };
 
+function partFields(node:Sexpr[]){
+ return Object.fromEntries(children(node,"property").filter(p=>typeof p[1]==="string"&&typeof p[2]==="string").map(p=>[String(p[1]),String(p[2])])) as Record<string,string>;
+}
+/** Only direct instances. Hierarchical sheet references require native BOM resolution. */
+export function rootSymbolFields(text:string) {
+ const root=parseSexpr(text).find((n): n is Sexpr[]=>head(n)==="kicad_sch");
+ return root?children(root,"symbol").map(partFields):[];
+}
+
 export type SavedFootprint = {
+  manualDigest?:string;
+  properties?:Record<string,string>;
+  nets?:string[];
+  excludeBom?:boolean;
+  alignmentPads?: {n:number;x:number;y:number;kind:string}[];
+  mpn?: string;
+  lcsc?: string;
   ref: string | null;
   value?: string;
   uuid: string | null;
@@ -138,7 +154,7 @@ function xyz(node: Sexpr[] | undefined, factor = 1): Vec3 | null {
 }
 
 /** Footprints and their `(model …)` references exactly as saved in `board.kicad_pcb`. */
-export function readSavedBoardModels(boardText: string): SavedFootprint[] {
+export function readSavedBoardModels(boardText: string, includePads=false): SavedFootprint[] {
   const root = parseSexpr(boardText).find((n): n is Sexpr[] => head(n) === "kicad_pcb");
   if (!root) throw new Error("not a kicad_pcb file");
   return children(root, "footprint").map((fp) => {
@@ -147,6 +163,8 @@ export function readSavedBoardModels(boardText: string): SavedFootprint[] {
       children(fp, "fp_text").find((t) => t[1] === "reference")?.[2];
     const value = children(fp, "property").find(p => p[1] === "Value")?.[2] ??
       children(fp, "fp_text").find(t => t[1] === "value")?.[2];
+    const mpn = children(fp, "property").find(p => /^(MPN|Manufacturer Part Number|Manufacturer Part)$/i.test(String(p[1])))?.[2];
+    const lcsc = children(fp, "property").find(p => /^(LCSC|LCSC Part #|LCSC Part)$/i.test(String(p[1])))?.[2];
     const layerNode = child(fp, "layer");
     const layer = typeof layerNode?.[1] === "string" ? layerNode[1] : null;
     const transform = child(fp, "transform");
@@ -198,6 +216,14 @@ export function readSavedBoardModels(boardText: string): SavedFootprint[] {
     return {
       ref: typeof reference === "string" ? reference : null,
       ...(typeof value === "string" ? { value } : {}),
+      ...(includePads ? {properties:partFields(fp),excludeBom:child(fp,"attr")?.includes("exclude_from_bom")??false,
+        nets:[...new Set(children(fp,"pad").map(p=>child(p,"net")?.[2]??child(p,"net")?.[1]).filter((n):n is string=>typeof n==="string"))],
+        alignmentPads:children(fp,"pad").map(p=>{
+        const pos=child(p,"at");
+        return {n:Number(p[1]),kind:String(p[2]),x:numberAt(pos,1)??NaN,y:numberAt(pos,2)??NaN};
+      }).sort((a,b)=>a.n-b.n)} : {}),
+      ...(typeof mpn === "string" ? { mpn } : {}),
+      ...(typeof lcsc === "string" ? { lcsc } : {}),
       uuid: typeof child(fp, "uuid")?.[1] === "string" ? (child(fp, "uuid")![1] as string) : null,
       footprint: typeof fp[1] === "string" ? fp[1] : "",
       layer,

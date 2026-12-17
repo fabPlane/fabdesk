@@ -1,3 +1,4 @@
+import { inflateRawSync } from "node:zlib";
 import { cacheWriteCompleted, withModelCache } from "./model-cache-budget";
 import { fabdeskHome } from "@fabdesk/auth-client";
 import { createHash, randomUUID } from "node:crypto";
@@ -18,6 +19,7 @@ const MAX_BYTES = 50 * 1024 * 1024;
 export const stockModelCacheRoot = (env: NodeJS.ProcessEnv = process.env) => join(fabdeskHome(env), "cache", "kicad-models");
 const sha = (value: string | Uint8Array) => createHash("sha256").update(value).digest("hex");
 export type StockModel = { commit: string; path: string };
+type Source = StockModel & { discovered?: {url:string; blob?:string; zip?:{archive:string;offset:number;length:number;digest:string}}; pinned?: { url: string; digest: string } };
 
 /** Only an exact official library/file reference is eligible. No custom paths, URLs or traversal. */
 export function officialStockModel(declared: string): StockModel | null {
@@ -35,10 +37,18 @@ const verified = new Map<string, string>();
 /** Local-only lookup: checksum validation never causes a network request. */
 export function cachedStockModel(declared: string, root = stockModelCacheRoot()): string | null {
   const model = officialStockModel(declared);
-  if (!model) return null;
+  return model ? cachedModel(model, root) : null;
+}
+
+export function cachedSource(model: StockModel, root: string): string | undefined {
+  try { return JSON.parse(readFileSync(refPath(root, model), "utf8")).source; }
+  catch { return undefined; }
+}
+
+export function cachedModel(model: Source, root: string): string | null {
   try {
     const receipt = JSON.parse(readFileSync(refPath(root, model), "utf8")) as Receipt;
-    if (receipt.commit !== model.commit || receipt.path !== model.path || !/^[a-f0-9]{64}$/.test(receipt.sha256) || receipt.bytes <= 0 || receipt.bytes > MAX_BYTES) return null;
+    if ((model.pinned && receipt.sha256 !== model.pinned.digest) || receipt.commit !== model.commit || receipt.path !== model.path || !/^[a-f0-9]{64}$/.test(receipt.sha256) || receipt.bytes <= 0 || receipt.bytes > MAX_BYTES) return null;
     const path = join(root, "objects", `${receipt.sha256}.step`), info = statSync(path);
     if (!info.isFile() || info.size !== receipt.bytes) return null;
     const stamp = `${info.size}:${info.mtimeMs}:${info.ctimeMs}:${receipt.sha256}`;
@@ -70,10 +80,15 @@ export async function downloadStockModel(declared: string, options: { root?: str
   options.signal?.throwIfAborted();
   const root = options.root ?? stockModelCacheRoot(), model = officialStockModel(declared);
   if (!model) return null;
-  const cached = cachedStockModel(declared, root);
+  return downloadModel(model, root, options);
+}
+
+export async function downloadModel(model: Source, root: string, options: { signal?: AbortSignal; fetch?: ModelFetch }) {
+  options.signal?.throwIfAborted();
+  const cached = cachedModel(model, root);
   if (cached) return cached;
-  if (recentlyMissing(declared, root)) return null;
   const key = refPath(root, model);
+  if ((missingUntil.get(key) ?? 0) > Date.now()) return null;
   let flight = flights.get(key);
   if (!flight) {
     const controller = new AbortController();
@@ -100,10 +115,11 @@ export async function downloadStockModel(declared: string, options: { root?: str
   }
 }
 
-async function fetchModel(model: StockModel, root: string, cancellation: AbortSignal, request: ModelFetch): Promise<string | null> {
-  const signal = AbortSignal.any([cancellation, AbortSignal.timeout(10_000)]);
+async function fetchModel(model: Source, root: string, cancellation: AbortSignal, request: ModelFetch): Promise<string | null> {
+  const signal = AbortSignal.any([cancellation, AbortSignal.timeout(model.discovered || model.pinned ? 30_000 : 10_000)]);
   signal.throwIfAborted();
-  const response = await request(stockModelUrl(model), { signal, redirect: "error" });
+  const source = model.discovered?.url ?? model.pinned?.url ?? stockModelUrl(model);
+  const response = await request(source, { signal, redirect: "error" });
   if (response.status === 404) {
     await response.body?.cancel();
     if (missingUntil.size >= 4096) missingUntil.delete(missingUntil.keys().next().value!);
@@ -125,11 +141,20 @@ async function fetchModel(model: StockModel, root: string, cancellation: AbortSi
       chunks.push(part.value);
     }
   } finally { await reader.cancel().catch(() => {}); reader.releaseLock(); }
-  const data = Buffer.concat(chunks);
+  let data:Buffer = Buffer.concat(chunks);
+  const zip=model.discovered?.zip;
+  if(zip){
+    if(sha(data)!==zip.archive) throw new Error("Manufacturer archive changed");
+    data=inflateRawSync(data.subarray(zip.offset,zip.offset+zip.length),{maxOutputLength:MAX_BYTES});
+    if(sha(data)!==zip.digest)throw new Error("Manufacturer model changed");
+  }
   if (!data.subarray(0, 256).toString().trimStart().startsWith("ISO-10303-21;") || !data.subarray(-512).toString().includes("END-ISO-10303-21;"))
     throw new Error("Stock model response was not a complete STEP file");
   signal.throwIfAborted();
   const digest = sha(data), objectDir = join(root, "objects"), refs = join(root, "refs");
+  if (model.discovered?.blob && createHash("sha1").update("blob " + bytes + "\0").update(data).digest("hex") !== model.discovered.blob)
+    throw new Error("STEP does not match the manufacturer repository");
+  if (model.pinned && digest !== model.pinned.digest) throw new Error("STEP checksum mismatch");
   await mkdir(objectDir, { recursive: true }); await mkdir(refs, { recursive: true });
   const object = join(objectDir, `${digest}.step`), temporary = join(objectDir, `${randomUUID()}.tmp`);
   const receiptTemporary = join(refs, `${randomUUID()}.tmp`);
@@ -141,7 +166,7 @@ async function fetchModel(model: StockModel, root: string, cancellation: AbortSi
       // A partial/corrupt cache entry must not become trusted merely because it exists.
       if (sha(await readFile(object)) !== digest) await rename(temporary, object);
     }
-    await writeFile(receiptTemporary, JSON.stringify({ ...model, sha256: digest, bytes, source: stockModelUrl(model), license: `${SOURCE}/-/blob/${model.commit}/LICENSE.md` }));
+    await writeFile(receiptTemporary, JSON.stringify({ ...model, sha256: digest, bytes, source, license: model.pinned || model.discovered ? undefined : `${SOURCE}/-/blob/${model.commit}/LICENSE.md` }));
     signal.throwIfAborted();
     await rename(receiptTemporary, refPath(root, model));
     cacheWriteCompleted(root);

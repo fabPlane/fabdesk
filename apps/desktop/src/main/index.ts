@@ -404,7 +404,8 @@ if (!app.requestSingleInstanceLock()) {
     });
     const updates = new UpdateChecker({
       url: process.env["FABDESK_UPDATE_URL"],
-      enabled: process.env["FABDESK_UPDATE_CHECK"] !== "0",
+      // The source version is a placeholder. Only compare it with releases when testing updates.
+      enabled: process.env["FABDESK_UPDATE_CHECK"] === "1" || (app.isPackaged && process.env["FABDESK_UPDATE_CHECK"] !== "0"),
     });
     registerUpdateIpc(updates);
     const downloader = new UpdateDownloader(updates);

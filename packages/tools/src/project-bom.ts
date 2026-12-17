@@ -5,6 +5,7 @@ import { ASSEMBLY_MANIFEST_PATH, NetlistFile, ProjectPartsFile, projectBomLines,
 import { inspectOwnedProjectFile, inspectProjectBoardSources } from "./assembly";
 import { ToolError, type ToolContext } from "./registry";
 import { requireKicad } from "./tools/common";
+import { componentFile,enrichBom } from "./component-identity";
 import { nativeBomComponents } from "./bom-csv";
 
 const missing = (error: unknown) => (error as NodeJS.ErrnoException)?.code === "ENOENT";
@@ -63,6 +64,11 @@ export async function readProjectBom(ctx: ToolContext): Promise<ProjectBomSnapsh
         entry.status = "saved-netlist"; entry.sourceRevision = netlist.sha256;
         entry.sourceFiles = [{ path: `${prefix}circuit.netlist.json`, sha256: netlist.sha256 }];
         entry.reason = "Saved design netlist only; native schematic exclusions and PCB parity have not been checked.";
+      }
+      const assignments=await read(prefix+componentFile);
+      if(assignments?.text){
+        const pcb=await read(prefix+"board.kicad_pcb");
+        if(pcb?.text)enrichBom(sourceComponents,pcb.text,assignments.text);
       }
       const includedRefs = new Set(projectBomLines(sourceComponents, []).flatMap(line => line.refs));
       entry.componentCount = includedRefs.size;

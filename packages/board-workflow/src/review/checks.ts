@@ -19,7 +19,7 @@ import * as I from "./impedance";
 import { lcsc, loadNetlist, type Comp } from "./netlist";
 import * as P from "./pinsense";
 import { applyCards } from "./rulecards";
-import { ReviewCtx, reviewHome } from "./context";
+import { ReviewCtx, reviewHome, REVIEW_SETTINGS } from "./context";
 import { SEVERITIES, findingId, makeFinding, newResult, type CheckResult, type Finding, type FindingInput, type Severity } from "./types";
 import { exists } from "../files";
 import { checkSilk } from "./silk-check";
@@ -132,7 +132,10 @@ async function spawn(cmd: string[], cwd?: string, timeoutMs = 60_000, verbatim =
 export async function checkIdentity(ctx: ReviewCtx): Promise<CheckResult> {
   const r = newResult("identity", "L0");
   const b = ctx.project;
-  const missing = Object.entries(ctx.files).filter(([, h]) => h === "MISSING").map(([k]) => k);
+  // An absent default is a freshness signal, not a required design input.
+  const missing = Object.entries(ctx.files)
+    .filter(([path, hash]) => hash === "MISSING" && (!REVIEW_SETTINGS.includes(path) || b.cfg.hash_extra?.includes(path)))
+    .map(([path]) => path);
   for (const m of missing) r.findings.push(FIND({ layer: "L0", rule: "FILES", severity: "must-fix", claim: `design file listed in the config is missing: ${m}`, key: basename(m) }));
   if (!(await exists(b.pcb)) || !(await exists(b.sch))) {
     r.status = "error";

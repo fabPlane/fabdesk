@@ -95,6 +95,16 @@ describe("finding ids and judgement", () => {
 });
 
 describe("netlist and pin semantics", () => {
+  test("USB polarity takes precedence over fuzzy names and part-specific GPIO aliases", () => {
+    expect(pinsense.same("USB_D+", "USB_D-")).toBe(false);
+    expect(pinsense.same("USB_DP", "USB_DM")).toBe(false);
+    expect(pinsense.samePartPin("C2913198", "13", "USB_D-", "IO19")).toBe(true);
+    expect(pinsense.samePartPin("C2913198", "14", "USB_D+", "IO20")).toBe(true);
+    expect(pinsense.samePartPin("C2913198", "14", "USB_D-", "IO20")).toBe(false);
+    expect(pinsense.samePartPin("C2913198", "13", "USB_D+", "IO20")).toBe(false);
+    expect(pinsense.samePartPin("C12345", "14", "USB_D+", "IO20")).toBe(false);
+  });
+
   test("the XML netlist reads parts, pins in netlist order and generic names", () => {
     const comps = loadNetlist(NETLIST);
     expect([...comps.keys()]).toEqual(["J1", "U1", "C1"]);
@@ -347,6 +357,23 @@ describe("a review run, the gate and dispositions", () => {
     expect(bad.review.checks[0]!.detail).toContain('unknown shell "fish"');
   });
 
+  test("missing optional review settings never hide an explicitly required file", async () => {
+    const dir = await project();
+    const check = async () => {
+      const p = await openReviewProject(dir);
+      const r = await runReview(p, fakeEnv(), { checks: ["identity"], offline: true });
+      return r.review.findings.filter(f => f.rule === "FILES").map(f => f.claim);
+    };
+    expect(await check()).toEqual([]);
+    await writeJsonFile(join(dir, ".fabdesk", "board", "review", "config.json"), {
+      hash_extra: ["requirements.md", ".fabdesk/board/review/intent.json"],
+    });
+    const missing = await check();
+    expect(missing).toHaveLength(2);
+    expect(missing.join(" ")).toContain("requirements.md");
+    expect(missing.join(" ")).toContain("intent.json");
+  });
+
   test("import_expert replaces the pending marker; a PROBLEM without evidence is a question", async () => {
     const dir = await project();
     const p = await openReviewProject(dir);
@@ -355,6 +382,7 @@ describe("a review run, the gate and dispositions", () => {
     expect(r.imported).toBe(3);
     const cur = JSON.parse(await readFile(join(r.run, "review.json"), "utf8")) as ReviewRecord;
     const ex = cur.findings.filter((f) => f.check === "expert");
+    expect(ex.map((f) => f.proposal?.action)).toEqual(["no reset pull-up", "wrong keying", undefined]);
     expect(ex.map((f) => f.severity)).toEqual(["question", "must-fix", "note"]);
     expect(cur.findings.some((f) => f.id === "L8:EXPERT:-:-:pending")).toBe(false);
     expect(cur.checks.find((c) => c.name === "expert")?.detail).toBe("3 findings from fresh");

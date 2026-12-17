@@ -51,3 +51,5 @@ export { sanitizeSharedGlb } from "./shared-glb";
 
 export * from "./board-contributions";
 export * from "./board-layers";
+
+export * from "./component-studio";

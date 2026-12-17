@@ -7,6 +7,7 @@
  */
 import { ToolRegistry, type ToolDef } from "../registry";
 import { V2_CORE_TOOLS } from "../v2/index";
+import { componentStudio } from "./component-studio";
 import { appTools } from "./app";
 import { boardDiffTools } from "./board-diff";
 import { boardWorkspaceTools } from "./board-workspace";
@@ -30,6 +31,7 @@ import { verifyTools } from "./verify";
 
 const uiBaseTools: ReadonlyArray<ToolDef> = [
   ...coreTools,
+  componentStudio,
   render_publish,
   ...projectTools,
   bom_read,

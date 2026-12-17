@@ -351,7 +351,7 @@ export const codexAdapter: AgentAdapter = {
   supportsSupervised: false,
   run(session: AgentSession): AgentRun {
     const parser = new CodexStreamParser();
-    const bin = session.binaryPath ?? resolveFirst(CANDIDATES) ?? "codex";
+    const bin = resolveFirst(session.binaryPath ? [session.binaryPath] : CANDIDATES) ?? session.binaryPath ?? "codex";
     let isolationWarning: string | undefined;
     const env = codexEnv(session, (warning) => {
       isolationWarning = warning;

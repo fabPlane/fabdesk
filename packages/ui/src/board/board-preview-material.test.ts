@@ -1,3 +1,4 @@
+import { BoardComponentVisibility } from "./board-component-visibility";
 import { expect, test } from "bun:test";
 import { BoxGeometry, Color, Group, Mesh, MeshBasicMaterial, MeshStandardMaterial, Texture } from "three";
 import type { GLTF } from "three/addons/loaders/GLTFLoader.js";
@@ -113,4 +114,22 @@ test("a component with a surface-like name alone is not treated as a native PCB"
   const mesh = new Mesh(new BoxGeometry(), material); scene.add(mesh);
   prepareBoardPreviewMaterials({scene, parser:{associations:new Map([[mesh,{meshes:0}]]),json:{meshes:[{name:"component_silkscreen"}]}}} as unknown as GLTF);
   expect(mesh.material).toBe(material);
+});
+
+test("bare view on a pad-only KiCad board keeps pads and hides components", () => {
+  for (const native of [true, false]) {
+    const scene = new Group();
+    const meshes = ["carrier_PCB", "carrier_pad", "carrier_silkscreen", "socket"];
+    const objects = meshes.map(() => new Mesh(new BoxGeometry(), new MeshStandardMaterial()));
+    scene.add(...objects);
+    prepareBoardPreviewMaterials({ scene, parser: {
+      associations: new Map(objects.map((mesh, i) => [mesh, { meshes: i }])),
+      json: { meshes: meshes.map(name => ({ name })), asset: { extras: { generator: native ? "KiCad 10" : "other" } } },
+    } } as unknown as GLTF);
+    const visibility = new BoardComponentVisibility(scene);
+    visibility.setAssembled(false);
+    expect(objects.map(mesh => mesh.visible)).toEqual([true, true, true, !native]);
+    visibility.setAssembled(true);
+    expect(objects.every(mesh => mesh.visible)).toBe(true);
+  }
 });

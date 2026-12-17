@@ -69,6 +69,10 @@ export function same(a: string, b: string): boolean {
   b = b.replaceAll(".", "");
   a = a.replaceAll("D+", "DP").replaceAll("D-", "DN");
   b = b.replaceAll("D+", "DP").replaceAll("D-", "DN");
+  // One character distinguishes the two polarities. Never fuzzy-match these names.
+  const usb = /^(?:USB_?)?D([PMN])$/;
+  const dataA = usb.exec(a), dataB = usb.exec(b);
+  if (dataA && dataB && (dataA[1] === "P") !== (dataB[1] === "P")) return false;
   if (a === b || (gndish(a) && gndish(b))) return true;
   for (const [x, y] of [[a, b], [b, a]] as const) if (y.startsWith(x!) && y.length - x!.length <= 1) return true; // DN vs DN1, VD33 vs VD33F
   if (a.length >= 5 && b.length >= 5 && lev1(a, b)) return true;
@@ -76,6 +80,17 @@ export function same(a: string, b: string): boolean {
   if (a2 === b2 || (a.length >= 3 && b.length >= 3 && (b.includes(a) || a.includes(b)))) return true;
   for (const cls of EQUIV) if (cls.has(a) && cls.has(b)) return true;
   return false;
+}
+
+/** Espressif ESP32-S3-WROOM-1, pin definitions, table 3-1.
+ * https://documentation.espressif.com/esp32-s3-wroom-1_wroom-1u_datasheet_en.pdf
+ * Match the actual symbol pair only. IO19/IO20 are not universal USB aliases. */
+export function samePartPin(code: string, pad: string, ours: string, theirs: string): boolean {
+  if (code === "C2913198") {
+    const pair = pad === "13" ? ["USB_D-", "IO19"] : pad === "14" ? ["USB_D+", "IO20"] : null;
+    if (pair && pair.includes(norm(ours)) && pair.includes(norm(theirs))) return true;
+  }
+  return same(ours, theirs);
 }
 
 export function active(c: Comp): boolean {
@@ -175,7 +190,7 @@ export async function review(comps: Map<string, Comp>, fx: Fetch | null): Promis
       }
       const ours = names.get(p)!;
       if (!numeric(ours)) {
-        if (!same(v.name, enames[p]!) && !numeric(e))
+        if (!samePartPin(code, p, v.name, enames[p]!) && !numeric(e))
           add("O", "error", c, p, `${c.ref}.${p}: our symbol calls it ${v.name}, JLC's symbol for ${code} calls it ${enames[p]} (net ${v.net})`, { lcsc: code, ours: v.name, jlc: enames[p], net: v.net });
       } else {
         confirmed.push(`${c.ref}.${p}`);

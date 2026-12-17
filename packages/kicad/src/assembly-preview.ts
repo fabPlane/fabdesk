@@ -1,0 +1,417 @@
+import {
+  child,
+  children,
+  footprintPlacement,
+  footprintRef,
+  footprintValue,
+  layerOf,
+  numberAt,
+  parseSexpr,
+} from "./board-features";
+
+import { amp, teensy, speaker, referenceDriver, batches, type Shape } from "./assembly-geometry";
+
+import { finishModules, moduleRefs } from "./module-finish";
+import { switchModels } from "./switch-geometry";
+
+type Accessories = readonly { name: string; ref: string; kind?: string; qty?: number }[];
+type Assembly = {
+  reference?: boolean;
+  label: string;
+  x: number;
+  y: number;
+  angle: number;
+  shapes: Shape[];
+};
+type Preview = { assemblies: Assembly[]; warnings: string[]; thickness: number };
+
+// Export at the PCB origin whenever a fallback could be needed. A declared model
+// is replaced only after KiCad explicitly reports that it could not load this ref.
+export function hasSwitchFootprints(text: string) {
+  return [...switchModels.keys()].some((id) => text.includes('"' + id + '"'));
+}
+
+export function assemblyPreview(
+  text: string,
+  exportWarnings: readonly string[] = [],
+  loaded?: ReadonlySet<string>,
+  accessories: Accessories = [],
+): Preview {
+  const missing = new Set(
+    exportWarnings.flatMap((line) => {
+      const ref = /^Could not add 3D model for ([A-Za-z][A-Za-z0-9_-]*)\.$/.exec(line)?.[1];
+      return ref ? [ref] : [];
+    }),
+  );
+  const { assemblies, warnings, thickness } = detectAssemblies(text, missing, loaded, accessories);
+  return {
+    assemblies: assemblies.map(({ build, ...placement }) => ({ ...placement, shapes: build() })),
+    warnings,
+    thickness,
+  };
+}
+
+/** Hints only. A socket or silk seat cannot prove procurement of the item it holds.
+ * Keep this independent of geometry generation and never add inferred BOM lines. */
+export function assemblySourcingHints(text: string): string[] {
+  return detectAssemblies(text).separate;
+}
+
+type Placement = Omit<Assembly, "shapes"> & { build: () => Shape[] };
+function detectAssemblies(
+  text: string,
+  missing?: Set<string>,
+  loaded?: ReadonlySet<string>,
+  accessories: Accessories = [],
+) {
+  const result = {
+    assemblies: [] as Placement[],
+    separate: [] as string[],
+    warnings: [] as string[],
+    thickness: 1.6,
+  };
+  if (
+    !(missing && hasSwitchFootprints(text)) &&
+    !/teensy|MAX98357|speaker|spk|ohm|Ω|breakout|devkit/i.test(text)
+  )
+    return result;
+  let root;
+  try {
+    root = children(parseSexpr(text), "kicad_pcb")[0];
+  } catch {
+    return result;
+  }
+  if (!root) return result;
+  const general = child(root, "general");
+  if (general) result.thickness = numberAt(child(general, "thickness"), 1) ?? 1.6;
+  const fps = children(root, "footprint");
+  const sockets = fps.flatMap((fp) => {
+    const place = footprintPlacement(fp);
+    const value = footprintValue(fp).trim();
+    if (!place || child(fp, "attr")?.includes("dnp") || child(fp, "dnp")?.[1] === "yes") return [];
+    const models = children(fp, "model");
+    const id = String(fp[1]);
+    const build = missing && switchModels.get(id);
+    if (build) {
+      const ref = footprintRef(fp);
+      if (!ref || loaded?.has(ref) || layerOf(fp) !== "F.Cu" || models.length > 1) return [];
+      const model = models[0];
+      if (model) {
+        const declared = String(model[1]);
+        const suffix = id.replace(":", ".3dshapes/") + ".step";
+        if (
+          !missing.has(ref) ||
+          child(model, "hide") ||
+          declared.replace(/^\$\{KICAD\d+_3DMODEL_DIR\}\//, "") !== suffix ||
+          !declared.startsWith("${KICAD")
+        )
+          return [];
+        for (const key of ["offset", "rotate", "scale", "at"]) {
+          const transform = child(model, key);
+          if (!transform) continue;
+          const xyz = child(transform, "xyz");
+          if (!xyz || ![1, 2, 3].every((i) => numberAt(xyz, i) === (key === "scale" ? 1 : 0)))
+            return [];
+        }
+      }
+      result.assemblies.push({
+        label: ref,
+        x: place.x,
+        y: place.y,
+        angle: place.rotationDeg,
+        build,
+      });
+      return [];
+    }
+    // Only use an explicit diameter on a centered round speaker footprint.
+    const diameter = /^Speaker_(?:Round_)?D(\d+(?:\.\d+)?)mm$/i.exec(id.split(":").pop() ?? "");
+    if (
+      !models.length &&
+      diameter &&
+      layerOf(fp) === "F.Cu" &&
+      +diameter[1]! >= 10 &&
+      +diameter[1]! <= 150
+    ) {
+      result.assemblies.push({
+        label: "Speaker (" + (footprintRef(fp) ?? id) + ")",
+        x: place.x,
+        y: place.y,
+        angle: 0,
+        build: () => speaker(Number(diameter[1])),
+      });
+      return [];
+    }
+    const socket = /(?:^|:)PinSocket_1x(\d+)_P2\.54mm_Vertical$/i.exec(id);
+    // A custom model can already include the entire module.
+    const stock = id.split(":").pop();
+    if (
+      !socket ||
+      models.some((m) => {
+        const file = String(m[1]).split(/[\\/]/).pop()!;
+        return file.replace(/\.(step|stp|wrl)$/i, "") !== stock || !!child(m, "hide");
+      })
+    ) {
+      if (!models.length && /speaker|teensy|MAX98357|breakout|devkit/i.test(value + " " + id))
+        result.warnings.push("Could not add 3D model for " + (footprintRef(fp) ?? id) + ".");
+      return [];
+    }
+    if (!/teensy|MAX98357|breakout|devkit/i.test(value)) return [];
+    return [
+      {
+        ...place,
+        value,
+        ref: footprintRef(fp) ?? id,
+        pins: Number(socket[1]),
+        front: layerOf(fp) === "F.Cu",
+      },
+    ];
+  });
+  const used = new Set<(typeof sockets)[number]>();
+  for (const a of sockets) {
+    if (!a.front || used.has(a)) continue;
+    if (/^Teensy\s*4\.1\s+L$/i.test(a.value) && a.pins === 24) {
+      const rad = (a.rotationDeg * Math.PI) / 180;
+      const matches = sockets.filter(
+        (b) =>
+          b.front &&
+          !used.has(b) &&
+          b.pins === 24 &&
+          /^Teensy\s*4\.1\s+R$/i.test(b.value) &&
+          b.rotationDeg === a.rotationDeg &&
+          Math.hypot(b.x - a.x - 15.24 * Math.cos(rad), b.y - a.y + 15.24 * Math.sin(rad)) < 0.1,
+      );
+      if (matches.length !== 1) continue;
+      const b = matches[0]!;
+      used.add(b);
+      result.separate.push("Teensy 4.1 (" + a.ref + "/" + b.ref + ")");
+      if (loaded?.has(a.ref + "_MODULE")) {
+        used.add(a);
+        if (!loaded.has(a.ref + "_HEADER") || !loaded.has(b.ref + "_HEADER"))
+          result.warnings.push("Check both Teensy header rows. Header CAD is incomplete.");
+        continue;
+      }
+      result.assemblies.push({
+        label: "Teensy 4.1 (" + a.ref + "/" + b.ref + ")",
+        x: a.x,
+        y: a.y,
+        angle: a.rotationDeg,
+        build: teensy,
+      });
+    } else if (/^MAX98357A$/i.test(a.value) && a.pins === 7) {
+      result.separate.push("MAX98357A (" + a.ref + ")");
+      if (
+        loaded?.has(a.ref + "_MODULE") &&
+        loaded.has(a.ref + "_HEADER") &&
+        loaded.has(a.ref + "_TERMINAL")
+      ) {
+        used.add(a);
+        continue;
+      }
+      result.assemblies.push({
+        label: loaded?.has(a.ref + "_MODULE")
+          ? "Header and terminals (" + a.ref + ")"
+          : "MAX98357A (" + a.ref + ")",
+        x: a.x,
+        y: a.y,
+        angle: a.rotationDeg,
+        build: loaded?.has(a.ref + "_MODULE")
+          ? () =>
+              amp().filter((s) =>
+                [
+                  "Insulator",
+                  "Plated pad",
+                  "Solder",
+                  "Pin",
+                  "Speaker terminals",
+                  "Divider",
+                  "Recess",
+                  "Screw",
+                  "Slot",
+                  "Wire entry",
+                  "Clamp",
+                ].includes(s.name),
+              )
+          : amp,
+      });
+    } else continue;
+    used.add(a);
+  }
+  for (const s of sockets)
+    if (!used.has(s))
+      result.warnings.push(
+        "Assembly model missing for " + s.ref + " (" + s.value + "). Only the socket is defined.",
+      );
+  // An unplaced wired speaker has no footprint. Require both a front legend
+  // and a matching circular seat; never treat an arbitrary hole as a driver.
+  const circles = children(root, "gr_circle");
+  const labels = children(root, "gr_text").filter(
+    (t) =>
+      layerOf(t) === "F.SilkS" &&
+      /^(?:speaker|spk|(?:4|8|16|32)\s*(?:ohms?|Ω))$/i.test(String(t[1]).trim()),
+  );
+  for (const t of labels) {
+    const x = numberAt(child(t, "at"), 1),
+      y = numberAt(child(t, "at"), 2);
+    if (x === null || y === null) continue;
+    if (result.assemblies.some((a) => a.x === x && a.y === y)) continue;
+    const radii: number[] = [];
+    for (const circle of circles) {
+      if (layerOf(circle) !== "F.SilkS") continue;
+      const center = child(circle, "center"),
+        end = child(circle, "end");
+      if (numberAt(center, 1) !== x || numberAt(center, 2) !== y) continue;
+      const radius = Math.hypot((numberAt(end, 1) ?? NaN) - x, (numberAt(end, 2) ?? NaN) - y);
+      if (radius >= 5 && radius <= 75) radii.push(radius);
+    }
+    if (
+      !radii.length ||
+      fps.some((fp) => {
+        const p = footprintPlacement(fp);
+        return p && Math.hypot(p.x - x, p.y - y) < 1;
+      })
+    )
+      continue;
+    result.separate.push("Speaker (silkscreen seat)");
+    // Only offer a reference for a single unassigned driver and a single
+    // matching seat. A generic description cannot establish the ordered SKU.
+    const drivers = accessories.filter(
+      (a) => a.kind === "accessory" && /\bspeaker\b/i.test(a.name),
+    );
+    const candidate = drivers[0],
+      diameter = 2 * Math.min(...radii);
+    if (
+      candidate &&
+      drivers.length === 1 &&
+      candidate.qty === 1 &&
+      labels.length === 1 &&
+      diameter >= 28 &&
+      diameter <= 29.5 &&
+      /^[a-z][\w-]*$/i.test(candidate.ref) &&
+      !fps.some((f) => footprintRef(f) === candidate.ref) &&
+      /^28\s*mm\s+8\s*(?:ohms?|\u03a9)\s+2\s*w\s+(?:dynamic\s+)?speaker with leads$/i.test(
+        candidate.name.trim(),
+      )
+    ) {
+      result.assemblies.push({
+        reference: true,
+        label: "Speaker " + candidate.ref,
+        x,
+        y,
+        angle: 0,
+        build: referenceDriver,
+      });
+      result.warnings.push(
+        "Preview drawing | Candidate | Same Sky CLS0281MAE-L152 | https://www.sameskydevices.com/product/resource/cls0281mae-l152.pdf | " +
+          candidate.ref,
+        candidate.ref +
+          " has no exact speaker model. Check the candidate's 37.6 mm mounting span, 5.2 mm depth and lead routing against your part.",
+      );
+      continue;
+    }
+    result.assemblies.push({
+      label: "Speaker",
+      x,
+      y,
+      angle: 0,
+      build: () => speaker(2 * Math.min(...radii)),
+    });
+  }
+  for (const part of result.assemblies)
+    if (!part.reference)
+      result.warnings.push(
+        "Assembly model missing for " + part.label + ". Approximate preview only.",
+      );
+  return result;
+}
+
+// SVG uses native KiCad millimetres. Keep copper and silk visible through the overlay.
+export function assemblySvg(svg: string, preview: Preview) {
+  if (!preview.assemblies.length || !svg.includes("data-fabplane-coordinate-system")) return svg;
+  const groups = preview.assemblies.map((a) => {
+    const pieces = a.shapes.map((s) => {
+      if (s.text)
+        return `<text x="${s.x}" y="${s.y}" text-anchor="middle" font-size="${s.depth}" fill="${s.color}">${s.text}</text>`;
+      const common = `fill="${s.color}" stroke="${s.color}"`;
+      return s.round
+        ? `<circle cx="${s.x}" cy="${s.y}" r="${s.width / 2}" ${common}/>`
+        : `<rect rx="${s.radius ?? 0}" x="${s.x - s.width / 2}" y="${s.y - s.depth / 2}" width="${s.width}" height="${s.depth}" ${common}/>`;
+    });
+    return `<g transform="translate(${a.x} ${a.y}) rotate(${-a.angle})"><title>Approximate assembly</title>${pieces.join("")}</g>`;
+  });
+  return svg.replace(
+    "</svg>",
+    '<g id="assembly-estimates" stroke-width="0.18" fill-opacity="0.24" pointer-events="none">' +
+      groups.join("") +
+      "</g></svg>",
+  );
+}
+
+/** Display exports only. Do not pass this geometry to measurement or fit checks. */
+export async function assemblyGlb(
+  bytes: Uint8Array,
+  preview: Preview,
+  parts?: import("./part-catalog").PartVariants,
+): Promise<Uint8Array> {
+  const refs = moduleRefs(parts);
+  if (!preview.assemblies.length && !refs.size) return bytes;
+  const { WebIO } = await import("@gltf-transform/core");
+  const io = new WebIO();
+  const input = await io.binaryToJSON(bytes);
+  if (input.json.extensionsUsed?.length) {
+    preview.warnings = preview.warnings
+      .filter((w) => !w.startsWith("Preview drawing |"))
+      .map((w) => w.replace(". Approximate preview only.", "."));
+    preview.warnings.push("Skipped estimated assembly geometry to preserve GLB extensions.");
+    return bytes;
+  }
+  const doc = await io.readJSON(input);
+  if (refs.size) finishModules(doc, refs);
+  const root = doc.getRoot(),
+    scene = root.getDefaultScene() ?? root.listScenes()[0];
+  if (!scene || root.listExtensionsRequired().length) throw new Error("Unsupported assembly scene");
+  const buffer = root.listBuffers()[0] ?? doc.createBuffer();
+  const vec = (v: number[]) =>
+    doc.createAccessor().setType("VEC3").setArray(new Float32Array(v)).setBuffer(buffer);
+  const models = new Map<string, { name: string; mesh: ReturnType<typeof doc.createMesh> }[]>();
+  for (const a of preview.assemblies) {
+    const angle = (a.angle * Math.PI) / 360;
+    const group = doc
+      .createNode((a.reference ? "Reference " : "Approximate ") + a.label)
+      .setExtras({ approximate: true })
+      .setTranslation([a.x / 1000, preview.thickness / 1000, a.y / 1000])
+      .setRotation([0, Math.sin(angle), 0, Math.cos(angle)]);
+    scene.addChild(group);
+    // Instances of the same module share buffers. Speakers may have different diameters.
+    const key = a.shapes[0]!.name + ":" + a.shapes[0]!.width;
+    let meshes = models.get(key);
+    if (!meshes) {
+      meshes = batches(a.shapes).map(({ name, color, polished, geometry }) => {
+        const rgb = (i: number) => Math.pow(parseInt(color.slice(i, i + 2), 16) / 255, 2.2);
+        const mat = doc
+          .createMaterial(name)
+          .setBaseColorFactor([rgb(1), rgb(3), rgb(5), 1])
+          .setMetallicFactor(polished ? 0.74 : 0.04)
+          .setRoughnessFactor(polished ? 0.32 : 0.62);
+        const index = doc
+          .createAccessor()
+          .setType("SCALAR")
+          .setArray(new Uint16Array(geometry.indices))
+          .setBuffer(buffer);
+        const mesh = doc
+          .createMesh()
+          .addPrimitive(
+            doc
+              .createPrimitive()
+              .setAttribute("POSITION", vec(geometry.positions))
+              .setAttribute("NORMAL", vec(geometry.normals))
+              .setIndices(index)
+              .setMaterial(mat),
+          );
+        return { name, mesh };
+      });
+      models.set(key, meshes);
+    }
+    for (const { name, mesh } of meshes) group.addChild(doc.createNode(name).setMesh(mesh));
+  }
+  return io.writeBinary(doc);
+}

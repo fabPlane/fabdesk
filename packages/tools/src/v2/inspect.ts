@@ -9,7 +9,7 @@ import { placementGeometry } from "@fabdesk/kicad";
 import { createHash } from "node:crypto";
 import { mkdtemp, readdir, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join, relative } from "node:path";
+import { join, relative, sep } from "node:path";
 import { z } from "zod/v4";
 import { readSavedBoardModels } from "@fabdesk/kicad";
 import { parseBoard } from "@fabdesk/board-workflow";
@@ -334,7 +334,7 @@ export const pcb_inspect = defineTool({
 
     const rootBoardPath = p(project, PROJECT_FILES.boardPcb);
     const boardPath = pcb ? await jailPath(project.dir, pcb) : rootBoardPath;
-    const boardRel = relative(project.dir, boardPath) || PROJECT_FILES.boardPcb;
+    const boardRel = relative(project.dir, boardPath).split(sep).join("/") || PROJECT_FILES.boardPcb;
     const isNonRootBoard = boardPath !== rootBoardPath;
     let boardBytes: Buffer | null = null;
     let revision: string | null = null;

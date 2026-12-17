@@ -768,6 +768,8 @@ export function extractBoardFeatures(boardText: string): BoardFeatures {
   };
 }
 
+/** Internal PCB readers shared with the assembly preview detector. */
+export { parseSexpr, child, children, numberAt, layerOf, footprintPlacement, footprintRef, footprintValue };
 const nmPrecision = (n: number) => Math.round(n * 1e6) / 1e6;
 function placementBox(r: Rect): Rect | null {
   return validRect(r) ? {
