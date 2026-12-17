@@ -1754,6 +1754,32 @@ test("checking an alternate design uses its hierarchy and leaves both main repor
   await expect(invoke("board_check", { pcb:"missing.kicad_pcb", drc:false, erc:true })).rejects.toThrow();
 });
 
+test("pcb_copper and pcb_place forward owner approval to the native deletion paths", async () => {
+  const { services, invoke } = await makeV2Fixture("locked-removals");
+  const approvals: Array<string | undefined> = [];
+  const { editBoardGeometry, placeFootprints } = services.design;
+  services.design.editBoardGeometry = async (dir, edit) => {
+    approvals.push(edit.locksApproved);
+    expect(edit.deleteItemIds).toEqual(["track-id"]);
+    expect(edit.removeNets).toEqual(["GND"]);
+    return editBoardGeometry(dir, edit);
+  };
+  services.design.unroute = async (_dir, _nets, words) => {
+    approvals.push(words);
+    return { tracks: 1, vias: 0 };
+  };
+  services.design.placeFootprints = async (dir, placements, options) => {
+    approvals.push(options?.locksApproved);
+    return placeFootprints(dir, placements, options);
+  };
+  const locksApproved = "Remove the locked GND fan-out";
+  const remove = { removeNets: ["GND"], commitRemovalOnly: true, locksApproved };
+  await invoke("pcb_copper", { ...remove, deleteItemIds: ["track-id"] });
+  await invoke("pcb_copper", remove);
+  await invoke("pcb_place", { placements: [{ reference: "J1", rotation: 90 }], staleCopper: "remove", locksApproved });
+  expect(approvals).toEqual([locksApproved, locksApproved, locksApproved]);
+});
+
 test("a waypoint file resolves pads before removing routes and uses the normal transaction", async () => {
   const { project, services, invoke } = await makeV2Fixture("path-file");
   const file = join(project.dir, "route.json");

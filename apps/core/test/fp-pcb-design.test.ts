@@ -632,6 +632,35 @@ describe("copper edits refill pours before saving", () => {
     };
   };
 
+  for (const kind of ["track", "arc", "via", "group member"]) {
+    test(`mixed ID and net removal checks locked ${kind} before committing`, async () => {
+      const { calls, board } = fakeBoard();
+      const items = [
+        { id: "free", net: "A", locked: false, typeName: "track" },
+        { id: "protected", net: "B", locked: kind !== "group member", typeName: kind },
+      ];
+      const native = {
+        ...board,
+        getTracks: async () => items,
+        getItemsById: async (ids: string[]) => items.filter(item => ids.includes(item.id)),
+        getGroups: async () => kind === "group member"
+          ? [{ id: "group", items: ["protected"], locked: true }] : [],
+      };
+      const design = createFpPcbDesign({
+        bridge: () => ({}) as never,
+        sessions: { board: async () => native } as unknown as FpPcbSessions,
+      });
+      const edit = { removeNets: ["A"], deleteItemIds: ["protected"] };
+      await expect(design.editBoardGeometry("/p", edit)).rejects.toMatchObject({
+        code: "precondition",
+        data: { lockedItems: [{ id: "protected", net: "B", kind }] },
+      });
+      expect(calls).toEqual([]);
+      await design.editBoardGeometry("/p", { ...edit, locksApproved: "Remove the locked B item" });
+      expect(calls).toEqual(["commit", "refillZones", "save"]);
+    });
+  }
+
   test("editBoardGeometry refills between the commit and the save", async () => {
     const { calls, board } = fakeBoard();
     const design = createFpPcbDesign({
@@ -1207,10 +1236,25 @@ describe("embedded footprint placement recovery", () => {
     expect(state.live().pads[0]?.position).toEqual(state.original.pads[0]?.position);
   });
 
+  for (const groupLock of [false, true]) {
+    test(`locked stale copper prevents placement before commit (group=${groupLock})`, async () => {
+      const state = setup({ withCopper: true, groupLock });
+      await expect(state.design.placeFootprints("/p", [{ reference: "J13", rotation: 90 }], {
+        staleCopper: "remove",
+      })).rejects.toMatchObject({
+        code: "precondition",
+        data: { lockedItems: [expect.objectContaining({ id: "fanout", net: "GND" })] },
+      });
+      expect(state.calls).toEqual([]);
+      expect(state.live().equals(state.original)).toBe(true);
+      expect(state.routeIds()).toEqual(["fanout"]);
+    });
+  }
+
   test("opt-in stale fan-out removal is atomic, refills before save, and reports locked copper", async () => {
     const state = setup({ withCopper: true });
     const result = await state.design.placeFootprints("/p", [{ reference: "J13", rotation: 90 }], {
-      staleCopper: "remove",
+      staleCopper: "remove", locksApproved: "Remove the locked GND fan-out",
     });
     expect(result.staleCopper?.J13).toMatchObject({
       staleCount: 1,
@@ -1235,7 +1279,7 @@ describe("embedded footprint placement recovery", () => {
     const state = setup({ withCopper: true, failDelete: true });
     await expect(
       state.design.placeFootprints("/p", [{ reference: "J13", rotation: 90 }], {
-        staleCopper: "remove",
+        staleCopper: "remove", locksApproved: "Remove the locked GND fan-out",
       }),
     ).rejects.toThrow("delete failed");
     expect(state.live().equals(state.original)).toBe(true);

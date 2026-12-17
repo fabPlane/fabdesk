@@ -441,6 +441,9 @@ export type PcbOutlineResult = {
 };
 
 export type PcbGeometryEdit = {
+  locksApproved?: string;
+  /** Resolve alongside explicit item IDs before committing a mixed removal. */
+  removeNets?: string[];
   tracks?: Array<{
     start: SchematicPoint;
     end: SchematicPoint;
@@ -554,7 +557,7 @@ export interface DesignService {
   placeFootprints(
     projectDir: string,
     placements: PcbFootprintEdit[],
-    options?: { staleCopper?: "keep" | "remove"; expectedSourceSha256?: string },
+    options?: { staleCopper?: "keep" | "remove"; expectedSourceSha256?: string; locksApproved?: string },
   ): Promise<PcbPlacementResult>;
   /** Create and delete explicitly named native board geometry without replacing unrelated items. */
   editBoardGeometry(projectDir: string, edit: PcbGeometryEdit): Promise<PcbGeometryEditResult>;

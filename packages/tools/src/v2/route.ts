@@ -23,7 +23,7 @@ import {
   readOperationInputs,
 } from "@fabdesk/board-workflow";
 import { addedFindingIndices, findingKey } from "../drc-changes";
-import { adoptCandidate, designFileHashes } from "../board-adopt";
+import { adoptCandidate, designFileHashes, locksApprovalDescription } from "../board-adopt";
 import {
   cancelDurableJob,
   getDurableJob,
@@ -743,7 +743,7 @@ export const board_route = defineTool({
     router: RouterChoice.default("auto"),
     nets: z.array(z.string().min(1)).max(500).optional(),
     unrouteFirst: z.boolean().default(false).describe("Clear existing copper on `nets` before routing."),
-    ripConflicting: z.boolean().default(false).describe("Route only nets with shorting_items tracks/arcs/vias in scope. Remove those UUIDs only, preserving clean copper. If no shorts are reported, route known open nets in scope. Cannot combine with other rip modes."),
+    ripConflicting: z.boolean().default(false).describe("Rip only shorted copper UUIDs and route affected nets, falling back to scoped opens. Exclusive of other rip modes."),
     ripNets: z.array(z.string().min(1)).max(200).optional().describe("Additional nets whose copper may be ripped and rerouted."),
     ripBlockersRadiusMm: z.number().positive().max(20).optional().describe("When KRT is available, rip blocking copper within this radius of open pads."),
     widthMm: z.number().positive().optional(),
@@ -758,15 +758,15 @@ export const board_route = defineTool({
     layers: z.array(z.string().min(1)).min(1).max(32).optional(),
     freeroutingPasses: z.number().int().min(1).max(1000).default(100),
     timeoutSeconds: z.number().int().min(1).default(300).describe("Router time budget in seconds (clamped to 5..1800)."),
-    variants: z.array(RouteVariant).min(1).max(4).optional().describe("Run up to 4 router/setting variants side-by-side and compare KiCad DRC + routing quality."),
+    variants: z.array(RouteVariant).min(1).max(4).optional().describe("Compare DRC and route quality for up to 4 variants."),
     adopt: z
       .enum(["if_better", "always", "never"])
       .default("if_better")
       .describe("if_better: require improvement without new DRC errors, newly open nets, increased opens or unintended narrowing; always: adopt winning candidate; never: keep candidates on disk for inspection."),
-    candidatePath: z.string().min(1).optional().describe("action='adopt': project-relative path to a retained candidate .kicad_pcb."),
-    confirmAll: z.boolean().default(false).describe("action='unroute': required to unroute every net on the board when nets is omitted."),
-    replaceNewer: z.boolean().default(false).describe("Adopt candidate even if board.kicad_pcb changed since it was generated."),
-    locksApproved: z.string().trim().min(1).optional().describe("Owner’s words approving the specific locked copper changes. Ask before modifying locked items."),
+    candidatePath: z.string().min(1).optional().describe("Project-relative candidate .kicad_pcb to adopt."),
+    confirmAll: z.boolean().default(false).describe("Required for unroute without nets."),
+    replaceNewer: z.boolean().default(false).describe("Allow adoption over newer edits to the source PCB."),
+    locksApproved: z.string().trim().min(1).optional().describe(locksApprovalDescription),
     reason: z.string().max(300).optional(),
     pcb: z.string().min(1).optional(),
   },

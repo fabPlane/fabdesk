@@ -234,7 +234,7 @@ async function lockSave(key: string) {
  * candidate computed from `panel.kicad_pcb` can never be applied onto `board.kicad_pcb`. `replaceNewer`: save even when
  * project files changed since the candidate was made (the replaced versions stay in history).
  */
-export const locksApprovalDescription = "The user’s non-empty words approving the listed KiCad locked changes. Ask first; if the original request explicitly names the locked change, quote that request here.";
+export const locksApprovalDescription = "Quote the owner's approval for these locked changes.";
 export async function checkOwnerLocks(target: string, candidate: string, words?: string) {
   const locks = edit.boardLockFacts(layout.convertTransforms(await readFile(target,"utf8")).text,layout.convertTransforms(await readFile(candidate,"utf8")).text);
   if ((locks.removed.length || locks.deleted.length || locks.changed.length) && !words?.trim())

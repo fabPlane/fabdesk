@@ -9,7 +9,7 @@ import { captureProjectLibraryRows } from "./project-library-tables";
 import { jailPath, projectRelative } from "@fabdesk/tools";
 import { stat } from "node:fs/promises";
 import { assertNativeBoardOwnership } from "./assembly-board-binding";
-import { resizeNativeOutlineShapes, nativeGroupLocksAny } from "./pcb-outline-resize";
+import { resizeNativeOutlineShapes, nativeGroupLocksAny, nativeLockedGroupMembers } from "./pcb-outline-resize";
 import { createHash } from "node:crypto";
 import { resolveSchematicSheet } from "./schematic-sheet";
 import {
@@ -305,6 +305,34 @@ async function copperPads(board: Board): Promise<CopperPad[]> {
   });
 }
 
+/** Check the exact deletion set, including membership in nested locked groups. */
+async function assertLockedItemApproval(
+  board: Board,
+  items: Array<{ id: string; locked: boolean; net: string | undefined; typeName: string }>,
+  locksApproved?: string,
+) {
+  if (!items.length || locksApproved?.trim()) return;
+  const grouped = nativeLockedGroupMembers(await board.getGroups());
+  const lockedItems = items
+    .filter(item => item.locked || grouped.has(item.id))
+    .map(item => ({ id: item.id, kind: item.typeName, net: item.net ?? null }));
+  if (!lockedItems.length) return;
+  const examples = lockedItems.slice(0, 5).map(item => item.net ? `${item.id} (${item.net})` : item.id);
+  throw new ToolError(
+    `Deletion would affect ${lockedItems.length} locked item(s), including locked group members: ${examples.join(", ")}. Ask the owner and pass their words in locksApproved.`,
+    "precondition",
+    { lockedItems, repeat: { locksApproved: "<the owner's words>" } },
+  );
+}
+
+async function routedItems(board: Board, nets?: string[]) {
+  const wanted = nets?.length ? new Set(nets) : null;
+  // A free prefab via with no net is part of the blank, not routed copper.
+  return (await board.getTracks()).filter(
+    item => (!(item instanceof Via) || Boolean(item.net)) && (!wanted || wanted.has(item.net ?? "")),
+  );
+}
+
 function copperRoutes(
   items: Awaited<ReturnType<Board["getTracks"]>>,
   enabledLayers: BoardLayer[],
@@ -371,7 +399,6 @@ function copperZones(zones: Zone[]): CopperZone[] {
 }
 
 type FootprintCopperTransform = {
-  reference: string;
   anchor: CopperPoint;
   flip: boolean;
   translation: CopperPoint;
@@ -380,9 +407,8 @@ type FootprintCopperTransform = {
 
 function transformedCopperPads(
   pads: CopperPad[],
-  transforms: FootprintCopperTransform[],
+  byReference: ReadonlyMap<string, FootprintCopperTransform>,
 ): CopperPad[] {
-  const byReference = new Map(transforms.map((transform) => [transform.reference, transform]));
   const flipLayer = (layer: BoardLayer): BoardLayer => {
     if (layer === BoardLayer.BL_F_Cu) return BoardLayer.BL_B_Cu;
     if (layer === BoardLayer.BL_B_Cu) return BoardLayer.BL_F_Cu;
@@ -1817,7 +1843,7 @@ export function createFpPcbDesign(deps: FpPcbDesignDeps): DesignService {
   const placeFootprints = async (
     projectDir: string,
     placements: PcbFootprintEdit[],
-    options: { staleCopper?: "keep" | "remove"; expectedSourceSha256?: string } = {},
+    options: NonNullable<Parameters<DesignService["placeFootprints"]>[2]> = {},
   ): Promise<PcbPlacementResult> => {
     const assertExpectedSource = async () => {
       if (!options.expectedSourceSha256) return;
@@ -1911,23 +1937,51 @@ export function createFpPcbDesign(deps: FpPcbDesignDeps): DesignService {
         }),
       })),
     );
-    // Recheck after asynchronous preflight; the native save guard covers later external writes.
-    await assertExpectedSource();
     const moved: string[] = [];
-    let staleAnalysis: ReturnType<typeof analyzeStaleCopper> = {
-      reports: {},
-      staleIds: [],
-      affectedNets: [],
+    const toFlip = planned.filter(
+      ({ placement, footprint }) => placement.flip !== undefined && footprint.isFlipped !== placement.flip,
+    );
+    const transforms = new Map<string, FootprintCopperTransform>();
+    const analyzePlacement = async (flippedById: Map<string, Footprint>) => {
+      for (const { placement, footprint } of planned) {
+        if (!geometryReferences.has(placement.reference)) continue;
+        const flipped = flippedById.get(footprint.id);
+        const start = flipped ?? footprint;
+        transforms.set(placement.reference, {
+          anchor: footprint.position,
+          flip: Boolean(flipped),
+          translation: placement.position
+            ? { x: toNm(placement.position.x) - start.position.x, y: toNm(placement.position.y) - start.position.y }
+            : { x: 0, y: 0 },
+          rotation: placement.rotation === undefined ? 0 : (placement.rotation - start.orientation) % 360,
+        });
+      }
+      const allPadsAfter = transformedCopperPads(allPadsBefore, transforms);
+      const analysis = analyzeStaleCopper({
+        beforePads,
+        afterPads: allPadsAfter.filter((pad) => geometryReferences.has(pad.reference)),
+        allPadsBefore,
+        allPadsAfter,
+        routes,
+        zones,
+      });
+      if (options.staleCopper === "remove" && analysis.staleIds.length) {
+        const stale = new Set(analysis.staleIds);
+        await assertLockedItemApproval(board, routeItems.filter(item => stale.has(item.id)), options.locksApproved);
+      }
+      return analysis;
     };
+    // Ordinary moves can be checked before BeginCommit. Flips require KiCad's
+    // canonical orientation inside the reversible commit, before update/delete.
+    let staleAnalysis: ReturnType<typeof analyzeStaleCopper> = geometryReferences.size && !toFlip.length
+      ? await analyzePlacement(new Map())
+      : { reports: {}, staleIds: [], affectedNets: [] };
     let zoneRefill: { refilled: boolean; error?: string } | undefined;
     let revision = 0;
+    // Recheck after asynchronous preflight; the native save guard covers later external writes.
+    await assertExpectedSource();
     try {
       await board.commit("fabPlane: place native PCB footprints", async (tx) => {
-        // KiCad's native flip transforms pads, fields, graphics and layers together.
-        const toFlip = planned.filter(
-          ({ placement, footprint }) =>
-            placement.flip !== undefined && footprint.isFlipped !== placement.flip,
-        );
         const flipped = toFlip.length
           ? await board.flip(toFlip.map(({ footprint }) => footprint.id))
           : [];
@@ -1937,11 +1991,10 @@ export function createFpPcbDesign(deps: FpPcbDesignDeps): DesignService {
             .map((item) => [item.id, item]),
         );
         const updates: Footprint[] = [];
-        const copperTransforms: FootprintCopperTransform[] = [];
+        if (toFlip.length) staleAnalysis = await analyzePlacement(flippedById);
         for (const { placement, footprint: initial } of planned) {
           let footprint = initial;
           let changed = false;
-          const didFlip = placement.flip !== undefined && footprint.isFlipped !== placement.flip;
           if (placement.flip !== undefined && footprint.isFlipped !== placement.flip) {
             const canonical = flippedById.get(footprint.id);
             if (!canonical)
@@ -1949,27 +2002,14 @@ export function createFpPcbDesign(deps: FpPcbDesignDeps): DesignService {
             footprint = canonical.clone();
             changed = true;
           }
-          const translation = { x: 0, y: 0 };
-          if (placement.position) {
-            const delta = {
-              x: toNm(placement.position.x) - footprint.position.x,
-              y: toNm(placement.position.y) - footprint.position.y,
-            };
-            if (delta.x || delta.y) {
-              footprint.translate(delta);
-              translation.x = delta.x;
-              translation.y = delta.y;
-              changed = true;
-            }
+          const transform = transforms.get(placement.reference);
+          if (transform && (transform.translation.x || transform.translation.y)) {
+            footprint.translate(transform.translation);
+            changed = true;
           }
-          let rotation = 0;
-          if (placement.rotation !== undefined) {
-            const delta = (placement.rotation - footprint.orientation) % 360;
-            if (delta) {
-              footprint.rotate(delta);
-              rotation = delta;
-              changed = true;
-            }
+          if (transform?.rotation) {
+            footprint.rotate(transform.rotation);
+            changed = true;
           }
           if (placement.lock !== undefined && footprint.locked !== placement.lock) {
             footprint.locked = placement.lock;
@@ -2005,29 +2045,10 @@ export function createFpPcbDesign(deps: FpPcbDesignDeps): DesignService {
             updates.push(footprint);
             moved.push(placement.reference);
           }
-          if (geometryReferences.has(placement.reference))
-            copperTransforms.push({
-              reference: placement.reference,
-              anchor: initial.position,
-              flip: didFlip,
-              translation,
-              rotation,
-            });
         }
         if (updates.length) await tx.update(updates);
-        if (geometryReferences.size) {
-          const allPadsAfter = transformedCopperPads(allPadsBefore, copperTransforms);
-          staleAnalysis = analyzeStaleCopper({
-            beforePads,
-            afterPads: allPadsAfter.filter((pad) => geometryReferences.has(pad.reference)),
-            allPadsBefore,
-            allPadsAfter,
-            routes,
-            zones,
-          });
-          if (options.staleCopper === "remove" && staleAnalysis.staleIds.length)
-            await tx.delete(staleAnalysis.staleIds);
-        }
+        if (options.staleCopper === "remove" && staleAnalysis.staleIds.length)
+          await tx.delete(staleAnalysis.staleIds);
       });
       if (options.staleCopper === "remove" && staleAnalysis.staleIds.length)
         zoneRefill = await refillAfterCopperChange(board);
@@ -2044,6 +2065,8 @@ export function createFpPcbDesign(deps: FpPcbDesignDeps): DesignService {
       await deps.sessions.release(projectDir).catch((cleanupError) => {
         console.warn("footprint placement session recovery failed:", cleanupError);
       });
+      // A rejected flip never reached save. Do not rewrite untouched files.
+      if (error instanceof ToolError && error.data?.["lockedItems"]) throw error;
       const cleanup = await Promise.allSettled(
         originals.map(async (original) => {
           if (original.text !== null) await writeText(original.path, original.text);
@@ -2190,13 +2213,18 @@ export function createFpPcbDesign(deps: FpPcbDesignDeps): DesignService {
         });
       }),
     ];
-    const deleteIds = edit.deleteItemIds ?? [];
+    const selected = new Set(edit.deleteItemIds);
+    if (edit.removeNets?.length) {
+      for (const item of await routedItems(board, edit.removeNets)) selected.add(item.id);
+    }
+    const deleteIds = [...selected];
     if (deleteIds.length) {
       const existing = await board.getItemsById(deleteIds);
       const found = new Set(existing.map((item) => item.id));
       const missing = deleteIds.filter((id) => !found.has(id));
       if (missing.length)
         throw new ToolError(`unknown PCB item ids: ${missing.join(", ")}`, "invalid_args");
+      await assertLockedItemApproval(board, existing, edit.locksApproved);
     }
     const result = await board.commit("Fabdesk: edit native PCB geometry", async (tx) => {
       const made = created.length ? await tx.create(created) : [];
@@ -2733,26 +2761,12 @@ export function createFpPcbDesign(deps: FpPcbDesignDeps): DesignService {
     zoneRefill: { refilled: boolean; error?: string };
   }> => {
     const board = await deps.sessions.board(projectDir);
-    const wanted = nets?.length ? new Set(nets) : null;
-    // A free prefab via has no net and is part of the blank, not routed copper. Preserve it when
-    // unrouting the whole board; an explicitly named-net unroute cannot select it anyway.
-    const items = (await board.getTracks()).filter(
-      (t) => (!(t instanceof Via) || Boolean(t.net)) && (!wanted || wanted.has(t.net ?? "")),
-    );
-    if (items.length && !locksApproved?.trim()) {
-      const grouped = nativeGroupLocksAny(items.map(item => item.id), await board.getGroups());
-      if (grouped || items.some(item => item.locked)) {
-        const nets = [...new Set(items.map(item => item.net ?? "(no net)"))];
-        throw new ToolError(
-          `Unroute would delete locked copper or members of a locked group on the selected nets (${nets.join(", ")}). Ask the owner and pass their words in locksApproved.`,
-          "precondition",
-        );
-      }
-    }
-    const vias = items.filter((t) => t.typeName.endsWith("Via")).length;
+    const items = await routedItems(board, nets);
+    await assertLockedItemApproval(board, items, locksApproved);
+    const vias = items.filter(item => item instanceof Via).length;
     let refill: { refilled: boolean; error?: string } = { refilled: false };
     if (items.length) {
-      await board.commit(wanted ? `Unroute ${[...wanted].join(", ")}` : "Unroute all", (tx) =>
+      await board.commit(nets?.length ? `Unroute ${nets.join(", ")}` : "Unroute all", (tx) =>
         tx.delete(items),
       );
       // Removing copper leaves the pours as stale as adding it does.

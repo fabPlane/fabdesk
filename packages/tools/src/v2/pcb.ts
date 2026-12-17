@@ -10,7 +10,7 @@ import { tmpdir } from "node:os";
 import { dirname, isAbsolute, join, relative } from "node:path";
 import { z } from "zod/v4";
 import { edit, locateProject, parseBoard, silk } from "@fabdesk/board-workflow";
-import { adoptCandidate, designFileHashes } from "../board-adopt";
+import { adoptCandidate, designFileHashes, locksApprovalDescription } from "../board-adopt";
 import { runDurable } from "../durable";
 import { PROJECT_FILES, jailPath, writeJson } from "../fs";
 import { defineTool, mutationInputObject, ToolError, type ToolContext } from "../registry";
@@ -338,12 +338,13 @@ export const pcb_place = defineTool({
     geometry: z
       .boolean()
       .default(false)
-      .describe("Return post-save courtyard overlaps and Edge.Cuts overshoot using axis-aligned boxes in mm."),
+      .describe("Report saved courtyard overlaps and Edge.Cuts overshoot (axis-aligned mm boxes)."),
     expectedSourceSha256: z.string().regex(/^[a-f0-9]{64}$/).optional(),
+    locksApproved: z.string().trim().min(1).optional().describe(locksApprovalDescription),
     staleCopper: z.enum(["keep", "remove"]).default("keep"),
   },
   annotations: { ...MUTATING, idempotentHint: true },
-  handler: async ({ placements, staleCopper, expectedSourceSha256, geometry }, ctx) => {
+  handler: async ({ placements, staleCopper, expectedSourceSha256, geometry, locksApproved }, ctx) => {
     if (ctx.board && !expectedSourceSha256) {
       throw new ToolError(
         "Assembly member placement requires expectedSourceSha256 from pcb_inspect.",
@@ -354,6 +355,7 @@ export const pcb_place = defineTool({
     const copperBefore = staleCopper === "remove" ? await readCopper(project.dir) : null;
     const result = await ctx.services.design.placeFootprints(project.dir, placements, {
       staleCopper,
+      ...(locksApproved ? { locksApproved } : {}),
       ...(expectedSourceSha256 ? { expectedSourceSha256 } : {}),
     });
     const removedFacts =
@@ -516,6 +518,7 @@ export const pcb_copper = defineTool({
     keepouts: PcbGeometry.shape.keepouts,
     texts: PcbGeometry.shape.texts,
     graphics: PcbGeometry.shape.graphics,
+    locksApproved: z.string().trim().min(1).optional().describe(locksApprovalDescription),
     deleteItemIds: PcbGeometry.shape.deleteItemIds,
     removeNets: z.array(z.string().min(1)).max(500).optional(),
     commitRemovalOnly: z
@@ -531,11 +534,11 @@ export const pcb_copper = defineTool({
       .array(z.string().min(1))
       .max(200)
       .optional()
-      .describe("After applying edits, remove KiCad-reported dangling stubs on these nets only if removal adds no opens or DRC errors."),
+      .describe("Remove dangling stubs on these nets after edits if no opens or DRC errors are added."),
     checkDrc: z
       .boolean()
       .default(false)
-      .describe("Run project-severity PCB DRC with refilled zones after saving; returns counts in reports/copper-drc.json."),
+      .describe("Run refilled-zone project DRC after save (reports/copper-drc.json)."),
   },
   annotations: MUTATING,
   handler: async (
@@ -548,6 +551,7 @@ export const pcb_copper = defineTool({
       texts,
       graphics,
       deleteItemIds,
+      locksApproved,
       removeNets,
       commitRemovalOnly,
       candidateFile,
@@ -613,6 +617,7 @@ export const pcb_copper = defineTool({
         ? await applyNativeEdit(
             {
               mode: "apply",
+              ...(locksApproved ? { locksApproved } : {}),
               ...(expectedPcbRevision ? { expectedPcbRevision } : {}),
               ...(hasGeometry
                 ? {
@@ -685,6 +690,7 @@ export const pcb_copper = defineTool({
           await writeFile(cleanedFile, cleaned.text, "utf8");
           await adoptCandidate(ctx, {
             candidate: cleanedFile,
+            ...(locksApproved ? { locks_approved: locksApproved } : {}),
             board: PROJECT_FILES.boardPcb,
             reason: `clean dangling copper on ${cleanDanglingNets.join(", ")}`,
           });

@@ -483,6 +483,7 @@ export const PcbGeometry = mutationInputObject({
 });
 
 const NativeEditInput = {
+    locksApproved: z.string().trim().min(1).optional(),
     mode: z.enum(["preview", "apply"]).default("preview"),
     expectedSchematicRevision: z.string().length(64).nullable().optional(),
     expectedPcbRevision: z.string().length(64).nullable().optional(),
@@ -504,6 +505,7 @@ export const applyNativeEdit: ToolHandler<typeof NativeEditInput> = async (
       outline,
       footprints,
       geometry,
+      locksApproved,
       removeCopperNets,
     },
     ctx,
@@ -647,6 +649,7 @@ export const applyNativeEdit: ToolHandler<typeof NativeEditInput> = async (
         };
         resolvedGeometry = {
           ...geometry,
+          ...(locksApproved ? { locksApproved } : {}),
           ...(geometry.tracks ? { tracks: geometry.tracks.map(resolveTrack) } : {}),
           ...(geometry.vias
             ? { vias: geometry.vias.map((via) => ({ ...via, layers: via.layers.map(layerId) })) }
@@ -688,8 +691,11 @@ export const applyNativeEdit: ToolHandler<typeof NativeEditInput> = async (
             : {}),
         } as PcbGeometryEdit;
       }
-      if (removeCopperNets?.length)
-        changes["removedCopper"] = await ctx.services.design.unroute(project.dir, removeCopperNets);
+      if (removeCopperNets?.length) {
+        // A single preflight must cover both selectors before either can delete copper.
+        if (resolvedGeometry?.deleteItemIds?.length) resolvedGeometry.removeNets = removeCopperNets;
+        else changes["removedCopper"] = await ctx.services.design.unroute(project.dir, removeCopperNets, locksApproved);
+      }
       if (resolvedGeometry)
         changes["geometry"] = await ctx.services.design.editBoardGeometry(project.dir, resolvedGeometry);
       const removedCopperFacts = copperBefore
@@ -721,11 +727,15 @@ export const applyNativeEdit: ToolHandler<typeof NativeEditInput> = async (
             `save live work before explicit recovery: ${error.message}`,
         );
       }
+      // A lock refusal precedes the native commit. Preserve any open session and
+      // avoid rewriting unchanged files when this was the first operation.
+      if (error instanceof ToolError && error.data?.["lockedItems"] && !Object.keys(changes).length) throw error;
       await ctx.services.design.release(project.dir).catch(() => undefined);
       const restoredFiles = await restore(project.dir, directory, files);
       throw new ToolError(
         `native edit ${transactionId} rejected; canonical files restored: ${error instanceof Error ? error.message : String(error)} (${restoredFiles} file(s))`,
         error instanceof ToolError ? error.code : "internal",
+        error instanceof ToolError ? error.data : undefined,
       );
     }
   };
@@ -736,19 +746,7 @@ export const native_edit_transaction = defineTool({
   title: "Preview or apply an atomic native edit",
   description:
     "Preview or atomically apply explicit native KiCad schematic, footprint, outline, copper, zone, keepout, text, and graphic changes. Revision mismatches reject the transaction; ordinary failures restore the prior files. Saved-revision or unsaved-work conflicts preserve the live session and may leave earlier operations applied; the error identifies the backup record.",
-  inputSchema: {
-    mode: z.enum(["preview", "apply"]).default("preview"),
-    expectedSchematicRevision: z.string().length(64).nullable().optional(),
-    expectedPcbRevision: z.string().length(64).nullable().optional(),
-    schematic: SchematicEdit.optional(),
-    outline: mutationInputObject({
-      points: z.array(Point).min(3).max(100),
-      replace: z.boolean().default(false),
-    }).optional(),
-    footprints: z.array(FootprintEdit).max(500).optional(),
-    geometry: PcbGeometry.optional(),
-    removeCopperNets: z.array(z.string().min(1)).max(500).optional(),
-  },
+  inputSchema: NativeEditInput,
   annotations: {
     readOnlyHint: false,
     destructiveHint: true,
