@@ -48,7 +48,7 @@ interface Measurement {
   worst: Hole[];
 }
 const scope =
-  "Nominal centered round through drills and simple lands only. Slots, copper clearances, return paths and exported CAM are unchecked.";
+  "Nominal centered round through drills and simple lands only. This drill screen excludes slots, copper clearances, return paths and exported CAM.";
 
 export function screenDrills(text: string, profile?: Profile) {
   const root = parseSexpr(text);

@@ -107,7 +107,7 @@ ${
 
 ## Working guidelines
 - Freedom by default: direct edits, Python and \`$KICAD_CLI\` are valid. Use \`board_check\` for DRC, parity, ERC or mating targets.
-- Supplier limits go in \`board_check.drillProfile\`. Report unchecked risks.
+- For \`board_check\`, give confirmed drillProfile and railAmps. After export set camDir. Report unchecked risks.
 - Never create symlinks in the project root. Respect KiCad locked items unless explicitly approved.${ctx.kicadCli ? `\n- Resolved KiCad CLI: \`${ctx.kicadCli}\`.` : ""}${
         ctx.shellExecutables
           ? `\n- Host executables: ${Object.entries(ctx.shellExecutables)

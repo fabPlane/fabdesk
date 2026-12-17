@@ -26,7 +26,8 @@ describe("renderAgentsMd", () => {
     expect(md).toContain("# Blinky — fabPlane project");
     expect(md).toContain("Copper layers: 2");
     expect(md).toContain("Follow explicit user requirements over defaults");
-    expect(md).toContain("board_check.drillProfile");
+    expect(md).toContain("drillProfile");
+    expect(md).toContain("camDir");
     expect(md).toContain("50 × 30 mm");
     expect(md).toContain("`/tmp/p/sketches/front.png`");
     expect(md).toContain("Its MCP server is `fabdesk`");

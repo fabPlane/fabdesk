@@ -144,7 +144,7 @@ describe("Fabdesk v2 direct-engine tools", () => {
     expect(json.drc.counts.errors).toBe(1);
     expect(json.erc.counts.errors).toBe(1);
     expect(res.text).toContain("Drill screen: unassessed");
-    expect(res.text).toContain("exported CAM are unchecked");
+    expect(res.text).toContain("This drill screen excludes slots");
     const screened = await invoke("board_check", { drillProfile: "jlcpcb-2layer-1oz", erc: false });
     expect(screened.json).toMatchObject({
       drillScreen: { status: "no_measurements" },
@@ -152,9 +152,50 @@ describe("Fabdesk v2 direct-engine tools", () => {
     });
     const report = JSON.parse(await readFile(join(project.dir, "reports/drc.json"), "utf8"));
     expect(report.drillScreen).toEqual((screened.json as typeof report).drillScreen);
+    const absent = await invoke("board_check", { erc: false, camDir: "missing", railAmps: { LED_A: 1 } });
+    expect(absent.json).toMatchObject({
+      coverage: { camReadback: "unavailable", electricalScreen: "screened", returnPaths: "unchecked" },
+      electrical: { power: expect.arrayContaining([expect.objectContaining({ net: "LED_A", amps: 1 })]) },
+    });
+    expect(absent.text).toContain("CAM screen unavailable");
+    await expect(invoke("board_check", { erc: false, camDir: "../outside" })).rejects.toThrow();
     await expect(invoke("board_check", { drillProfile: "jlcpcb-2layer-1oz", drc: false })).rejects.toThrow("requires drc");
     expect(await readFile(join(project.dir, "reports/drc.json"), "utf8")).toContain("clearance");
     expect(await readFile(join(project.dir, "reports/erc.json"), "utf8")).toContain("pin_not_connected");
+  });
+
+  test("board_check reads split CAM exports and records their exact inputs", async () => {
+    const { project, services, invoke } = await makeV2Fixture("v2-cam-screen");
+    services.kicad.runDrc = async () => ({
+      violations: [], unconnected: [], schematicParity: [],
+      counts: { errors: 0, warnings: 0, unconnected: 0 },
+    });
+    const pcb = SAMPLE_PCB.trim().slice(0, -1) +
+      '(footprint "test" (at 0 0)(property "Reference" "J1")' +
+      '(pad "1" smd circle (at 5 5)(size 1 1)(layers "F.Cu")(net "LED_A"))))';
+    await writeFile(join(project.dir, "board.kicad_pcb"), pcb);
+    const dir = join(project.dir, "exports", "cam");
+    for (const sub of ["gerbers", "drill"]) await mkdir(join(dir, sub), { recursive: true });
+    for (const [i, layer] of ["F", "B"].entries()) {
+      const data = `%TF.FileFunction,Copper,L${i + 1},${i ? "Bot" : "Top"}*%
+%FSLAX46Y46*%
+%MOMM*%
+%ADD10C,1*%
+D10*
+X5000000Y-5000000D03*
+M02*`;
+      await writeFile(join(dir, "gerbers", "board-" + layer + "_Cu.gbr"), data);
+    }
+    const drill = "M48\nMETRIC\n%\nG90\nM30";
+    for (const type of ["PTH", "NPTH"]) await writeFile(join(dir, "drill", "board-" + type + ".drl"), drill);
+    const result = await invoke("board_check", { erc: false, camDir: "exports/cam" });
+    expect(result.json).toMatchObject({
+      coverage: { camReadback: "screened", returnPaths: "unchecked" },
+      cam: { probes: 1, missingCount: 0, shorts: [], opens: [] },
+    });
+    const report = JSON.parse(await readFile(join(project.dir, "reports/drc.json"), "utf8"));
+    expect(Object.keys(report.cam.inputs)).toHaveLength(4);
+    expect(Object.values(report.cam.inputs)).toContain(createHash("sha256").update(drill).digest("hex"));
   });
 
   test("parts_search searches both sides cleanly and part_describe supports inline pin-to-pad compatibility", async () => {

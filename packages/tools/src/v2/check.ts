@@ -1,3 +1,4 @@
+import { electrical, readCam } from "./engineering";
 import { compareDrc, changeSummary, prioritizeChanges } from "../drc-changes";
 import { snapshotProjectDependencies, assertProjectDependencies } from "../project-dependencies";
 import { verify_erc } from "../tools/verify";
@@ -57,6 +58,8 @@ export const board_check = defineTool({
   description:
     "Measure nominal drill rings and spacing (drillProfile sets limits), via processing and saved-board KiCad DRC (with refilled zones, project rule severities, unconnected items, and schematic parity) and/or saved-hierarchy ERC in one call. Use mating for drawing-based pad centers, long copper axes and a rigid pose fit. Use pinChecks for expected pin nets, named resistor paths and mechanical pad targets. Writes full JSON to reports/drc.json and reports/erc.json (alternate boards use reports/boards/<id>/) and returns bounded counts + top findings with isError=false. Pre-KiCad-10 numeric-net boards are checked automatically on a temporary upgraded copy without modifying disk (pass upgradePre10=true to upgrade in place).",
   inputSchema: {
+    camDir: z.string().min(1).optional().describe("Audit saved KiCad X2 copper and drills in this project folder."),
+    railAmps: z.record(z.string().min(1), z.number().positive().max(10000)).optional().describe("Full-load A by exact net for width estimates."),
     drillProfile: release.drillProfile.optional().describe(
       "Round through holes. Supply 1 oz preset or sourced mm limits. Mixed pairs use pad gap.",
     ),
@@ -97,6 +100,7 @@ export const board_check = defineTool({
   longRunning: true,
   handler: (args, outerCtx) =>
     runDurable(outerCtx, "board_check", async (ctx) => {
+      if ((args.camDir || args.railAmps) && !args.drc) throw new ToolError("Electrical and CAM review requires drc=true.", "invalid_args");
       if (args.drillProfile && !args.drc) throw new ToolError("drillProfile requires drc=true.", "invalid_args");
       const project = ctx.requireProject();
       const targets = (bytes: Buffer) => {
@@ -111,7 +115,7 @@ export const board_check = defineTool({
       // Coverage records what this invocation measured, never a release verdict.
       const coverage = {
         drc: "skipped", parity: "skipped", erc: "skipped", drillScreen: "skipped",
-        camReadback: "unchecked", returnPaths: "unchecked", powerDelivery: "unchecked",
+        electricalScreen: "skipped", camReadback: "unchecked", returnPaths: "unchecked", powerDelivery: "unchecked",
       };
       const payload: Record<string, unknown> = { coverage };
       if (!args.drc && (args.pinChecks || args.mating)) {
@@ -246,7 +250,39 @@ export const board_check = defineTool({
         coverage.parity = schematicParityChecked ? "measured" : "skipped";
         coverage.drillScreen = drillScreen.status;
         payload["drillScreen"] = drillScreen;
+        const engineering: Record<string, unknown> = {};
+        const notes: string[] = [];
+        const saved = checkedBoardBytes.toString("utf8");
+        try {
+          const screen = electrical(saved, args.railAmps);
+          coverage.electricalScreen = "screened";
+          engineering["electrical"] = screen.result;
+          payload["electrical"] = screen.inline;
+          notes.push(...screen.lines);
+        } catch (e) {
+          coverage.electricalScreen = "unavailable";
+          notes.push("Electrical screen unavailable: " + String(e).slice(0, 180));
+        }
+        if (args.camDir) {
+          try {
+            const jlc = typeof args.drillProfile === "string" &&
+              drillScreen.status !== "profile_mismatch" && drillScreen.status !== "unavailable";
+            const cam = await readCam(project.dir, args.camDir, saved, jlc);
+            engineering["cam"] = cam.result;
+            payload["cam"] = cam.inline;
+            coverage.camReadback = "screened";
+            coverage.returnPaths = cam.result.samples ? "sampled" : "unchecked";
+            notes.push(...cam.lines);
+          } catch (e) {
+            if (e instanceof ToolError) throw e;
+            coverage.camReadback = "unavailable";
+            notes.push("CAM screen unavailable: " + String(e).slice(0, 180));
+          }
+          if (!(await readFile(boardPath)).equals(checkedBoardBytes))
+            throw new ToolError("PCB changed during CAM review. Repeat board_check.", "precondition");
+        }
         const persistedDrc = {
+          ...engineering,
           drillScreen,
           ...(dependencies ? { projectDependencies: dependencies } : {}),
           ...(hierarchy && schematicParityChecked ? { schematicHierarchy: {
@@ -277,7 +313,7 @@ export const board_check = defineTool({
             `${drc.counts.errors} errors, ${drc.counts.warnings} warnings, ${drc.counts.unconnected} unconnected` +
             `${schematicParityChecked ? `, ${parityCount} parity` : ""}. Report: ${drcPath}`,
         );
-        lines.push(...drillSummary(drillScreen));
+        lines.push(...drillSummary(drillScreen), ...notes);
         if (comparison) lines.push(...changeSummary(comparison));
         Object.assign(payload, result.data);
         lines.push(...result.lines);
@@ -420,7 +456,7 @@ function inspectDrills(bytes: Buffer, profile?: z.infer<typeof release.drillProf
 }
 
 function drillSummary(screen: ReturnType<typeof inspectDrills>): string[] {
-  if ("reason" in screen) return [`Drill screen unavailable: ${screen.reason}. CAM and electrical review unchecked.`];
+  if ("reason" in screen) return [`Drill screen unavailable: ${screen.reason}.`];
   const lines = [`Drill screen: ${screen.status} (${screen.holes} holes, ${screen.skippedCount} skipped items). ${screen.scope}`];
   if (!screen.profile) lines.push("Supply drillProfile with confirmed manufacturing limits to evaluate minima.");
   if (screen.status === "profile_mismatch") lines.push(`Profile incompatible with ${screen.layers} copper layers. Check stackup and profile.`);

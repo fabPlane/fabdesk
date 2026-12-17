@@ -5,39 +5,39 @@ import { ToolError, ToolRegistry, type ToolDef } from "../registry";
  * through project_status and the CLI, including inside network-isolated sessions. */
 const cues: Record<string, string> = {
   project_status:
-    "Project files, tools, last DRC and baseline changes. Pass help for usage or examples without inspecting the project.",
+    "Project files, tools and DRC changes. Pass help for usage or examples.",
   pcb_inspect:
-    "Query saved board geometry, pads, outlines, rules, net islands, lengths, vias or mechanical coverage.",
+    "Board geometry, pads, rules, nets, lengths, vias or mechanical coverage.",
   schematic_inspect:
-    "Inspect sheets or filtered symbols and wires. Use traces alone to follow pins through fitted R/L/FB parts.",
+    "Sheets, symbols and wiring. Use traces alone for fitted R/L/FB paths.",
   board_check:
-    "KiCad DRC, parity, ERC and drill screening (drillProfile for limits). Use drc=false for only mating (pad centers, axes, rigid fit) or pinChecks (nets, resistors).",
+    "DRC, parity, ERC, pairs, rails, drillProfile limits and camDir readback. drc=false for mating or pinChecks only.",
   part_describe:
-    "Inspect symbol pins or footprint geometry by library ID. Check pin-to-pad compatibility or batch up to 25 IDs.",
+    "Pins and lands by library ID. Check compatibility or batch up to 25 IDs.",
   schematic_edit:
-    "Atomically edit native schematic symbols, wiring, labels and annotations. Can register local libraries.",
+    "Edit native schematic symbols, wiring, labels and libraries atomically.",
   circuit_build:
-    "Compile a netlist to schematic and PCB. Inline source is saved. Use showSchema for an example or validateOnly to check first.",
+    "Compile netlist to schematic and PCB. Saves inline source. Try showSchema or validateOnly.",
   pcb_update_from_schematic:
-    "Sync schematic to PCB. Use dryRun with preview to check missing footprint poses and collisions.",
+    "Sync PCB. Use dryRun with preview for missing poses and collisions.",
   pcb_place:
-    "Move, flip or rotate footprints in mm. Check geometry or remove stale fan-out. Unlock explicitly before moving locked parts.",
+    "Place or flip in mm, check geometry or clear stale fan-out. Unlock first.",
   pcb_outline:
-    "Create rectangular or polygon Edge.Cuts, or resize using edge IDs and the source hash from pcb_inspect.",
+    "Create Edge.Cuts or resize with edge IDs and source hash from pcb_inspect.",
   pcb_copper:
-    "Edit tracks, vias, zones, keepouts, graphics or text. Use candidateFile for waypoint paths, removeNets for reroutes.",
+    "Tracks, vias, zones, keepouts, graphics and text. candidateFile for waypoints, removeNets to reroute.",
   board_eco:
-    "Preview a coordinated schematic and board edit. apply builds a DRC-checked candidate, adopt commits it.",
+    "Preview schematic and PCB edits. apply checks a candidate, adopt commits it.",
   board_silk:
-    "Check, solve or render silkscreen placement and clearance. Review the candidate before adoption.",
+    "Check, solve or render silk. Review before adoption.",
   board_route:
-    "Route, adopt, unroute or diagnose opens. Measure pin paths and skew with action=measure and pathPairs (no DRC).",
+    "Route, adopt, unroute or diagnose opens. action=measure with pathPairs for skew (no DRC).",
   job_control: "List, inspect, wait for or cancel project jobs.",
   render_view: "Render PCB, schematic, 3D or handoff views. Use inlineImage=false for paths only.",
   board_export:
-    "Export saved manufacturing files, BOM, placements or stencils. Use pos with includeJlcPos for assembly overlays.",
+    "CAM with copper audit, BOM, placements or stencils. pos with includeJlcPos for overlays.",
   board_revision:
-    "Save, compare or restore native checkpoints. Compare suggests focused checks. Diff git refs or saved revisions.",
+    "Save, compare or restore checkpoints. Diff git refs or revisions.",
 };
 
 export function conciseTool(def: ToolDef): ToolDef {
@@ -46,6 +46,7 @@ export function conciseTool(def: ToolDef): ToolDef {
 
 // Examples are hints, never dispatched. Validate them against the live schemas in tests.
 export const examples: Record<string, Record<string, unknown>> = {
+  "board_check.camDir": { camDir: "exports/cam", railAmps: { VCC: 1 } },
   "board_check.drillProfile": { drillProfile: "jlcpcb-multilayer-1oz" },
   "board_check.mating": {
     mating: [
