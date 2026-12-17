@@ -347,6 +347,23 @@ describe("a review run, the gate and dispositions", () => {
     expect(bad.review.checks[0]!.detail).toContain('unknown shell "fish"');
   });
 
+  test("missing optional review settings never hide an explicitly required file", async () => {
+    const dir = await project();
+    const check = async () => {
+      const p = await openReviewProject(dir);
+      const r = await runReview(p, fakeEnv(), { checks: ["identity"], offline: true });
+      return r.review.findings.filter(f => f.rule === "FILES").map(f => f.claim);
+    };
+    expect(await check()).toEqual([]);
+    await writeJsonFile(join(dir, ".fabdesk", "board", "review", "config.json"), {
+      hash_extra: ["requirements.md", ".fabdesk/board/review/intent.json"],
+    });
+    const missing = await check();
+    expect(missing).toHaveLength(2);
+    expect(missing.join(" ")).toContain("requirements.md");
+    expect(missing.join(" ")).toContain("intent.json");
+  });
+
   test("import_expert replaces the pending marker; a PROBLEM without evidence is a question", async () => {
     const dir = await project();
     const p = await openReviewProject(dir);

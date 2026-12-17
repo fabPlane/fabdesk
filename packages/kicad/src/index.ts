@@ -1,4 +1,4 @@
-export { prepareBoardModels } from "./prepare-models";
+export { prepareBoardModels, requiresComponentBody } from "./prepare-models";
 export { withModelCache } from "./model-cache-budget";
 export { stockModelCacheRoot } from "./stock-model-cache";
 export {
@@ -178,4 +178,4 @@ export { previewEnclosureSvg } from "./enclosure-preview";
 export { cropNativePageSvg } from "./pcb-svg-coordinates";
 
 export * from "./library-tables";
-export { assemblyPreview, assemblySourcingHints, assemblyGlb, assemblySvg } from "./assembly-preview";
+export { assemblyPreview, hasSwitchFootprints, assemblySourcingHints, assemblyGlb, assemblySvg } from "./assembly-preview";

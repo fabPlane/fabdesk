@@ -11,11 +11,25 @@ import {
 
 import { amp, teensy, speaker, batches, type Shape } from "./assembly-geometry";
 
+import { switchModels } from "./switch-geometry";
+
 type Assembly = { label: string; x: number; y: number; angle: number; shapes: Shape[] };
 type Preview = { assemblies: Assembly[]; warnings: string[]; thickness: number };
 
-export function assemblyPreview(text: string): Preview {
-  const { assemblies, warnings, thickness } = detectAssemblies(text);
+// Export at the PCB origin whenever a fallback could be needed. A declared model
+// is replaced only after KiCad explicitly reports that it could not load this ref.
+export function hasSwitchFootprints(text: string) {
+  return [...switchModels.keys()].some((id) => text.includes('"' + id + '"'));
+}
+
+export function assemblyPreview(text: string, exportWarnings: readonly string[] = []): Preview {
+  const missing = new Set(
+    exportWarnings.flatMap((line) => {
+      const ref = /^Could not add 3D model for ([A-Za-z][A-Za-z0-9_-]*)\.$/.exec(line)?.[1];
+      return ref ? [ref] : [];
+    }),
+  );
+  const { assemblies, warnings, thickness } = detectAssemblies(text, missing);
   return {
     assemblies: assemblies.map(({ build, ...placement }) => ({ ...placement, shapes: build() })),
     warnings,
@@ -30,14 +44,18 @@ export function assemblySourcingHints(text: string): string[] {
 }
 
 type Placement = Omit<Assembly, "shapes"> & { build: () => Shape[] };
-function detectAssemblies(text: string) {
+function detectAssemblies(text: string, missing?: Set<string>) {
   const result = {
     assemblies: [] as Placement[],
     separate: [] as string[],
     warnings: [] as string[],
     thickness: 1.6,
   };
-  if (!/teensy|MAX98357|speaker|spk|ohm|Ω|breakout|devkit/i.test(text)) return result;
+  if (
+    !(missing && hasSwitchFootprints(text)) &&
+    !/teensy|MAX98357|speaker|spk|ohm|Ω|breakout|devkit/i.test(text)
+  )
+    return result;
   let root;
   try {
     root = children(parseSexpr(text), "kicad_pcb")[0];
@@ -54,6 +72,38 @@ function detectAssemblies(text: string) {
     if (!place || child(fp, "attr")?.includes("dnp") || child(fp, "dnp")?.[1] === "yes") return [];
     const models = children(fp, "model");
     const id = String(fp[1]);
+    const build = missing && switchModels.get(id);
+    if (build) {
+      const ref = footprintRef(fp);
+      if (!ref || layerOf(fp) !== "F.Cu" || models.length > 1) return [];
+      const model = models[0];
+      if (model) {
+        const declared = String(model[1]);
+        const suffix = id.replace(":", ".3dshapes/") + ".step";
+        if (
+          !missing.has(ref) ||
+          child(model, "hide") ||
+          declared.replace(/^\$\{KICAD\d+_3DMODEL_DIR\}\//, "") !== suffix ||
+          !declared.startsWith("${KICAD")
+        )
+          return [];
+        for (const key of ["offset", "rotate", "scale", "at"]) {
+          const transform = child(model, key);
+          if (!transform) continue;
+          const xyz = child(transform, "xyz");
+          if (!xyz || ![1, 2, 3].every((i) => numberAt(xyz, i) === (key === "scale" ? 1 : 0)))
+            return [];
+        }
+      }
+      result.assemblies.push({
+        label: ref,
+        x: place.x,
+        y: place.y,
+        angle: place.rotationDeg,
+        build,
+      });
+      return [];
+    }
     // Only use an explicit diameter on a centered round speaker footprint.
     const diameter = /^Speaker_(?:Round_)?D(\d+(?:\.\d+)?)mm$/i.exec(id.split(":").pop() ?? "");
     if (

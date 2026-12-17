@@ -1,6 +1,6 @@
 import { snapshotProjectDependencies, assertProjectDependencies } from "../project-dependencies";
 import { readSavedBoardModels, withModelCache, stockModelCacheRoot } from "@fabdesk/kicad";
-import { assemblyPreview, assemblyGlb, assemblySvg } from "@fabdesk/kicad";
+import { requiresComponentBody, hasSwitchFootprints, assemblyPreview, assemblyGlb, assemblySvg } from "@fabdesk/kicad";
 import { renderRootCircuitPreview } from "../schematic-circuit-preview";
 import { boardPreviewLayers } from "@fabdesk/kicad";
 import { BOARD_LAYERS_PATH, BoardLayers } from "@fabdesk/protocol";
@@ -231,7 +231,9 @@ export const render_glb = defineTool({
     const receiptPath = await jailPath(project.dir, BOARD_MODEL_REVISION_PATH);
     const source = await readFile(board);
     const sourceSha256 = createHash("sha256").update(source).digest("hex");
-    const overlay = assemblyPreview(source.toString("utf8"));
+    const text = source.toString("utf8");
+    const switches = hasSwitchFootprints(text);
+    let overlay = assemblyPreview(text);
     if (expectedSourceSha256 && sourceSha256 !== expectedSourceSha256) throw new ToolError("The saved PCB changed since inspection. Inspect the selected source again before exporting its model.", "precondition");
     // The editable PCB is copied to the root during import. Its project-relative
     // component models still belong to the explicitly selected repository directory.
@@ -248,7 +250,7 @@ export const render_glb = defineTool({
       const owner = AssemblyBoardModelRevision.safeParse(raw);
       const sameScope = ctx.board ? owner.success && owner.data.boardSource.projectId === project.id &&
         owner.data.boardSource.sourceId === ctx.board.sourceId && owner.data.boardSource.manifestSha256 === ctx.board.manifestSha256 : !owner.success;
-      if (sameScope && receipt.success && receipt.data.assemblyPreviewVersion === 2 && receipt.data.pendingModels && receipt.data.sourceSha256 === sourceSha256 &&
+      if (sameScope && receipt.success && receipt.data.assemblyPreviewVersion === 3 && receipt.data.pendingModels && receipt.data.sourceSha256 === sourceSha256 &&
         receipt.data.artifactSha256 === args.completeLocalPreview && receipt.data.dependencySnapshot?.revision === dependencies.revision &&
         await pcbPreviewFileHash(output) === args.completeLocalPreview) {
         // No new geometry (offline, or exact models unavailable). Keep the local GLB and camera.
@@ -271,7 +273,8 @@ export const render_glb = defineTool({
       // Keep the source in its real project so relative component models/project variables
       // resolve normally. Only publish a newly written export, after rechecking saved PCB bytes.
       const temporary = join(scratch, "board.glb");
-      res = await ctx.services.kicad.exportGlb(cli, { board, output: temporary, ...(overlay.assemblies.length ? { mechanical: true } : {}), ...(modelProjectDirectory ? { modelProjectDir } : {}), signal: ctx.signal });
+      res = await ctx.services.kicad.exportGlb(cli, { board, output: temporary, ...(switches || overlay.assemblies.length ? { mechanical: true } : {}), ...(modelProjectDirectory ? { modelProjectDir } : {}), signal: ctx.signal });
+      if (switches) overlay = assemblyPreview(text, res.warnings);
       res.warnings.push(...prepared.warnings);
       if (await pcbPreviewFileHash(board) !== sourceSha256)
         throw new ToolError("PCB changed while exporting the model. The previous model was kept; review the saved PCB and try again.", "precondition");
@@ -281,7 +284,7 @@ export const render_glb = defineTool({
           if (mechanical.source.pcbRevision !== sourceSha256) throw new ToolError("Mechanical coverage does not match the saved PCB", "precondition");
           const entries = mechanical["footprints"];
           if (!Array.isArray(entries)) throw new Error("Mechanical report has no per-footprint geometry");
-          const fitted = (entries as Array<{ ref: string | null; dnp: boolean; status: string; models: Array<{ load: { status: string } }> }>).filter(entry => !entry.dnp);
+          const fitted = (entries as Array<{ ref: string | null; footprint?: string; dnp: boolean; status: string; models: Array<{ load: { status: string } }> }>).filter(requiresComponentBody);
           const loaded = fitted.filter(entry => entry.models.some(model => model.load.status === "loaded"));
           measured = { loaded: loaded.length, unavailable: fitted.filter(entry => !loaded.includes(entry)).map(entry => ({ ref: entry.ref ?? "(unreferenced)", status: entry.status })), loadVerification: "measured" };
         } catch (error) {
@@ -292,7 +295,7 @@ export const render_glb = defineTool({
       if (await pcbPreviewFileHash(board) !== sourceSha256) throw new ToolError("PCB changed during model coverage measurement", "precondition");
       const bytes = await assemblyGlb(await readFile(temporary), overlay);
       res.warnings.push(...overlay.warnings);
-      const receipt = (ctx.board ? AssemblyBoardModelRevision : BoardModelRevision).parse({ contract: "fabplane.board-model-revision.v1", source: "board.kicad_pcb", artifact: "renders/board.glb", ledLensVersion: 1, assemblyPreviewVersion: 2, sourceSha256, artifactSha256: createHash("sha256").update(bytes).digest("hex"), generatedAt: new Date().toISOString(), dependencies: "unverified", dependencySnapshot: dependencies, ...(prepared.pendingModels ? { pendingModels: prepared.pendingModels } : {}), warnings: res.warnings, ...(modelProjectDirectory ? { modelProjectDirectory } : {}), ...(ctx.board ? { boardSource: { projectId: project.id, ...ctx.board } } : {}) });
+      const receipt = (ctx.board ? AssemblyBoardModelRevision : BoardModelRevision).parse({ contract: "fabplane.board-model-revision.v1", source: "board.kicad_pcb", artifact: "renders/board.glb", ledLensVersion: 1, assemblyPreviewVersion: 3, sourceSha256, artifactSha256: createHash("sha256").update(bytes).digest("hex"), generatedAt: new Date().toISOString(), dependencies: "unverified", dependencySnapshot: dependencies, ...(prepared.pendingModels ? { pendingModels: prepared.pendingModels } : {}), warnings: res.warnings, ...(modelProjectDirectory ? { modelProjectDirectory } : {}), ...(ctx.board ? { boardSource: { projectId: project.id, ...ctx.board } } : {}) });
       await jailPath(project.dir, `${PROJECT_FILES.renders}/board.glb`);
       await jailPath(project.dir, BOARD_MODEL_REVISION_PATH);
       await ctx.runInScope?.(async () => {});
@@ -304,7 +307,7 @@ export const render_glb = defineTool({
     ctx.progress(1, "done");
     let modelCoverage: { total: number; declared: number; missing: string[]; loadVerification: "unverified" | "measured"; loaded?: number; unavailable?: Array<{ ref: string; status: string }>; warnings: string[] } | { status: "unavailable"; reason: string };
     try {
-      const footprints = readSavedBoardModels(await readFile(board, "utf8")).filter(fp => !fp.dnp);
+      const footprints = readSavedBoardModels(await readFile(board, "utf8")).filter(requiresComponentBody);
       const missing = footprints.filter(fp => !fp.models.length).map(fp => fp.ref ?? "(unreferenced)");
       modelCoverage = { total: footprints.length, declared: footprints.length - missing.length, missing, loadVerification: "unverified", ...(measured ?? {}), warnings: res.warnings };
     } catch (error) { modelCoverage = { status: "unavailable", reason: error instanceof Error ? error.message : String(error) }; }

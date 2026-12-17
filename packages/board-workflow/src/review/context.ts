@@ -126,10 +126,13 @@ export class ReviewCtx {
   }
 }
 
+// Track creation and deletion of review settings even when neither file exists.
+export const REVIEW_SETTINGS = [".fabdesk/board/review/intent.json", ".fabdesk/board/review/config.json"];
+
 /** The one design hash: board, schematics, project files, rule files, plus `review.hash_extra` files. */
 export async function reviewHash(project: Pick<ReviewProject, "dir" | "cfg">): Promise<{ hash: string; files: Record<string, string> }> {
   const d = await designHash(project.dir);
-  const extra = [...new Set([".fabdesk/board/review/intent.json", ".fabdesk/board/review/config.json", ...(project.cfg.hash_extra ?? [])])];
+  const extra = [...new Set([...REVIEW_SETTINGS, ...(project.cfg.hash_extra ?? [])])];
   const files = { ...d.files };
   for (const rel of extra) {
     const p = isAbsolute(rel) ? rel : join(project.dir, rel);

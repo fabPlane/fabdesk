@@ -9,6 +9,7 @@ import {
   kicadVersionAtLeast,
   measureGlb,
   readSavedBoardModels,
+  requiresComponentBody,
 } from "@fabdesk/kicad";
 import type { PcbModelGap } from "@fabdesk/protocol";
 import { jailPath, ensureDir } from "../fs";
@@ -70,12 +71,7 @@ export function displayCoverage(board: string, roots: ReturnType<typeof measureG
   const counts = new Map<string, number>();
   for (const node of roots)
     if (node.bounds && node.vertices) counts.set(node.name, (counts.get(node.name) ?? 0) + 1);
-  const footprints = readSavedBoardModels(board).filter(
-    (f) =>
-      !f.dnp &&
-      // Bare mounting holes and fiducials are already geometry in the board body.
-      (f.models.length > 0 || !/mounting.?hole|fiducial/i.test(f.footprint)),
-  );
+  const footprints = readSavedBoardModels(board).filter(requiresComponentBody);
   const details: PcbModelGap[] = footprints.flatMap((f) => {
     const visible = f.models.filter((m) => !m.hidden);
     const loaded = f.ref ? (counts.get(f.ref) ?? 0) : 0;
@@ -138,7 +134,7 @@ async function exportDisplay(ctx: ToolContext, path: string, expected: string) {
     });
     if (revision(await readFile(board, "utf8")) !== expected)
       throw new ToolError("PCB changed during export. Refresh and try again.", "precondition");
-    const overlay = assemblyPreview(original);
+    const overlay = assemblyPreview(original, result.warnings);
     const native = await readFile(output);
     if (native.length > 50 * 1024 * 1024)
       throw new ToolError("PCB model exceeds the 50 MB viewer limit.", "precondition");

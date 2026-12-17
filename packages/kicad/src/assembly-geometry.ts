@@ -24,7 +24,7 @@ const mask = "#08664d",
   ink = "#f5f6ef",
   black = "#101217",
   ceramic = "#bc9364";
-function box(
+export function box(
   name: string,
   color: string,
   x: number,
@@ -37,7 +37,7 @@ function box(
 ): Shape {
   return { name, color, x, y, z, width, depth, height, radius, round: false };
 }
-function disk(
+export function disk(
   name: string,
   color: string,
   x: number,

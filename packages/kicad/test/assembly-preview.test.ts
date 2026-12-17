@@ -1,6 +1,11 @@
 import { test, expect } from "bun:test";
 import { Document, WebIO } from "@gltf-transform/core";
-import { assemblySourcingHints, assemblyPreview, assemblyGlb, assemblySvg } from "../src/assembly-preview";
+import {
+  assemblySourcingHints,
+  assemblyPreview,
+  assemblyGlb,
+  assemblySvg,
+} from "../src/assembly-preview";
 import { measureGlb } from "../src/mechanical";
 
 function socket(ref: string, value: string, pos: string, extras = "") {
@@ -103,4 +108,39 @@ test("round speaker footprint respects diameter, custom models and DNP", () => {
   expect(p.assemblies[0]?.shapes.find((s) => s.name === "Rim")?.width).toBe(28);
   expect(board(fp + '(model "real.step"))' + seat + legend).assemblies).toHaveLength(0);
   expect(board(fp + "(attr dnp))" + seat + legend).assemblies).toHaveLength(0);
+});
+
+test("switch estimates respect native export results, placement and component visibility", async () => {
+  const stock = "Button_Switch_Keyboard:SW_Cherry_MX_1.00u_PCB";
+  const path =
+    "$" + "{KICAD9_3DMODEL_DIR}/Button_Switch_Keyboard.3dshapes/SW_Cherry_MX_1.00u_PCB.step";
+  const source = `(kicad_pcb (footprint "${stock}" (layer "F.Cu") (at 12.54 4.92)
+    (property "Reference" "SW1") (model "${path}" (offset (xyz 0 0 0)))))`;
+  const warning = ["Could not add 3D model for SW1."];
+  expect(assemblyPreview(source).assemblies).toHaveLength(0);
+  const p = assemblyPreview(source, warning);
+  expect(p.assemblies).toHaveLength(1);
+  expect(p.assemblies[0]?.shapes.find((x) => x.name === "Stem")).toMatchObject({
+    x: -2.54,
+    y: 5.08,
+  });
+  expect(assemblySourcingHints(source)).toEqual([]);
+  for (const alt of [
+    source.replace("F.Cu", "B.Cu"),
+    source.replace(path, "my.step"),
+    source.replace("(offset", "(hide yes)(offset"),
+    source.replace("0 0 0", "1 0 0"),
+    source.replace("(model", "(attr dnp)(model"),
+    source.replace("SW1", "SW2"),
+  ])
+    expect(assemblyPreview(alt, warning).assemblies).toHaveLength(0);
+  const usb = board(
+    '(footprint "Connector_USB:USB_C_Receptacle_HRO_TYPE-C-31-M-12" (at 15 4 180) (property "Reference" "J1") (layer "F.Cu"))',
+  );
+  expect(usb.assemblies[0]).toMatchObject({ angle: 180, label: "J1" });
+  expect(usb.assemblies[0]?.shapes.some((x) => x.name === "Tongue")).toBe(true);
+  const tact = board(
+    '(footprint "Button_Switch_SMD:SW_Push_1P1T_XKB_TS-1187A" (at 1 1) (property "Reference" "SW2") (layer "F.Cu"))',
+  );
+  expect(tact.assemblies[0]?.shapes.some((x) => x.name === "Button")).toBe(true);
 });

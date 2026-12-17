@@ -5,6 +5,11 @@ import { componentModelEnvironment, componentModelLibraryRoots, type KicadCli } 
 import { readSavedBoardModels, resolveModelPath } from "./mechanical";
 import { downloadStockModel, officialStockModel, recentlyMissing, stockModelCacheRoot, type ModelFetch } from "./stock-model-cache";
 
+/** These features already exist in the board body. An explicitly declared model still counts. */
+export function requiresComponentBody(fp: { footprint?: string; models: readonly unknown[]; dnp: boolean }) {
+  return !fp.dnp && (fp.models.length > 0 || !/^(?:MountingHole:(?:MountingHole_)?[\d.]+mm(?:_M\d+(?:\.\d+)?)?|Fiducial(?::Fiducial_[^:]+)?|TestPoint:TestPoint_Pad_[^:]+)$/i.test(fp.footprint ?? ""));
+}
+
 /** Resolve local models first, then fetch only exact missing official STEP models. */
 type PreparationOptions = {
   board: string; modelProjectDir?: string; signal?: AbortSignal; env?: NodeJS.ProcessEnv; fetch?: ModelFetch;
@@ -21,7 +26,7 @@ async function prepare(cli: KicadCli, options: PreparationOptions) {
     if (fp.dnp) continue;
     // Copper-only test pads have no separate component body to render. Other test
     // points (loops, pins, etc.) still need their own model and must remain visible gaps.
-    const boardFeature = /mounting.?hole|fiducial/i.test(fp.footprint) || /^TestPoint:TestPoint_Pad_/i.test(fp.footprint);
+    const boardFeature = !requiresComponentBody(fp);
     if (!fp.models.length && !boardFeature) warnings.push(`${fp.ref ?? "(unreferenced)"}: no 3D model is assigned; add the exact part model.`);
     for (const model of fp.models) {
       if (model.hidden) continue;

@@ -711,7 +711,7 @@ export const verify_drc = defineTool({
     ctx.progress(1, "done");
     const c = enriched.counts;
     const savedReport = await readFile(outFile);
-    const outcome = c.errors > 0 || c.unconnected > 0 ? "violations" : "clean";
+    const outcome = c.errors > 0 || c.unconnected > 0 ? "violations" : c.warnings > 0 ? "warnings" : "clean";
     const lines = [`DRC: ${c.errors} errors, ${c.warnings} warnings, ${c.unconnected} unconnected`];
     lines.push(
       `Check completed on PCB ${afterRevision.sha256.slice(0, 12)}; outcome: ${outcome}. This result is a measurement, not a tool failure.`,

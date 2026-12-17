@@ -34,3 +34,11 @@ test("assembly gaps are visible even with fully loaded socket models", () => {
   expect(html).toContain("Teensy 4.1 (J1/J2)");
   expect(missingModelReferences(warnings)).toEqual([]);
 });
+
+test("an estimated switch is not also reported as an empty placement", () => {
+  const warnings = ["Could not add 3D model for SW1.", "Assembly model missing for SW1. Approximate preview only.", "Could not add 3D model for J2."];
+  const html = renderToStaticMarkup(<ModelExportNotes projectId="p" warnings={warnings} />);
+  expect(html).toContain("Approximate geometry for SW1.");
+  expect(html).toContain("1 component model missing");
+  expect(html).toContain("could not include models for J2.");
+});

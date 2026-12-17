@@ -2087,6 +2087,22 @@ describe("registry", () => {
     }
   });
 
+  test("verify_drc reports warnings even when routing has no errors or open connections", async () => {
+    const reg = createRegistry();
+    const project = await tempProject("warnings-drc");
+    await writeFile(join(project.dir, "board.kicad_pcb"), "(kicad_pcb (version 20260831))");
+    const services = mockServices([project]);
+    services.kicad.runDrc = async () => ({
+      violations: [drcViolation("silk_edge_clearance", "warning", 0)],
+      unconnected: [], schematicParity: [], counts: { errors: 0, warnings: 1, unconnected: 0 },
+    });
+    const factory = contextFactory(services, project);
+    const result = await reg.invoke("verify_drc", { schematicParity: false }, ref =>
+      factory({ def: reg.get("verify_drc")!, projectRef: ref, signal: new AbortController().signal, progress: () => {} }));
+    expect(result.json).toMatchObject({ status: "measured", outcome: "warnings" });
+    expect(result.text).not.toContain("outcome: clean");
+  });
+
   test("verify_drc reports an unfinished board as a successful measurement", async () => {
     const reg = createRegistry();
     const project = await tempProject("unfinished-drc");
