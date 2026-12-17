@@ -31,6 +31,7 @@ export interface PcbBackendCommand {
   cwd: string;
   env: Record<string, string>;
   bundledFreeroutingVersion?: string;
+  kicadLauncher?: { path: string; libraryPath: string };
   url: string;
   /** An explicitly configured URL must not be silently replaced after a collision. */
   fixedUrl: boolean;
@@ -39,16 +40,23 @@ export interface PcbBackendCommand {
 /** Share the bridge's KiCad paths and any bundled Freerouting JAR with the core. */
 export function corePcbEnvironment(command: PcbBackendCommand): Record<string, string> {
   const jar = command.env.FREEROUTING_JAR;
+  const java = command.env.FP_PCB_JAVA;
+  let bundledJava: string | undefined;
   let bundledJar: string | undefined;
   try {
     if (jar && statSync(jar).isFile()) bundledJar = jar;
+    if (bundledJar && java && statSync(java).isFile()) bundledJava = java;
   } catch {
     // Older or incomplete bundles use a missing path on the bridge. Keep core's on-demand install available.
   }
   return {
     ...Object.fromEntries(Object.entries(command.env).filter(([key]) => key === "FABDESK_KICAD_MODELS" || /^KICAD\d+_3DMODEL_DIR$/.test(key))),
     FABDESK_FP_PCB_BRIDGE_URL: command.url,
-    KICAD_CLI: command.env.KICAD_CLI!,
+    KICAD_CLI: command.kicadLauncher?.path ?? command.env.KICAD_CLI!,
+    ...(command.kicadLauncher ? {
+      FABDESK_KICAD_BINARY: command.env.KICAD_CLI!,
+      FABDESK_KICAD_LIBRARY_PATH: command.kicadLauncher.libraryPath,
+    } : {}),
     KICAD_STOCK_DATA_HOME: command.env.KICAD_STOCK_DATA_HOME!,
     KICAD_FOOTPRINT_DIR: command.env.KICAD_FOOTPRINT_DIR!,
     KICAD_SYMBOL_DIR: command.env.KICAD_SYMBOL_DIR!,
@@ -59,9 +67,9 @@ export function corePcbEnvironment(command: PcbBackendCommand): Record<string, s
     FABDESK_PROJECTS_DIR: command.env.WORKSPACE_ROOT!,
     ...(bundledJar ? {
       FREEROUTING_JAR: bundledJar,
+      ...(bundledJava ? { FABDESK_FREEROUTING_JAVA: bundledJava } : {}),
       FABDESK_BUNDLED_FREEROUTING_VERSION: command.bundledFreeroutingVersion || "bundled",
     } : {}),
-    ...(command.env.LD_LIBRARY_PATH ? { LD_LIBRARY_PATH: command.env.LD_LIBRARY_PATH } : {}),
   };
 }
 
@@ -110,6 +118,11 @@ export function resolvePcbBackend(opts: {
   if (!manifest.freerouting || !existsSync(freeroutingJar) || !existsSync(freeroutingJava))
     console.warn("[pcb] bundled Freerouting unavailable; automatic routing will use fab_router");
   const libraryPaths = (manifest.libraryPaths ?? []).map((path) => resolve(bundleRoot, path));
+  // The bridge owns its native loader environment. Core also launches host tools
+  // (including agent shells), so scope private libraries to the CLI process.
+  const launcher = opts.packaged
+    ? join(opts.resourcesPath, "tools", "kicad-cli")
+    : join(opts.appPath ?? opts.resourcesPath, "scripts", "linux", "kicad-cli");
   for (const [label, path] of [
     ["bridge", command],
     ["kicad-cli", kicadCli],
@@ -135,6 +148,9 @@ export function resolvePcbBackend(opts: {
   const workspaceRoot =
     isAbsolute(workspace) || win32.isAbsolute(workspace) ? workspace : resolve(workspace);
   return {
+    ...(libraryPaths.length && existsSync(launcher)
+      ? { kicadLauncher: { path: launcher, libraryPath: libraryPaths.join(":") } }
+      : {}),
     command: sourceRoot ? (env["BUN_PATH"] ?? "bun") : command,
     args: sourceRoot ? ["run", "--filter", "@fp-pcb/bridge", "start"] : [],
     cwd: sourceRoot ?? bundleRoot,

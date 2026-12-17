@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, test } from "bun:test";
-import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { copyFile, mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { coreEnvironment } from "./child-process-env";
@@ -70,7 +70,10 @@ describe("bundled PCB backend", () => {
   });
 
   test("resolves bundled Linux loader paths instead of depending on the host", async () => {
-    const resources = await mkdtemp(join(tmpdir(), "fabplane-pcb-linux-bundle-"));
+    const resources = await mkdtemp(join(tmpdir(), "fabplane pcb linux bundle "));
+    const launcher = join(resources, "tools", "kicad-cli");
+    await mkdir(join(resources, "tools"));
+    await copyFile(join(import.meta.dir, "../../scripts/linux/kicad-cli"), launcher);
     roots.push(resources);
     const pcb = join(resources, "pcb");
     for (const dir of [
@@ -122,19 +125,33 @@ describe("bundled PCB backend", () => {
     expect(resolved?.env.FREEROUTING_JAR).toBe(join(pcb, "freerouting", "freerouting.jar"));
     expect(resolved?.env.FP_PCB_JAVA).toBe(join(pcb, "freerouting", "jre", "bin", "java"));
     expect(corePcbEnvironment(resolved!)).toMatchObject({
-      KICAD_CLI: join(pcb, "kicad", "bin", "kicad-cli"),
+      KICAD_CLI: launcher,
+      FABDESK_KICAD_BINARY: join(pcb, "kicad", "bin", "kicad-cli"),
       KICAD_STOCK_DATA_HOME: join(pcb, "kicad", "share", "kicad"),
       KICAD10_FOOTPRINT_DIR: join(pcb, "libraries", "footprints"),
       KICAD10_SYMBOL_DIR: join(pcb, "libraries", "symbols"),
       FREEROUTING_JAR: join(pcb, "freerouting", "freerouting.jar"),
       FABDESK_BUNDLED_FREEROUTING_VERSION: "2.3.0",
-      LD_LIBRARY_PATH: `${join(pcb, "kicad", "lib")}:${join(pcb, "kicad", "lib", "runtime")}:/host/lib`,
+      FABDESK_FREEROUTING_JAVA: resolved!.env.FP_PCB_JAVA,
+      FABDESK_KICAD_LIBRARY_PATH: `${join(pcb, "kicad", "lib")}:${join(pcb, "kicad", "lib", "runtime")}`,
     });
+    const extra = corePcbEnvironment(resolved!);
+    expect(extra).not.toHaveProperty("LD_LIBRARY_PATH");
+    const host = coreEnvironment({ LD_LIBRARY_PATH: "/host/lib" }, extra, false);
+    expect(host.LD_LIBRARY_PATH).toBe("/host/lib");
+    if (process.platform === "linux") {
+      const probe = Bun.spawnSync([launcher, "-c", 'echo "$LD_LIBRARY_PATH"; echo "$1"; exit 7', "probe", "two words"], {
+        env: { ...host, FABDESK_KICAD_BINARY: "/bin/sh" },
+      });
+      expect(probe.exitCode).toBe(7);
+      expect(probe.stdout.toString()).toBe(`${resolved!.env.LD_LIBRARY_PATH}\ntwo words\n`);
+    }
     const { bundledFreeroutingVersion, ...legacy } = resolved!;
     expect(bundledFreeroutingVersion).toBe("2.3.0");
     expect(corePcbEnvironment(legacy).FABDESK_BUNDLED_FREEROUTING_VERSION).toBe("bundled");
     // The registry reports the installed JAR, while the bridge reports whether Java can run it.
     await rm(resolved!.env.FP_PCB_JAVA!);
+    expect(corePcbEnvironment(resolved!)).not.toHaveProperty("FABDESK_FREEROUTING_JAVA");
     expect(corePcbEnvironment(resolved!).FREEROUTING_JAR).toBe(resolved!.env.FREEROUTING_JAR);
     // A missing or invalid JAR must not shadow core's own override or managed installation.
     const jar = join(pcb, "freerouting", "freerouting.jar");
