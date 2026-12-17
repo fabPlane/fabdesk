@@ -1428,6 +1428,37 @@ describe("PR #122 root-cause regressions", () => {
     );
   });
 
+  for (const nested of [false, true]) {
+    test(`route adoption requires approval to change a group-locked track (nested=${nested})`, async () => {
+      const { project, services, invoke } = await makeV2Fixture("group-lock");
+      const target = join(project.dir, "board.kicad_pcb");
+      const group = `(group "protected" (uuid "outer") (locked yes) (members "${nested ? "inner" : "seg-1"}"))
+        ${nested ? '(group "child" (uuid "inner") (members "seg-1"))' : ""}`;
+      const original = SAMPLE_PCB.replace("(segment ", group + "\n  (segment ");
+      const changed = original.replace("(width 0.35)", "(width 0.55)");
+      const candidatePath = ".fabdesk/v2-routes/cand-1/board.kicad_pcb";
+      await mkdir(join(project.dir, ".fabdesk/v2-routes/cand-1"), { recursive: true });
+      await writeFile(target, original);
+      await writeFile(join(project.dir, candidatePath), changed);
+      await writeFile(join(project.dir, ".fabdesk/v2-routes/cand-1/origin.json"), JSON.stringify({
+        project: project.dir,
+        sourcePcb: "board.kicad_pcb",
+        files: { "board.kicad_pcb": createHash("sha256").update(original).digest("hex") },
+      }));
+      const adopted = attachMockBoardAdopt(services);
+      const args = { action: "adopt", candidatePath, replaceNewer: true };
+      await expect(invoke("board_route", args)).rejects.toMatchObject({
+        code: "precondition",
+        data: { locks: { changed: [expect.objectContaining({ uuid: "seg-1", kind: "track" })] } },
+      });
+      expect(adopted).toEqual([]);
+      expect(await readFile(target, "utf8")).toBe(original);
+      await invoke("board_route", { ...args, locksApproved: "Widen the protected LED_A track" });
+      expect(adopted).toEqual([target]);
+      expect(await readFile(target, "utf8")).toBe(changed);
+    });
+  }
+
   test("Trace Fix 9: board_route(action='adopt') tells agent replaceNewer: true and accepts replaceNewer=true on newer project board", async () => {
     const { project, services, invoke } = await makeV2Fixture("v2-route-replace-newer");
     const candDir = join(project.dir, ".fabdesk", "v2-routes", "cand-1");
