@@ -21,11 +21,17 @@ export async function frameSchematicCircuit(svg: string): Promise<string> {
   await ready();
   const renderer = new Resvg(svg);
   try {
-    const bounds = renderer.innerBBox();
+    // innerBBox measures visible pixels clipped to the paper. Native exports
+    // can still contain symbols outside that page, including negative coordinates.
+    const bounds = renderer.getBBox();
     try {
-      if (!bounds || ![bounds.x, bounds.y, bounds.width, bounds.height].every(Number.isFinite) || bounds.width <= 0 || bounds.height <= 0) return svg.replace(root, root.replace(/>$/, ' data-fabplane-schematic-view="circuit-empty">'));
+      if (!bounds || ![bounds.x, bounds.y, bounds.width, bounds.height].every(Number.isFinite) || bounds.width <= 0 || bounds.height <= 0) return svg.replace(root, root.replace(/>$/, ' data-fabplane-frame="2" data-fabplane-schematic-view="circuit-empty">'));
       const margin = 4, x = bounds.x - margin, y = bounds.y - margin, w = bounds.width + margin * 2, h = bounds.height + margin * 2;
-      const framed = root.replace(/\bwidth="[^"]+"/, `width="${w}mm"`).replace(/\bheight="[^"]+"/, `height="${h}mm"`).replace(/\bviewBox="[^"]+"/, `viewBox="${x} ${y} ${w} ${h}"`).replace(/>$/, ' data-fabplane-schematic-view="circuit">');
+      // The PNG export scales to a requested width. Keep a distant symbol
+      // from turning a narrow circuit into an unbounded raster allocation.
+      const frameWidth = Math.max(w, h / 4);
+      const left = x - (frameWidth - w) / 2;
+      const framed = root.replace(/\bwidth="[^"]+"/, `width="${frameWidth}mm"`).replace(/\bheight="[^"]+"/, `height="${h}mm"`).replace(/\bviewBox="[^"]+"/, `viewBox="${left} ${y} ${frameWidth} ${h}"`).replace(/>$/, ' data-fabplane-frame="2" data-fabplane-schematic-view="circuit">');
       return svg.replace(root, framed);
     } finally { bounds?.free(); }
   } finally { renderer.free(); }

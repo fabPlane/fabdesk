@@ -121,7 +121,7 @@ export function useLivePreview(kind: PreviewKind, { projectId, directory = ".", 
       try {
         if (kind === "schematic") {
           let saved = board ? await inspectAssemblySchematicPreview(client, projectId, board) : await inspectRootSchematicPreview(client, projectId);
-          if (saved.state !== "source-unchanged" || !saved.svg?.includes('data-fabplane-schematic-view="circuit')) {
+          if (saved.state !== "source-unchanged" || !saved.svg?.includes('data-fabplane-frame="2" data-fabplane-schematic-view="circuit')) {
             const extra: Record<string, unknown> = { circuit: true, automaticPreview: true };
             if (board) {
               const inspection = captureAssemblySchematicInspection(await runPreviewTool(client, "schematic_inspect", { ...args, detail: "summary" }), projectId, board);
