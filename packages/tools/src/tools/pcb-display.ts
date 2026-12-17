@@ -1,8 +1,10 @@
 import { createHash, randomUUID } from "node:crypto";
-import { readFile, rm } from "node:fs/promises";
+import { readFile, rm, writeFile } from "node:fs/promises";
 import {
   stockModelCacheRoot,
   withModelCache,
+  assemblyPreview,
+  assemblyGlb,
   findKicadCli,
   kicadVersionAtLeast,
   measureGlb,
@@ -136,12 +138,17 @@ async function exportDisplay(ctx: ToolContext, path: string, expected: string) {
     });
     if (revision(await readFile(board, "utf8")) !== expected)
       throw new ToolError("PCB changed during export. Refresh and try again.", "precondition");
-    const bytes = await readFile(output);
-    if (bytes.length > 50 * 1024 * 1024)
+    const overlay = assemblyPreview(original);
+    const native = await readFile(output);
+    if (native.length > 50 * 1024 * 1024)
       throw new ToolError("PCB model exceeds the 50 MB viewer limit.", "precondition");
-    const measured = measureGlb(bytes);
+    const measured = measureGlb(native);
     if (!measured.roots.some((r) => r.bounds && r.vertices))
       throw new ToolError("KiCad exported an empty model.", "precondition");
+    const bytes = await assemblyGlb(native, overlay);
+    if (bytes.length > 50 * 1024 * 1024)
+      throw new ToolError("PCB model exceeds the 50 MB viewer limit.", "precondition");
+    if (bytes !== native) await writeFile(output, bytes);
     return ok("Exported PCB geometry from the saved KiCad design.", {
       modelPath: relativePath,
       pcbRevision: expected,
@@ -154,7 +161,7 @@ async function exportDisplay(ctx: ToolContext, path: string, expected: string) {
         maxY: Math.max(...measured.roots.flatMap((r) => (r.bounds ? [r.bounds.maxY] : []))),
         maxZ: Math.max(...measured.roots.flatMap((r) => (r.bounds ? [r.bounds.maxZ] : []))),
       },
-      warnings: [...prepared.warnings, ...result.warnings],
+      warnings: [...prepared.warnings, ...result.warnings, ...overlay.warnings],
     });
   } catch (error) {
     await rm(output, { force: true });

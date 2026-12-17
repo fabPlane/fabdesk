@@ -1,5 +1,6 @@
 import { snapshotProjectDependencies, assertProjectDependencies } from "../project-dependencies";
 import { readSavedBoardModels, withModelCache, stockModelCacheRoot } from "@fabdesk/kicad";
+import { assemblyPreview, assemblyGlb, assemblySvg } from "@fabdesk/kicad";
 import { renderRootCircuitPreview } from "../schematic-circuit-preview";
 import { boardPreviewLayers } from "@fabdesk/kicad";
 import { BOARD_LAYERS_PATH, BoardLayers } from "@fabdesk/protocol";
@@ -134,7 +135,8 @@ export const render_pcb_svg = defineTool({
       if (await pcbPreviewFileHash(board) !== sourceRevision) {
         throw new ToolError("PCB changed while rendering. Review the saved board and render the preview again.", "precondition");
       }
-      const artifactBytes = await readFile(svg);
+      const overlay = assemblyPreview(sourceBytes.toString("utf8"));
+      const artifactBytes = Buffer.from(assemblySvg(await readFile(svg, "utf8"), overlay));
       // A queued/exporting member must retain its original source ownership and output jail.
       await jailPath(project.dir, `${PROJECT_FILES.renders}/pcb.svg`);
       await jailPath(project.dir, PCB_PREVIEW_REVISION_PATH);
@@ -227,7 +229,9 @@ export const render_glb = defineTool({
     const cli = await boardPreviewCli(ctx, await readFile(board, "utf8"));
     const output = await jailPath(project.dir, `${PROJECT_FILES.renders}/board.glb`);
     const receiptPath = await jailPath(project.dir, BOARD_MODEL_REVISION_PATH);
-    const sourceSha256 = await pcbPreviewFileHash(board);
+    const source = await readFile(board);
+    const sourceSha256 = createHash("sha256").update(source).digest("hex");
+    const overlay = assemblyPreview(source.toString("utf8"));
     if (expectedSourceSha256 && sourceSha256 !== expectedSourceSha256) throw new ToolError("The saved PCB changed since inspection. Inspect the selected source again before exporting its model.", "precondition");
     // The editable PCB is copied to the root during import. Its project-relative
     // component models still belong to the explicitly selected repository directory.
@@ -267,7 +271,7 @@ export const render_glb = defineTool({
       // Keep the source in its real project so relative component models/project variables
       // resolve normally. Only publish a newly written export, after rechecking saved PCB bytes.
       const temporary = join(scratch, "board.glb");
-      res = await ctx.services.kicad.exportGlb(cli, { board, output: temporary, ...(modelProjectDirectory ? { modelProjectDir } : {}), signal: ctx.signal });
+      res = await ctx.services.kicad.exportGlb(cli, { board, output: temporary, ...(overlay.assemblies.length ? { mechanical: true } : {}), ...(modelProjectDirectory ? { modelProjectDir } : {}), signal: ctx.signal });
       res.warnings.push(...prepared.warnings);
       if (await pcbPreviewFileHash(board) !== sourceSha256)
         throw new ToolError("PCB changed while exporting the model. The previous model was kept; review the saved PCB and try again.", "precondition");
@@ -286,7 +290,8 @@ export const render_glb = defineTool({
         }
       }
       if (await pcbPreviewFileHash(board) !== sourceSha256) throw new ToolError("PCB changed during model coverage measurement", "precondition");
-      const bytes = await readFile(temporary);
+      const bytes = await assemblyGlb(await readFile(temporary), overlay);
+      res.warnings.push(...overlay.warnings);
       const receipt = (ctx.board ? AssemblyBoardModelRevision : BoardModelRevision).parse({ contract: "fabplane.board-model-revision.v1", source: "board.kicad_pcb", artifact: "renders/board.glb", ledLensVersion: 1, sourceSha256, artifactSha256: createHash("sha256").update(bytes).digest("hex"), generatedAt: new Date().toISOString(), dependencies: "unverified", dependencySnapshot: dependencies, ...(prepared.pendingModels ? { pendingModels: prepared.pendingModels } : {}), warnings: res.warnings, ...(modelProjectDirectory ? { modelProjectDirectory } : {}), ...(ctx.board ? { boardSource: { projectId: project.id, ...ctx.board } } : {}) });
       await jailPath(project.dir, `${PROJECT_FILES.renders}/board.glb`);
       await jailPath(project.dir, BOARD_MODEL_REVISION_PATH);

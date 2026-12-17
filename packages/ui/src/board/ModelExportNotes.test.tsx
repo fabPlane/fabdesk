@@ -26,3 +26,11 @@ test("unknown warnings remain actionable without inventing missing components", 
   expect(html).toContain("Exporter requires review.");
   expect(html).not.toContain("component models missing");
 });
+
+test("assembly gaps are visible even with fully loaded socket models", () => {
+  const warnings = ["Assembly model missing for Teensy 4.1 (J1/J2). Showing approximate geometry."];
+  const html = renderToStaticMarkup(<ModelExportNotes projectId="p" warnings={warnings} />);
+  expect(html).toContain('aria-label="Missing assembly models"');
+  expect(html).toContain("Teensy 4.1 (J1/J2)");
+  expect(missingModelReferences(warnings)).toEqual([]);
+});

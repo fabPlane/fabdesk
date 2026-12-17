@@ -20,6 +20,7 @@
   "dependencies": {
     "@fabdesk/auth-client": "workspace:*",
     "@fabdesk/protocol": "workspace:*",
+    "@gltf-transform/core": "4.5.1",
     "@resvg/resvg-wasm": "2.6.2",
     "earcut": "^3.0.2",
     "kicadts": "^0.0.56",

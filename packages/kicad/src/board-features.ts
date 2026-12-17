@@ -764,3 +764,6 @@ export function extractBoardFeatures(boardText: string): BoardFeatures {
     warnings,
   };
 }
+
+/** Internal PCB readers shared with the assembly preview detector. */
+export { parseSexpr, child, children, numberAt, layerOf, footprintPlacement, footprintRef, footprintValue };
