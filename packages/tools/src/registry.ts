@@ -229,7 +229,7 @@ export const PROJECT_ARG = z
   .min(1)
   .optional()
   .describe(
-    "Project ID, name or absolute path. Defaults to current.",
+    "ID, name or absolute path (default current).",
   );
 
 /** A parsed mutating call must never lose input fields before reaching its handler.
@@ -290,7 +290,7 @@ export class ToolRegistry {
   /** Input shape as exposed to clients: project-scoped tools gain the optional `project` argument. */
   inputShape(def: ToolDef): z.ZodRawShape {
     if ((def.scope ?? "project") === "global") return def.inputSchema;
-    return { ...def.inputSchema, project: PROJECT_ARG, ...(def.boardScoped ? { board: BoardSourceSelection.optional().describe("Assembly source ID and captured manifest SHA.") } : {}) };
+    return { ...def.inputSchema, project: PROJECT_ARG, ...(def.boardScoped ? { board: BoardSourceSelection.optional().describe("Assembly member at saved revision.") } : {}) };
   }
 
   inputObject(def: ToolDef): z.ZodObject<z.ZodRawShape> {

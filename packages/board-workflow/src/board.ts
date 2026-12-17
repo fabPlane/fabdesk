@@ -27,7 +27,7 @@ export interface Pad {
   x: number;
   y: number;
   /** Saved land data, when requested. Dimensions are before rotation. */
-  land?: { shape: string; type: string; width: number; height: number; angle: number; customStack: boolean };
+  land?: { shape: string; type: string; width: number; height: number; angle: number; customStack: boolean; roundDrillMm?: number };
   /** Approximate radius used by routing heuristics. */
   r: number;
   /** Copper layers the pad is on as written; `*.Cu` means every copper layer. */
@@ -160,6 +160,7 @@ function readFootprint(fp: SNode, pads: Pad[], detailed: boolean): Footprint | n
           for (const q of kids(pts, "xy")) r = Math.max(r, Math.hypot(num(q[1]), num(q[2])));
       }
     }
+    const drill = detailed ? kid(pad, "drill") : undefined;
     pads.push({
       ref,
       pad: number,
@@ -168,6 +169,7 @@ function readFootprint(fp: SNode, pads: Pad[], detailed: boolean): Footprint | n
       y: y - px * s + py * c,
       r,
       ...(detailed ? { land: {
+        ...(drill && !kid(drill, "offset") && num(drill[1]) > 0 ? { roundDrillMm: num(drill[1]) } : {}),
         shape: String(pad[3]), type: String(pad[2]), width: num(size?.[1]), height: num(size?.[2]),
         angle: num(kid(pad, "at")?.[3]), customStack: !!kid(pad, "padstack"),
       } } : {}),
