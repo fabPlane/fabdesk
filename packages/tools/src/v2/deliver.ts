@@ -4,6 +4,7 @@ import { assemblySourcingHints } from "@fabdesk/kicad";
  * Direct-engine rendering (bounded PNGs, never raw SVG dumps), flat typed fabrication exports
  * (fresh zone-refilled Gerbers, zero review-gate bureaucracy), and unified checkpoint/diff history.
  */
+import { readCam } from "./engineering";
 import { createHash } from "node:crypto";
 import { mkdir, mkdtemp, readdir, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -315,11 +316,12 @@ export const board_export = defineTool({
             mkdir(asm, { recursive: true }),
           ]);
           ctx.progress(0.15, "exporting Gerbers (fresh zone fill) and drill");
+          const savedPcb = await readFile(files.pcb, "utf8");
           await release.exportCam(
             cli,
             files.pcb,
             gerbers,
-            release.requiredLayers(await readFile(files.pcb, "utf8")),
+            release.requiredLayers(savedPcb),
             ctx.signal,
           );
           let gerbCheckResult: Awaited<ReturnType<typeof release.gerbCheck>> | null = null;
@@ -379,6 +381,12 @@ export const board_export = defineTool({
             ...(wroteBom ? [`${outRel}/assembly/${files.stem}-bom.csv`] : []),
             `${outRel}/assembly/${files.stem}-pos.csv`,
           ];
+          const screen = await readCam(project.dir, outRel, savedPcb, false).catch((error) => ({
+            lines: ["CAM screen unavailable: " + String(error).slice(0, 180)],
+            inline: { status: "unavailable" },
+          }));
+          if (await readFile(files.pcb, "utf8") !== savedPcb)
+            throw new ToolError("PCB changed during export. Repeat board_export.", "precondition");
           const failingLayers = gerbCheckResult
             ? Object.entries(gerbCheckResult.layers)
                 .filter(([, v]) => !v.pass)
@@ -386,7 +394,7 @@ export const board_export = defineTool({
             : [];
           ctx.progress(1, "done");
           return ok(
-            `Exported CAM package (${exportedFiles.length} files, fresh zone fill) to ${outRel}.${
+            `Exported CAM package (${exportedFiles.length} files, fresh zone fill) to ${outRel}.\n${screen.lines.join("\n")}${
               gerbCheckResult
                 ? `\nGerber render check (${args.dpi} dpi): ${gerbCheckResult.pass ? "PASS" : `FAIL (${failingLayers.join(", ")})`}.`
                 : ""
@@ -395,6 +403,7 @@ export const board_export = defineTool({
               ...scope.data,
               outDir: outRel,
               files: exportedFiles,
+              camScreen: screen.inline,
               ...(gerbCheckResult
                 ? { gerberCheck: { pass: gerbCheckResult.pass, failingLayers, drill: gerbCheckResult.drill } }
                 : {}),

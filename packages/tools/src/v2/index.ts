@@ -68,7 +68,7 @@ export const V2_CORE_TOOL_NAMES: readonly string[] = V2_CORE_TOOLS.map((t) => t.
 
 /** Concise, non-prescriptive MCP instructions (<240 chars so Codex never truncates them). */
 export const V2_INSTRUCTIONS =
-  "Use schematic_edit or circuit_build. Freedom by default: shell and Python are valid. project_status help accepts keywords, a tool name or tool.field.";
+  "Use schematic_edit or circuit_build. Freedom by default: shell and Python are valid. project_status help accepts keywords, a tool name or tool.field. Before delivery, use board_check and disclose unchecked fabrication and electrical risks.";
 
 /** True: the flat direct-engine v2 MCP surface is the default agent surface (CP4). */
 export function isMcpV2Enabled(_env: NodeJS.ProcessEnv = process.env): boolean {
