@@ -1,6 +1,6 @@
 import { test, expect } from "bun:test";
 import { Document, WebIO } from "@gltf-transform/core";
-import { assemblyPreview, assemblyGlb, assemblySvg } from "../src/assembly-preview";
+import { assemblySourcingHints, assemblyPreview, assemblyGlb, assemblySvg } from "../src/assembly-preview";
 import { measureGlb } from "../src/mechanical";
 
 function socket(ref: string, value: string, pos: string, extras = "") {
@@ -20,6 +20,7 @@ const svg = '<svg data-fabplane-coordinate-system="kicad-pcb-mm-v1"></svg>';
 test("stock socket models do not hide missing assemblies", async () => {
   const p = board(right + left + amp + seat + legend);
   expect(p.warnings).toHaveLength(3);
+  expect(assemblySourcingHints(`(kicad_pcb ${left + right})`)).toEqual(["Teensy 4.1 (J1/J2)"]);
   expect(p.assemblies.flatMap((a) => a.shapes.map((s) => s.name))).toContain("Micro-USB");
   expect(assemblySvg(svg, p)).toContain("assembly-estimates");
   expect(assemblySvg("<svg/>", p)).toBe("<svg/>");
@@ -98,6 +99,7 @@ test("round speaker footprint respects diameter, custom models and DNP", () => {
     '(footprint "Audio:Speaker_D28mm" (property "Reference" "LS1") (layer "F.Cu") (at 72 20)';
   const p = board(fp + ")" + seat + legend);
   expect(p.assemblies).toHaveLength(1);
+  expect(assemblySourcingHints(`(kicad_pcb ${fp + ")" + seat + legend})`)).toEqual([]);
   expect(p.assemblies[0]?.shapes.find((s) => s.name === "Rim")?.width).toBe(28);
   expect(board(fp + '(model "real.step"))' + seat + legend).assemblies).toHaveLength(0);
   expect(board(fp + "(attr dnp))" + seat + legend).assemblies).toHaveLength(0);

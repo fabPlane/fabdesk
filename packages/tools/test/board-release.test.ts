@@ -66,6 +66,21 @@ describe("registration", () => {
 });
 
 describe("board_release", () => {
+  test("BOM and readiness distinguish plug-in modules and a speaker seat from verified placements", async () => {
+    const { call } = await setup(BOARD(`
+      (footprint "Connector:PinSocket_1x07_P2.54mm_Vertical" (layer "F.Cu") (at 6 4)
+        (property "Reference" "J3") (property "Value" "MAX98357A"))
+      (gr_circle (center 20 10)(end 27 10)(layer "F.SilkS"))
+      (gr_text "8 OHM" (at 20 10)(layer "F.SilkS"))`));
+    for (const action of ["bom", "check"]) {
+      const r = await call("board_release", { action, offline: true });
+      expect(r.json.verifySeparateSourcing).toEqual(["MAX98357A (J3)", "Speaker (silkscreen seat)"]);
+      expect(r.text).toContain("PCB BOM covers placements only");
+    }
+    const bare = await call("board_release", { action: "check", assembly: false });
+    expect(bare.json.verifySeparateSourcing).toBeUndefined();
+  });
+
   test("bom (offline, from the evidence cache) names the lines, the JLC rotation and keeps the check tied to the board", async () => {
     const { project, call } = await setup();
     await seedCache(project);

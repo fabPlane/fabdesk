@@ -24,7 +24,7 @@ import { bomDirOf, readBomState, readLastFab, readProxies, releaseHome, sha256Of
 import { ToolError, defineTool, type ToolContext, type ToolOutput } from "../registry";
 import { ok, requireKicad, runLiveDrc } from "./common";
 import { adoptCandidate } from "../board-adopt";
-import { runKicadCli } from "@fabdesk/kicad";
+import { assemblySourcingHints, runKicadCli } from "@fabdesk/kicad";
 
 /** The interconnect release gate of a host project (contracts between boards). Standalone Fabdesk projects have none. */
 type InterconnectGate = (input: { projectDir: string }) => Promise<{ pass: boolean; text: string }>;
@@ -71,6 +71,14 @@ async function admit(ctx: ToolContext, label: string, paths: string[]) {
   return governor().admit({ cls: "light", label, paths, signal: ctx.signal, memGiB: await boardMemGiB(paths), onWait: (w) => ctx.progress(0, w) });
 }
 
+function assemblyScope(pcb: string) {
+  const items = assemblySourcingHints(pcb);
+  return items.length ? {
+    notes: [`The PCB BOM covers placements only. Verify separate sourcing and installation for ${items.join(", ")}.`],
+    data: { verifySeparateSourcing: items },
+  } : { notes: [], data: {} };
+}
+
 async function bomAction(a: Args, ctx: ToolContext): Promise<ToolOutput> {
   const project = ctx.requireProject();
   const files = await locateProject(project.dir, a.pcb);
@@ -94,15 +102,17 @@ async function bomAction(a: Args, ctx: ToolContext): Promise<ToolOutput> {
       onProgress: (done, total, what) => ctx.progress(Math.min(0.95, done / Math.max(1, total)), `${done}/${total} ${what}`),
     });
     await writeBomMeta(project.dir, { at: new Date().toISOString(), boardSha256: (await sha256Of(files.pcb)) ?? "", stem: files.stem, boards: a.boards, offline: a.offline, summary: r.summary, lines: r.lines, placements: r.placements });
+    const scope = assemblyScope(await readFile(files.pcb, "utf8"));
     const open = r.records.filter((x) => x.status !== "RESOLVED");
     const text = [
       ...(a.fMax===undefined&&a.bMax===undefined ? ["height limit not supplied"] : [`Height limits from explicit input: top ${a.fMax??"not supplied"}, bottom ${a.bMax??"not supplied"} mm`]),
       `BOM check: ${r.lines} lines / ${r.placements} placements: ${Object.entries(r.summary).map(([k, v]) => `${k} ${v}`).join(", ")}; JLC rotation differs from KiCad on ${r.rotation_offsets} part(s), ${r.bottom_side_placements} on the bottom; lookups ${r.fetch_calls} live, ${r.reused} from the shared cache.`,
+      ...scope.notes,
       ...lines(open.map((x) => `- ${x.status} ${x.refs.slice(0, 6).join(",")}${x.refs.length > 6 ? ",..." : ""} (${x.line}): ${x.reason ?? ""}`), 40),
       r.cplRows.filter((x) => x.jlc_offset).length ? `Rotation corrections for JLC: ${r.cplRows.filter((x) => x.jlc_offset).map((x) => `${x.ref} ${x.kicad_rot}->${x.jlc_rot}`).slice(0, 20).join(", ")}` : "No JLC rotation corrections needed.",
       `Evidence and decisions: ${relative(project.dir, out)}/bom-decisions.json (+ .csv, cpl-jlc.csv, swap-fields.json, cache/). PROPOSED lines become RESOLVED once their LCSC/MPN are written into the schematic.`,
     ].join("\n");
-    return ok(text, { summary: r.summary, lines: r.lines, placements: r.placements, records: r.records.map((x) => ({ status: x.status, line: x.line, refs: x.refs, choice: x.choice, reason: x.reason, evidence: x.evidence })), rotationOffsets: r.rotation_offsets, dir: out });
+    return ok(text, { ...scope.data, summary: r.summary, lines: r.lines, placements: r.placements, records: r.records.map((x) => ({ status: x.status, line: x.line, refs: x.refs, choice: x.choice, reason: x.reason, evidence: x.evidence })), rotationOffsets: r.rotation_offsets, dir: out });
   } finally {
     job.release();
   }
@@ -215,11 +225,13 @@ async function checkAction(a: Args, ctx: ToolContext): Promise<ToolOutput> {
     ].join("\n");
     return ok(text, { summary: sim.summary, parts: sim.parts.filter((p) => p.verdict !== "PASS" || p.note) });
   }
+  const pcb = await readFile(files.pcb, "utf8");
+  const scope = assemblyScope(a.assembly ? pcb : "");
   const [acc, gate, bom, vias, last] = await Promise.all([
     readAcceptanceState(project.dir, files.pcb),
     readReviewGate(project.dir, files.pcb),
     readBomState(project.dir, files.pcb),
-    readFile(files.pcb, "utf8").then((t) => release.viaBindings(files.pcb, release.classifyVias(t))),
+    release.viaBindings(files.pcb, release.classifyVias(pcb)),
     readLastFab(project.dir),
   ]);
   const ic = interconnectGate ? await interconnectGate({ projectDir: project.dir }) : { pass: true, text: "none (standalone project)" };
@@ -242,10 +254,11 @@ async function checkAction(a: Args, ctx: ToolContext): Promise<ToolOutput> {
     `3 KiCad measurement: ${accText}`,
     `4 via-in-pad / microvia bindings: ${vias.record.counts.require_fill_cap} need fill+cap, ${vias.missing.length} missing natively`,
     a.assembly ? `BOM / JLC rotations: ${bomText}` : `BOM / JLC rotations: not required (bare-board order, assembly: false)`,
+    ...scope.notes,
     last ? `Last package: ${relative(project.dir, last.out)} (${last.boardSha256 === (await sha256Of(files.pcb)) ? "of this board" : "of an earlier board"})` : "No package built yet.",
   ].join("\n");
   const ready = ic.pass && gate.state === "pass" && acc.pass && !vias.missing.length && (bomReady || !a.assembly);
-  return ok(text, { ready, interconnect: ic, review: gate, acceptance: { state: acc.state, failing: acc.failing, pass: acc.pass }, vias: { ...vias.record.counts }, bom: { state: bom.state, ...(bom.meta ? { summary: bom.meta.summary } : {}) } });
+  return ok(text, { ...scope.data, ready, interconnect: ic, review: gate, acceptance: { state: acc.state, failing: acc.failing, pass: acc.pass }, vias: { ...vias.record.counts }, bom: { state: bom.state, ...(bom.meta ? { summary: bom.meta.summary } : {}) } });
 }
 
 async function fabAction(a: Args, ctx: ToolContext): Promise<ToolOutput> {

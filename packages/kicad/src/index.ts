@@ -178,4 +178,4 @@ export { previewEnclosureSvg } from "./enclosure-preview";
 export { cropNativePageSvg } from "./pcb-svg-coordinates";
 
 export * from "./library-tables";
-export { assemblyPreview, assemblyGlb, assemblySvg } from "./assembly-preview";
+export { assemblyPreview, assemblySourcingHints, assemblyGlb, assemblySvg } from "./assembly-preview";

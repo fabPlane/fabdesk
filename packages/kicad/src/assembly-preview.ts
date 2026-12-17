@@ -15,7 +15,28 @@ type Assembly = { label: string; x: number; y: number; angle: number; shapes: Sh
 type Preview = { assemblies: Assembly[]; warnings: string[]; thickness: number };
 
 export function assemblyPreview(text: string): Preview {
-  const result: Preview = { assemblies: [], warnings: [], thickness: 1.6 };
+  const { assemblies, warnings, thickness } = detectAssemblies(text);
+  return {
+    assemblies: assemblies.map(({ build, ...placement }) => ({ ...placement, shapes: build() })),
+    warnings,
+    thickness,
+  };
+}
+
+/** Hints only. A socket or silk seat cannot prove procurement of the item it holds.
+ * Keep this independent of geometry generation and never add inferred BOM lines. */
+export function assemblySourcingHints(text: string): string[] {
+  return detectAssemblies(text).separate;
+}
+
+type Placement = Omit<Assembly, "shapes"> & { build: () => Shape[] };
+function detectAssemblies(text: string) {
+  const result = {
+    assemblies: [] as Placement[],
+    separate: [] as string[],
+    warnings: [] as string[],
+    thickness: 1.6,
+  };
   if (!/teensy|MAX98357|speaker|spk|ohm|Ω|breakout|devkit/i.test(text)) return result;
   let root;
   try {
@@ -47,7 +68,7 @@ export function assemblyPreview(text: string): Preview {
         x: place.x,
         y: place.y,
         angle: 0,
-        shapes: speaker(Number(diameter[1])),
+        build: () => speaker(Number(diameter[1])),
       });
       return [];
     }
@@ -93,20 +114,22 @@ export function assemblyPreview(text: string): Preview {
       if (matches.length !== 1) continue;
       const b = matches[0]!;
       used.add(b);
+      result.separate.push("Teensy 4.1 (" + a.ref + "/" + b.ref + ")");
       result.assemblies.push({
         label: "Teensy 4.1 (" + a.ref + "/" + b.ref + ")",
         x: a.x,
         y: a.y,
         angle: a.rotationDeg,
-        shapes: teensy(),
+        build: teensy,
       });
     } else if (/^MAX98357A$/i.test(a.value) && a.pins === 7) {
+      result.separate.push("MAX98357A (" + a.ref + ")");
       result.assemblies.push({
         label: "MAX98357A (" + a.ref + ")",
         x: a.x,
         y: a.y,
         angle: a.rotationDeg,
-        shapes: amp(),
+        build: amp,
       });
     } else continue;
     used.add(a);
@@ -146,12 +169,13 @@ export function assemblyPreview(text: string): Preview {
       })
     )
       continue;
+    result.separate.push("Speaker (silkscreen seat)");
     result.assemblies.push({
       label: "Speaker",
       x,
       y,
       angle: 0,
-      shapes: speaker(2 * Math.min(...radii)),
+      build: () => speaker(2 * Math.min(...radii)),
     });
   }
   for (const part of result.assemblies)
