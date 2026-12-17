@@ -426,3 +426,126 @@ test.skipIf(!cli)("live repair resolves a measured short and checks the staged r
   expect(data.history[0]?.accepted).toBe(true);
   expect(await readFile(path,"utf8")).toBe(board);
 },30000);
+
+test("invalid intent preserves project diagnostics without weakening mutation checks", async () => {
+  const { project, invoke } = await fixture();
+  for (const bad of ["{", '{"source":"brief","railAmp":2}']) {
+    await writeFile(join(project.dir, "board.intent.json"), bad);
+    const result = await invoke("project_status", {});
+    expect(result.text).toContain("Invalid board.intent.json");
+    expect(result.json).toMatchObject({
+      intent: { error: expect.any(String) },
+      files: expect.any(Object),
+    });
+    await expect(invoke("board_route", { action: "repair" })).rejects.toThrow(
+      "Invalid board.intent.json",
+    );
+  }
+});
+
+test("saved pair routing respects scope, either explicit leg and ready KRT selection", async () => {
+  const { project, invoke, services } = await fixture();
+  await writeFile(
+    join(project.dir, "board.intent.json"),
+    JSON.stringify({ source: "brief", pairs: [{ p: "A", n: "B", maxSkewMm: 1 }] }),
+  );
+  const route = services.design.route;
+  let settings: unknown;
+  services.design.route = async (dir, opts, progress) => {
+    settings = opts.settings;
+    return route(dir, opts, progress);
+  };
+  const run = (options: Record<string, unknown>) =>
+    invoke("board_route", { router: "fab_router", adopt: "never", ...options });
+  await run({});
+  expect(settings).toMatchObject({ differentialPairs: [{ p: "A", n: "B", skewToleranceMm: 1 }] });
+  await run({ nets: ["A"] });
+  expect(settings).not.toHaveProperty("differentialPairs");
+  await run({ pairs: [{ p: "C", n: "B" }] });
+  expect(settings).toMatchObject({ differentialPairs: [{ p: "C", n: "B" }] });
+  await run({ action: "repair", pairs: [{ p: "C", n: "B" }] });
+  expect(settings).not.toHaveProperty("differentialPairs");
+  await run({ action: "repair", pairs: [{ p: "B", n: "A", gapMm: 0.2 }] });
+  expect(settings).toMatchObject({
+    differentialPairs: [{ p: "B", n: "A", gapMm: 0.2, skewToleranceMm: 1 }],
+  });
+  services.routers = {
+    get: (id: string) => ({ ready: id === "krt" }),
+    executable: () => null,
+    ensure: async () => ({ path: null, why: "test stub" }),
+  } as never;
+  expect((await run({ router: "auto" })).json).toMatchObject({ variants: [{ router: "krt" }] });
+  expect((await run({ action: "repair", router: "auto" })).json).toMatchObject({
+    history: [{ router: "krt" }],
+  });
+});
+
+test("repair keeps partial progress, and only permits requested narrowing", async () => {
+  const { project, services, invoke } = await fixture();
+  await writeFile(
+    join(project.dir, "board.intent.json"),
+    JSON.stringify({ source: "brief", pairs: [{ p: "A", n: "B", maxSkewMm: 1 }] }),
+  );
+  const route = services.design.route;
+  services.design.route = async (dir, opts, progress) => {
+    const path = join(dir, "board.kicad_pcb");
+    const seed = await readFile(path, "utf8");
+    // Keep both endpoints fixed. Add 1 mm to the shorter leg and narrow only A.
+    const detour = [
+      [3, 8, 3, 8.5],
+      [3, 8.5, 7, 8.5],
+      [7, 8.5, 7, 8],
+    ]
+      .map(
+        ([x, y, u, v]) =>
+          `(segment (start ${x} ${y}) (end ${u} ${v}) (width 0.2) (layer "F.Cu") (net 2))`,
+      )
+      .join("\n");
+    await writeFile(
+      path,
+      seed.replace(clean, detour).replace("(end 9 5) (width 0.2)", "(end 9 5) (width 0.15)"),
+    );
+    return route(dir, opts, progress);
+  };
+  const args = { action: "repair", router: "fab_router", adopt: "never" };
+  expect((await invoke("board_route", args)).json).toMatchObject({
+    stop: "regression",
+    candidatePath: null,
+  });
+  const result = await invoke("board_route", { ...args, perNet: [{ net: "A", widthMm: 0.15 }] });
+  expect(result.json).toMatchObject({
+    stop: "no progress",
+    history: [{ accepted: true, checks: [{ status: "outside", actual: 3 }] }, { accepted: false }],
+  });
+});
+
+test("locked short is identified even when no repair pass can run", async () => {
+  const { services, invoke, path } = await fixture();
+  await writeFile(path, board.replace("(segment ", "(segment (locked yes) "));
+  services.kicad.runDrc = async () => ({
+    counts: { errors: 1, warnings: 0, unconnected: 0 },
+    unconnected: [],
+    schematicParity: [],
+    violations: [
+      {
+        rule: "shorting_items",
+        severity: "error",
+        description: "short",
+        items: [],
+        coordinates: [],
+        layers: [],
+        nets: ["A", "B"],
+        objectIds: [id],
+        affectedGeometry: [],
+        signature: "short",
+      },
+    ],
+  });
+  const result = await invoke("board_route", { action: "repair" });
+  expect(result.json).toMatchObject({
+    skippedLocked: [{ id, net: "A" }],
+    history: [],
+    adopted: false,
+  });
+  expect(result.text).toContain(id);
+});

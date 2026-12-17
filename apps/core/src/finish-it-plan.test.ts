@@ -413,3 +413,40 @@ test("verification uses current intent even when DRC is clean", async () => {
   await writeFile(join(dir,"board.intent.json"),intent.replace("0.2","0.4"));
   expect(milestoneDone("verify",await inspectProject(dir))).toBe(false);
 });
+
+test("supplier copper limits require measured CAM and unchanged artifacts", async () => {
+  const dir = await tempDir();
+  const board = "(kicad_pcb)";
+  const intent = JSON.stringify({ source: "brief", drillProfile: "jlcpcb-2layer-1oz" });
+  const hash = (s: string) => createHash("sha256").update(s).digest("hex");
+  await mkdir(join(dir, "reports"));
+  await writeFile(join(dir, "board.kicad_pcb"), board);
+  await writeFile(join(dir, "board.intent.json"), intent);
+  await writeFile(join(dir, "copper.gbr"), "plot");
+  const verify = async (cam?: unknown) => {
+    await writeFile(
+      join(dir, "reports/drc.json"),
+      JSON.stringify({
+        counts: { errors: 0, unconnected: 0 },
+        pcbRevision: { sha256: hash(board) },
+        intent: { sha256: hash(intent), checks: [] },
+        drillScreen: { status: "within_limits" },
+        cam,
+      }),
+    );
+    return milestoneDone("verify", await inspectProject(dir));
+  };
+  const clean = {
+    inputs: { "copper.gbr": hash("plot") },
+    gaps: [{ below: 0 }],
+    opens: [],
+    shorts: [],
+    missingCount: 0,
+  };
+  expect(await verify()).toBe(false);
+  expect(await verify({ ...clean, gaps: [{ below: 1 }] })).toBe(false);
+  expect(await verify({ ...clean, missingCount: 1 })).toBe(false);
+  expect(await verify(clean)).toBe(true);
+  await writeFile(join(dir, "copper.gbr"), "changed");
+  expect(await verify(clean)).toBe(false);
+});

@@ -1,4 +1,4 @@
-import { loadIntent, repairMetrics, regressionsSince } from "./intent";
+import { type Intent, loadIntent, repairMetrics, regressionsSince } from "./intent";
 import { pathInputs, pathPairs } from "./saved-board";
 /**
  * Fabdesk v2 routing & durable job tools: `board_route` and `job_control`.
@@ -63,6 +63,26 @@ const PairRule = mutationInputObject({
   gapMm: z.number().nonnegative().optional(),
   skewToleranceMm: z.number().nonnegative().optional(),
 });
+
+// Explicit rules own both legs. Inherited pairs never expand a scoped operation.
+function routingPairs(
+  explicit: z.infer<typeof PairRule>[] = [],
+  saved: Intent["pairs"] = [],
+  scope?: string[],
+) {
+  const claimed = new Set(explicit.flatMap(p => [p.p, p.n]));
+  const pairs = explicit.map(rule => {
+    const same = saved.find(p => (p.p === rule.p && p.n === rule.n) || (p.n === rule.p && p.p === rule.n));
+    return same?.maxSkewMm !== undefined && rule.skewToleranceMm === undefined
+      ? { ...rule, skewToleranceMm: same.maxSkewMm } : rule;
+  });
+  for (const { p, n, maxSkewMm } of saved) {
+    if (claimed.has(p) || claimed.has(n)) continue;
+    if (scope && (!scope.includes(p) || !scope.includes(n))) continue;
+    pairs.push({ p, n, ...(maxSkewMm !== undefined ? { skewToleranceMm: maxSkewMm } : {}) });
+  }
+  return pairs;
+}
 
 const RouteVariant = mutationInputObject({
   label: z.string().min(1).max(60).optional(),
@@ -609,6 +629,7 @@ async function runSingleVariant(
           pair.n,
           ...(params.layers?.length ? ["--layers", ...params.layers] : []),
           ...(pair.widthMm !== undefined ? ["--track-width", String(pair.widthMm)] : []),
+          ...(pair.skewToleranceMm !== undefined ? layout.intraMatchArgs([], pair.skewToleranceMm) : []),
           ...(pair.gapMm !== undefined ? ["--diff-pair-gap", String(pair.gapMm)] : []),
           ...krtArgs,
         ],
@@ -957,10 +978,7 @@ export const board_route = defineTool({
         const before = await scoreStageBoard(ctx, cli, files.pcb, join(runDir, "drc-before.json"));
         const intent = await loadIntent(project.dir, files.pcb);
         if (args.action === "repair") {
-          const router =
-            args.router === "auto"
-              ? await pickAutoRouter(ctx, { wantKrtFeatures: Boolean(args.pairs?.length) })
-              : args.router;
+          const skippedLocked = new Map<string, ReturnType<typeof conflictingCopper>["skippedLocked"][number]>();
           const history = [];
           let best = before;
           let seed = boardText;
@@ -977,6 +995,7 @@ export const board_route = defineTool({
               args.nets,
               args.locksApproved,
             );
+            for (const item of repair.skippedLocked) skippedLocked.set(item.id, item);
             const opens = best.openNets.filter(inScope);
             const violation = review.checks.find(
               (c) => c.status === "outside" && c.nets.every(inScope),
@@ -988,19 +1007,13 @@ export const board_route = defineTool({
                 ? opens
                 : (violation?.nets ?? []);
             if (!targets.length) {
-              stop = "no eligible routing targets";
+              stop = repair.skippedLocked.length ? "locked shorted copper" : "no eligible routing targets";
               break;
             }
-            const pairs =
-              args.pairs?.filter((p) => targets.includes(p.p) && targets.includes(p.n)) ?? [];
-            for (const p of intent?.data.pairs ?? []) {
-              if (
-                targets.includes(p.p) &&
-                targets.includes(p.n) &&
-                !pairs.some((q) => q.p === p.p || q.n === p.p)
-              )
-                pairs.push({ p: p.p, n: p.n, skewToleranceMm: p.maxSkewMm });
-            }
+            const pairs = routingPairs(args.pairs, intent?.data.pairs, targets)
+              .filter(p => targets.includes(p.p) && targets.includes(p.n));
+            const router = args.router === "auto"
+              ? await pickAutoRouter(ctx, { wantKrtFeatures: pairs.length > 0 }) : args.router;
             const perNet = buildPerNetWidths(seed, {
               widthMm: args.widthMm,
               nets: targets,
@@ -1038,6 +1051,7 @@ export const board_route = defineTool({
               viaDiameterMm: args.viaDiameterMm,
               viaDrillMm: args.viaDrillMm,
               perNet,
+              explicitPerNet: args.perNet,
               pairs,
               layers: args.layers,
               freeroutingPasses: args.freeroutingPasses,
@@ -1045,7 +1059,7 @@ export const board_route = defineTool({
             });
             const candidatePath = relative(project.dir, attempt.boardPath);
             if (!attempt.after || attempt.error) {
-              history.push({ pass, targets, accepted: false, error: attempt.error });
+              history.push({ pass, router, targets, accepted: false, error: attempt.error });
               stop = "router failed";
               break;
             }
@@ -1053,11 +1067,11 @@ export const board_route = defineTool({
             const measured = repairMetrics(next, intent?.data);
             const regressions = regressionsSince(review, measured);
             const after = attempt.after;
-            const improvedTarget =
-              reroute &&
-              measured.checks.some(
-                (c, i) => c.status === "within" && review.checks[i]?.status === "outside",
-              );
+            // Keep measurable progress toward this pass's target, even across several passes.
+            const targetIndex = violation ? review.checks.indexOf(violation) : -1;
+            const actual = measured.checks[targetIndex]?.actual;
+            const improvedTarget = reroute && violation?.actual != null && actual != null &&
+              (violation.kind === "minWidthMm" ? actual > violation.actual + 1e-6 : actual < violation.actual - 1e-6);
             const safe =
               !after.newErrors &&
               !after.newlyOpenNets.length &&
@@ -1070,6 +1084,7 @@ export const board_route = defineTool({
               safe && next !== seed && (isVariantBetter(attempt, best) || improvedTarget);
             history.push({
               pass,
+              router,
               targets,
               accepted,
               candidatePath,
@@ -1098,7 +1113,7 @@ export const board_route = defineTool({
             );
           const candidatePath = winner ? relative(project.dir, winner.boardPath) : null;
           const report = join(runDir, "repair.json");
-          await writeJson(report, { before, history, stop, candidatePath, intent });
+          await writeJson(report, { before, history, stop, candidatePath, intent, skippedLocked: [...skippedLocked.values()] });
           let adoption;
           if (winner && args.adopt !== "never") {
             releaseJob();
@@ -1127,6 +1142,8 @@ export const board_route = defineTool({
                 " → " +
                 best.unconnected +
                 ".",
+              ...(skippedLocked.size ? [`Skipped ${skippedLocked.size} locked shorted item(s): ` +
+                [...skippedLocked.values()].slice(0, 5).map(item => item.net + " " + item.id).join(", ")] : []),
               adoption?.text ?? "Source unchanged.",
               "Report: " +
                 relative(project.dir, report) +
@@ -1135,6 +1152,7 @@ export const board_route = defineTool({
             {
               before,
               best,
+              skippedLocked: [...skippedLocked.values()],
               history: history.map(step => ({
                 ...step,
                 ...("checks" in step && step.checks ? { checks: step.checks.slice(0, 10) } : {}),
@@ -1161,6 +1179,11 @@ export const board_route = defineTool({
           if (!targets.length)
             return ok("No eligible repair targets in scope. Board unchanged.", { before, conflictReport, variants: [] });
           args = { ...args, nets: targets };
+        }
+        if (intent?.data.pairs?.length) {
+          const scope = args.nets?.length || args.ripNets?.length || args.ripBlockersRadiusMm
+            ? [...(args.nets ?? []), ...(args.ripNets ?? [])] : undefined;
+          args = { ...args, pairs: routingPairs(args.pairs, intent.data.pairs, scope) };
         }
         const perNet = buildPerNetWidths(boardText, {
           minimums: intent?.data.minWidthMm,

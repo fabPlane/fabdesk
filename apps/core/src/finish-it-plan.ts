@@ -3,7 +3,7 @@
  * write the autonomous agent prompt, and map MCP tools onto those milestones.
  */
 import { createHash } from "node:crypto";
-import { readdir, readFile, stat } from "node:fs/promises";
+import { lstat, readdir, readFile, stat } from "node:fs/promises";
 import { join } from "node:path";
 import {
   FINISH_IT_MILESTONE_LABELS,
@@ -13,7 +13,7 @@ import {
   type FinishItMilestoneId,
   type FinishItMilestoneState,
 } from "@fabdesk/protocol";
-import { loadBoardIntent, baselineRecovery, acceptanceSatisfied, readAcceptanceState, readDoneMode, readReviewGate, type AcceptanceState, type DoneMode, type ReviewGate } from "@fabdesk/tools";
+import { jailPath, loadBoardIntent, baselineRecovery, acceptanceSatisfied, readAcceptanceState, readDoneMode, readReviewGate, type AcceptanceState, type DoneMode, type ReviewGate } from "@fabdesk/tools";
 
 export type FinishItSnapshot = {
   hasNetlist: boolean;
@@ -131,6 +131,22 @@ function routeFilePassed(value: unknown): { routed: boolean; open: number | null
   return null;
 }
 
+async function currentCamInputs(dir: string, inputs?: Record<string, string>): Promise<boolean> {
+  if (!inputs || !Object.keys(inputs).length) return false;
+  let bytes = 0;
+  try {
+    for (const [name, hash] of Object.entries(inputs)) {
+      const path = await jailPath(dir, name);
+      const info = await lstat(path);
+      if (!info.isFile() || (bytes += info.size) > 16 * 1024 * 1024) return false;
+      if (createHash("sha256").update(await readFile(path)).digest("hex") !== hash) return false;
+    }
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 export async function inspectProject(
   dir: string,
   extras: { lastRoute?: FinishItRouteHint | null; boardChecks?: boolean } = {},
@@ -166,7 +182,13 @@ export async function inspectProject(
     schematicParityChecked?: boolean;
     intent?: { sha256?: string; checks?: {status:string}[]; overrides?: { drillProfile?:unknown; railAmps?:unknown } };
     drillScreen?: { status?:string };
-    cam?: { gaps?: {below?:number}[] };
+    cam?: {
+      inputs?: Record<string, string>;
+      gaps?: { below?: number | null }[];
+      opens?: string[];
+      shorts?: string[][];
+      missingCount?: number;
+    };
   } | null;
   const drcMatchesBoard = drcEvidence?.pcbRevision?.sha256 === boardHash && boardHash !== null;
   let intentIssue: string | undefined;
@@ -184,6 +206,15 @@ export async function inspectProject(
           ["violations","profile_mismatch","unavailable"].includes(drcEvidence.drillScreen.status) ||
           drcEvidence.cam?.gaps?.some(g => g.below)))
         intentIssue = "review saved manufacturing limits";
+      else if (typeof intent.data.drillProfile === "string") {
+        // The built-in profiles include hole-to-copper limits. Custom profiles only define drill rules.
+        const cam = drcEvidence?.cam;
+        if (!cam || !Array.isArray(cam.gaps) || cam.gaps.some(g => g.below == null) ||
+            !(await currentCamInputs(dir, cam.inputs)))
+          intentIssue = "export fresh CAM and repeat board_check with camDir for saved copper limits";
+        else if (cam.opens?.length !== 0 || cam.shorts?.length !== 0 || cam.missingCount !== 0)
+          intentIssue = "review CAM connectivity and missing probes";
+      }
     }
   } catch {
     intentIssue = "check board.intent.json and rerun board_check";
@@ -415,7 +446,7 @@ export function finishItPrompt(input: {
     "1. schematic — read project_status and preserve sourced requirements in board.intent.json (project_status help=intent). Then author the circuit using schematic_edit (native KiCad) or circuit.netlist.json + circuit_build; search libraries with parts_search and inspect pinouts with part_describe.",
     "2. build — run circuit_build (or pcb_update_from_schematic after schematic_edit), set board bounds with pcb_outline, and place components with pcb_place.",
     "3. route — run board_route (freerouting, fab_router, krt, or tracemaker; supports side-by-side variants and automatic seed-width preservation) until KiCad reports 0 unconnected items. Use pcb_copper for hand copper edits, board_eco for coordinated routed-board ECOs, and job_control for long-running job IDs.",
-    "4. verify — run board_check (refilled-zone project-severity KiCad DRC + parity + ERC) until DRC errors, unconnected items, parity issues, and ERC errors are 0. Use board_route action=repair for scoped copper problems. Review the repair report, change strategy on no progress, and rerun board_check including saved intent. Re-export changed boards and check camDir. Disclose manual checks. Use render_view to visually inspect layout/silkscreen and board_export when deliverables are requested.",
+    "4. verify — run board_check (refilled-zone project-severity KiCad DRC + parity + ERC) until DRC errors, unconnected items, parity issues, and ERC errors are 0. Use board_route action=repair for scoped copper problems. Review the repair report, change strategy on no progress, and rerun board_check including saved intent. For a saved supplier preset, export CAM and pass camDir to board_check even if no deliverables were requested. Re-export after edits. Disclose manual checks. Use render_view to visually inspect layout/silkscreen and board_export when deliverables are requested.",
   ].join("\n");
   return `${header}
 

@@ -69,7 +69,13 @@ export const project_status = defineTool({
     }
     const project = ctx.requireProject();
     const manifest = project.manifest();
-    const intent = await loadIntent(project.dir, p(project, PROJECT_FILES.boardPcb));
+    let intent: Awaited<ReturnType<typeof loadIntent>> = null;
+    let intentError: string | null = null;
+    try {
+      intent = await loadIntent(project.dir, p(project, PROJECT_FILES.boardPcb));
+    } catch (error) {
+      intentError = error instanceof Error ? error.message : String(error);
+    }
     const [pcb, sch, pro, netlist, cli, designStatus] = await Promise.all([
       fileMeta(p(project, PROJECT_FILES.boardPcb)),
       fileMeta(p(project, PROJECT_FILES.boardSch)),
@@ -159,6 +165,7 @@ export const project_status = defineTool({
       `KiCad CLI: ${cli ? `${cli.version} (${cli.path})` : "unavailable"}`,
       `PCB bridge: ${designStatus.ok ? `ready (${designStatus.url})` : `unavailable (${designStatus.reason ?? "not running"})`}`,
       `Routers: ${routerSummary}`,
+      ...(intentError ? ["Design intent unavailable: " + intentError] : []),
       ...(intent ? ["Design intent " + intent.file + " (" + intent.sha256.slice(0,8) + "): " + JSON.stringify(intent.data).slice(0,1000)] : []),
       ...(sketches.length ? [`Sketches: ${sketches.map((s) => `${PROJECT_FILES.sketches}/${s}`).join(", ")}`] : []),
       ...(drc?.counts
@@ -181,7 +188,7 @@ export const project_status = defineTool({
       bridge: designStatus,
       routers,
       sketches: sketches.map((s) => `${PROJECT_FILES.sketches}/${s}`),
-      intent,
+      intent: intentError ? { error: intentError } : intent,
       lastDrc: drc?.counts ?? null,
       lastDrcBoard: drc?.counts ? drcBoard : null,
       taskComparison: taskComparisonError ? { error: taskComparisonError } : compactTaskComparison(taskComparison),
