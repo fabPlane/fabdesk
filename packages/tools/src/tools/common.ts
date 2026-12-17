@@ -176,16 +176,17 @@ export function trim(s: string, max = 20_000): string {
 export async function runLiveDrc(
   ctx: ToolContext,
   cli: KicadCli,
-  opts: { board: string; outFile: string; parity: boolean; refill: boolean; allSeverities?: boolean; includeDangling?: boolean; saveBoard?: boolean; signal?: AbortSignal | undefined },
+  opts: { board: string; outFile: string; parity: boolean; refill: boolean; allSeverities?: boolean; severity?: "project" | "error" | "all"; includeDangling?: boolean; saveBoard?: boolean; signal?: AbortSignal | undefined },
 ): Promise<DrcReport> {
+  const severity = opts.severity ?? (opts.allSeverities ? "all" : "project");
   const report = await ctx.services.kicad.runDrc(cli, {
     board: opts.board,
     outFile: opts.outFile,
-    severity: opts.allSeverities ? "all" : "project",
+    severity,
     schematicParity: opts.parity,
     refillZones: opts.refill,
     ...(opts.saveBoard ? {saveBoard:true} : {}),
-    ...(opts.allSeverities || opts.includeDangling ? { includeDangling: true } : {}),
+    ...(severity === "all" || opts.includeDangling ? { includeDangling: true } : {}),
     ...(opts.signal ? { signal: opts.signal } : {}),
   });
   type Raw = { violations?: Array<{ excluded?: boolean }>; unconnected_items?: Array<{ excluded?: boolean }>; schematic_parity?: Array<{ excluded?: boolean }> };
@@ -196,5 +197,9 @@ export async function runLiveDrc(
     return report; // a service that did not write the file (test doubles): its own report
   }
   const live = <T extends { excluded?: boolean }>(l: T[] | undefined) => (l ?? []).filter((v) => !v.excluded);
-  return parseDrcJson({ ...raw, violations: live(raw.violations), unconnected_items: live(raw.unconnected_items), schematic_parity: live(raw.schematic_parity) } as never) as DrcReport;
+  const parsed = parseDrcJson({ ...raw, violations: live(raw.violations), unconnected_items: live(raw.unconnected_items), schematic_parity: live(raw.schematic_parity) } as never) as DrcReport;
+  return {
+    ...parsed,
+    ...(report.schematicParityChecked !== undefined ? { schematicParityChecked: report.schematicParityChecked } : {}),
+  };
 }

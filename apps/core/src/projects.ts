@@ -97,27 +97,45 @@ export class ProjectStore implements ProjectResolver {
     const entries = await readdir(this.rootDir, { withFileTypes: true }).catch(() => []);
     for (const e of entries) {
       if (!e.isDirectory()) continue;
-      const dir = join(this.rootDir, e.name);
-      const manifest = await this.readManifest(dir);
+      const rawDir = join(this.rootDir, e.name);
+      const realDir = await realpath(rawDir).catch(() => rawDir);
+      const manifest = await this.readManifest(rawDir);
       if (!manifest) continue;
-      const existingByPath = this.repo
-        .list()
-        .find((project) => project.path === dir && project.id !== manifest.id);
+      const existingRows = this.repo.list();
+      const existingByPath = (
+        await Promise.all(
+          existingRows.map(async (project) => ({
+            project,
+            real: await realpath(project.path).catch(() => project.path),
+          })),
+        )
+      ).find(({ project, real }) => real === realDir && project.id !== manifest.id)?.project;
       if (existingByPath) {
         logger.warn("project manifest id changed on disk; replacing stale entry", {
           oldId: existingByPath.id,
           newId: manifest.id,
-          path: dir,
+          path: rawDir,
         });
         this.repo.delete(existingByPath.id);
       }
       const existingById = this.repo.get(manifest.id);
+      if (existingById) {
+        const existingReal = await realpath(existingById.path).catch(() => existingById.path);
+        if (existingReal !== realDir && (await stat(existingById.path).catch(() => null))) {
+          logger.warn("duplicate project manifest id on disk; keeping canonical project", {
+            id: manifest.id,
+            canonicalPath: existingById.path,
+            duplicatePath: rawDir,
+          });
+          continue;
+        }
+      }
       const slug = this.uniqueSlug(e.name, manifest.id, existingById?.slug);
       this.repo.upsert({
         id: manifest.id,
         name: manifest.name,
         slug,
-        path: dir,
+        path: existingById?.path ?? rawDir,
         createdAt: manifest.createdAt,
         updatedAt: manifest.updatedAt,
       });
@@ -329,7 +347,8 @@ export class ProjectStore implements ProjectResolver {
         await rename(row.path, destination);
         try {
           await writeJson(join(destination, PROJECT_FILES.manifest), manifest);
-          this.repo.upsert({ ...row, slug, path: destination, name, updatedAt: manifest.updatedAt });
+          const registeredSlug = this.uniqueSlug(slug, id, row.slug);
+          this.repo.upsert({ ...row, slug: registeredSlug, path: destination, name, updatedAt: manifest.updatedAt });
         } catch (error) {
           await writeJson(join(destination, PROJECT_FILES.manifest), old);
           await rename(destination, row.path);

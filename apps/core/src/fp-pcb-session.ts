@@ -136,6 +136,15 @@ export class FpPcbSessions {
     );
   }
 
+  /** True when the open PCB has genuine unsaved edits (ignoring KiCad 10 load-dirty state). */
+  async isBoardUnsaved(projectDir: string, board?: Board): Promise<boolean> {
+    const target = board ?? (await (await this.session(projectDir)).kicad.currentBoard());
+    return Boolean(
+      target &&
+        (await isDocumentUnsaved(this.loadDirtyRevisions, projectDir, BOARD_PCB, target)),
+    );
+  }
+
   /**
    * Reload `board.kicad_sch` from disk after a read-only operation (such as `schematic.erc.run()`)
    * bumped KiCad's in-memory modified/revision state, preserving accurate load-dirty provenance so

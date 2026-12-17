@@ -166,7 +166,7 @@ const TOOL_ERROR_CODES: ReadonlySet<string> = new Set([
  */
 export async function runEditOutOfCore(
   c: ToolContext,
-  o: { projectDir: string; plan: unknown; mode: EditMode; pcb?: string; candidate?: string },
+  o: { projectDir: string; plan: unknown; mode: EditMode; pcb?: string; candidate?: string; skipRepair?: boolean },
   cli: KicadCli | null,
   beforeProof?: (candidate: NonNullable<EditRunResult["candidate"]>) => Promise<void>,
 ): Promise<EditRunResult> {
@@ -228,7 +228,7 @@ export async function runEditOutOfCore(
     return { ...applied, ...(applied.repair ? { repair: { ...applied.repair, available: true } } : {}) };
   }
   let repairResult: Awaited<ReturnType<typeof repairEditCandidate>> | undefined;
-  if (routeAgain.length) {
+  if (!o.skipRepair && routeAgain.length) {
     c.progress(0.55, "repair (route stage)");
     repairResult = await repairEditCandidate(c, {
       candidateDir: applied.candidate.dir,
@@ -237,12 +237,12 @@ export async function runEditOutOfCore(
     });
   }
   await beforeProof?.(applied.candidate);
-  const proven = await compute("proof", applied.candidate.dir, routeAgain.length > 0);
+  const proven = await compute("proof", applied.candidate.dir, !o.skipRepair && routeAgain.length > 0);
   return {
     ...proven,
     phases: { ...applied.phases, ...proven.phases },
     repair: {
-      available: true,
+      available: !o.skipRepair,
       routeAgain,
       ...(repairResult
         ? {

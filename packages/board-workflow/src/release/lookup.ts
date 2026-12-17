@@ -131,9 +131,9 @@ export class Fetch {
           : await liveFetch(url, data, this.opts.signal, this.opts.timeoutMs);
         break;
       } catch (e) {
+        if (this.opts.signal?.aborted) throw e;
         const msg = e instanceof Error ? e.message : String(e);
         body = { _error: msg };
-        if (this.opts.signal?.aborted) break;
         if (isNetworkError(e)) {
           this.failedHosts.add(host);
           break;

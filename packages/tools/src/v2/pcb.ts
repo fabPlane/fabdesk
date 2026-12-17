@@ -4,8 +4,8 @@ import { parseCopperCandidate } from "./copper-candidate";
  * Flat, strictly typed schemas calling underlying KiCad IPC / board-workflow engines directly.
  */
 import { placementSummary } from "@fabdesk/kicad";
-import { randomUUID } from "node:crypto";
-import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
+import { createHash, randomUUID } from "node:crypto";
+import { copyFile, lstat, mkdir, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, isAbsolute, join, relative } from "node:path";
 import { z } from "zod/v4";
@@ -17,7 +17,7 @@ import { defineTool, mutationInputObject, ToolError, type ToolContext } from "..
 import { copperChangeText, readCopper, recordRemoval } from "../routing-quality";
 import { boardMemGiB, governor } from "../resources";
 import { describeEditSetup, editSetupNeeded, prepareBoardForEdit } from "../tools/board-check";
-import { editRunners, runEditOutOfCore } from "../tools/board-edit";
+import { runEditOutOfCore } from "../tools/board-edit";
 import { ok, p, requireKicad, runLiveDrc } from "../tools/common";
 import { applyNativeEdit, PcbGeometry } from "../tools/native-edit";
 
@@ -143,9 +143,14 @@ function applyChanges(args: z.output<typeof changeInput>, outerCtx: ToolContext,
       const convertNear = (target: z.infer<typeof NearTarget> | undefined) =>
         target && typeof target === "object" ? [target.x, target.y] : target;
 
-      // Support in-place rotation (`move: [{ ref, rotation }]` without repeating x/y) by reading current poses.
+      // Read current poses for in-place rotation (`move: [{ ref, rotation }]`) and coordinate-only
+      // moves (`move: [{ ref, x, y }]` without `rotation`) so existing footprint angles are preserved.
       const needsCurrentPose = Boolean(
-        args.move?.some((m) => m.x === undefined && m.y === undefined && m.near === undefined && m.rotation !== undefined),
+        args.move?.some(
+          (m) =>
+            (m.x === undefined && m.y === undefined && m.near === undefined && m.rotation !== undefined) ||
+            (m.x !== undefined && m.y !== undefined && m.rotation === undefined),
+        ),
       );
       const currentFootprints = needsCurrentPose
         ? parseBoard(await readFile(files.pcb, "utf8")).footprints
@@ -173,9 +178,10 @@ function applyChanges(args: z.output<typeof changeInput>, outerCtx: ToolContext,
                     ...(carryAuto !== undefined ? { carry_auto: carryAuto } : {}),
                   };
                 }
+                const preservedRot = rotation ?? currentFootprints?.get(rest.ref)?.rot ?? 0;
                 return {
                   ...rest,
-                  ...(x !== undefined && y !== undefined ? { to: [x, y, rotation ?? 0] } : {}),
+                  ...(x !== undefined && y !== undefined ? { to: [x, y, preservedRot] } : {}),
                   ...(near !== undefined ? { near: convertNear(near) } : {}),
                   ...(carryAuto !== undefined ? { carry_auto: carryAuto } : {}),
                 };
@@ -233,29 +239,22 @@ function applyChanges(args: z.output<typeof changeInput>, outerCtx: ToolContext,
           : {}),
       };
 
-      const mode: edit.EditMode = !args.apply ? "impact" : args.repair ? "full" : "apply";
+      const mode: edit.EditMode = args.apply ? "full" : "impact";
       const setup = (await editSetupNeeded(project.dir, mode, args.pcb, args.adopt))
         ? await prepareBoardForEdit(ctx, cli, project.dir, args.pcb, args.locksApproved)
         : null;
 
-      let result: edit.EditRunResult;
-      if (args.apply && !args.repair) {
-        const runners = editRunners(ctx, cli);
-        delete runners.repair;
-        result = await edit.runEdit({
+      const result = await runEditOutOfCore(
+        ctx,
+        {
           projectDir: project.dir,
           plan,
-          mode: "full",
+          mode,
+          ...(args.apply && !args.repair ? { skipRepair: true } : {}),
           ...(args.pcb ? { pcb: args.pcb } : {}),
-          runners,
-        });
-      } else {
-        result = await runEditOutOfCore(
-          ctx,
-          { projectDir: project.dir, plan, mode, ...(args.pcb ? { pcb: args.pcb } : {}) },
-          cli,
-        );
-      }
+        },
+        cli,
+      );
 
       const candidatePcbPath = result.candidate
         ? isAbsolute(result.candidate.pcb)
@@ -263,16 +262,25 @@ function applyChanges(args: z.output<typeof changeInput>, outerCtx: ToolContext,
           : join(result.candidate.dir, result.candidate.pcb)
         : null;
 
+      const ecoPassed =
+        !result.stop &&
+        (result.proof ? result.proof.pass === true : !/^FAIL\b/i.test(result.verdict));
+
       let adoption: Awaited<ReturnType<typeof adoptCandidate>> | null = null;
+      let adoptionSkippedReason: string | null = null;
       if (args.apply && args.adopt && candidatePcbPath) {
-        adoption = await adoptCandidate(ctx, {
-          candidate: candidatePcbPath,
-          board: relative(project.dir, files.pcb),
-          reason: `ECO ${planId}`,
-          ...(args.replaceNewer ? { replaceNewer: true } : {}),
-          replaceNewerArg: "replaceNewer",
-          ...(args.locksApproved ? { locks_approved: args.locksApproved } : {}),
-        });
+        if (ecoPassed) {
+          adoption = await adoptCandidate(ctx, {
+            candidate: candidatePcbPath,
+            board: relative(project.dir, files.pcb),
+            reason: `ECO ${planId}`,
+            ...(args.replaceNewer ? { replaceNewer: true } : {}),
+            replaceNewerArg: "replaceNewer",
+            ...(args.locksApproved ? { locks_approved: args.locksApproved } : {}),
+          });
+        } else {
+          adoptionSkippedReason = `Candidate not adopted because ECO verification did not pass (${result.verdict || result.stage}).`;
+        }
       }
 
       const lines = [
@@ -281,6 +289,7 @@ function applyChanges(args: z.output<typeof changeInput>, outerCtx: ToolContext,
         ...(result.repair?.note ? [`Repair: ${result.repair.note}`] : []),
         ...(candidatePcbPath ? [`Candidate: ${relative(project.dir, candidatePcbPath)}`] : []),
         ...(adoption ? [adoption.text] : []),
+        ...(adoptionSkippedReason ? [adoptionSkippedReason] : []),
       ];
 
       return ok(lines.join("\n"), {
@@ -296,6 +305,7 @@ function applyChanges(args: z.output<typeof changeInput>, outerCtx: ToolContext,
           : null,
         repair: result.repair ?? null,
         ...(adoption ? { adoption: adoption.data } : {}),
+        ...(adoptionSkippedReason ? { adoptionSkipped: adoptionSkippedReason } : {}),
       });
     });
 }
@@ -627,9 +637,27 @@ export const pcb_copper = defineTool({
     if (cleanDanglingNets?.length) {
       const cli = await requireKicad(ctx);
       const boardPath = p(project, PROJECT_FILES.boardPcb);
-      const beforeText = await readFile(boardPath, "utf8");
+      const beforeBytes = await readFile(boardPath);
+      if (!hasGeometry && !removeNets?.length && expectedPcbRevision) {
+        const currentSha = createHash("sha256").update(beforeBytes).digest("hex");
+        if (currentSha !== expectedPcbRevision) {
+          throw new ToolError(
+            `board.kicad_pcb changed on disk (expected ${expectedPcbRevision}, found ${currentSha}); re-inspect before cleaning dangling copper.`,
+            "precondition",
+          );
+        }
+      }
+      const beforeText = beforeBytes.toString("utf8");
       const scratch = await mkdtemp(join(tmpdir(), "fabdesk-v2-clean-"));
       try {
+        // Copy sibling project/rule files so KiCad evaluates dangling cleanup against real rules/exclusions.
+        for (const ext of ["kicad_pro", "kicad_dru"]) {
+          const sibling = boardPath.replace(/\.kicad_pcb$/i, `.${ext}`);
+          const info = await lstat(sibling).catch(() => null);
+          if (info?.isFile()) {
+            await copyFile(sibling, join(scratch, `board.${ext}`));
+          }
+        }
         const measureDrc = async (text: string): Promise<edit.NativeDrc> => {
           const tempBoard = join(scratch, "board.kicad_pcb");
           const tempOut = join(scratch, "drc.json");
@@ -678,12 +706,12 @@ export const pcb_copper = defineTool({
       const cli = await requireKicad(ctx);
       const boardPath = p(project, PROJECT_FILES.boardPcb);
       const outFile = await jailPath(project.dir, `${PROJECT_FILES.reports}/copper-drc.json`);
-      const drc = await ctx.services.kicad.runDrc(cli, {
+      const drc = await runLiveDrc(ctx, cli, {
         board: boardPath,
         outFile,
         severity: "project",
-        refillZones: true,
-        schematicParity: false,
+        refill: true,
+        parity: false,
         signal: ctx.signal,
       });
       await writeJson(outFile, drc);

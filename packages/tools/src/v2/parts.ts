@@ -3,8 +3,17 @@
  * Direct KiCad library queries with zero hardcoded eval role filters.
  */
 import { z } from "zod/v4";
-import { defineTool, ToolError } from "../registry";
+import { defineTool, ToolError, type ToolContext } from "../registry";
 import { ok, table } from "../tools/common";
+
+async function resolveOptionalProjectDir(
+  projectRef: string | undefined,
+  ctx: ToolContext,
+): Promise<string | undefined> {
+  if (!projectRef) return ctx.project?.dir;
+  const resolved = await ctx.services.projects.resolve(projectRef).catch(() => null);
+  return resolved?.dir ?? ctx.project?.dir;
+}
 
 const LIKELY_FOOTPRINT_LIBRARY_RE =
   /^(?:Audio_Module|Battery|Button_Switch_|Capacitor_|Connector_|Converter_|Crystal|Diode_|Display_|Fiducial|Filter|Fuse|Heatsink|Inductor_|Jumper|LED_|Module|MountingHole|OptoDevice|Oscillator|Package_|Potentiometer_|RF_|Relay_|Resistor_|Rotary_Encoder|Sensor_|Socket|Symbol|TerminalBlock|TestPoint|Transformer_|Valve|Varistor)/i;
@@ -34,14 +43,15 @@ export const parts_search = defineTool({
       .describe("Optional project selector (active project libraries are searched automatically when a project is open)."),
   },
   annotations: READ_ONLY,
-  handler: async ({ query, kind, limit }, ctx) => {
+  handler: async ({ query, kind, limit, project }, ctx) => {
+    const projectDir = await resolveOptionalProjectDir(project, ctx);
     const cappedLimit = Math.min(limit, 50);
     const kinds = kind ? [kind] : (["symbol", "footprint"] as const);
     const settled = await Promise.allSettled(
       kinds.map(async (searched) => {
         const matches = await (searched === "symbol"
-          ? ctx.services.design.searchSymbols(query, cappedLimit, ctx.project?.dir)
-          : ctx.services.design.searchFootprints(query, cappedLimit, ctx.project?.dir));
+          ? ctx.services.design.searchSymbols(query, cappedLimit, projectDir)
+          : ctx.services.design.searchFootprints(query, cappedLimit, projectDir));
         const hits = matches.slice(0, cappedLimit).map(({ libId, description }) => ({
           ...(kind ? {} : { kind: searched }),
           libId,
@@ -107,7 +117,8 @@ export const part_describe = defineTool({
       .describe("Optional project selector (active project libraries are searched automatically when a project is open)."),
   },
   annotations: READ_ONLY,
-  handler: async ({ kind, libId, libIds, checkFootprintLibId }, ctx) => {
+  handler: async ({ kind, libId, libIds, checkFootprintLibId, project }, ctx) => {
+    const projectDir = await resolveOptionalProjectDir(project, ctx);
     const resolveOne = async (
       id: string,
       explicitKind?: "symbol" | "footprint",
@@ -120,19 +131,19 @@ export const part_describe = defineTool({
         );
       }
       if (explicitKind) {
-        return { resolvedKind: explicitKind, part: await ctx.services.design.describePart(explicitKind, id, ctx.project?.dir) };
+        return { resolvedKind: explicitKind, part: await ctx.services.design.describePart(explicitKind, id, projectDir) };
       }
       if (forceSymbol) {
-        return { resolvedKind: "symbol", part: await ctx.services.design.describePart("symbol", id, ctx.project?.dir) };
+        return { resolvedKind: "symbol", part: await ctx.services.design.describePart("symbol", id, projectDir) };
       }
       const order: readonly ["symbol" | "footprint", "symbol" | "footprint"] = LIKELY_FOOTPRINT_LIBRARY_RE.test(id)
         ? ["footprint", "symbol"]
         : ["symbol", "footprint"];
       try {
-        return { resolvedKind: order[0], part: await ctx.services.design.describePart(order[0], id, ctx.project?.dir) };
+        return { resolvedKind: order[0], part: await ctx.services.design.describePart(order[0], id, projectDir) };
       } catch (firstErr) {
         try {
-          return { resolvedKind: order[1], part: await ctx.services.design.describePart(order[1], id, ctx.project?.dir) };
+          return { resolvedKind: order[1], part: await ctx.services.design.describePart(order[1], id, projectDir) };
         } catch (secondErr) {
           const symErr = order[0] === "symbol" ? firstErr : secondErr;
           const fpErr = order[0] === "footprint" ? firstErr : secondErr;
@@ -194,7 +205,7 @@ export const part_describe = defineTool({
     const { resolvedKind, part } = await resolveOne(libId, kind, Boolean(checkFootprintLibId));
     const compatibility =
       resolvedKind === "symbol" && checkFootprintLibId
-        ? await ctx.services.design.checkPartCompatibility(libId, checkFootprintLibId, undefined, ctx.project?.dir)
+        ? await ctx.services.design.checkPartCompatibility(libId, checkFootprintLibId, undefined, projectDir)
         : undefined;
 
     const lines = [

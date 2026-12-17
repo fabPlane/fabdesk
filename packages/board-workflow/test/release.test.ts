@@ -597,3 +597,21 @@ test("transient network error on one provider host does not suppress healthy loo
     else process.env["FABDESK_OFFLINE"] = oldOffline;
   }
 });
+
+test("release Fetch rethrows immediately on AbortSignal without writing an error cache entry", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "abort-lookup-"));
+  const ac = new AbortController();
+  const fx = new release.Fetch(dir, {
+    shared: null,
+    paceMs: 5000,
+    signal: ac.signal,
+    transport: async () => {
+      ac.abort();
+      throw new Error("aborted");
+    },
+  });
+  const t0 = Date.now();
+  await expect(fx.get("aborted-part", release.LCSC_URL("C999"))).rejects.toThrow("aborted");
+  expect(Date.now() - t0).toBeLessThan(1000);
+  expect(await Bun.file(join(dir, "aborted-part.json")).exists()).toBe(false);
+});

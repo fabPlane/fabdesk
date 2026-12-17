@@ -182,9 +182,6 @@ export const circuit_build = defineTool({
     const project = ctx.requireProject();
     const relEntry = entrypoint ?? PROJECT_FILES.netlistJson;
     const absEntry = await jailPath(project.dir, relEntry);
-    if (source !== undefined) {
-      await writeAtomic(absEntry, `${JSON.stringify(source, null, 2)}\n`);
-    }
     const hasEntry = source !== undefined || (await exists(absEntry));
 
     if (!hasEntry) {
@@ -208,17 +205,21 @@ export const circuit_build = defineTool({
     }
 
     let rawJson: unknown;
-    try {
-      rawJson = JSON.parse(await readFile(absEntry, "utf8"));
-    } catch (error) {
-      return {
-        ...ok(`Invalid JSON in ${relEntry}: ${error instanceof Error ? error.message : String(error)}`, {
-          ok: false,
-          valid: false,
-          issues: [`Invalid JSON: ${error instanceof Error ? error.message : String(error)}`],
-        }),
-        isError: true,
-      };
+    if (source !== undefined) {
+      rawJson = source;
+    } else {
+      try {
+        rawJson = JSON.parse(await readFile(absEntry, "utf8"));
+      } catch (error) {
+        return {
+          ...ok(`Invalid JSON in ${relEntry}: ${error instanceof Error ? error.message : String(error)}`, {
+            ok: false,
+            valid: false,
+            issues: [`Invalid JSON: ${error instanceof Error ? error.message : String(error)}`],
+          }),
+          isError: true,
+        };
+      }
     }
 
     const parsed = NetlistFile.safeParse(rawJson);
@@ -285,8 +286,17 @@ export const circuit_build = defineTool({
     }
     const resolved = await Promise.all(
       [...distinctSources.entries()].map(async ([id, src]) => {
+        const inlineUri = inline.get(src.lib);
+        // Skip pre-compile local-file description when an inline library URI uses an external
+        // absolute path or non-KIPRJMOD KiCad env var; let the bridge compiler resolve it.
+        if (
+          inlineUri !== undefined &&
+          (/^\$\{(?!KIPRJMOD\})/.test(inlineUri) || isAbsolute(inlineUri) || /^[a-zA-Z]:[\\/]/.test(inlineUri))
+        ) {
+          return { id, symbol: null, error: null as string | null };
+        }
         try {
-          const symbol = await ctx.services.design.describePart("symbol", id, project.dir, inline.get(src.lib));
+          const symbol = await ctx.services.design.describePart("symbol", id, project.dir, inlineUri);
           return { id, symbol, error: null as string | null };
         } catch (error) {
           return { id, symbol: null, error: error instanceof Error ? error.message : String(error) };
@@ -303,8 +313,8 @@ export const circuit_build = defineTool({
       const symbol = symbols.get(id);
       if (!symbol) continue;
       const prefix = symbol.referencePrefix?.match(/^[^0-9?]+/)?.[0];
-      // The compiler normalizes virtual power references itself.
-      if (prefix && !(src.lib === "power" && prefix.startsWith("#")) && ref.match(/^[^0-9?]+/)?.[0] !== prefix)
+      // The compiler normalizes virtual power/flag references (`#PWR`, `#FLG`, etc.) itself.
+      if (prefix && !prefix.startsWith("#") && ref.match(/^[^0-9?]+/)?.[0] !== prefix)
         issues.push(`symbol_reference_mismatch: ${ref} uses ${id} which requires prefix ${prefix}`);
       if (symbol.pins) pins.set(ref, new Set(symbol.pins.map((pin) => pin.number)));
     }
@@ -332,6 +342,10 @@ export const circuit_build = defineTool({
         ),
         isError: issues.length > 0,
       };
+    }
+
+    if (source !== undefined) {
+      await writeAtomic(absEntry, `${JSON.stringify(source, null, 2)}\n`);
     }
 
     ctx.progress(0.1, "compiling netlist");

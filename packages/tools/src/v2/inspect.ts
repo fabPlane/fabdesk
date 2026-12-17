@@ -105,14 +105,20 @@ export const project_status = defineTool({
     const bridgeRouterStatus = (id: "freerouting" | "fab_router") => {
       const bridge = bridgeRouters[id];
       const snap = snapshotById.get(id);
-      const okFlag = bridge ? Boolean(bridge.ok) : snap ? Boolean(snap.ready) : Boolean(designStatus.ok);
-      const state = snap?.state ?? (okFlag ? "ready" : "unavailable");
+      const bridgeUp = Boolean(designStatus.ok);
+      const okFlag = bridgeUp && (bridge ? Boolean(bridge.ok) : snap ? Boolean(snap.ready) : true);
+      const state = !bridgeUp ? "unavailable" : (snap?.state ?? (okFlag ? "ready" : "unavailable"));
+      const reason =
+        bridge?.reason ??
+        (!bridgeUp && "reason" in designStatus && typeof designStatus.reason === "string"
+          ? designStatus.reason
+          : undefined);
       return {
         ok: okFlag,
         ready: okFlag,
         state,
         ...(snap?.path ? { path: snap.path } : {}),
-        ...(bridge?.reason ? { reason: bridge.reason } : snap?.error ? { error: snap.error } : {}),
+        ...(reason ? { reason } : snap?.error ? { error: snap.error } : {}),
       };
     };
     const routers: Record<string, { ok?: boolean; ready?: boolean; state?: string; path?: string; error?: string; reason?: string }> = {

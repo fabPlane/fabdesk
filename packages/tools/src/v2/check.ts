@@ -13,13 +13,13 @@ import { copyFile, mkdir, mkdtemp, readdir, readFile, rm } from "node:fs/promise
 import { tmpdir } from "node:os";
 import { basename, dirname, join, relative } from "node:path";
 import { z } from "zod/v4";
-import { runKicadCli } from "@fabdesk/kicad";
+import { findBundledKicadCli, kicadVersionAtLeast, runKicadCli } from "@fabdesk/kicad";
 import { legacyNetRefs, locateProject, upgradeCopy } from "@fabdesk/board-workflow";
-import { replaceBoardFile } from "../board-adopt";
+import { formatTooNew, replaceBoardFile } from "../board-adopt";
 import { runDurable } from "../durable";
 import { PROJECT_FILES, exists, jailPath, writeJson } from "../fs";
 import { defineTool, ToolError } from "../registry";
-import { inspectSavedHierarchy, ok, p, requireKicad } from "../tools/common";
+import { inspectSavedHierarchy, ok, p, requireKicad, runLiveDrc } from "../tools/common";
 import { describeViolation } from "../tools/core";
 
 async function copySiblingDesignFiles(sourceDir: string, targetDir: string, skipBoardName: string): Promise<void> {
@@ -35,7 +35,12 @@ async function copySiblingDesignFiles(sourceDir: string, targetDir: string, skip
         continue;
       }
       if (!rel && entry.name === skipBoardName) continue;
-      if (!/\.(kicad_pro|kicad_dru|kicad_sch)$/i.test(entry.name)) continue;
+      if (
+        !/\.(kicad_pro|kicad_dru|kicad_sch|kicad_sym|kicad_mod)$/i.test(entry.name) &&
+        entry.name !== "sym-lib-table" &&
+        entry.name !== "fp-lib-table"
+      )
+        continue;
       const dest = rel ? join(targetDir, rel, entry.name) : join(targetDir, entry.name);
       await mkdir(dirname(dest), { recursive: true });
       await copyFile(join(dir, entry.name), dest);
@@ -142,11 +147,28 @@ export const board_check = defineTool({
             "upgrade",
             new Date().toISOString().replace(/[:.]/g, "-"),
           );
+          const runUpgradeCli = async (file: string) => {
+            const useBundled = !ctx.services.settings?.()?.fpPcbBridgeUrl;
+            const bundled = useBundled
+              ? await findBundledKicadCli({ ...(ctx.signal ? { signal: ctx.signal } : {}) }).catch(() => null)
+              : null;
+            if (bundled && bundled.path !== cli.path && kicadVersionAtLeast(cli.version, bundled.version)) {
+              try {
+                await runKicadCli(bundled, ["pcb", "upgrade", "--force", file], {
+                  ...(ctx.signal ? { signal: ctx.signal } : {}),
+                });
+                return;
+              } catch (error) {
+                if (!formatTooNew(error)) throw error;
+              }
+            }
+            await runKicadCli(cli, ["pcb", "upgrade", "--force", file], {
+              ...(ctx.signal ? { signal: ctx.signal } : {}),
+            });
+          };
           const upgraded = await upgradeCopy(boardPath, outDir, {
             kicad: async (file) => {
-              await runKicadCli(cli, ["pcb", "upgrade", "--force", file], {
-                ...(ctx.signal ? { signal: ctx.signal } : {}),
-              }).catch(() => undefined);
+              await runUpgradeCli(file).catch(() => undefined);
             },
           });
           const replaced = await replaceBoardFile(ctx, {
@@ -192,12 +214,12 @@ export const board_check = defineTool({
             );
           }
           ctx.progress(0.3, "running KiCad DRC with refilled zones");
-          drc = await ctx.services.kicad.runDrc(cli, {
+          drc = await runLiveDrc(ctx, cli, {
             board: drcBoardPath,
             outFile: join(scratch, "drc.json"),
             severity: args.drcSeverity,
-            refillZones: true,
-            schematicParity: schematicParityRequested,
+            refill: true,
+            parity: schematicParityRequested,
             signal: ctx.signal,
           });
         } finally {

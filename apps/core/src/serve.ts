@@ -624,11 +624,12 @@ export async function serve(opts: ServeOptions = {}): Promise<Daemon> {
     runs,
     projects,
     settings: () => store.settings.get(),
-    // KiCad measurements and the review gate decide "verified" for a project with a placed board (a fresh circuit design keeps
-    // the DRC/ERC plan until its board exists), while the board workflow is registered and the setting is not off
+    // v2 retired the v1 board_review / recordAcceptance tools; Finish It judges projects from
+    // saved DRC/ERC reports (reports/drc.json + reports/erc.json) unless a caller explicitly
+    // supplies opts.boardChecks.
     boardChecks:
       opts.boardChecks ??
-      ((project) => boardChecksApply(project.dir, { workflowReady: true, settings: store.settings.get() })),
+      ((project) => boardChecksApply(project.dir, { workflowReady: false, settings: store.settings.get() })),
   });
 
   let resolveClosed!: (reason: string) => void;

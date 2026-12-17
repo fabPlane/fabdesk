@@ -306,6 +306,17 @@ describe("ProjectStore.init slug and path reconciliation", () => {
       await restartedAgain.init();
       expect(store.projects.get("prj_root_shared")?.slug).toBe("shared-board-prj_root_shared");
       expect(store.projects.get(imported.id)?.slug).toBe("shared-board");
+
+      // 4. Copying a project folder into root with the same manifest id must not hijack the canonical path.
+      await writeManifest(join(root, "copied-external"), imported.id, "Hijack Attempt");
+      restartedAgain.close();
+      const afterCopy = new ProjectStore(store.projects, root, () => {}, { watch: false });
+      try {
+        await afterCopy.init();
+        expect(store.projects.get(imported.id)?.path).toBe(imported.path);
+      } finally {
+        afterCopy.close();
+      }
     } finally {
       initial.close();
       restarted.close();

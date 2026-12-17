@@ -400,4 +400,71 @@ describe("v2 CP2: session recovery, headless dirty buffer, and native board mile
       await rm(dir, { recursive: true, force: true });
     }
   });
+
+  test("FpPcbSessions.isBoardUnsaved ignores KiCad 10 load-dirty state until revision changes", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "cp2-board-load-dirty-"));
+    try {
+      let rev = 11n;
+      const doc = {
+        modified: async () => true,
+        revision: async () => rev,
+      };
+      const sessions = new FpPcbSessions(() => ({}) as never);
+      await (sessions as any).recordLoadState(dir, BOARD_PCB, doc);
+      expect(await sessions.isBoardUnsaved(dir, doc as never)).toBe(false);
+      rev = 12n;
+      expect(await sessions.isBoardUnsaved(dir, doc as never)).toBe(true);
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("schematicInspect fails closed on isSchematicUnsaved error and does not discard unsaved edits", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "cp2-sch-fail-closed-"));
+    try {
+      let reloaded = 0;
+      const fakeSchematic = {
+        hierarchy: async () => [
+          {
+            path: { path: [{ value: "root" }], pathHumanReadable: "/" },
+            filename: "board.kicad_sch",
+            name: "root",
+            children: [],
+          },
+        ],
+        sheet: () => ({
+          getSymbols: async () => [],
+          getAllItems: async () => [],
+        }),
+        netlist: async () => [],
+        erc: { run: async () => ({ errorCount: 0, warningCount: 0, markers: [] }) },
+        revision: async () => 2n,
+        modified: async () => true,
+        close: async () => {
+          reloaded++;
+        },
+      };
+      const fakeSessions = {
+        ensureProject: async () => ({
+          session: { id: "s1", kicad: { openSchematic: async () => fakeSchematic } },
+          schematic: fakeSchematic,
+          board: { revision: async () => 1n },
+        }),
+        isSchematicUnsaved: async () => {
+          throw new Error("transient rpc failure");
+        },
+        reloadSchematicFromDisk: async () => {
+          reloaded++;
+        },
+      };
+      const design = createFpPcbDesign({
+        bridge: () => ({}) as never,
+        sessions: fakeSessions as never,
+      });
+      await design.schematicInspect(dir);
+      expect(reloaded).toBe(0);
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
 });

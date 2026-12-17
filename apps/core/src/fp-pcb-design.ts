@@ -891,10 +891,30 @@ export function createFpPcbDesign(deps: FpPcbDesignDeps): DesignService {
     await keepNetClass(opts.projectDir);
     await ensureSchematicSheetFits(opts.projectDir, { readText, writeText })
       .then(async (resized) => {
-        if (resized) await deps.sessions.adoptSaved?.(opts.projectDir, "board.kicad_sch");
+        if (!resized) return;
+        // Reload the live KiCad schematic from disk before adopting the new revision so a
+        // subsequent schematic.save() does not overwrite the expanded paper size with A4.
+        await deps.sessions
+          .withRetry(opts.projectDir, async (s) => {
+            const openSch = await s.kicad.currentSchematic?.().catch(() => null);
+            if (!openSch) return;
+            if (typeof deps.sessions.reloadSchematicFromDisk === "function") {
+              await deps.sessions.reloadSchematicFromDisk(opts.projectDir, s, openSch);
+            } else {
+              await openSch.close().catch(() => undefined);
+              await s.kicad.openSchematic(join(opts.projectDir, "board.kicad_sch")).catch(() => undefined);
+            }
+          })
+          .catch(() => undefined);
+        await deps.sessions.adoptSaved?.(opts.projectDir, "board.kicad_sch");
       })
       .catch(() => undefined);
   };
+
+  const boardUnsaved = async (projectDir: string, board: Board): Promise<boolean> =>
+    typeof deps.sessions.isBoardUnsaved === "function"
+      ? deps.sessions.isBoardUnsaved(projectDir, board)
+      : (await board.modified()) !== false;
 
   const schematicInspect = async (
     projectDir: string,
@@ -908,8 +928,9 @@ export function createFpPcbDesign(deps: FpPcbDesignDeps): DesignService {
     const root = schematic.sheet(selectedEntry.path, selectedEntry);
     const wasUnsaved =
       typeof deps.sessions.isSchematicUnsaved === "function"
-        ? await deps.sessions.isSchematicUnsaved(projectDir).catch(() => false)
+        ? await deps.sessions.isSchematicUnsaved(projectDir).catch(() => true)
         : (await schematic.modified().catch(() => undefined)) !== false;
+    const opsBefore = nativeOperations.get(projectDir) ?? 0;
     const [symbols, items, nets, erc, revision, pcbRevision] = await Promise.all([
       root.getSymbols(),
       root.getAllItems(),
@@ -920,13 +941,14 @@ export function createFpPcbDesign(deps: FpPcbDesignDeps): DesignService {
     ]);
     // Read-only ERC in KiCad 10 can mark a schematic modified or increment its revision in memory
     // (including pre-KiCad-10 schematics that were already load-dirty). Reload it from disk and
-    // re-record load state whenever it had no genuine unsaved user edits beforehand so read-only
-    // inspection never poisons subsequent save/placement checks.
+    // re-record load state whenever it had no genuine unsaved user edits beforehand and no
+    // concurrent native operation overlapped this inspection.
     const nowUnsaved =
       typeof deps.sessions.isSchematicUnsaved === "function"
         ? await deps.sessions.isSchematicUnsaved(projectDir).catch(() => false)
         : (await schematic.modified().catch(() => false)) === true;
-    if (!wasUnsaved && nowUnsaved) {
+    const concurrentOps = Math.max(opsBefore, nativeOperations.get(projectDir) ?? 0) > 1;
+    if (!wasUnsaved && !concurrentOps && nowUnsaved) {
       if (typeof deps.sessions.reloadSchematicFromDisk === "function") {
         await deps.sessions.reloadSchematicFromDisk(projectDir, session, schematic);
       } else {
@@ -1723,7 +1745,7 @@ export function createFpPcbDesign(deps: FpPcbDesignDeps): DesignService {
     const matches =
       JSON.stringify(keys(existing)) ===
       JSON.stringify(keys(newEdges));
-    if ((await board.modified()) !== false)
+    if (await boardUnsaved(projectDir, board))
       throw new NativeRevisionConflict("Save the open PCB before resizing its outline.");
     await deps.sessions.assertSchematicSaved(projectDir);
     await assertExpectedSource();
@@ -1781,7 +1803,7 @@ export function createFpPcbDesign(deps: FpPcbDesignDeps): DesignService {
     if (nativeGroupLocksAny([...ids], await board.getGroups()))
       throw new ToolError("The outline belongs to a locked group. Unlock the group in KiCad before resizing.", "precondition");
     const proposal = resizeNativeOutlineShapes(edges, request.widthMm, request.heightMm);
-    if ((await board.modified()) !== false) throw new NativeRevisionConflict("Save the open PCB before resizing its outline.");
+    if (await boardUnsaved(projectDir, board)) throw new NativeRevisionConflict("Save the open PCB before resizing its outline.");
     await deps.sessions.assertSchematicSaved(projectDir);
     await assertSource();
     if (proposal.changed) {
@@ -1864,7 +1886,7 @@ export function createFpPcbDesign(deps: FpPcbDesignDeps): DesignService {
           throw new ToolError(`Footprint ${placement.reference} is locked. Unlock it before positioning it.`, "precondition");
       }
     }
-    if ((await board.modified()) !== false)
+    if (await boardUnsaved(projectDir, board))
       throw new NativeRevisionConflict(
         "save the open PCB before placing footprints; placement recovery may restart KiCad",
       );

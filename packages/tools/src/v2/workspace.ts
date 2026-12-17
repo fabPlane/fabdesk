@@ -244,7 +244,10 @@ export const shopping_list = defineTool({
       );
     }
     if (args.action === "sync_bom") {
-      const syncArgs = BomSyncOptions.parse(args);
+      const syncArgs = BomSyncOptions.parse({
+        ...(args.expectedRevision !== undefined ? { expectedRevision: args.expectedRevision } : {}),
+        ...(args.allowPartial !== undefined ? { allowPartial: args.allowPartial } : {}),
+      });
       return shopping_list_sync_bom.handler(syncArgs, ctx);
     }
     if (args.action === "add") {

@@ -330,7 +330,7 @@ export const board_export = defineTool({
             }
           }
           ctx.progress(0.8, "exporting BOM and placement CSV");
-          const sch = join(project.dir, `${files.stem}.kicad_sch`);
+          const sch = join(dirname(files.pcb), `${files.stem}.kicad_sch`);
           const bomOut = join(asm, `${files.stem}-bom.csv`);
           const posOut = join(asm, `${files.stem}-pos.csv`);
           const runOpts = ctx.signal ? { signal: ctx.signal } : {};
@@ -487,7 +487,7 @@ export const board_export = defineTool({
         const heights = args.heightsJson ? await jailPath(project.dir, args.heightsJson) : undefined;
         const ordering = args.orderingCsv ? await jailPath(project.dir, args.orderingCsv) : undefined;
         const r = await release.bomCheck({
-          project: project.dir,
+          project: dirname(files.pcb),
           stem: files.stem,
           out,
           boards: args.boards,
@@ -627,13 +627,7 @@ export const board_export = defineTool({
           );
         }
 
-        try {
-          return await export_zip.handler({ filename: args.zipFilename, package: "fabrication" }, ctx);
-        } catch (err) {
-          const msg = err instanceof Error ? err.message : String(err);
-          if (!/no fabrication outputs found/i.test(msg)) throw err;
-          // If the user ran board_export(target='cam') (default exports/cam or custom exports/<dir>/gerbers),
-          // package that CAM directory cleanly instead of failing.
+        const findUniqueCamDir = async (): Promise<string | null> => {
           const exportsDir = p(project, PROJECT_FILES.exports);
           const subdirs = await readdir(exportsDir, { withFileTypes: true }).catch(() => []);
           const camCandidates: string[] = [];
@@ -646,10 +640,41 @@ export const board_export = defineTool({
               camCandidates.push(`${PROJECT_FILES.exports}/${d.name}`);
             }
           }
-          if (camCandidates.length === 1) {
-            const camRel = camCandidates[0]!;
+          return camCandidates.length === 1 ? camCandidates[0]! : null;
+        };
+
+        // If board_export(target='cam') produced a single CAM directory and exports/gerbers does
+        // not exist, package that CAM directory even if standalone exports/bom.csv or positions.csv
+        // also exist (otherwise export_zip would silently ship a BOM/POS-only archive with no Gerbers).
+        const exportsDir = p(project, PROJECT_FILES.exports);
+        const hasStandaloneGerbers = await exists(join(exportsDir, "gerbers"));
+        if (!hasStandaloneGerbers) {
+          const camRel = await findUniqueCamDir();
+          if (camRel) {
             const entries = await collectCamEntries(join(project.dir, camRel));
             if (entries.length) {
+              await ensureDir(exportsDir);
+              const output = join(exportsDir, args.zipFilename);
+              await zipFiles(output, entries);
+              const size = (await stat(output)).size;
+              return ok(
+                `Wrote exports/${args.zipFilename} from ${camRel} (${entries.length} files, ${size} bytes).`,
+                { path: output, sourceDir: camRel, files: entries.map((e) => e.name), size },
+              );
+            }
+          }
+        }
+
+        try {
+          return await export_zip.handler({ filename: args.zipFilename, package: "fabrication" }, ctx);
+        } catch (err) {
+          const msg = err instanceof Error ? err.message : String(err);
+          if (!/no fabrication outputs found/i.test(msg)) throw err;
+          const camRel = await findUniqueCamDir();
+          if (camRel) {
+            const entries = await collectCamEntries(join(project.dir, camRel));
+            if (entries.length) {
+              await ensureDir(exportsDir);
               const output = join(exportsDir, args.zipFilename);
               await zipFiles(output, entries);
               const size = (await stat(output)).size;

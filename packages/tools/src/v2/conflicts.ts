@@ -12,7 +12,14 @@ import type { DrcViolation } from "../services";
 
 function locked(node: SNode) {
   const lock = kid(node, "locked");
-  return node.includes("locked") || (!!lock && !["no", "false", "0"].includes(String(lock[1])));
+  // For `(group "name" ...)` skip index 1 (the group's user-supplied name) so a group literally
+  // named "locked" is not treated as a bare KiCad `locked` flag.
+  const flags = node[0] === "group" ? node.slice(2) : node.slice(1);
+  return flags.includes("locked") || (!!lock && !["no", "false", "0"].includes(String(lock[1])));
+}
+
+function groupId(node: SNode): string | undefined {
+  return atoms(kid(node, "uuid") ?? kid(node, "id") ?? kid(node, "tstamp"))[0];
 }
 
 /** Resolve report UUIDs against top-level routed copper only. Never infer a net from DRC prose. */
@@ -27,12 +34,20 @@ export function conflictingCopper(
   const wanted = new Set(ids);
   const protectedIds = new Set<string>();
   const groups = kids(root, "group");
-  for (const group of groups) if (locked(group)) protectedIds.add(String(kid(group, "uuid")?.[1]));
+  for (const group of groups) {
+    if (!locked(group)) continue;
+    const gid = groupId(group);
+    if (gid) protectedIds.add(gid);
+    for (const member of atoms(kid(group, "members"))) protectedIds.add(member);
+  }
   for (let changed = true; changed; ) {
     const size = protectedIds.size;
-    for (const g of groups)
-      if (protectedIds.has(String(kid(g, "uuid")?.[1])))
+    for (const g of groups) {
+      const gid = groupId(g);
+      if (gid && protectedIds.has(gid)) {
         for (const id of atoms(kid(g, "members"))) protectedIds.add(id);
+      }
+    }
     changed = size !== protectedIds.size;
   }
 

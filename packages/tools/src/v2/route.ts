@@ -36,7 +36,7 @@ import {
 } from "../durable";
 import { PROJECT_FILES, exists, jailPath, writeJson } from "../fs";
 import { defineTool, mutationInputObject, ToolError, type ToolContext } from "../registry";
-import { boardMemGiB, governor } from "../resources";
+import { boardMemGiB, governor, routerFootprintFor } from "../resources";
 import { runTraceMaker } from "../routers";
 import { copperBoard, quality, copperChangeText, recordRemoval } from "../routing-quality";
 import type { DrcViolation, KicadCli } from "../services";
@@ -191,8 +191,8 @@ function buildPerNetWidths(
     perNet?: Array<z.infer<typeof PerNetRule>> | undefined;
     pairs?: Array<z.infer<typeof PairRule>> | undefined;
   },
-): Array<{ net: string; widthMm: number; viaDiameterMm?: number; viaDrillMm?: number }> {
-  const byNet = new Map<string, { net: string; widthMm: number; viaDiameterMm?: number; viaDrillMm?: number }>();
+): Array<{ net: string; widthMm?: number; viaDiameterMm?: number; viaDrillMm?: number }> {
+  const byNet = new Map<string, { net: string; widthMm?: number; viaDiameterMm?: number; viaDrillMm?: number }>();
 
   // Preserve existing seed widths for every net currently routed on the board.
   // Normalize pre-KiCad-10 numeric copper net refs (`(net 1)`) to their declared net names first,
@@ -251,17 +251,19 @@ function buildPerNetWidths(
     }
   }
 
-  // Explicit per-net overrides win over everything.
+  // Explicit per-net overrides win over everything (including via-only rules on unrouted nets).
   for (const entry of opts.perNet ?? []) {
     const prev = byNet.get(entry.net);
     const widthMm = entry.widthMm ?? prev?.widthMm;
-    if (widthMm !== undefined) {
+    const viaDiameterMm = entry.viaDiameterMm ?? prev?.viaDiameterMm;
+    const viaDrillMm = entry.viaDrillMm ?? prev?.viaDrillMm;
+    if (widthMm !== undefined || viaDiameterMm !== undefined || viaDrillMm !== undefined) {
       byNet.set(entry.net, {
         ...prev,
         net: entry.net,
-        widthMm,
-        ...(entry.viaDiameterMm !== undefined ? { viaDiameterMm: entry.viaDiameterMm } : {}),
-        ...(entry.viaDrillMm !== undefined ? { viaDrillMm: entry.viaDrillMm } : {}),
+        ...(widthMm !== undefined ? { widthMm } : {}),
+        ...(viaDiameterMm !== undefined ? { viaDiameterMm } : {}),
+        ...(viaDrillMm !== undefined ? { viaDrillMm } : {}),
       });
     }
   }
@@ -392,7 +394,7 @@ async function runSingleVariant(
     clearanceMm?: number | undefined;
     viaDiameterMm?: number | undefined;
     viaDrillMm?: number | undefined;
-    perNet: Array<{ net: string; widthMm: number; viaDiameterMm?: number; viaDrillMm?: number }>;
+    perNet: Array<{ net: string; widthMm?: number; viaDiameterMm?: number; viaDrillMm?: number }>;
     explicitPerNet?: Array<z.infer<typeof PerNetRule>> | undefined;
     pairs?: Array<z.infer<typeof PairRule>> | undefined;
     layers?: string[] | undefined;
@@ -479,9 +481,10 @@ async function runSingleVariant(
       await restorePro();
     }
 
+    const pairNets = (params.pairs ?? []).flatMap((pair) => [pair.p, pair.n]);
     const effectiveNets =
       params.nets?.length || params.ripNets?.length || rippedBlockerNets.length
-        ? [...new Set([...(params.nets ?? []), ...(params.ripNets ?? []), ...rippedBlockerNets])]
+        ? [...new Set([...(params.nets ?? []), ...pairNets, ...(params.ripNets ?? []), ...rippedBlockerNets])]
         : undefined;
 
     let message = "";
@@ -545,14 +548,28 @@ async function runSingleVariant(
       if (!tm.path) {
         throw new Error(tm.why ?? "TraceMaker is not installed or unavailable offline.");
       }
+      const traceMakerPerNet = params.perNet.filter(
+        (entry): entry is typeof entry & { widthMm: number } => entry.widthMm !== undefined,
+      );
       const summary = await runTraceMaker({
         binary: tm.path,
         snapshotDir: params.stageDir,
         timeoutMs: params.timeoutMs,
         signal: ctx.signal,
-        ...(params.perNet.length ? { perNet: params.perNet.map(({ net, widthMm }) => ({ net, widthMm })) } : {}),
+        ...(traceMakerPerNet.length ? { perNet: traceMakerPerNet.map(({ net, widthMm }) => ({ net, widthMm })) } : {}),
         onProgress: (prog) => ctx.progress(0.5, `${params.label} (tracemaker): ${prog.message ?? prog.state}`),
       });
+      // TraceMaker routes the whole board; preserve non-target nets byte-for-byte when scoped.
+      const routedBoardText = await readFile(activeBoardPath, "utf8");
+      if (routedBoardText !== untouchedBoardText) {
+        const scopedText = effectiveNets?.length
+          ? layout.replaceCopper(untouchedBoardText, routedBoardText, new Set(effectiveNets)).text
+          : routedBoardText;
+        const cleaned = dedupeCoLocatedVias(scopedText).text;
+        if (cleaned !== routedBoardText) {
+          await writeFile(activeBoardPath, cleaned, "utf8");
+        }
+      }
       message = summary.message;
     } else {
       // KRT direct routing engine
@@ -693,6 +710,9 @@ async function runSingleVariant(
     };
   } catch (error) {
     await restorePro().catch(() => undefined);
+    if (ctx.signal.aborted || (error instanceof ToolError && error.code === "cancelled")) {
+      throw error instanceof ToolError ? error : new ToolError("route cancelled", "cancelled");
+    }
     return {
       label: params.label,
       router: params.router,
@@ -893,12 +913,16 @@ export const board_route = defineTool({
       const runDir = await jailPath(project.dir, `.fabdesk/v2-routes/${runId}`);
       await mkdir(runDir, { recursive: true });
 
+      const usesTraceMaker =
+        args.router === "tracemaker" || Boolean(args.variants?.some((v) => v.router === "tracemaker"));
+      const footprint = usesTraceMaker ? await routerFootprintFor([files.pcb]) : null;
       const job = await governor().admit({
-        cls: "router",
+        cls: usesTraceMaker ? "tracemaker" : "router",
         label: `board_route ${args.router}`,
         paths: [files.pcb],
         signal: ctx.signal,
-        memGiB: await boardMemGiB([files.pcb]),
+        memGiB: footprint ? footprint.memGiB : await boardMemGiB([files.pcb]),
+        ...(footprint ? { hardGiB: footprint.gridGiB } : {}),
         onWait: (w) => ctx.progress(0, w),
       });
 
@@ -956,6 +980,7 @@ export const board_route = defineTool({
 
         const outcomes: VariantOutcome[] = [];
         for (const [index, spec] of variantSpecs.entries()) {
+          if (ctx.signal.aborted) throw new ToolError("route cancelled", "cancelled");
           const label = spec.label ?? `v${index}-${spec.router}`;
           const stageDir = join(runDir, `v${index}-${spec.router}`);
           const variantPerNet =
@@ -1002,6 +1027,7 @@ export const board_route = defineTool({
         // When router='auto' picked freerouting and it failed or timed out, fall back automatically to fab_router
         // if available so the agent doesn't lose 5 minutes to a Freerouting hang on a large board.
         if (
+          !ctx.signal.aborted &&
           args.router === "auto" &&
           !args.variants?.length &&
           outcomes.length === 1 &&
