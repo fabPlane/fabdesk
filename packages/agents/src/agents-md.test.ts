@@ -38,6 +38,9 @@ describe("renderAgentsMd", () => {
     expect(md).toContain("`circuit_build`");
     expect(md).toContain("`board_check`");
     expect(md).toContain("Freedom by default");
+    expect(md).toContain("--all");
+    expect(md).not.toContain("FABDESK_FREEROUTING_JAVA");
+    expect(renderAgentsMd({ ...ctx, bundledRouter: true })).toContain('"$FABDESK_FREEROUTING_JAVA" -jar "$FREEROUTING_JAR"');
     expect(md).toContain("`$KICAD_CLI`");
     expect(md).toContain("`project.parts.json`");
     expect(md).not.toContain("capability_search");

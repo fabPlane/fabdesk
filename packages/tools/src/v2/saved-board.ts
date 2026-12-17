@@ -50,6 +50,7 @@ export function pathInputs(
 
 const names = z.array(z.string().min(1)).min(1).max(500);
 const request = z.strictObject({
+  all: z.boolean().optional(),
   nets: names.optional(),
   references: names.optional(),
   pads: names.optional(),
@@ -79,7 +80,7 @@ export function inspectBoardFile(bytes: Buffer, input: unknown) {
     refs = new Set(q.references),
     pads = new Set(q.pads);
   const selected = parsed.pads.filter(
-    (p) => refs.has(p.ref) || nets.has(p.net) || pads.has(p.ref + "." + p.pad),
+    (p) => q.all || refs.has(p.ref) || nets.has(p.net) || pads.has(p.ref + "." + p.pad),
   );
   const parts = release.boardParts(root);
   const matches = new Set(selected.map((p) => p.ref));
@@ -98,10 +99,10 @@ export function inspectBoardFile(bytes: Buffer, input: unknown) {
       segments: parsed.segments.length,
       vias: parsed.vias.length,
     },
-    ...(refs.size || nets.size || pads.size
+    ...(q.all || refs.size || nets.size || pads.size
       ? {
           components: parts
-            .filter((p) => refs.has(p.ref) || matches.has(p.ref))
+            .filter((p) => q.all || refs.has(p.ref) || matches.has(p.ref))
             .map(({ ref, value, lib, flags, side, x, y, rot }) => ({
               ref,
               value,
@@ -121,12 +122,12 @@ export function inspectBoardFile(bytes: Buffer, input: unknown) {
           },
         }
       : {}),
-    ...(nets.size
+    ...(q.all || nets.size
       ? {
-          segments: parsed.segments.filter((s) => nets.has(s.net)),
-          vias: parsed.vias.filter((v) => nets.has(v.net)),
-          arcNets: [...arcs].filter((n) => nets.has(n)),
-          zoneNets: [...new Set(parsed.zones.filter((z) => nets.has(z.net)).map((z) => z.net))],
+          segments: parsed.segments.filter((s) => q.all || nets.has(s.net)),
+          vias: parsed.vias.filter((v) => q.all || nets.has(v.net)),
+          arcNets: [...arcs].filter((n) => q.all || nets.has(n)),
+          zoneNets: [...new Set(parsed.zones.filter((z) => q.all || nets.has(z.net)).map((z) => z.net))],
         }
       : {}),
     ...(q.paths

@@ -596,10 +596,11 @@ export async function serve(opts: ServeOptions = {}): Promise<Daemon> {
         ...(agentId === "codex" && store.settings.get().agents.codex?.permissionMode !== "bypass"
           ? {
               fabdeskCliUnavailableReason:
-                "Desktop calls use MCP (loopback blocked). Get offline pad JSON with `\"$FABDESK_CLI\" inspect --pad J1.1`.",
+                "Desktop calls use MCP (loopback blocked).",
             }
           : { fabdeskCli: await activeCli() }),
         ...(cli ? { kicadCli: cli.path } : {}),
+        bundledRouter: Boolean(process.env.FREEROUTING_JAR && process.env.FABDESK_FREEROUTING_JAVA),
         shellExecutables: Object.fromEntries(
           ["python3", "rg", "bun"].flatMap((name) => {
             const path = Bun.which(name);
