@@ -28,10 +28,20 @@ export * from "./resources";
 export * from "./board-state";
 export * from "./durable";
 export * from "./board-adopt";
-export { setInterconnectGate } from "./tools/board-release";
 export * from "./release-state";
 export * from "./child-tasks";
 
 export { visiblePublishedFile, publicationInProgress } from "./publication-visibility";
 
 export { snapshotProjectDependencies } from "./project-dependencies";
+export {
+  V2_CORE_TOOLS,
+  V2_CAD_TOOLS,
+  V2_SIM_TOOLS,
+  V2_CORE_TOOL_NAMES,
+  V2_INSTRUCTIONS,
+  createV2Registry,
+  isMcpV2Enabled,
+  v2ToolsMarkdown,
+} from "./v2/index";
+export { inspectBoardFile } from "./v2/saved-board";

@@ -378,7 +378,7 @@ function pointTouchesRow(point: Point, row: DesignRow): boolean {
   return Math.hypot(point.x - at.x, point.y - at.y) <= radius;
 }
 
-function rowTouchesReferencedPads(
+export function rowTouchesReferencedPads(
   kind: z.infer<typeof Kind>,
   row: DesignRow,
   pads: DesignRow[],
@@ -545,7 +545,7 @@ export function connectedComponentsForNet(
     .map((group, id) => ({ net, id, ...group }));
 }
 
-function rowAabb(
+export function rowAabb(
   row: DesignRow,
   points: Point[],
 ): { minX: number; minY: number; maxX: number; maxY: number } | null {
@@ -559,7 +559,7 @@ function rowAabb(
   return pointBounds(expanded);
 }
 
-function values(row: DesignRow, keys: string[]): string[] {
+export function values(row: DesignRow, keys: string[]): string[] {
   const out: string[] = [];
   for (const key of keys) {
     const value = row[key];
@@ -645,7 +645,7 @@ function segmentIntersectsRegion(
   return true;
 }
 
-function distanceToRow(point: Point, points: Point[]): number {
+export function distanceToRow(point: Point, points: Point[]): number {
   if (points.length === 1) return Math.hypot(point.x - points[0]!.x, point.y - points[0]!.y);
   let best = Number.POSITIVE_INFINITY;
   for (let index = 1; index < points.length; index++)
@@ -664,7 +664,7 @@ function distanceToSegment(point: Point, start: Point, end: Point): number {
   return Math.hypot(point.x - (start.x + t * dx), point.y - (start.y + t * dy));
 }
 
-function pointBounds(
+export function pointBounds(
   points: Point[],
 ): { minX: number; minY: number; maxX: number; maxY: number } | null {
   if (!points.length) return null;

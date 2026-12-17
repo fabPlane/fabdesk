@@ -149,9 +149,9 @@ try {
         throw Error("the saved schematic edit did not reach the native file");
       c.savedEditVerified = true;
       if (mode === "unsaved") {
-        const retained = await api("/tools/project_checkpoint?sync=1", {
+        const retained = await api("/tools/board_revision?sync=1", {
           project: project.id,
-          action: "retain",
+          action: "save",
           name: "before unsaved",
           reason: "unsaved protection regression",
           role: "baseline",
@@ -162,12 +162,12 @@ try {
           save: false,
         });
         c.beforeUnsaved = await readFile(join(project.path, "board.kicad_sch"), "utf8");
-        const compare = await api("/tools/project_checkpoint?sync=1", {
+        const compare = await api("/tools/board_revision?sync=1", {
           project: project.id,
           action: "compare",
         });
         const refusal = await fetch(
-          `http://${hs.host}:${hs.port}/tools/project_checkpoint?sync=1`,
+          `http://${hs.host}:${hs.port}/tools/board_revision?sync=1`,
           {
             method: "POST",
             headers: { authorization: `Bearer ${hs.token}`, "content-type": "application/json" },

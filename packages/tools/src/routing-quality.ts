@@ -265,9 +265,25 @@ export async function recordRemoval(dir: string, before: CopperBoard, after: Cop
   return {
     nets: netFacts({ ...before, copper: removed }, nets),
     reference: netFacts(before, nets),
+    current: netFacts(after, nets),
     path: ".fabdesk/removed-copper.json",
   };
 }
+export function copperChangeText(facts: NonNullable<Awaited<ReturnType<typeof recordRemoval>>>) {
+  const lines = ["Whole-net copper before → after (planar, including branches):"];
+  const before = new Map(facts.reference.map(n => [n.net, n]));
+  for (const n of facts.current) {
+    const old = before.get(n.net)!;
+    const line = `${n.net}: length ${old.lengthMm} → ${n.lengthMm} mm, vias ${old.viaCount} → ${n.viaCount}, min width ${old.minWidthMm ?? "—"} → ${n.minWidthMm ?? "—"} mm`;
+    if (Buffer.byteLength([...lines, line].join("\n")) > 1750) {
+      lines.push("Additional nets omitted.");
+      break;
+    }
+    lines.push(line);
+  }
+  return lines.join("\n");
+}
+
 export async function consumeReference(
   dir: string,
   beforeRevision: string,

@@ -36,6 +36,8 @@ export const designFileHashes = edit.designFileHashes;
  * (`{ project, files: {name: sha256} }`) beside or one folder above the candidate board. Absent = PCB only.
  */
 type CandidateOrigin = {
+  /** Project-relative source board for retained route variants. */
+  sourcePcb?: string;
   project: string;
   files: Record<string, string>;
   extra?: Record<string, string | null>;
@@ -232,14 +234,14 @@ async function lockSave(key: string) {
  * candidate computed from `panel.kicad_pcb` can never be applied onto `board.kicad_pcb`. `replaceNewer`: save even when
  * project files changed since the candidate was made (the replaced versions stay in history).
  */
-export const locksApprovalDescription = "The user’s non-empty words approving the listed KiCad locked changes. Ask first; if the original request explicitly names the locked change, quote that request here.";
+export const locksApprovalDescription = "Quote the owner's approval for these locked changes.";
 export async function checkOwnerLocks(target: string, candidate: string, words?: string) {
   const locks = edit.boardLockFacts(layout.convertTransforms(await readFile(target,"utf8")).text,layout.convertTransforms(await readFile(candidate,"utf8")).text);
   if ((locks.removed.length || locks.deleted.length || locks.changed.length) && !words?.trim())
-    throw new ToolError([...edit.boardLockLines(locks), "These items are locked in KiCad by the owner. Ask the user; if they agree, repeat this call with `locks_approved` set to their words."].join("\n"),"precondition",{locks,repeat:{locks_approved:"<the user’s words>"}});
+    throw new ToolError([...edit.boardLockLines(locks), "These items are locked in KiCad by the owner. Ask the user; if they agree, repeat this call with `locksApproved` set to their words."].join("\n"),"precondition",{locks,repeat:{locksApproved:"<the user’s words>"}});
   return {words:words?.trim() || null,locks};
 }
-export type AdoptInput = { locks_approved?: string | undefined; candidate: string; board: string; reason: string; replaceNewer?: boolean;
+export type AdoptInput = { routeCandidate?: boolean; locks_approved?: string | undefined; candidate: string; board: string; reason: string; replaceNewer?: boolean;
   /** How the calling tool spells the override in its own arguments (default `replace_newer`). */
   replaceNewerArg?: string };
 
@@ -280,6 +282,18 @@ export async function adoptCandidate(ctx: ToolContext, input: AdoptInput): Promi
     throw new ToolError("save waits: routing is active on this project; wait for it to finish, then save again", "precondition");
   const originRecord = (await candidateOriginRecord(candidate)) ?? (await candidateOriginRecord(join(candidateRoot, basename(candidate))));
   const origin = originRecord?.origin;
+  if (input.routeCandidate || origin?.sourcePcb !== undefined) {
+    // Older routes recorded every design hash but no source board. Only a single
+    // PCB in the original snapshot is unambiguous, even when basenames match.
+    const boards = Object.keys(origin?.files ?? {}).filter(name => name.endsWith(".kicad_pcb"));
+    const source = origin?.sourcePcb ?? (boards.length === 1 ? boards[0] : undefined);
+    if (!origin || resolve(origin.project) !== resolve(project.dir) || !source || !origin.files[source]) {
+      throw new ToolError("Cannot identify this route candidate's source board. Re-run board_route for the selected PCB.", "precondition");
+    }
+    if (source !== pcbRel) {
+      throw new ToolError(`Route candidate belongs to ${source}, not ${pcbRel}. Pass pcb=${JSON.stringify(source)} to adopt it.`, "precondition");
+    }
+  }
   // What the candidate was made from; a candidate without that record is held to the project as it was when this save started.
   const recorded = origin && resolve(origin.project) === resolve(project.dir) ? origin : null;
   const madeFrom = recorded?.files ?? { [relative(project.dir, target)]: (await sha256File(target))! };
@@ -513,7 +527,7 @@ export async function adoptCandidate(ctx: ToolContext, input: AdoptInput): Promi
           : []),
       ...(stackupWritten ? ["Stackup written from the candidate (board setup; the KiCad commit carries items only)."] : []),
       ...(exclusions ? [`DRC exclusions written to ${exclusions.rel} from the candidate (that key only; ${exclusions.entries.length} entries).`] : []),
-      `Undo: project_checkpoint ${JSON.stringify({ action: "compare", checkpointId: checkpoint.id })}, then project_checkpoint ${JSON.stringify({ action: "restore", checkpointId: checkpoint.id, expectedRevision: "<currentRevision from compare>", reason: "undo this save" })}.`,
+      `Undo: board_revision ${JSON.stringify({ action: "compare", checkpointId: checkpoint.id })}, then board_revision ${JSON.stringify({ action: "restore", checkpointId: checkpoint.id, expectedRevision: "<currentRevision from compare>", reason: "undo this save" })}.`,
     ].join("\n");
     return {
       text,

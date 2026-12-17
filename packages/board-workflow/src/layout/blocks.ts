@@ -12,6 +12,7 @@
  * C6 values the toolkit hard-coded are options: the anchor pattern (`_(U|IC)\d` after a sheet prefix), the ground net
  * (`IO_GND`), the height screen.
  */
+import { footprintProperties } from "../board";
 import { pyRound } from "../accept";
 import { kid, kids, parseSexpr, type SNode } from "../sexpr";
 
@@ -88,8 +89,7 @@ export function blockInventory(text: string, o: BlockOptions = {}): Record<strin
   const pos = new Map<string, { x: number; y: number; layer: string }>();
   const pads: Array<{ ref: string; net: string }> = [];
   for (const fp of kids(root, "footprint")) {
-    const props: Record<string, string> = {};
-    for (const p of kids(fp, "property")) props[String(p[1])] = String(p[2]);
+    const props = footprintProperties(fp);
     const ref = props["Reference"]!;
     const [w, h, hasCy] = courtyardBox(fp);
     const sf = kid(fp, "sheetfile");

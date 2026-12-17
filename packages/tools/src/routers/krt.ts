@@ -128,6 +128,26 @@ export function krtRootProblem(
   return null;
 }
 
+/** Locate a bundled runnable KiCadRoutingTools directory from env or PCB bundle siblings. */
+export function findBundledKrtDir(
+  env: NodeJS.ProcessEnv = process.env,
+  platform: NodeJS.Platform = process.platform,
+  exists: (path: string) => boolean = existsSync,
+): string | null {
+  const p = pathFor(platform);
+  const candidates: string[] = [];
+  const direct = env["FABDESK_BUNDLED_KRT_DIR"]?.trim();
+  if (direct) candidates.push(direct);
+  const bundle = env["FABDESK_FP_PCB_BUNDLE"]?.trim();
+  if (bundle) candidates.push(p.join(p.dirname(bundle), "krt"));
+  const kicadCli = env["KICAD_CLI"]?.trim();
+  if (kicadCli) candidates.push(p.join(p.dirname(kicadCli), "..", "..", "krt"));
+  for (const dir of candidates) {
+    if (krtRootProblem(dir, platform, exists) === null) return dir;
+  }
+  return null;
+}
+
 /** `src/plugins/VERSION` of a KRT build, when present. */
 export function krtVersionAt(root: string): string | null {
   try {

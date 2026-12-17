@@ -35,6 +35,8 @@ export function toolManifest(
 
 export type HttpAdapterOptions = {
   registry: ToolRegistry;
+  /** Select the agent surface only for a server-verified project run. */
+  agentRegistry?: (token: string) => ToolRegistry | undefined;
   ctxFactory: ContextFactory;
   jobs: JobsLike;
   /**
@@ -47,17 +49,21 @@ export type HttpAdapterOptions = {
 export type HttpEnv = { Variables: { token?: string; principalSubject?: string } };
 
 export function toolRoutes(opts: HttpAdapterOptions): Hono<HttpEnv> {
-  const { registry, ctxFactory, jobs } = opts;
+  const { ctxFactory, jobs } = opts;
+  const select = (token: string | undefined, surface: string | undefined) =>
+    (token && surface === "agent" ? opts.agentRegistry?.(token) : undefined) ?? opts.registry;
   const allowTool = opts.allowTool ?? (() => true);
   const app = new Hono<HttpEnv>();
 
   app.get("/tools/manifest", (c) => {
     const token = c.get("token");
+    const registry = select(token, c.req.header("X-Fabdesk-Tools"));
     return c.json(toolManifest(registry, (def) => allowTool(def, token)));
   });
 
   app.post("/tools/:name", async (c) => {
     const name = c.req.param("name");
+    const registry = select(c.get("token"), c.req.header("X-Fabdesk-Tools"));
     const def = registry.get(name);
     if (!def) return c.json({ error: `unknown tool ${name}` }, 404);
     if (!allowTool(def, c.get("token"))) return c.json({ error: "tool_local_only" }, 403);

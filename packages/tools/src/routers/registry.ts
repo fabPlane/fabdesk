@@ -15,7 +15,7 @@ import {
   type RouterCatalogEntry,
 } from "./catalog";
 import { bundledHint, installHintFor } from "./hints";
-import { krtRootProblem, krtVersionAt, setupKrt, type KrtSetupDeps, type KrtSetupResult } from "./krt";
+import { findBundledKrtDir, krtRootProblem, krtVersionAt, setupKrt, type KrtSetupDeps, type KrtSetupResult } from "./krt";
 import { parseTraceMakerVersion, resolveTraceMakerInstallArtifact } from "./tracemaker-release";
 import { extractZipArchive } from "./zip";
 
@@ -221,9 +221,14 @@ class FileRouterRegistry implements RouterRegistry {
     this.catalog = deps.catalog ?? defaultRouterCatalog(this.env);
     const version = this.env["FABDESK_BUNDLED_FREEROUTING_VERSION"]?.trim();
     const jar = this.env["FREEROUTING_JAR"];
+    const bundledKrt = findBundledKrtDir(this.env);
+    const bundledKrtVersion = bundledKrt ? krtVersionAt(bundledKrt) : null;
     this.bundled = {
       fab_router: { version: "bundled" },
       ...(version && jar && isFile(jar) ? { freerouting: { version, path: jar } } : {}),
+      ...(bundledKrt
+        ? { krt: { path: bundledKrt, ...(bundledKrtVersion ? { version: bundledKrtVersion } : {}) } }
+        : {}),
       ...deps.bundled,
     };
     this.persisted = this.readState();
@@ -274,9 +279,9 @@ class FileRouterRegistry implements RouterRegistry {
       const problem = this.overrideProblem(id);
       if (problem) return `${name} unavailable: ${problem}`;
       const failed = this.autoFailed.get(id);
-      if (failed) return `${failed} (not retried automatically; board_engines {"action":"install","engine":"${id}"} retries)`;
+      if (failed) return `${failed} (not retried automatically; install in Settings → Routers to retry)`;
       if (this.deps.settings?.().autoInstallEngines === false)
-        return `${name} not installed; automatic installs are off: board_engines {"action":"install","engine":"${id}"}`;
+        return `${name} not installed; automatic installs are off (enable in Settings → Routers)`;
       return `${name} ${snap.state === "failed" ? `install failed: ${snap.error ?? snap.installHint}` : "not installed"}`;
     }).join("; ");
   }
@@ -292,11 +297,20 @@ class FileRouterRegistry implements RouterRegistry {
     if (snap.ready && entry.install === "bundled") return { id, path: null, why: `${entry.displayName} is bundled; it has no separate path` };
     const problem = this.overrideProblem(id);
     if (problem) return { id, path: null, why: `${problem} Fix or clear it; an installed copy is not used while it is set.` };
+    if (this.env["FABDESK_OFFLINE"] === "1") {
+      const envName = this.overrideEnv(id);
+      const hint = envName ? ` set ${envName} or` : "";
+      return {
+        id,
+        path: null,
+        why: `Offline mode (FABDESK_OFFLINE=1): ${entry.displayName} is not installed locally;${hint} install when online.`,
+      };
+    }
     if (!opts.explicit) {
       if (this.deps.settings?.().autoInstallEngines === false)
-        return { id, path: null, why: `${entry.displayName} is not installed and automatic installs are off (Settings autoInstallEngines). board_engines {"action":"install","engine":"${id}"} installs it.` };
+        return { id, path: null, why: `${entry.displayName} is not installed and automatic installs are off (Settings autoInstallEngines). Install it in Settings → Routers.` };
       const failed = this.autoFailed.get(id);
-      if (failed) return { id, path: null, why: `${failed} (not retried automatically; board_engines {"action":"install","engine":"${id}"} retries)` };
+      if (failed) return { id, path: null, why: `${failed} (not retried automatically; install in Settings → Routers to retry)` };
     }
     this.autoFailed.delete(id);
     const waiting = this.inflight.get(id);
@@ -328,8 +342,8 @@ class FileRouterRegistry implements RouterRegistry {
     if (snap.overriddenBy || saved?.state !== "installed" || !saved.path || !isFile(saved.path)) return { path: null, why: now.why ?? "tracemaker-place was not found" };
     if (!opts.explicit) {
       if (this.deps.settings?.().autoInstallEngines === false)
-        return { path: null, why: `${now.why} Automatic installs are off (Settings autoInstallEngines); board_engines {"action":"install","engine":"tracemaker"} reinstalls it.` };
-      if (this.placerUpgradeFailed) return { path: null, why: `${this.placerUpgradeFailed} (not retried automatically; board_engines {"action":"install","engine":"tracemaker"} retries)` };
+        return { path: null, why: `${now.why} Automatic installs are off (Settings autoInstallEngines); reinstall TraceMaker in Settings → Routers.` };
+      if (this.placerUpgradeFailed) return { path: null, why: `${this.placerUpgradeFailed} (not retried automatically; reinstall TraceMaker in Settings → Routers to retry)` };
     }
     const entry = this.entry("tracemaker");
     const artifact = entry.artifact;
@@ -372,9 +386,20 @@ class FileRouterRegistry implements RouterRegistry {
     if (current.state === "installed" && current.ready && !opts.replace) return current;
     const local = this.localOverride(id);
     if (local) {
-      this.persisted.routers[id] = { state: "installed", version: entry.version, path: local };
-      await this.writeState();
+      // Do not persist transient env-var overrides into state.json, so unsetting the override
+      // cleanly reverts to the real managed install state.
       return this.snapshot(entry);
+    }
+    if (this.env["FABDESK_OFFLINE"] === "1") {
+      const envName = this.overrideEnv(id);
+      const hint = envName ? ` set ${envName} or` : "";
+      return {
+        ...this.base(entry),
+        state: "failed",
+        ready: false,
+        installHint: installHintFor(entry.id),
+        error: `Offline mode (FABDESK_OFFLINE=1): ${entry.displayName} is not installed locally;${hint} install when online.`,
+      };
     }
     const artifact = entry.artifact;
     if (!artifact) {
@@ -467,15 +492,43 @@ class FileRouterRegistry implements RouterRegistry {
       ready: false,
       why:
         this.placerUpgradeFailed ??
-        `The installed TraceMaker ${snap.versionInstalled ?? ""} at ${snap.path} has no tracemaker-place beside it (its archive predates it). board_engines {"action":"install","engine":"tracemaker"} reinstalls it from the current release, or set ${TRACEMAKER_PLACE_ENV}.`.replace(/\s+/g, " "),
+        `The installed TraceMaker ${snap.versionInstalled ?? ""} at ${snap.path} has no tracemaker-place beside it (its archive predates it). Reinstall TraceMaker from Settings → Routers, or set ${TRACEMAKER_PLACE_ENV}.`.replace(/\s+/g, " "),
     };
   }
 
   private engineSnapshot(entry: RouterCatalogEntry): RouterSnapshot {
     const bundled = this.bundled[entry.id];
+    const override = this.overrideSource(entry.id);
     const local = this.localOverride(entry.id);
+    const problem = this.overrideProblem(entry.id);
     const job = this.inflight.get(entry.id);
     const saved = this.persisted.routers[entry.id];
+    const isExplicitOverride =
+      override !== null &&
+      !(entry.id === "freerouting" && bundled?.path && override.value === bundled.path);
+    if (isExplicitOverride && problem) {
+      return {
+        ...this.base(entry),
+        state: "not_installed",
+        ready: false,
+        installHint: installHintFor(entry.id),
+        notice: problem,
+      };
+    }
+    if (isExplicitOverride && local) {
+      const envName = override.name;
+      const probed = this.probeVersion(entry.id, local);
+      const clear = envName.startsWith("Settings") ? "Clear that setting" : `Unset ${envName}`;
+      return {
+        ...this.base(entry),
+        state: "installed",
+        ready: true,
+        installHint: envName === PATH_ATLC ? `Using the atlc on PATH at ${local}.` : `Using ${envName}=${local}. ${clear} to manage ${entry.displayName} from Settings.`,
+        ...(entry.id === "freerouting" ? {} : { versionInstalled: probed ?? entry.version }),
+        path: local,
+        overriddenBy: envName,
+      };
+    }
     if (bundled || entry.install === "bundled") {
       const path = bundled?.path ?? local;
       return {
@@ -915,7 +968,7 @@ function findNamedFile(
 }
 
 async function defaultSpawn(cmd: string, args: string[]): Promise<number> {
-  const proc = Bun.spawn([cmd, ...args], { stdout: "ignore", stderr: "pipe", windowsHide: true });
+  const proc = Bun.spawn([cmd, ...args], { stdout: "ignore", stderr: "ignore", windowsHide: true });
   return proc.exited;
 }
 

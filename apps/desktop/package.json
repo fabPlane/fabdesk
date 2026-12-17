@@ -12,11 +12,14 @@
   "private": true,
   "type": "module",
   "main": "./out/main/index.js",
+  "build": {
+    "extends": "./electron-builder.config.cjs"
+  },
   "scripts": {
     "dev": "electron-vite dev",
     "build": "electron-vite build",
     "preview": "electron-vite preview",
-    "package": "electron-vite build && electron-builder --publish never",
+    "package": "electron-vite build && electron-builder --config electron-builder.config.cjs --publish never",
     "typecheck": "tsc --noEmit -p tsconfig.node.json && tsc --noEmit -p tsconfig.web.json",
     "test": "bun test"
   },

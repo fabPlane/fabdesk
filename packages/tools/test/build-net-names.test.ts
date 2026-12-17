@@ -7,10 +7,10 @@ import { escapedNetNames } from "../src/tools/core";
 import { DEMO_NETLIST, contextFactory, mockServices, tempProject } from "./mock-services";
 
 /** Builds a project whose only net carries a KiCad brace escape, with or without board rules. */
-async function buildWithBraces(name: string, board: NetlistFile["board"]) {
+async function buildWithBraces(name: string, board: NetlistFile["board"], entrypoint?: string) {
   const project = await tempProject(name);
   await writeFile(
-    join(project.dir, "circuit.netlist.json"),
+    join(project.dir, entrypoint ?? "circuit.netlist.json"),
     JSON.stringify({
       ...DEMO_NETLIST,
       ...(board ? { board } : {}),
@@ -33,7 +33,7 @@ async function buildWithBraces(name: string, board: NetlistFile["board"]) {
   });
   const reg = createRegistry();
   const factory = contextFactory(services, project);
-  const res = await reg.invoke("circuit_build", {}, (ref) =>
+  const res = await reg.invoke("circuit_build", entrypoint ? { entrypoint } : {}, (ref) =>
     factory({
       def: reg.get("circuit_build")!,
       projectRef: ref,
@@ -91,4 +91,9 @@ describe("circuit_build and net names", () => {
     expect(report.errors).toEqual([]);
     expect(report.warnings[0]?.type).toBe("net_name_escape");
   });
+});
+
+test("custom entrypoint validates escaped nets and rules before compiling", async () => {
+ const {res, compiled} = await buildWithBraces("custom-braces", { rules: { clearanceMm: 0.2 } }, "custom.json");
+ expect(compiled).toBe(false); expect(res.isError).toBe(true);
 });

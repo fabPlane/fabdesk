@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { cp, mkdtemp, readFile, rm } from "node:fs/promises";
+import { cp, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createFpPcbDesign } from "../src/fp-pcb-design";
@@ -12,6 +12,51 @@ import {
 } from "../../../vendor/fab_pcb/packages/client/test/kicad-server";
 
 describe.skipIf(!haveKicad())("embedded placement against KiCad", () => {
+  test("locked copper blocks deletion and placement without changing saved or live geometry", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "fabdesk-lock-"));
+    const path = join(dir, "board.kicad_pcb");
+    const source = await readFile(join(import.meta.dir, "fixtures/stale-copper-placement.kicad_pcb"), "utf8");
+    const locked = source.replace("(segment ", "(segment (locked yes) ");
+    await writeFile(path, locked);
+    let server: RunningKiCad | undefined;
+    const openBoard = async () => {
+      server ??= await startKiCad(path, "fabdesk-lock");
+      return (await server.kicad.currentBoard())!;
+    };
+    const release = async () => {
+      await server?.stop();
+      server = undefined;
+    };
+    const design = createFpPcbDesign({
+      bridge: () => ({}) as never,
+      sessions: { board: openBoard, release, assertSchematicSaved: async () => {} } as unknown as FpPcbSessions,
+    });
+    try {
+      const board = await openBoard();
+      const [track] = await board.getTracks();
+      expect(track?.locked).toBe(true);
+      const deletion = { deleteItemIds: [track!.id] };
+      await expect(design.editBoardGeometry(dir, deletion)).rejects.toThrow("locksApproved");
+      for (const move of [{ rotation: 180 }, { flip: true }]) {
+        await expect(design.placeFootprints(dir, [{ reference: "J1", ...move }], {
+          staleCopper: "remove",
+        })).rejects.toThrow("locksApproved");
+        expect(await readFile(path, "utf8")).toBe(locked);
+        const current = await openBoard();
+        expect((await current.getTracks()).map(t => t.id)).toEqual(deletion.deleteItemIds);
+        const connector = (await current.getFootprints()).find(fp => fp.reference === "J1");
+        expect(connector?.isFlipped).toBe(false);
+        expect(connector?.orientation).toBe(0);
+      }
+      await design.editBoardGeometry(dir, { ...deletion, locksApproved: "Remove the locked track on A" });
+      await release();
+      expect(await (await openBoard()).getTracks()).toEqual([]);
+    } finally {
+      await release();
+      await rm(dir, { recursive: true, force: true });
+    }
+  }, 30_000);
+
   test("stale fan-out is detected and removed inside the native placement commit", async () => {
     const dir = await mkdtemp(join(tmpdir(), "fabdesk-stale-copper-placement-"));
     const path = join(dir, "board.kicad_pcb");
@@ -116,7 +161,7 @@ describe.skipIf(!haveKicad())("embedded placement against KiCad", () => {
       unsavedFootprint.locked = true;
       await unsavedBoard.commit("unsaved GUI-like edit", (tx) => tx.update([unsavedFootprint]));
       await expect(
-        design.placeFootprints(dir, [{ reference: "J13", rotation: 90 }]),
+        design.placeFootprints(dir, [{ reference: "J13", rotation: 90, lock: false }]),
       ).rejects.toThrow("save the open PCB");
       expect(await readFile(path, "utf8")).toBe(unsavedFile);
       expect(
@@ -126,6 +171,7 @@ describe.skipIf(!haveKicad())("embedded placement against KiCad", () => {
       const moved = await design.placeFootprints(dir, [
         {
           reference: "J13",
+          lock: false,
           position: { x: 20, y: 30 },
           rotation: 90,
           referenceField: { position: { x: 21, y: 34 } },

@@ -118,7 +118,10 @@ export class CodexStreamParser {
     if (text.startsWith(previous)) delta = text.slice(previous.length);
     else delta = text; // model rewrote the message; emit it whole
     this.emittedText.set(id, text);
-    return delta === "" ? [] : [{ type, delta }];
+    // Separate commentary and final messages even when no tool ran between them.
+    if (!delta) return [];
+    if (type === "text" && !previous) return [{ type, delta, messageStart: true }];
+    return [{ type, delta }];
   }
 
   private emitTool(
