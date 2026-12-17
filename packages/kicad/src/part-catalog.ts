@@ -192,6 +192,13 @@ export async function preparePartModels(
   footprints: SavedFootprint[],
   root: string,
   opts: {
+    candidates?: NonNullable<import("./model-alignment").AlignmentOptions["candidates"]>;
+    reportModel?: (
+      ref: string,
+      part?: string,
+      source?: string,
+      stage?: "Searching" | "Downloading" | "Aligning",
+    ) => void;
     accessories?: readonly { name: string; notes?: string | undefined; ref: string }[];
     localOnly?: boolean;
     signal?: AbortSignal;
@@ -231,9 +238,18 @@ export async function preparePartModels(
         path: entry.digest,
         pinned: { url: entry.url, digest: entry.digest },
       };
-      let path;
+      let path = cachedModel(model, root);
+      const refs = indices.map((i) => footprints[i]!.ref).join(", ");
       try {
-        path = opts.localOnly ? cachedModel(model, root) : await downloadModel(model, root, opts);
+        if (!path && !opts.localOnly) {
+          opts.reportModel?.(
+            refs,
+            footprints[indices[0]!]!.mpn || entry.footprint.split(":").pop()!,
+            entry.provider,
+            "Downloading",
+          );
+          path = await downloadModel(model, root, opts);
+        }
       } catch {
         opts.signal?.throwIfAborted();
         pending++;
@@ -244,6 +260,8 @@ export async function preparePartModels(
             " STEP model. Kept the standard preview.",
         );
         continue;
+      } finally {
+        opts.reportModel?.(refs);
       }
       if (!path) {
         if (opts.localOnly) pending++;

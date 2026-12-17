@@ -1,13 +1,21 @@
+import { vendorArchive } from "./vendor-archives";
 import { createHash } from "node:crypto";
 import { basename } from "node:path";
 import type { SavedFootprint } from "./mechanical";
 import type { PartVariants } from "./part-catalog";
 import { cachedModel, cachedSource, downloadModel, type ModelFetch } from "./stock-model-cache";
 
-type Options = {
+import { canMeasure, type AlignmentOptions } from "./model-alignment";
+type Options = AlignmentOptions & {
   signal?: AbortSignal;
   localOnly?: boolean;
   fetch?: ModelFetch;
+  reportModel?: (
+    ref: string,
+    part?: string,
+    source?: string,
+    stage?: "Searching" | "Downloading" | "Aligning",
+  ) => void;
   accessories?: readonly { name: string; notes?: string | undefined; ref: string }[];
 };
 const repo = "adafruit/Adafruit_CAD_Parts";
@@ -140,6 +148,17 @@ export async function discoverModels(
     if (!eligible(fp)) continue;
     const code = fp.lcsc?.trim().toUpperCase(),
       product = pid(fp.mpn || fp.value || "");
+    const archive = vendorArchive(fp.mpn || fp.value || "");
+    if (archive) {
+      const job = requests.get(archive.name) ?? {
+        id: archive.name,
+        ada: false,
+        refs: [] as string[],
+      };
+      job.refs.push(fp.ref!);
+      requests.set(archive.name, job);
+      continue;
+    }
     const search = !product && !code && !!fp.mpn && /^[a-z0-9][a-z0-9_+./()-]{2,63}$/i.test(fp.mpn);
     if (!product && !search && !/^C[1-9]\d{2,10}$/.test(code ?? "")) continue;
     const id = product ?? (search ? fp.mpn! : code!),
@@ -155,7 +174,7 @@ export async function discoverModels(
     requests.set(key, job);
   }
   for (const line of opts.accessories ?? []) {
-    const id = pid(line.name);
+    const id = vendorArchive(line.name)?.name ?? pid(line.name);
     if (!id) continue;
     const ref = /^(J\d+)\b/.exec(line.notes?.trim() ?? "")?.[1];
     const socket = fps.findIndex(
@@ -184,7 +203,8 @@ export async function discoverModels(
   async function worker() {
     for (const job of queue) {
       const { id, ada, refs } = job;
-      const provider = ada ? "Adafruit" : "EasyEDA";
+      const archive = vendorArchive(id);
+      const provider = archive?.provider ?? (ada ? "Adafruit" : "EasyEDA");
       const model = {
         commit: sha("discovery-v1:" + provider).slice(0, 40),
         path: sha((job.search ? "MPN:" : "") + id + "|" + (job.mpn ?? "")),
@@ -202,24 +222,27 @@ export async function discoverModels(
             signal: AbortSignal.any([deadline, ...(opts.signal ? [opts.signal] : [])]),
           };
           network.signal.throwIfAborted();
+          opts.reportModel?.(refs.join(", "), id, job.search ? "JLCPCB" : provider, "Searching");
           const code = job.search ? await lookupCode(id, network) : id;
-          const discovered = ada
-            ? adafruitAsset(
-                await (tree ??= metadata(
-                  "https://api.github.com/repos/" + repo + "/git/trees/main?recursive=1",
-                  network,
-                )),
-                id,
-              )
-            : code &&
-              supplierAsset(
-                await metadata(
-                  "https://easyeda.com/api/products/" + code + "/components?version=6.4.19.5",
-                  network,
-                ),
-                code,
-                job.mpn,
-              );
+          const discovered = archive
+            ? { url: archive.url, zip: archive }
+            : ada
+              ? adafruitAsset(
+                  await (tree ??= metadata(
+                    "https://api.github.com/repos/" + repo + "/git/trees/main?recursive=1",
+                    network,
+                  )),
+                  id,
+                )
+              : code &&
+                supplierAsset(
+                  await metadata(
+                    "https://easyeda.com/api/products/" + code + "/components?version=6.4.19.5",
+                    network,
+                  ),
+                  code,
+                  job.mpn,
+                );
           if (!discovered) {
             warnings.push(
               refs.join(", ") + ": no unambiguous STEP model from " + provider + " for " + id + ".",
@@ -227,9 +250,17 @@ export async function discoverModels(
             continue;
           }
           url = discovered.url;
+          opts.reportModel?.(refs.join(", "), id, provider, "Downloading");
           file = await downloadModel({ ...model, discovered }, root, network);
         }
-        if (!file || !url || !url.startsWith(ada ? raw : easy)) throw Error("No asset");
+        if (
+          !file ||
+          !url ||
+          (archive
+            ? url !== archive.url || basename(file, ".step") !== archive.digest
+            : !url.startsWith(ada ? raw : easy))
+        )
+          throw Error("No asset");
         // Adafruit 3006 has a seven-pin row at y=2.54. Only the measured revision
         // can sit on the socket. Unknown origins never replace board geometry.
         if (
@@ -251,10 +282,15 @@ export async function discoverModels(
           // New order codes can reuse an already measured asset only when
           // the exported STEP bytes AND the board footprint agree.
           const unmatched = refs.filter((ref) => {
-            if (ada) return true;
+            if (ada && !archive) return true;
             const index = fps.findIndex((fp) => fp.ref === ref),
               fp = fps[index]!;
+            if (!fp || !eligible(fp)) return true;
             const placement = matchPlacement(fp, basename(file!, ".step"));
+            if (!placement && opts.candidates && canMeasure(fp, id)) {
+              opts.candidates.push({ index, file: file!, provider, url: url!, id });
+              return false;
+            }
             if (!placement) return true;
             variants.set(index, {
               ref,
@@ -284,6 +320,8 @@ export async function discoverModels(
         warnings.push(
           refs.join(", ") + ": " + provider + " CAD lookup failed. Kept existing geometry.",
         );
+      } finally {
+        opts.reportModel?.(refs.join(", "));
       }
     }
   }

@@ -642,10 +642,11 @@ export class CoreClient {
     return this.request(`/jobs/${encodeURIComponent(id)}`);
   }
   /** Waits for a job to finish, polling; resolves with the final Job. */
-  async waitJob(id: string, opts?: { intervalMs?: number; signal?: AbortSignal }): Promise<Job> {
+  async waitJob(id: string, opts?: { onNote?: (note:string|null)=>void; intervalMs?: number; signal?: AbortSignal }): Promise<Job> {
     const interval = opts?.intervalMs ?? 750;
     for (;;) {
       const job = await this.getJob(id);
+      opts?.onNote?.(job.note);
       if (job.status === "done" || job.status === "failed" || job.status === "cancelled")
         return job;
       if (opts?.signal?.aborted) return job;

@@ -1,3 +1,4 @@
+import { ModelTransfers } from "./ModelTransfers";
 import { expect, test } from "bun:test";
 import { renderToStaticMarkup } from "react-dom/server";
 import { missingModelReferences, ModelExportNotes } from "./ModelExportNotes";
@@ -56,4 +57,9 @@ test("shows the source of preview-only CAD without reporting an incomplete expor
  expect(html).toContain("SW1, SW2");
  expect(html).not.toContain("incomplete preview");
  expect(html).not.toContain("Find missing models");
+});
+
+test("model activity provides stage, matching references, source and escaped model names", () => {
+  const html = renderToStaticMarkup(<ModelTransfers rows={["Downloading · U1, U2 · XIAO RP2040 · Seeed Studio", "Searching · R1 · <custom> · EasyEDA"]} />);
+  for (const text of ["Downloading", "Searching", "U1, U2", "XIAO RP2040", "Seeed Studio", "&lt;custom&gt;", 'aria-live="polite"']) expect(html).toContain(text);
 });

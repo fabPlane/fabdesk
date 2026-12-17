@@ -4,7 +4,7 @@ import { inspectAssemblyBoardModel, needsPreviewExport } from "./assembly-board-
 import { dependenciesMatch } from "./dependency-revision";
 import { sha256Blob } from "./pcb-preview-revision";
 
-export type BoardPreviewModel = { blob: Blob; warnings: string[]; pendingModels: number; digest: string };
+export type BoardPreviewModel = { transfers?: string[]; blob: Blob; warnings: string[]; pendingModels: number; digest: string };
 
 export async function loadProgressiveBoardModel(client: CoreClient, projectId: string, hash: string, board: BoardSourceSelection | undefined,
   run: (options: { localModelsOnly?: boolean; completeLocalPreview?: string }) => Promise<void>,

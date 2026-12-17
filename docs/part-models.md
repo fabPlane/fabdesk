@@ -19,6 +19,14 @@ Online completion can retrieve additional models without new code for each part.
 
 Online lookup sends explicit MPNs to JLCPCB, ordering codes to EasyEDA and asset requests to their hosts. It never uploads the project, paths or reference list. Local-only resolution makes no requests. Downloads reject redirects, oversized responses and incomplete STEP files. The [reviewed catalog](../packages/kicad/src/part-catalog.ts) uses pinned SHA-256 digests. New assets are checksummed in the local cache. Unsupported parts retain the normal library, estimate or missing-model behavior.
 
+## Live downloads and automatic alignment
+
+In **Assembled**, the activity panel shows active references, provider and model name during online lookup, download and alignment. Collapse the panel to free canvas space. After export, **Model sources** records which meshes loaded.
+
+The [archive manifest](../packages/kicad/src/vendor-archives.ts) includes Raspberry Pi Pico, Pico W and Pico 2, plus Seeed Studio XIAO SAMD21, RP2040, nRF52840 Sense, ESP32S3 and ESP32S3 Sense. Both the archive and its selected STEP stream must match the reviewed hashes. The extractor never writes archive paths.
+
+For eligible top-side parts, KiCad measures temporary STEP probes. The resolver checks metric chip resistor and capacitor dimensions against pad spacing, registers single-row 2.54 mm socket tails and four-lead 6 mm switch patterns, and checks numbered direct-solder pad rows on Pico 2 and XIAO RP2040. Unknown polarity, unsupported packages and incompatible pad patterns keep the normal preview with a review note. The process computes placement for visualization only. Native fit checks still use the saved design.
+
 ## Adding a model
 
 Check the provider page and exact package against the footprint. Record the fixed download URL, SHA-256 digest, source class, compatible MPNs and ordering codes. Measure the STEP origin in millimeters and align the offset and Z rotation in the temporary KiCad export. Inspect the unfused GLB for pin orientation, height and individual reference meshes. Test conflicting identities, cold and offline caches, and failed verification. Do not commit vendor CAD binaries.

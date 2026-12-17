@@ -117,6 +117,7 @@ export type SavedModelReference = {
 };
 
 export type SavedFootprint = {
+  alignmentPads?: {n:number;x:number;y:number;kind:string}[];
   mpn?: string;
   lcsc?: string;
   ref: string | null;
@@ -140,7 +141,7 @@ function xyz(node: Sexpr[] | undefined, factor = 1): Vec3 | null {
 }
 
 /** Footprints and their `(model …)` references exactly as saved in `board.kicad_pcb`. */
-export function readSavedBoardModels(boardText: string): SavedFootprint[] {
+export function readSavedBoardModels(boardText: string, includePads=false): SavedFootprint[] {
   const root = parseSexpr(boardText).find((n): n is Sexpr[] => head(n) === "kicad_pcb");
   if (!root) throw new Error("not a kicad_pcb file");
   return children(root, "footprint").map((fp) => {
@@ -202,6 +203,10 @@ export function readSavedBoardModels(boardText: string): SavedFootprint[] {
     return {
       ref: typeof reference === "string" ? reference : null,
       ...(typeof value === "string" ? { value } : {}),
+      ...(includePads ? {alignmentPads:children(fp,"pad").map(p=>{
+        const pos=child(p,"at");
+        return {n:Number(p[1]),kind:String(p[2]),x:numberAt(pos,1)??NaN,y:numberAt(pos,2)??NaN};
+      }).sort((a,b)=>a.n-b.n)} : {}),
       ...(typeof mpn === "string" ? { mpn } : {}),
       ...(typeof lcsc === "string" ? { lcsc } : {}),
       uuid: typeof child(fp, "uuid")?.[1] === "string" ? (child(fp, "uuid")![1] as string) : null,

@@ -1,3 +1,4 @@
+import {alignCandidates,type AlignmentOptions} from "./model-alignment";
 import { preparePartModels } from "./part-catalog";
 import { readFile } from "node:fs/promises";
 import { withModelCache } from "./model-cache-budget";
@@ -14,7 +15,7 @@ export function requiresComponentBody(fp: { footprint?: string; models: readonly
 /** Resolve local models first, then fetch only exact missing official STEP models. */
 type PreparationOptions = {
   board: string; modelProjectDir?: string; signal?: AbortSignal; env?: NodeJS.ProcessEnv; fetch?: ModelFetch;
-  accessories?: readonly {name:string;notes?:string|undefined;ref:string}[]; preview?: boolean; localOnly?: boolean; allowOffline?: boolean;
+  reportModel?: (ref:string,part?:string,source?:string,stage?:"Searching"|"Downloading"|"Aligning")=>void; accessories?: readonly {name:string;notes?:string|undefined;ref:string}[]; preview?: boolean; localOnly?: boolean; allowOffline?: boolean;
 };
 export function prepareBoardModels(cli: KicadCli, options: PreparationOptions) {
   return withModelCache(stockModelCacheRoot(options.env), () => prepare(cli, options));
@@ -23,12 +24,28 @@ async function prepare(cli: KicadCli, options: PreparationOptions) {
   const env = componentModelEnvironment(options.env ?? process.env, cli.path);
   const projectDir = options.modelProjectDir ?? dirname(options.board), warnings: string[] = [];
   const references = new Map<string, string[]>();
-  const footprints=readSavedBoardModels(await readFile(options.board, "utf8"));
+  const footprints=readSavedBoardModels(await readFile(options.board, "utf8"),!!options.preview);
+  const candidates: NonNullable<AlignmentOptions["candidates"]>=[];
   const roots = componentModelLibraryRoots(env,cli.path);
-  const catalog=options.preview ? await preparePartModels(footprints,stockModelCacheRoot(env),options, declared=>{
+  const catalog=options.preview ? await preparePartModels(footprints,stockModelCacheRoot(env),{...options,candidates}, declared=>{
     const model = resolveModelPath(declared,projectDir,env,roots);
     return model.status === "resolved" || model.substitutionCandidates.length > 0;
   }) : undefined;
+  if(catalog && candidates.length){
+    const selected=candidates.filter(c=>!catalog.variants.has(c.index));
+    const refs=selected.map(c=>footprints[c.index]!.ref).join(", ");
+    if(refs)options.reportModel?.(refs,selected.length===1?selected[0]!.id:selected.length+" placements","KiCad","Aligning");
+    const placements=await alignCandidates(cli,footprints,selected,options.signal);
+    options.reportModel?.(refs);
+    for(const c of selected){
+      const fp=footprints[c.index]!,placement=placements.get(c.index);
+      if(!placement){
+        warnings.push(fp.ref+": cached "+c.provider+" STEP for "+c.id+". Placement needs review. "+c.url);
+        continue;
+      }
+      catalog.variants.set(c.index,{ref:fp.ref!,path:c.file,declared:fp.models[0]?.declared??"",placement,provider:c.provider,kind:c.provider==="EasyEDA"?"Supplier":"Manufacturer",url:c.url});
+    }
+  }
   for (const [index,fp] of footprints.entries()) {
     if (catalog?.variants.has(index) && !catalog.variants.get(index)?.socket) continue;
     if (fp.dnp) continue;
@@ -66,6 +83,7 @@ async function prepare(cli: KicadCli, options: PreparationOptions) {
       }
       let path;
       try {
+        if(!options.localOnly) options.reportModel?.(refs.join(", "),declared.split("/").pop()!, "KiCad","Downloading");
         path = await downloadStockModel(declared, { root, signal, ...(options.fetch ? { fetch: options.fetch } : {}) });
       } catch (error) {
         signal.throwIfAborted();
@@ -74,7 +92,7 @@ async function prepare(cli: KicadCli, options: PreparationOptions) {
         pendingModels++;
         warnings.push(`${refs.join(", ")}: could not fetch ${declared}. ${error instanceof Error ? error.message : "Try again when online."}`);
         continue;
-      }
+      } finally { options.reportModel?.(refs.join(", ")); }
       if (!path) warnings.push(`${refs.join(", ")}: exact stock model unavailable (${declared}); no substitute was used.`);
     }
   });

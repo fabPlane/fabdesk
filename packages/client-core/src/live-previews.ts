@@ -15,18 +15,18 @@ export type PreviewKind = "pcb" | "schematic" | "layers" | "model";
 export type PreviewScope = { projectId: string; directory?: string; board?: BoardSourceSelection; enabled?: boolean; foreground?: boolean };
 type PreviewResult = { model?: BoardPreviewModel; layers?: BoardLayers; svg?: string; sheets?: Array<{ path: string; nativeSheet?: { identity: string } | undefined }> };
 const priority: Record<PreviewKind, number> = { pcb: 0, schematic: 1, layers: 2, model: 3 };
-const nativeInput = /(?:\.kicad_(?:pcb|sch|pro|dru|mod|sym)$|\.(?:step|stp|wrl)$|(?:^|\/)(?:fp-lib-table|sym-lib-table|fabdesk.json|fabplane.assembly.json)$)/i;
+const nativeInput = /(?:\.kicad_(?:pcb|sch|pro|dru|mod|sym)$|\.(?:step|stp|wrl)$|(?:^|\/)(?:fp-lib-table|sym-lib-table|fabdesk.json|project.parts.json|fabplane.assembly.json)$)/i;
 export function previewInputStamp(files: readonly { path: string; size: number; mtime: number | string }[]) {
   return JSON.stringify(files.filter(file => nativeInput.test(file.path) && !/(?:^|\/)(?:renders|exports|reports)\//.test(file.path))
     .map(file => [file.path, file.size, file.mtime]).sort((a, b) => String(a[0]).localeCompare(String(b[0]))));
 }
 
-export async function runPreviewTool(client: Pick<CoreClient, "callTool" | "waitJob">, name: string, args: Record<string, unknown>) {
+export async function runPreviewTool(client: Pick<CoreClient, "callTool" | "waitJob">, name: string, args: Record<string, unknown>,onNote?:(note:string|null)=>void) {
   const response = await client.callTool(name, args);
   if (response.jobId) {
     // Keep the queue occupied until the native process exits, even if its observer
     // leaves. The exporter checks captured bytes before publishing.
-    const job = await client.waitJob(response.jobId);
+    const job = await client.waitJob(response.jobId,onNote?{intervalMs:250,onNote}:undefined);
     if (job.status !== "done") throw new Error(job.error ?? "Preview preparation stopped.");
     const result = job.result as { isError?: boolean; text?: string } | null;
     if (result?.isError) throw new Error(result.text ?? "Preview preparation failed.");
@@ -115,7 +115,13 @@ export function useLivePreview(kind: PreviewKind, { projectId, directory = ".", 
           trashChecked = true;
           signal.throwIfAborted();
         }
-        await runPreviewTool(client, name, { ...args, ...extra }); changed = true;
+        let last="";
+        await runPreviewTool(client,name,{...args,...extra},name==="render_glb" && extra.completeLocalPreview ? note=>{
+          const next=note?.startsWith("3D models\n")?note:"";
+          if(signal.aborted || next===last)return;
+          last=next;
+          queries.setQueryData<PreviewResult>(previewKey, prev=>prev?.model?{...prev,model:{...prev.model,transfers:next.split("\n").slice(1,4)}}:prev);
+        }:undefined); changed = true;
       };
       let result: PreviewResult = {};
       try {

@@ -28,7 +28,7 @@ test.each([
     glb = new Blob(["colored"]);
     receipt.artifactSha256 = await sha256Blob(glb);
     receipt.ledLensVersion = 1;
-    receipt.assemblyPreviewVersion = 5;
+    receipt.assemblyPreviewVersion = 6;
   }, () => {}, () => false);
   expect(await (await open()).blob.text()).toBe("colored");
   expect(await (await open()).blob.text()).toBe("colored");

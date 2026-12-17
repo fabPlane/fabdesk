@@ -236,3 +236,32 @@ test("module export adds a separate mesh without replacing the seven-pin socket"
   expect(shapes).toContain("Speaker terminals");
   expect(shapes).not.toContain("MAX98357A");
 });
+
+test("manufacturer archives reject unpinned bytes and report transfer stages", async () => {
+  const root = await directory(),
+    events: string[] = [];
+  const fp = {
+    ...readSavedBoardModels(board)[0]!,
+    models: [],
+    value: "Raspberry Pi Pico 2",
+    mpn: "",
+    lcsc: "",
+    footprint: "Module:Pi",
+  };
+  const result = await preparePartModels(
+    [fp],
+    root,
+    {
+      reportModel: (ref, part, provider, stage) => events.push(stage ?? "finished"),
+      fetch: async (url, options) => {
+        expect(url.startsWith("https://pip-assets.raspberrypi.com/")).toBe(true);
+        expect(options.redirect).toBe("error");
+        return new Response(step);
+      },
+    },
+    () => false,
+  );
+  expect(result.pending).toBe(1);
+  expect(result.variants.size).toBe(0);
+  expect(events).toEqual(["Searching", "Downloading", "finished"]);
+});

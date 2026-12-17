@@ -1,3 +1,4 @@
+import { inflateRawSync } from "node:zlib";
 import { cacheWriteCompleted, withModelCache } from "./model-cache-budget";
 import { fabdeskHome } from "@fabdesk/auth-client";
 import { createHash, randomUUID } from "node:crypto";
@@ -18,7 +19,7 @@ const MAX_BYTES = 50 * 1024 * 1024;
 export const stockModelCacheRoot = (env: NodeJS.ProcessEnv = process.env) => join(fabdeskHome(env), "cache", "kicad-models");
 const sha = (value: string | Uint8Array) => createHash("sha256").update(value).digest("hex");
 export type StockModel = { commit: string; path: string };
-type Source = StockModel & { discovered?: {url:string; blob?:string}; pinned?: { url: string; digest: string } };
+type Source = StockModel & { discovered?: {url:string; blob?:string; zip?:{archive:string;offset:number;length:number;digest:string}}; pinned?: { url: string; digest: string } };
 
 /** Only an exact official library/file reference is eligible. No custom paths, URLs or traversal. */
 export function officialStockModel(declared: string): StockModel | null {
@@ -140,7 +141,13 @@ async function fetchModel(model: Source, root: string, cancellation: AbortSignal
       chunks.push(part.value);
     }
   } finally { await reader.cancel().catch(() => {}); reader.releaseLock(); }
-  const data = Buffer.concat(chunks);
+  let data:Buffer = Buffer.concat(chunks);
+  const zip=model.discovered?.zip;
+  if(zip){
+    if(sha(data)!==zip.archive) throw new Error("Manufacturer archive changed");
+    data=inflateRawSync(data.subarray(zip.offset,zip.offset+zip.length),{maxOutputLength:MAX_BYTES});
+    if(sha(data)!==zip.digest)throw new Error("Manufacturer model changed");
+  }
   if (!data.subarray(0, 256).toString().trimStart().startsWith("ISO-10303-21;") || !data.subarray(-512).toString().includes("END-ISO-10303-21;"))
     throw new Error("Stock model response was not a complete STEP file");
   signal.throwIfAborted();
