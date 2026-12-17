@@ -3,7 +3,7 @@ import type { StudioComponent, StudioOffer } from "@fabdesk/protocol";
 import { Button } from "../components/ui";
 import { asEdit, neutral, type StudioState } from "./useComponentStudio";
 import { supplyLines } from "./studio-stock";
-import type { summarizeModelWarnings } from "./model-warnings";
+import { fitSummary, type summarizeModelWarnings } from "./model-warnings";
 import "./component-studio.css";
 
 type Notes = ReturnType<typeof summarizeModelWarnings>;
@@ -14,7 +14,9 @@ function Editor({ s, p, notes }: { s: StudioState; p: StudioComponent; notes: No
   const [term, setTerm] = useState(p.mpn || p.lcsc || p.value);
   const edit = s.active ?? asEdit(p),
     a = edit.adjustment ?? neutral;
-  const found = s.fit?.refs.includes(p.ref);
+  const found =
+    s.fit?.refs.includes(p.ref) &&
+    (!p.adjustment?.candidate || notes.manual.get(p.ref) === p.adjustment.candidate);
   const candidate = notes.candidates.get(p.ref);
   const manual = notes.manual.get(p.ref);
   const update = (delta: Partial<typeof a>) => s.edit({ ...edit, adjustment: { ...a, ...delta } });
@@ -196,7 +198,9 @@ function Editor({ s, p, notes }: { s: StudioState; p: StudioComponent; notes: No
       ) : (
         <p>
           {s.fit
-            ? "No reference-linked body to adjust. Try assigning an exact part."
+            ? candidate
+              ? "Load the cached model to enable placement controls."
+              : "No reference-linked body to adjust. Try assigning an exact part."
             : "Waiting for 3D geometry…"}
         </p>
       )}
@@ -377,12 +381,7 @@ export function ComponentStudio({ s, notes }: { s: StudioState; notes: Notes }) 
                     No linked body for {absent.map((p) => p.ref).join(", ")}
                   </p>
                 )}
-                <p>
-                  {fit.pairs.length
-                    ? fit.pairs.length +
-                      (fit.pairs.length === 1 ? " possible collision" : " possible collisions")
-                    : "No overlaps above 0.02 mm among linked bodies"}
-                </p>
+                <p>{fitSummary(fit)}</p>
                 {fit.limited && (
                   <p className="fd-studio-warn">Partial scan. Some pairs only checked by bounds.</p>
                 )}

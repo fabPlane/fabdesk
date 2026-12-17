@@ -3,7 +3,7 @@ import * as T from "three";
 import type { StudioComponent, StudioOffer } from "@fabdesk/protocol";
 import { AssemblyPose, inspectFit } from "./assembly-fit";
 import { supplyLines } from "./studio-stock";
-import { summarizeModelWarnings } from "./model-warnings";
+import { fitSummary, summarizeModelWarnings } from "./model-warnings";
 
 test("world offsets use board mm under transformed parents and reset without drift", () => {
   const scene = new T.Group();
@@ -83,4 +83,14 @@ test("tier prices use total units across references, exact codes and MPNs only",
   expect(line({ stock: 10 }).status).toBe("Review allowance");
   expect(line({ stock: 9 }).status).toBe("Short by 1");
   expect(line({ code: "C124" }).total).toBeNull();
+});
+
+test("missing or partial geometry cannot look like a successful clearance check", () => {
+  const fit = { refs: [], pairs: [], limited: false };
+  expect(fitSummary(fit)).toContain("at least two");
+  expect(fitSummary({ ...fit, refs: ["U1"] })).toContain("at least two");
+  expect(fitSummary({ ...fit, refs: ["U1", "U2"], limited: true })).toContain("incomplete");
+  expect(
+    summarizeModelWarnings(["U2: no 3D model is assigned; add the exact part model."]).absent,
+  ).toEqual(["U2"]);
 });
