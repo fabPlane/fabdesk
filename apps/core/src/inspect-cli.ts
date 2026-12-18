@@ -1,6 +1,7 @@
 import { readFile } from "node:fs/promises";
 import { parseArgs } from "node:util";
-import { inspectBoardFile } from "@fabdesk/tools";
+import { KicadLibraryCatalog } from "./kicad-library-catalog";
+import { boardExperiment, inspectBoardFile } from "@fabdesk/tools";
 
 const usage = `Read a saved PCB as JSON. No daemon, credentials, report writes or DRC.
 fabpcb inspect [--board board.kicad_pcb] [--all] [--net NAME] [--ref REF] [--pad REF.PAD]
@@ -14,6 +15,13 @@ JSON accepts all (boolean), nets, references, pads, pinChecks, mating, pathPairs
 Example: {"paths":[{"from":"J1.1","to":"U1.2","viaMm":1.6}]}
 Example: {"pads":["J1.1"],"pinChecks":[{"pad":"U1.1","net":"GND"}]}
 Example: {"pathPairs":[{"p":"P","n":"N","pPads":["J1.1","U1.1"],"nPads":["J1.2","U1.2"],"viaMm":1.6}]}
+fabpcb inspect [--board BASE] --compare FILE [--compare FILE ...] [--intent FILE] [--all]
+fabpcb inspect [--board FILE] --screen [--intent FILE] [--all]
+Compare saved layouts or screen one board. Optional sourced intent JSON applies to all boards.
+--all adds per-net copper, supply-pad proximity, pair and rail details. No automatic adoption.
+fabpcb inspect --symbol Library:Name [--footprint Library:Name ...]
+Batch local KiCad library data, pins, lands and datasheet references. Uses KICAD_SYMBOL_DIR and
+KICAD_FOOTPRINT_DIR, without project table overrides. Missing IDs appear in missing.
 Exit 0 means measured. Inspect unknown and mismatch results separately.\n`;
 
 export async function inspectCli(args: string[]) {
@@ -22,6 +30,11 @@ export async function inspectCli(args: string[]) {
       args,
       options: {
         all: { type: "boolean" },
+        compare: { type: "string", multiple: true },
+        screen: { type: "boolean" },
+        intent: { type: "string" },
+        symbol: { type: "string", multiple: true },
+        footprint: { type: "string", multiple: true },
         board: { type: "string" },
         request: { type: "string" },
         from: { type: "string" },
@@ -39,11 +52,50 @@ export async function inspectCli(args: string[]) {
     }
     const measuring =
       values.from !== undefined || values.to !== undefined || values["via-mm"] !== undefined;
+    const selecting =
+      values.net || values.ref || values.pad || measuring || values.request !== undefined;
+    const experiment = values.screen || values.compare || values.intent !== undefined;
+    if (values.symbol || values.footprint) {
+      if (values.board || selecting || experiment || values.all)
+        throw Error("Use --symbol and --footprint separately from board inspection");
+      const catalog = new KicadLibraryCatalog({
+        symbols: process.env.KICAD_SYMBOL_DIR,
+        footprints: process.env.KICAD_FOOTPRINT_DIR,
+      });
+      const parts = [],
+        missing = [];
+      for (const kind of ["symbol", "footprint"] as const) {
+        for (const libId of new Set(values[kind])) {
+          if (!catalog.has(kind)) throw Error("No configured " + kind + " library directory");
+          const part = await catalog.describe(kind, libId);
+          if (part) parts.push(part);
+          else missing.push({ kind, libId });
+        }
+      }
+      process.stdout.write(JSON.stringify({ parts, missing }) + "\n");
+      return 0;
+    }
+    const file = values.board ?? "board.kicad_pcb";
+    if (experiment) {
+      if (selecting)
+        throw Error("Use --screen or --compare separately from selectors and --request");
+      const targets = [];
+      for (const candidate of values.compare ?? [])
+        targets.push({ file: candidate, bytes: await readFile(candidate) });
+      const intent =
+        values.intent === undefined ? undefined : JSON.parse(await readFile(values.intent, "utf8"));
+      const result = boardExperiment(await readFile(file), targets, intent, values.all);
+      process.stdout.write(JSON.stringify({ file, ...result }) + "\n");
+      return 0;
+    }
     if (measuring && (!values.from || !values.to))
       throw Error("Provide both --from REF.PAD and --to REF.PAD");
     const allowance = values["via-mm"];
     if (allowance !== undefined && !allowance.trim()) throw Error("Expected a number for --via-mm");
-    if (values.request !== undefined && (values.all || values.net || values.ref || values.pad || measuring))
+    if (
+      values.request !== undefined &&
+      (values.all || values.net || values.ref || values.pad || measuring)
+    )
       throw Error("Use either --request or individual selectors");
     const query =
       values.request === undefined
@@ -61,7 +113,6 @@ export async function inspectCli(args: string[]) {
               ? await readFile(values.request.slice(1), "utf8")
               : values.request,
           );
-    const file = values.board ?? "board.kicad_pcb";
     const result = inspectBoardFile(await readFile(file), query);
     process.stdout.write(JSON.stringify(result) + "\n");
     return 0;

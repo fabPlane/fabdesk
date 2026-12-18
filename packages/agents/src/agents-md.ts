@@ -103,12 +103,12 @@ ${!ctx.interfaceMode && ctx.boardWorkflow ? "| `circuit.netlist.json` | Source f
 ${
   ctx.interfaceMode
     ? ""
-    : `${ctx.toolsMarkdown ? `${ctx.toolsMarkdown}\n\n` : ""}- All core PCB MCP tools are already loaded on \`${mcp}\`. Examples via project_status help=tool.field.
+    : `${ctx.toolsMarkdown ? `${ctx.toolsMarkdown}\n\n` : ""}- All core PCB MCP tools are already loaded on \`${mcp}\`. Help: project_status help=tool.field.
 - Edit sheets with \`schematic_edit\` or compile \`circuit.netlist.json\` with \`circuit_build\`.
 
 ## Working guidelines
 - Freedom by default: direct edits, Python and \`$KICAD_CLI\` are valid. Use \`board_check\` for DRC, parity, ERC or mating targets.
-- PCB JSON via \`"$FABDESK_CLI" inspect --pad J1.1\` or \`--all\` (parts, pads, segments, vias). \`--board FILE\` optional.${ctx.bundledRouter ? '\n- Freerouting via `"$FABDESK_FREEROUTING_JAVA" -jar "$FREEROUTING_JAR"`.' : ""}
+- Offline \`"$FABDESK_CLI" inspect\`: --all, --pad J1.1, --screen, --compare FILE, --symbol Lib:ID, --footprint Lib:ID.${ctx.bundledRouter ? '\n- Freerouting via `"$FABDESK_FREEROUTING_JAVA" -jar "$FREEROUTING_JAR"`.' : ""}
 - Save confirmed drillProfile, railAmps and targets in board.intent.json (project_status help=intent). Use board_route action=repair, recheck with camDir after export. Report unchecked risks.
 - Never create symlinks in the project root. Respect KiCad locked items unless explicitly approved.${ctx.kicadCli ? `\n- KiCad: \`${ctx.kicadCli}\`.` : ""}${
         ctx.shellExecutables

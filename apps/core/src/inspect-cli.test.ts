@@ -132,13 +132,18 @@ test("inspect --all reads the selected board including padless parts and unassig
   try {
     const pcb = join(dir, "other board.kicad_pcb");
     const transformed = board.replace("(at 20 30 90)", "(transform (translate 20 30) (rotate 90))");
-    const bytes = Buffer.from(transformed.slice(0, -1) + `
+    const bytes = Buffer.from(
+      transformed.slice(0, -1) +
+        `
       (footprint "Test:Mount" (layer "B.Cu") (at 8 2) (property "Reference" "H1"))
       (via (at 22 35) (size 0.6) (drill 0.3) (layers "F.Cu" "B.Cu") (net 1))
-      (arc (start 22 35) (mid 23 36) (end 24 35) (layer "F.Cu") (width 0.2) (net 1)))`);
+      (arc (start 22 35) (mid 23 36) (end 24 35) (layer "F.Cu") (width 0.2) (net 1)))`,
+    );
     await writeFile(pcb, bytes);
-    const proc = Bun.spawn([process.execPath, join(import.meta.dir, "main.ts"), "inspect", "--all", "--board", pcb],
-      { cwd: dir, stdout: "pipe", stderr: "pipe" });
+    const proc = Bun.spawn(
+      [process.execPath, join(import.meta.dir, "main.ts"), "inspect", "--all", "--board", pcb],
+      { cwd: dir, stdout: "pipe", stderr: "pipe" },
+    );
     const result = JSON.parse(await new Response(proc.stdout).text());
     expect(await proc.exited).toBe(0);
     expect(result).toEqual(JSON.parse(JSON.stringify(inspectBoardFile(bytes, { all: true }))));
@@ -151,6 +156,68 @@ test("inspect --all reads the selected board including padless parts and unassig
     expect(result.vias).toHaveLength(1);
     expect(result.arcNets).toEqual(["P"]);
     expect(inspectBoardFile(bytes, { references: ["H1"] }).pads).toEqual([]);
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test("compare saved alternatives independently and resolve library references offline", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "inspect-experiment-"));
+  try {
+    const run = async (...args: string[]) => {
+      const p = Bun.spawn(
+        [process.execPath, join(import.meta.dir, "main.ts"), "inspect", ...args],
+        {
+          cwd: dir,
+          env: { PATH: process.env.PATH, KICAD_SYMBOL_DIR: dir },
+          stdout: "pipe",
+          stderr: "pipe",
+        },
+      );
+      const output = await new Response(p.stdout).text();
+      if (await p.exited) throw Error(await new Response(p.stderr).text());
+      return JSON.parse(output);
+    };
+    const base = board.replace("(at 20", "(locked yes) (at 20");
+    await writeFile(join(dir, "board.kicad_pcb"), base);
+    await writeFile(
+      join(dir, "other.kicad_pcb"),
+      base
+        .replace("20 30", "21 30")
+        .replace("22 35", "22 36")
+        .replace("(net 1))", '(net "OTHER"))'),
+    );
+    await writeFile(join(dir, "intent.json"), '{"source":"fixture","minWidthMm":{"P":0.3}}');
+    const result = await run(
+      "--compare",
+      "other.kicad_pcb",
+      "--compare",
+      "board.kicad_pcb",
+      "--intent",
+      "intent.json",
+      "--all",
+    );
+    expect(result.baseline.copper.P.minWidthMm).toBe(0.2);
+    expect(result.baseline.review.checks[0].status).toBe("outside");
+    expect(result.candidates[0].delta).toMatchObject({
+      components: ["J1"],
+      lockedChanged: ["J1"],
+      padAssignments: ["J1.1"],
+      straightMm: 1,
+    });
+    expect(result.candidates[1].delta.nets).toEqual([]);
+    expect(await readFile(join(dir, "board.kicad_pcb"), "utf8")).toBe(base);
+    await expect(run("--screen", "--pad", "J1.1")).rejects.toThrow("separately");
+    await writeFile(
+      join(dir, "Local.kicad_sym"),
+      `(kicad_symbol_lib
+      (symbol "Base" (property "Description" "Base part") (property "Datasheet" "https://example.org/base"))
+      (symbol "Part" (extends "Base") (property "Description" "Derived part") (property "Datasheet" "https://example.org/part")))`,
+    );
+    const library = await run("--symbol", "Local:Part", "--symbol", "Local:Missing");
+    expect(library.parts[0].description).toBe("Derived part");
+    expect(library.parts[0].datasheet).toBe("https://example.org/part");
+    expect(library.missing).toEqual([{ kind: "symbol", libId: "Local:Missing" }]);
   } finally {
     await rm(dir, { recursive: true, force: true });
   }
