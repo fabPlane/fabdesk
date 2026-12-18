@@ -9,10 +9,16 @@ not bundled: the desktop installs it on demand from that repository's public Git
 | --- | --- |
 | ![Not installed](images/fab-mill-addon/v2/01-not-installed.png) | ![Installed](images/fab-mill-addon/v2/02-installed.png) |
 
+When it is running, **Open** shows the fab_mill web app inline under the card and **Expand** opens it in
+a near-full-window dialog, which is where CAM work is comfortable:
+
 ![fab_mill running inside fabdesk with the A13 2L example board](images/fab-mill-addon/v2/03-running-a13-board.png)
 
-The screenshots are from the real desktop app (`bun run dev`) installing the public v0.1.0 release
-anonymously.
+![Clearance / DFM findings for the same board](images/fab-mill-addon/v2/04-running-findings.png)
+
+The screenshots are of the real desktop window (`bun run dev`, macOS `screencapture -l`) after an
+anonymous install of the public v0.1.0 release: no `GITHUB_TOKEN` / `GH_TOKEN` in the app's
+environment, and the log showed only `[fab-mill] … (public, unauthenticated)` requests.
 
 ## Flow
 

@@ -1,7 +1,7 @@
 import type { FabMillBridge, FabMillState } from "@fabdesk/protocol";
 import { useEffect, useState } from "react";
 import { useCore } from "@fabdesk/client-core";
-import { Badge, Button } from "../components/ui";
+import { Badge, Button, Dialog } from "../components/ui";
 import { actionLabel, fabMillView, shortSha, targetLabel, type FabMillAction } from "./fab-mill";
 
 /** Where the add-on comes from; the main process enforces the same repository. */
@@ -38,6 +38,8 @@ export interface FabMillCardProps {
 export function FabMillCard({ bridge, openExternal, initialState, initialOpen = false }: FabMillCardProps) {
   const [state, setState] = useState<FabMillState | null>(initialState ?? null);
   const [embedded, setEmbedded] = useState(initialOpen);
+  /** The embedded GUI in a near-full-window dialog; the Settings column is too narrow for CAM work. */
+  const [expanded, setExpanded] = useState(false);
   const [callError, setCallError] = useState<string | null>(null);
 
   useEffect(() => {
@@ -200,22 +202,44 @@ export function FabMillCard({ bridge, openExternal, initialState, initialOpen = 
         )}
       </div>
 
-      {running && embedded && (
+      {running && embedded && !expanded && (
         <div className="overflow-hidden rounded-lg border border-border" data-testid="fab-mill-embed">
           <div className="flex items-center justify-between border-b border-border bg-panel-2 px-3 py-1.5 text-[11px]">
             <span className="font-medium">fab_mill · {running.url}</span>
-            <Button size="sm" variant="ghost" onClick={() => setEmbedded(false)}>
-              Hide
-            </Button>
+            <div className="flex items-center gap-1">
+              <Button size="sm" variant="ghost" onClick={() => setExpanded(true)}>
+                Expand
+              </Button>
+              <Button size="sm" variant="ghost" onClick={() => setEmbedded(false)}>
+                Hide
+              </Button>
+            </div>
           </div>
-          <iframe
-            title="fab_mill"
-            src={running.url}
-            className="block h-[520px] w-full bg-white"
-            sandbox="allow-scripts allow-same-origin allow-forms allow-downloads allow-modals"
-          />
+          <FabMillFrame url={running.url} className="block h-[520px] w-full bg-white" />
         </div>
       )}
+
+      <Dialog
+        open={Boolean(running && embedded && expanded)}
+        onClose={() => setExpanded(false)}
+        title={running ? `PCB Milling (fab_mill) · ${running.url}` : "PCB Milling (fab_mill)"}
+        className="h-[94vh] w-[96vw]"
+        bare
+      >
+        {running && <FabMillFrame url={running.url} className="block h-full w-full bg-white" testId="fab-mill-embed-expanded" />}
+      </Dialog>
     </div>
+  );
+}
+
+function FabMillFrame({ url, className, testId }: { url: string; className: string; testId?: string }) {
+  return (
+    <iframe
+      title="fab_mill"
+      src={url}
+      className={className}
+      sandbox="allow-scripts allow-same-origin allow-forms allow-downloads allow-modals"
+      {...(testId ? { "data-testid": testId } : {})}
+    />
   );
 }

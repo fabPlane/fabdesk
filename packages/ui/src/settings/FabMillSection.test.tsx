@@ -68,6 +68,11 @@ describe("FabMillCard", () => {
     const open = render({ status: "running", installed, running }, true);
     expect(open).toContain('<iframe title="fab_mill" src="http://127.0.0.1:41234"');
     expect(disabledButtons(open)).toEqual(["Open"]);
+    expect(buttons(open)).toContain("Expand");
+    expect(buttons(open)).toContain("Hide");
+    // One frame only: the expanded dialog is closed until Expand is clicked.
+    expect(open.match(/<iframe/g)?.length).toBe(1);
+    expect(open).not.toContain("fab-mill-embed-expanded");
   });
 
   test("error: message is announced", () => {
