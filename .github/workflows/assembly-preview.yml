@@ -62,6 +62,7 @@ jobs:
           ./packages/kicad/test/assembly-preview.test.ts
           ./packages/kicad/test/glb-integrity.test.ts
           ./packages/kicad/test/model-alignment.test.ts
+          ./packages/kicad/test/universal-resolver.test.ts
           ./packages/client-core/src/progressive-board-model.test.ts
           ./packages/ui/src/board/assembly-fit.test.ts
           ./packages/ui/src/board/model-part-selection.test.ts

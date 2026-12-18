@@ -130,10 +130,10 @@ for (let start = 0; start < parts.length; start += 10) {
     loaded,
   );
   const out = await assemblyGlb(bytes, overlay, prep.partModels);
-  await Bun.write(join(dir, "assembled.glb"), out);
+  await Bun.write(join(dir, offline ? "replay.glb" : "assembled.glb"), out);
   const roots = measureGlb(out).roots;
   await Bun.write(
-    join(dir, "notes.json"),
+    join(dir, offline ? "replay-notes.json" : "notes.json"),
     q({
       events,
       warnings: [...prep.warnings, ...native.warnings, ...warnings, ...overlay.warnings],

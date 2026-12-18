@@ -14,13 +14,14 @@ bun scripts/model-benchmark/library.ts <scratch>
 bun scripts/model-benchmark/fixtures.ts <scratch>
 bun scripts/model-benchmark/run.ts <scratch> --resume
 bun scripts/model-benchmark/run.ts <scratch> --offline
+bun scripts/model-benchmark/report.ts <scratch>
 ```
 
-Replace `<scratch>` with the directory path. The middle two commands contact public suppliers. Fixture collection can be resumed after a provider pause. The online runner reuses cached downloads and with `--resume` waits 65 seconds before one retry per refused batch. Longer provider cooldowns still apply. The offline runner reuses the same cache. The first online attempt was refused. Recorded results include subsequent paced attempts. Availability, installed assets and the cache affect results.
+Replace `<scratch>` with the directory path. The fixture and online commands contact public suppliers. Fixture collection can be resumed after a provider pause. The online runner reuses cached downloads and with `--resume` waits 65 seconds before one retry per refused batch. Longer provider cooldowns still apply. The offline runner reuses the same cache. The first online attempt was refused. Recorded results include subsequent paced attempts. Availability, installed assets and the cache affect results.
 
 ## Interpret the output
 
 * `stock.json` reports `verified` only when the control renders and vertex count and all six bounds agree within 0.02 mm. This comparison cannot establish exact manufacturer identity.
 * `report.json` and `offline.json` use `cad` for a resolved mesh that passed export checks. Require a single nonempty body above the board with nonzero XY extents and bounds reaching within 1 mm of the origin on both axes. Supplier matches remain candidates in the app when inferred from pads.
 * `generated` denotes a geometry estimate. `review` flags a failed comparison or placement screen. `missing` means no usable body was found. No result certifies electrical correctness, clearances or physical fit.
-* `results.csv` summarizes the Windows run. Inspect the per-board GLBs and notes in scratch for details. No downloaded CAD or private project files are included.
+* `results.csv` summarizes the Windows run. The last command recreates this file in scratch and checks control recovery and offline equivalence. Inspect the per-board GLBs and notes in scratch for details. No downloaded CAD or private project files are included.
