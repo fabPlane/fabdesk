@@ -382,6 +382,7 @@ export async function serve(opts: ServeOptions = {}): Promise<Daemon> {
     version: config.version,
     store: store.settings,
     allowed: () => reportsProductEvents && hasArchiveConsent(),
+    activityLinks: funnel,
     identity: () => {
       const state = auth.state();
       const accountSubject =
@@ -436,9 +437,14 @@ export async function serve(opts: ServeOptions = {}): Promise<Daemon> {
       }
     },
   );
+  const signedIn = auth.state();
+  const priorSubject = funnel.identifiedSubject();
+  if (priorSubject && (signedIn.status === "signed_out" ||
+      (signedIn.status === "signed_in" && signedIn.principal?.subject?.trim() !== priorSubject))) {
+    funnel.resetIdentity();
+  }
   funnel.record("onboarding_app_launched");
   if (adopted.phId) funnel.record("onboarding_landing");
-  const signedIn = auth.state();
   if (signedIn.status === "signed_in" && signedIn.principal?.subject) {
     funnel.identify(signedIn.principal.subject);
   }
@@ -995,6 +1001,7 @@ export async function serve(opts: ServeOptions = {}): Promise<Daemon> {
       for (const archive of archives) archive.close();
       await telemetry.shutdown();
       await productAnalytics.flush();
+      await Promise.race([funnel.flush(), Bun.sleep(1_000)]);
       await backfillTask;
       await Promise.allSettled([...archiveTasks]);
       store.close();
