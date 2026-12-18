@@ -10,7 +10,7 @@
 import { app } from "electron";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { PROD_CORE_HOME_DIR, resolveCoreHome } from "./dev-profile";
+import { PROD_CORE_HOME_DIR, resolveCoreHome, useLocalAuth } from "./dev-profile";
 
 interface DesktopPrefs {
   localAuth?: boolean;
@@ -51,9 +51,8 @@ export function localAuthAllowed(): boolean {
   return !app.isPackaged || existsSync(devMarkerPath());
 }
 
-/** Local auth is on by default for the isolated Dev profile; production identity needs an opt-in. */
-export function localAuthEnabled(defaultOn = !app.isPackaged): boolean {
-  const enabled = readPrefs().localAuth ?? defaultOn;
+export function localAuthEnabled(devProfile: boolean): boolean {
+  const enabled = useLocalAuth({ devProfile, preference: readPrefs().localAuth, env: process.env });
   if (enabled) ensureDevMarker();
   return enabled;
 }
