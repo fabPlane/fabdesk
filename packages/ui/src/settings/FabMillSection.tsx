@@ -4,6 +4,9 @@ import { useCore } from "@fabdesk/client-core";
 import { Badge, Button } from "../components/ui";
 import { actionLabel, fabMillView, shortSha, targetLabel, type FabMillAction } from "./fab-mill";
 
+/** Where the add-on comes from; the main process enforces the same repository. */
+export const FAB_MILL_SOURCE = "github.com/fabPlane/fabmill";
+
 /** The desktop preload's fab_mill bridge; absent in the web and mobile hosts. */
 export function desktopFabMillBridge(): FabMillBridge | undefined {
   if (typeof window === "undefined") return undefined;
@@ -100,6 +103,9 @@ export function FabMillCard({ bridge, openExternal, initialState, initialOpen = 
           Turn Gerber and drill files into isolation-milling, drilling and outline toolpaths, preview them in
           a simulation, and drive a desktop PCB mill. Runs locally on this computer at 127.0.0.1, with an
           HTTP/SSE/MCP bridge that agents can use.
+        </p>
+        <p className="mt-1 text-[11px] leading-5 text-muted" data-testid="fab-mill-source">
+          Source: <code className="font-mono">{FAB_MILL_SOURCE}</code> (open source, public releases; no sign-in needed)
         </p>
 
         {installed && (

@@ -1,16 +1,24 @@
 # PCB milling add-on (fab_mill)
 
-`fab_mill` ([fabPlane/fab_mill](https://github.com/fabPlane/fab_mill)) turns Gerber and drill files into
+`fab_mill` (open source at [fabPlane/fabmill](https://github.com/fabPlane/fabmill)) turns Gerber and drill files into
 isolation-milling, drilling and outline toolpaths, simulates them, and drives a desktop PCB mill. It is
-not bundled: the desktop installs it on demand from GitHub Releases under **Settings → Add-ons**.
+not bundled: the desktop installs it on demand from that repository's public GitHub Releases under
+**Settings → Add-ons**. No GitHub account or token is needed.
 
-![Not installed](images/fab-mill-addon/01-addon-not-installed.png)
+| Not installed | Installed and verified |
+| --- | --- |
+| ![Not installed](images/fab-mill-addon/v2/01-not-installed.png) | ![Installed](images/fab-mill-addon/v2/02-installed.png) |
+
+![fab_mill running inside fabdesk with the A13 2L example board](images/fab-mill-addon/v2/03-running-a13-board.png)
+
+The screenshots are from the real desktop app (`bun run dev`) installing the public v0.1.0 release
+anonymously.
 
 ## Flow
 
 | Step | Code |
 | --- | --- |
-| Read the latest release's `manifest.json` and validate it | `apps/desktop/src/main/mill-runtime.ts` (`validateFabMillManifest`) |
+| Read `https://github.com/fabPlane/fabmill/releases/latest/download/manifest.json` (anonymous) and validate it | `apps/desktop/src/main/mill-runtime.ts` (`validateFabMillManifest`) |
 | Pick `${process.platform}-${process.arch}`, else `portable` | `pickArtifact` |
 | Download with progress; size and SHA-256 must match the manifest | `FabMillAddon.install` |
 | Extract into a staging directory: files and directories only | `apps/desktop/src/main/mill-archive.ts` |
@@ -24,7 +32,7 @@ are main-process policy. Types and channel names are in `packages/protocol/src/f
 
 ## Security invariants
 
-- Artifact URLs must be `https://github.com/fabPlane/fab_mill/releases/download/<tag>/fab-mill-<target>.tar.gz`
+- Artifact URLs must be `https://github.com/fabPlane/fabmill/releases/download/<tag>/fab-mill-<target>.tar.gz`
   for the manifest's own tag (plus, with `FABDESK_FAB_MILL_MANIFEST_URL`, files beside that manifest).
 - The archive SHA-256 is checked before anything is unpacked. Extraction refuses symlinks, hard links,
   devices, FIFOs, absolute or `..` paths (including via pax / GNU long names), duplicates and case
@@ -34,13 +42,29 @@ are main-process policy. Types and channel names are in `packages/protocol/src/f
 - The process listens on `127.0.0.1` only and does not inherit `GITHUB_TOKEN` / `GH_TOKEN`.
 - It stops on **Stop**, before uninstall/update, and when the app quits (SIGTERM, then SIGKILL after 3 s).
 
-## Private releases and overrides
+## Download paths
 
-`fabPlane/fab_mill` is private for now, so the public download URL answers 404. The desktop then uses a
-GitHub token (`GITHUB_TOKEN`, else `GH_TOKEN`, else `gh auth token`) against the GitHub API only:
-`/repos/fabPlane/fab_mill/releases/latest` for the asset list, then each asset with
-`Accept: application/octet-stream`. The signed redirect GitHub returns is followed without the token.
-The token is never logged or shown.
+1. **Primary: anonymous public download.** The manifest comes from
+   `https://github.com/fabPlane/fabmill/releases/latest/download/manifest.json` and each artifact from the
+   `releases/download/<tag>/` URL the manifest lists. No `Authorization` header is sent.
+2. **Secondary: authenticated GitHub API fallback.** Only when github.com answers 401/403/404 *and*
+   `GITHUB_TOKEN` or `GH_TOKEN` is already set (for example, a private mirror behind
+   `FABDESK_FAB_MILL_RELEASE_API_URL`). It calls `/repos/fabPlane/fabmill/releases/latest` for the asset
+   list, then each asset with `Accept: application/octet-stream`, and follows GitHub's signed redirect
+   without the token. The `gh` CLI is never invoked.
+
+The main-process log shows which path was used, for example:
+
+```
+[fab-mill] manifest (public, unauthenticated): GET https://github.com/fabPlane/fabmill/releases/latest/download/manifest.json
+[fab-mill] manifest (public, unauthenticated): 200
+[fab-mill] artifact (public, unauthenticated): GET https://github.com/fabPlane/fabmill/releases/download/v0.1.0/fab-mill-darwin-arm64.tar.gz
+```
+
+Logged URLs are cut to origin and path (signed URLs carry credentials in the query); tokens are never
+logged or shown.
+
+## Overrides
 
 For local testing:
 
@@ -52,6 +76,6 @@ For local testing:
 ## Tests
 
 `apps/desktop/src/main/mill-*.test.ts` cover manifest policy, tampered archives and entries, unsafe
-archives, the private-release token path, and a full mock-release → install → launch →
+archives, the anonymous public path (no token sent, no API call), the token-only-on-API fallback, and a full mock-release → install → launch →
 `/bridge/health` → stop run for both the portable bundle and a native entry.
 `packages/ui/src/settings/FabMillSection.test.tsx` renders every UI state.

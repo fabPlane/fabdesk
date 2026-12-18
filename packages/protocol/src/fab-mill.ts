@@ -1,5 +1,5 @@
 /**
- * Optional PCB milling add-on (`fab_mill`, fabPlane/fab_mill) installed on demand from GitHub
+ * Optional PCB milling add-on (`fab_mill`, public at github.com/fabPlane/fabmill) installed on demand from GitHub
  * Releases. The renderer only ever sees this state; the repository, manifest URL, checksums and
  * install path are main-process policy and never renderer input.
  */

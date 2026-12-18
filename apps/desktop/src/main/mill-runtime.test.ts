@@ -8,6 +8,8 @@ import {
   FabMillAddon,
   allowedEndpoint,
   expectedEntry,
+  loggableUrl,
+  resolveGitHubToken,
   pickArtifact,
   validateAddonJson,
   validateFabMillManifest,
@@ -18,7 +20,7 @@ import { FabMillSupervisor } from "./mill-supervisor";
 import { FAKE_FAB_MILL_SERVER, TEST_COMMIT, addonArchive, manifestFor, sha256 } from "./mill-test-support";
 
 const HOST = `${process.platform}-${process.arch}`;
-const RELEASE_BASE = "https://github.com/fabPlane/fab_mill/releases/download/v0.1.0/";
+const RELEASE_BASE = "https://github.com/fabPlane/fabmill/releases/download/v0.1.0/";
 const roots: string[] = [];
 const servers: Array<{ stop(force?: boolean): unknown }> = [];
 const supervisors: FabMillSupervisor[] = [];
@@ -72,8 +74,8 @@ describe("manifest policy", () => {
     ["tag/version mismatch", (m: any) => (m.tag = "v0.2.0")],
     ["commit", (m: any) => (m.commit = "abc")],
     ["untrusted host", (m: any) => (m.artifacts["linux-x64"].url = "https://evil.invalid/fab-mill-linux-x64.tar.gz")],
-    ["other repository", (m: any) => (m.artifacts["linux-x64"].url = "https://github.com/someone/fab_mill/releases/download/v0.1.0/fab-mill-linux-x64.tar.gz")],
-    ["other tag", (m: any) => (m.artifacts["linux-x64"].url = "https://github.com/fabPlane/fab_mill/releases/download/v9.9.9/fab-mill-linux-x64.tar.gz")],
+    ["other repository", (m: any) => (m.artifacts["linux-x64"].url = "https://github.com/someone/fabmill/releases/download/v0.1.0/fab-mill-linux-x64.tar.gz")],
+    ["other tag", (m: any) => (m.artifacts["linux-x64"].url = "https://github.com/fabPlane/fabmill/releases/download/v9.9.9/fab-mill-linux-x64.tar.gz")],
     ["http", (m: any) => (m.artifacts["linux-x64"].url = RELEASE_BASE.replace("https", "http") + "fab-mill-linux-x64.tar.gz")],
     ["filename", (m: any) => (m.artifacts["linux-x64"].filename = "../fab-mill-linux-x64.tar.gz")],
     ["sha256", (m: any) => (m.artifacts["linux-x64"].sha256 = "ABC")],
@@ -154,14 +156,14 @@ function releaseServer(opts: {
       }
       // GitHub API flavour.
       const authorized = opts.token && req.headers.get("authorization") === `Bearer ${opts.token}`;
-      if (url.pathname === "/repos/fabPlane/fab_mill/releases/latest") {
+      if (url.pathname === "/repos/fabPlane/fabmill/releases/latest") {
         if (!authorized) return new Response("Not Found", { status: 404 });
         return Response.json({
           tag_name: "v0.1.0",
-          assets: [...assetIds].map(([name, id]) => ({ name, url: `${server.url.origin}/repos/fabPlane/fab_mill/releases/assets/${id}` })),
+          assets: [...assetIds].map(([name, id]) => ({ name, url: `${server.url.origin}/repos/fabPlane/fabmill/releases/assets/${id}` })),
         });
       }
-      const asset = url.pathname.match(/^\/repos\/fabPlane\/fab_mill\/releases\/assets\/(\d+)$/);
+      const asset = url.pathname.match(/^\/repos\/fabPlane\/fabmill\/releases\/assets\/(\d+)$/);
       if (asset) {
         if (!authorized || req.headers.get("accept") !== "application/octet-stream") return new Response("Not Found", { status: 404 });
         const name = [...assetIds].find(([, id]) => id === asset[1])?.[0];
@@ -187,7 +189,7 @@ function releaseServer(opts: {
     files.set(name, opts.tamper ? opts.tamper(target, archive) : archive);
     assetIds.set(name, String(id++));
   }
-  return { server, seen, manifestUrl: `${server.url.origin}/rel/manifest.json`, apiUrl: `${server.url.origin}/repos/fabPlane/fab_mill/releases/latest` };
+  return { server, seen, manifestUrl: `${server.url.origin}/rel/manifest.json`, apiUrl: `${server.url.origin}/repos/fabPlane/fabmill/releases/latest` };
 }
 
 function fakeProcess(): FabMillProcess & { started: number; stopped: number; exit?: (m: string) => void } {
@@ -222,6 +224,7 @@ async function addonFor(env: NodeJS.ProcessEnv, opts: { process?: FabMillProcess
     process: opts.process ?? fakeProcess(),
     env,
     token: async () => opts.token ?? null,
+    log: () => {},
     freeBytes: async () => 10 * 1024 ** 3,
     now: () => new Date("2026-12-18T12:00:00Z"),
     ...(opts.fetch ? { fetch: opts.fetch } : {}),
@@ -323,7 +326,53 @@ describe("FabMillAddon install", () => {
     expect((await addon.install()).message).toMatch(/addon.json does not match/);
   });
 
-  test("a private release uses the token on the GitHub API only, never on the redirected download", async () => {
+  test("the default path is the anonymous public github.com download, with no API call and no token", async () => {
+    const portable = portableArchive();
+    const requests: Array<{ url: string; auth: string | null }> = [];
+    // Stand in for github.com: the real manifest URL and the release asset URLs it lists.
+    const github: typeof fetch = (async (input: string | URL | Request, init?: RequestInit) => {
+      const url = String(input instanceof Request ? input.url : input);
+      requests.push({ url, auth: new Headers(init?.headers).get("authorization") });
+      if (url === FAB_MILL_MANIFEST_URL)
+        return Response.json(manifestFor(RELEASE_BASE, { portable }));
+      if (url === `${RELEASE_BASE}fab-mill-portable.tar.gz`) return new Response(portable.archive);
+      return new Response("unexpected", { status: 500 });
+    }) as typeof fetch;
+    const lines: string[] = [];
+    const root = join(await temp(), "addons", "fab-mill");
+    let tokenAsked = false;
+    const addon = new FabMillAddon({
+      root,
+      target: "plan9-mips",
+      process: fakeProcess(),
+      env: { GITHUB_TOKEN: "ghp_must_not_be_sent_0123456789" },
+      token: async () => {
+        tokenAsked = true;
+        return "ghp_must_not_be_sent_0123456789";
+      },
+      fetch: github,
+      log: (l) => lines.push(l),
+      freeBytes: async () => 1e12,
+    });
+    const done = await addon.install();
+    expect(done.status).toBe("installed");
+    expect(FAB_MILL_MANIFEST_URL).toBe("https://github.com/fabPlane/fabmill/releases/latest/download/manifest.json");
+    expect(requests.map((r) => r.url)).toEqual([FAB_MILL_MANIFEST_URL, `${RELEASE_BASE}fab-mill-portable.tar.gz`]);
+    expect(requests.every((r) => r.auth === null)).toBe(true);
+    expect(tokenAsked).toBe(false);
+    expect(lines.join("\n")).toContain(`manifest (public, unauthenticated): GET ${FAB_MILL_MANIFEST_URL}`);
+    expect(lines.join("\n")).not.toContain("fallback");
+    expect(lines.join("\n")).not.toContain("ghp_");
+  });
+
+  test("resolveGitHubToken reads only the environment", () => {
+    expect(resolveGitHubToken({})).toBeNull();
+    expect(resolveGitHubToken({ GH_TOKEN: " abc " })).toBe("abc");
+    expect(resolveGitHubToken({ GITHUB_TOKEN: "x", GH_TOKEN: "y" })).toBe("x");
+    expect(loggableUrl("https://objects.example/x/y?sig=secret&token=1")).toBe("https://objects.example/x/y");
+  });
+
+  test("a private mirror uses the token on the GitHub API only, never on the redirected download", async () => {
     const token = "ghp_testtoken_0123456789abcdefABCDEF";
     const rel = releaseServer({ archives: { portable: portableArchive() }, token });
     // github.com answers 404 for a private release; route it to the mock.
@@ -337,22 +386,23 @@ describe("FabMillAddon install", () => {
     }) as typeof fetch;
     const { addon, states } = await addonFor({ FABDESK_FAB_MILL_RELEASE_API_URL: rel.apiUrl }, { token, fetch: github });
     const done = await addon.install();
-    expect(done.status).toBe("installed");
+    expect(done).toMatchObject({ status: "installed" });
     expect(rel.seen.some((r) => r.path === FAB_MILL_MANIFEST_URL)).toBe(true);
     for (const request of rel.seen) {
       const api = request.path.startsWith("/repos/");
       expect(request.auth).toBe(api ? `Bearer ${token}` : null);
     }
-    expect(rel.seen.filter((r) => r.path.startsWith("/repos/fabPlane/fab_mill/releases/assets/")).every((r) => r.accept === "application/octet-stream")).toBe(true);
+    expect(rel.seen.filter((r) => r.path.startsWith("/repos/fabPlane/fabmill/releases/assets/")).every((r) => r.accept === "application/octet-stream")).toBe(true);
     expect(rel.seen.some((r) => r.path === "/signed/fab-mill-portable.tar.gz")).toBe(true);
     expect(JSON.stringify(states)).not.toContain(token);
   });
 
-  test("a private release without a token explains how to authenticate", async () => {
+  test("a missing release without a token never asks gh and explains where it looked", async () => {
     const notFound = (async () => new Response("Not Found", { status: 404 })) as unknown as typeof fetch;
     const { addon } = await addonFor({}, { fetch: notFound, token: null });
     const failed = await addon.install();
     expect(failed.status).toBe("error");
+    expect(failed.message).toContain("https://github.com/fabPlane/fabmill/releases");
     expect(failed.message).toMatch(/GITHUB_TOKEN or GH_TOKEN/);
   });
 

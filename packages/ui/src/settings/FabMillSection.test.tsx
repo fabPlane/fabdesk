@@ -36,6 +36,7 @@ describe("FabMillCard", () => {
     const html = render({ status: "not_installed" });
     expect(html).toContain("PCB Milling (fab_mill)");
     expect(html).toContain('data-status="not_installed"');
+    expect(html).toContain("github.com/fabPlane/fabmill");
     expect(buttons(html)).toEqual(["Install from GitHub"]);
     expect(html).not.toContain("fab-mill-installed");
   });

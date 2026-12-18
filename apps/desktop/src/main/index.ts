@@ -362,7 +362,7 @@ if (!app.requestSingleInstanceLock()) {
     registerIpc(supervisor);
     ipcMain.handle("fabdesk:pending-open-shared-project", () => openSharedProject.take());
     ipcMain.handle("fabdesk:pending-open-catalog", () => openCatalog.take());
-    // Optional PCB milling add-on, installed on demand from fabPlane/fab_mill GitHub Releases.
+    // Optional PCB milling add-on, installed on demand from the public fabPlane/fabmill GitHub Releases.
     fabMill = new FabMillAddon({
       root: join(app.getPath("userData"), "addons", "fab-mill"),
       target: `${process.platform}-${process.arch}`,

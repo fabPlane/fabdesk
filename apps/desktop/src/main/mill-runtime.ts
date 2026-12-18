@@ -1,5 +1,6 @@
 /**
- * On-demand PCB milling add-on (`fab_mill`, fabPlane/fab_mill), installed from GitHub Releases.
+ * On-demand PCB milling add-on (`fab_mill`, public source at github.com/fabPlane/fabmill), installed
+ * from that repository's GitHub Releases.
  *
  * Main-process policy, never renderer input: the repository, the manifest URL, which artifact URLs
  * are trusted, and where the add-on lives (`<userData>/addons/fab-mill/`). An install
@@ -11,13 +12,15 @@
  *  6. swaps the staging directory into place atomically (the previous install survives failures).
  * Every launch re-hashes the entry first, so an install modified on disk never starts.
  *
- * The repository is private for now, so the public download URL 404s without credentials. A
- * GitHub token (`GITHUB_TOKEN`, `GH_TOKEN`, else `gh auth token`) is then used against the GitHub
- * API release/asset endpoints only, never against the download host the API redirects to.
+ * The primary path is the anonymous public download: `releases/latest/download/manifest.json` and
+ * the artifact URLs the manifest lists. Only when github.com answers 401/403/404 and a token is
+ * already set in `GITHUB_TOKEN` / `GH_TOKEN` does it retry through the authenticated GitHub API
+ * (release/asset endpoints only, never the download host the API redirects to). The `gh` CLI is
+ * never invoked. Each request is logged as `[fab-mill]` with its path kind and URL (no query string,
+ * no token).
  * `FABDESK_FAB_MILL_MANIFEST_URL` / `FABDESK_FAB_MILL_RELEASE_API_URL` override the endpoints for
  * local testing (https, or http on loopback).
  */
-import { execFile } from "node:child_process";
 import { createHash, randomBytes } from "node:crypto";
 import { lstat, mkdir, open, readFile, readdir, rename, rm, statfs, writeFile } from "node:fs/promises";
 import { join } from "node:path";
@@ -28,8 +31,9 @@ import {
 } from "@fabdesk/protocol";
 import { extractAddonArchive, sha256File } from "./mill-archive";
 
-export const FAB_MILL_REPOSITORY = "fabPlane/fab_mill";
-export const FAB_MILL_MANIFEST_URL = `https://github.com/${FAB_MILL_REPOSITORY}/releases/latest/download/manifest.json`;
+export const FAB_MILL_REPOSITORY = "fabPlane/fabmill";
+export const FAB_MILL_REPOSITORY_URL = `https://github.com/${FAB_MILL_REPOSITORY}`;
+export const FAB_MILL_MANIFEST_URL = `${FAB_MILL_REPOSITORY_URL}/releases/latest/download/manifest.json`;
 export const FAB_MILL_RELEASE_API_URL = `https://api.github.com/repos/${FAB_MILL_REPOSITORY}/releases/latest`;
 export const FAB_MILL_HEALTH_PATH = "/bridge/health";
 const MAX_ARTIFACT_BYTES = 1_000_000_000;
@@ -89,7 +93,7 @@ export function allowedEndpoint(raw: string, label: string): URL {
 
 /** Download prefixes trusted for artifacts of `tag`: the release itself, plus an override's directory. */
 export function trustedArtifactBases(tag: string, manifestOverride?: string): string[] {
-  const bases = [`https://github.com/${FAB_MILL_REPOSITORY}/releases/download/${tag}/`];
+  const bases = [`${FAB_MILL_REPOSITORY_URL}/releases/download/${tag}/`];
   if (manifestOverride) bases.push(new URL(".", allowedEndpoint(manifestOverride, "FABDESK_FAB_MILL_MANIFEST_URL")).href);
   return bases;
 }
@@ -181,16 +185,22 @@ async function readBounded(response: Response, limit: number, label: string): Pr
   return Buffer.concat(chunks);
 }
 
-/** `GITHUB_TOKEN`, `GH_TOKEN`, else the GitHub CLI's login; null when none. Never logged. */
-export async function resolveGitHubToken(env: NodeJS.ProcessEnv = process.env): Promise<string | null> {
-  const fromEnv = env["GITHUB_TOKEN"]?.trim() || env["GH_TOKEN"]?.trim();
-  if (fromEnv) return fromEnv;
-  return new Promise((done) => {
-    execFile("gh", ["auth", "token"], { timeout: 5_000, windowsHide: true }, (error, stdout) => {
-      const token = String(stdout ?? "").trim();
-      done(!error && /^[\w.-]{20,255}$/.test(token) ? token : null);
-    });
-  });
+/**
+ * `GITHUB_TOKEN`, else `GH_TOKEN`; null when neither is set. Only used for the secondary
+ * authenticated fallback; never logged, never read from the `gh` CLI.
+ */
+export function resolveGitHubToken(env: NodeJS.ProcessEnv = process.env): string | null {
+  return env["GITHUB_TOKEN"]?.trim() || env["GH_TOKEN"]?.trim() || null;
+}
+
+/** A URL safe to log: origin and path only (signed download URLs carry credentials in the query). */
+export function loggableUrl(raw: string): string {
+  try {
+    const url = new URL(raw);
+    return `${url.origin}${url.pathname}`;
+  } catch {
+    return "<invalid url>";
+  }
 }
 
 const AUTH_STATUSES = new Set([401, 403, 404]);
@@ -200,7 +210,10 @@ interface ReleaseAsset {
   url: string;
 }
 
-/** Fetches release metadata and assets: public URLs first, the authenticated GitHub API on 401/403/404. */
+/**
+ * Fetches release metadata and assets. Primary: the anonymous public github.com URLs. Secondary,
+ * only on 401/403/404 with `GITHUB_TOKEN` / `GH_TOKEN` set: the authenticated GitHub API.
+ */
 export class FabMillReleaseClient {
   private assets: Map<string, string> | null = null;
   private token: string | null | undefined;
@@ -211,6 +224,7 @@ export class FabMillReleaseClient {
       fetch: typeof fetch;
       env: NodeJS.ProcessEnv;
       token?: () => Promise<string | null>;
+      log?: (line: string) => void;
     },
   ) {
     const override = deps.env["FABDESK_FAB_MILL_MANIFEST_URL"]?.trim();
@@ -227,8 +241,17 @@ export class FabMillReleaseClient {
     return this.manifestUrl === FAB_MILL_MANIFEST_URL ? undefined : this.manifestUrl;
   }
 
+  private get kind(): string {
+    return this.manifestOverride ? "FABDESK_FAB_MILL_MANIFEST_URL override, unauthenticated" : "public, unauthenticated";
+  }
+
+  private log(line: string): void {
+    (this.deps.log ?? ((l: string) => console.info(l)))(`[fab-mill] ${line}`);
+  }
+
   private async githubToken(): Promise<string | null> {
-    if (this.token === undefined) this.token = await (this.deps.token ?? (() => resolveGitHubToken(this.deps.env)))();
+    if (this.token === undefined)
+      this.token = this.deps.token ? await this.deps.token() : resolveGitHubToken(this.deps.env);
     return this.token;
   }
 
@@ -237,8 +260,9 @@ export class FabMillReleaseClient {
     const token = await this.githubToken();
     if (!token)
       throw new Error(
-        "The fab_mill release is not publicly downloadable. Set GITHUB_TOKEN or GH_TOKEN, or sign in with `gh auth login`, then retry.",
+        `No downloadable fab_mill release was found at ${FAB_MILL_REPOSITORY_URL}/releases. Check your connection and retry; for a private mirror set GITHUB_TOKEN or GH_TOKEN.`,
       );
+    this.log(`authenticated GitHub API fallback: ${loggableUrl(this.apiUrl.href)}`);
     const response = await this.deps.fetch(this.apiUrl.href, {
       headers: {
         accept: "application/vnd.github+json",
@@ -250,7 +274,7 @@ export class FabMillReleaseClient {
     if (!response.ok)
       throw new Error(
         response.status === 401 || response.status === 404
-          ? `GitHub denied access to the fab_mill release (${response.status}). Check that your token can read ${FAB_MILL_REPOSITORY}.`
+          ? `GitHub denied access to the fab_mill release (${response.status}). Check that GITHUB_TOKEN / GH_TOKEN can read ${FAB_MILL_REPOSITORY}.`
           : `fab_mill release lookup failed (${response.status})`,
       );
     const release = JSON.parse((await readBounded(response, 2 * 1024 * 1024, "fab_mill release metadata")).toString("utf8")) as {
@@ -286,29 +310,36 @@ export class FabMillReleaseClient {
       const location = response.headers.get("location");
       if (!location) throw new Error(`fab_mill ${name} redirect has no location`);
       const target = allowedEndpoint(new URL(location, url).href, "fab_mill download redirect");
+      this.log(`authenticated fallback: following the signed ${name} redirect without the token to ${loggableUrl(target.href)}`);
       return this.deps.fetch(target.href, { ...(signal ? { signal } : {}) });
     }
     return response;
   }
 
   async manifest(): Promise<FabMillManifest> {
+    this.log(`manifest (${this.kind}): GET ${loggableUrl(this.manifestUrl)}`);
     let response = await this.deps.fetch(this.manifestUrl, { signal: AbortSignal.timeout(15_000) });
-    if (!response.ok && AUTH_STATUSES.has(response.status) && !this.manifestOverride)
+    this.log(`manifest (${this.kind}): ${response.status}`);
+    if (!response.ok && AUTH_STATUSES.has(response.status) && !this.manifestOverride) {
+      await response.body?.cancel().catch(() => {});
       response = await this.apiAsset("manifest.json", AbortSignal.timeout(15_000));
+    }
     if (!response.ok)
       throw new Error(
         response.status === 404
-          ? "No fab_mill release has been published yet."
+          ? `No fab_mill release has been published at ${FAB_MILL_REPOSITORY_URL}/releases yet.`
           : `fab_mill manifest download failed (${response.status})`,
       );
     const text = (await readBounded(response, 64 * 1024, "fab_mill manifest")).toString("utf8");
     return validateFabMillManifest(JSON.parse(text), this.manifestOverride);
   }
 
-  /** The artifact body: its public URL first, else (private release) through the API. */
+  /** The artifact body: its public URL first, else (token set, public URL refused) through the API. */
   async artifact(artifact: FabMillArtifact, signal: AbortSignal): Promise<Response> {
     if (!this.assets) {
+      this.log(`artifact (${this.kind}): GET ${loggableUrl(artifact.url)}`);
       const response = await this.deps.fetch(artifact.url, { signal });
+      this.log(`artifact (${this.kind}): ${response.status}`);
       if (response.ok || !AUTH_STATUSES.has(response.status) || this.manifestOverride) return response;
       await response.body?.cancel().catch(() => {});
     }
@@ -332,6 +363,7 @@ export interface FabMillAddonDeps {
   fetch?: typeof fetch;
   env?: NodeJS.ProcessEnv;
   token?: () => Promise<string | null>;
+  log?: (line: string) => void;
   freeBytes?: () => Promise<number>;
   now?: () => Date;
   changed?(state: FabMillState): void;
@@ -424,6 +456,7 @@ export class FabMillAddon {
         fetch: this.deps.fetch ?? fetch,
         env,
         ...(this.deps.token ? { token: this.deps.token } : {}),
+        ...(this.deps.log ? { log: this.deps.log } : {}),
       });
       const manifest = await client.manifest();
       const { target, artifact } = pickArtifact(manifest, this.deps.target);
