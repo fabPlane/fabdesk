@@ -57,7 +57,13 @@ async function loadModel(bytes: ArrayBuffer, path: string): Promise<THREE.Object
     if (!url.startsWith("data:") && !url.startsWith("blob:")) throw new Error("This model references another file. Use a self-contained GLB for preview.");
     return url;
   });
-  const model = await new GLTFLoader(manager).parseAsync(bytes, "");
+  const model = await new GLTFLoader(manager).parseAsync(bytes, "").catch(error => {
+    // JSON parse errors can include arbitrary snippets of the selected file.
+    if (error instanceof SyntaxError) {
+      throw new Error("This 3D file is incomplete or invalid. Export a self-contained GLB and open it again.");
+    }
+    throw error;
+  });
   prepareBoardPreviewMaterials(model);
   // GLTFLoader sanitizes Object3D.name (e.g. brackets). Retain exact native references.
   model.scene.traverse(object => {

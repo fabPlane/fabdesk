@@ -34,9 +34,11 @@ export function OutputPreviewDialog({ projectId, output, status, warning = false
       }} />
     </>}>
     {output.kind !== "videos" && <p className="fd-output-preview-source" role="status" data-warning={warning}>{status}</p>}
-    {output.kind === "models" && output.sourceId ? <MemberModelExportDetails projectId={projectId} sourceId={output.sourceId} path={output.path} /> : output.path === "renders/board.glb" ? <BoardModelExportDetails projectId={projectId} /> : null}
     {output.kind === "images" ? <ProjectImage retryable projectId={projectId} path={output.path} className="max-h-[70vh] w-full object-contain" />
       : output.kind === "videos" ? <><VideoSourceStatus projectId={projectId} path={output.path} updating={false} /><ProjectVideo projectId={projectId} path={output.path} className="max-h-[70vh]" /></>
-      : <div className="fd-output-model-preview"><Suspense fallback={<Spinner />}><ModelCanvas projectId={projectId} path={output.path} /></Suspense></div>}
+      : <div className="fd-saved-model">
+          <div className="fd-output-model-preview"><Suspense fallback={<Spinner />}><ModelCanvas projectId={projectId} path={output.path} /></Suspense></div>
+          {output.sourceId ? <MemberModelExportDetails projectId={projectId} sourceId={output.sourceId} path={output.path} /> : output.path === "renders/board.glb" ? <BoardModelExportDetails projectId={projectId} /> : null}
+        </div>}
   </Dialog>;
 }
