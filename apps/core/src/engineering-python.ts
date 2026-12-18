@@ -1,0 +1,157 @@
+import { createHash, randomUUID } from "node:crypto";
+import { existsSync } from "node:fs";
+import { stat, mkdtemp, mkdir, rename, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { dirname, join, resolve } from "node:path";
+import { findKicadCli } from "@fabdesk/kicad";
+import { bootstrapUv, findUv, krtLockText } from "@fabdesk/tools";
+import lock from "./engineering-lock.json";
+
+// Extra wheels are pinned in engineering-lock.json. See docs/engineering-python.md.
+const requirements = krtLockText() + lock.join("\n") + "\n";
+const version = createHash("sha256").update(requirements).digest("hex").slice(0, 16);
+const interpreter = process.platform === "win32" ? "Scripts/python.exe" : "bin/python";
+
+function engineeringDir(home: string) {
+  return join(home, "engineering-python", "3.12-" + version);
+}
+
+export function installedPython(home: string) {
+  const path = join(engineeringDir(home), interpreter);
+  return existsSync(path) ? path : undefined;
+}
+
+function cleanEnv() {
+  const env = { ...process.env };
+  for (const key of ["PYTHONHOME", "PYTHONPATH", "VIRTUAL_ENV"]) delete env[key];
+  return env;
+}
+
+async function setup(home: string) {
+  const installed = installedPython(home);
+  if (installed) return installed;
+  const root = join(home, "engineering-python");
+  await mkdir(root, { recursive: true, mode: 0o700 });
+  const uv = findUv() ?? (await bootstrapUv(join(home, "routers")));
+  const work = await mkdtemp(join(root, ".setup-"));
+  const venv = join(work, "venv");
+  const python = join(venv, interpreter);
+  const env = { ...cleanEnv(), UV_NO_CONFIG: "1", UV_PYTHON_INSTALL_DIR: join(root, "runtime") };
+  const run = async (cmd: string[]) => {
+    const code = await Bun.spawn(cmd, { cwd: work, env, stdout: "inherit", stderr: "inherit" })
+      .exited;
+    if (code) throw Error(cmd[0] + " failed with exit code " + code);
+  };
+  try {
+    const file = join(work, "requirements.txt");
+    await writeFile(file, requirements);
+    await run([uv, "venv", "--relocatable", "--managed-python", "--python", "3.12", venv]);
+    await run([
+      uv,
+      "pip",
+      "install",
+      "--python",
+      python,
+      "--require-hashes",
+      "--only-binary",
+      ":all:",
+      "-r",
+      file,
+    ]);
+    await run([python, "-I", "-c", "import numpy, scipy.optimize, shapely, kipy, sexpdata"]);
+    // Publish only complete environments. Concurrent installers can use the first winner.
+    await rename(venv, engineeringDir(home)).catch((error) => {
+      if (!installedPython(home)) throw error;
+    });
+    return join(engineeringDir(home), interpreter);
+  } finally {
+    await rm(work, { recursive: true, force: true });
+  }
+}
+
+export async function engineeringPython(home: string, args: string[]) {
+  if (args.length === 1 && args[0] === "setup") {
+    console.log(await setup(home));
+    return 0;
+  }
+  const board = args[0] === "--board" ? args[1] : undefined;
+  if (!args.length || (args[0] === "--board" && (!board || args.length < 3))) {
+    console.error("Usage: fabpcb python setup | [--board FILE] <python arguments...>");
+    return 2;
+  }
+  const python = process.env.FABDESK_PYTHON || installedPython(home);
+  if (!python)
+    throw Error("Run fabpcb python setup once with network access to install engineering Python.");
+  const env = cleanEnv();
+  const run = async () => {
+    const child = Bun.spawn([python, ...args.slice(board ? 2 : 0)], {
+      env,
+      stdin: "inherit",
+      stdout: "inherit",
+      stderr: "inherit",
+    });
+    const stop = () => child.kill();
+    process.once("SIGTERM", stop);
+    try {
+      return await child.exited;
+    } finally {
+      process.off("SIGTERM", stop);
+    }
+  };
+  if (!board) return run();
+  if (!board.endsWith(".kicad_pcb") || !(await stat(board)).isFile())
+    throw Error("--board requires an existing .kicad_pcb file");
+  const cli = await findKicadCli();
+  if (!cli) throw Error("Set KICAD_CLI to a KiCad build with api-server support.");
+  const stock = resolve(dirname(cli.path), "../share/kicad");
+  if (!env.KICAD_STOCK_DATA_HOME && existsSync(join(stock, "schemas/api.v1.schema.json")))
+    env.KICAD_STOCK_DATA_HOME = stock;
+  const dir = await mkdtemp(join(tmpdir(), "fp-"));
+  try {
+    const socket = join(dir, "k.sock");
+    const token = randomUUID();
+    const server = Bun.spawn(
+      [cli.path, "api-server", "--no-events", "--socket", socket, "--token", token, resolve(board)],
+      {
+        env,
+        stdout: "pipe",
+        stderr: "inherit",
+      },
+    );
+    const stop = () => server.kill();
+    process.once("SIGTERM", stop);
+    process.once("SIGINT", stop);
+    try {
+      const timer = setTimeout(() => server.kill("SIGKILL"), 30000);
+      try {
+        const reader = server.stdout.getReader();
+        let text = "";
+        const decoder = new TextDecoder();
+        while (!text.includes("KiCad API server listening at ")) {
+          const { done, value } = await reader.read();
+          if (done)
+            throw Error(
+              "KiCad API server failed to start. Check the board and kicad-cli api-server support.",
+            );
+          text = (text + decoder.decode(value, { stream: true })).slice(-4096);
+        }
+        reader.releaseLock();
+        // Drain later messages without mixing server output into the script's stdout.
+        void server.stdout.pipeTo(new WritableStream()).catch(() => {});
+      } finally {
+        clearTimeout(timer);
+      }
+      env.KICAD_API_SOCKET = "ipc://" + socket;
+      env.KICAD_API_TOKEN = token;
+      return await run();
+    } finally {
+      process.off("SIGTERM", stop);
+      process.off("SIGINT", stop);
+      stop();
+      const force = setTimeout(() => server.kill("SIGKILL"), 3000);
+      await server.exited.finally(() => clearTimeout(force));
+    }
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+}

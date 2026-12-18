@@ -1,6 +1,7 @@
 import { WorkHub } from "./work-hub";
 import { prepareAgentCli } from "./agent-cli";
 /** `fabdesk-core serve`: bind, write the handshake, print the ReadyLine, run until told to stop. */
+import { installedPython } from "./engineering-python";
 import { AGENT_OWNER_DIR, recoverAgentProcesses, stopAgentProcess } from "@fabdesk/agents";
 import { chmod, mkdir, rename, writeFile, unlink } from "node:fs/promises";
 import { join, basename } from "node:path";
@@ -554,7 +555,9 @@ export async function serve(opts: ServeOptions = {}): Promise<Daemon> {
         services.kicad.resolveCli().catch(() => null),
         services.design.status(),
       ]);
+      const python = process.env.FABDESK_PYTHON || installedPython(config.home);
       return {
+        ...(python ? { FABDESK_PYTHON: python } : {}),
         [AGENT_OWNER_DIR]: ownerDir,
         FABDESK_PROJECT_DIR: cwd,
         FABDESK_CLI: await activeCli(),

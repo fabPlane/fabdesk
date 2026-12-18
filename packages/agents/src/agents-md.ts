@@ -107,9 +107,10 @@ ${
 - Edit sheets with \`schematic_edit\` or compile \`circuit.netlist.json\` with \`circuit_build\`.
 
 ## Working guidelines
-- Freedom by default: direct edits, Python and \`$KICAD_CLI\` are valid. Use \`board_check\` for DRC, parity, ERC or mating targets.
-- Offline \`"$FABDESK_CLI" inspect\`: --all, --pad J1.1, --screen, --compare FILE, --symbol Lib:ID, --footprint Lib:ID.${ctx.bundledRouter ? '\n- Freerouting via `"$FABDESK_FREEROUTING_JAVA" -jar "$FREEROUTING_JAR"`.' : ""}
-- Save confirmed drillProfile, railAmps and targets in board.intent.json (project_status help=intent). Use board_route action=repair, recheck with camDir after export. Report unchecked risks.
+- Freedom by default: direct edits, Python and \`$KICAD_CLI\` are valid. \`board_check\` runs DRC, parity and ERC.
+- \`"$FABDESK_CLI" inspect\`: --all, --pad J1.1, --screen, --compare FILE, --symbol Lib:ID, --footprint Lib:ID.${ctx.bundledRouter ? '\n- Freerouting via `"$FABDESK_FREEROUTING_JAVA" -jar "$FREEROUTING_JAR"`.' : ""}
+- Confirmed drillProfile, railAmps, targets: board.intent.json (project_status help=intent). board_route action=repair. Check camDir after export. Report risks.
+- \`"$FABDESK_CLI" python\` (setup once): SciPy, Shapely, sexpdata. --board FILE for kipy.KiCad().
 - Never create symlinks in the project root. Respect KiCad locked items unless explicitly approved.${ctx.kicadCli ? `\n- KiCad: \`${ctx.kicadCli}\`.` : ""}${
         ctx.shellExecutables
           ? `\n- Host tools: ${Object.entries(ctx.shellExecutables)
