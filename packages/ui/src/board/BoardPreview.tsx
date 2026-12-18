@@ -1,6 +1,7 @@
+import { studioMap } from "./studio-map";
 import { useAutomaticBoardViews,useBoardSources,useProject } from "@fabdesk/client-core";
 import type { BoardLayers,BoardSourceSelection } from "@fabdesk/protocol";
-import { lazy,Suspense,useMemo,useRef,useState } from "react";
+import { lazy,Suspense,useEffect,useMemo,useRef,useState } from "react";
 import { Button,EmptyState,LoadError,Spinner } from "../components/ui";
 import { PreviewError, PreviewRecovery } from "./AutomaticPreviewStatus";
 import { SvgViewer } from "./SvgViewer";
@@ -42,6 +43,7 @@ export function BoardPreview({ projectId, mode, directory = ".", board, sourceSt
   const [fitRequest, requestFit] = useState(0);
   const [viewRevision, setViewRevision] = useState(0);
   const [selectionToolbar, setSelectionToolbar] = useState<HTMLDivElement | null>(null);
+  useEffect(() => { if (enabled && mode !== "layers") void studioMap(); }, [enabled,mode]);
   const modelView = useRef<"2d" | "3d" | null>(null);
   if (mode !== "layers") modelView.current = mode === "pcb" ? "2d" : "3d";
   const [hidden, setHidden] = useState<Set<string>>(() => new Set());

@@ -50,3 +50,9 @@ The frozen inputs and pad fixtures are unchanged. The supplier sample now has 88
 - The run used a populated cache, including supplier metadata collected in paced requests before the final online and offline comparison. The provider sometimes refused requests. A cold run is sensitive to availability and rate limits. No private designs or downloaded model files are included.
 
 The timing script combines the 100 entries in one board and measures only local model preparation, using the STEP cache. It rejects network access and compares the full and warm placements. In a fresh Windows process, initial preparation deferred uncached measurements and took 457 ms. The full background pass took 25.1 s. The next three calls took 85, 64 and 58 ms. These exclude final GLB export, GPU setup and frame time.
+
+### Further source and desktop checks
+
+For the remaining twelve codes, the public EasyEDA Pro batch lookup returned only a known positive control when queried with the unresolved set and that control. The drawing endpoint linked from JLCPCB returned application code 422 (no drawing) for each of the twelve. These results explain why a product description or a package example cannot establish manufacturer identity.
+
+In a separate Windows Electron test using the ten-entry board starting at offset 60, the 3D view kept one canvas while CAD loaded. With the same cached models, baking the reflection map off the UI thread and compiling shaders asynchronously reduced the largest observed foreground frame gap from 528 ms to 208 ms. The latter was the first frame. No subsequent gap exceeded 100 ms in the measured session, including switching to 2D and back. Angled-view PNGs matched by SHA-256. These are individual observations, not timing guarantees. Graphics startup and full model export can still take time.

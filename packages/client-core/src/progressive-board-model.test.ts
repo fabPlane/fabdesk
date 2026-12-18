@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import type { CoreClient } from "./CoreClient";
+import { CoreClient } from "./CoreClient";
 import { CoreHttpError } from "./CoreClient";
 import { sha256Blob } from "./pcb-preview-revision";
 import { loadProgressiveBoardModel } from "./progressive-board-model";
@@ -70,4 +70,17 @@ test("a verified local preview is delivered before blocked downloads, and an off
   expect(await (await completed).blob.text()).toBe("assembled");
   const warm = await loadProgressiveBoardModel(client, "p", hash, undefined, async () => { throw Error("unexpected export"); }, () => {}, () => false);
   expect(await warm.blob.text()).toBe("assembled");
+});
+
+test("preview GLBs retain the downloaded bytes when the native blob reader fails",async()=>{
+  const bytes = new Uint8Array([103,108,84,70,0,255]);
+  const client = new CoreClient({ baseUrl:"http://localhost", token:"", fetch:async()=>{
+    const response = new Response(bytes,{headers:{"content-length":String(bytes.length),"content-type":"model/gltf-binary"}});
+    response.blob = async()=>{throw new TypeError("Failed to fetch")};
+    return response;
+  }});
+  const model = await client.readFileBlob("p","renders/board.glb");
+  expect(model.type).toBe("model/gltf-binary");
+  expect(new Uint8Array(await model.arrayBuffer())).toEqual(bytes);
+  await expect(client.readFileBlob("p","other.bin")).rejects.toThrow("Failed to fetch");
 });

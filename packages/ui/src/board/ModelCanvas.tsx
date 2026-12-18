@@ -1,3 +1,4 @@
+import { studioMap } from "./studio-map";
 import {AssemblyPose,inspectFit,type PreviewSettings} from "./assembly-fit";
 import { fitModelCamera } from "@fabdesk/client-core";
 import { alignBoardCamera, boardPartZoom, restoreBoardCamera, type BoardCameraMode, type SavedBoardCamera } from "./board-camera-mode";
@@ -117,7 +118,7 @@ export default function ModelCanvas({ previewSettings,projectId, path, blob, sel
   const [retry, setRetry] = useState(0);
   // The progressive CAD pass replaces a scene, not the WebGL context. Keep
   // the studio reflection map and GPU context for the lifetime of this view.
-  const gpu = useRef<{ renderer: THREE.WebGLRenderer; environment: THREE.WebGLRenderTarget } | null>(null);
+  const gpu = useRef<{ renderer: THREE.WebGLRenderer; environment: { texture: THREE.Texture; dispose():void } } | null>(null);
   const viewUnavailable = loading || !!error || isPending || isError || !data;
 
   useEffect(() => {
@@ -144,6 +145,7 @@ export default function ModelCanvas({ previewSettings,projectId, path, blob, sel
     void (async () => {
       try {
         if (data.size > 80 * 1024 * 1024) throw new Error("This model is too large for the canvas preview (80 MB limit). The saved file is unchanged.");
+        const reflection = studioMap();
         const bytes = await data.arrayBuffer();
         const digest = Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256", bytes)), b => b.toString(16).padStart(2, "0")).join("");
         model = await loadModel(bytes, path);
@@ -167,6 +169,8 @@ export default function ModelCanvas({ previewSettings,projectId, path, blob, sel
         // OrbitControls captures the up axis at construction. Match the shared
         // board camera so top/bottom views can orbit immediately in 3D.
         if (requestedView.current.viewMode) camera.up.set(0, 0, -1);
+        const map = await reflection;
+        if (disposed) return;
         renderer = gpu.current?.renderer ?? new THREE.WebGLRenderer({ antialias: true, alpha: true });
         renderer.shadowMap.enabled = false;
         renderer.shadowMap.needsUpdate = true;
@@ -191,6 +195,15 @@ export default function ModelCanvas({ previewSettings,projectId, path, blob, sel
         renderer.setClearColor(0x000000, 0);
         renderer.outputColorSpace = THREE.SRGBColorSpace;
         renderer.toneMapping = THREE.NeutralToneMapping;
+        if (!gpu.current && map) {
+          const texture = new THREE.DataTexture(map.pixels, map.width, map.height, THREE.RGBAFormat, THREE.HalfFloatType);
+          texture.mapping = THREE.CubeUVReflectionMapping;
+          texture.colorSpace = THREE.LinearSRGBColorSpace;
+          texture.minFilter = texture.magFilter = THREE.LinearFilter;
+          texture.needsUpdate = true;
+          gpu.current = { renderer, environment: {texture, dispose:()=>texture.dispose()} };
+        }
+        renderer.domElement.dataset["studioMap"] = map ? "worker" : "local";
         if (!gpu.current) {
           const room = new RoomEnvironment(), pmrem = new THREE.PMREMGenerator(renderer);
           try {
@@ -203,6 +216,12 @@ export default function ModelCanvas({ previewSettings,projectId, path, blob, sel
         }
         scene.environment = gpu.current.environment.texture;
         scene.environmentIntensity = .55;
+        // Start shader linking before the first draw. Keep the controls out
+        // of the DOM until the context is ready for the requested lighting.
+        const initialStudio = !!settings.current?.studio && requestedView.current.viewMode !== "2d";
+        key.castShadow = renderer.shadowMap.enabled = initialStudio;
+        await renderer.compileAsync(scene,camera);
+        if (disposed) return;
         renderer.domElement.tabIndex = 0;
         renderer.domElement.setAttribute("aria-label", "3D model. Drag to orbit, scroll to zoom, right-drag to pan. Use Fit view to reset.");
         target.append(renderer.domElement);
