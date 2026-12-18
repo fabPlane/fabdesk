@@ -1,3 +1,4 @@
+import { afterSave, type Drafts } from "./studio-parts";
 import { useCallback, useMemo, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useCoreClient, runPreviewTool, useProject, previewInputStamp } from "@fabdesk/client-core";
@@ -28,7 +29,7 @@ export function useComponentStudio(
     selection = useBoardPartSelection(source);
   const [open, setOpen] = useState(false),
     [studio, setStudio] = useState(true);
-  const [draft, setDraft] = useState<{ edit: Edit; revision: string } | null>(null);
+  const [drafts, setDrafts] = useState<Drafts | null>(null);
   const [task, setTask] = useState(""),
     [failure, setFailure] = useState("");
   const [checks, setChecks] = useState<{ stamp: string; data: StudioChecks }>();
@@ -58,8 +59,20 @@ export function useComponentStudio(
   });
   const report = query.data,
     revision = report?.revision;
-  const active =
-    open && draft?.revision === revision && draft?.edit.ref === selection.ref ? draft?.edit : null;
+  const scope = selection.scope;
+  const pending =
+    drafts?.scope === scope && drafts.revision === revision ? drafts.edits : undefined;
+  const active = open && selection.ref ? (pending?.get(selection.ref) ?? null) : null;
+  function edit(next: Edit | null) {
+    const ref = next?.ref ?? selection.ref;
+    if (!ref || !revision || task === "Saving") return;
+    setDrafts((prev) => {
+      const edits = new Map(prev?.scope === scope && prev.revision === revision ? prev.edits : []);
+      if (next) edits.set(ref, next);
+      else edits.delete(ref);
+      return edits.size ? { scope, revision, edits } : null;
+    });
+  }
   const [measured, setMeasured] = useState<{
     model: Blob;
     result: FitReport;
@@ -99,7 +112,7 @@ export function useComponentStudio(
     run("Saving", async () => {
       const data = await call<StudioReport>({ action: "save", revision, edits });
       cache.setQueryData(key, data);
-      setDraft(null);
+      setDrafts((prev) => afterSave(prev, scope, revision, edits, data));
       setChecks(undefined);
       await cache.invalidateQueries({ queryKey: ["project", projectId] });
     });
@@ -138,7 +151,10 @@ export function useComponentStudio(
     task,
     failure,
     active,
-    edit: (edit: Edit | null) => setDraft(edit && revision ? { edit, revision } : null),
+    edit,
+    pending,
+    staleDrafts: !!revision && drafts?.scope === scope && drafts.revision !== revision,
+    clearStale: () => setDrafts(null),
     fit:
       ready &&
       measured?.model === blob &&

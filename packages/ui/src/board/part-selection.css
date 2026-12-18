@@ -34,3 +34,7 @@
   .fd-board-comparison .fd-location-toolbar > span { flex-basis:100%; border-right:0; }
 
 }
+
+.fd-part-selection-bar .fd-selection-announcement {
+ position:absolute; width:1px;height:1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap;
+}

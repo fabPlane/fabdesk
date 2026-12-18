@@ -281,7 +281,7 @@ export default function ModelCanvas({ previewSettings,projectId, path, blob, sel
             const visible = !highlightBox.isEmpty();
             canvas.dataset["tintedMeshes"] = String(tint.apply(selectedObjects));
             canvas.dataset["selectedComponent"] = visible ? current.ref! : "";
-            setSelectionNotice(!requestedComponents.current ? undefined : !current.ready || receipt?.sha256 !== digest ? "Preview updating · component selection will return automatically" : current.ref && !visible ? `${current.ref} has no selectable model in this preview` : undefined);
+            setSelectionNotice(!requestedComponents.current ? undefined : !current.ready || receipt?.sha256 !== digest ? "Selection paused" : current.ref && !visible ? `${current.ref} has no selectable model in this preview` : undefined);
             if (visible && selectionIsFramed()) focusSelection.current?.(false);
             render();
           };

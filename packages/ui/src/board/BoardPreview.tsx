@@ -59,11 +59,12 @@ export function BoardPreview({ projectId, mode, directory = ".", board, sourceSt
   const notes = useMemo(() => summarizeModelWarnings(previews.model.data?.warnings ?? []), [previews.model.data?.warnings]);
   const studio=useComponentStudio({projectId,...(board?{board}:{}),enabled},directory,previews.model.data?.blob,notes.manual,!previews.model.isPlaceholderData&&!previews.model.updating&&!error);
   const expanded=studio.open&&!layerView;
-  let status = "Saved board · previews ready";
+  let status = "";
   if (quickDrawing && error) status = "Showing PCB drawing · 3D unavailable";
   else if (error) status = "Preview needs attention";
   else if (previews.pcb.error) status = previews.pcb.error.message;
   else if (pendingModels && previews.model.isFetching) status = "Loading component models…";
+  else if (!layerView && (previews.model.isPlaceholderData || previews.model.updating)) status = "Updating preview…";
   else if (!layerView && showComponents && previews.model.data?.warnings.length) status = notes.status;
   else if (pendingModels) status = "Showing available components";
   else if (!enabled) status = "Checking board source…";
@@ -80,7 +81,7 @@ export function BoardPreview({ projectId, mode, directory = ".", board, sourceSt
       <div className="fd-preview-selection" ref={setSelectionToolbar} hidden={layerView || !showComponents} />
       <span className="fd-board-preview-status" role="status" title={error?.message}>{status}</span>
       {mode==="3d"&&<Button size="sm" variant="ghost" aria-pressed={studio.studio} onClick={()=>studio.setStudio(!studio.studio)}>{studio.studio?"Studio light":"Standard light"}</Button>}
-      {!layerView&&<Button size="sm" aria-expanded={expanded} variant={expanded?"primary":"ghost"} onClick={()=>{studio.edit(null);studio.setOpen(!studio.open)}}>Readiness</Button>}
+      {!layerView&&<Button size="sm" aria-expanded={expanded} variant={expanded?"primary":"ghost"} onClick={()=>studio.setOpen(!studio.open)}>Readiness{!expanded && studio.pending?.size ? " ("+studio.pending.size+" unsaved)" : ""}</Button>}
       {error && hasDrawing && <PreviewRecovery error={error} retry={() => void current.retry()} />}
     </div>
     <div className="fd-studio-layout"><div className="fd-preview-stage">

@@ -1,7 +1,8 @@
-import { useState } from "react";
+import { useMemo, useState } from "react";
 import type { StudioComponent, StudioOffer } from "@fabdesk/protocol";
 import { Button } from "../components/ui";
 import { asEdit, neutral, type StudioState } from "./useComponentStudio";
+import { netIndex, findParts } from "./studio-parts";
 import { supplyLines } from "./studio-stock";
 import { fitSummary, type summarizeModelWarnings } from "./model-warnings";
 import "./component-studio.css";
@@ -10,8 +11,21 @@ type Notes = ReturnType<typeof summarizeModelWarnings>;
 function bodySource(notes: Notes, ref: string) {
   return notes.sources.find((s) => s.refs.includes(ref))?.kind ?? "Native";
 }
-function Editor({ s, p, notes }: { s: StudioState; p: StudioComponent; notes: Notes }) {
+function Editor({
+  s,
+  p,
+  notes,
+  nets,
+  trace,
+}: {
+  s: StudioState;
+  p: StudioComponent;
+  notes: Notes;
+  nets: ReturnType<typeof netIndex>;
+  trace: (net: string) => void;
+}) {
   const [term, setTerm] = useState(p.mpn || p.lcsc || p.value);
+  const connected = [...new Set(p.nets)].filter((n) => nets.has(n));
   const edit = s.active ?? asEdit(p),
     a = edit.adjustment ?? neutral;
   const found =
@@ -37,10 +51,25 @@ function Editor({ s, p, notes }: { s: StudioState; p: StudioComponent; notes: No
           Datasheet
         </a>
       )}
-      {!!p.nets.length && (
-        <details>
-          <summary>{p.nets.length} nets</summary>
-          {p.nets.join(", ")}
+      {connected.length > 0 && (
+        <details className="fd-studio-nets" open={connected.length <= 4}>
+          <summary>Connections ({connected.length})</summary>
+          <div>
+            {connected.map((n) => {
+              const count = nets.get(n)!.size;
+              return (
+                <button
+                  key={n}
+                  aria-label={"Show " + count + " parts on " + n}
+                  title={"Show parts on " + n}
+                  onClick={() => trace(n)}
+                >
+                  {n}
+                  <span>{count}</span>
+                </button>
+              );
+            })}
+          </div>
         </details>
       )}
       {p.issues.map((m) => (
@@ -131,7 +160,7 @@ function Editor({ s, p, notes }: { s: StudioState; p: StudioComponent; notes: No
           </p>
           <Button
             size="sm"
-            disabled={!!s.task}
+            disabled={!!s.task || !!s.active}
             onClick={() => void s.save([{ ...asEdit(p), adjustment: { ...neutral, candidate } }])}
           >
             Load for alignment
@@ -149,7 +178,7 @@ function Editor({ s, p, notes }: { s: StudioState; p: StudioComponent; notes: No
           </p>
           <Button
             size="sm"
-            disabled={!!s.task}
+            disabled={!!s.task || !!s.active}
             onClick={() => void s.save([{ ...asEdit(p), adjustment: null }])}
           >
             Restore original model
@@ -158,10 +187,7 @@ function Editor({ s, p, notes }: { s: StudioState; p: StudioComponent; notes: No
       )}
       {found ? (
         <>
-          <p>
-            Preview offsets in mm from the original pose. The PCB and manufacturing exports stay
-            unchanged.
-          </p>
+          <p>Preview only. No PCB changes.</p>
           <div className="fd-studio-grid">
             {(["x", "y", "z", "turn"] as const).map((k) => (
               <label key={k}>
@@ -205,19 +231,6 @@ function Editor({ s, p, notes }: { s: StudioState; p: StudioComponent; notes: No
         </p>
       )}
       <div className="fd-studio-row">
-        <Button
-          variant="primary"
-          size="sm"
-          disabled={!s.active || !!s.task}
-          onClick={() => void s.save([edit])}
-        >
-          Save changes
-        </Button>
-        {s.active && (
-          <Button size="sm" onClick={() => s.edit(null)}>
-            Discard
-          </Button>
-        )}
         {p.saved && !s.active && (
           <Button
             size="sm"
@@ -233,23 +246,32 @@ function Editor({ s, p, notes }: { s: StudioState; p: StudioComponent; notes: No
 }
 
 function checkSummary({ errors, warnings }: { errors: number; warnings: number }) {
-  return (
-    errors +
-    (errors === 1 ? " error, " : " errors, ") +
-    warnings +
-    (warnings === 1 ? " warning" : " warnings")
-  );
+  return [
+    errors && errors + (errors === 1 ? " error" : " errors"),
+    warnings && warnings + (warnings === 1 ? " warning" : " warnings"),
+  ]
+    .filter(Boolean)
+    .join(", ");
 }
 
 export function ComponentStudio({ s, notes }: { s: StudioState; notes: Notes }) {
-  const [page, setPage] = useState<"Overview" | "Parts" | "Supply">("Overview");
+  const [page, setPage] = useState<"Overview" | "Parts" | "Supply">(
+    s.active ? "Parts" : "Overview",
+  );
+  const [net, setNet] = useState<string | null>(null);
   const [filter, setFilter] = useState(""),
     [count, setCount] = useState(5);
   const { fit, query, checks, stock, task } = s;
   const data = query.data,
     parts = data?.parts ?? [],
     identified = parts.filter((p) => (p.mpn || p.lcsc) && !p.issues.length);
+  const nets = useMemo(() => netIndex(parts), [data?.parts]);
+  const matches = useMemo(() => findParts(parts, filter, net), [data?.parts, filter, net]);
   const selected = parts.find((p) => p.ref === s.selection.ref);
+  const exact = matches[0]?.matches.find((n) => n.toLowerCase() === filter.trim().toLowerCase());
+  const commonNet =
+    net === null && exact && matches.every((m) => m.matches.includes(exact)) ? exact : undefined;
+  const active = s.active;
   const openPart = (ref: string) => {
     s.selection.select(ref);
     setPage("Parts");
@@ -265,11 +287,9 @@ export function ComponentStudio({ s, notes }: { s: StudioState; notes: Notes }) 
   );
   const keywords = [...new Set(lines.map((l) => l.keyword).filter((k) => k.length > 1))];
   const go = (next: typeof page) => {
-    s.edit(null);
     setPage(next);
   };
   const close = () => {
-    s.edit(null);
     s.setOpen(false);
   };
   return (
@@ -296,6 +316,30 @@ export function ComponentStudio({ s, notes }: { s: StudioState; notes: Notes }) 
           </button>
         ))}
       </nav>
+      {s.pending?.size ? (
+        <div className="fd-draft-strip">
+          <span role="status">{s.pending.size} unsaved</span>
+          {[...s.pending.keys()].map((ref) => (
+            <button
+              key={ref}
+              disabled={!s.selection.ready}
+              aria-label={"Edit unsaved " + ref}
+              aria-pressed={page === "Parts" && selected?.ref === ref}
+              onClick={() => openPart(ref)}
+            >
+              {ref}
+            </button>
+          ))}
+        </div>
+      ) : null}
+      {s.staleDrafts && (
+        <div role="alert" className="fd-draft-strip">
+          Board changed. Previous edits are out of date.
+          <Button size="sm" onClick={s.clearStale}>
+            Dismiss
+          </Button>
+        </div>
+      )}
       <div
         className="fd-studio-content"
         key={page + (page === "Parts" ? (selected?.ref ?? "") : "")}
@@ -315,10 +359,7 @@ export function ComponentStudio({ s, notes }: { s: StudioState; notes: Notes }) 
         )}
         {data && page === "Overview" && (
           <>
-            <h3>Board review</h3>
-            <p>
-              {parts.length} fitted references · {data.excluded} excluded
-            </p>
+            {!!data.excluded && <p>{data.excluded} excluded from this board</p>}
             {data.notices.map((m) => (
               <p key={m} className="fd-studio-warn">
                 {m}
@@ -331,15 +372,15 @@ export function ComponentStudio({ s, notes }: { s: StudioState; notes: Notes }) 
                   {identified.length} / {parts.length}
                 </b>
               </strong>
-              <span>
-                {suggestions.length
-                  ? suggestions.length + " assignments to review"
-                  : parts.length -
-                    identified.length +
-                    (parts.length - identified.length === 1
-                      ? " unresolved reference"
-                      : " unresolved references")}
-              </span>
+              {!!suggestions.length ? (
+                <span>{suggestions.length} CSV matches to review</span>
+              ) : (
+                parts.length !== identified.length && (
+                  <span className="fd-studio-warn">
+                    {parts.length - identified.length} to review
+                  </span>
+                )
+              )}
             </button>
             <button className="fd-studio-line" onClick={() => go("Supply")}>
               <strong>
@@ -350,44 +391,78 @@ export function ComponentStudio({ s, notes }: { s: StudioState; notes: Notes }) 
                 {count === 1 ? "board" : "boards"}
               </span>
             </button>
-            <h4>Electrical checks</h4>
-            <p>DRC · {checks?.drc ? checkSummary(checks.drc) : "Unchecked"}</p>
-            {checks?.drc && (
-              <p>
-                {checks.drc.unconnected} unconnected ·{" "}
-                {checks.drc.parity === null
-                  ? "Parity unchecked"
-                  : checks.drc.parity + " parity issues"}
-              </p>
+            <div className="fd-studio-heading">
+              <h4>Electrical checks</h4>
+              <Button size="sm" disabled={!!task} onClick={() => void s.check()}>
+                Run KiCad checks
+              </Button>
+            </div>
+            {!checks && !task && <p>DRC and ERC not run</p>}
+            {checks && (
+              <div className="fd-check-results">
+                {(["drc", "erc"] as const).map((kind) => {
+                  const c = checks[kind];
+                  const extra =
+                    kind === "drc" && checks.drc && (checks.drc.unconnected || checks.drc.parity);
+                  return (
+                    <div key={kind}>
+                      <span>{kind.toUpperCase()}</span>
+                      <strong
+                        className={
+                          !c || c.errors || c.warnings || extra ? "fd-studio-warn" : "fd-check-ok"
+                        }
+                      >
+                        {!c
+                          ? "Unavailable"
+                          : c.errors || c.warnings
+                            ? checkSummary(c)
+                            : extra
+                              ? "Review"
+                              : "Passed"}
+                      </strong>
+                    </div>
+                  );
+                })}
+                {checks.drc && (checks.drc.unconnected > 0 || checks.drc.parity !== 0) && (
+                  <p className="fd-studio-warn">
+                    {[
+                      checks.drc.unconnected > 0 && checks.drc.unconnected + " unconnected",
+                      checks.drc.parity === null
+                        ? "Parity unchecked"
+                        : checks.drc.parity > 0 && checks.drc.parity + " parity issues",
+                    ]
+                      .filter(Boolean)
+                      .join(" / ")}
+                  </p>
+                )}
+              </div>
             )}
-            <p>ERC · {checks?.erc ? checkSummary(checks.erc) : "Unchecked"}</p>
             {!!checks?.notes.length && (
-              <details>
+              <details open>
                 <summary>Check details</summary>
-                {checks.notes.map((m, i) => (
-                  <p key={i}>{m}</p>
-                ))}
+                {checks.notes.map((m, i) => {
+                  const [label, ...lines] = m.split("\n");
+                  return (
+                    <div className="fd-check-item" key={i}>
+                      <strong>{label}</strong>
+                      {lines.map((l, j) => (
+                        <div key={j}>{l}</div>
+                      ))}
+                    </div>
+                  );
+                })}
               </details>
             )}
-            <Button size="sm" disabled={!!task} onClick={() => void s.check()}>
-              Run KiCad checks
-            </Button>
             <h4>Mechanical fit</h4>
             {fit ? (
               <>
                 <p>
-                  {parts.length - absent.length} / {parts.length} linked bodies · {family.length}{" "}
-                  family matches · {notes.estimates.length} estimates
+                  {parts.length - absent.length} / {parts.length} linked bodies
+                  {family.length > 0 ? " \u00b7 " + family.length + " family matches" : ""}
+                  {notes.estimates.length > 0
+                    ? " \u00b7 " + notes.estimates.length + " estimated"
+                    : ""}
                 </p>
-                {examples.map((s) => (
-                  <p key={s.url} className="fd-studio-warn">
-                    {s.refs.join(", ")}{" "}
-                    {s.kind === "Candidate"
-                      ? "uses a drawing-based candidate"
-                      : "uses community CAD"}{" "}
-                    ({s.provider}). Verify fit.
-                  </p>
-                ))}
                 {!!absent.length && (
                   <p className="fd-studio-warn">
                     No linked body for {absent.map((p) => p.ref).join(", ")}
@@ -422,9 +497,18 @@ export function ComponentStudio({ s, notes }: { s: StudioState; notes: Notes }) 
                     ))}
                   </details>
                 )}
-                <p>
-                  Component pairs only. Check clearances, accessories and enclosure fit separately.
-                </p>
+                {!!examples.length && (
+                  <div className="fd-studio-review">
+                    <strong>Verify fit</strong>
+                    {examples.map((source) => (
+                      <div key={source.url}>
+                        {source.refs.join(", ")} ·{" "}
+                        {source.kind === "Candidate" ? "Drawing" : "Community CAD"} (
+                        {source.provider})
+                      </div>
+                    ))}
+                  </div>
+                )}
               </>
             ) : (
               <p>Waiting for current 3D bodies…</p>
@@ -437,7 +521,13 @@ export function ComponentStudio({ s, notes }: { s: StudioState; notes: Notes }) 
                 ))}
               </details>
             )}
-            <p>Use Checks for final release review.</p>
+            <details>
+              <summary>Review scope</summary>
+              <p>
+                Collision checks cover linked component pairs. Check enclosure and accessories
+                separately. Use Checks for final release review.
+              </p>
+            </details>
           </>
         )}
         {data &&
@@ -447,13 +537,24 @@ export function ComponentStudio({ s, notes }: { s: StudioState; notes: Notes }) 
               <Button
                 size="sm"
                 onClick={() => {
-                  s.edit(null);
                   s.selection.clear();
                 }}
               >
-                All parts
+                {net !== null || filter.trim() ? "Back to results" : "All parts"}
               </Button>
-              <Editor s={s} p={selected} notes={notes} />
+              <fieldset className="fd-studio-editor" disabled={task === "Saving"}>
+                <Editor
+                  s={s}
+                  p={selected}
+                  notes={notes}
+                  nets={nets}
+                  trace={(name) => {
+                    setNet(name);
+                    setFilter("");
+                    s.selection.clear();
+                  }}
+                />
+              </fieldset>
             </>
           ) : (
             <>
@@ -471,7 +572,7 @@ export function ComponentStudio({ s, notes }: { s: StudioState; notes: Notes }) 
                   ))}
                   <Button
                     size="sm"
-                    disabled={!!task}
+                    disabled={!!task || suggestions.some((p) => s.pending?.has(p.ref))}
                     onClick={() =>
                       void s.save(
                         suggestions.map((p) => ({
@@ -486,36 +587,55 @@ export function ComponentStudio({ s, notes }: { s: StudioState; notes: Notes }) 
                   </Button>
                 </details>
               )}
-              <input
-                type="search"
-                aria-label="Filter parts"
-                placeholder="Reference, value, footprint, code…"
-                value={filter}
-                onChange={(e) => setFilter(e.target.value)}
-              />
+              {net !== null ? (
+                <div className="fd-studio-net-filter">
+                  <strong>Net · {net}</strong>
+                  <Button size="sm" onClick={() => setNet(null)}>
+                    All parts
+                  </Button>
+                </div>
+              ) : (
+                <input
+                  type="search"
+                  aria-label="Filter parts"
+                  placeholder="Find a part, code or net"
+                  value={filter}
+                  onChange={(e) => setFilter(e.target.value)}
+                />
+              )}
               {!s.selection.ready && <p>Waiting for the reference index…</p>}
-              {parts
-                .filter((p) =>
-                  [p.ref, p.mpn, p.lcsc, p.value, p.footprint]
-                    .join(" ")
-                    .toLowerCase()
-                    .includes(filter.toLowerCase()),
-                )
-                .map((p) => (
-                  <button
-                    key={p.ref}
-                    className="fd-studio-line"
-                    disabled={!s.selection.ready}
-                    onClick={() => openPart(p.ref)}
-                  >
-                    <strong>
-                      {p.ref}
-                      {p.value ? " · " + p.value : ""}
-                      <b>{p.issues.length ? "Review" : p.lcsc || p.mpn || "Assign"}</b>
-                    </strong>
-                    <span>{p.footprint}</span>
-                  </button>
-                ))}
+              <div role="status" className="fd-parts-summary">
+                {commonNet && <strong>Net {commonNet} / </strong>}
+                {matches.length
+                  ? matches.length + (matches.length === 1 ? " part" : " parts")
+                  : "No matching parts"}
+              </div>
+              {!matches.length && net === null && !!filter && (
+                <Button size="sm" onClick={() => setFilter("")}>
+                  Clear search
+                </Button>
+              )}
+              {matches.map(({ part: p, matches: names }) => (
+                <button
+                  key={p.ref}
+                  className="fd-studio-line"
+                  disabled={!s.selection.ready}
+                  onClick={() => openPart(p.ref)}
+                >
+                  <strong>
+                    {p.ref}
+                    {p.value ? " \u00b7 " + p.value : ""}
+                    <b>{p.issues.length ? "Review" : p.lcsc || p.mpn || "Assign"}</b>
+                  </strong>
+                  {net === null && !commonNet && names.length > 0 && (
+                    <span className="fd-net-match">
+                      {names.slice(0, 3).join(", ")}
+                      {names.length > 3 ? " +" + (names.length - 3) : ""}
+                    </span>
+                  )}
+                  <span title={p.footprint}>{p.footprint.split(":").pop() || p.footprint}</span>
+                </button>
+              ))}
             </>
           ))}
         {data && page === "Supply" && (
@@ -596,6 +716,26 @@ export function ComponentStudio({ s, notes }: { s: StudioState; notes: Notes }) 
           </>
         )}
       </div>
+      {page === "Parts" && selected && active && (
+        <div className="fd-studio-actions">
+          <Button
+            variant="primary"
+            size="sm"
+            disabled={!!task}
+            onClick={() => void s.save([active])}
+          >
+            Save {selected.ref}
+          </Button>
+          <Button
+            variant="ghost"
+            size="sm"
+            disabled={task === "Saving"}
+            onClick={() => s.edit(null)}
+          >
+            Discard
+          </Button>
+        </div>
+      )}
     </aside>
   );
 }

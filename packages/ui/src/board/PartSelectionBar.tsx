@@ -14,7 +14,7 @@ export function PartSelectionBar({ reference, references, onSelect, onClear, onF
     <select aria-label="Selected component across views" disabled={!references.length} value={references.includes(reference ?? "") ? reference! : ""} onChange={e => e.target.value ? onSelect(e.target.value) : onClear()}>
       <option value="">Select a part…</option>{references.map(ref => <option key={ref} value={ref}>{ref}</option>)}
     </select>
-    <span role="status" title={notice}>{notice ?? (reference ? `${reference} selected across views` : target !== undefined ? "" : "Click a part to highlight it across views")}</span>
+    <span role="status" className={reference && !notice && target ? "fd-selection-announcement" : undefined} title={notice}>{notice ?? (reference ? `${reference} selected across views` : target !== undefined ? "" : "Click a part to highlight it across views")}</span>
     {onRetry && <Button size="sm" disabled={retrying} aria-label="Retry component inspection" onClick={onRetry}>{retrying ? "Retrying…" : "Retry"}</Button>}
     {reference && <>{onActions && <Button size="sm" variant="ghost" onClick={onActions}>Actions</Button>}<Button size="sm" disabled={!onFocus} onClick={onFocus}>Focus selected</Button><Button size="sm" variant="ghost" onClick={onClear}>Clear</Button></>}
   </div>;
