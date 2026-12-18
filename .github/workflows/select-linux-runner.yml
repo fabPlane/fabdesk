@@ -25,6 +25,11 @@ name: Select Linux runner
 on:
   workflow_call:
     inputs:
+      allow-hyper-ms-lin:
+        description: Permit the isolated overflow pool for ordinary CI only
+        type: boolean
+        required: false
+        default: false
       blacksmith-runner:
         description: Blacksmith outage fallback label
         required: false
@@ -54,6 +59,8 @@ jobs:
           BLACKSMITH_RUNNER: ${{ inputs.blacksmith-runner }}
           FORCE_BLACKSMITH_LINUX: ${{ vars.FORCE_BLACKSMITH_LINUX }}
           LINUX_RUNNER: ${{ vars.LINUX_RUNNER }}
+          ALLOW_HYPER_MS_LIN: ${{ inputs.allow-hyper-ms-lin }}
+          HYPER_MS_LIN_IDLE_HEARTBEAT: ${{ vars.HYPER_MS_LIN_IDLE_HEARTBEAT }}
           NAS_RUNNER_HEARTBEAT: ${{ vars.NAS_RUNNER_HEARTBEAT }}
           NAS_RUNNER_OUTAGE_UNTIL: ${{ vars.NAS_RUNNER_OUTAGE_UNTIL }}
         run: |
@@ -67,6 +74,13 @@ jobs:
              [ "$NAS_RUNNER_HEARTBEAT" -le "$now" ] &&
              [ $((now - NAS_RUNNER_HEARTBEAT)) -le 20 ]; then
             idle=true
+          fi
+          overflow_idle=false
+          if [[ "${ALLOW_HYPER_MS_LIN:-false}" = true &&
+                "${HYPER_MS_LIN_IDLE_HEARTBEAT:-}" =~ ^[1-9][0-9]{0,9}$ ]] &&
+             [ "$HYPER_MS_LIN_IDLE_HEARTBEAT" -le "$now" ] &&
+             [ $((now - HYPER_MS_LIN_IDLE_HEARTBEAT)) -le 30 ]; then
+            overflow_idle=true
           fi
           force_flag="$(printf '%s' "${FORCE_BLACKSMITH_LINUX:-}" | tr '[:upper:]' '[:lower:]' | tr -d '[:space:]')"
           linux_choice="$(printf '%s' "${LINUX_RUNNER:-}" | tr '[:upper:]' '[:lower:]' | tr -d '[:space:]')"
@@ -85,6 +99,8 @@ jobs:
           elif [ "$linux_choice" = github-hosted ]; then
             # Bootstrap a new repository without a private runner registration.
             runner='"ubuntu-latest"'
+          elif [ "$idle" = false ] && [ "$overflow_idle" = true ]; then
+            runner='["self-hosted","Linux","X64","hyper-ms-lin-ci","fabdesk"]'
           elif [ "$idle" = false ] &&
                [[ "${NAS_RUNNER_OUTAGE_UNTIL:-}" =~ ^[1-9][0-9]{0,9}$ ]] &&
                [ "$NAS_RUNNER_OUTAGE_UNTIL" -gt "$now" ] &&
