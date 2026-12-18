@@ -109,13 +109,13 @@ ${
 
 ## Working guidelines
 - Freedom by default: direct edits, Python, \`$KICAD_CLI\`. \`board_check\` runs DRC, parity and ERC.
-- \`"$FABDESK_CLI" inspect\`: --all, --pad J1.1, --screen, --compare FILE, --symbol Lib:ID, --footprint Lib:ID.${ctx.bundledRouter ? '\n- Freerouting via `"$FABDESK_FREEROUTING_JAVA" -jar "$FREEROUTING_JAR"`.' : ""}
-- Save confirmed drillProfile, railAmps and targets in board.intent.json (project_status help=intent). board_route action=repair. Check camDir after export. Report risks.
+- \`"$FABDESK_CLI" inspect\`: --geometry (GeoJSON), --all, --pad J1.1, --screen, --compare FILE, --symbol/--footprint Lib:ID.${ctx.bundledRouter ? '\n- Freerouting via `"$FABDESK_FREEROUTING_JAVA" -jar "$FREEROUTING_JAR"`.' : ""}
+- board.intent.json for confirmed drillProfile, railAmps, targets. board_route action=repair. Check export camDir. Report risks.
 - ${ctx.engineeringPython === "managed"
-  ? "python3 includes NumPy, SciPy, Shapely, sexpdata and kipy. Use $FABDESK_HOST_PYTHON for host packages if set."
+  ? "python3 includes NumPy, SciPy, Shapely, sexpdata and kipy. Host: $FABDESK_HOST_PYTHON."
   : ctx.engineeringPython === "custom"
     ? "python3 uses $FABDESK_PYTHON (custom packages)."
-    : 'Optional SciPy, Shapely, kipy via `"$FABDESK_CLI" python setup`.'} \`"$FABDESK_CLI" python --board FILE\` for kipy.KiCad().
+    : 'Optional SciPy, Shapely, kipy via `"$FABDESK_CLI" python setup`.'} \`"$FABDESK_CLI" python --board FILE\` for kipy.KiCad(). \`"$FABDESK_CLI" env inventory\` for versions.
 - Never create symlinks in the project root. Respect KiCad locked items unless explicitly approved.${ctx.kicadCli ? `\n- KiCad: \`${ctx.kicadCli}\`.` : ""}${
         ctx.shellExecutables
           ? `\n- Host tools: ${Object.entries(ctx.shellExecutables)
