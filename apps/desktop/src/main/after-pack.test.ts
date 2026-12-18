@@ -19,6 +19,8 @@ const require = createRequire(import.meta.url);
 const { Arch } = require("builder-util");
 const afterPack = require("../../scripts/after-pack.cjs") as {
   copyBundledKicad: (context: unknown, src: string) => string;
+  bundleEngineeringPython: (context: unknown, run: (cmd: string, args: string[]) => void) => void;
+  pythonSigningBinaries: (appPath: string) => string[];
   jreSigningBinaries: (appPath: string) => string[];
   makeOwnerWritable: (root: string) => number;
   signAdHocSidecars: (
@@ -209,4 +211,40 @@ describe("after-pack platform mapping", () => {
 
     expect(result.dir).toBe("darwin-x64");
   });
+});
+
+test("desktop packaging requires engineering Python on every release target", () => {
+  for (const [platform, arch, target] of [
+    ["darwin", "arm64", "darwin-arm64"],
+    ["linux", "x64", "linux-x64"],
+    ["win32", "x64", "windows-x64"],
+  ]) {
+    const context = {
+      electronPlatformName: platform, arch, appOutDir: "output",
+      packager: { appInfo: { productFilename: "fabPlane" } },
+    };
+    const resources = platform === "darwin"
+      ? join("output", "fabPlane.app", "Contents", "Resources")
+      : join("output", "resources");
+    const calls: string[][] = [];
+    afterPack.bundleEngineeringPython(context, (cmd, args) => calls.push([cmd, ...args]));
+    expect(calls).toEqual([["bun", "scripts/stage-engineering-python.ts", resources, target]]);
+    expect(() => afterPack.bundleEngineeringPython(context, () => { throw Error("missing runtime"); })).toThrow("missing runtime");
+  }
+});
+
+test("Mac signing covers the Python executable and nested native wheels", async () => {
+  const app = await mkdtemp(join(tmpdir(), "python-sign-"));
+  try {
+    const root = join("Contents", "Resources", "engineering-python");
+    const paths = ["bin/python3.12", "lib/libpython3.12.dylib", "lib/site/scipy/_lib/mod.so",
+      "lib/site/shapely/.dylibs/libgeos.dylib"].map(name => join(root, name));
+    for (const path of [...paths, join(root, "lib", "os.py")]) {
+      await mkdir(join(app, path, ".."), { recursive: true });
+      await writeFile(join(app, path), "fixture");
+    }
+    expect(afterPack.pythonSigningBinaries(app).sort()).toEqual(paths.sort());
+  } finally {
+    await rm(app, { recursive: true, force: true });
+  }
 });

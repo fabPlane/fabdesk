@@ -8,15 +8,26 @@ import { bootstrapUv, findUv, krtLockText } from "@fabdesk/tools";
 import lock from "./engineering-lock.json";
 
 // Extra wheels are pinned in engineering-lock.json. See docs/engineering-python.md.
-const requirements = krtLockText() + lock.join("\n") + "\n";
-const version = createHash("sha256").update(requirements).digest("hex").slice(0, 16);
+export const engineeringRequirements = krtLockText() + lock.join("\n") + "\n";
+const version = createHash("sha256").update(engineeringRequirements).digest("hex").slice(0, 16);
 const interpreter = process.platform === "win32" ? "Scripts/python.exe" : "bin/python";
 
 function engineeringDir(home: string) {
   return join(home, "engineering-python", "3.12-" + version);
 }
 
-export function installedPython(home: string) {
+export const bundledInterpreter = process.platform === "win32" ? "python.exe" : "bin/python3.12";
+
+export function installedPython(
+  home: string,
+  env: NodeJS.ProcessEnv = process.env,
+  exe = process.execPath,
+) {
+  for (const resources of [env.FABDESK_RESOURCES, resolve(dirname(exe), "..")]) {
+    if (!resources || !isAbsolute(resources)) continue;
+    const bundled = join(resources, "engineering-python", bundledInterpreter);
+    if (existsSync(bundled)) return bundled;
+  }
   const path = join(engineeringDir(home), interpreter);
   return existsSync(path) ? path : undefined;
 }
@@ -24,23 +35,26 @@ export function installedPython(home: string) {
 /** Expose only the two Python commands, never the rest of an override's bin directory. */
 export async function agentPython(home: string, source: NodeJS.ProcessEnv = process.env) {
   const override = source.FABDESK_PYTHON;
-  const python = override || installedPython(home);
+  const python = override || installedPython(home, source);
   if (!python || !isAbsolute(python) || !Bun.which(python)) return undefined;
   const host =
     source.PATH &&
     (Bun.which("python3", { PATH: source.PATH }) || Bun.which("python", { PATH: source.PATH }));
-  const dir = join(resolve(home), "agent-python-v1");
+  const managed = !override;
+  const dir = join(resolve(home), managed ? "agent-python-managed-v2" : "agent-python-v1");
   // Build both entry points together, including when multiple agents start at once.
   if (!existsSync(dir)) {
     await mkdir(resolve(home), { recursive: true });
     const work = await mkdtemp(dir + "-");
     try {
       const win = process.platform === "win32";
-      const launch = win
-        ? '@echo off\r\nsetlocal DisableDelayedExpansion\r\nset "PYTHONHOME="\r\nset "PYTHONPATH="\r\nset "VIRTUAL_ENV="\r\n"%FABDESK_PYTHON%" %*\r\n'
-        : '#!/bin/sh\nunset PYTHONHOME PYTHONPATH VIRTUAL_ENV\nexec "$FABDESK_PYTHON" "$@"\n';
+      // Keep the signed installation immutable and ignore conflicting user site packages.
+      const flags = managed ? " -Bs" : "";
+      const entry = win
+        ? `@echo off\r\nsetlocal DisableDelayedExpansion\r\nset "PYTHONHOME="\r\nset "PYTHONPATH="\r\nset "VIRTUAL_ENV="\r\n"%FABDESK_PYTHON%"${flags} %*\r\n`
+        : `#!/bin/sh\nunset PYTHONHOME PYTHONPATH VIRTUAL_ENV\nexec "$FABDESK_PYTHON"${flags} "$@"\n`;
       for (const name of ["python", "python3"])
-        await writeFile(join(work, name + (win ? ".cmd" : "")), launch, { mode: 0o700 });
+        await writeFile(join(work, name + (win ? ".cmd" : "")), entry, { mode: 0o700 });
       await rename(work, dir).catch((error) => {
         if (!existsSync(dir)) throw error;
       });
@@ -81,7 +95,7 @@ async function setup(home: string) {
   };
   try {
     const file = join(work, "requirements.txt");
-    await writeFile(file, requirements);
+    await writeFile(file, engineeringRequirements);
     await run([uv, "venv", "--relocatable", "--managed-python", "--python", "3.12", venv]);
     await run([
       uv,
@@ -120,6 +134,10 @@ export async function engineeringPython(home: string, args: string[]) {
   if (!python)
     throw Error("Run fabpcb python setup once with network access to install engineering Python.");
   const env = cleanEnv();
+  if (python === installedPython(home)) {
+    env.PYTHONDONTWRITEBYTECODE = "1";
+    env.PYTHONNOUSERSITE = "1";
+  }
   const run = async () => {
     const child = Bun.spawn([python, ...args.slice(board ? 2 : 0)], {
       env,

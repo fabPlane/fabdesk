@@ -1,12 +1,12 @@
 import { expect, test } from "bun:test";
-import { mkdtemp, rm, readdir, writeFile, chmod } from "node:fs/promises";
+import { mkdir, mkdtemp, rm, readdir, writeFile, chmod } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { agentPython } from "./engineering-python";
+import { agentPython, bundledInterpreter, installedPython } from "./engineering-python";
 import { cliUsage } from "./main";
 import lock from "./engineering-lock.json";
 
-test("engineering Python stays optional and its extra dependencies are pinned", () => {
+test("engineering Python respects interface scope and pins extra dependencies", () => {
   for (const mode of ["substrate", "programmable"]) {
     const help = cliUsage({ FABDESK_AGENT_INTERFACE: mode });
     expect(help).not.toContain("fabpcb python");
@@ -133,3 +133,35 @@ printf '%s\\n' "$@"
     }
   },
 );
+
+test("a fresh profile finds packaged Python by resources or core location and respects overrides", async () => {
+  const root = await mkdtemp(join(tmpdir(), "python package "));
+  try {
+    const resources = join(root, "Resources");
+    const core = join(resources, "core", "fabdesk-core");
+    const home = join(root, "empty profile");
+    const python = join(resources, "engineering-python", bundledInterpreter);
+    expect(installedPython(home, {}, core)).toBeUndefined();
+    await mkdir(join(python, ".."), { recursive: true });
+    await writeFile(python, "#!/bin/sh\nprintf '%s' \"$1\"\n", { mode: 0o700 });
+    expect(installedPython(home, {}, core)).toBe(python);
+    const source = { FABDESK_RESOURCES: resources, PATH: process.env.PATH };
+    expect(installedPython(home, source)).toBe(python);
+    const managed = await agentPython(home, source);
+    expect(managed?.kind).toBe("managed");
+    expect(managed?.env.FABDESK_PYTHON).toBe(python);
+    expect(await readdir(home)).not.toContain("engineering-python");
+    if (process.platform !== "win32") {
+      for (const name of ["python", "python3"]) {
+        const child = Bun.spawn(["/bin/sh", "-c", name], { env: managed!.env, stdout: "pipe" });
+        expect(await new Response(child.stdout).text()).toBe("-Bs");
+        expect(await child.exited).toBe(0);
+      }
+    }
+    const custom = await agentPython(home, { ...source, FABDESK_PYTHON: process.execPath });
+    expect(custom?.kind).toBe("custom");
+    expect(custom?.env.FABDESK_PYTHON).toBe(process.execPath);
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
