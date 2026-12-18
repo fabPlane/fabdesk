@@ -31,13 +31,18 @@ for (const mode of ["2d", "3d"] as const) test(`replacing ${mode} geometry retai
   old.position.set(mode === "3d" ? 42 : 12, 80, mode === "3d" ? 53 : -7);
   old.up.set(0, 0, -1); old.zoom = 2.5; old.updateProjectionMatrix(); old.lookAt(target);
   const view = { mode, side: "top" as const, revision: 2 };
-  const saved = { camera: old.clone(), target: target.clone(), view };
+  const saved = { camera: old.clone(), target: target.clone(), view, span: 80 };
   const replacement = new OrthographicCamera(-100, 100, 100, -100, .1, 2000), replacementTarget = new Vector3();
-  restoreBoardCamera(replacement, replacementTarget, saved);
+  restoreBoardCamera(replacement, replacementTarget, saved, new Vector3(80, 12, 50));
   alignBoardCamera(replacement, replacementTarget, view, saved.view);
-  expect(replacement.position.toArray()).toEqual(old.position.toArray());
+  expect(replacement.getWorldDirection(new Vector3()).distanceTo(old.getWorldDirection(new Vector3()))).toBeLessThan(1e-10);
   expect(replacementTarget.toArray()).toEqual(target.toArray());
-  expect(replacement.projectionMatrix.elements).toEqual(old.projectionMatrix.elements);
+  expect(replacement.near).toBe(.1);
+  expect(replacement.far).toBe(2000);
+  const a = new Vector3(1, 4, 8).project(old);
+  const b = new Vector3(1, 4, 8).project(replacement);
+  expect(b.x).toBeCloseTo(a.x, 8);
+  expect(b.y).toBeCloseTo(a.y, 8);
   expect(replacement.zoom).toBe(2.5);
   replacement.position.set(1, 2, 3); replacementTarget.set(0, 0, 0);
   expect(saved.camera.position.toArray()).toEqual(old.position.toArray());
@@ -79,5 +84,26 @@ test("angled overview leaves room for the projected corners of a tall assembly",
       const projected = new Vector3(x, y, z).project(camera);
       expect(Math.max(Math.abs(projected.x), Math.abs(projected.y))).toBeLessThanOrEqual(.800001);
     }
+  }
+});
+
+test("a 2 mm preview replaced by the 128 mm Media Deck stays inside both clipping planes", () => {
+  const old = new OrthographicCamera(-.003, .003, .0012, -.0012, .000002, 2);
+  old.up.set(0, 0, -1);
+  old.position.set(.546149, .837487, -.018344).setLength(.006);
+  old.lookAt(0, 0, 0);
+  old.updateMatrixWorld();
+  const size = new Vector3(.128, .018, .076);
+  const camera = new OrthographicCamera(-.12, .12, .046, -.046, .000128, 128);
+  const target = new Vector3();
+  const corner = new Vector3(.064, .009, -.038);
+  expect(corner.clone().project(old).z).toBeLessThan(-1);
+  restoreBoardCamera(camera, target, {
+    camera: old, target: new Vector3(), span: .002, view: { mode: "3d", side: "top" },
+  }, size);
+  for (const x of [-.064, .064]) for (const y of [-.009, .009]) for (const z of [-.038, .038]) {
+    const point = new Vector3(x, y, z).project(camera);
+    expect(Math.abs(point.z)).toBeLessThan(1);
+    expect(Math.max(Math.abs(point.x), Math.abs(point.y))).toBeLessThanOrEqual(.800001);
   }
 });

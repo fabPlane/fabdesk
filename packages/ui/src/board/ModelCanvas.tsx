@@ -121,6 +121,7 @@ export default function ModelCanvas({ previewSettings,projectId, path, blob, sel
     const target = host.current;
     setModelParts(null);
     if (!target || !data) return;
+    let modelSpan = 0;
     let disposed = false;
     let renderer: THREE.WebGLRenderer | null = null;
     let controls: OrbitControls | null = null;
@@ -150,6 +151,7 @@ export default function ModelCanvas({ previewSettings,projectId, path, blob, sel
         const bounds = new THREE.Box3().setFromObject(model);
         const size = bounds.getSize(new THREE.Vector3());
         const span = Math.max(size.x, size.y, size.z);
+        modelSpan = span;
         if (!Number.isFinite(span) || span <= 0) throw new Error("The model has no usable geometry.");
         const center = bounds.getCenter(new THREE.Vector3());
         const root = new THREE.Group(); root.add(model); root.position.copy(center).multiplyScalar(-1);
@@ -457,7 +459,7 @@ export default function ModelCanvas({ previewSettings,projectId, path, blob, sel
               flat = new THREE.OrthographicCamera(-half * aspect, half * aspect, half, -half, span / 1000, span * 1000);
               flat.up.set(0, 0, -1); flat.position.set(0, span * 3, 0);
               const saved = savedCamera.current?.board;
-              if (saved) { restoreBoardCamera(flat, controls.target, saved); previousView = saved.view; }
+              if (saved) { restoreBoardCamera(flat, controls.target, saved, size); previousView = saved.view; }
             }
             const next = { mode: requestedView.current.viewMode, side: requestedView.current.side, revision: requestedView.current.viewRevision };
             alignBoardCamera(flat, controls.target, next, previousView);
@@ -496,7 +498,7 @@ export default function ModelCanvas({ previewSettings,projectId, path, blob, sel
       disposed = true; applyPreview.current=null; clearTimeout(settleTimer); changeView.current = null; changeComponents.current = null; stopMotion(); stopInput(); stopRendering(); angledView.current = null; fit.current = null; zoom.current = null; updateSelection.current = null; focusSelection.current = null; cleanupSelection?.();
       if (camera && controls) savedCamera.current = {
         position: camera.position.clone(), target: controls.target.clone(), up: camera.up.clone(), minDistance: controls.minDistance,
-        board: camera instanceof THREE.OrthographicCamera && appliedView ? { camera: camera.clone(), target: controls.target.clone(), view: appliedView } : null,
+        board: camera instanceof THREE.OrthographicCamera && appliedView ? { camera: camera.clone(), target: controls.target.clone(), view: appliedView, span: modelSpan } : null,
       };
       observer?.disconnect(); cleanupContext?.(); controls?.dispose();
       inspectionMaterials?.dispose();
