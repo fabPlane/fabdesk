@@ -145,6 +145,30 @@ test("switch estimates respect native export results, placement and component vi
   expect(tact.assemblies[0]?.shapes.some((x) => x.name === "Button")).toBe(true);
 });
 
+test("offset driver labels locate the speaker independently of its wire terminals", () => {
+  const driver = { kind: "accessory", name: "28 mm 8 ohm 2 W speaker with leads", qty: 1, ref: "LS2" };
+  const pad = '(footprint "Connector_Wire:SolderWire-1x02" (at 8 5)(layer "F.Cu")' +
+    '(property "Reference" "LS2")(property "Value" "28mm 8R 2W wired"))';
+  const label = '(gr_text "LS2    28 mm    8R" (at 40 36)(layer "F.SilkS"))';
+  const rim = '(gr_circle(center 40 20)(end 54 20)(layer "F.SilkS"))';
+  const preview = (s: string) => assemblyPreview("(kicad_pcb " + s + ")", [], undefined, [driver]);
+  const scene = preview(pad + label + rim);
+  expect(scene.assemblies).toHaveLength(1);
+  expect(scene.assemblies[0]).toMatchObject({ label: "Speaker (LS2)", x: 40, y: 20 });
+  expect(scene.warnings.join(" ")).toContain("Speaker placement inferred for LS2");
+  expect(scene.warnings.join(" ")).not.toContain("placement missing");
+  expect(board(pad + label + rim).assemblies).toHaveLength(1);
+  expect(preview(label + rim).assemblies).toHaveLength(1);
+  for (const s of [pad, pad + label, pad + rim, pad + label + rim + rim,
+    pad + label + rim.replace("F.SilkS", "Edge.Cuts"), pad + label.replace("36", "80") + rim,
+    pad + label.replace("LS2", "LS3") + rim, pad + label + rim.replace("54", "53"),
+    pad.replace("28mm", "40mm") + label + rim, pad.replace("(at", '(model "custom.step")(at') + label + rim,
+    pad.replace("(at", "(attr dnp)(at") + label + rim]) {
+    expect(preview(s).assemblies).toHaveLength(0);
+    expect(preview(s).warnings.join(" ")).toContain("Speaker placement missing");
+  }
+});
+
 test("one matching speaker and one unlabelled silk grille yield a reference driver", () => {
   const driver = { kind: "accessory", name: "28 mm 8 ohm 2 W speaker with leads", qty: 1, ref: "LS1" };
   const grille = (x: number) => `(gr_circle(center ${x} 20)(end ${x+14.5} 20)(layer "F.SilkS"))` +

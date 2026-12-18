@@ -151,3 +151,13 @@ test("clearance tolerance is stable at 20 microns and dense scans report limits"
     expect(inspectFit(pair).pairs.length).toBe(um > 20 ? 1 : 0);
   }
 });
+
+test("a wired speaker estimate resolves its missing wire body without claiming exact CAD", () => {
+  const notes = summarizeModelWarnings([
+    "Could not add 3D model for LS2.",
+    "Assembly model missing for Speaker (LS2). Approximate preview only.",
+    "Could not add 3D model for U4.",
+  ]);
+  expect(notes.estimates).toEqual(["LS2"]);
+  expect(notes.absent).toEqual(["U4"]);
+});

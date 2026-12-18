@@ -75,7 +75,7 @@ function detectAssemblies(
   if (
     !accessories.some(a => a.kind === "accessory" && /speaker/i.test(a.name)) &&
     !(missing && hasSwitchFootprints(text)) &&
-    !/teensy|MAX98357|speaker|spk|ohm|Ω|breakout|devkit/i.test(text)
+    !/teensy|MAX98357|speaker|spk|SolderWire|ohm|Ω|breakout|devkit/i.test(text)
   )
     return result;
   let root;
@@ -245,8 +245,7 @@ function detectAssemblies(
       result.warnings.push(
         "Assembly model missing for " + s.ref + " (" + s.value + "). Only the socket is defined.",
       );
-  // An unplaced wired speaker has no footprint. Require both a front legend
-  // and a matching circular seat; never treat an arbitrary hole as a driver.
+  // A wire termination and its speaker body can have different origins.
   const circles = children(root, "gr_circle");
   const labels = children(root, "gr_text").filter(
     (t) =>
@@ -254,11 +253,62 @@ function detectAssemblies(
       /^(?:speaker|spk|(?:4|8|16|32)\s*(?:ohms?|Ω))$/i.test(String(t[1]).trim()),
   );
   const drivers = accessories.filter(a => a.kind === "accessory" && /\bspeaker\b/i.test(a.name));
+  // Match an offset "LS1 28 mm 8R" legend to the adjacent silk rim.
+  // Never place a driver at its solder pads, a drill or an arbitrary empty area.
+  const wires = fps.filter(f => /^Connector_Wire:SolderWire-/i.test(String(f[1])));
+  const wired = new Set(wires.map(footprintRef));
+  const legends = children(root, "gr_text").filter(t => layerOf(t) === "F.SilkS" && /^(?:LS|SPK)\d/i.test(String(t[1]).trim()));
+  const located = new Set<string>();
+  const claims: { ref: string; x: number; y: number; diameter: number }[] = [];
+  if (legends.length * (circles.length + fps.length + drivers.length) <= 500000) {
+    for (const legend of legends) {
+      const match = /^((?:LS|SPK)\d+)\s+(\d+(?:\.\d+)?)\s*mm(?:\s+\d+\s*(?:R|Ω|ohms?))?$/i.exec(String(legend[1]).trim());
+      if (!match) continue;
+      const ref = match[1]!, diameter = Number(match[2]);
+      const at = child(legend, "at"), lx = numberAt(at, 1), ly = numberAt(at, 2);
+      if (lx === null || ly === null || diameter < 10 || diameter > 150) continue;
+      const items = drivers.filter(d => d.ref === ref);
+      const pads = fps.filter(f => footprintRef(f) === ref);
+      const pad = pads[0];
+      if (items.length > 1 || (items[0] && items[0].qty !== 1) || pads.length > 1) continue;
+      if (pad && (!wired.has(ref) || child(pad, "attr")?.includes("dnp") || child(pad, "dnp")?.[1] === "yes" ||
+          children(pad, "model").some(m => !String(m[1]).includes("/Connector_Wire.3dshapes/SolderWire-")))) continue;
+      const value = pad ? footprintValue(pad) : "";
+      if (!items.length && !/speaker|wired|(?:\d\s*(?:R|Ω|ohms?))\b/i.test(value)) continue;
+      const sizes = [value, items[0]?.name ?? ""].map(v => /(\d+(?:\.\d+)?)\s*mm\b/i.exec(v)?.[1]);
+      if (!sizes.some(Boolean) || sizes.some(n => n && Number(n) !== diameter)) continue;
+      for (const circle of circles) {
+        if (layerOf(circle) !== "F.SilkS") continue;
+        const c = child(circle, "center"), e = child(circle, "end");
+        const x = numberAt(c, 1), y = numberAt(c, 2), u = numberAt(e, 1), v = numberAt(e, 2);
+        if (x === null || y === null || u === null || v === null) continue;
+        const r = Math.hypot(u - x, v - y);
+        if (2*r < diameter - .05 || 2*r > diameter + 1.5 || Math.abs(Math.hypot(lx-x, ly-y) - r) > 4) continue;
+        claims.push({ ref, x, y, diameter });
+      }
+    }
+  }
+  const seen = new Set<string>(), ambiguous = new Set<string>();
+  for (const { ref, x, y } of claims) {
+    for (const key of [ref, x + "," + y]) {
+      if (seen.has(key)) ambiguous.add(key);
+      seen.add(key);
+    }
+  }
+  for (const seat of claims) {
+    const { ref, x, y, diameter } = seat;
+    if (ambiguous.has(ref) || ambiguous.has(x + "," + y)) continue;
+    located.add(ref);
+    const label = wired.has(ref) ? "Speaker (" + ref + ")" : "Speaker";
+    result.assemblies.push({ label, x, y, angle: 0, build: () => speaker(diameter) });
+    result.warnings.push("Speaker placement inferred for " + ref + " from the " + diameter +
+      " mm silkscreen circle at (" + x + ", " + y + ") mm. Estimated at PCB height. Check enclosure height and lead clearance.");
+  }
   const candidate = drivers[0];
   const seats = labels.map(t => child(t, "at"));
   // An unlabelled cutout is not a placement. Require an explicit accessory,
   // matching diameter and a unique grille of parallel, centred silk strokes.
-  if (!labels.length && drivers.length === 1 && candidate?.qty === 1) {
+  if (!claims.length && !labels.length && drivers.length === 1 && candidate?.qty === 1) {
     const diameter = Number(/\b(\d+(?:\.\d+)?)\s*mm\b/i.exec(candidate.name)?.[1]);
     const strokes = children(root, "gr_line").filter(l => layerOf(l) === "F.SilkS");
     const grilles = circles.length * strokes.length > 250000 ? [] : circles.filter(circle => {
@@ -347,8 +397,8 @@ function detectAssemblies(
     });
   }
   for (const driver of drivers) {
-    if (!fps.some(f => footprintRef(f) === driver.ref) &&
-        !result.assemblies.some(a => a.label === "Speaker " + driver.ref || (a.label === "Speaker" && seats.length === 1 && drivers.length === 1 && driver.qty === 1)))
+    if ((wired.has(driver.ref) || !fps.some(f => footprintRef(f) === driver.ref)) &&
+        !located.has(driver.ref) && !result.assemblies.some(a => a.label === "Speaker " + driver.ref || (a.label === "Speaker" && seats.length === 1 && drivers.length === 1 && driver.qty === 1)))
       result.warnings.push("Speaker placement missing for " + driver.ref + ". No unique mounting position. Confirm the speaker location.");
   }
   for (const part of result.assemblies)

@@ -100,8 +100,9 @@ export function BoardPreview({ projectId, mode, directory = ".", board, sourceSt
       </div>
       {transfers?.length ? <ModelTransfers rows={transfers}/> : !layerView && showComponents && !!previews.model.data?.warnings.length && <details className="fd-preview-model-notes" data-info={!notes.messages.length || undefined}><summary>{notes.sources.length ? "Model sources" : "Model export notes"}</summary>
         <PartSources sources={notes.sources} coverage={notes.coverage} />
+        {notes.messages.filter(m => m.startsWith("Speaker placement")).map(m => <p key={m}>{m}</p>)}
         {!!notes.estimates.length && <p>Approximate geometry for {notes.estimates.join(", ")}. Check the part drawings before relying on fit.</p>}
-        {!!notes.absent.length && <p>Missing bodies for {notes.absent.join(", ")}.</p>}
+        {!!notes.absent.length && <p>Missing bodies for {notes.absent.join(", ")}. Add a manufacturer part number or LCSC code for automatic lookup, or attach a STEP file.</p>}
         {notes.messages.length > 0 && <details open={!notes.estimates.length && !notes.absent.length}><summary>Exporter messages</summary><ul>{[...new Set(notes.messages)].map(warning => <li key={warning}>{warning}</li>)}</ul></details>}</details>}
       {!hasDrawing && !error && <div className="fd-preview-loading" role="status"><Spinner /><strong>Preparing your board</strong><span>You can switch views while previews load.</span></div>}
       {error && !hasDrawing && <div className="fd-preview-loading"><PreviewError error={error} retry={() => void current.retry()} /></div>}

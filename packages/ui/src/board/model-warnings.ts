@@ -51,7 +51,7 @@ export function summarizeModelWarnings(warnings: readonly string[]) {
     const assembly = /^Assembly model missing for (.+)\. Approximate preview only\.$/.exec(
       warning,
     )?.[1];
-    if (assembly) estimates.add(assembly);
+    if (assembly) estimates.add(/^Speaker \(([\w-]+)\)$/.exec(assembly)?.[1] ?? assembly);
   }
   const absent = [...missing].filter((ref) => !estimates.has(ref));
   const sorted = [...estimates].sort((a, b) => a.localeCompare(b, "en", { numeric: true }));
