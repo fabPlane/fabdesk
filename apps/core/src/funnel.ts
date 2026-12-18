@@ -174,12 +174,28 @@ export class Funnel {
     return merged;
   }
 
+  /** One attempt per profile, independent of account changes or later opt-in. */
+  recordLaunch(origin?: () => string | undefined): boolean {
+    const key = "funnel_download_checked";
+    let downloadId: string | undefined;
+    if (origin && !this.opts.store.settings.readRaw(key)) {
+      this.opts.store.settings.writeRaw(key, true);
+      const launched = this.opts.store.funnel.list().some((e) => e.event === "onboarding_app_launched");
+      if (!launched && this.optedIn() && this.captureEnabled()) downloadId = origin();
+    }
+    return this.record("onboarding_app_launched", downloadId ? { fp_download_id: downloadId } : undefined);
+  }
+
   record(event: FunnelEventName, extra?: Record<string, string>): boolean {
     if (!this.optedIn()) return false;
     const distinctId = this.distinctId();
     const timestamp = this.now().toISOString();
     if (!this.opts.store.funnel.insert(distinctId, event, timestamp)) return false;
     const properties = this.eventProperties(extra);
+    const token = extra?.["fp_download_id"];
+    if (event === "onboarding_app_launched" && token && /^[a-f0-9]{32}$/.test(token)) {
+      properties["fp_download_id"] = token;
+    }
     this.enqueue(() => this.capture({ event, distinct_id: distinctId, properties, timestamp }));
     return true;
   }

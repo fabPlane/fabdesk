@@ -56,7 +56,8 @@ import {
   sentryUserFromAuth,
   setSentryUser,
 } from "./sentry";
-import { ProductAnalytics, analyticsBuild } from "./product-analytics";
+import { downloadOrigin } from "./download-origin";
+import { ProductAnalytics, analyticsBuild, telemetryEnabled } from "./product-analytics";
 import { Funnel, trackBoardBuilds } from "./funnel";
 import { RunTelemetry } from "./run-telemetry";
 import { buildInfo } from "./build-info";
@@ -443,7 +444,7 @@ export async function serve(opts: ServeOptions = {}): Promise<Daemon> {
       (signedIn.status === "signed_in" && signedIn.principal?.subject?.trim() !== priorSubject))) {
     funnel.resetIdentity();
   }
-  funnel.record("onboarding_app_launched");
+  funnel.recordLaunch(reportsProductEvents && telemetryEnabled() ? downloadOrigin : undefined);
   if (adopted.phId) funnel.record("onboarding_landing");
   if (signedIn.status === "signed_in" && signedIn.principal?.subject) {
     funnel.identify(signedIn.principal.subject);
