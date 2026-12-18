@@ -2,7 +2,7 @@ import { expect, test } from "bun:test";
 import { mkdir, mkdtemp, rm, readdir, writeFile, chmod } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { agentPython, bundledInterpreter, installedPython } from "./engineering-python";
+import { agentPython, installedPython } from "./engineering-python";
 import { cliUsage } from "./main";
 import lock from "./engineering-lock.json";
 
@@ -106,27 +106,11 @@ printf '%s\\n' "$@"
       expect(
         await agentPython(home, { ...source, FABDESK_PYTHON: join(home, "missing") }),
       ).toBeUndefined();
-      const configs = await Promise.all(
-        [1, 2].map(() => agentPython(home, { ...source, FABDESK_PYTHON: custom })),
-      );
-      for (const config of configs) {
-        expect(config?.kind).toBe("custom");
-        expect(config?.env.FABDESK_HOST_PYTHON).toBe(host);
-        const p = Bun.spawn(
-          [
-            "/bin/sh",
-            "-c",
-            `python 'one two' && python3 'literal $(echo nope)' && "$FABDESK_HOST_PYTHON"`,
-          ],
-          {
-            env: { ...config!.env, PYTHONHOME: "wrong", PYTHONPATH: "wrong", VIRTUAL_ENV: "wrong" },
-            stdout: "pipe",
-            stderr: "inherit",
-          },
-        );
-        expect(await new Response(p.stdout).text()).toBe("one two\nliteral $(echo nope)\nhost\n");
-        expect(await p.exited).toBe(0);
-      }
+      const config = await agentPython(home, { ...source, FABDESK_PYTHON: custom });
+      expect(config?.kind).toBe("custom");
+      expect(config?.env).toEqual({ FABDESK_PYTHON: custom });
+      // Host python3 on PATH is never shadowed by engineering Python shims.
+      expect("PATH" in config!.env).toBe(false);
       expect(process.env.PATH ?? "").toBe(original ?? "");
     } finally {
       await rm(home, { recursive: true, force: true });
@@ -134,34 +118,15 @@ printf '%s\\n' "$@"
   },
 );
 
-test("a fresh profile finds packaged Python by resources or core location and respects overrides", async () => {
-  const root = await mkdtemp(join(tmpdir(), "python package "));
+test("on-demand installedPython ignores unprovisioned homes and respects FABDESK_PYTHON overrides", async () => {
+  const home = await mkdtemp(join(tmpdir(), "python-profile-"));
   try {
-    const resources = join(root, "Resources");
-    const core = join(resources, "core", "fabdesk-core");
-    const home = join(root, "empty profile");
-    const python = join(resources, "engineering-python", bundledInterpreter);
-    expect(installedPython(home, {}, core)).toBeUndefined();
-    await mkdir(join(python, ".."), { recursive: true });
-    await writeFile(python, "#!/bin/sh\nprintf '%s' \"$1\"\n", { mode: 0o700 });
-    expect(installedPython(home, {}, core)).toBe(python);
-    const source = { FABDESK_RESOURCES: resources, PATH: process.env.PATH };
-    expect(installedPython(home, source)).toBe(python);
-    const managed = await agentPython(home, source);
-    expect(managed?.kind).toBe("managed");
-    expect(managed?.env.FABDESK_PYTHON).toBe(python);
-    expect(await readdir(home)).not.toContain("engineering-python");
-    if (process.platform !== "win32") {
-      for (const name of ["python", "python3"]) {
-        const child = Bun.spawn(["/bin/sh", "-c", name], { env: managed!.env, stdout: "pipe" });
-        expect(await new Response(child.stdout).text()).toBe("-Bs");
-        expect(await child.exited).toBe(0);
-      }
-    }
-    const custom = await agentPython(home, { ...source, FABDESK_PYTHON: process.execPath });
+    expect(installedPython(home)).toBeUndefined();
+    const custom = await agentPython(home, { PATH: process.env.PATH, FABDESK_PYTHON: process.execPath });
     expect(custom?.kind).toBe("custom");
-    expect(custom?.env.FABDESK_PYTHON).toBe(process.execPath);
+    expect(custom?.env).toEqual({ FABDESK_PYTHON: process.execPath });
+    expect(await readdir(home)).toEqual([]);
   } finally {
-    await rm(root, { recursive: true, force: true });
+    await rm(home, { recursive: true, force: true });
   }
 });

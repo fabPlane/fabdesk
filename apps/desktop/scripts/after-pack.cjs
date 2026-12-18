@@ -3,12 +3,11 @@
  * 1. Copy a staged FabPlane KiCad tree into Resources/kicad when present
  *    (`apps/desktop/kicad-bundle/<platform>-<arch>/`, produced by `scripts/stage-kicad-bundle.ts`).
  *    Refresh the Mac PCB backend's KiCad copy too, after checking its exact API source pin.
- * 2. Build and verify standalone engineering Python on the release runner before signing.
- * 3. When no signing identity is configured (public CI without certificates), macOS builds keep the
+ * 2. When no signing identity is configured (public CI without certificates), macOS builds keep the
  *    Electron template's signature, which no longer matches the bundle and is refused on Apple Silicon.
  *    Re-sign ad hoc (identity "-") with our bundle id so the app launches; Gatekeeper still warns because
  *    it is not notarized, and real signing takes over automatically once CSC_LINK is provided.
- * 4. Make every file in the macOS bundle owner-writable. Squirrel.Mac strips the quarantine
+ * 3. Make every file in the macOS bundle owner-writable. Squirrel.Mac strips the quarantine
  *    attribute from each file of an update, which fails on a read-only one ("Permission denied");
  *    it then gives up after three attempts and the in-place update never applies. The bundled
  *    Java runtime ships its legal notices read-only.
@@ -99,12 +98,6 @@ function copyBundledKicad(context, src = stageRoot(context)) {
   return dest;
 }
 
-function bundleEngineeringPython(context, run = execFileSync) {
-  const { resources, dir } = platformArch(context);
-  const root = join(__dirname, "../../..");
-  run("bun", ["scripts/stage-engineering-python.ts", resources, dir], { cwd: root, stdio: "inherit" });
-}
-
 function signingBinaries(appPath, root, include) {
   if (!existsSync(root)) return [];
   const binaries = [];
@@ -123,12 +116,6 @@ function signingBinaries(appPath, root, include) {
 function jreSigningBinaries(appPath) {
   const root = join(appPath, "Contents", "Resources", "pcb", "freerouting", "jre");
   return signingBinaries(appPath, root, path => path.endsWith(".dylib") || path === join(root, "bin", "java"));
-}
-
-function pythonSigningBinaries(appPath) {
-  const root = join(appPath, "Contents", "Resources", "engineering-python");
-  return signingBinaries(appPath, root, path =>
-    path.endsWith(".dylib") || path.endsWith(".so") || path === join(root, "bin", "python3.12"));
 }
 
 /** --deep can preserve an existing Bun signature without applying our JIT entitlements. */
@@ -162,7 +149,6 @@ function makeOwnerWritable(root) {
 
 module.exports = async function afterPack(context) {
   copyBundledKicad(context);
-  bundleEngineeringPython(context);
 
   if (context.electronPlatformName !== "darwin") return;
   const appName = `${context.packager.appInfo.productFilename}.app`;
@@ -171,10 +157,10 @@ module.exports = async function afterPack(context) {
     console.warn(`after-pack: ${appPath} not found, skipping ad-hoc signing`);
     return;
   }
-  // electron-builder needs literal paths for the JRE, Python and native wheel libraries.
+  // electron-builder needs literal paths for the bundled JRE libraries.
   const madeWritable = makeOwnerWritable(appPath);
   if (madeWritable > 0) console.log(`after-pack: made ${madeWritable} read-only bundle entries owner-writable`);
-  const sidecars = [...jreSigningBinaries(appPath), ...pythonSigningBinaries(appPath)];
+  const sidecars = jreSigningBinaries(appPath);
   const options = context.packager.platformSpecificBuildOptions;
   options.binaries = [...new Set([...(options.binaries ?? []), ...sidecars])];
   if (process.env.CSC_LINK || process.env.CSC_NAME) return; // real signing will run with this list
@@ -207,5 +193,3 @@ module.exports.copyBundledKicad = copyBundledKicad;
 module.exports.jreSigningBinaries = jreSigningBinaries;
 module.exports.makeOwnerWritable = makeOwnerWritable;
 module.exports.signAdHocSidecars = signAdHocSidecars;
-module.exports.bundleEngineeringPython = bundleEngineeringPython;
-module.exports.pythonSigningBinaries = pythonSigningBinaries;
