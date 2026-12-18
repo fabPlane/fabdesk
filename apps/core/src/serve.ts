@@ -618,7 +618,7 @@ export async function serve(opts: ServeOptions = {}): Promise<Daemon> {
         ),
         sketches,
         board: {
-          layers: board.layers,
+          ...(board.layers !== undefined ? { layers: board.layers } : {}),
           ...(board.widthMm !== undefined ? { widthMm: board.widthMm } : {}),
           ...(board.heightMm !== undefined ? { heightMm: board.heightMm } : {}),
           ...(board.template !== undefined ? { template: board.template } : {}),

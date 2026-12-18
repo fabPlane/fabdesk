@@ -198,7 +198,7 @@ export const project_set_board = defineTool({
         ? "fab_router"
         : (next.router ?? "freerouting (default; fab_router fallback)");
     const text = [
-      `Board: ${next.board.layers} layers, ${next.board.widthMm ?? "?"}×${next.board.heightMm ?? "?"} mm, router ${displayedRouter}${next.board.template ? `, template ${next.board.template}` : ""}.`,
+      `Board: ${next.board.layers !== undefined ? `${next.board.layers} layers` : "layers not fixed"}, ${next.board.widthMm ?? "?"}×${next.board.heightMm ?? "?"} mm, router ${displayedRouter}${next.board.template ? `, template ${next.board.template}` : ""}.`,
       ...(next.board.template === "viagrid-9055"
         ? [
             "Viagrid geometry: factory-via-free areas include x in -12..12 and |x| > 26 with |y| < 14; mounting-hole centres are at (±38.75, ±18.25) mm in the blank frame.",
