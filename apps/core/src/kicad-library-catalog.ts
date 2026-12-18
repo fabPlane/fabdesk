@@ -289,9 +289,9 @@ function describeSymbol(libId: string, root: SExpr[], name: string): PartDescrip
       children(library, "symbol").find((entry) => atom(entry, 1) === base),
       symbol,
     );
-  const description = children(symbol, "property").find(
-    (entry) => atom(entry, 1) === "Description",
-  );
+  const description = children(symbol, "property")
+    .reverse()
+    .find((entry) => atom(entry, 1) === "Description");
   const datasheet = children(symbol, "property").reverse().find((entry) => atom(entry, 1) === "Datasheet");
   const datasheetUrl = atom(datasheet, 2);
   const pins = descendants(symbol, "pin").map((pin) => {

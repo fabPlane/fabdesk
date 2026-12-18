@@ -211,10 +211,11 @@ test("compare saved alternatives independently and resolve library references of
     await writeFile(
       join(dir, "Local.kicad_sym"),
       `(kicad_symbol_lib
-      (symbol "Base" (property "Datasheet" "https://example.org/base"))
-      (symbol "Part" (extends "Base") (property "Datasheet" "https://example.org/part")))`,
+      (symbol "Base" (property "Description" "Base part") (property "Datasheet" "https://example.org/base"))
+      (symbol "Part" (extends "Base") (property "Description" "Derived part") (property "Datasheet" "https://example.org/part")))`,
     );
     const library = await run("--symbol", "Local:Part", "--symbol", "Local:Missing");
+    expect(library.parts[0].description).toBe("Derived part");
     expect(library.parts[0].datasheet).toBe("https://example.org/part");
     expect(library.missing).toEqual([{ kind: "symbol", libId: "Local:Missing" }]);
   } finally {

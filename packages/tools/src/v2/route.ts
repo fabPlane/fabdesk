@@ -991,7 +991,10 @@ export const board_route = defineTool({
         const before = await scoreStageBoard(ctx, cli, files.pcb, join(runDir, "drc-before.json"));
         const preview = inlineScore(before);
         const scoreFile = join(runDir, "score-before.json");
-        const scoreReport = preview === before ? undefined : relative(project.dir, scoreFile);
+        const scoreReport =
+          preview === before || args.action === "repair"
+            ? undefined
+            : relative(project.dir, scoreFile);
         if (scoreReport) await writeJson(scoreFile, before);
         const baseline = { before: preview, ...(scoreReport ? { scoreReport } : {}) };
         const intent = await loadIntent(project.dir, files.pcb);

@@ -102,9 +102,9 @@ function compare(base: Sample, next: Sample) {
   const nets = [...new Set([...base.copper.keys(), ...next.copper.keys()])].sort();
   return {
     components,
-    lockedChanged: [...base.locks].filter(
-      (ref) => !next.locks.has(ref) || base.parts.get(ref) !== next.parts.get(ref),
-    ),
+    lockedChanged: [...base.locks]
+      .filter((ref) => !next.locks.has(ref) || base.parts.get(ref) !== next.parts.get(ref))
+      .sort(),
     padAssignments: changes(base.assignments, next.assignments),
     straightMm: Number((next.summary.straightMm - base.summary.straightMm).toFixed(6)),
     vias: next.summary.vias - base.summary.vias,
