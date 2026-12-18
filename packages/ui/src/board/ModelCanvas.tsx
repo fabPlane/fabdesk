@@ -10,7 +10,7 @@ import { previewFrame } from "./preview-frame";
 import { previewInteraction } from "./preview-interaction";
 import { useBoardPartSelection, type PartSelectionSource } from "./usePartSelection";
 import { PartSelectionBar } from "./PartSelectionBar";
-import { nativeModelParts, modelPartReference, ModelPartTint } from "./model-part-selection";
+import { selectableModelParts, modelPartReference, ModelPartTint } from "./model-part-selection";
 import { useEffect, useRef, useState } from "react";
 import * as THREE from "three";
 import { OrbitControls } from "three/addons/controls/OrbitControls.js";
@@ -84,7 +84,7 @@ export default function ModelCanvas({ previewSettings,projectId, path, blob, sel
   const currentSelection = useRef(selection); currentSelection.current = selection;
   const updateSelection = useRef<(() => void) | null>(null), focusSelection = useRef<((animate?: boolean) => void) | null>(null);
   const [restoreView, setRestoreView] = useState<(() => void) | null>(null);
-  const [modelParts, setModelParts] = useState<ReturnType<typeof nativeModelParts> | null>(null);
+  const [modelParts, setModelParts] = useState<ReturnType<typeof selectableModelParts> | null>(null);
   const [selectionNotice, setSelectionNotice] = useState<string | undefined>();
   useEffect(() => { updateSelection.current?.(); }, [selection.ref, selection.ready, selection.index.data]);
   const host = useRef<HTMLDivElement>(null);
@@ -273,7 +273,7 @@ export default function ModelCanvas({ previewSettings,projectId, path, blob, sel
         if (selectionSource) {
           const canvas = renderer.domElement;
           let indexedReferences: readonly string[] | null = null;
-          let parts: ReturnType<typeof nativeModelParts> | null = null;
+          let parts: ReturnType<typeof selectableModelParts> | null = null;
           const highlightBox = new THREE.Box3();
           const tint = new ModelPartTint();
           // Mark the projected location even when a module hides its mounting header.
@@ -309,7 +309,7 @@ export default function ModelCanvas({ previewSettings,projectId, path, blob, sel
             const references = requestedComponents.current && current.ready && receipt?.sha256 === digest ? receipt.references : null;
             if (references !== indexedReferences) {
               indexedReferences = references;
-              parts = references ? nativeModelParts(model, references) : null;
+              parts = references ? selectableModelParts(model, references) : null;
               setModelParts(parts);
             }
             const selectedObjects = parts?.get(current.ref ?? "") ?? [];

@@ -130,7 +130,9 @@ export function SvgViewer({ svg, viewKey, viewportKey, toolbar, overlay, comment
     const { width, height } = size;
     const measure = () => {
       const inset = Number.parseFloat(getComputedStyle(frame).getPropertyValue("--fd-viewer-inset")) || 24;
-      const scale = Math.min(Math.max(1, frame.clientWidth - inset) / width, Math.max(1, frame.clientHeight - inset) / height);
+      // Scrollbars appear when focus adds a padded stage. Keep the zoom
+      // reference stable so an interrupted animation stays under the pointer.
+      const scale = Math.min(Math.max(1, frame.offsetWidth - inset) / width, Math.max(1, frame.offsetHeight - inset) / height);
       const next = { width: width * scale, height: height * scale };
       setFitSize((prev) => prev.width === next.width && prev.height === next.height ? prev : next);
       if (!initialPosition.current) {

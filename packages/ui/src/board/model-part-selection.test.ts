@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import * as THREE from "three";
-import { nativeModelParts, modelPartReference, ModelPartTint } from "./model-part-selection";
+import { selectableModelParts, nativeModelParts, modelPartReference, ModelPartTint } from "./model-part-selection";
 const part = (name: string, x = 0) => { const group = new THREE.Group(); group.name = name.replace(/[\[\]]/g, ""); group.userData["nativeComponentName"] = name; const mesh = new THREE.Mesh(new THREE.BoxGeometry(1, 1, 1), new THREE.MeshBasicMaterial()); mesh.position.x = x; group.add(mesh); return { group, mesh }; };
 test("3D selection uses exact exported references, including brackets, and child meshes inherit their part", () => {
   const scene = new THREE.Group(), a = part("R[1]"), b = part("R1", 2); scene.add(a.group, b.group);
@@ -47,4 +47,16 @@ test("color selection handles material arrays and restores texture ownership", (
   tint.apply([mesh]); expect(mesh.material).not.toBe(materials); expect((mesh.material[0] as THREE.MeshStandardMaterial).map).toBe(texture);
   tint.clear(); expect(mesh.material).toBe(materials); expect(textureDisposals).toBe(0);
   materials.forEach(material=>material.dispose()); mesh.geometry.dispose(); texture.dispose();
+});
+
+test("generated replacements and mounted terminals pick their board owner only", () => {
+  const root = new THREE.Group();
+  const a = part("Approximate SW1"), b = part("J3_TERMINAL"), c = part("J5_MODULE");
+  root.add(a.group, b.group, c.group);
+  const refs = ["SW1", "J3"];
+  const parts = selectableModelParts(root, refs);
+  expect(modelPartReference(a.mesh, parts)).toBe("SW1");
+  expect(modelPartReference(b.mesh, parts)).toBe("J3");
+  expect(modelPartReference(c.mesh, parts)).toBeNull();
+  expect(nativeModelParts(root, refs).size).toBe(0);
 });

@@ -155,3 +155,13 @@ test("schematic color fill follows the symbol body without enclosing its distant
   expect(Math.max(...part!.hull!.map(p=>p.x))).toBe(21);
   expect(part!.box.x + part!.box.width).toBeCloseTo(26.4);
 });
+
+test("RF antenna courtyard does not expand component selection beyond the housing", () => {
+  const part = (body: string) => pcbSelectionParts(`(kicad_pcb (footprint "RF" (at 30 20)
+    (property "Reference" "U1")
+    (fp_rect (start -24 -28) (end 24 13) (layer "F.CrtYd")) ${body}))`)[0]!;
+  const outline = part('(fp_rect (start -9 -12) (end 9 12) (layer "F.Fab"))');
+  expect(outline.box.width).toBeLessThan(20);
+  expect(outline.box.y).toBeGreaterThan(7);
+  expect(part("").box.width).toBeGreaterThanOrEqual(48);
+});
