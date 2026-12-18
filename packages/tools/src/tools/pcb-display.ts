@@ -150,7 +150,7 @@ async function exportDisplay(ctx: ToolContext, path: string, expected: string) {
       throw new ToolError("KiCad exported an empty model.", "precondition");
     const parts = partModelNotes(prepared.partModels, measured.roots, original);
     result.warnings.push(...parts.warnings);
-    const overlay = assemblyPreview(original, result.warnings, parts.loaded);
+    const overlay = assemblyPreview(original, [...result.warnings, ...prepared.warnings], parts.loaded);
     const bytes = await assemblyGlb(native, overlay, prepared.partModels);
     if (bytes.length > 50 * 1024 * 1024)
       throw new ToolError("PCB model exceeds the 50 MB viewer limit.", "precondition");

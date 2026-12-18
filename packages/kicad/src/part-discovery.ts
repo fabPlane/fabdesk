@@ -1,9 +1,11 @@
+import { setTimeout as delay } from "node:timers/promises";
+import { registration, validated, registerPads } from "./pad-registration";
 import { vendorArchive } from "./vendor-archives";
 import { createHash } from "node:crypto";
 import { basename } from "node:path";
 import type { SavedFootprint } from "./mechanical";
 import type { PartVariants } from "./part-catalog";
-import { cachedModel, cachedSource, downloadModel, type ModelFetch } from "./stock-model-cache";
+import { cachedModel, cachedRegistration, cachedSource, downloadModel, type ModelFetch } from "./stock-model-cache";
 
 import { canMeasure, type AlignmentOptions } from "./model-alignment";
 type Options = AlignmentOptions & {
@@ -24,8 +26,29 @@ const easy = "https://modules.easyeda.com/qAxj6KHrDKw4blvCG8QJPs7Y/";
 const sha = (s: string) => createHash("sha256").update(s).digest("hex");
 const pid = (s: string) => /^Adafruit\s+(?:PID\s*)?#?([1-9]\d{0,5})\b/i.exec(s.trim())?.[1];
 
+// Respect a provider refusal across workers and subsequent preview refreshes.
+let nextLookup = 0;
+const cooldown = new WeakMap<object, Map<string, number>>();
+class ProviderPaused extends Error {}
+
 // Never request a URL, path or free-form text read from the board.
 async function metadata(url: string, opts: Options, keyword?: string) {
+  const provider = new URL(url).hostname;
+  const transport = opts.fetch ?? fetch;
+  let paused = cooldown.get(transport);
+  if (!paused) {
+    paused = new Map();
+    cooldown.set(transport, paused);
+  }
+  if ((paused.get(provider) ?? 0) > Date.now()) throw new ProviderPaused();
+  // External transports (including the benchmark) own their request schedule.
+  if (!opts.fetch && provider === "easyeda.com") {
+    const now = Date.now();
+    const start = Math.max(now, nextLookup);
+    nextLookup = start + 2800;
+    if (start > now) await delay(start - now, undefined, { signal: opts.signal });
+    if ((paused.get(provider) ?? 0) > Date.now()) throw new ProviderPaused();
+  }
   const signal = AbortSignal.any([
     AbortSignal.timeout(15000),
     ...(opts.signal ? [opts.signal] : []),
@@ -41,9 +64,15 @@ async function metadata(url: string, opts: Options, keyword?: string) {
         }
       : {}),
   };
-  const response = await (opts.fetch ?? fetch)(url, init);
+  const response = await transport(url, init);
   if (!response.ok || !response.body) {
     await response.body?.cancel();
+    if (response.status===403 || response.status===429) {
+      const retry = response.headers.get("Retry-After") ?? "";
+      const until = /^\d+$/.test(retry) ? Date.now() + Number(retry) * 1000 : Date.parse(retry);
+      paused.set(provider, Math.max(paused.get(provider) ?? 0, Date.now() + 60000, Number.isFinite(until) ? until : 0));
+      throw new ProviderPaused();
+    }
     throw Error("Catalog unavailable");
   }
   const reader = response.body.getReader(),
@@ -97,6 +126,7 @@ export function supplierAsset(
     (mpn && params["Manufacturer Part"]?.trim().toUpperCase() !== mpn.toUpperCase())
   )
     return;
+  let layout;
   const ids = new Set<string>();
   for (const shape of data.result?.packageDetail?.dataStr?.shape ?? []) {
     if (!shape.startsWith("SVGNODE~")) continue;
@@ -104,9 +134,10 @@ export function supplierAsset(
     if (attrs?.c_etype === "outline3D") {
       if (typeof attrs.uuid !== "string" || !/^[a-f0-9]{32}$/.test(attrs.uuid)) return;
       ids.add(attrs.uuid);
+      layout = registration(data.result!.packageDetail!.dataStr!.shape!, attrs);
     }
   }
-  if (ids.size === 1) return { url: easy + [...ids][0] };
+  if (ids.size === 1) return { url: easy + [...ids][0], ...(layout ? {registration:layout} : {}) };
 }
 
 // Search one validated identifier. Never submit free-form descriptions.
@@ -211,6 +242,7 @@ export async function discoverModels(
       };
       let file = cachedModel(model, root),
         url = file && cachedSource(model, root);
+      let layout = file && !ada ? validated(cachedRegistration(model, root)) : undefined;
       if (!file && opts.localOnly) {
         pending++;
         continue;
@@ -250,6 +282,7 @@ export async function discoverModels(
             continue;
           }
           url = discovered.url;
+          if ("registration" in discovered) layout = validated(discovered.registration);
           opts.reportModel?.(refs.join(", "), id, provider, "Downloading");
           file = await downloadModel({ ...model, discovered }, root, network);
         }
@@ -295,8 +328,9 @@ export async function discoverModels(
               return false;
             }
             const placement = matchPlacement(fp,digest);
-            if (!placement && opts.candidates && canMeasure(fp, id)) {
-              opts.candidates.push({ index, file: file!, provider, url: url!, id });
+            const fit = layout && !placement && registerPads(fp, layout) ? layout : undefined;
+            if (!placement && opts.candidates && (fit || canMeasure(fp, id))) {
+              opts.candidates.push({ index, file: file!, provider, url: url!, id, ...(fit ? {registration:fit} : {}) });
               return false;
             }
             if (!placement) return true;
@@ -322,11 +356,13 @@ export async function discoverModels(
                 url+(provider==="EasyEDA"?" #"+basename(file!, ".step"):""),
             );
         }
-      } catch {
+      } catch (error) {
         opts.signal?.throwIfAborted();
         pending++;
         warnings.push(
-          refs.join(", ") + ": " + provider + " CAD lookup failed. Kept existing geometry.",
+          refs.join(", ") + ": " + provider + (error instanceof ProviderPaused
+            ? " catalog paused after refusing requests. Retry later."
+            : " CAD lookup failed. Kept existing geometry."),
         );
       } finally {
         opts.reportModel?.(refs.join(", "));

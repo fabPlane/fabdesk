@@ -1,3 +1,4 @@
+import { envelope } from "./footprint-envelope";
 import {
   child,
   children,
@@ -43,7 +44,11 @@ export function assemblyPreview(
       return ref ? [ref] : [];
     }),
   );
-  const { assemblies, warnings, thickness, mates } = detectAssemblies(text, missing, loaded, accessories);
+  const unresolved = new Set(exportWarnings.flatMap(line => {
+    const ref = /^([\w-]+): no 3D model is assigned/.exec(line)?.[1];
+    return ref ? [ref] : [];
+  }));
+  const { assemblies, warnings, thickness, mates } = detectAssemblies(text, missing, loaded, accessories, unresolved);
   return {
     mates,
     assemblies: assemblies.map(({ build, ...placement }) => ({ ...placement, shapes: build() })),
@@ -70,6 +75,7 @@ function detectAssemblies(
   missing?: Set<string>,
   loaded?: ReadonlySet<string>,
   accessories: Accessories = [],
+  unresolved?: Set<string>,
 ) {
   const result = {
     mates: new Map<string, string>(),
@@ -79,6 +85,7 @@ function detectAssemblies(
     thickness: 1.6,
   };
   if (
+    !unresolved?.size && !missing?.size &&
     !accessories.some(a => a.kind === "accessory" && /speaker/i.test(a.name)) &&
     !(missing && hasSwitchFootprints(text)) &&
     !/teensy|MAX98357|speaker|spk|SolderWire|ohm|Ω|breakout|devkit/i.test(text)
@@ -421,6 +428,38 @@ function detectAssemblies(
         !located.has(driver.ref) && !result.assemblies.some(a => a.label === "Speaker " + driver.ref || (a.label === "Speaker" && seats.length === 1 && drivers.length === 1 && driver.qty === 1)))
       result.warnings.push("Speaker placement missing for " + driver.ref + ". No unique mounting position. Confirm the speaker location.");
   }
+  if (unresolved?.size || missing?.size) {
+    const occupied = new Set(result.assemblies.map(a=>a.label));
+    const seen=new Set<string>(), duplicates=new Set<string>();
+    for(const fp of fps){
+      const ref=footprintRef(fp);
+      if(!ref)continue;
+      if(seen.has(ref))duplicates.add(ref);
+      seen.add(ref);
+    }
+    let budget=4096;
+    for (const fp of fps) {
+      const ref=footprintRef(fp), place=footprintPlacement(fp);
+      if (!ref || !place || loaded?.has(ref) || occupied.has(ref) || duplicates.has(ref) ||
+          !/^[a-z][\w-]*$/i.test(ref) || layerOf(fp)!=="F.Cu" || child(fp,"attr")?.includes("dnp") ||
+          child(fp,"dnp")?.[1]==="yes" || switchModels.has(String(fp[1]))) continue;
+      const models=children(fp,"model");
+      if (models.length) {
+        const m=models[0]!;
+        if(!missing?.has(ref) || models.length!==1 || child(m,"hide") ||
+          !/^\$\{KICAD\d+_3DMODEL_DIR\}\//.test(String(m[1])) ||
+          String(m[1]).split("/").slice(1).join("/")!==String(fp[1]).replace(":",".3dshapes/")+".step" ||
+          ["offset","at","rotate","scale"].some(k=>{
+            const t=child(m,k);
+            return t && [1,2,3].some(i=>numberAt(child(t,"xyz"),i)!==(k==="scale"?1:0));
+          })) continue;
+      } else if (!unresolved?.has(ref)) continue;
+      const shapes=envelope(fp);
+      if(!shapes.length)continue;
+      if((budget-=shapes.length)<0){result.warnings.push("Generated preview limit reached.");break;}
+      result.assemblies.push({label:ref,x:place.x,y:place.y,angle:place.rotationDeg,build:()=>shapes});
+    }
+  }
   for (const part of result.assemblies)
     if (!part.reference)
       result.warnings.push(
@@ -494,7 +533,7 @@ export async function assemblyGlb(
       .setRotation([0, Math.sin(angle), 0, Math.cos(angle)]);
     scene.addChild(group);
     // Instances of the same module share buffers. Speakers may have different diameters.
-    const key = a.shapes[0]!.name + ":" + a.shapes[0]!.width;
+    const key = a.shapes[0]!.name === "Estimated body" ? "Envelope:"+a.label : a.shapes[0]!.name + ":" + a.shapes[0]!.width;
     let meshes = models.get(key);
     if (!meshes) {
       meshes = batches(a.shapes).map(({ name, color, polished, geometry }) => {

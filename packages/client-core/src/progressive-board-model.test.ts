@@ -5,6 +5,7 @@ import { sha256Blob } from "./pcb-preview-revision";
 import { loadProgressiveBoardModel } from "./progressive-board-model";
 
 test.each([
+  ['resolver', '(footprint "Unseen:New")'],
   ['candidate', '(footprint "Connector_Wire:SolderWire-1x02")'],
   ['inferred', '(footprint "IC:QFN" (property "Value" "MAX98357AETE+"))'],
   ['wired speaker', '(gr_text "LS1 28 mm 8R")'],
@@ -20,7 +21,7 @@ test.each([
   const hash = await sha256Blob(pcb);
   let glb = new Blob(["old"]);
   const receipt = { contract: "fabplane.board-model-revision.v1", source: "board.kicad_pcb", sourceSha256: hash,
-    artifact: "renders/board.glb", artifactSha256: await sha256Blob(glb), generatedAt: new Date().toISOString(), dependencies: "unverified", ledLensVersion: kind === "LED" ? undefined : 1, assemblyPreviewVersion: kind === "candidate" ? 11 : kind === "inferred" ? 10 : kind === "wired speaker" ? 9 : kind === "microSD" ? 8 : kind === "discovery" ? 4 : kind === "catalog" ? 3 : kind === "switch" ? 2 : kind === "socket" ? 1 : undefined };
+    artifact: "renders/board.glb", artifactSha256: await sha256Blob(glb), generatedAt: new Date().toISOString(), dependencies: "unverified", ledLensVersion: kind === "LED" ? undefined : 1, assemblyPreviewVersion: kind === "resolver" ? 12 : kind === "candidate" ? 11 : kind === "inferred" ? 10 : kind === "wired speaker" ? 9 : kind === "microSD" ? 8 : kind === "discovery" ? 4 : kind === "catalog" ? 3 : kind === "switch" ? 2 : kind === "socket" ? 1 : undefined };
   const client = {
     readFile: async () => JSON.stringify(receipt),
     readFileBlob: async (_id: string, path: string) => path.endsWith(".glb") ? glb : pcb,
@@ -32,7 +33,7 @@ test.each([
     glb = new Blob(["colored"]);
     receipt.artifactSha256 = await sha256Blob(glb);
     receipt.ledLensVersion = 1;
-    receipt.assemblyPreviewVersion = 12;
+    receipt.assemblyPreviewVersion = 13;
   }, () => {}, () => false);
   expect(await (await open()).blob.text()).toBe("colored");
   expect(await (await open()).blob.text()).toBe("colored");

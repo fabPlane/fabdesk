@@ -1,3 +1,4 @@
+import { measuredRegistration, type Registration } from "./pad-registration";
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { basename, join } from "node:path";
 import { tmpdir } from "node:os";
@@ -8,7 +9,7 @@ import type { PartVariant } from "./part-catalog";
 import { vendorArchive } from "./vendor-archives";
 
 type Placement = PartVariant["placement"];
-type Candidate = { index: number; file: string; provider: string; url: string; id: string };
+type Candidate = { registration?: Registration; index: number; file: string; provider: string; url: string; id: string };
 export type AlignmentOptions = { candidates?: Candidate[] };
 const close = (a: number, b: number, t = 0.08) => Math.abs(a - b) <= t;
 const round = (a: number) => Math.round(a * 1000) / 1000;
@@ -278,7 +279,7 @@ export async function alignCandidates(
       const { roots } = measureGlb(await readFile(output), {
         triangles: inBatch.some(
           (c) =>
-            fps[c.index]!.footprint === indicator ||
+            !!c.registration || fps[c.index]!.footprint === indicator ||
             socket.test(fps[c.index]!.footprint) ||
             fps[c.index]!.footprint === button,
         ),
@@ -286,7 +287,9 @@ export async function alignCandidates(
       for (const item of inBatch) {
         const matches = roots.filter((r) => r.name === "P" + batch.indexOf(item.file));
         if (matches.length !== 1) continue;
-        const placement = inferPlacement(
+        const placement = item.registration
+          ? measuredRegistration(fps[item.index]!,item.registration,matches[0]!)
+          : inferPlacement(
           fps[item.index]!,
           matches[0]!,
           item.id,

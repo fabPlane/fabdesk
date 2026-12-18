@@ -1,3 +1,4 @@
+import {familyModel} from "./library-resolver";
 import {indicator,indicatorColor,alignCandidates,type AlignmentOptions} from "./model-alignment";
 import { prepareSpeakers } from "./wired-speaker";
 import { plugInModels } from "./plug-in-models";
@@ -72,7 +73,7 @@ async function prepare(cli: KicadCli, options: PreparationOptions) {
   }
   const candidates: NonNullable<AlignmentOptions["candidates"]>=[];
   const roots = componentModelLibraryRoots(env,cli.path);
-  const catalog=options.preview ? await preparePartModels(footprints,stockModelCacheRoot(env),{...options,localOnly,candidates}, declared=>{
+  const catalog=options.preview ? await preparePartModels(footprints,stockModelCacheRoot(env),{...options,localOnly,candidates,libraryRoots:roots}, declared=>{
     const model = resolveModelPath(declared,projectDir,env,roots);
     return model.status === "resolved" || model.substitutionCandidates.length > 0;
   }) : undefined;
@@ -98,7 +99,21 @@ async function prepare(cli: KicadCli, options: PreparationOptions) {
         warnings.push(fp.ref+": cached "+c.provider+" STEP for "+c.id+". Placement needs review. "+c.url+" #"+basename(c.file,".step"));
         continue;
       }
-      catalog.variants.set(c.index,{lens:fp.footprint===indicator?indicatorColor(c.id):undefined,ref:fp.ref!,path:c.file,declared:fp.models[0]?.declared??"",placement,provider:c.provider,kind:c.provider==="EasyEDA"?"Supplier":"Manufacturer",url:c.url});
+      catalog.variants.set(c.index,{lens:fp.footprint===indicator?indicatorColor(c.id):undefined,ref:fp.ref!,path:c.file,declared:fp.models[0]?.declared??"",placement,provider:c.provider,kind:c.registration?"Candidate":c.provider==="EasyEDA"?"Supplier":"Manufacturer",url:c.url});
+    }
+  }
+  if(catalog){
+    const refs=new Set<string>(), duplicates=new Set<string>();
+    for(const fp of footprints)if(fp.ref){
+      if(refs.has(fp.ref))duplicates.add(fp.ref);
+      refs.add(fp.ref);
+    }
+    for (const [index,fp] of footprints.entries()){
+      options.signal?.throwIfAborted();
+      if(catalog.variants.has(index) || !eligible(fp) || duplicates.has(fp.ref!) ||
+        catalog.warnings.some(w=>w.startsWith(fp.ref+": multiple part numbers")))continue;
+      const family=await familyModel(fp,roots);
+      if(family) catalog.variants.set(index,family);
     }
   }
   for (const [index,fp] of footprints.entries()) {

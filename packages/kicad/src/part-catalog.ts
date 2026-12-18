@@ -1,3 +1,4 @@
+import { libraryModel } from "./library-resolver";
 import { discoverModels } from "./part-discovery";
 import { createHash } from "node:crypto";
 import type { SavedFootprint } from "./mechanical";
@@ -269,6 +270,7 @@ export async function preparePartModels(
   footprints: SavedFootprint[],
   root: string,
   opts: {
+    libraryRoots?: string[];
     candidates?: NonNullable<import("./model-alignment").AlignmentOptions["candidates"]>;
     reportModel?: (
       ref: string,
@@ -300,6 +302,7 @@ export async function preparePartModels(
     if (seen.has(ref)) duplicate.add(ref);
     seen.add(ref);
   }
+  const local = new Set<SavedFootprint>();
   let pending = 0;
   for (const [index, fp] of footprints.entries()) {
     if (ambiguous.has(fp)) {
@@ -307,7 +310,18 @@ export async function preparePartModels(
       continue;
     }
     const entry = matchIdentified(fp);
-    if (!entry || duplicate.has(fp.ref!)) continue;
+    if (duplicate.has(fp.ref!)) continue;
+    if (!entry) {
+      if (opts.libraryRoots && eligible(fp)) {
+        opts.signal?.throwIfAborted();
+        const stock = await libraryModel(fp, opts.libraryRoots);
+        if (stock) {
+          variants.set(index, stock);
+          local.add(fp);
+        }
+      }
+      continue;
+    }
     // Only manufacturer CAD upgrades an already available standard library body.
     if (entry.kind !== "Manufacturer" && fp.models[0] && available(fp.models[0].declared)) continue;
     const indices = groups.get(entry) ?? [];
@@ -379,7 +393,8 @@ export async function preparePartModels(
     opts,
     (fp) =>
       !!eligible(fp) &&
-      !ambiguous.has(fp) &&
+      !ambiguous.has(fp) && !local.has(fp) &&
+      !(fp.models[0] && available(fp.models[0].declared) && !fp.manualDigest) &&
       !duplicate.has(fp.ref!) &&
       !catalog.some(
         (entry) =>

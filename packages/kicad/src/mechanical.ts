@@ -131,7 +131,7 @@ export type SavedFootprint = {
   description?: string;
   nets?:string[];
   excludeBom?:boolean;
-  alignmentPads?: {n:number;x:number;y:number;kind:string}[];
+  alignmentPads?: {id?:string;width?:number;depth?:number;n:number;x:number;y:number;kind:string}[];
   mpn?: string;
   lcsc?: string;
   ref: string | null;
@@ -222,7 +222,8 @@ export function readSavedBoardModels(boardText: string, includePads=false): Save
         nets:[...new Set(children(fp,"pad").map(p=>child(p,"net")?.[2]??child(p,"net")?.[1]).filter((n):n is string=>typeof n==="string"))],
         alignmentPads:children(fp,"pad").map(p=>{
         const pos=child(p,"at");
-        return {n:Number(p[1]),kind:String(p[2]),x:numberAt(pos,1)??NaN,y:numberAt(pos,2)??NaN};
+        const size=child(p,"size");
+        return {id:String(p[1] ?? ""),width:numberAt(size,1)??0,depth:numberAt(size,2)??0,n:Number(p[1]),kind:String(p[2]),x:numberAt(pos,1)??NaN,y:numberAt(pos,2)??NaN};
       }).sort((a,b)=>a.n-b.n)} : {}),
       ...(typeof mpn === "string" ? { mpn } : {}),
       ...(typeof lcsc === "string" ? { lcsc } : {}),

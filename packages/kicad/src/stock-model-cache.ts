@@ -19,7 +19,7 @@ const MAX_BYTES = 50 * 1024 * 1024;
 export const stockModelCacheRoot = (env: NodeJS.ProcessEnv = process.env) => join(fabdeskHome(env), "cache", "kicad-models");
 const sha = (value: string | Uint8Array) => createHash("sha256").update(value).digest("hex");
 export type StockModel = { commit: string; path: string };
-type Source = StockModel & { discovered?: {url:string; blob?:string; zip?:{archive:string;offset:number;length:number;digest:string}}; pinned?: { url: string; digest: string } };
+type Source = StockModel & { discovered?: {registration?:unknown;url:string; blob?:string; zip?:{archive:string;offset:number;length:number;digest:string}}; pinned?: { url: string; digest: string } };
 
 /** Only an exact official library/file reference is eligible. No custom paths, URLs or traversal. */
 export function officialStockModel(declared: string): StockModel | null {
@@ -42,6 +42,11 @@ export function cachedStockModel(declared: string, root = stockModelCacheRoot())
 
 export function cachedSource(model: StockModel, root: string): string | undefined {
   try { return JSON.parse(readFileSync(refPath(root, model), "utf8")).source; }
+  catch { return undefined; }
+}
+
+export function cachedRegistration(model: StockModel, root: string): unknown {
+  try { return JSON.parse(readFileSync(refPath(root, model), "utf8")).discovered?.registration; }
   catch { return undefined; }
 }
 
