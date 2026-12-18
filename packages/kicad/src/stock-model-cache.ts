@@ -178,3 +178,15 @@ async function fetchModel(model: Source, root: string, cancellation: AbortSignal
     return object;
   } finally { await rm(temporary, { force: true }); await rm(receiptTemporary, { force: true }); }
 }
+
+// Upgrade old model receipts without downloading or changing the STEP.
+export async function saveRegistration(model:StockModel,root:string,file:string,url:string,registration:unknown){
+  const ref=refPath(root,model);
+  const temp=join(root,"refs",randomUUID()+".tmp");
+  const receipt=JSON.parse(await readFile(ref,"utf8"));
+  if(receipt.source!==url||receipt.discovered?.url!==url||cachedModel(model,root)!==file||file!==join(root,"objects",receipt.sha256+".step"))return;
+  try {
+    await writeFile(temp,JSON.stringify({...receipt,discovered:{...receipt.discovered,registration}}),{flag:"wx"});
+    await rename(temp,ref);
+  } finally {await rm(temp,{force:true});}
+}

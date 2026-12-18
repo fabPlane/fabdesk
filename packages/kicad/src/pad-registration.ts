@@ -4,7 +4,7 @@ import type { PartVariant } from "./part-catalog";
 // Supplier package coordinates are in 10 mil units. Keep the pad-to-body
 // relation, not the supplier's absolute drawing origin or raw metadata.
 type Pad = { id: string; x: number; y: number; drilled: boolean };
-export type Registration = { pads: Pad[]; angle: number; bottom: number };
+export type Registration = { alternate?: string; pads: Pad[]; angle: number; bottom: number };
 
 export function registration(
   shapes: string[],
@@ -26,6 +26,19 @@ export function registration(
     });
     if (pads.length > 512) return;
   }
+  // Some supplier drawings retain an obsolete global document origin.
+  // Recover relative geometry only for a compact, finite translated group.
+  // The later registration still requires matching pin IDs and STEP contacts.
+  if (pads.length >= 2 && pads.every((p) => Math.hypot(p.x, p.y) > 250)) {
+    for (const axis of ["x", "y"] as const) {
+      const coords = pads.map((p) => p[axis]),
+        lo = Math.min(...coords),
+        hi = Math.max(...coords);
+      if (!Number.isFinite(lo + hi) || hi - lo > 100 || Math.max(Math.abs(lo), Math.abs(hi)) > 5000)
+        return;
+      for (const p of pads) p[axis] -= (lo + hi) / 2;
+    }
+  }
   return validated({ pads, angle, bottom: Number(attrs.z) * 0.254 });
 }
 
@@ -34,6 +47,7 @@ export function validated(raw: unknown): Registration | undefined {
   const r = raw as Registration;
   if (
     !r ||
+    (r.alternate !== undefined && !/^C[1-9]\d{2,10}$/.test(r.alternate)) ||
     !Number.isFinite(r.angle) ||
     r.angle % 90 ||
     Math.abs(r.angle) > 360 ||
@@ -63,6 +77,23 @@ export function validated(raw: unknown): Registration | undefined {
 const turn = (x: number, y: number, q: number): [number, number] =>
   q === 0 ? [x, y] : q === 1 ? [-y, x] : q === 2 ? [-x, -y] : [y, -x];
 
+// Lead extensions can vary between two package drawings. Only permit
+// additional displacement within the long axis of an elongated land.
+function insideLand(
+  p: { width?: number; depth?: number; angle?: number },
+  x: number,
+  y: number,
+  rotation: number,
+) {
+  const a = (((p.angle ?? 0) - rotation) * Math.PI) / 180;
+  const u = Math.abs(x * Math.cos(a) - y * Math.sin(a)),
+    v = Math.abs(x * Math.sin(a) + y * Math.cos(a));
+  const w = p.width ?? 0,
+    d = p.depth ?? 0;
+  return w > 1.5 * d
+    ? u <= Math.min(0.23, 0.4 * w) && v < 0.04
+    : d > 1.5 * w && v <= Math.min(0.23, 0.4 * d) && u < 0.04;
+}
 // Require a unique rigid registration of the entire numbered pattern.
 // No scaling, mirroring, bounding-box-only guesses or pin-order inference.
 export function registerPads(fp: SavedFootprint, source: Registration) {
@@ -98,7 +129,11 @@ export function registerPads(fp: SavedFootprint, source: Registration) {
           !used.has(j) &&
           padId(t) === p.id &&
           (t.kind === "thru_hole") === p.drilled &&
-          Math.hypot(x + dx - t.x, y + dy - t.y) <= 0.075,
+          (Math.hypot(x + dx - t.x, y + dy - t.y) <= 0.075 ||
+            (source.alternate &&
+              n >= 8 &&
+              t.kind === "smd" &&
+              insideLand(t, x + dx - t.x, y + dy - t.y, fp.placement?.rotationDeg ?? 0))),
       );
       if (i < 0) return false;
       used.add(i);
@@ -206,7 +241,7 @@ export function measuredRegistration(
     [cx - mid(vertices.map((t) => t[0])), cy - mid(vertices.map((t) => t[1]))],
     [cx - centre[0], cy - centre[1]],
   ] as const;
-  for (const [dx, dy] of candidates) {
+  for (const [dx, dy] of source.alternate ? [] : candidates) {
     if (Math.abs(dx) > 250 || Math.abs(dy) > 250) continue;
     if (
       !pads.every((p) => {

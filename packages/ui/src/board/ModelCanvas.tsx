@@ -115,6 +115,9 @@ export default function ModelCanvas({ previewSettings,projectId, path, blob, sel
     focusSelection.current?.();
   }, [selection.linkedFocus, selection.ref, loading, modelParts]);
   const [retry, setRetry] = useState(0);
+  // The progressive CAD pass replaces a scene, not the WebGL context. Keep
+  // the studio reflection map and GPU context for the lifetime of this view.
+  const gpu = useRef<{ renderer: THREE.WebGLRenderer; environment: THREE.WebGLRenderTarget } | null>(null);
   const viewUnavailable = loading || !!error || isPending || isError || !data;
 
   useEffect(() => {
@@ -164,7 +167,10 @@ export default function ModelCanvas({ previewSettings,projectId, path, blob, sel
         // OrbitControls captures the up axis at construction. Match the shared
         // board camera so top/bottom views can orbit immediately in 3D.
         if (requestedView.current.viewMode) camera.up.set(0, 0, -1);
-        renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true });
+        renderer = gpu.current?.renderer ?? new THREE.WebGLRenderer({ antialias: true, alpha: true });
+        renderer.shadowMap.enabled = false;
+        renderer.shadowMap.needsUpdate = true;
+        renderer.toneMappingExposure = 1;
         // Stable board-space key light. Rebuild its shadow map only after an
         // assembly change, never on every pan or orbit.
         const key=new THREE.DirectionalLight(0xfff4e4,0);
@@ -185,9 +191,18 @@ export default function ModelCanvas({ previewSettings,projectId, path, blob, sel
         renderer.setClearColor(0x000000, 0);
         renderer.outputColorSpace = THREE.SRGBColorSpace;
         renderer.toneMapping = THREE.NeutralToneMapping;
-        const room = new RoomEnvironment(), pmrem = new THREE.PMREMGenerator(renderer);
-        try { environment = pmrem.fromScene(room, .04); scene.environment = environment.texture; scene.environmentIntensity = .55; }
-        finally { room.dispose(); pmrem.dispose(); }
+        if (!gpu.current) {
+          const room = new RoomEnvironment(), pmrem = new THREE.PMREMGenerator(renderer);
+          try {
+            environment = pmrem.fromScene(room, .04);
+            gpu.current = { renderer, environment };
+          } finally { room.dispose(); pmrem.dispose(); }
+          // Let the browser paint progress before compiling the first scene.
+          await new Promise<void>(resolve => requestAnimationFrame(() => resolve()));
+          if (disposed) return;
+        }
+        scene.environment = gpu.current.environment.texture;
+        scene.environmentIntensity = .55;
         renderer.domElement.tabIndex = 0;
         renderer.domElement.setAttribute("aria-label", "3D model. Drag to orbit, scroll to zoom, right-drag to pan. Use Fit view to reset.");
         target.append(renderer.domElement);
@@ -503,10 +518,15 @@ export default function ModelCanvas({ previewSettings,projectId, path, blob, sel
       observer?.disconnect(); cleanupContext?.(); controls?.dispose();
       inspectionMaterials?.dispose();
       if (model) disposeModel(model);
-      environment?.dispose();
-      renderer?.dispose(); renderer?.domElement.remove();
+      if (renderer && renderer !== gpu.current?.renderer) renderer.dispose();
+      renderer?.domElement.remove();
     };
   }, [data, path, retry]);
+  useEffect(() => () => {
+    gpu.current?.environment.dispose();
+    gpu.current?.renderer.dispose();
+    gpu.current = null;
+  }, [path, retry]);
 
   return <div className="fd-model-canvas" data-testid="model-canvas" onKeyDown={event => { if (event.key === "Escape" && selectionSource && selection.ref && !(event.target instanceof Element && event.target.closest("input, textarea, select, [role=dialog]"))) { selection.clear(); event.preventDefault(); event.stopPropagation(); } }}>
     {selectionSource && <PartSelectionBar target={selectionToolbar} reference={selection.ref} references={selection.ready && modelParts ? selection.index.data?.references ?? [] : []} onSelect={pickPart} onClear={selection.clear} onFocus={modelParts?.has(selection.ref ?? "") ? () => focusSelection.current?.() : undefined} notice={selectionNotice} />}

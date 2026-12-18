@@ -253,6 +253,7 @@ function matchIdentified(fp: SavedFootprint) {
 
 export type PartVariant = {
   lens?:string|undefined;
+  tiltX?:number;
   flipY?:boolean;
   socket?: { x: number; y: number; rotationDeg: number };
   path: string;

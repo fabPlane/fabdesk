@@ -15,6 +15,7 @@ bun scripts/model-benchmark/fixtures.ts <scratch>
 bun scripts/model-benchmark/run.ts <scratch> --resume
 bun scripts/model-benchmark/run.ts <scratch> --offline
 bun scripts/model-benchmark/report.ts <scratch>
+bun scripts/model-benchmark/timing.ts <scratch>
 ```
 
 Replace `<scratch>` with the directory path. The fixture and online commands contact public suppliers. Fixture collection can be resumed after a provider pause. The online runner reuses cached downloads and with `--resume` waits 65 seconds before one retry per refused batch. Longer provider cooldowns still apply. The offline runner reuses the same cache. The first online attempt was refused. Recorded results include subsequent paced attempts. Availability, installed assets and the cache affect results.
@@ -25,7 +26,7 @@ Replace `<scratch>` with the directory path. The fixture and online commands con
 * `report.json` and `offline.json` use `cad` for a resolved mesh that passed export checks. Require a single nonempty body above the board with nonzero XY extents and bounds reaching within 1 mm of the origin on both axes. Supplier matches remain candidates in the app when inferred from pads.
 * `illustration` is library CAD chosen by component class and available dimensions for a padless catalog entry. An illustration is an example only. The actual variant, orientation and fit remain unresolved.
 * `generated` denotes a geometry estimate. `review` flags a failed comparison or placement screen. `missing` means no usable body was found. No result certifies electrical correctness, clearances or physical fit.
-* `results.csv` summarizes the Windows run. The last command recreates this file in scratch and checks control recovery and offline equivalence. Inspect the per-board GLBs and notes in scratch for details. No downloaded CAD or private project files are included.
+* `results.csv` summarizes the Windows run. The report command recreates this file in scratch and checks control recovery and offline equivalence. Inspect the per-board GLBs and notes in scratch for details. No downloaded CAD or private project files are included.
 
 ## Windows rerun after the initial #140 benchmark
 
@@ -38,3 +39,14 @@ Same 100 supplier entries and identical pad files. A paced retry of previously r
 | Missing | 0 | 5 | 0 | 0 |
 
 Of the 77 CAD candidates, 72 used supplier models and five used the installed library. Nine additional examples use installed STEP files and remain explicitly illustrative. All five previously missing entries lacked pad layouts. One crystal, three ceramic capacitors and a pushbutton now have visual examples. They are still unresolved for mechanical use. The separate KiCad control results were unchanged.
+
+## Expanded source rerun
+
+The frozen inputs and pad fixtures are unchanged. The supplier sample now has 88 CAD candidates, nine library illustrations and three estimates. All 77 earlier CAD entries retained CAD. Of the 14 earlier estimates, 11 gained CAD. The existing illustrations remain examples.
+
+- Eighty-two candidates use EasyEDA, including translated descriptions confirmed by matching JLCPCB order codes and measured pad layouts. Two are KiCad library candidates. One uses a same-manufacturer reel variant screened against its package, numbered lands and contact geometry.
+- Three drawings came from the manufacturer's own product pages after confirming brand and identifier via JLCPCB. With no local pads their origin and orientation are inferred. Inspect terminal geometry and clearances before use. A CAD result is not a placement guarantee.
+- All 12 remaining catalogue entries list JLCPCB Assembly as their brand. The catalogue search returned no structured attributes or datasheet link and EasyEDA returned component-not-found responses for those codes. No inferred substitutes are counted as CAD matches.
+- The run used a populated cache, including supplier metadata collected in paced requests before the final online and offline comparison. The provider sometimes refused requests. A cold run is sensitive to availability and rate limits. No private designs or downloaded model files are included.
+
+The timing script combines the 100 entries in one board and measures only local model preparation, using the STEP cache. It rejects network access and compares the full and warm placements. In a fresh Windows process, initial preparation deferred uncached measurements and took 457 ms. The full background pass took 25.1 s. The next three calls took 85, 64 and 58 ms. These exclude final GLB export, GPU setup and frame time.

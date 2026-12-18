@@ -1,3 +1,5 @@
+import { reelOptions, sameDrawingSize } from "./reel-variants";
+import { manufacturerDrawing, nominalSize, dimensions, drawingURL } from "./manufacturer-drawing";
 import { setTimeout as delay } from "node:timers/promises";
 import { registration, validated, registerPads } from "./pad-registration";
 import { vendorArchive } from "./vendor-archives";
@@ -5,7 +7,14 @@ import { createHash } from "node:crypto";
 import { basename } from "node:path";
 import type { SavedFootprint } from "./mechanical";
 import type { PartVariants } from "./part-catalog";
-import { cachedModel, cachedRegistration, cachedSource, downloadModel, type ModelFetch } from "./stock-model-cache";
+import {
+  saveRegistration,
+  cachedModel,
+  cachedRegistration,
+  cachedSource,
+  downloadModel,
+  type ModelFetch,
+} from "./stock-model-cache";
 
 import { canMeasure, type AlignmentOptions } from "./model-alignment";
 type Options = AlignmentOptions & {
@@ -28,11 +37,14 @@ const pid = (s: string) => /^Adafruit\s+(?:PID\s*)?#?([1-9]\d{0,5})\b/i.exec(s.t
 
 // Respect a provider refusal across workers and subsequent preview refreshes.
 let nextLookup = 0;
+// Do not refetch known absent metadata on every local/online preview pair.
+// Keep transient network failures out of this bounded, per-transport cache.
+const misses = new WeakMap<object, Map<string, number>>();
 const cooldown = new WeakMap<object, Map<string, number>>();
 class ProviderPaused extends Error {}
 
 // Never request a URL, path or free-form text read from the board.
-async function metadata(url: string, opts: Options, keyword?: string) {
+async function metadata(url: string, opts: Options, keyword?: string, html = false) {
   const provider = new URL(url).hostname;
   const transport = opts.fetch ?? fetch;
   let paused = cooldown.get(transport);
@@ -67,10 +79,13 @@ async function metadata(url: string, opts: Options, keyword?: string) {
   const response = await transport(url, init);
   if (!response.ok || !response.body) {
     await response.body?.cancel();
-    if (response.status===403 || response.status===429) {
+    if (response.status === 403 || response.status === 429) {
       const retry = response.headers.get("Retry-After") ?? "";
       const until = /^\d+$/.test(retry) ? Date.now() + Number(retry) * 1000 : Date.parse(retry);
-      paused.set(provider, Math.max(paused.get(provider) ?? 0, Date.now() + 60000, Number.isFinite(until) ? until : 0));
+      paused.set(
+        provider,
+        Math.max(paused.get(provider) ?? 0, Date.now() + 60000, Number.isFinite(until) ? until : 0),
+      );
       throw new ProviderPaused();
     }
     throw Error("Catalog unavailable");
@@ -89,7 +104,8 @@ async function metadata(url: string, opts: Options, keyword?: string) {
     await reader.cancel().catch(() => {});
     reader.releaseLock();
   }
-  return JSON.parse(Buffer.concat(chunks).toString("utf8"));
+  const text = Buffer.concat(chunks).toString("utf8");
+  return html ? text : JSON.parse(text);
 }
 
 export function adafruitAsset(
@@ -137,16 +153,67 @@ export function supplierAsset(
       layout = registration(data.result!.packageDetail!.dataStr!.shape!, attrs);
     }
   }
-  if (ids.size === 1) return { url: easy + [...ids][0], ...(layout ? {registration:layout} : {}) };
+  if (ids.size === 1)
+    return { url: easy + [...ids][0], ...(layout ? { registration: layout } : {}) };
 }
 
-// Search one validated identifier. Never submit free-form descriptions.
-async function lookupCode(mpn: string, opts: Options) {
-  const result = await metadata(
+// A translated catalog description can occupy the MPN field. Require an
+// independent order-code match from both providers and a numbered land pattern.
+export async function catalogAsset(code: string, mpn: string | undefined, opts: Options) {
+  const data = await metadata(
+    "https://easyeda.com/api/products/" + code + "/components?version=6.4.19.5",
+    opts,
+  );
+  const exact = supplierAsset(data, code, mpn);
+  const base = mpn && /^([A-Z0-9]{5,40})-(?:RL?|TR)\d*$/i.exec(mpn)?.[1];
+  const params = data?.result?.dataStr?.head?.c_para;
+  if (
+    !exact &&
+    base &&
+    mpn &&
+    params?.["Supplier Part"] === code &&
+    params["Manufacturer Part"] === mpn
+  ) {
+    const rows = (await catalogPage(base, opts))?.data?.componentPageInfo?.list;
+    for (const row of reelOptions(rows, code, mpn, base)) {
+      const other = await metadata(
+        "https://easyeda.com/api/products/" + row.componentCode + "/components?version=6.4.19.5",
+        opts,
+      );
+      const asset = supplierAsset(other, row.componentCode, row.componentModelEn);
+      if (
+        !asset?.registration ||
+        !sameDrawingSize(other.result.packageDetail.dataStr.shape, row.componentSpecificationEn)
+      )
+        continue;
+      return {
+        ...asset,
+        registration: { ...asset.registration, alternate: row.componentCode as string },
+      };
+    }
+  }
+  if (exact || !mpn || mpn.length > 160 || !/[\s×*]/.test(mpn)) return exact;
+  const asset = supplierAsset(data, code);
+  if (!asset?.registration) return;
+  const rows = (await catalogPage(code, opts))?.data?.componentPageInfo?.list;
+  const matches = Array.isArray(rows) ? rows.filter((r) => r?.componentCode === code) : [];
+  if (
+    matches.length === 1 &&
+    matches[0]?.componentModelEn?.trim().toUpperCase() === mpn.trim().toUpperCase()
+  )
+    return asset;
+}
+
+async function catalogPage(keyword: string, opts: Options) {
+  return metadata(
     "https://jlcpcb.com/api/overseas-pcb-order/v1/shoppingCart/smtGood/selectSmtComponentList",
     opts,
-    mpn,
+    keyword,
   );
+}
+// Search one validated identifier. Never submit free-form descriptions.
+async function lookupCode(mpn: string, opts: Options) {
+  const result = await catalogPage(mpn, opts);
   const codes = new Set<string>();
   for (const row of result?.data?.componentPageInfo?.list ?? []) {
     if (
@@ -230,8 +297,17 @@ export async function discoverModels(
   }
   let tree: ReturnType<typeof metadata> | undefined;
   // Resolve usable land patterns first when the provider limits the batch.
-  const hasPads = new Set(fps.filter(fp=>fp.alignmentPads?.length).map(fp=>fp.ref));
-  const queue = [...requests.values()].sort((a,b)=>Number(b.refs.some(r=>hasPads.has(r)))-Number(a.refs.some(r=>hasPads.has(r)))).values();
+  const hasPads = new Set(fps.filter((fp) => fp.alignmentPads?.length).map((fp) => fp.ref));
+  const queue = [...requests.values()]
+    .sort(
+      (a, b) =>
+        Number(b.refs.some((r) => hasPads.has(r))) - Number(a.refs.some((r) => hasPads.has(r))),
+    )
+    .values();
+  const byRef = new Map(fps.map((fp, index) => [fp.ref, { fp, index }]));
+  const transport = opts.fetch ?? fetch;
+  const absent = misses.get(transport) ?? new Map<string, number>();
+  misses.set(transport, absent);
   const deadline = AbortSignal.timeout(45000);
   async function worker() {
     for (const job of queue) {
@@ -245,6 +321,96 @@ export async function discoverModels(
       let file = cachedModel(model, root),
         url = file && cachedSource(model, root);
       let layout = file && !ada ? validated(cachedRegistration(model, root)) : undefined;
+      const missKey = root + "|" + model.commit + "|" + model.path;
+      if (!file && (absent.get(missKey) ?? 0) > Date.now()) {
+        warnings.push(
+          refs.join(", ") + ": no unambiguous STEP model from " + provider + " for " + id + ".",
+        );
+        continue;
+      }
+      let transient = false;
+      const targets = refs.flatMap((ref) => byRef.get(ref) ?? []);
+      if (
+        file &&
+        url?.startsWith(easy) &&
+        !layout &&
+        !opts.localOnly &&
+        !job.search &&
+        !ada &&
+        !archive &&
+        targets.some(
+          ({ fp }) => fp.alignmentPads?.length && !fp.manualDigest && !canMeasure(fp, id),
+        )
+      ) {
+        try {
+          opts.reportModel?.(refs.join(", "), id, provider, "Searching");
+          const fresh = await catalogAsset(id, job.mpn, {
+            ...opts,
+            signal: AbortSignal.any([deadline, ...(opts.signal ? [opts.signal] : [])]),
+          });
+          if (fresh?.url === url && fresh.registration) {
+            layout = fresh.registration;
+            await saveRegistration(model, root, file, url, layout);
+          }
+        } catch {
+          opts.signal?.throwIfAborted();
+        } finally {
+          opts.reportModel?.(refs.join(", "));
+        }
+      }
+      if (
+        !file &&
+        !ada &&
+        !archive &&
+        !job.search &&
+        job.mpn &&
+        /^[a-z0-9-]{3,48}$/i.test(job.mpn) &&
+        opts.candidates &&
+        targets.some(({ fp }) => nominalSize(fp))
+      ) {
+        const key = { commit: sha("manufacturer-drawing-v1").slice(0, 40), path: model.path };
+        let drawing = cachedModel(key, root),
+          link = cachedSource(key, root),
+          size = dimensions(cachedRegistration(key, root));
+        if (!drawing && !opts.localOnly) {
+          const network = {
+            ...opts,
+            signal: AbortSignal.any([deadline, ...(opts.signal ? [opts.signal] : [])]),
+          };
+          try {
+            opts.reportModel?.(refs.join(", "), job.mpn, "JLCPCB", "Searching");
+            const rows = (await catalogPage(id, network))?.data?.componentPageInfo?.list;
+            const found = await manufacturerDrawing(id, job.mpn, rows, (url) =>
+              metadata(url, network, undefined, true),
+            );
+            if (found) {
+              opts.reportModel?.(refs.join(", "), job.mpn, "TRACO Power", "Downloading");
+              drawing = await downloadModel({ ...key, discovered: found }, root, network);
+              link = found.url;
+              size = found.registration;
+            }
+          } catch {
+            opts.signal?.throwIfAborted();
+            transient = true;
+            warnings.push(refs.join(", ") + ": manufacturer lookup unavailable.");
+          } finally {
+            opts.reportModel?.(refs.join(", "));
+          }
+        }
+        if (drawing && link && drawingURL(link) && size) {
+          for (const { index, fp } of targets)
+            if (nominalSize(fp))
+              opts.candidates.push({
+                index,
+                file: drawing,
+                provider: "TRACO Power",
+                url: link,
+                id: job.mpn,
+                dimensions: size,
+              });
+          if (targets.every(({ fp }) => nominalSize(fp))) continue;
+        }
+      }
       if (!file && opts.localOnly) {
         pending++;
         continue;
@@ -268,16 +434,12 @@ export async function discoverModels(
                   )),
                   id,
                 )
-              : code &&
-                supplierAsset(
-                  await metadata(
-                    "https://easyeda.com/api/products/" + code + "/components?version=6.4.19.5",
-                    network,
-                  ),
-                  code,
-                  job.mpn,
-                );
+              : code && (await catalogAsset(code, job.mpn, network));
           if (!discovered) {
+            if (!transient && !ada && !archive) {
+              if (absent.size >= 2048) absent.delete(absent.keys().next().value!);
+              absent.set(missKey, Date.now() + 300000);
+            }
             warnings.push(
               refs.join(", ") + ": no unambiguous STEP model from " + provider + " for " + id + ".",
             );
@@ -321,18 +483,35 @@ export async function discoverModels(
             const index = fps.findIndex((fp) => fp.ref === ref),
               fp = fps[index]!;
             if (!fp || !eligible(fp)) return true;
-            const digest=basename(file!, ".step");
+            const digest = basename(file!, ".step");
             // Only the exact content-addressed candidate the user chose may
             // replace a fallback. Never accept a path or URL from a sidecar.
-            if(provider==="EasyEDA"&&fp.manualDigest===digest){
-              variants.set(index,{ref,kind:"Supplier",provider,url:url!,placement:[0,0,0,0],path:file!,declared:fp.models[0]?.declared??""});
-              warnings.push(ref+": manual STEP preview. Placement needs review. "+url+" #"+digest);
+            if (provider === "EasyEDA" && fp.manualDigest === digest) {
+              variants.set(index, {
+                ref,
+                kind: "Supplier",
+                provider,
+                url: url!,
+                placement: [0, 0, 0, 0],
+                path: file!,
+                declared: fp.models[0]?.declared ?? "",
+              });
+              warnings.push(
+                ref + ": manual STEP preview. Placement needs review. " + url + " #" + digest,
+              );
               return false;
             }
-            const placement = matchPlacement(fp,digest);
+            const placement = matchPlacement(fp, digest);
             const fit = layout && !placement && registerPads(fp, layout) ? layout : undefined;
             if (!placement && opts.candidates && (fit || canMeasure(fp, id))) {
-              opts.candidates.push({ index, file: file!, provider, url: url!, id, ...(fit ? {registration:fit} : {}) });
+              opts.candidates.push({
+                index,
+                file: file!,
+                provider: fit?.alternate ? "EasyEDA reel variant " + fit.alternate : provider,
+                url: url!,
+                id,
+                ...(fit ? { registration: fit } : {}),
+              });
               return false;
             }
             if (!placement) return true;
@@ -355,16 +534,20 @@ export async function discoverModels(
                 " STEP for " +
                 id +
                 ". Placement needs review. " +
-                url+(provider==="EasyEDA"?" #"+basename(file!, ".step"):""),
+                url +
+                (provider === "EasyEDA" ? " #" + basename(file!, ".step") : ""),
             );
         }
       } catch (error) {
         opts.signal?.throwIfAborted();
         pending++;
         warnings.push(
-          refs.join(", ") + ": " + provider + (error instanceof ProviderPaused
-            ? " catalog paused after refusing requests. Retry later."
-            : " CAD lookup failed. Kept existing geometry."),
+          refs.join(", ") +
+            ": " +
+            provider +
+            (error instanceof ProviderPaused
+              ? " catalog paused after refusing requests. Retry later."
+              : " CAD lookup failed. Kept existing geometry."),
         );
       } finally {
         opts.reportModel?.(refs.join(", "));

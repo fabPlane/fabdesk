@@ -18,6 +18,7 @@ export function requiresComponentBody(fp: { footprint?: string; models: readonly
 
 /** Resolve local models first, then fetch only exact missing official STEP models. */
 type PreparationOptions = {
+  deferAlignment?:boolean;
   identities?: ReadonlyMap<string,{mpn:string;lcsc:string;adjustment?:{candidate?:string|undefined}|null}>;
   board: string; modelProjectDir?: string; signal?: AbortSignal; env?: NodeJS.ProcessEnv; fetch?: ModelFetch;
   reportModel?: (ref:string,part?:string,source?:string,stage?:"Searching"|"Downloading"|"Aligning")=>void; accessories?: readonly {name:string;kind?:string|undefined;qty?:number|undefined;notes?:string|undefined;ref:string}[]; preview?: boolean; localOnly?: boolean; allowOffline?: boolean;
@@ -91,16 +92,19 @@ async function prepare(cli: KicadCli, options: PreparationOptions) {
   if(catalog && candidates.length){
     const selected=candidates.filter(c=>!catalog.variants.has(c.index));
     const refs=selected.map(c=>footprints[c.index]!.ref).join(", ");
-    if(refs)options.reportModel?.(refs,selected.length===1?selected[0]!.id:selected.length+" placements","KiCad","Aligning");
-    const placements=await alignCandidates(cli,footprints,selected,options.signal);
+    const defer=!!options.deferAlignment && localOnly;
+    if(refs&&!defer)options.reportModel?.(refs,selected.length===1?selected[0]!.id:selected.length+" placements","KiCad","Aligning");
+    const placements=await alignCandidates(cli,footprints,selected,options.signal,defer);
     options.reportModel?.(refs);
     for(const c of selected){
       const fp=footprints[c.index]!,placement=placements.get(c.index);
+      if(!placement&&defer){catalog.pending++;continue;}
       if(!placement){
         warnings.push(fp.ref+": cached "+c.provider+" STEP for "+c.id+". Placement needs review. "+c.url+" #"+basename(c.file,".step"));
         continue;
       }
-      catalog.variants.set(c.index,{lens:fp.footprint===indicator?indicatorColor(c.id):undefined,ref:fp.ref!,path:c.file,declared:fp.models[0]?.declared??"",placement,provider:c.provider,kind:c.registration?"Candidate":c.provider==="EasyEDA"?"Supplier":"Manufacturer",url:c.url});
+      if(c.dimensions)warnings.push(fp.ref+": manufacturer STEP centred without a pad layout. Check orientation and lead overhang before use.");
+      catalog.variants.set(c.index,{...(c.tiltX?{tiltX:c.tiltX}:{}),lens:fp.footprint===indicator?indicatorColor(c.id):undefined,ref:fp.ref!,path:c.file,declared:fp.models[0]?.declared??"",placement,provider:c.provider,kind:c.registration||c.dimensions?"Candidate":c.provider==="EasyEDA"?"Supplier":"Manufacturer",url:c.url});
     }
   }
   if(catalog){
