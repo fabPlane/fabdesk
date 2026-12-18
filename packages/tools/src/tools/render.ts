@@ -294,7 +294,18 @@ export const render_glb = defineTool({
       // resolve normally. Only publish a newly written export, after rechecking saved PCB bytes.
       const temporary = join(scratch, "board.glb");
       const gaps = prepared.warnings.some(w => w.includes("no 3D model is assigned") || w.includes("stock model"));
-      res = await ctx.services.kicad.exportGlb(cli, { board, output: temporary, ...(prepared.partModels ? { partModels: prepared.partModels } : {}), ...(gaps || prepared.partModels || switches || accessories.length || overlay.assemblies.length ? { mechanical: true } : {}), ...(modelProjectDirectory ? { modelProjectDir } : {}), signal: ctx.signal });
+      // The preview can include substitutions. Measure the saved board independently,
+      // in its own scratch space, while KiCad exports the interactive preview.
+      // Settle both before cleanup, including when either command fails.
+      const measureSaved = async () => ctx.services.kicad.measureMechanical(cli, {
+        board, projectDir: modelProjectDir, scratchDir: scratch, signal: ctx.signal,
+      });
+      const [preview, coverage] = await Promise.allSettled([
+        ctx.services.kicad.exportGlb(cli, { board, output: temporary, ...(prepared.partModels ? { partModels: prepared.partModels } : {}), ...(gaps || prepared.partModels || switches || accessories.length || overlay.assemblies.length ? { mechanical: true } : {}), ...(modelProjectDirectory ? { modelProjectDir } : {}), signal: ctx.signal }),
+        args.localModelsOnly && !prepared.pendingModels ? measureSaved() : undefined,
+      ] as const);
+      if (preview.status === "rejected") throw preview.reason;
+      res = preview.value;
       const native = await readFile(temporary);
       const parts = partModelNotes(prepared.partModels, prepared.partModels ? measureGlb(native).roots : [], text);
       res.warnings.push(...parts.warnings);
@@ -305,7 +316,8 @@ export const render_glb = defineTool({
         throw new ToolError("PCB changed while exporting the model. The previous model was kept; review the saved PCB and try again.", "precondition");
       if (!(args.localModelsOnly && prepared.pendingModels)) {
         try {
-          const mechanical = await ctx.services.kicad.measureMechanical(cli, { board, projectDir: modelProjectDir, scratchDir: scratch, signal: ctx.signal });
+          if (coverage.status === "rejected") throw coverage.reason;
+          const mechanical = coverage.value ?? await measureSaved();
           if (mechanical.source.pcbRevision !== sourceSha256) throw new ToolError("Mechanical coverage does not match the saved PCB", "precondition");
           const entries = mechanical["footprints"];
           if (!Array.isArray(entries)) throw new Error("Mechanical report has no per-footprint geometry");
