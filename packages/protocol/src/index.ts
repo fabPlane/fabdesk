@@ -16,6 +16,7 @@ export * from "./privacy-region";
 export * from "./github";
 export * from "./work-hub";
 export * from "./cad-runtime";
+export * from "./fab-mill";
 export * from "./comments";
 export * from "./board-workspace";
 export * from "./finish-it";

@@ -1,6 +1,17 @@
 // Exposes `window.__SENTRY_IPC__` so renderer Sentry events reach the main process (docs/sentry.md).
 import "@sentry/electron/preload";
 import { contextBridge, ipcRenderer, webFrame } from "electron";
+import type { FabMillState } from "@fabdesk/protocol";
+
+// Literal copies of FAB_MILL_CHANNELS: the sandboxed preload imports nothing at runtime but electron.
+const FAB_MILL = {
+  state: "fabdesk:fab-mill-state",
+  install: "fabdesk:fab-mill-install",
+  uninstall: "fabdesk:fab-mill-uninstall",
+  start: "fabdesk:fab-mill-start",
+  stop: "fabdesk:fab-mill-stop",
+  changed: "fabdesk:fab-mill-changed",
+} as const;
 
 export interface PickFileOptions {
   multiple?: boolean;
@@ -24,6 +35,21 @@ const api = {
   downloadCadRuntime: () => ipcRenderer.invoke("fabdesk:download-cad-runtime"),
   deferCadRuntime: () => ipcRenderer.invoke("fabdesk:defer-cad-runtime"),
   cancelCadRuntime: () => ipcRenderer.invoke("fabdesk:cancel-cad-runtime"),
+  /** PCB milling add-on (fab_mill): no arguments cross IPC; main owns every URL, path and checksum. */
+  fabMill: {
+    getStatus: (): Promise<FabMillState> => ipcRenderer.invoke(FAB_MILL.state),
+    install: (): Promise<FabMillState> => ipcRenderer.invoke(FAB_MILL.install),
+    uninstall: (): Promise<FabMillState> => ipcRenderer.invoke(FAB_MILL.uninstall),
+    start: (): Promise<FabMillState> => ipcRenderer.invoke(FAB_MILL.start),
+    stop: (): Promise<FabMillState> => ipcRenderer.invoke(FAB_MILL.stop),
+    onState: (cb: (state: FabMillState) => void) => {
+      const listener = (_e: unknown, state: unknown) => {
+        if (state && typeof state === "object") cb(state as FabMillState);
+      };
+      ipcRenderer.on(FAB_MILL.changed, listener);
+      return () => ipcRenderer.removeListener(FAB_MILL.changed, listener);
+    },
+  },
   /** Main passes `--fabdesk-error-reporting` when its Sentry client is active. */
   errorReporting: process.argv.includes("--fabdesk-error-reporting"),
   /** `FABDESK_SENTRY_TEST=1` in main: the renderer sends one handled test event on startup. */

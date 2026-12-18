@@ -30,6 +30,7 @@ export const APP_SETTINGS_SECTIONS = [
   "agents",
   "kicad",
   "router",
+  "addons",
   "auth",
   "remote",
   "voice",
