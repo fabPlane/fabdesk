@@ -1,6 +1,6 @@
 import {AssemblyPose,inspectFit,type PreviewSettings} from "./assembly-fit";
 import { fitModelCamera } from "@fabdesk/client-core";
-import { alignBoardCamera, restoreBoardCamera, type BoardCameraMode, type SavedBoardCamera } from "./board-camera-mode";
+import { alignBoardCamera, boardPartZoom, restoreBoardCamera, type BoardCameraMode, type SavedBoardCamera } from "./board-camera-mode";
 import { BoardInspectionMaterials, prepareBoardPreviewMaterials } from "./board-preview-material";
 import { BoardComponentVisibility, modelObjectVisible } from "./board-component-visibility";
 import { previewPixelRatio } from "./preview-quality";
@@ -83,6 +83,7 @@ export default function ModelCanvas({ previewSettings,projectId, path, blob, sel
   const selection = useBoardPartSelection(selectionSource);
   const currentSelection = useRef(selection); currentSelection.current = selection;
   const updateSelection = useRef<(() => void) | null>(null), focusSelection = useRef<((animate?: boolean) => void) | null>(null);
+  const [restoreView, setRestoreView] = useState<(() => void) | null>(null);
   const [modelParts, setModelParts] = useState<ReturnType<typeof nativeModelParts> | null>(null);
   const [selectionNotice, setSelectionNotice] = useState<string | undefined>();
   useEffect(() => { updateSelection.current?.(); }, [selection.ref, selection.ready, selection.index.data]);
@@ -123,7 +124,7 @@ export default function ModelCanvas({ previewSettings,projectId, path, blob, sel
     let stopRendering = () => {};
     let stopInput = () => {};
     let settleTimer: ReturnType<typeof setTimeout> | undefined;
-    setError(null); setLoading(true);
+    setRestoreView(null); setError(null); setLoading(true);
     void (async () => {
       try {
         if (data.size > 80 * 1024 * 1024) throw new Error("This model is too large for the canvas preview (80 MB limit). The saved file is unchanged.");
@@ -218,7 +219,9 @@ export default function ModelCanvas({ previewSettings,projectId, path, blob, sel
           camera.position.set(distance * direction.x, distance * direction.y, distance * direction.z);
           controls.update(); render();
         };
-        fit.current = reset;
+        let restore: (() => void) | null = null;
+        const forgetView = () => { restore = null; setRestoreView(null); };
+        fit.current = () => { forgetView(); reset(); };
         zoom.current = (factor) => {
           framedSelection.current = null; stopMotion();
           if (!camera || !controls) return;
@@ -302,16 +305,35 @@ export default function ModelCanvas({ previewSettings,projectId, path, blob, sel
           updateSelection.current = sync;
           focusSelection.current = (animate = true) => {
             if (highlightBox.isEmpty() || !camera || !controls) return;
+            if (animate && !restore) {
+              const position = camera.position.clone(), target = controls.target.clone(), up = camera.up.clone();
+              const zoom = camera.zoom, minDistance = controls.minDistance;
+              restore = () => {
+                if (disposed || !camera || !controls) return;
+                framedSelection.current = null;
+                stopMotion();
+                camera.position.copy(position);
+                camera.up.copy(up);
+                camera.zoom = zoom;
+                camera.updateProjectionMatrix();
+                controls.minDistance = minDistance;
+                controls.target.copy(target);
+                controls.update();
+                forgetView();
+                render();
+              };
+              setRestoreView(() => restore);
+            }
             framedSelection.current = { scope: currentSelection.current.scope, ref: currentSelection.current.ref };
             const center = highlightBox.getCenter(new THREE.Vector3()), size = highlightBox.getSize(new THREE.Vector3());
-            if (camera instanceof THREE.OrthographicCamera) {
-              camera.zoom = Math.min((camera.right - camera.left) / Math.max(.1, size.x * 1.3), (camera.top - camera.bottom) / Math.max(.1, size.z * 1.3));
-              camera.updateProjectionMatrix();
-            }
+            const startZoom = camera.zoom;
+            const endZoom = camera instanceof THREE.OrthographicCamera ? boardPartZoom(camera, size) : startZoom;
             const direction = camera.position.clone().sub(controls.target).normalize();
             // Fit the selected component in the current camera orientation, not the
             // board's default angle. Tiny parts must not inherit a board-sized zoom floor.
-            const distance = fitModelCamera(size, 38, target.clientWidth / Math.max(1, target.clientHeight), .8, direction).distance;
+            const distance = camera instanceof THREE.OrthographicCamera
+              ? Math.max(span * 2, camera.position.distanceTo(controls.target))
+              : fitModelCamera(size, 38, target.clientWidth / Math.max(1, target.clientHeight), .8, direction).distance;
             controls.minDistance = Math.max(camera.near * 4, Math.min(span * .08, distance * .1));
             stopMotion();
             const startTarget = controls.target.clone(), startPosition = camera.position.clone();
@@ -320,6 +342,10 @@ export default function ModelCanvas({ previewSettings,projectId, path, blob, sel
             const step = (now: number) => {
               if (disposed || !camera || !controls) return;
               const t = reduced ? 1 : Math.min(1, (now - started) / 320), eased = 1 - (1 - t) ** 3;
+              if (camera instanceof THREE.OrthographicCamera) {
+                camera.zoom = startZoom * (endZoom / startZoom) ** eased;
+                camera.updateProjectionMatrix();
+              }
               controls.target.lerpVectors(startTarget, center, eased); camera.position.lerpVectors(startPosition, endPosition, eased); controls.update(); render();
               canvas.dataset["focusMotion"] = t < 1 ? "running" : "idle";
               if (t < 1) motionFrame = requestAnimationFrame(step); else motionFrame = 0;
@@ -392,6 +418,7 @@ export default function ModelCanvas({ previewSettings,projectId, path, blob, sel
         const setView = () => {
           if (!controls || !renderer || !perspective) return;
           stopMotion();
+          if (appliedView) { forgetView(); framedSelection.current = null; }
           const isFlat = requestedView.current.viewMode === "2d";
           inspectionMaterials?.setFlat(isFlat);
           // The inspection view favors legible ink and pad boundaries over
@@ -458,6 +485,6 @@ export default function ModelCanvas({ previewSettings,projectId, path, blob, sel
     <div ref={host} className="fd-model-viewport" />
     {(isPending || (loading && data !== null)) && !error && !isError && <div className="fd-model-message" role="status"><Spinner /><span>Opening model…</span></div>}
     {(error || isError || data === null) && <div className="fd-model-message" role="alert"><p>{error ?? (isError ? "Could not load the saved model." : "Model file not found.")}</p><Button onClick={() => { savedCamera.current = null; setRetry((n) => n + 1); if (!blob) void refetch(); }}>Retry preview</Button></div>}
-    <div className="fd-model-view-tools"><Button size="sm" title="Zoom out" aria-label="Zoom out" disabled={viewUnavailable} onClick={() => zoom.current?.(1.25)}>−</Button><Button size="sm" title="Zoom in" aria-label="Zoom in" disabled={viewUnavailable} onClick={() => zoom.current?.(.8)}>+</Button><Button size="sm" disabled={viewUnavailable} onClick={() => fit.current?.()}>Fit view</Button><span>{viewMode === "2d" ? "Drag to pan · Scroll to zoom" : "Drag to orbit · Arrow keys pan"}</span></div>
+    <div className="fd-model-view-tools"><Button size="sm" title="Zoom out" aria-label="Zoom out" disabled={viewUnavailable} onClick={() => zoom.current?.(1.25)}>−</Button><Button size="sm" title="Zoom in" aria-label="Zoom in" disabled={viewUnavailable} onClick={() => zoom.current?.(.8)}>+</Button><Button size="sm" disabled={viewUnavailable} onClick={() => fit.current?.()}>Fit view</Button>{restoreView && <Button size="sm" title="Restore camera position and zoom before focus" onClick={restoreView}>Restore zoom</Button>}<span>{viewMode === "2d" ? "Drag to pan · Scroll to zoom" : "Drag to orbit · Arrow keys pan"}</span></div>
   </div>;
 }

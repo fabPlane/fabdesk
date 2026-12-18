@@ -28,7 +28,7 @@ await bridge("/ui", { action: "selectProject", args: [projectId] });
 await page(`window.__selectionErrors=[];window.addEventListener('error',e=>window.__selectionErrors.push(e.message));window.addEventListener('unhandledrejection',e=>window.__selectionErrors.push(String(e.reason)));`);
 const open = async (tab: string) => { await bridge("/ui", { action: "openTab", args: [tab] }); await until(tab === "3d" ? `!!document.querySelector('.fd-model-viewport canvas') && !document.querySelector('.fd-model-message')` : `!!document.querySelector('.fd-svg-host canvas')`); if (!baseline) await until(`!!document.querySelector('.fd-part-selection-bar select option[value=${JSON.stringify(reference)}]')`); await sleep(350); if (tab !== "3d") { await bridge("/click", { selector: '.fd-svg-fit-button[title="Show the whole drawing"]' }); await until(`document.querySelector('.fd-svg-zoom-value')?.textContent==='100%'`); } };
 // Comparisons persist in the isolated profile; begin the walkthrough in one view.
-if (await page(`!!document.querySelector('button[aria-label="Close all views"]')`)) await bridge("/click", { selector: 'button[aria-label="Close all views"]' });
+if (await page(`!!document.querySelector('button[aria-label="Exit comparison"]')`)) await bridge("/click", { selector: 'button[aria-label="Exit comparison"]' });
 const selected = () => page(`document.querySelector('.fd-part-selection-bar select')?.value`);
 const pick = async (view: "pcb" | "schematic", ref: string, scope = "") => {
   await until(`!document.querySelector('[data-focus-motion="running"]')`);
@@ -240,7 +240,7 @@ if (!baseline) {
   await page(`document.querySelector('.fd-comparison-pane[data-view="pcb"] .fd-svg-host').focus()`); await bridge("/key", { key: "Escape" });
   await until(`!document.querySelector('[data-component-ref]') && document.querySelector('.fd-model-viewport canvas')?.dataset.selectedComponent===''`);
   check("Escape clears all three visible highlights and removes model tint", await page(`document.querySelector('.fd-model-viewport canvas')?.dataset.tintedMeshes==='0'`));
-  await bridge("/click", { selector: 'button[aria-label="Close all views"]' });
+  await bridge("/click", { selector: 'button[aria-label="Exit comparison"]' });
 
 }
 await page(`window.__motionObserver?.disconnect()`);

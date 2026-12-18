@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import { OrthographicCamera, Vector3 } from "three";
-import { alignBoardCamera, restoreBoardCamera } from "./board-camera-mode";
+import { alignBoardCamera, boardPartZoom, restoreBoardCamera } from "./board-camera-mode";
 
 for (const side of ["top", "bottom"] as const) test(`${side} 2D to 3D preserves pan, zoom, direction and projection`, () => {
   const camera = new OrthographicCamera(-80, 80, 50, -50, .01, 1000);
@@ -51,4 +51,16 @@ for (const side of ["top", "bottom"] as const) test(`3D ${side} button resets an
   alignBoardCamera(camera, target, { mode: "3d", side, revision: 2 }, { mode: "3d", side, revision: 1 });
   expect(camera.position.toArray()).toEqual([4, 2 + (side === "top" ? distance : -distance), 3]);
   expect(camera.zoom).toBe(2);
+});
+
+test("orthographic focus fits millimetre parts and accounts for height after orbit", () => {
+  const camera = new OrthographicCamera(-.1, .1, .05, -.05);
+  const led = new Vector3(.005, .02, .005);
+  camera.position.set(0, 0, 1);
+  camera.updateMatrixWorld();
+  expect(boardPartZoom(camera, led)).toBeCloseTo(2.3);
+  camera.rotation.x = -Math.PI / 2;
+  camera.updateMatrixWorld();
+  expect(boardPartZoom(camera, led)).toBeCloseTo(9.2);
+  expect(boardPartZoom(camera, new Vector3())).toBe(camera.zoom);
 });
