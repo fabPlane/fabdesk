@@ -29,7 +29,8 @@ test("color selection restores shared materials when switching, clearing, and di
   for (let i = 0; i < 30; i++) {
     const selected = i % 2 ? a : b, other = i % 2 ? b : a;
     expect(tint.apply([selected, selected])).toBe(1);
-    expect(selected.material).not.toBe(shared); expect(selected.material.color.getHex()).toBe(0x22d3ee);
+    expect(selected.material).not.toBe(shared); expect(selected.material.color).toEqual(shared.color.clone().multiplyScalar(1.12));
+    expect(selected.material.emissive).toEqual(shared.emissive.clone().addScalar(.012));
     expect(other.material).toBe(shared); expect(shared.color.getHex()).toBe(originalColor);
   }
   let disposed = 0; a.material.addEventListener("dispose", () => disposed++);

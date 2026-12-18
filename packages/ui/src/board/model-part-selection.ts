@@ -33,8 +33,8 @@ export class ModelPartTint {
       this.originals.set(node, node.material);
       const tint = (original: THREE.Material) => {
         const material = original.clone();
-        if ("color" in material && material.color instanceof THREE.Color) material.color.setHex(0x22d3ee);
-        if ("emissive" in material && material.emissive instanceof THREE.Color) material.emissive.setHex(0x087d91);
+        if ("color" in material && material.color instanceof THREE.Color) material.color.multiplyScalar(1.12);
+        if ("emissive" in material && material.emissive instanceof THREE.Color) material.emissive.addScalar(.012);
         this.clones.push(material);
         return material;
       };

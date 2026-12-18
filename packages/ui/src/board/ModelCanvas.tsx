@@ -255,11 +255,25 @@ export default function ModelCanvas({ previewSettings,projectId, path, blob, sel
           let parts: ReturnType<typeof nativeModelParts> | null = null;
           const highlightBox = new THREE.Box3();
           const tint = new ModelPartTint();
+          // Mark the projected location even when a module hides its mounting header.
+          const marker = document.createElement("div");
+          marker.className = "fd-model-part-marker";
+          marker.hidden = true;
+          marker.setAttribute("aria-hidden", "true");
+          target.append(marker);
           measureSelection = () => {
-            if (!camera || highlightBox.isEmpty()) { delete canvas.dataset["componentBounds"]; return; }
+            if (!camera || highlightBox.isEmpty()) { marker.hidden = true; delete canvas.dataset["componentBounds"]; return; }
             const points = [];
             for (const x of [highlightBox.min.x, highlightBox.max.x]) for (const y of [highlightBox.min.y, highlightBox.max.y]) for (const z of [highlightBox.min.z, highlightBox.max.z]) points.push(new THREE.Vector3(x, y, z).project(camera));
-            canvas.dataset["componentBounds"] = JSON.stringify({ left:Math.min(...points.map(p=>p.x)), right:Math.max(...points.map(p=>p.x)), top:Math.max(...points.map(p=>p.y)), bottom:Math.min(...points.map(p=>p.y)) });
+            const bounds = { left:Math.min(...points.map(p=>p.x)), right:Math.max(...points.map(p=>p.x)), top:Math.max(...points.map(p=>p.y)), bottom:Math.min(...points.map(p=>p.y)) };
+            canvas.dataset["componentBounds"] = JSON.stringify(bounds);
+            marker.hidden = points.some(p => !Number.isFinite(p.z) || p.z < -1 || p.z > 1)
+              || bounds.right < -1 || bounds.left > 1 || bounds.bottom > 1 || bounds.top < -1;
+            if (marker.hidden) return;
+            marker.style.left = (1 + bounds.left) * 50 + "%";
+            marker.style.top = (1 - bounds.top) * 50 + "%";
+            marker.style.width = (bounds.right - bounds.left) * 50 + "%";
+            marker.style.height = (bounds.top - bounds.bottom) * 50 + "%";
           };
           const sync = () => {
             if (disposed || !model) return;
@@ -333,7 +347,7 @@ export default function ModelCanvas({ previewSettings,projectId, path, blob, sel
           };
           canvas.addEventListener("keydown", keyDown);
           canvas.addEventListener("pointerdown", pointerDown); canvas.addEventListener("pointerup", pointerUp); canvas.addEventListener("pointercancel", cancel);
-          cleanupSelection = () => { canvas.removeEventListener("keydown", keyDown); canvas.removeEventListener("pointerdown", pointerDown); canvas.removeEventListener("pointerup", pointerUp); canvas.removeEventListener("pointercancel", cancel); tint.clear(); };
+          cleanupSelection = () => { canvas.removeEventListener("keydown", keyDown); canvas.removeEventListener("pointerdown", pointerDown); canvas.removeEventListener("pointerup", pointerUp); canvas.removeEventListener("pointercancel", cancel); marker.remove(); tint.clear(); };
           sync();
         }
         // Display-only switch: reuse geometry/materials and keep the current orbit,

@@ -78,7 +78,9 @@ if (!baseline) {
   const allHighlighted = (ref: string) => `document.querySelectorAll('.fd-comparison-pane [data-component-ref="${ref}"]').length===2 && document.querySelector('.fd-comparison-pane[data-view="3d"] canvas')?.dataset.selectedComponent==='${ref}'`;
   await until(allHighlighted("U1"));
   check("All three views highlight U1 simultaneously", true);
-  check("Color fill replaces box outlines in both drawings and the 3D mesh", await page(`document.querySelectorAll('.fd-part-selection-highlight polygon').length===2 && [...document.querySelectorAll('.fd-part-selection-highlight')].every(e=>getComputedStyle(e).borderTopWidth==='0px') && Number(document.querySelector('.fd-model-viewport canvas')?.dataset.tintedMeshes)>0`));
+  check("Drawings keep their symbol fills and the model has a noninteractive location marker", await page(`document.querySelectorAll('.fd-part-selection-highlight polygon').length===2 && [...document.querySelectorAll('.fd-part-selection-highlight')].every(e=>getComputedStyle(e).borderTopWidth==='0px') && Number(document.querySelector('.fd-model-viewport canvas')?.dataset.tintedMeshes)>0`));
+  await until(`!!document.querySelector('.fd-model-part-marker:not([hidden])')`);
+  check("Model marker passes clicks through", await page(`getComputedStyle(document.querySelector('.fd-model-part-marker')).pointerEvents==='none'`));
   const modelInside = `(()=>{const raw=document.querySelector('.fd-model-viewport canvas')?.dataset.componentBounds;if(!raw)return false;const b=JSON.parse(raw);return b.left>=-1&&b.right<=1&&b.top<=1&&b.bottom>=-1})()`;
   check("Only one shared component selector is shown", await page(`document.querySelectorAll('select[aria-label="Selected component across views"]').length===1`));
   await page(`window.__comparisonModel = document.querySelector('.fd-model-viewport canvas')`);
