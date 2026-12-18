@@ -1,6 +1,6 @@
 import { spawnSync } from "node:child_process";
 import { statSync, readFileSync } from "node:fs";
-import { dirname, join, resolve } from "node:path";
+import { delimiter, dirname, join, resolve } from "node:path";
 import { findKicadCli } from "@fabdesk/kicad";
 import {
   createRouterRegistry,
@@ -55,15 +55,29 @@ function directory(path: string | undefined) {
 export async function engineeringInventory(home: string) {
   const env = process.env;
   const managed = installedPython(home);
-  const host = env.FABDESK_HOST_PYTHON || Bun.which("python3") || Bun.which("python");
+  const shimDirs = new Set([
+    join(resolve(home), "agent-python-managed-v2"),
+    join(resolve(home), "agent-python-v1"),
+  ]);
+  const hostPath = (env.PATH ?? "")
+    .split(delimiter)
+    .filter((entry) => entry && !shimDirs.has(resolve(entry)))
+    .join(delimiter);
+  const host =
+    env.FABDESK_HOST_PYTHON ||
+    (hostPath
+      ? Bun.which("python3", { PATH: hostPath }) || Bun.which("python", { PATH: hostPath })
+      : null);
   const active = env.FABDESK_PYTHON || managed || host;
   const cli = await findKicadCli().catch(() => null);
   const resources = env.FABDESK_RESOURCES || resolve(dirname(process.execPath), "..");
   const pcb = join(resources, "pcb");
   let bundledJar: string | undefined;
+  let bundledJava: string | undefined;
   try {
     const manifest = JSON.parse(readFileSync(join(pcb, "bundle.json"), "utf8"));
     if (manifest.freerouting?.jar) bundledJar = join(pcb, manifest.freerouting.jar);
+    if (manifest.freerouting?.java) bundledJava = join(pcb, manifest.freerouting.java);
   } catch {
     /* Standalone core without desktop resources. */
   }
@@ -71,6 +85,7 @@ export async function engineeringInventory(home: string) {
   const java =
     file(
       env.FABDESK_FREEROUTING_JAVA ||
+        bundledJava ||
         join(pcb, "freerouting", "jre", "bin", process.platform === "win32" ? "java.exe" : "java"),
     ) || Bun.which("java");
   const jarVersion =

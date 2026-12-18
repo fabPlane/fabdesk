@@ -93,6 +93,16 @@ export function boardGeometry(text: string, selection: Selection = {}) {
       warn(properties, e instanceof Error ? e.message : "invalid geometry");
     }
   }
+  function expandLayers(raw: string[]) {
+    if (!stack.length) return raw;
+    const out: string[] = [];
+    for (const layer of raw) {
+      if (layer === "*.Cu") out.push(...stack);
+      else if (layer === "F&B.Cu") out.push(...stack.filter((l) => l === "F.Cu" || l === "B.Cu"));
+      else out.push(layer);
+    }
+    return [...new Set(out)];
+  }
   function land(p: Props, center: Pt, w: number, h: number, r: number, angle = 0) {
     emit(p, () => clip.union([rounded(center, w, h, r, angle)]));
   }
@@ -138,7 +148,7 @@ export function boardGeometry(text: string, selection: Selection = {}) {
         angle = num(at?.[3]);
       const center = toBoard(pose, ...point(at));
       const raw = atoms(kid(pad, "layers")).filter((l) => l.endsWith(".Cu"));
-      const layers = raw.includes("*.Cu") && stack.length ? stack : raw;
+      const layers = expandLayers(raw);
       const p: Props = {
         kind: "pad",
         ref,
@@ -228,7 +238,7 @@ export function boardGeometry(text: string, selection: Selection = {}) {
       kind: kid(zone, "keepout") ? "keepout" : "zoneBoundary",
       uuid: id(zone),
       net: net(zone),
-      layers: atoms(kid(zone, "layers") ?? kid(zone, "layer")),
+      layers: expandLayers(atoms(kid(zone, "layers") ?? kid(zone, "layer"))),
     };
     function polygon(item: SNode) {
       const pts = kid(item, "pts") ?? [];

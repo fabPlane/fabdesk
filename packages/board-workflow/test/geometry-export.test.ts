@@ -72,3 +72,17 @@ test("incomplete contours are reported and never become a rectangular estimate",
   expect(g.features).toHaveLength(0);
   expect(g.warnings[0]?.reason).toContain("open contour");
 });
+test("wildcard zone layers expand against the copper stack", () => {
+  const g = boardGeometry(pcb.replace('(layers "F.Cu" "B.Cu")', '(layers "*.Cu")'));
+  expect(g.features.find((f) => f.properties.kind === "zoneBoundary")?.properties.layers).toEqual([
+    "F.Cu",
+    "In1.Cu",
+    "In2.Cu",
+    "B.Cu",
+  ]);
+  const fb = boardGeometry(pcb.replace('(layers "F.Cu" "B.Cu")', '(layers "F&B.Cu")'));
+  expect(fb.features.find((f) => f.properties.kind === "zoneBoundary")?.properties.layers).toEqual([
+    "F.Cu",
+    "B.Cu",
+  ]);
+});

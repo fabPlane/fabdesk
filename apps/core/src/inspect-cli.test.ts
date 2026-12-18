@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { mkdtemp, writeFile, readFile, readdir, rm } from "node:fs/promises";
+import { mkdir, mkdtemp, writeFile, readFile, readdir, rm } from "node:fs/promises";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { inspectBoardFile } from "@fabdesk/tools";
@@ -291,7 +291,22 @@ test("inventory reports an unavailable override without installing or exposing u
       source: "custom",
       error: "Python probe failed",
     });
+    expect(JSON.parse(raw).hostPython).toBeNull();
     expect(await readdir(dir)).toEqual([]);
+    if (process.platform !== "win32") {
+      const shimDir = join(dir, "agent-python-managed-v2");
+      await mkdir(shimDir, { recursive: true });
+      await writeFile(join(shimDir, "python3"), "#!/bin/sh\necho shim\n", { mode: 0o700 });
+      const p2 = Bun.spawn([process.execPath, join(import.meta.dir, "main.ts"), "env", "inventory"], {
+        cwd: dir,
+        env: { PATH: shimDir, FABDESK_HOME: dir, FABDESK_PYTHON: path },
+        stdout: "pipe",
+        stderr: "pipe",
+      });
+      const data2 = await new Response(p2.stdout).json();
+      expect(await p2.exited).toBe(0);
+      expect(data2.hostPython).toBeNull();
+    }
     expect(cliUsage({ FABDESK_AGENT_INTERFACE: "substrate" })).not.toContain("env inventory");
   } finally {
     await rm(dir, { recursive: true, force: true });
