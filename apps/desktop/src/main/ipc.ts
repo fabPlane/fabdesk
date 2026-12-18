@@ -7,6 +7,8 @@ import type { CoreSupervisor } from "./core-supervisor";
 import { localAuthAllowed, setLocalAuth } from "./local-mode";
 import { popupAppMenu } from "./app-menu";
 import { setErrorReporting, setSentryUser } from "./sentry";
+import { FAB_MILL_CHANNELS, type FabMillState } from "@fabdesk/protocol";
+import type { FabMillAddon } from "./mill-runtime";
 
 export interface PickFileOptions {
   multiple?: boolean;
@@ -97,4 +99,19 @@ export function registerIpc(supervisor: CoreSupervisor): void {
       if (!win.isDestroyed()) win.webContents.send("fabdesk:core-status", info);
     }
   });
+}
+
+/** The fab_mill add-on: renderer calls take no arguments, so every URL, path and checksum stays main-process policy. */
+export function registerFabMillIpc(addon: FabMillAddon): void {
+  ipcMain.handle(FAB_MILL_CHANNELS.state, () => addon.getStatus());
+  ipcMain.handle(FAB_MILL_CHANNELS.install, () => addon.install());
+  ipcMain.handle(FAB_MILL_CHANNELS.uninstall, () => addon.uninstall());
+  ipcMain.handle(FAB_MILL_CHANNELS.start, () => addon.start());
+  ipcMain.handle(FAB_MILL_CHANNELS.stop, () => addon.stop());
+}
+
+export function broadcastFabMillState(state: FabMillState): void {
+  for (const win of BrowserWindow.getAllWindows()) {
+    if (!win.isDestroyed()) win.webContents.send(FAB_MILL_CHANNELS.changed, state);
+  }
 }
