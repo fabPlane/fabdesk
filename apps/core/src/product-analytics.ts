@@ -74,6 +74,8 @@ function persistInstallId(store: ProductAnalyticsStore): string {
 }
 
 export class ProductAnalytics {
+  // Keep the funnel identity out of the API payload, including across retries.
+  private readonly owners = new WeakMap<TelemetryEvent, string>();
   private buffer: TelemetryEvent[] = [];
   private flushTimer: ReturnType<typeof setTimeout> | null = null;
   private sending: Promise<void> = Promise.resolve();
@@ -97,6 +99,10 @@ export class ProductAnalytics {
       store: ProductAnalyticsStore;
       allowed: () => boolean;
       identity: () => ProductAnalyticsIdentity;
+      activityLinks?: {
+        activityOwner(subject?: string): string | null;
+        linkActivity(owner: string, uuids: string[], allowed: () => boolean): void;
+      };
       fetchImpl?: typeof fetch;
       now?: () => number;
       platform?: NodeJS.Platform;
@@ -155,6 +161,10 @@ export class ProductAnalytics {
       properties,
       ...(accountSubject ? { accountId: hashTelemetryId(accountSubject) } : {}),
     };
+    if (identity.authMode === "fabplane") {
+      const owner = this.opts.activityLinks?.activityOwner(accountSubject);
+      if (owner) this.owners.set(buffered, owner);
+    }
     this.buffer.push(buffered);
     if (this.buffer.length > MAX_BUFFER) this.buffer.splice(0, this.buffer.length - MAX_BUFFER);
     if (this.buffer.length >= 20) void this.flush();
@@ -219,6 +229,21 @@ export class ProductAnalytics {
     this.scheduleFlush(Math.min(this.retryDelayMs * 2 ** (this.failures - 1), MAX_RETRY_MS));
   }
 
+  private linkAccepted(batch: TelemetryEvent[], generation: number): void {
+    const links = this.opts.activityLinks;
+    const allowed = () => generation === this.consentGeneration && this.live();
+    if (!links || !allowed()) return;
+    const groups = new Map<string, string[]>();
+    for (const event of batch) {
+      const owner = this.owners.get(event);
+      if (!owner) continue;
+      const ids = groups.get(owner) ?? [];
+      ids.push(event.uuid);
+      groups.set(owner, ids);
+    }
+    for (const [owner, ids] of groups) links.linkActivity(owner, ids, allowed);
+  }
+
   private async sendOnce(): Promise<void> {
     if (!this.live()) {
       this.dropPending();
@@ -244,8 +269,11 @@ export class ProductAnalytics {
       if (this.consentGeneration !== generation) return;
       if (this.live()) this.sendFailed(batch, err);
       else this.activeQueuedAt = null;
+      return;
     } finally {
       if (this.sendController === sendController) this.sendController = null;
     }
+    // Never retry an accepted product batch because a secondary link failed.
+    this.linkAccepted(batch, generation);
   }
 }

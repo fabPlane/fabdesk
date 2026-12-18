@@ -1,3 +1,4 @@
+import { ProductAnalytics } from "../src/product-analytics";
 import { describe, expect, test } from "bun:test";
 import { mkdtemp } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -33,6 +34,84 @@ describe("posthog key pick", () => {
 });
 
 describe("Funnel", () => {
+  test("accepted activity links follow event-time owners across retries and account switches", async () => {
+    const store = await openStore();
+    const posts: Array<{event: string; properties: Record<string, string>}> = [];
+    const funnel = new Funnel({
+      store, env: { POSTHOG_KEY: "phc_test" },
+      fetch: async (_, init) => {
+        posts.push(JSON.parse(String(init?.body)));
+        return new Response("{}");
+      },
+    });
+    let subject = "";
+    let allowed = true;
+    let attempts = 0;
+    const batches: Array<Array<{uuid: string}>> = [];
+    const analytics = new ProductAnalytics({
+      store: store.settings, version: "test", apiOrigin: "https://api.example.test",
+      env: { FABDESK_TELEMETRY_ENABLED: "true" }, allowed: () => allowed,
+      activityLinks: funnel, identity: () => ({ authMode: "fabplane", accountSubject: subject }),
+      fetchImpl: async (input, init) => {
+        const payload = await new Request(input, init).json() as {events: Array<{uuid: string}>};
+        batches.push(payload.events);
+        if (++attempts === 1) return new Response("{}", {status: 503});
+        return Response.json({accepted: payload.events.length}, {status: 202});
+      },
+    });
+    try {
+      const anon = funnel.distinctId();
+      funnel.record("onboarding_app_launched");
+      analytics.track("app_open");
+      subject = "first-account";
+      funnel.identify(subject);
+      funnel.record("onboarding_first_board_built");
+      analytics.track("ai_run");
+      await analytics.flush();
+      await funnel.flush();
+      const links = () => posts.filter(p => p.event === "fabdesk_activity_link");
+      expect(links()).toHaveLength(0);
+      subject = "next-account";
+      funnel.identify(subject);
+      analytics.track("project_created");
+      funnel.resetIdentity();
+      subject = "";
+      const fresh = funnel.distinctId();
+      analytics.track("app_open");
+      await analytics.flush();
+      await funnel.flush();
+      expect(batches[1]?.slice(0,2)).toEqual(batches[0]!);
+      expect(JSON.stringify(batches)).not.toContain("first-account");
+      expect(JSON.stringify(batches)).not.toContain(anon);
+      expect(links().map(p => p.properties["distinct_id"])).toEqual([anon, "first-account", "next-account", fresh]);
+      expect(links().map(p => p.properties["activity_uuids"])).toEqual(batches[1]!.map(e => e.uuid));
+      expect(funnel.activityOwner("stale")).toBeNull();
+      analytics.track("ai_run");
+      store.settings.patch({productAnalytics:false});
+      await analytics.flush();
+      await funnel.flush();
+      expect(funnel.activityOwner()).toBeNull();
+      store.settings.patch({productAnalytics:true});
+      analytics.track("ai_run");
+      allowed = false;
+      analytics.dropPending();
+      await analytics.flush();
+      await funnel.flush();
+      expect(links()).toHaveLength(4);
+      allowed = true;
+      analytics.track("ai_run");
+      analytics.track("project_created");
+      await analytics.flush();
+      await funnel.flush();
+      expect(links()).toHaveLength(5);
+      expect(links().at(-1)?.properties["activity_uuids"]).toBe(batches.at(-1)!.map(e => e.uuid).join(","));
+    } finally {
+      analytics.dropPending();
+      store.close();
+    }
+  });
+
+
   test("ad handoff and sign-in keep the first successful non-empty build on the same person", async () => {
     const store = await openStore();
     const bodies: Array<{ event: string; properties: Record<string, unknown> }> = [];
