@@ -1963,3 +1963,15 @@ test("repair adopts an improved stage through the normal checkpointed save", asy
   expect(result.text).toContain("checkpoint");
   expect(await readFile(path, "utf8")).toContain("(width 0.4)");
 });
+
+test("routing replies bound large lists without changing the score used for adoption", async () => {
+  const { inlineScore } = await import("../src/v2/route");
+  const names = Array.from({ length: 100 }, (_, i) => "N" + i);
+  const score = { unconnectedItems: [], openNets: names, shortIds: names, unconnected: 321 };
+  const preview = inlineScore(score);
+  expect(preview.openNets).toEqual(names.slice(0, 20));
+  expect(preview.shortIds).toHaveLength(20);
+  expect(preview.unconnected).toBe(321);
+  expect(preview).toMatchObject({ totals: { openNets: 100, shortIds: 100 } });
+  expect(score.openNets).toHaveLength(100);
+});

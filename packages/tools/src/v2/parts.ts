@@ -162,6 +162,7 @@ export const part_describe = defineTool({
       const rows = resolvedKind === "symbol" ? (part.pins ?? []) : (part.pads ?? []);
       return [
         `${resolvedKind} ${id}: ${part.description || "(no description)"}`,
+        ...(part.datasheet && part.datasheet !== "~" ? [`Datasheet (library reference): ${part.datasheet}`] : []),
         ...(resolvedKind === "footprint"
           ? [
               `Package: ${JSON.stringify(part.package ?? { status: "unsupported" })}`,

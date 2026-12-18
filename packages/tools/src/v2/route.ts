@@ -107,6 +107,19 @@ type ScoreSummary = {
   errorTypes: Record<string, number>;
 };
 
+export function inlineScore<T extends Pick<ScoreSummary, "unconnectedItems" | "openNets" | "shortIds">>(score: T) {
+  const { unconnectedItems, openNets, shortIds } = score;
+  if (unconnectedItems.length <= 4 && openNets.length <= 20 && (shortIds?.length ?? 0) <= 20)
+    return score;
+  return {
+    ...score,
+    unconnectedItems: unconnectedItems.slice(0, 4),
+    openNets: openNets.slice(0, 20),
+    ...(shortIds ? { shortIds: shortIds.slice(0, 20) } : {}),
+    totals: { unconnectedItems: unconnectedItems.length, openNets: openNets.length, shortIds: shortIds?.length ?? 0 },
+  };
+}
+
 function formatErrorBreakdown(errorTypes: Record<string, number> | undefined): string {
   if (!errorTypes) return "";
   const entries = Object.entries(errorTypes).sort((a, b) => b[1] - a[1]);
@@ -976,6 +989,11 @@ export const board_route = defineTool({
         const originFiles = await designFileHashes(project.dir, { pcb: pcbRel });
         const boardText = await readFile(files.pcb, "utf8");
         const before = await scoreStageBoard(ctx, cli, files.pcb, join(runDir, "drc-before.json"));
+        const preview = inlineScore(before);
+        const scoreFile = join(runDir, "score-before.json");
+        const scoreReport = preview === before ? undefined : relative(project.dir, scoreFile);
+        if (scoreReport) await writeJson(scoreFile, before);
+        const baseline = { before: preview, ...(scoreReport ? { scoreReport } : {}) };
         const intent = await loadIntent(project.dir, files.pcb);
         if (args.action === "repair") {
           const skippedLocked = new Map<string, ReturnType<typeof conflictingCopper>["skippedLocked"][number]>();
@@ -1150,11 +1168,12 @@ export const board_route = defineTool({
                 ". Repeat board_check with parity and ERC, then re-export and check CAM. Impedance and datasheet checks remain manual.",
             ].join("\n"),
             {
-              before,
-              best,
+              before: preview,
+              best: inlineScore(best),
               skippedLocked: [...skippedLocked.values()],
               history: history.map(step => ({
                 ...step,
+                ...(step.after ? { after: inlineScore(step.after) } : {}),
                 ...("checks" in step && step.checks ? { checks: step.checks.slice(0, 10) } : {}),
               })),
               stop,
@@ -1177,7 +1196,7 @@ export const board_route = defineTool({
               ? []
               : openTargets;
           if (!targets.length)
-            return ok("No eligible repair targets in scope. Board unchanged.", { before, conflictReport, variants: [] });
+            return ok("No eligible repair targets in scope. Board unchanged.", { ...baseline, conflictReport, variants: [] });
           args = { ...args, nets: targets };
         }
         if (intent?.data.pairs?.length) {
@@ -1444,11 +1463,12 @@ export const board_route = defineTool({
                 : ["All routing attempts failed; canonical board unchanged."]),
         ];
 
+        if (scoreReport) lines.push("Full baseline score: " + scoreReport);
         ctx.progress(1, "done");
         return {
           ...ok(lines.join("\n"), {
             runId,
-            before,
+            ...baseline,
             ...(conflictReport ? { conflictReport } : {}),
             adopted: adoptedLabel,
             ...(intent ? {intent: intent.sha256, regressions: outcomes.map(o => o.regressions ?? [])} : {}),

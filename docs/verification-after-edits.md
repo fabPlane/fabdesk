@@ -100,3 +100,19 @@ Use the same board hash from `inspect` as `expectedPcbRevision` in a candidate f
 ```
 
 Call `pcb_copper` with `{"candidateFile":"route.json","checkDrc":true}`. Add `removeNets:["SDA"]` only for a complete reroute. Every removed net needs a named replacement unless you explicitly request deletion. The file also accepts ordinary tracks and vias. Layer changes require explicit vias or plated pads. Choose exact coordinates when several physical pads share a number. FabDesk checks the pad, net, layer and revision before replacing copper. Review the resulting DRC and check any separate length or impedance requirements.
+
+## Comparing saved experiments
+
+Inspect as many saved layouts as needed against one baseline. Each delta compares directly to the baseline. The command reads files without selecting or adopting a winner.
+
+```sh
+"$FABDESK_CLI" inspect --symbol Device:R --footprint Resistor_SMD:R_0603_1608Metric
+"$FABDESK_CLI" inspect --screen --intent board.intent.json
+"$FABDESK_CLI" inspect --board board.kicad_pcb --compare a.kicad_pcb --compare b.kicad_pcb --all > trials.json
+```
+
+Library lookup uses the shell's KICAD_SYMBOL_DIR and KICAD_FOOTPRINT_DIR. Check missing IDs and confirm library datasheet references against the actual part and revision. Project library overrides may differ.
+
+The optional intent file can contain, for example, `{"source":"prototype load budget","railAmps":{"VCC":0.4},"minWidthMm":{"VCC":0.25}}`. Supply your own sourced limits. The full-current estimate uses IPC-2221 at 20 °C rise when copper thickness is available. Check branch currents and parallel paths independently. Courtyard coverage alone cannot establish mechanical fit. Review ambiguous references before relying on component or pad differences. Straight copper totals include branches and omit arcs and zones.
+
+For routed alternatives, use the candidate paths returned by board_route with adopt=never. Large baseline DRC lists are sampled inline with totals and a scoreReport path. Repair reports retain full pass scores. Use board_revision for checkpoints and restoration if experimenting in place. Run live checks on the chosen board.

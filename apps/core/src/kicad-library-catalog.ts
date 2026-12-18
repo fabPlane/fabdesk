@@ -292,7 +292,7 @@ function describeSymbol(libId: string, root: SExpr[], name: string): PartDescrip
   const description = children(symbol, "property").find(
     (entry) => atom(entry, 1) === "Description",
   );
-  const datasheet = children(symbol, "property").find((entry) => atom(entry, 1) === "Datasheet");
+  const datasheet = children(symbol, "property").reverse().find((entry) => atom(entry, 1) === "Datasheet");
   const datasheetUrl = atom(datasheet, 2);
   const pins = descendants(symbol, "pin").map((pin) => {
     const at = child(pin, "at");
@@ -309,7 +309,7 @@ function describeSymbol(libId: string, root: SExpr[], name: string): PartDescrip
     kind: "symbol",
     libId,
     description: atom(description, 2) ?? "",
-    ...(datasheetUrl ? { datasheet: datasheetUrl } : {}),
+    ...(datasheetUrl && datasheetUrl !== "~" ? { datasheet: datasheetUrl } : {}),
     referencePrefix: atom(children(symbol, "property").reverse().find(entry => atom(entry, 1) === "Reference"), 2) ?? "",
     pins: unique,
     roleSuitability: [
