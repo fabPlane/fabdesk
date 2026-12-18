@@ -394,3 +394,19 @@ describe("ProductAnalytics", () => {
     expect(captured[0]!.authorization).toBeNull();
   });
 });
+
+test("team device is explicit per event and does not opt in", async () => {
+  const posts: { url: string; events: PostedEvent[] }[] = [];
+  let teamDevice = true;
+  let allowed = false;
+  const client = analytics({ fetchImpl: capturingFetch(posts), allowed: () => allowed,
+    identity: () => ({ authMode: "local", teamDevice }) });
+  expect(client.track("app_open")).toBe(false);
+  allowed = true;
+  client.track("project_created");
+  teamDevice = false;
+  client.track("ai_run");
+  await client.flush();
+  expect(posts[0]?.events[0]).toHaveProperty("teamDevice", true);
+  expect(posts[0]?.events[1]).not.toHaveProperty("teamDevice");
+});

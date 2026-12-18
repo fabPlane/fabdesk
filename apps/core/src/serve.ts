@@ -390,6 +390,7 @@ export async function serve(opts: ServeOptions = {}): Promise<Daemon> {
           : undefined;
       return {
         authMode: auth.mode,
+        teamDevice: store.settings.get().teamDevice === true,
         ...(accountSubject ? { accountSubject } : {}),
       };
     },
