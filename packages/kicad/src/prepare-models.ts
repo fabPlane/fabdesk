@@ -108,6 +108,7 @@ async function prepare(cli: KicadCli, options: PreparationOptions) {
     }
   }
   if(catalog){
+    const listings=new Map<string,string[]>();
     const refs=new Set<string>(), duplicates=new Set<string>();
     for(const fp of footprints)if(fp.ref){
       if(refs.has(fp.ref))duplicates.add(fp.ref);
@@ -117,7 +118,7 @@ async function prepare(cli: KicadCli, options: PreparationOptions) {
       options.signal?.throwIfAborted();
       if(catalog.variants.has(index) || !eligible(fp) || duplicates.has(fp.ref!) ||
         catalog.warnings.some(w=>w.startsWith(fp.ref+": multiple part numbers")))continue;
-      const family=await familyModel(fp,roots) ?? await illustration(fp,roots,options.signal);
+      const family=await familyModel(fp,roots) ?? await illustration(fp,roots,options.signal,listings);
       if(family?.kind==="Illustration")warnings.push(fp.ref+": illustrative library example only. Missing pad layout. Do not use for fit or purchasing.");
       if(family) catalog.variants.set(index,family);
     }

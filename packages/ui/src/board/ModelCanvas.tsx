@@ -37,6 +37,28 @@ function disposeModel(root: THREE.Object3D) {
   for (const texture of textures) texture.dispose();
 }
 
+// Avoid constructing thousands of transient Three.js objects for CAD faces.
+// Only send a copy. The original remains available for fallback and hashing.
+async function previewBuffer(bytes: ArrayBuffer) {
+  if (bytes.byteLength < 1_000_000 || bytes.byteLength > 32_000_000 ||
+      new DataView(bytes).getUint32(0, true) !== 0x46546c67 || typeof Worker === "undefined") return bytes;
+  return new Promise<ArrayBuffer>(resolve => {
+    let worker: Worker | undefined;
+    const finish = (result?: ArrayBuffer) => {
+      clearTimeout(timer);
+      worker?.terminate();
+      resolve(result ?? bytes);
+    };
+    const timer = setTimeout(finish, 1500);
+    try {
+      worker = new Worker(new URL("./compact-preview.worker.ts", import.meta.url), {type:"module"});
+      worker.onerror = worker.onmessageerror = () => finish();
+      worker.onmessage = event => finish(event.data);
+      worker.postMessage(bytes);
+    } catch { finish(); }
+  });
+}
+
 /** Standalone files only. Referenced remote resources are never requested by model previews. */
 async function loadModel(bytes: ArrayBuffer, path: string): Promise<THREE.Object3D> {
   if (/\.stl$/i.test(path)) {
@@ -148,7 +170,9 @@ export default function ModelCanvas({ previewSettings,projectId, path, blob, sel
         const reflection = studioMap();
         const bytes = await data.arrayBuffer();
         const digest = Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256", bytes)), b => b.toString(16).padStart(2, "0")).join("");
-        model = await loadModel(bytes, path);
+        const display = await previewBuffer(bytes);
+        if (disposed) return;
+        model = await loadModel(display, path);
         if (disposed) { disposeModel(model); return; }
         inspectionMaterials = new BoardInspectionMaterials(model);
         const componentVisibility = new BoardComponentVisibility(model);

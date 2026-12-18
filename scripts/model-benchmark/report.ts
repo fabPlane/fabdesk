@@ -27,7 +27,7 @@ for (const sample of [live, replay]) {
   );
   for (const row of sample) {
     assert(["cad", "illustration", "generated", "review", "missing"].includes(row.status));
-    if (row.status === "cad" || row.status === "generated") assert(row.vertices > 0);
+    if (["cad", "illustration", "generated"].includes(row.status)) assert(row.vertices > 0);
   }
 }
 const lines = ["sample,identifier,control_rendered,pads,status,offline_status"];
@@ -62,6 +62,20 @@ for (let i = 0; i < 100; i += 10) {
   }
   const before = await geometry("assembled.glb");
   assert.equal(before.length, live.slice(i, i + 10).filter((r) => r.status !== "missing").length);
-  assert.deepEqual(await geometry("replay.glb"), before, "Different offline bounds for batch " + i);
+  const after = await geometry("replay.glb");
+  assert.equal(after.length, before.length);
+  for (const [j, body] of before.entries()) {
+    const copy = after[j]!;
+    assert.equal(copy.name, body.name);
+    assert.equal(copy.vertices, body.vertices);
+    assert(body.bounds && copy.bounds);
+    // Allow only floating-point roundoff in transformed millimetre coordinates.
+    for (const axis of ["minX", "minY", "minZ", "maxX", "maxY", "maxZ"] as const) {
+      assert(
+        Math.abs(body.bounds[axis] - copy.bounds[axis]) <= 1e-10,
+        body.name + " changed " + axis,
+      );
+    }
+  }
 }
 console.log("All ten batches agree on mesh counts and bounds");

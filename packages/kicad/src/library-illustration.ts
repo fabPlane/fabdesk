@@ -35,13 +35,22 @@ function describe(fp: SavedFootprint) {
   if (!family || (th && chip) || (family === "Capacitor" && th && !pitch)) return;
   const lib = family === "Crystal" ? family : family + (th ? "_THT" : "_SMD");
   if (![w, d, h, pitch].every((x) => Number.isFinite(x) && x >= 0 && x <= 150)) return;
-  return { family, lib, chip: chip?.[2], th, w, d, h, pitch, count };
+  const unknownMount =
+    family === "Button_Switch" &&
+    w &&
+    d &&
+    h &&
+    !th &&
+    !/SMD|SMT|surface[ -]?mount|angled|horizontal|right[ -]?angle/i.test(text);
+  const libraries = unknownMount ? [lib, family + "_THT"] : [lib];
+  return { family, libraries, chip: chip?.[2], th, w, d, h, pitch, count };
 }
 
 export async function illustration(
   fp: SavedFootprint,
   roots: string[],
   signal?: AbortSignal,
+  listings = new Map<string, string[]>(),
 ): Promise<PartVariant | undefined> {
   if (
     !fp.ref ||
@@ -56,74 +65,82 @@ export async function illustration(
     return;
   const spec = describe(fp);
   if (!spec) return;
-  const { lib, family, th, w, d, h, count, chip, pitch } = spec;
-  for (const root of roots) {
-    const dir = join(dirname(root), "footprints", lib + ".pretty");
-    const files = (await readdir(dir).catch(() => []))
-      .filter((f) => f.endsWith(".kicad_mod"))
-      .sort((a, b) => a.length - b.length || a.localeCompare(b, "en"));
-    let reads = 0;
-    for (const file of files) {
+  const { libraries, family, th, w, d, h, count, chip, pitch } = spec;
+  for (const lib of libraries) {
+    const throughHole = th || lib.endsWith("_THT");
+    for (const root of roots) {
       signal?.throwIfAborted();
-      const name = file.slice(0, -10);
-      if (
-        !/^[\w+() -][\w+.,() -]{0,179}$/.test(name) ||
-        name.includes("..") ||
-        /Horizontal|Angled|HandSolder/i.test(name)
-      )
-        continue;
-      if (chip && !name.split("_").includes(chip)) continue;
-      if (family === "Crystal" && (th === /SMD/i.test(name) || (th && !/Vertical/i.test(name))))
-        continue;
-      if (family === "Capacitor" && th && !/Disc/i.test(name)) continue;
-      if (pitch && Number(/_P([\d.]+)mm/i.exec(name)?.[1]) !== pitch) continue;
-      if (w && d) {
-        const pair = /_(\d+(?:\.\d+)?)x(\d+(?:\.\d+)?)mm/i.exec(name);
-        const square = Number(/_(\d+(?:\.\d+)?)mm(?:_|$)/i.exec(name)?.[1]);
-        if (pair ? Number(pair[1]) !== w || Number(pair[2]) !== d : square !== w || square !== d)
-          continue;
+      const dir = join(dirname(root), "footprints", lib + ".pretty");
+      let files = listings.get(dir);
+      if (!files) {
+        files = (await readdir(dir).catch(() => []))
+          .filter((f) => f.endsWith(".kicad_mod"))
+          .sort((a, b) => a.length - b.length || a.localeCompare(b, "en"));
+        listings.set(dir, files);
       }
-      if (h && Number(/_H(\d+(?:\.\d+)?)(?:mm|_|$)/i.exec(name)?.[1]) !== h) continue;
-      if (++reads > 100) break;
-      try {
-        const path = join(dir, file);
-        if ((await stat(path)).size > 1_000_000) continue;
-        const raw = await readFile(path, "utf8");
+      let reads = 0;
+      for (const file of files) {
+        signal?.throwIfAborted();
+        const name = file.slice(0, -10);
         if (
-          family === "Button_Switch" &&
-          !/push|tactile/i.test(name + " " + (/\(descr "([^"]*)"/.exec(raw)?.[1] ?? ""))
+          !/^[\w+() -][\w+.,() -]{0,179}$/.test(name) ||
+          name.includes("..") ||
+          /Horizontal|Angled|HandSolder/i.test(name)
         )
           continue;
-        const original = readSavedBoardModels("(kicad_pcb " + raw + ")", true)[0];
-        const pads = original?.alignmentPads?.filter((p) => p.id);
-        if (
-          !original ||
-          !pads?.length ||
-          pads.length > 256 ||
-          (count && pads.length !== count) ||
-          pads.some((p) => p.kind !== (th ? "thru_hole" : "smd"))
-        )
+        if (chip && !name.split("_").includes(chip)) continue;
+        if (family === "Crystal" && (th === /SMD/i.test(name) || (th && !/Vertical/i.test(name))))
           continue;
-        const model = await libraryModel(
-          { ...fp, alignmentPads: original.alignmentPads!, footprint: lib + ":" + name },
-          [root],
-        );
-        if (!model) continue;
-        const mid = (axis: "x" | "y") =>
-          (Math.min(...pads.map((p) => p[axis])) + Math.max(...pads.map((p) => p[axis]))) / 2;
-        const [x, y, z, r] = model.placement;
-        return {
-          ...model,
-          kind: "Illustration",
-          provider: "KiCad example",
-          placement: [x - mid("x"), y + mid("y"), z, r],
-          url:
-            model.url.replace("/-/tree/", "/-/blob/") +
-            "/" +
-            encodeURIComponent(model.path.split(/[\\/]/).pop()!),
-        };
-      } catch {
-        continue;
+        if (family === "Capacitor" && th && !/Disc/i.test(name)) continue;
+        if (pitch && Number(/_P([\d.]+)mm/i.exec(name)?.[1]) !== pitch) continue;
+        if (w && d) {
+          const pair = /_(\d+(?:\.\d+)?)x(\d+(?:\.\d+)?)mm/i.exec(name);
+          const square = Number(/_(\d+(?:\.\d+)?)mm(?:_|$)/i.exec(name)?.[1]);
+          if (pair ? Number(pair[1]) !== w || Number(pair[2]) !== d : square !== w || square !== d)
+            continue;
+        }
+        if (h && Number(/_H(\d+(?:\.\d+)?)(?:mm|_|$)/i.exec(name)?.[1]) !== h) continue;
+        if (++reads > 100) break;
+        try {
+          const path = join(dir, file);
+          if ((await stat(path)).size > 1_000_000) continue;
+          const raw = await readFile(path, "utf8");
+          if (
+            family === "Button_Switch" &&
+            !/push|tactile/i.test(name + " " + (/\(descr "([^"]*)"/.exec(raw)?.[1] ?? ""))
+          )
+            continue;
+          const original = readSavedBoardModels("(kicad_pcb " + raw + ")", true)[0];
+          const pads = original?.alignmentPads?.filter((p) => p.id);
+          if (
+            !original ||
+            !pads?.length ||
+            pads.length > 256 ||
+            (count && pads.length !== count) ||
+            pads.some((p) => p.kind !== (throughHole ? "thru_hole" : "smd"))
+          )
+            continue;
+          const model = await libraryModel(
+            { ...fp, alignmentPads: original.alignmentPads!, footprint: lib + ":" + name },
+            [root],
+          );
+          if (!model) continue;
+          const mid = (axis: "x" | "y") =>
+            (Math.min(...pads.map((p) => p[axis])) + Math.max(...pads.map((p) => p[axis]))) / 2;
+          const [x, y, z, r] = model.placement;
+          return {
+            ...model,
+            kind: "Illustration",
+            provider: "KiCad example",
+            placement: [x - mid("x"), y + mid("y"), z, r],
+            url:
+              model.url.replace("/-/tree/", "/-/blob/") +
+              "/" +
+              encodeURIComponent(model.path.split(/[\\/]/).pop()!),
+          };
+        } catch {
+          continue;
+        }
       }
     }
   }

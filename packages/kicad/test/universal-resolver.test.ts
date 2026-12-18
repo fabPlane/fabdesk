@@ -207,3 +207,52 @@ test("flat lead edges can cross pad centres while the corners lie outside", () =
     measuredRegistration(fp, source, { ...node, triangles: node.triangles.slice(0, 9) }),
   ).toBeUndefined();
 });
+
+test("padless tactile examples require all dimensions before trying an unspecified mount", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "example-"));
+  try {
+    const root = join(dir, "3dmodels");
+    const lib = "Button_Switch_THT";
+    const name = "SW_PUSH_8mm_H5.5mm";
+    await mkdir(join(root, lib + ".3dshapes"), { recursive: true });
+    const folder = join(dir, "footprints", lib + ".pretty");
+    await mkdir(folder, { recursive: true });
+    await writeFile(join(root, lib + ".3dshapes", name + ".step"), "fixture");
+    await writeFile(
+      join(folder, name + ".kicad_mod"),
+      '(footprint "' +
+        name +
+        '"(pad "1" thru_hole circle(at 0 0)(size 1 1))(pad "2" thru_hole circle(at 7.5 0)(size 1 1))(model "${KICAD9_3DMODEL_DIR}/' +
+        lib +
+        ".3dshapes/" +
+        name +
+        '.step"))',
+    );
+    const fp = {
+      ...parse(),
+      alignmentPads: [],
+      footprint: "Generic:8*8*5.5",
+      lcsc: "C1234567",
+      value: "Tactile switch",
+    };
+    expect(await illustration(fp, [root])).toMatchObject({
+      kind: "Illustration",
+      placement: [-3.75, 0, 0, 0],
+    });
+    for (const override of [
+      { dnp: true },
+      { value: "SMD tactile switch" },
+      { value: "right angle tactile switch" },
+      { footprint: "Generic:8*8" },
+      { footprint: "Generic:8*8*5.7" },
+      { footprint: "Generic:8*8*5.5-4P" },
+      { value: "Unknown" },
+      { alignmentPads: parse().alignmentPads! },
+      { excludeBom: true },
+    ]) {
+      expect(await illustration({ ...fp, ...override }, [root])).toBeUndefined();
+    }
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});

@@ -42,7 +42,7 @@ Of the 77 CAD candidates, 72 used supplier models and five used the installed li
 
 ## Expanded source rerun
 
-The frozen inputs and pad fixtures are unchanged. The supplier sample now has 88 CAD candidates, nine library illustrations and three estimates. All 77 earlier CAD entries retained CAD. Of the 14 earlier estimates, 11 gained CAD. The existing illustrations remain examples.
+The frozen inputs and pad fixtures are unchanged. The first expanded run had 88 CAD candidates, nine library illustrations and three estimates. All 77 earlier CAD entries retained CAD. Of the 14 earlier estimates, 11 gained CAD. The existing illustrations remain examples.
 
 - Eighty-two candidates use EasyEDA, including translated descriptions confirmed by matching JLCPCB order codes and measured pad layouts. Two are KiCad library candidates. One uses a same-manufacturer reel variant screened against its package, numbered lands and contact geometry.
 - Three drawings came from the manufacturer's own product pages after confirming brand and identifier via JLCPCB. With no local pads their origin and orientation are inferred. Inspect terminal geometry and clearances before use. A CAD result is not a placement guarantee.
@@ -56,3 +56,11 @@ The timing script combines the 100 entries in one board and measures only local 
 For the remaining twelve codes, the public EasyEDA Pro batch lookup returned only a known positive control when queried with the unresolved set and that control. The drawing endpoint linked from JLCPCB returned application code 422 (no drawing) for each of the twelve. These results explain why a product description or a package example cannot establish manufacturer identity.
 
 In a separate Windows Electron test using the ten-entry board starting at offset 60, the 3D view kept one canvas while CAD loaded. With the same cached models, baking the reflection map off the UI thread and compiling shaders asynchronously reduced the largest observed foreground frame gap from 528 ms to 208 ms. The latter was the first frame. No subsequent gap exceeded 100 ms in the measured session, including switching to 2D and back. Angled-view PNGs matched by SHA-256. These are individual observations, not timing guarantees. Graphics startup and full model export can still take time.
+
+### Repeat run with bounded preview batching
+
+The same 100 supplier fixtures produced 88 CAD candidates, 10 illustrations and two estimates online and offline. A tactile switch without a stated mounting style now uses a KiCad example constrained by width, depth and height. Its pin layout remains unknown. The 8-pin oscillator and ambiguously described radial capacitor still use estimates. No other status changed. Names and vertex counts matched exactly. The bounds comparison allows 1e-10 mm for floating-point roundoff after one X coordinate differed by 5.7e-14 mm.
+
+For large, compatible KiCad GLBs the viewer sends a copy to a worker before loading the scene. The worker groups consecutive opaque triangles inside a single mesh and material. Eight of ten batches used this path. Comparing original and grouped buffers showed identical nodes, materials, indexed position and normal bytes, triangle order and per-triangle material assignments on those eight batches and a separate private board. Other layouts use the original GLB.
+
+On the Windows switch fixture at offset 70, the worker reduced 5,809 primitives to 176. The 200 ms frame gap on model replacement was below the 100 ms reporting threshold in the repeat test. The worst startup interval varied from 326 to 427 ms. The preview controls appeared after 2.6 seconds and final CAD arrived after 17 seconds. These observations include concurrent work and do not establish a startup speedup.
