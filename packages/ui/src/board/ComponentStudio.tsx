@@ -295,7 +295,7 @@ export function ComponentStudio({ s, notes, fitRequest, onFitShown }: {
   const lines = supplyLines(parts, count, stock);
   const okLines = lines.filter((l) => l.status === "In stock").length;
   const suggestions = parts.filter((p) => p.suggestion);
-  const examples = notes.sources.filter((s) => s.kind === "Candidate" || s.kind === "Community");
+  const examples = notes.sources.filter((s) => s.kind === "Candidate" || s.kind === "Community" || s.kind === "Illustration");
   const family = notes.sources.filter((t) => t.kind === "Family").flatMap((t) => t.refs);
   const speaker = notes.messages.find(m => m.startsWith("Speaker placement"));
   const absent = fit ? parts.filter((p) => !fit.refs.includes(p.ref)) : [];
@@ -527,7 +527,7 @@ export function ComponentStudio({ s, notes, fitRequest, onFitShown }: {
                     {examples.map((source) => (
                       <div key={source.url}>
                         {source.refs.join(", ")} ·{" "}
-                        {source.kind === "Candidate" ? "Candidate" : "Community CAD"} (
+                        {source.kind === "Community" ? "Community CAD" : source.kind} (
                         {source.provider})
                       </div>
                     ))}

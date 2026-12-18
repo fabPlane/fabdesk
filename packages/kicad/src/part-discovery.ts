@@ -229,7 +229,9 @@ export async function discoverModels(
     });
   }
   let tree: ReturnType<typeof metadata> | undefined;
-  const queue = requests.values();
+  // Resolve usable land patterns first when the provider limits the batch.
+  const hasPads = new Set(fps.filter(fp=>fp.alignmentPads?.length).map(fp=>fp.ref));
+  const queue = [...requests.values()].sort((a,b)=>Number(b.refs.some(r=>hasPads.has(r)))-Number(a.refs.some(r=>hasPads.has(r)))).values();
   const deadline = AbortSignal.timeout(45000);
   async function worker() {
     for (const job of queue) {

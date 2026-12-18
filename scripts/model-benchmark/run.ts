@@ -160,7 +160,10 @@ for (let start = 0; start < parts.length; start += 10) {
       : !valid
         ? "review"
         : loaded.has(row.ref)
-          ? "cad"
+          ? [...(prep.partModels?.values() ?? [])].find((v) => v.ref === row.ref)?.kind ===
+            "Illustration"
+            ? "illustration"
+            : "cad"
           : "generated";
     results.push({ ...row, status, vertices: node?.vertices ?? 0 });
   }
@@ -178,7 +181,7 @@ for (let start = 0; start < parts.length; start += 10) {
 }
 console.log(
   Object.fromEntries(
-    ["cad", "generated", "review", "missing"].map((k) => [
+    ["cad", "illustration", "generated", "review", "missing"].map((k) => [
       k,
       results.filter((r) => r.status === k).length,
     ]),

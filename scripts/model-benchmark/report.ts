@@ -26,7 +26,7 @@ for (const sample of [live, replay]) {
     parts.map((p) => p.code),
   );
   for (const row of sample) {
-    assert(["cad", "generated", "review", "missing"].includes(row.status));
+    assert(["cad", "illustration", "generated", "review", "missing"].includes(row.status));
     if (row.status === "cad" || row.status === "generated") assert(row.vertices > 0);
   }
 }

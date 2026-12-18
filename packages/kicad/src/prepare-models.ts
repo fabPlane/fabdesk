@@ -1,3 +1,4 @@
+import {illustration} from "./library-illustration";
 import {familyModel} from "./library-resolver";
 import {indicator,indicatorColor,alignCandidates,type AlignmentOptions} from "./model-alignment";
 import { prepareSpeakers } from "./wired-speaker";
@@ -112,7 +113,8 @@ async function prepare(cli: KicadCli, options: PreparationOptions) {
       options.signal?.throwIfAborted();
       if(catalog.variants.has(index) || !eligible(fp) || duplicates.has(fp.ref!) ||
         catalog.warnings.some(w=>w.startsWith(fp.ref+": multiple part numbers")))continue;
-      const family=await familyModel(fp,roots);
+      const family=await familyModel(fp,roots) ?? await illustration(fp,roots,options.signal);
+      if(family?.kind==="Illustration")warnings.push(fp.ref+": illustrative library example only. Missing pad layout. Do not use for fit or purchasing.");
       if(family) catalog.variants.set(index,family);
     }
   }

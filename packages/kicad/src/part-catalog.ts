@@ -259,7 +259,7 @@ export type PartVariant = {
   declared: string;
   placement: Placement;
   ref: string;
-  kind: Entry["kind"] | "Community" | "Candidate";
+  kind: Entry["kind"] | "Community" | "Candidate" | "Illustration";
   t1633?: boolean;
   provider: string;
   url: string;

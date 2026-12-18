@@ -23,5 +23,18 @@ Replace `<scratch>` with the directory path. The fixture and online commands con
 
 * `stock.json` reports `verified` only when the control renders and vertex count and all six bounds agree within 0.02 mm. This comparison cannot establish exact manufacturer identity.
 * `report.json` and `offline.json` use `cad` for a resolved mesh that passed export checks. Require a single nonempty body above the board with nonzero XY extents and bounds reaching within 1 mm of the origin on both axes. Supplier matches remain candidates in the app when inferred from pads.
+* `illustration` is library CAD chosen by component class and available dimensions for a padless catalog entry. An illustration is an example only. The actual variant, orientation and fit remain unresolved.
 * `generated` denotes a geometry estimate. `review` flags a failed comparison or placement screen. `missing` means no usable body was found. No result certifies electrical correctness, clearances or physical fit.
 * `results.csv` summarizes the Windows run. The last command recreates this file in scratch and checks control recovery and offline equivalence. Inspect the per-board GLBs and notes in scratch for details. No downloaded CAD or private project files are included.
+
+## Windows rerun after the initial #140 benchmark
+
+Same 100 supplier entries and identical pad files. A paced retry of previously refused batches populated additional cache entries before the full online and offline runs. Network availability contributed to the improvement. No identifiers from either manifest were added to the resolver.
+
+| Previous result | CAD candidate | Illustration | Generated | Missing |
+| --- | ---: | ---: | ---: | ---: |
+| CAD candidate | 61 | 0 | 0 | 0 |
+| Generated | 16 | 4 | 14 | 0 |
+| Missing | 0 | 5 | 0 | 0 |
+
+Of the 77 CAD candidates, 72 used supplier models and five used the installed library. Nine additional examples use installed STEP files and remain explicitly illustrative. All five previously missing entries lacked pad layouts. One crystal, three ceramic capacitors and a pushbutton now have visual examples. They are still unresolved for mechanical use. The separate KiCad control results were unchanged.

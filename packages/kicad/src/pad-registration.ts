@@ -156,6 +156,30 @@ export function measuredRegistration(
     if (low.size > 12000) return;
   }
   const vertices = [...low.values()];
+  // Long flat leads and exposed tabs can have no tessellation vertices near
+  // their centre. Sample short intervals on actual contact-plane edges.
+  const edges: [number, number][] = [];
+  if (!drilled) {
+    const t = node.triangles;
+    for (let i = 0; i + 8 < t.length && edges.length < 24000; i += 9)
+      for (let j = 0; j < 3; j++) {
+        const a = i + 3 * j,
+          b = i + 3 * ((j + 1) % 3);
+        if (t[a + 2]! > node.bounds!.minZ + 0.075 || t[b + 2]! > node.bounds!.minZ + 0.075)
+          continue;
+        const vx = t[b]! - t[a]!,
+          vy = t[b + 1]! - t[a + 1]!;
+        const steps = Math.min(64, Math.ceil(Math.hypot(vx, vy) / 0.2));
+        for (let s = 1; s < steps; s++)
+          edges.push(
+            turn(
+              t[a]! - node.origin.x + (vx * s) / steps,
+              t[a + 1]! - node.origin.y + (vy * s) / steps,
+              q,
+            ),
+          );
+      }
+  }
   if (!vertices.length || vertices.length * pads.length > 800000) return;
   const mid = (xs: number[]) => (Math.max(...xs) + Math.min(...xs)) / 2;
   const cx = mid(pads.map((p) => p.x)),
@@ -165,6 +189,18 @@ export function measuredRegistration(
     (b.minY + b.maxY) / 2 - node.origin.y,
     q,
   );
+  const extentCentre = (axis: "x" | "y") => {
+    const spans = pads.map((p) => {
+      const angle = (((p.angle ?? 0) - (fp.placement?.rotationDeg ?? 0)) * Math.PI) / 180;
+      const w = (p.width ?? 0) / 2,
+        h = (p.depth ?? 0) / 2;
+      const half =
+        Math.abs(Math.cos(angle)) * (axis === "x" ? w : h) +
+        Math.abs(Math.sin(angle)) * (axis === "x" ? h : w);
+      return [p[axis] - half, p[axis] + half] as const;
+    });
+    return (Math.min(...spans.map((s) => s[0])) + Math.max(...spans.map((s) => s[1]))) / 2;
+  };
   const candidates = [
     [match.dx, match.dy],
     [cx - mid(vertices.map((t) => t[0])), cy - mid(vertices.map((t) => t[1]))],
@@ -183,5 +219,30 @@ export function measuredRegistration(
     )
       continue;
     return [dx, -dy, dz, match.angle];
+  }
+  // Require measured contact inside every pad in its own orientation.
+  if (drilled || !edges.length || edges.length * pads.length > 1500000) return;
+  for (const [dx, dy] of [
+    ...candidates,
+    [extentCentre("x") - centre[0], extentCentre("y") - centre[1]] as const,
+  ]) {
+    if (Math.abs(dx) > 250 || Math.abs(dy) > 250) continue;
+    if (
+      pads.every((p) => {
+        const a = (((p.angle ?? 0) - (fp.placement?.rotationDeg ?? 0)) * Math.PI) / 180;
+        const c = Math.cos(a),
+          s = Math.sin(a);
+        const hit = ([x, y]: [number, number]) => {
+          const u = x + dx - p.x,
+            v = y + dy - p.y;
+          return (
+            Math.abs(c * u - s * v) < (p.width ?? 0) * 0.49 &&
+            Math.abs(s * u + c * v) < (p.depth ?? 0) * 0.49
+          );
+        };
+        return vertices.some(hit) || edges.some(hit);
+      })
+    )
+      return [dx, -dy, dz, match.angle];
   }
 }

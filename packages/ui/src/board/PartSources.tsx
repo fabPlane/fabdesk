@@ -27,6 +27,9 @@ export function PartSources({
           Suggested match. Confirm the exact part and mounting dimensions before ordering.
         </p>
       )}
+      {sources.some((s) => s.kind === "Illustration") && (
+        <p>Illustrations use example parts because the pad layout is missing. Dimensions and fit are unverified.</p>
+      )}
       {sources.some((s) => s.kind === "Community") && (
         <p>Community CAD uses nominal socket height. Verify the installed module and headers.</p>
       )}

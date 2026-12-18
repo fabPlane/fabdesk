@@ -1,3 +1,4 @@
+import { illustration } from "../src/library-illustration";
 import { envelope } from "../src/footprint-envelope";
 import { parseSexpr, children } from "../src/board-features";
 import { test, expect } from "bun:test";
@@ -136,4 +137,73 @@ test("estimated contacts use pad rotation relative to the footprint", () => {
     )[0]!;
     expect(envelope(fp).find((s) => s.name === "Contact")?.width).toBeCloseTo(width);
   }
+});
+
+test("padless descriptions get only illustrative CAD, constrained by pitch and mounting", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "example-"));
+  try {
+    const root = join(dir, "3dmodels");
+    const lib = "Capacitor_THT";
+    const name = "C_Disc_D7mm_W3mm_P7.50mm";
+    await mkdir(join(root, lib + ".3dshapes"), { recursive: true });
+    const folder = join(dir, "footprints", lib + ".pretty");
+    await mkdir(folder, { recursive: true });
+    await writeFile(join(root, lib + ".3dshapes", name + ".step"), "fixture");
+    await writeFile(
+      join(folder, name + ".kicad_mod"),
+      '(footprint "' +
+        name +
+        '"(pad "1" thru_hole circle(at 0 0)(size 1 1))(pad "2" thru_hole circle(at 7.5 0)(size 1 1))(model "${KICAD9_3DMODEL_DIR}/' +
+        lib +
+        ".3dshapes/" +
+        name +
+        '.step"))',
+    );
+    const fp = {
+      ...parse(),
+      alignmentPads: [],
+      footprint: "Generic:Through hole",
+      lcsc: "C1234567",
+      value: "Ceramic capacitor THT 7.5mm",
+    };
+    expect(await illustration(fp, [root])).toMatchObject({
+      kind: "Illustration",
+      placement: [-3.75, 0, 0, 0],
+    });
+    for (const override of [
+      { dnp: true },
+      { value: "ceramic capacitor THT 6mm" },
+      { value: "Unknown" },
+      { alignmentPads: parse().alignmentPads! },
+      { excludeBom: true },
+    ]) {
+      expect(await illustration({ ...fp, ...override }, [root])).toBeUndefined();
+    }
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+test("flat lead edges can cross pad centres while the corners lie outside", () => {
+  const fp = parse(
+    pcb.replace(pads, '(pad "1" smd rect(at -2 0)(size 1 1))(pad "2" smd rect(at 2 0)(size 1 1))'),
+  );
+  const source = {
+    pads: [
+      { id: "1", x: -2, y: 0, drilled: false },
+      { id: "2", x: 2, y: 0, drilled: false },
+    ],
+    bottom: 0,
+    angle: 0,
+  };
+  const node = {
+    name: "U2",
+    origin: { x: 0, y: 0, z: 0 },
+    vertices: 6,
+    bounds: { minX: -2, maxX: 2, minY: -2, maxY: 2, minZ: 0, maxZ: 1 },
+    triangles: new Float64Array([-2, -2, 0, -2, 2, 0, -1, 0, 1, 2, -2, 0, 2, 2, 0, 1, 0, 1]),
+  };
+  expect(measuredRegistration(fp, source, node)).toBeDefined();
+  expect(
+    measuredRegistration(fp, source, { ...node, triangles: node.triangles.slice(0, 9) }),
+  ).toBeUndefined();
 });

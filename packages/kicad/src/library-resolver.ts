@@ -103,6 +103,8 @@ export async function libraryModel(
 // narrow the index, then numbered pads must identify a single rigid fit.
 const indexCache = new Map<string, { expires: number; files: Promise<Map<string, string[]>> }>();
 function familyKey(name: string) {
+  const header = /^PinHeader_(\d+)x(\d+)_P[\d.]+mm_Vertical$/i.exec(name);
+  if (header) return "header-" + Number(header[1]) * Number(header[2]);
   const m = /^([A-Z]{2,12})[-_]?(\d{1,3})(?=[-_(., ]|$)/i.exec(name);
   return m ? m[1]!.toUpperCase() + m[2] : undefined;
 }
@@ -135,7 +137,14 @@ export async function familyModel(
   fp: SavedFootprint,
   roots: string[],
 ): Promise<PartVariant | undefined> {
-  const key = familyKey(fp.footprint.split(":").pop() ?? "");
+  const description = [fp.footprint, fp.value, fp.description].join(" ");
+  const header =
+    /(?:\bhdr-th\b|pin[ _-]*header)/i.test(description) &&
+    !/socket|female|angled|horizontal|right[ -]?angle/i.test(description) &&
+    fp.alignmentPads?.every((p) => p.kind === "thru_hole");
+  const key = header
+    ? "header-" + fp.alignmentPads!.length
+    : familyKey(fp.footprint.split(":").pop() ?? "");
   if (
     !key ||
     !fp.ref ||

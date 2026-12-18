@@ -4,9 +4,9 @@ import { dependenciesMatch } from "./dependency-revision";
 import { sha256Blob } from "./pcb-preview-revision";
 /** Refresh affected legacy previews once even when the PCB itself has not changed. */
 export async function needsPreviewExport(receipt: { ledLensVersion?: number | undefined; assemblyPreviewVersion?: number | undefined }, pcb: Blob) {
-  if (receipt.ledLensVersion && receipt.assemblyPreviewVersion === 13) return false;
+  if (receipt.ledLensVersion && receipt.assemblyPreviewVersion === 14) return false;
   const text = await pcb.text();
-  return ((receipt.assemblyPreviewVersion ?? 0) < 13 && /\(footprint\b/.test(text)) ||
+  return ((receipt.assemblyPreviewVersion ?? 0) < 14 && /\(footprint\b/.test(text)) ||
     ((receipt.assemblyPreviewVersion ?? 0) < 12 && /Connector_Wire:SolderWire-|TQFN-16-1EP_3x3mm_P0\.5mm_EP1\.23x1\.23mm/i.test(text)) ||
     ((receipt.assemblyPreviewVersion ?? 0) < 11 && /(?:\(descr\b|\(property\s+"(?:Value|Description)"|SW_Cherry_MX_1\.00u_PCB|USB_C_Receptacle_HRO_TYPE-C-31-M-12)/i.test(text)) ||
     ((receipt.assemblyPreviewVersion ?? 0) < 10 && /\(gr_text\s+"(?:LS|SPK)\d+\s+[\d.]+\s*mm/i.test(text)) ||
