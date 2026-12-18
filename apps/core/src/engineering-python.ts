@@ -158,7 +158,7 @@ export async function engineeringPython(home: string, args: string[]) {
     throw Error("--board requires an existing .kicad_pcb file");
   const cli = await findKicadCli();
   if (!cli) throw Error("Set KICAD_CLI to a KiCad build with api-server support.");
-  const stock = resolve(dirname(cli.path), "../share/kicad");
+  const stock = resolve(dirname(env.FABDESK_KICAD_BINARY || cli.path), "../share/kicad");
   if (!env.KICAD_STOCK_DATA_HOME && existsSync(join(stock, "schemas/api.v1.schema.json")))
     env.KICAD_STOCK_DATA_HOME = stock;
   const dir = await mkdtemp(join(tmpdir(), "fp-"));
@@ -178,17 +178,20 @@ export async function engineeringPython(home: string, args: string[]) {
     process.once("SIGINT", stop);
     try {
       const timer = setTimeout(() => server.kill("SIGKILL"), 30000);
+      let listening: string | undefined;
       try {
         const reader = server.stdout.getReader();
         let text = "";
         const decoder = new TextDecoder();
-        while (!text.includes("KiCad API server listening at ")) {
+        while (!listening) {
           const { done, value } = await reader.read();
           if (done)
             throw Error(
               "KiCad API server failed to start. Check the board and kicad-cli api-server support.",
             );
           text = (text + decoder.decode(value, { stream: true })).slice(-4096);
+          const match = /KiCad API server listening at ([^\r\n]+)\r?\n/.exec(text);
+          if (match) listening = match[1]!.trim();
         }
         reader.releaseLock();
         // Drain later messages without mixing server output into the script's stdout.
@@ -196,7 +199,7 @@ export async function engineeringPython(home: string, args: string[]) {
       } finally {
         clearTimeout(timer);
       }
-      env.KICAD_API_SOCKET = "ipc://" + socket;
+      env.KICAD_API_SOCKET = listening;
       env.KICAD_API_TOKEN = token;
       return await run();
     } finally {
