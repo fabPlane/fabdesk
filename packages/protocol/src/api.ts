@@ -332,6 +332,8 @@ export const Settings = z.object({
    * Capture is still a no-op when `POSTHOG_KEY` is unset.
    */
   productAnalytics: z.boolean().default(true),
+  /** Self-declared test device. Local only. Never grants access or opts into analytics. */
+  teamDevice: z.boolean().optional(),
   /**
    * Local, installation-wide consent to back up stored conversations and tool traces for analysis.
    * Only meaningful once `usageArchiveChoiceComplete` is set; read it through `usageArchiveAllowed`.

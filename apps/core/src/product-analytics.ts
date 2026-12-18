@@ -32,6 +32,7 @@ export type ProductEventProps = {
 export type ProductAnalyticsIdentity = {
   authMode: AuthMode;
   accountSubject?: string;
+  teamDevice?: boolean;
 };
 
 /**
@@ -153,6 +154,8 @@ export class ProductAnalytics {
       timestamp: new Date(this.now()).toISOString(),
       installId,
       properties,
+      // Older APIs strip unknown envelope fields. Keep the strict properties object unchanged.
+      ...(identity.teamDevice ? { teamDevice: true } : {}),
       ...(accountSubject ? { accountId: hashTelemetryId(accountSubject) } : {}),
     };
     this.buffer.push(buffered);

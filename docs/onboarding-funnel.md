@@ -161,3 +161,12 @@ WHERE event IN (
 )
 AND timestamp > now() - INTERVAL 7 DAY
 ```
+
+### Internal testing
+
+Settings → Privacy → Internal testing device marks future, already permitted
+events on this installation. It does not enable either telemetry stream. The
+direct funnel uses `team_device=yes` and `browser_handoff=yes` when attribution
+is present. The product batch carries optional `teamDevice: true` at the event
+envelope, ignored by older APIs. A device label is self-reported, not account
+verification. Opt out on shared devices. No historical records are changed.

@@ -391,3 +391,22 @@ describe("Funnel", () => {
     store.close();
   });
 });
+
+test("device testing label is local and browser handoff does not expose the campaign ID as a property", async () => {
+  const store = await openStore();
+  try {
+    const props: Record<string, unknown>[] = [];
+    const funnel = new Funnel({ store, env: { POSTHOG_KEY: "test" }, fetch: async (_url, init) => {
+      props.push(JSON.parse(String(init?.body)).properties);
+      return new Response("{}");
+    }});
+    funnel.adopt({ phId: "01234567-89ab-4def-8012-3456789abcde" });
+    funnel.record("onboarding_app_launched");
+    store.settings.patch({ teamDevice: true });
+    funnel.record("onboarding_first_board_built");
+    await funnel.flush();
+    expect(props[0]?.browser_handoff).toBe("yes");
+    expect(props[0]?.team_device).toBeUndefined();
+    expect(props[1]?.team_device).toBe("yes");
+  } finally { store.close(); }
+});

@@ -312,6 +312,8 @@ ${handoff ? `<ul>${handoff}</ul>` : "<p>none</p>"}
   private eventProperties(extra?: Record<string, string>): Record<string, string> {
     const handoff = this.handoff();
     const props: Record<string, string> = { $lib: "fabdesk-core", $lib_version: VERSION };
+    if (this.opts.store.settings.get().teamDevice) props.team_device = "yes";
+    if (handoff.phId) props.browser_handoff = "yes";
     if (handoff.utmSource) props.utm_source = handoff.utmSource;
     if (handoff.utmMedium) props.utm_medium = handoff.utmMedium;
     if (handoff.utmCampaign) props.utm_campaign = handoff.utmCampaign;
