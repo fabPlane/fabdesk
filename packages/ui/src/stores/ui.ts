@@ -257,7 +257,7 @@ function restoreWorkspace(area: unknown, tab: unknown): { area: WorkspaceArea; t
   const safeArea = typeof area === "string" && Object.hasOwn(WORKSPACE_AREAS, area)
     ? area as WorkspaceArea
     : workspaceAreaForView(safeTab);
-  return { area: safeArea, tab: safeTab };
+  return { area: safeArea, tab: workspaceTabForArea(safeArea, safeTab) ?? safeTab };
 }
 
 export function createUiStore(storage?: StateStorage) {

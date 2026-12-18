@@ -406,6 +406,28 @@ test("same-version profiles recover unavailable destinations after switching bui
   });
 });
 
+test("restore keeps supported workspace areas and selects a tab offered there", () => {
+  const snapshot = JSON.stringify({ version: 7, state: {
+    activeProjectId: "a", workspaceArea: "outputs", boardTab: "laser",
+    workspaceByProject: {
+      a: { area: "outputs", tab: "laser" },
+      b: { area: "files", tab: "pcb" },
+      c: { area: "outputs", tab: "3d" },
+      d: { area: "overview", tab: "schematic" },
+    },
+  } });
+  const store = createUiStore({ getItem: () => snapshot, setItem: () => {}, removeItem: () => {} });
+  expect(store.getState()).toMatchObject({
+    activeProjectId: "a", workspaceArea: "outputs", boardTab: "renders",
+    workspaceByProject: {
+      a: { area: "outputs", tab: "renders" },
+      b: { area: "files", tab: "files" },
+      c: { area: "outputs", tab: "3d" },
+      d: { area: "overview", tab: "schematic" },
+    },
+  });
+});
+
 test("older profiles learn their current tab; invalid saved area tabs use the area's default", () => {
   let snapshot = JSON.stringify({ version: 7, state: { activeProjectId: "a", canvasMode: true, workspaceArea: "files", boardTab: "notes", workspaceByProject: { a: { area: "files", tab: "notes" } } } });
   const storage = { getItem: () => snapshot, setItem: (_key: string, value: string) => { snapshot = value; }, removeItem: () => {} };
