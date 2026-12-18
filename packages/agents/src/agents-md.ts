@@ -116,9 +116,9 @@ ${
 - \`"$FABDESK_CLI" inspect\`: --geometry (GeoJSON), --all, --pad J1.1, --screen, --compare FILE, --symbol/--footprint Lib:ID.${ctx.bundledRouter ? '\n- Freerouting via `"$FABDESK_FREEROUTING_JAVA" -jar "$FREEROUTING_JAR"`.' : ""}
 - board.intent.json for confirmed drillProfile, railAmps, targets. board_route action=repair. Check export camDir. Report risks.
 - ${ctx.engineeringPython === "managed"
-  ? "python3 includes NumPy, SciPy, Shapely, sexpdata and kipy. Host: $FABDESK_HOST_PYTHON."
+  ? 'Optional SciPy, Shapely, kipy via `"$FABDESK_CLI" python` (`$FABDESK_PYTHON`); `python3` stays host Python.'
   : ctx.engineeringPython === "custom"
-    ? "python3 uses $FABDESK_PYTHON (custom packages)."
+    ? 'Custom Python via `"$FABDESK_CLI" python` (`$FABDESK_PYTHON`); `python3` stays host Python.'
     : 'Optional SciPy, Shapely, kipy via `"$FABDESK_CLI" python setup`.'} \`"$FABDESK_CLI" python --board FILE\` for kipy.KiCad(). \`"$FABDESK_CLI" env inventory\` for versions.
 - Never create symlinks in the project root. Respect KiCad locked items unless explicitly approved.${ctx.kicadCli ? `\n- KiCad: \`${ctx.kicadCli}\`.` : ""}${
         ctx.shellExecutables

@@ -54,7 +54,8 @@ describe("renderAgentsMd", () => {
 
   test("Python guidance distinguishes available packages from optional setup", () => {
     const managed = renderAgentsMd({ ...ctx, engineeringPython: "managed" });
-    expect(managed).toContain("python3 includes NumPy, SciPy, Shapely, sexpdata and kipy");
+    expect(managed).toContain("Optional SciPy, Shapely, kipy");
+    expect(managed).toContain("python3` stays host Python");
     expect(managed).not.toContain("python setup");
     const custom = renderAgentsMd({ ...ctx, engineeringPython: "custom" });
     expect(custom).toContain("$FABDESK_PYTHON");

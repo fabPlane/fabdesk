@@ -1,16 +1,14 @@
 # Engineering Python
 
-Desktop builds include CPython 3.12, NumPy, SciPy, Shapely, sexpdata and the official kicad-python client. Agent shells can run scripts offline from the first launch, with no setup or package download.
+Optional on-demand scientific Python (CPython 3.12, NumPy, SciPy, Shapely, sexpdata, and `kicad-python`) can be provisioned into the per-user Fabdesk data directory via `"$FABDESK_CLI" python setup`. It is not bundled into desktop installers and never shadows `python` or `python3` on `PATH`, so host Python (including system `pcbnew` and project virtualenvs) remains untouched.
 
 ```sh
-python3 -c 'import numpy, scipy, shapely, sexpdata, kipy'
-python optimize.py
+"$FABDESK_CLI" python setup
+"$FABDESK_CLI" python -c 'import numpy, scipy, shapely, sexpdata, kipy'
 "$FABDESK_CLI" python --board board.kicad_pcb -c 'from kipy import KiCad; print(len(KiCad().get_board().get_pads()))'
 ```
 
-The desktop uses its own runtime ahead of any older per-user installation. Set FABDESK_PYTHON to the absolute path of a custom interpreter to override it. That interpreter supplies its own packages.
-
-Only agent processes get the two Python launchers on PATH. They clear inherited PYTHONHOME, PYTHONPATH and VIRTUAL_ENV. For the managed interpreter they also disable bytecode writes and user site packages. System Python and external terminals keep their existing configuration. Use `"$FABDESK_HOST_PYTHON"` for host packages when available, or `"$FABDESK_PYTHON"` for the selected interpreter if a shell profile resets PATH.
+Set `FABDESK_PYTHON` to the absolute path of a custom interpreter to override the managed environment for `"$FABDESK_CLI" python`. That interpreter supplies its own packages.
 
 ## Discover local tools and read saved geometry
 
@@ -43,11 +41,9 @@ Each polygon has a kind and layers, plus source UUID, reference, pad number and 
 
 Curves use a 0.002 mm tessellation target. Check warnings for open contours, custom pads and other unsupported primitives. Footprint zones, copper drawings and text are outside the export scope. Use KiCad for rule checks and final manufacturing verification.
 
-## Building and updating
+## Provisioning on demand
 
-The desktop afterPack hook runs `scripts/stage-engineering-python.ts` on the native release runner before signing. It uses the pinned uv bootstrap to download a verified standalone CPython distribution, installs only hash-locked binary wheels and checks the relocated interpreter in the final resources directory. Packaging fails if staging or imports fail. The runtime ships outside the app archive in `engineering-python` alongside `core`. Updates replace it with the desktop release. The Linux x64 runtime uses approximately 311 MiB unpacked.
-
-For source-only development without the packaged resources, run `bun apps/core/src/main.ts python setup` once from the repository root with network access. It creates a separate managed environment under the Fabdesk data directory. Run it again when the dependency lock changes. In a running shell, `"$FABDESK_CLI" python` can use the newly installed packages immediately. New agent processes also get the ordinary command names. On the packaged desktop the setup command simply prints the bundled interpreter path.
+Run `"$FABDESK_CLI" python setup` (or `bun apps/core/src/main.ts python setup` from the repository root) once with network access. It uses the pinned `uv` bootstrap to provision a hash-locked CPython 3.12 environment under the Fabdesk data directory (`engineering-python/`). Run it again when the dependency lock changes. `"$FABDESK_CLI" python` uses the installed environment immediately without modifying `PATH` or affecting system `python3`.
 
 ## Native editing
 

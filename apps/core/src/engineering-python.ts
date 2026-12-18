@@ -2,7 +2,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { existsSync } from "node:fs";
 import { stat, mkdtemp, mkdir, rename, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { delimiter, dirname, isAbsolute, join, resolve } from "node:path";
+import { dirname, isAbsolute, join, resolve } from "node:path";
 import { findKicadCli } from "@fabdesk/kicad";
 import { bootstrapUv, findUv, krtLockText } from "@fabdesk/tools";
 import lock from "./engineering-lock.json";
@@ -16,58 +16,23 @@ function engineeringDir(home: string) {
   return join(home, "engineering-python", "3.12-" + version);
 }
 
-export const bundledInterpreter = process.platform === "win32" ? "python.exe" : "bin/python3.12";
-
-export function installedPython(
-  home: string,
-  env: NodeJS.ProcessEnv = process.env,
-  exe = process.execPath,
-) {
-  for (const resources of [env.FABDESK_RESOURCES, resolve(dirname(exe), "..")]) {
-    if (!resources || !isAbsolute(resources)) continue;
-    const bundled = join(resources, "engineering-python", bundledInterpreter);
-    if (existsSync(bundled)) return bundled;
-  }
+export function installedPython(home: string) {
   const path = join(engineeringDir(home), interpreter);
   return existsSync(path) ? path : undefined;
 }
 
-/** Expose only the two Python commands, never the rest of an override's bin directory. */
+/**
+ * Expose the optional on-demand engineering Python via `FABDESK_PYTHON` without shadowing
+ * `python` / `python3` on `PATH` (so host `pcbnew` and user virtualenvs remain intact).
+ */
 export async function agentPython(home: string, source: NodeJS.ProcessEnv = process.env) {
   const override = source.FABDESK_PYTHON;
-  const python = override || installedPython(home, source);
+  const python = override || installedPython(home);
   if (!python || !isAbsolute(python) || !Bun.which(python)) return undefined;
-  const host =
-    source.PATH &&
-    (Bun.which("python3", { PATH: source.PATH }) || Bun.which("python", { PATH: source.PATH }));
-  const managed = !override;
-  const dir = join(resolve(home), managed ? "agent-python-managed-v2" : "agent-python-v1");
-  // Build both entry points together, including when multiple agents start at once.
-  if (!existsSync(dir)) {
-    await mkdir(resolve(home), { recursive: true });
-    const work = await mkdtemp(dir + "-");
-    try {
-      const win = process.platform === "win32";
-      // Keep the signed installation immutable and ignore conflicting user site packages.
-      const flags = managed ? " -Bs" : "";
-      const entry = win
-        ? `@echo off\r\nsetlocal DisableDelayedExpansion\r\nset "PYTHONHOME="\r\nset "PYTHONPATH="\r\nset "VIRTUAL_ENV="\r\n"%FABDESK_PYTHON%"${flags} %*\r\n`
-        : `#!/bin/sh\nunset PYTHONHOME PYTHONPATH VIRTUAL_ENV\nexec "$FABDESK_PYTHON"${flags} "$@"\n`;
-      for (const name of ["python", "python3"])
-        await writeFile(join(work, name + (win ? ".cmd" : "")), entry, { mode: 0o700 });
-      await rename(work, dir).catch((error) => {
-        if (!existsSync(dir)) throw error;
-      });
-    } finally {
-      await rm(work, { recursive: true, force: true });
-    }
-  }
   return {
     kind: override ? ("custom" as const) : ("managed" as const),
     env: {
       FABDESK_PYTHON: python,
-      ...(host ? { FABDESK_HOST_PYTHON: host } : {}),
-      PATH: [dir, source.PATH].filter(Boolean).join(delimiter),
     },
   };
 }
