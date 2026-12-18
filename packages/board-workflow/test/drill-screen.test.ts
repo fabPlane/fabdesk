@@ -32,7 +32,19 @@ test("unknown, incompatible and inapplicable limits never pass", () => {
   expect(screenDrills(text).results[0]?.belowLimit).toBeNull();
   expect(screenDrills(text, "jlcpcb-multilayer-1oz").status).toBe("profile_mismatch");
   expect(screenDrills(board(""), profile).status).toBe("no_measurements");
-  expect(screenDrills(board(header(2).replace("drill 0.8", "drill oval 0.8 1.2")), profile).status).toBe("partial");
+  expect(screenDrills(board(header(2).replace("drill 0.8", "drill 0.8 (offset 0.1 0)")), profile).status).toBe("partial");
+  expect(screenDrills(board(header(2).replace("drill 0.8", "drill oval 0.8 1.2")), profile).status).toBe("within_limits");
+});
+
+test("slotted drills are screened for slot width, annular ring, and capsule hole-to-hole spacing", () => {
+  const text = board(`(footprint "USB" (at 10 10) (property "Reference" "J1")
+    (pad "SH" thru_hole oval (at 0 0) (size 1.0 1.6) (drill oval 0.5 1.1) (layers "*.Cu"))
+    (pad "" np_thru_hole circle (at 1.01 0) (size 0.65 0.65) (drill 0.65) (layers "*.Cu")))`);
+  const result = screenDrills(text, profile);
+  expect(result.skippedCount).toBe(0);
+  expect(result.failedRules).toEqual(["padHoleGapMm"]);
+  expect(result.results.find((r) => r.rule === "platedSlotWidthMm")?.minimumMm).toBeCloseTo(0.5);
+  expect(result.results.find((r) => r.rule === "padHoleGapMm")?.minimumMm).toBeCloseTo(0.435, 3);
 });
 
 test("detect via processing even with no supplier and unnetted NPTH in a transformed footprint", () => {

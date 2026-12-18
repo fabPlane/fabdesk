@@ -144,7 +144,7 @@ describe("Fabdesk v2 direct-engine tools", () => {
     expect(json.drc.counts.errors).toBe(1);
     expect(json.erc.counts.errors).toBe(1);
     expect(res.text).toContain("Drill screen: unassessed");
-    expect(res.text).toContain("This drill screen excludes slots");
+    expect(res.text).toContain("This drill screen excludes copper clearances");
     const screened = await invoke("board_check", { drillProfile: "jlcpcb-2layer-1oz", erc: false });
     expect(screened.json).toMatchObject({
       drillScreen: { status: "no_measurements" },

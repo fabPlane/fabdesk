@@ -16,7 +16,7 @@ import { tmpdir } from "node:os";
 import { basename, dirname, join, relative } from "node:path";
 import { z } from "zod/v4";
 import { findBundledKicadCli, kicadVersionAtLeast, runKicadCli } from "@fabdesk/kicad";
-import { legacyNetRefs, locateProject, release, upgradeCopy } from "@fabdesk/board-workflow";
+import { legacyNetRefs, loadNetlist, locateProject, release, upgradeCopy } from "@fabdesk/board-workflow";
 import { formatTooNew, replaceBoardFile } from "../board-adopt";
 import { runDurable } from "../durable";
 import { PROJECT_FILES, exists, jailPath, writeJson } from "../fs";
@@ -208,6 +208,7 @@ export const board_check = defineTool({
         const hierarchy = rootBoard && schematicParityRequested ? await inspectSavedHierarchy(ctx, project, cli) : undefined;
         const scratch = await mkdtemp(join(tmpdir(), "fabdesk-v2-drc-"));
         let drc: Awaited<ReturnType<typeof ctx.services.kicad.runDrc>>;
+        let schematicComps: ReturnType<typeof loadNetlist> | undefined;
         try {
           let drcBoardPath = boardPath;
           if (legacyCount > 0 && !args.upgradePre10) {
@@ -236,6 +237,14 @@ export const board_check = defineTool({
             parity: schematicParityRequested,
             signal: ctx.signal,
           });
+          if (hasSchematic) {
+            const netlistXml = join(scratch, "netlist.xml");
+            await runKicadCli(cli, ["sch", "export", "netlist", "--format", "kicadxml", "-o", netlistXml, schematicPath], {
+              ...(ctx.signal ? { signal: ctx.signal } : {}),
+            }).catch(() => undefined);
+            const xml = await readFile(netlistXml, "utf8").catch(() => "");
+            if (xml) schematicComps = loadNetlist(xml);
+          }
         } finally {
           await rm(scratch, { recursive: true, force: true }).catch(() => undefined);
         }
@@ -256,8 +265,33 @@ export const board_check = defineTool({
         const engineering: Record<string, unknown> = {};
         const notes: string[] = [];
         const saved = checkedBoardBytes.toString("utf8");
+        const powerNets = new Set<string>();
+        const proText = await readFile(boardPath.replace(/\.kicad_pcb$/i, ".kicad_pro"), "utf8").catch(() => "");
+        if (proText) {
+          try {
+            const pro = JSON.parse(proText) as {
+              net_settings?: {
+                netclass_assignments?: Record<string, string | string[]>;
+                classes?: Array<{ name?: string; current_max_A?: number }>;
+              };
+            };
+            const pwrClasses = new Set<string>();
+            for (const c of pro.net_settings?.classes ?? []) {
+              if (c.name && (c.current_max_A || /power|pwr|supply/i.test(c.name))) pwrClasses.add(c.name);
+            }
+            for (const [net, assigned] of Object.entries(pro.net_settings?.netclass_assignments ?? {})) {
+              const list = Array.isArray(assigned) ? assigned : [assigned];
+              if (list.some((c) => pwrClasses.has(c))) powerNets.add(net);
+            }
+          } catch {
+            /* ignore malformed .kicad_pro */
+          }
+        }
         try {
-          const screen = electrical(saved, { ...intent?.data.railAmps, ...args.railAmps });
+          const screen = electrical(saved, { ...intent?.data.railAmps, ...args.railAmps }, {
+            ...(schematicComps ? { comps: schematicComps } : {}),
+            ...(powerNets.size ? { powerNets } : {}),
+          });
           coverage.electricalScreen = "screened";
           engineering["electrical"] = screen.result;
           payload["electrical"] = screen.inline;
