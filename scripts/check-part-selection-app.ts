@@ -243,9 +243,9 @@ if (!baseline) {
     await bridge("/click", { selector: '.fd-shared-part-selection option[value="R2"]' });
     await until(allHighlighted("R2")); await until(`!document.querySelector('[data-focus-motion="running"]')`);
     await bridge("/click", { selector: `button[aria-label="Expand ${label}"]` });
-    await until(`!document.querySelector('.fd-board-comparison') && !!document.querySelector('[data-component-ref="R2"]')`);
+    await until(`!document.querySelector('.fd-board-comparison') && (!!document.querySelector('[data-component-ref="R2"]') || ("${view}" === "pcb" && document.querySelector('.fd-model-viewport canvas')?.dataset.selectedComponent === "R2"))`);
     const visiblePart = (scope: string) => `(()=>{const root=document.querySelector(${JSON.stringify(scope)}),frame=root.querySelector('.fd-svg-viewport').getBoundingClientRect(),part=root.querySelector('[data-component-ref="R2"]')?.getBoundingClientRect();return !!part&&part.left>=frame.left&&part.right<=frame.right&&part.top>=frame.top&&part.bottom<=frame.bottom})()`;
-    await until(visiblePart(".fd-selectable-drawing"));
+    await until(view === "pcb" && await page(modelReady) ? modelInside : visiblePart(".fd-selectable-drawing"));
     check(`Expanding ${label} keeps the selected part visible`, true);
     await bridge("/click", { selector:'button[aria-label="Show all three views"]' });
     await until(allHighlighted("R2"));
