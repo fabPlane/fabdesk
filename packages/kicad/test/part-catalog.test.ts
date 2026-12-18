@@ -52,6 +52,34 @@ test("MPN, ordering code, footprint and default placement must agree", () => {
   ])
     expect(match(bad)).toBeUndefined();
 });
+test("match the Molex hinged microSD by exact footprint and preserve authored models", async () => {
+  const socket = '(kicad_pcb (footprint "Connector_Card:microSD_HC_Molex_47219-2001" ' +
+    '(layer "F.Cu")(at 94 14 90)(property "Reference" "J2")(property "Value" "microSD") ' +
+    '(model "${KICAD9_3DMODEL_DIR}/Connector_Card.3dshapes/microSD_HC_Molex_47219-2001.step")))';
+  const fp = readSavedBoardModels(socket)[0]!;
+  const entry = matchPartModel(fp)!;
+  expect(entry.provider).toBe("EasyEDA");
+  expect(entry.placement).toEqual([0, 0, 0, 180]);
+  for (const mpn of ["47219-2001", "472192001", "0472192001"]) {
+    expect(matchPartModel({ ...fp, mpn, lcsc: "C5468087" })).toBe(entry);
+  }
+  expect(matchPartModel({ ...fp, mpn: "OTHER" })).toBeUndefined();
+  expect(matchPartModel({ ...fp, lcsc: "C123456" })).toBeUndefined();
+  expect(match(socket.replaceAll("47219-2001", "47219-2002"))).toBeUndefined();
+  expect(match(socket.replace("(model", '(model "local.step")(model'))).toBeUndefined();
+  const root = await directory();
+  const calls: string[] = [];
+  const fetch = async (url: string) => { calls.push(url); return new Response(step); };
+  await preparePartModels([fp], root, { fetch }, () => true);
+  expect(calls).toHaveLength(0);
+  const local = await preparePartModels([fp], root, { fetch, localOnly: true }, () => false);
+  expect(local.pending).toBe(1);
+  expect(calls).toHaveLength(0);
+  const failed = await preparePartModels([fp], root, { fetch }, () => false);
+  expect(calls).toEqual([entry.url]);
+  expect(failed.variants.size).toBe(0);
+  expect(failed.warnings[0]).toContain("J2");
+});
 test("local preview never downloads and grouped failures leave no pinned geometry", async () => {
   const root = await directory(),
     fps = readSavedBoardModels(board);

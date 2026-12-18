@@ -52,7 +52,18 @@ function espressif(name: string, digest: string, placement: Placement): Entry {
   };
 }
 
+// Both LCSC listings point to the same Molex 47219-2001 body. Its eight
+// solder tails run in reverse order relative to the centered KiCad footprint.
+const molexMicroSD = supplier(
+  "Connector_Card:microSD_HC_Molex_47219-2001",
+  { "47219-2001": "C164170", "472192001": "C164170", "0472192001": "C5468087" },
+  "317a26d631154cd7bdb03c9d93c02471",
+  "c81deec7ad2ee32f7e731ea6a5fc0360e8ee69885939044473dffdf77bf6c69d",
+  [0, 0, 0, 180],
+);
+
 const catalog: Entry[] = [
+  molexMicroSD,
   espressif(
     "ESP32-S3-WROOM-1",
     "02e192087a1a2268ccbe7bf667ef04884370fc76c994484bf85654dfa7407ef6",
@@ -170,6 +181,12 @@ export function matchPartModel(fp: SavedFootprint) {
   const code = fp.lcsc?.trim().toUpperCase();
   return catalog.find((entry) => {
     if (fp.footprint !== entry.footprint) return false;
+    if (entry === molexMicroSD) {
+      // A generic socket label is sufficient only on this exact footprint.
+      if (code && !Object.values(entry.parts).includes(code)) return false;
+      return Object.hasOwn(entry.parts, part) ||
+        (!fp.mpn && /^(?:MICRO[ _-]?SD(?:[ _-]?CARD)?)?$/.test(part));
+    }
     if (Object.hasOwn(entry.parts, part)) return !code || entry.parts[part] === code;
     // Explicit MPNs cannot be overridden by a conflicting ordering code.
     return !fp.mpn && !!code && Object.values(entry.parts).includes(code);
