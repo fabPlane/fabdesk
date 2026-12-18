@@ -181,6 +181,40 @@ describe("credential store", () => {
 });
 
 describe("AuthClient.login (device flow)", () => {
+  test("Dev and production keep independent sessions for the same account", async () => {
+    const server = fakeServer([
+      { access_token: "fpd_production", expires_in: 3600 },
+      { access_token: "fpd_dev", expires_in: 3600 },
+    ]);
+    const production = () => makeClient(server, { home: join(home, "fabdesk") }).client;
+    const dev = () => makeClient(server, { home: join(home, "fabdesk-dev") }).client;
+    const installed = production();
+    const local = dev();
+    expect((await installed.login()).status).toBe("signed_in");
+    expect((await local.login()).status).toBe("signed_in");
+    expect(installed.state().principal?.subject).toBe("user_123");
+    expect(local.state().principal?.subject).toBe("user_123");
+
+    const reopened = dev();
+    expect((await reopened.load()).status).toBe("signed_in");
+    expect(reopened.token()).toBe("fpd_dev");
+    await reopened.logout();
+    expect(server.revoked).toEqual(["fpd_dev"]);
+    expect((await dev().load()).status).toBe("signed_out");
+    expect((await installed.authorizedFetch(ORIGIN + "/v1/projects")).ok).toBe(true);
+    const restored = production();
+    expect((await restored.load()).status).toBe("signed_in");
+    expect(restored.token()).toBe("fpd_production");
+
+    server.tokenSteps.push({ access_token: "fpd_dev_again", expires_in: 3600 });
+    const reconnected = dev();
+    expect((await reconnected.login()).status).toBe("signed_in");
+    await restored.logout();
+    expect((await reconnected.authorizedFetch(ORIGIN + "/v1/projects")).ok).toBe(true);
+    expect((await dev().load()).status).toBe("signed_in");
+    expect((await production().load()).status).toBe("signed_out");
+  });
+
   test("pending → slow_down → success stores the token and honors the interval", async () => {
     const server = fakeServer([
       "authorization_pending",

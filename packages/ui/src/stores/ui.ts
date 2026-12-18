@@ -3,7 +3,7 @@ import type { AssistantSurface } from "../chat/assistant-context";
 import type { BoardSourceSelection, SchematicFocus, ProjectBoardSources } from "@fabdesk/protocol";
 import type { ProjectBomLine } from "@fabdesk/protocol";
 import { create } from "zustand";
-import { DRAFT_KEY_NEW, newChatDraftKey, parseAssemblyMapPosition, type AssemblyMapPosition, type AssemblyMapLayout, workspaceAreaForView, workspaceViews, workspaceTabForArea, type WorkspaceArea, type AssemblySceneSelection, type AssemblyCheckFinding, type RootCheckFinding, type KeptOutputChoice } from "@fabdesk/client-core";
+import { DRAFT_KEY_NEW, WORKSPACE_AREAS, newChatDraftKey, parseAssemblyMapPosition, type AssemblyMapPosition, type AssemblyMapLayout, workspaceAreaForView, workspaceViews, workspaceTabForArea, type WorkspaceArea, type AssemblySceneSelection, type AssemblyCheckFinding, type RootCheckFinding, type KeptOutputChoice } from "@fabdesk/client-core";
 import { createJSONStorage, persist, type StateStorage } from "zustand/middleware";
 import { readStoredThemeId, type ThemeId } from "../theme/resolve";
 import { stencilThicknessMm } from "./stencil-thickness";
@@ -253,6 +253,14 @@ function historyLocation(s: UiState): WorkspaceHistoryEntry | null {
     ...(canCompare ? { comparison: !!s.boardComparisonByProject[s.activeProjectId] } : {}),
     boardOpen: s.boardOpen, openSourceId: s.activeOpenSourceId, inventoryOpen: s.inventoryOpen, orderFlowOpen: s.orderFlowOpen,
     board: s.assemblyBoardByProject[s.activeProjectId] ?? null, filePath: s.selectedFileByProject[s.activeProjectId] ?? null };
+}
+
+function restoreWorkspace(area: unknown, tab: unknown): { area: WorkspaceArea; tab: BoardTab } {
+  const safeTab = BOARD_TABS.find(candidate => candidate === tab) ?? "pcb";
+  const safeArea = typeof area === "string" && Object.hasOwn(WORKSPACE_AREAS, area)
+    ? area as WorkspaceArea
+    : workspaceAreaForView(safeTab);
+  return { area: safeArea, tab: workspaceTabForArea(safeArea, safeTab) ?? safeTab };
 }
 
 export function createUiStore(storage?: StateStorage) {
@@ -554,6 +562,22 @@ export function createUiStore(storage?: StateStorage) {
       name: "fabdesk.ui",
       storage: createJSONStorage(() => storage ?? localStorage),
       version: 7,
+      // Branches can share a storage version but expose different destinations.
+      // Validate on every restore, including projects that have not reopened yet.
+      merge: (persisted, current) => {
+        const state = { ...current, ...(persisted as Partial<UiState>) };
+        const active = restoreWorkspace(state.workspaceArea, state.boardTab);
+        return {
+          ...state,
+          workspaceArea: active.area,
+          boardTab: active.tab,
+          workspaceByProject: Object.fromEntries(
+            Object.entries(state.workspaceByProject ?? {}).map(([id, view]) => [
+              id, restoreWorkspace(view?.area, view?.tab),
+            ]),
+          ),
+        };
+      },
       migrate: (persisted, _version) => {
         const state = (persisted ?? {}) as Record<string, unknown>;
         return {
