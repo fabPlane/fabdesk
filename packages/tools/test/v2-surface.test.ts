@@ -172,6 +172,27 @@ describe("CP3 underlying root-cause engine fixes", () => {
     expect(commands[0]).toContain("--check-zones");
   });
 
+  test("project_status reports unconstrained layers when fabdesk.json leaves board.layers unset", async () => {
+    const project = await tempProject("unset-layers");
+    await project.updateManifest({ board: {} });
+    const services = mockServices([project]);
+    const reg = createV2Registry();
+    const factory = contextFactory(services, project);
+    const res = await reg.invoke("project_status", {}, (ref) =>
+      factory({ def: reg.get("project_status")!, projectRef: ref }),
+    );
+    expect(res.isError).not.toBe(true);
+    expect(res.text).toContain("Board: copper layers not fixed");
+    expect(res.text).not.toContain("2 copper layer");
+    expect((res.json as { board: { layers?: number } }).board.layers).toBeUndefined();
+
+    await project.updateManifest({ board: { layers: 4 } });
+    const pinned = await reg.invoke("project_status", {}, (ref) =>
+      factory({ def: reg.get("project_status")!, projectRef: ref }),
+    );
+    expect(pinned.text).toContain("Board: 4 copper layer(s)");
+  });
+
   test("project_import_kicad accepts 10-layer and 12-layer boards (1..32 range)", async () => {
     const project = await tempProject("import-12l");
     const srcBoard = join(project.dir, "incoming.kicad_pcb");

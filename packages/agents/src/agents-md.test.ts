@@ -98,10 +98,11 @@ describe("renderAgentsMd", () => {
     expect(renderAgentsMd({ ...ctx, interfaceMode: "substrate" })).not.toContain("## Working guidelines");
   });
 
-  test("handles missing sketches and unconstrained size", () => {
-    const md = renderAgentsMd({ ...ctx, sketches: [], board: { layers: 4 }, toolsMarkdown: "" });
+  test("handles missing sketches and unconstrained layers and size", () => {
+    const md = renderAgentsMd({ ...ctx, sketches: [], board: {}, toolsMarkdown: "" });
     expect(md).toContain("No sketches attached");
-    expect(md).toContain("not fixed");
+    expect(md).toContain("- Copper layers: not fixed");
+    expect(md).toContain("- Size: not fixed");
     expect(md).not.toContain("tool documentation");
   });
 });

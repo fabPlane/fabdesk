@@ -291,7 +291,7 @@ export class ProjectStore implements ProjectResolver {
       ...(draft ? { ideaDraft: {} } : {}),
       createdAt: ts,
       updatedAt: ts,
-      board: { layers: 2 },
+      board: {},
     });
     for (const sub of [
       PROJECT_FILES.sketches,
@@ -420,7 +420,7 @@ export class ProjectStore implements ProjectResolver {
     const manifest = ProjectManifest.parse(existing
       // A copied project folder carries the id of the project it was copied from.
       ? { ...existing, id: this.repo.get(existing.id) ? newId("prj") : existing.id, name: name, updatedAt: ts }
-      : { schema: 1, id: newId("prj"), name: name, createdAt: ts, updatedAt: ts, board: { layers: 2 }, linkedFolder: true });
+      : { schema: 1, id: newId("prj"), name: name, createdAt: ts, updatedAt: ts, board: {}, linkedFolder: true });
     for (const sub of [PROJECT_FILES.sketches, PROJECT_FILES.renders, PROJECT_FILES.reports, PROJECT_FILES.exports, PROJECT_FILES.runs])
       await mkdir(join(dir, sub), { recursive: true });
     await writeJson(manifestPath, manifest);
@@ -487,7 +487,7 @@ export class ProjectStore implements ProjectResolver {
       name: opts.name,
       createdAt: existing?.createdAt ?? ts,
       updatedAt: ts,
-      board: existing?.board ?? { layers: 2 },
+      board: existing?.board ?? {},
       ...(existing?.router ? { router: existing.router } : {}),
     });
     for (const sub of [
