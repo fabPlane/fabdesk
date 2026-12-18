@@ -56,6 +56,8 @@ export function corePcbEnvironment(command: PcbBackendCommand): Record<string, s
     ...(command.kicadLauncher ? {
       FABDESK_KICAD_BINARY: command.env.KICAD_CLI!,
       FABDESK_KICAD_LIBRARY_PATH: command.kicadLauncher.libraryPath,
+    } : command.env.LD_LIBRARY_PATH ? {
+      LD_LIBRARY_PATH: command.env.LD_LIBRARY_PATH,
     } : {}),
     KICAD_STOCK_DATA_HOME: command.env.KICAD_STOCK_DATA_HOME!,
     KICAD_FOOTPRINT_DIR: command.env.KICAD_FOOTPRINT_DIR!,
@@ -148,7 +150,7 @@ export function resolvePcbBackend(opts: {
   const workspaceRoot =
     isAbsolute(workspace) || win32.isAbsolute(workspace) ? workspace : resolve(workspace);
   return {
-    ...(libraryPaths.length && existsSync(launcher)
+    ...(manifest.target.startsWith("linux-") && libraryPaths.length && existsSync(launcher)
       ? { kicadLauncher: { path: launcher, libraryPath: libraryPaths.join(":") } }
       : {}),
     command: sourceRoot ? (env["BUN_PATH"] ?? "bun") : command,

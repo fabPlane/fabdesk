@@ -388,6 +388,7 @@ test("bundled KRT discovery preserves explicit override precedence and offline e
  expect(findBundledKrtDir({FABDESK_BUNDLED_KRT_DIR:bundle})).toBe(bundle);
  expect(findBundledKrtDir({FABDESK_FP_PCB_BUNDLE:join(home,"bundle.json")})).toBe(bundle);
  expect(findBundledKrtDir({KICAD_CLI:join(home,"kicad/bin/kicad-cli")})).toBe(bundle);
+ expect(findBundledKrtDir({KICAD_CLI:"/resources/tools/kicad-cli",FABDESK_KICAD_BINARY:join(home,"kicad/bin/kicad-cli")})).toBe(bundle);
  let setting:string|null=override;
  const env={FABDESK_KRT_DIR:override};
  const registry=createRouterRegistry({home,env:{...env,FABDESK_BUNDLED_KRT_DIR:bundle},settings:()=>({krtDir:setting})});

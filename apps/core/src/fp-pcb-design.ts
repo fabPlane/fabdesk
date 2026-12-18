@@ -279,11 +279,13 @@ async function compileParityDetails(session: ProjectSession): Promise<string[]> 
     for (const fp of await board.getFootprints().catch(() => []))
       refs.set(fp.id, fp.reference);
   }
-  return markers.slice(0, 10).flatMap((m) => {
-    const detail = m.description?.trim() || m.violatingRule?.trim();
-    const names = (m.items ?? []).map((id) => refs.get(id.value)).filter(Boolean);
-    return detail ? [(names.length ? names.join(", ") + ": " : "") + detail] : [];
-  });
+  return markers
+    .flatMap((m) => {
+      const detail = m.description?.trim() || m.violatingRule?.trim();
+      const names = (m.items ?? []).map((id) => refs.get(id.value)).filter(Boolean);
+      return detail ? [(names.length ? names.join(", ") + ": " : "") + detail] : [];
+    })
+    .slice(0, 10);
 }
 
 async function copperPads(board: Board): Promise<CopperPad[]> {

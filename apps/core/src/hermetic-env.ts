@@ -5,6 +5,8 @@ import { withoutAppImageRuntime } from "./appimage-env";
 
 const EXPOSED_VARIABLES = [
   "KICAD_CLI",
+  "FABDESK_KICAD_BINARY",
+  "FABDESK_KICAD_LIBRARY_PATH",
   "KICAD_STOCK_DATA_HOME",
   "KICAD_FOOTPRINT_DIR",
   "KICAD_SYMBOL_DIR",

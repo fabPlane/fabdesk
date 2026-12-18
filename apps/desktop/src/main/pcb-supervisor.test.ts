@@ -146,9 +146,10 @@ describe("bundled PCB backend", () => {
       expect(probe.exitCode).toBe(7);
       expect(probe.stdout.toString()).toBe(`${resolved!.env.LD_LIBRARY_PATH}\ntwo words\n`);
     }
-    const { bundledFreeroutingVersion, ...legacy } = resolved!;
+    const { bundledFreeroutingVersion, kicadLauncher: _launcher, ...legacy } = resolved!;
     expect(bundledFreeroutingVersion).toBe("2.3.0");
     expect(corePcbEnvironment(legacy).FABDESK_BUNDLED_FREEROUTING_VERSION).toBe("bundled");
+    expect(corePcbEnvironment(legacy).LD_LIBRARY_PATH).toBe(resolved!.env.LD_LIBRARY_PATH);
     // The registry reports the installed JAR, while the bridge reports whether Java can run it.
     await rm(resolved!.env.FP_PCB_JAVA!);
     expect(corePcbEnvironment(resolved!)).not.toHaveProperty("FABDESK_FREEROUTING_JAVA");

@@ -140,7 +140,7 @@ export function findBundledKrtDir(
   if (direct) candidates.push(direct);
   const bundle = env["FABDESK_FP_PCB_BUNDLE"]?.trim();
   if (bundle) candidates.push(p.join(p.dirname(bundle), "krt"));
-  const kicadCli = env["KICAD_CLI"]?.trim();
+  const kicadCli = env["FABDESK_KICAD_BINARY"]?.trim() || env["KICAD_CLI"]?.trim();
   if (kicadCli) candidates.push(p.join(p.dirname(kicadCli), "..", "..", "krt"));
   for (const dir of candidates) {
     if (krtRootProblem(dir, platform, exists) === null) return dir;
