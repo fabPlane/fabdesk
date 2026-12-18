@@ -161,3 +161,23 @@ WHERE event IN (
 )
 AND timestamp > now() - INTERVAL 7 DAY
 ```
+
+## Direct download to first launch
+
+The website generates a random fp_dl value for each direct Windows EXE or macOS DMG click.
+PostHog receives fp_download_id on the click and, when available, on the first desktop
+launch. A release checks once per new profile with onboarding analytics enabled. The ID
+is untrusted, confers no privileges, and must never become an account or PostHog identity.
+
+On Windows the manual per-user NSIS install reads HostUrl from its own Zone.Identifier,
+leaves the stream intact and stores only a validated token beside the core binary. The core
+consumes it on first launch. On macOS the core reads its own app quarantine UUID and looks
+up only the corresponding download record in the user's read-only quarantine database.
+Neither download URLs nor quarantine metadata are transmitted. Missing metadata, silent
+updates, unsupported browsers, older profiles and non-DMG Mac archives can be unattributed.
+
+Release check: download the signed installer from the website in Safari and Chrome on Mac
+and Edge and Chrome on Windows. Install normally into a clean test profile. Confirm one
+matching token on the website click and first launch, then no token on a second launch
+or after signing out. Repeat with analytics disabled and with missing metadata. Verify
+launch still succeeds. Count only one-to-one matches within seven days.
