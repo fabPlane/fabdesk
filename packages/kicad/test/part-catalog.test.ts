@@ -298,3 +298,48 @@ test("manufacturer archives reject unpinned bytes and report transfer stages", a
   expect(result.variants.size).toBe(0);
   expect(events).toEqual(["Searching", "Downloading", "finished"]);
 });
+
+test("find one orderable identifier locally and search only that token", async () => {
+  const root = await directory();
+  const part = (fields: string) => readSavedBoardModels(
+    '(kicad_pcb (footprint "Test:IC" (layer "F.Cu")(at 1 2)(property "Reference" "U1")' + fields + '))', true,
+  )[0]!;
+  const queries: string[] = [];
+  const fetch = async (_url: string, opts: { body?: string }) => {
+    queries.push(JSON.parse(opts.body!).keyword);
+    return Response.json({ data: { componentPageInfo: { list: [] } } });
+  };
+  const run = (fields: string, localOnly = false) =>
+    preparePartModels([part(fields)], root, { fetch, localOnly }, () => false);
+  await run('(property "Value" "TPS62160DSGR")', true);
+  for (const fields of [
+    '(descr "Private prototype v2, 5V, 0603")',
+    '(property "Description" "TPS62160DSGR or MAX31855KASA+")',
+    '(property "Value" "https://example.org/MAX31855KASA+")',
+    '(property "Value" "PREV")(property "Description" "PIN 12, TP12, VCC")',
+    '(property "Value" "LM358DR")(model "custom.step")',
+    '(property "Value" "LM358DR")(attr dnp)',
+  ]) await run(fields);
+  expect(queries).toEqual([]);
+  await run('(property "Value" "TPS62160DSGR")');
+  await run('(property "Description" "private notes (MAX31855KASA+) sensor")');
+  await run('(descr "Audio IC, MPN: XYZ-1234")');
+  await run('(property "MPN" "EXPLICIT-123")(property "Value" "TPS62160DSGR")');
+  expect(queries).toEqual(["TPS62160DSGR", "MAX31855KASA+", "XYZ-1234", "EXPLICIT-123"]);
+});
+
+test("model identity and placement respect the precise package, mount and explicit overrides", () => {
+  const fp = { ...readSavedBoardModels(board)[1]!, value: "PLAY" };
+  expect(matchPartModel(fp)?.provider).toBe("KiSwitch MX PCB");
+  expect(matchPartModel({ ...fp, mpn: "OTHER" })).toBeUndefined();
+  expect(matchPartModel({ ...fp, lcsc: "C12345" })).toBeUndefined();
+  const usb = { ...fp, footprint: "Connector_USB:USB_C_Receptacle_HRO_TYPE-C-31-M-12", value: "USB-C" };
+  expect(matchPartModel(usb)?.placement).toEqual([0, -1.05, 0, 180]);
+  expect(matchPartModel({ ...usb, footprint: "Connector_USB:Other" })).toBeUndefined();
+  const amp = { ...fp, footprint: "Package_DFN_QFN:TQFN-16-1EP_3x3mm_P0.5mm_EP1.23x1.23mm",
+    description: "Mono MAX98357AETE+ amplifier" };
+  expect(matchPartModel({ ...amp, value: "MAX98357AETE+", description: "LM358DR" })).toBeUndefined();
+  expect(matchPartModel(amp)?.kind).toBe("Family");
+  expect(matchPartModel(amp)?.placement).toEqual([0, 0, 0.01, 90]);
+  expect(matchPartModel({ ...amp, mpn: "MAX98357AEWL+T" })).toBeUndefined();
+});

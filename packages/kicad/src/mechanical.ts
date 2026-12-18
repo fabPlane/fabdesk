@@ -128,6 +128,7 @@ export function rootSymbolFields(text:string) {
 export type SavedFootprint = {
   manualDigest?:string;
   properties?:Record<string,string>;
+  description?: string;
   nets?:string[];
   excludeBom?:boolean;
   alignmentPads?: {n:number;x:number;y:number;kind:string}[];
@@ -163,6 +164,7 @@ export function readSavedBoardModels(boardText: string, includePads=false): Save
       children(fp, "fp_text").find((t) => t[1] === "reference")?.[2];
     const value = children(fp, "property").find(p => p[1] === "Value")?.[2] ??
       children(fp, "fp_text").find(t => t[1] === "value")?.[2];
+    const description = child(fp, "descr")?.[1];
     const mpn = children(fp, "property").find(p => /^(MPN|Manufacturer Part Number|Manufacturer Part)$/i.test(String(p[1])))?.[2];
     const lcsc = children(fp, "property").find(p => /^(LCSC|LCSC Part #|LCSC Part)$/i.test(String(p[1])))?.[2];
     const layerNode = child(fp, "layer");
@@ -216,7 +218,7 @@ export function readSavedBoardModels(boardText: string, includePads=false): Save
     return {
       ref: typeof reference === "string" ? reference : null,
       ...(typeof value === "string" ? { value } : {}),
-      ...(includePads ? {properties:partFields(fp),excludeBom:child(fp,"attr")?.includes("exclude_from_bom")??false,
+      ...(includePads ? {properties:partFields(fp), ...(typeof description === "string" ? { description } : {}),excludeBom:child(fp,"attr")?.includes("exclude_from_bom")??false,
         nets:[...new Set(children(fp,"pad").map(p=>child(p,"net")?.[2]??child(p,"net")?.[1]).filter((n):n is string=>typeof n==="string"))],
         alignmentPads:children(fp,"pad").map(p=>{
         const pos=child(p,"at");

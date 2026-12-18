@@ -152,6 +152,11 @@ test("offset driver labels locate the speaker independently of its wire terminal
   const label = '(gr_text "LS2    28 mm    8R" (at 40 36)(layer "F.SilkS"))';
   const rim = '(gr_circle(center 40 20)(end 54 20)(layer "F.SilkS"))';
   const preview = (s: string) => assemblyPreview("(kicad_pcb " + s + ")", [], undefined, [driver]);
+  const spaced = label.replace("LS2    28 mm    8R", "L S 2 / 8 R / 2 W").replace("40 36", "40 38.7");
+  const artwork = rim.replace("40 20", "90 20").replace("54 20", "104 20");
+  expect(preview(pad + spaced + rim + artwork).assemblies[0]).toMatchObject({ x: 40, y: 20 });
+  expect(preview(pad + spaced.replace("8 R", "4 R") + rim).assemblies).toHaveLength(0);
+  expect(preview(pad + spaced.replace("2 W", "3 W") + rim).assemblies).toHaveLength(0);
   const scene = preview(pad + label + rim);
   expect(scene.assemblies).toHaveLength(1);
   expect(scene.assemblies[0]).toMatchObject({ label: "Speaker (LS2)", x: 40, y: 20 });

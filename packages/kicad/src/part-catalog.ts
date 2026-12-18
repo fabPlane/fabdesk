@@ -62,7 +62,30 @@ const molexMicroSD = supplier(
   [0, 0, 0, 180],
 );
 
+// The +T ordering suffix denotes tape and reel. The supplier STEP has a
+// 1.50 mm exposed pad, so use it for the package envelope only.
+const max98357: Entry = {
+  ...supplier(
+    "Package_DFN_QFN:TQFN-16-1EP_3x3mm_P0.5mm_EP1.23x1.23mm",
+    { "MAX98357AETE+": "C910544", "MAX98357AETE+T": "C910544" },
+    "edc2f28e721b49ee8c25b04b981b88c3",
+    "28160c80f36cc6db18e6d073c1167cfd79da711a4a7d3d680689c4a913f545ff",
+    [0, 0, 0.01, 90],
+  ),
+  kind: "Family",
+};
+const mxPcb: Entry = {
+  footprint: "Button_Switch_Keyboard:SW_Cherry_MX_1.00u_PCB",
+  parts: {},
+  kind: "Family",
+  provider: "KiSwitch MX PCB",
+  url: "https://raw.githubusercontent.com/kiswitch/keyswitch-kicad-library/9edbd5ea3f5f4e36cbdfaefdf3d8b5c28277a416/library/3dmodels/3d-library.3dshapes/SW_Cherry_MX_PCB.stp",
+  digest: "ddf0fb3a776faa6105303efb98e39645e044c43b3ac03cbfe75d8eda28e297f4",
+  placement: [-2.533, -5.073, -0.243, 0],
+};
 const catalog: Entry[] = [
+  max98357,
+  mxPcb,
   molexMicroSD,
   espressif(
     "ESP32-S3-WROOM-1",
@@ -175,12 +198,46 @@ export function eligible(fp: SavedFootprint) {
   }
   return true;
 }
+// Extract one identifier locally. Never use a whole description, URL,
+// project name, or a package designation as the search query.
+const known = new Set(catalog.flatMap(entry => Object.keys(entry.parts)));
+const family = /^(?:MAX|STM32|ATMEGA|ATTINY|TPS|MCP|TLV|LM|SN74|CH|CP|RP|W25Q|NE|BME|BMP|AP|ESP32|INA|DRV|TUSB|FT|ADS|LTC|AD|MP|TS|PCA|NCP|AMS|ISL|LD|BQ|SI|TP)(?:[-_]?\d|[A-Z]\d)/;
+const orderingCode = /^C[1-9]\d{3,9}$/;
+function identify(fp: SavedFootprint): SavedFootprint | null {
+  if (fp.mpn?.trim() || fp.lcsc?.trim()) return fp;
+  const candidates = new Set<string>();
+  const descriptions = Object.entries(fp.properties ?? {})
+    .filter(([key]) => /^description$/i.test(key)).map(([, value]) => value);
+  for (const field of [fp.value, fp.description, ...descriptions]) {
+    if (!field || field.length > 2048) continue;
+    const words = field.toUpperCase().split(/[\s,;:=()[\]{}"']+/);
+    for (const [i, word] of words.entries()) {
+      const id = word.replace(/\.$/, "");
+      const prefix = words[i - 1];
+      const marked = prefix === "MPN" || prefix === "MFR" || prefix === "P/N";
+      const plausible = /^[A-Z][A-Z0-9]{1,11}[-_]?\d{2,}[A-Z0-9+.-]{0,20}$/.test(id);
+      if (known.has(id) || (plausible && (marked || (id.length >= 5 && !/^TP\d+$/.test(id) && family.test(id)))) ||
+          (orderingCode.test(id) && (prefix === "LCSC" || field.trim() === word))) candidates.add(id);
+    }
+  }
+  const [id] = candidates;
+  if (candidates.size > 1) return null;
+  if (!id) return fp;
+  return orderingCode.test(id) ? { ...fp, lcsc: id } : { ...fp, mpn: id };
+}
+
 export function matchPartModel(fp: SavedFootprint) {
+  const identified = identify(fp);
+  return identified ? matchIdentified(identified) : undefined;
+}
+function matchIdentified(fp: SavedFootprint) {
   if (!eligible(fp)) return;
   const part = (fp.mpn || fp.value || "").trim().toUpperCase();
   const code = fp.lcsc?.trim().toUpperCase();
   return catalog.find((entry) => {
     if (fp.footprint !== entry.footprint) return false;
+    if (entry === mxPcb) return !fp.mpn && !code && !/\d{3}|KAILH|GATERON|LOW.PROFILE/i.test(part);
+    if (!fp.mpn && !code && entry.parts["TYPE-C-31-M-12"] && /^(?:USB[ _-]?(?:TYPE[ _-]?)?C)?$/.test(part)) return true;
     if (entry === molexMicroSD) {
       // A generic socket label is sufficient only on this exact footprint.
       if (code && !Object.values(entry.parts).includes(code)) return false;
@@ -225,6 +282,13 @@ export async function preparePartModels(
   },
   available: (path: string) => boolean,
 ) {
+  const ambiguous = new Set<SavedFootprint>();
+  footprints = footprints.map(fp => {
+    if (!eligible(fp) || (fp.models[0] && available(fp.models[0].declared))) return fp;
+    const identified = identify(fp);
+    if (!identified) ambiguous.add(fp);
+    return identified ?? fp;
+  });
   const groups = new Map<Entry, number[]>(),
     variants: PartVariants = new Map();
   const warnings: string[] = [];
@@ -237,7 +301,11 @@ export async function preparePartModels(
   }
   let pending = 0;
   for (const [index, fp] of footprints.entries()) {
-    const entry = matchPartModel(fp);
+    if (ambiguous.has(fp)) {
+      warnings.push(fp.ref + ": multiple part numbers found. Set the MPN to choose a model.");
+      continue;
+    }
+    const entry = matchIdentified(fp);
     if (!entry || duplicate.has(fp.ref!)) continue;
     // Only manufacturer CAD upgrades an already available standard library body.
     if (entry.kind !== "Manufacturer" && fp.models[0] && available(fp.models[0].declared)) continue;
@@ -286,6 +354,8 @@ export async function preparePartModels(
         if (opts.localOnly) pending++;
         continue;
       }
+      if (entry === max98357)
+        warnings.push(refs + ": MAX98357AETE+ family STEP has a 1.50 mm exposed pad. The footprint specifies 1.23 mm. Verify the land pattern against the part drawing.");
       for (const index of indices) {
         const fp = footprints[index]!;
         variants.set(index, {
@@ -307,6 +377,7 @@ export async function preparePartModels(
     opts,
     (fp) =>
       !!eligible(fp) &&
+      !ambiguous.has(fp) &&
       !duplicate.has(fp.ref!) &&
       !catalog.some(
         (entry) =>

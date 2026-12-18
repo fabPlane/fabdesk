@@ -257,16 +257,19 @@ function detectAssemblies(
   // Never place a driver at its solder pads, a drill or an arbitrary empty area.
   const wires = fps.filter(f => /^Connector_Wire:SolderWire-/i.test(String(f[1])));
   const wired = new Set(wires.map(footprintRef));
-  const legends = children(root, "gr_text").filter(t => layerOf(t) === "F.SilkS" && /^(?:LS|SPK)\d/i.test(String(t[1]).trim()));
+  // Letter-spaced legends may list ratings in place of the diameter.
+  const legends = children(root, "gr_text").filter(t => layerOf(t) === "F.SilkS" && /^(?:L\s*S|S\s*P\s*K)\s*\d/i.test(String(t[1]).trim()));
   const located = new Set<string>();
   const claims: { ref: string; x: number; y: number; diameter: number }[] = [];
   if (legends.length * (circles.length + fps.length + drivers.length) <= 500000) {
     for (const legend of legends) {
-      const match = /^((?:LS|SPK)\d+)\s+(\d+(?:\.\d+)?)\s*mm(?:\s+\d+\s*(?:R|Ω|ohms?))?$/i.exec(String(legend[1]).trim());
-      if (!match) continue;
-      const ref = match[1]!, diameter = Number(match[2]);
+      const text = String(legend[1]).trim();
+      const match = /^((?:LS|SPK)\d+)\s+(\d+(?:\.\d+)?)\s*mm(?:\s+\d+\s*(?:R|Ω|ohms?))?$/i.exec(text);
+      const rating = /^((?:LS|SPK)\d+)\/(\d+)(?:R|Ω|ohms?)\/(\d+(?:\.\d+)?)W$/i.exec(text.replace(/\s/g, ""));
+      const ref = match?.[1] ?? rating?.[1];
+      if (!ref) continue;
       const at = child(legend, "at"), lx = numberAt(at, 1), ly = numberAt(at, 2);
-      if (lx === null || ly === null || diameter < 10 || diameter > 150) continue;
+      if (lx === null || ly === null) continue;
       const items = drivers.filter(d => d.ref === ref);
       const pads = fps.filter(f => footprintRef(f) === ref);
       const pad = pads[0];
@@ -276,14 +279,24 @@ function detectAssemblies(
       const value = pad ? footprintValue(pad) : "";
       if (!items.length && !/speaker|wired|(?:\d\s*(?:R|Ω|ohms?))\b/i.test(value)) continue;
       const sizes = [value, items[0]?.name ?? ""].map(v => /(\d+(?:\.\d+)?)\s*mm\b/i.exec(v)?.[1]);
-      if (!sizes.some(Boolean) || sizes.some(n => n && Number(n) !== diameter)) continue;
+      const diameter = Number(match?.[2] ?? sizes.find(Boolean));
+      if (!(diameter >= 10 && diameter <= 150) || !sizes.some(Boolean) || sizes.some(n => n && Number(n) !== diameter)) continue;
+      if (rating) {
+        const specs = [value, items[0]?.name ?? ""];
+        const agrees = (pattern: RegExp, expected: number) => {
+          const values = specs.flatMap(v => pattern.exec(v)?.[1] ?? []);
+          return values.length > 0 && values.every(n => Number(n) === expected);
+        };
+        if (!agrees(/(\d+)\s*(?:R\b|Ω|ohms?\b)/i, Number(rating[2])) ||
+            !agrees(/(\d+(?:\.\d+)?)\s*W\b/i, Number(rating[3]))) continue;
+      }
       for (const circle of circles) {
         if (layerOf(circle) !== "F.SilkS") continue;
         const c = child(circle, "center"), e = child(circle, "end");
         const x = numberAt(c, 1), y = numberAt(c, 2), u = numberAt(e, 1), v = numberAt(e, 2);
         if (x === null || y === null || u === null || v === null) continue;
         const r = Math.hypot(u - x, v - y);
-        if (2*r < diameter - .05 || 2*r > diameter + 1.5 || Math.abs(Math.hypot(lx-x, ly-y) - r) > 4) continue;
+        if (2*r < diameter - .05 || 2*r > diameter + 1.5 || Math.abs(Math.hypot(lx-x, ly-y) - r) > (rating ? 5 : 4)) continue;
         claims.push({ ref, x, y, diameter });
       }
     }

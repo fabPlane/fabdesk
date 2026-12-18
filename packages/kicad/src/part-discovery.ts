@@ -109,7 +109,7 @@ export function supplierAsset(
   if (ids.size === 1) return { url: easy + [...ids][0] };
 }
 
-// Search only explicit MPN fields. Never submit labels or schematic values as keywords.
+// Search one validated identifier. Never submit free-form descriptions.
 async function lookupCode(mpn: string, opts: Options) {
   const result = await metadata(
     "https://jlcpcb.com/api/overseas-pcb-order/v1/shoppingCart/smtGood/selectSmtComponentList",
