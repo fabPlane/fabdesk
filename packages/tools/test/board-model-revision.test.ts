@@ -157,3 +157,36 @@ test("an offline completion reuses the exact local GLB; newly resolved geometry 
     expect(receipt.pendingModels).toBeUndefined();
   } finally { await rm(project.dir, { recursive: true, force: true }); }
 });
+
+test("local preview measures the saved PCB concurrently and waits for both before publishing", async () => {
+  const project = await tempProject("parallel-preview");
+  const output = join(project.dir, "renders/board.glb");
+  await Bun.write(join(project.dir, "board.kicad_pcb"), "(kicad_pcb)");
+  await Bun.write(output, "previous");
+  const base = mockServices([project]);
+  const events: string[] = [];
+  let release!: () => void;
+  const exported = new Promise<void>(resolve => { release = resolve; });
+  const services = mockServices([project], { kicad: { ...base.kicad,
+    exportGlb: async (_cli, options) => {
+      events.push("export");
+      await Bun.write(options.output, "new");
+      events.push("exported");
+      release();
+      return { fused: false, warnings: [] };
+    },
+    measureMechanical: async () => {
+      events.push("measure");
+      await exported;
+      events.push(await readFile(output, "utf8"));
+      throw Error("coverage offline");
+    },
+  } });
+  const registry = createRegistry(), factory = contextFactory(services, project);
+  try {
+    await registry.invoke("render_glb", { localModelsOnly: true }, ref => factory({ def: registry.get("render_glb")!, projectRef: ref, signal: new AbortController().signal, progress: () => {} }));
+    expect(events).toEqual(["export", "measure", "exported", "previous"]);
+    expect(await readFile(output, "utf8")).toBe("new");
+    expect(await readFile(join(project.dir, BOARD_MODEL_REVISION_PATH), "utf8")).toContain("coverage offline");
+  } finally { await rm(project.dir, {recursive:true,force:true}); }
+});

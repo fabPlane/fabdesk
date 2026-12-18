@@ -3,7 +3,7 @@ import { join } from "node:path";
 import { writeFile, readFile } from "node:fs/promises";
 import { createRegistry } from "../src";
 import { componentInventory, enrichBom, componentFile } from "../src/component-identity";
-import { parseOffers } from "../src/tools/component-studio";
+import { checkNote, parseOffers } from "../src/tools/component-studio";
 import { contextFactory, mockServices, tempProject } from "./mock-services";
 import { projectBomLines, type NetlistComponent, type StudioReport } from "@fabdesk/protocol";
 
@@ -101,4 +101,30 @@ test("JLCPCB parsing keeps unknown stock separate from zero and rejects invalid 
   });
   expect(offers.map((o) => o.stock)).toEqual([null, 0]);
   expect(() => parseOffers({})).toThrow();
+});
+
+test("same-rule readiness findings name both items and the first available coordinate", () => {
+  const v: import("@fabdesk/kicad").DrcViolation = {
+    rule: "silk_overlap",
+    description: "Silkscreen clearance",
+    severity: "warning",
+    signature: "",
+    coordinates: [],
+    layers: [],
+    nets: [],
+    objectIds: [],
+    affectedGeometry: [],
+    items: [
+      { description: "PCB text 'GAIN' on F.Silkscreen" },
+      { description: "Reference field of R3", pos: { x: 0, y: 4.567 } },
+    ],
+  };
+  const note = checkNote("DRC", v);
+  expect(note).toContain("'GAIN' (front)");
+  expect(note).toContain("Reference field of R3");
+  expect(note).toContain("(0, 4.57) mm");
+  expect(
+    checkNote("DRC", { ...v, items: [v.items[0]!, { description: "Reference field of R2" }] }),
+  ).not.toBe(note);
+  expect(checkNote("ERC", { ...v, description: "", items: [] })).toBe("ERC \u00b7 silk_overlap");
 });

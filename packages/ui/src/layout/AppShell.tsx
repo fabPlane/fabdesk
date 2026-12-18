@@ -1,3 +1,4 @@
+import { useCoreClient } from "@fabdesk/client-core";
 import { useEffect,useRef,useState } from "react";
 import { Panel,PanelGroup,PanelResizeHandle } from "react-resizable-panels";
 import type { CoreStatusInfo } from "../app/types";
@@ -59,6 +60,8 @@ function usePaneWidth(initialWidth: number) {
 
 /** The sidebar owns an outer split; only chat and board share the inner split. */
 export function AppShell(props: AppShellProps) {
+  const client = useCoreClient();
+  useEffect(() => { useUiStore.getState().setNavigationEndpoint(client.baseUrl); }, [client.baseUrl]);
   const canvasMode = useUiStore((s) => s.canvasMode);
   const home = useUiStore(s => !s.activeProjectId && !s.activeThreadId);
   return <><AutomaticProjectPreviews />{canvasMode || home ? <CanvasWorkspace {...props} /> : <ClassicAppShell {...props} />}</>;

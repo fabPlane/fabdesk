@@ -21,7 +21,7 @@ export function BoardModelStatus({ projectId, present, updating = false, floatin
   const label = updating ? "Updating 3D model…" : revision.isFetching || revision.isPending ? "Checking model source…" : revision.isError ? "Model source could not be checked" : state === "source-changed" ? "PCB changed · Review or update this model" : state === "artifact-changed" ? "Model file changed · Source unverified" : state === "source-unchanged" ? "PCB unchanged since model export" : state === "missing-source" ? "Model’s PCB source is missing" : state === "missing-artifact" ? "Saved model is missing" : "Saved model · Source unverified";
   const summary = !updating && state === "source-unchanged" && needsReview
     ? assemblyWarning ? "Review missing assembly models" : `3D model · ${missing.length} ${missing.length === 1 ? "model" : "models"} missing`
-    : label;
+    : !updating && !revision.isFetching && !revision.isError && state === "source-unchanged" ? "PCB unchanged" : label;
   return <details ref={panel} className={`fd-board-model-status${floating ? " fd-board-model-status-floating" : ""}`} data-warning={needsReview || ["source-changed", "artifact-changed", "missing-source", "missing-artifact"].includes(state ?? "")} aria-live="polite">
     <DisclosureSummary icon={needsReview ? "warning" : "cube"} label={summary} variant="compact" warning={needsReview} />
     <div className="fd-board-model-status-body">

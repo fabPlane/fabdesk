@@ -248,7 +248,10 @@ function workspaceNavigationState(state: UiState, area: WorkspaceArea, tab: Boar
 
 function historyLocation(s: UiState): WorkspaceHistoryEntry | null {
   if (!s.activeProjectId) return null;
-  return { projectId: s.activeProjectId, area: s.workspaceArea, tab: s.boardTab, boardOpen: s.boardOpen, openSourceId: s.activeOpenSourceId, inventoryOpen: s.inventoryOpen, orderFlowOpen: s.orderFlowOpen,
+  const canCompare = s.workspaceArea === "boards" && ["pcb", "schematic", "3d"].includes(s.boardTab);
+  return { projectId: s.activeProjectId, area: s.workspaceArea, tab: s.boardTab,
+    ...(canCompare ? { comparison: !!s.boardComparisonByProject[s.activeProjectId] } : {}),
+    boardOpen: s.boardOpen, openSourceId: s.activeOpenSourceId, inventoryOpen: s.inventoryOpen, orderFlowOpen: s.orderFlowOpen,
     board: s.assemblyBoardByProject[s.activeProjectId] ?? null, filePath: s.selectedFileByProject[s.activeProjectId] ?? null };
 }
 
@@ -293,6 +296,9 @@ export function createUiStore(storage?: StateStorage) {
     return { ...workspaceNavigationState(s, previous.area, tab), boardOpen: previous.boardOpen,
       activeOpenSourceId: previous.openSourceId, inventoryOpen: previous.inventoryOpen, orderFlowOpen: previous.orderFlowOpen,
       assemblyBoardByProject, fileToReveal: previous.area === "files" && previous.filePath ? { projectId: previous.projectId, path: previous.filePath } : null,
+      boardComparisonByProject: previous.comparison === undefined ? s.boardComparisonByProject
+        : { ...s.boardComparisonByProject, [previous.projectId]: previous.comparison },
+      schematicFocus: null,
       navigationHistory: s.navigationHistory.slice(0, -1), canvasNavigationOpen: false };
   }),
   // Seed from localStorage so the first React render matches the pre-paint boot script.
@@ -366,7 +372,9 @@ export function createUiStore(storage?: StateStorage) {
     if (!previous || previous.projectId !== s.activeProjectId || s.workspaceArea !== "boards" || s.boardTab !== "schematic") return { schematicFocus: null };
     const assemblyBoardByProject = { ...s.assemblyBoardByProject };
     if (previous.board) assemblyBoardByProject[previous.projectId] = previous.board; else delete assemblyBoardByProject[previous.projectId];
-    return { ...workspaceNavigationState(s, previous.area, previous.tab as BoardTab), boardOpen: previous.boardOpen, assemblyBoardByProject, schematicFocus: null };
+    return { ...workspaceNavigationState(s, previous.area, previous.tab as BoardTab), boardOpen: previous.boardOpen, assemblyBoardByProject, schematicFocus: null,
+      navigationHistory: s.navigationHistory.length && sameWorkspaceLocation(s.navigationHistory.at(-1)!, previous)
+        ? s.navigationHistory.slice(0, -1) : s.navigationHistory };
   }),
   rootFinding: null,
   openRootFinding: (finding) => set(s => finding.projectId === s.activeProjectId ? {

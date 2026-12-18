@@ -2,11 +2,11 @@ import { mkdtemp, readFile, writeFile, copyFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
 
-type Variant = { flipY?:boolean; socket?: {x:number;y:number;rotationDeg:number}; ref?:string; declared: string; path: string; placement?: readonly [number,number,number,number] };
+type Variant = { tiltX?:number; flipY?:boolean; socket?: {x:number;y:number;rotationDeg:number}; ref?:string; declared: string; path: string; placement?: readonly [number,number,number,number] };
 export type ModelVariants = ReadonlyMap<number, Variant>;
 function partClause(variant: Variant) {
   const [x,y,z,angle] = variant.placement!;
-  return `(model ${JSON.stringify(variant.path.replaceAll("\\", "/"))} (offset (xyz ${x} ${y} ${z})) (scale (xyz 1 1 1)) (rotate (xyz 0 ${variant.flipY?180:0} ${angle})))`;
+  return `(model ${JSON.stringify(variant.path.replaceAll("\\", "/"))} (offset (xyz ${x} ${y} ${z})) (scale (xyz 1 1 1)) (rotate (xyz ${variant.tiltX===-90?-90:0} ${variant.flipY?180:0} ${angle})))`;
 }
 /** Replace paths or a matched default model clause in the disposable export copy. */
 export function rewriteModelPaths(text: string, resolvePath: (declared: string) => string | null, variants?: ModelVariants): string {

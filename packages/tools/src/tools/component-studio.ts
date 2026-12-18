@@ -9,6 +9,28 @@ import { jailPath, writeJson, exists } from "../fs";
 import { ok, requireBoard, requireKicad, runLiveDrc } from "./common";
 import { snapshotProjectDependencies, assertProjectDependencies } from "../project-dependencies";
 
+// Keep the two sides of a clearance finding together. Many KiCad violations
+// have identical descriptions; the item text and position identify the fix.
+export function checkNote(source: "DRC" | "ERC", v: import("@fabdesk/kicad").DrcViolation) {
+  const compact = (s: string) => s.replace(/\s+/g, " ").trim().slice(0, 160);
+  const items = v.items
+    .slice(0, 2)
+    .map((i) =>
+      compact(i.description).replace(
+        /^PCB text '(.+)' on ([FB])\.Silkscreen$/,
+        (_, text, layer) => "'" + text + "' (" + (layer === "F" ? "front" : "back") + ")",
+      ),
+    )
+    .filter(Boolean);
+  const pos = v.items.find((i) => i.pos)?.pos;
+  const location = pos
+    ? "(" + Number(pos.x.toFixed(2)) + ", " + Number(pos.y.toFixed(2)) + ") mm"
+    : "";
+  return [source + " \u00b7 " + compact(v.description || v.rule), items.join(" \u2194 "), location]
+    .filter(Boolean)
+    .join("\n");
+}
+
 const num = z.number().finite().int().nonnegative().nullish();
 const listing = z.object({
   componentCode: z.string().regex(/^C\d+$/),
@@ -183,7 +205,7 @@ export const componentStudio = defineTool({
         result.notes.push(
           ...[...d.unconnected, ...d.schematicParity, ...d.violations]
             .slice(0, 5)
-            .map((v) => v.rule + " · " + v.description),
+            .map((v) => checkNote("DRC", v)),
         );
       } catch (e) {
         result.notes.push("DRC unavailable. " + String(e));
@@ -198,7 +220,7 @@ export const componentStudio = defineTool({
             signal: ctx.signal,
           });
           result.erc = e.counts;
-          result.notes.push(...e.violations.slice(0, 5).map((v) => v.rule + " · " + v.description));
+          result.notes.push(...e.violations.slice(0, 5).map((v) => checkNote("ERC", v)));
         } catch (e) {
           result.notes.push("ERC unavailable. " + String(e));
         }

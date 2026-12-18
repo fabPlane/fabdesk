@@ -114,3 +114,27 @@ export function finishModules(doc: Document, refs: Set<string>) {
     });
   }
 }
+
+// Illustrative finishes for the single-colour, checksum-pinned Same Sky
+// solid. Classify in STEP-local space, before the wire terminal transform.
+export function finishDriver(doc: Document, node: import("@gltf-transform/core").Node) {
+  const material = (name: string, r: number, g: number, b: number, metal = 0.04) =>
+    doc.createMaterial(name).setBaseColorFactor([r, g, b, 1]).setMetallicFactor(metal).setRoughnessFactor(.46);
+  const shell = material("Speaker basket", .24, .25, .28, .75);
+  const rim = material("Speaker gasket", .012, .014, .017);
+  const cone = material("Speaker cone", .055, .061, .073, .18);
+  const cap = material("Speaker centre", .022, .024, .03);
+  const lead = material("Red lead", .58, .012, .008);
+  node.traverse(child => {
+    for (const face of child.getMesh()?.listPrimitives() ?? []) {
+      const pos = face.getAttribute("POSITION");
+      if (!pos) continue;
+      const [x, y, z] = pos.getMin([]).map(n => n * 1000) as [number, number, number];
+      const [u, v] = pos.getMax([]).map(n => n * 1000) as [number, number];
+      if (z < -14) face.setMaterial(x > 0 ? lead : rim);
+      else if (v >= 5.49) face.setMaterial(rim);
+      else if (y >= 2.97) face.setMaterial(v > 4.9 && u - x < 14 ? cap : cone);
+      else face.setMaterial(shell);
+    }
+  });
+}

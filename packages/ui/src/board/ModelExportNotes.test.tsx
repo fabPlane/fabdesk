@@ -1,3 +1,5 @@
+import { PartSources } from "./PartSources";
+import { summarizeModelWarnings } from "./model-warnings";
 import { ModelTransfers } from "./ModelTransfers";
 import { expect, test } from "bun:test";
 import { renderToStaticMarkup } from "react-dom/server";
@@ -62,4 +64,10 @@ test("shows the source of preview-only CAD without reporting an incomplete expor
 test("model activity provides stage, matching references, source and escaped model names", () => {
   const html = renderToStaticMarkup(<ModelTransfers rows={["Downloading · U1, U2 · XIAO RP2040 · Seeed Studio", "Searching · R1 · <custom> · EasyEDA"]} />);
   for (const text of ["Downloading", "Searching", "U1, U2", "XIAO RP2040", "Seeed Studio", "&lt;custom&gt;", 'aria-live="polite"']) expect(html).toContain(text);
+});
+
+test("representative bodies remain visibly illustrative",()=>{
+ const summary=summarizeModelWarnings(["Preview STEP | Illustration | KiCad example | https://example.invalid/body.step | C3","Preview bodies | 1 | 1 | 0","C3: no 3D model is assigned"]);
+ expect(summary.status).toBe("1/1 body · 1 illustration");
+ expect(summary.absent).toEqual([]);
 });

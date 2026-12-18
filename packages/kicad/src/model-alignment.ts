@@ -1,3 +1,6 @@
+import { createHash } from "node:crypto";
+import { centreDrawing, type Dimensions } from "./manufacturer-drawing";
+import { measuredRegistration, type Registration } from "./pad-registration";
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { basename, join } from "node:path";
 import { tmpdir } from "node:os";
@@ -8,7 +11,16 @@ import type { PartVariant } from "./part-catalog";
 import { vendorArchive } from "./vendor-archives";
 
 type Placement = PartVariant["placement"];
-type Candidate = { index: number; file: string; provider: string; url: string; id: string };
+type Candidate = {
+  tiltX?: number;
+  dimensions?: Dimensions;
+  registration?: Registration;
+  index: number;
+  file: string;
+  provider: string;
+  url: string;
+  id: string;
+};
 export type AlignmentOptions = { candidates?: Candidate[] };
 const close = (a: number, b: number, t = 0.08) => Math.abs(a - b) <= t;
 const round = (a: number) => Math.round(a * 1000) / 1000;
@@ -250,13 +262,54 @@ export function inferPlacement(
   ];
 }
 
+// Only memoize successful alignments of checksum-verified, immutable STEP
+// objects. Do not retain meshes or absolute board coordinates between renders.
+const placementCache = new Map<string, { placement: Placement; tiltX: number }>();
+export function alignmentKey(cli: KicadCli, fp: SavedFootprint, item: Candidate) {
+  if (!/^[a-f0-9]{64}\.step$/.test(basename(item.file))) return;
+  return createHash("sha256")
+    .update(
+      JSON.stringify([
+        cli.path,
+        cli.version,
+        item.file,
+        item.id,
+        item.registration,
+        item.dimensions,
+        fp.footprint,
+        fp.alignmentPads,
+        fp.placement?.rotationDeg,
+        fp.side,
+        fp.dnp,
+        fp.manualDigest,
+        fp.models.length,
+      ]),
+    )
+    .digest("hex");
+}
 export async function alignCandidates(
   cli: KicadCli,
   fps: SavedFootprint[],
   candidates: Candidate[],
   signal?: AbortSignal,
+  cachedOnly = false,
 ) {
   const result = new Map<number, Placement>();
+  signal?.throwIfAborted();
+  const keys = new Map<number, string>();
+  candidates = candidates.filter((item) => {
+    const key = alignmentKey(cli, fps[item.index]!, item);
+    if (!key) return true;
+    const cached = placementCache.get(key);
+    if (cached) {
+      item.tiltX = cached.tiltX;
+      result.set(item.index, [...cached.placement]);
+      return false;
+    }
+    keys.set(item.index, key);
+    return true;
+  });
+  if (cachedOnly) return result;
   const files = [...new Set(candidates.map((c) => c.file))];
   for (let start = 0; start < files.length; start += 6) {
     signal?.throwIfAborted();
@@ -278,6 +331,7 @@ export async function alignCandidates(
       const { roots } = measureGlb(await readFile(output), {
         triangles: inBatch.some(
           (c) =>
+            !!c.registration ||
             fps[c.index]!.footprint === indicator ||
             socket.test(fps[c.index]!.footprint) ||
             fps[c.index]!.footprint === button,
@@ -286,13 +340,24 @@ export async function alignCandidates(
       for (const item of inBatch) {
         const matches = roots.filter((r) => r.name === "P" + batch.indexOf(item.file));
         if (matches.length !== 1) continue;
-        const placement = inferPlacement(
-          fps[item.index]!,
-          matches[0]!,
-          item.id,
-          basename(item.file, ".step"),
-        );
-        if (placement) result.set(item.index, placement);
+        const drawing = item.dimensions
+          ? centreDrawing(fps[item.index]!, item.dimensions, matches[0]!)
+          : undefined;
+        if (drawing) item.tiltX = drawing.tiltX;
+        const placement = item.dimensions
+          ? drawing?.placement
+          : item.registration
+            ? measuredRegistration(fps[item.index]!, item.registration, matches[0]!)
+            : inferPlacement(fps[item.index]!, matches[0]!, item.id, basename(item.file, ".step"));
+        if (placement) {
+          result.set(item.index, placement);
+          const key = keys.get(item.index);
+          if (key) {
+            if (placementCache.size >= 2048)
+              placementCache.delete(placementCache.keys().next().value!);
+            placementCache.set(key, { placement: [...placement], tiltX: item.tiltX ?? 0 });
+          }
+        }
       }
     } catch {
       signal?.throwIfAborted();

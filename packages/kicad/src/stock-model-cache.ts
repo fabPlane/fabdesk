@@ -19,7 +19,7 @@ const MAX_BYTES = 50 * 1024 * 1024;
 export const stockModelCacheRoot = (env: NodeJS.ProcessEnv = process.env) => join(fabdeskHome(env), "cache", "kicad-models");
 const sha = (value: string | Uint8Array) => createHash("sha256").update(value).digest("hex");
 export type StockModel = { commit: string; path: string };
-type Source = StockModel & { discovered?: {url:string; blob?:string; zip?:{archive:string;offset:number;length:number;digest:string}}; pinned?: { url: string; digest: string } };
+type Source = StockModel & { discovered?: {registration?:unknown;url:string; blob?:string; zip?:{archive:string;offset:number;length:number;digest:string}}; pinned?: { url: string; digest: string } };
 
 /** Only an exact official library/file reference is eligible. No custom paths, URLs or traversal. */
 export function officialStockModel(declared: string): StockModel | null {
@@ -45,10 +45,15 @@ export function cachedSource(model: StockModel, root: string): string | undefine
   catch { return undefined; }
 }
 
+export function cachedRegistration(model: StockModel, root: string): unknown {
+  try { return JSON.parse(readFileSync(refPath(root, model), "utf8")).discovered?.registration; }
+  catch { return undefined; }
+}
+
 export function cachedModel(model: Source, root: string): string | null {
   try {
     const receipt = JSON.parse(readFileSync(refPath(root, model), "utf8")) as Receipt;
-    if ((model.pinned && receipt.sha256 !== model.pinned.digest) || receipt.commit !== model.commit || receipt.path !== model.path || !/^[a-f0-9]{64}$/.test(receipt.sha256) || receipt.bytes <= 0 || receipt.bytes > MAX_BYTES) return null;
+    if ((model.pinned && receipt.sha256 !== model.pinned.digest) || (model.discovered?.zip && receipt.sha256 !== model.discovered.zip.digest) || receipt.commit !== model.commit || receipt.path !== model.path || !/^[a-f0-9]{64}$/.test(receipt.sha256) || receipt.bytes <= 0 || receipt.bytes > MAX_BYTES) return null;
     const path = join(root, "objects", `${receipt.sha256}.step`), info = statSync(path);
     if (!info.isFile() || info.size !== receipt.bytes) return null;
     const stamp = `${info.size}:${info.mtimeMs}:${info.ctimeMs}:${receipt.sha256}`;
@@ -166,10 +171,22 @@ async function fetchModel(model: Source, root: string, cancellation: AbortSignal
       // A partial/corrupt cache entry must not become trusted merely because it exists.
       if (sha(await readFile(object)) !== digest) await rename(temporary, object);
     }
-    await writeFile(receiptTemporary, JSON.stringify({ ...model, sha256: digest, bytes, source, license: model.pinned || model.discovered ? undefined : `${SOURCE}/-/blob/${model.commit}/LICENSE.md` }));
+    await writeFile(receiptTemporary, JSON.stringify({ ...model, sha256: digest, bytes: data.length, source, license: model.pinned || model.discovered ? undefined : `${SOURCE}/-/blob/${model.commit}/LICENSE.md` }));
     signal.throwIfAborted();
     await rename(receiptTemporary, refPath(root, model));
     cacheWriteCompleted(root);
     return object;
   } finally { await rm(temporary, { force: true }); await rm(receiptTemporary, { force: true }); }
+}
+
+// Upgrade old model receipts without downloading or changing the STEP.
+export async function saveRegistration(model:StockModel,root:string,file:string,url:string,registration:unknown){
+  const ref=refPath(root,model);
+  const temp=join(root,"refs",randomUUID()+".tmp");
+  const receipt=JSON.parse(await readFile(ref,"utf8"));
+  if(receipt.source!==url||receipt.discovered?.url!==url||cachedModel(model,root)!==file||file!==join(root,"objects",receipt.sha256+".step"))return;
+  try {
+    await writeFile(temp,JSON.stringify({...receipt,discovered:{...receipt.discovered,registration}}),{flag:"wx"});
+    await rename(temp,ref);
+  } finally {await rm(temp,{force:true});}
 }
