@@ -11,10 +11,10 @@ import {
 
 import { amp, teensy, speaker, referenceDriver, batches, type Shape } from "./assembly-geometry";
 
-import { finishModules, moduleRefs } from "./module-finish";
+import { finishDriver, finishModules, moduleRefs } from "./module-finish";
 import { switchModels } from "./switch-geometry";
 
-type Accessories = readonly { name: string; ref: string; kind?: string; qty?: number }[];
+type Accessories = readonly { name: string; ref: string; kind?: string | undefined; qty?: number | undefined }[];
 type Assembly = {
   reference?: boolean;
   label: string;
@@ -56,6 +56,12 @@ export function assemblyPreview(
  * Keep this independent of geometry generation and never add inferred BOM lines. */
 export function assemblySourcingHints(text: string): string[] {
   return detectAssemblies(text).separate;
+}
+
+export function speakerSeats(text: string, accessories: Accessories = []) {
+  return detectAssemblies(text, undefined, undefined, accessories).assemblies
+    .filter(a => /^Speaker \([\w-]+\)$/.test(a.label))
+    .map(a => ({ ref: a.label.slice(9, -1), x: a.x, y: a.y }));
 }
 
 type Placement = Omit<Assembly, "shapes"> & { build: () => Shape[] };
@@ -312,6 +318,7 @@ function detectAssemblies(
     const { ref, x, y, diameter } = seat;
     if (ambiguous.has(ref) || ambiguous.has(x + "," + y)) continue;
     located.add(ref);
+    if (loaded?.has(ref)) continue;
     const label = wired.has(ref) ? "Speaker (" + ref + ")" : "Speaker";
     result.assemblies.push({ label, x, y, angle: 0, build: () => speaker(diameter) });
     result.warnings.push("Speaker placement inferred for " + ref + " from the " + diameter +
@@ -451,7 +458,9 @@ export async function assemblyGlb(
   parts?: import("./part-catalog").PartVariants,
 ): Promise<Uint8Array> {
   const refs = moduleRefs(parts);
-  if (!preview.assemblies.length && !refs.size && !preview.mates.size) return bytes;
+  const speakers = new Set([...(parts?.values() ?? [])]
+    .filter(p => p.kind === "Candidate" && p.provider === "Same Sky CMS-28588N-L152").map(p => p.ref));
+  if (!preview.assemblies.length && !refs.size && !preview.mates.size && !speakers.size) return bytes;
   const { WebIO } = await import("@gltf-transform/core");
   const io = new WebIO();
   const input = await io.binaryToJSON(bytes);
@@ -465,6 +474,7 @@ export async function assemblyGlb(
   const doc = await io.readJSON(input);
   if (refs.size) finishModules(doc, refs);
   for (const node of doc.getRoot().listNodes()) {
+    if (speakers.has(node.getName())) finishDriver(doc, node);
     const mate = preview.mates.get(node.getName());
     if (mate) node.setExtras({ ...node.getExtras(), fabplaneMate: mate });
   }

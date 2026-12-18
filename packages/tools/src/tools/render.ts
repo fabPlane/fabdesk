@@ -270,7 +270,7 @@ export const render_glb = defineTool({
       const owner = AssemblyBoardModelRevision.safeParse(raw);
       const sameScope = ctx.board ? owner.success && owner.data.boardSource.projectId === project.id &&
         owner.data.boardSource.sourceId === ctx.board.sourceId && owner.data.boardSource.manifestSha256 === ctx.board.manifestSha256 : !owner.success;
-      if (!prepared.partModels && sameScope && receipt.success && receipt.data.assemblyPreviewVersion === 11 && receipt.data.pendingModels && receipt.data.sourceSha256 === sourceSha256 &&
+      if (!prepared.partModels && sameScope && receipt.success && receipt.data.assemblyPreviewVersion === 12 && receipt.data.pendingModels && receipt.data.sourceSha256 === sourceSha256 &&
         receipt.data.artifactSha256 === args.completeLocalPreview && receipt.data.dependencySnapshot?.revision === dependencies.revision &&
         await pcbPreviewFileHash(output) === args.completeLocalPreview) {
         // No new geometry (offline, or exact models unavailable). Keep the local GLB and camera.
@@ -350,7 +350,7 @@ export const render_glb = defineTool({
           res.warnings.push("Could not verify assembly clearance. Check mechanical fit.");
         }
       }
-      const receipt = (ctx.board ? AssemblyBoardModelRevision : BoardModelRevision).parse({ contract: "fabplane.board-model-revision.v1", source: "board.kicad_pcb", artifact: "renders/board.glb", ledLensVersion: 1, assemblyPreviewVersion: 11, sourceSha256, artifactSha256: createHash("sha256").update(bytes).digest("hex"), generatedAt: new Date().toISOString(), dependencies: "unverified", dependencySnapshot: dependencies, ...(prepared.pendingModels ? { pendingModels: prepared.pendingModels } : {}), warnings: res.warnings, ...(modelProjectDirectory ? { modelProjectDirectory } : {}), ...(ctx.board ? { boardSource: { projectId: project.id, ...ctx.board } } : {}) });
+      const receipt = (ctx.board ? AssemblyBoardModelRevision : BoardModelRevision).parse({ contract: "fabplane.board-model-revision.v1", source: "board.kicad_pcb", artifact: "renders/board.glb", ledLensVersion: 1, assemblyPreviewVersion: 12, sourceSha256, artifactSha256: createHash("sha256").update(bytes).digest("hex"), generatedAt: new Date().toISOString(), dependencies: "unverified", dependencySnapshot: dependencies, ...(prepared.pendingModels ? { pendingModels: prepared.pendingModels } : {}), warnings: res.warnings, ...(modelProjectDirectory ? { modelProjectDirectory } : {}), ...(ctx.board ? { boardSource: { projectId: project.id, ...ctx.board } } : {}) });
       await jailPath(project.dir, `${PROJECT_FILES.renders}/board.glb`);
       await jailPath(project.dir, BOARD_MODEL_REVISION_PATH);
       await ctx.runInScope?.(async () => {});

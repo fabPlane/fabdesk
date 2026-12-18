@@ -48,7 +48,7 @@ export function cachedSource(model: StockModel, root: string): string | undefine
 export function cachedModel(model: Source, root: string): string | null {
   try {
     const receipt = JSON.parse(readFileSync(refPath(root, model), "utf8")) as Receipt;
-    if ((model.pinned && receipt.sha256 !== model.pinned.digest) || receipt.commit !== model.commit || receipt.path !== model.path || !/^[a-f0-9]{64}$/.test(receipt.sha256) || receipt.bytes <= 0 || receipt.bytes > MAX_BYTES) return null;
+    if ((model.pinned && receipt.sha256 !== model.pinned.digest) || (model.discovered?.zip && receipt.sha256 !== model.discovered.zip.digest) || receipt.commit !== model.commit || receipt.path !== model.path || !/^[a-f0-9]{64}$/.test(receipt.sha256) || receipt.bytes <= 0 || receipt.bytes > MAX_BYTES) return null;
     const path = join(root, "objects", `${receipt.sha256}.step`), info = statSync(path);
     if (!info.isFile() || info.size !== receipt.bytes) return null;
     const stamp = `${info.size}:${info.mtimeMs}:${info.ctimeMs}:${receipt.sha256}`;
@@ -166,7 +166,7 @@ async function fetchModel(model: Source, root: string, cancellation: AbortSignal
       // A partial/corrupt cache entry must not become trusted merely because it exists.
       if (sha(await readFile(object)) !== digest) await rename(temporary, object);
     }
-    await writeFile(receiptTemporary, JSON.stringify({ ...model, sha256: digest, bytes, source, license: model.pinned || model.discovered ? undefined : `${SOURCE}/-/blob/${model.commit}/LICENSE.md` }));
+    await writeFile(receiptTemporary, JSON.stringify({ ...model, sha256: digest, bytes: data.length, source, license: model.pinned || model.discovered ? undefined : `${SOURCE}/-/blob/${model.commit}/LICENSE.md` }));
     signal.throwIfAborted();
     await rename(receiptTemporary, refPath(root, model));
     cacheWriteCompleted(root);

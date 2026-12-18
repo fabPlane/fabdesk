@@ -63,7 +63,7 @@ const molexMicroSD = supplier(
 );
 
 // The +T ordering suffix denotes tape and reel. The supplier STEP has a
-// 1.50 mm exposed pad, so use it for the package envelope only.
+// 1.50 mm exposed pad. Correct the disposable preview copy in correctT1633.
 const max98357: Entry = {
   ...supplier(
     "Package_DFN_QFN:TQFN-16-1EP_3x3mm_P0.5mm_EP1.23x1.23mm",
@@ -258,7 +258,8 @@ export type PartVariant = {
   declared: string;
   placement: Placement;
   ref: string;
-  kind: Entry["kind"] | "Community";
+  kind: Entry["kind"] | "Community" | "Candidate";
+  t1633?: boolean;
   provider: string;
   url: string;
 };
@@ -355,13 +356,14 @@ export async function preparePartModels(
         continue;
       }
       if (entry === max98357)
-        warnings.push(refs + ": MAX98357AETE+ family STEP has a 1.50 mm exposed pad. The footprint specifies 1.23 mm. Verify the land pattern against the part drawing.");
+        warnings.push(refs + ": Preview uses nominal T1633+4 exposed metal (1.10 mm) per ADI 21-0136. Recommended PCB land is 1.23 mm per 90-0031.");
       for (const index of indices) {
         const fp = footprints[index]!;
         variants.set(index, {
           path,
           declared: fp.models[0]?.declared ?? "",
           placement: entry.placement,
+          ...(entry === max98357 ? { t1633: true } : {}),
           ref: fp.ref!,
           kind: entry.kind,
           provider: entry.provider,
@@ -396,4 +398,26 @@ export async function preparePartModels(
           )?.placement,
   );
   return { variants, pending: pending + extra.pending, warnings: [...warnings, ...extra.warnings] };
+}
+
+// ADI T1633+4, drawing 21-0136. Nominal 1.10 mm exposed metal with
+// a 0.35 mm pin-one chamfer. The PCB land is separately defined by 90-0031.
+export function correctT1633(data: Buffer) {
+  if (createHash("sha256").update(data).digest("hex") !== max98357.digest)
+    throw new Error("Unexpected T1633 model revision");
+  let changed = 0;
+  const preview = data.toString("latin1").replace(
+    /CARTESIAN_POINT \( 'NONE',  \( ([-.0-9]+), ([-.0-9]+), ([-.0-9]+) \) \)/g,
+    (line, a, b, z) => {
+      const x = Math.round(Number(a) * 1000), y = Math.round(Number(b) * 1000);
+      if (Math.max(Math.abs(x), Math.abs(y)) !== 750 ||
+          ![500, 750].includes(Math.min(Math.abs(x), Math.abs(y))) ||
+          Number(z) < -0.011 || Number(z) > 0.001) return line;
+      const edge = (n: number) => Math.sign(n) * (Math.abs(n) === 750 ? 0.55 : 0.20);
+      changed++;
+      return "CARTESIAN_POINT ( 'NONE',  ( " + edge(x) + ", " + edge(y) + ", " + z + " ) )";
+    },
+  );
+  if (changed !== 30) throw new Error("Unexpected T1633 pad topology");
+  return Buffer.from(preview, "latin1");
 }

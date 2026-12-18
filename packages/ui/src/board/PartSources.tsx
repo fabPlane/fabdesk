@@ -24,7 +24,7 @@ export function PartSources({
       ))}
       {sources.some((s) => s.kind === "Candidate") && (
         <p>
-          Drawing-based example. Confirm the exact part and mounting dimensions before ordering.
+          Suggested match. Confirm the exact part and mounting dimensions before ordering.
         </p>
       )}
       {sources.some((s) => s.kind === "Community") && (

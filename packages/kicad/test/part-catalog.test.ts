@@ -1,10 +1,12 @@
+import { deflateRawSync } from "node:zlib";
 import { expect, test, afterEach } from "bun:test";
 import { createHash } from "node:crypto";
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { readSavedBoardModels } from "../src/mechanical";
-import { matchPartModel, preparePartModels } from "../src/part-catalog";
+import { matchesDriver, prepareSpeakers } from "../src/wired-speaker";
+import { correctT1633, matchPartModel, preparePartModels } from "../src/part-catalog";
 import { cachedModel, downloadModel } from "../src/stock-model-cache";
 import { rewriteModelPaths, withModelBoard } from "../src/model-board";
 import { assemblyPreview } from "../src/assembly-preview";
@@ -342,4 +344,47 @@ test("model identity and placement respect the precise package, mount and explic
   expect(matchPartModel(amp)?.kind).toBe("Family");
   expect(matchPartModel(amp)?.placement).toEqual([0, 0, 0.01, 90]);
   expect(matchPartModel({ ...amp, mpn: "MAX98357AEWL+T" })).toBeUndefined();
+});
+
+test("wire driver requires a unique marked seat, matching specs and verified CAD", async () => {
+  const root = await directory();
+  const board = '(kicad_pcb (footprint "Connector_Wire:SolderWire-1x02" (layer "F.Cu")(at 6 8 90)' +
+    '(property "Reference" "LS2")(property "Value" "28mm 8R 2W wired"))' +
+    '(gr_circle(center 38 20)(end 52 20)(layer "F.SilkS"))' +
+    '(gr_text "LS2 28mm 8R"(at 38 36)(layer "F.SilkS")))';
+  const calls: string[] = [];
+  const fetch = async (url: string) => { calls.push(url); return new Response(step); };
+  const warnings: string[] = [];
+  const variants = new Map();
+  const run = (source: string, localOnly = false) =>
+    prepareSpeakers(source, readSavedBoardModels(source), variants, root, { localOnly, fetch }, warnings);
+  expect(matchesDriver("Speaker with leads, 2 W 8 Ω 28 mm")).toBe(true);
+  for (const value of ["28mm 8R 2W", "28mm 8R 2W peak wired", "28mm 8R 2W JST leads",
+    "28mm 8R 2W 1W wired", "128mm 8R 2W wired", "28mm 4R 2W wired"]) expect(matchesDriver(value)).toBe(false);
+  for (const source of [board.replace("28mm 8R 2W", "28mm 8R 1W"), board.replace("52 20", "51 20"),
+    board.replace("(at 6", "(attr dnp)(at 6"), board.replace("(at 6", '(model "custom.step")(at 6'),
+    board.replace("(at 6", '(property "MPN" "OTHER")(at 6')]) expect(await run(source)).toBe(0);
+  expect(await run(board, true)).toBe(1);
+  expect(calls).toHaveLength(0);
+  expect(await run(board)).toBe(1);
+  expect(calls).toHaveLength(1);
+  expect(calls[0]).toContain("CMS-28588N-L152.zip");
+  expect(variants.size).toBe(0);
+  expect(warnings[0]).toContain("estimated body");
+  expect(assemblyPreview(board).assemblies).toHaveLength(1);
+  expect(assemblyPreview(board, [], new Set(["LS2"])).assemblies).toHaveLength(0);
+});
+
+test("T1633 corrections cannot apply to other STEP files", () => {
+  expect(() => correctT1633(Buffer.from(step))).toThrow("Unexpected T1633 model revision");
+});
+
+test("archived CAD stays available offline after decompressing the verified STEP", async () => {
+  const root = await directory(), data = deflateRawSync(step);
+  const zip = { archive: createHash("sha256").update(data).digest("hex"), offset: 0, length: data.length, digest };
+  const model = { commit: fixture.commit, path: digest, discovered: { url: fixture.pinned.url, zip } };
+  const file = await downloadModel(model, root, { fetch: async () => new Response(data) });
+  expect(file).toBeTruthy();
+  expect(cachedModel(model, root)).toBe(file);
+  expect(cachedModel({ ...model, discovered: { ...model.discovered, zip: { ...zip, digest: "0".repeat(64) } } }, root)).toBeNull();
 });

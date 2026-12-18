@@ -79,7 +79,7 @@ export function displayCoverage(board: string, roots: ReturnType<typeof measureG
     const visible = f.models.filter((m) => !m.hidden);
     // Keep approximate family geometry out of enclosure completeness checks.
     const source = f.ref && sources.get(f.ref);
-    const loaded = f.ref && source !== "Family" ? (counts.get(f.ref) ?? 0) : 0;
+    const loaded = f.ref && source !== "Family" && source !== "Candidate" ? (counts.get(f.ref) ?? 0) : 0;
     if (loaded && source) return [];
     const reason: PcbModelGap["reason"] | null = !f.models.length
       ? "unassigned"

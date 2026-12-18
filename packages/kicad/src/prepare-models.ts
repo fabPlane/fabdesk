@@ -1,4 +1,5 @@
 import {indicator,indicatorColor,alignCandidates,type AlignmentOptions} from "./model-alignment";
+import { prepareSpeakers } from "./wired-speaker";
 import { plugInModels } from "./plug-in-models";
 import { eligible, preparePartModels } from "./part-catalog";
 import { readFile } from "node:fs/promises";
@@ -17,7 +18,7 @@ export function requiresComponentBody(fp: { footprint?: string; models: readonly
 type PreparationOptions = {
   identities?: ReadonlyMap<string,{mpn:string;lcsc:string;adjustment?:{candidate?:string|undefined}|null}>;
   board: string; modelProjectDir?: string; signal?: AbortSignal; env?: NodeJS.ProcessEnv; fetch?: ModelFetch;
-  reportModel?: (ref:string,part?:string,source?:string,stage?:"Searching"|"Downloading"|"Aligning")=>void; accessories?: readonly {name:string;notes?:string|undefined;ref:string}[]; preview?: boolean; localOnly?: boolean; allowOffline?: boolean;
+  reportModel?: (ref:string,part?:string,source?:string,stage?:"Searching"|"Downloading"|"Aligning")=>void; accessories?: readonly {name:string;kind?:string|undefined;qty?:number|undefined;notes?:string|undefined;ref:string}[]; preview?: boolean; localOnly?: boolean; allowOffline?: boolean;
 };
 export function prepareBoardModels(cli: KicadCli, options: PreparationOptions) {
   return withModelCache(stockModelCacheRoot(options.env), () => prepare(cli, options));
@@ -59,7 +60,8 @@ async function prepare(cli: KicadCli, options: PreparationOptions) {
   const env = componentModelEnvironment(rawEnv, cli.path);
   const projectDir = options.modelProjectDir ?? dirname(options.board), warnings: string[] = [];
   const references = new Map<string, string[]>();
-  const footprints=readSavedBoardModels(await readFile(options.board, "utf8"),!!options.preview);
+  const text = await readFile(options.board, "utf8");
+  const footprints=readSavedBoardModels(text,!!options.preview);
   for (const fp of footprints) {
     const identity=fp.ref && options.identities?.get(fp.ref);
     if(identity){
@@ -75,6 +77,8 @@ async function prepare(cli: KicadCli, options: PreparationOptions) {
     return model.status === "resolved" || model.substitutionCandidates.length > 0;
   }) : undefined;
   if(catalog){
+    catalog.pending += await prepareSpeakers(text, footprints, catalog.variants, stockModelCacheRoot(env),
+      { ...options, localOnly }, warnings);
     const hardware=await plugInModels(footprints,catalog.variants,stockModelCacheRoot(env),{...options,localOnly},declared=>{
       const model=resolveModelPath(declared,projectDir,env,roots);
       return model.status==="resolved"?model.path??undefined:undefined;

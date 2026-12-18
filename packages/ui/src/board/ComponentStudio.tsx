@@ -527,7 +527,7 @@ export function ComponentStudio({ s, notes, fitRequest, onFitShown }: {
                     {examples.map((source) => (
                       <div key={source.url}>
                         {source.refs.join(", ")} ·{" "}
-                        {source.kind === "Candidate" ? "Drawing" : "Community CAD"} (
+                        {source.kind === "Candidate" ? "Candidate" : "Community CAD"} (
                         {source.provider})
                       </div>
                     ))}
