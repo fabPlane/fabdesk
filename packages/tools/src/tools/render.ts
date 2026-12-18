@@ -8,7 +8,7 @@ import { measureGlb, readSavedBoardModels, withModelCache, stockModelCacheRoot }
 import { requiresComponentBody, hasSwitchFootprints, assemblyPreview, assemblyGlb, assemblySvg } from "@fabdesk/kicad";
 import { renderRootCircuitPreview } from "../schematic-circuit-preview";
 import { boardPreviewLayers } from "@fabdesk/kicad";
-import { BOARD_LAYERS_PATH, BoardLayers } from "@fabdesk/protocol";
+import { assemblyBody, BOARD_LAYERS_PATH, BoardLayers } from "@fabdesk/protocol";
 import { expectedPcbSource } from "../pcb-output";
 import { renderMemberSchematicPreview } from "../member-schematic-preview";
 /** Render toolset: schematic/PCB images, GLB, and product videos. */
@@ -259,7 +259,7 @@ export const render_glb = defineTool({
     const accessories = ctx.board || imported ? [] : (await loadProjectParts(project).catch(()=>null))?.parts ?? [];
     const inventory = await componentInventory(project.dir,text).catch(()=>null);
     const identities = new Map(inventory?.report.parts.filter(p=>!p.issues.length).map(p=>[p.ref,p]));
-    const prepared = await ctx.services.kicad.prepareModels(cli, { board, modelProjectDir, identities, accessories, reportModel, signal: ctx.signal, allowOffline: true, preview: true, localOnly: !!args.localModelsOnly });
+    const prepared = await ctx.services.kicad.prepareModels(cli, { board, modelProjectDir, identities, accessories, reportModel, signal: ctx.signal, allowOffline: true, preview: true, localOnly: !!args.localModelsOnly, deferAlignment: !!args.localModelsOnly });
     if (await pcbPreviewFileHash(board) !== sourceSha256) throw new ToolError("PCB changed while preparing component models; retry the latest saved board.", "precondition");
     const dependencies = await snapshotProjectDependencies(project.dir);
     if(inventory && inventory.report.revision!==(await componentInventory(project.dir,text)).report.revision)
@@ -270,7 +270,7 @@ export const render_glb = defineTool({
       const owner = AssemblyBoardModelRevision.safeParse(raw);
       const sameScope = ctx.board ? owner.success && owner.data.boardSource.projectId === project.id &&
         owner.data.boardSource.sourceId === ctx.board.sourceId && owner.data.boardSource.manifestSha256 === ctx.board.manifestSha256 : !owner.success;
-      if (!prepared.partModels && sameScope && receipt.success && receipt.data.assemblyPreviewVersion === 7 && receipt.data.pendingModels && receipt.data.sourceSha256 === sourceSha256 &&
+      if (!prepared.partModels && sameScope && receipt.success && receipt.data.assemblyPreviewVersion === 15 && receipt.data.pendingModels && receipt.data.sourceSha256 === sourceSha256 &&
         receipt.data.artifactSha256 === args.completeLocalPreview && receipt.data.dependencySnapshot?.revision === dependencies.revision &&
         await pcbPreviewFileHash(output) === args.completeLocalPreview) {
         // No new geometry (offline, or exact models unavailable). Keep the local GLB and camera.
@@ -293,18 +293,31 @@ export const render_glb = defineTool({
       // Keep the source in its real project so relative component models/project variables
       // resolve normally. Only publish a newly written export, after rechecking saved PCB bytes.
       const temporary = join(scratch, "board.glb");
-      res = await ctx.services.kicad.exportGlb(cli, { board, output: temporary, ...(prepared.partModels ? { partModels: prepared.partModels } : {}), ...(prepared.partModels || switches || overlay.assemblies.length ? { mechanical: true } : {}), ...(modelProjectDirectory ? { modelProjectDir } : {}), signal: ctx.signal });
+      const gaps = prepared.warnings.some(w => w.includes("no 3D model is assigned") || w.includes("stock model"));
+      // The preview can include substitutions. Measure the saved board independently,
+      // in its own scratch space, while KiCad exports the interactive preview.
+      // Settle both before cleanup, including when either command fails.
+      const measureSaved = async () => ctx.services.kicad.measureMechanical(cli, {
+        board, projectDir: modelProjectDir, scratchDir: scratch, signal: ctx.signal,
+      });
+      const [preview, coverage] = await Promise.allSettled([
+        ctx.services.kicad.exportGlb(cli, { board, output: temporary, ...(prepared.partModels ? { partModels: prepared.partModels } : {}), ...(gaps || prepared.partModels || switches || accessories.length || overlay.assemblies.length ? { mechanical: true } : {}), ...(modelProjectDirectory ? { modelProjectDir } : {}), signal: ctx.signal }),
+        args.localModelsOnly && !prepared.pendingModels ? measureSaved() : undefined,
+      ] as const);
+      if (preview.status === "rejected") throw preview.reason;
+      res = preview.value;
       const native = await readFile(temporary);
       const parts = partModelNotes(prepared.partModels, prepared.partModels ? measureGlb(native).roots : [], text);
       res.warnings.push(...parts.warnings);
-      if (switches || prepared.partModels || accessories.length) overlay = assemblyPreview(text, res.warnings, parts.loaded, accessories);
+      overlay = assemblyPreview(text, [...res.warnings, ...prepared.warnings], parts.loaded, accessories);
       if(!inventory)res.warnings.push("Component assignments unavailable. Check the project files before relying on this preview.");
       res.warnings.push(...prepared.warnings);
       if (await pcbPreviewFileHash(board) !== sourceSha256)
         throw new ToolError("PCB changed while exporting the model. The previous model was kept; review the saved PCB and try again.", "precondition");
       if (!(args.localModelsOnly && prepared.pendingModels)) {
         try {
-          const mechanical = await ctx.services.kicad.measureMechanical(cli, { board, projectDir: modelProjectDir, scratchDir: scratch, signal: ctx.signal });
+          if (coverage.status === "rejected") throw coverage.reason;
+          const mechanical = coverage.value ?? await measureSaved();
           if (mechanical.source.pcbRevision !== sourceSha256) throw new ToolError("Mechanical coverage does not match the saved PCB", "precondition");
           const entries = mechanical["footprints"];
           if (!Array.isArray(entries)) throw new Error("Mechanical report has no per-footprint geometry");
@@ -319,7 +332,38 @@ export const render_glb = defineTool({
       if (await pcbPreviewFileHash(board) !== sourceSha256) throw new ToolError("PCB changed during model coverage measurement", "precondition");
       const bytes = await assemblyGlb(native, overlay, prepared.partModels);
       res.warnings.push(...overlay.warnings);
-      const receipt = (ctx.board ? AssemblyBoardModelRevision : BoardModelRevision).parse({ contract: "fabplane.board-model-revision.v1", source: "board.kicad_pcb", artifact: "renders/board.glb", ledLensVersion: 1, assemblyPreviewVersion: 7, sourceSha256, artifactSha256: createHash("sha256").update(bytes).digest("hex"), generatedAt: new Date().toISOString(), dependencies: "unverified", dependencySnapshot: dependencies, ...(prepared.pendingModels ? { pendingModels: prepared.pendingModels } : {}), warnings: res.warnings, ...(modelProjectDirectory ? { modelProjectDirectory } : {}), ...(ctx.board ? { boardSource: { projectId: project.id, ...ctx.board } } : {}) });
+      if (prepared.partModels || overlay.assemblies.length) {
+        try {
+          const refs = new Set(readSavedBoardModels(text).flatMap(fp => fp.ref ? [fp.ref] : []));
+          const bodies = measureGlb(bytes).roots.flatMap(({ name, bounds }) => {
+            const body = assemblyBody(name, refs, overlay.mates.get(name));
+            return body && bounds ? [{ ...body, bounds }] : [];
+          });
+          // Surface checks run in the viewer. Expose candidate interferences to
+          // tool callers too, including when nobody opens the readiness panel.
+          let remaining = 100000, warnings = 0;
+          scan: for (const a of bodies) {
+            if (!a.accessory) continue;
+            for (const b of bodies) {
+              if (--remaining < 0 || warnings >= 20) {
+                res.warnings.push("Assembly clearance scan incomplete. Check mechanical fit.");
+                break scan;
+              }
+              if (a === b || (b.accessory && a.label >= b.label) ||
+                  a.owners.some(ref => b.owners.includes(ref))) continue;
+              const l = a.bounds, r = b.bounds;
+              if (Math.min(Math.min(l.maxX,r.maxX)-Math.max(l.minX,r.minX),
+                Math.min(l.maxY,r.maxY)-Math.max(l.minY,r.minY),
+                Math.min(l.maxZ,r.maxZ)-Math.max(l.minZ,r.minZ)) <= .02) continue;
+              res.warnings.push("Possible assembly collision: " + a.label + " / " + b.label + ". Bounds overlap. Check mechanical fit.");
+              warnings++;
+            }
+          }
+        } catch {
+          res.warnings.push("Could not verify assembly clearance. Check mechanical fit.");
+        }
+      }
+      const receipt = (ctx.board ? AssemblyBoardModelRevision : BoardModelRevision).parse({ contract: "fabplane.board-model-revision.v1", source: "board.kicad_pcb", artifact: "renders/board.glb", ledLensVersion: 1, assemblyPreviewVersion: 15, sourceSha256, artifactSha256: createHash("sha256").update(bytes).digest("hex"), generatedAt: new Date().toISOString(), dependencies: "unverified", dependencySnapshot: dependencies, ...(prepared.pendingModels ? { pendingModels: prepared.pendingModels } : {}), warnings: res.warnings, ...(modelProjectDirectory ? { modelProjectDirectory } : {}), ...(ctx.board ? { boardSource: { projectId: project.id, ...ctx.board } } : {}) });
       await jailPath(project.dir, `${PROJECT_FILES.renders}/board.glb`);
       await jailPath(project.dir, BOARD_MODEL_REVISION_PATH);
       await ctx.runInScope?.(async () => {});

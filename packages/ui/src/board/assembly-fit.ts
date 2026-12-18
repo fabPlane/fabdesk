@@ -1,8 +1,8 @@
 import * as T from "three";
-import type { ModelAdjustment } from "@fabdesk/protocol";
+import { assemblyBody, type ModelAdjustment } from "@fabdesk/protocol";
 import { nativeModelParts } from "./model-part-selection";
 
-export type Overlap = { left: string; right: string; depth: number; crossing: boolean };
+export type Overlap = { ref?: string | undefined; left: string; right: string; depth: number; crossing: boolean };
 export type FitReport = { refs: string[]; pairs: Overlap[]; limited: boolean };
 export type PreviewSettings = {
   adjustments: Map<string, ModelAdjustment>;
@@ -45,6 +45,21 @@ export class AssemblyPose {
       }
     }
     this.root.updateWorldMatrix(true, true);
+    // Keep placement edits scoped to actual footprint nodes. Mounted hardware
+    // is a separate body for fit, never an extra editable footprint.
+    const allowed = new Set(refs);
+    this.root.traverse(o => {
+      const name = o.userData["nativeComponentName"];
+      if (typeof name !== "string" || allowed.has(name)) return;
+      const body = assemblyBody(name, allowed);
+      if (!body || new T.Box3().setFromObject(o).isEmpty()) return;
+      // Count generated replacements under their footprint while preserving
+      // separate collision bodies for mounted modules and speakers.
+      const key = body.accessory ? name : body.label;
+      const objects = parts.get(key) ?? [];
+      objects.push(o);
+      parts.set(key, objects);
+    });
     return parts;
   }
 }
@@ -59,6 +74,9 @@ function faces(objects: Objects, region: T.Box3, budget: { left: number }) {
         position = g.getAttribute("position"),
         index = g.index;
       if (!position) return;
+      // Avoid spending the detailed-test budget on distant faces of a module.
+      if (!g.boundingBox) g.computeBoundingBox();
+      if (g.boundingBox && !g.boundingBox.clone().applyMatrix4(mesh.matrixWorld).intersectsBox(region)) return;
       const vertex = (i: number) =>
         new T.Vector3()
           .fromBufferAttribute(position, index ? index.getX(i) : i)
@@ -87,9 +105,11 @@ function crosses(a: T.Triangle, b: T.Triangle) {
 }
 /** Bounds alone are candidates, including containment and hollow shapes.
  * Only a segment passing through a face earns the stronger surface flag. */
-export function inspectFit(parts: Map<string, Objects>): FitReport {
+export function inspectFit(parts: Map<string, Objects>, refs?: readonly string[]): FitReport {
+  const allowed = new Set(refs ?? parts.keys());
   const bodies = Array.from(parts, ([ref, objects]) => ({
     ref,
+    body: assemblyBody(ref, allowed, objects[0]?.userData["fabplaneMate"]),
     objects,
     box: bounds(objects),
   })).sort((a, b) => a.box.min.x - b.box.min.x);
@@ -103,10 +123,12 @@ export function inspectFit(parts: Map<string, Objects>): FitReport {
       if (--comparisons <= 0) break sweep;
       const b = bodies[j]!;
       if (b.box.min.x >= a.box.max.x) break;
+      // Mating pins, terminals and their own module are expected to touch.
+      if (a.body?.owners.some(ref => b.body?.owners.includes(ref))) continue;
       const region = a.box.clone().intersect(b.box);
       const size = region.getSize(new T.Vector3());
       const depth = Math.min(size.x, size.y, size.z) * 1000;
-      if (depth <= 0.02) continue;
+      if (depth <= 0.02 + 1e-6) continue;
       let crossing = false;
       if (budget.left > 0 && tests > 0) {
         const left = faces(a.objects, region, budget),
@@ -121,7 +143,8 @@ export function inspectFit(parts: Map<string, Objects>): FitReport {
             }
           }
       }
-      pairs.push({ left: a.ref, right: b.ref, depth, crossing });
+      pairs.push({ left: a.body?.label ?? a.ref, right: b.body?.label ?? b.ref, depth, crossing,
+        ...(refs ? { ref: a.body?.owners[0] ?? b.body?.owners[0] } : {}) });
     }
   }
   return {

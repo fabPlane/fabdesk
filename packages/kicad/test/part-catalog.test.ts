@@ -1,10 +1,12 @@
+import { deflateRawSync } from "node:zlib";
 import { expect, test, afterEach } from "bun:test";
 import { createHash } from "node:crypto";
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { readSavedBoardModels } from "../src/mechanical";
-import { matchPartModel, preparePartModels } from "../src/part-catalog";
+import { matchesDriver, prepareSpeakers } from "../src/wired-speaker";
+import { correctT1633, matchPartModel, preparePartModels } from "../src/part-catalog";
 import { cachedModel, downloadModel } from "../src/stock-model-cache";
 import { rewriteModelPaths, withModelBoard } from "../src/model-board";
 import { assemblyPreview } from "../src/assembly-preview";
@@ -51,6 +53,34 @@ test("MPN, ordering code, footprint and default placement must agree", () => {
     board.replace("RF_Module:ESP32-S3-WROOM-1", "RF_Module:ESP32-S3-WROOM-1U"),
   ])
     expect(match(bad)).toBeUndefined();
+});
+test("match the Molex hinged microSD by exact footprint and preserve authored models", async () => {
+  const socket = '(kicad_pcb (footprint "Connector_Card:microSD_HC_Molex_47219-2001" ' +
+    '(layer "F.Cu")(at 94 14 90)(property "Reference" "J2")(property "Value" "microSD") ' +
+    '(model "${KICAD9_3DMODEL_DIR}/Connector_Card.3dshapes/microSD_HC_Molex_47219-2001.step")))';
+  const fp = readSavedBoardModels(socket)[0]!;
+  const entry = matchPartModel(fp)!;
+  expect(entry.provider).toBe("EasyEDA");
+  expect(entry.placement).toEqual([0, 0, 0, 180]);
+  for (const mpn of ["47219-2001", "472192001", "0472192001"]) {
+    expect(matchPartModel({ ...fp, mpn, lcsc: "C5468087" })).toBe(entry);
+  }
+  expect(matchPartModel({ ...fp, mpn: "OTHER" })).toBeUndefined();
+  expect(matchPartModel({ ...fp, lcsc: "C123456" })).toBeUndefined();
+  expect(match(socket.replaceAll("47219-2001", "47219-2002"))).toBeUndefined();
+  expect(match(socket.replace("(model", '(model "local.step")(model'))).toBeUndefined();
+  const root = await directory();
+  const calls: string[] = [];
+  const fetch = async (url: string) => { calls.push(url); return new Response(step); };
+  await preparePartModels([fp], root, { fetch }, () => true);
+  expect(calls).toHaveLength(0);
+  const local = await preparePartModels([fp], root, { fetch, localOnly: true }, () => false);
+  expect(local.pending).toBe(1);
+  expect(calls).toHaveLength(0);
+  const failed = await preparePartModels([fp], root, { fetch }, () => false);
+  expect(calls).toEqual([entry.url]);
+  expect(failed.variants.size).toBe(0);
+  expect(failed.warnings[0]).toContain("J2");
 });
 test("local preview never downloads and grouped failures leave no pinned geometry", async () => {
   const root = await directory(),
@@ -269,4 +299,92 @@ test("manufacturer archives reject unpinned bytes and report transfer stages", a
   expect(result.pending).toBe(1);
   expect(result.variants.size).toBe(0);
   expect(events).toEqual(["Searching", "Downloading", "finished"]);
+});
+
+test("find one orderable identifier locally and search only that token", async () => {
+  const root = await directory();
+  const part = (fields: string) => readSavedBoardModels(
+    '(kicad_pcb (footprint "Test:IC" (layer "F.Cu")(at 1 2)(property "Reference" "U1")' + fields + '))', true,
+  )[0]!;
+  const queries: string[] = [];
+  const fetch = async (_url: string, opts: { body?: string }) => {
+    queries.push(JSON.parse(opts.body!).keyword);
+    return Response.json({ data: { componentPageInfo: { list: [] } } });
+  };
+  const run = (fields: string, localOnly = false) =>
+    preparePartModels([part(fields)], root, { fetch, localOnly }, () => false);
+  await run('(property "Value" "TPS62160DSGR")', true);
+  for (const fields of [
+    '(descr "Private prototype v2, 5V, 0603")',
+    '(property "Description" "TPS62160DSGR or MAX31855KASA+")',
+    '(property "Value" "https://example.org/MAX31855KASA+")',
+    '(property "Value" "PREV")(property "Description" "PIN 12, TP12, VCC")',
+    '(property "Value" "LM358DR")(model "custom.step")',
+    '(property "Value" "LM358DR")(attr dnp)',
+  ]) await run(fields);
+  expect(queries).toEqual([]);
+  await run('(property "Value" "TPS62160DSGR")');
+  await run('(property "Description" "private notes (MAX31855KASA+) sensor")');
+  await run('(descr "Audio IC, MPN: XYZ-1234")');
+  await run('(property "MPN" "EXPLICIT-123")(property "Value" "TPS62160DSGR")');
+  expect(queries).toEqual(["TPS62160DSGR", "MAX31855KASA+", "XYZ-1234", "EXPLICIT-123"]);
+});
+
+test("model identity and placement respect the precise package, mount and explicit overrides", () => {
+  const fp = { ...readSavedBoardModels(board)[1]!, value: "PLAY" };
+  expect(matchPartModel(fp)?.provider).toBe("KiSwitch MX PCB");
+  expect(matchPartModel({ ...fp, mpn: "OTHER" })).toBeUndefined();
+  expect(matchPartModel({ ...fp, lcsc: "C12345" })).toBeUndefined();
+  const usb = { ...fp, footprint: "Connector_USB:USB_C_Receptacle_HRO_TYPE-C-31-M-12", value: "USB-C" };
+  expect(matchPartModel(usb)?.placement).toEqual([0, -1.05, 0, 180]);
+  expect(matchPartModel({ ...usb, footprint: "Connector_USB:Other" })).toBeUndefined();
+  const amp = { ...fp, footprint: "Package_DFN_QFN:TQFN-16-1EP_3x3mm_P0.5mm_EP1.23x1.23mm",
+    description: "Mono MAX98357AETE+ amplifier" };
+  expect(matchPartModel({ ...amp, value: "MAX98357AETE+", description: "LM358DR" })).toBeUndefined();
+  expect(matchPartModel(amp)?.kind).toBe("Family");
+  expect(matchPartModel(amp)?.placement).toEqual([0, 0, 0.01, 90]);
+  expect(matchPartModel({ ...amp, mpn: "MAX98357AEWL+T" })).toBeUndefined();
+});
+
+test("wire driver requires a unique marked seat, matching specs and verified CAD", async () => {
+  const root = await directory();
+  const board = '(kicad_pcb (footprint "Connector_Wire:SolderWire-1x02" (layer "F.Cu")(at 6 8 90)' +
+    '(property "Reference" "LS2")(property "Value" "28mm 8R 2W wired"))' +
+    '(gr_circle(center 38 20)(end 52 20)(layer "F.SilkS"))' +
+    '(gr_text "LS2 28mm 8R"(at 38 36)(layer "F.SilkS")))';
+  const calls: string[] = [];
+  const fetch = async (url: string) => { calls.push(url); return new Response(step); };
+  const warnings: string[] = [];
+  const variants = new Map();
+  const run = (source: string, localOnly = false) =>
+    prepareSpeakers(source, readSavedBoardModels(source), variants, root, { localOnly, fetch }, warnings);
+  expect(matchesDriver("Speaker with leads, 2 W 8 Ω 28 mm")).toBe(true);
+  for (const value of ["28mm 8R 2W", "28mm 8R 2W peak wired", "28mm 8R 2W JST leads",
+    "28mm 8R 2W 1W wired", "128mm 8R 2W wired", "28mm 4R 2W wired"]) expect(matchesDriver(value)).toBe(false);
+  for (const source of [board.replace("28mm 8R 2W", "28mm 8R 1W"), board.replace("52 20", "51 20"),
+    board.replace("(at 6", "(attr dnp)(at 6"), board.replace("(at 6", '(model "custom.step")(at 6'),
+    board.replace("(at 6", '(property "MPN" "OTHER")(at 6')]) expect(await run(source)).toBe(0);
+  expect(await run(board, true)).toBe(1);
+  expect(calls).toHaveLength(0);
+  expect(await run(board)).toBe(1);
+  expect(calls).toHaveLength(1);
+  expect(calls[0]).toContain("CMS-28588N-L152.zip");
+  expect(variants.size).toBe(0);
+  expect(warnings[0]).toContain("estimated body");
+  expect(assemblyPreview(board).assemblies).toHaveLength(1);
+  expect(assemblyPreview(board, [], new Set(["LS2"])).assemblies).toHaveLength(0);
+});
+
+test("T1633 corrections cannot apply to other STEP files", () => {
+  expect(() => correctT1633(Buffer.from(step))).toThrow("Unexpected T1633 model revision");
+});
+
+test("archived CAD stays available offline after decompressing the verified STEP", async () => {
+  const root = await directory(), data = deflateRawSync(step);
+  const zip = { archive: createHash("sha256").update(data).digest("hex"), offset: 0, length: data.length, digest };
+  const model = { commit: fixture.commit, path: digest, discovered: { url: fixture.pinned.url, zip } };
+  const file = await downloadModel(model, root, { fetch: async () => new Response(data) });
+  expect(file).toBeTruthy();
+  expect(cachedModel(model, root)).toBe(file);
+  expect(cachedModel({ ...model, discovered: { ...model.discovered, zip: { ...zip, digest: "0".repeat(64) } } }, root)).toBeNull();
 });

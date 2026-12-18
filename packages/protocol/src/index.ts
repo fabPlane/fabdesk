@@ -53,3 +53,5 @@ export * from "./board-contributions";
 export * from "./board-layers";
 
 export * from "./component-studio";
+
+export * from "./assembly-body";

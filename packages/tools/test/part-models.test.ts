@@ -56,3 +56,10 @@ test("an empty mesh never earns source credit or suppresses the fallback", () =>
   expect(warnings.join(" ")).not.toContain("Family");
   expect(partModelNotes(undefined, roots, pcb).warnings).toEqual([]);
 });
+
+test("a specification match counts as visible only, never as verified enclosure CAD", () => {
+  const models: PartVariants = new Map([[0, { ...variant, ref: "U1", kind: "Candidate" }]]);
+  const roots = ["U1", "SW1", "R1"].map(mesh);
+  expect(partModelNotes(models, roots, pcb).warnings).toContain("Preview bodies | 3 | 3 | 2");
+  expect(displayCoverage(pcb, roots, models).missing).toContain("U1");
+});

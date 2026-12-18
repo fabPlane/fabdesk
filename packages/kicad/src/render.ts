@@ -1,12 +1,12 @@
 // ported from fabplane packages/pcb/src/kicad-cli.ts; replace with @pcb/pcb/kicad-cli once it lands on fabplane main
 import { existsSync } from "node:fs";
-import { mkdtemp, readFile, rename, rm } from "node:fs/promises";
+import { mkdtemp, readFile, writeFile, rename, rm } from "node:fs/promises";
 import { dirname, join, resolve } from "node:path";
 import { componentModelEnvironment, componentModelLibraryRoots, lastLines, runKicadCli, type KicadCli } from "./cli";
 import { parseGlbContainer } from "./glb-container";
 import { resolveModelPath } from "./mechanical";
 import { withModelBoard } from "./model-board";
-import type { PartVariants } from "./part-catalog";
+import { correctT1633, type PartVariants } from "./part-catalog";
 import { ledLensModels,tintSupplierLenses } from "./led-lens-models";
 
 export type BoardView = "top" | "bottom" | "perspective" | "side";
@@ -34,7 +34,15 @@ function withRenderedModelBoard<T>(board: string, modelDir: string, env: NodeJS.
   };
   return withModelBoard(board, resolvePath, run, async (text, scratch) => {
     const lenses=await ledLensModels(text, scratch, declared => resolvePath(declared,true));
-    return parts ? new Map([...lenses,...await tintSupplierLenses(parts,scratch)]) : lenses;
+    if (!parts) return lenses;
+    const variants = new Map([...lenses, ...await tintSupplierLenses(parts, scratch)]);
+    for (const [index, part] of parts) {
+      if (!part.t1633) continue;
+      const path = join(scratch, "t1633-" + index + ".step");
+      await writeFile(path, correctT1633(await readFile(part.path)));
+      variants.set(index, { ...part, path });
+    }
+    return variants;
   });
 }
 

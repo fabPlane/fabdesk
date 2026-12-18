@@ -128,9 +128,10 @@ export function rootSymbolFields(text:string) {
 export type SavedFootprint = {
   manualDigest?:string;
   properties?:Record<string,string>;
+  description?: string;
   nets?:string[];
   excludeBom?:boolean;
-  alignmentPads?: {n:number;x:number;y:number;kind:string}[];
+  alignmentPads?: {angle?:number;id?:string;width?:number;depth?:number;n:number;x:number;y:number;kind:string}[];
   mpn?: string;
   lcsc?: string;
   ref: string | null;
@@ -163,6 +164,7 @@ export function readSavedBoardModels(boardText: string, includePads=false): Save
       children(fp, "fp_text").find((t) => t[1] === "reference")?.[2];
     const value = children(fp, "property").find(p => p[1] === "Value")?.[2] ??
       children(fp, "fp_text").find(t => t[1] === "value")?.[2];
+    const description = child(fp, "descr")?.[1];
     const mpn = children(fp, "property").find(p => /^(MPN|Manufacturer Part Number|Manufacturer Part)$/i.test(String(p[1])))?.[2];
     const lcsc = children(fp, "property").find(p => /^(LCSC|LCSC Part #|LCSC Part)$/i.test(String(p[1])))?.[2];
     const layerNode = child(fp, "layer");
@@ -216,11 +218,12 @@ export function readSavedBoardModels(boardText: string, includePads=false): Save
     return {
       ref: typeof reference === "string" ? reference : null,
       ...(typeof value === "string" ? { value } : {}),
-      ...(includePads ? {properties:partFields(fp),excludeBom:child(fp,"attr")?.includes("exclude_from_bom")??false,
+      ...(includePads ? {properties:partFields(fp), ...(typeof description === "string" ? { description } : {}),excludeBom:child(fp,"attr")?.includes("exclude_from_bom")??false,
         nets:[...new Set(children(fp,"pad").map(p=>child(p,"net")?.[2]??child(p,"net")?.[1]).filter((n):n is string=>typeof n==="string"))],
         alignmentPads:children(fp,"pad").map(p=>{
         const pos=child(p,"at");
-        return {n:Number(p[1]),kind:String(p[2]),x:numberAt(pos,1)??NaN,y:numberAt(pos,2)??NaN};
+        const size=child(p,"size");
+        return {angle:numberAt(pos,3)??0,id:String(p[1] ?? ""),width:numberAt(size,1)??0,depth:numberAt(size,2)??0,n:Number(p[1]),kind:String(p[2]),x:numberAt(pos,1)??NaN,y:numberAt(pos,2)??NaN};
       }).sort((a,b)=>a.n-b.n)} : {}),
       ...(typeof mpn === "string" ? { mpn } : {}),
       ...(typeof lcsc === "string" ? { lcsc } : {}),
@@ -546,11 +549,17 @@ export function measureGlb(
 
   // KiCad writes one unnamed assembly root whose children are the board body and the models.
   const top = scene.nodes ?? [];
-  const container =
-    top.length === 1 && nodes[top[0]!] && nodes[top[0]!]!.mesh === undefined ? top[0]! : null;
-  const rootMatrix = container === null ? IDENTITY : localMatrix(nodes[container]!);
-  const rootChildren = container === null ? top : (nodes[container]!.children ?? []);
-  const roots = rootChildren.map((index): GlbRootNode => {
+  // An appended speaker or other overlay is a sibling of KiCad's container.
+  // Flatten the container only, preserving the parent transform for its children.
+  const first = top[0] === undefined ? undefined : nodes[top[0]];
+  const overlays = top.length > 1 && !first?.name && top.slice(1).every(i =>
+    /^(?:Reference|Approximate) /.test(nodes[i]?.name ?? ""));
+  const container = first && first.mesh === undefined && (top.length === 1 || overlays) ? first : null;
+  const containerMatrix = container ? localMatrix(container) : IDENTITY;
+  const children = container?.children ?? [];
+  const rootChildren = container ? [...children, ...top.slice(1)] : top;
+  const roots = rootChildren.map((index, i): GlbRootNode => {
+    const rootMatrix = i < children.length ? containerMatrix : IDENTITY;
     const node = nodes[index]!;
     const world = multiply(rootMatrix, localMatrix(node));
     const bounds: Bounds = {

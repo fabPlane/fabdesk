@@ -1,5 +1,5 @@
 // Illustrative assembly geometry in millimetres, relative to socket pin 1.
-// X right, Y down from the component side, Z above the carrier. Never used for fit checks.
+// X right, Y down from the component side, Z above the carrier. Preview screening only; verify real hardware dimensions.
 type Profile = Array<[radius: number, z: number]>;
 export type Shape = {
   name: string;
@@ -197,17 +197,23 @@ export function referenceDriver() {
     ring("Cloth", black, 0, 25.3, [
       [0, 4.82],
       [12.65, 4.82],
-      [12.65, 5.08],
-      [8, 5.08],
+      [12.65, 5.02],
+      [12.55, 5.08],
+      // Shallow rolled cloth surround within the nominal 5.2 mm envelope.
+      ...Array.from({ length: 25 }, (_, i): [number, number] => [
+        12.45 - i * .18, 5.04 + .055 * Math.cos(i * Math.PI / 4),
+      ]),
+      [8, 5.02],
       [8, 4.9],
       [0, 4.9],
     ]),
     ring("Diaphragm", "#343840", 0, 16, [
       [8, 4.91],
       [7.6, 4.96],
-      [6, 5.02],
-      [4, 5.12],
-      [2, 5.18],
+      ...Array.from({ length: 14 }, (_, i): [number, number] => {
+        const r = 7 - .5 * i;
+        return [r, 5.2 - .0047 * r * r];
+      }),
       [0, 5.2],
     ]),
     box("Adhesive", black, 0, 11, 5.08, 7, 4, 0.12, 0.4),
@@ -372,7 +378,7 @@ function surface(shapes: Shape[]): Geometry {
       h = s.height;
     const radius = s.round ? w : Math.min(s.radius || 0.08, w, d);
     const bevel = Math.min(0.075, h * 0.18, w * 0.13, d * 0.13);
-    const count = s.round ? (s.profile ? 96 : 24) : s.radius ? 24 : 8;
+    const count = s.round ? (s.profile ? 128 : w >= 1 ? 48 : 24) : s.radius ? 24 : 8;
     const profile: Profile = s.profile ?? [
       [0, 0],
       [w - bevel, 0],

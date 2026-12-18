@@ -13,7 +13,7 @@ import "./svg-viewer-tools.css";
 const schematicViews = new DrawingViewportMemory();
 
 /** Zoomable vector image, isolated from the app's DOM and CSS layout. */
-export function SvgViewer({ svg, viewKey, viewportKey, toolbar, overlay, commentMode = false, initialFit = "sheet", fitLabel = "Fit sheet", focusRegion, focusMotionEnabled = true, onRegionFocused, onDrawingClick, onDrawingEscape }: {
+export function SvgViewer({ svg, viewKey, viewportKey, toolbar, overlay, commentMode = false, initialFit = "sheet", fitLabel = "Fit sheet", focusRegion, focusMotionEnabled = true, onManualView, onRegionFocused, onDrawingClick, onDrawingEscape }: {
   svg: string;
   /** Preserve zoom and scroll when only presentation (such as blend) changes. */
   viewKey?: string;
@@ -27,6 +27,7 @@ export function SvgViewer({ svg, viewKey, viewportKey, toolbar, overlay, comment
   /** Verified SVG coordinates, never raw native coordinates without a frame check. */
   focusRegion?: SvgBox & { key: string; animate?: boolean };
   focusMotionEnabled?: boolean;
+  onManualView?: () => void;
   onRegionFocused?: () => void;
   onDrawingClick?: (point: SvgPoint, event?: MouseEvent<HTMLDivElement>) => void;
   /** Return true when a source-local selection was dismissed. */
@@ -129,7 +130,9 @@ export function SvgViewer({ svg, viewKey, viewportKey, toolbar, overlay, comment
     const { width, height } = size;
     const measure = () => {
       const inset = Number.parseFloat(getComputedStyle(frame).getPropertyValue("--fd-viewer-inset")) || 24;
-      const scale = Math.min(Math.max(1, frame.clientWidth - inset) / width, Math.max(1, frame.clientHeight - inset) / height);
+      // Scrollbars appear when focus adds a padded stage. Keep the zoom
+      // reference stable so an interrupted animation stays under the pointer.
+      const scale = Math.min(Math.max(1, frame.offsetWidth - inset) / width, Math.max(1, frame.offsetHeight - inset) / height);
       const next = { width: width * scale, height: height * scale };
       setFitSize((prev) => prev.width === next.width && prev.height === next.height ? prev : next);
       if (!initialPosition.current) {
@@ -171,6 +174,7 @@ export function SvgViewer({ svg, viewKey, viewportKey, toolbar, overlay, comment
   // Keep the padded drawing area, but stop re-framing this selection after the
   // user takes control. A new selection or explicit Focus has a fresh key.
   const takeCameraControl = () => {
+    onManualView?.();
     manualFocusKey.current = focusRegion?.key ?? null;
     const host = drawing.current, frame = viewport.current;
     const visible = focusMotion.current && host?.getBoundingClientRect();
@@ -265,7 +269,7 @@ export function SvgViewer({ svg, viewKey, viewportKey, toolbar, overlay, comment
           {circuitView ? "Fit circuit" : fitLabel}
         </Button>
         <Button size="sm" className="fd-svg-fit-button" title="Fill the available width; scroll to see the rest" onClick={() => { setDismissedFocus(focusRegion?.key ?? null); if (viewport.current) { zoomAt((viewport.current.clientWidth - 24) / fitSize.width); requestAnimationFrame(() => viewport.current?.scrollTo(0, 0)); } }}>Fit width</Button>
-        {canReturn && <Button size="sm" className="fd-svg-return" aria-label="Return to previous view" onClick={returnBeforeFocus} title="Restore zoom and position from before focusing a component"><Icon name="undo" width={14} height={14} /><span>Return to previous view</span></Button>}
+        {canReturn && <Button size="sm" className="fd-svg-return" aria-label="Restore zoom" onClick={returnBeforeFocus} title="Restore zoom and position from before focusing a component"><Icon name="undo" width={14} height={14} /><span>Restore zoom</span></Button>}
         {toolbar && <div className="fd-svg-context ml-auto flex items-center gap-1">{toolbar}</div>}
       </div>
       <div ref={viewport} tabIndex={0} aria-label="Drawing viewport. Drag to pan; scroll to zoom. Plus and minus zoom; arrow keys pan." className={cn("fd-svg-viewport min-h-0 flex-1 select-none overflow-auto overscroll-contain bg-panel-2/40 p-3", dragging ? "cursor-grabbing" : commentMode ? "cursor-crosshair" : "cursor-grab")}

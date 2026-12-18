@@ -1,6 +1,7 @@
+import { studioMap } from "./studio-map";
 import { useAutomaticBoardViews,useBoardSources,useProject } from "@fabdesk/client-core";
 import type { BoardLayers,BoardSourceSelection } from "@fabdesk/protocol";
-import { lazy,Suspense,useMemo,useRef,useState } from "react";
+import { lazy,Suspense,useEffect,useMemo,useRef,useState } from "react";
 import { Button,EmptyState,LoadError,Spinner } from "../components/ui";
 import { PreviewError, PreviewRecovery } from "./AutomaticPreviewStatus";
 import { SvgViewer } from "./SvgViewer";
@@ -39,8 +40,10 @@ export function BoardPreview({ projectId, mode, directory = ".", board, sourceSt
   const previews = useAutomaticBoardViews({ mode, projectId, directory, sourceStamp, enabled, ...(board ? { board } : {}) });
   const [side, setSide] = useState<"top" | "bottom">("top");
   const [showComponents, setShowComponents] = useState(true);
+  const [fitRequest, requestFit] = useState(0);
   const [viewRevision, setViewRevision] = useState(0);
   const [selectionToolbar, setSelectionToolbar] = useState<HTMLDivElement | null>(null);
+  useEffect(() => { if (enabled && mode !== "layers") void studioMap(); }, [enabled,mode]);
   const modelView = useRef<"2d" | "3d" | null>(null);
   if (mode !== "layers") modelView.current = mode === "pcb" ? "2d" : "3d";
   const [hidden, setHidden] = useState<Set<string>>(() => new Set());
@@ -59,11 +62,17 @@ export function BoardPreview({ projectId, mode, directory = ".", board, sourceSt
   const notes = useMemo(() => summarizeModelWarnings(previews.model.data?.warnings ?? []), [previews.model.data?.warnings]);
   const studio=useComponentStudio({projectId,...(board?{board}:{}),enabled},directory,previews.model.data?.blob,notes.manual,!previews.model.isPlaceholderData&&!previews.model.updating&&!error);
   const expanded=studio.open&&!layerView;
-  let status = "Saved board · previews ready";
+  const collisions = studio.fit?.pairs.filter(pair => pair.crossing).length ?? 0;
+  const missingSeat = notes.messages.some(line => line.startsWith("Speaker placement missing"));
+  const fitAlert = collisions ? collisions + (collisions === 1 ? " collision" : " collisions") + (missingSeat ? "\u00a0\u00b7 Speaker unplaced" : "")
+    : missingSeat ? "Speaker unplaced" : studio.fit?.limited ? "Scan incomplete" : studio.fit?.pairs.length ? "Check clearance" : "";
+  let status = "";
   if (quickDrawing && error) status = "Showing PCB drawing · 3D unavailable";
   else if (error) status = "Preview needs attention";
   else if (previews.pcb.error) status = previews.pcb.error.message;
   else if (pendingModels && previews.model.isFetching) status = "Loading component models…";
+  else if (!layerView && (previews.model.isPlaceholderData || previews.model.updating)) status = "Updating preview…";
+  else if (!layerView && showComponents && fitAlert) status = fitAlert;
   else if (!layerView && showComponents && previews.model.data?.warnings.length) status = notes.status;
   else if (pendingModels) status = "Showing available components";
   else if (!enabled) status = "Checking board source…";
@@ -78,9 +87,9 @@ export function BoardPreview({ projectId, mode, directory = ".", board, sourceSt
         <Button size="sm" disabled={!previews.model.data} variant={!showComponents ? "primary" : "ghost"} aria-pressed={!showComponents} onClick={() => setShowComponents(false)}>Bare board</Button>
       </div>
       <div className="fd-preview-selection" ref={setSelectionToolbar} hidden={layerView || !showComponents} />
-      <span className="fd-board-preview-status" role="status" title={error?.message}>{status}</span>
+      {fitAlert && status === fitAlert ? <button className="fd-fit-alert" onClick={() => { requestFit(n => n + 1); studio.setOpen(true); }} title="See mechanical fit in Readiness">{fitAlert}</button> : <span className="fd-board-preview-status" role="status" title={error?.message}>{status}</span>}
       {mode==="3d"&&<Button size="sm" variant="ghost" aria-pressed={studio.studio} onClick={()=>studio.setStudio(!studio.studio)}>{studio.studio?"Studio light":"Standard light"}</Button>}
-      {!layerView&&<Button size="sm" aria-expanded={expanded} variant={expanded?"primary":"ghost"} onClick={()=>{studio.edit(null);studio.setOpen(!studio.open)}}>Readiness</Button>}
+      {!layerView&&<Button size="sm" aria-expanded={expanded} variant={expanded?"primary":"ghost"} onClick={()=>studio.setOpen(!studio.open)}>Readiness{!expanded && studio.pending?.size ? " ("+studio.pending.size+" unsaved)" : ""}</Button>}
       {error && hasDrawing && <PreviewRecovery error={error} retry={() => void current.retry()} />}
     </div>
     <div className="fd-studio-layout"><div className="fd-preview-stage">
@@ -93,12 +102,15 @@ export function BoardPreview({ projectId, mode, directory = ".", board, sourceSt
       </div>
       {transfers?.length ? <ModelTransfers rows={transfers}/> : !layerView && showComponents && !!previews.model.data?.warnings.length && <details className="fd-preview-model-notes" data-info={!notes.messages.length || undefined}><summary>{notes.sources.length ? "Model sources" : "Model export notes"}</summary>
         <PartSources sources={notes.sources} coverage={notes.coverage} />
+        {notes.messages.some(m => m.includes("catalog paused after refusing requests")) &&
+          <p role="status">Catalog temporarily unavailable. Showing cached models and estimates.</p>}
+        {notes.messages.filter(m => m.startsWith("Speaker placement")).map(m => <p key={m}>{m}</p>)}
         {!!notes.estimates.length && <p>Approximate geometry for {notes.estimates.join(", ")}. Check the part drawings before relying on fit.</p>}
-        {!!notes.absent.length && <p>Missing bodies for {notes.absent.join(", ")}.</p>}
+        {!!notes.absent.length && <p>Missing bodies for {notes.absent.join(", ")}. Add a manufacturer part number or LCSC code for automatic lookup, or attach a STEP file.</p>}
         {notes.messages.length > 0 && <details open={!notes.estimates.length && !notes.absent.length}><summary>Exporter messages</summary><ul>{[...new Set(notes.messages)].map(warning => <li key={warning}>{warning}</li>)}</ul></details>}</details>}
       {!hasDrawing && !error && <div className="fd-preview-loading" role="status"><Spinner /><strong>Preparing your board</strong><span>You can switch views while previews load.</span></div>}
       {error && !hasDrawing && <div className="fd-preview-loading"><PreviewError error={error} retry={() => void current.retry()} /></div>}
-    </div>{expanded&&<ComponentStudio s={studio} notes={notes}/>}</div>
+    </div>{expanded&&<ComponentStudio s={studio} notes={notes} fitRequest={fitRequest} onFitShown={() => requestFit(0)}/>}</div>
   </div>;
 }
 

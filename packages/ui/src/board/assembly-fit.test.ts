@@ -94,3 +94,70 @@ test("missing or partial geometry cannot look like a successful clearance check"
     summarizeModelWarnings(["U2: no 3D model is assigned; add the exact part model."]).absent,
   ).toEqual(["U2"]);
 });
+
+test("mounted boards and terminals collide even with separate sockets", () => {
+  const scene = new T.Group();
+  function add(name: string, x: number, y: number) {
+    const mesh = new T.Mesh(new T.BoxGeometry(.01, .01, .01));
+    mesh.userData["nativeComponentName"] = name;
+    mesh.position.set(x, y, 0);
+    scene.add(mesh);
+  }
+  add("J1", 0, 0);
+  add("J3", .02, 0);
+  add("J1_MODULE", .004, .015);
+  add("J3_MODULE", .011, .015);
+  add("J3_TERMINAL", .012, .018);
+  scene.children[2]!.userData["fabplaneMate"] = "J2";
+  add("J2_HEADER", -.003, .015);
+  add("Reference Speaker LS1", .06, 0);
+  add("unrelated", .01, .015);
+  const refs = ["J1", "J2", "J3"];
+  const linked = new AssemblyPose(scene).apply(refs, new Map());
+  const fit = inspectFit(linked, refs);
+  expect(fit.refs).toContain("Reference Speaker LS1");
+  expect(fit.refs).not.toContain("unrelated");
+  expect(fit.pairs.map(p => [p.left,p.right,p.crossing])).toEqual([
+    ["J1 module", "J3 module", true],
+    ["J1 module", "J3 terminal", true],
+  ]);
+});
+
+test("generated switch replacements participate in fit without double counting", () => {
+  const root = new T.Group();
+  for (const name of ["Approximate SW1", "Approximate SW2", "Approximate SW3"]) {
+    const mesh = new T.Mesh(new T.BoxGeometry(.01, .01, .01));
+    mesh.userData["nativeComponentName"] = name;
+    mesh.position.x = root.children.length * .008;
+    root.add(mesh);
+  }
+  const refs = ["SW1", "SW2"];
+  const fit = inspectFit(new AssemblyPose(root).apply(refs, new Map()), refs);
+  expect(fit.refs).toEqual(refs);
+  expect(fit.pairs).toMatchObject([{ left: "SW1", right: "SW2", crossing: true }]);
+});
+
+test("clearance tolerance is stable at 20 microns and dense scans report limits", () => {
+  const items = new Map<string, T.Object3D[]>();
+  const geometry = new T.BoxGeometry(.01, .01, .01);
+  for (let i = 0; i < 15; i++) items.set("U" + i, [new T.Mesh(geometry)]);
+  const dense = inspectFit(items);
+  expect(dense.limited).toBe(true);
+  expect(dense.pairs.length).toBe(80);
+  const pair = new Map([...items].slice(0, 2));
+  const b = pair.get("U1")![0]!;
+  for (const um of [-1, 0, 19, 20, 21]) {
+    b.position.x = .01 - um / 1e6;
+    expect(inspectFit(pair).pairs.length).toBe(um > 20 ? 1 : 0);
+  }
+});
+
+test("a wired speaker estimate resolves its missing wire body without claiming exact CAD", () => {
+  const notes = summarizeModelWarnings([
+    "Could not add 3D model for LS2.",
+    "Assembly model missing for Speaker (LS2). Approximate preview only.",
+    "Could not add 3D model for U4.",
+  ]);
+  expect(notes.estimates).toEqual(["LS2"]);
+  expect(notes.absent).toEqual(["U4"]);
+});

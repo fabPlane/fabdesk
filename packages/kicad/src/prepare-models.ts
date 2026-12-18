@@ -1,4 +1,7 @@
+import {illustration} from "./library-illustration";
+import {familyModel} from "./library-resolver";
 import {indicator,indicatorColor,alignCandidates,type AlignmentOptions} from "./model-alignment";
+import { prepareSpeakers } from "./wired-speaker";
 import { plugInModels } from "./plug-in-models";
 import { eligible, preparePartModels } from "./part-catalog";
 import { readFile } from "node:fs/promises";
@@ -15,9 +18,10 @@ export function requiresComponentBody(fp: { footprint?: string; models: readonly
 
 /** Resolve local models first, then fetch only exact missing official STEP models. */
 type PreparationOptions = {
+  deferAlignment?:boolean;
   identities?: ReadonlyMap<string,{mpn:string;lcsc:string;adjustment?:{candidate?:string|undefined}|null}>;
   board: string; modelProjectDir?: string; signal?: AbortSignal; env?: NodeJS.ProcessEnv; fetch?: ModelFetch;
-  reportModel?: (ref:string,part?:string,source?:string,stage?:"Searching"|"Downloading"|"Aligning")=>void; accessories?: readonly {name:string;notes?:string|undefined;ref:string}[]; preview?: boolean; localOnly?: boolean; allowOffline?: boolean;
+  reportModel?: (ref:string,part?:string,source?:string,stage?:"Searching"|"Downloading"|"Aligning")=>void; accessories?: readonly {name:string;kind?:string|undefined;qty?:number|undefined;notes?:string|undefined;ref:string}[]; preview?: boolean; localOnly?: boolean; allowOffline?: boolean;
 };
 export function prepareBoardModels(cli: KicadCli, options: PreparationOptions) {
   return withModelCache(stockModelCacheRoot(options.env), () => prepare(cli, options));
@@ -59,7 +63,8 @@ async function prepare(cli: KicadCli, options: PreparationOptions) {
   const env = componentModelEnvironment(rawEnv, cli.path);
   const projectDir = options.modelProjectDir ?? dirname(options.board), warnings: string[] = [];
   const references = new Map<string, string[]>();
-  const footprints=readSavedBoardModels(await readFile(options.board, "utf8"),!!options.preview);
+  const text = await readFile(options.board, "utf8");
+  const footprints=readSavedBoardModels(text,!!options.preview);
   for (const fp of footprints) {
     const identity=fp.ref && options.identities?.get(fp.ref);
     if(identity){
@@ -70,11 +75,13 @@ async function prepare(cli: KicadCli, options: PreparationOptions) {
   }
   const candidates: NonNullable<AlignmentOptions["candidates"]>=[];
   const roots = componentModelLibraryRoots(env,cli.path);
-  const catalog=options.preview ? await preparePartModels(footprints,stockModelCacheRoot(env),{...options,localOnly,candidates}, declared=>{
+  const catalog=options.preview ? await preparePartModels(footprints,stockModelCacheRoot(env),{...options,localOnly,candidates,libraryRoots:roots}, declared=>{
     const model = resolveModelPath(declared,projectDir,env,roots);
     return model.status === "resolved" || model.substitutionCandidates.length > 0;
   }) : undefined;
   if(catalog){
+    catalog.pending += await prepareSpeakers(text, footprints, catalog.variants, stockModelCacheRoot(env),
+      { ...options, localOnly }, warnings);
     const hardware=await plugInModels(footprints,catalog.variants,stockModelCacheRoot(env),{...options,localOnly},declared=>{
       const model=resolveModelPath(declared,projectDir,env,roots);
       return model.status==="resolved"?model.path??undefined:undefined;
@@ -85,16 +92,35 @@ async function prepare(cli: KicadCli, options: PreparationOptions) {
   if(catalog && candidates.length){
     const selected=candidates.filter(c=>!catalog.variants.has(c.index));
     const refs=selected.map(c=>footprints[c.index]!.ref).join(", ");
-    if(refs)options.reportModel?.(refs,selected.length===1?selected[0]!.id:selected.length+" placements","KiCad","Aligning");
-    const placements=await alignCandidates(cli,footprints,selected,options.signal);
+    const defer=!!options.deferAlignment && localOnly;
+    if(refs&&!defer)options.reportModel?.(refs,selected.length===1?selected[0]!.id:selected.length+" placements","KiCad","Aligning");
+    const placements=await alignCandidates(cli,footprints,selected,options.signal,defer);
     options.reportModel?.(refs);
     for(const c of selected){
       const fp=footprints[c.index]!,placement=placements.get(c.index);
+      if(!placement&&defer){catalog.pending++;continue;}
       if(!placement){
         warnings.push(fp.ref+": cached "+c.provider+" STEP for "+c.id+". Placement needs review. "+c.url+" #"+basename(c.file,".step"));
         continue;
       }
-      catalog.variants.set(c.index,{lens:fp.footprint===indicator?indicatorColor(c.id):undefined,ref:fp.ref!,path:c.file,declared:fp.models[0]?.declared??"",placement,provider:c.provider,kind:c.provider==="EasyEDA"?"Supplier":"Manufacturer",url:c.url});
+      if(c.dimensions)warnings.push(fp.ref+": manufacturer STEP centred without a pad layout. Check orientation and lead overhang before use.");
+      catalog.variants.set(c.index,{...(c.tiltX?{tiltX:c.tiltX}:{}),lens:fp.footprint===indicator?indicatorColor(c.id):undefined,ref:fp.ref!,path:c.file,declared:fp.models[0]?.declared??"",placement,provider:c.provider,kind:c.registration||c.dimensions?"Candidate":c.provider==="EasyEDA"?"Supplier":"Manufacturer",url:c.url});
+    }
+  }
+  if(catalog){
+    const listings=new Map<string,string[]>();
+    const refs=new Set<string>(), duplicates=new Set<string>();
+    for(const fp of footprints)if(fp.ref){
+      if(refs.has(fp.ref))duplicates.add(fp.ref);
+      refs.add(fp.ref);
+    }
+    for (const [index,fp] of footprints.entries()){
+      options.signal?.throwIfAborted();
+      if(catalog.variants.has(index) || !eligible(fp) || duplicates.has(fp.ref!) ||
+        catalog.warnings.some(w=>w.startsWith(fp.ref+": multiple part numbers")))continue;
+      const family=await familyModel(fp,roots) ?? await illustration(fp,roots,options.signal,listings);
+      if(family?.kind==="Illustration")warnings.push(fp.ref+": illustrative library example only. Missing pad layout. Do not use for fit or purchasing.");
+      if(family) catalog.variants.set(index,family);
     }
   }
   for (const [index,fp] of footprints.entries()) {

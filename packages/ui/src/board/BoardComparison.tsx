@@ -48,8 +48,8 @@ export function BoardComparison({ projectId, active, onOpenChecks }: { projectId
       <select aria-label="Selected component across views" disabled={!selection.ready} value={references.includes(selection.ref ?? "") ? selection.ref! : ""} onChange={event => event.target.value ? (selection.select(event.target.value), followSelection(event.target.value, null)) : selection.clear()}>
         <option value="">Select a part…</option>{references.map(ref => <option key={ref} value={ref}>{ref}</option>)}
       </select>
-      <span role="status">{selection.index.isError ? "Component selection unavailable" : !selection.ready ? "Loading components…" : selection.ref ? `${selection.ref} selected · PCB, schematic & 3D` : "Click a part to focus it in the other views"}</span>
-      {selection.ref && <Button size="sm" variant="ghost" onClick={selection.clear}>Clear</Button>}
+      <span role="status" className={selection.ready && selection.ref && !selection.index.isError ? "sr-only" : undefined}>{selection.index.isError ? "Component selection unavailable" : !selection.ready ? "Loading components…" : selection.ref ? `${selection.ref} selected · PCB, schematic & 3D` : "Select a part to focus all views"}</span>
+      {selection.ref && <Button size="sm" variant="ghost" className="ml-auto" onClick={selection.clear}>Clear</Button>}
     </div>
     <div className="fd-three-view-panes">
       <PanelGroup direction={rows ? "vertical" : "horizontal"} keyboardResizeBy={5} autoSaveId={`fabplane-three-view-columns-${rows ? "narrow" : columns ? "short" : "tall"}-${projectId}`}>
