@@ -1,0 +1,89 @@
+name: PCB diff
+description: Comment on pull requests with before/after drawings and a part, copper and net summary for every changed KiCad board.
+author: fabPlane
+branding:
+  icon: cpu
+  color: green
+
+inputs:
+  github-token:
+    description: Token used to read the comparison, push drawings to the assets branch and write the comment.
+    default: ${{ github.token }}
+  paths:
+    description: Board files to watch, as newline- or comma-separated globs. Prefix a glob with `!` to exclude it.
+    default: "**/*.kicad_pcb"
+  base:
+    description: Revision to compare from. Defaults to the pull request's merge base, or the previous commit of a push.
+    default: ""
+  head:
+    description: Revision to compare to. Defaults to the pull request head, or the pushed commit.
+    default: ""
+  comment:
+    description: Create and update one pull request comment with the report.
+    default: "true"
+  assets-branch:
+    description: Branch that stores the drawings the comment links to. Set to an empty string to keep drawings in the artifact only.
+    default: pcb-diff-assets
+  image-format:
+    description: "`png` (shown everywhere, needs rsvg-convert, installed on Linux runners when missing) or `svg`."
+    default: png
+  title:
+    description: Heading of the report.
+    default: PCB diff
+  upload-artifact:
+    description: Upload the drawings and report.json as a workflow artifact.
+    default: "true"
+  pr-number:
+    description: Pull request to comment on. Defaults to the pull request that triggered the workflow.
+    default: ""
+
+outputs:
+  changed-boards:
+    description: Number of boards with design changes.
+    value: ${{ steps.diff.outputs.changed-boards }}
+  boards:
+    description: JSON array of the changed board paths.
+    value: ${{ steps.diff.outputs.boards }}
+  report-dir:
+    description: Directory holding the drawings, report.json and comment.md.
+    value: ${{ steps.diff.outputs.report-dir }}
+
+runs:
+  using: composite
+  steps:
+    - uses: oven-sh/setup-bun@v2
+      with:
+        bun-version: 1.4.0
+
+    - name: Install rsvg-convert
+      if: ${{ runner.os == 'Linux' && inputs.image-format != 'svg' }}
+      shell: bash
+      run: |
+        if ! command -v rsvg-convert >/dev/null; then
+          sudo apt-get update -qq || true
+          sudo apt-get install -y -qq --no-install-recommends librsvg2-bin || echo "::warning title=PCB diff::could not install librsvg2-bin"
+        fi
+
+    - name: Diff boards
+      id: diff
+      shell: bash
+      env:
+        PCB_DIFF_TOKEN: ${{ inputs.github-token }}
+        PCB_DIFF_PATHS: ${{ inputs.paths }}
+        PCB_DIFF_BASE: ${{ inputs.base }}
+        PCB_DIFF_HEAD: ${{ inputs.head }}
+        PCB_DIFF_COMMENT: ${{ inputs.comment }}
+        PCB_DIFF_ASSETS_BRANCH: ${{ inputs.assets-branch }}
+        PCB_DIFF_IMAGE_FORMAT: ${{ inputs.image-format }}
+        PCB_DIFF_TITLE: ${{ inputs.title }}
+        PCB_DIFF_PR: ${{ inputs.pr-number }}
+        PCB_DIFF_OUT: ${{ runner.temp }}/pcb-diff
+      run: bun "$GITHUB_ACTION_PATH/src/action/main.ts"
+
+    - uses: actions/upload-artifact@v6
+      if: ${{ inputs.upload-artifact == 'true' && steps.diff.outputs.changed-boards != '0' && steps.diff.outputs.changed-boards != '' }}
+      continue-on-error: true
+      with:
+        name: pcb-diff-${{ github.run_id }}-${{ github.run_attempt }}
+        path: ${{ runner.temp }}/pcb-diff
+        retention-days: 14

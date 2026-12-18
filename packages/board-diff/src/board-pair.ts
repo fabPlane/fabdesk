@@ -239,10 +239,43 @@ export function boardDrawingSvg(snapshot: BoardSnapshot, opts: {
 `;
 }
 
-/** Older board on the left, newer on the right, sharing one frame so positions read directly across. */
-export function boardPairDrawings(comparison: BoardPairComparison): { from: string; to: string } {
+/** Frame that holds both revisions, so the two drawings line up. */
+export function boardPairFrame(comparison: BoardPairComparison): BoardBox {
+  return unionBox([collectBox(comparison.from), collectBox(comparison.to)]);
+}
+
+/** Bounds of everything that differs between the two revisions; null when nothing with a position changed. */
+export function boardChangeRegion(comparison: BoardPairComparison): BoardBox | null {
   const { from, to, diff, changes } = comparison;
-  const box = unionBox([collectBox(from), collectBox(to)]);
+  const points: Point[] = [];
+  const addBox = (box: BoardBox | null) => {
+    if (box) points.push({ x: box.minX, y: box.minY }, { x: box.maxX, y: box.maxY });
+  };
+  for (const change of changes) {
+    const before = change.fromRef ? from.components.find((c) => c.ref === change.fromRef) : undefined;
+    const after = change.toRef ? to.components.find((c) => c.ref === change.toRef) : undefined;
+    if (before) addBox(boardPartBounds(before));
+    if (after) addBox(boardPartBounds(after));
+  }
+  for (const track of [...diff.tracks.added, ...diff.tracks.removed]) {
+    if (track.layer !== "schematic") points.push(...(track.points ?? [track.start, track.end]));
+  }
+  for (const via of [...diff.vias.added, ...diff.vias.removed, ...diff.vias.changed.flatMap((c) => [c.before, c.after])]) {
+    points.push({ x: via.x, y: via.y });
+  }
+  for (const zone of [...diff.zones.added, ...diff.zones.removed, ...diff.zones.changed.flatMap((c) => [c.before, c.after])]) {
+    points.push(...zone.points);
+  }
+  return boxOf(points);
+}
+
+/**
+ * Older board on the left, newer on the right, sharing one frame so positions read directly across.
+ * `box` crops both drawings to the same region.
+ */
+export function boardPairDrawings(comparison: BoardPairComparison, opts: { box?: BoardBox } = {}): { from: string; to: string } {
+  const { from, to, diff, changes } = comparison;
+  const box = opts.box ?? boardPairFrame(comparison);
   const fromRoles = new Map<string, BoardPartRole>(), toRoles = new Map<string, BoardPartRole>();
   for (const change of changes) {
     const role: BoardPartRole = change.kind === "renamed" ? "changed" : change.kind;
