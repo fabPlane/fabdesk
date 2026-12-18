@@ -222,3 +222,20 @@ test("compare saved alternatives independently and resolve library references of
     await rm(dir, { recursive: true, force: true });
   }
 });
+
+test("inspect flushes large JSON replies to slow pipe readers before exiting", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "inspect-pipe-"));
+  try {
+    const segment = '(segment (start 0 0) (end 1 1) (width 0.2) (layer "F.Cu") (net 1))';
+    await writeFile(join(dir, "board.kicad_pcb"), board.slice(0, -1) + segment.repeat(8000) + ")");
+    const p = Bun.spawn([process.execPath, join(import.meta.dir, "main.ts"), "inspect", "--all"], {
+      cwd: dir, stdout: "pipe", stderr: "inherit",
+    });
+    await Bun.sleep(400);
+    const json = await new Response(p.stdout).json();
+    expect(await p.exited).toBe(0);
+    expect(json.segments).toHaveLength(8001);
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
