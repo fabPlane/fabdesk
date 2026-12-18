@@ -76,3 +76,19 @@ hashed before it leaves the machine.
 
 Design files, prompts, file contents, tokens, emails, project names, paths, raw install UUIDs,
 and raw account subjects. Extra properties are dropped on the client and rejected by the API.
+
+## Linking activity to onboarding
+
+The API forwards each product event with its original event UUID. On releases with both
+analytics paths enabled, the daemon snapshots the current funnel identity at action time.
+After API acceptance it sends one `fabdesk_activity_link` capture per owner in the batch.
+The `activity_uuids` property lists comma-separated event UUIDs. This lets PostHog associate
+activity with onboarding while preserving the API's hashed identifiers. Local auth, mismatched
+auth state and disabled capture skip links. Links require both the product event consent
+and the onboarding privacy setting.
+
+For each UUID, take a single unambiguous link owner (PostHog person ID). Match that UUID
+against the original product event and use the product timestamp to order actions against
+`onboarding_first_board_built`. Exclude link events from action totals. Avoid joining by
+installation across sign-outs. A missing link means unknown attribution. Older versions
+cannot retroactively supply these links.

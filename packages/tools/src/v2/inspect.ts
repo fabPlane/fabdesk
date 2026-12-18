@@ -158,7 +158,7 @@ export const project_status = defineTool({
 
     const lines = [
       `Project "${project.name}" (${project.id}) at ${project.dir}`,
-      `Board: ${manifest.board.layers} copper layer(s)${manifest.board.widthMm ? `, ${manifest.board.widthMm}x${manifest.board.heightMm ?? "?"} mm` : ""}`,
+      `Board: ${manifest.board.layers !== undefined ? `${manifest.board.layers} copper layer(s)` : "copper layers not fixed"}${manifest.board.widthMm ? `, ${manifest.board.widthMm}x${manifest.board.heightMm ?? "?"} mm` : ""}`,
       `Files: ${Object.entries(files)
         .map(([name, info]) => `${name}=${info.exists ? info.sha256!.slice(0, 8) : "absent"}`)
         .join(", ")}`,

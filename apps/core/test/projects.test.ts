@@ -85,6 +85,21 @@ describe("ProjectStore.delete", () => {
     again.close();
   });
 
+  test("new projects leave board.layers unset instead of forcing 2 layers", async () => {
+    const projects = new ProjectStore(store.projects, join(dir, "projects-unset-layers"), () => {}, {
+      watch: false,
+    });
+    try {
+      await projects.init();
+      const created = await projects.create("Fresh Board");
+      expect(created.manifest.board.layers).toBeUndefined();
+      const saved = await Bun.file(join(created.path, "fabdesk.json")).json();
+      expect(saved.board).toEqual({});
+    } finally {
+      projects.close();
+    }
+  });
+
   test("purge removes the directory", async () => {
     const projects = new ProjectStore(store.projects, join(dir, "projects2"), () => {}, {
       watch: false,

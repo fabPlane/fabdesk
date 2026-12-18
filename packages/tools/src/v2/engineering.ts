@@ -4,30 +4,47 @@ import { join, relative } from "node:path";
 import { parseSexpr, readBoard, release } from "@fabdesk/board-workflow";
 import { jailPath } from "../fs";
 
-export function electrical(text: string, currents?: Record<string, number>) {
-  const result = release.electricalScreen(parseSexpr(text), currents);
-  const { pairs, decoupling, power } = result;
+export function electrical(
+  text: string,
+  currents?: Record<string, number>,
+  options?: release.ElectricalScreenOptions,
+) {
+  const result = release.electricalScreen(parseSexpr(text), currents, options);
+  const { pairs, channels, decoupling, power, pinSemanticsSource } = result;
   const lines = [
-    `Electrical screen: ${pairs.length} candidate pairs, ${power.length} candidate rails, ${decoupling.length} IC supply pads. ${result.scope}`,
+    `Electrical screen: ${pairs.length} candidate pairs (${channels.length} channels), ${power.length} candidate rails, ${decoupling.length} IC supply pads (${pinSemanticsSource}). ${result.scope}`,
   ];
-  for (const p of pairs.slice(0, 3))
+  for (const p of pairs.slice(0, 3)) {
+    const narrow = p.narrowPct > 5 ? `, ${p.narrowPct}% narrow` : "";
     lines.push(
-      `  ${p.positive.net}/${p.negative.net}: Δ ${p.deltaMm.toFixed(4)} mm${p.asymmetric ? " (unequal via counts or layers)" : ""}`,
+      `  ${p.positive.net}/${p.negative.net}: Δ ${p.deltaMm.toFixed(4)} mm${p.asymmetric ? " (unequal via counts or layers)" : ""}${narrow}`,
     );
-  for (const d of decoupling.slice(0, 3))
+  }
+  for (const ch of channels.slice(0, 3)) {
     lines.push(
-      `  ${d.pin} ${d.rail}: ${d.nearest ? d.nearest.ref + " " + d.nearest.mm.toFixed(2) + " mm" : "no grounded capacitor candidate"}`,
+      `  Channel ${ch.sections.join(" -> ")}: Δ ${ch.deltaMm.toFixed(4)} mm${ch.asymmetric ? ` (vias ${ch.pVias}/${ch.nVias})` : ""}`,
     );
-  for (const rail of power.filter((p) => p.amps).slice(0, 6)) {
+  }
+  for (const d of decoupling.slice(0, 4)) {
+    const tag = d.pinName ? `${d.pin} (${d.pinName})` : d.pin;
     lines.push(
-      `  ${rail.net} ${rail.amps} A: ` +
-        (rail.layers
-          .map(
-            (l) =>
-              `${l.layer} min ${l.minWidthMm} mm, full-current estimate ${l.fullCurrentWidthMm?.toFixed(3) ?? "unknown"} mm`,
-          )
-          .join(", ") || "no straight tracks"),
+      `  ${tag} ${d.rail}: ${d.nearest ? `${d.nearest.ref} ${d.nearest.mm.toFixed(2)} mm (limit ${d.limitMm} mm)` : "no grounded capacitor candidate"}`,
     );
+  }
+  for (const rail of power.filter((p) => p.amps || p.signalWidthWarning).slice(0, 6)) {
+    if (rail.amps) {
+      lines.push(
+        `  ${rail.net} ${rail.amps} A: ` +
+          (rail.layers
+            .map(
+              (l) =>
+                `${l.layer} min ${l.minWidthMm} mm, full-current estimate ${l.fullCurrentWidthMm?.toFixed(3) ?? "unknown"} mm`,
+            )
+            .join(", ") || "no straight tracks"),
+      );
+    } else if (rail.signalWidthWarning) {
+      lines.push(`  ${rail.net} signal-width supply: ${rail.signalWidthWarning}`);
+    }
   }
   return {
     result,
@@ -35,9 +52,15 @@ export function electrical(text: string, currents?: Record<string, number>) {
     inline: {
       ...result,
       pairs: pairs.slice(0, 8),
+      channels: channels.slice(0, 8),
       decoupling: decoupling.slice(0, 8),
       power: power.slice(0, 8),
-      counts: { pairs: pairs.length, decoupling: decoupling.length, power: power.length },
+      counts: {
+        pairs: pairs.length,
+        channels: channels.length,
+        decoupling: decoupling.length,
+        power: power.length,
+      },
     },
   };
 }
@@ -72,18 +95,54 @@ export async function readCam(project: string, dir: string, text: string, jlc: b
     }
   }
   const board = readBoard(parseSexpr(text), { includeAllLands: true });
-  const audit = release.auditPlots(board, files, jlc);
-  const { opens, shorts, missingCount, referenceExceptions, gaps } = audit;
+  const audit = await release.auditPlots(board, files, jlc);
+  const {
+    opens,
+    shorts,
+    missingCount,
+    referenceExceptions,
+    gaps,
+    holeGaps,
+    smdPadToPad,
+    copperSpacing,
+    annularRings,
+    tracksBelowLimit,
+    minTrackWidthMm,
+  } = audit;
   const lines = [
     `CAM screen: ${opens.length} open nets, ${shorts.length} shorted groups, ${missingCount} missing probes. ${audit.scope}`,
   ];
   if (opens.length) lines.push("  Open nets: " + opens.slice(0, 5).join(", "));
   for (const group of shorts.slice(0, 3)) lines.push("  Connected nets: " + group.join(", "));
   if (missingCount) lines.push("  Missing: " + audit.missing.slice(0, 5).join(", "));
-  for (const g of gaps.filter((g) => g.below || g.limitMm === null))
+  if (smdPadToPad && (smdPadToPad.below || smdPadToPad.limitMm === null)) {
     lines.push(
-      `  ${g.rule} hole-to-copper: ${g.minimumMm.toFixed(4)} mm${g.limitMm === null ? " (unassessed)" : " < " + g.limitMm + " mm"} on L${g.layer} near ${g.xy.join(",")} (${g.other})`,
+      `  smdPadToPad: ${smdPadToPad.minimumMm.toFixed(4)} mm${smdPadToPad.limitMm === null ? " (unassessed)" : ` < ${smdPadToPad.limitMm} mm (${smdPadToPad.below} below)`} on L${smdPadToPad.layer} between ${smdPadToPad.between.join("/")}`,
     );
+  }
+  for (const hg of holeGaps.filter((g) => g.below || g.limitMm === null)) {
+    lines.push(
+      `  ${hg.rule} hole-to-hole: ${hg.minimumMm.toFixed(4)} mm${hg.limitMm === null ? " (unassessed)" : ` < ${hg.limitMm} mm (${hg.below} below)`} near ${hg.xy.map((v) => v.toFixed(3)).join(",")} (${hg.holes.join(" / ")})`,
+    );
+  }
+  for (const g of gaps.filter((g) => g.below || g.limitMm === null)) {
+    lines.push(
+      `  ${g.rule} hole-to-copper: ${g.minimumMm.toFixed(4)} mm${g.limitMm === null ? " (unassessed)" : ` < ${g.limitMm} mm (${g.below} below)`} on L${g.layer} near ${g.xy.map((v) => v.toFixed(3)).join(",")} (${g.other})`,
+    );
+  }
+  for (const ar of annularRings.filter((r) => r.below)) {
+    lines.push(
+      `  ${ar.rule}: ${ar.minimumMm.toFixed(4)} mm < ${ar.limitMm} mm (${ar.below} below) on L${ar.layer} near ${ar.xy.map((v) => v.toFixed(3)).join(",")}`,
+    );
+  }
+  for (const cs of copperSpacing.filter((c) => c.below)) {
+    lines.push(
+      `  copperSpacing L${cs.layer}: ${cs.minimumMm.toFixed(4)} mm < ${cs.limitMm} mm (${cs.below} below) between ${cs.between.join("/")}`,
+    );
+  }
+  if (tracksBelowLimit && minTrackWidthMm !== null) {
+    lines.push(`  trackWidth: ${minTrackWidthMm.toFixed(4)} mm (${tracksBelowLimit} strokes below limit)`);
+  }
   for (const e of referenceExceptions.slice(0, 5))
     lines.push(
       `  Check reference under ${e.net}: ${e.mm.toFixed(2)} mm over ${e.under} on L${e.layer}, near ${e.xy.map((x) => x.toFixed(3)).join(",")}`,

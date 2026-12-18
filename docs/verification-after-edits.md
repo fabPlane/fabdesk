@@ -57,6 +57,10 @@ The preview maps schematic pin numbers, reports unpaired pins, checks the propos
 
 Use `board_route` for each branch. Explicit paths require centerline contact. By default they count planar distance. Set `viaMm` inside a pair to include a specified length per via traversal during shortest-path selection. Plated pads add zero. Use `diagnose` to include DRC and open-net analysis. Offset contacts and arcs may need separate inspection.
 
+## Check via drills
+
+`board_check` measures the smallest drill for each via type independently of annular ring and hole spacing. The built-in profiles leave the diameter limit unspecified. Supply confirmed minima in a custom `drillProfile` using `viaDrillMm` for through vias, `microviaDrillMm` for microvias and `blindViaDrillMm` for blind or buried vias. The report includes the count below the limit and the location of the smallest hole. Ring and spacing checks for partial-stack vias still require separate review.
+
 ## Check the assembly export
 
 Run `board_export` for `pos` with `includeJlcPos: true`. Compare the returned failure list with `exports/placement-verification.json` and the marked `exports/placement-overlay.svg`. Verify each missing vendor footprint independently. The simulation uses copper from Gerbers and available assembly footprint evidence. It cannot certify a separately edited CSV or a manufacturer's final placement.
@@ -66,11 +70,14 @@ Run `board_export` for `pos` with `includeJlcPos: true`. Compare the returned fa
 The desktop supplies `FABDESK_CLI` to agent shells. The `inspect` command reads a saved PCB locally, including an uncommitted copy. It works without loopback access or credentials. Use selectors for small answers.
 
 ```bash
+"$FABDESK_CLI" inspect --all > layout.json
 "$FABDESK_CLI" inspect --pad U1.18
 "$FABDESK_CLI" inspect --from J1.1 --to U1.2 --via-mm 1.6
 "$FABDESK_CLI" inspect --board candidate.kicad_pcb --net /D+ --net /D-
 "$FABDESK_CLI" inspect --request @contacts.json
 ```
+
+Use `--all` or `{"all":true}` to read all referenced components, pads (including unassigned lands), straight segments and vias in one call. Check `arcNets` and `zoneNets` for copper outside the segment list.
 
 For one connection use `--from` and `--to`. Batch several with `{"paths":[{"from":"J1.1","to":"U1.2","viaMm":1.6}]}`. Check each result for an error before using the length. Both endpoints must be unique and on the same net. Arcs, zones and missing centerline contact require separate inspection.
 
@@ -93,3 +100,19 @@ Use the same board hash from `inspect` as `expectedPcbRevision` in a candidate f
 ```
 
 Call `pcb_copper` with `{"candidateFile":"route.json","checkDrc":true}`. Add `removeNets:["SDA"]` only for a complete reroute. Every removed net needs a named replacement unless you explicitly request deletion. The file also accepts ordinary tracks and vias. Layer changes require explicit vias or plated pads. Choose exact coordinates when several physical pads share a number. FabDesk checks the pad, net, layer and revision before replacing copper. Review the resulting DRC and check any separate length or impedance requirements.
+
+## Comparing saved experiments
+
+Inspect as many saved layouts as needed against one baseline. Each delta compares directly to the baseline. The command reads files without selecting or adopting a winner.
+
+```sh
+"$FABDESK_CLI" inspect --symbol Device:R --footprint Resistor_SMD:R_0603_1608Metric
+"$FABDESK_CLI" inspect --screen --intent board.intent.json
+"$FABDESK_CLI" inspect --board board.kicad_pcb --compare a.kicad_pcb --compare b.kicad_pcb --all > trials.json
+```
+
+Library lookup uses the shell's KICAD_SYMBOL_DIR and KICAD_FOOTPRINT_DIR. Check missing IDs and confirm library datasheet references against the actual part and revision. Project library overrides may differ.
+
+The optional intent file can contain, for example, `{"source":"prototype load budget","railAmps":{"VCC":0.4},"minWidthMm":{"VCC":0.25}}`. Supply your own sourced limits. The full-current estimate uses IPC-2221 at 20 °C rise when copper thickness is available. Check branch currents and parallel paths independently. Courtyard coverage alone cannot establish mechanical fit. Review ambiguous references before relying on component or pad differences. Straight copper totals include branches and omit arcs and zones.
+
+For routed alternatives, use the candidate paths returned by board_route with adopt=never. Large baseline DRC lists are sampled inline with totals and a scoreReport path. Repair reports retain full pass scores. Use board_revision for checkpoints and restoration if experimenting in place. Run live checks on the chosen board.

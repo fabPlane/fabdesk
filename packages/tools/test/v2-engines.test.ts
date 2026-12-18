@@ -144,7 +144,7 @@ describe("Fabdesk v2 direct-engine tools", () => {
     expect(json.drc.counts.errors).toBe(1);
     expect(json.erc.counts.errors).toBe(1);
     expect(res.text).toContain("Drill screen: unassessed");
-    expect(res.text).toContain("This drill screen excludes slots");
+    expect(res.text).toContain("This drill screen excludes copper clearances");
     const screened = await invoke("board_check", { drillProfile: "jlcpcb-2layer-1oz", erc: false });
     expect(screened.json).toMatchObject({
       drillScreen: { status: "no_measurements" },
@@ -1962,4 +1962,16 @@ test("repair adopts an improved stage through the normal checkpointed save", asy
   expect(result.json).toMatchObject({ adopted: true, history: [{ accepted: true }] });
   expect(result.text).toContain("checkpoint");
   expect(await readFile(path, "utf8")).toContain("(width 0.4)");
+});
+
+test("routing replies bound large lists without changing the score used for adoption", async () => {
+  const { inlineScore } = await import("../src/v2/route");
+  const names = Array.from({ length: 100 }, (_, i) => "N" + i);
+  const score = { unconnectedItems: [], openNets: names, shortIds: names, unconnected: 321 };
+  const preview = inlineScore(score);
+  expect(preview.openNets).toEqual(names.slice(0, 20));
+  expect(preview.shortIds).toHaveLength(20);
+  expect(preview.unconnected).toBe(321);
+  expect(preview).toMatchObject({ totals: { openNets: 100, shortIds: 100 } });
+  expect(score.openNets).toHaveLength(100);
 });

@@ -38,6 +38,11 @@ describe("renderAgentsMd", () => {
     expect(md).toContain("`circuit_build`");
     expect(md).toContain("`board_check`");
     expect(md).toContain("Freedom by default");
+    expect(md).toContain("--all");
+    expect(md).toContain("--geometry");
+    expect(md).toContain("env inventory");
+    expect(md).not.toContain("FABDESK_FREEROUTING_JAVA");
+    expect(renderAgentsMd({ ...ctx, bundledRouter: true })).toContain('"$FABDESK_FREEROUTING_JAVA" -jar "$FREEROUTING_JAR"');
     expect(md).toContain("`$KICAD_CLI`");
     expect(md).toContain("`project.parts.json`");
     expect(md).not.toContain("capability_search");
@@ -45,6 +50,17 @@ describe("renderAgentsMd", () => {
     expect(md).not.toContain("load_toolset");
     expect(md).not.toContain("fabdesk://docs/board-workflow");
     expect(md.indexOf(USER_START)).toBeLessThan(md.indexOf(USER_END));
+  });
+
+  test("Python guidance distinguishes available packages from optional setup", () => {
+    const managed = renderAgentsMd({ ...ctx, engineeringPython: "managed" });
+    expect(managed).toContain("Optional SciPy, Shapely, kipy");
+    expect(managed).toContain("python3` stays host Python");
+    expect(managed).not.toContain("python setup");
+    const custom = renderAgentsMd({ ...ctx, engineeringPython: "custom" });
+    expect(custom).toContain("$FABDESK_PYTHON");
+    expect(custom).not.toContain("SciPy");
+    expect(renderAgentsMd(ctx)).toContain("python setup");
   });
 
   test("experimental modes keep their output independent of boardWorkflow", () => {
@@ -83,10 +99,11 @@ describe("renderAgentsMd", () => {
     expect(renderAgentsMd({ ...ctx, interfaceMode: "substrate" })).not.toContain("## Working guidelines");
   });
 
-  test("handles missing sketches and unconstrained size", () => {
-    const md = renderAgentsMd({ ...ctx, sketches: [], board: { layers: 4 }, toolsMarkdown: "" });
+  test("handles missing sketches and unconstrained layers and size", () => {
+    const md = renderAgentsMd({ ...ctx, sketches: [], board: {}, toolsMarkdown: "" });
     expect(md).toContain("No sketches attached");
-    expect(md).toContain("not fixed");
+    expect(md).toContain("- Copper layers: not fixed");
+    expect(md).toContain("- Size: not fixed");
     expect(md).not.toContain("tool documentation");
   });
 });

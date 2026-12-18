@@ -675,7 +675,7 @@ export const render_product_video = defineTool({
     const specs = extractSpecs({
       name: manifest.name,
       board: {
-        layers: manifest.board.layers,
+        ...(manifest.board.layers !== undefined ? { layers: manifest.board.layers } : {}),
         ...(manifest.board.widthMm !== undefined ? { widthMm: manifest.board.widthMm } : {}),
         ...(manifest.board.heightMm !== undefined ? { heightMm: manifest.board.heightMm } : {}),
       },

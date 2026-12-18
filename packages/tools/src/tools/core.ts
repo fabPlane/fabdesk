@@ -132,7 +132,7 @@ export const project_status = defineTool({
       ...(assembly ? [assembly.status === "inspected"
         ? `Assembly instances: ${assembly.membership.assembly!.instances.length}; source boards: ${assembly.membership.sources.length}; declared connections: ${assembly.membership.assembly!.connections.length}. Source files available: ${assembly.membership.sources.filter(source => source.status === "available").length}/${assembly.membership.sources.length}. Geometry, schematic parity and connection compatibility are unverified. Explicit source tools accept board {sourceId, manifestSha256}: native PCB inspection, saved schematic inspection/rendering, PCB previews, placement/resize, PCB-only DRC, GLB/images/video, manufacturing exports, board_revision_list/diff/checkpoint, and comment_list/pin/answer/resolve. Placement, resize, DRC, GLB/images/video and manufacturing exports require the selected PCB's inspected expectedSourceSha256. Member render_schematic_svg requires expectedHierarchyRevision from schematic_inspect and publishes immutable sheet previews with one source receipt. Member schematic_inspect supports saved-hierarchy summary only, using independently owned source snapshots; live authoring, ERC and parity remain unavailable. Member DRC is PCB-only: pass schematicParity=false explicitly; its report is not schematic parity, ERC or inter-board compatibility. Member GLB receipts track source and model bytes; external component models and fit remain unverified. Shared physical instances use the same source and source-local comments.json. Member route_run requires expectedSourceSha256 and applyPolicy=manual; route_status/cancel/apply require the same explicit source selector. Candidates use private source snapshots and need explicit revision-bound Apply. Live schematic authoring remains unavailable; do not substitute the root board. Canvas placement and rectangular resizing require verified preview coordinates and captured source ownership. Remaining native status below describes only the project root.`
         : assembly.reason] : []),
-      `${assembly ? "Root project defaults" : "Board"}: ${manifest.board.layers} layers${manifest.board.widthMm ? `, ${manifest.board.widthMm}×${manifest.board.heightMm ?? "?"} mm` : ""}; router: ${manifest.router === "capacity" ? "fab_router" : (manifest.router ?? "freerouting (default; fab_router fallback)")}`,
+      `${assembly ? "Root project defaults" : "Board"}: ${manifest.board.layers !== undefined ? `${manifest.board.layers} layers` : "layers not fixed"}${manifest.board.widthMm ? `, ${manifest.board.widthMm}×${manifest.board.heightMm ?? "?"} mm` : ""}; router: ${manifest.router === "capacity" ? "fab_router" : (manifest.router ?? "freerouting (default; fab_router fallback)")}`,
       `${assembly ? "Root files" : "Files"}: ${Object.entries(files)
         .map(([k, v]) => `${k}=${v.exists ? "yes" : "no"}`)
         .join(", ")}`,
@@ -169,19 +169,19 @@ export type BuildSummary = {
 };
 
 /**
- * Compare fabdesk.json's declared stackup with the board a successful build produced. The manifest
- * is never rewritten here: board.layers always has a value (schema default 2) and may be an
- * explicit `project_set_board` choice that the compile did not apply. A disagreement becomes a
- * build warning so it is visible instead of silent (issue #92).
+ * Compare fabdesk.json's declared stackup with the board a successful build produced.
+ * When board.layers is unset, any built stackup is accepted without warning. When an explicit
+ * board.layers disagrees with the built board, emit a visible `layer_mismatch` warning without
+ * rewriting fabdesk.json (issue #92).
  */
 export function checkBoardLayers(
-  declared: number,
+  declared: number | undefined,
   built: number | undefined,
 ): {
   layers?: NonNullable<BuildSummary["copperLayers"]>;
   warning?: BuildResult["warnings"][number];
 } {
-  if (built === undefined || !Number.isInteger(built)) return {};
+  if (declared === undefined || built === undefined || !Number.isInteger(built)) return {};
   const layers = { declared, built, match: declared === built };
   if (layers.match) return { layers };
   return {
@@ -189,7 +189,7 @@ export function checkBoardLayers(
     warning: {
       type: "layer_mismatch",
       file: PROJECT_FILES.manifest,
-      message: `fabdesk.json board.layers is ${declared} but the built board has ${built} copper layers. fabdesk.json was not changed. Make the netlist's board.copperLayers and project_set_board layers agree, then rebuild.`,
+      message: `fabdesk.json board.layers is ${declared} but the built board has ${built} copper layers. fabdesk.json was not changed. Make the netlist's board.copperLayers and fabdesk.json board.layers agree, then rebuild.`,
     },
   };
 }

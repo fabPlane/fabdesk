@@ -5,6 +5,8 @@ import { delimiter, dirname, resolve } from "node:path";
 const baseEnv = {
   PATH: "/usr/bin",
   KICAD_CLI: "/bundle/kicad/bin/kicad-cli",
+  FABDESK_KICAD_BINARY: "/bundle/pcb/kicad/bin/kicad-cli",
+  FABDESK_KICAD_LIBRARY_PATH: "/bundle/pcb/kicad/lib",
   KICAD_STOCK_DATA_HOME: "/bundle/kicad/share/kicad",
   KICAD_FOOTPRINT_DIR: "/bundle/footprints",
   KICAD_SYMBOL_DIR: "/bundle/symbols",
@@ -74,6 +76,8 @@ describe("hermetic packaged-KiCad environment", () => {
       guiToolsPackaged: false,
     });
     expect(result.environment.KICAD_STOCK_DATA_HOME).toBe(baseEnv.KICAD_STOCK_DATA_HOME);
+    expect(result.environment.FABDESK_KICAD_BINARY).toBe(baseEnv.FABDESK_KICAD_BINARY);
+    expect(result.environment.FABDESK_KICAD_LIBRARY_PATH).toBe(baseEnv.FABDESK_KICAD_LIBRARY_PATH);
     expect(result.environment.FABDESK_TOKEN).toBeUndefined();
     expect(output).not.toContain("must-not-be-described");
   });

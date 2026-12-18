@@ -18,6 +18,15 @@ import { boardOutline, mouthOf, pouredNets } from "./geometry";
 import * as I from "./impedance";
 import { lcsc, loadNetlist, type Comp } from "./netlist";
 import * as P from "./pinsense";
+import {
+  BULK_SUPPLY_PIN,
+  CAP_REF,
+  CONNECTOR_REF,
+  ESD_PART,
+  GND_PIN_NAME,
+  IC_REF,
+  SUPPLY_PIN_NAME,
+} from "./supply";
 import { applyCards } from "./rulecards";
 import { ReviewCtx, reviewHome, REVIEW_SETTINGS } from "./context";
 import { SEVERITIES, findingId, makeFinding, newResult, type CheckResult, type Finding, type FindingInput, type Severity } from "./types";
@@ -335,11 +344,9 @@ export async function checkEvidence(ctx: ReviewCtx): Promise<CheckResult> {
 
 // ---------------------------------------------------------------- L3 physics
 
-const SUPPLY = /^(VCC|VDD|AVDD|DVDD|VDDIO|IOVDD|VDDA|VDDD|VIN|PVIN|VBAT|VSYS|AVCC|VCCIO|VCCA|VCCB|VDD\d+\w*|VCC\d+\w*|VD\d\d\w*|V\d?P\d\w*|VDD_\w+|VCC_\w+|VREG\w*|VBUS)$/;
-const BULK_PIN = new Set(["VIN", "PVIN", "VBUS", "VBAT", "VSYS"]);
-const ESD = /USBLC|TPD\d|ESD|PESD|TVS|SRV05|RCLAMP|PRTR/i; // protection arrays: VBUS pin is a reference, not a supply
-const CAP_REF = /(?:^|_)C\d+$/;
-const IC_REF = /(?:^|_)(U|IC)\d+$/;
+const SUPPLY = SUPPLY_PIN_NAME;
+const BULK_PIN = BULK_SUPPLY_PIN;
+const ESD = ESD_PART; // protection arrays: VBUS pin is a reference, not a supply
 
 export function capValue(v: string): number | null {
   const m = /(\d+(?:\.\d+)?)\s*([pnuµm]?)F?/i.exec(v || "");
@@ -367,7 +374,7 @@ export async function checkDecoupling(ctx: ReviewCtx): Promise<CheckResult> {
     if (!IC_REF.test(ref) || c.pins.size < 4 || ESD.test(c.value || "")) continue;
     const bad: Array<[string, Record<string, unknown>]> = [];
     const ownGnd = new Set<string>();
-    for (const v of c.pins.values()) if (/^(GND|VSS|AGND|PGND|DGND|EP|EPAD|DAP|PAD|VSS\d*|GND\d*)(\/|$)/.test(P.stripNum(P.norm(v.name)) || "")) ownGnd.add(v.net);
+    for (const v of c.pins.values()) if (GND_PIN_NAME.test(P.stripNum(P.norm(v.name)) || "")) ownGnd.add(v.net);
     for (const [pad, v] of c.pins) {
       const nm = P.stripNum(P.norm(v.name));
       const at = xy.get(`${ref}\u0000${pad}`);
@@ -464,8 +471,6 @@ class Heap {
   }
 }
 
-/** A connector's reference (J1, USB701, CN2, BT1, P3, X1). */
-const CONNECTOR_REF = /^(J|USB|CN|BT|P|X)\d/;
 /** A supply net by name (VBUS_USB2.0, +5V, M2_3V3, HDMI_+5V, VIN, +BATT) ... */
 const SUPPLY_NET = /(VBUS|VIN|VCC|VDD|VSYS|VBAT|BATT?)|(^|[^A-Za-z0-9])\+?\d+V\d*|_\d+V\d*$/i;
 /** ... and not a control signal named after one (VBUS_EN, PWR_BUT, nLED_PWR, VBUS_DET, PGOOD). */

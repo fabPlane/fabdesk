@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { mkdtemp, writeFile, readFile, readdir, rm } from "node:fs/promises";
+import { mkdir, mkdtemp, writeFile, readFile, readdir, rm } from "node:fs/promises";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { inspectBoardFile } from "@fabdesk/tools";
@@ -126,3 +126,224 @@ test("legacy footprint text gives the same pin, value and mating facts as curren
   expect(mixed.components?.[0]).toMatchObject({ ref: "U9", value: "" });
   expect(mixed.pinChecks?.[0]?.status).toBe("unknown");
 });
+
+test("inspect --all reads the selected board including padless parts and unassigned pads", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "inspect-all-"));
+  try {
+    const pcb = join(dir, "other board.kicad_pcb");
+    const transformed = board.replace("(at 20 30 90)", "(transform (translate 20 30) (rotate 90))");
+    const bytes = Buffer.from(
+      transformed.slice(0, -1) +
+        `
+      (footprint "Test:Mount" (layer "B.Cu") (at 8 2) (property "Reference" "H1"))
+      (via (at 22 35) (size 0.6) (drill 0.3) (layers "F.Cu" "B.Cu") (net 1))
+      (arc (start 22 35) (mid 23 36) (end 24 35) (layer "F.Cu") (width 0.2) (net 1)))`,
+    );
+    await writeFile(pcb, bytes);
+    const proc = Bun.spawn(
+      [process.execPath, join(import.meta.dir, "main.ts"), "inspect", "--all", "--board", pcb],
+      { cwd: dir, stdout: "pipe", stderr: "pipe" },
+    );
+    const result = JSON.parse(await new Response(proc.stdout).text());
+    expect(await proc.exited).toBe(0);
+    expect(result).toEqual(JSON.parse(JSON.stringify(inspectBoardFile(bytes, { all: true }))));
+    expect(result.components).toHaveLength(2);
+    expect(result.components[0]).toMatchObject({ ref: "J1", x: 20, y: 30, rot: 90 });
+    expect(result.pads[0]).toMatchObject({ x: 22, y: 29, net: "P" });
+    expect(result.pads).toHaveLength(3);
+    expect(result.pads[1].net).toBe("");
+    expect(result.segments).toHaveLength(1);
+    expect(result.vias).toHaveLength(1);
+    expect(result.arcNets).toEqual(["P"]);
+    expect(inspectBoardFile(bytes, { references: ["H1"] }).pads).toEqual([]);
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test("compare saved alternatives independently and resolve library references offline", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "inspect-experiment-"));
+  try {
+    const run = async (...args: string[]) => {
+      const p = Bun.spawn(
+        [process.execPath, join(import.meta.dir, "main.ts"), "inspect", ...args],
+        {
+          cwd: dir,
+          env: { PATH: process.env.PATH, KICAD_SYMBOL_DIR: dir },
+          stdout: "pipe",
+          stderr: "pipe",
+        },
+      );
+      const output = await new Response(p.stdout).text();
+      if (await p.exited) throw Error(await new Response(p.stderr).text());
+      return JSON.parse(output);
+    };
+    const base = board.replace("(at 20", "(locked yes) (at 20");
+    await writeFile(join(dir, "board.kicad_pcb"), base);
+    await writeFile(
+      join(dir, "other.kicad_pcb"),
+      base
+        .replace("20 30", "21 30")
+        .replace("22 35", "22 36")
+        .replace("(net 1))", '(net "OTHER"))'),
+    );
+    await writeFile(join(dir, "intent.json"), '{"source":"fixture","minWidthMm":{"P":0.3}}');
+    const result = await run(
+      "--compare",
+      "other.kicad_pcb",
+      "--compare",
+      "board.kicad_pcb",
+      "--intent",
+      "intent.json",
+      "--all",
+    );
+    expect(result.baseline.copper.P.minWidthMm).toBe(0.2);
+    expect(result.baseline.review.checks[0].status).toBe("outside");
+    expect(result.candidates[0].delta).toMatchObject({
+      components: ["J1"],
+      lockedChanged: ["J1"],
+      padAssignments: ["J1.1"],
+      straightMm: 1,
+    });
+    expect(result.candidates[1].delta.nets).toEqual([]);
+    expect(await readFile(join(dir, "board.kicad_pcb"), "utf8")).toBe(base);
+    await expect(run("--screen", "--pad", "J1.1")).rejects.toThrow("separately");
+    await writeFile(
+      join(dir, "Local.kicad_sym"),
+      `(kicad_symbol_lib
+      (symbol "Base" (property "Description" "Base part") (property "Datasheet" "https://example.org/base"))
+      (symbol "Part" (extends "Base") (property "Description" "Derived part") (property "Datasheet" "https://example.org/part")))`,
+    );
+    const library = await run("--symbol", "Local:Part", "--symbol", "Local:Missing");
+    expect(library.parts[0].description).toBe("Derived part");
+    expect(library.parts[0].datasheet).toBe("https://example.org/part");
+    expect(library.missing).toEqual([{ kind: "symbol", libId: "Local:Missing" }]);
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test("inspect flushes large JSON replies to slow pipe readers before exiting", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "inspect-pipe-"));
+  try {
+    const segment = '(segment (start 0 0) (end 1 1) (width 0.2) (layer "F.Cu") (net 1))';
+    await writeFile(join(dir, "board.kicad_pcb"), board.slice(0, -1) + segment.repeat(8000) + ")");
+    const p = Bun.spawn([process.execPath, join(import.meta.dir, "main.ts"), "inspect", "--all"], {
+      cwd: dir,
+      stdout: "pipe",
+      stderr: "inherit",
+    });
+    await Bun.sleep(400);
+    const json = await new Response(p.stdout).json();
+    expect(await p.exited).toBe(0);
+    expect(json.segments).toHaveLength(8001);
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test("geometry filters saved polygons and rejects conflicting modes", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "geometry-"));
+  try {
+    await writeFile(join(dir, "board.kicad_pcb"), board);
+    const run = (...args: string[]) =>
+      Bun.spawn(
+        [process.execPath, join(import.meta.dir, "main.ts"), "inspect", "--geometry", ...args],
+        {
+          cwd: dir,
+          env: { PATH: process.env.PATH },
+          stdout: "pipe",
+          stderr: "pipe",
+        },
+      );
+    const p = run("--pad", "J1.1");
+    const data = await new Response(p.stdout).json();
+    expect(await p.exited).toBe(0);
+    expect(data.features).toHaveLength(1);
+    expect(data.features[0].properties).toMatchObject({
+      kind: "pad",
+      ref: "J1",
+      pad: "1",
+      net: "P",
+    });
+    expect(await run("--all").exited).toBe(2);
+    expect(await readdir(dir)).toEqual(["board.kicad_pcb"]);
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+}, 15000);
+
+test("inventory reports an unavailable override without installing or exposing unrelated variables", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "inventory-"));
+  try {
+    const path = join(dir, "missing-python");
+    const p = Bun.spawn([process.execPath, join(import.meta.dir, "main.ts"), "env", "inventory"], {
+      cwd: dir,
+      env: { PATH: dir, FABDESK_HOME: dir, FABDESK_PYTHON: path, FABDESK_TOKEN: "must-not-leak" },
+      stdout: "pipe",
+      stderr: "pipe",
+    });
+    const raw = await new Response(p.stdout).text();
+    expect(await p.exited).toBe(0);
+    expect(raw).not.toContain("must-not-leak");
+    expect(JSON.parse(raw).python).toMatchObject({
+      path,
+      source: "custom",
+      error: "Python probe failed",
+    });
+    expect(JSON.parse(raw).hostPython).toBeNull();
+    expect(await readdir(dir)).toEqual([]);
+    if (process.platform !== "win32") {
+      const shimDir = join(dir, "agent-python-managed-v2");
+      await mkdir(shimDir, { recursive: true });
+      await writeFile(join(shimDir, "python3"), "#!/bin/sh\necho shim\n", { mode: 0o700 });
+      const p2 = Bun.spawn([process.execPath, join(import.meta.dir, "main.ts"), "env", "inventory"], {
+        cwd: dir,
+        env: { PATH: shimDir, FABDESK_HOME: dir, FABDESK_PYTHON: path },
+        stdout: "pipe",
+        stderr: "pipe",
+      });
+      const data2 = await new Response(p2.stdout).json();
+      expect(await p2.exited).toBe(0);
+      expect(data2.hostPython).toBeNull();
+    }
+    expect(cliUsage({ FABDESK_AGENT_INTERFACE: "substrate" })).not.toContain("env inventory");
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+}, 20000);
+
+const hostPython = Bun.which("python3");
+test.skipIf(!hostPython)(
+  "inventory ignores project modules when checking Python imports",
+  async () => {
+    const dir = await mkdtemp(join(tmpdir(), "inventory-imports-"));
+    try {
+      await writeFile(join(dir, "numpy.py"), "open('unexpected', 'w').close()\n");
+      const p = Bun.spawn(
+        [process.execPath, join(import.meta.dir, "main.ts"), "env", "inventory"],
+        {
+          cwd: dir,
+          env: {
+            PATH: process.env.PATH,
+            FABDESK_HOME: dir,
+            FABDESK_PYTHON: hostPython!,
+            FABDESK_HOST_PYTHON: hostPython!,
+            PYTHONPATH: dir,
+          },
+          stdout: "pipe",
+          stderr: "pipe",
+        },
+      );
+      const data = await new Response(p.stdout).json();
+      expect(await p.exited).toBe(0);
+      expect(data.python.version).toMatch(/^3\./);
+      expect(typeof data.python.modules.numpy.available).toBe("boolean");
+      expect(data.hostPython).toBeNull();
+      expect(await readdir(dir)).not.toContain("unexpected");
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  },
+  30000,
+);

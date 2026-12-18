@@ -16,7 +16,7 @@ import { tmpdir } from "node:os";
 import { basename, dirname, join, relative } from "node:path";
 import { z } from "zod/v4";
 import { findBundledKicadCli, kicadVersionAtLeast, runKicadCli } from "@fabdesk/kicad";
-import { legacyNetRefs, locateProject, release, upgradeCopy } from "@fabdesk/board-workflow";
+import { legacyNetRefs, loadNetlist, locateProject, release, upgradeCopy } from "@fabdesk/board-workflow";
 import { formatTooNew, replaceBoardFile } from "../board-adopt";
 import { runDurable } from "../durable";
 import { PROJECT_FILES, exists, jailPath, writeJson } from "../fs";
@@ -57,12 +57,12 @@ export const board_check = defineTool({
   toolset: "core",
   title: "Run KiCad DRC, parity, and ERC",
   description:
-    "Measure nominal drill rings and spacing (drillProfile sets limits), via processing and saved-board KiCad DRC (with refilled zones, project rule severities, unconnected items, and schematic parity) and/or saved-hierarchy ERC in one call. Use mating for drawing-based pad centers, long copper axes and a rigid pose fit. Use pinChecks for expected pin nets, named resistor paths and mechanical pad targets. Writes full JSON to reports/drc.json and reports/erc.json (alternate boards use reports/boards/<id>/) and returns bounded counts + top findings with isError=false. Pre-KiCad-10 numeric-net boards are checked automatically on a temporary upgraded copy without modifying disk (pass upgradePre10=true to upgrade in place).",
+    "Measure via drills by type, nominal rings and hole spacing (drillProfile sets limits), via processing and saved-board KiCad DRC (with refilled zones, project rule severities, unconnected items, and schematic parity) and/or saved-hierarchy ERC in one call. Use mating for drawing-based pad centers, long copper axes and a rigid pose fit. Use pinChecks for expected pin nets, named resistor paths and mechanical pad targets. Writes full JSON to reports/drc.json and reports/erc.json (alternate boards use reports/boards/<id>/) and returns bounded counts + top findings with isError=false. Pre-KiCad-10 numeric-net boards are checked automatically on a temporary upgraded copy without modifying disk (pass upgradePre10=true to upgrade in place).",
   inputSchema: {
     camDir: z.string().min(1).optional().describe("Audit saved KiCad X2 copper and drills in this project folder."),
     railAmps: z.record(z.string().min(1), z.number().positive().max(10000)).optional().describe("Full-load A by exact net for width estimates."),
     drillProfile: release.drillProfile.optional().describe(
-      "Round through holes. Supply 1 oz preset or sourced mm limits. Mixed pairs use pad gap.",
+      "1 oz ring/gap preset or sourced minima. viaDrillMm is through only. Mixed pairs use pad gap.",
     ),
     mating: z.array(drawing).min(1).max(8).optional().describe("Check pad centers (board mm) and axes against a mating drawing."),
     pinChecks: z.array(pinCheck).min(1).max(32).optional().describe(
@@ -208,6 +208,7 @@ export const board_check = defineTool({
         const hierarchy = rootBoard && schematicParityRequested ? await inspectSavedHierarchy(ctx, project, cli) : undefined;
         const scratch = await mkdtemp(join(tmpdir(), "fabdesk-v2-drc-"));
         let drc: Awaited<ReturnType<typeof ctx.services.kicad.runDrc>>;
+        let schematicComps: ReturnType<typeof loadNetlist> | undefined;
         try {
           let drcBoardPath = boardPath;
           if (legacyCount > 0 && !args.upgradePre10) {
@@ -236,6 +237,14 @@ export const board_check = defineTool({
             parity: schematicParityRequested,
             signal: ctx.signal,
           });
+          if (hasSchematic) {
+            const netlistXml = join(scratch, "netlist.xml");
+            await runKicadCli(cli, ["sch", "export", "netlist", "--format", "kicadxml", "-o", netlistXml, schematicPath], {
+              ...(ctx.signal ? { signal: ctx.signal } : {}),
+            }).catch(() => undefined);
+            const xml = await readFile(netlistXml, "utf8").catch(() => "");
+            if (xml) schematicComps = loadNetlist(xml);
+          }
         } finally {
           await rm(scratch, { recursive: true, force: true }).catch(() => undefined);
         }
@@ -256,8 +265,33 @@ export const board_check = defineTool({
         const engineering: Record<string, unknown> = {};
         const notes: string[] = [];
         const saved = checkedBoardBytes.toString("utf8");
+        const powerNets = new Set<string>();
+        const proText = await readFile(boardPath.replace(/\.kicad_pcb$/i, ".kicad_pro"), "utf8").catch(() => "");
+        if (proText) {
+          try {
+            const pro = JSON.parse(proText) as {
+              net_settings?: {
+                netclass_assignments?: Record<string, string | string[]>;
+                classes?: Array<{ name?: string; current_max_A?: number }>;
+              };
+            };
+            const pwrClasses = new Set<string>();
+            for (const c of pro.net_settings?.classes ?? []) {
+              if (c.name && (c.current_max_A || /power|pwr|supply/i.test(c.name))) pwrClasses.add(c.name);
+            }
+            for (const [net, assigned] of Object.entries(pro.net_settings?.netclass_assignments ?? {})) {
+              const list = Array.isArray(assigned) ? assigned : [assigned];
+              if (list.some((c) => pwrClasses.has(c))) powerNets.add(net);
+            }
+          } catch {
+            /* ignore malformed .kicad_pro */
+          }
+        }
         try {
-          const screen = electrical(saved, { ...intent?.data.railAmps, ...args.railAmps });
+          const screen = electrical(saved, { ...intent?.data.railAmps, ...args.railAmps }, {
+            ...(schematicComps ? { comps: schematicComps } : {}),
+            ...(powerNets.size ? { powerNets } : {}),
+          });
           coverage.electricalScreen = "screened";
           engineering["electrical"] = screen.result;
           payload["electrical"] = screen.inline;
@@ -518,12 +552,17 @@ function drillSummary(screen: ReturnType<typeof inspectDrills>): string[] {
   if (!screen.profile) lines.push("Supply drillProfile with confirmed manufacturing limits to evaluate minima.");
   if (screen.status === "profile_mismatch") lines.push(`Profile incompatible with ${screen.layers} copper layers. Check stackup and profile.`);
   for (const m of screen.results) {
+    if (m.rule.endsWith("DrillMm") && m.limitMm === null) {
+      const hole = m.worst[0]!;
+      lines.push(`  ${m.rule}: minimum ${m.minimumMm.toFixed(4)} mm across ${m.count} at ${hole.x.toFixed(3)},${hole.y.toFixed(3)}. No limit supplied.`);
+      continue;
+    }
     if (m.limitMm !== null && !m.belowLimit) continue;
     const where = m.worst.map(h => `${h.id.slice(0, 48)} @ ${h.x.toFixed(3)},${h.y.toFixed(3)}`).join(" / ");
     lines.push(`  ${m.rule}: ${m.minimumMm.toFixed(4)} mm` +
       (m.limitMm === null ? "" : ` < ${m.limitMm} mm (${m.belowLimit} below limit)`) + ` at ${where}`);
   }
-  if (screen.failedRules.length) lines.push("Check footprint drill/land dimensions against the drawing and nearby via placement. Recheck after edits.");
+  if (screen.failedRules.length) lines.push("Check drill sizes, land dimensions and hole spacing against the selected limits. Recheck after edits.");
   if (screen.viaProcess?.requireFillCap) lines.push(`Via processing: ${screen.viaProcess.requireFillCap} need fill/cap, ${screen.viaProcess.missingAttributes} missing attributes. Review board_export target=vias and confirm supplier process.`);
   if (!screen.viaProcess) lines.push("Via processing unchecked.");
   return lines;

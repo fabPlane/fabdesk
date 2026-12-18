@@ -19,8 +19,10 @@ Usage:
   fabdesk-core devices list [--json]                     # paired phones on the running daemon
   fabdesk-core devices revoke <id|label>
   fabdesk-core mcp [--standalone] [--apps] [--project <dir>] [--tool-timeout <sec>]   # --tool-timeout: the host's per-call timeout, if raised
-  fabpcb inspect [--board file.kicad_pcb] [--net name | --ref J1 | --pad J1.1 | --request @query.json]
+  fabpcb python setup | [--board FILE] <python arguments...>  # isolated scientific Python and KiCad IPC
+  fabpcb inspect [--board file.kicad_pcb] [--screen | --compare FILE | --geometry | --symbol ID | --footprint ID | --all | --net name | --ref J1 | --pad J1.1 | --request @query.json]
   fabpcb tool search <words> | describe <name> | call <name> [--request <json>] | batch --input @calls.jsonl
+  fabpcb env inventory                                  # runtime paths, Python imports, KiCad, routers and versions
   fabpcb env describe [--project <dir>]
   fabpcb env exec [--project <dir>] -- <command> [arguments...]
   fabpcb revision status|checkpoint|accept|discard [--project <dir>] [--label <text>]
@@ -63,7 +65,7 @@ Environment:
 export function cliUsage(env: NodeJS.ProcessEnv = process.env): string {
   const mode = env["FABDESK_AGENT_INTERFACE"];
   if (mode !== "substrate" && mode !== "programmable") return FULL_USAGE;
-  let usage = FULL_USAGE.replace(/^  fabpcb inspect.*\n/m, "").replace(/^  fabdesk-core mcp.*\n/m, "").replace(/^  fabpcb tool.*\n/m, "");
+  let usage = FULL_USAGE.replace(/^  fabpcb (?:inspect|python|env inventory).*\n/gm, "").replace(/^  fabdesk-core mcp.*\n/m, "").replace(/^  fabpcb tool.*\n/m, "");
   if (mode === "substrate") usage = usage.replace(/^  fabpcb ipc .*\n/gm, "");
   return usage;
 }
@@ -189,6 +191,11 @@ export async function main(argv: string[] = process.argv.slice(2)): Promise<numb
       });
       return 0;
     }
+    case "python": {
+      if (constrainedAgentInterface()) return 2;
+      const { engineeringPython } = await import("./engineering-python");
+      return engineeringPython(fabdeskHome(), argv.slice(1));
+    }
     case "inspect": {
       if (constrainedAgentInterface()) return 2;
       const { inspectCli } = await import("./inspect-cli");
@@ -217,6 +224,13 @@ export async function main(argv: string[] = process.argv.slice(2)): Promise<numb
       });
     }
     case "env": {
+      if (f._[1] === "inventory") {
+        if (constrainedAgentInterface()) return 2;
+        const { engineeringInventory } = await import("./engineering-inventory");
+        const report = await engineeringInventory(fabdeskHome());
+        await new Promise<void>((done, fail) => process.stdout.write(JSON.stringify(report) + "\n", error => error ? fail(error) : done()));
+        return 0;
+      }
       const { runHermeticEnv } = await import("./hermetic-env");
       const action = f._[1] as "describe" | "exec" | undefined;
       return runHermeticEnv({

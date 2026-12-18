@@ -3033,6 +3033,16 @@ describe("registry", () => {
     const unread = await call();
     expect((unread.json as any).copperLayers).toBeUndefined();
     expect(project.manifest().board.layers).toBe(4);
+
+    // Unset board.layers: any built stackup succeeds without layer_mismatch warning.
+    await project.updateManifest({ board: {} });
+    built = 4;
+    const unconstrained = await call();
+    expect(unconstrained.isError).toBeFalsy();
+    expect(unconstrained.text).not.toContain("layer_mismatch");
+    expect((unconstrained.json as any).copperLayers).toBeUndefined();
+    expect((unconstrained.json as any).warnings).toEqual([]);
+    expect(project.manifest().board.layers).toBeUndefined();
   });
 
   test("manifest has JSON schema with project arg for project tools only", () => {
