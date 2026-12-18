@@ -24,3 +24,4 @@ export * as bench from "./bench/index";
 export * from "./native-diff";
 export * from "./measurement";
 export * from "./project-inputs";
+export { boardGeometry } from "./geometry-export";

@@ -1,7 +1,7 @@
 import { readFile } from "node:fs/promises";
 import { parseArgs } from "node:util";
 import { KicadLibraryCatalog } from "./kicad-library-catalog";
-import { boardExperiment, inspectBoardFile } from "@fabdesk/tools";
+import { boardGeometry, boardExperiment, inspectBoardFile } from "@fabdesk/tools";
 
 const usage = `Read a saved PCB as JSON. No daemon, credentials, report writes or DRC.
 fabpcb inspect [--board board.kicad_pcb] [--all] [--net NAME] [--ref REF] [--pad REF.PAD]
@@ -15,6 +15,9 @@ JSON accepts all (boolean), nets, references, pads, pinChecks, mating, pathPairs
 Example: {"paths":[{"from":"J1.1","to":"U1.2","viaMm":1.6}]}
 Example: {"pads":["J1.1"],"pinChecks":[{"pad":"U1.1","net":"GND"}]}
 Example: {"pathPairs":[{"p":"P","n":"N","pPads":["J1.1","U1.1"],"nPads":["J1.2","U1.2"],"viaMm":1.6}]}
+fabpcb inspect [--board FILE] --geometry [--net NAME] [--ref REF] [--pad REF.PAD]
+GeoJSON polygons in local KiCad mm (X right, Y down). Check warnings for omissions.
+Unfiltered includes Edge.Cuts, courtyards, pads, tracks, vias, drills and saved zones.
 fabpcb inspect [--board BASE] --compare FILE [--compare FILE ...] [--intent FILE] [--all]
 fabpcb inspect [--board FILE] --screen [--intent FILE] [--all]
 Compare saved layouts or screen one board. Optional sourced intent JSON applies to all boards.
@@ -27,7 +30,7 @@ Exit 0 means measured. Inspect unknown and mismatch results separately.\n`;
 // main exits explicitly. Wait for every byte even when the reader is slower than the pipe.
 function output(text: string) {
   return new Promise<void>((resolve, reject) => {
-    process.stdout.write(text, (err) => err ? reject(err) : resolve());
+    process.stdout.write(text, (err) => (err ? reject(err) : resolve()));
   });
 }
 
@@ -37,6 +40,7 @@ export async function inspectCli(args: string[]) {
       args,
       options: {
         all: { type: "boolean" },
+        geometry: { type: "boolean" },
         compare: { type: "string", multiple: true },
         screen: { type: "boolean" },
         intent: { type: "string" },
@@ -62,6 +66,25 @@ export async function inspectCli(args: string[]) {
     const selecting =
       values.net || values.ref || values.pad || measuring || values.request !== undefined;
     const experiment = values.screen || values.compare || values.intent !== undefined;
+    if (values.geometry) {
+      if (
+        values.symbol ||
+        values.footprint ||
+        values.all ||
+        measuring ||
+        experiment ||
+        values.request !== undefined
+      )
+        throw Error("--geometry accepts --board, --ref, --pad and --net");
+      const file = values.board ?? "board.kicad_pcb";
+      const geometry = boardGeometry(await readFile(file, "utf8"), {
+        references: values.ref,
+        nets: values.net,
+        pads: values.pad,
+      });
+      await output(JSON.stringify(geometry) + "\n");
+      return 0;
+    }
     if (values.symbol || values.footprint) {
       if (values.board || selecting || experiment || values.all)
         throw Error("Use --symbol and --footprint separately from board inspection");

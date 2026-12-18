@@ -229,7 +229,9 @@ test("inspect flushes large JSON replies to slow pipe readers before exiting", a
     const segment = '(segment (start 0 0) (end 1 1) (width 0.2) (layer "F.Cu") (net 1))';
     await writeFile(join(dir, "board.kicad_pcb"), board.slice(0, -1) + segment.repeat(8000) + ")");
     const p = Bun.spawn([process.execPath, join(import.meta.dir, "main.ts"), "inspect", "--all"], {
-      cwd: dir, stdout: "pipe", stderr: "inherit",
+      cwd: dir,
+      stdout: "pipe",
+      stderr: "inherit",
     });
     await Bun.sleep(400);
     const json = await new Response(p.stdout).json();
@@ -239,3 +241,94 @@ test("inspect flushes large JSON replies to slow pipe readers before exiting", a
     await rm(dir, { recursive: true, force: true });
   }
 });
+
+test("geometry filters saved polygons and rejects conflicting modes", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "geometry-"));
+  try {
+    await writeFile(join(dir, "board.kicad_pcb"), board);
+    const run = (...args: string[]) =>
+      Bun.spawn(
+        [process.execPath, join(import.meta.dir, "main.ts"), "inspect", "--geometry", ...args],
+        {
+          cwd: dir,
+          env: { PATH: process.env.PATH },
+          stdout: "pipe",
+          stderr: "pipe",
+        },
+      );
+    const p = run("--pad", "J1.1");
+    const data = await new Response(p.stdout).json();
+    expect(await p.exited).toBe(0);
+    expect(data.features).toHaveLength(1);
+    expect(data.features[0].properties).toMatchObject({
+      kind: "pad",
+      ref: "J1",
+      pad: "1",
+      net: "P",
+    });
+    expect(await run("--all").exited).toBe(2);
+    expect(await readdir(dir)).toEqual(["board.kicad_pcb"]);
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+}, 15000);
+
+test("inventory reports an unavailable override without installing or exposing unrelated variables", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "inventory-"));
+  try {
+    const path = join(dir, "missing-python");
+    const p = Bun.spawn([process.execPath, join(import.meta.dir, "main.ts"), "env", "inventory"], {
+      cwd: dir,
+      env: { PATH: dir, FABDESK_HOME: dir, FABDESK_PYTHON: path, FABDESK_TOKEN: "must-not-leak" },
+      stdout: "pipe",
+      stderr: "pipe",
+    });
+    const raw = await new Response(p.stdout).text();
+    expect(await p.exited).toBe(0);
+    expect(raw).not.toContain("must-not-leak");
+    expect(JSON.parse(raw).python).toMatchObject({
+      path,
+      source: "custom",
+      error: "Python probe failed",
+    });
+    expect(await readdir(dir)).toEqual([]);
+    expect(cliUsage({ FABDESK_AGENT_INTERFACE: "substrate" })).not.toContain("env inventory");
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+}, 20000);
+
+const hostPython = Bun.which("python3");
+test.skipIf(!hostPython)(
+  "inventory ignores project modules when checking Python imports",
+  async () => {
+    const dir = await mkdtemp(join(tmpdir(), "inventory-imports-"));
+    try {
+      await writeFile(join(dir, "numpy.py"), "open('unexpected', 'w').close()\n");
+      const p = Bun.spawn(
+        [process.execPath, join(import.meta.dir, "main.ts"), "env", "inventory"],
+        {
+          cwd: dir,
+          env: {
+            PATH: process.env.PATH,
+            FABDESK_HOME: dir,
+            FABDESK_PYTHON: hostPython!,
+            FABDESK_HOST_PYTHON: hostPython!,
+            PYTHONPATH: dir,
+          },
+          stdout: "pipe",
+          stderr: "pipe",
+        },
+      );
+      const data = await new Response(p.stdout).json();
+      expect(await p.exited).toBe(0);
+      expect(data.python.version).toMatch(/^3\./);
+      expect(typeof data.python.modules.numpy.available).toBe("boolean");
+      expect(data.hostPython).toBeNull();
+      expect(await readdir(dir)).not.toContain("unexpected");
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  },
+  30000,
+);
