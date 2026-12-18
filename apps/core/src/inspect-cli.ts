@@ -24,6 +24,13 @@ Batch local KiCad library data, pins, lands and datasheet references. Uses KICAD
 KICAD_FOOTPRINT_DIR, without project table overrides. Missing IDs appear in missing.
 Exit 0 means measured. Inspect unknown and mismatch results separately.\n`;
 
+// main exits explicitly. Wait for every byte even when the reader is slower than the pipe.
+function output(text: string) {
+  return new Promise<void>((resolve, reject) => {
+    process.stdout.write(text, (err) => err ? reject(err) : resolve());
+  });
+}
+
 export async function inspectCli(args: string[]) {
   try {
     const { values } = parseArgs({
@@ -47,7 +54,7 @@ export async function inspectCli(args: string[]) {
       },
     });
     if (values.help) {
-      process.stdout.write(usage);
+      await output(usage);
       return 0;
     }
     const measuring =
@@ -72,7 +79,7 @@ export async function inspectCli(args: string[]) {
           else missing.push({ kind, libId });
         }
       }
-      process.stdout.write(JSON.stringify({ parts, missing }) + "\n");
+      await output(JSON.stringify({ parts, missing }) + "\n");
       return 0;
     }
     const file = values.board ?? "board.kicad_pcb";
@@ -85,7 +92,7 @@ export async function inspectCli(args: string[]) {
       const intent =
         values.intent === undefined ? undefined : JSON.parse(await readFile(values.intent, "utf8"));
       const result = boardExperiment(await readFile(file), targets, intent, values.all);
-      process.stdout.write(JSON.stringify({ file, ...result }) + "\n");
+      await output(JSON.stringify({ file, ...result }) + "\n");
       return 0;
     }
     if (measuring && (!values.from || !values.to))
@@ -114,7 +121,7 @@ export async function inspectCli(args: string[]) {
               : values.request,
           );
     const result = inspectBoardFile(await readFile(file), query);
-    process.stdout.write(JSON.stringify(result) + "\n");
+    await output(JSON.stringify(result) + "\n");
     return 0;
   } catch (e) {
     process.stderr.write(

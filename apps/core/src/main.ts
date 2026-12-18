@@ -19,6 +19,7 @@ Usage:
   fabdesk-core devices list [--json]                     # paired phones on the running daemon
   fabdesk-core devices revoke <id|label>
   fabdesk-core mcp [--standalone] [--apps] [--project <dir>] [--tool-timeout <sec>]   # --tool-timeout: the host's per-call timeout, if raised
+  fabpcb python setup | [--board FILE] <python arguments...>  # isolated scientific Python and KiCad IPC
   fabpcb inspect [--board file.kicad_pcb] [--screen | --compare FILE | --symbol ID | --footprint ID | --all | --net name | --ref J1 | --pad J1.1 | --request @query.json]
   fabpcb tool search <words> | describe <name> | call <name> [--request <json>] | batch --input @calls.jsonl
   fabpcb env describe [--project <dir>]
@@ -63,7 +64,7 @@ Environment:
 export function cliUsage(env: NodeJS.ProcessEnv = process.env): string {
   const mode = env["FABDESK_AGENT_INTERFACE"];
   if (mode !== "substrate" && mode !== "programmable") return FULL_USAGE;
-  let usage = FULL_USAGE.replace(/^  fabpcb inspect.*\n/m, "").replace(/^  fabdesk-core mcp.*\n/m, "").replace(/^  fabpcb tool.*\n/m, "");
+  let usage = FULL_USAGE.replace(/^  fabpcb (?:inspect|python).*\n/gm, "").replace(/^  fabdesk-core mcp.*\n/m, "").replace(/^  fabpcb tool.*\n/m, "");
   if (mode === "substrate") usage = usage.replace(/^  fabpcb ipc .*\n/gm, "");
   return usage;
 }
@@ -188,6 +189,11 @@ export async function main(argv: string[] = process.argv.slice(2)): Promise<numb
         ...((num(f, "tool-timeout") ?? 0) > 0 ? { toolTimeoutSec: num(f, "tool-timeout")! } : {}),
       });
       return 0;
+    }
+    case "python": {
+      if (constrainedAgentInterface()) return 2;
+      const { engineeringPython } = await import("./engineering-python");
+      return engineeringPython(fabdeskHome(), argv.slice(1));
     }
     case "inspect": {
       if (constrainedAgentInterface()) return 2;

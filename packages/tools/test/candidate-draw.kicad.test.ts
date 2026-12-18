@@ -4,7 +4,11 @@ import { join } from "node:path";
 import { parseBoard } from "@fabdesk/board-workflow";
 import { tempProject } from "./mock-services";
 
-const native = Bun.which("kicad-cli") && Bun.spawnSync(["/usr/bin/python3","-c","import pcbnew"]).exitCode === 0;
+// A newer bundled CLI can coexist with KiCad 9's Python module, which only has
+// VIATYPE_BLIND_BURIED and cannot read the separate blind and buried forms.
+const native = Bun.which("kicad-cli") && Bun.spawnSync([
+  "/usr/bin/python3", "-c", "from pcbnew import VIATYPE_BLIND, VIATYPE_BURIED",
+]).exitCode === 0;
 
 (native ? test : test.skip)("4-layer public QA vias retain through, blind and buried spans in pcbnew",async()=>{
  const {drawCopper}=await import("../src/candidate-copper");

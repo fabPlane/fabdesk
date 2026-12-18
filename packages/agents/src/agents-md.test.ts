@@ -50,6 +50,16 @@ describe("renderAgentsMd", () => {
     expect(md.indexOf(USER_START)).toBeLessThan(md.indexOf(USER_END));
   });
 
+  test("Python guidance distinguishes available packages from optional setup", () => {
+    const managed = renderAgentsMd({ ...ctx, engineeringPython: "managed" });
+    expect(managed).toContain("python3 includes NumPy, SciPy, Shapely, sexpdata and kipy");
+    expect(managed).not.toContain("python setup");
+    const custom = renderAgentsMd({ ...ctx, engineeringPython: "custom" });
+    expect(custom).toContain("$FABDESK_PYTHON");
+    expect(custom).not.toContain("SciPy");
+    expect(renderAgentsMd(ctx)).toContain("python setup");
+  });
+
   test("experimental modes keep their output independent of boardWorkflow", () => {
     for (const interfaceMode of ["substrate", "programmable"] as const) {
       expect(renderAgentsMd({ ...ctx, interfaceMode, boardWorkflow: true })).toBe(
