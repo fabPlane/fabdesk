@@ -546,11 +546,17 @@ export function measureGlb(
 
   // KiCad writes one unnamed assembly root whose children are the board body and the models.
   const top = scene.nodes ?? [];
-  const container =
-    top.length === 1 && nodes[top[0]!] && nodes[top[0]!]!.mesh === undefined ? top[0]! : null;
-  const rootMatrix = container === null ? IDENTITY : localMatrix(nodes[container]!);
-  const rootChildren = container === null ? top : (nodes[container]!.children ?? []);
-  const roots = rootChildren.map((index): GlbRootNode => {
+  // An appended speaker or other overlay is a sibling of KiCad's container.
+  // Flatten the container only, preserving the parent transform for its children.
+  const first = top[0] === undefined ? undefined : nodes[top[0]];
+  const overlays = top.length > 1 && !first?.name && top.slice(1).every(i =>
+    /^(?:Reference|Approximate) /.test(nodes[i]?.name ?? ""));
+  const container = first && first.mesh === undefined && (top.length === 1 || overlays) ? first : null;
+  const containerMatrix = container ? localMatrix(container) : IDENTITY;
+  const children = container?.children ?? [];
+  const rootChildren = container ? [...children, ...top.slice(1)] : top;
+  const roots = rootChildren.map((index, i): GlbRootNode => {
+    const rootMatrix = i < children.length ? containerMatrix : IDENTITY;
     const node = nodes[index]!;
     const world = multiply(rootMatrix, localMatrix(node));
     const bounds: Bounds = {

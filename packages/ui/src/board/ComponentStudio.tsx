@@ -1,4 +1,4 @@
-import { useMemo, useState } from "react";
+import { useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { StudioComponent, StudioOffer } from "@fabdesk/protocol";
 import { Button } from "../components/ui";
 import { asEdit, neutral, type StudioState } from "./useComponentStudio";
@@ -254,10 +254,26 @@ function checkSummary({ errors, warnings }: { errors: number; warnings: number }
     .join(", ");
 }
 
-export function ComponentStudio({ s, notes }: { s: StudioState; notes: Notes }) {
+export function ComponentStudio({ s, notes, fitRequest, onFitShown }: {
+  s: StudioState;
+  notes: Notes;
+  fitRequest?: number;
+  onFitShown?: () => void;
+}) {
   const [page, setPage] = useState<"Overview" | "Parts" | "Supply">(
     s.active ? "Parts" : "Overview",
   );
+  const fitHeading = useRef<HTMLHeadingElement>(null);
+  useLayoutEffect(() => {
+    if (!fitRequest) return;
+    if (page !== "Overview") {
+      setPage("Overview");
+    } else if (fitHeading.current) {
+      fitHeading.current.scrollIntoView({ block: "start" });
+      fitHeading.current.focus({ preventScroll: true });
+      onFitShown?.();
+    }
+  }, [fitRequest, page, onFitShown]);
   const [net, setNet] = useState<string | null>(null);
   const [filter, setFilter] = useState(""),
     [count, setCount] = useState(5);
@@ -281,6 +297,7 @@ export function ComponentStudio({ s, notes }: { s: StudioState; notes: Notes }) 
   const suggestions = parts.filter((p) => p.suggestion);
   const examples = notes.sources.filter((s) => s.kind === "Candidate" || s.kind === "Community");
   const family = notes.sources.filter((t) => t.kind === "Family").flatMap((t) => t.refs);
+  const speaker = notes.messages.find(m => m.startsWith("Speaker placement"));
   const absent = fit ? parts.filter((p) => !fit.refs.includes(p.ref)) : [];
   const warnings = notes.messages.filter((m) =>
     /review|failed|unavailable|no exact|incomplete/i.test(m),
@@ -359,6 +376,8 @@ export function ComponentStudio({ s, notes }: { s: StudioState; notes: Notes }) 
         )}
         {data && page === "Overview" && (
           <>
+            {notes.messages.filter(m => /^Speaker placement (missing|inferred)/.test(m)).map(m =>
+              <p key={m} className="fd-studio-warn">{m}</p>)}
             {!!data.excluded && <p>{data.excluded} excluded from this board</p>}
             {data.notices.map((m) => (
               <p key={m} className="fd-studio-warn">
@@ -453,7 +472,8 @@ export function ComponentStudio({ s, notes }: { s: StudioState; notes: Notes }) 
                 })}
               </details>
             )}
-            <h4>Mechanical fit</h4>
+            <h4 ref={fitHeading} tabIndex={-1}>Mechanical fit</h4>
+            {speaker && <p className="fd-studio-warn">{speaker}</p>}
             {fit ? (
               <>
                 <p>
@@ -468,21 +488,25 @@ export function ComponentStudio({ s, notes }: { s: StudioState; notes: Notes }) 
                     No linked body for {absent.map((p) => p.ref).join(", ")}
                   </p>
                 )}
-                <p>{fitSummary(fit)}</p>
+                <p className={fit.pairs.length || absent.length ? "fd-studio-warn" : undefined}>
+                  {fit.pairs.some(p => p.crossing) ? "Model surfaces intersect. Verify placement before ordering."
+                    : !fit.pairs.length && (absent.length || speaker?.startsWith("Speaker placement missing"))
+                      ? "Fit check incomplete." : fitSummary(fit)}
+                </p>
                 {fit.limited && (
-                  <p className="fd-studio-warn">Partial scan. Some pairs only checked by bounds.</p>
+                  <p className="fd-studio-warn">Partial scan. Some pairs may be unchecked.</p>
                 )}
                 {fit.pairs.map((v) => (
                   <button
                     key={JSON.stringify([v.left, v.right])}
                     className="fd-studio-line"
-                    onClick={() => openPart(v.left)}
+                    disabled={!v.ref} onClick={() => v.ref && openPart(v.ref)}
                   >
                     <strong>
                       {v.left} × {v.right}
                     </strong>
                     <span>
-                      {v.crossing ? "Surface crossing" : "Bounds only"} · {v.depth.toFixed(2)} mm
+                      {v.crossing ? "Surfaces intersect" : "Bounds only"} · {v.depth.toFixed(2)} mm
                       box overlap
                     </span>
                   </button>

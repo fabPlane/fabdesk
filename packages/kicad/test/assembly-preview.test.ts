@@ -144,3 +144,33 @@ test("switch estimates respect native export results, placement and component vi
   );
   expect(tact.assemblies[0]?.shapes.some((x) => x.name === "Button")).toBe(true);
 });
+
+test("one matching speaker and one unlabelled silk grille yield a reference driver", () => {
+  const driver = { kind: "accessory", name: "28 mm 8 ohm 2 W speaker with leads", qty: 1, ref: "LS1" };
+  const grille = (x: number) => `(gr_circle(center ${x} 20)(end ${x+14.5} 20)(layer "F.SilkS"))` +
+    [-8,-4,0,4,8].map(dx => `(gr_line(start ${x+dx} 12)(end ${x+dx} 28)(layer "F.SilkS"))`).join("");
+  const preview = (s: string, accessory = driver) => assemblyPreview(`(kicad_pcb ${s})`, [], undefined, [accessory]);
+  expect(preview(grille(50)).assemblies[0]).toMatchObject({ label: "Speaker LS1", reference: true, x: 50, y: 20 });
+  expect(board(grille(50)).assemblies).toHaveLength(0);
+  for (const s of ["", seat, grille(50)+grille(90), grille(50).replaceAll("F.SilkS","B.SilkS")]) {
+    expect(preview(s).assemblies).toHaveLength(0);
+    expect(preview(s).warnings.join(" ")).toContain("Speaker placement missing for LS1");
+  }
+  expect(preview(grille(50), {...driver, qty: 2}).assemblies).toHaveLength(0);
+  expect(preview(grille(50), {...driver, name: "40 mm speaker"}).assemblies).toHaveLength(0);
+});
+
+test("a speaker overlay preserves the native model roots and their independent transforms", async () => {
+  const doc = new Document(), io = new WebIO();
+  const parent = doc.createNode().setTranslation([.01,0,0]);
+  const module = doc.createNode("J1_MODULE").setTranslation([.02,0,0]);
+  parent.addChild(module);
+  doc.createScene().addChild(parent);
+  const preview = assemblyPreview(`(kicad_pcb ${left + right + seat + legend})`, [], new Set(["J1_MODULE", "J1_HEADER", "J2_HEADER"]));
+  const bytes = await assemblyGlb(await io.writeBinary(doc), preview);
+  const roots = measureGlb(bytes).roots;
+  expect(roots.find(n => n.name === "J1_MODULE")?.origin.x).toBeCloseTo(30);
+  expect(roots.find(n => n.name === "Approximate Speaker")?.origin.x).toBeCloseTo(72);
+  const nodes = (await io.readBinary(bytes)).getRoot().listNodes();
+  expect(nodes.find(n => n.getName() === "J1_MODULE")?.getExtras()["fabplaneMate"]).toBe("J2");
+});

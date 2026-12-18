@@ -52,7 +52,7 @@ export function useComponentStudio(
   };
   const query = useQuery({
     queryKey: key,
-    enabled: (open || saved) && source.enabled !== false,
+    enabled: (open || saved || (ready && !!blob)) && source.enabled !== false,
     queryFn: () => call<StudioReport>({ action: "inspect" }),
     retry: false,
     staleTime: 30000,
@@ -94,8 +94,8 @@ export function useComponentStudio(
         const a = active?.ref === p.ref ? active.adjustment : p.adjustment;
         if (a && (!a.candidate || manual.get(p.ref) === a.candidate)) adjustments.set(p.ref, a);
       }
-    return { studio, adjustments, refs, inspect: open && ready && !!report, onFit };
-  }, [active, open, report, studio, ready, onFit, manual]);
+    return { studio, adjustments, refs, inspect: ready && !!report, onFit };
+  }, [active, report, studio, ready, onFit, manual]);
   async function run(label: string, fn: () => Promise<void>) {
     if (task) return;
     setTask(label);

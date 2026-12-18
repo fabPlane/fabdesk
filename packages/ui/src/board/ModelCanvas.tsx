@@ -429,7 +429,7 @@ export default function ModelCanvas({ previewSettings,projectId, path, blob, sel
           if(!prefs||disposed)return;
           clearTimeout(fitTimer);
           const parts=pose.apply(prefs.refs,prefs.adjustments);
-          if(prefs.inspect)fitTimer=setTimeout(()=>{if(!disposed)prefs.onFit(inspectFit(parts))},140);
+          if(prefs.inspect)fitTimer=setTimeout(()=>{if(!disposed)prefs.onFit(inspectFit(parts,prefs.refs))},140);
           lighting();updateSelection.current?.();render();
         };
         applyPreview.current();

@@ -23,7 +23,7 @@ type Assembly = {
   angle: number;
   shapes: Shape[];
 };
-type Preview = { assemblies: Assembly[]; warnings: string[]; thickness: number };
+type Preview = { mates: Map<string, string>; assemblies: Assembly[]; warnings: string[]; thickness: number };
 
 // Export at the PCB origin whenever a fallback could be needed. A declared model
 // is replaced only after KiCad explicitly reports that it could not load this ref.
@@ -43,8 +43,9 @@ export function assemblyPreview(
       return ref ? [ref] : [];
     }),
   );
-  const { assemblies, warnings, thickness } = detectAssemblies(text, missing, loaded, accessories);
+  const { assemblies, warnings, thickness, mates } = detectAssemblies(text, missing, loaded, accessories);
   return {
+    mates,
     assemblies: assemblies.map(({ build, ...placement }) => ({ ...placement, shapes: build() })),
     warnings,
     thickness,
@@ -65,12 +66,14 @@ function detectAssemblies(
   accessories: Accessories = [],
 ) {
   const result = {
+    mates: new Map<string, string>(),
     assemblies: [] as Placement[],
     separate: [] as string[],
     warnings: [] as string[],
     thickness: 1.6,
   };
   if (
+    !accessories.some(a => a.kind === "accessory" && /speaker/i.test(a.name)) &&
     !(missing && hasSwitchFootprints(text)) &&
     !/teensy|MAX98357|speaker|spk|ohm|Ω|breakout|devkit/i.test(text)
   )
@@ -186,6 +189,7 @@ function detectAssemblies(
       result.separate.push("Teensy 4.1 (" + a.ref + "/" + b.ref + ")");
       if (loaded?.has(a.ref + "_MODULE")) {
         used.add(a);
+        result.mates.set(a.ref + "_MODULE", b.ref);
         if (!loaded.has(a.ref + "_HEADER") || !loaded.has(b.ref + "_HEADER"))
           result.warnings.push("Check both Teensy header rows. Header CAD is incomplete.");
         continue;
@@ -249,9 +253,37 @@ function detectAssemblies(
       layerOf(t) === "F.SilkS" &&
       /^(?:speaker|spk|(?:4|8|16|32)\s*(?:ohms?|Ω))$/i.test(String(t[1]).trim()),
   );
-  for (const t of labels) {
-    const x = numberAt(child(t, "at"), 1),
-      y = numberAt(child(t, "at"), 2);
+  const drivers = accessories.filter(a => a.kind === "accessory" && /\bspeaker\b/i.test(a.name));
+  const candidate = drivers[0];
+  const seats = labels.map(t => child(t, "at"));
+  // An unlabelled cutout is not a placement. Require an explicit accessory,
+  // matching diameter and a unique grille of parallel, centred silk strokes.
+  if (!labels.length && drivers.length === 1 && candidate?.qty === 1) {
+    const diameter = Number(/\b(\d+(?:\.\d+)?)\s*mm\b/i.exec(candidate.name)?.[1]);
+    const strokes = children(root, "gr_line").filter(l => layerOf(l) === "F.SilkS");
+    const grilles = circles.length * strokes.length > 250000 ? [] : circles.filter(circle => {
+      if (layerOf(circle) !== "F.SilkS" || !(diameter >= 10 && diameter <= 150)) return false;
+      const at = child(circle, "center"), end = child(circle, "end");
+      const x = numberAt(at, 1), y = numberAt(at, 2), u = numberAt(end, 1), v = numberAt(end, 2);
+      if (x === null || y === null || u === null || v === null) return false;
+      const r = Math.hypot(u - x, v - y);
+      if (2 * r < diameter || 2 * r > diameter + 1.5) return false;
+      const offsets = [new Set<number>(), new Set<number>()];
+      for (const line of strokes) {
+        const a = child(line, "start"), b = child(line, "end");
+        const ax = numberAt(a, 1), ay = numberAt(a, 2), bx = numberAt(b, 1), by = numberAt(b, 2);
+        if (ax === null || ay === null || bx === null || by === null ||
+            Math.max(Math.hypot(ax-x, ay-y), Math.hypot(bx-x, by-y)) > r ||
+            Math.hypot(ax-bx, ay-by) < r * .45) continue;
+        if (ax === bx && Math.abs((ay+by)/2-y) < .15) offsets[0]!.add(ax-x);
+        if (ay === by && Math.abs((ax+bx)/2-x) < .15) offsets[1]!.add(ay-y);
+      }
+      return offsets.some(set => set.size >= 5 && [...set].some(n => n < -r*.25) && [...set].some(n => n > r*.25));
+    });
+    if (grilles.length === 1) seats.push(child(grilles[0]!, "center"));
+  }
+  for (const at of seats) {
+    const x = numberAt(at, 1), y = numberAt(at, 2);
     if (x === null || y === null) continue;
     if (result.assemblies.some((a) => a.x === x && a.y === y)) continue;
     const radii: number[] = [];
@@ -271,19 +303,17 @@ function detectAssemblies(
       })
     )
       continue;
+    if (!labels.length && candidate && fps.some(f => footprintRef(f) === candidate.ref)) continue;
     result.separate.push("Speaker (silkscreen seat)");
+    if (!labels.length) result.warnings.push("Speaker placement inferred from grille. Verify location and mounting clearance.");
     // Only offer a reference for a single unassigned driver and a single
     // matching seat. A generic description cannot establish the ordered SKU.
-    const drivers = accessories.filter(
-      (a) => a.kind === "accessory" && /\bspeaker\b/i.test(a.name),
-    );
-    const candidate = drivers[0],
-      diameter = 2 * Math.min(...radii);
+    const diameter = 2 * Math.min(...radii);
     if (
       candidate &&
       drivers.length === 1 &&
       candidate.qty === 1 &&
-      labels.length === 1 &&
+      seats.length === 1 &&
       diameter >= 28 &&
       diameter <= 29.5 &&
       /^[a-z][\w-]*$/i.test(candidate.ref) &&
@@ -315,6 +345,11 @@ function detectAssemblies(
       angle: 0,
       build: () => speaker(2 * Math.min(...radii)),
     });
+  }
+  for (const driver of drivers) {
+    if (!fps.some(f => footprintRef(f) === driver.ref) &&
+        !result.assemblies.some(a => a.label === "Speaker " + driver.ref || (a.label === "Speaker" && seats.length === 1 && drivers.length === 1 && driver.qty === 1)))
+      result.warnings.push("Speaker placement missing for " + driver.ref + ". No unique mounting position. Confirm the speaker location.");
   }
   for (const part of result.assemblies)
     if (!part.reference)
@@ -353,7 +388,7 @@ export async function assemblyGlb(
   parts?: import("./part-catalog").PartVariants,
 ): Promise<Uint8Array> {
   const refs = moduleRefs(parts);
-  if (!preview.assemblies.length && !refs.size) return bytes;
+  if (!preview.assemblies.length && !refs.size && !preview.mates.size) return bytes;
   const { WebIO } = await import("@gltf-transform/core");
   const io = new WebIO();
   const input = await io.binaryToJSON(bytes);
@@ -366,6 +401,10 @@ export async function assemblyGlb(
   }
   const doc = await io.readJSON(input);
   if (refs.size) finishModules(doc, refs);
+  for (const node of doc.getRoot().listNodes()) {
+    const mate = preview.mates.get(node.getName());
+    if (mate) node.setExtras({ ...node.getExtras(), fabplaneMate: mate });
+  }
   const root = doc.getRoot(),
     scene = root.getDefaultScene() ?? root.listScenes()[0];
   if (!scene || root.listExtensionsRequired().length) throw new Error("Unsupported assembly scene");

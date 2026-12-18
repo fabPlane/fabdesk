@@ -46,3 +46,6 @@
 .fd-model-transfers li span { color:var(--fd-accent); }
 .fd-model-transfers li small { color:var(--fd-muted); grid-column:1 / -1; overflow-wrap:anywhere; font-size:11px; }
 @media (prefers-reduced-motion:reduce) { .fd-model-transfers * { animation:none !important; } }
+
+.fd-fit-alert { margin-left:auto; padding:5px 10px; border-radius:7px; border:1px solid currentColor; background:transparent; color:var(--fd-warning, #cd862a); font-size:12px; font-weight:600; cursor:pointer; }
+.fd-fit-alert:hover { background:var(--fd-panel-2); }
