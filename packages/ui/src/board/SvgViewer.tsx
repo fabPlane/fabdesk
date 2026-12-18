@@ -13,7 +13,7 @@ import "./svg-viewer-tools.css";
 const schematicViews = new DrawingViewportMemory();
 
 /** Zoomable vector image, isolated from the app's DOM and CSS layout. */
-export function SvgViewer({ svg, viewKey, viewportKey, toolbar, overlay, commentMode = false, initialFit = "sheet", fitLabel = "Fit sheet", focusRegion, focusMotionEnabled = true, onRegionFocused, onDrawingClick, onDrawingEscape }: {
+export function SvgViewer({ svg, viewKey, viewportKey, toolbar, overlay, commentMode = false, initialFit = "sheet", fitLabel = "Fit sheet", focusRegion, focusMotionEnabled = true, onManualView, onRegionFocused, onDrawingClick, onDrawingEscape }: {
   svg: string;
   /** Preserve zoom and scroll when only presentation (such as blend) changes. */
   viewKey?: string;
@@ -27,6 +27,7 @@ export function SvgViewer({ svg, viewKey, viewportKey, toolbar, overlay, comment
   /** Verified SVG coordinates, never raw native coordinates without a frame check. */
   focusRegion?: SvgBox & { key: string; animate?: boolean };
   focusMotionEnabled?: boolean;
+  onManualView?: () => void;
   onRegionFocused?: () => void;
   onDrawingClick?: (point: SvgPoint, event?: MouseEvent<HTMLDivElement>) => void;
   /** Return true when a source-local selection was dismissed. */
@@ -171,6 +172,7 @@ export function SvgViewer({ svg, viewKey, viewportKey, toolbar, overlay, comment
   // Keep the padded drawing area, but stop re-framing this selection after the
   // user takes control. A new selection or explicit Focus has a fresh key.
   const takeCameraControl = () => {
+    onManualView?.();
     manualFocusKey.current = focusRegion?.key ?? null;
     const host = drawing.current, frame = viewport.current;
     const visible = focusMotion.current && host?.getBoundingClientRect();

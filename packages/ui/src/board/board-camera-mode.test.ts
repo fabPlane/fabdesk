@@ -64,3 +64,20 @@ test("orthographic focus fits millimetre parts and accounts for height after orb
   expect(boardPartZoom(camera, led)).toBeCloseTo(9.2);
   expect(boardPartZoom(camera, new Vector3())).toBe(camera.zoom);
 });
+
+test("angled overview leaves room for the projected corners of a tall assembly", () => {
+  const camera = new OrthographicCamera(-100, 100, 60, -60);
+  const size = new Vector3(104, 25, 63.5);
+  for (const side of [1, -1]) {
+    camera.up.set(0, 0, -1);
+    camera.position.set(.45, side, .8).setLength(300);
+    camera.lookAt(0, 0, 0);
+    camera.updateMatrixWorld();
+    camera.zoom = boardPartZoom(camera, size, .8);
+    camera.updateProjectionMatrix();
+    for (const x of [-52, 52]) for (const y of [-12.5, 12.5]) for (const z of [-31.75, 31.75]) {
+      const projected = new Vector3(x, y, z).project(camera);
+      expect(Math.max(Math.abs(projected.x), Math.abs(projected.y))).toBeLessThanOrEqual(.800001);
+    }
+  }
+});

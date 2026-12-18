@@ -91,6 +91,12 @@ export default function ModelCanvas({ previewSettings,projectId, path, blob, sel
   const savedCamera = useRef<CameraState | null>(null);
   const framedSelection = useRef<{ scope: string; ref: string | null } | null>(null);
   const zoom = useRef<((factor: number) => void) | null>(null);
+  const angledView = useRef<(() => void) | null>(null);
+  const followPicker = useRef<string | null>(null);
+  const pickPart = (ref: string) => {
+    followPicker.current = framedSelection.current?.scope === selection.scope && framedSelection.current.ref === selection.ref ? ref : null;
+    selection.select(ref);
+  };
   const fit = useRef<(() => void) | null>(null);
   const query = useProjectBlobUrl(projectId, blob ? null : path);
   const data = blob ?? query.data, isPending = !blob && query.isPending, isError = !blob && query.isError, refetch = query.refetch;
@@ -222,6 +228,18 @@ export default function ModelCanvas({ previewSettings,projectId, path, blob, sel
         let restore: (() => void) | null = null;
         const forgetView = () => { restore = null; setRestoreView(null); };
         fit.current = () => { forgetView(); reset(); };
+        angledView.current = () => {
+          if (!(camera instanceof THREE.OrthographicCamera) || !controls) return;
+          forgetView();
+          reset();
+          const side = requestedView.current.side === "top" ? 1 : -1;
+          camera.position.set(.45, side, .8).setLength(span * 3);
+          controls.update();
+          camera.updateMatrixWorld();
+          camera.zoom = boardPartZoom(camera, size, .8);
+          camera.updateProjectionMatrix();
+          render();
+        };
         zoom.current = (factor) => {
           framedSelection.current = null; stopMotion();
           if (!camera || !controls) return;
@@ -284,6 +302,8 @@ export default function ModelCanvas({ previewSettings,projectId, path, blob, sel
             // Revalidating unchanged source bytes must not forget a focused part.
             // Keep intent across loading/model replacement, but never across scope
             // or reference changes, and never render an unverified highlight.
+            const follow = followPicker.current === current.ref && current.ref !== null && framedSelection.current?.scope === current.scope;
+            followPicker.current = null;
             if (!selectionIsFramed()) framedSelection.current = null;
             stopMotion();
             const references = requestedComponents.current && current.ready && receipt?.sha256 === digest ? receipt.references : null;
@@ -299,7 +319,7 @@ export default function ModelCanvas({ previewSettings,projectId, path, blob, sel
             canvas.dataset["tintedMeshes"] = String(tint.apply(selectedObjects));
             canvas.dataset["selectedComponent"] = visible ? current.ref! : "";
             setSelectionNotice(!requestedComponents.current ? undefined : !current.ready || receipt?.sha256 !== digest ? "Selection paused" : current.ref && !visible ? `${current.ref} has no selectable model in this preview` : undefined);
-            if (visible && selectionIsFramed()) focusSelection.current?.(false);
+            if (visible && (follow || selectionIsFramed())) focusSelection.current?.(follow);
             render();
           };
           updateSelection.current = sync;
@@ -467,7 +487,7 @@ export default function ModelCanvas({ previewSettings,projectId, path, blob, sel
       }
     })();
     return () => {
-      disposed = true; applyPreview.current=null; clearTimeout(settleTimer); changeView.current = null; changeComponents.current = null; stopMotion(); stopInput(); stopRendering(); fit.current = null; zoom.current = null; updateSelection.current = null; focusSelection.current = null; cleanupSelection?.();
+      disposed = true; applyPreview.current=null; clearTimeout(settleTimer); changeView.current = null; changeComponents.current = null; stopMotion(); stopInput(); stopRendering(); angledView.current = null; fit.current = null; zoom.current = null; updateSelection.current = null; focusSelection.current = null; cleanupSelection?.();
       if (camera && controls) savedCamera.current = {
         position: camera.position.clone(), target: controls.target.clone(), up: camera.up.clone(), minDistance: controls.minDistance,
         board: camera instanceof THREE.OrthographicCamera && appliedView ? { camera: camera.clone(), target: controls.target.clone(), view: appliedView } : null,
@@ -481,10 +501,12 @@ export default function ModelCanvas({ previewSettings,projectId, path, blob, sel
   }, [data, path, retry]);
 
   return <div className="fd-model-canvas" data-testid="model-canvas" onKeyDown={event => { if (event.key === "Escape" && selectionSource && selection.ref && !(event.target instanceof Element && event.target.closest("input, textarea, select, [role=dialog]"))) { selection.clear(); event.preventDefault(); event.stopPropagation(); } }}>
-    {selectionSource && <PartSelectionBar target={selectionToolbar} reference={selection.ref} references={selection.ready && modelParts ? selection.index.data?.references ?? [] : []} onSelect={selection.select} onClear={selection.clear} onFocus={modelParts?.has(selection.ref ?? "") ? () => focusSelection.current?.() : undefined} notice={selectionNotice} />}
+    {selectionSource && <PartSelectionBar target={selectionToolbar} reference={selection.ref} references={selection.ready && modelParts ? selection.index.data?.references ?? [] : []} onSelect={pickPart} onClear={selection.clear} onFocus={modelParts?.has(selection.ref ?? "") ? () => focusSelection.current?.() : undefined} notice={selectionNotice} />}
     <div ref={host} className="fd-model-viewport" />
     {(isPending || (loading && data !== null)) && !error && !isError && <div className="fd-model-message" role="status"><Spinner /><span>Opening model…</span></div>}
     {(error || isError || data === null) && <div className="fd-model-message" role="alert"><p>{error ?? (isError ? "Could not load the saved model." : "Model file not found.")}</p><Button onClick={() => { savedCamera.current = null; setRetry((n) => n + 1); if (!blob) void refetch(); }}>Retry preview</Button></div>}
-    <div className="fd-model-view-tools"><Button size="sm" title="Zoom out" aria-label="Zoom out" disabled={viewUnavailable} onClick={() => zoom.current?.(1.25)}>−</Button><Button size="sm" title="Zoom in" aria-label="Zoom in" disabled={viewUnavailable} onClick={() => zoom.current?.(.8)}>+</Button><Button size="sm" disabled={viewUnavailable} onClick={() => fit.current?.()}>Fit view</Button>{restoreView && <Button size="sm" title="Restore camera position and zoom before focus" onClick={restoreView}>Restore zoom</Button>}<span>{viewMode === "2d" ? "Drag to pan · Scroll to zoom" : "Drag to orbit · Arrow keys pan"}</span></div>
+    <div className="fd-model-view-tools"><Button size="sm" title="Zoom out" aria-label="Zoom out" disabled={viewUnavailable} onClick={() => zoom.current?.(1.25)}>−</Button><Button size="sm" title="Zoom in" aria-label="Zoom in" disabled={viewUnavailable} onClick={() => zoom.current?.(.8)}>+</Button><Button size="sm" disabled={viewUnavailable} onClick={() => fit.current?.()}>Fit view</Button>
+      {viewMode === "3d" && <Button size="sm" title="Show the whole board at an angle" disabled={viewUnavailable} onClick={() => angledView.current?.()}>Angled view</Button>}
+      {restoreView && <Button size="sm" title="Restore camera position and zoom before focus" onClick={restoreView}>Restore zoom</Button>}<span>{viewMode === "2d" ? "Drag to pan · Scroll to zoom" : "Drag to orbit · Arrow keys pan"}</span></div>
   </div>;
 }

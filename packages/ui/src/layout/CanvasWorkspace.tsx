@@ -31,7 +31,6 @@ import { ProjectHome } from "./ProjectHome";
 import { ProjectOverview } from "./ProjectOverview";
 import { ProjectStatus } from "./ProjectStatus";
 import { SketchStartReference } from "./SketchStartReference";
-import { WorkspaceBackButton } from "./WorkspaceBackButton";
 import { WorkspaceMenu } from "./WorkspaceMenu";
 
 type HomeView = "all" | "projects" | "work";
@@ -170,7 +169,7 @@ export function CanvasWorkspace({ onNewChat, coreStatus, banner }: AppShellProps
       <button className="fd-canvas-brand" title="Project overview" onClick={() => { if (projectId) openArea("overview"); else { ui().setActiveThread(null); setHomeView("all"); } }}>
         <FabPlaneLogo /><span>fabPlane</span>
       </button>
-      {projectId ? <><WorkspaceBackButton /><strong className="fd-project-identity" title={name}>{name}</strong><Button className="fd-header-home" size="sm" variant="ghost" onClick={() => ui().goHome(client.baseUrl)} title="Return to Home. Running work continues.">Home</Button></> : <span className="fd-home-header-label">Home</span>}
+      {projectId ? <><strong className="fd-project-identity" title={name}>{name}</strong><Button className="fd-header-home" size="sm" variant="ghost" onClick={() => ui().goHome(client.baseUrl)} title="Return to Home. Running work continues.">Home</Button></> : <span className="fd-home-header-label">Home</span>}
       {isDraft && <span className="fd-idea-badge">Draft</span>}
       {referenceStart && <span className="fd-canvas-breadcrumb"><span>/</span><strong>Start with sketch</strong></span>}
       <div className="fd-canvas-header-actions">
