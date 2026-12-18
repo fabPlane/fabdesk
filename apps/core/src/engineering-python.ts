@@ -2,7 +2,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { existsSync } from "node:fs";
 import { stat, mkdtemp, mkdir, rename, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { dirname, join, resolve } from "node:path";
+import { delimiter, dirname, isAbsolute, join, resolve } from "node:path";
 import { findKicadCli } from "@fabdesk/kicad";
 import { bootstrapUv, findUv, krtLockText } from "@fabdesk/tools";
 import lock from "./engineering-lock.json";
@@ -19,6 +19,43 @@ function engineeringDir(home: string) {
 export function installedPython(home: string) {
   const path = join(engineeringDir(home), interpreter);
   return existsSync(path) ? path : undefined;
+}
+
+/** Expose only the two Python commands, never the rest of an override's bin directory. */
+export async function agentPython(home: string, source: NodeJS.ProcessEnv = process.env) {
+  const override = source.FABDESK_PYTHON;
+  const python = override || installedPython(home);
+  if (!python || !isAbsolute(python) || !Bun.which(python)) return undefined;
+  const host =
+    source.PATH &&
+    (Bun.which("python3", { PATH: source.PATH }) || Bun.which("python", { PATH: source.PATH }));
+  const dir = join(resolve(home), "agent-python-v1");
+  // Build both entry points together, including when multiple agents start at once.
+  if (!existsSync(dir)) {
+    await mkdir(resolve(home), { recursive: true });
+    const work = await mkdtemp(dir + "-");
+    try {
+      const win = process.platform === "win32";
+      const launch = win
+        ? '@echo off\r\nsetlocal DisableDelayedExpansion\r\nset "PYTHONHOME="\r\nset "PYTHONPATH="\r\nset "VIRTUAL_ENV="\r\n"%FABDESK_PYTHON%" %*\r\n'
+        : '#!/bin/sh\nunset PYTHONHOME PYTHONPATH VIRTUAL_ENV\nexec "$FABDESK_PYTHON" "$@"\n';
+      for (const name of ["python", "python3"])
+        await writeFile(join(work, name + (win ? ".cmd" : "")), launch, { mode: 0o700 });
+      await rename(work, dir).catch((error) => {
+        if (!existsSync(dir)) throw error;
+      });
+    } finally {
+      await rm(work, { recursive: true, force: true });
+    }
+  }
+  return {
+    kind: override ? ("custom" as const) : ("managed" as const),
+    env: {
+      FABDESK_PYTHON: python,
+      ...(host ? { FABDESK_HOST_PYTHON: host } : {}),
+      PATH: [dir, source.PATH].filter(Boolean).join(delimiter),
+    },
+  };
 }
 
 function cleanEnv() {

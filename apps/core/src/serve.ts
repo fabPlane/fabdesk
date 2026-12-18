@@ -1,7 +1,7 @@
 import { WorkHub } from "./work-hub";
 import { prepareAgentCli } from "./agent-cli";
 /** `fabdesk-core serve`: bind, write the handshake, print the ReadyLine, run until told to stop. */
-import { installedPython } from "./engineering-python";
+import { agentPython } from "./engineering-python";
 import { AGENT_OWNER_DIR, recoverAgentProcesses, stopAgentProcess } from "@fabdesk/agents";
 import { chmod, mkdir, rename, writeFile, unlink } from "node:fs/promises";
 import { join, basename } from "node:path";
@@ -538,6 +538,10 @@ export async function serve(opts: ServeOptions = {}): Promise<Daemon> {
   let mcpUrl = "";
   let cliPath: Promise<string> | undefined;
   const activeCli = () => cliPath ??= prepareAgentCli(config.home, /^(bun|bun-debug)(\.exe)?$/i.test(basename(process.execPath)) ? [process.execPath, fileURLToPath(new URL("./main.ts", import.meta.url))] : [process.execPath]).catch(error => { cliPath = undefined; throw error; });
+  const pythonForAgent = () => agentPython(config.home).catch(error => {
+    logger.warn("Agent Python unavailable", { error: String(error) });
+    return undefined;
+  });
   const runs = new AgentRunManager({
     store,
     emit: (e) => bus.emit(e),
@@ -555,9 +559,9 @@ export async function serve(opts: ServeOptions = {}): Promise<Daemon> {
         services.kicad.resolveCli().catch(() => null),
         services.design.status(),
       ]);
-      const python = process.env.FABDESK_PYTHON || installedPython(config.home);
+      const python = await pythonForAgent();
       return {
-        ...(python ? { FABDESK_PYTHON: python } : {}),
+        ...python?.env,
         [AGENT_OWNER_DIR]: ownerDir,
         FABDESK_PROJECT_DIR: cwd,
         FABDESK_CLI: await activeCli(),
@@ -591,7 +595,9 @@ export async function serve(opts: ServeOptions = {}): Promise<Daemon> {
         .map((f) => join(project.dir, "sketches", f.path));
       const board = project.manifest().board;
       const cli = await services.kicad.resolveCli().catch(() => null);
+      const python = await pythonForAgent();
       return agents.writeAgentDocs(project.dir, {
+        engineeringPython: python?.kind,
         projectName: project.name,
         toolsMarkdown: v2ToolsMarkdown(v2CoreRegistry),
         boardWorkflow: false,
@@ -605,7 +611,7 @@ export async function serve(opts: ServeOptions = {}): Promise<Daemon> {
         ...(cli ? { kicadCli: cli.path } : {}),
         bundledRouter: Boolean(process.env.FREEROUTING_JAR && process.env.FABDESK_FREEROUTING_JAVA),
         shellExecutables: Object.fromEntries(
-          ["python3", "rg", "bun"].flatMap((name) => {
+          (python ? ["rg", "bun"] : ["python3", "rg", "bun"]).flatMap((name) => {
             const path = Bun.which(name);
             return path ? [[name, path]] : [];
           }),

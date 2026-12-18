@@ -10,7 +10,16 @@ Use standard Python libraries from a shell or an agent. Any existing Python inte
 
 Setup is explicit and requires network access on a fresh machine. It uses uv (including the existing verified bootstrap when needed), managed CPython 3.12 and hash-locked binary wheels. It installs under the Fabdesk data directory in a separate environment from the router. The Linux x64 installation used about 323 MiB including Python, excluding caches. A changed dependency lock selects a new environment. Repeat setup after a lock change.
 
-Once installed, scripts can run offline. For isolated shells, provision before isolation and make the entire environment including its base interpreter visible at the same paths. Fabdesk passes the installed interpreter as `FABDESK_PYTHON` to new agent processes. To use an existing compatible environment instead, set that variable to its absolute Python executable path. The override takes precedence when running scripts. System Python and PATH stay unchanged. The launcher clears inherited PYTHONHOME, PYTHONPATH and VIRTUAL_ENV.
+New agent sessions automatically use the installed interpreter for both `python` and `python3`. A script can use ordinary imports, including when invoked through a shebang on Linux or macOS.
+
+```sh
+python3 -c 'import numpy, scipy, shapely, sexpdata, kipy'
+python optimize.py
+```
+
+Fabdesk adds two launchers to the agent's PATH only. They clear inherited PYTHONHOME, PYTHONPATH and VIRTUAL_ENV for the Python process. The desktop and external terminals keep their original PATH. Agents can invoke the original host interpreter through `"$FABDESK_HOST_PYTHON"` when present. If a shell profile resets PATH, the absolute interpreter remains available as `"$FABDESK_PYTHON"`.
+
+Without a configured interpreter, ordinary Python commands keep using the host environment. If setup runs inside an existing agent session, use `"$FABDESK_CLI" python` immediately. New agent processes pick up the ordinary command names. An absolute FABDESK_PYTHON override selects a custom interpreter with its own packages. For isolated shells, provision before isolation and make the entire environment including its base interpreter visible at the same paths. No network is needed to run installed scripts.
 
 ## Native editing
 

@@ -2,6 +2,7 @@ import { expect, test } from "bun:test";
 import { mkdtemp, rm, readdir, writeFile, chmod } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { agentPython } from "./engineering-python";
 import { cliUsage } from "./main";
 import lock from "./engineering-lock.json";
 
@@ -79,6 +80,56 @@ exit 17
       expect((await readdir(dir)).filter((path) => path.startsWith("fp-"))).toEqual([]);
     } finally {
       await rm(dir, { recursive: true, force: true });
+    }
+  },
+);
+
+test.skipIf(process.platform === "win32")(
+  "agent shells resolve both Python names without shadowing other tools",
+  async () => {
+    const home = await mkdtemp(join(tmpdir(), "python home "));
+    const original = process.env.PATH;
+    try {
+      const host = join(home, "python3");
+      const custom = join(home, "user's interpreter");
+      await writeFile(host, "#!/bin/sh\necho host\n", { mode: 0o700 });
+      await writeFile(
+        custom,
+        `#!/bin/sh
+[ -z "$PYTHONHOME$PYTHONPATH$VIRTUAL_ENV" ] || exit 9
+printf '%s\\n' "$@"
+`,
+        { mode: 0o700 },
+      );
+      const source = { PATH: home + ":/usr/bin:/bin" };
+      expect(await agentPython(home, source)).toBeUndefined();
+      expect(
+        await agentPython(home, { ...source, FABDESK_PYTHON: join(home, "missing") }),
+      ).toBeUndefined();
+      const configs = await Promise.all(
+        [1, 2].map(() => agentPython(home, { ...source, FABDESK_PYTHON: custom })),
+      );
+      for (const config of configs) {
+        expect(config?.kind).toBe("custom");
+        expect(config?.env.FABDESK_HOST_PYTHON).toBe(host);
+        const p = Bun.spawn(
+          [
+            "/bin/sh",
+            "-c",
+            `python 'one two' && python3 'literal $(echo nope)' && "$FABDESK_HOST_PYTHON"`,
+          ],
+          {
+            env: { ...config!.env, PYTHONHOME: "wrong", PYTHONPATH: "wrong", VIRTUAL_ENV: "wrong" },
+            stdout: "pipe",
+            stderr: "inherit",
+          },
+        );
+        expect(await new Response(p.stdout).text()).toBe("one two\nliteral $(echo nope)\nhost\n");
+        expect(await p.exited).toBe(0);
+      }
+      expect(process.env.PATH ?? "").toBe(original ?? "");
+    } finally {
+      await rm(home, { recursive: true, force: true });
     }
   },
 );
