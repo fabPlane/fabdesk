@@ -11,6 +11,7 @@ WORKFLOW = ROOT / ".github/workflows/select-linux-runner.yml"
 NOW = 1790909000
 NAS = ["self-hosted", "Linux", "X64", "tf-nas-ephemeral", "fabdesk"]
 FALLBACK = "blacksmith-4vcpu-ubuntu-2404"
+OVERFLOW = ["self-hosted", "Linux", "X64", "hyper-ms-lin-ci", "fabdesk"]
 
 
 def main():
@@ -48,7 +49,23 @@ def main():
         ("fork stays isolated under bootstrap", "", "", True, "", "github-hosted", "ubuntu-latest"),
         ("fork stays isolated under force", "", str(NOW + 300), True, "true", "blacksmith", "ubuntu-latest"),
     ]
-    for name, heartbeat, lease, fork, force, linux_runner, expected in cases:
+    cases = [(*case[:-1], False, "", case[-1]) for case in cases]
+    # An opted-in caller still needs a fresh, independently registered idle runner.
+    cases += [
+        ("busy NAS yields to ready overflow", "0", "", False, "", "", True, str(NOW), OVERFLOW),
+        ("fresh NAS retains priority", str(NOW - 10), "", False, "", "", True, str(NOW), NAS),
+        ("non-CI caller cannot opt in by heartbeat", "0", "", False, "", "", False, str(NOW), NAS),
+        ("freshness boundary", "0", "", False, "", "", True, str(NOW - 30), OVERFLOW),
+        ("stale overflow", "0", "", False, "", "", True, str(NOW - 31), NAS),
+        ("future overflow", "0", "", False, "", "", True, str(NOW + 1), NAS),
+        ("malformed overflow", "0", "", False, "", "", True, "invalid", NAS),
+        ("fork cannot use overflow", "0", "", True, "", "", True, str(NOW), "ubuntu-latest"),
+        ("explicit Blacksmith wins", "0", "", False, "yes", "", True, str(NOW), FALLBACK),
+        ("explicit GitHub-hosted wins", "0", "", False, "", "github-hosted", True, str(NOW), "ubuntu-latest"),
+        ("outage lease still applies without available overflow", "0", str(NOW + 300), False, "", "", True, "", FALLBACK),
+        ("ready overflow can take a NAS outage job", "0", str(NOW + 300), False, "", "", True, str(NOW), OVERFLOW),
+    ]
+    for name, heartbeat, lease, fork, force, linux_runner, allow_overflow, overflow_heartbeat, expected in cases:
         with tempfile.NamedTemporaryFile() as output:
             env = dict(
                 os.environ,
@@ -56,6 +73,8 @@ def main():
                 BLACKSMITH_RUNNER=FALLBACK,
                 FORCE_BLACKSMITH_LINUX=force,
                 LINUX_RUNNER=linux_runner,
+                ALLOW_HYPER_MS_LIN=str(allow_overflow).lower(),
+                HYPER_MS_LIN_IDLE_HEARTBEAT=overflow_heartbeat,
                 NAS_RUNNER_HEARTBEAT=heartbeat,
                 NAS_RUNNER_OUTAGE_UNTIL=lease,
                 GITHUB_OUTPUT=output.name,
