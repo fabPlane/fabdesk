@@ -19,7 +19,7 @@ Usage:
   fabdesk-core devices list [--json]                     # paired phones on the running daemon
   fabdesk-core devices revoke <id|label>
   fabdesk-core mcp [--standalone] [--apps] [--project <dir>] [--tool-timeout <sec>]   # --tool-timeout: the host's per-call timeout, if raised
-  fabpcb inspect [--board file.kicad_pcb] [--net name | --ref J1 | --pad J1.1 | --request @query.json]
+  fabpcb inspect [--board file.kicad_pcb] [--all | --net name | --ref J1 | --pad J1.1 | --request @query.json]
   fabpcb tool search <words> | describe <name> | call <name> [--request <json>] | batch --input @calls.jsonl
   fabpcb env describe [--project <dir>]
   fabpcb env exec [--project <dir>] -- <command> [arguments...]

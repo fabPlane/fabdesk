@@ -7,6 +7,7 @@ test("v2 agent instructions stay compact and well below the size budget", () => 
     projectName: "Agent Test",
     toolsMarkdown: v2ToolsMarkdown(createV2Registry()),
     v2Mode: true,
+    bundledRouter: true,
     fabdeskCli: "/opt/fabplane/resources/bin/fabpcb",
     kicadCli: "/mock/kicad-cli",
     shellExecutables: { python3: "/usr/bin/python3", rg: "/usr/bin/rg", bun: "/usr/local/bin/bun" },

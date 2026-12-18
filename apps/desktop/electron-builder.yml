@@ -85,6 +85,8 @@ linux:
       filter: ["fabdesk-core*", "open-catalog/**"]
     - from: ../../dist/pcb/linux-${arch}/
       to: pcb
+    - from: scripts/linux/kicad-cli
+      to: tools/kicad-cli
 win:
   icon: build/icon.ico
   executableName: fabplane

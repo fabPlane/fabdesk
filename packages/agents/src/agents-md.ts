@@ -12,6 +12,7 @@ export interface AgentDocsContext {
   mcpServerName: string;
   /** Resolved executable verified by the core; no guessed runtime paths. */
   kicadCli?: string | undefined;
+  bundledRouter?: boolean;
   shellExecutables?: Record<string, string> | undefined;
   /** The `board` toolset (board_check and the other stage tools) is registered: include the board start map. */
   boardWorkflow?: boolean | undefined;
@@ -76,7 +77,7 @@ export function renderAgentsMd(
 
 ${interfaceNote}
 ${ipcNote}
-${ctx.fabdeskCliUnavailableReason ?? (ctx.fabdeskCli ? `Active desktop CLI: \`${ctx.fabdeskCli}\`. For authenticated shell tool access use \`"$FABDESK_CLI" tool describe <name>\` or \`"$FABDESK_CLI" tool call <name> --request '<json>'\` (PowerShell: \`& $env:FABDESK_CLI tool describe <name>\`). This executable and the inherited endpoint/token belong to this running desktop. Keep credentials out of output.` : "")}
+${ctx.fabdeskCliUnavailableReason ?? (ctx.fabdeskCli ? `CLI \`${ctx.fabdeskCli}\` accepts \`"$FABDESK_CLI" tool describe <name>\` or \`"$FABDESK_CLI" tool call <name> --request '<json>'\` (PowerShell: \`& $env:FABDESK_CLI tool describe <name>\`). Never print credentials.` : "")}
 
 ## Board constraints (saved settings)
 Follow explicit user requirements over defaults. Verify layers and size.
@@ -103,14 +104,15 @@ ${
   ctx.interfaceMode
     ? ""
     : `${ctx.toolsMarkdown ? `${ctx.toolsMarkdown}\n\n` : ""}- All core PCB MCP tools are already loaded on \`${mcp}\`. Examples via project_status help=tool.field.
-- Edit native sheets with \`schematic_edit\` or compile \`circuit.netlist.json\` with \`circuit_build\`.
+- Edit sheets with \`schematic_edit\` or compile \`circuit.netlist.json\` with \`circuit_build\`.
 
 ## Working guidelines
 - Freedom by default: direct edits, Python and \`$KICAD_CLI\` are valid. Use \`board_check\` for DRC, parity, ERC or mating targets.
+- PCB JSON via \`"$FABDESK_CLI" inspect --pad J1.1\` or \`--all\` (parts, pads, segments, vias). \`--board FILE\` optional.${ctx.bundledRouter ? '\n- Freerouting via `"$FABDESK_FREEROUTING_JAVA" -jar "$FREEROUTING_JAR"`.' : ""}
 - Save confirmed drillProfile, railAmps and targets in board.intent.json (project_status help=intent). Use board_route action=repair, recheck with camDir after export. Report unchecked risks.
-- Never create symlinks in the project root. Respect KiCad locked items unless explicitly approved.${ctx.kicadCli ? `\n- Resolved KiCad CLI: \`${ctx.kicadCli}\`.` : ""}${
+- Never create symlinks in the project root. Respect KiCad locked items unless explicitly approved.${ctx.kicadCli ? `\n- KiCad: \`${ctx.kicadCli}\`.` : ""}${
         ctx.shellExecutables
-          ? `\n- Host executables: ${Object.entries(ctx.shellExecutables)
+          ? `\n- Host tools: ${Object.entries(ctx.shellExecutables)
               .map(([name, path]) => `\`${name}\` = \`${path}\``)
               .join("; ")}.`
           : ""

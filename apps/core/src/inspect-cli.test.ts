@@ -126,3 +126,32 @@ test("legacy footprint text gives the same pin, value and mating facts as curren
   expect(mixed.components?.[0]).toMatchObject({ ref: "U9", value: "" });
   expect(mixed.pinChecks?.[0]?.status).toBe("unknown");
 });
+
+test("inspect --all reads the selected board including padless parts and unassigned pads", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "inspect-all-"));
+  try {
+    const pcb = join(dir, "other board.kicad_pcb");
+    const transformed = board.replace("(at 20 30 90)", "(transform (translate 20 30) (rotate 90))");
+    const bytes = Buffer.from(transformed.slice(0, -1) + `
+      (footprint "Test:Mount" (layer "B.Cu") (at 8 2) (property "Reference" "H1"))
+      (via (at 22 35) (size 0.6) (drill 0.3) (layers "F.Cu" "B.Cu") (net 1))
+      (arc (start 22 35) (mid 23 36) (end 24 35) (layer "F.Cu") (width 0.2) (net 1)))`);
+    await writeFile(pcb, bytes);
+    const proc = Bun.spawn([process.execPath, join(import.meta.dir, "main.ts"), "inspect", "--all", "--board", pcb],
+      { cwd: dir, stdout: "pipe", stderr: "pipe" });
+    const result = JSON.parse(await new Response(proc.stdout).text());
+    expect(await proc.exited).toBe(0);
+    expect(result).toEqual(JSON.parse(JSON.stringify(inspectBoardFile(bytes, { all: true }))));
+    expect(result.components).toHaveLength(2);
+    expect(result.components[0]).toMatchObject({ ref: "J1", x: 20, y: 30, rot: 90 });
+    expect(result.pads[0]).toMatchObject({ x: 22, y: 29, net: "P" });
+    expect(result.pads).toHaveLength(3);
+    expect(result.pads[1].net).toBe("");
+    expect(result.segments).toHaveLength(1);
+    expect(result.vias).toHaveLength(1);
+    expect(result.arcNets).toEqual(["P"]);
+    expect(inspectBoardFile(bytes, { references: ["H1"] }).pads).toEqual([]);
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});

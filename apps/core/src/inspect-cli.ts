@@ -3,13 +3,14 @@ import { parseArgs } from "node:util";
 import { inspectBoardFile } from "@fabdesk/tools";
 
 const usage = `Read a saved PCB as JSON. No daemon, credentials, report writes or DRC.
-fabpcb inspect [--board board.kicad_pcb] [--net NAME] [--ref REF] [--pad REF.PAD]
+fabpcb inspect [--board board.kicad_pcb] [--all] [--net NAME] [--ref REF] [--pad REF.PAD]
 fabpcb inspect --from J1.1 --to U1.2 [--via-mm 1.6]
 Measure a single routed path between pad centers. Branches are separate. Via length defaults to zero.
+--all includes every component, pad, straight segment and via. Redirect large results to a file.
 Repeat selectors for their union. Nets include straight segments and vias. Arc and zone nets are flagged.
 Coordinates use KiCad board mm. Land dimensions are local mm, angles absolute degrees. Net assignments do not prove connectivity.
 fabpcb inspect --request @query.json
-JSON accepts nets, references, pads, pinChecks, mating, pathPairs and paths.
+JSON accepts all (boolean), nets, references, pads, pinChecks, mating, pathPairs and paths.
 Example: {"paths":[{"from":"J1.1","to":"U1.2","viaMm":1.6}]}
 Example: {"pads":["J1.1"],"pinChecks":[{"pad":"U1.1","net":"GND"}]}
 Example: {"pathPairs":[{"p":"P","n":"N","pPads":["J1.1","U1.1"],"nPads":["J1.2","U1.2"],"viaMm":1.6}]}
@@ -20,6 +21,7 @@ export async function inspectCli(args: string[]) {
     const { values } = parseArgs({
       args,
       options: {
+        all: { type: "boolean" },
         board: { type: "string" },
         request: { type: "string" },
         from: { type: "string" },
@@ -41,11 +43,12 @@ export async function inspectCli(args: string[]) {
       throw Error("Provide both --from REF.PAD and --to REF.PAD");
     const allowance = values["via-mm"];
     if (allowance !== undefined && !allowance.trim()) throw Error("Expected a number for --via-mm");
-    if (values.request !== undefined && (values.net || values.ref || values.pad || measuring))
+    if (values.request !== undefined && (values.all || values.net || values.ref || values.pad || measuring))
       throw Error("Use either --request or individual selectors");
     const query =
       values.request === undefined
         ? {
+            all: values.all,
             nets: values.net,
             references: values.ref,
             pads: values.pad,

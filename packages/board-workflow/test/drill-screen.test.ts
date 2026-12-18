@@ -43,3 +43,37 @@ test("detect via processing even with no supplier and unnetted NPTH in a transfo
   expect(screenDrills(text).viaProcess).toMatchObject({ requireFillCap: 1, missingAttributes: 1 });
   expect(screenDrills(text, profile).failedRules).toEqual(["padHoleGapMm"]);
 });
+
+test("through-via drill diameter is independent of ring and spacing limits", () => {
+  const text = board(via(0, 0) + via(2, 1).replace("drill 0.3", "drill 0.22") +
+    via(4, 2).replace("drill 0.3", "drill 0.24") +
+    via(6, 3).replace("(via ", "(via blind ").replace("drill 0.3", "drill 0.1"));
+  const measured = screenDrills(text, profile);
+  expect(measured.results.find(m => m.rule === "viaDrillMm")).toMatchObject({
+    minimumMm: 0.22, limitMm: null, belowLimit: null, worst: [{ x: 2, y: 1 }],
+  });
+  const custom = { source: "drawing", viaHoleGapMm: 0.2, padHoleGapMm: 0.4,
+    platedRingMm: 0.14, viaRingMm: 0.05, viaDrillMm: 0.3 };
+  const checked = screenDrills(text, custom);
+  expect(checked.failedRules).toEqual(["viaDrillMm"]);
+  expect(checked.results.find(m => m.rule === "viaDrillMm")?.belowLimit).toBe(2);
+  expect(drillProfile.safeParse({ ...custom, viaDrillMm: 0 }).success).toBe(false);
+});
+
+test("partial-stack drill limits are independent and never imply layer-aware spacing coverage", () => {
+  const partial = (kind: string, x: number, drill: number) =>
+    `(via ${kind} (at ${x} 0) (size 0.45) (drill ${drill}) (layers "F.Cu" "In1.Cu"))`;
+  const text = board(via(0, 0) + partial("micro", 1, 0.13) + partial("micro", 2, 0.09) +
+    partial("blind", 3, 0.18)).replace('(31 "B.Cu"', '(2 "In1.Cu" signal) (4 "In2.Cu" signal) (31 "B.Cu"');
+  const custom = { source: "fabricator", viaHoleGapMm: 0.2, padHoleGapMm: 0.4,
+    platedRingMm: 0.14, viaRingMm: 0.05, viaDrillMm: 0.25 };
+  const result = screenDrills(text, custom);
+  expect(result.status).toBe("partial");
+  expect(result.results.find(m => m.rule === "microviaDrillMm")).toMatchObject({
+    count: 2, minimumMm: 0.09, limitMm: null, worst: [{ x: 2 }],
+  });
+  expect(result.results.some(m => m.rule === "viaHoleGapMm")).toBe(false);
+  const checked = screenDrills(text, { ...custom, microviaDrillMm: 0.12, blindViaDrillMm: 0.2 });
+  expect(checked.failedRules).toEqual(["microviaDrillMm", "blindViaDrillMm"]);
+  expect(checked.results.find(m => m.rule === "microviaDrillMm")?.belowLimit).toBe(1);
+});

@@ -10,6 +10,9 @@ export const drillProfile = z.union([
     source: z.string().trim().min(1).max(256),
     platedRingMm: mm,
     viaRingMm: mm,
+    viaDrillMm: mm.optional(),
+    microviaDrillMm: mm.optional(),
+    blindViaDrillMm: mm.optional(),
     padHoleGapMm: mm,
     viaHoleGapMm: mm,
   }),
@@ -42,13 +45,14 @@ interface Hole {
 }
 interface Measurement {
   rule: Rule;
+  count: number;
   minimumMm: number;
   limitMm: number | null;
   belowLimit: number | null;
   worst: Hole[];
 }
 const scope =
-  "Nominal centered round through drills and simple lands only. This drill screen excludes slots, copper clearances, return paths and exported CAM.";
+  "Nominal via drills by type. Rings and gaps cover centered round through drills and simple lands only. This drill screen excludes slots, copper clearances, return paths and exported CAM.";
 
 export function screenDrills(text: string, profile?: Profile) {
   const root = parseSexpr(text);
@@ -63,9 +67,13 @@ export function screenDrills(text: string, profile?: Profile) {
     const limitMm = limits?.[rule] ?? null;
     const previous = measurements.get(rule);
     const belowLimit = limitMm === null ? null : (previous?.belowLimit ?? 0) + Number(value < limitMm - 1e-9);
+    const count = (previous?.count ?? 0) + 1;
     if (!previous || value < previous.minimumMm) {
-      measurements.set(rule, { rule, minimumMm: value, limitMm, belowLimit, worst: items });
-    } else previous.belowLimit = belowLimit;
+      measurements.set(rule, { rule, count, minimumMm: value, limitMm, belowLimit, worst: items });
+    } else {
+      previous.belowLimit = belowLimit;
+      previous.count = count;
+    }
   };
   for (const p of board.pads) {
     const land = p.land!;
@@ -88,12 +96,21 @@ export function screenDrills(text: string, profile?: Profile) {
     const node = viaNodes[i]!;
     const radius = num(kid(node, "drill")?.[1]) / 2;
     const id = String(kid(node, "uuid")?.[1] ?? "via " + (i + 1));
-    if (v.kind !== "through" || radius <= 0) {
+    if (radius <= 0) {
       skipped.push(id);
       return;
     }
     const hole = { id, x: v.x, y: v.y, radius, via: true };
+    // Diameter is measurable for partial-stack vias. Their ring and spacing
+    // require layer-aware checks, so keep them out of the through-hole sweep.
+    if (v.kind !== "through") {
+      if (v.kind === "micro") measure("microviaDrillMm", radius * 2, hole);
+      if (v.kind === "blind" || v.kind === "buried") measure("blindViaDrillMm", radius * 2, hole);
+      skipped.push(id + " " + v.kind + " ring/gap");
+      return;
+    }
     holes.push(hole);
+    measure("viaDrillMm", radius * 2, hole);
     if (kid(node, "padstack") || !num(kid(node, "size")?.[1])) skipped.push(id + " ring");
     else measure("viaRingMm", v.size / 2 - radius, hole);
   });
