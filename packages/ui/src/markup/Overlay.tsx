@@ -11,8 +11,8 @@ import {
   addStroke,
   emptyStrokes,
   extendPen,
-  replaceStroke,
   undoStroke,
+  withDraftStroke,
   type ArrowStroke,
   type MarkupPoint,
   type MarkupStroke,
@@ -68,7 +68,7 @@ export function MarkupOverlay() {
     const ctx = el.getContext("2d");
     if (!ctx) return;
     ctx.clearRect(0, 0, w, h);
-    const live = draft.current ? replaceStroke(modelRef.current, draft.current) : modelRef.current;
+    const live = withDraftStroke(modelRef.current, draft.current);
     drawStrokesOnCanvas(ctx, live.strokes, dpr);
   }, []);
 

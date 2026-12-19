@@ -6,9 +6,9 @@ import {
   clearStrokes,
   emptyStrokes,
   extendPen,
-  replaceStroke,
   strokeBounds,
   undoStroke,
+  withDraftStroke,
   type ArrowStroke,
   type PenStroke,
 } from "./strokes";
@@ -35,13 +35,20 @@ test("add, undo and clear keep the stroke list in order", () => {
   expect(clearStrokes(model).strokes).toEqual([]);
 });
 
-test("extendPen drops duplicate consecutive points and replaceStroke updates the live stroke", () => {
+test("extendPen drops duplicate consecutive points", () => {
   const start = pen("live", [{ x: 0, y: 0 }]);
   expect(extendPen(start, { x: 0, y: 0 }).points).toHaveLength(1);
   const longer = extendPen(start, { x: 3, y: 4 });
   expect(longer.points).toEqual([{ x: 0, y: 0 }, { x: 3, y: 4 }]);
-  const model = replaceStroke(addStroke(emptyStrokes(), start), longer);
-  expect(model.strokes).toEqual([longer]);
+});
+
+test("the live draft is appended, so the previous stroke stays visible while painting the next", () => {
+  const first = pen("a", [{ x: 0, y: 0 }, { x: 4, y: 0 }]);
+  const committed = addStroke(emptyStrokes(), first);
+  const draft = extendPen(pen("b", [{ x: 1, y: 1 }]), { x: 5, y: 5 });
+  expect(withDraftStroke(committed, draft).strokes).toEqual([first, draft]);
+  expect(withDraftStroke(committed, null)).toBe(committed);
+  expect(committed.strokes).toEqual([first]);
 });
 
 test("strokeBounds covers pen points and the arrow head, and boxesIntersect is AABB", () => {

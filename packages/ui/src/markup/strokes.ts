@@ -51,9 +51,9 @@ export function extendPen(stroke: PenStroke, point: MarkupPoint): PenStroke {
   return { ...stroke, points: [...stroke.points, point] };
 }
 
-export function replaceStroke(model: StrokeModel, stroke: MarkupStroke): StrokeModel {
-  if (model.strokes.length === 0) return addStroke(model, stroke);
-  return { strokes: [...model.strokes.slice(0, -1), stroke] };
+/** Committed strokes plus the stroke being drawn, appended so earlier strokes stay visible mid-gesture. */
+export function withDraftStroke(model: StrokeModel, draft: MarkupStroke | null): StrokeModel {
+  return draft ? addStroke(model, draft) : model;
 }
 
 /** Axis-aligned bounds of every stroke in overlay CSS pixels, padded by the halo width. */
