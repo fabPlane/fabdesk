@@ -1,5 +1,8 @@
-# Dogfoods the PCB diff action (packages/board-diff/action.yml) on this repository's own boards.
-# See docs/pcb-diff-action.md.
+# Dogfoods the PCB diff action (packages/board-diff/action.yml) on this repository's own boards
+# (test fixtures under packages/*/test and apps/*/test, for example). A pull request that touches
+# only the action runs it too: with no board changes it comments nothing, so the run just proves
+# the action still starts. Use workflow_dispatch to draw any two revisions.
+# Usage for other repositories: packages/board-diff/README.md; notes: docs/pcb-diff-action.md.
 name: PCB diff
 
 on:

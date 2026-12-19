@@ -1,85 +1,37 @@
 # PCB diff GitHub Action
 
 `packages/board-diff/action.yml` is a composite action that reviews KiCad board changes on pull
-requests. For every `.kicad_pcb` that differs between the pull request's merge base and its head it
-posts (and keeps updating) one comment with:
+requests. For every changed `.kicad_pcb` it keeps one pull-request comment up to date with before
+and after drawings, a detail crop of small changes, and part, copper and net summaries.
 
-- a one-line summary: parts added / removed / moved / changed / renamed, tracks, vias, zones, nets,
-  and the board size when the outline changed;
-- **Before** and **After** drawings in one shared frame (grey unchanged, red removed copper, green
-  added copper, amber moved or edited parts);
-- a **Detail** crop of the changed region when the change is small relative to the board;
-- collapsible tables of part and net changes.
+**Usage, inputs, outputs, permissions, fork behaviour, the assets branch, limits and
+troubleshooting are documented in [`packages/board-diff/README.md`](../packages/board-diff/README.md)**,
+which is also the action's Marketplace README. This page covers only what is specific to this
+repository.
 
-The same report goes to the job summary, and the drawings plus `report.json` are uploaded as a
-workflow artifact. It uses the pure-TypeScript parser and renderer in `@fabdesk/board-diff` (the
-same engine as the desktop Diff tab, see `visual-diff.md`), so it needs no KiCad install and runs
-in a few seconds.
+## In this repository
 
-## Use
-
-```yaml
-name: PCB diff
-on:
-  pull_request:
-    paths: ["**/*.kicad_pcb"]
-
-permissions:
-  contents: write        # push drawings to the pcb-diff-assets branch
-  pull-requests: write   # write the comment
-
-jobs:
-  diff:
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v5
-      - uses: fabPlane/fabdesk/packages/board-diff@main
-```
-
-A default shallow checkout is enough; the action fetches the two commits it compares. Pin a commit
-SHA instead of `@main` for reproducible runs. Inside this repository the workflow uses
-`./packages/board-diff`.
-
-| Input | Default | |
-| --- | --- | --- |
-| `paths` | `**/*.kicad_pcb` | Globs to watch, newline- or comma-separated; `!glob` excludes. |
-| `base` / `head` | merge base / PR head | Compare any two revisions (the `workflow_dispatch` path in `.github/workflows/pcb-diff.yml`). |
-| `comment` | `true` | Keep one comment on the pull request up to date. |
-| `assets-branch` | `pcb-diff-assets` | Where drawings are stored; empty keeps them in the artifact only. |
-| `image-format` | `png` | `png` needs `rsvg-convert` (installed on Linux runners when missing); `svg` needs nothing. |
-| `title` | `PCB diff` | Report heading. |
-| `upload-artifact` | `true` | Upload drawings and `report.json`. |
-| `github-token` | `github.token` | |
-
-Outputs: `changed-boards` (count), `boards` (JSON array of paths), `report-dir`.
-
-## How drawings reach the comment
-
-GitHub comments cannot embed image data, so the action commits the drawings to an orphan
-`pcb-diff-assets` branch under `pr-<number>/` and links to them by commit. Each run replaces that
-pull request's folder. The commit is built from blobs and a private index, so the checkout is never
-touched. The branch only grows; delete it at any time to reclaim space (old comments lose their
-images).
-
-Pull requests from forks get a read-only token: the action then cannot push drawings or comment,
-warns, and leaves the report in the job summary and the artifact. Do not switch the workflow to
-`pull_request_target` to work around that.
-
-Text taken from board files (references, values, footprints, net names, paths) is always rendered
-as inline code, so a board cannot inject mentions, links or HTML into the comment.
-
-## Limits
-
-- PCB only: schematic (`.kicad_sch`) changes are not drawn yet.
-- Drawings are footprint pads, copper, vias, zones and the outline; no silkscreen, and all copper
-  layers are drawn together.
-- A file whose text changed without a part, copper, net or outline change is listed as "touched
-  without design changes".
+- Other repositories use it as `uses: fabPlane/fabdesk/packages/board-diff@main` (or a pinned
+  SHA). Inside fabdesk, `.github/workflows/pcb-diff.yml` uses `./packages/board-diff` and runs
+  on pull requests that touch a board, the package or the workflow. It also has a
+  `workflow_dispatch` form for comparing any two revisions.
+- The drawings use the pure-TypeScript parser and renderer in `@fabdesk/board-diff`, the same
+  engine as the desktop Diff tab (see `visual-diff.md`).
+- `packages/board-diff` must stay self-contained. Consumers run it from a bare checkout with no
+  `bun install`, so it has no dependencies, `src/action` uses Node built-ins only, and its
+  `tsconfig.json` does not extend the root config (Bun reads that file when the action runs).
+- Code layout: `src/action/main.ts` handles git, the GitHub API and the assets branch.
+  `src/action/report.ts` has no I/O; it builds the reports and the comment Markdown.
+- Tests: `bun test` in `packages/board-diff`, which the root `bun run test` and CI also run.
+  `test/action-e2e.test.ts` runs `src/action/main.ts` as a subprocess against temporary git
+  repositories, with a local bare repository as the remote and a local HTTP server as the GitHub
+  API. It covers modified, added, removed and renamed boards, path globs, PNG and SVG output with
+  the fallback when `rsvg-convert` is missing, the sticky comment being created and then updated,
+  fork pull requests, and push events.
 
 ## Moving it to its own repository
 
-The action is the `packages/board-diff` directory: `action.yml`, `src/` and nothing from the rest
-of the monorepo (no dependencies, Node built-ins only). To give it a shorter name and its own
-version tags, copy that directory to the root of a public repository and tag it; consumers then
-write `uses: <owner>/<repo>@v1`. Until then `.github/workflows/pcb-diff.yml` dogfoods it on
-fabdesk's own boards.
+The GitHub Marketplace lists only actions whose `action.yml` is at the root of their own public
+repository. To publish it, copy `packages/board-diff` to such a repository and tag a release; the
+[Publishing](../packages/board-diff/README.md#publishing) section of the README has the steps.
+Until then, the dogfood workflow runs it on fabdesk's own boards.
