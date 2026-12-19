@@ -1,26 +1,29 @@
+import {projectPairFigures, pairLengthChanges, pairLengthLines, PAIR_LENGTH_BASIS, type PairLengthChange} from "./pair-facts";
 /**
- * The last-mile bench (toolkit tools/bench.py + lastmile.py): parallel alternatives judged by the whole-board gate and
- * undone when they do not help. A workspace holds the accepted steps (s0 = the start board, each accepted candidate a
- * folder), `try` runs several actions from the current board at once, scores every whole board, accepts the best one
- * that passes the gate and leaves the board unchanged otherwise. Routers and other engines are not here: a Step is run
- * by the StepEngine the host supplies; scoring (A1-A9 plus native DRC) by the Scorer.
+ * Last-mile search bench: every experiment is retained and measured.
+ * Ranking proposes the best improvement; accept can continue any named board.
+ * Saving is a separate host transaction.
  */
+import { editLedgerFile, EDIT_LEDGER_REFERENCE } from "../edit/ledger";
+import { editContractMessage, editReply } from "../edit/measurements";
 import { cp, mkdir, readFile, readdir, rm, stat, writeFile, copyFile } from "node:fs/promises";
 import { createHash, randomUUID } from "node:crypto";
-import { basename, dirname, join, relative, resolve } from "node:path";
+import { basename, dirname, join, relative, resolve, sep } from "node:path";
 import { isInside } from "../files";
 import { runsKrtPlan, stepsFor, type Step } from "./actions";
-import { compareKeys, figureLine, gate, keyOf, type Figures, type GateSlack, type OpenItem } from "./gate";
+import { compareKeys, figureLine, gate, keyOf, NOT_FEWER, type Figures, type GateSlack, type OpenItem } from "./gate";
 import { hostMemory } from "../sysinfo";
 import { boardGridShape, routerFootprint, type RouterFootprint } from "../layout/footprint";
 import { changedCopperNets, copperItems, newCopperItems } from "../layout/text";
 import { AVOID_LAYER_COST } from "../layout/plan";
 import { avoidLayersFor, boardPours, pourSplits, splitLine, trackLengthByLayer, tracksOf, type Pour, type PourSplit, type Track } from "./pours";
+import { findEditContext } from "../edit/context";
 import { revertNets } from "../edit/diff";
 
 export interface Scored {
   figures: Figures;
   opens: OpenItem[];
+  parityCount?: number;
   /** The checks' verdicts (A1_connectivity ... A9_heights) and the A8 pair counts, for validate. */
   summary: Record<string, boolean>;
   pairsOverSkewLimit: number | null;
@@ -39,6 +42,11 @@ function scorerKey(scorer: Scorer): string {
 async function scoreContextKey(dir: string, scorer: Scorer): Promise<string> {
   const names = (await readdir(dir)).filter(name => /\.kicad_(pro|dru)$/.test(name)).sort();
   const rules = await Promise.all(names.map(async name => [name, await sha(join(dir,name))]));
+  const ledgerFile = await editLedgerFile(dir);
+  rules.push(["edit.json", ledgerFile ? await readFile(ledgerFile,"utf8") : ""]);
+  for (const name of ["before-native-drc.json"]) rules.push([name, await readFile(join(dir,name), "utf8").catch(() => "")]);
+  const baselineDir = join(dir,"before");
+  for (const name of (await readdir(baselineDir, {recursive:true}).catch(() => [])).filter(n=>n.endsWith(".kicad_pcb"))) rules.push([`before/${name}`, await sha(join(baselineDir,name))]);
   return createHash("sha256").update(JSON.stringify([scorerKey(scorer),rules])).digest("hex");
 }
 
@@ -68,6 +76,7 @@ export interface StepEngine {
 
 export interface BenchDeps {
   scorer: Scorer;
+  pairOverrides?: import("../project-inputs").OperationOverrides;
   engine: StepEngine;
   /** Memory available now, GiB (default: `hostMemory()`, the same reading the resource governor uses). */
   availableGiB?: () => Promise<number>;
@@ -82,6 +91,7 @@ export interface BenchDeps {
 
 export interface HistoryEntry {
   action: string;
+  pair_lengths?: PairLengthChange[];
   dir: string;
   figures: Figures;
   wall_s: number;
@@ -94,12 +104,14 @@ export interface BenchState {
   tries: number;
   history: HistoryEntry[];
   log?: TryLog[];
+  retainedHistory?: HistoryEntry[];
   /** Free-form data the host keeps with the workspace (project, design-file hashes at `new`). */
   meta?: Record<string, unknown>;
 }
 
 export interface CandidateRecord {
   name: string;
+  pair_lengths?: PairLengthChange[];
   /** Nets whose copper this candidate changed that were not open on the board it started from (set by `try`). */
   otherNetsChanged?: string[];
   /** For a `~scoped` record: the candidate it was made from, with these nets' copper put back as they were. */
@@ -138,7 +150,13 @@ export async function copyBoardFolder(src: string, dst: string): Promise<void> {
   // entry by entry: a workspace may live inside the project it was started from (`.fabdesk` is skipped)
   await mkdir(dst, { recursive: true });
   for (const e of await readdir(src, { withFileTypes: true }))
-    if (!COPY_SKIP.test(e.name)) await cp(join(src, e.name), join(dst, e.name), { recursive: true, filter: (p) => !COPY_SKIP.test(basename(p)) });
+    if (e.name !== "edit.json" && e.name !== EDIT_LEDGER_REFERENCE && !COPY_SKIP.test(e.name)) await cp(join(src, e.name), join(dst, e.name), { recursive: true, filter: (p) => !COPY_SKIP.test(basename(p)) });
+  const receipt = await editLedgerFile(src);
+  // Never copy a receipt or reference verbatim: the relative path is rebased at every hop.
+  await rm(join(dst,"edit.json"), {force:true});
+  await rm(join(dst,EDIT_LEDGER_REFERENCE), {force:true});
+  if (receipt) await writeJson(join(dst,EDIT_LEDGER_REFERENCE), {ledger:relative(dst,receipt).split("\\").join("/")});
+
 }
 
 /**
@@ -230,7 +248,20 @@ export class Bench {
     await mkdir(ws, { recursive: true });
     const s0 = join(ws, "s0");
     await copyBoardFolder(srcDir, s0);
-    if (board && resolve(board) !== resolve(srcDir, pcb)) await copyFile(resolve(board), join(s0, pcb));
+    if (board && resolve(board) !== resolve(srcDir, pcb)) {
+      // A new workspace from an edit must carry its original baseline and receipt, not mint a clean history.
+      const context = await findEditContext(board, srcDir);
+      const candidateDir = context?.dir;
+      if (context && candidateDir) {
+        await copyBoardFolder(candidateDir, s0);
+        const baseline = join(candidateDir, "before", relative(candidateDir, resolve(board)));
+        await mkdir(dirname(join(s0,"before",pcb)),{recursive:true});
+        await copyFile(baseline, join(s0, "before", pcb));
+      }
+      await copyFile(resolve(board), join(s0, pcb));
+    }
+    const baseline = join(s0,"before",pcb);
+    await copyFile(await stat(baseline).then(() => baseline, () => join(srcDir,pcb)), join(ws,"start-board.kicad_pcb"));
     const sc = await deps.scorer.score(s0, pcb, { parity: false, ...(deps.signal ? { signal: deps.signal } : {}) });
     await writeJson(join(s0, SCORE_CACHE), { ...sc, board_sha256: await sha(join(s0, pcb)), scorer_key: await scoreContextKey(s0,deps.scorer) } satisfies ScoreCache);
     const st: BenchState = {
@@ -250,7 +281,11 @@ export class Bench {
     ws = resolve(ws);
     const text = await readFile(join(ws, "state.json"), "utf8").catch(() => null);
     if (!text) throw new Error(`${ws}: no workspace (board_route {action: "new"})`);
-    return new Bench(ws, JSON.parse(text) as BenchState, deps);
+    const bench = new Bench(ws, JSON.parse(text) as BenchState, deps);
+    if (await editLedgerFile(bench.dir)) {
+      bench.st.history[bench.st.pointer]!.figures = (await bench.scoreDir(bench.dir)).figures;
+    }
+    return bench;
   }
 
   get state(): BenchState {
@@ -273,7 +308,17 @@ export class Bench {
     this.deps.onLine?.(l);
   }
   private async save() {
+    this.st.history[this.st.pointer]!.pair_lengths = await this.pairChanges();
     await writeJson(join(this.ws, "state.json"), this.st);
+  }
+
+  async pairChanges(board = this.board, baseline?: string): Promise<PairLengthChange[]> {
+    const snapshot = join(this.ws,"start-board.kicad_pcb");
+    const start = baseline ?? await stat(snapshot).then(() => snapshot, () => join(this.st.history[0]!.dir, "before", this.st.pcb));
+    const original = baseline ? start : await stat(start).then(() => start, () => join(this.st.history[0]!.dir, this.st.pcb));
+    const [b,a] = await Promise.all([readFile(original,"utf8"),readFile(board,"utf8")]);
+    const [bf,af] = await Promise.all([projectPairFigures(dirname(original),basename(original),b,this.deps.pairOverrides),projectPairFigures(dirname(board),basename(board),a,this.deps.pairOverrides)]);
+    return pairLengthChanges(b,a,bf,af);
   }
 
   /**
@@ -292,7 +337,7 @@ export class Bench {
       }
     }
     const sc = await this.deps.scorer.score(dir, this.st.pcb, { parity, ...(this.deps.signal ? { signal: this.deps.signal } : {}) });
-    if (!parity) await writeJson(f, { ...sc, board_sha256: boardSha, scorer_key: await scoreContextKey(dir,this.deps.scorer) });
+    if (!parity) await writeJson(f, { ...sc, board_sha256: await sha(join(dir,this.st.pcb)), scorer_key: await scoreContextKey(dir,this.deps.scorer) });
     return sc;
   }
 
@@ -306,6 +351,7 @@ export class Bench {
     const signal = AbortSignal.any([...(this.deps.signal ? [this.deps.signal] : []), AbortSignal.timeout(budget * 1000)]);
     let dir = cur;
     let i = 0;
+    let partial: string | undefined;
     for (const st of c.steps) {
       i++;
       const stepOut = c.steps.length > 1 ? join(out, `s${i}`) : out;
@@ -316,6 +362,7 @@ export class Bench {
       } catch (e) {
         r = { error: signal.aborted && !this.deps.signal?.aborted ? "over the time budget" : e instanceof Error ? e.message : String(e) };
       }
+      if (await stat(join(stepOut, this.st.pcb)).catch(() => null)) partial = stepOut;
       if ("error" in r) {
         rec.steps.push({ type: st.type, error: r.error });
         rec.error = r.error;
@@ -323,26 +370,24 @@ export class Bench {
       }
       rec.steps.push({ type: st.type, ...(r.skipped ? { skipped: true } : {}), ...(r.info ?? {}) });
       dir = r.dir;
+      partial = dir;
     }
     rec.wall_s = Math.round((Date.now() - t0) / 100) / 10;
-    // a step that ran past the budget may still have left a (partial) board: it is over budget, not a candidate; scoring
-    // it would spend a whole-board DRC on a result the gate must not take (vme-wren: ~9 min after a stopped KRT run)
     if (!rec.error && signal.aborted && !this.deps.signal?.aborted) rec.error = "over the time budget";
-    if (!rec.error) {
-      try {
-        const sc = await this.scoreDir(dir);
-        rec.dir = dir;
-        rec.figures = sc.figures;
-      } catch (e) {
-        rec.error = e instanceof Error ? e.message : String(e);
+    // Keep loadable partial output, including an engine error after writing a board.
+    const measured = partial ?? (!rec.error ? dir : undefined);
+    if (measured) {
+      rec.dir = measured;
+      if (!this.deps.signal?.aborted) {
+        try { const score=await this.scoreDir(measured); rec.figures=score.figures; }
+        catch (e) { rec.error ??= e instanceof Error ? e.message : String(e); }
       }
     }
     return rec;
   }
 
   /**
-   * Run the actions in parallel from the current board, score each whole board, accept the best one that passes the
-   * gate (unless `noAccept`), print one line each.
+   * Run alternatives under resource limits, retain scores and labels, and propose the best improvement.
    */
   async try(actions: string[], o: { noAccept?: boolean; jobs?: number; slackA8?: number; budget?: number; noScoped?: boolean; noAvoid?: boolean } = {}): Promise<TryResult> {
     const lines: string[] = [];
@@ -452,17 +497,20 @@ export class Bench {
       recs.push(r);
     }
     this.say(`from  ${figureLine(f0)}`, lines);
-    for (const r of recs) r.rejected = r.error ? [r.error.slice(-160).replaceAll("\n", " ")] : gate(r.figures!, f0, slack);
-    // fabdesk: among passing candidates, one that split a pour ranks after every one that split none (the toolkit's key
-    // alone took open 40 -> 1 with a power pad newly islanded over a retry that kept every pour whole); it is still
-    // accepted when it is the only one that passes, as the toolkit's gate would
+    for (const r of recs) r.rejected = [...(r.error ? [r.error.slice(-160).replaceAll("\n", " ")] : []), ...(r.figures ? gate(r.figures, f0, slack) : [])];
+    // Pour splits and regression labels affect rank only; every scored result remains selectable.
     const splitRank = (r: CandidateRecord) => (r.pourSplits?.length ? 1 : 0);
-    const ok = recs.filter((r) => !r.rejected.length).sort((a, b) => splitRank(a) - splitRank(b) || compareKeys(keyOf(a.figures!), keyOf(b.figures!)));
+    const nativeLabel = (r:CandidateRecord) => !!r.error || r.rejected.some(label=>label.startsWith("new DRC class"));
+    const cost = (r:CandidateRecord) => r.rejected.filter(label=>/^(A7 worse|A8 worse|pair worse)/.test(label)).length;
+    const ok = recs.filter((r) => r.figures).sort((a, b) => Number(nativeLabel(a))-Number(nativeLabel(b)) || splitRank(a) - splitRank(b) || compareKeys(keyOf(a.figures!), keyOf(b.figures!)) || cost(a)-cost(b));
+    let pairBasisShown = false;
     for (const r of recs) {
       if (!r.figures) {
         this.say(`  ${r.name.padEnd(28)} ${r.wall_s.toFixed(0).padStart(5)}s  FAILED: ${r.rejected[0]}`, lines);
+        lines.push(r.dir ? `    folder ${relative(typeof this.st.meta?.project === "string" ? this.st.meta.project : this.st.src,r.dir).split(sep).join("/")}` : "    folder unavailable (no candidate board produced)");
         continue;
       }
+      r.pair_lengths = await this.pairChanges(join(r.dir!,this.st.pcb), join(start,this.st.pcb));
       const after = new Set(this.openNets(await this.scoreDir(r.dir!)));
       const closed = [...before].filter((n) => !after.has(n)).sort();
       const fresh = [...after].filter((n) => !before.has(n)).sort();
@@ -475,23 +523,32 @@ export class Bench {
         ? `also changed ${r.otherNetsChanged.length} other net(s): ${r.otherNetsChanged.slice(0, 6).join(", ")}${r.otherNetsChanged.length > 6 ? ", ..." : ""}`
         : "";
       const delta = [closed.length ? `closed ${closed.join(", ")}` : "", fresh.length ? `NEW open ${fresh.join(", ")}` : "", splitLine(r.pourSplits ?? []), others].filter(Boolean).join("; ");
-      const verdict = ok[0] === r && !o.noAccept ? "ACCEPT" : r.rejected.length ? r.rejected.join("; ") : splitRank(r) && ok.some((x) => !splitRank(x)) ? "passes gate (ranked after those that split no pour)" : "passes gate";
+      const verdict = [ok[0] === r && !o.noAccept && !nativeLabel(r) && compareKeys(keyOf(r.figures),keyOf(f0))<0 ? "applied" : "not applied", ...r.rejected].join("; ");
       this.say(`  ${r.name.padEnd(28)} ${r.wall_s.toFixed(0).padStart(5)}s  ${figureLine(r.figures)}  -> ${verdict}${delta ? `  [${delta}]` : ""}`, lines);
+      if(r.pair_lengths.length && !pairBasisShown) {this.say(PAIR_LENGTH_BASIS,lines);pairBasisShown=true;}
+      for (const line of pairLengthLines(r.pair_lengths,false)) this.say(`    ${line}`, lines);
+      // Invocation details belong to the final reply, never the progress callback.
+      lines.push(`    folder ${relative(typeof this.st.meta?.project === "string" ? this.st.meta.project : this.st.src,r.dir!).split(sep).join("/")}`);
     }
     (this.st.log ??= []).push({
       try: this.st.tries,
       from: this.st.pointer,
       wall_s: Math.round((Date.now() - t0) / 100) / 10,
-      results: recs.map((r) => ({ name: r.name, wall_s: r.wall_s, ...(r.figures ? { figures: r.figures } : {}), rejected: r.rejected, ...(r.dir ? { dir: r.dir } : {}), ...(r.otherNetsChanged ? { other_nets_changed: r.otherNetsChanged } : {}), ...(r.pourSplits?.length ? { pour_splits: r.pourSplits } : {}), ...(r.avoidFrom ? { avoid_from: r.avoidFrom } : {}) })),
+      results: recs.map((r) => ({ name: r.name, wall_s: r.wall_s, pair_lengths: r.pair_lengths, ...(r.figures ? { figures: r.figures } : {}), rejected: r.rejected, ...(r.dir ? { dir: r.dir } : {}), ...(r.otherNetsChanged ? { other_nets_changed: r.otherNetsChanged } : {}), ...(r.pourSplits?.length ? { pour_splits: r.pourSplits } : {}), ...(r.avoidFrom ? { avoid_from: r.avoidFrom } : {}) })),
     });
     const best = ok[0];
-    if (best && !o.noAccept) {
+    if (best && !o.noAccept && !nativeLabel(best) && !this.deps.signal?.aborted && compareKeys(keyOf(best.figures!), keyOf(f0)) < 0) {
+      this.st.retainedHistory = [...(this.st.retainedHistory ?? []), ...this.st.history.slice(this.st.pointer + 1)];
       this.st.history = [...this.st.history.slice(0, this.st.pointer + 1), { action: best.name, dir: best.dir!, figures: best.figures!, wall_s: best.wall_s }];
       this.st.pointer++;
       this.say(`now   step ${this.st.pointer}: ${figureLine(best.figures!)}   (${Math.round((Date.now() - t0) / 1000)}s)`, lines);
     } else this.say(`now   unchanged (step ${this.st.pointer})   (${Math.round((Date.now() - t0) / 1000)}s)`, lines);
     await this.save();
-    return { lines, from: f0, candidates: recs, accepted: best && !o.noAccept ? best.name : null, pointer: this.st.pointer, figures: this.figures };
+    if ((this.figures.keep && (this.figures.keep.violations.length || this.figures.keep.advice?.length))) this.say(editReply(editContractMessage(this.figures.keep, this.ws, { ...(this.figures.keepContext?.scopeNets ? {scopeNets:this.figures.keepContext.scopeNets} : {}), candidate: this.dir, planId: this.figures.keepContext?.planId ?? "", record: join(this.dir, ".lastmile", "keep.json") }), this.dir, this.figures.keepContext?.planId ?? "", this.ws), lines);
+    let adviceShown = !!(this.figures.keep && (this.figures.keep.violations.length || this.figures.keep.advice?.length));
+    for (const r of recs) if (r.dir && (r.figures?.keep && (r.figures.keep.violations.length || r.figures.keep.advice?.length)) && r.dir !== this.dir) { this.say(editReply(editContractMessage(r.figures.keep, this.ws, { ...(r.figures.keepContext?.scopeNets ? {scopeNets:r.figures.keepContext.scopeNets} : {}), candidate: r.dir, planId: r.figures.keepContext?.planId ?? "", includeNextSteps: !adviceShown, record: join(r.dir!, ".lastmile", "keep.json") }), r.dir, r.figures.keepContext?.planId ?? "", this.ws), lines); adviceShown = true; }
+    lines.push('Accept/continue: board_route {"action":"accept","workspace":"<ws>","candidate":"<folder>"}; add "adopt":true to save.');
+    return { lines, from: f0, candidates: recs, accepted: best && !o.noAccept && this.dir === best.dir ? best.name : null, pointer: this.st.pointer, figures: this.figures };
   }
 
   /**
@@ -563,7 +620,7 @@ export class Bench {
     return `step ${this.st.pointer}: ${figureLine(this.figures)}`;
   }
 
-  /** Accept an earlier try's scored board after re-running the gate against the current board (no re-route). */
+  /** Select any named scored board. Search labels never veto selection. */
   async acceptDir(dir: string, o: { slackA8?: number } = {}): Promise<{ ok: boolean; lines: string[] }> {
     const d = resolve(dir);
     const lines: string[] = [];
@@ -571,18 +628,22 @@ export class Bench {
     const f1 = (await this.scoreDir(d)).figures;
     const why = gate(f1, f0, { a8_slack: o.slackA8 ?? 0 });
     this.say(`from  ${figureLine(f0)}\nthis  ${figureLine(f1)}  -> ${why.length ? why.join("; ") : "ACCEPT"}`, lines);
-    if (why.length) return { ok: false, lines };
+
     const rel = relative(this.ws, d);
-    this.st.history = [...this.st.history.slice(0, this.st.pointer + 1), { action: `accept ${rel.startsWith("..") ? d : rel}`, dir: d, figures: f1, wall_s: 0 }];
+    this.st.retainedHistory = [...(this.st.retainedHistory ?? []), ...this.st.history.slice(this.st.pointer + 1)];
+      this.st.history = [...this.st.history.slice(0, this.st.pointer + 1), { action: `accept ${rel.startsWith("..") ? d : rel}`, dir: d, figures: f1, wall_s: 0 }];
     this.st.pointer++;
     await this.save();
     this.say(`now   step ${this.st.pointer}: ${figureLine(f1)}`, lines);
+    if (f1.keep && (f1.keep.violations.length || f1.keep.advice?.length)) this.say(editReply(editContractMessage(f1.keep, this.ws, { ...(f1.keepContext?.scopeNets ? {scopeNets:f1.keepContext.scopeNets} : {}), candidate: this.dir, planId: f1.keepContext?.planId ?? "", record: join(this.dir, ".lastmile", "keep.json") }), this.dir, f1.keepContext?.planId ?? "", this.ws), lines);
+    lines.push(...pairLengthLines(await this.pairChanges()));
     return { ok: true, lines };
   }
 
   /** Delete try candidates no accepted step uses (each try copies the whole project). */
   async prune(): Promise<string> {
-    const keep = this.st.history.map((h) => resolve(h.dir));
+    const best = (this.st.log ?? []).flatMap(l=>l.results).filter(r=>r.dir && r.figures).sort((a,b)=>Number(Array.isArray(a["pour_splits"]) && a["pour_splits"].length>0)-Number(Array.isArray(b["pour_splits"]) && b["pour_splits"].length>0) || a.rejected.filter(l=>!l.startsWith(NOT_FEWER)).length-b.rejected.filter(l=>!l.startsWith(NOT_FEWER)).length || compareKeys(keyOf(a.figures!),keyOf(b.figures!)))[0];
+    const keep = [...this.st.history, ...(this.st.retainedHistory ?? []), ...(best?.dir ? [{dir:best.dir}] : [])].map(h=>resolve(h.dir));
     let gone = 0;
     for (const t of await readdir(this.ws)) {
       if (!/^t\d+$/.test(t)) continue;
@@ -595,13 +656,13 @@ export class Bench {
       }
     }
     for (const x of ["cache", "views"]) await rm(join(this.ws, x), { recursive: true, force: true });
-    return `pruned ${gone} candidate dirs; kept ${keep.length} accepted steps`;
+    return `pruned ${gone} candidate dirs; kept ${this.st.history.length + (this.st.retainedHistory?.length ?? 0)} accepted steps`;
   }
 
   /** Explicit requalification under new requirements; never borrows an earlier score. */
   async revalidate(meta: Record<string, unknown>): Promise<Record<string, unknown>> {
     const sc = await this.deps.scorer.score(this.dir, this.st.pcb, { parity: true, ...(this.deps.signal ? { signal: this.deps.signal } : {}) });
-    const allPass = sc.parityChecked && Object.values(sc.summary).every(Boolean);
+    const allPass = sc.parityChecked && sc.figures.open === 0 && !Object.values(sc.figures.drc).some(Boolean) && (sc.parityCount ?? 0) === 0;
     const record = { all_pass: allPass, parity_checked: sc.parityChecked, summary: sc.summary, figures: sc.figures };
     await writeJson(join(this.ws, "revalidate.json"), record);
     if (!allPass) return record;
@@ -623,7 +684,7 @@ export class Bench {
       board: join(v, this.st.pcb),
       sha256: await sha(join(v, this.st.pcb)),
       summary: sc.summary,
-      all_pass: Object.values(sc.summary).every(Boolean),
+      all_pass: sc.figures.open === 0 && !Object.values(sc.figures.drc).some(Boolean) && (sc.parityCount ?? 0) === 0,
       parity_checked: sc.parityChecked,
       pairs_over_length_limit: sc.pairsOverSkewLimit,
       figures: sc.figures,
@@ -634,10 +695,12 @@ export class Bench {
   }
 
   /** The text of `status`: steps so far with their figures. */
-  statusLines(): string[] {
+  statusLines(pairChanges: PairLengthChange[] = this.st.history[this.st.pointer]?.pair_lengths ?? []): string[] {
     const st = this.st;
     return [
       `${basename(this.ws)}  step ${st.pointer} of ${st.history.length - 1}  tries ${st.tries}  board ${this.dir}`,
+      ...((this.figures.keep && (this.figures.keep.violations.length || this.figures.keep.advice?.length)) ? [editReply(editContractMessage(this.figures.keep, this.ws, { ...(this.figures.keepContext?.scopeNets ? {scopeNets:this.figures.keepContext.scopeNets} : {}), candidate: this.dir, planId: this.figures.keepContext?.planId ?? "", record: join(this.dir, ".lastmile", "keep.json") }), this.dir, this.figures.keepContext?.planId ?? "", this.ws)] : []),
+      ...pairLengthLines(pairChanges),
       ...st.history.map((h, i) => `  ${i === st.pointer ? ">" : " "} ${String(i).padStart(2)} ${h.action.padEnd(26)} ${h.wall_s.toFixed(0).padStart(5)}s  ${figureLine(h.figures)}`),
     ];
   }

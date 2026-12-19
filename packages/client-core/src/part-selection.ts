@@ -90,7 +90,12 @@ export function pcbSelectionParts(text: string): SelectablePart[] {
     if (!ref || !at || ref.startsWith("#")) continue;
     const angle = -Number(transform ? child(transform, "rotate")?.[1] ?? 0 : child(fp, "at")?.[3] ?? 0) * Math.PI / 180;
     const toBoard = (p: Point) => ({ x: at.x + p.x * Math.cos(angle) - p.y * Math.sin(angle), y: at.y + p.x * Math.sin(angle) + p.y * Math.cos(angle) });
-    const pts = fp.filter((n): n is Node[] => Array.isArray(n) && ["fp_line", "fp_rect", "fp_circle", "fp_arc", "fp_poly"].includes(String(n[0]))).flatMap(n => geometry(n, toBoard));
+    const graphics = fp.filter((n): n is Node[] => Array.isArray(n) && ["fp_line", "fp_rect", "fp_circle", "fp_arc", "fp_poly"].includes(String(n[0])));
+    // RF courtyards can extend far beyond a board edge. Prefer physical
+    // outlines for selection, retaining the courtyard as a fallback.
+    const physical = graphics.filter(n => !/^(?:[FB]\.CrtYd|Dwgs\.User|Cmts\.User|User\..*)$/.test(value(n, "layer")));
+    const pts = physical.flatMap(n => geometry(n, toBoard));
+    if (!pts.length) pts.push(...graphics.flatMap(n => geometry(n, toBoard)));
     for (const pad of children(fp, "pad")) {
       const local = point(child(pad, "at")), size = point(child(pad, "size"));
       if (!local || !size) continue;

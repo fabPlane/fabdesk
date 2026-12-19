@@ -1,13 +1,13 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
-import { mkdir, mkdtemp, writeFile, unlink } from "node:fs/promises";
+import { mkdir, mkdtemp, writeFile, unlink, symlink } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
-import { PrivacyStatus } from "@fabdesk/protocol";
+import { PrivacyStatus, type FabQuoteHistory } from "@fabdesk/protocol";
 import type { AgentEvent, AgentRun, AgentSession } from "@fabdesk/agents";
 import { snapshotProjectDependencies, type CoreServices } from "@fabdesk/tools";
-import { serve, type Daemon } from "../src/serve";
+import { serve, type Daemon } from "./serve-fixture";
 import { SettingsRepo } from "../src/db";
 import { mockServices } from "../../../packages/tools/test/mock-services";
 
@@ -551,6 +551,10 @@ describe("http daemon", () => {
     const created = (await (
       await api("/projects", { method: "POST", body: JSON.stringify({ name: "Agent Test" }) })
     ).json()) as { id: string; path: string };
+    const ownerAgents = "# Project rules\r\nPreserve existing board wiring.\r\n";
+    const ownerClaude = "# Claude instructions\nAsk before changing the board outline.\n";
+    await writeFile(join(created.path, "AGENTS.md"), ownerAgents);
+    await writeFile(join(created.path, "CLAUDE.md"), ownerClaude);
     const thread = (await (
       await api("/threads", {
         method: "POST",
@@ -590,7 +594,7 @@ describe("http daemon", () => {
     expect(buf).toContain('"sessionId":"sess-42"');
 
     expect(lastSession!.cwd).toBe(created.path);
-    expect(lastSession!.mcp.url).toBe(`${daemon.url}/mcp`);
+    expect(lastSession!.mcp.url).toBe(`${daemon.url}/mcp?profile=v2`);
     expect(lastSession!.mcp.token).not.toBe(daemon.token);
     expect(lastSession!.env).toMatchObject({
       FABDESK_PROJECT_DIR: created.path,
@@ -601,23 +605,24 @@ describe("http daemon", () => {
       KICAD_CLI: "/mock/kicad-cli",
       FABDESK_FP_PCB_BRIDGE_URL: "http://127.0.0.1:4020",
     });
-    // AGENTS.md / CLAUDE.md regenerated before the run.
-    const agentInstructions = await Bun.file(join(created.path, "AGENTS.md")).text();
-    expect(agentInstructions).toContain("Canonical KiCad PCB");
-    // the board start map is the one place that prescribes a method; it is present because the board toolset is registered
-    expect(agentInstructions).toContain("## Start here");
-    expect(agentInstructions).toContain("## Other toolsets");
-    expect(agentInstructions).toContain("fabdesk://docs/board-workflow");
-    expect(agentInstructions.length).toBeLessThan(9000);
-    expect(agentInstructions).toContain("board_check");
-    expect(agentInstructions).not.toMatch(/~\/pcb|FABDESK_PCB_BIN|\bpcb (run|review|flow|lastmile|edit)\b/);
-    const neutral = agentInstructions.replace(/## Start here[\s\S]*?(?=## Other toolsets)/, "");
+    const runtimeContext = await Bun.file(join(created.path, ".fabdesk", "agent-context.md")).text();
+    expect(lastSession!.prompt).toContain(runtimeContext);
+    expect(runtimeContext).toContain("Canonical KiCad PCB");
+    expect(runtimeContext).toContain("## Fabdesk v2 MCP tools");
+    expect(runtimeContext).toContain("## Working guidelines");
+    expect(runtimeContext).not.toContain("fabdesk://docs/board-workflow");
+    // Allow the ownership preamble in addition to the existing 9,000-character guidance budget.
+    expect(runtimeContext.length).toBeLessThan(9400);
+    expect(runtimeContext).toContain("board_check");
+    expect(runtimeContext).not.toMatch(/~\/pcb|FABDESK_PCB_BIN|\bpcb (run|review|flow|lastmile|edit)\b/);
+    const neutral = runtimeContext.replace(/## Start here[\s\S]*?(?=## Other toolsets)/, "");
     expect(neutral).not.toMatch(/workflow|prefer|retry|repeat until|run .* first/i);
     // Neutral discovery must give both authoring paths equal visibility.
-    expect(/circuit_build/i.test(agentInstructions)).toBe(
-      /schematic_edit/i.test(agentInstructions),
+    expect(/circuit_build/i.test(runtimeContext)).toBe(
+      /schematic_edit/i.test(runtimeContext),
     );
-    expect((await Bun.file(join(created.path, "CLAUDE.md")).text()).trim()).toBe("@AGENTS.md");
+    expect(await Bun.file(join(created.path, "AGENTS.md")).text()).toBe(ownerAgents);
+    expect(await Bun.file(join(created.path, "CLAUDE.md")).text()).toBe(ownerClaude);
 
     const msgs = (await (await api(`/threads/${thread.id}/messages`)).json()) as Array<{
       role: string;
@@ -688,7 +693,7 @@ describe("http daemon", () => {
     expect(branch.parentThreadId).toBe(thread.id);
   });
 
-  test("MCP over streamable HTTP: sessions, core tools, load_toolset, project_status, run token binds the project", async () => {
+  test("MCP over streamable HTTP: flat v2 default surface, project_status, domains, profiles, apps isolation, run token binding", async () => {
     const created = (await (
       await api("/projects", { method: "POST", body: JSON.stringify({ name: "MCP Project" }) })
     ).json()) as { id: string };
@@ -702,27 +707,36 @@ describe("http daemon", () => {
     };
     const a = await connect(daemon.token);
     const names = (await a.client.listTools()).tools.map((t) => t.name);
-    // Core plus the circuit, verify and render toolsets: both schematic authoring paths start listed.
     expect(new Set(names).size).toBe(names.length);
-    expect(names).toContain("request_project_creation");
+    expect(names).toHaveLength(20);
     expect(names).toEqual(
       expect.arrayContaining([
-        "capability_call",
-        "capability_search",
-        "circuit_build",
-        "circuit_read_errors",
-        "load_toolset",
         "project_status",
+        "pcb_inspect",
+        "schematic_inspect",
+        "board_check",
+        "parts_search",
+        "part_describe",
         "schematic_edit",
+        "circuit_build",
         "pcb_update_from_schematic",
-        "pcb_resize_outline",
-        "verify_erc",
-        "release_build",
+        "pcb_place",
+        "pcb_outline",
+        "pcb_copper",
+        "board_eco",
+        "board_silk",
+        "board_route",
+        "job_control",
         "render_view",
-        "render_pcb_readiness",
-        "render_product_video",
+        "board_export",
+        "board_revision",
+        "request_project_creation",
       ]),
     );
+    expect(names).not.toContain("capability_search");
+    expect(names).not.toContain("capability_call");
+    expect(names).not.toContain("load_toolset");
+    expect(names).not.toContain("silk_art");
     expect(daemon.mcp.activeCount()).toBe(1);
 
     // Without a project selector the tool asks for one; with it, it works.
@@ -735,55 +749,27 @@ describe("http daemon", () => {
     expect(withProject.isError).toBeFalsy();
     expect((withProject.structuredContent as { id: string }).id).toBe(created.id);
 
-    await a.client.callTool({ name: "load_toolset", arguments: { toolset: "export" } });
-    const exportNames = (await a.client.listTools()).tools.map((tool) => tool.name);
-    expect(exportNames.length).toBeGreaterThan(names.length);
-    expect(exportNames).toEqual(expect.arrayContaining(names));
-    expect(exportNames).toEqual(
-      expect.arrayContaining(["silk_art", "export_stencil", "export_laser_stencil"]),
+    // A second session gets the same flat v2 surface and optional domains add CAD/Sim cleanly.
+    const b = await connect(daemon.token, "?domains=cad,sim");
+    const domainNames = (await b.client.listTools()).tools.map((tool) => tool.name);
+    expect(domainNames).toHaveLength(25);
+    expect(domainNames).toEqual(
+      expect.arrayContaining(["cad_status", "cad_python", "cad_export", "cad_enclosure", "sim_run"]),
     );
-
-    // A second session starts with only the default toolsets (state is per session).
-    const b = await connect(daemon.token);
-    const secondSessionNames = (await b.client.listTools()).tools.map((tool) => tool.name);
-    expect(secondSessionNames.sort()).toEqual([...names].sort());
-    expect(secondSessionNames).not.toContain("export_stencil");
     expect(daemon.mcp.activeCount()).toBe(2);
 
-    // Clients that cannot process tools/list_changed can request the complete
-    // inventory when the MCP session is initialized.
-    const all = await connect(daemon.token, "?toolsets=all");
-    expect((await all.client.listTools()).tools.length).toBeGreaterThan(14);
-
-    const native = await connect(daemon.token, "?profile=native");
-    const nativeNames = (await native.client.listTools()).tools.map((tool) => tool.name);
-    expect(nativeNames).toHaveLength(21);
-    expect(nativeNames).toContain("circuit_describe_part");
-    expect(nativeNames).toContain("pcb_inspect");
-    expect(nativeNames).toContain("schematic_review");
-    // Clients that snapshot the list see both authoring paths as directly callable tools.
-    expect(nativeNames).toContain("schematic_edit");
-    expect(nativeNames).toContain("circuit_build");
-    expect(nativeNames).toContain("circuit_read_errors");
-    expect(nativeNames).not.toContain("load_toolset");
-    expect(nativeNames).not.toContain("native_edit_transaction");
-
     const planning = await connect(daemon.token, "?profile=planning");
-    expect((await planning.client.listTools()).tools.map(tool => tool.name)).toEqual(["request_project_creation"]);
+    expect((await planning.client.listTools()).tools.map((tool) => tool.name)).toEqual(["request_project_creation"]);
 
     const substrate = await connect(daemon.token, "?profile=substrate");
     expect((await substrate.client.listTools()).tools).toEqual([]);
 
-    // MCP Apps views: `?apps=on` (stdio proxy started with --apps) lists them for any client;
-    // the agent profiles never get them. The plain sessions above did not advertise MCP Apps.
+    // MCP Apps views: `?apps=on` lists views backed by the isolated UI registry without leaking UI tools.
     const apps = await connect(daemon.token, "?apps=on");
     const appNames = (await apps.client.listTools()).tools.map((tool) => tool.name);
     expect(appNames).toContain("board_viewer");
     expect(appNames).toContain("shopping_list_viewer");
-    const nativeApps = await connect(daemon.token, "?profile=native&apps=on");
-    expect((await nativeApps.client.listTools()).tools.map((tool) => tool.name)).not.toContain(
-      "board_viewer",
-    );
+    expect(appNames).not.toContain("shopping_list_get");
 
     // A per-run token pins the default project.
     const runToken = daemon.tokens.mintRunToken({
@@ -792,6 +778,10 @@ describe("http daemon", () => {
       threadId: "t",
     });
     const c = await connect(runToken);
+    const projectTools = (await c.client.listTools()).tools.map(tool => tool.name);
+    expect(projectTools).toHaveLength(19);
+    expect(projectTools).not.toContain("request_project_creation");
+    expect(projectTools).toContain("board_eco");
     const pinned = await c.client.callTool({ name: "project_status", arguments: {} });
     expect(pinned.isError).toBeFalsy();
     expect((pinned.structuredContent as { id: string }).id).toBe(created.id);
@@ -820,22 +810,17 @@ describe("http daemon", () => {
     expect(rebinding.status).toBe(403);
 
     await a.transport.terminateSession();
-    await all.transport.terminateSession();
-    await native.transport.terminateSession();
+    await b.transport.terminateSession();
     await planning.transport.terminateSession();
     await apps.transport.terminateSession();
-    await nativeApps.transport.terminateSession();
     await apps.client.close();
-    await nativeApps.client.close();
     await a.client.close();
     await b.client.close();
-    await all.client.close();
-    await native.client.close();
     await planning.client.close();
     await substrate.client.close();
     await c.client.close();
     await new Promise((r) => setTimeout(r, 20));
-    expect(daemon.mcp.activeCount()).toBe(3);
+    expect(daemon.mcp.activeCount()).toBe(2);
   });
 
   test("ordering rejects export-only projects and a deleted or changed verified board (#116)", async () => {
@@ -864,6 +849,66 @@ describe("http daemon", () => {
     await assertBlocked();
     await unlink(join(created.path, "board.kicad_pcb"));
     await assertBlocked();
+  });
+
+  test("records JLCPCB prices by exact project PCB and ZIP without attaching old prices to edits", async () => {
+    const project = await daemon.projects.create("PCB quote history fixture");
+    const another = await daemon.projects.create("Other quote history fixture");
+    const route = `/projects/${project.id}/fab-quotes`;
+    const get = async (path = route) => await (await api(path)).json() as FabQuoteHistory;
+    const save = (body: unknown) => api(route, { method: "POST", body: JSON.stringify(body) });
+    expect((await get()).currentRevision).toBeNull();
+    const pcb = join(project.path, "board.kicad_pcb");
+    const archive = join(project.path, "exports", "fabrication.zip");
+    await mkdir(join(project.path, "exports"), { recursive: true });
+    const board = "(kicad_pcb (version 20240108))";
+    const zipBytes = "fixture archive bytes";
+    const sha = (str: string) => new Bun.CryptoHasher("sha256").update(str).digest("hex");
+    const receipt = (artifact: string, artifactSha256: string, basis: string, inputs: unknown[]) =>
+      JSON.stringify({ contract: "fabplane.output-revision.v1", projectId: project.id, artifact, artifactSha256, basis, inputs, generatedAt: new Date().toISOString(), dependencies: "unverified" });
+    await writeFile(pcb, board);
+    await writeFile(archive, zipBytes);
+    expect((await get()).currentRevision).toBeNull();
+    await mkdir(join(project.path, "exports", "gerbers"));
+    const inputs = ["board-F_Cu.gbr", "board-PTH.drl"].map(name => ({ path: `exports/gerbers/${name}`, sha256: sha(name) }));
+    for (const input of inputs) {
+      await writeFile(join(project.path, `${input.path}.revision.json`),
+        receipt(input.path, input.sha256, "pcb", [{ path: "board.kicad_pcb", sha256: sha(board) }]));
+    }
+    await writeFile(`${archive}.revision.json`, receipt("exports/fabrication.zip", sha(zipBytes), "saved-files", inputs));
+    const first = await get();
+    expect(first.archivePaths).toEqual(["exports/fabrication.zip"]);
+    expect(first.currentRevision?.boardSha256).toMatch(/^[0-9a-f]{64}$/);
+    const draft = { revision: first.currentRevision, quantity: 5, amount: "12.30", currency: "usd", leadTime: "4 days", options: "2 layers; price excludes shipping" };
+    expect((await save({ ...draft, quantity: 0 })).status).toBe(400);
+    expect((await save({ ...draft, revision: { ...draft.revision, archivePath: "exports/../fabrication.zip" } })).status).toBe(400);
+    expect((await fetch(`${daemon.url}${route}`)).status).toBe(401);
+    expect((await save(draft)).status).toBe(201);
+    expect((await save({ ...draft, quantity: 10, amount: "16.80", leadTime: "5 days" })).status).toBe(201);
+    expect((await get()).quotes).toMatchObject([
+      { quantity: 10, amount: "16.80", currency: "USD", leadTime: "5 days", revision: first.currentRevision },
+      { quantity: 5, amount: "12.30", currency: "USD", revision: first.currentRevision },
+    ]);
+    expect((await get(`/projects/${another.id}/fab-quotes`)).quotes).toEqual([]);
+    const release = "exports/release-1/controller-gerbers.zip";
+    await mkdir(join(project.path, "exports", "release-1"));
+    const releaseBytes = "different CAM archive";
+    await writeFile(join(project.path, release), releaseBytes);
+    await writeFile(join(project.path, "exports", "release-1", "manifest.json"),
+      JSON.stringify({ sources: { pcb: sha(board) }, files: { "controller-gerbers.zip": sha(releaseBytes) } }));
+    expect((await get(`${route}?archive=${encodeURIComponent(release)}`)).currentRevision?.archivePath).toBe(release);
+    await writeFile(archive, "replacement archive bytes");
+    expect((await get()).currentRevision).toBeNull();
+    expect((await save(draft)).status).toBe(409);
+    await writeFile(archive, "fixture archive bytes");
+    await writeFile(pcb, "(kicad_pcb (version 20240108) (generator new))");
+    expect((await get()).currentRevision).toBeNull();
+    expect((await save(draft)).status).toBe(409);
+    await unlink(archive);
+    await symlink(join(project.path, release), archive);
+    const unavailable = await get(`${route}?archive=exports%2Ffabrication.zip`);
+    expect(unavailable.currentRevision).toBeNull();
+    expect(unavailable.quotes).toHaveLength(2);
   });
 
   test("opensource catalog, remix, and order readiness", async () => {

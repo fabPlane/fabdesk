@@ -197,11 +197,15 @@ export const export_pos = defineTool({
     let jlcNote = "";
     if (await projectHasPlacedBoard(project.dir)) {
       ctx.progress(0.6, "JLC placement file");
+      // working files go to a temporary folder, never into the real project outside this export's staged scope
+      const scratch = await mkdtemp(join(tmpdir(), "fabdesk-pos-jlc-"));
       try {
-        jlc = await writeJlcExports({ exportGerbers: (outDir) => ctx.services.kicad.exportGerbers(cli, { board, outDir, signal: ctx.signal }), projectDir: real.dir, pcb: board, stem: basename(board, ".kicad_pcb"), posCsv: output, outDir: p(project, PROJECT_FILES.exports), signal: ctx.signal });
+        jlc = await writeJlcExports({ exportGerbers: (outDir) => ctx.services.kicad.exportGerbers(cli, { board, outDir, signal: ctx.signal }), projectDir: real.dir, pcb: board, stem: basename(board, ".kicad_pcb"), posCsv: output, outDir: p(project, PROJECT_FILES.exports), scratchDir: scratch, signal: ctx.signal });
         jlcNote = `\nJLC placement exports/positions-jlc.csv (+ bom-jlc.csv): ${jlc.summary.placements} parts at pad-centre positions with JLC-simulated rotations (${jlc.summary.rotationDiffers} differ from KiCad), source ${jlc.source}; placement check ${jlc.summary.pass} pass, ${jlc.summary.fail} fail${jlc.failing.length ? ` (${jlc.failing.slice(0, 8).join(", ")})` : ""}, ${jlc.summary.noFootprint.length} without a JLC footprint; no LCSC code: ${jlc.summary.noLcscCode.join(", ") || "none"}.${jlc.source.startsWith("evidence") ? " Run board_release bom for JLC data on every part." : ""}`;
       } catch (e) {
         jlcNote = `\nJLC placement file not written: ${e instanceof Error ? e.message : String(e)}`;
+      } finally {
+        await rm(scratch, { recursive: true, force: true }).catch(() => undefined);
       }
     }
     ctx.progress(1, "done");
@@ -233,7 +237,7 @@ export const export_bom = defineTool({
     await assertProjectBomInputs(project.dir, snapshot);
     const features = snapshot.lines.filter(line => line.source === "pcb" && isPcbFeature(line.footprint ?? ""));
     const lines = mode === "physical_purchase" ? snapshot.lines.filter(line => !features.includes(line)) : snapshot.lines;
-    const orderingWarnings = lines.flatMap(line => !line.mpn ? [`${line.refs.join(" ")}: no manufacturer ordering code recorded`] : /^SHT3[015]-DIS-B$/i.test(line.mpn) ? [`${line.refs.join(" ")}: ${line.mpn} is a device/family code; verify a complete manufacturer packaging/order variant against the datasheet ordering table`] : []);
+    const orderingWarnings = lines.flatMap(line => !line.mpn ? [`${line.refs.join(" ")}: no manufacturer ordering code recorded`] : []);
     await writeJson(p(project, "exports/pcb-features.json"), { features, mode });
     const csv = projectBomCsv(lines);
     await writeAtomic(receipt, `${JSON.stringify({ ...snapshot, export: { mode, artifactSha256: createHash("sha256").update(csv).digest("hex") } }, null, 2)}\n`);
@@ -327,7 +331,7 @@ export const export_zip = defineTool({
     if (!sourceCtx.board) {
       const reports = await canonicalReportStatus(sourceCtx);
       if (reports.drc.status === "stale" || reports.erc.status === "stale")
-        throw new ToolError("Canonical DRC/ERC reports are stale. Run render_publish (or verify_drc and verify_erc) after the last edit before packaging.", "precondition");
+        throw new ToolError("Canonical DRC/ERC reports are stale. Run board_check (or render_view with kind='publish') after the last edit before packaging.", "precondition");
     }
     const exportsDir = p(project, PROJECT_FILES.exports);
     const gerbersDir = join(exportsDir, "gerbers");

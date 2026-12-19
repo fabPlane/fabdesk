@@ -2,8 +2,8 @@
  * KiCadRoutingTools plans: the generic plan templates, and their expansion against one board (net classes, pairs,
  * layers, aliases from the board's acceptance). Port of `route_krt.board_plan` / `expand`, `boardctx` helpers.
  */
-import type { Acceptance, NetClassSpec } from "../requirements";
-import { planeLayerNames } from "../requirements";
+import type { OperationRules, NetClassSpec } from "../operation-input-types";
+import { planeLayerNames } from "../operation-input-types";
 
 const STACK8 = ["F.Cu", "In1.Cu", "In2.Cu", "In3.Cu", "In4.Cu", "In5.Cu", "In6.Cu", "B.Cu"];
 const LEGACY_PLANES = ["In1.Cu", "In6.Cu"];
@@ -23,12 +23,16 @@ export interface Fence {
   layers?: string[];
 }
 export interface KrtPlan {
+  /** Explicit connect arguments, applied after generated keep defaults. */
+  connect_options?: string[];
+  connect_option_names?: string[];
   note?: string;
   krt?: { root?: string };
   aliases?: Array<[string, string]> | "@auto";
   unaliases?: Array<[string, string]>;
   common?: string[];
   env?: Record<string, string>;
+  /** Legacy plan field; complete router output now always replaces copper at import. */
   merge?: "add" | "replace";
   fences?: Fence[];
   bundle?: string;
@@ -79,25 +83,34 @@ export const BUILTIN_PLANS: Record<string, unknown> = {
 
 type Classes = Record<string, NetClassSpec>;
 
-export function profilePlanes(acc: Acceptance): string[] {
-  const sp = acc.stack_policy ?? ({} as Acceptance["stack_policy"]);
+export function profilePlanes(acc: OperationRules): string[] {
+  const sp = acc.stack_policy ?? ({} as OperationRules["stack_policy"]);
   const legacy = acc.schema === "C6_ACCEPTANCE_V1";
   return sp.plane_layers ? planeLayerNames(sp.plane_layers) : legacy ? LEGACY_PLANES : [];
 }
 
 /** Copper layers tracks may use: the acceptance's copper layers minus its no-track layers (default: the plane layers). */
-export function signalLayers(acc: Acceptance): string[] {
-  const sp = acc.stack_policy ?? ({} as Acceptance["stack_policy"]);
-  const no = new Set(sp.no_track_layers ?? profilePlanes(acc));
-  return (sp.copper_layers ?? STACK8).filter((l) => !no.has(l));
+export function signalLayers(acc: OperationRules): string[] {
+  const no = new Set(acc.stack_policy?.no_track_layers ?? profilePlanes(acc));
+  return (acc.stack_policy?.copper_layers ?? []).filter((l) => !no.has(l));
 }
 
-export function pairClasses(acc: Acceptance): Classes {
+/** Pair track/escape policy, with the router's signal-layer default for incomplete classes. */
+export function pairLayers(acc: OperationRules, classes: NetClassSpec[]): string[] {
+  const sig = signalLayers(acc);
+  const layers = new Set(classes.flatMap(c => {
+    const declared = [...(c.escape_layers ?? []), ...(c.layers ?? [])].filter(l => sig.includes(l));
+    return declared.length ? declared : sig;
+  }));
+  return layers.size ? sig.filter(l => layers.has(l)) : sig;
+}
+
+export function pairClasses(acc: OperationRules): Classes {
   return Object.fromEntries(Object.entries(acc.net_classes.classes).filter(([, c]) => c.pairs?.length));
 }
 
-export function powerClasses(acc: Acceptance): Classes {
-  return Object.fromEntries(Object.entries(acc.net_classes.classes).filter(([k]) => k.startsWith("PWR_")));
+export function powerClasses(acc: OperationRules): Classes {
+  return Object.fromEntries(Object.entries(acc.net_classes.classes).filter(([, c]) => c.nets?.length && c.track_width !== undefined));
 }
 
 /** Python's `re.escape`. */
@@ -106,7 +119,7 @@ export function pyReEscape(s: string): string {
 }
 
 /** (aliases, unaliases) for pairs KRT cannot pair by suffix: `...P / ...M` becomes `...P / ...N` in its copy. */
-export function autoAliases(acc: Acceptance): { aliases: Array<[string, string]>; unaliases: Array<[string, string]> } {
+export function autoAliases(acc: OperationRules): { aliases: Array<[string, string]>; unaliases: Array<[string, string]> } {
   const aliases: Array<[string, string]> = [];
   const unaliases: Array<[string, string]> = [];
   const exact = (name: string) => String.raw`(?:(?<=")|^)` + pyReEscape(name) + String.raw`(?="|$)`;
@@ -136,7 +149,7 @@ export function globRe(g: string): RegExp {
 // ---------------------------------------------------------------- expansion (route_krt.board_plan)
 
 /** Resolve the board-context macros so one plan serves every board. */
-export function boardPlan(plan: KrtPlan, acc: Acceptance): ExpandedPlan {
+export function boardPlan(plan: KrtPlan, acc: OperationRules): ExpandedPlan {
   const sig = signalLayers(acc);
   const pcs = pairClasses(acc);
   const auto = (plan.aliases ?? "@auto") === "@auto";
@@ -146,23 +159,31 @@ export function boardPlan(plan: KrtPlan, acc: Acceptance): ExpandedPlan {
     return n;
   };
   const order = (ls: Set<string>) => sig.filter((l) => ls.has(l));
-  const players = (cs: NetClassSpec[]) => order(new Set(cs.flatMap((c) => [...(c.escape_layers ?? []), ...(c.layers ?? [])])));
+  const declaredLayers = (c: NetClassSpec) => [...(c.escape_layers ?? []), ...(c.layers ?? [])];
+  // A synthesized class may have dimensions but no layer policy. Use the board's
+  // signal layers, just as the router would without a layer override.
+  const hasLayers = (c: NetClassSpec) => order(new Set(declaredLayers(c))).length > 0;
+  const players = (cs: NetClassSpec[]) => pairLayers(acc, cs);
   const pcosts = (cs: NetClassSpec[], n: string) => {
-    const inner = new Set(cs.flatMap((c) => c.layers ?? []));
-    return players(cs).map((l) => (inner.has(l) && l !== "F.Cu" && l !== "B.Cu" ? "1" : n));
+    const inner = new Set(cs.length ? cs.flatMap(c => hasLayers(c) ? c.layers ?? [] : sig) : sig);
+    return players(cs).map(l => inner.has(l) && l !== "F.Cu" && l !== "B.Cu" ? "1" : n);
   };
   const sub = (args: string[], c?: NetClassSpec, cname?: string): string[] => {
     const out: string[] = [];
+    const values = (flag: string, entries: string[]) => {
+      if (entries.length) out.push(...entries);
+      else if (out.at(-1) === flag) out.pop(); // omit the override and let KRT use its default
+    };
     for (let tkn of args) {
       if (cname && tkn.includes("{class}")) tkn = tkn.replaceAll("{class}", cname);
-      if (tkn === "@layers") out.push(...sig);
+      if (tkn === "@layers") values("--layers", sig);
       else if (tkn.startsWith("@outer-costs=")) {
         const [o, i] = tkn.split("=")[1]!.split(",") as [string, string];
-        out.push(...sig.map((l) => (l === "F.Cu" || l === "B.Cu" ? o : i)));
-      } else if (tkn === "@pair-layers" && c) out.push(...players([c]));
-      else if (tkn.startsWith("@pair-costs=") && c) out.push(...pcosts([c], tkn.split("=")[1]!));
-      else if (tkn === "@pair-width" && c) out.push(String(c.diff_pair_width));
-      else if (tkn === "@pair-gap" && c) out.push(String(c.diff_pair_gap));
+        values("--layer-costs", sig.map((l) => (l === "F.Cu" || l === "B.Cu" ? o : i)));
+      } else if (tkn === "@pair-layers") values("--layers", players(c ? [c] : Object.values(pcs)));
+      else if (tkn.startsWith("@pair-costs=")) values("--layer-costs", pcosts(c ? [c] : Object.values(pcs), tkn.split("=")[1]!));
+      else if (tkn === "@pair-width") values("--track-width", c?.diff_pair_width && Number.isFinite(c.diff_pair_width) ? [String(c.diff_pair_width)] : []);
+      else if (tkn === "@pair-gap") values("--diff-pair-gap", c?.diff_pair_gap && Number.isFinite(c.diff_pair_gap) ? [String(c.diff_pair_gap)] : []);
       else if (tkn === "@pair-rules" || tkn === "@pair-rules-all") {
         const cs = tkn === "@pair-rules" && c ? [c] : Object.values(pcs);
         const rr = cs.flatMap((x) => ((x as { router_rules?: RouterRules }).router_rules ? [(x as { router_rules: RouterRules }).router_rules] : []));
@@ -175,8 +196,8 @@ export function boardPlan(plan: KrtPlan, acc: Acceptance): ExpandedPlan {
             out.push("--keep-away", `${nets.map((n) => n.replaceAll(" ", "?")).join(",")}:${vic.join(",")}:${Math.max(...ka.map((k) => k.mm))}`, "--keep-away-cost", "5", "--keep-away-free", "0.8");
           }
         }
-      } else if (tkn === "@pair-layers-all") out.push(...players(Object.values(pcs)));
-      else if (tkn.startsWith("@pair-costs-all=")) out.push(...pcosts(Object.values(pcs), tkn.split("=")[1]!));
+      } else if (tkn === "@pair-layers-all") values("--layers", players(Object.values(pcs)));
+      else if (tkn.startsWith("@pair-costs-all=")) values("--layer-costs", pcosts(Object.values(pcs), tkn.split("=")[1]!));
       else if (tkn.endsWith("=*") && tkn.startsWith("@")) out.push(...Object.keys(pcs).map((k) => tkn.slice(0, -1) + k));
       else out.push(tkn);
     }
@@ -285,7 +306,7 @@ export interface Selectors {
  * Expand the stage-level selectors (`@not-pairs`, `@pairs=CLASS`, `@bundle=CLASS` ...) to net names in KRT's naming.
  * Returns null when every selector asked for nets and none was found (the stage is skipped).
  */
-export function expandArgs(args: string[], plan: ExpandedPlan, acc: Acceptance, sel: Selectors): string[] | null {
+export function expandArgs(args: string[], plan: ExpandedPlan, acc: OperationRules, sel: Selectors): string[] | null {
   const classes = acc.net_classes.classes;
   const al = plan.aliases;
   const ren = (n: string) => {

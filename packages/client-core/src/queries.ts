@@ -12,7 +12,7 @@ import { inspectAssemblyBoardModel } from "./assembly-board-model";
 import { inspectAssemblyCheckSummaries } from "./assembly-check-summary";
 import { inspectAssemblyPcbCheck } from "./assembly-checks";
 import { inspectAssemblyBoard } from "./assembly-scene";
-import type { BoardSourceSelection, ProjectBoardSources, ProjectBomSnapshot, BomSyncOptions } from "@fabdesk/protocol";
+import type { BoardSourceSelection, ProjectBoardSources, ProjectBomSnapshot, BomSyncOptions, PublishProject, UpdateWorkConnection, WorkScope } from "@fabdesk/protocol";
 import { inspectBoardModelRevision } from "./board-model-revision";
 import { inspectPcbCheckRevision } from "./check-revision";
 import { inspectPcbOutline } from "./pcb-outline";
@@ -22,11 +22,14 @@ import { inspectPcbPreviewRevision } from "./pcb-preview-revision";
 import type {
   AgentId,
   ApprovalDecision,
+  AuthState,
+  ClientFunnelEvent,
   PendingRequests,
   RuntimeMode,
   Job,
   Message,
   OrderVendorId,
+  RecordFabQuote,
   ProjectSummary,
   RouteFrameLine,
   RouteResult,
@@ -168,6 +171,23 @@ export function useProjectOrder(projectId: string | null) {
     queryKey: ["project-order", projectId],
     queryFn: () => client.projectOrder(projectId!),
     enabled: !!projectId,
+  });
+}
+
+export function useFabQuoteHistory(projectId: string, archive?: string) {
+  const client = useCoreClient();
+  return useQuery({
+    queryKey: ["fab-quotes", projectId, archive ?? null],
+    queryFn: () => client.fabQuoteHistory(projectId, archive),
+  });
+}
+
+export function useRecordFabQuote(projectId: string) {
+  const client = useCoreClient();
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (input: RecordFabQuote) => client.recordFabQuote(projectId, input),
+    onSettled: () => void qc.invalidateQueries({ queryKey: ["fab-quotes", projectId] }),
   });
 }
 
@@ -382,6 +402,37 @@ export function useAuthState() {
     if (q.data) setState(q.data);
   }, [q.data, setState]);
   return q;
+}
+
+const firedFunnelEvents = new Set<string>();
+
+function funnelIdentity(state: AuthState | null): string {
+  if (state?.status === "signed_in" && state.principal?.subject) return state.principal.subject;
+  return state?.status ?? "anon";
+}
+
+/** Fire a client funnel event once per identity; retries if the POST fails or nothing was recorded. */
+export function useFunnelEvent(
+  event: ClientFunnelEvent,
+  enabled = true,
+  properties?: Record<string, string>,
+): void {
+  const client = useCoreClient();
+  const identity = useAuthStore((s) => funnelIdentity(s.state));
+  useEffect(() => {
+    if (!enabled) return;
+    const key = `${client.baseUrl}:${identity}:${event}`;
+    if (firedFunnelEvents.has(key)) return;
+    firedFunnelEvents.add(key);
+    void client
+      .trackFunnelEvent(event, properties)
+      .then((result) => {
+        if (!result.recorded) firedFunnelEvents.delete(key);
+      })
+      .catch(() => {
+        firedFunnelEvents.delete(key);
+      });
+  }, [client, enabled, event, identity, properties]);
 }
 
 export function useToolManifest() {
@@ -1196,4 +1247,49 @@ export function useOutputTrashReview(projectId: string | null, files: Array<{ pa
     staleTime: 5000,
   });
   return { ...query, projectActive: activity.length > 0 };
+}
+
+/* ---------- GitHub work hub ---------- */
+
+export function useWorkConnection() {
+  const client = useCoreClient();
+  return useQuery({ queryKey: ["work", "connection", client.baseUrl], queryFn: () => client.workConnection(), staleTime: 30_000, retry: false });
+}
+
+export function useWorkRepos(enabled = true) {
+  const client = useCoreClient();
+  return useQuery({ queryKey: ["work", "repos", client.baseUrl], queryFn: () => client.workRepos(), enabled, staleTime: 5 * 60_000, retry: false });
+}
+
+/** Refetches every two minutes while mounted; the core caches GitHub for one. */
+export function useWorkOverview(scope: WorkScope, enabled = true) {
+  const client = useCoreClient();
+  return useQuery({ queryKey: ["work", "overview", scope, client.baseUrl], queryFn: () => client.workOverview(scope), enabled, staleTime: 60_000, refetchInterval: 120_000, retry: false });
+}
+
+export function useProjectGitHub(projectId: string | null, enabled = true) {
+  const client = useCoreClient();
+  return useQuery({ queryKey: ["work", "project", projectId, client.baseUrl], queryFn: () => client.projectGitHub(projectId!), enabled: enabled && !!projectId, staleTime: 60_000, retry: false });
+}
+
+export function useWorkMutations() {
+  const client = useCoreClient();
+  const qc = useQueryClient();
+  const refreshAll = () => qc.invalidateQueries({ queryKey: ["work"] });
+  return {
+    update: useMutation({ mutationFn: (input: UpdateWorkConnection) => client.updateWorkConnection(input), onSuccess: refreshAll }),
+    disconnect: useMutation({ mutationFn: () => client.disconnectWork(), onSuccess: refreshAll }),
+    /** Look at this machine again, for example after installing or signing in to the GitHub CLI. */
+    recheck: useMutation({ mutationFn: () => client.workConnection(true), onSuccess: refreshAll }),
+    /** Ask GitHub again now instead of waiting for the caches. */
+    refresh: useMutation({
+      mutationFn: async (scope: WorkScope) => { await client.workConnection(true); await client.workOverview(scope, true); },
+      // Also after a failure: a login that went away must show as disconnected, not as stale data.
+      onSettled: refreshAll,
+    }),
+    publish: useMutation({
+      mutationFn: ({ projectId, input }: { projectId: string; input: PublishProject }) => client.publishProjectToGitHub(projectId, input),
+      onSuccess: refreshAll,
+    }),
+  };
 }

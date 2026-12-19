@@ -188,7 +188,7 @@ describe("codex adapter", () => {
     for (const resume of [undefined, "existing-thread"]) {
       const args = codexArgs(session(resume ? { resume } : {}), "codex", [], true);
       expect(args.slice(0, 3)).toEqual(["codex", "--no-daemon", "exec"]);
-      expect(args).toContain('mcp_servers.fabdesk.url="http://127.0.0.1:4321/mcp?profile=native"');
+      expect(args).toContain('mcp_servers.fabdesk.url="http://127.0.0.1:4321/mcp?profile=v2"');
     }
     expect(codexArgs(session(), "codex")).not.toContain("--no-daemon");
   });
@@ -207,10 +207,10 @@ describe("codex adapter", () => {
     expect(args.slice(0, 2)).toEqual(["codex", "exec"]);
     expect(args).toContain("--json");
     expect(args).toContain("--skip-git-repo-check");
-    expect(args).toContain("--approve-for-me");
+    expect(args).not.toContain("--approve-for-me");
     expect(args[args.indexOf("-C") + 1]).toBe(dir);
     expect(args).toContain('sandbox_mode="workspace-write"');
-    expect(args).toContain('mcp_servers.fabdesk.url="http://127.0.0.1:4321/mcp?profile=native"');
+    expect(args).toContain('mcp_servers.fabdesk.url="http://127.0.0.1:4321/mcp?profile=v2"');
     expect(args).toContain('mcp_servers.fabdesk.bearer_token_env_var="FABDESK_TOKEN"');
     expect(args).toContain("mcp_servers.fabdesk.tool_timeout_sec=1830");
     expect(args[args.indexOf("-i") + 1]).toBe("/p/sketches/a.png");
@@ -242,16 +242,66 @@ describe("codex adapter", () => {
     expect(args).not.toContain('sandbox_mode="workspace-write"');
   });
 
-  test("auto-reviews approvals in both sandboxed permission modes", () => {
-    expect(codexArgs(session({ permission: "acceptEdits" }), "codex")).toContain(
-      "--approve-for-me",
-    );
-    expect(codexArgs(session({ permission: "auto" }), "codex")).toContain("--approve-for-me");
+  test("sandboxed modes approve Fabdesk MCP without guardian reviews", () => {
+    for(const permission of ["acceptEdits", "auto"] as const) {
+      const args=codexArgs(session({permission}),"codex");
+      expect(args).not.toContain("--approve-for-me");
+      expect(args).toContain('sandbox_mode="workspace-write"');
+      expect(args).toContain('approval_policy="never"');
+      expect(args).toContain('mcp_servers.fabdesk.default_tools_approval_mode="approve"');
+    }
   });
-
-  test("puts automatic approval before the resume subcommand", () => {
-    const args = codexArgs(session({ resume: "thread-9", permission: "acceptEdits" }), "codex");
-    expect(args.slice(0, 5)).toEqual(["codex", "exec", "--approve-for-me", "resume", "thread-9"]);
+  test("legacy fallback puts guardian before resume", () => {
+    expect(codexArgs(session({resume:"thread-9"}),"codex",[],false,false).slice(0,5)).toEqual(["codex","exec","--approve-for-me","resume","thread-9"]);
+    const old=process.env["FABDESK_CODEX_GUARDIAN"];
+    try { process.env["FABDESK_CODEX_GUARDIAN"]="1"; expect(codexArgs(session(),"codex")).toContain("--approve-for-me"); }
+    finally { if(old===undefined) delete process.env["FABDESK_CODEX_GUARDIAN"]; else process.env["FABDESK_CODEX_GUARDIAN"]=old; }
+  });
+  test("headless instructions never request a human answer", () => {
+    const old=process.env["FABDESK_NONINTERACTIVE"];
+    try { process.env["FABDESK_NONINTERACTIVE"]="1";
+      const instructions=codexArgs(session(),"codex").find(a=>a.startsWith("developer_instructions="))!;
+      expect(instructions).toContain("Running non-interactively");
+      expect(instructions).not.toContain("mcp__fabdesk__request_user_input");
+    } finally { if(old===undefined) delete process.env["FABDESK_NONINTERACTIVE"]; else process.env["FABDESK_NONINTERACTIVE"]=old; }
+  });
+  test("older Codex CLI rejecting default_tools_approval_mode falls back to guardian and caches capability", async () => {
+    const cli = join(dir, "legacy-codex");
+    const log = join(dir, "legacy-codex.jsonl");
+    const home = join(dir, "legacy-codex-home");
+    mkdirSync(home, { recursive: true });
+    writeFileSync(
+      cli,
+      `#!/usr/bin/env bun
+const fs = require("node:fs");
+const args = process.argv.slice(2);
+if (args[0] === "--help") process.exit(0);
+fs.appendFileSync(${JSON.stringify(log)}, JSON.stringify(args) + "\\n");
+if (args[0] === "mcp") {
+  if (args.some((a) => a.includes("default_tools_approval_mode"))) process.exit(1);
+  console.log("[]");
+  process.exit(0);
+}
+console.log(JSON.stringify({ type: "thread.started", thread_id: "legacy-1" }));
+console.log(JSON.stringify({ type: "turn.completed", usage: { input_tokens: 1, output_tokens: 1 } }));
+`,
+      { mode: 0o755 },
+    );
+    for (let i = 0; i < 2; i++) {
+      const run = codexAdapter.run({ ...session({ env: { CODEX_HOME: home } }), binaryPath: cli });
+      const events = [];
+      for await (const e of run.events) events.push(e);
+      expect(events.at(-1)).toMatchObject({ type: "done", exitCode: 0 });
+    }
+    const calls = readFileSync(log, "utf8").trim().split("\n").map((l) => JSON.parse(l) as string[]);
+    // Run 1: probed mcp list (rejected) + plain mcp list + exec; Run 2: plain mcp list (cached) + exec.
+    expect(calls).toHaveLength(5);
+    expect(calls[0]!.some((a) => a.includes("default_tools_approval_mode"))).toBe(true);
+    expect(calls[1]![0]).toBe("mcp");
+    expect(calls[2]!).toContain("--approve-for-me");
+    expect(calls[3]![0]).toBe("mcp");
+    expect(calls[3]!.some((a) => a.includes("default_tools_approval_mode"))).toBe(false);
+    expect(calls[4]!).toContain("--approve-for-me");
   });
 });
 

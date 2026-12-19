@@ -12,7 +12,11 @@ import { cp, mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { parseArgs } from "node:util";
 import { runDrc } from "../../kicad/src/index";
-import { lastmile as L, onboard, parseBoard, profile, readRequirements } from "../src/index";
+import { lastmile as L, parseBoard, profile } from "../src/index";
+
+
+
+import { onboard, readRequirements } from "./native-fixture";
 
 const { values: a } = parseArgs({
   options: {

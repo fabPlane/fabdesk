@@ -12,7 +12,7 @@
  *
  * Nightly asset names (see TensorFleet/kicad `tools/nightly/README.md`):
  *   kicad-cli-linux-x86_64.tar.gz | kicad-cli-macos-arm64.tar.gz |
- *   kicad-cli-macos-x86_64.tar.gz | kicad-cli-windows-x86_64.zip
+ *   kicad-cli-windows-x86_64.zip
  *
  * After staging (top-level `kicad-cli/` flattened):
  *   Linux/macOS: ./kicad-cli
@@ -26,7 +26,7 @@ import { cp, lstat, mkdir, readFile, rm, symlink, unlink, writeFile } from "node
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
-const TARGETS = ["bun-darwin-arm64", "bun-darwin-x64", "bun-linux-x64", "bun-windows-x64"] as const;
+const TARGETS = ["bun-darwin-arm64", "bun-linux-x64", "bun-windows-x64"] as const;
 export type Target = (typeof TARGETS)[number];
 
 export const DEFAULT_KICAD_REPO = "TensorFleet/kicad";
@@ -93,7 +93,6 @@ export function nonEmptySetting(value: string | undefined, fallback: string): st
 /** Nightly manifest / asset platform keys ↔ fabdesk package targets. */
 export const NIGHTLY_PLATFORM_BY_TARGET: Record<Target, string> = {
   "bun-darwin-arm64": "macos-arm64",
-  "bun-darwin-x64": "macos-x86_64",
   "bun-linux-x64": "linux-x86_64",
   "bun-windows-x64": "windows-x86_64",
 };

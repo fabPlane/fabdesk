@@ -65,7 +65,7 @@ describe.skipIf(process.platform === "win32")("deduplicateMacKicadLibraries", ()
 describe("supplementKicadNotices", () => {
   test("adds exact-revision notices without replacing notices supplied by the archive", async () => {
     const root = mkdtempSync(join(tmpdir(), "fabdesk-kicad-notices-"));
-    const commit = "329aba9ff0f405542026dd57abeaef242e34237d";
+    const commit = "80b603ec07a37b20f1a4537c19588daee46537c3";
     try {
       await supplementKicadNotices(root, "0000000000000000000000000000000000000000");
       expect(() => statSync(join(root, "licenses"))).toThrow();
@@ -102,7 +102,6 @@ describe("nonEmptySetting", () => {
 describe("nightlyAssetName", () => {
   test.each([
     ["bun-darwin-arm64", "kicad-cli-macos-arm64.tar.gz"],
-    ["bun-darwin-x64", "kicad-cli-macos-x86_64.tar.gz"],
     ["bun-linux-x64", "kicad-cli-linux-x86_64.tar.gz"],
     ["bun-windows-x64", "kicad-cli-windows-x86_64.zip"],
   ] as const)("%s → %s", (target, name) => {
@@ -122,7 +121,6 @@ describe("pickKicadReleaseAsset", () => {
 
   test.each([
     ["bun-darwin-arm64", "kicad-cli-macos-arm64.tar.gz"],
-    ["bun-darwin-x64", "kicad-cli-macos-x86_64.tar.gz"],
     ["bun-linux-x64", "kicad-cli-linux-x86_64.tar.gz"],
     ["bun-windows-x64", "kicad-cli-windows-x86_64.zip"],
   ] as const)("%s → %s", (target, name) => {

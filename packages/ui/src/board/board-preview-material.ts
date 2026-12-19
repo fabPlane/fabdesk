@@ -99,16 +99,20 @@ export function prepareBoardPreviewMaterials(model: GLTF) {
   const cache = new Map<string, Map<Material, Material>>();
   const replaced = new Set<Material>();
   // KiCad prefixes these surfaces with the source filename (not always "board").
-  // Require the native core + mask + copper family before classifying a surface.
+  // Unrouted KiCad exports may have only the core and pad meshes. Require
+  // explicit KiCad provenance before accepting this smaller surface family.
+  const kicad = /^KiCad /.test(model.parser.json.asset?.extras?.generator ?? "");
   const names = new Set<string>((model.parser.json.meshes ?? []).map((mesh: { name?: string }) => mesh.name).filter((name: unknown): name is string => typeof name === "string"));
   const surfacesByName = new Map<string, string>();
   for (const name of names) {
     if (!name.endsWith("_PCB")) continue;
     const prefix = name.slice(0, -4);
-    if (!names.has(`${prefix}_soldermask`) || !names.has(`${prefix}_copper`)) continue;
+    const routed = names.has(`${prefix}_soldermask`) && names.has(`${prefix}_copper`);
+    if (!routed && !(kicad && names.has(`${prefix}_pad`))) continue;
+    if (kicad) surfacesByName.set(`${prefix}_pad`, "board_copper");
     for (const kind of ["PCB", "soldermask", "silkscreen", "copper"]) surfacesByName.set(`${prefix}_${kind}`, `board_${kind}`);
   }
-  const nativeComponents = surfacesByName.size > 0 && /^KiCad /.test(model.parser.json.asset?.extras?.generator ?? "");
+  const nativeComponents = surfacesByName.size > 0 && kicad;
   model.scene.traverse(object => {
     if (!(object instanceof Mesh)) return;
     const index = model.parser.associations.get(object)?.meshes;

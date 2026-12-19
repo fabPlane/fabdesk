@@ -295,6 +295,8 @@ export class CoreSupervisor extends EventEmitter {
           {
             ...packagedResources,
             ...(this.opts.extraEnv ?? {}),
+            // Leaving local mode must also override an inherited development default.
+            ...(this.opts.devProfile && !this.opts.localAuth ? { FABDESK_AUTH_MODE: "fabplane" } : {}),
             FABDESK_TOKEN: token,
           },
           app.isPackaged && !this.opts.devProfile,

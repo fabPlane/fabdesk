@@ -14,10 +14,10 @@ Changing this baseline or merging the PR does not itself publish a release.
    - Version is `<major>.<minor>.<run_number>` where `<major>.<minor>` comes from the root
      `package.json` (bump that to start a new minor line). `scripts/set-version.ts` stamps it
      into the app manifests before building.
-   - TypeScript is checked once on Linux before the native build matrix starts. Four runners then
+   - TypeScript is checked once on Linux before the native build matrix starts. Three runners then
      build `fabdesk-core` for their own target, stage the FabPlane KiCad fork from
      TensorFleet/kicad's rolling `nightly` release (`scripts/stage-kicad-bundle.ts --require`), and
-     package the app with electron-builder: macOS arm64 and x64 (`.dmg`, `.zip`), Linux x64
+     package the app with electron-builder: macOS arm64 (`.dmg`, `.zip`), Linux x64
      (`.AppImage`, `.deb`), Windows x64 (`.exe` installer). `after-pack` copies the staged tree to
      `Resources/kicad/`.
    - The `release` job collects the installers, runs `scripts/release-manifest.ts` to compute
@@ -63,7 +63,25 @@ Changing this baseline or merging the PR does not itself publish a release.
    `id` to `release-notes.json`; it applies to the next release only.
 4. **In-app update check**: `@fabdesk/updates` fetches `https://fabplane.com/desktop/latest.json`
    at startup and every 6 hours (`FABDESK_UPDATE_URL` overrides), compares semver with the running
-   version and points the user at the right installer. It never downloads or installs on its own.
+   version and shows the update badge. Nothing downloads until the user clicks it.
+5. **In-place update** (`apps/desktop/src/main/update-install.ts`): clicking the badge downloads
+   the update with electron-updater, checks it against the manifest's SHA-256, and the badge
+   becomes **Restart to update**. That click stops the core and the bridges, replaces the app and
+   relaunches it: Squirrel.Mac from the `.zip` on macOS (never the DMG), the NSIS installer run
+   silently on Windows, a file swap for the AppImage.
+   - The feed is still `latest.json`: a custom electron-updater provider reads it, so no
+     `latest-mac.yml` / `latest.yml` is hosted and the website publishes nothing new. The
+     `publish` entry in `electron-builder.yml` only makes the build write `app-update.yml`
+     (cache folder name, Windows publisher); `latest*.yml` and `.blockmap` files that
+     electron-builder leaves in `release/` are not released. Downloads are full size, since no
+     blockmaps are hosted.
+   - macOS needs the signed, notarized build: Squirrel.Mac refuses an update whose signature does
+     not match the running app.
+   - The old flow (download the installer to Downloads, then open it) remains for a `.deb`
+     install, an app run from the mounted DMG or a translocated path, `FABDESK_UPDATE_INPLACE=0`,
+     for the rest of the session after two failed in-place attempts, and for a version whose
+     in-place install was started but did not apply (`update-install.json` in the user data
+     folder records the started version; the next launch compares it with the running one).
 
 TraceMaker weekly binaries reuse the same public host under `tracemaker/`
 (`https://downloads.fabplane.com/tracemaker/…`). See [routers.md](routers.md). The desktop
@@ -111,14 +129,24 @@ identity do not reset; in-app updates fetch this feed by URL and do not use `app
 | `FABDESK_SUBMODULE_SSH_KEY` | Read-only deploy key for the private `TensorFleet/fabplane.com` submodule. The fabPlane organization disables deploy keys, so this secret must not be used for `fabPlane/fab_pcb`. |
 | `CSC_LINK`, `CSC_KEY_PASSWORD` | macOS Developer ID certificate (base64 .p12) |
 | `APPLE_ID`, `APPLE_APP_SPECIFIC_PASSWORD`, `APPLE_TEAM_ID` | Notarization |
-| `WIN_CSC_LINK`, `WIN_CSC_KEY_PASSWORD` | Windows code-signing certificate |
+| `AZURE_TENANT_ID`, `AZURE_CLIENT_ID`, `AZURE_CLIENT_SECRET` | Azure Trusted Signing (Entra app registration; service principal with secret) |
+| `AZURE_CODE_SIGNING_ENDPOINT`, `AZURE_CODE_SIGNING_ACCOUNT_NAME`, `AZURE_CODE_SIGNING_CERT_PROFILE_NAME` | Azure Trusted Signing account: regional endpoint (for example `https://eus.codesigning.azure.net/`), account name, certificate profile name. |
+| `AZURE_CODE_SIGNING_PUBLISHER_NAME` | Certificate CN / publisher name. Required by electron-builder 26 `win.azureSignOptions` (must match the signing certificate). Injected only when all seven Azure secrets are set. |
+| `WIN_CSC_LINK`, `WIN_CSC_KEY_PASSWORD` | Windows PFX/OV code-signing certificate. Used when Azure Trusted Signing is not fully configured. |
+| `REQUIRE_WIN_SIGNING` | Optional secret or Actions variable. When `1`/`true`, the Windows Authenticode step fails if the `.exe` is not `Valid` even without signing credentials. |
 | `FAB_PCB_RELEASE_TOKEN` | Fine-grained contents-read token for private `fabPlane/fab_pcb`. Workflows use it to check out the exact submodule commit and desktop builds download tag `backend-<vendor/fab_pcb commit prefix>`, refusing an unpinned/latest bundle. A missing token or missing tag fails the build before packaging. |
 | `FABPLANE_RELEASE_DISPATCH_TOKEN` | Fine-grained token with **Actions read+write** on **only `TensorFleet/fabplane.com`**. The `website` job uses it to dispatch `desktop-release.yml`, poll that run with `gh run view`, and fail if the public feed does not update. |
 
-Without signing secrets the workflow still produces unsigned installers.
+Without signing secrets the workflow still produces unsigned installers. The Windows
+job then records `Get-AuthenticodeSignature` (signer subject, thumbprint, timestamp,
+Status) and **warns that the artifact is unsigned** rather than claiming it was signed.
+Once Azure Trusted Signing or `WIN_CSC_LINK` is configured, that step fails unless
+Status is `Valid`. electron-builder 26 uses the `TrustedSigning` PowerShell module
+(`Invoke-TrustedSigning`); hosted `windows-latest` / `windows-2025` runners do not
+need an extra Azure.CodeSigning.Dlib or Windows SDK signtool install for that path.
 
 The fab_pcb release must contain `fp-pcb-backend-<target>.tar.gz` for `linux-x64`,
-`darwin-x64`, `darwin-arm64`, and `windows-x64`, each with `bundle.json` at the archive root.
+`darwin-arm64`, and `windows-x64`, each with `bundle.json` at the archive root.
 Those artifacts must be built and smoke-tested on their native runners; cross-compilation alone is
 not release proof. Missing credentials, tag, target, or manifest fails the FabPlane release before
 electron-builder runs.
@@ -134,7 +162,8 @@ certutil -hashfile fabPlane-0.1.42-win-x64.exe SHA256   # Windows
 
 - Every release run verifies its own installers on the runner (`scripts/verify-installers.ts`:
   `hdiutil verify`, mount, `codesign`, the bundled core runs; `unzip -t`, AppImage extract, `dpkg-deb`,
-  `7z t`) and the release job compares the transferred artifacts against per-runner checksums before
+  `7z t`). Windows then runs `scripts/verify-windows-signature.ps1` (`Get-AuthenticodeSignature` on
+  the NSIS `.exe`). The release job compares the transferred artifacts against per-runner checksums before
   tagging. A build that fails either step is not released.
 - Public installer workflow artifacts are retained for one day because the permanent GitHub
   Release receives the same files immediately. Internal-build artifacts are retained for seven days.

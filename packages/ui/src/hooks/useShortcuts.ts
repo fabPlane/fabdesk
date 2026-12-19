@@ -26,6 +26,7 @@ export function shortcutList(platform?: string): ShortcutDef[] {
     { keys: `${m}${s}O`, label: "New chat" },
     { keys: `${m}B`, label: "Toggle sidebar" },
     { keys: `${m}${s}B`, label: "Toggle board panel" },
+    { keys: `${m}F`, label: "Find in chat" },
     { keys: `${m}↵`, label: "Send message" },
     { keys: `${m}.`, label: "Abort run" },
     { keys: `${m}${s}P`, label: "Pin / unpin chat" },

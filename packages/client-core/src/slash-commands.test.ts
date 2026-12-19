@@ -4,19 +4,18 @@ import { expandSlashCommand, isFinishItCommand, slashSuggestions } from "./slash
 describe("slash commands", () => {
   test("/parts expands into an off-board parts instruction", () => {
     const out = expandSlashCommand("/parts add a NEMA 17 and an OLED")!;
-    expect(out).toContain('load_toolset {"toolset":"project"}');
-    expect(out).toContain("parts_search");
-    expect(out).toContain("parts_add");
+    expect(out).toContain("project.parts.json");
+    expect(out).toContain("board_export");
     expect(out).toContain("Request: add a NEMA 17 and an OLED");
   });
 
   test("/shopping-list expands into a shopping-tools instruction with the request", () => {
     const out = expandSlashCommand("/shopping-list move all passives to LCSC")!;
-    expect(out).toContain('load_toolset {"toolset":"shopping"}');
-    expect(out).toContain("shopping_list_update");
+    expect(out).toContain("shopping_list");
+    expect(out).toContain("inventory_search");
     expect(out).toContain("Request: move all passives to LCSC");
     const bare = expandSlashCommand("  /shopping-list  ")!;
-    expect(bare).toContain("sync it from the BOM");
+    expect(bare).toContain("shopping list status");
     expect(expandSlashCommand("/shopping-list\nline two")).toContain("Request: line two");
   });
 

@@ -32,7 +32,7 @@ import {
   relayDialUrl,
   type RelaySocket,
 } from "../src/relay";
-import { serve, type Daemon } from "../src/serve";
+import { serve, type Daemon } from "./serve-fixture";
 import { mockServices } from "../../../packages/tools/test/mock-services";
 
 const SESSION = "sess-maya";

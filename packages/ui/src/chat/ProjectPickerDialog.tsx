@@ -53,7 +53,7 @@ export function ProjectPickerDialog() {
           <Button variant="primary" onClick={() => setCreating(true)}>
             New project
           </Button>
-          <Button onClick={() => setImporting(true)}>Import from GitHub</Button>
+          <Button onClick={() => setImporting(true)}>Import</Button>
         </div>
 
     </Dialog>

@@ -20,8 +20,21 @@ import {
   resolveUserDataPath,
   spawnCorePort,
   useDevProfile,
+  useLocalAuth,
   type IdentityApp,
 } from "./dev-profile";
+
+describe("desktop account sign-in", () => {
+  for (const devProfile of [true, false]) {
+    test(`profile dev=${devProfile} requires an opt-in to skip sign-in`, () => {
+      expect(useLocalAuth({ devProfile, preference: undefined, env: {} })).toBe(false);
+      expect(useLocalAuth({ devProfile, preference: true, env: {} })).toBe(true);
+      const env = { FABDESK_AUTH_MODE: "local" };
+      expect(useLocalAuth({ devProfile, preference: undefined, env })).toBe(devProfile);
+      expect(useLocalAuth({ devProfile, preference: false, env })).toBe(false);
+    });
+  }
+});
 
 function fakeApp(appData = "/home/me/.config"): IdentityApp & {
   calls: {

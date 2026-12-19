@@ -1,3 +1,5 @@
+import { nativeFixed } from "../project-inputs";
+import { boardFileVersion } from "./text";
 /**
  * Floorplan block passes (port of the toolkit's `tools/floorplan_run.py` and `tools/block_pass.py`): the agent writes a
  * FLOORPLAN.json (groups of BLOCKS.json blocks, or explicit part lists, each with a region, an order, a courtyard
@@ -116,7 +118,6 @@ export function fixedBoxes(text: string, fixed: RegExp): Box[] {
   return out;
 }
 
-const pyF4 = (x: number) => pyRound(x, 4).toFixed(4);
 
 /**
  * Move the parts to one point in `region`: the placer keeps parts that overlap a keep-out where they are, so the point is
@@ -146,8 +147,9 @@ export function gatherParts(text: string, refs: string[], region: Region, avoid:
     const sp = footprintSpans(text).get(ref);
     if (!sp) throw new FlowError(`${ref}: not on the board`);
     const body = text.slice(sp[0], sp[1]);
-    // the toolkit rewrote the transform's translate; setPose also handles a board written with (at x y r) poses
-    const next = /\(transform\s+\(translate/.test(body) ? body.replace(/\(translate [-\d.]+ [-\d.]+\)/, `(translate ${pyF4(cx)} ${pyF4(cy)})`) : setPose(body, cx, cy, pose(body)[2]);
+    // Preserve the toolkit's four-decimal transform placement.
+    const transform = /\(transform\s+\(translate/.test(body);
+    const next = setPose(body, transform ? pyRound(cx, 4) : cx, transform ? pyRound(cy, 4) : cy, pose(body)[2], boardFileVersion(text));
     text = text.slice(0, sp[0]) + next + text.slice(sp[1]);
   }
   return text;
@@ -158,7 +160,7 @@ export function pinParts(text: string, pinned: Record<string, [number, number, n
   for (const [ref, [x, y, rot]] of Object.entries(pinned)) {
     const sp = footprintSpans(text).get(ref);
     if (!sp) throw new FlowError(`pinned ${ref}: not on the board`);
-    text = text.slice(0, sp[0]) + setPose(text.slice(sp[0], sp[1]), x, y, rot) + text.slice(sp[1]);
+    text = text.slice(0, sp[0]) + setPose(text.slice(sp[0], sp[1]), x, y, rot, boardFileVersion(text)) + text.slice(sp[1]);
   }
   return text;
 }
@@ -385,6 +387,7 @@ export async function floorplanRun(host: LayoutHost, o: FloorplanRunOptions): Pr
     return { ok: !stop, board, log, ...(stop ? { stop } : {}) };
   };
   let text = await readFile(board, "utf8");
+  o = {...o,fixed:nativeFixed(text,o.fixed.source)};
   const single = singlePadParts(text, o.fixed);
   const claimed = claimedParts(o.floorplan);
   const movable = floorplanParts(o.floorplan, o.blocks, o.fixed);

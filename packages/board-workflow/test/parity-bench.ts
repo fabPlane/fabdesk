@@ -16,7 +16,11 @@
 import { cp, mkdir, readFile, readdir, rm, writeFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import { parseArgs } from "node:util";
-import { bench, lastmile as L, onboard, type Requirements } from "../src/index";
+import { bench, lastmile as L, type OperationInputs } from "../src/index";
+
+
+
+import { onboard } from "./native-fixture";
 
 const { values: a } = parseArgs({
   options: {
@@ -122,7 +126,7 @@ print(json.dumps({'m0': m0, 'm1': m1, 'n0': len(i0), 'n1': len(i1), 'collateral'
 `;
   const py = JSON.parse(await sh(["python3", "-c", DRIVER, tk, b0, b1], { FLOW_SPEC: flowSpec })) as Record<string, unknown> & { rec: bench.PairbenchBoard; table: string };
   // the same acceptance file as the oracle's (pairs and stack come from it alone)
-  const req = { acceptance: JSON.parse(await readFile(join(reqDir, "acceptance.json"), "utf8")) } as Requirements;
+  const req = { acceptance: JSON.parse(await readFile(join(reqDir, "acceptance.json"), "utf8")) } as OperationInputs;
   const pairs = L.classesAndPairs(req);
   const nets = new Set(pairs.flatMap((p) => [p.p, p.n]));
   const [t0, t1] = [await readFile(b0, "utf8"), await readFile(b1, "utf8")];

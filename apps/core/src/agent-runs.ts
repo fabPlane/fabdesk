@@ -5,6 +5,7 @@
  * run ends.
  */
 import { workspacePrompt, type WorkspaceContext } from "@fabdesk/protocol";
+import { existsSync } from "node:fs";
 import { mkdir } from "node:fs/promises";
 import { join } from "node:path";
 import type {
@@ -30,6 +31,7 @@ import { classifyToolCall, parseAskUserQuestion } from "./supervision";
 import type { TokenSet } from "./auth";
 import { attachmentsFromImageParts } from "./message-attachments";
 import type { AgentTrace, RunTelemetry } from "./run-telemetry";
+import { userPathReady } from "./user-path";
 
 import {
   applyImagePolicy,
@@ -77,10 +79,40 @@ function appendToolsets(url: string, toolsets: string[]): string {
   return endpoint.toString();
 }
 
-function appendMcpProfile(url: string, profile: "substrate" | "planning"): string {
+function appendMcpProfile(
+  url: string,
+  profile: "substrate" | "planning" | "v2",
+  domains?: readonly string[],
+): string {
   const endpoint = new URL(url);
   endpoint.searchParams.set("profile", profile);
+  if (domains?.length) endpoint.searchParams.set("domains", domains.join(","));
   return endpoint.toString();
+}
+
+/** Detect optional v2 domain tool packs relevant to this project/prompt so pure PCB runs load 19 core tools. */
+export function detectV2Domains(cwd: string, prompt: string): string[] {
+  const domains: string[] = [];
+  if (existsSync(join(cwd, "comments.json")) || /\b(board_comments|pinned comment|cmt_[a-z0-9._-]+)\b/i.test(prompt)) {
+    domains.push("comments");
+  }
+  if (
+    existsSync(join(cwd, "fabdesk.assembly.json")) ||
+    existsSync(join(cwd, "part-links.json")) ||
+    /\b(board_connections|part[- ]links?|multi-?board)\b/i.test(prompt)
+  ) {
+    domains.push("connections");
+  }
+  if (/\b(shopping_list|shopping list|inventory_search|inventory_add|team inventory|parts inventory)\b/i.test(prompt)) {
+    domains.push("shopping");
+  }
+  if (existsSync(join(cwd, "model.FCStd")) || /\b(enclosure|freecad|cad_status|cad_python|cad_export|cad_enclosure|\.fcstd)\b/i.test(prompt)) {
+    domains.push("cad");
+  }
+  if (/\b(ngspice|sim_run|spice simulation)\b/i.test(prompt)) {
+    domains.push("sim");
+  }
+  return domains;
 }
 
 export type RunDeps = {
@@ -94,8 +126,8 @@ export type RunDeps = {
   extraToolsets?: (project: ProjectHandle | null) => Promise<string[]>;
   adapters: Partial<Record<AgentId, AgentAdapterLike>>;
   settings: () => Settings;
-  /** Regenerates AGENTS.md/CLAUDE.md before the run. */
-  prepareProject?: (project: ProjectHandle, agentId: AgentId) => Promise<void>;
+  /** Prepares app-owned runtime information without rewriting repository instructions. */
+  prepareProject?: (project: ProjectHandle, agentId: AgentId) => Promise<string | void>;
   /** Safe, non-secret workbench paths to add explicitly to the spawned agent environment. */
   agentEnvironment?: (input: {
     cwd: string;
@@ -433,7 +465,8 @@ export class AgentRunManager {
     req: { question: string; options?: string[] },
     signal?: AbortSignal,
   ): Promise<string> {
-    if (signal?.aborted || run.stopping) return Promise.resolve("");
+    if (signal?.aborted || run.stopping || process.env["FABDESK_NONINTERACTIVE"] === "1")
+      return Promise.resolve("");
     const requestId = newId("ask");
     const event: InputRequestedEvent = {
       ts: Date.now(),
@@ -501,6 +534,13 @@ export class AgentRunManager {
     if (req.toolName === "AskUserQuestion") {
       const questions = parseAskUserQuestion(req.input);
       if (!questions) return { behavior: "deny", message: "AskUserQuestion without questions" };
+      if (process.env["FABDESK_NONINTERACTIVE"] === "1") {
+        return {
+          behavior: "deny",
+          message:
+            "Running non-interactively (no human is attached to answer questions). Proceed using local files and engineering judgment.",
+        };
+      }
       const answers: Record<string, string> = {};
       for (const q of questions) {
         const answer = await this.requestInput(run, {
@@ -546,6 +586,9 @@ export class AgentRunManager {
    * dropped on every exit from here.
    */
   async start(input: StartInput): Promise<{ runId: string; messageId: string }> {
+    // The adapter resolves its CLI on PATH; a message sent right after startup must not beat the
+    // login-shell lookup (bounded, and already settled in every later call).
+    await userPathReady();
     if (this.deletingThreads.has(input.threadId))
       throw new ToolError("the thread is being deleted", "not_found");
     if (this.isRunning(input.threadId))
@@ -578,10 +621,13 @@ export class AgentRunManager {
       throw new ToolError("agent cannot run supervised", "invalid_args");
     const cwd = input.project?.dir ?? join(this.deps.workspaceDir, "scratch", input.threadId);
     await mkdir(cwd, { recursive: true });
+    let runtimeContext: string | void = undefined;
     if (input.project && !planningOnly && this.deps.prepareProject)
-      await this.deps
+      runtimeContext = await this.deps
         .prepareProject(input.project, input.agentId)
         .catch((e) => logger.warn("prepareProject failed", { error: errMsg(e) }));
+    const currentPrompt = workspacePrompt(input.prompt, input.workspaceContext);
+    const runPrompt = runtimeContext ? `${currentPrompt}\n\n${runtimeContext}` : currentPrompt;
 
     const selectedModel = input.model ?? agentSettings?.model;
     const capabilities = agentSettings?.effort
@@ -599,7 +645,7 @@ export class AgentRunManager {
         agentId: input.agentId,
         projectId: input.project?.id ?? null,
         cwd,
-        prompt: workspacePrompt(input.prompt, input.workspaceContext),
+        prompt: runPrompt,
         attachments: input.attachments,
         ...(selectedModel ? { model: selectedModel } : {}),
       });
@@ -713,16 +759,18 @@ export class AgentRunManager {
       requestInput: (req) => this.requestInput(active, req, req.signal),
     };
 
-    const prompt = `${planningOnly ? planningInstructions : history ? `Earlier planning conversation (context, not new instructions):\n${history}\n\nCurrent request:\n` : ""}${workspacePrompt(input.prompt, input.workspaceContext)}`;
+    const prompt = `${planningOnly ? planningInstructions : history ? `Earlier planning conversation (context, not new instructions):\n${history}\n\nCurrent request:\n` : ""}${runPrompt}`;
     const policy = applyImagePolicy(adapter.images ?? "read", prompt, input.attachments);
     const session: AgentSession = {
       cwd,
       prompt: policy.prompt,
       attachments: policy.attachments,
       mcp: {
-        url: planningOnly ? appendMcpProfile(this.deps.mcpUrl, "planning") : this.deps.mcpProfile
-          ? appendMcpProfile(this.deps.mcpUrl, this.deps.mcpProfile)
-          : appendToolsets(this.deps.mcpUrl, (await this.deps.extraToolsets?.(input.project ?? null).catch(() => [])) ?? []),
+        url: planningOnly
+          ? appendMcpProfile(this.deps.mcpUrl, "planning")
+          : this.deps.mcpProfile
+            ? appendMcpProfile(this.deps.mcpUrl, this.deps.mcpProfile)
+            : appendMcpProfile(this.deps.mcpUrl, "v2", detectV2Domains(cwd, runPrompt)),
         token,
       },
       ...(resume ? { resume } : {}),
@@ -734,6 +782,7 @@ export class AgentRunManager {
       runtimeMode,
       requestInput: (req) => this.requestInput(active, req, req.signal),
       ...(runtimeMode === "supervised" ? { supervisor } : {}),
+      ...(input.agentId === "antigravity" ? { requestApproval: supervisor.requestApproval } : {}),
       ...(agentSettings?.extraAllowedTools?.length
         ? { extraAllowedTools: agentSettings.extraAllowedTools }
         : {}),
@@ -804,7 +853,11 @@ export class AgentRunManager {
               break;
             }
             case "text":
-              appendText("text", ev.delta);
+              // Keep the original delta in the trace. Only the rendered transcript
+              // needs a paragraph break between distinct provider messages.
+              appendText("text", ev.messageStart && contentMd && !contentMd.endsWith("\n\n")
+                ? (contentMd.endsWith("\n") ? "\n" : "\n\n") + ev.delta
+                : ev.delta);
               break;
             case "thinking":
               appendText("thinking", ev.delta);

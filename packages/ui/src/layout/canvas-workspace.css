@@ -12,6 +12,8 @@
 .fd-canvas-connection { display:flex; align-items:center; gap:8px; font-size:12px; color:var(--fd-muted); white-space:nowrap; }
 .fd-canvas-connection i { height:7px; width:7px; border-radius:50%; background:var(--fd-warning); }
 .fd-canvas-connection i[data-connected=true] { background:var(--fd-success); }
+/* Keeps the update pill out of the header-actions button chrome, and takes no gap when there is no update. */
+.fd-canvas-update { display:contents; }
 .fd-workspace-menu { position:relative; }
 .fd-workspace-menu > summary { cursor:pointer; display:flex; align-items:center; gap:12px; min-height:36px; padding:6px 12px; border:1px solid var(--fd-border); border-radius:8px; background:var(--fd-panel); list-style:none; user-select:none; box-shadow:0 1px 3px #102a2008; }
 .fd-workspace-menu > summary > svg { flex-shrink:0; }
@@ -306,7 +308,16 @@
 .fd-output-preview-dialog { width:90vw; max-width:1100px; }
 .fd-output-preview-source { margin:0 0 12px; color:var(--fd-muted); font-size:12px; line-height:1.5; }
 .fd-output-preview-source[data-warning="true"] { color:var(--fd-warning); font-weight:600; }
-.fd-output-model-preview { height:65vh; position:relative; }
+.fd-saved-model { display:flex; gap:16px; }
+.fd-output-model-preview { flex:1; min-width:0; height:min(65vh, max(220px, 100vh - 170px)); position:relative; }
+.fd-saved-model > .fd-model-export-notes {
+  flex:0 0 min(32%, 320px); min-width:0; overflow:auto; overflow-wrap:anywhere;
+  max-height:min(65vh, max(220px, 100vh - 170px)); border-left:1px solid var(--fd-border); padding-left:12px;
+}
+@media(max-width:840px) {
+  .fd-saved-model { display:block; }
+  .fd-saved-model > .fd-model-export-notes { max-height:none; border-left:0; padding:12px 0 0; }
+}
 
 .fd-output-caption small[data-stale="true"] { color:var(--fd-warning); }
 

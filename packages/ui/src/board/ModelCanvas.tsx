@@ -1,5 +1,7 @@
+import { studioMap } from "./studio-map";
+import {AssemblyPose,inspectFit,type PreviewSettings} from "./assembly-fit";
 import { fitModelCamera } from "@fabdesk/client-core";
-import { alignBoardCamera, restoreBoardCamera, type BoardCameraMode, type SavedBoardCamera } from "./board-camera-mode";
+import { alignBoardCamera, boardPartZoom, restoreBoardCamera, type BoardCameraMode, type SavedBoardCamera } from "./board-camera-mode";
 import { BoardInspectionMaterials, prepareBoardPreviewMaterials } from "./board-preview-material";
 import { BoardComponentVisibility, modelObjectVisible } from "./board-component-visibility";
 import { previewPixelRatio } from "./preview-quality";
@@ -9,7 +11,7 @@ import { previewFrame } from "./preview-frame";
 import { previewInteraction } from "./preview-interaction";
 import { useBoardPartSelection, type PartSelectionSource } from "./usePartSelection";
 import { PartSelectionBar } from "./PartSelectionBar";
-import { nativeModelParts, modelPartReference, ModelPartTint } from "./model-part-selection";
+import { selectableModelParts, modelPartReference, ModelPartTint } from "./model-part-selection";
 import { useEffect, useRef, useState } from "react";
 import * as THREE from "three";
 import { OrbitControls } from "three/addons/controls/OrbitControls.js";
@@ -37,6 +39,28 @@ function disposeModel(root: THREE.Object3D) {
   for (const texture of textures) texture.dispose();
 }
 
+// Avoid constructing thousands of transient Three.js objects for CAD faces.
+// Only send a copy. The original remains available for fallback and hashing.
+async function previewBuffer(bytes: ArrayBuffer) {
+  if (bytes.byteLength < 1_000_000 || bytes.byteLength > 32_000_000 ||
+      new DataView(bytes).getUint32(0, true) !== 0x46546c67 || typeof Worker === "undefined") return bytes;
+  return new Promise<ArrayBuffer>(resolve => {
+    let worker: Worker | undefined;
+    const finish = (result?: ArrayBuffer) => {
+      clearTimeout(timer);
+      worker?.terminate();
+      resolve(result ?? bytes);
+    };
+    const timer = setTimeout(finish, 1500);
+    try {
+      worker = new Worker(new URL("./compact-preview.worker.ts", import.meta.url), {type:"module"});
+      worker.onerror = worker.onmessageerror = () => finish();
+      worker.onmessage = event => finish(event.data);
+      worker.postMessage(bytes);
+    } catch { finish(); }
+  });
+}
+
 /** Standalone files only. Referenced remote resources are never requested by model previews. */
 async function loadModel(bytes: ArrayBuffer, path: string): Promise<THREE.Object3D> {
   if (/\.stl$/i.test(path)) {
@@ -58,7 +82,13 @@ async function loadModel(bytes: ArrayBuffer, path: string): Promise<THREE.Object
     if (!url.startsWith("data:") && !url.startsWith("blob:")) throw new Error("This model references another file. Use a self-contained GLB for preview.");
     return url;
   });
-  const model = await new GLTFLoader(manager).parseAsync(bytes, "");
+  const model = await new GLTFLoader(manager).parseAsync(bytes, "").catch(error => {
+    // JSON parse errors can include arbitrary snippets of the selected file.
+    if (error instanceof SyntaxError) {
+      throw new Error("This 3D file is incomplete or invalid. Export a self-contained GLB and open it again.");
+    }
+    throw error;
+  });
   prepareBoardPreviewMaterials(model);
   // GLTFLoader sanitizes Object3D.name (e.g. brackets). Retain exact native references.
   model.scene.traverse(object => {
@@ -71,7 +101,10 @@ async function loadModel(bytes: ArrayBuffer, path: string): Promise<THREE.Object
 }
 
 /** View transforms affect only the camera. Model bytes and physical placement stay untouched. */
-export default function ModelCanvas({ projectId, path, blob, selectionSource, selectionToolbar, viewMode, side = "top", viewRevision = 0, showComponents = true }: { projectId: string; path: string; blob?: Blob; selectionSource?: PartSelectionSource; selectionToolbar?: HTMLElement | null; viewMode?: "2d" | "3d"; side?: "top" | "bottom"; viewRevision?: number; showComponents?: boolean }) {
+export default function ModelCanvas({ previewSettings,projectId, path, blob, selectionSource, selectionToolbar, viewMode, side = "top", viewRevision = 0, showComponents = true }: { previewSettings?:PreviewSettings;projectId: string; path: string; blob?: Blob; selectionSource?: PartSelectionSource; selectionToolbar?: HTMLElement | null; viewMode?: "2d" | "3d"; side?: "top" | "bottom"; viewRevision?: number; showComponents?: boolean }) {
+  const settings=useRef(previewSettings); settings.current=previewSettings;
+  const applyPreview=useRef<(()=>void)|null>(null);
+  useEffect(()=>{applyPreview.current?.()},[previewSettings]);
   const requestedComponents = useRef(showComponents); requestedComponents.current = showComponents;
   const changeComponents = useRef<(() => void) | null>(null);
   useEffect(() => { changeComponents.current?.(); }, [showComponents]);
@@ -81,13 +114,20 @@ export default function ModelCanvas({ projectId, path, blob, selectionSource, se
   const selection = useBoardPartSelection(selectionSource);
   const currentSelection = useRef(selection); currentSelection.current = selection;
   const updateSelection = useRef<(() => void) | null>(null), focusSelection = useRef<((animate?: boolean) => void) | null>(null);
-  const [modelParts, setModelParts] = useState<ReturnType<typeof nativeModelParts> | null>(null);
+  const [restoreView, setRestoreView] = useState<(() => void) | null>(null);
+  const [modelParts, setModelParts] = useState<ReturnType<typeof selectableModelParts> | null>(null);
   const [selectionNotice, setSelectionNotice] = useState<string | undefined>();
   useEffect(() => { updateSelection.current?.(); }, [selection.ref, selection.ready, selection.index.data]);
   const host = useRef<HTMLDivElement>(null);
   const savedCamera = useRef<CameraState | null>(null);
   const framedSelection = useRef<{ scope: string; ref: string | null } | null>(null);
   const zoom = useRef<((factor: number) => void) | null>(null);
+  const angledView = useRef<(() => void) | null>(null);
+  const followPicker = useRef<string | null>(null);
+  const pickPart = (ref: string) => {
+    followPicker.current = framedSelection.current?.scope === selection.scope && framedSelection.current.ref === selection.ref ? ref : null;
+    selection.select(ref);
+  };
   const fit = useRef<(() => void) | null>(null);
   const controlsRef = useRef<OrbitControls | null>(null);
   const markupOpen = useUiStore((s) => s.markupOpen);
@@ -102,12 +142,16 @@ export default function ModelCanvas({ projectId, path, blob, selectionSource, se
     focusSelection.current?.();
   }, [selection.linkedFocus, selection.ref, loading, modelParts]);
   const [retry, setRetry] = useState(0);
+  // The progressive CAD pass replaces a scene, not the WebGL context. Keep
+  // the studio reflection map and GPU context for the lifetime of this view.
+  const gpu = useRef<{ renderer: THREE.WebGLRenderer; environment: { texture: THREE.Texture; dispose():void } } | null>(null);
   const viewUnavailable = loading || !!error || isPending || isError || !data;
 
   useEffect(() => {
     const target = host.current;
     setModelParts(null);
     if (!target || !data) return;
+    let modelSpan = 0;
     let disposed = false;
     let renderer: THREE.WebGLRenderer | null = null;
     let controls: OrbitControls | null = null;
@@ -123,13 +167,16 @@ export default function ModelCanvas({ projectId, path, blob, selectionSource, se
     let stopRendering = () => {};
     let stopInput = () => {};
     let settleTimer: ReturnType<typeof setTimeout> | undefined;
-    setError(null); setLoading(true);
+    setRestoreView(null); setError(null); setLoading(true);
     void (async () => {
       try {
         if (data.size > 80 * 1024 * 1024) throw new Error("This model is too large for the canvas preview (80 MB limit). The saved file is unchanged.");
+        const reflection = studioMap();
         const bytes = await data.arrayBuffer();
         const digest = Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256", bytes)), b => b.toString(16).padStart(2, "0")).join("");
-        model = await loadModel(bytes, path);
+        const display = await previewBuffer(bytes);
+        if (disposed) return;
+        model = await loadModel(display, path);
         if (disposed) { disposeModel(model); return; }
         inspectionMaterials = new BoardInspectionMaterials(model);
         const componentVisibility = new BoardComponentVisibility(model);
@@ -137,6 +184,7 @@ export default function ModelCanvas({ projectId, path, blob, selectionSource, se
         const bounds = new THREE.Box3().setFromObject(model);
         const size = bounds.getSize(new THREE.Vector3());
         const span = Math.max(size.x, size.y, size.z);
+        modelSpan = span;
         if (!Number.isFinite(span) || span <= 0) throw new Error("The model has no usable geometry.");
         const center = bounds.getCenter(new THREE.Vector3());
         const root = new THREE.Group(); root.add(model); root.position.copy(center).multiplyScalar(-1);
@@ -149,13 +197,59 @@ export default function ModelCanvas({ projectId, path, blob, selectionSource, se
         // OrbitControls captures the up axis at construction. Match the shared
         // board camera so top/bottom views can orbit immediately in 3D.
         if (requestedView.current.viewMode) camera.up.set(0, 0, -1);
-        renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true });
+        const map = await reflection;
+        if (disposed) return;
+        renderer = gpu.current?.renderer ?? new THREE.WebGLRenderer({ antialias: true, alpha: true });
+        renderer.shadowMap.enabled = false;
+        renderer.shadowMap.needsUpdate = true;
+        renderer.toneMappingExposure = 1;
+        // Stable board-space key light. Rebuild its shadow map only after an
+        // assembly change, never on every pan or orbit.
+        const key=new THREE.DirectionalLight(0xfff4e4,0);
+        key.position.set(-.76*span,2*span,-.65*span);
+        const halfSpan=span*.82;
+        key.shadow.camera=new THREE.OrthographicCamera(-halfSpan,halfSpan,halfSpan,-halfSpan,span*.05,span*4);
+        key.shadow.mapSize.set(1536,1536);
+        key.shadow.bias=-.00015;key.shadow.normalBias=span*.00045;key.shadow.radius=3;
+        scene.add(key,key.target);
+        renderer.shadowMap.type=THREE.PCFShadowMap;
+        renderer.shadowMap.autoUpdate=false;
+        model.traverse(o=>{
+          if(o instanceof THREE.Mesh && settings.current){
+            o.receiveShadow=true;
+            o.castShadow=!o.userData["nativeBoardSurface"];
+          }
+        });
         renderer.setClearColor(0x000000, 0);
         renderer.outputColorSpace = THREE.SRGBColorSpace;
         renderer.toneMapping = THREE.NeutralToneMapping;
-        const room = new RoomEnvironment(), pmrem = new THREE.PMREMGenerator(renderer);
-        try { environment = pmrem.fromScene(room, .04); scene.environment = environment.texture; scene.environmentIntensity = .55; }
-        finally { room.dispose(); pmrem.dispose(); }
+        if (!gpu.current && map) {
+          const texture = new THREE.DataTexture(map.pixels, map.width, map.height, THREE.RGBAFormat, THREE.HalfFloatType);
+          texture.mapping = THREE.CubeUVReflectionMapping;
+          texture.colorSpace = THREE.LinearSRGBColorSpace;
+          texture.minFilter = texture.magFilter = THREE.LinearFilter;
+          texture.needsUpdate = true;
+          gpu.current = { renderer, environment: {texture, dispose:()=>texture.dispose()} };
+        }
+        renderer.domElement.dataset["studioMap"] = map ? "worker" : "local";
+        if (!gpu.current) {
+          const room = new RoomEnvironment(), pmrem = new THREE.PMREMGenerator(renderer);
+          try {
+            environment = pmrem.fromScene(room, .04);
+            gpu.current = { renderer, environment };
+          } finally { room.dispose(); pmrem.dispose(); }
+          // Let the browser paint progress before compiling the first scene.
+          await new Promise<void>(resolve => requestAnimationFrame(() => resolve()));
+          if (disposed) return;
+        }
+        scene.environment = gpu.current.environment.texture;
+        scene.environmentIntensity = .55;
+        // Start shader linking before the first draw. Keep the controls out
+        // of the DOM until the context is ready for the requested lighting.
+        const initialStudio = !!settings.current?.studio && requestedView.current.viewMode !== "2d";
+        key.castShadow = renderer.shadowMap.enabled = initialStudio;
+        await renderer.compileAsync(scene,camera);
+        if (disposed) return;
         renderer.domElement.tabIndex = 0;
         renderer.domElement.setAttribute("aria-label", "3D model. Drag to orbit, scroll to zoom, right-drag to pan. Use Fit view to reset.");
         target.append(renderer.domElement);
@@ -204,7 +298,21 @@ export default function ModelCanvas({ projectId, path, blob, selectionSource, se
           camera.position.set(distance * direction.x, distance * direction.y, distance * direction.z);
           controls.update(); render();
         };
-        fit.current = reset;
+        let restore: (() => void) | null = null;
+        const forgetView = () => { restore = null; setRestoreView(null); };
+        fit.current = () => { forgetView(); reset(); };
+        angledView.current = () => {
+          if (!(camera instanceof THREE.OrthographicCamera) || !controls) return;
+          forgetView();
+          reset();
+          const side = requestedView.current.side === "top" ? 1 : -1;
+          camera.position.set(.45, side, .8).setLength(span * 3);
+          controls.update();
+          camera.updateMatrixWorld();
+          camera.zoom = boardPartZoom(camera, size, .8);
+          camera.updateProjectionMatrix();
+          render();
+        };
         zoom.current = (factor) => {
           framedSelection.current = null; stopMotion();
           if (!camera || !controls) return;
@@ -219,7 +327,13 @@ export default function ModelCanvas({ projectId, path, blob, selectionSource, se
           // CSS stretches the previous image during layout; the buffer changes
           // only when its replacement is ready to draw in this same frame.
           if (camera instanceof THREE.PerspectiveCamera) camera.aspect = w / h;
-          else { const half = (camera.top - camera.bottom) / 2; camera.left = -half * w / h; camera.right = half * w / h; }
+          else {
+            // Keep the existing zoom and orbit as the inspector changes the aspect.
+            const aspect=(camera.right-camera.left)/(camera.top-camera.bottom);
+            const scale=Math.max(size.z,size.x*h/w)/Math.max(size.z,size.x/aspect);
+            const half=(camera.top-camera.bottom)/2*(Number.isFinite(scale)?scale:1);
+            camera.top=half;camera.bottom=-half;
+            camera.left = -half * w / h; camera.right = half * w / h; }
           camera.updateProjectionMatrix();
           if (selectionIsFramed()) focusSelection.current?.(false);
         });
@@ -232,14 +346,28 @@ export default function ModelCanvas({ projectId, path, blob, selectionSource, se
         if (selectionSource) {
           const canvas = renderer.domElement;
           let indexedReferences: readonly string[] | null = null;
-          let parts: ReturnType<typeof nativeModelParts> | null = null;
+          let parts: ReturnType<typeof selectableModelParts> | null = null;
           const highlightBox = new THREE.Box3();
           const tint = new ModelPartTint();
+          // Mark the projected location even when a module hides its mounting header.
+          const marker = document.createElement("div");
+          marker.className = "fd-model-part-marker";
+          marker.hidden = true;
+          marker.setAttribute("aria-hidden", "true");
+          target.append(marker);
           measureSelection = () => {
-            if (!camera || highlightBox.isEmpty()) { delete canvas.dataset["componentBounds"]; return; }
+            if (!camera || highlightBox.isEmpty()) { marker.hidden = true; delete canvas.dataset["componentBounds"]; return; }
             const points = [];
             for (const x of [highlightBox.min.x, highlightBox.max.x]) for (const y of [highlightBox.min.y, highlightBox.max.y]) for (const z of [highlightBox.min.z, highlightBox.max.z]) points.push(new THREE.Vector3(x, y, z).project(camera));
-            canvas.dataset["componentBounds"] = JSON.stringify({ left:Math.min(...points.map(p=>p.x)), right:Math.max(...points.map(p=>p.x)), top:Math.max(...points.map(p=>p.y)), bottom:Math.min(...points.map(p=>p.y)) });
+            const bounds = { left:Math.min(...points.map(p=>p.x)), right:Math.max(...points.map(p=>p.x)), top:Math.max(...points.map(p=>p.y)), bottom:Math.min(...points.map(p=>p.y)) };
+            canvas.dataset["componentBounds"] = JSON.stringify(bounds);
+            marker.hidden = points.some(p => !Number.isFinite(p.z) || p.z < -1 || p.z > 1)
+              || bounds.right < -1 || bounds.left > 1 || bounds.bottom > 1 || bounds.top < -1;
+            if (marker.hidden) return;
+            marker.style.left = (1 + bounds.left) * 50 + "%";
+            marker.style.top = (1 - bounds.top) * 50 + "%";
+            marker.style.width = (bounds.right - bounds.left) * 50 + "%";
+            marker.style.height = (bounds.top - bounds.bottom) * 50 + "%";
           };
           const sync = () => {
             if (disposed || !model) return;
@@ -247,12 +375,14 @@ export default function ModelCanvas({ projectId, path, blob, selectionSource, se
             // Revalidating unchanged source bytes must not forget a focused part.
             // Keep intent across loading/model replacement, but never across scope
             // or reference changes, and never render an unverified highlight.
+            const follow = followPicker.current === current.ref && current.ref !== null && framedSelection.current?.scope === current.scope;
+            followPicker.current = null;
             if (!selectionIsFramed()) framedSelection.current = null;
             stopMotion();
             const references = requestedComponents.current && current.ready && receipt?.sha256 === digest ? receipt.references : null;
             if (references !== indexedReferences) {
               indexedReferences = references;
-              parts = references ? nativeModelParts(model, references) : null;
+              parts = references ? selectableModelParts(model, references) : null;
               setModelParts(parts);
             }
             const selectedObjects = parts?.get(current.ref ?? "") ?? [];
@@ -261,23 +391,42 @@ export default function ModelCanvas({ projectId, path, blob, selectionSource, se
             const visible = !highlightBox.isEmpty();
             canvas.dataset["tintedMeshes"] = String(tint.apply(selectedObjects));
             canvas.dataset["selectedComponent"] = visible ? current.ref! : "";
-            setSelectionNotice(!requestedComponents.current ? undefined : !current.ready || receipt?.sha256 !== digest ? "Preview updating · component selection will return automatically" : current.ref && !visible ? `${current.ref} has no selectable model in this preview` : undefined);
-            if (visible && selectionIsFramed()) focusSelection.current?.(false);
+            setSelectionNotice(!requestedComponents.current ? undefined : !current.ready || receipt?.sha256 !== digest ? "Selection paused" : current.ref && !visible ? `${current.ref} has no selectable model in this preview` : undefined);
+            if (visible && (follow || selectionIsFramed())) focusSelection.current?.(follow);
             render();
           };
           updateSelection.current = sync;
           focusSelection.current = (animate = true) => {
             if (highlightBox.isEmpty() || !camera || !controls) return;
+            if (animate && !restore) {
+              const position = camera.position.clone(), target = controls.target.clone(), up = camera.up.clone();
+              const zoom = camera.zoom, minDistance = controls.minDistance;
+              restore = () => {
+                if (disposed || !camera || !controls) return;
+                framedSelection.current = null;
+                stopMotion();
+                camera.position.copy(position);
+                camera.up.copy(up);
+                camera.zoom = zoom;
+                camera.updateProjectionMatrix();
+                controls.minDistance = minDistance;
+                controls.target.copy(target);
+                controls.update();
+                forgetView();
+                render();
+              };
+              setRestoreView(() => restore);
+            }
             framedSelection.current = { scope: currentSelection.current.scope, ref: currentSelection.current.ref };
             const center = highlightBox.getCenter(new THREE.Vector3()), size = highlightBox.getSize(new THREE.Vector3());
-            if (camera instanceof THREE.OrthographicCamera) {
-              camera.zoom = Math.min((camera.right - camera.left) / Math.max(.1, size.x * 1.3), (camera.top - camera.bottom) / Math.max(.1, size.z * 1.3));
-              camera.updateProjectionMatrix();
-            }
+            const startZoom = camera.zoom;
+            const endZoom = camera instanceof THREE.OrthographicCamera ? boardPartZoom(camera, size) : startZoom;
             const direction = camera.position.clone().sub(controls.target).normalize();
             // Fit the selected component in the current camera orientation, not the
             // board's default angle. Tiny parts must not inherit a board-sized zoom floor.
-            const distance = fitModelCamera(size, 38, target.clientWidth / Math.max(1, target.clientHeight), .8, direction).distance;
+            const distance = camera instanceof THREE.OrthographicCamera
+              ? Math.max(span * 2, camera.position.distanceTo(controls.target))
+              : fitModelCamera(size, 38, target.clientWidth / Math.max(1, target.clientHeight), .8, direction).distance;
             controls.minDistance = Math.max(camera.near * 4, Math.min(span * .08, distance * .1));
             stopMotion();
             const startTarget = controls.target.clone(), startPosition = camera.position.clone();
@@ -286,6 +435,10 @@ export default function ModelCanvas({ projectId, path, blob, selectionSource, se
             const step = (now: number) => {
               if (disposed || !camera || !controls) return;
               const t = reduced ? 1 : Math.min(1, (now - started) / 320), eased = 1 - (1 - t) ** 3;
+              if (camera instanceof THREE.OrthographicCamera) {
+                camera.zoom = startZoom * (endZoom / startZoom) ** eased;
+                camera.updateProjectionMatrix();
+              }
               controls.target.lerpVectors(startTarget, center, eased); camera.position.lerpVectors(startPosition, endPosition, eased); controls.update(); render();
               canvas.dataset["focusMotion"] = t < 1 ? "running" : "idle";
               if (t < 1) motionFrame = requestAnimationFrame(step); else motionFrame = 0;
@@ -313,7 +466,7 @@ export default function ModelCanvas({ projectId, path, blob, selectionSource, se
           };
           canvas.addEventListener("keydown", keyDown);
           canvas.addEventListener("pointerdown", pointerDown); canvas.addEventListener("pointerup", pointerUp); canvas.addEventListener("pointercancel", cancel);
-          cleanupSelection = () => { canvas.removeEventListener("keydown", keyDown); canvas.removeEventListener("pointerdown", pointerDown); canvas.removeEventListener("pointerup", pointerUp); canvas.removeEventListener("pointercancel", cancel); tint.clear(); };
+          cleanupSelection = () => { canvas.removeEventListener("keydown", keyDown); canvas.removeEventListener("pointerdown", pointerDown); canvas.removeEventListener("pointerup", pointerUp); canvas.removeEventListener("pointercancel", cancel); marker.remove(); tint.clear(); };
           sync();
         }
         // Display-only switch: reuse geometry/materials and keep the current orbit,
@@ -321,23 +474,49 @@ export default function ModelCanvas({ projectId, path, blob, selectionSource, se
         changeComponents.current = () => {
           stopMotion();
           componentVisibility.setAssembled(requestedComponents.current);
+          if(renderer)renderer.shadowMap.needsUpdate=true;
           updateSelection.current?.();
           render();
         };
         const perspective = camera;
         let flat: THREE.OrthographicCamera | null = null;
         let previousView: BoardCameraMode | null = null;
+        const lighting=()=>{
+          if(!renderer)return;
+          const flat=requestedView.current.viewMode==="2d";
+          const on=!!settings.current?.studio && !flat;
+          key.position.y=(requestedView.current.side==="bottom"?-2:2)*span;
+          key.intensity=on?2.45:0;
+          key.castShadow=renderer.shadowMap.enabled=on;
+          renderer.shadowMap.needsUpdate=true;
+          ambient.intensity=flat?1.15:on?.44:.8;
+          light.intensity=flat?.85:on?.57:1.6;
+          fill.intensity=flat?.3:on?.36:.45;
+          scene.environmentIntensity=flat?.3:on?.47:.55;
+          renderer.toneMappingExposure=on?.88:1;
+        };
+        const pose=new AssemblyPose(model);
+        let fitTimer:ReturnType<typeof setTimeout>|undefined;
+        applyPreview.current=()=>{
+          const prefs=settings.current;
+          if(!prefs||disposed)return;
+          clearTimeout(fitTimer);
+          const parts=pose.apply(prefs.refs,prefs.adjustments);
+          if(prefs.inspect)fitTimer=setTimeout(()=>{if(!disposed)prefs.onFit(inspectFit(parts,prefs.refs))},140);
+          lighting();updateSelection.current?.();render();
+        };
+        applyPreview.current();
+        const releaseScene=stopRendering;
+        stopRendering=()=>{clearTimeout(fitTimer);key.shadow.dispose();releaseScene()};
         const setView = () => {
           if (!controls || !renderer || !perspective) return;
           stopMotion();
+          if (appliedView) { forgetView(); framedSelection.current = null; }
           const isFlat = requestedView.current.viewMode === "2d";
           inspectionMaterials?.setFlat(isFlat);
           // The inspection view favors legible ink and pad boundaries over
           // specular highlights; 3D retains directional shape and metal reflections.
-          ambient.intensity = isFlat ? 1.15 : .8;
-          light.intensity = isFlat ? .85 : 1.6;
-          fill.intensity = isFlat ? .3 : .45;
-          scene.environmentIntensity = isFlat ? .3 : .55;
+          lighting();
           if (requestedView.current.viewMode) {
             if (!flat) {
               const aspect = Math.max(.1, target.clientWidth / Math.max(1, target.clientHeight));
@@ -345,7 +524,7 @@ export default function ModelCanvas({ projectId, path, blob, selectionSource, se
               flat = new THREE.OrthographicCamera(-half * aspect, half * aspect, half, -half, span / 1000, span * 1000);
               flat.up.set(0, 0, -1); flat.position.set(0, span * 3, 0);
               const saved = savedCamera.current?.board;
-              if (saved) { restoreBoardCamera(flat, controls.target, saved); previousView = saved.view; }
+              if (saved) { restoreBoardCamera(flat, controls.target, saved, size); previousView = saved.view; }
             }
             const next = { mode: requestedView.current.viewMode, side: requestedView.current.side, revision: requestedView.current.viewRevision };
             alignBoardCamera(flat, controls.target, next, previousView);
@@ -381,29 +560,36 @@ export default function ModelCanvas({ projectId, path, blob, selectionSource, se
       }
     })();
     return () => {
-      disposed = true; clearTimeout(settleTimer); changeView.current = null; changeComponents.current = null; stopMotion(); stopInput(); stopRendering(); fit.current = null; zoom.current = null; updateSelection.current = null; focusSelection.current = null; cleanupSelection?.(); controlsRef.current = null;
+      disposed = true; applyPreview.current=null; clearTimeout(settleTimer); changeView.current = null; changeComponents.current = null; stopMotion(); stopInput(); stopRendering(); angledView.current = null; fit.current = null; zoom.current = null; updateSelection.current = null; focusSelection.current = null; cleanupSelection?.(); controlsRef.current = null;
       if (camera && controls) savedCamera.current = {
         position: camera.position.clone(), target: controls.target.clone(), up: camera.up.clone(), minDistance: controls.minDistance,
-        board: camera instanceof THREE.OrthographicCamera && appliedView ? { camera: camera.clone(), target: controls.target.clone(), view: appliedView } : null,
+        board: camera instanceof THREE.OrthographicCamera && appliedView ? { camera: camera.clone(), target: controls.target.clone(), view: appliedView, span: modelSpan } : null,
       };
       observer?.disconnect(); cleanupContext?.(); controls?.dispose();
       inspectionMaterials?.dispose();
       if (model) disposeModel(model);
       if (renderer) unbindMarkupWebglCanvas(renderer.domElement);
-      environment?.dispose();
-      renderer?.dispose(); renderer?.domElement.remove();
+      if (renderer && renderer !== gpu.current?.renderer) renderer.dispose();
+      renderer?.domElement.remove();
     };
   }, [data, path, retry]);
+  useEffect(() => () => {
+    gpu.current?.environment.dispose();
+    gpu.current?.renderer.dispose();
+    gpu.current = null;
+  }, [path, retry]);
 
   useEffect(() => {
     if (controlsRef.current) controlsRef.current.enabled = !markupOpen;
   }, [markupOpen]);
 
   return <div className="fd-model-canvas" data-testid="model-canvas" onKeyDown={event => { if (event.key === "Escape" && selectionSource && selection.ref && !(event.target instanceof Element && event.target.closest("input, textarea, select, [role=dialog]"))) { selection.clear(); event.preventDefault(); event.stopPropagation(); } }}>
-    {selectionSource && <PartSelectionBar target={selectionToolbar} reference={selection.ref} references={selection.ready && modelParts ? selection.index.data?.references ?? [] : []} onSelect={selection.select} onClear={selection.clear} onFocus={modelParts?.has(selection.ref ?? "") ? () => focusSelection.current?.() : undefined} notice={selectionNotice} />}
+    {selectionSource && <PartSelectionBar target={selectionToolbar} reference={selection.ref} references={selection.ready && modelParts ? selection.index.data?.references ?? [] : []} onSelect={pickPart} onClear={selection.clear} onFocus={modelParts?.has(selection.ref ?? "") ? () => focusSelection.current?.() : undefined} notice={selectionNotice} />}
     <div ref={host} className="fd-model-viewport" />
     {(isPending || (loading && data !== null)) && !error && !isError && <div className="fd-model-message" role="status"><Spinner /><span>Opening model…</span></div>}
     {(error || isError || data === null) && <div className="fd-model-message" role="alert"><p>{error ?? (isError ? "Could not load the saved model." : "Model file not found.")}</p><Button onClick={() => { savedCamera.current = null; setRetry((n) => n + 1); if (!blob) void refetch(); }}>Retry preview</Button></div>}
-    <div className="fd-model-view-tools"><Button size="sm" title="Zoom out" aria-label="Zoom out" disabled={viewUnavailable} onClick={() => zoom.current?.(1.25)}>−</Button><Button size="sm" title="Zoom in" aria-label="Zoom in" disabled={viewUnavailable} onClick={() => zoom.current?.(.8)}>+</Button><Button size="sm" disabled={viewUnavailable} onClick={() => fit.current?.()}>Fit view</Button><span>{viewMode === "2d" ? "Drag to pan · Scroll to zoom" : "Drag to orbit · Arrow keys pan"}</span></div>
+    <div className="fd-model-view-tools"><Button size="sm" title="Zoom out" aria-label="Zoom out" disabled={viewUnavailable} onClick={() => zoom.current?.(1.25)}>−</Button><Button size="sm" title="Zoom in" aria-label="Zoom in" disabled={viewUnavailable} onClick={() => zoom.current?.(.8)}>+</Button><Button size="sm" disabled={viewUnavailable} onClick={() => fit.current?.()}>Fit view</Button>
+      {viewMode === "3d" && <Button size="sm" title="Show the whole board at an angle" disabled={viewUnavailable} onClick={() => angledView.current?.()}>Angled view</Button>}
+      {restoreView && <Button size="sm" title="Restore camera position and zoom before focus" onClick={restoreView}>Restore zoom</Button>}<span>{viewMode === "2d" ? "Drag to pan · Scroll to zoom" : "Drag to orbit · Arrow keys pan"}</span></div>
   </div>;
 }

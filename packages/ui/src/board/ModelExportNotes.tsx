@@ -1,3 +1,5 @@
+import { PartSources } from "./PartSources";
+import { summarizeModelWarnings } from "./model-warnings";
 import { askAboutSurface } from "../chat/useAssistantSurface";
 import { Button } from "../components/ui";
 import { Icon } from "../components/Icon";
@@ -12,14 +14,20 @@ export function missingModelReferences(warnings: readonly string[]) {
 }
 
 export function ModelExportNotes({ projectId, warnings, modelProjectDirectory, path = "renders/board.glb", sourceId, manifestSha256, onAsk }: { onAsk?: (() => void) | undefined; projectId: string; warnings: readonly string[]; modelProjectDirectory?: string | undefined; path?: string; sourceId?: string; manifestSha256?: string }) {
-  const missing = missingModelReferences(warnings);
+  const { absent: missing, estimates, sources, messages, coverage } = summarizeModelWarnings(warnings);
   const surface = { projectId, label: "3D model export notes", priority: 50, details: JSON.stringify({ path, sourceId, manifestSha256, modelProjectDirectory, warnings, instruction: "Find exact models using saved footprint model paths and local libraries first. Explain missing inputs and verified matches. Keep components, footprints, routing and circuit files unchanged; do not imply model completeness or physical fit is verified." }) };
+  const assemblyNotes = warnings.filter(w => w.startsWith("Assembly model missing for ") && !w.endsWith(". Approximate preview only."));
+  if (estimates.length) assemblyNotes.unshift("Approximate geometry for " + estimates.join(", ") + ". Check the part drawings before relying on fit.");
   return <div className="fd-model-export-notes">
-    {warnings.length > 0 && <div className="fd-model-export-summary"><div>
+    <PartSources sources={sources} coverage={coverage} />
+    {assemblyNotes.length > 0 && <ul aria-label="Missing assembly models">
+      {assemblyNotes.map((note,i) => <li key={i}>{note}</li>)}
+    </ul>}
+    {messages.length > 0 && <div className="fd-model-export-summary"><div>
       <strong>{missing.length ? `${missing.length} component ${missing.length === 1 ? "model" : "models"} missing` : "Model export needs review"}</strong>
       <p>{missing.length ? `The exporter could not include models for ${missing.join(", ")}. Review these before relying on appearance or physical fit.` : "The exporter reported notes about this saved model. Review the details before relying on the preview."}</p>
     </div></div>}
-    {warnings.length > 0 && <div className="fd-model-export-next-step">
+    {messages.length > 0 && <div className="fd-model-export-next-step">
       <Button size="sm" title="Prepare a request in Ask fabPlane" onClick={() => {
         askAboutSurface(surface, missing.length
           ? `Help me find the exact 3D models for ${missing.join(" and ")}. Check available libraries and tell me what is needed to complete this preview.`
@@ -30,7 +38,7 @@ export function ModelExportNotes({ projectId, warnings, modelProjectDirectory, p
     </div>}
 
     <details className="fd-model-export-details">
-      <DisclosureSummary icon={warnings.length ? "warning" : "folderOpen"} label={missing.length ? "Review missing models" : "Export details"} variant="compact" warning={warnings.length > 0} />
+      <DisclosureSummary icon={messages.length ? "warning" : "folderOpen"} label={missing.length ? "Review missing models" : "Export details"} variant="compact" warning={messages.length > 0} />
       {missing.length > 0 && <>
         <ul className="fd-model-missing-list" aria-label="Components missing 3D models">{missing.map(reference => <li key={reference}><strong>{reference}</strong><span>3D model not included</span></li>)}</ul>
         <p className="fd-model-missing-help">The PCB still contains these components. Their bodies are absent from this preview.</p>

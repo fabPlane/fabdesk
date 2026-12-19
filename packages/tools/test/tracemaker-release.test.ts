@@ -1,10 +1,12 @@
-import { afterAll, describe, expect, test } from "bun:test";
+import { afterAll, describe, expect, spyOn, test } from "bun:test";
 import { createHash } from "node:crypto";
-import { chmod, mkdtemp, writeFile } from "node:fs/promises";
+import { chmod, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { pathToFileURL } from "node:url";
 import { defaultRouterCatalog } from "../src/routers/catalog";
 import { createRouterRegistry, probeTraceMakerCliVersion } from "../src/routers/registry";
+import { runTraceMaker } from "../src/routers/tracemaker";
 import {
   TRACEMAKER_BINARY_RELEASE_REPO,
   TRACEMAKER_BINARY_RELEASE_TAG,
@@ -22,6 +24,116 @@ import {
 } from "../src/routers/tracemaker-release";
 
 const servers: Array<{ stop(): void }> = [];
+
+async function routeFixture(dir: string, lock?: "release" | "hold" | "cancel"): Promise<{ elapsedMs: number; wallMs: number }> {
+  const driver = join(import.meta.dir, "fixtures", "tracemaker-run.ts");
+  const child = Bun.spawn([process.execPath, driver, ...(lock ? [lock] : [])], {
+    cwd: dir, windowsHide: true, stdout: "pipe", stderr: "pipe",
+  });
+  const [code, output, error] = await Promise.all([
+    child.exited, new Response(child.stdout).text(), new Response(child.stderr).text(),
+  ]);
+  if (code !== 0) throw new Error(error);
+  return JSON.parse(output);
+}
+
+test("TraceMaker can finish routing after writing 32 MiB to stdout", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "fabdesk-verbose-tracemaker-"));
+  try {
+    await writeFile(join(dir, "route"), `
+      import { writeFileSync, writeSync } from "node:fs";
+      const chunk = Buffer.alloc(64 * 1024, "x");
+      for (let i = 0; i < 512; i++) writeSync(1, chunk);
+      writeFileSync(process.argv[process.argv.indexOf("-o") + 1], "(kicad_pcb)");
+    `);
+    await routeFixture(dir);
+    expect(await readFile(join(dir, "board.kicad_pcb"), "utf8")).toBe("(kicad_pcb)");
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+}, 10_000);
+
+test("TraceMaker retries only publish fresh routed output, including on partial success", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "fabdesk-retry-tracemaker-"));
+  const board = join(dir, "board.kicad_pcb");
+  const mode = join(dir, "mode");
+  try {
+    await writeFile(join(dir, "route"), `
+      import { appendFileSync, readFileSync, writeFileSync } from "node:fs";
+      const [action, code] = readFileSync("mode", "utf8").split(" ");
+      const output = process.argv[process.argv.indexOf("-o") + 1];
+      appendFileSync("outputs", output + "\\n");
+      if (action === "write") writeFileSync(output, "fresh partial board");
+      if (action === "empty") writeFileSync(output, "");
+      process.exit(Number(code));
+    `);
+    await writeFile(board, "original board");
+    await writeFile(mode, "write 3");
+    await routeFixture(dir);
+    expect(await readFile(board, "utf8")).toBe("fresh partial board");
+
+    // Existing snapshots can contain the old shared result plus an edited board.
+    await mkdir(join(dir, "tracemaker"), { recursive: true });
+    await writeFile(join(dir, "tracemaker", "routed.kicad_pcb"), "stale board");
+    await writeFile(board, "edited board");
+    for (const retry of ["missing 0", "missing 3", "empty 0"]) {
+      await writeFile(mode, retry);
+      await expect(routeFixture(dir)).rejects.toThrow("no routed board for this attempt");
+      expect(await readFile(board, "utf8")).toBe("edited board");
+    }
+    const outputs = (await readFile(join(dir, "outputs"), "utf8")).trim().split("\n");
+    expect(new Set(outputs).size).toBe(4);
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+}, 15_000);
+
+test.skipIf(process.platform !== "win32")("TraceMaker retries a locked Windows save and preserves the board on cancellation or persistent locks", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "fabdesk-locked-tracemaker-"));
+  const board = join(dir, "board.kicad_pcb");
+  const marker = join(dir, "router-exited");
+  try {
+    await mkdir(join(dir, "tracemaker"));
+    await writeFile(join(dir, "tracemaker", "routed.kicad_pcb"), "stale board");
+    await writeFile(join(dir, "route"), `
+      import { writeFileSync } from "node:fs";
+      writeFileSync(process.argv[process.argv.indexOf("-o") + 1], "fresh board");
+      process.on("exit", () => writeFileSync("router-exited", "ready"));
+    `);
+    await writeFile(board, "input board");
+    const result = await routeFixture(dir, "release");
+    expect(await readFile(board, "utf8")).toBe("fresh board");
+    expect(result.wallMs - result.elapsedMs).toBeGreaterThan(50);
+
+    for (const mode of ["cancel", "hold"] as const) {
+      await rm(marker);
+      await writeFile(board, "edited board");
+      await expect(routeFixture(dir, mode)).rejects.toThrow(mode === "cancel" ? /TraceMaker cancelled/ : /EPERM|EBUSY|EACCES/);
+      expect(await readFile(marker, "utf8")).toBe("ready");
+      expect(await readFile(board, "utf8")).toBe("edited board");
+    }
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+}, 15_000);
+
+test("TraceMaker cancellation before launch never spawns a router", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "fabdesk-cancel-tracemaker-"));
+  const spawn = spyOn(Bun, "spawn");
+  try {
+    const opts = { binary: join(dir, "missing-tracemaker"), snapshotDir: dir, timeoutMs: 1000 };
+    await expect(runTraceMaker({ ...opts, signal: AbortSignal.abort() })).rejects.toThrow("TraceMaker cancelled");
+    const controller = new AbortController();
+    await expect(runTraceMaker({
+      ...opts, signal: controller.signal, onProgress: () => controller.abort(),
+    })).rejects.toThrow("TraceMaker cancelled");
+    expect(spawn).not.toHaveBeenCalled();
+  } finally {
+    spawn.mockRestore();
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
 afterAll(() => {
   for (const server of servers) server.stop();
 });
@@ -72,17 +184,38 @@ const SOURCE = {
 };
 
 describe("parseTraceMakerVersion / probeTraceMakerCliVersion", () => {
-  test("reads `tracemaker 0.9.0` and ignores a failing --version", async () => {
+  test("hides the router status probe and routing process", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "fabdesk-tracemaker-console-"));
+    const probe = spyOn(Bun, "spawnSync");
+    const route = spyOn(Bun, "spawn");
+    const missing = join(dir, "missing-tracemaker");
+    try {
+      expect(probeTraceMakerCliVersion(missing)).toBeNull();
+      await expect(runTraceMaker({ binary: missing, snapshotDir: dir, timeoutMs: 1000 })).rejects.toThrow();
+      expect(probe).toHaveBeenCalledWith(expect.objectContaining({ cmd: [missing, "version"], windowsHide: true }));
+      expect(route).toHaveBeenCalledWith(expect.objectContaining({ cmd: expect.arrayContaining([missing, "route"]), windowsHide: true }));
+    } finally {
+      probe.mockRestore();
+      route.mockRestore();
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("reads the version subcommand and ignores a CLI usage error", async () => {
     expect(parseTraceMakerVersion("tracemaker 0.9.0\n")).toBe("0.9.0");
     expect(parseTraceMakerVersion("A subcommand is required")).toBeNull();
     const dir = await mkdtemp(join(tmpdir(), "fabdesk-tm-ver-"));
-    const bin = join(dir, "tracemaker");
-    await writeFile(
-      bin,
-      '#!/bin/sh\nif [ "$1" = "version" ]; then echo "tracemaker 0.9.0"; exit 0; fi\necho "A subcommand is required" >&2; exit 2\n',
-    );
-    await chmod(bin, 0o755);
-    expect(probeTraceMakerCliVersion(bin)).toBe("0.9.0");
+    try {
+      await writeFile(join(dir, "version"), 'console.log("tracemaker 0.9.0")');
+      const registry = pathToFileURL(join(import.meta.dir, "../src/routers/registry.ts")).href;
+      const driver = `import { probeTraceMakerCliVersion } from ${JSON.stringify(registry)};
+        console.log(probeTraceMakerCliVersion(process.execPath));`;
+      const probe = Bun.spawnSync([process.execPath, "-e", driver], { cwd: dir, windowsHide: true });
+      expect(probe.exitCode).toBe(0);
+      expect(probe.stdout.toString().trim()).toBe("0.9.0");
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
   });
 });
 

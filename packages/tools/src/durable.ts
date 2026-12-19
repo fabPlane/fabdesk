@@ -60,7 +60,7 @@ export function unknownJobReason(id: string): string {
   const t = parseInt(/^bj-([0-9a-z]+)-/.exec(id)?.[1] ?? "", 36);
   if (Number.isFinite(t) && t < DAEMON_STARTED)
     return `board job ${id} was started before the daemon restarted; board jobs live in the daemon's memory, so its state and result are gone. Run the tool again (its records under .fabdesk/board/ are kept).`;
-  return `no board job ${id}: unknown, or finished more than ${FINISHED_TTL_MS / 60_000} min ago and pruned (the newest ${MAX_FINISHED} finished jobs are kept that long). board_job {"action": "list"} lists this project's jobs.`;
+  return `no board job ${id}: unknown, or finished more than ${FINISHED_TTL_MS / 60_000} min ago and pruned (the newest ${MAX_FINISHED} finished jobs are kept that long). job_control {"action": "list"} lists this project's jobs.`;
 }
 
 /**
@@ -108,7 +108,7 @@ export function stillRunning(job: DurableJob): ToolOutput {
   const s = Math.round((Date.now() - job.startedAt) / 1000);
   return out(
     `still running: board job ${job.id} (${job.tool}), ${s} s so far; it continues on its own.\n` +
-      `board_job {"jobId": "${job.id}"} waits for its result (or action "status" / "cancel").\n` +
+      `job_control {"jobId": "${job.id}"} waits for its result (or action "status" / "cancel").\n` +
       job.notes.slice(-8).join("\n"),
     { jobId: job.id, state: job.state, runningSeconds: s, lastNotes: job.notes.slice(-8) },
   );

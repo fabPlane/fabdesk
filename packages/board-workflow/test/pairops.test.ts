@@ -2,7 +2,7 @@ import { afterAll, describe, expect, test } from "bun:test";
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { lastmile as L, parseBoard, type Requirements } from "../src/index";
+import { lastmile as L, parseBoard, type OperationInputs } from "../src/index";
 import * as P from "../src/lastmile/pairops";
 
 const tmp: string[] = [];
@@ -26,7 +26,7 @@ const req = {
       },
     },
   },
-} as unknown as Requirements;
+} as unknown as OperationInputs;
 const pairs = L.classesAndPairs(req);
 const pr = pairs[0]!;
 
@@ -200,12 +200,12 @@ describe("pair ops: skew", () => {
   });
   test("pass: lengths matched to 0.1 mm; a segment DRC names is banned and the pair planned again", async () => {
     const ctx = await ctxFor(text());
-    const r = await P.skewPass(text(), pairs, ctx);
+    const r = await P.skewPass(text(), pairs, ctx, 0.1);
     expect(r.rep["pairs"]).toEqual([{ pair: "P / N", extra: 1.9, placed: 1.9, segments: 1, on_coupled: 1, banned: 0 }]);
     expect(lenOf(r.text, "N") - lenOf(r.text, "P")).toBeCloseTo(0.1, 4);
     let n = 0;
     const refuse: L.DrcFn = async () => (n++ === 0 ? { violations: [{ rule: "clearance", severity: "error", description: "x", items: [{ description: "Track [P]", pos: { x: 5, y: -0.3 } }] }], unconnected: [], parity: 0 } : { violations: [], unconnected: [], parity: 0 });
-    const r2 = await P.skewPass(text(), pairs, await ctxFor(text(), refuse));
+    const r2 = await P.skewPass(text(), pairs, await ctxFor(text(), refuse), 0.1);
     expect(r2.text).toBe(text()); // the only segment banned: nothing left to place, board as it was
     expect(r2.rep["rounds"]).toEqual([{ round: 1, segments: 1, new_items: 1 }]);
   });

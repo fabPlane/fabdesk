@@ -74,6 +74,9 @@ export function legaliseMoves(spec: string[] | LegaliseSpec, already: ReadonlySe
 
 export interface EditPlan {
   id: string;
+  allow_pair_change?: { pairs: Array<[string, string]>; reason: string };
+  allow_narrower?: { nets: string[]; reason: string };
+  also_change?: { nets: string[]; reason: string };
   authority?: string;
   reason?: string;
   /** Parts to delete (with their symbols and copper). */
@@ -98,7 +101,7 @@ export interface EditPlan {
   hole?: HoleSpec;
   /** A supplier-stack / rule plan (flow/stack_plan.py): acceptance classes and keys, dielectric epsilon_r, named via removals, copper_source. */
   stack?: StackSpec;
-  /** Pins left on single-pad nets, reviewed (impact lists them). */
+  /** Legacy acknowledgment field, accepted and ignored; impact lists pads left on single-pad nets. */
   accept_unconnected?: string[];
   /** Checks that already fail on the source, with the reason: the judgement is then "no new failure". */
   accept_before?: Record<string, string>;
@@ -117,6 +120,30 @@ export function parsePlan(raw: unknown): EditPlan {
   if (!isObj(raw)) throw new Error("plan must be a JSON object");
   const plan = JSON.parse(JSON.stringify(raw)) as EditPlan;
   if (typeof plan.id !== "string" || !/^[\w.-]+$/.test(plan.id)) throw new Error("plan.id is required (letters, digits, - _ .)");
+  if (plan.also_change !== undefined) {
+    const a = plan.also_change;
+    if (
+      !isObj(a) ||
+      !Array.isArray(a.nets) ||
+      !a.nets.length ||
+      a.nets.some((n) => typeof n !== "string" || !n.trim()) ||
+      typeof a.reason !== "string" ||
+      !a.reason.trim()
+    )
+      throw new Error("plan.also_change requires nets: string[] and a non-empty reason");
+  }
+  if (plan.allow_pair_change !== undefined) {
+    const a = plan.allow_pair_change;
+    if (!a || !Array.isArray(a.pairs) || !a.pairs.length || !a.pairs.every(
+        (p) => Array.isArray(p) && p.length === 2 && p.every((n) => typeof n === "string" && n.trim() && !/[*?]/.test(n)) && p[0] !== p[1],
+      ) || typeof a.reason !== "string" || !a.reason.trim())
+      throw new Error("plan.allow_pair_change requires exact pairs and a non-empty reason");
+  }
+  if (plan.allow_narrower !== undefined) {
+    const a = plan.allow_narrower;
+    if (!isObj(a) || !Array.isArray(a.nets) || !a.nets.length || a.nets.some((n) => typeof n !== "string" || !n.trim()) || typeof a.reason !== "string" || !a.reason.trim())
+      throw new Error("plan.allow_narrower requires named nets and a non-empty reason");
+  }
   strList(plan.remove, "remove");
   strList(plan.accept_unconnected, "accept_unconnected");
   if (plan.legalise !== undefined) {
@@ -129,7 +156,7 @@ export function parsePlan(raw: unknown): EditPlan {
   }
   for (const m of plan.move ?? []) {
     if (!isObj(m) || typeof m.ref !== "string") throw new Error("plan.move entries need a ref");
-    if (m.to === undefined && m.near === undefined && m.legalise === undefined) throw new Error(`move ${m.ref}: give "to": [x, y, rotation] or "near"`);
+    if (m.to === undefined && m.near === undefined && m.legalise === undefined && m.anchor !== true) throw new Error(`move ${m.ref}: give "to": [x, y, rotation] or "near"`);
     // carry_auto: true means this move's own part (an agent wrote it so; spreading the boolean crashed the edit child)
     const ca = (m as { carry_auto?: unknown }).carry_auto;
     if (ca === true) m.carry_auto = [m.ref];
@@ -141,6 +168,7 @@ export function parsePlan(raw: unknown): EditPlan {
     if (m.to !== undefined && (!Array.isArray(m.to) || m.to.length !== 3 || m.to.some((v) => typeof v !== "number")))
       throw new Error(`move ${m.ref}: "to" is [x, y, rotation]`);
   }
+  for (const s of plan.swap ?? []) if (s.side && !s.footprint) throw new Error("plan.swap.side requires footprint");
   for (const s of plan.swap ?? []) if (!isObj(s) || typeof s.ref !== "string") throw new Error("plan.swap entries need a ref");
   for (const a of plan.add ?? []) {
     if (!isObj(a) || typeof a.ref !== "string" || typeof a.like !== "string" || !isObj(a.pins)) throw new Error("plan.add entries need ref, like and pins");
@@ -168,13 +196,15 @@ export function parsePlan(raw: unknown): EditPlan {
   if (plan.stack !== undefined) {
     const s = plan.stack as unknown;
     if (!isObj(s)) throw new Error("plan.stack is an object");
-    for (const k of ["classes", "split_classes", "acceptance", "dielectrics"]) if (s[k] !== undefined && !isObj(s[k])) throw new Error(`plan.stack.${k} is an object`);
-    for (const [n, c] of Object.entries((s["split_classes"] ?? {}) as Record<string, unknown>))
-      if (!isObj(c) || typeof c["from"] !== "string" || !isObj(c["updates"]) || (c["nets"] === undefined) === (c["pairs"] === undefined))
-        throw new Error(`plan.stack.split_classes.${n} is {"from", "nets" | "pairs", "updates"}`);
+    for (const field of ["classes", "split_classes", "acceptance", "remove_acceptance_paths"])
+      if (field in s) throw new Error(`plan.stack.${field} is retired; edit native .kicad_pro net classes or use plan.stack.dielectrics / copper_source with board_setup for native stackup edits`);
     for (const [n, d] of Object.entries((s["dielectrics"] ?? {}) as Record<string, unknown>))
       if (!isObj(d) || typeof d["er"] !== "number") throw new Error(`plan.stack.dielectrics["${n}"] is {"er": number}`);
-    strList(s["remove_acceptance_paths"], "stack.remove_acceptance_paths");
+    if (s["board_setup"] !== undefined) {
+      const b = s["board_setup"];
+      if (!isObj(b) || !Array.isArray(b["sections"]) || !b["sections"].length || b["sections"].some(v=>!["stackup","thickness","fabrication"].includes(String(v))) || typeof b["reason"] !== "string" || !b["reason"].trim() || !s["copper_source"])
+        throw new Error('plan.stack.board_setup requires copper_source, sections ["stackup"|"thickness"|"fabrication"] and a nonempty reason');
+    }
     for (const v of (s["remove_vias"] ?? []) as unknown[])
       if (!isObj(v) || typeof v["uuid"] !== "string" || typeof v["net"] !== "string") throw new Error('plan.stack.remove_vias entries are {"uuid", "net", "reason"}');
     if (s["copper_source"] !== undefined) {

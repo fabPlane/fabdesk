@@ -3,7 +3,7 @@ import { describe, expect, test } from "bun:test";
 import { mkdir, mkdtemp, readFile, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { parseBoard, kid, kids, parseSexpr, type Acceptance } from "../src/index";
+import { parseBoard, kid, kids, parseSexpr, type OperationRules } from "../src/index";
 import { stepsFor, ActionError, powerStep } from "../src/lastmile/index";
 import { prepareRouteBase } from "../src/layout/index";
 import { checkPlanesPlan, fnmatch, label, layerOf, mst, powerEscape, powerPlanes, pourOpens, rects, PlanesError } from "../src/power/index";
@@ -15,7 +15,7 @@ const fp = (ref: string, x: number, y: number, pads: string[], rot = 0) =>
 const board = (body: string, outline: [number, number, number, number] = [0, 0, 20, 10]) =>
   `(kicad_pcb (version 20250114) (generator "test")\n  (layers (0 "F.Cu" signal) (4 "In1.Cu" signal) (2 "B.Cu" signal) (25 "Edge.Cuts" user))${body}\n  (gr_rect (start ${outline[0]} ${outline[1]}) (end ${outline[2]} ${outline[3]}) (layer "Edge.Cuts"))\n)\n`;
 
-const acceptance = (classes: Acceptance["net_classes"]["classes"], native = false): Acceptance =>
+const acceptance = (classes: OperationRules["net_classes"]["classes"], native = false): OperationRules =>
   ({
     schema: "TEST",
     manufacturing_rules: {
@@ -27,7 +27,7 @@ const acceptance = (classes: Acceptance["net_classes"]["classes"], native = fals
     },
     stack_policy: { copper_layers: ["F.Cu", "In1.Cu", "B.Cu"], plane_layers: [], ground_net: "GND", via_spans: { through: ["F.Cu", "B.Cu"] } },
     net_classes: { tap_rule: "", tap_pads: {}, neck_allowance: "", class_clearance: 0.15, router_width_rules: { neck_floor_mm: 0.1 }, classes },
-  }) as unknown as Acceptance;
+  }) as unknown as OperationRules;
 
 /** An 8-pin part at (10, 5): pins 1-4 down the left at 0.5 mm pitch, 5-8 down the right; pins 1 and 2 are VIN. */
 const qfn = (nets = ["VIN", "VIN", "A", "B", "C", "D", "E", "F"]) =>
@@ -115,9 +115,9 @@ describe("pour_opens", () => {
     expect(kid(z, "min_thickness")![1]).toBe("0.500");
     expect(kid(z, "name")![1]).toBe("pour_opens VIN");
   });
-  test("ends on different sides are skipped; globs add nets at 0.3 mm x scale", () => {
+  test("ends on different sides are skipped; globs without a class width name the missing input", () => {
     const r = pourOpens(board(""), acc, [open("VIN", "on F.Cu", "on B.Cu"), open("SIG_1", "on B.Cu", "on F.Cu - B.Cu")], { nets: ["SIG_?"], minWidthScale: 0.5, margin: 1 });
-    expect(r.made).toEqual([{ net: "VIN", skipped: "endpoints share no outer layer" }, { net: "SIG_1", layer: "B.Cu", box: [0, 1, 6, 4], min_thickness: 0.15 }]);
+    expect(r.made).toEqual([{ net: "SIG_1", skipped: "missing project class track_width; give minThickness" }]);
   });
   test("fnmatch and the layer parser follow the script", () => {
     expect(fnmatch("+3V3", "*3V3")).toBe(true);
@@ -132,7 +132,7 @@ describe("pour_opens", () => {
 
 describe("last-mile power actions", () => {
   test("escape, planes and pour parse into their steps; bad arguments are refused by name", () => {
-    expect(stepsFor("escape")).toEqual([{ type: "escape", escape: { maxStub: 0.9, clearance: 0.1 } }]);
+    expect(stepsFor("escape")).toEqual([{ type: "escape", escape: { maxStub: 0.9 } }]);
     expect(stepsFor("escape:0.5,0.12+finish")[0]).toEqual({ type: "escape", escape: { maxStub: 0.5, clearance: 0.12 } });
     expect(stepsFor("planes:plans/in1.json")).toEqual([{ type: "planes", planFile: "plans/in1.json" }]);
     expect(stepsFor("pour")).toEqual([{ type: "pour", pour: { nets: [], margin: 1.5, minWidthScale: 1 } }]);
@@ -149,7 +149,7 @@ describe("last-mile power actions", () => {
     const req = { acceptance: acceptance({ PWR_600: { track_width: 0.6, nets: ["VIN"] } }) } as never;
     const host = { req, planFile: async (f: string) => join(dir, f), scored: async () => {} };
     const input = { cur, out: join(dir, "out"), start: cur, pcb: "b.kicad_pcb", signal: new AbortController().signal };
-    const r = await powerStep({ type: "escape", escape: { maxStub: 0.9, clearance: 0.1 } }, input, host);
+    const r = await powerStep({ type: "escape", escape: { maxStub: 0.9 } }, input, host);
     expect(r).toMatchObject({ dir: join(dir, "out"), info: { engine: "power_escape", bridges: 1, stubs: 2 } });
     expect(segs(await readFile(join(dir, "out", "b.kicad_pcb"), "utf8"))).toHaveLength(3);
     expect(JSON.parse(await readFile(join(dir, "out", ".lastmile", "escape.json"), "utf8")).bridges).toBe(1);
@@ -177,4 +177,12 @@ describe("route pipeline pre-routing steps", () => {
     expect(kids(parseSexpr(text), "zone")).toHaveLength(2);
     expect(parseBoard(text).segments.length).toBe(3);
   });
+});
+
+test('fix 5: explicit power selectors replace defaults including wide signal nets',()=>{
+ const acc=acceptance({A:{track_width:.8,nets:['VIN']},B:{track_width:.8,nets:['OTHER']}});
+ const text=board(qfn()+qfn(['OTHER','OTHER','a','b','c','d','e','f']).replaceAll('U1','U2').replace('(at 10 5','(at 30 5'));
+ expect([...new Set(powerEscape(text,acc,{nets:['OTHER']}).segments.map(s=>s.net))]).toEqual(['OTHER']);
+ const opens=['VIN','OTHER'].map(net=>({items:[{description:`Pad [${net}] on F.Cu`,pos:{x:0,y:0}},{description:`Pad [${net}] on F.Cu`,pos:{x:4,y:0}}]}));
+ expect(pourOpens(text,acc,opens,{nets:['OTHER']}).made.map(m=>m.net)).toEqual(['OTHER']);
 });

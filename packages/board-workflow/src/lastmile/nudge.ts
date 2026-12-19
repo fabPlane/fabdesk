@@ -1,3 +1,4 @@
+import { boardFileVersion } from "../layout/text";
 /**
  * Small placement moves inside the last-mile loop (port of the toolkit's tools/nudge_place.py, with the change that
  * keepout rule areas only block when they disallow footprints or tracks) and the bench's placement dry run
@@ -22,7 +23,7 @@ import { parseBoard, readBoard, type Footprint, type Pad } from "../board";
 import { localBox, overlap, worldBox, type Box, type Pt } from "../edit/geom";
 import { pruneDangling } from "../edit/prune";
 import { footprintSpans, setPose } from "../layout/text";
-import type { Acceptance, Requirements } from "../requirements";
+import type { OperationRules, OperationInputs } from "../operation-input-types";
 import { keepoutBlocks, kid, kids, num, parseSexpr, removeSpans, topLevelSpans, type SNode, type Span } from "../sexpr";
 import { copyBoardFolder } from "./bench";
 import { renderBoardSvg } from "./view";
@@ -84,16 +85,15 @@ export interface NudgeBoardContext {
 export type CourtyardDrc = (board: string, report: string) => Promise<Array<{ rule: string; items: Array<{ description: string }> }>>;
 
 /** Ground net as the toolkit's boardctx: stack_policy.ground_net, else IO_GND for the legacy C6 schema, else GND. */
-export function groundNet(acc: Acceptance): string {
+export function groundNet(acc: OperationRules): string {
   return acc.stack_policy?.ground_net ?? (acc.schema === "C6_ACCEPTANCE_V1" ? "IO_GND" : "GND");
 }
 
 /** Board context from the requirements; `fixed` overrides the mechanical anchors (a spec's fixed pattern, for instance). */
-export function nudgeContext(req: Requirements, fixed?: (ref: string) => boolean): NudgeBoardContext {
-  const anchors = new Set(req.mechanical.anchors.map((a) => a.reference));
+export function nudgeContext(req: OperationInputs, fixed?: (ref: string) => boolean): NudgeBoardContext {
   const pairs: Array<[string, string]> = [];
   for (const c of Object.values(req.acceptance.net_classes.classes)) for (const p of c.pairs ?? []) pairs.push([p[0], p[1]]);
-  return { ground: groundNet(req.acceptance), fixed: fixed ?? ((r) => anchors.has(r)), pairs };
+  return { ground: groundNet(req.acceptance), fixed: fixed ?? (() => false), pairs };
 }
 
 // ---------------------------------------------------------------- geometry (pure)
@@ -180,7 +180,7 @@ export function seatParts(text: string, spec: NudgeMoves, ctx: NudgeBoardContext
   const moving = spec.moves.map((m) => m.ref);
   for (const r of moving) {
     if (!fps.has(r)) throw new NudgeError(`${r}: not on the board`);
-    if (ctx.fixed(r)) throw new NudgeError(`${r}: fixed part, not movable`);
+    if (ctx.fixed(r) || fps.get(r)?.locked) throw new NudgeError(`${r}: fixed part, not movable`);
   }
   const boxes = new Map<string, [string, Box]>();
   for (const [r, f] of fps) if (!moving.includes(r)) boxes.set(r, [f.layer[0]!, worldBox(localBox(raw.get(r)!), f.x, f.y, f.rot)]);
@@ -266,7 +266,7 @@ export function seatParts(text: string, spec: NudgeMoves, ctx: NudgeBoardContext
     for (const p of padBoxes(fp, f.x, f.y, f.rot, 0.05)) ripBoxes.push(p.box);
     for (const p of padBoxes(fp, best.x, best.y, best.rot, 0.15)) newPads.push([p.net, p.box]);
     const span = footprintSpans(text).get(ref)!;
-    text = text.slice(0, span[0]) + setPose(text.slice(span[0], span[1]), best.x, best.y, best.rot) + text.slice(span[1]);
+    text = text.slice(0, span[0]) + setPose(text.slice(span[0], span[1]), best.x, best.y, best.rot, boardFileVersion(text)) + text.slice(span[1]);
     record.push({ ref, from: [pyRound(f.x, 3), pyRound(f.y, 3), f.rot], to: [best.x, best.y, best.rot], mate_distance_mm: pyRound(best.cost, 2) });
   }
   return { text, moves: record, ripBoxes, newPads };
@@ -374,7 +374,7 @@ export interface NudgeStepOptions {
   /** Board file name inside the folders. */
   pcb: string;
   moves: NudgeMoves;
-  req: Requirements;
+  req: OperationInputs;
   courtyardDrc: CourtyardDrc;
   /** Fixed-part test; default the requirements' mechanical anchors. */
   fixed?: (ref: string) => boolean;

@@ -416,6 +416,52 @@ test("area tab choices survive other tasks, project switches and reload without 
   expect(restored.getState().fileToReveal).toEqual({ projectId: "a", path: "board.kicad_pcb" });
 });
 
+test("same-version profiles recover unavailable destinations after switching builds", () => {
+  const snapshot = JSON.stringify({ version: 7, state: {
+    activeProjectId: "a", workspaceArea: "laser", boardTab: "laser",
+    workspaceByProject: {
+      a: { area: "laser", tab: "laser" },
+      b: { area: "removed", tab: "notes" },
+      c: { area: "outputs", tab: "3d" },
+      d: { area: "constructor", tab: "pcb" },
+    },
+    drafts: { a: "Unsent" },
+  } });
+  const store = createUiStore({ getItem: () => snapshot, setItem: () => {}, removeItem: () => {} });
+  expect(store.getState()).toMatchObject({
+    activeProjectId: "a", workspaceArea: "boards", boardTab: "pcb",
+    workspaceByProject: {
+      a: { area: "boards", tab: "pcb" },
+      b: { area: "files", tab: "notes" },
+      c: { area: "outputs", tab: "3d" },
+      d: { area: "boards", tab: "pcb" },
+    },
+    drafts: { a: "Unsent" },
+  });
+});
+
+test("restore keeps supported workspace areas and selects a tab offered there", () => {
+  const snapshot = JSON.stringify({ version: 7, state: {
+    activeProjectId: "a", workspaceArea: "outputs", boardTab: "laser",
+    workspaceByProject: {
+      a: { area: "outputs", tab: "laser" },
+      b: { area: "files", tab: "pcb" },
+      c: { area: "outputs", tab: "3d" },
+      d: { area: "overview", tab: "schematic" },
+    },
+  } });
+  const store = createUiStore({ getItem: () => snapshot, setItem: () => {}, removeItem: () => {} });
+  expect(store.getState()).toMatchObject({
+    activeProjectId: "a", workspaceArea: "outputs", boardTab: "renders",
+    workspaceByProject: {
+      a: { area: "outputs", tab: "renders" },
+      b: { area: "files", tab: "files" },
+      c: { area: "outputs", tab: "3d" },
+      d: { area: "overview", tab: "schematic" },
+    },
+  });
+});
+
 test("older profiles learn their current tab; invalid saved area tabs use the area's default", () => {
   let snapshot = JSON.stringify({ version: 7, state: { activeProjectId: "a", canvasMode: true, workspaceArea: "files", boardTab: "notes", workspaceByProject: { a: { area: "files", tab: "notes" } } } });
   const storage = { getItem: () => snapshot, setItem: (_key: string, value: string) => { snapshot = value; }, removeItem: () => {} };
@@ -646,4 +692,54 @@ test("Account opens the shared profile window without navigating or losing setti
   store.getState().setProfileOpen(false);
   expect(store.getState().profileReason).toBeNull();
   expect(store.getState().settingsOpen).toBe(true);
+});
+
+test("Home leaves the project at once and asks only when something could be lost", () => {
+  const store = createUiStore({ getItem: () => null, setItem() {}, removeItem() {} });
+  store.getState().setActiveProject("a");
+  expect(store.getState().goHome("http://core")).toBe(true);
+  expect(store.getState()).toMatchObject({ activeProjectId: null, projectExitRequested: false });
+
+  store.getState().setActiveProject("a");
+  store.getState().setNotesDraft(JSON.stringify(["http://core", "a"]), { base: "saved", content: "draft" });
+  expect(store.getState().goHome("http://core")).toBe(false);
+  expect(store.getState()).toMatchObject({ activeProjectId: "a", projectExitRequested: true });
+  store.getState().requestProjectClose(false);
+
+  store.getState().setNotesDraft(JSON.stringify(["http://core", "a"]), null);
+  store.getState().setNotesDraft(JSON.stringify(["http://core", "other"]), { base: "saved", content: "draft" });
+  store.getState().setNotesDraft(JSON.stringify(["http://another-core", "a"]), { base: "saved", content: "draft" });
+  expect(store.getState().goHome("http://core")).toBe(true);
+  store.getState().setActiveProject("a");
+  store.getState().setProjectExitBlock("edit", { projectId: "a", message: "Finish the placement edit" });
+  expect(store.getState().goHome("http://core")).toBe(false);
+  expect(store.getState()).toMatchObject({ activeProjectId: "a", projectExitRequested: true });
+  store.getState().requestProjectClose(false);
+  store.getState().setProjectExitBlock("edit", null);
+  expect(store.getState().goHome("http://core")).toBe(true);
+  expect(store.getState().activeProjectId).toBeNull();
+});
+
+test("Back restores comparison after expanding a pane and skips pane focus history", async () => {
+  const store = createUiStore();
+  const ui = store.getState;
+  ui().setActiveProject("compare");
+  ui().setBoardTab("3d");
+  await Promise.resolve();
+  const start = ui().navigationHistory.length;
+  ui().setBoardComparison(true);
+  await Promise.resolve();
+  ui().setWorkspaceTab("pcb");
+  await Promise.resolve();
+  ui().setWorkspaceTab("schematic");
+  expect(ui().navigationHistory).toHaveLength(start + 1);
+  ui().setBoardComparison(false);
+  expect(ui().navigationHistory).toHaveLength(start + 2);
+  ui().navigateBack();
+  expect(ui().boardComparisonByProject.compare).toBe(true);
+  expect(ui().boardTab).toBe("schematic");
+  ui().navigateBack();
+  expect(ui().boardTab).toBe("3d");
+  expect(ui().boardComparisonByProject.compare).toBe(false);
+  expect(ui().navigationHistory).toHaveLength(start);
 });

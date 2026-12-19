@@ -1,4 +1,3 @@
-import { project_checkpoint } from "./task-checkpoint";
 /** Project toolset: files, sketches and board settings. All paths are jailed under the project dir. */
 import { readdir, readFile, stat } from "node:fs/promises";
 import { basename, dirname, isAbsolute, join, resolve } from "node:path";
@@ -199,7 +198,7 @@ export const project_set_board = defineTool({
         ? "fab_router"
         : (next.router ?? "freerouting (default; fab_router fallback)");
     const text = [
-      `Board: ${next.board.layers} layers, ${next.board.widthMm ?? "?"}×${next.board.heightMm ?? "?"} mm, router ${displayedRouter}${next.board.template ? `, template ${next.board.template}` : ""}.`,
+      `Board: ${next.board.layers !== undefined ? `${next.board.layers} layers` : "layers not fixed"}, ${next.board.widthMm ?? "?"}×${next.board.heightMm ?? "?"} mm, router ${displayedRouter}${next.board.template ? `, template ${next.board.template}` : ""}.`,
       ...(next.board.template === "viagrid-9055"
         ? [
             "Viagrid geometry: factory-via-free areas include x in -12..12 and |x| > 26 with |y| < 14; mounting-hole centres are at (±38.75, ±18.25) mm in the blank frame.",
@@ -284,7 +283,7 @@ export const project_import_kicad = defineTool({
     const copied = files.map(file => file.destination);
     const target = p(project, PROJECT_FILES.boardPcb);
     let layers: number | undefined;
-    const cli = await ctx.services.kicad.resolveCli();
+    const cli = await ctx.services.kicad.resolveCli(ctx.signal);
     if (cli) {
       ctx.progress(0.5, "reading board stats");
       const stats = (await ctx.services.kicad
@@ -294,7 +293,7 @@ export const project_import_kicad = defineTool({
         })
         .catch(() => ({}))) as Record<string, unknown>;
       const n = Number(stats["copperLayers"] ?? stats["copper_layers"] ?? stats["layers"]);
-      if (Number.isInteger(n) && n >= 1 && n <= 8) layers = n;
+      if (Number.isInteger(n) && n >= 1 && n <= 32) layers = n;
     }
     if (layers !== undefined)
       await project.updateManifest({ board: { ...project.manifest().board, layers } });
@@ -330,7 +329,6 @@ export function mimeFor(name: string): string {
 }
 
 export const projectTools = [
-  project_checkpoint,
   project_read_file,
   project_write_file,
   project_list_sketches,

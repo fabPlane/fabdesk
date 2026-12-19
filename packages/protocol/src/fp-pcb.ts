@@ -385,6 +385,7 @@ export const NetlistNode = z.object({
 export type NetlistNode = z.infer<typeof NetlistNode>;
 
 export const NetlistNet = z.object({
+  powerDriven: z.boolean().optional().describe("Add a schematic-only power:PWR_FLAG to this net at compile time."),
   name: z.string(),
   code: z.number().optional(),
   nodes: z.array(NetlistNode),
@@ -394,6 +395,8 @@ export type NetlistNet = z.infer<typeof NetlistNet>;
 export const Netlist = z.object({
   components: z.array(NetlistComponent),
   nets: z.array(NetlistNet),
+  /** Explicitly unused symbol pins, matching the compiler source contract. */
+  noConnects: z.array(z.object({ ref: z.string(), pin: z.string() })).optional(),
   design: z
     .object({
       source: z.string().optional(),
@@ -418,5 +421,22 @@ export const NetlistFile = z.object({
   libraries: z.array(NetlistLibrary).optional(),
 });
 export type NetlistFile = z.infer<typeof NetlistFile>;
+
+/** Expand only in the bridge input. Keep the editable author source and explicit flags intact. */
+export function expandPowerFlags(file: NetlistFile): NetlistFile {
+  const components = [...file.netlist.components];
+  const reserved = new Set(components.map(c => c.ref));
+  const flags = new Set(components.filter(c => c.libSource?.lib === "power" &&
+    c.libSource.part === "PWR_FLAG").map(c => c.ref));
+  let serial = 1;
+  const nets = file.netlist.nets.map(({ powerDriven, ...net }) => {
+    if (!powerDriven || net.nodes.some(n => flags.has(n.ref) && n.pin === "1")) return net;
+    let ref: string;
+    do { ref = "#FLG" + String(serial++).padStart(2, "0"); } while (reserved.has(ref));
+    components.push({ ref, value: "PWR_FLAG", footprint: "", libSource: { lib: "power", part: "PWR_FLAG" } });
+    return { ...net, nodes: [...net.nodes, { ref, pin: "1" }] };
+  });
+  return { ...file, netlist: { ...file.netlist, components, nets } };
+}
 
 export const NETLIST_FILE = "circuit.netlist.json";

@@ -142,6 +142,10 @@ export function propose(f: FindingRecord | (Finding & { id: string }), board: Pr
   if (r === "SILK" && f.key === "labels") return { by: "workflow", action: "re-place the labels (silk stage: clean labels stay, the rest are placed)", effect: "silkscreen only: copper and every other byte of the board unchanged; a label that fits nowhere is hidden and listed", apply: { kind: "command", cmd: "silk place" } };
   if (r === "SILK") return { by: "workflow", action: "look at each outline; move the part if the outline matters, else accept (fab clips silk off pads)", effect: "cosmetic unless the outline marks polarity or pin 1", apply: { kind: "task", steps: f.evidence.map((e) => e.detail) } };
   if (r === "MANUAL") return { by: "workflow", action: "answer it with the tool that measures it (decoupling/return-paths/solver) and record the evidence", effect: "none unless the evidence shows a problem", apply: { kind: "task", steps: [claim] } };
+  if (r === "EXPERT" && f.key !== "pending") return {
+    by: "workflow", action: claim, effect: f.suggest ?? "",
+    apply: { kind: "task", steps: [f.suggest || claim] },
+  };
   if (r === "EXPERT") return { by: "owner", action: "start an independent fresh-context reviewer on the evidence pack (costs an agent run; the owner decides)", effect: "a second opinion on what the tools cannot see", apply: { kind: "task", steps: ["a fresh-context reviewer works from pack/EXPERT-BRIEF.md, then board_review import_expert"] } };
   const items = f.evidence.map((e) => (e.detail ?? "").slice(0, 120)).filter(Boolean);
   if ((r === "ERC" || r === "DRC") && items.length) {

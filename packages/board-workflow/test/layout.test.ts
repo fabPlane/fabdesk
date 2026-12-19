@@ -34,7 +34,11 @@ import {
   type LayoutHost,
   type ResourceKind,
 } from "../src/layout/index";
-import { onboard, parseBoard, readRequirements } from "../src/index";
+import { parseBoard } from "../src/index";
+
+
+
+import { onboard, readRequirements } from "./native-fixture";
 import { SEAT_BOARD } from "./fixtures";
 
 const fp = (ref: string, x: number, y: number, pads: Array<[string, string, number, number]>, rot = 0, crt = true) => `
@@ -109,10 +113,10 @@ describe("board text edits", () => {
     expect(convertTransforms('(footprint "x"\n\t(transform\n\t\t(translate 1.5 2)\n\t\t(rotate -90)\n\t\t(scale 1 1)\n\t))').text).toContain("(at 1.5 2 -90)");
     expect(convertTransforms(BOARD).converted).toBe(0);
   });
-  test("new copper is keyed by content and appended; replace swaps all copper", () => {
+  test("legacy import and replace both import the complete copper result", () => {
     const routed = BOARD.replace(/\)\s*$/, `\n\t(segment (start 1 1) (end 2 2) (width 0.15) (layer "F.Cu") (net "SIG") (uuid "new"))\n)`);
     const r = addNewCopper(BOARD, BOARD, routed);
-    expect(r.stats["added_segments"]).toBe(1);
+    expect(r.stats["routed_items"]).toEqual({ segment: 3, via: 1, arc: 0 });
     expect(r.text.match(/\(segment/g)).toHaveLength(3);
     const rep = replaceCopper(BOARD, routed);
     expect(rep.stats["routed_items"]).toEqual({ segment: 3, via: 1, arc: 0 });
@@ -154,7 +158,7 @@ describe("board text edits", () => {
     expect(r.text).toContain("(zone (net 7))");
     expect(nameCopperNets(BOARD).renamed).toBe(0);
   });
-  test("SES import appends only new copper; DSN policy edit", () => {
+  test("SES import replaces selected copper, reusing unchanged items; DSN policy edit", () => {
     const layers8 = `(layers (0 "F.Cu" signal) ${[1, 2, 3, 4, 5, 6].map((n) => `(${2 + 2 * n} "In${n}.Cu" signal)`).join(" ")} (2 "B.Cu" signal) (25 "Edge.Cuts" user))`;
     const board = `(kicad_pcb\n\t${layers8}\n\t(segment (start 0 0) (end 5 0) (width 0.15) (layer "F.Cu") (net "A") (uuid "x"))\n)\n`;
     const ses = `(session x (routes (resolution um 10) (network_out (net A (wire (path F.Cu 1500 0 0 50000 0)) (wire (path F.Cu 1500 50000 0 50000 -50000)) (via "Via[0-7]_500:300_um" 50000 0)))))`;
@@ -193,7 +197,7 @@ describe("plans", () => {
     const plan = boardPlan({ stages: [{ name: "pairs", tool: "route_diff", each_pair_class: true, args: ["--nets", "@pairs={class}", "--layers", "@pair-layers", "--layer-costs", "@pair-costs=5", "--track-width", "@pair-width"] }, { name: "all", tool: "route", args: ["--layers", "@layers"] }] }, acc);
     expect(plan.stages[0]!.name).toBe("pairs-usb90");
     expect(plan.stages[0]!.args).toEqual(["--nets", "@pairs=USB90", "--layers", "F.Cu", "B.Cu", "--layer-costs", "5", "5", "--track-width", "0.15"]);
-    expect(plan.stages[1]!.args).toEqual(["--layers", "F.Cu", "B.Cu"]);
+    expect(plan.stages[1]!.args).toEqual(["--layers", "F.Cu", "B.Cu"]); // In1.Cu is a plane layer
     const sel = { pairsToReroute: [["A_P", "A_M"]], cutNets: [], openBefore: [] };
     expect(expandArgs(["@pairs=USB90"], plan, acc, sel)).toEqual(["A_P", "A_N", "B_P", "B_N"]);
     expect(expandArgs(["@not-pairs", "@not-power"], plan, acc, sel)).toEqual(["!A_P", "!A_N", "!B_P", "!B_N", "!VIN"]);
@@ -234,7 +238,7 @@ function fakeHost(krt: string, opts: { tm?: boolean; courtyard?: (board: string)
     tools: { krt, tracemaker: opts.tm ? join(krt, "..", "tracemaker") : null, kicadCli: "/fake/kicad-cli" },
     spawn: async (cmd, o) => {
       calls.spawns.push(cmd);
-      const si = cmd.findIndex((c) => c.endsWith(".py"));
+      const si = cmd.findLastIndex((c) => c.endsWith(".py"));
       const script = basename(cmd[si] ?? cmd[0]!);
       let log = "";
       if (script === "make_unplaced.py") await Bun.write(cmd[cmd.length - 2]!, await Bun.file(cmd[cmd.length - 3]!).text());
@@ -298,7 +302,7 @@ describe("layout flow", () => {
     const { dir, prep } = await project();
     const base = await readFile(join(prep.spec.base, "board.kicad_pcb"), "utf8");
     expect(base).not.toContain("(segment");
-    expect(base.match(/\(locked yes\)/g)?.length).toBe(prep.spec.fixed.split("|").length);
+    expect(base.match(/\(locked yes\)/g) ?? []).toHaveLength(0);
     expect(prep.spec.plans.rank).toBe("builtin:rank");
     const again = await prepareLayout(dir);
     expect(again.spec).toEqual(prep.spec);
@@ -323,7 +327,7 @@ describe("layout flow", () => {
     const { krt, st } = await project();
     const ok = await stageCheck({ ...fakeHost(krt, { tm: true }), tools: { krt, tracemaker: join(krt, "..", "tracemaker"), kicadCli: "x" } }, st);
     expect(ok.verdict).toBe("PASS check");
-    expect((ok.result as { info: Record<string, unknown> }).info).toMatchObject({ footprints: 6, fixed: 2, segments: 0, pairs: 1 });
+    expect((ok.result as { info: Record<string, unknown> }).info).toMatchObject({ footprints: 6, fixed: 0, segments: 0, pairs: 1 });
     const bad = await stageCheck({ ...fakeHost(krt), tools: { krt: "/nonexistent", tracemaker: null, kicadCli: null } }, st);
     expect(bad.verdict).toStartWith("FAIL krt missing at /nonexistent");
     expect(bad.verdict).toContain("tracemaker missing");
@@ -364,7 +368,7 @@ describe("layout flow", () => {
     expect(seeds[3]!.why).toBe("placer wrote no board");
     expect(seeds.filter((s) => s.kept).map((s) => s.seed).sort()).toEqual([0, 2]);
     const rec = JSON.parse(await readFile(join(st.ws, "place/seeds-0-3/place.json"), "utf8"));
-    expect(rec.locked_fixed).toEqual(["J1", "J2"]);
+    expect(rec.locked_fixed).toEqual([]);
     expect(rec.seeds["2"].placer).toEqual({ crossings: 8, cost: 102, wire: 52 });
     const placed = await readFile(join(st.ws, "place/seeds-0-3/s2/placed/board.kicad_pcb"), "utf8");
     expect(placed).toContain("(at 24 10 0)"); // R1 moved by the placer's pose, copied back onto the native board
@@ -437,11 +441,11 @@ describe("layout flow", () => {
   });
 
   test("a stage's records are plain files an agent can read", async () => {
-    const { krt, st } = await project();
+    const { dir, krt, st } = await project();
     await stageCheck(fakeHost(krt, { tm: true }), st);
     const names = await readdir(join(st.ws, "check"));
     expect(names).toContain("result.json");
-    expect((await readRequirements(st.spec.requirements.replace(/\/\.fabdesk.*/, "")))?.acceptance.schema).toBeTruthy();
+    expect((await readRequirements(dir))?.acceptance.schema).toBeTruthy();
   });
 });
 
@@ -463,4 +467,53 @@ describe("DSN export", () => {
     expect(r.done).toEqual(["PWR_1"]);
     expect(await readFile(r.dsn, "utf8")).toContain("(use_layer F.Cu B.Cu)");
   });
+});
+
+test("placer input preserves a KiCad lock while connector names stay movable", async()=>{
+ const {krt,st}=await project();
+ const pcb=join(st.ws,'base/board.kicad_pcb');
+ await writeFile(pcb,(await readFile(pcb,'utf8')).replace('(property "Reference" "R1"','(locked yes) (property "Reference" "R1"'));
+ await stageCheck({...fakeHost(krt,{tm:true}),tools:{krt,tracemaker:join(krt,'..','tracemaker'),kicadCli:'x'}},st);
+ await stagePlace(fakeHost(krt),st,{seeds:'0'});
+ const rec=JSON.parse(await readFile(join(st.ws,'place/seeds-0/place.json'),'utf8'));
+ expect(rec.locked_fixed).toEqual(['R1']);
+});
+
+test("router keeps vias out of solder pads by default; an explicit router option allows them", async()=>{
+ const {krt,st}=await project();
+ const base=join(st.ws,'base');
+ const {readOperationInputs}=await import('../src/project-inputs');
+ const {routeKrt}=await import('../src/layout/route');
+ const req=await readOperationInputs(base);
+ const floor=String(Math.max(0.15,Number(req.acceptance.manufacturing_rules.adopted.min_clearance)||0));
+ const routeStages=(calls:Calls)=>calls.spawns.filter(c=>c.some(s=>/\/route(_diff|_planes)?\.py$/.test(s)));
+ const value=(c:string[])=>c[c.indexOf('--same-net-pad-clearance')+1];
+ const plain:Calls={admits:[],spawns:[]};
+ const rec=await routeKrt(fakeHost(krt,{calls:plain}),{placed:base,out:join(await tmp(),'route'),stem:'board',req,plan:'builtin:rank',score:false});
+ expect(routeStages(plain).length).toBeGreaterThan(0);
+ for(const c of routeStages(plain)){expect(c.filter(a=>a==='--same-net-pad-clearance')).toHaveLength(1);expect(value(c)).toBe(floor);}
+ const policy=(r:typeof rec)=>r.stages.map(s=>s['viaInPadPolicy'] as {allowed:boolean;clearanceMm:number;basis:string}|undefined).filter(Boolean);
+ expect(policy(rec).length).toBeGreaterThan(0);
+ for(const p of policy(rec))expect(p).toEqual({allowed:false,clearanceMm:Number(floor),basis:'default: avoid solder pads'});
+ const {loadPlan}=await import('../src/layout/route');
+ const plan={...(await loadPlan('builtin:rank')),connect_options:['--same-net-pad-clearance','-1'],connect_option_names:['--same-net-pad-clearance']};
+ const open:Calls={admits:[],spawns:[]};
+ const allowed=await routeKrt(fakeHost(krt,{calls:open}),{placed:base,out:join(await tmp(),'route'),stem:'board',req,plan:plan as never,score:false});
+ for(const c of routeStages(open)){expect(c.filter(a=>a==='--same-net-pad-clearance')).toHaveLength(1);expect(value(c)).toBe('-1');}
+ for(const p of policy(allowed))expect(p).toEqual({allowed:true,clearanceMm:-1,basis:'explicit router option'});
+});
+test("native router arguments keep tracks off KiCad power layers and use project pair geometry", async()=>{
+ const {krt,st}=await project();
+ const base=join(st.ws,'base'),pcb=join(base,'board.kicad_pcb');
+ await writeFile(pcb,(await readFile(pcb,'utf8')).replace('(2 "B.Cu" signal)','(2 "In1.Cu" power) (4 "In2.Cu" signal) (31 "B.Cu" signal)').replace(/\)\s*$/,'(zone (net "GND") (net_name "GND") (layer "In1.Cu")))'));
+ const {readOperationInputs}=await import('../src/project-inputs');
+ const {routeKrt}=await import('../src/layout/route');
+ const calls:Calls={admits:[],spawns:[]};
+ await routeKrt(fakeHost(krt,{calls}),{placed:base,out:join(await tmp(),'route'),stem:'board',req:await readOperationInputs(base),plan:'builtin:rank',score:false});
+ const all=calls.spawns.find(c=>c.some(s=>/\/route\.py$/.test(s)))!;
+ const pair=calls.spawns.find(c=>c.some(s=>/\/route_diff\.py$/.test(s)))!;
+ const layers=(c:string[])=>c.slice(c.indexOf('--layers')+1).filter((v,i,a)=>i<a.findIndex(x=>x.startsWith('--')));
+ expect(layers(all)).toEqual(['F.Cu','In2.Cu','B.Cu']); // In1.Cu: KiCad layer type power, GND zone
+ expect(pair[pair.indexOf('--track-width')+1]).toBe('.15'.replace(/^\./,'0.'));
+ expect(pair[pair.indexOf('--diff-pair-gap')+1]).toBe('0.2');
 });

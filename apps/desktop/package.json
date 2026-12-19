@@ -12,11 +12,14 @@
   "private": true,
   "type": "module",
   "main": "./out/main/index.js",
+  "build": {
+    "extends": "./electron-builder.config.cjs"
+  },
   "scripts": {
     "dev": "electron-vite dev",
     "build": "electron-vite build",
     "preview": "electron-vite preview",
-    "package": "electron-vite build && electron-builder --publish never",
+    "package": "electron-vite build && electron-builder --config electron-builder.config.cjs --publish never",
     "typecheck": "tsc --noEmit -p tsconfig.node.json && tsc --noEmit -p tsconfig.web.json",
     "test": "bun test"
   },
@@ -38,6 +41,7 @@
     "@vitejs/plugin-react": "^5.0.0",
     "electron": "44.9.1",
     "electron-builder": "^26.0.0",
+    "electron-updater": "^6.8.11",
     "electron-vite": "^5.0.0",
     "react": "^19.1.0",
     "react-dom": "^19.1.0",

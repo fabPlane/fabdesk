@@ -2,6 +2,9 @@
 export type SNode = SItem[];
 export type SItem = string | SNode;
 
+const quotedAtoms = new WeakMap<SNode, Set<number>>();
+/** Whether an atom was quoted: numeric net names and legacy net codes have different meanings. */
+export const quotedAtom = (node:SNode,index:number):boolean => quotedAtoms.get(node)?.has(index) ?? false;
 const WS = new Set([" ", "\t", "\n", "\r", "\f", "\v"]);
 
 function unescapeQuoted(raw: string): string {
@@ -35,6 +38,7 @@ export function parseSexpr(text: string): SNode {
   let i = 0;
   while (i < n) {
     const c = text[i]!;
+    if (i === 0 && c === "\uFEFF") { i++; continue; }
     if (WS.has(c)) {
       i++;
     } else if (c === "(") {
@@ -47,11 +51,13 @@ export function parseSexpr(text: string): SNode {
       if (!stack.length) throw new Error("unbalanced ')' in s-expression");
       stack.pop();
       i++;
+      if (!stack.length && root) return root;
     } else if (c === '"') {
       let j = i + 1;
       while (j < n && text[j] !== '"') j += text[j] === "\\" ? 2 : 1;
       const top = stack[stack.length - 1];
       if (!top) throw new Error("string outside a list in s-expression");
+      const quoted=quotedAtoms.get(top) ?? new Set<number>();quoted.add(top.length);quotedAtoms.set(top,quoted);
       top.push(unescapeQuoted(text.slice(i + 1, j)));
       i = j + 1;
     } else {

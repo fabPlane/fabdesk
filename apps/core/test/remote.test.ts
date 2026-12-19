@@ -15,7 +15,7 @@ import {
 import type { AgentEvent, AgentRun } from "@fabdesk/agents";
 import type { CoreServices } from "@fabdesk/tools";
 import { listenAddresses } from "../src/net";
-import { serve, type Daemon } from "../src/serve";
+import { serve, type Daemon } from "./serve-fixture";
 import { mockServices } from "../../../packages/tools/test/mock-services";
 
 let daemon: Daemon;
@@ -204,6 +204,8 @@ describe("remote listener", () => {
       const query = new URLSearchParams({ name: "Remote probe", parentDirectory });
       expect((await fetch(`${remoteUrl}/projects/import-github/destination?${query}`, { headers: H() })).status).toBe(403);
     }
+    // A folder import names a host path outright, so the remote listener refuses it whatever the path.
+    expect((await fetch(`${remoteUrl}/projects/import-folder`, { method: "POST", headers: H(), body: JSON.stringify({ name: "Remote folder", path: home }) })).status).toBe(403);
     expect(await (await local("/projects")).json()).toEqual(before);
     expect((await fetch(`${remoteUrl}/projects/import-github/destination?name=Default`, { headers: H() })).status).toBe(200);
     expect((await fetch(`${remoteUrl}/projects`, { method: "POST", headers: H(), body: JSON.stringify({ name: "Remote default" }) })).status).toBe(201);
@@ -366,7 +368,7 @@ describe("pairing over http", () => {
     expect(names.map((t) => t.name)).not.toContain("cad_python");
     expect(names.map((t) => t.name)).not.toContain("app_eval");
     // Ordinary tools still work for the phone.
-    expect((await fetch(`${daemon.url}/tools/load_toolset`, { method: "POST", headers: asDevice, body: JSON.stringify({ toolset: "cad" }) })).status).not.toBe(403);
+    expect((await fetch(`${daemon.url}/tools/project_status`, { method: "POST", headers: asDevice, body: JSON.stringify({}) })).status).not.toBe(403);
   });
 
   test("the event socket admits a native client's own-host Origin and nothing foreign", async () => {

@@ -4,7 +4,7 @@
  */
 import { pyRound } from "../accept";
 import type { Board, Footprint, Pad } from "../board";
-import type { Acceptance } from "../requirements";
+import type { OperationRules } from "../operation-input-types";
 
 const IC = /^(U|IC)\d/;
 
@@ -28,7 +28,7 @@ const rotPt = (px: number, py: number, deg: number): [number, number] => {
   return [px * c + py * s, -px * s + py * c];
 };
 
-export function facing(board: Board, acc: Acceptance): FacingRow[] {
+export function facing(board: Board, acc: OperationRules): FacingRow[] {
   const pads = board.pads;
   const byNet = new Map<string, Pad[]>();
   for (const p of pads) if (p.net) (byNet.get(p.net) ?? byNet.set(p.net, []).get(p.net)!).push(p);

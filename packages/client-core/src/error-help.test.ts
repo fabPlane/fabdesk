@@ -74,6 +74,9 @@ test.each([
   ["ECONNREFUSED", "Check your connection"],
   ["MCP server \"fabdesk\" failed to connect", "Restart fabPlane"],
   ["board.kicad_pcb not found", "build the board first"],
+  ["/home/u/p/.fabdesk/board/lastmile/sht31/board.kicad_pcb not found", "path the previous step returned"],
+  ["C:\\Users\\u\\p\\.fabdesk\\board\\edits\\e1\\board.kicad_pcb not found", "path the previous step returned"],
+  ["unavailable: FabPlane PCB bridge unreachable at http://127.0.0.1:4020: The operation timed out.", "Restart fabPlane"],
   ["an agent run is already active on this thread", "current run to finish"],
 ])("%s has a specific recovery step", (raw, action) => {
   expect(errorHelp(raw).message).toContain(action);
@@ -119,4 +122,21 @@ test("Windows Codex isolation fallback is a warning, not a login or file permiss
 test("KiCad nightly format failures explain file-date compatibility without claiming sources were changed", () => {
   const help = errorHelp("Failed to load board: KiCad was unable to open this file because it was created with a more recent version than the one you are running. To open it you will need to upgrade KiCad to version 10.99 or later (file format dated 20260901 or later).");
   expect(help.title).toBe("KiCad cannot open this board format"); expect(help.action).toBe("kicad"); expect(help.message).toContain("same version number");
+});
+
+test("Antigravity authentication errors show the CLI login command", () => {
+  expect(errorHelp("Authentication required. Sign in to Google Antigravity on the selected host.", {
+    agentId: "antigravity",
+  })).toMatchObject({ action: "agents", command: "agy acp --login" });
+});
+
+test("Antigravity unavailable and unconfirmed models direct the user to refresh instead of silently falling back", () => {
+  for (const raw of [
+    "The selected model is not available to this Antigravity account.",
+    "Google Antigravity did not confirm the selected model. No prompt was sent.",
+  ]) {
+    const help = errorHelp(raw, { agentId: "antigravity" });
+    expect(help).toMatchObject({ title: "Antigravity could not use the selected model", action: "models" });
+    expect(help.message).toContain("No prompt was sent to the agent.");
+  }
 });

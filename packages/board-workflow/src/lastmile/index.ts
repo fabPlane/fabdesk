@@ -19,3 +19,5 @@ export * from "./engine";
 export * from "./power";
 export * from "./netpath";
 export * from "./pours";
+
+export * from "./pair-facts";

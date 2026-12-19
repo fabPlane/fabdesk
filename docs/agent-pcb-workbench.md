@@ -1,5 +1,7 @@
 # Agent PCB workbench
 
+See [Engineering Python](engineering-python.md) for bundled scientific packages and headless KiCad IPC.
+
 Fabdesk runs the agent inside the selected project. It is a workbench around KiCad, not a fixed
 PCB wizard: the agent may combine structured MCP tools, the bundled `kicad-cli`, direct file and
 report analysis, one-off scripts, and the fabPlane desktop UI.

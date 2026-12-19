@@ -8,6 +8,7 @@ import { useCore } from "@fabdesk/client-core";
 import { useProjectOrder, useStartOrder } from "@fabdesk/client-core";
 import { useUiStore } from "../stores/ui";
 import { cn } from "../util";
+import { FabQuotePanel } from "./FabQuotePanel";
 
 const VENDOR_COPY: Record<OrderVendorId, { blurb: string }> = {
   jlcpcb: { blurb: "Upload a fabrication zip and walk through JLCPCB's quote." },
@@ -70,6 +71,7 @@ export function OrderFlow() {
             ))}
           </ul>
         )}
+        <FabQuotePanel key={projectId} projectId={projectId} />
         <h2 className="fd-order-vendor-heading">Choose a manufacturer</h2><p className="fd-order-vendor-help">This prepares instructions for the manufacturer’s website. Nothing is uploaded or ordered here; no payment is made.</p>
         <div className="fd-order-vendors mt-5 grid grid-cols-2 gap-3">
           {vendors.map((item) => (

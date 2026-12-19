@@ -64,7 +64,7 @@ const hash = (data: Uint8Array | string) => createHash("sha256").update(data).di
 const uuid = (value: unknown): string =>
   /[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}/i.exec(String(value))?.[0] ?? "unknown";
 const hierarchyPath = (parent: string, name: string) =>
-  `${parent === "/" ? "/" : parent}${name.replaceAll("/", "_")}/`;
+  `${parent === "/" ? "/" : parent}${name}/`;
 const xmlDecode = (value: string) =>
   value
     .replaceAll("&quot;", '"')
@@ -316,6 +316,17 @@ export async function exportOwnedSchematicPage(cli: KicadCli, opts: { projectDir
     return [{ name: basename(result.paths[0]!), svg: new Uint8Array(await readFile(result.paths[0]!)) }];
   });
   return { sourceRevision: captured.sourceRevision, sourceFiles: captured.sourceFiles, sheets: captured.result };
+}
+
+/** Export connectivity from the captured hierarchy without rewriting project files. */
+export async function exportOwnedNetlist(cli: KicadCli, opts: { projectDir: string; hierarchy: SchematicHierarchy; signal?: AbortSignal }) {
+  return withCapturedSchematic(opts, async (source, scratch) => {
+    const output = join(scratch, "pins.xml");
+    await runKicadCli(cli, ["sch", "export", "netlist", "--format", "kicadxml", "-o", output, source],
+      { ...(opts.signal ? { signal: opts.signal } : {}), cwd: dirname(source) });
+    if ((await stat(output)).size > 32 * 1024 * 1024) throw new Error("Netlist exceeds 32 MB");
+    return readFile(output, "utf8");
+  });
 }
 
 export type OwnedSchematicBom = { sourceRevision: string; sourceFiles: Array<{ path: string; sha256: string }>; csv: string };

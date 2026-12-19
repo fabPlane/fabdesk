@@ -1,12 +1,13 @@
 // ported from fabplane packages/pcb/src/kicad-cli.ts; replace with @pcb/pcb/kicad-cli once it lands on fabplane main
 import { existsSync } from "node:fs";
-import { mkdtemp, readFile, rename, rm } from "node:fs/promises";
+import { mkdtemp, readFile, writeFile, rename, rm } from "node:fs/promises";
 import { dirname, join, resolve } from "node:path";
 import { componentModelEnvironment, componentModelLibraryRoots, lastLines, runKicadCli, type KicadCli } from "./cli";
 import { parseGlbContainer } from "./glb-container";
 import { resolveModelPath } from "./mechanical";
 import { withModelBoard } from "./model-board";
-import { ledLensModels } from "./led-lens-models";
+import { correctT1633, type PartVariants } from "./part-catalog";
+import { ledLensModels,tintSupplierLenses } from "./led-lens-models";
 
 export type BoardView = "top" | "bottom" | "perspective" | "side";
 
@@ -24,14 +25,25 @@ export interface RenderPngOptions {
 
 export const DEFAULT_PERSPECTIVE = { rotate: "-38,0,28", zoom: 0.72 } as const;
 
-function withRenderedModelBoard<T>(board: string, modelDir: string, env: NodeJS.ProcessEnv, cli: KicadCli, run: (path: string) => Promise<T>) {
+function withRenderedModelBoard<T>(board: string, modelDir: string, env: NodeJS.ProcessEnv, cli: KicadCli, run: (path: string) => Promise<T>, parts?: PartVariants) {
   const roots = componentModelLibraryRoots(env, cli.path);
   const resolvePath = (declared: string, preferStep = false) => {
     const model = resolveModelPath(declared, modelDir, env, roots);
     if (preferStep && model.substitutionCandidates.length) return model.substitutionCandidates[0]!;
     return model.status === "resolved" ? model.path : model.substitutionCandidates[0] ?? null;
   };
-  return withModelBoard(board, resolvePath, run, (text, scratch) => ledLensModels(text, scratch, declared => resolvePath(declared, true)));
+  return withModelBoard(board, resolvePath, run, async (text, scratch) => {
+    const lenses=await ledLensModels(text, scratch, declared => resolvePath(declared,true));
+    if (!parts) return lenses;
+    const variants = new Map([...lenses, ...await tintSupplierLenses(parts, scratch)]);
+    for (const [index, part] of parts) {
+      if (!part.t1633) continue;
+      const path = join(scratch, "t1633-" + index + ".step");
+      await writeFile(path, correctT1633(await readFile(part.path)));
+      variants.set(index, { ...part, path });
+    }
+    return variants;
+  });
 }
 
 /** Renders one PNG of a board with the KiCad ray tracer, transparent background. */
@@ -75,6 +87,7 @@ export async function renderPng(cli: KicadCli, options: RenderPngOptions): Promi
 }
 
 export interface ExportGlbOptions {
+  partModels?: PartVariants;
   board: string;
   output: string;
   /** Preserve ${KIPRJMOD} model references when an imported board has an editable root copy. */
@@ -116,7 +129,7 @@ export async function exportGlb(cli: KicadCli, options: ExportGlbOptions): Promi
       const result = await withRenderedModelBoard(options.board, modelDir, modelEnv, cli, board => runKicadCli(cli, [...base, ...(fused ? ["--fuse-shapes"] : []), "-o", temporary, board], {
         tolerateExit: true,
         ...(options.signal ? { signal: options.signal } : {}),
-      }));
+      }), options.partModels);
       const warnings = `${result.stdout}\n${result.stderr}`
         .split("\n")
         .filter((line) => /file not found|problems encountered|warning|could not add|unable to load|failed/i.test(line))

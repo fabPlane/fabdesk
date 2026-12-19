@@ -1,5 +1,7 @@
+import { WorkHub } from "./work-hub";
 import { prepareAgentCli } from "./agent-cli";
 /** `fabdesk-core serve`: bind, write the handshake, print the ReadyLine, run until told to stop. */
+import { agentPython } from "./engineering-python";
 import { AGENT_OWNER_DIR, recoverAgentProcesses, stopAgentProcess } from "@fabdesk/agents";
 import { chmod, mkdir, rename, writeFile, unlink } from "node:fs/promises";
 import { join, basename } from "node:path";
@@ -8,8 +10,9 @@ import type { DaemonHandshake, DoctorReport, ReadyLine, Settings } from "@fabdes
 import { usageArchiveAllowed } from "@fabdesk/protocol";
 import {
   ToolError,
-  createRegistry,
-  toolsMarkdown,
+  createUiToolRegistry,
+  createV2Registry,
+  v2ToolsMarkdown,
   type CoreServices,
   type ProjectHandle,
   type ToolRegistry,
@@ -41,7 +44,7 @@ import type { Hono } from "hono";
 import { createApp, type Env } from "./http/app";
 import { JobRunner } from "./jobs";
 import { logger, errMsg } from "./log";
-import { McpSessionManager, projectStartToolsets, RAISED_TOOL_TIMEOUT_AGENTS } from "./mcp-sessions";
+import { McpSessionManager, RAISED_TOOL_TIMEOUT_AGENTS } from "./mcp-sessions";
 import { machineName } from "./net";
 import { Notifier } from "./notifier";
 import { ProjectStore } from "./projects";
@@ -53,10 +56,14 @@ import {
   sentryUserFromAuth,
   setSentryUser,
 } from "./sentry";
+import { downloadOrigin } from "./download-origin";
+import { ProductAnalytics, analyticsBuild, telemetryEnabled } from "./product-analytics";
+import { Funnel, trackBoardBuilds } from "./funnel";
 import { RunTelemetry } from "./run-telemetry";
 import { buildInfo } from "./build-info";
 import { ArchiveConsentRevokedError, UsageArchive } from "./usage-archive";
 import { UsageApiArchiveWriter } from "./usage-api";
+import { userPathReady } from "./user-path";
 
 /** Delay before retrying a failed usage-archive backfill (rate or daily limits, an outage). */
 const BACKFILL_RETRY_MS = 30 * 60_000;
@@ -88,7 +95,7 @@ export function agentMcpProfile(
 
 export type ServeOptions = {
   /**
-   * Tests: override whether Finish it uses the board workflow's A1-A9 and review gate for a project (default: the
+   * Tests: override whether Finish it uses the board workflow's KiCad measurement and review gate for a project (default: the
    * project has a placed board, board_check is registered and the `boardChecksInFinishIt` setting is not off).
    */
   boardChecks?: (project: ProjectHandle) => boolean | Promise<boolean>;
@@ -131,6 +138,12 @@ export type ServeOptions = {
   relayDiscoveryFetch?: typeof fetch;
   /** Tests: inject a speech service with a fake provider. */
   speech?: import("./speech").SpeechService;
+  /** Tests: capture PostHog `/capture/` instead of reaching the ingest host. */
+  funnelFetch?: typeof fetch;
+  /** Tests: env for PostHog key/host and FABDESK_PH_ID / UTM handoff. */
+  funnelEnv?: NodeJS.ProcessEnv;
+  /** Tests: argv that would carry `fabplane://open?ph_id=…` or `/download?ph_id=…`. */
+  funnelArgv?: readonly string[];
 };
 
 export type Daemon = {
@@ -149,6 +162,7 @@ export type Daemon = {
   finishIt: FinishItManager;
   notifier: Notifier;
   relay: RelayLink;
+  funnel: Funnel;
   close(reason?: string): Promise<void>;
   closed: Promise<string>;
 };
@@ -344,6 +358,12 @@ export async function serve(opts: ServeOptions = {}): Promise<Daemon> {
     watch: opts.watchProjects ?? true,
   });
   await projects.init();
+  const funnel = new Funnel({
+    store,
+    ...(opts.funnelFetch ? { fetch: opts.funnelFetch } : {}),
+    ...(opts.funnelEnv ? { env: opts.funnelEnv } : {}),
+  });
+  const adopted = funnel.adoptFromProcess(opts.funnelArgv ?? process.argv, opts.funnelEnv ?? process.env);
   const auth = await createAuth({
     mode: config.authMode,
     channel: config.channel,
@@ -351,16 +371,98 @@ export async function serve(opts: ServeOptions = {}): Promise<Daemon> {
     apiOrigin: config.apiOrigin,
     ...(process.env["FABPLANE_APP_ORIGIN"]?{appOrigin:process.env["FABPLANE_APP_ORIGIN"]}:{}),
     emit: (e) => bus.emit(e),
+    decorateLoginUrl: (url) => funnel.decorateLoginUrl(url),
+    onLoginStart: () => {
+      funnel.record("onboarding_sign_in_started");
+    },
   });
   archiveBearer = () => auth.token();
+  const reportsProductEvents = analyticsBuild(buildInfo().kind);
+  const productAnalytics = new ProductAnalytics({
+    apiOrigin: config.apiOrigin,
+    version: config.version,
+    store: store.settings,
+    allowed: () => reportsProductEvents && hasArchiveConsent(),
+    activityLinks: funnel,
+    identity: () => {
+      const state = auth.state();
+      const accountSubject =
+        state.mode === "fabplane" && state.status === "signed_in"
+          ? state.principal?.subject?.trim()
+          : undefined;
+      return {
+        authMode: auth.mode,
+        ...(accountSubject ? { accountSubject } : {}),
+      };
+    },
+  });
+  const createProject = projects.create.bind(projects);
+  projects.create = async (name, parentDirectory, draft = false) => {
+    const created = await createProject(name, parentDirectory, draft);
+    productAnalytics.track("project_created", draft ? { draft: true } : {});
+    if (!draft) funnel.record("onboarding_first_project");
+    return created;
+  };
+  const promoteDraft = projects.promoteDraft.bind(projects);
+  projects.promoteDraft = async (id, name, parentDirectory) => {
+    const promoted = await promoteDraft(id, name, parentDirectory);
+    funnel.record("onboarding_first_project");
+    return promoted;
+  };
+  const importFromGit = projects.importFromGit.bind(projects);
+  projects.importFromGit = async (opts) => {
+    const imported = await importFromGit(opts);
+    funnel.record("onboarding_first_project");
+    return imported;
+  };
+  const pendingFunnelTools = new Map<string, string>();
+  const unsubscribeProductAnalytics = bus.subscribe(
+    ["agent.started", "agent.tool_use", "agent.tool_result", "agent.done"],
+    (events) => {
+      for (const ev of events) {
+        if (ev.event.topic === "agent.started") {
+          productAnalytics.track("ai_run", { agentId: ev.event.agentId });
+          funnel.record("onboarding_first_ai_run");
+        } else if (ev.event.topic === "agent.tool_use") {
+          const exportTool = ev.event.name.replace(/^mcp__.+?__/, "").replace(/^functions\./, "");
+          if (exportTool.startsWith("export_")) productAnalytics.track("export", { exportTool });
+          pendingFunnelTools.set(ev.event.id, ev.event.name);
+        } else if (ev.event.topic === "agent.tool_result") {
+          const name = pendingFunnelTools.get(ev.event.id);
+          pendingFunnelTools.delete(ev.event.id);
+          if (name && ev.event.isError !== true) funnel.noteTool(name);
+          else if (name && ev.event.isError === true) funnel.noteError("tool", "tool_error", name);
+        } else if (ev.event.topic === "agent.done" && ev.event.status === "failed") {
+          funnel.noteError("ai_run", "failed");
+        }
+      }
+    },
+  );
+  const signedIn = auth.state();
+  const priorSubject = funnel.identifiedSubject();
+  if (priorSubject && (signedIn.status === "signed_out" ||
+      (signedIn.status === "signed_in" && signedIn.principal?.subject?.trim() !== priorSubject))) {
+    funnel.resetIdentity();
+  }
+  funnel.recordLaunch(reportsProductEvents && telemetryEnabled() ? downloadOrigin : undefined);
+  if (adopted.phId) funnel.record("onboarding_landing");
+  if (signedIn.status === "signed_in" && signedIn.principal?.subject) {
+    funnel.identify(signedIn.principal.subject);
+  }
   // In the background: a large history over a slow link must not hold the daemon's startup.
   if (hasArchiveConsent()) void startArchiveBackfill();
+  productAnalytics.start();
   if (auth.mode === "local") logger.warn("running in LOCAL auth mode");
   // Sentry user = principal id + handle (never email) while signed in; cleared on logout.
   setSentryUser(sentryUserFromAuth(auth.state()));
   const unsubscribeAuth = bus.subscribe(["auth.state"], (events) => {
     for (const ev of events)
-      if (ev.event.topic === "auth.state") setSentryUser(sentryUserFromAuth(ev.event.state));
+      if (ev.event.topic === "auth.state") {
+        setSentryUser(sentryUserFromAuth(ev.event.state));
+        const subject = ev.event.state.principal?.subject?.trim();
+        if (ev.event.state.status === "signed_in" && subject) funnel.identify(subject);
+        else if (ev.event.state.status === "signed_out") funnel.resetIdentity();
+      }
   });
   const cloudSettings = new CloudSettingsSync({
     apiOrigin: config.apiOrigin,
@@ -396,6 +498,8 @@ export async function serve(opts: ServeOptions = {}): Promise<Daemon> {
           telemetry,
         });
 
+  trackBoardBuilds(services.design, funnel);
+
   // fabplane.com carts and inventory (`shopping` tools, `/cloud` routes); tests may inject their own.
   const storedToken =
     auth.mode === "local"
@@ -407,39 +511,32 @@ export async function serve(opts: ServeOptions = {}): Promise<Daemon> {
     settings: () => store.settings.get(),
   });
   if (!services.routers) {
-    const { createRouterRegistry, FREEROUTING_VERSION } = await import("@fabdesk/tools");
-    const { existsSync } = await import("node:fs");
+    const { createRouterRegistry } = await import("@fabdesk/tools");
     services.routers = createRouterRegistry({
       home: config.home,
       settings: () => store.settings.get(),
-      bundled: {
-        fab_router: { version: "bundled" },
-        ...(process.env["FREEROUTING_JAR"] && existsSync(process.env["FREEROUTING_JAR"])
-          ? { freerouting: { version: FREEROUTING_VERSION, path: process.env["FREEROUTING_JAR"] } }
-          : {}),
-      },
     });
   }
 
-  const registry = createRegistry({ channel: config.channel });
-  /** The board workflow stage tools are registered (board_check is the first of them). */
-  const boardWorkflowReady = () => registry.get("board_check") !== undefined;
+  const registry = createUiToolRegistry();
+  const v2AllRegistry = createV2Registry({ includeCad: true, includeSim: true });
+  const v2CoreRegistry = createV2Registry();
   const ctxFactory = createContextFactory({ services, projects, tokens, telemetry });
   const mcp = new McpSessionManager({
-    registry,
+    uiRegistry: registry,
     ctxFactory,
     version: config.version,
     userInput: {
-      enabledFor: (token) => runs.isActiveRunToken(token),
+      enabledFor: (token) =>
+        process.env["FABDESK_NONINTERACTIVE"] !== "1" && runs.isActiveRunToken(token),
       handle: (token, req, signal) => runs.requestUserInput(token, req, signal),
     },
     permissionPrompt: {
       enabledFor: (token) => runs.isSupervisedRunToken(token),
       handle: (token, req) => runs.permissionPrompt(token, req),
     },
-    // an external session (stdio proxy, `?project=`) starts with the toolsets a desktop run on that project gets
-    startToolsets: async (ref) => projectStartToolsets(registry, await projects.resolve(ref)),
     // only agents whose tool timeout fabdesk raised wait the full durable wait (Cursor and Grok keep their default)
+    hasProject: token => Boolean(tokens.lookup(token)?.projectId),
     ownRun: (token) => RAISED_TOOL_TIMEOUT_AGENTS.has(runs.activeRunAgent(token) ?? ""),
   });
 
@@ -448,6 +545,10 @@ export async function serve(opts: ServeOptions = {}): Promise<Daemon> {
   let mcpUrl = "";
   let cliPath: Promise<string> | undefined;
   const activeCli = () => cliPath ??= prepareAgentCli(config.home, /^(bun|bun-debug)(\.exe)?$/i.test(basename(process.execPath)) ? [process.execPath, fileURLToPath(new URL("./main.ts", import.meta.url))] : [process.execPath]).catch(error => { cliPath = undefined; throw error; });
+  const pythonForAgent = () => agentPython(config.home).catch(error => {
+    logger.warn("Agent Python unavailable", { error: String(error) });
+    return undefined;
+  });
   const runs = new AgentRunManager({
     store,
     emit: (e) => bus.emit(e),
@@ -458,10 +559,6 @@ export async function serve(opts: ServeOptions = {}): Promise<Daemon> {
     ...(agentMcpProfile(agentInterface) ? { mcpProfile: agentMcpProfile(agentInterface)! } : {}),
     adapters,
     settings: () => store.settings.get(),
-    // a project that already has a placed board starts with the board toolset loaded, not behind load_toolset;
-    // only once the board workflow's check stage is registered (the set is board_job alone before that)
-    // (projectStartToolsets: the same decision external MCP sessions get through `startToolsets` below)
-    extraToolsets: (project) => projectStartToolsets(registry, project),
     workspaceDir: join(config.home, "workspace"),
     telemetry,
     agentEnvironment: async ({ cwd, project }) => {
@@ -469,7 +566,9 @@ export async function serve(opts: ServeOptions = {}): Promise<Daemon> {
         services.kicad.resolveCli().catch(() => null),
         services.design.status(),
       ]);
+      const python = await pythonForAgent();
       return {
+        ...python?.env,
         [AGENT_OWNER_DIR]: ownerDir,
         FABDESK_PROJECT_DIR: cwd,
         FABDESK_CLI: await activeCli(),
@@ -487,7 +586,9 @@ export async function serve(opts: ServeOptions = {}): Promise<Daemon> {
     },
     // Only fabdesk's own tools have annotations the classifier trusts; another server's tool is a write.
     annotationsFor: (tool, server) =>
-      server === null || server === "fabdesk" ? registry.get(tool)?.annotations : undefined,
+      server === null || server === "fabdesk"
+        ? (v2AllRegistry.get(tool)?.annotations ?? registry.get(tool)?.annotations)
+        : undefined,
     resolveProject: (id) => projects.handle(id),
     projectTransitioning: (id) => projects.isPromoting(id),
     ...(opts.approvalTimeoutMs !== undefined ? { approvalTimeoutMs: opts.approvalTimeoutMs } : {}),
@@ -501,23 +602,30 @@ export async function serve(opts: ServeOptions = {}): Promise<Daemon> {
         .map((f) => join(project.dir, "sketches", f.path));
       const board = project.manifest().board;
       const cli = await services.kicad.resolveCli().catch(() => null);
-      await agents.writeAgentDocs(project.dir, {
+      const python = await pythonForAgent();
+      return agents.writeAgentDocs(project.dir, {
+        engineeringPython: python?.kind,
         projectName: project.name,
-        toolsMarkdown: toolsMarkdown(registry),
-        boardWorkflow: boardWorkflowReady(),
+        toolsMarkdown: v2ToolsMarkdown(v2CoreRegistry),
+        boardWorkflow: false,
+        v2Mode: true,
         ...(agentId === "codex" && store.settings.get().agents.codex?.permissionMode !== "bypass"
-          ? { fabdeskCliUnavailableReason: "Codex workspace shell networking does not reach the desktop loopback endpoint. Use MCP capability_search/capability_call or direct MCP tools for tool discovery and execution; do not retry fabpcb tool requests from the shell." }
+          ? {
+              fabdeskCliUnavailableReason:
+                "Desktop calls use MCP (loopback blocked).",
+            }
           : { fabdeskCli: await activeCli() }),
         ...(cli ? { kicadCli: cli.path } : {}),
+        bundledRouter: Boolean(process.env.FREEROUTING_JAR && process.env.FABDESK_FREEROUTING_JAVA),
         shellExecutables: Object.fromEntries(
-          ["python3", "rg", "bun"].flatMap((name) => {
+          (python ? ["rg", "bun"] : ["python3", "rg", "bun"]).flatMap((name) => {
             const path = Bun.which(name);
             return path ? [[name, path]] : [];
           }),
         ),
         sketches,
         board: {
-          layers: board.layers,
+          ...(board.layers !== undefined ? { layers: board.layers } : {}),
           ...(board.widthMm !== undefined ? { widthMm: board.widthMm } : {}),
           ...(board.heightMm !== undefined ? { heightMm: board.heightMm } : {}),
           ...(board.template !== undefined ? { template: board.template } : {}),
@@ -533,11 +641,12 @@ export async function serve(opts: ServeOptions = {}): Promise<Daemon> {
     runs,
     projects,
     settings: () => store.settings.get(),
-    // the board's A1-A9 and review gate decide "verified" for a project with a placed board (a fresh circuit design keeps
-    // the DRC/ERC plan until its board exists), while the board workflow is registered and the setting is not off
+    // v2 retired the v1 board_review / recordAcceptance tools; Finish It judges projects from
+    // saved DRC/ERC reports (reports/drc.json + reports/erc.json) unless a caller explicitly
+    // supplies opts.boardChecks.
     boardChecks:
       opts.boardChecks ??
-      ((project) => boardChecksApply(project.dir, { workflowReady: boardWorkflowReady(), settings: store.settings.get() })),
+      ((project) => boardChecksApply(project.dir, { workflowReady: false, settings: store.settings.get() })),
   });
 
   let resolveClosed!: (reason: string) => void;
@@ -597,6 +706,7 @@ export async function serve(opts: ServeOptions = {}): Promise<Daemon> {
     projects,
     tokens,
     registry,
+    ...(!agentInterface ? { agentCliRegistry: v2CoreRegistry } : {}),
     ctxFactory,
     services,
     mcp,
@@ -612,10 +722,14 @@ export async function serve(opts: ServeOptions = {}): Promise<Daemon> {
       return e ? [e] : [];
     },
     doctor,
-    agents: async () => (await import("@fabdesk/agents")).detectAgents(store.settings.get()),
+    agents: async () => {
+      await userPathReady();
+      return (await import("@fabdesk/agents")).detectAgents(store.settings.get());
+    },
     shutdown: (reason: string) => void daemon.close(reason),
     startedAt,
     privacy: () => privacy,
+    funnel,
     onSettingsChanged: () => {
       void cloudSettings.push();
       const consent = hasArchiveConsent();
@@ -626,10 +740,13 @@ export async function serve(opts: ServeOptions = {}): Promise<Daemon> {
       if (!consent && lastArchiveConsent) {
         cancelBackfillRetry();
         for (const archive of archives) archive.cancelPending();
+        productAnalytics.dropPending();
       }
       lastArchiveConsent = consent;
     },
     ...(opts.speech ? { speech: opts.speech } : {}),
+    // One hub for both listeners, so a token change on the desktop is seen by paired devices.
+    workHub: new WorkHub({ home: config.home }),
   };
   const app = createApp({ ...appDeps, listener: "local" });
   // A browser at fabplane.com pairs against the remote listener directly (docs/mobile.md, hosted
@@ -844,6 +961,7 @@ export async function serve(opts: ServeOptions = {}): Promise<Daemon> {
     finishIt,
     notifier,
     relay,
+    funnel,
     closed,
     async close(reason = "close") {
       if (closing) return;
@@ -858,6 +976,7 @@ export async function serve(opts: ServeOptions = {}): Promise<Daemon> {
       unsubscribeAuth();
       unsubscribeAuthRelay();
       unsubscribeCloud();
+      unsubscribeProductAnalytics();
       relay.stop();
       notifier.stop();
       runs.abortAll();
@@ -882,6 +1001,8 @@ export async function serve(opts: ServeOptions = {}): Promise<Daemon> {
       cancelBackfillRetry();
       for (const archive of archives) archive.close();
       await telemetry.shutdown();
+      await productAnalytics.flush();
+      await Promise.race([funnel.flush(), Bun.sleep(1_000)]);
       await backfillTask;
       await Promise.allSettled([...archiveTasks]);
       store.close();

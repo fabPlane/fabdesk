@@ -1,5 +1,5 @@
 /** SHARED-003: revision-guarded, previewable native edit transactions with disk rollback. */
-import { readCopper, recordRemoval, qualityText } from "../routing-quality";
+import { readCopper, recordRemoval, copperChangeText } from "../routing-quality";
 import { createHash, randomUUID } from "node:crypto";
 import {
   copyFile,
@@ -22,6 +22,7 @@ import {
   mutationInputObject,
   type ProjectHandle,
   type ToolContext,
+  type ToolHandler,
 } from "../registry";
 import type { NativeSchematicEdit, PcbFootprintEdit, PcbGeometryEdit } from "../services";
 import { inspectSavedHierarchy, ok, p, requireKicad } from "./common";
@@ -394,7 +395,7 @@ export function layerId(layer: string | number): number {
   if (value === undefined) throw new ToolError(`unknown KiCad PCB layer ${layer}`, "invalid_args");
   return value;
 }
-const PcbGeometry = mutationInputObject({
+export const PcbGeometry = mutationInputObject({
   tracks: z
     .array(
       mutationInputObject({
@@ -452,7 +453,7 @@ const PcbGeometry = mutationInputObject({
         text: z.string(),
         position: Point,
         layer: Layer,
-        size: Point.optional(),
+        size: z.union([Point, z.number().positive()]).optional(),
         thickness: z.number().positive().optional(),
         angle: z.number().finite().optional(),
         knockout: z.boolean().optional(),
@@ -481,13 +482,8 @@ const PcbGeometry = mutationInputObject({
   deleteItemIds: z.array(z.string().min(1)).max(5000).optional(),
 });
 
-export const native_edit_transaction = defineTool({
-  name: "native_edit_transaction",
-  toolset: "circuit",
-  title: "Preview or apply an atomic native edit",
-  description:
-    "Preview or atomically apply explicit native KiCad schematic, footprint, outline, copper, zone, keepout, text, and graphic changes. Revision mismatches reject the transaction; ordinary failures restore the prior files. Saved-revision or unsaved-work conflicts preserve the live session and may leave earlier operations applied; the error identifies the backup record.",
-  inputSchema: {
+const NativeEditInput = {
+    locksApproved: z.string().trim().min(1).optional(),
     mode: z.enum(["preview", "apply"]).default("preview"),
     expectedSchematicRevision: z.string().length(64).nullable().optional(),
     expectedPcbRevision: z.string().length(64).nullable().optional(),
@@ -499,14 +495,8 @@ export const native_edit_transaction = defineTool({
     footprints: z.array(FootprintEdit).max(500).optional(),
     geometry: PcbGeometry.optional(),
     removeCopperNets: z.array(z.string().min(1)).max(500).optional(),
-  },
-  annotations: {
-    readOnlyHint: false,
-    destructiveHint: true,
-    openWorldHint: false,
-    idempotentHint: false,
-  },
-  handler: async (
+  };
+export const applyNativeEdit: ToolHandler<typeof NativeEditInput> = async (
     {
       mode,
       expectedSchematicRevision,
@@ -515,6 +505,7 @@ export const native_edit_transaction = defineTool({
       outline,
       footprints,
       geometry,
+      locksApproved,
       removeCopperNets,
     },
     ctx,
@@ -548,7 +539,22 @@ export const native_edit_transaction = defineTool({
         : null,
       removeCopperNets: removeCopperNets ?? [],
     };
-    if (mode === "preview")
+    if (mode === "preview") {
+      // Validate KiCad layer names in preview mode so callers get honest feedback before apply.
+      const validLayer = (layer: string | number) =>
+        typeof layer === "number"
+          ? Number.isInteger(layer) && layer >= 0
+          : /^(?:F|B|In\d+)\.Cu$|^(?:F|B)\.(?:SilkS|Silkscreen|Paste|Mask|CrtYd|Courtyard|Fab|Adhes|Adhesive)$|^Edge\.Cuts$|^Margin$|^(?:Dwgs|Cmts|Eco1|Eco2)\.User$|^User\.(?:Drawings|Comments|Eco1|Eco2|[1-9])$/.test(
+              layer,
+            );
+      const invalidLayers: string[] = [];
+      for (const tr of geometry?.tracks ?? []) if (!validLayer(tr.layer)) invalidLayers.push(`track.layer="${tr.layer}"`);
+      for (const z of geometry?.zones ?? []) for (const l of z.layers) if (!validLayer(l)) invalidLayers.push(`zone.layer="${l}"`);
+      for (const k of geometry?.keepouts ?? []) for (const l of k.layers) if (!validLayer(l)) invalidLayers.push(`keepout.layer="${l}"`);
+      for (const t of geometry?.texts ?? []) if (!validLayer(t.layer)) invalidLayers.push(`text.layer="${t.layer}"`);
+      for (const g of geometry?.graphics ?? []) if (!validLayer(g.layer)) invalidLayers.push(`graphic.layer="${g.layer}"`);
+      if (invalidLayers.length)
+        throw new ToolError(`invalid KiCad layer name(s): ${invalidLayers.slice(0, 8).join(", ")}`, "invalid_args");
       return ok(
         "Native edit is structurally valid; canonical files were not changed. ERC, DRC, connectivity, and presentation were not evaluated.",
         {
@@ -556,9 +562,10 @@ export const native_edit_transaction = defineTool({
           before,
           after: before,
           plan,
-          validation: { structural: true, designChecksRun: false },
+          validation: { structural: true, layersChecked: true, designChecksRun: false },
         },
       );
+    }
 
     const copperBefore =
       geometry?.deleteItemIds?.length || removeCopperNets?.length
@@ -602,42 +609,48 @@ export const native_edit_transaction = defineTool({
           throw new ToolError(`unknown footprints: ${placed.missing.join(", ")}`, "invalid_args");
         changes["footprints"] = placed;
       }
-      // Replacement copper must remove the old route before creating the candidate. The surrounding
-      // native-file backup makes both operations one recoverable transaction if either step fails.
-      if (removeCopperNets?.length)
-        changes["removedCopper"] = await ctx.services.design.unroute(project.dir, removeCopperNets);
+      // Resolve endpoints before removing any existing copper.
+      let resolvedGeometry: PcbGeometryEdit | undefined;
       if (geometry) {
         const pads = geometry.tracks?.some(
           (track) => "reference" in track.start || "reference" in track.end,
         )
           ? await ctx.services.design.query(project.dir, "pads")
           : [];
-        const padPosition = (endpoint: z.infer<typeof CopperEndpoint>) => {
-          if (!("reference" in endpoint)) return endpoint;
-          const pad = pads.find(
-            (row) =>
-              String(row["component"]) === endpoint.reference &&
-              String(row["number"]) === endpoint.pad,
-          );
-          if (!pad)
-            throw new ToolError(
-              `unknown PCB pad ${endpoint.reference}:${endpoint.pad}`,
-              "invalid_args",
-            );
-          return { x: Number(pad["x"]), y: Number(pad["y"]) };
+        const resolveTrack = (track: NonNullable<typeof geometry.tracks>[number]) => {
+          const layer = layerId(track.layer);
+          let net = track.net;
+          const position = (endpoint: z.infer<typeof CopperEndpoint>) => {
+            if (!("reference" in endpoint)) return endpoint;
+            const name = endpoint.reference + "." + endpoint.pad;
+            const matches = pads.filter(row =>
+              row["component"] === endpoint.reference && String(row["number"]) === endpoint.pad);
+            if (matches.length !== 1)
+              throw new ToolError(`${name}: ${matches.length} matching pads. Use an exact point for a duplicated pad number.`, "invalid_args");
+            const pad = matches[0]!;
+            const assigned = pad["net"];
+            if (typeof assigned === "string") {
+              if (!assigned || (net && assigned !== net))
+                throw new ToolError(`${name}: pad net ${assigned || "(unassigned)"} conflicts with track ${net ?? "(unspecified)"}.`, "invalid_args");
+              net = assigned;
+            }
+            const layers = pad["layers"];
+            if (Array.isArray(layers) && layers.length && layers.every(Number.isInteger) && !layers.includes(layer))
+              throw new ToolError(`${name}: no pad copper on ${track.layer}.`, "invalid_args");
+            const x = pad["x"], y = pad["y"];
+            if (typeof x !== "number" || typeof y !== "number" || !Number.isFinite(x) || !Number.isFinite(y))
+              throw new ToolError(`${name}: missing pad coordinates.`, "invalid_args");
+            return { x, y };
+          };
+          const start = position(track.start), end = position(track.end);
+          if (Math.round(start.x * 1e6) === Math.round(end.x * 1e6) && Math.round(start.y * 1e6) === Math.round(end.y * 1e6))
+            throw new ToolError(`Zero-length track on ${net ?? track.layer} at (${start.x}, ${start.y}).`, "invalid_args");
+          return { ...track, start, end, layer, ...(net ? { net } : {}) };
         };
-        const resolved = {
+        resolvedGeometry = {
           ...geometry,
-          ...(geometry.tracks
-            ? {
-                tracks: geometry.tracks.map((track) => ({
-                  ...track,
-                  start: padPosition(track.start),
-                  end: padPosition(track.end),
-                  layer: layerId(track.layer),
-                })),
-              }
-            : {}),
+          ...(locksApproved ? { locksApproved } : {}),
+          ...(geometry.tracks ? { tracks: geometry.tracks.map(resolveTrack) } : {}),
           ...(geometry.vias
             ? { vias: geometry.vias.map((via) => ({ ...via, layers: via.layers.map(layerId) })) }
             : {}),
@@ -658,7 +671,15 @@ export const native_edit_transaction = defineTool({
               }
             : {}),
           ...(geometry.texts
-            ? { texts: geometry.texts.map((item) => ({ ...item, layer: layerId(item.layer) })) }
+            ? {
+                texts: geometry.texts.map((item) => ({
+                  ...item,
+                  layer: layerId(item.layer),
+                  ...(item.size !== undefined
+                    ? { size: typeof item.size === "number" ? { x: item.size, y: item.size } : item.size }
+                    : {}),
+                })),
+              }
             : {}),
           ...(geometry.graphics
             ? {
@@ -669,15 +690,21 @@ export const native_edit_transaction = defineTool({
               }
             : {}),
         } as PcbGeometryEdit;
-        changes["geometry"] = await ctx.services.design.editBoardGeometry(project.dir, resolved);
       }
+      if (removeCopperNets?.length) {
+        // A single preflight must cover both selectors before either can delete copper.
+        if (resolvedGeometry?.deleteItemIds?.length) resolvedGeometry.removeNets = removeCopperNets;
+        else changes["removedCopper"] = await ctx.services.design.unroute(project.dir, removeCopperNets, locksApproved);
+      }
+      if (resolvedGeometry)
+        changes["geometry"] = await ctx.services.design.editBoardGeometry(project.dir, resolvedGeometry);
       const removedCopperFacts = copperBefore
         ? await recordRemoval(project.dir, copperBefore, await readCopper(project.dir))
         : null;
       const after = await boundRevisions(ctx, project);
       await writeJson(join(root, "last-accepted.json"), { transactionId, before, after });
       return ok(
-        `Atomic native edit ${transactionId} accepted; design checks were not run.${removedCopperFacts ? `\n${qualityText({ nets: removedCopperFacts.nets, pairs: [], reference: [], lengthConvention: "chord" })}` : ""}`,
+        `Atomic native edit ${transactionId} accepted (structural validation passed).${removedCopperFacts ? `\n${copperChangeText(removedCopperFacts)}` : ""}`,
         {
           ...(removedCopperFacts ? { removedCopperFacts } : {}),
           status: "accepted",
@@ -700,14 +727,33 @@ export const native_edit_transaction = defineTool({
             `save live work before explicit recovery: ${error.message}`,
         );
       }
+      // A lock refusal precedes the native commit. Preserve any open session and
+      // avoid rewriting unchanged files when this was the first operation.
+      if (error instanceof ToolError && error.data?.["lockedItems"] && !Object.keys(changes).length) throw error;
       await ctx.services.design.release(project.dir).catch(() => undefined);
       const restoredFiles = await restore(project.dir, directory, files);
       throw new ToolError(
         `native edit ${transactionId} rejected; canonical files restored: ${error instanceof Error ? error.message : String(error)} (${restoredFiles} file(s))`,
         error instanceof ToolError ? error.code : "internal",
+        error instanceof ToolError ? error.data : undefined,
       );
     }
+  };
+
+export const native_edit_transaction = defineTool({
+  name: "native_edit_transaction",
+  toolset: "circuit",
+  title: "Preview or apply an atomic native edit",
+  description:
+    "Preview or atomically apply explicit native KiCad schematic, footprint, outline, copper, zone, keepout, text, and graphic changes. Revision mismatches reject the transaction; ordinary failures restore the prior files. Saved-revision or unsaved-work conflicts preserve the live session and may leave earlier operations applied; the error identifies the backup record.",
+  inputSchema: NativeEditInput,
+  annotations: {
+    readOnlyHint: false,
+    destructiveHint: true,
+    openWorldHint: false,
+    idempotentHint: false,
   },
+  handler: applyNativeEdit,
 });
 
 export const native_edit_rollback = defineTool({
@@ -785,7 +831,7 @@ export const pcb_edit_copper = defineTool({
   toolset: "circuit",
   title: "Atomically edit PCB copper",
   description:
-    "Atomically validate and apply native tracks, vias, copper deletion by inspected ID, or removal of named routed nets in one recoverable transaction. The normal mode=apply path validates before saving and restores prior files if rejected; use mode=preview only when a non-mutating forecast is specifically needed. For reroutes, write a project-local JSON candidate and pass candidateFile with removeNets so old copper is replaced in one recoverable transaction. Applying named-net removal without replacement requires an explicit commitRemovalOnly acknowledgement. Track endpoints accept exact millimetre points or semantic {reference,pad} endpoints resolved from the saved board. Rejects stale PCB revisions. To re-route what an edit or a measurement opened, board_route (last-mile actions) supersedes hand-written copper edits: it tries router and pair steps on the whole board and keeps only what improves A1-A9.",
+    "Atomically validate and apply native tracks, vias, copper deletion by inspected ID, or removal of named routed nets in one recoverable transaction. The normal mode=apply path validates before saving and restores prior files if rejected; use mode=preview only when a non-mutating forecast is specifically needed. For reroutes, write a project-local JSON candidate and pass candidateFile with removeNets so old copper is replaced in one recoverable transaction. Applying named-net removal without replacement requires an explicit commitRemovalOnly acknowledgement. Track endpoints accept exact millimetre points or semantic {reference,pad} endpoints resolved from the saved board. Rejects stale PCB revisions. To re-route what an edit or a measurement opened, use board_route last-mile actions or hand-route a board copy with project_read_file/project_write_file and prove it with board_edit stack.copper_source before adoption.",
   inputSchema: {
     mode: z.enum(["preview", "apply"]).default("apply"),
     expectedPcbRevision: z.string().length(64).optional(),
@@ -898,11 +944,23 @@ export const pcb_edit_copper = defineTool({
       const temporary = await jailPath(project.dir, `.fabdesk/native-checks/${randomUUID()}.json`);
       await mkdir(dirname(temporary), { recursive: true });
       try {
-        const report = await ctx.services.kicad.runDrc(cli, { board, outFile: temporary, severity: "all", schematicParity: false, signal: ctx.signal });
+        const report = await ctx.services.kicad.runDrc(cli, { board, outFile: temporary, severity: "project", refillZones: true, schematicParity: false, signal: ctx.signal });
         if (await sha(board) !== revision) throw new ToolError("Saved PCB changed during the post-edit DRC; inspect the current board before checking again", "precondition");
         const receipt = { ...report, pcbRevision: { sha256: revision }, schematicParityChecked: false };
         const path = await jailPath(project.dir, "reports/copper-drc.json"); await writeJson(path, receipt);
-        return { ...result, text: `${result.text}\nSaved-board PCB-only DRC: ${report.counts.errors} errors, ${report.counts.unconnected} opens.`, json: { ...(result.json as Record<string, unknown>), ...(candidateFile ? { candidateFile } : {}), drc: { ...receipt, path } }, isError: report.counts.errors > 0 || report.counts.unconnected > 0 };
+        return {
+          ...result,
+          text: `${result.text}\nSaved-board PCB-only DRC: ${report.counts.errors} errors, ${report.counts.unconnected} opens. Report: reports/copper-drc.json`,
+          json: {
+            ...(result.json as Record<string, unknown>),
+            ...(candidateFile ? { candidateFile } : {}),
+            ...(result.json && typeof result.json === "object" && "validation" in result.json
+              ? { validation: { structural: true, designChecksRun: true, schematicParity: false } }
+              : {}),
+            drc: { counts: report.counts, pcbRevision: receipt.pcbRevision, schematicParityChecked: false, path },
+          },
+          isError: false,
+        };
       } finally { await rm(temporary, { force: true }); }
     }
     if (candidateFile && result.json && typeof result.json === "object")

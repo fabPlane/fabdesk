@@ -4,8 +4,12 @@
  * Nothing here may touch the DOM — `document`, `window`, `localStorage` and friends belong to the
  * view packages.
  */
+export { appendFunnelToLoginUrl,deviceLoginUrl,funnelHandoffFromLoginSearch } from "./funnel-login";
 export { acceptAuthSnapshot,cloudAccountId,hasFabplaneSession } from "./auth-cache";
+export { connectionLabel } from "./connection-label";
 export { deduplicateChatNotices } from "./chat-notices";
+export { clampFindIndex,findCountLabel,findInSegments,foldForFind,stepFindIndex } from "./find-in-text";
+export type { SegmentMatch,SegmentPoint } from "./find-in-text";
 export { CoreClient,CoreHttpError,parseJsonl } from "./CoreClient";
 export type {
 CoreClientOptions,CreateThreadInput,DeviceMe,DevicePushPrefs,
@@ -215,8 +219,8 @@ export { useAutomaticBoardViews } from "./automatic-board-views";
 export { acknowledgeComposerDraft } from "./composer-acknowledgement";
 export { DrawingViewportMemory,type DrawingViewport } from "./drawing-viewport";
 export { PreviewInTrashError } from "./preview-refresh";
-export { useLivePreview } from "./live-previews";
+export { useLivePreview, runPreviewTool, previewInputStamp } from "./live-previews";
 export type { PreviewKind,PreviewScope } from "./live-previews";
 export { hitSelectionPart,partScopeKey,pcbSelectionParts,schematicSelectionParts,usePartSelection,type PartBox,type PartScope,type SelectablePart } from "./part-selection";
 export { inspectSelectionIndex,type SelectionIndex } from "./part-selection-source";
-export { summarizeRunWork } from "./run-work-summary";
+export { latestRunNote, recentRunSteps, summarizeRunWork, type RunStep } from "./run-work-summary";

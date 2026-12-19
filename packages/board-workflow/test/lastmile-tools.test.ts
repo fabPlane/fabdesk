@@ -45,20 +45,22 @@ describe("net_path_measure (connected path)", () => {
     const th = board(fp("U1", 0, 0, "SIG", '"*.Cu"', "thru_hole") + fp("U2", 10, 0, "SIG") + seg(0, 0, 10, 0, "SIG", "B.Cu"));
     expect(L.measureNetPath(parseBoard(th), "SIG", STACK).connected_path_mm).toBeNull(); // U2 is an F.Cu pad
   });
-  test("a net without two pads is refused by name; endpoints pick two of more", () => {
+  test("multi-pad nets choose terminal paths; endpoints override selection", () => {
     const three = board(two + fp("TP1", 5, 2, "SIG") + seg(0, 0, 10, 0) + seg(5, 0, 5, 2));
-    expect(() => L.measureNetPath(parseBoard(three), "SIG", STACK)).toThrow("SIG: expected 2 pads, got 3");
+    expect(L.measureNetPath(parseBoard(three), "SIG", STACK).connected_path_mm).toBeCloseTo(10, 12);
     expect(L.measureNetPath(parseBoard(three), "SIG", STACK, ["U1.1", "TP1.1"]).connected_path_mm).toBeCloseTo(7, 12);
   });
   test("pair report: connected-path mismatch beside the segment-sum mismatch", () => {
     const pb = board(fp("U1", 0, 0, "P") + fp("U2", 10, 0, "P") + fp("U3", 0, 1, "N") + fp("U4", 10, 1, "N") + seg(0, 0, 10, 0, "P") + seg(4, 0, 4, 2, "P") + seg(0, 1, 10, 1, "N"));
-    const rows = L.measurePairPaths(parseBoard(pb), [{ p: "P", n: "N" }], STACK);
+    const paired = parseBoard(pb);
+    for (const pad of paired.pads.filter(p => p.net === "N")) { pad.ref = pad.ref === "U3" ? "U1" : "U2"; pad.pad = "2"; }
+    const rows = L.measurePairPaths(paired, [{ p: "P", n: "N" }], STACK);
     expect(rows[0]!.mismatch_mm).toBeCloseTo(0, 12);
     expect(rows[0]!.segment_mismatch_mm).toBeCloseTo(2, 12);
-    expect(L.pairPathLines(rows)[0]).toBe("  P / N: P 10.000 (segments 12.000), N 10.000 (segments 10.000); mismatch 0.000 mm (segment sums 2.000)");
+    expect(L.pairPathLines(rows)[0]).toContain("path pad-to-pad mismatch 0.000 mm; segment-sum mismatch 2.000 mm");
     const lone = L.measurePairPaths(parseBoard(board(two)), [{ p: "SIG", n: "X" }], STACK);
     expect(lone[0]!.mismatch_mm).toBeNull();
-    expect(L.pairPathLines(lone)[0]).toContain("X not measured (expected 2 pads, got 0)");
+    expect(L.pairPathLines(lone)[0]).toContain("X not measured (expected at least 2 pads, got 0)");
   });
   test("GEOS segment rules: end-to-end collinear touch is a point, overlap and zero length are not", () => {
     expect(L.segmentIntersection([0, 0], [1, 0], [1, 0], [2, 0])).toEqual([1, 0]);

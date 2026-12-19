@@ -37,8 +37,8 @@ export function errorPayload(input: unknown): { raw: string; message: string; co
   return { raw, message: raw };
 }
 
-const agentNames: Record<string, string> = { claude: "Claude", codex: "Codex", cursor: "Cursor", grok: "Grok" };
-const loginCommands: Record<string, string> = { claude: "claude auth login", codex: "codex login", cursor: "agent login", grok: "grok login" };
+const agentNames: Record<string, string> = { claude: "Claude", codex: "Codex", cursor: "Cursor", grok: "Grok", antigravity: "Google Antigravity" };
+const loginCommands: Record<string, string> = { claude: "claude auth login", codex: "codex login", cursor: "agent login", grok: "grok login", antigravity: "agy acp --login" };
 const modelChangeNotice = /^This session was recorded with model \S+ but is resuming with \S+\. Consider switching back to \S+ as it may affect Codex performance\.$/;
 
 export function errorHelp(input: unknown, context: ErrorContext = {}): ErrorHelp {
@@ -82,6 +82,14 @@ export function errorHelp(input: unknown, context: ErrorContext = {}): ErrorHelp
     title: "A linked item is no longer available",
     message: "The project, chat, or folder this action refers to could not be found. Reopen the project or start a new chat, then try again.", action: "projects",
   };
+  if (/The revision from Workspace is unavailable|The selected board does not match the revision from Workspace/i.test(text)) return {
+    title: "Could not verify the Workspace revision",
+    message: "Refresh the repository import in Workspace, then try opening the board again.",
+  };
+  if (/GitHub did not allow reading this repository|Your GitHub connection cannot read this repository/i.test(text)) return {
+    title: "GitHub could not open this repository",
+    message: "Check the repository URL. For a private repository, connect GitHub under Home → Work using an account with access, then retry.",
+  };
   if (/^could not clone https:\/\/github\.com\//i.test(text)) return /could not read Username|authentication failed|repository.*not found/i.test(text) ? {
     title: "GitHub could not open this repository",
     message: "Check the repository URL and public visibility. This importer supports public repositories only. Your import details are kept so you can correct the URL and try again.",
@@ -114,6 +122,11 @@ export function errorHelp(input: unknown, context: ErrorContext = {}): ErrorHelp
     title: "This model is busy right now",
     message: "Try again later, or choose a different model for this chat and resend your message when you’re ready.", action: "models",
   };
+  if (/(?:not available to this Antigravity account|Google Antigravity did not confirm the selected model|Antigravity model no longer reports the requested thinking level)/i.test(text)) return {
+    title: "Antigravity could not use the selected model",
+    message: "Reopen the model picker to refresh the models on this host. Choose an available model or Antigravity’s default, then resend. No prompt was sent to the agent.",
+    action: "models",
+  };
   if (["model_not_found", "model_not_supported", "unsupported_model"].includes(code ?? "") || /model_not_found|model.*(?:does not exist|not found|not available|not supported|do not have access)|unsupported model/i.test(text)) return {
     title: "The selected model is unavailable",
     message: "Choose a different model for this chat, then send your message again. A model appearing in the picker does not guarantee access with your agent account.", action: "models",
@@ -126,11 +139,11 @@ export function errorHelp(input: unknown, context: ErrorContext = {}): ErrorHelp
     title: "KiCad cannot open this board format",
     message: "Choose a KiCad build that supports this file format in Settings → KiCad. Nightly builds can report the same version number while supporting different file dates. Your native sources and previous outputs are preserved.", action: "kicad",
   };
-  if (/MCP server.*(?:failed to connect|not connected)|PCB bridge.*(?:unavailable|not running|failed)|FabPCB.*unavailable/i.test(text)) return {
+  if (/MCP server.*(?:failed to connect|not connected)|PCB bridge.*(?:unavailable|unreachable|not running|failed)|FabPCB.*unavailable/i.test(text)) return {
     title: "The design tools are not connected",
     message: "Restart fabPlane and try again. If board tools still fail, check the KiCad setup in Settings.", action: "kicad",
   };
-  if (/failed to start.*(?:ENOENT|not found)|(?:claude|codex|cursor|grok).*could not be started|agent.*not installed/i.test(text)) return {
+  if (/failed to start.*(?:ENOENT|not found)|(?:claude|codex|cursor|grok|antigravity).*could not be started|agent.*not installed/i.test(text)) return {
     title: `${agent} could not start`,
     message: "Open Settings → Agents to check that the agent is installed and its program location is correct, then try again.", action: "agents",
   };
@@ -157,6 +170,12 @@ export function errorHelp(input: unknown, context: ErrorContext = {}): ErrorHelp
   if (code === "invalid_parent_directory") return {
     title: "Choose a different folder",
     message: "The project location is missing or is not a folder. Choose an existing folder you can write to.",
+  };
+  // a working copy under .fabdesk/ (a last-mile workspace, an edit candidate, a validate copy) is not the project's design:
+  // "no board yet" sent an agent with a wrong scratch path off to rebuild a board the project already had
+  if (/\.fabdesk[\\/].*board\.kicad_(?:pcb|sch).*(?:not found|does not exist)/i.test(text)) return {
+    title: "A board working copy is missing",
+    message: "The board file this step asked for is not in the project's working folder (.fabdesk). The project's own board is unaffected. Ask the agent to use the board path the previous step returned, then retry.",
   };
   if (/board\.kicad_(?:pcb|sch).*(?:not found|does not exist)/i.test(text)) return {
     title: "There is no board to work on yet",

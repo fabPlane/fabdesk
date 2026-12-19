@@ -3,6 +3,7 @@ import { createHash } from "node:crypto";
 import { mkdir, mkdtemp, writeFile, realpath, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { designHash, runMeasurement } from "@fabdesk/board-workflow";
 import { ProjectManifest } from "@fabdesk/protocol";
 import { CloudService, type CloudApi, type ProjectHandle } from "@fabdesk/tools";
 import { cloudRoutes } from "./cloud-routes";
@@ -64,24 +65,38 @@ test("saved Status is local and remains available without cloud sign-in", async 
   expect((await app.request("/projects/not-owned/status")).status).toBe(404);
 });
 test("board checks are local, additive and match the saved board", async () => {
-  const { app, dir } = await fixture({}, null);
+  const { app, dir, tokens } = await fixture({}, null);
   const none = await (await app.request("/projects/local/board-checks")).json();
   expect(none).toMatchObject({ used: false, state: "none", mode: "strict", failing: [] });
   const sha = createHash("sha256").update("native board").digest("hex");
   await mkdir(join(dir, ".fabdesk/board/accept"), { recursive: true });
+  const { board: boardHash } = await designHash(dir);
+  await writeFile(join(dir, ".fabdesk/board/onboard.json"), JSON.stringify({ boardHash, pcb: "board.kicad_pcb", review: [], decided: [], counts: {} }));
   await writeFile(join(dir, ".fabdesk/board/accept/index.json"), JSON.stringify([
-    { at: "t0", sha256: "x", summary: { A1: true, A8: false } },
+    { at: "t0", boardHash, pcb: "board.kicad_pcb", sha256: sha, summary: { A1: true, A8: false } },
     { at: "t1", sha256: sha, summary: { A1: true, A8: false } },
   ]));
   await writeFile(join(dir, ".fabdesk/board/done-mode.json"), JSON.stringify({ mode: "no-regression" }));
+  await runMeasurement(dir,{drc:async()=>({violations:[],unconnected_items:[],schematic_parity:[]})});
   expect(await (await app.request("/projects/local/board-checks")).json()).toMatchObject({
-    used: true, state: "current", failing: ["A8"], baselineFailing: ["A8"], regressions: [], mode: "no-regression", at: "t1",
+    used:true,state:"current",failing:[],regressions:[],kicad:{errors:0,unconnected:0},newItems:{errors:0,unconnected:0,parity:0},mode:"no-regression",
   });
   const withOverview = await (await app.request("/projects/local/board-checks")).json();
-  expect(withOverview.history).toHaveLength(2);
+  expect(withOverview.history).toHaveLength(3);
   expect(withOverview.review).toEqual({ state: "none" });
   expect(withOverview.candidates).toEqual([]);
+  // Local board status must neither call the sharing service nor expose the project directory.
+  expect(tokens).toEqual([]);
+  expect(JSON.stringify(withOverview)).not.toContain(dir);
   expect((await app.request("/projects/not-owned/board-checks")).status).toBe(404);
+});
+test("local board status sends unknown baseline evidence to its label consumer", async () => {
+  const { app, dir } = await fixture({}, null);
+  await mkdir(join(dir, ".fabdesk/board/accept"), { recursive: true });
+  await writeFile(join(dir, ".fabdesk/board/accept/index.json"), JSON.stringify([{ sha256: createHash("sha256").update("native board").digest("hex"), summary: { A1: false } }]));
+  const state = await (await app.request("/projects/local/board-checks")).json();
+  expect(state.baseline).toBe("unknown");
+  expect(state.regressions).toEqual([]);
 });
 const published = {
   visibility: "unlisted",

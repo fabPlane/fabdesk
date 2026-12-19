@@ -50,17 +50,25 @@ export function resizeNativeOutlineShapes(edges: BoardShape[], widthMm: number, 
   return { updates, changed: nextMaxX !== maxX || nextMaxY !== maxY, bounds: { minX: toMm(minX), minY: toMm(minY), maxX: toMm(nextMaxX), maxY: toMm(nextMaxY) } };
 }
 
-/** A locked ancestor group protects its members even when the primitive's own lock is clear. */
-export function nativeGroupLocksAny(ids: string[], groups: Array<{ id: string; items: string[]; locked: boolean }>): boolean {
-  const members = new Set(ids);
-  let expanded = true;
-  while (expanded) {
-    expanded = false;
-    for (const group of groups) {
-      if (!group.items.some(id => members.has(id))) continue;
-      if (group.locked) return true;
-      if (!members.has(group.id)) { members.add(group.id); expanded = true; }
+type NativeGroup = { id: string; items: string[]; locked: boolean };
+
+/** Expand locked ancestors once, even when checking thousands of tracks. */
+export function nativeLockedGroupMembers(groups: NativeGroup[]): Set<string> {
+  const byId = new Map(groups.map(group => [group.id, group]));
+  const pending = groups.filter(group => group.locked);
+  const members = new Set<string>();
+  while (pending.length) {
+    for (const id of pending.pop()!.items) {
+      if (members.has(id)) continue;
+      members.add(id);
+      const child = byId.get(id);
+      if (child) pending.push(child);
     }
   }
-  return false;
+  return members;
+}
+
+export function nativeGroupLocksAny(ids: string[], groups: NativeGroup[]): boolean {
+  const members = nativeLockedGroupMembers(groups);
+  return ids.some(id => members.has(id));
 }

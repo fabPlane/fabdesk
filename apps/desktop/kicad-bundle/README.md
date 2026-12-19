@@ -8,7 +8,6 @@ Release builds pull the rolling **`nightly`** GitHub Release from
 |---|---|
 | Linux x86_64 | `kicad-cli-linux-x86_64.tar.gz` |
 | macOS arm64 | `kicad-cli-macos-arm64.tar.gz` |
-| macOS x86_64 | `kicad-cli-macos-x86_64.tar.gz` |
 | Windows x86_64 | `kicad-cli-windows-x86_64.zip` |
 
 plus `manifest.json` (preferred) and `SHA256SUMS`.

@@ -1,3 +1,4 @@
+import { pairTuningSelection } from "./tune-eligibility";
 /**
  * The pair ops of the toolkit's tools/pairfix.py `run` that run as their own DRC-guarded passes before (vias, mirror,
  * mirror-force, retune) and after (skew) the width/tighten rounds of tighten.ts:
@@ -20,7 +21,7 @@ import { mkdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { pyRound } from "../accept";
 import { parseBoard, type Pad, type Segment, type Via } from "../board";
-import type { Requirements } from "../requirements";
+import type { OperationInputs } from "../operation-input-types";
 import { add, cross2, dot, mul, norm, segDist, sub, type Pt } from "./geometry";
 import { classesAndPairs, padLayers, type PairSpec } from "./pairs";
 import type { DrcFn, DrcRun } from "./scoring";
@@ -193,7 +194,7 @@ export interface PassCtx {
   rounds: number;
   drc: DrcFn;
   signal: AbortSignal;
-  req: Requirements;
+  req: OperationInputs;
   stack: readonly string[];
   ground: string;
   log?: (line: string) => void;
@@ -601,7 +602,7 @@ export function mirrorOptions(segs: readonly PSeg[], pads: readonly Pad[], vias:
 }
 
 /** Signal nets whose tracks a forced pair path may displace: not ground, not a power class (PWR*), not a pair. */
-export function softNets(segs: readonly PSeg[], pairNets: ReadonlySet<string>, req: Requirements, ground: string): Set<string> {
+export function softNets(segs: readonly PSeg[], pairNets: ReadonlySet<string>, req: OperationInputs, ground: string): Set<string> {
   const power = new Set<string>();
   for (const [k, c] of Object.entries(req.acceptance.net_classes.classes)) if (k.startsWith("PWR")) for (const n of c.nets ?? []) power.add(n);
   const out = new Set<string>();
@@ -620,7 +621,7 @@ export interface NewChain {
  * new paths and pair tracks by keep, of other copper by 0.2 mm). Quirks kept: the moved-via obstacles take the size, net and
  * layers of the via being placed, and vias already moved still stand at their old spot too.
  */
-export function shoveVias(text: string, chains: readonly NewChain[], movable: readonly RVia[], owner: Map<string, string>, req: Requirements, stack: readonly string[], keep = 0.5): { moved: Map<string, Pt>; refuse: Set<string> } {
+export function shoveVias(text: string, chains: readonly NewChain[], movable: readonly RVia[], owner: Map<string, string>, req: OperationInputs, stack: readonly string[], keep = 0.5): { moved: Map<string, Pt>; refuse: Set<string> } {
   const segs = readSegments(text);
   const model = parseBoard(text);
   const pairNets = new Set(classesAndPairs(req, null).flatMap((pr) => [pr.p, pr.n]));
@@ -1129,26 +1130,23 @@ export function measureOne(segs: readonly PSeg[], pr: PairSpec): [number, number
 }
 
 /** Pairs over their class length-difference limit get bumps on the shorter member (skewPlan), DRC-guarded: segments named in a new DRC item are banned and the pair planned again. */
-export async function skewPass(text: string, pairs: readonly PairSpec[], ctx: PassCtx, target = 0.1): Promise<PassResult> {
-  const acc = ctx.req.acceptance.net_classes.classes;
+export async function skewPass(text: string, pairs: readonly PairSpec[], ctx: PassCtx, target_mm?: number): Promise<PassResult> {
   const segs = readSegments(text);
   const model = parseBoard(text);
   const grid = new SoftGrid(segs, model.pads, model.vias, ctx.stack);
-  type W = { pair: string; pr: PairSpec; extra: number; banned: Set<string>; cov: [number, number, number, number]; plan?: SkewPlanned[]; placed?: number };
+  type W = { pair: string; pr: PairSpec; extra: number; banned: Set<string>; cov: [number, number, number, number] | null; plan?: SkewPlanned[]; placed?: number };
   let work: W[] = [];
-  for (const pr of pairs) {
-    let Lp = 0;
-    let Ln = 0;
-    for (const s of segs) if (s.net === pr.p) Lp += slen(s);
-    for (const s of segs) if (s.net === pr.n) Ln += slen(s);
-    const c = acc[pr.class] ?? {};
-    if (Math.abs(Lp - Ln) > (c.intra_pair_skew_max_mm ?? 9e9)) {
-      const m = measureOne(segs, pr);
-      work.push({ pair: `${pr.p} / ${pr.n}`, pr, extra: pyRound(Math.abs(Lp - Ln) - target, 3), banned: new Set(), cov: [m[0], m[1], c.min_coupled_share ?? 0, c.coupling_applies_from_mm ?? 0] });
-    }
+  const lengths = new Map<string,number>();
+  for(const seg of segs) lengths.set(seg.net,(lengths.get(seg.net) ?? 0)+slen(seg));
+  for (const selection of pairTuningSelection(ctx.req,null,lengths,pairs,target_mm)) {
+    if(!selection.skew.canAct) continue;
+    const pr=selection.pair, limits=selection.limits;
+    const delta=Math.abs((lengths.get(pr.p) ?? 0)-(lengths.get(pr.n) ?? 0));
+    const m=measureOne(segs,pr);
+    work.push({pair:`${pr.p} / ${pr.n}`,pr,extra:pyRound(delta-(selection.limits.skew_max_mm ?? delta),3),banned:new Set(),cov:limits.coupled_share_min === undefined ? null : [m[0],m[1],limits.coupled_share_min,limits.coupling_applies_from_mm ?? 0]});
   }
   const rounds: Array<Record<string, unknown>> = [];
-  const rep: Record<string, unknown> = { pairs_over_limit: work.length, rounds };
+  const rep: Record<string, unknown> = { pairs_over_limit: work.length, rounds, measurements: Object.fromEntries(lengths), ...(target_mm===undefined && !pairTuningSelection(ctx.req,null,lengths,pairs).some(s=>s.limits.skew_max_mm!==undefined) ? {message:"no skew / length limit set in this project; give target_mm"} : {}) };
   let newText = text;
   let broke = false;
   for (let rnd = 1; rnd <= ctx.rounds; rnd++) {

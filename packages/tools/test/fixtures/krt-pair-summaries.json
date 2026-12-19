@@ -1,0 +1,193 @@
+[
+  {
+    "routed_diff_pairs": [],
+    "failed_diff_pairs": [],
+    "partial_diff_pairs": [],
+    "member_incomplete_pairs": [],
+    "uncoupled_diff_pairs": [],
+    "single_ended_diff_pairs": [
+      "USB_A2_D"
+    ],
+    "ripup_success_pairs": [],
+    "rerouted_pairs": [],
+    "polarity_swapped_pairs": [],
+    "polarity_swap_denied_pairs": [],
+    "single_ended_followup_nets": [
+      "USB_A2_DN",
+      "USB_A2_DP"
+    ],
+    "skipped_bad_fanout": [],
+    "target_swaps": [],
+    "layer_swaps": 0,
+    "intra_pair_matching": [
+      {
+        "pair": "USB_A2_D",
+        "p_net": "USB_A2_DP",
+        "n_net": "USB_A2_DN",
+        "status": "not-matchable",
+        "reason": "members-routed-separately",
+        "delta_mm": 4.6187,
+        "delta_before_mm": 5.2883,
+        "tolerance_mm": 0.1,
+        "matcher_status": "not-matchable",
+        "matcher_delta_mm": 5.2883
+      }
+    ],
+    "successful": 0,
+    "failed": 0,
+    "total_time": 0.06,
+    "total_iterations": 5010,
+    "total_vias": 4,
+    "min_clearance_used": 0.2,
+    "pair_reports": [
+      {
+        "pair": "USB_A2_D",
+        "p_net": "USB_A2_DP",
+        "n_net": "USB_A2_DN",
+        "outcome": "deferred",
+        "failure_reason": "no-escape-path",
+        "failure_stage": "initial-route",
+        "incomplete_members": [],
+        "member_audit_mismatch": false,
+        "no_coupled_trunk": false,
+        "se_fallback": {
+          "p": "routed",
+          "n": "routed"
+        }
+      }
+    ],
+    "casualty_reconcile": {
+      "attempted": 0,
+      "restored": [],
+      "rerouted": [],
+      "partial": [],
+      "unrecovered": []
+    },
+    "single_ended_fallback": {
+      "attempted": [
+        "USB_A2_DP",
+        "USB_A2_DN"
+      ],
+      "routed": [
+        "USB_A2_DP",
+        "USB_A2_DN"
+      ],
+      "partial": [],
+      "failed": []
+    },
+    "gnd_vias_not_placed": [],
+    "plane_fragility": {
+      "source": "none",
+      "islands": 0,
+      "refill_status": null,
+      "why": "the board has no zones",
+      "machine_dependent": false
+    },
+    "env_knobs": {
+      "KICAD_CLI": "/home/shane/fabdesk-combined-toolfacts/apps/desktop/release/linux-unpacked/resources/pcb/kicad/bin/kicad-cli",
+      "KICAD_FINALIZE_RIP": "0",
+      "KICAD_FOOTPRINT_DIR": "/home/shane/fabdesk-combined-toolfacts/apps/desktop/release/linux-unpacked/resources/pcb/libraries/footprints",
+      "KICAD_RECONCILE_RIP_ESCALATION": "0",
+      "KICAD_RIP_PREEXISTING": "0",
+      "KICAD_SYMBOL_DIR": "/home/shane/fabdesk-combined-toolfacts/apps/desktop/release/linux-unpacked/resources/pcb/libraries/symbols"
+    }
+  },
+  {
+    "routed_diff_pairs": [],
+    "failed_diff_pairs": [],
+    "partial_diff_pairs": [],
+    "member_incomplete_pairs": [
+      "USB_A_D"
+    ],
+    "uncoupled_diff_pairs": [],
+    "single_ended_diff_pairs": [
+      "USB_A_D"
+    ],
+    "ripup_success_pairs": [],
+    "rerouted_pairs": [],
+    "polarity_swapped_pairs": [],
+    "polarity_swap_denied_pairs": [],
+    "single_ended_followup_nets": [
+      "USB_A_DN",
+      "USB_A_DP"
+    ],
+    "skipped_bad_fanout": [],
+    "target_swaps": [],
+    "layer_swaps": 0,
+    "intra_pair_matching": [
+      {
+        "pair": "USB_A_D",
+        "p_net": "USB_A_DP",
+        "n_net": "USB_A_DN",
+        "status": "not-matchable",
+        "reason": "members-routed-separately",
+        "delta_mm": null,
+        "delta_before_mm": 57.429,
+        "tolerance_mm": 0.1,
+        "matcher_status": "not-matchable",
+        "matcher_delta_mm": 57.429
+      }
+    ],
+    "successful": 0,
+    "failed": 0,
+    "total_time": 26.85,
+    "total_iterations": 0,
+    "total_vias": 5,
+    "min_clearance_used": 0.2,
+    "pair_reports": [
+      {
+        "pair": "USB_A_D",
+        "p_net": "USB_A_DP",
+        "n_net": "USB_A_DN",
+        "outcome": "deferred",
+        "failure_reason": "coupled-route-failed",
+        "failure_stage": "multipoint",
+        "incomplete_members": [
+          "USB_A_DN"
+        ],
+        "member_audit_mismatch": false,
+        "no_coupled_trunk": false,
+        "se_fallback": {
+          "p": "routed",
+          "n": "partial"
+        }
+      }
+    ],
+    "casualty_reconcile": {
+      "attempted": 0,
+      "restored": [],
+      "rerouted": [],
+      "partial": [],
+      "unrecovered": []
+    },
+    "single_ended_fallback": {
+      "attempted": [
+        "USB_A_DP",
+        "USB_A_DN"
+      ],
+      "routed": [
+        "USB_A_DP"
+      ],
+      "partial": [
+        "USB_A_DN"
+      ],
+      "failed": []
+    },
+    "gnd_vias_not_placed": [],
+    "plane_fragility": {
+      "source": "none",
+      "islands": 0,
+      "refill_status": null,
+      "why": "the board has no zones",
+      "machine_dependent": false
+    },
+    "env_knobs": {
+      "KICAD_CLI": "/home/shane/fabdesk-combined-toolfacts/apps/desktop/release/linux-unpacked/resources/pcb/kicad/bin/kicad-cli",
+      "KICAD_FINALIZE_RIP": "0",
+      "KICAD_FOOTPRINT_DIR": "/home/shane/fabdesk-combined-toolfacts/apps/desktop/release/linux-unpacked/resources/pcb/libraries/footprints",
+      "KICAD_RECONCILE_RIP_ESCALATION": "0",
+      "KICAD_RIP_PREEXISTING": "0",
+      "KICAD_SYMBOL_DIR": "/home/shane/fabdesk-combined-toolfacts/apps/desktop/release/linux-unpacked/resources/pcb/libraries/symbols"
+    }
+  }
+]

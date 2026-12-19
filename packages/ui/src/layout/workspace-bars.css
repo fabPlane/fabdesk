@@ -244,8 +244,6 @@
   .fd-canvas-header-actions { flex:none; }
 }
 @media(max-width:900px) {
-  .fd-canvas-header .fd-workspace-back > span { display:none; }
-  .fd-canvas-header .fd-header-home { display:none; }
   .fd-canvas-header .fd-activity-label { display:none; }
 }
 @media(max-width:780px) {

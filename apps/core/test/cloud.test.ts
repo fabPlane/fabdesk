@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { Cart, CloudStatus, InventoryItem, ShoppingListResponse } from "@fabdesk/protocol";
 import type { CoreServices } from "@fabdesk/tools";
-import { serve, type Daemon } from "../src/serve";
+import { serve, type Daemon } from "./serve-fixture";
 import { createCloudService } from "../src/cloud";
 import { mockServices } from "../../../packages/tools/test/mock-services";
 import { FakeApiError, fakeCloud, type FakeCloud } from "../../../packages/tools/test/fake-cloud";

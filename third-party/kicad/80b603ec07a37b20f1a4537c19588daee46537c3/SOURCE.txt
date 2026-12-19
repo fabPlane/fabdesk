@@ -1,0 +1,3 @@
+KiCad source and notices: https://github.com/fabPlane/kicad/tree/80b603ec07a37b20f1a4537c19588daee46537c3
+Source commit: 80b603ec07a37b20f1a4537c19588daee46537c3
+These notices supplement legacy nightly archives that omit their own notices.

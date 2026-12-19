@@ -25,6 +25,9 @@ import { MicButton, VoiceBar } from "./voice/VoiceBar";
 import { WorkspaceMenu } from "../layout/WorkspaceMenu";
 import { FinishItPanel } from "./FinishItPanel";
 import { finishItActive } from "./finish-it-view";
+import { AntigravityProjectStartDialog } from "./AntigravityProjectStartDialog";
+import { needsAntigravityProjectStart, prepareAntigravityProject } from "./antigravity-project-start";
+import { asPngOrJpeg, pastedImageName, pastedImages } from "./pasted-images";
 import { captureMarkupSnapshot } from "../markup/session";
 import { markupAttachment, markupViewCapturable } from "../markup/payload";
 
@@ -57,7 +60,7 @@ export interface ComposerProps {
   thread: Thread | null;
   loadingThread?: boolean;
   /** Creates ownership before sending; navigation waits for the accepted message. */
-  onCreateThread: (input: { agentId: AgentId; model?: string }) => Promise<Thread>;
+  onCreateThread: (input: { agentId: AgentId; model?: string; projectId?: string }) => Promise<Thread>;
 }
 
 const FALLBACK_AGENTS = [
@@ -65,6 +68,9 @@ const FALLBACK_AGENTS = [
 ];
 
 const EMPTY: never[] = [];
+
+/** A paste failure that must outlive the Home composer, which remounts when its idea draft is adopted. */
+const carriedPasteErrors = new Map<string, unknown>();
 
 export function Composer({ thread, loadingThread = false, onCreateThread, startMode = false }: ComposerProps) {
   const agentButtonRef = useRef<HTMLButtonElement>(null);
@@ -127,9 +133,9 @@ export function Composer({ thread, loadingThread = false, onCreateThread, startM
   const [agentId, setAgentId] = useState<AgentId>(thread?.agentId ?? settings.data?.defaultAgent ?? "claude");
   const [model, setModel] = useState<string>(thread ? thread.model ?? "" : settings.data?.agents[settings.data.defaultAgent]?.model ?? "");
   const [sending, setSending] = useState(false);
-  const sendingLock = useRef(false);
   const [stopping, setStopping] = useState(false);
-  const [error, setError] = useState<unknown>(null);
+  const [error, setError] = useState<unknown>(() => carriedPasteErrors.get(draftKey) ?? null);
+  useEffect(() => { carriedPasteErrors.delete(draftKey); }, [draftKey]);
   const [selectionNotice, setSelectionNotice] = useState<{ agentId: AgentId; model: string; error: unknown; savedForChat: boolean } | null>(null);
   const explicitChoice = useRef(false);
   const selectionOwner = thread?.id ?? projectId ?? "home";
@@ -137,6 +143,15 @@ export function Composer({ thread, loadingThread = false, onCreateThread, startM
   currentSelectionOwner.current = selectionOwner;
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const preparedThread = useRef<Thread | null>(null);
+  const antigravityProject = useRef<{ source: string | null; id: string } | null>(null);
+  const submitting = useRef(false);
+  const [antigravityProjectStart, setAntigravityProjectStart] = useState<{ model: string } | null>(null);
+  const [pastingImages, setPastingImages] = useState(0);
+  /** Pastes run one after another; the count covers every image still converting or uploading. */
+  const pasteQueue = useRef<Promise<void>>(Promise.resolve());
+  const pasteBacklog = useRef(0);
+  /** The idea draft a Home paste created; adopted once its uploads settle, reused by a retry or the first send. */
+  const pastedDraft = useRef<string | null>(null);
 
   const questionId = activeQuestion(messages.data ?? [], run?.runId)?.requestId;
   const questionKey = questionId ? `${thread?.id}:${run?.runId}:${questionId}` : undefined;
@@ -209,10 +224,19 @@ export function Composer({ thread, loadingThread = false, onCreateThread, startM
     return () => ro.disconnect();
   }, [draft, compactQuestion]);
 
+  const refreshAgentModels = doctor.refetch;
+  useEffect(() => {
+    if (agentPickerOpen) void refreshAgentModels({ cancelRefetch: false });
+  }, [agentPickerOpen, refreshAgentModels]);
+
   const agents = doctor.data?.agents ?? [];
   const pickerAgents = agents.length > 0 ? agents : FALLBACK_AGENTS;
   const selectedAgent = agents.find((a) => a.id === agentId);
   const agentMissing = selectedAgent ? !selectedAgent.installed : false;
+  const antigravitySetupRequired = agentId === "antigravity" && agentMissing;
+  useEffect(() => {
+    if (antigravitySetupRequired) setAntigravityProjectStart(null);
+  }, [antigravitySetupRequired]);
   const displayedModel = model || settings.data?.agents[agentId]?.model || selectedAgent?.defaultModel || "";
   const modelLabel = displayedModel ? modelDisplayName(displayedModel, selectedAgent?.modelAliases) : "Choose model";
   const effortLevels = selectedAgent?.modelEfforts?.[displayedModel] ?? EMPTY;
@@ -237,7 +261,7 @@ export function Composer({ thread, loadingThread = false, onCreateThread, startM
   const finishItBusy = finishItActive(finishItSession) || startFinishIt.isPending || stopFinishIt.isPending || saveEffort.isPending;
 
   const beginFinishIt = useCallback(async () => {
-    if (!projectId || finishItBusy || alreadyFinished || loadingThread || !settings.data || savePreference.isPending || savingEffort.current) return;
+    if (!projectId || antigravitySetupRequired || finishItBusy || alreadyFinished || loadingThread || !settings.data || savePreference.isPending || savingEffort.current) return;
     if (!rootAutomation) { setError("Finish it currently supports single-board projects. Ask about the selected board instead."); return; }
     setError(null);
     try {
@@ -252,11 +276,12 @@ export function Composer({ thread, loadingThread = false, onCreateThread, startM
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));
     }
-  }, [projectId, rootAutomation, finishItBusy, alreadyFinished, loadingThread, settings.data, savePreference.isPending, startFinishIt, thread?.id, agentId, model, setActiveThread, qc]);
+  }, [projectId, rootAutomation, antigravitySetupRequired, finishItBusy, alreadyFinished, loadingThread, settings.data, savePreference.isPending, startFinishIt, thread?.id, agentId, model, setActiveThread, qc]);
 
-  const send = useCallback(async () => {
+  const send = useCallback(async (confirmedProjectName?: string) => {
     const typed = draft.trim();
-    if (!typed || sending || sendingLock.current || saveEffort.isPending || loadingThread || !settings.data || savePreference.isPending || savingEffort.current) return;
+    // A message sent mid-upload would leave its pasted image behind on the next draft.
+    if (!typed || pasteBacklog.current > 0 || antigravitySetupRequired || sending || submitting.current || saveEffort.isPending || loadingThread || !settings.data || savePreference.isPending || savingEffort.current) return;
     if (!thread && !projectId && !startMode) {
       setProjectPickerOpen(true);
       return;
@@ -266,8 +291,29 @@ export function Composer({ thread, loadingThread = false, onCreateThread, startM
       await beginFinishIt();
       return;
     }
+    if (antigravityProjectStart && confirmedProjectName === undefined) return;
+    // An existing project may itself be an unpromoted idea. Never send a draft to
+    // Antigravity just because the project detail has not loaded or refreshed yet.
+    if (agentId === "antigravity" && projectId && project.data?.id !== projectId) {
+      setError("Wait for the current project to load before sending to Antigravity.");
+      return;
+    }
+    const preparedProjectId = antigravityProject.current?.source === projectId ? antigravityProject.current.id : null;
+    const home = startMode && !projectId && !thread;
+    const requiresProjectSetup = needsAntigravityProjectStart({ agentId, home, draft: ideaDraft, prepared: !!preparedProjectId });
+    if (confirmedProjectName !== undefined && (!requiresProjectSetup || antigravityProjectStart?.model !== model)) {
+      setAntigravityProjectStart(null);
+      setError("The selected agent or model changed. Review your selection and send again.");
+      return;
+    }
+    if (requiresProjectSetup && confirmedProjectName === undefined) {
+      setError(null);
+      setAntigravityProjectStart({ model });
+      return;
+    }
+    const workspaceContext = captureAssistantContext(selectAssistantState(useUiStore.getState()), boardSources.data, boardSources.isFetching || boardSources.isError, matchingContexts);
     // Guard before capture/upload so a second Enter cannot double-send while the snapshot awaits.
-    sendingLock.current = true;
+    submitting.current = true;
     setSending(true);
     setError(null);
     // `/shopping-list …` and friends expand into the instructions the agent needs.
@@ -280,30 +326,51 @@ export function Composer({ thread, loadingThread = false, onCreateThread, startM
     const stopWatchingDraft = useUiStore.subscribe((next, previous) => {
       if (next.drafts[draftKey] !== previous.drafts[draftKey]) textEditedSinceSubmission = true;
     });
+    let settingUpProject = requiresProjectSetup;
     try {
+      let destination = preparedProjectId ?? (home ? pastedDraft.current : null);
+      if (requiresProjectSetup && confirmedProjectName !== undefined) {
+        // A failed send after confirmation should be retryable without making another project.
+        // Reuse a Home draft if a previous provider already prepared it without sending.
+        const draftId = projectId ?? preparedThread.current?.projectId ?? pastedDraft.current;
+        const prepared = await prepareAntigravityProject(client, draftId, confirmedProjectName);
+        destination = prepared.id;
+        antigravityProject.current = { source: projectId, id: destination };
+        if ("manifest" in prepared) qc.setQueryData(["project", destination], prepared);
+        void qc.invalidateQueries({ queryKey: ["projects"] });
+        settingUpProject = false;
+        setAntigravityProjectStart(null);
+      }
       if (useUiStore.getState().markupOpen) {
+        const unattached = "[markup]\nnote: marked view image was not attached; use this text context";
         try {
           const shot = await captureMarkupSnapshot();
+          const markupProject = destination ?? thread?.projectId ?? projectId;
           if (shot) {
             content = `${content}\n\n${shot.context}`;
-            if (shot.blob && projectId) {
-              const { path } = await client.uploadSketch(projectId, shot.blob, `markup-${Date.now()}.png`);
+            if (shot.blob && markupProject) {
+              const { path } = await client.uploadSketch(markupProject, shot.blob, `markup-${Date.now()}.png`);
               attachments.push(markupAttachment(path));
             }
           } else {
-            content = `${content}\n\n[markup]\nnote: marked view image was not attached; use this text context`;
+            content = `${content}\n\n${unattached}`;
           }
         } catch {
-          content = `${content}\n\n[markup]\nnote: marked view image was not attached; use this text context`;
+          content = `${content}\n\n${unattached}`;
         }
         useUiStore.getState().setMarkupOpen(false);
       }
-      const workspaceContext = captureAssistantContext(selectAssistantState(useUiStore.getState()), boardSources.data, boardSources.isFetching || boardSources.isError, matchingContexts);
       let threadId = thread?.id;
       let created = preparedThread.current;
       if (!threadId) {
+        // A failed first send can leave a hidden thread under the previous choice.
+        // The queue falls back to the stored model when the provider default is selected,
+        // so persist the current choice explicitly, including a null model, before sending.
+        if (created && (created.agentId !== agentId || created.model !== (model || null))) {
+          created = await client.patchThread(created.id, { agentId, model: model || null });
+        }
         // No title: the daemon names the thread after this first message (and tells every client).
-        created ??= await onCreateThread({ agentId, ...(model ? { model } : {}) });
+        created ??= await onCreateThread({ agentId, ...(model ? { model } : {}), ...(destination ? { projectId: destination } : {}) });
         preparedThread.current = created;
         threadId = created.id;
       }
@@ -332,13 +399,14 @@ export function Composer({ thread, loadingThread = false, onCreateThread, startM
       }
     } catch (e) {
       // Retain this prepared thread and the visible draft for a normal retry.
+      if (!settingUpProject) setAntigravityProjectStart(null);
       setError(e);
     } finally {
       stopWatchingDraft();
-      sendingLock.current = false;
+      submitting.current = false;
       setSending(false);
     }
-  }, [draft, rootAutomation, matchingContexts, boardSources.data, boardSources.isFetching, boardSources.isError, setDraftBoardContext, sending, saveEffort.isPending, loadingThread, settings.data, savePreference.isPending, startMode, projectId, setProjectPickerOpen, thread, onCreateThread, agentId, model, pending, setDraft, draftKey, qc, queueMessage, voice.reset, beginFinishIt, client]);
+  }, [client, ideaDraft, project.data?.id, antigravityProjectStart, antigravitySetupRequired, draft, rootAutomation, matchingContexts, boardSources.data, boardSources.isFetching, boardSources.isError, setDraftBoardContext, sending, saveEffort.isPending, loadingThread, settings.data, savePreference.isPending, startMode, projectId, setProjectPickerOpen, thread, onCreateThread, agentId, model, pending, pastingImages, setDraft, draftKey, addAttachment, qc, queueMessage, voice.reset, beginFinishIt]);
 
   const stop = useCallback(async () => {
     if (!run || stopping) return;
@@ -351,13 +419,13 @@ export function Composer({ thread, loadingThread = false, onCreateThread, startM
 
   useEffect(() => {
     composerHandlers.send = () => void send();
-    composerHandlers.canSend = () => !!draft.trim() && !sending && !saveEffort.isPending && !loadingThread && !!settings.data && !savePreference.isPending && !savingEffort.current && !!(thread || projectId || startMode);
-    composerHandlers.canSelectAgent = () => !!settings.data && !loadingThread && !savePreference.isPending && !savingEffort.current && !run && queued.length === 0;
+    composerHandlers.canSend = () => !!draft.trim() && pastingImages === 0 && !antigravityProjectStart && !antigravitySetupRequired && !sending && !saveEffort.isPending && !loadingThread && !!settings.data && !savePreference.isPending && !savingEffort.current && !!(thread || projectId || startMode);
+    composerHandlers.canSelectAgent = () => !!settings.data && !antigravityProjectStart && !loadingThread && !savePreference.isPending && !savingEffort.current && !run && queued.length === 0;
     composerHandlers.abort = run ? () => void stop() : null;
     composerHandlers.voiceToggle = () => voice.toggle();
     composerHandlers.finishIt = () => void beginFinishIt();
     composerHandlers.setAgent = (id, m) => {
-      if (savingEffort.current) return false;
+      if (savingEffort.current || antigravityProjectStart) return false;
       const offered = doctor.data?.agents ?? FALLBACK_AGENTS;
       const agent = offered.find((a) => a.id === id);
       if (!agent || !settings.data || loadingThread || savePreference.isPending || run || queued.length > 0) return false;
@@ -373,7 +441,7 @@ export function Composer({ thread, loadingThread = false, onCreateThread, startM
       composerHandlers.setAgent = null;
       composerHandlers.voiceToggle = null;
     };
-  }, [send, stop, run, doctor.data, settings.data, loadingThread, voice.toggle, beginFinishIt, selectAgent, savePreference.isPending, queued.length, draft, sending, saveEffort.isPending, thread, projectId, startMode]);
+  }, [send, stop, run, doctor.data, settings.data, loadingThread, voice.toggle, beginFinishIt, selectAgent, savePreference.isPending, queued.length, draft, pastingImages, sending, saveEffort.isPending, thread, projectId, startMode, antigravityProjectStart, antigravitySetupRequired]);
 
   const showStop = !!run && !draft.trim() && !sending;
 
@@ -383,6 +451,62 @@ export function Composer({ thread, loadingThread = false, onCreateThread, startM
       filters: [{ name: "Images & documents", extensions: ["png", "jpg", "jpeg", "gif", "webp", "pdf", "md", "txt", "json"] }],
     });
     for (const p of paths) addAttachment(draftKey, { path: p, mime: mimeFromPath(p), label: basename(p) });
+  };
+
+  /** Saves pasted images in the project's sketches folder, like the sketch pad, and attaches them. */
+  const attachPastedImages = (images: File[]) => {
+    if (thread && !thread.projectId) {
+      setError("Start a new chat in a project to paste an image. This conversation will stay here.");
+      return;
+    }
+    const home = !thread?.projectId && !projectId;
+    if (home && !startMode) {
+      setProjectPickerOpen(true);
+      return;
+    }
+    pasteBacklog.current += images.length;
+    setPastingImages(pasteBacklog.current);
+    setError(null);
+    pasteQueue.current = pasteQueue.current.then(async () => {
+      let unsettled = images.length;
+      let failure: unknown = null;
+      try {
+        let destination = thread?.projectId ?? projectId ?? pastedDraft.current;
+        if (!destination) {
+          // Home has nowhere to keep a file yet: begin the idea draft the first message would create.
+          destination = (await client.createIdeaDraft()).id;
+          pastedDraft.current = destination;
+          void qc.invalidateQueries({ queryKey: ["projects"] });
+        }
+        const key = home ? newChatDraftKey(destination) : draftKey;
+        const now = Date.now();
+        for (const [index, image] of images.entries()) {
+          const file = await asPngOrJpeg(image);
+          const saved = await client.uploadSketch(destination, file, pastedImageName(file.type, now, index));
+          useUiStore.getState().addAttachment(key, { path: saved.path, mime: file.type, label: basename(saved.path) });
+          unsettled -= 1;
+          pasteBacklog.current -= 1;
+          setPastingImages(pasteBacklog.current);
+        }
+        void qc.invalidateQueries({ queryKey: ["project", destination] });
+      } catch (caught) {
+        failure = caught;
+        setError(caught);
+      } finally {
+        pasteBacklog.current -= unsettled;
+        setPastingImages(pasteBacklog.current);
+        // Adopting the draft remounts this composer, so it waits until nothing is uploading, and a
+        // failure travels with it. With nothing saved there is no reason to leave Home.
+        const draftProject = home && pasteBacklog.current === 0 ? pastedDraft.current : null;
+        const draftSlot = draftProject ? newChatDraftKey(draftProject) : null;
+        if (draftProject && draftSlot && useUiStore.getState().attachments[draftSlot]?.length) {
+          if (failure != null) carriedPasteErrors.set(draftSlot, failure);
+          useUiStore.getState().adoptSketchProject(draftProject);
+          // Adoption is refused once the person has opened something else; the error stays here then.
+          if (useUiStore.getState().activeProjectId !== draftProject) carriedPasteErrors.delete(draftSlot);
+        }
+      }
+    });
   };
 
   const suggestions = slashSuggestions(draft).filter(command => rootAutomation || !isFinishItCommand(`/${command.name}`));
@@ -432,7 +556,7 @@ export function Composer({ thread, loadingThread = false, onCreateThread, startM
           </div>)}
           <div className="px-1 text-[11px] text-muted">Queued messages use this chat’s agent and model when they start.</div>
         </div>}
-        {pending.length > 0 && (
+        {(pending.length > 0 || pastingImages > 0) && (
           <div className="mb-2 flex flex-wrap gap-1.5">
             {pending.map((a) => (
               <span
@@ -449,6 +573,9 @@ export function Composer({ thread, loadingThread = false, onCreateThread, startM
                 </button>
               </span>
             ))}
+            {pastingImages > 0 && <span className="inline-flex items-center rounded-full border border-border bg-panel px-2.5 py-1 text-xs text-muted" role="status">
+              {pastingImages === 1 ? "Adding image…" : `Adding ${pastingImages} images…`}
+            </span>}
           </div>
         )}
         {finishItSession && (rootAutomation || finishItActive(finishItSession)) && (
@@ -502,6 +629,12 @@ export function Composer({ thread, loadingThread = false, onCreateThread, startM
             className="h-[52px] max-h-[240px] min-h-[52px] overflow-y-auto border-0 bg-transparent px-4 py-3 text-sm leading-6 focus:border-0"
             rows={1}
             onChange={(e) => setDraft(draftKey, e.target.value)}
+            onPaste={(e) => {
+              const images = pastedImages(e.clipboardData);
+              if (!images.length) return;
+              e.preventDefault();
+              void attachPastedImages(images);
+            }}
             onKeyDown={(e) => {
               if (e.key === "Escape" && markupOpen) {
                 e.preventDefault();
@@ -573,7 +706,7 @@ export function Composer({ thread, loadingThread = false, onCreateThread, startM
                   title={loadingThread ? "Loading chat…" : `${pickerLabel} (${mod} + /)`}
                   aria-label={loadingThread ? "Loading chat agent and model" : `Agent and model: ${pickerLabel}`}
                   onClick={() => setAgentPickerOpen(!agentPickerOpen)}
-                  disabled={!!run || queued.length > 0 || saveEffort.isPending || loadingThread || !settings.data || savePreference.isPending}
+                  disabled={!!antigravityProjectStart || !!run || queued.length > 0 || saveEffort.isPending || loadingThread || !settings.data || savePreference.isPending}
                   aria-haspopup="menu"
                   aria-expanded={agentPickerOpen}
                   data-testid="agent-model"
@@ -586,6 +719,7 @@ export function Composer({ thread, loadingThread = false, onCreateThread, startM
                   open={agentPickerOpen}
                   onClose={() => setAgentPickerOpen(false)}
                   agents={pickerAgents}
+                  modelsLoading={doctor.isFetching}
                   agentId={agentId}
                   model={model}
                   defaultModel={(id) => settings.data?.agents[id]?.model ?? ""}
@@ -604,8 +738,8 @@ export function Composer({ thread, loadingThread = false, onCreateThread, startM
                 aria-label={showStop ? "Stop current run; queued messages stay scheduled" : sending ? "Sending message" : run ? "Queue message" : "Send message"}
                 aria-busy={showStop ? stopping : sending}
                 onClick={() => void (showStop ? stop() : send())}
-                disabled={showStop ? stopping : !draft.trim() || sending || saveEffort.isPending || loadingThread || !settings.data || savePreference.isPending || (!thread && !projectId && !startMode)}
-                title={showStop ? "Stop current run. Queued messages stay scheduled." : run ? "Queue message (Enter). Stop current run with " + mod + " + ." : "Send message (Enter)"}
+                disabled={showStop ? stopping : !draft.trim() || pastingImages > 0 || antigravitySetupRequired || sending || saveEffort.isPending || loadingThread || !settings.data || savePreference.isPending || (!thread && !projectId && !startMode)}
+                title={showStop ? "Stop current run. Queued messages stay scheduled." : pastingImages > 0 ? "Wait for the pasted image to finish attaching" : run ? "Queue message (Enter). Stop current run with " + mod + " + ." : "Send message (Enter)"}
               >
                 <Icon name={showStop ? "stop" : run ? "queue" : "arrowUp"} width={18} height={18} {...(showStop ? { fill: "currentColor" } : {})} />
               </Button>
@@ -613,17 +747,30 @@ export function Composer({ thread, loadingThread = false, onCreateThread, startM
           </div>
         </div>
         {!loadingThread && agentMissing && selectedAgent && (
-          <details className="fd-setup-notice mt-2 rounded-lg border border-warning/25 bg-warning/5 text-xs leading-5 text-warning">
-            <summary className="flex cursor-pointer items-center gap-2 px-3 py-2">
-              <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-warning" />
-              <span className="min-w-0 flex-1 truncate">{selectedAgent.displayName} is not installed</span>
-              <span className="shrink-0 font-medium">Setup instructions</span>
-              <Icon name="chevronDown" width={14} height={14} className="fd-setup-chevron shrink-0 transition-transform" />
-            </summary>
-            <div className="border-t border-warning/20 px-3 py-2"><InstallHint text={selectedAgent.installHint} /></div>
-          </details>
+          antigravitySetupRequired ? (
+            <div className="fd-setup-notice mt-2 rounded-lg border border-warning/25 bg-warning/5 px-3 py-2 text-xs leading-5 text-warning">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <strong>Antigravity CLI not found on this host</strong>
+                <Button variant="ghost" size="sm" disabled={doctor.isFetching} onClick={() => void refreshAgentModels({ cancelRefetch: false })}>
+                  {doctor.isFetching ? "Checking installation…" : "Recheck installation"}
+                </Button>
+              </div>
+              <InstallHint text={selectedAgent.installHint} />
+              <p>Your draft stays here. Install the CLI on the host running FabDesk, or select another agent.</p>
+            </div>
+          ) : (
+            <details className="fd-setup-notice mt-2 rounded-lg border border-warning/25 bg-warning/5 text-xs leading-5 text-warning">
+              <summary className="flex cursor-pointer items-center gap-2 px-3 py-2">
+                <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-warning" />
+                <span className="min-w-0 flex-1 truncate">{selectedAgent.displayName} is not installed</span>
+                <span className="shrink-0 font-medium">Setup instructions</span>
+                <Icon name="chevronDown" width={14} height={14} className="fd-setup-chevron shrink-0 transition-transform" />
+              </summary>
+              <div className="border-t border-warning/20 px-3 py-2"><InstallHint text={selectedAgent.installHint} /></div>
+            </details>
+          )
         )}
-        {error != null && <ErrorNotice error={error} agentId={agentId} onDismiss={() => setError(null)} />}
+        {error != null && !antigravityProjectStart && <ErrorNotice error={error} agentId={agentId} onDismiss={() => setError(null)} />}
         {selectionNotice && <ErrorNotice error={selectionNotice.error} agentId={selectionNotice.agentId}
           title={selectionNotice.savedForChat ? `Using ${pickerAgents.find(agent => agent.id === selectionNotice.agentId)?.displayName ?? selectionNotice.agentId} · default not saved` : "Could not switch agent"}
           description={selectionNotice.savedForChat ? "You can continue in this chat. Retry saving your default, or restart fabPlane if it was recently updated." : "Your previous agent is still selected. Retry the switch when the connection is ready."}
@@ -632,6 +779,13 @@ export function Composer({ thread, loadingThread = false, onCreateThread, startM
           onDismiss={() => setSelectionNotice(null)}
           {...(!run && queued.length === 0 && !sending && !savePreference.isPending && selectionNotice.savedForChat && selectionNotice.error instanceof CoreHttpError && selectionNotice.error.status === 404 && host.restartCore ? { onRestart: () => { setSelectionNotice(null); void host.restartCore!().catch(failure => setError(failure)); } } : {})} />}
       </div>
+      {antigravityProjectStart && <AntigravityProjectStartDialog
+        busy={sending}
+        error={error}
+        initialName={project.data && project.data.name !== "Untitled idea" ? project.data.name : ""}
+        onCancel={() => { setAntigravityProjectStart(null); setError(null); }}
+        onConfirm={name => void send(name)}
+      />}
     </div>
   );
 }

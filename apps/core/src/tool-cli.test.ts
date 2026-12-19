@@ -71,6 +71,7 @@ describe("scriptable tool CLI", () => {
       return true;
     });
     const fetchMock = async (input: string | URL | Request, init?: RequestInit) => {
+      expect(new Headers(init?.headers).get("X-Fabdesk-Tools")).toBe("agent");
       const url = String(input);
       if (url.endsWith("/tools/manifest")) return Response.json(manifest);
       bodies.push(JSON.parse(String(init?.body)));
