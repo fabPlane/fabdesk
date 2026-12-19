@@ -49,7 +49,7 @@ jobs:
 
       - uses: oven-sh/setup-bun@v2
         with:
-          bun-version: 1.4.0
+          bun-version: 1.5.0
 
       # Install cold: actions/cache is not permitted by the repository Actions policy.
       # No lifecycle scripts: the suite needs none, and they would fetch Electron and other desktop-only binaries.

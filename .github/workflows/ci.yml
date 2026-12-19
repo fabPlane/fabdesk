@@ -98,7 +98,7 @@ jobs:
         id: setup-bun
         continue-on-error: true
         with:
-          bun-version: 1.4.0
+          bun-version: 1.5.0
           no-cache: ${{ startsWith(runner.name, 'tf-nas-') }}
 
       # GitHub's release download edge can return 504 while the asset API works.
@@ -112,12 +112,12 @@ jobs:
             echo 'This pinned Bun fallback supports Linux X64 only' >&2
             exit 1
           fi
-          install_dir=$(mktemp -d "$RUNNER_TEMP/bun-1.4.0.XXXXXX")
+          install_dir=$(mktemp -d "$RUNNER_TEMP/bun-1.5.0.XXXXXX")
           curl --fail --show-error --location --retry 3 --connect-timeout 15 --max-time 120 \
             -H 'Accept: application/octet-stream' \
-            https://api.github.com/repos/oven-sh/bun/releases/assets/521567984 \
+            https://api.github.com/repos/oven-sh/bun/releases/assets/900958804 \
             -o "$install_dir/bun.zip"
-          echo "2d03fb5fb83ac8b567aca0a281b2ce1a1a19d488f56c2968d88c3f25e92fe452  $install_dir/bun.zip" | sha256sum -c -
+          echo "a88270d43012c3dd0bf41f1977af753851c383b179c889ae1dba822c43533b8e  $install_dir/bun.zip" | sha256sum -c -
           unzip -q "$install_dir/bun.zip" -d "$install_dir"
           test -x "$install_dir/bun-linux-x64/bun"
           ln -s bun "$install_dir/bun-linux-x64/bunx"
