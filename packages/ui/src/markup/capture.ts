@@ -1,7 +1,7 @@
 import { pcbSvgHasNativeCoordinates } from "@fabdesk/client-core";
 import { clientPointToSvg, parseSvgViewBox } from "../board/svg-coords";
 import { compositeSize, drawStrokesOnCanvas } from "./composite";
-import { markupSvgFor } from "./drawing";
+import { markupSourceVisible, markupSvgFor } from "./drawing";
 import { objectsInMarkupRegion } from "./hit-test";
 import { formatMarkupContext, markupViewKind, markupViewLabel, type MarkupContext } from "./payload";
 import { strokeBounds, type MarkupStroke } from "./strokes";
@@ -104,6 +104,7 @@ async function compositeView(
   ].filter((el) => {
     if (el.closest(".fd-markup-overlay")) return false;
     if (el instanceof HTMLImageElement && el.classList.contains("hidden")) return false;
+    if (!markupSourceVisible(el)) return false;
     const r = el.getBoundingClientRect();
     return r.width > 2 && r.height > 2 && r.bottom > overlay.top && r.top < overlay.bottom && r.right > overlay.left && r.left < overlay.right;
   });

@@ -9,13 +9,28 @@ export function unbindMarkupDrawing(host: HTMLElement): void {
   svgByHost.delete(host);
 }
 
+/**
+ * Board previews keep inactive surfaces mounted (hidden, inert) to preserve their camera and zoom.
+ * Markup must only read what the person can actually see.
+ */
+export function markupSourceVisible(el: Element): boolean {
+  if (el.closest("[inert], [aria-hidden='true'], [hidden]")) return false;
+  if (typeof getComputedStyle !== "function") return true;
+  try {
+    const style = getComputedStyle(el);
+    return style.visibility !== "hidden" && style.display !== "none";
+  } catch {
+    return true;
+  }
+}
+
 export type MarkupClientBox = { left: number; top: number; right: number; bottom: number };
 
 export function markupSvgFor(
   root: ParentNode,
   region?: MarkupClientBox,
 ): { host: HTMLElement; svg: string } | null {
-  const hosts = [...root.querySelectorAll<HTMLElement>(".fd-svg-host")].filter((host) => svgByHost.has(host));
+  const hosts = [...root.querySelectorAll<HTMLElement>(".fd-svg-host")].filter((host) => svgByHost.has(host) && markupSourceVisible(host));
   if (hosts.length === 0) return null;
   const pick =
     (region && hostWithLargestIntersection(hosts, region)) ||
