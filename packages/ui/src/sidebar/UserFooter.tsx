@@ -1,3 +1,4 @@
+import { useLanguage } from "../i18n/LanguageProvider";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { principalInitials, principalLabel } from "../auth/principal";
 import { Badge, IconButton, Kbd, MenuItem } from "../components/ui";
@@ -12,6 +13,7 @@ import { cn, modKey } from "../util";
  * the gear opens Settings directly. Renders nothing unless the core reports a signed-in state.
  */
 export function UserFooter() {
+  const { t } = useLanguage();
   const { host } = useCore();
   const auth = useAuthStore((s) => s.state);
   const setSettingsOpen = useUiStore((s) => s.setSettingsOpen);
@@ -83,9 +85,9 @@ export function UserFooter() {
             )}
           </div>
           <div className="my-1 border-t border-border" />
-          <MenuItem onClick={() => openSettings("auth")}>Account</MenuItem>
+          <MenuItem onClick={() => openSettings("auth")}>{t("Account")}</MenuItem>
           <MenuItem onClick={() => openSettings()}>
-            <span>Settings</span>
+            <span>{t("Settings")}</span>
             <span className="ml-auto">
               <Kbd>{mod} + ,</Kbd>
             </span>

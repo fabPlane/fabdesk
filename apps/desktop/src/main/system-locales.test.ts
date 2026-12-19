@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { systemLocaleEnv } from "./system-locales";
+import { preferredLanguages, systemLocaleEnv } from "./system-locales";
 
 describe("systemLocaleEnv", () => {
   test("joins the system locale and preferred languages, deduplicated", () => {
@@ -19,4 +19,9 @@ describe("systemLocaleEnv", () => {
     ).toEqual({ FABDESK_SYSTEM_LOCALES: "fr-FR" });
     expect(systemLocaleEnv({ getSystemLocale: () => "", getPreferredSystemLanguages: () => [] })).toEqual({});
   });
+});
+
+test("desktop UI languages preserve order and fall back to the browser when unavailable", () => {
+  expect(preferredLanguages({ getPreferredSystemLanguages: () => [" ja-JP ", "", "de-DE", "x,y"] })).toEqual(["ja-JP", "de-DE"]);
+  expect(preferredLanguages({ getPreferredSystemLanguages: () => { throw new Error("unavailable"); } })).toEqual([]);
 });

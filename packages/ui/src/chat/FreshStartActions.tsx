@@ -1,3 +1,4 @@
+import { useLanguage } from "../i18n/LanguageProvider";
 import { useState } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import { useCoreClient, useProject } from "@fabdesk/client-core";
@@ -7,6 +8,7 @@ import { CreateProjectDialog } from "../sidebar/CreateProjectDialog";
 import { useUiStore } from "../stores/ui";
 
 export function FreshStartActions() {
+  const { t } = useLanguage();
   const client = useCoreClient();
   const qc = useQueryClient();
   const [importing, setImporting] = useState(false);
@@ -36,10 +38,10 @@ export function FreshStartActions() {
   };
   return <>
     <div className="fd-fresh-actions" aria-label="Start your project">
-      <Button onClick={() => ui().setSketchOpen(true, "draw")}><Icon name="compose" width={18} height={18} />Draw a sketch</Button>
-      <Button onClick={() => ui().setSketchOpen(true, "upload")}><Icon name="image" width={18} height={18} />Upload an image</Button>
-      {home && <Button disabled={creating} onClick={() => void createArt()}><Icon name="image" width={18} height={18} />{creating ? "Creating art board…" : "Start with artwork"}</Button>}
-      {home && <Button onClick={() => setImporting(true)}><Icon name="folderOpen" width={18} height={18} />Import</Button>}
+      <Button onClick={() => ui().setSketchOpen(true, "draw")}><Icon name="compose" width={18} height={18} />{t("Draw a sketch")}</Button>
+      <Button onClick={() => ui().setSketchOpen(true, "upload")}><Icon name="image" width={18} height={18} />{t("Upload an image")}</Button>
+      {home && <Button disabled={creating} onClick={() => void createArt()}><Icon name="image" width={18} height={18} />{creating ? "Creating art board…" : t("Start with artwork")}</Button>}
+      {home && <Button onClick={() => setImporting(true)}><Icon name="folderOpen" width={18} height={18} />{t("Import")}</Button>}
     </div>
     {!home && !project.data?.manifest.ideaDraft && <button className="fd-fresh-art-link" disabled={creating} onClick={() => void createArt()}>{creating ? "Creating art board…" : "Create an art board"}</button>}
     {error && <p role="alert" className="text-center text-sm text-danger">{error}</p>}

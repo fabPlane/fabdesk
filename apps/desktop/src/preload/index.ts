@@ -9,6 +9,7 @@ export interface PickFileOptions {
 
 const api = {
   platform: process.platform,
+  preferredLanguages: process.argv.find(arg => arg.startsWith("--fabdesk-languages="))?.split("=")[1]?.split(",").filter(Boolean) ?? [],
   copyText: (text: string): Promise<void> => ipcRenderer.invoke("fabdesk:copy-text", text),
   nativeSpeech: {
     status: (language: string) => ipcRenderer.invoke("fabdesk:speech-status", language),

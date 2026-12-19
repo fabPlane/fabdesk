@@ -18,3 +18,13 @@ export function systemLocaleEnv(source: {
   add(() => source.getPreferredSystemLanguages());
   return locales.length ? { FABDESK_SYSTEM_LOCALES: locales.join(",") } : {};
 }
+
+/** Prefer UI languages over the regional format used by getSystemLocale(). */
+export function preferredLanguages(source: { getPreferredSystemLanguages(): string[] }): string[] {
+  try {
+    return source.getPreferredSystemLanguages().map(tag => tag.trim()).filter(tag => tag && !tag.includes(","));
+  } catch {
+    // An unavailable OS preference must not prevent window creation. The renderer can use navigator.
+    return [];
+  }
+}

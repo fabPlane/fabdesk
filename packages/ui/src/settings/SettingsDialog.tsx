@@ -1,5 +1,7 @@
 import { askAboutSurface } from "../chat/useAssistantSurface";
 import { Icon } from "../components/Icon";
+import { useLanguage } from "../i18n/LanguageProvider";
+import { languages, languagePreference, htmlLanguage, type Locale } from "../i18n/locales";
 import type { AgentId, Settings } from "@fabdesk/protocol";
 import { useEffect, useRef, useState } from "react";
 import { Badge, Button, Dialog, Input, Select, Spinner } from "../components/ui";
@@ -19,7 +21,7 @@ import { InstallHint } from "../components/InstallHint";
 import { privacyScreenRequired } from "../app/privacy-gate";
 import { modelDisplayName } from "../chat/model-display-name";
 
-const LABELS: Record<SettingsSection, string> = {
+const LABELS = {
   agents: "Agents",
   kicad: "KiCad & ngspice",
   router: "Routers",
@@ -29,7 +31,7 @@ const LABELS: Record<SettingsSection, string> = {
   appearance: "Appearance",
   privacy: "Privacy",
   shortcuts: "Shortcuts",
-};
+} as const satisfies Record<SettingsSection, string>;
 
 type AgentSettings = Settings["agents"][string];
 const DEFAULT_AGENT: AgentSettings = { binaryPath: null, model: null, permissionMode: "acceptEdits", extraAllowedTools: [], pickerModels: [] };
@@ -66,6 +68,10 @@ function AgentModelSetting({ name, models, aliases, accountOnly, value, onChange
 }
 
 export function SettingsDialog() {
+  const { t, detected } = useLanguage();
+  const language = useUiStore(s => s.language);
+  const setLanguage = useUiStore(s => s.setLanguage);
+  const [pendingLanguage, setPendingLanguage] = useState(language);
   const { host } = useCore();
   const open = useUiStore((s) => s.settingsOpen);
   const setOpen = useUiStore((s) => s.setSettingsOpen);
@@ -92,6 +98,7 @@ export function SettingsDialog() {
   // every open so the draft, and a later Save, start from what the core actually has.
   useEffect(() => {
     if (!open) return;
+    setPendingLanguage(useUiStore.getState().language);
     originalTheme.current = useUiStore.getState().themeId;
     setDraft(null);
     let active = true;
@@ -105,15 +112,23 @@ export function SettingsDialog() {
     update((s) => ({ ...s, agents: { ...s.agents, [id]: { ...(s.agents[id] ?? DEFAULT_AGENT), ...p } } }));
   // The router default and TraceMaker manifest URL are saved by their own controls
   // (see withoutRouterDefault); they are not part of the draft.
-  const dirty = (!!draft && !!settings.data && JSON.stringify(withoutRouterDefault(draft)) !== JSON.stringify(withoutRouterDefault(settings.data))) || storedTheme !== originalTheme.current;
-  const reset = () => { setModelReset(value => value + 1); if (settings.data) setDraft(structuredClone(settings.data)); setThemeId(originalTheme.current); };
+  const settingsDirty = (!!draft && !!settings.data && JSON.stringify(withoutRouterDefault(draft)) !== JSON.stringify(withoutRouterDefault(settings.data))) || storedTheme !== originalTheme.current;
+  const dirty = settingsDirty || pendingLanguage !== language;
+  const reset = () => { setPendingLanguage(language); setModelReset(value => value + 1); if (settings.data) setDraft(structuredClone(settings.data)); setThemeId(originalTheme.current); };
   const close = () => { if (patch.isPending) return; if (dirty) setConfirmClose(true); else setOpen(false); };
   const save = () => {
-    if (draft) patch.mutate(withoutRouterDefault(draft), { onSuccess: () => { originalTheme.current = useUiStore.getState().themeId; } });
+    if (!settingsDirty) {
+      setLanguage(pendingLanguage);
+    } else if (draft) {
+      patch.mutate(withoutRouterDefault(draft), { onSuccess: () => {
+        setLanguage(pendingLanguage);
+        originalTheme.current = useUiStore.getState().themeId;
+      } });
+    }
   };
 
   return (
-    <><Dialog open={open} onClose={close} closeDisabled={patch.isPending} title="Settings" className="fd-settings h-[80vh] w-[860px]">
+    <><Dialog open={open} onClose={close} closeDisabled={patch.isPending} title={t("Settings")} className="fd-settings h-[80vh] w-[860px]">
       <div className="fd-settings-layout flex min-h-0 flex-1 gap-6">
         <nav className="w-40 shrink-0 overflow-y-auto border-r border-border pr-3" aria-label="Settings sections">
           {SETTINGS_SECTIONS.map((s) => (
@@ -125,17 +140,17 @@ export function SettingsDialog() {
                 s === section ? "bg-panel-2 font-semibold text-fg" : "text-fg hover:bg-panel-2/50",
               )}
             >
-              {LABELS[s]}
+              {s === "kicad" ? LABELS[s] : t(LABELS[s])}
             </button>
           ))}
         </nav>
         <div className="min-w-0 flex-1 overflow-auto pr-1">
-          <h2 className="mb-5 text-xl font-semibold tracking-tight">{LABELS[section]}</h2>
+          <h2 className="mb-5 text-xl font-semibold tracking-tight">{section === "kicad" ? LABELS[section] : t(LABELS[section])}</h2>
           {!draft && settings.isError ? <div role="alert" className="text-sm text-danger">Could not load settings. Close and reopen Settings to retry.</div> : !draft ? (
             <Spinner />
           ) : section === "agents" ? (
             <div className="space-y-4">
-              <Row label="Default agent" hint="New chats remember the agent and model you select in the composer.">
+              <Row label={t("Default agent")} hint="New chats remember the agent and model you select in the composer.">
                 <Select value={draft.defaultAgent} onChange={(e) => update((s) => ({ ...s, defaultAgent: e.target.value as AgentId }))}>
                   {(doctor.data?.agents ?? []).map((a) => (
                     <option key={a.id} value={a.id}>
@@ -242,32 +257,41 @@ export function SettingsDialog() {
           ) : section === "voice" ? (
             draft ? <VoiceSection draft={draft} update={update} /> : <Spinner />
           ) : section === "appearance" ? (
-            <fieldset>
-              <legend className="text-[13px] font-medium">Theme</legend>
-              <p className="mb-5 mt-1 text-xs leading-5 text-muted">Choose fabPlane's signature palette or a neutral System theme. Your choice is stored on this device.</p>
-              <div className="fd-theme-options">
-                {THEME_IDS.map((id) => <label key={id} className="fd-theme-option">
-                  <input type="radio" name="appearance-theme" value={id} checked={themeId === id} onChange={() => {
-                    setThemeId(id);
-                    update((s) => ({ ...s, theme: id.endsWith("-dark") ? "dark" : "light" }));
-                  }} />
-                  <span className="fd-theme-preview" style={{ background: THEME_BACKGROUNDS[id], color: THEME_FOREGROUNDS[id] }} aria-hidden="true">
-                    <span className="fd-theme-preview-sidebar" style={{ background: THEME_PANELS[id] }}><i /><i /><i /></span>
-                    <span className="fd-theme-preview-chat"><i /><i /><b style={{ background: id.startsWith("plain") ? "#a78bfa" : "#addb75" }} /></span>
-                  </span>
-                  <span className="fd-theme-name">{THEME_LABELS[id]}<span className="fd-theme-check" aria-hidden="true" /></span>
-                </label>)}
-              </div>
-            </fieldset>
+            <div className="space-y-5">
+              <Row label={t("Language")} hint={t("These preferences are saved on this device.")}>
+                <Select aria-label={t("Language")} value={pendingLanguage} disabled={patch.isPending}
+                  onChange={event => setPendingLanguage(languagePreference(event.target.value))}>
+                  <option value="auto">{t("Automatic")} ({languages[detected]})</option>
+                  {(Object.keys(languages) as Locale[]).map(code =>
+                    <option key={code} value={code} lang={htmlLanguage(code)}>{languages[code]}</option>)}
+                </Select>
+              </Row>
+              <fieldset>
+                <legend className="mb-3 text-[13px] font-medium">{t("Theme")}</legend>
+                <div className="fd-theme-options">
+                  {THEME_IDS.map((id) => <label key={id} className="fd-theme-option">
+                    <input type="radio" name="appearance-theme" value={id} checked={themeId === id} onChange={() => {
+                      setThemeId(id);
+                      update((s) => ({ ...s, theme: id.endsWith("-dark") ? "dark" : "light" }));
+                    }} />
+                    <span className="fd-theme-preview" style={{ background: THEME_BACKGROUNDS[id], color: THEME_FOREGROUNDS[id] }} aria-hidden="true">
+                      <span className="fd-theme-preview-sidebar" style={{ background: THEME_PANELS[id] }}><i /><i /><i /></span>
+                      <span className="fd-theme-preview-chat"><i /><i /><b style={{ background: id.startsWith("plain") ? "#a78bfa" : "#addb75" }} /></span>
+                    </span>
+                    <span className="fd-theme-name">{t(THEME_LABELS[id])}<span className="fd-theme-check" aria-hidden="true" /></span>
+                  </label>)}
+                </div>
+              </fieldset>
+            </div>
           ) : section === "privacy" ? (
             <div>
-              <Row label="Error reporting" hint="Send crash and error reports to Sentry so bugs get fixed. Reports carry no prompts, board files, tokens or project paths. Turning this off applies immediately; turning it back on applies after a restart.">
+              <Row label={t("Error reporting")} hint="Send crash and error reports to Sentry so bugs get fixed. Reports carry no prompts, board files, tokens or project paths. Turning this off applies immediately; turning it back on applies after a restart.">
                 <input type="checkbox" checked={draft.errorReporting} onChange={(e) => update((s) => ({ ...s, errorReporting: e.target.checked }))} />
               </Row>
-              <Row label="Share usage data" hint="Share your sessions with us so we can see where fabPlane gets stuck and make it better. This includes your conversations and agent activity, past ones too, and can include your prompts and project files. We keep it private. Turning this off stops future sharing; it doesn't remove what was already shared.">
+              <Row label={t("Share usage data")} hint="Share your sessions with us so we can see where fabPlane gets stuck and make it better. This includes your conversations and agent activity, past ones too, and can include your prompts and project files. We keep it private. Turning this off stops future sharing; it doesn't remove what was already shared.">
                 <input type="checkbox" checked={usageArchiveAllowed(draft, privacyScreen ?? true)} onChange={(e) => update((s) => ({ ...s, ...usageArchiveChoice(e.target.checked) }))} />
               </Row>
-              <Row label="Product analytics" hint="Send app activation, successful board builds and limited error categories to PostHog. Campaign tags can connect website visits to app use, and signing in links activity to your account ID. No prompts, board files, tokens, emails, project names, paths or raw error text. Enabled by default; turn off to stop future analytics. This setting stays on this device.">
+              <Row label={t("Product analytics")} hint="Send app activation, successful board builds and limited error categories to PostHog. Campaign tags can connect website visits to app use, and signing in links activity to your account ID. No prompts, board files, tokens, emails, project names, paths or raw error text. Enabled by default; turn off to stop future analytics. This setting stays on this device.">
                 <input type="checkbox" checked={draft.productAnalytics} onChange={(e) => update((s) => ({ ...s, productAnalytics: e.target.checked }))} />
               </Row>
             </div>
@@ -288,12 +312,12 @@ export function SettingsDialog() {
       {section !== "auth" && section !== "remote" && section !== "shortcuts" && (
         <div className="mt-4 flex shrink-0 items-center justify-end gap-2 border-t border-border pt-4">
           {patch.isError && <span className="mr-auto text-xs text-danger">{(patch.error as Error).message}</span>}
-          {patch.isSuccess && !dirty && <span className="mr-auto text-xs text-success">Saved</span>}
+          {patch.isSuccess && !dirty && <span className="mr-auto text-xs text-success">{t("Saved")}</span>}
           <Button onClick={reset} disabled={!dirty || patch.isPending}>
-            Reset
+            {t("Reset")}
           </Button>
           <Button variant="primary" onClick={save} disabled={!dirty || patch.isPending}>
-            {patch.isPending ? "Saving..." : "Save"}
+            {patch.isPending ? t("Saving...") : t("Save")}
           </Button>
         </div>
       )}
@@ -306,11 +330,11 @@ export function SettingsDialog() {
         {dirty && <span className="text-xs text-muted">Save or reset your changes before leaving Settings to ask.</span>}
       </div>}
     </Dialog>
-    <Dialog open={open && confirmClose} onClose={() => setConfirmClose(false)} title="Unsaved changes" className="w-[420px]">
-      <p className="text-sm text-muted">Keep editing to save your changes, or discard them and close Settings.</p>
+    <Dialog open={open && confirmClose} onClose={() => setConfirmClose(false)} title={t("Unsaved changes")} className="w-[420px]">
+      <p className="text-sm text-muted">{t("Keep editing to save your changes, or discard them and close Settings.")}</p>
       <div className="mt-5 flex flex-wrap justify-end gap-3">
-        <Button onClick={() => { reset(); setConfirmClose(false); setOpen(false); }}>Discard changes</Button>
-        <Button variant="primary" onClick={() => setConfirmClose(false)}>Keep editing</Button>
+        <Button onClick={() => { reset(); setConfirmClose(false); setOpen(false); }}>{t("Discard changes")}</Button>
+        <Button variant="primary" onClick={() => setConfirmClose(false)}>{t("Keep editing")}</Button>
       </div>
     </Dialog></>
   );
