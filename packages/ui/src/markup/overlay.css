@@ -26,7 +26,8 @@
   padding: 4px;
   border: 1px solid var(--fd-border);
   border-radius: 10px;
-  background: color-mix(in srgb, var(--fd-panel) 92%, transparent);
+  /* Opaque: it sits over the viewer's own zoom/fit toolbar. */
+  background: var(--fd-panel);
   box-shadow: 0 8px 24px color-mix(in srgb, black 18%, transparent);
   cursor: default;
 }
