@@ -341,7 +341,9 @@ export function Composer({ thread, loadingThread = false, onCreateThread, startM
         settingUpProject = false;
         setAntigravityProjectStart(null);
       }
-      if (useUiStore.getState().markupOpen) {
+      // Markup stays open (strokes intact) until the message is accepted, so a failed send can be retried.
+      const sentWithMarkup = useUiStore.getState().markupOpen;
+      if (sentWithMarkup) {
         const unattached = "[markup]\nnote: marked view image was not attached; use this text context";
         try {
           const shot = await captureMarkupSnapshot();
@@ -358,7 +360,6 @@ export function Composer({ thread, loadingThread = false, onCreateThread, startM
         } catch {
           content = `${content}\n\n${unattached}`;
         }
-        useUiStore.getState().setMarkupOpen(false);
       }
       let threadId = thread?.id;
       let created = preparedThread.current;
@@ -383,6 +384,7 @@ export function Composer({ thread, loadingThread = false, onCreateThread, startM
       };
       // The queue endpoint starts immediately when idle and queues if a run began meanwhile.
       await queueMessage.mutateAsync({ threadId, input });
+      if (sentWithMarkup) useUiStore.getState().setMarkupOpen(false);
       if (!textEditedSinceSubmission && (useUiStore.getState().drafts[draftKey] ?? "") === draft) voice.reset();
       useUiStore.setState(state => {
         const remaining = acknowledgeComposerDraft({ text: state.drafts[draftKey] ?? "", attachments: state.attachments[draftKey] ?? [], contexts: state.draftBoardContexts[draftKey] ?? [] },
