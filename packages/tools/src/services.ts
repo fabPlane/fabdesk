@@ -163,6 +163,7 @@ export type PartRoleSuitability = {
   reasons: string[];
 };
 export type PartDescription = {
+  referencePrefix?: string;
   kind: "footprint" | "symbol";
   libId: string;
   description: string;
@@ -440,6 +441,9 @@ export type PcbOutlineResult = {
 };
 
 export type PcbGeometryEdit = {
+  locksApproved?: string;
+  /** Resolve alongside explicit item IDs before committing a mixed removal. */
+  removeNets?: string[];
   tracks?: Array<{
     start: SchematicPoint;
     end: SchematicPoint;
@@ -553,7 +557,7 @@ export interface DesignService {
   placeFootprints(
     projectDir: string,
     placements: PcbFootprintEdit[],
-    options?: { staleCopper?: "keep" | "remove"; expectedSourceSha256?: string },
+    options?: { staleCopper?: "keep" | "remove"; expectedSourceSha256?: string; locksApproved?: string },
   ): Promise<PcbPlacementResult>;
   /** Create and delete explicitly named native board geometry without replacing unrelated items. */
   editBoardGeometry(projectDir: string, edit: PcbGeometryEdit): Promise<PcbGeometryEditResult>;
@@ -573,6 +577,7 @@ export interface DesignService {
   unroute(
     projectDir: string,
     nets?: string[],
+    locksApproved?: string,
   ): Promise<{ tracks: number; vias: number; zoneRefill?: ZoneRefill }>;
   /** Nets attached to component references (repair scope). */
   scope(
@@ -585,7 +590,7 @@ export interface DesignService {
   /** Symbols in the KiCad libraries the bridge's server can see. */
   searchSymbols(query: string, limit: number, projectDir?: string): Promise<FootprintHit[]>;
   /** Pin/pad geometry needed to connect and place one exact library id safely. */
-  describePart(kind: "footprint" | "symbol", libId: string, projectDir?: string): Promise<PartDescription>;
+  describePart(kind: "footprint" | "symbol", libId: string, projectDir?: string, symbolUri?: string): Promise<PartDescription>;
   /** Validate a symbol/footprint pair without placing or changing either one. */
   checkPartCompatibility(
     symbolLibId: string,
@@ -720,10 +725,10 @@ export interface KicadService {
   ): Promise<{ png: Uint8Array; width: number; height: number }>;
   exportGlb(
     cli: KicadCli,
-    opts: { board: string; output: string; modelProjectDir?: string; mechanical?: boolean; signal?: AbortSignal },
+    opts: { board: string; output: string; partModels?: import("@fabdesk/kicad").PartVariants; modelProjectDir?: string; mechanical?: boolean; signal?: AbortSignal },
   ): Promise<{ fused: boolean; warnings: string[] }>;
   /** Reuse existing files; cache exact missing official models before dependency snapshots. */
-  prepareModels(cli: KicadCli, opts: { board: string; modelProjectDir?: string; signal?: AbortSignal; localOnly?: boolean; allowOffline?: boolean }): Promise<{ warnings: string[]; pendingModels?: number }>;
+  prepareModels(cli: KicadCli, opts: { deferAlignment?:boolean; identities?: ReadonlyMap<string,{mpn:string;lcsc:string;adjustment?:{candidate?:string|undefined}|null}>; board: string; modelProjectDir?: string; signal?: AbortSignal; reportModel?: (ref:string,part?:string,source?:string,stage?:"Searching"|"Downloading"|"Aligning")=>void; accessories?: readonly {name:string;notes?:string|undefined;ref:string}[]; preview?: boolean; localOnly?: boolean; allowOffline?: boolean }): Promise<{ warnings: string[]; partModels?: import("@fabdesk/kicad").PartVariants; pendingModels?: number }>;
   /**
    * Per-footprint 3D model coverage and exact board-space bounds measured from the packaged
    * `kicad-cli pcb export glb`; `scratchDir` (temporary GLB only) must be jailed to the project.

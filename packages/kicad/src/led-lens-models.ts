@@ -50,3 +50,26 @@ export async function ledLensModels(text: string, scratch: string, resolvePath: 
   }
   return variants;
 }
+
+// Audited supplier variants share geometry but may use a placeholder color.
+// Only change their lens material in the transient export, never the cached CAD.
+export async function tintSupplierLenses(parts:import("./part-catalog").PartVariants,scratch:string){
+ const result=new Map(parts),tints=new Map<string,string>();
+ for(const [index,part] of parts){
+ const rgb=colors.get(part.lens??"");
+ if(!rgb)continue;
+ const key=JSON.stringify([part.path,rgb]);
+ let path=tints.get(key);
+ if(!path){
+ const step=await readFile(part.path,"latin1");
+ const lens=part.lens==="amber"?[1,1,1]:[1,0,1/255];
+ const copy=step.replace(/COLOUR_RGB\s*\(\s*''\s*,\s*([\d.eE+-]+)\s*,\s*([\d.eE+-]+)\s*,\s*([\d.eE+-]+)\s*\)/g,
+ (original,r:string,g:string,b:string)=>[r,g,b].every((v,i)=>Math.abs(Number(v)-lens[i]!)<.00001)?"COLOUR_RGB('',"+rgb+")":original);
+ path=join(scratch,"indicator-"+tints.size+".step");
+ await writeFile(path,copy,"latin1");
+ tints.set(key,path);
+ }
+ result.set(index,{...part,path});
+ }
+ return result;
+}

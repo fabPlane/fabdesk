@@ -15,3 +15,21 @@ test("empty schematics remain navigable and unsupported coordinate scales fail e
   expect(await frameSchematicCircuit(page.replace(/<g[\s\S]*<\/svg>/, '</svg>'))).toContain('circuit-empty');
   await expect(frameSchematicCircuit(page.replace('width="297mm"', 'width="1123px"'))).rejects.toThrow("millimetre");
 });
+
+test("circuit view includes transformed symbols beyond the paper in every direction", async () => {
+  const input = page.replace("</svg>", '<g transform="translate(-25 -35)"><rect width="405" height="650"/></g></svg>');
+  const framed = await frameSchematicCircuit(input);
+  const [x, y, w, h] = /viewBox="([^"]+)"/.exec(framed)![1]!.split(" ").map(Number);
+  expect(x).toBeLessThan(-25);
+  expect(y).toBeLessThan(-35);
+  expect(x! + w!).toBeGreaterThan(380);
+  expect(y! + h!).toBeGreaterThan(615);
+  expect(framed).toContain('data-fabplane-frame="2"');
+});
+
+test("very tall diagrams keep all circuitry with bounded raster aspect ratio", async () => {
+  const framed = await frameSchematicCircuit(page.replace("</svg>", '<rect x="50" y="8000" width="5" height="5"/></svg>'));
+  const [, y, w, h] = /viewBox="([^"]+)"/.exec(framed)![1]!.split(" ").map(Number);
+  expect(h! / w!).toBeLessThanOrEqual(4);
+  expect(y! + h!).toBeGreaterThan(8005);
+});

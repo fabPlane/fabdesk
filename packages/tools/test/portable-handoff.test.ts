@@ -13,7 +13,7 @@ async function fixture() {
   const registry = createRegistry(), ctx = await contextFactory(services, project)({ def: registry.get("export_zip")!, signal: new AbortController().signal, progress() {} });
   for (const path of ["exports/gerbers", "renders", "reports", "Parts.pretty", "renders/schematic/current"]) await mkdir(join(project.dir, path), { recursive: true });
   const files: Record<string,string> = {
-    "board.kicad_pcb": "(kicad_pcb)", "board.kicad_sch": "schematic", "board.kicad_pro": "{}", "Parts.pretty/X.kicad_mod": "footprint", "fp-lib-table": '(fp_lib_table (lib (name "Parts") (uri "${KIPRJMOD}/Parts.pretty")))',
+    "board.components.json": JSON.stringify({version:1,choices:[]}), "board.kicad_pcb": "(kicad_pcb)", "board.kicad_sch": "schematic", "board.kicad_pro": "{}", "Parts.pretty/X.kicad_mod": "footprint", "fp-lib-table": '(fp_lib_table (lib (name "Parts") (uri "${KIPRJMOD}/Parts.pretty")))',
     "renders/schematic/current/root.svg": "schematic svg", "renders/pcb.svg": "svg", "renders/board.glb": "glb", "exports/schematic.pdf": "pdf", "exports/positions.contract.json": "{}", "exports/bom.csv": "bom", "exports/positions.csv": "positions", "exports/positions.csv.revision.json": JSON.stringify({basis:"pcb",artifactSha256:hash("positions"),inputs:[{path:"board.kicad_pcb",sha256:hash("(kicad_pcb)")}]}), "exports/bom.coverage.json": JSON.stringify({ complete:true, export:{artifactSha256:hash("bom")}, inputs:[{path:"board.kicad_sch",sha256:hash("schematic")}],absentInputs:[] }),
     "reports/drc.json": JSON.stringify({ pcbRevision: { sha256: hash("(kicad_pcb)") } }), "reports/erc.json": JSON.stringify({ measurement: { checkedRevision: "a".repeat(64), evidenceLevel: "measured", revisionStable: true } }),
     "renders/pcb.svg.revision.json": JSON.stringify({ sourceSha256: hash("(kicad_pcb)"), artifactSha256: hash("svg") }), "renders/board.glb.revision.json": JSON.stringify({ sourceSha256: hash("(kicad_pcb)"), artifactSha256: hash("glb") }),
@@ -41,7 +41,7 @@ test("product handoff ZIP includes native/library dependencies and source invent
   await writeFile(join(project.dir,"exports/old.bak"), "backup");
   const r = await portableHandoff(ctx,"handoff.zip",zipFiles);
   const files = (r.json as {files:string[]}).files;
-  for (const name of ["board.kicad_pcb","board.kicad_sch","board.kicad_pro","Parts.pretty/X.kicad_mod","handoff-inventory.json","exports/schematic.pdf"]) expect(files).toContain(name);
+  for (const name of ["board.kicad_pcb","board.kicad_sch","board.kicad_pro","board.components.json","Parts.pretty/X.kicad_mod","handoff-inventory.json","exports/schematic.pdf"]) expect(files).toContain(name);
   expect(files).not.toContain("exports/old.bak"); expect((await readFile(join(project.dir,"exports/handoff.zip"))).readUInt32LE()).toBe(0x04034b50);
 });
 test("changed source during archive assembly preserves the previous archive", async () => {

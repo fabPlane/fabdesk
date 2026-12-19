@@ -85,6 +85,8 @@ linux:
       filter: ["fabdesk-core*", "open-catalog/**"]
     - from: ../../dist/pcb/linux-${arch}/
       to: pcb
+    - from: scripts/linux/kicad-cli
+      to: tools/kicad-cli
 win:
   icon: build/icon.ico
   executableName: fabplane
@@ -109,5 +111,6 @@ win:
     - from: scripts/fabdesk-hide-pcb-console.cjs
       to: pcb/fabdesk-hide-pcb-console.cjs
 nsis:
+  include: build/install-attribution.nsh
   oneClick: false
   allowToChangeInstallationDirectory: true

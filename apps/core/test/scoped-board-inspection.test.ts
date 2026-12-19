@@ -112,22 +112,25 @@ test("deferred source operations retain the original directory identity, not a n
   await expect(queued!.run({ signal: new AbortController().signal, progress: () => {} })).rejects.toThrow("ownership changed");
   expect(executed).toBe(false);
 });
-test("direct MCP and capability dispatch preserve the same explicit source selector", async () => {
+test("direct MCP preserves the explicit source selector", async () => {
   const f = await fixture();
-  for (const hidden of [false, true]) {
+  for (const sourceId of ["a", "b"]) {
     const server = new McpServer({ name: "scope-test", version: "0" });
-    attachToRegistry(server, f.registry, f.factory, { initialTools: hidden ? ["project_status"] : ["project_status", "pcb_inspect"] });
+    attachToRegistry(server, f.registry, f.factory, { initialTools: ["project_status", "pcb_inspect"] });
     const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
     await server.connect(serverTransport);
-    const client = new Client({ name: "scope-client", version: "0" }); await client.connect(clientTransport);
+    const client = new Client({ name: "scope-client", version: "0" });
+    await client.connect(clientTransport);
     try {
-      const sourceId = hidden ? "b" : "a", args = { project: f.project.id, kinds: ["components"], board: { ...f.board, sourceId } };
-      if (hidden) await client.callTool({ name: "capability_search", arguments: { query: "pcb_inspect" } });
-      if (!hidden) expect((await client.callTool({ name: "pcb_inspect", arguments: { project: f.project.id, kinds: ["components"] } })).isError).toBe(true);
-      const result = await client.callTool(hidden ? { name: "capability_call", arguments: { name: "pcb_inspect", arguments: args } } : { name: "pcb_inspect", arguments: args });
+      const args = { project: f.project.id, kinds: ["components"], board: { ...f.board, sourceId } };
+      expect((await client.callTool({ name: "pcb_inspect", arguments: { project: f.project.id, kinds: ["components"] } })).isError).toBe(true);
+      const result = await client.callTool({ name: "pcb_inspect", arguments: args });
       expect(result.isError).not.toBe(true);
       expect(result.structuredContent).toMatchObject({ _board: { sourceId, projectId: f.project.id } });
-    } finally { await client.close(); await server.close(); }
+    } finally {
+      await client.close();
+      await server.close();
+    }
   }
   expect(f.calls).toEqual([join(f.root, "boards/a"), join(f.root, "boards/b")]);
 });

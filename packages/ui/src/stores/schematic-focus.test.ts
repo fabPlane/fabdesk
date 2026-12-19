@@ -34,3 +34,19 @@ test("manual navigation dismisses focus and late requests from another core cann
   s.getState().setWorkspaceArea("outputs"); expect(s.getState().schematicFocus).toBeNull();
   s.getState().clearSchematicFocus(); expect(s.getState().workspaceArea).toBe("outputs");
 });
+
+test("returning from schematic focus consumes the return entry and Back clears focus", async () => {
+  const s = store();
+  s.getState().setActiveProject("project-a");
+  s.getState().setBoardTab("3d");
+  await Promise.resolve();
+  const history = s.getState().navigationHistory;
+  s.getState().requestSchematicFocus(focus(), "local");
+  await Promise.resolve();
+  s.getState().clearSchematicFocus();
+  expect(s.getState().navigationHistory).toEqual(history);
+  s.getState().requestSchematicFocus(focus(), "local");
+  s.getState().navigateBack();
+  expect(s.getState().schematicFocus).toBeNull();
+  expect(s.getState().boardTab).toBe("3d");
+});

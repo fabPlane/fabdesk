@@ -209,3 +209,15 @@ test("concurrent publication on the same project is refused while the first run 
   finally { release(); }
   expect((await first).isError).toBe(false);
 });
+
+test("handoff permits offline model warnings and reports them",async()=>{
+ const f=await fixture(); let called=false;
+ f.ctx.services.kicad.prepareModels=async(_cli,options)=>{
+  called=true;expect(options.allowOffline).toBe(true);
+  expect(options.localOnly).toBe(false);
+  return {warnings:["offline exact model missing"]};
+ };
+ const result=await f.run();expect(called).toBe(true);expect(result.isError).toBe(false);
+ expect(result.json).toMatchObject({warnings:["offline exact model missing"]});
+ expect(result.text).toContain("offline exact model missing");
+});

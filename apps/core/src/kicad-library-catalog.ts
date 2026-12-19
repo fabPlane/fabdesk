@@ -274,6 +274,11 @@ function describeFootprint(libId: string, root: SExpr[]): PartDescription | null
   };
 }
 
+/** Parse an inline project library before it has been installed in the KiCad table. */
+export function describeSourceSymbol(libId: string, text: string) {
+  return describeSymbol(libId, parseSExpr(text), libId.slice(libId.indexOf(":") + 1));
+}
+
 function describeSymbol(libId: string, root: SExpr[], name: string): PartDescription | null {
   const library = find(root, "kicad_symbol_lib") ?? root;
   let symbol = children(library, "symbol").find((entry) => atom(entry, 1) === name);
@@ -284,10 +289,10 @@ function describeSymbol(libId: string, root: SExpr[], name: string): PartDescrip
       children(library, "symbol").find((entry) => atom(entry, 1) === base),
       symbol,
     );
-  const description = children(symbol, "property").find(
-    (entry) => atom(entry, 1) === "Description",
-  );
-  const datasheet = children(symbol, "property").find((entry) => atom(entry, 1) === "Datasheet");
+  const description = children(symbol, "property")
+    .reverse()
+    .find((entry) => atom(entry, 1) === "Description");
+  const datasheet = children(symbol, "property").reverse().find((entry) => atom(entry, 1) === "Datasheet");
   const datasheetUrl = atom(datasheet, 2);
   const pins = descendants(symbol, "pin").map((pin) => {
     const at = child(pin, "at");
@@ -304,7 +309,8 @@ function describeSymbol(libId: string, root: SExpr[], name: string): PartDescrip
     kind: "symbol",
     libId,
     description: atom(description, 2) ?? "",
-    ...(datasheetUrl ? { datasheet: datasheetUrl } : {}),
+    ...(datasheetUrl && datasheetUrl !== "~" ? { datasheet: datasheetUrl } : {}),
+    referencePrefix: atom(children(symbol, "property").reverse().find(entry => atom(entry, 1) === "Reference"), 2) ?? "",
     pins: unique,
     roleSuitability: [
       usbPowerRole(

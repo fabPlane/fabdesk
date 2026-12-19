@@ -1,0 +1,72 @@
+name: Assembly preview
+on:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - "packages/ui/src/board/**"
+      - "packages/kicad/**"
+      - "packages/protocol/src/assembly*.ts"
+      - "packages/tools/src/tools/render.ts"
+      - "packages/client-core/src/*board-model*.ts"
+      - ".github/workflows/assembly-preview.yml"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: assembly-preview-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  preview:
+    name: 3D checks (${{ matrix.name }})
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: linux-x64, runner: ubuntu-latest }
+          - { name: macos-arm64, runner: blacksmith-6vcpu-macos-15 }
+          - { name: windows-x64, runner: blacksmith-4vcpu-windows-2025 }
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Allow long paths (Windows)
+        if: runner.os == 'Windows'
+        run: git config --global core.longpaths true
+
+      - uses: actions/checkout@v5
+        with:
+          submodules: false
+          persist-credentials: false
+
+      # bun install's frozen lockfile needs every workspace on disk. These three submodules are public; the private
+      # vendor/fabplane is not needed (nothing the suite imports reaches it), so no deploy key.
+      - name: Init the public submodules
+        run: git submodule update --init --depth 1 vendor/fab_cad vendor/fab_pcb vendor/fabplane-cli
+
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.4.0
+
+      # Install cold: actions/cache is not permitted by the repository Actions policy.
+      # No lifecycle scripts: the suite needs none, and they would fetch Electron and other desktop-only binaries.
+      - run: bun install --frozen-lockfile --ignore-scripts
+
+      - name: Check model geometry, interaction, fit and caching
+        run: >-
+          bun scripts/with-test-tmp.ts bun test
+          ./packages/kicad/test/assembly-geometry.test.ts
+          ./packages/kicad/test/assembly-preview.test.ts
+          ./packages/kicad/test/glb-integrity.test.ts
+          ./packages/kicad/test/model-alignment.test.ts
+          ./packages/kicad/test/universal-resolver.test.ts
+          ./packages/kicad/test/multi-source.test.ts
+          ./packages/client-core/src/progressive-board-model.test.ts
+          ./packages/ui/src/board/assembly-fit.test.ts
+          ./packages/ui/src/board/model-part-selection.test.ts
+          ./packages/ui/src/board/preview-interaction.test.ts
+          ./packages/ui/src/board/preview-quality.test.ts
+          ./packages/ui/src/board/mechanical/camera-fit.test.ts

@@ -1,6 +1,7 @@
 import { WorkHub } from "./work-hub";
 import { prepareAgentCli } from "./agent-cli";
 /** `fabdesk-core serve`: bind, write the handshake, print the ReadyLine, run until told to stop. */
+import { agentPython } from "./engineering-python";
 import { AGENT_OWNER_DIR, recoverAgentProcesses, stopAgentProcess } from "@fabdesk/agents";
 import { chmod, mkdir, rename, writeFile, unlink } from "node:fs/promises";
 import { join, basename } from "node:path";
@@ -9,8 +10,9 @@ import type { DaemonHandshake, DoctorReport, ReadyLine, Settings } from "@fabdes
 import { usageArchiveAllowed } from "@fabdesk/protocol";
 import {
   ToolError,
-  createRegistry,
-  toolsMarkdown,
+  createUiToolRegistry,
+  createV2Registry,
+  v2ToolsMarkdown,
   type CoreServices,
   type ProjectHandle,
   type ToolRegistry,
@@ -42,7 +44,7 @@ import type { Hono } from "hono";
 import { createApp, type Env } from "./http/app";
 import { JobRunner } from "./jobs";
 import { logger, errMsg } from "./log";
-import { McpSessionManager, projectStartToolsets, RAISED_TOOL_TIMEOUT_AGENTS } from "./mcp-sessions";
+import { McpSessionManager, RAISED_TOOL_TIMEOUT_AGENTS } from "./mcp-sessions";
 import { machineName } from "./net";
 import { Notifier } from "./notifier";
 import { ProjectStore } from "./projects";
@@ -54,7 +56,8 @@ import {
   sentryUserFromAuth,
   setSentryUser,
 } from "./sentry";
-import { ProductAnalytics, analyticsBuild } from "./product-analytics";
+import { downloadOrigin } from "./download-origin";
+import { ProductAnalytics, analyticsBuild, telemetryEnabled } from "./product-analytics";
 import { Funnel, trackBoardBuilds } from "./funnel";
 import { RunTelemetry } from "./run-telemetry";
 import { buildInfo } from "./build-info";
@@ -380,6 +383,7 @@ export async function serve(opts: ServeOptions = {}): Promise<Daemon> {
     version: config.version,
     store: store.settings,
     allowed: () => reportsProductEvents && hasArchiveConsent(),
+    activityLinks: funnel,
     identity: () => {
       const state = auth.state();
       const accountSubject =
@@ -434,9 +438,14 @@ export async function serve(opts: ServeOptions = {}): Promise<Daemon> {
       }
     },
   );
-  funnel.record("onboarding_app_launched");
-  if (adopted.phId) funnel.record("onboarding_landing");
   const signedIn = auth.state();
+  const priorSubject = funnel.identifiedSubject();
+  if (priorSubject && (signedIn.status === "signed_out" ||
+      (signedIn.status === "signed_in" && signedIn.principal?.subject?.trim() !== priorSubject))) {
+    funnel.resetIdentity();
+  }
+  funnel.recordLaunch(reportsProductEvents && telemetryEnabled() ? downloadOrigin : undefined);
+  if (adopted.phId) funnel.record("onboarding_landing");
   if (signedIn.status === "signed_in" && signedIn.principal?.subject) {
     funnel.identify(signedIn.principal.subject);
   }
@@ -509,25 +518,25 @@ export async function serve(opts: ServeOptions = {}): Promise<Daemon> {
     });
   }
 
-  const registry = createRegistry({ channel: config.channel });
-  /** The board workflow stage tools are registered (board_check is the first of them). */
-  const boardWorkflowReady = () => registry.get("board_check") !== undefined;
+  const registry = createUiToolRegistry();
+  const v2AllRegistry = createV2Registry({ includeCad: true, includeSim: true });
+  const v2CoreRegistry = createV2Registry();
   const ctxFactory = createContextFactory({ services, projects, tokens, telemetry });
   const mcp = new McpSessionManager({
-    registry,
+    uiRegistry: registry,
     ctxFactory,
     version: config.version,
     userInput: {
-      enabledFor: (token) => runs.isActiveRunToken(token),
+      enabledFor: (token) =>
+        process.env["FABDESK_NONINTERACTIVE"] !== "1" && runs.isActiveRunToken(token),
       handle: (token, req, signal) => runs.requestUserInput(token, req, signal),
     },
     permissionPrompt: {
       enabledFor: (token) => runs.isSupervisedRunToken(token),
       handle: (token, req) => runs.permissionPrompt(token, req),
     },
-    // an external session (stdio proxy, `?project=`) starts with the toolsets a desktop run on that project gets
-    startToolsets: async (ref) => projectStartToolsets(registry, await projects.resolve(ref)),
     // only agents whose tool timeout fabdesk raised wait the full durable wait (Cursor and Grok keep their default)
+    hasProject: token => Boolean(tokens.lookup(token)?.projectId),
     ownRun: (token) => RAISED_TOOL_TIMEOUT_AGENTS.has(runs.activeRunAgent(token) ?? ""),
   });
 
@@ -536,6 +545,10 @@ export async function serve(opts: ServeOptions = {}): Promise<Daemon> {
   let mcpUrl = "";
   let cliPath: Promise<string> | undefined;
   const activeCli = () => cliPath ??= prepareAgentCli(config.home, /^(bun|bun-debug)(\.exe)?$/i.test(basename(process.execPath)) ? [process.execPath, fileURLToPath(new URL("./main.ts", import.meta.url))] : [process.execPath]).catch(error => { cliPath = undefined; throw error; });
+  const pythonForAgent = () => agentPython(config.home).catch(error => {
+    logger.warn("Agent Python unavailable", { error: String(error) });
+    return undefined;
+  });
   const runs = new AgentRunManager({
     store,
     emit: (e) => bus.emit(e),
@@ -546,10 +559,6 @@ export async function serve(opts: ServeOptions = {}): Promise<Daemon> {
     ...(agentMcpProfile(agentInterface) ? { mcpProfile: agentMcpProfile(agentInterface)! } : {}),
     adapters,
     settings: () => store.settings.get(),
-    // a project that already has a placed board starts with the board toolset loaded, not behind load_toolset;
-    // only once the board workflow's check stage is registered (the set is board_job alone before that)
-    // (projectStartToolsets: the same decision external MCP sessions get through `startToolsets` below)
-    extraToolsets: (project) => projectStartToolsets(registry, project),
     workspaceDir: join(config.home, "workspace"),
     telemetry,
     agentEnvironment: async ({ cwd, project }) => {
@@ -557,7 +566,9 @@ export async function serve(opts: ServeOptions = {}): Promise<Daemon> {
         services.kicad.resolveCli().catch(() => null),
         services.design.status(),
       ]);
+      const python = await pythonForAgent();
       return {
+        ...python?.env,
         [AGENT_OWNER_DIR]: ownerDir,
         FABDESK_PROJECT_DIR: cwd,
         FABDESK_CLI: await activeCli(),
@@ -575,7 +586,9 @@ export async function serve(opts: ServeOptions = {}): Promise<Daemon> {
     },
     // Only fabdesk's own tools have annotations the classifier trusts; another server's tool is a write.
     annotationsFor: (tool, server) =>
-      server === null || server === "fabdesk" ? registry.get(tool)?.annotations : undefined,
+      server === null || server === "fabdesk"
+        ? (v2AllRegistry.get(tool)?.annotations ?? registry.get(tool)?.annotations)
+        : undefined,
     resolveProject: (id) => projects.handle(id),
     projectTransitioning: (id) => projects.isPromoting(id),
     ...(opts.approvalTimeoutMs !== undefined ? { approvalTimeoutMs: opts.approvalTimeoutMs } : {}),
@@ -589,23 +602,30 @@ export async function serve(opts: ServeOptions = {}): Promise<Daemon> {
         .map((f) => join(project.dir, "sketches", f.path));
       const board = project.manifest().board;
       const cli = await services.kicad.resolveCli().catch(() => null);
+      const python = await pythonForAgent();
       return agents.writeAgentDocs(project.dir, {
+        engineeringPython: python?.kind,
         projectName: project.name,
-        toolsMarkdown: toolsMarkdown(registry),
-        boardWorkflow: boardWorkflowReady(),
+        toolsMarkdown: v2ToolsMarkdown(v2CoreRegistry),
+        boardWorkflow: false,
+        v2Mode: true,
         ...(agentId === "codex" && store.settings.get().agents.codex?.permissionMode !== "bypass"
-          ? { fabdeskCliUnavailableReason: "Codex workspace shell networking does not reach the desktop loopback endpoint. Use MCP capability_search/capability_call or direct MCP tools for tool discovery and execution; do not retry fabpcb tool requests from the shell." }
+          ? {
+              fabdeskCliUnavailableReason:
+                "Desktop calls use MCP (loopback blocked).",
+            }
           : { fabdeskCli: await activeCli() }),
         ...(cli ? { kicadCli: cli.path } : {}),
+        bundledRouter: Boolean(process.env.FREEROUTING_JAR && process.env.FABDESK_FREEROUTING_JAVA),
         shellExecutables: Object.fromEntries(
-          ["python3", "rg", "bun"].flatMap((name) => {
+          (python ? ["rg", "bun"] : ["python3", "rg", "bun"]).flatMap((name) => {
             const path = Bun.which(name);
             return path ? [[name, path]] : [];
           }),
         ),
         sketches,
         board: {
-          layers: board.layers,
+          ...(board.layers !== undefined ? { layers: board.layers } : {}),
           ...(board.widthMm !== undefined ? { widthMm: board.widthMm } : {}),
           ...(board.heightMm !== undefined ? { heightMm: board.heightMm } : {}),
           ...(board.template !== undefined ? { template: board.template } : {}),
@@ -621,11 +641,12 @@ export async function serve(opts: ServeOptions = {}): Promise<Daemon> {
     runs,
     projects,
     settings: () => store.settings.get(),
-    // KiCad measurements and the review gate decide "verified" for a project with a placed board (a fresh circuit design keeps
-    // the DRC/ERC plan until its board exists), while the board workflow is registered and the setting is not off
+    // v2 retired the v1 board_review / recordAcceptance tools; Finish It judges projects from
+    // saved DRC/ERC reports (reports/drc.json + reports/erc.json) unless a caller explicitly
+    // supplies opts.boardChecks.
     boardChecks:
       opts.boardChecks ??
-      ((project) => boardChecksApply(project.dir, { workflowReady: boardWorkflowReady(), settings: store.settings.get() })),
+      ((project) => boardChecksApply(project.dir, { workflowReady: false, settings: store.settings.get() })),
   });
 
   let resolveClosed!: (reason: string) => void;
@@ -685,6 +706,7 @@ export async function serve(opts: ServeOptions = {}): Promise<Daemon> {
     projects,
     tokens,
     registry,
+    ...(!agentInterface ? { agentCliRegistry: v2CoreRegistry } : {}),
     ctxFactory,
     services,
     mcp,
@@ -980,6 +1002,7 @@ export async function serve(opts: ServeOptions = {}): Promise<Daemon> {
       for (const archive of archives) archive.close();
       await telemetry.shutdown();
       await productAnalytics.flush();
+      await Promise.race([funnel.flush(), Bun.sleep(1_000)]);
       await backfillTask;
       await Promise.allSettled([...archiveTasks]);
       store.close();

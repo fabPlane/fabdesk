@@ -33,6 +33,24 @@ export function resolveWindowsShim(path: string): string | undefined {
   } catch {
     return undefined;
   }
+  // Codex's npm shim checks for node.exe before invoking codex.js. The
+  // Windows shell rejects quoted MCP settings, and node.exe alone isn't
+  // the CLI. Follow only the recognized package layout, without a shell.
+  if (/"%dp0%[\\/]?node_modules[\\/]@openai[\\/]codex[\\/]bin[\\/]codex\.js"/i.test(text)) {
+    const arch = process.arch === "arm64" ? "arm64" : process.arch === "x64" ? "x64" : undefined;
+    if (!arch) return undefined;
+    const triple = arch === "arm64" ? "aarch64-pc-windows-msvc" : "x86_64-pc-windows-msvc";
+    const modules = join(dirname(path), "node_modules");
+    const pkg = join(modules, "@openai", "codex");
+    const platform = `codex-win32-${arch}`;
+    for (const root of [join(pkg, "node_modules", "@openai", platform), join(modules, "@openai", platform), pkg]) {
+      for (const folder of ["bin", "codex"]) {
+        const exe = join(root, "vendor", triple, folder, "codex.exe");
+        if (isExecutableFile(exe)) return exe;
+      }
+    }
+    return undefined;
+  }
   const m = /"%(?:dp0|~dp0)%[\\/]?([^"]+\.(?:exe|cmd|bat))"/i.exec(text);
   if (!m?.[1]) return undefined;
   // The shim spells its target with backslashes; split on either separator so the join is correct

@@ -305,6 +305,14 @@ export class CoreClient {
   async readFileBlob(projectId: string, path: string): Promise<Blob> {
     const res = await this.fetchImpl(this.fileUrl(projectId, path), { headers: this.headers() });
     if (!res.ok) throw new CoreHttpError(res.status, path, res.statusText);
+    // Electron can reject response.blob() for a large GLB even after the
+    // complete response arrived. Buffer only known, preview-sized models.
+    if (/\.glb$/i.test(path)) {
+      const length = Number(res.headers.get("content-length"));
+      if (length > 0 && length <= 80 * 1024 * 1024) {
+        return new Blob([await res.arrayBuffer()], { type: res.headers.get("content-type") ?? "model/gltf-binary" });
+      }
+    }
     return res.blob();
   }
   async readJson<T = unknown>(projectId: string, path: string): Promise<T> {
@@ -642,10 +650,11 @@ export class CoreClient {
     return this.request(`/jobs/${encodeURIComponent(id)}`);
   }
   /** Waits for a job to finish, polling; resolves with the final Job. */
-  async waitJob(id: string, opts?: { intervalMs?: number; signal?: AbortSignal }): Promise<Job> {
+  async waitJob(id: string, opts?: { onNote?: (note:string|null)=>void; intervalMs?: number; signal?: AbortSignal }): Promise<Job> {
     const interval = opts?.intervalMs ?? 750;
     for (;;) {
       const job = await this.getJob(id);
+      opts?.onNote?.(job.note);
       if (job.status === "done" || job.status === "failed" || job.status === "cancelled")
         return job;
       if (opts?.signal?.aborted) return job;

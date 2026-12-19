@@ -98,20 +98,24 @@ function copyBundledKicad(context, src = stageRoot(context)) {
   return dest;
 }
 
-function jreSigningBinaries(appPath) {
-  const root = join(appPath, "Contents", "Resources", "pcb", "freerouting", "jre");
+function signingBinaries(appPath, root, include) {
   if (!existsSync(root)) return [];
   const binaries = [];
   function visit(dir) {
     for (const entry of readdirSync(dir, { withFileTypes: true })) {
       const path = join(dir, entry.name);
       if (entry.isDirectory()) visit(path);
-      else if (entry.isFile() && (entry.name.endsWith(".dylib") || path === join(root, "bin", "java")))
+      else if (entry.isFile() && include(path))
         binaries.push(relative(appPath, path));
     }
   }
   visit(root);
   return binaries;
+}
+
+function jreSigningBinaries(appPath) {
+  const root = join(appPath, "Contents", "Resources", "pcb", "freerouting", "jre");
+  return signingBinaries(appPath, root, path => path.endsWith(".dylib") || path === join(root, "bin", "java"));
 }
 
 /** --deep can preserve an existing Bun signature without applying our JIT entitlements. */
@@ -153,13 +157,12 @@ module.exports = async function afterPack(context) {
     console.warn(`after-pack: ${appPath} not found, skipping ad-hoc signing`);
     return;
   }
-  // electron-builder's binaries list takes literal paths, not globs. Enumerate all JRE
-  // dylibs (including lib/server/libjvm.dylib) before its hardened-runtime signing step.
+  // electron-builder needs literal paths for the bundled JRE libraries.
   const madeWritable = makeOwnerWritable(appPath);
   if (madeWritable > 0) console.log(`after-pack: made ${madeWritable} read-only bundle entries owner-writable`);
-  const jreBinaries = jreSigningBinaries(appPath);
+  const sidecars = jreSigningBinaries(appPath);
   const options = context.packager.platformSpecificBuildOptions;
-  options.binaries = [...new Set([...(options.binaries ?? []), ...jreBinaries])];
+  options.binaries = [...new Set([...(options.binaries ?? []), ...sidecars])];
   if (process.env.CSC_LINK || process.env.CSC_NAME) return; // real signing will run with this list
   const bundleId = context.packager.appInfo.id ?? "com.tensorfleet.fabdesk";
   const entitlements = join(__dirname, "..", "build", "entitlements.mac.plist");

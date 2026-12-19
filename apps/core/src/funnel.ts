@@ -69,6 +69,7 @@ const TOOL_EVENTS: Record<string, FunnelEventName[]> = {
 
 export type FunnelCapture = {
   event: string;
+  timestamp?: string;
   distinct_id: string;
   properties?: Record<string, unknown>;
 };
@@ -173,13 +174,48 @@ export class Funnel {
     return merged;
   }
 
+  /** One attempt per profile, independent of account changes or later opt-in. */
+  recordLaunch(origin?: () => string | undefined): boolean {
+    const key = "funnel_download_checked";
+    let downloadId: string | undefined;
+    if (origin && !this.opts.store.settings.readRaw(key)) {
+      this.opts.store.settings.writeRaw(key, true);
+      const launched = this.opts.store.funnel.list().some((e) => e.event === "onboarding_app_launched");
+      if (!launched && this.optedIn() && this.captureEnabled()) downloadId = origin();
+    }
+    return this.record("onboarding_app_launched", downloadId ? { fp_download_id: downloadId } : undefined);
+  }
+
   record(event: FunnelEventName, extra?: Record<string, string>): boolean {
     if (!this.optedIn()) return false;
     const distinctId = this.distinctId();
-    if (!this.opts.store.funnel.insert(distinctId, event, this.now().toISOString())) return false;
+    const timestamp = this.now().toISOString();
+    if (!this.opts.store.funnel.insert(distinctId, event, timestamp)) return false;
     const properties = this.eventProperties(extra);
-    this.enqueue(() => this.capture({ event, distinct_id: distinctId, properties }));
+    const token = extra?.["fp_download_id"];
+    if (event === "onboarding_app_launched" && token && /^[a-f0-9]{32}$/.test(token)) {
+      properties["fp_download_id"] = token;
+    }
+    this.enqueue(() => this.capture({ event, distinct_id: distinctId, properties, timestamp }));
     return true;
+  }
+
+  /** Snapshot the owner when the action happens, never when its batch finishes. */
+  activityOwner(subject?: string): string | null {
+    if (!this.captureEnabled() || !this.optedIn()) return null;
+    if (this.identifiedSubject() !== (subject?.trim() || null)) return null;
+    return this.distinctId();
+  }
+
+  linkActivity(owner: string, uuids: string[], allowed: () => boolean): void {
+    this.enqueue(async () => {
+      if (!allowed() || !this.optedIn()) return;
+      await this.capture({
+        event: "fabdesk_activity_link",
+        distinct_id: owner,
+        properties: { activity_uuids: uuids.join(",") },
+      }, () => allowed() && this.optedIn());
+    });
   }
 
   /** Drop the signed-in subject and mint a new anon id. First-touch handoff stays install-level. */
@@ -192,6 +228,8 @@ export class Funnel {
     const id = subject.trim();
     if (!id || !this.optedIn()) return;
     if (this.identifiedSubject() === id) return;
+    // Direct account switches must not identify the previous account's anonymous ID again.
+    if (this.identifiedSubject()) this.resetIdentity();
     const anon = this.adoptedOrMintedAnon();
     this.opts.store.settings.writeRaw(SUBJECT_KEY, id);
     const once = this.setOnceProperties();
@@ -347,7 +385,7 @@ ${handoff ? `<ul>${handoff}</ul>` : "<p>none</p>"}
     });
   }
 
-  private async capture(body: FunnelCapture): Promise<void> {
+  private async capture(body: FunnelCapture, allowed?: () => boolean): Promise<void> {
     const key = posthogKey(this.env);
     if (!key) return;
     const host = posthogHost(this.env).replace(/\/$/, "");
@@ -361,16 +399,18 @@ ${handoff ? `<ul>${handoff}</ul>` : "<p>none</p>"}
       api_key: key,
       event: body.event,
       properties,
-      timestamp: this.now().toISOString(),
+      timestamp: body.timestamp ?? this.now().toISOString(),
     });
     const url = `${host}/capture/`;
     let lastError: string | undefined;
     for (let attempt = 1; attempt <= 3; attempt++) {
+      if (allowed && !allowed()) return;
       try {
         const res = await this.fetchImpl(url, {
           method: "POST",
           headers: { "content-type": "application/json" },
           body: payload,
+          signal: AbortSignal.timeout(8_000),
         });
         if (res.ok) return;
         lastError = `HTTP ${res.status}`;

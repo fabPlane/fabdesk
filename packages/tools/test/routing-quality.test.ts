@@ -2,7 +2,7 @@ import { expect, test } from "bun:test";
 import { readFile, mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { copperBoard, netFacts, quality, qualityText, recordRemoval, referenceFacts, consumeReference, routingCopperLayers } from "../src/routing-quality";
+import { copperChangeText, copperBoard, netFacts, quality, qualityText, recordRemoval, referenceFacts, consumeReference, routingCopperLayers } from "../src/routing-quality";
 
 test("routing playback layers come from the native board instead of parent project defaults", () => {
   expect(routingCopperLayers('(kicad_pcb (layers (0 "F.Cu" signal) (31 "B.Cu" signal) (2 "In2.Cu" power) (1 "In1.Cu" signal) (44 "Edge.Cuts" user)))')).toEqual(["F.Cu", "In1.Cu", "In2.Cu", "B.Cu"]);
@@ -40,7 +40,9 @@ test("sequential removals keep first full-net reference; consumption is net-scop
     const before=boardOf(segment("a","A_P",0.3,10)+segment("b","A_P",0.2,2)+segment("c","A_N",0.2,11));
     const first=boardOf(segment("b","A_P",0.2,2)+segment("c","A_N",0.2,11));
     const second=boardOf(segment("c","A_N",0.2,11));
-    expect((await recordRemoval(dir,before,first))?.nets[0]?.lengthMm).toBe(10);
+    const facts = (await recordRemoval(dir,before,first))!;
+    expect(facts.nets[0]?.lengthMm).toBe(10);
+    expect(copperChangeText(facts)).toContain("A_P: length 12 → 2 mm");
     await recordRemoval(dir,first,second);
     expect((await referenceFacts(dir,second.revision))[0]?.lengthMm).toBe(12);
     expect(await referenceFacts(dir,"different-revision")).toEqual([]);

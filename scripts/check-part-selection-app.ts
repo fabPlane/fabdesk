@@ -26,9 +26,21 @@ const index = await inspectSelectionIndex(client, projectId);
 if (!index.pcb?.parts.some(p => p.ref === reference) || !index.sheets.some(s => s.parts.some(p => p.ref === reference))) throw new Error("Fixture must contain the selected part in its source-verified PCB and schematic previews.");
 await bridge("/ui", { action: "selectProject", args: [projectId] });
 await page(`window.__selectionErrors=[];window.addEventListener('error',e=>window.__selectionErrors.push(e.message));window.addEventListener('unhandledrejection',e=>window.__selectionErrors.push(String(e.reason)));`);
-const open = async (tab: string) => { await bridge("/ui", { action: "openTab", args: [tab] }); await until(tab === "3d" ? `!!document.querySelector('.fd-model-viewport canvas') && !document.querySelector('.fd-model-message')` : `!!document.querySelector('.fd-svg-host canvas')`); if (!baseline) await until(`!!document.querySelector('.fd-part-selection-bar select option[value=${JSON.stringify(reference)}]')`); await sleep(350); if (tab !== "3d") { await bridge("/click", { selector: '.fd-svg-fit-button[title="Show the whole drawing"]' }); await until(`document.querySelector('.fd-svg-zoom-value')?.textContent==='100%'`); } };
+const modelReady = `!!document.querySelector('.fd-model-viewport canvas') && !document.querySelector('.fd-model-message')`;
+const open = async (tab: string) => {
+  await bridge("/ui", { action: "openTab", args: [tab] });
+  await until(tab === "3d" ? modelReady : tab === "pcb"
+    ? `(${modelReady}) || !!document.querySelector('.fd-svg-host canvas')`
+    : `!!document.querySelector('.fd-svg-host canvas')`);
+  if (!baseline) await until(`!!document.querySelector('.fd-part-selection-bar select option[value=${JSON.stringify(reference)}]')`);
+  await sleep(350);
+  if (tab !== "3d" && !await page(modelReady)) {
+    await bridge("/click", { selector: '.fd-svg-fit-button[title="Show the whole drawing"]' });
+    await until(`document.querySelector('.fd-svg-zoom-value')?.textContent==='100%'`);
+  }
+};
 // Comparisons persist in the isolated profile; begin the walkthrough in one view.
-if (await page(`!!document.querySelector('button[aria-label="Close all views"]')`)) await bridge("/click", { selector: 'button[aria-label="Close all views"]' });
+if (await page(`!!document.querySelector('button[aria-label="Exit comparison"]')`)) await bridge("/click", { selector: 'button[aria-label="Exit comparison"]' });
 const selected = () => page(`document.querySelector('.fd-part-selection-bar select')?.value`);
 const pick = async (view: "pcb" | "schematic", ref: string, scope = "") => {
   await until(`!document.querySelector('[data-focus-motion="running"]')`);
@@ -43,13 +55,23 @@ const pick = async (view: "pcb" | "schematic", ref: string, scope = "") => {
   await bridge("/click", { x: rect.x + (bounds.x + bounds.width / 2 - box[0]!) / box[2]! * rect.width, y: rect.y + (bounds.y + bounds.height / 2 - box[1]!) / box[3]! * rect.height });
 };
 await open("pcb");
-const zoomBefore = await page(`document.querySelector('.fd-svg-zoom-value')?.textContent`);
-await pick("pcb", reference);
-if (!baseline) {
-  await until(`document.querySelector('.fd-part-selection-bar select')?.value===${JSON.stringify(reference)}`);
-  check("PCB click selects the component", await selected() === reference);
-  check("Selecting does not zoom the drawing", await page(`document.querySelector('.fd-svg-zoom-value')?.textContent`) === zoomBefore);
-  check("PCB highlight is visible", await page(`!!document.querySelector('[data-component-ref=${JSON.stringify(reference)}]')`));
+if (await page(modelReady)) {
+  // The 2D assembly view uses the same verified GLB as 3D. Comparison
+  // mode below still exercises coordinate picking in the native drawing.
+  if (!baseline) {
+    await bridge("/click", { selector: `.fd-part-selection-bar select option[value=${JSON.stringify(reference)}]` });
+    await until(`document.querySelector('.fd-model-viewport canvas')?.dataset.selectedComponent===${JSON.stringify(reference)}`);
+    check("2D assembly selection highlights the model", await selected() === reference);
+  }
+} else {
+  const zoomBefore = await page(`document.querySelector('.fd-svg-zoom-value')?.textContent`);
+  await pick("pcb", reference);
+  if (!baseline) {
+    await until(`document.querySelector('.fd-part-selection-bar select')?.value===${JSON.stringify(reference)}`);
+    check("PCB click selects the component", await selected() === reference);
+    check("Selecting does not zoom the drawing", await page(`document.querySelector('.fd-svg-zoom-value')?.textContent`) === zoomBefore);
+    check("PCB highlight is visible", await page(`!!document.querySelector('[data-component-ref=${JSON.stringify(reference)}]')`));
+  }
 }
 await capture("01-pcb");
 await open("schematic");
@@ -67,7 +89,7 @@ if (!baseline) {
   await open("schematic"); check("3D selection follows back to schematic", await selected() === "R2");
   await pick("schematic", "R1"); await until(`document.querySelector('.fd-part-selection-bar select')?.value==='R1'`); check("Schematic click changes the shared selection", true);
   await open("pcb"); check("Schematic selection follows back to PCB", await selected() === "R1");
-  await page(`document.querySelector('.fd-svg-host').focus()`); await bridge("/key", { key: "Escape" });
+  await page(`document.querySelector('.fd-svg-host, .fd-model-viewport canvas').focus()`); await bridge("/key", { key: "Escape" });
   await until(`!document.querySelector('[data-component-ref]')`); check("Escape clears the PCB highlight", await selected() === "");
   await open("3d"); check("Escape also clears the 3D selection", await selected() === "");
   await open("schematic"); check("Escape also clears schematic selection", await selected() === "");
@@ -78,7 +100,9 @@ if (!baseline) {
   const allHighlighted = (ref: string) => `document.querySelectorAll('.fd-comparison-pane [data-component-ref="${ref}"]').length===2 && document.querySelector('.fd-comparison-pane[data-view="3d"] canvas')?.dataset.selectedComponent==='${ref}'`;
   await until(allHighlighted("U1"));
   check("All three views highlight U1 simultaneously", true);
-  check("Color fill replaces box outlines in both drawings and the 3D mesh", await page(`document.querySelectorAll('.fd-part-selection-highlight polygon').length===2 && [...document.querySelectorAll('.fd-part-selection-highlight')].every(e=>getComputedStyle(e).borderTopWidth==='0px') && Number(document.querySelector('.fd-model-viewport canvas')?.dataset.tintedMeshes)>0`));
+  check("Drawings keep their symbol fills and the model has a noninteractive location marker", await page(`document.querySelectorAll('.fd-part-selection-highlight polygon').length===2 && [...document.querySelectorAll('.fd-part-selection-highlight')].every(e=>getComputedStyle(e).borderTopWidth==='0px') && Number(document.querySelector('.fd-model-viewport canvas')?.dataset.tintedMeshes)>0`));
+  await until(`!!document.querySelector('.fd-model-part-marker:not([hidden])')`);
+  check("Model marker passes clicks through", await page(`getComputedStyle(document.querySelector('.fd-model-part-marker')).pointerEvents==='none'`));
   const modelInside = `(()=>{const raw=document.querySelector('.fd-model-viewport canvas')?.dataset.componentBounds;if(!raw)return false;const b=JSON.parse(raw);return b.left>=-1&&b.right<=1&&b.top<=1&&b.bottom>=-1})()`;
   check("Only one shared component selector is shown", await page(`document.querySelectorAll('select[aria-label="Selected component across views"]').length===1`));
   await page(`window.__comparisonModel = document.querySelector('.fd-model-viewport canvas')`);
@@ -152,11 +176,11 @@ if (!baseline) {
   await until(`!document.querySelector('[data-focus-motion="running"]')`);
   const originalSize = await page(`({width:innerWidth,height:innerHeight})`);
   // Interrupt inside the renderer so bridge latency cannot miss a short animation.
-  const keyInterruption = await page(`new Promise((resolve,reject)=>{const select=document.querySelector('.fd-shared-part-selection select');select.value='R2';select.dispatchEvent(new Event('change',{bubbles:true}));const started=performance.now();const interrupt=()=>{const c=document.querySelector('.fd-model-viewport canvas');if(c.dataset.focusMotion!=='running'){if(performance.now()-started>5000)return reject(new Error('3D focus did not start'));return requestAnimationFrame(interrupt)}c.focus();c.dispatchEvent(new KeyboardEvent('keydown',{key:'ArrowUp',code:'ArrowUp',bubbles:true,cancelable:true}));const motion=c.dataset.focusMotion,bounds=c.dataset.componentBounds;setTimeout(()=>resolve({stopped:motion==='idle',stable:bounds===c.dataset.componentBounds}),400)};requestAnimationFrame(interrupt)})`);
+  const keyInterruption = await page(`new Promise((resolve,reject)=>{const select=document.querySelector('.fd-shared-part-selection select');select.value='R2';select.dispatchEvent(new Event('change',{bubbles:true}));const started=performance.now();const interrupt=()=>{const c=document.querySelector('.fd-model-viewport canvas');if(c.dataset.focusMotion!=='running'){if(performance.now()-started>5000)return reject(new Error('3D focus did not start'));return requestAnimationFrame(interrupt)}c.focus();c.dispatchEvent(new KeyboardEvent('keydown',{key:'ArrowUp',code:'ArrowUp',bubbles:true,cancelable:true}));const motion=c.dataset.focusMotion;requestAnimationFrame(()=>{const bounds=c.dataset.componentBounds;setTimeout(()=>resolve({stopped:motion==='idle',stable:bounds===c.dataset.componentBounds}),400)})};requestAnimationFrame(interrupt)})`);
   check("Keyboard panning cancels automatic 3D focus immediately", keyInterruption.stopped && keyInterruption.stable);
   await bridge("/click", { selector: 'button[aria-label="Focus selected in 3D"]' });
   await until(`!document.querySelector('[data-focus-motion="running"]')`);
-  check("A small-part keyboard pan repaints immediately", await page(`(()=>{const c=document.querySelector('.fd-model-viewport canvas'),before=c.dataset.componentBounds;c.dispatchEvent(new KeyboardEvent('keydown',{key:'ArrowUp',code:'ArrowUp',bubbles:true,cancelable:true}));return before!==c.dataset.componentBounds})()`));
+  check("A small-part keyboard pan repaints on the next frame", await page(`(()=>{const c=document.querySelector('.fd-model-viewport canvas'),before=c.dataset.componentBounds;c.dispatchEvent(new KeyboardEvent('keydown',{key:'ArrowUp',code:'ArrowUp',bubbles:true,cancelable:true}));return new Promise(resolve=>requestAnimationFrame(()=>resolve(before!==c.dataset.componentBounds)))})()`));
   for (const view of ["pcb", "schematic"]) {
     await bridge("/click", { selector: `.fd-comparison-pane[data-view="${view}"] button[aria-label="Zoom out"]` });
   }
@@ -219,9 +243,9 @@ if (!baseline) {
     await bridge("/click", { selector: '.fd-shared-part-selection option[value="R2"]' });
     await until(allHighlighted("R2")); await until(`!document.querySelector('[data-focus-motion="running"]')`);
     await bridge("/click", { selector: `button[aria-label="Expand ${label}"]` });
-    await until(`!document.querySelector('.fd-board-comparison') && !!document.querySelector('[data-component-ref="R2"]')`);
+    await until(`!document.querySelector('.fd-board-comparison') && (!!document.querySelector('[data-component-ref="R2"]') || ("${view}" === "pcb" && document.querySelector('.fd-model-viewport canvas')?.dataset.selectedComponent === "R2"))`);
     const visiblePart = (scope: string) => `(()=>{const root=document.querySelector(${JSON.stringify(scope)}),frame=root.querySelector('.fd-svg-viewport').getBoundingClientRect(),part=root.querySelector('[data-component-ref="R2"]')?.getBoundingClientRect();return !!part&&part.left>=frame.left&&part.right<=frame.right&&part.top>=frame.top&&part.bottom<=frame.bottom})()`;
-    await until(visiblePart(".fd-selectable-drawing"));
+    await until(view === "pcb" && await page(modelReady) ? modelInside : visiblePart(".fd-selectable-drawing"));
     check(`Expanding ${label} keeps the selected part visible`, true);
     await bridge("/click", { selector:'button[aria-label="Show all three views"]' });
     await until(allHighlighted("R2"));
@@ -238,7 +262,7 @@ if (!baseline) {
   await page(`document.querySelector('.fd-comparison-pane[data-view="pcb"] .fd-svg-host').focus()`); await bridge("/key", { key: "Escape" });
   await until(`!document.querySelector('[data-component-ref]') && document.querySelector('.fd-model-viewport canvas')?.dataset.selectedComponent===''`);
   check("Escape clears all three visible highlights and removes model tint", await page(`document.querySelector('.fd-model-viewport canvas')?.dataset.tintedMeshes==='0'`));
-  await bridge("/click", { selector: 'button[aria-label="Close all views"]' });
+  await bridge("/click", { selector: 'button[aria-label="Exit comparison"]' });
 
 }
 await page(`window.__motionObserver?.disconnect()`);

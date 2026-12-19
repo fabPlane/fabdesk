@@ -185,9 +185,14 @@ describe("app toolset", () => {
     expect(layer.text).toContain("hiddenLayers=[2]");
     await expect(invoke("app_cinema", { action: "view" })).rejects.toMatchObject({ code: "invalid_args" });
 
-    const waited = await invoke("app_wait_for", { predicate: "state.boardTab === 'pcb'", timeoutMs: 100 });
-    expect(bridge.calls.at(-1)!.body).toEqual({ action: "waitFor", args: ["state.boardTab === 'pcb'", 100] });
-    expect(waited.isError).toBe(true);
+    process.env["FABDESK_APP_EVAL"] = "1";
+    try {
+      const waited = await invoke("app_wait_for", { predicate: "state.boardTab === 'pcb'", timeoutMs: 100 });
+      expect(bridge.calls.at(-1)!.body).toEqual({ action: "waitFor", args: ["state.boardTab === 'pcb'", 100] });
+      expect(waited.isError).toBe(true);
+    } finally {
+      delete process.env["FABDESK_APP_EVAL"];
+    }
   });
 
   test("app_type, app_key and app_eval forward to the bridge", async () => {
@@ -214,4 +219,18 @@ describe("app toolset", () => {
       delete process.env["FABDESK_APP_EVAL"];
     }
   });
+});
+
+test("wait predicates require explicit renderer eval opt-in", async () => {
+  const bridge = fakeBridge({ "/ui": () => ({ result: { ok: true, elapsedMs: 1 } }) });
+  const {registry,invoke} = await setup(bridge);
+  const old = process.env["FABDESK_APP_EVAL"];
+  try {
+    delete process.env["FABDESK_APP_EVAL"];
+    expect(registry.get("app_wait_for")!.localOnly).toBe(true);
+    await expect(invoke("app_wait_for", {predicate:"true"})).rejects.toMatchObject({code:"precondition"});
+    expect(bridge.calls).toHaveLength(0);
+    process.env["FABDESK_APP_EVAL"]="1";
+    expect((await invoke("app_wait_for", {predicate:"true"})).isError).toBe(false);
+  } finally { if(old === undefined) delete process.env["FABDESK_APP_EVAL"]; else process.env["FABDESK_APP_EVAL"]=old; }
 });

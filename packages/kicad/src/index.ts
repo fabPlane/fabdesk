@@ -1,8 +1,10 @@
-export { prepareBoardModels } from "./prepare-models";
+export type { PartVariants } from "./part-catalog";
+export { prepareBoardModels, requiresComponentBody } from "./prepare-models";
 export { withModelCache } from "./model-cache-budget";
 export { stockModelCacheRoot } from "./stock-model-cache";
 export {
   kicadVersionAtLeast,
+  findBundledKicadCli,
   findKicadCli,
   runKicadCli,
   componentModelEnvironment,
@@ -17,7 +19,7 @@ export {
   type RunOptions,
   type RunResult,
 } from "./cli";
-export { boardPreviewLayers } from "./board-features";
+export { boardPreviewLayers, placementGeometry, placementSummary } from "./board-features";
 export {
   placeFootprints,
   readFootprintPlacements,
@@ -60,6 +62,7 @@ export {
   exportOwnedSchematicSvg,
   exportOwnedSchematicPage,
   exportOwnedSchematicBom,
+  exportOwnedNetlist,
   type OwnedSchematicBom,
   type OwnedSchematicSvg,
   type SchematicHierarchy,
@@ -132,7 +135,7 @@ export {
   exportMechanicalGlb,
   measureGlb,
   mechanicalMemo,
-  readSavedBoardModels,
+  readSavedBoardModels, rootSymbolFields,
   resolveModelPath,
   type MechanicalSection,
   type MechanicalStatus,
@@ -178,3 +181,5 @@ export { previewEnclosureSvg } from "./enclosure-preview";
 export { cropNativePageSvg } from "./pcb-svg-coordinates";
 
 export * from "./library-tables";
+export {checkLibraryRow} from "./check-libraries";
+export { assemblyPreview, hasSwitchFootprints, assemblySourcingHints, assemblyGlb, assemblySvg } from "./assembly-preview";

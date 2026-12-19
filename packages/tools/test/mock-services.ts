@@ -301,7 +301,9 @@ export function mockServices(
               kind,
               libId,
               description: "Resistor",
+              referencePrefix: "R",
               pins: [
+                { number: "2", name: "~", electricalType: "PT_PASSIVE", position: { x: 2.54, y: 0 } },
                 {
                   number: "1",
                   name: "~",

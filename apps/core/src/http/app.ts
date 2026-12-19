@@ -114,6 +114,7 @@ export type AppDeps = {
   projects: ProjectStore;
   tokens: TokenSet;
   registry: ToolRegistry;
+  agentCliRegistry?: ToolRegistry;
   ctxFactory: ContextFactory;
   services: CoreServices;
   mcp: McpSessionManager;
@@ -1054,6 +1055,12 @@ export function createApp(deps: AppDeps): Hono<Env> {
     "/",
     toolRoutes({
       registry: deps.registry,
+      agentRegistry: token => {
+        const info = deps.tokens.lookup(token);
+        if (deps.listener !== "local" || info?.kind !== "run" || !info.projectId ||
+            !deps.runs?.isActiveRunToken(token) || deps.runs.isSupervisedRunToken(token)) return;
+        return deps.agentCliRegistry;
+      },
       ctxFactory: deps.ctxFactory,
       jobs: deps.jobs,
       // Tools that run arbitrary code on the host (cad_python, app_eval) are for the desktop

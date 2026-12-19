@@ -144,23 +144,14 @@ export function kicadVersionAtLeast(actual: string, required: string): boolean {
   );
 }
 
-export async function findKicadCli(
-  explicit?: string,
-  opts: { extraLocations?: string[]; trace?: KicadInvocationTracer; minimumVersion?: string; signal?: AbortSignal } = {},
+async function probeKicadCli(
+  candidates: readonly (string | null | undefined)[],
+  opts: { trace?: KicadInvocationTracer; minimumVersion?: string; signal?: AbortSignal } = {},
 ): Promise<KicadCli | null> {
   opts.signal?.throwIfAborted();
-  const candidates = [
-    explicit,
-    process.env.KICAD_CLI,
-    ...bundledKicadCliCandidates(),
-    Bun.which("kicad-cli"),
-    ...(process.platform === "win32" ? [Bun.which("kicad-cli.exe")] : []),
-    ...(opts.extraLocations ?? []),
-    ...knownLocations(),
-  ].filter((c): c is string => typeof c === "string" && c.length > 0);
   const seen = new Set<string>();
   for (const path of candidates) {
-    if (seen.has(path)) continue;
+    if (typeof path !== "string" || path.length === 0 || seen.has(path)) continue;
     seen.add(path);
     if (!isFile(path)) continue;
     try {
@@ -183,6 +174,31 @@ export async function findKicadCli(
     }
   }
   return null;
+}
+
+/** Locates only the FabPlane-bundled `kicad-cli` matching the local PCB bridge, if present. */
+export async function findBundledKicadCli(
+  opts: { trace?: KicadInvocationTracer; minimumVersion?: string; signal?: AbortSignal } = {},
+): Promise<KicadCli | null> {
+  return probeKicadCli(bundledKicadCliCandidates(), opts);
+}
+
+export async function findKicadCli(
+  explicit?: string,
+  opts: { extraLocations?: string[]; trace?: KicadInvocationTracer; minimumVersion?: string; signal?: AbortSignal } = {},
+): Promise<KicadCli | null> {
+  return probeKicadCli(
+    [
+      explicit,
+      process.env.KICAD_CLI,
+      ...bundledKicadCliCandidates(),
+      Bun.which("kicad-cli"),
+      ...(process.platform === "win32" ? [Bun.which("kicad-cli.exe")] : []),
+      ...(opts.extraLocations ?? []),
+      ...knownLocations(),
+    ],
+    opts,
+  );
 }
 
 const NOISE = [

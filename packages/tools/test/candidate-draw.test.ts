@@ -1,7 +1,7 @@
 import { test, expect } from "bun:test";
 import { manualCopper, drawCopper, Draw } from "../src/candidate-copper";
 import { parseBoard, edit } from "@fabdesk/board-workflow";
-import { createRegistry } from "../src";
+import { createV2Registry } from "../src";
 import { z } from "zod/v4";
 const board = '(kicad_pcb (version 20260616) (layers (0 "F.Cu" signal) (2 "B.Cu" signal)) (segment (start 0 0) (end 1 0) (width 0.2) (layer "F.Cu") (net "N") (uuid "a")))';
 test("ported manual writer validates geometry and names", () => {
@@ -21,10 +21,9 @@ test("deletion includes arcs and old unquoted UUIDs; writer retains numeric net 
  const out=manualCopper(old,{deleteIds:["abc"],tracks:[{net:"N",layer:"F.Cu",points:[[0,0],[2,0]],width:0.2}]});
  expect(out).not.toContain('(arc '); expect(out).toContain('(net 1)'); expect(edit.copperItems(out).get("N")).toHaveLength(1);
 });
-test("draw and connect are exposed on board_edit",()=>{
- const schema=z.object(createRegistry().get("board_edit")!.inputSchema as z.ZodRawShape);
- expect(schema.parse({plan:{id:"fix"},mode:"proof",candidate:"candidate",draw:{tracks:[]}})).toHaveProperty("draw");
- expect(schema.parse({plan:{id:"fix"},mode:"proof",candidate:"candidate",connect:{net:"N",width:0.2,layers:["F.Cu"]}})).toHaveProperty("connect");
+test("draw validation rejects NaN points and board_eco exposes flat ECO inputs",()=>{
+ const schema=z.object(createV2Registry().get("board_eco")!.inputSchema as z.ZodRawShape);
+ expect(schema.parse({apply:false,adopt:false})).toHaveProperty("apply");
  expect(Draw.safeParse({tracks:[{net:"N",layer:"F.Cu",points:[[NaN,0],[1,0]],width:0.2}]}).success).toBe(false);
 });
 

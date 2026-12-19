@@ -251,6 +251,9 @@ describe("finishItPrompt", () => {
       snapshot: snap,
       remaining: ["build", "route", "verify"],
     });
+    const headless=finishItPrompt({projectName:"Blinky",snapshot:snap,remaining:["build"]},{nonInteractive:true});
+    expect(headless).toContain("Running non-interactively");
+    expect(headless).not.toContain("Ask one question with request_user_input");
     expect(prompt).toContain("Finish it mode");
     expect(prompt).toContain("Do not ask the user step-by-step");
     expect(prompt).toContain("Ask one question with request_user_input");
@@ -258,9 +261,9 @@ describe("finishItPrompt", () => {
     expect(prompt).toContain("save it in the project folder");
     expect(prompt).not.toContain("attach the datasheet");
     expect(prompt).toContain("circuit_build");
-    expect(prompt).toContain("route_run");
-    expect(prompt).toContain("verify_drc");
-    expect(prompt).toContain("sim_run");
+    expect(prompt).toContain("board_route");
+    expect(prompt).toContain("board_check");
+    expect(prompt).toContain("board_export");
     expect(prompt).toContain("Place footprints");
     expect(prompt).not.toContain("Finish schematic");
     expect(snapshotNote("schematic", snap)).toContain("1 component");
@@ -275,7 +278,7 @@ describe("Finish it with KiCad evidence",()=>{
   expect(milestoneDone("verify",{...clean,acceptance:{...acceptance,state:"stale"}})).toBe(false);
   expect(milestoneDone("verify",{...clean,doneMode:"no-regression",acceptance:{...acceptance,pass:false,kicad:{...acceptance.kicad,errors:1}}})).toBe(false);
   expect(milestoneDone("verify",{...clean,acceptance:{...acceptance,pass:false,kicad:{...acceptance.kicad,unconnected:1}}})).toBe(false);
-  expect(finishItPrompt({projectName:"p",snapshot:clean,remaining:["verify"]},{boardChecks:true})).toContain("0 errors, 0 unconnected items and no new schematic parity items");
+  expect(finishItPrompt({projectName:"p",snapshot:clean,remaining:["verify"]},{boardChecks:true})).toContain("DRC errors, unconnected items, parity issues, and ERC errors are 0");
  });
 });
 
@@ -301,26 +304,15 @@ describe("Finish it review milestone", () => {
     expect(milestoneForTool("board_review")).toBe("review");
     expect(milestoneForTool("board_release")).toBe("verify");
   });
-  test("the prompt carries the review step only with the board workflow", () => {
-    const input = { projectName: "p", snapshot: clean, remaining: ["review" as const] };
-    expect(finishItPrompt(input)).not.toContain("5. review");
-    expect(finishItPrompt(input, { boardChecks: true })).toContain("5. review — run board_review (action run)");
-  });
-  test("the prompt names the right tool for each step", () => {
-    const input = { projectName: "p", snapshot: clean, remaining: ["route" as const, "verify" as const, "review" as const] };
-    const board = finishItPrompt(input, { boardChecks: true });
-    expect(board).toContain("3. route — run board_route");
-    expect(board).not.toContain("route_run");
-    expect(board).toContain("board_review gate passes");
-    expect(board).not.toContain("review checks (board_check)");
-    // the board toolset is preloaded for a placed board: the text says so instead of asking for load_toolset first
-    expect(board).toContain("already loaded");
-    expect(board).not.toMatch(/Board workflow \(load_toolset/);
-    const plain = finishItPrompt(input);
-    expect(plain).toContain("3. route — run route_run");
-    expect(plain).not.toContain("board_route");
-    expect(plain).not.toContain("board_review");
-    expect(plain).toContain("verify_drc");
+  test("the prompt names the v2 direct-engine tools for each step without v1 ceremony", () => {
+    const input = { projectName: "p", snapshot: clean, remaining: ["route" as const, "verify" as const] };
+    const prompt = finishItPrompt(input, { boardChecks: true });
+    expect(prompt).toContain("3. route — run board_route");
+    expect(prompt).toContain("4. verify — run board_check");
+    expect(prompt).not.toContain("route_run");
+    expect(prompt).not.toContain("load_toolset");
+    expect(prompt).not.toContain("board_review");
+    expect(prompt).not.toContain("verify_drc");
   });
 });
 
@@ -400,4 +392,61 @@ describe("which board Finish it judges by no new failure", () => {
     // a failed build or an unsaved preview did not produce the board
     expect(await boardPlacedByOwner(await board(routed, { build: { ok: false }, "schematic-sync": { saved: false } }))).toBe(true);
   });
+});
+
+test("verification uses current intent even when DRC is clean", async () => {
+  const dir = await tempDir();
+  const board = "(kicad_pcb)";
+  const intent = JSON.stringify({source:"brief",minWidthMm:{A:0.2}});
+  const hash = (s:string) => createHash("sha256").update(s).digest("hex");
+  await mkdir(join(dir,"reports"));
+  await writeFile(join(dir,"board.kicad_pcb"),board);
+  await writeFile(join(dir,"board.intent.json"),intent);
+  const report = (status:string) => writeFile(join(dir,"reports/drc.json"), JSON.stringify({
+    counts:{errors:0,unconnected:0},pcbRevision:{sha256:hash(board)},
+    intent:{sha256:hash(intent),checks:[{status}]},
+  }));
+  await report("outside");
+  expect(milestoneDone("verify",await inspectProject(dir))).toBe(false);
+  await report("within");
+  expect(milestoneDone("verify",await inspectProject(dir))).toBe(true);
+  await writeFile(join(dir,"board.intent.json"),intent.replace("0.2","0.4"));
+  expect(milestoneDone("verify",await inspectProject(dir))).toBe(false);
+});
+
+test("supplier copper limits require measured CAM and unchanged artifacts", async () => {
+  const dir = await tempDir();
+  const board = "(kicad_pcb)";
+  const intent = JSON.stringify({ source: "brief", drillProfile: "jlcpcb-2layer-1oz" });
+  const hash = (s: string) => createHash("sha256").update(s).digest("hex");
+  await mkdir(join(dir, "reports"));
+  await writeFile(join(dir, "board.kicad_pcb"), board);
+  await writeFile(join(dir, "board.intent.json"), intent);
+  await writeFile(join(dir, "copper.gbr"), "plot");
+  const verify = async (cam?: unknown) => {
+    await writeFile(
+      join(dir, "reports/drc.json"),
+      JSON.stringify({
+        counts: { errors: 0, unconnected: 0 },
+        pcbRevision: { sha256: hash(board) },
+        intent: { sha256: hash(intent), checks: [] },
+        drillScreen: { status: "within_limits" },
+        cam,
+      }),
+    );
+    return milestoneDone("verify", await inspectProject(dir));
+  };
+  const clean = {
+    inputs: { "copper.gbr": hash("plot") },
+    gaps: [{ below: 0 }],
+    opens: [],
+    shorts: [],
+    missingCount: 0,
+  };
+  expect(await verify()).toBe(false);
+  expect(await verify({ ...clean, gaps: [{ below: 1 }] })).toBe(false);
+  expect(await verify({ ...clean, missingCount: 1 })).toBe(false);
+  expect(await verify(clean)).toBe(true);
+  await writeFile(join(dir, "copper.gbr"), "changed");
+  expect(await verify(clean)).toBe(false);
 });

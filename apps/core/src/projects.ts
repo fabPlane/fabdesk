@@ -4,7 +4,7 @@
  */
 import { watch, type FSWatcher } from "node:fs";
 import { mkdir, readdir, readFile, realpath, rename, rm, rmdir, stat } from "node:fs/promises";
-import { isAbsolute, join, relative, resolve, sep } from "node:path";
+import { basename, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { spawn } from "node:child_process";
 import {
   ASSEMBLY_MANIFEST_PATH,
@@ -68,30 +68,79 @@ export class ProjectStore implements ProjectResolver {
     private readonly opts: { watch?: boolean; debounceMs?: number } = {},
   ) {}
 
+  private uniqueSlug(preferred: string, id: string, existingSlug?: string): string {
+    const taken = new Set(
+      this.repo
+        .list()
+        .filter((project) => project.id !== id)
+        .map((project) => project.slug),
+    );
+    if (!taken.has(preferred)) return preferred;
+    if (existingSlug && !taken.has(existingSlug)) return existingSlug;
+    const base = `${preferred}-${id}`;
+    if (!taken.has(base)) return base;
+    for (let i = 2; ; i++) {
+      const candidate = `${base}-${i}`;
+      if (!taken.has(candidate)) return candidate;
+    }
+  }
+
   /** Scan the projects directory and reconcile with the DB (manifests on disk win). */
   async init(): Promise<void> {
     await mkdir(this.rootDir, { recursive: true });
-    const entries = await readdir(this.rootDir, { withFileTypes: true }).catch(() => []);
+    // Discover moves before pruning stale registrations. Deleting and re-inserting the
+    // same ID would cascade to saved quotes and unlink its conversation threads.
+    const entries = await readdir(this.rootDir, { withFileTypes: true });
+    const discovered = new Map<string, { dir: string; real: string; manifest: ProjectManifest }>();
+    const byPath = new Map<string, string>();
     for (const e of entries) {
       if (!e.isDirectory()) continue;
       const dir = join(this.rootDir, e.name);
       const manifest = await this.readManifest(dir);
       if (!manifest) continue;
-      this.repo.upsert({
-        id: manifest.id,
-        name: manifest.name,
-        slug: e.name,
-        path: dir,
-        createdAt: manifest.createdAt,
-        updatedAt: manifest.updatedAt,
-      });
-    }
-    for (const p of this.repo.list()) {
-      if (!(await stat(p.path).catch(() => null))) {
-        logger.warn("project directory missing; unregistering", { id: p.id, path: p.path });
-        this.repo.delete(p.id);
-        continue;
+      const real = await realpath(dir);
+      byPath.set(real, manifest.id);
+      const previous = discovered.get(manifest.id);
+      if (previous) {
+        // A copy must never take over an existing canonical registration.
+        const existing = this.repo.get(manifest.id);
+        if (!existing || (await realpath(existing.path).catch(() => existing.path)) !== real) continue;
       }
+      discovered.set(manifest.id, { dir, real, manifest });
+    }
+
+    const moved = new Set<string>();
+    const stale: string[] = [];
+    for (const p of this.repo.list()) {
+      const real = await realpath(p.path).catch((error: NodeJS.ErrnoException) => {
+        if (error.code === "ENOENT") return null;
+        throw error;
+      });
+      const found = discovered.get(p.id);
+      if (real && (!byPath.has(real) || byPath.get(real) === p.id)) {
+        // Prefer the registered path (including external imports) over a duplicate.
+        if (found && found.real !== real) discovered.delete(p.id);
+      } else if (found) {
+        moved.add(p.id);
+      } else {
+        stale.push(p.id);
+      }
+    }
+    this.repo.reconcilePaths(moved, stale, () => {
+      for (const { dir: rawDir, manifest } of discovered.values()) {
+        const existingById = moved.has(manifest.id) ? null : this.repo.get(manifest.id);
+        const slug = this.uniqueSlug(basename(rawDir), manifest.id, existingById?.slug);
+        this.repo.upsert({
+          id: manifest.id,
+          name: manifest.name,
+          slug,
+          path: existingById?.path ?? rawDir,
+          createdAt: manifest.createdAt,
+          updatedAt: manifest.updatedAt,
+        });
+      }
+    });
+    for (const p of this.repo.list()) {
       if ((await this.readManifest(p.path))?.ideaDraft) this.draftIds.add(p.id);
       if (this.opts.watch !== false) this.watchDir(p.id, p.path);
     }
@@ -242,7 +291,7 @@ export class ProjectStore implements ProjectResolver {
       ...(draft ? { ideaDraft: {} } : {}),
       createdAt: ts,
       updatedAt: ts,
-      board: { layers: 2 },
+      board: {},
     });
     for (const sub of [
       PROJECT_FILES.sketches,
@@ -298,7 +347,8 @@ export class ProjectStore implements ProjectResolver {
         await rename(row.path, destination);
         try {
           await writeJson(join(destination, PROJECT_FILES.manifest), manifest);
-          this.repo.upsert({ ...row, slug, path: destination, name, updatedAt: manifest.updatedAt });
+          const registeredSlug = this.uniqueSlug(slug, id, row.slug);
+          this.repo.upsert({ ...row, slug: registeredSlug, path: destination, name, updatedAt: manifest.updatedAt });
         } catch (error) {
           await writeJson(join(destination, PROJECT_FILES.manifest), old);
           await rename(destination, row.path);
@@ -370,7 +420,7 @@ export class ProjectStore implements ProjectResolver {
     const manifest = ProjectManifest.parse(existing
       // A copied project folder carries the id of the project it was copied from.
       ? { ...existing, id: this.repo.get(existing.id) ? newId("prj") : existing.id, name: name, updatedAt: ts }
-      : { schema: 1, id: newId("prj"), name: name, createdAt: ts, updatedAt: ts, board: { layers: 2 }, linkedFolder: true });
+      : { schema: 1, id: newId("prj"), name: name, createdAt: ts, updatedAt: ts, board: {}, linkedFolder: true });
     for (const sub of [PROJECT_FILES.sketches, PROJECT_FILES.renders, PROJECT_FILES.reports, PROJECT_FILES.exports, PROJECT_FILES.runs])
       await mkdir(join(dir, sub), { recursive: true });
     await writeJson(manifestPath, manifest);
@@ -437,7 +487,7 @@ export class ProjectStore implements ProjectResolver {
       name: opts.name,
       createdAt: existing?.createdAt ?? ts,
       updatedAt: ts,
-      board: existing?.board ?? { layers: 2 },
+      board: existing?.board ?? {},
       ...(existing?.router ? { router: existing.router } : {}),
     });
     for (const sub of [

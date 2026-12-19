@@ -1,3 +1,4 @@
+import { withCheckLibraries } from "./check-libraries";
 import { copyFile, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
@@ -38,6 +39,8 @@ export interface DrcReport {
   unconnected: DrcViolation[];
   schematicParity: DrcViolation[];
   counts: { errors: number; warnings: number; unconnected: number };
+  /** True only when this report was produced with PCB-to-schematic parity enabled. */
+  schematicParityChecked?: boolean;
   raw: unknown;
 }
 
@@ -142,16 +145,21 @@ export async function runDrc(
   if (opts.schematicParity) args.push("--schematic-parity");
   if (opts.refillZones) args.push("--refill-zones");
   if (opts.saveBoard) args.push("--save-board");
-  args.push("-o", opts.outFile, opts.board);
-  await runKicadCli(cli, args, { ...(opts.signal ? { signal: opts.signal } : {}) });
+  const filledBoard=await withCheckLibraries(opts.board,async board=>{
+    await runKicadCli(cli,[...args,"-o",opts.outFile,board],{ ...(opts.signal ? { signal: opts.signal } : {}) });
+    return opts.saveBoard ? readFile(board,"utf8") : undefined;
+  });
   const file = Bun.file(opts.outFile);
   if (!(await file.exists())) throw new Error(`kicad-cli pcb drc did not write ${opts.outFile}`);
   const raw = (await file.json()) as RawDrc;
   if (opts.saveBoard) {
-    Object.assign(raw, { filledBoard: await readFile(opts.board, "utf8") });
+    Object.assign(raw, { filledBoard });
     await writeFile(opts.outFile, JSON.stringify(raw));
   }
-  return parseDrcJson(raw);
+  return {
+    ...parseDrcJson(raw),
+    schematicParityChecked: Boolean(opts.schematicParity),
+  };
 }
 
 export function parseDrcJson(raw: RawDrc): DrcReport {
@@ -186,9 +194,8 @@ export async function runErc(
     ...severityArg(opts.severity),
     "-o",
     opts.outFile,
-    opts.schematic,
   ];
-  await runKicadCli(cli, args, { ...(opts.signal ? { signal: opts.signal } : {}) });
+  await withCheckLibraries(opts.schematic,schematic=>runKicadCli(cli,[...args,schematic],{ ...(opts.signal ? { signal: opts.signal } : {}) }));
   const file = Bun.file(opts.outFile);
   if (!(await file.exists())) throw new Error(`kicad-cli sch erc did not write ${opts.outFile}`);
   return parseErcJson((await file.json()) as RawErc);
@@ -247,6 +254,9 @@ export async function withDanglingEvidence<T>(board: string, run: (board: string
     for (const key of types) if (levels[key] === "ignore") levels[key] = "warning";
     const copy = join(scratch, basename(board));
     await copyFile(board, copy);
+    for(const name of ["fp-lib-table","sym-lib-table",stem+".kicad_sch"]){
+      await copyFile(join(dirname(board),name),join(scratch,name)).catch((e:NodeJS.ErrnoException)=>{if(e.code!=="ENOENT")throw e});
+    }
     await writeFile(join(scratch, `${stem}.kicad_pro`), JSON.stringify(settings));
     await copyFile(join(dirname(board), `${stem}.kicad_dru`), join(scratch, `${stem}.kicad_dru`)).catch((e: NodeJS.ErrnoException) => { if (e.code !== "ENOENT") throw e; });
     return await run(copy);

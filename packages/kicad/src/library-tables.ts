@@ -1,3 +1,5 @@
+import { isAbsolute, resolve } from "node:path";
+
 export interface ProjectLibraryRow {
   name: string;
   type: string;
@@ -78,4 +80,16 @@ export function parseLibraryTable(text: string): ProjectLibraryRow[] {
 export function serializeLibraryTable(kind: "footprint" | "symbol", rows: ProjectLibraryRow[]): string {
   const q = JSON.stringify;
   return `(${kind === "footprint" ? "fp" : "sym"}_lib_table\n  (version 7)\n` + rows.map(r => `  (lib (name ${q(r.name)}) (type ${q(r.type)}) (uri ${q(r.uri)}) (options ${q(r.options)}) (descr ${q(r.descr)})${r.disabled ? " (disabled)" : ""}${r.hidden ? " (hidden)" : ""})`).join("\n") + "\n)\n";
+}
+
+export type BundledLibraryRoots = { footprints?: string | undefined; symbols?: string | undefined };
+
+/** A description is user-editable metadata. Only the exact configured bundle URI and managed
+ * metadata identify a row we may replace without restoring it. Unknown roots preserve rows. */
+export function isManagedLibraryRow(kind: "symbol" | "footprint", row: ProjectLibraryRow, roots: BundledLibraryRoots = {
+  footprints: process.env["KICAD_FOOTPRINT_DIR"], symbols: process.env["KICAD_SYMBOL_DIR"],
+}): boolean {
+  const root = kind === "footprint" ? roots.footprints : roots.symbols;
+  return Boolean(root && isAbsolute(root) && !/[\\/]/.test(row.name) && isAbsolute(row.uri) && resolve(row.uri) === resolve(root, row.name + (kind === "footprint" ? ".pretty" : ".kicad_sym")) &&
+    row.descr === `Bundled KiCad ${kind} library` && row.type === "KiCad" && row.options === "" && !row.disabled && !row.hidden);
 }

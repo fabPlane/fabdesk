@@ -1,5 +1,17 @@
 # Dev loop: what reloads when
 
+### Account sign-in
+
+A fresh **fabPlane Dev** profile offers **Sign in with fabPlane** by default. You can use
+the same account in Dev and the installed app at the same time. Approve each browser
+sign-in separately. Keep their default home directories separate so each stores its own session.
+
+To work without an account, choose **Continue in local mode**. To switch back, open the
+account menu and choose **Development options → Leave local mode**. An explicit choice
+persists across restarts and takes priority over the Dev default `FABDESK_AUTH_MODE=local`.
+
+### Reloading
+
 `bun run dev` runs electron-vite (through `scripts/dev.ts`, which adds the PCB backend below). Three processes are involved; each reloads
 differently.
 

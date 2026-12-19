@@ -28,6 +28,10 @@ const NAMED_LAYER: Record<string, number> = {
   "B.CrtYd": 49, "F.CrtYd": 50, "B.Fab": 51, "F.Fab": 52, Rescue: 62,
 };
 
+const LAYER_NAME_BY_ID: Record<number, string> = Object.fromEntries(
+  Object.entries(NAMED_LAYER).map(([name, id]) => [id, name]),
+);
+
 /** KiCad `BoardLayer` number of a file layer name (the bridge's `layer` values); an unknown name stays a string. */
 export function boardLayerId(name: string): number | string {
   if (name === "F.Cu") return 3;
@@ -40,6 +44,22 @@ export function boardLayerId(name: string): number | string {
     return n <= 9 ? 52 + n : 53 + n;
   }
   return NAMED_LAYER[name] ?? name;
+}
+
+/** Human-readable KiCad layer name for a KiCad `BoardLayer` protobuf enum number (or string). */
+export function boardLayerName(layer: number | string): string {
+  if (typeof layer === "string") {
+    const asNum = Number(layer);
+    if (!Number.isInteger(asNum) || layer.trim() === "") return layer;
+    layer = asNum;
+  }
+  if (layer === 3) return "F.Cu";
+  if (layer === 34) return "B.Cu";
+  if (layer >= 4 && layer <= 33) return `In${layer - 3}.Cu`;
+  if (LAYER_NAME_BY_ID[layer]) return LAYER_NAME_BY_ID[layer]!;
+  if (layer >= 53 && layer <= 61) return `User.${layer - 52}`;
+  if (layer >= 63 && layer <= 98) return `User.${layer - 53}`;
+  return String(layer);
 }
 
 function copperOrder(a: string, b: string): number {

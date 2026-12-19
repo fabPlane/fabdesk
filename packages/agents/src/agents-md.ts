@@ -1,8 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { mkdir, rename, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import { BOARD_START_MAP_MD } from "./board-start-map-md";
-export { BOARD_WORKFLOW_MD } from "./board-workflow-md";
 
 export interface AgentDocsContext {
   projectName: string;
@@ -10,10 +8,12 @@ export interface AgentDocsContext {
   toolsMarkdown: string;
   /** Absolute paths of sketch images attached to the project/run. */
   sketches: string[];
-  board: { layers: number; widthMm?: number; heightMm?: number; template?: string };
+  board: { layers?: number; widthMm?: number; heightMm?: number; template?: string };
   mcpServerName: string;
   /** Resolved executable verified by the core; no guessed runtime paths. */
   kicadCli?: string | undefined;
+  bundledRouter?: boolean;
+  engineeringPython?: "managed" | "custom" | undefined;
   shellExecutables?: Record<string, string> | undefined;
   /** The `board` toolset (board_check and the other stage tools) is registered: include the board start map. */
   boardWorkflow?: boolean | undefined;
@@ -21,6 +21,8 @@ export interface AgentDocsContext {
   fabdeskCliUnavailableReason?: string | undefined;
   /** Experimental interfaces without Fabdesk MCP tools. */
   interfaceMode?: "substrate" | "programmable";
+  /** Flat direct-engine v2 MCP surface (`FABDESK_MCP_V2=1`): concise reference, zero v1 discovery/ceremony. */
+  v2Mode?: boolean | undefined;
 }
 
 /** Design rules for prefab blanks, keyed by `fabdesk.json` `board.template`. */
@@ -36,52 +38,16 @@ the fabrication method. Layer changes are physically limited to the factory vias
 - KiCad-frame coordinates are x = blank x + 45, y = 27.5 − blank y.`,
 };
 
-const OFFBOARD_SECTION = `## Off-board parts
-Motors, displays, standoffs, screws and similar hardware live in \`project.parts.json\` and appear
-on the project BOM next to electrical parts. The \`project\` toolset exposes \`parts_search\`,
-\`parts_add\`, \`parts_list\` and \`parts_remove\`. A message starting with \`/parts\` is a request to
-use these tools.`;
-
-const SHOPPING_SECTION = `## Shopping list
-The project's parts order lives on fabplane.com as a shopping list (a cart grouped by where each
-line is bought: JLCPCB, a distributor, or manual purchase), next to the team's parts inventory.
-Manage it with the \`shopping\` toolset (\`load_toolset {"toolset":"shopping"}\`): \`shopping_list_get\`,
-\`shopping_list_sync_bom\` (netlist plus off-board parts), \`shopping_list_add\`, \`shopping_list_update\`,
-\`shopping_list_remove\`, \`shopping_list_destinations\`, \`inventory_search\`, \`inventory_add\`. A
-message starting with \`/shopping-list\` is a request to use these tools. They need the user to be
-signed in to fabplane.`;
-
-const OTHER_TOOLSETS_SECTION = `## Other toolsets
-Off-board parts: \`project\` toolset (\`parts_search\`, \`parts_add\`, \`parts_list\`, \`parts_remove\`). A message starting with \`/parts\` asks for these tools.
-Shopping list and inventory: \`shopping\` toolset, signed in to fabplane. A message starting with \`/shopping-list\` asks for these tools.`;
-
-const TOOL_NEEDS = `## Tools and runtime
-Both authoring paths are available: \`circuit_build\` compiles \`circuit.netlist.json\`; \`schematic_edit\` edits native symbols and wires. Multi-unit parts share a reference and use distinct unit numbers, including power units.
-Use \`capability_search\` to find a tool and its arguments; \`load_toolset\` loads a toolset.
-When asked to identify a component while viewing a schematic, inspect the real source, explain the reference/value and likely role, then use \`schematic_focus\` for the exact identified reference. If several components are plausible, explain that ambiguity. A focus request is not confirmation that it displayed; report unsupported sheets or unavailable navigation honestly.
-
-| Need | Available tool |
-| --- | --- |
-| Board geometry, pads, copper and object IDs | \`pcb_inspect\` (references/nets/kinds, region/near, limitPerKind) |
-| Show an identified component on the schematic canvas | \`schematic_focus\` with its exact reference after source inspection; single saved root sheet only. Report requested versus visibly confirmed navigation honestly |
-| Schematic pins, unit numbers, dangling item IDs | \`schematic_inspect\` (detail=authoring/full, selectors); live session diagnostics are informational |
-| Saved DRC/ERC results by item | \`verify_drc\` (responseMode=full for all geometry); \`verify_erc\` |
-| Router progress and terminal result | \`route_status\` (latest or runId); returns final state and application outcome |
-| Fabrication files and named archive | \`export_gerbers\`, \`export_drill\`, \`export_pos\`, \`export_bom\`, \`export_zip\` (filename), \`export_stencil\`, \`export_laser_stencil\`; \`release_build\` checks and packages a release |
-| Board/schematic images | \`render_view\`, \`render_pcb_svg\`, \`render_schematic_svg\` |
-| Interactive desktop 3D | \`render_glb\` writes renders/board.glb; \`render_board\` produces an image only. Disclose model coverage and warnings |
-| Final saved-file handoff | \`render_publish\` publishes current PCB, schematic, interactive 3D and canonical DRC/ERC together. Run after the last edit and disclose check failures |
-| Symbols, footprints and pins | \`circuit_describe_part\`, \`circuit_search_parts\`; register project libraries with \`circuit_library\` action=register |
-
-Shell file reads and scripts are available too. The agent environment exposes the resolved CLI as \`$KICAD_CLI\`: \`"$KICAD_CLI" version\`, \`"$KICAD_CLI" --help\`.
-Shell executables and Python modules come from the host. A host \`pcbnew\` may use a different KiCad format; native tools use the packaged KiCad API. No Python/pcbnew runtime is supplied by the PCB bundle.`;
-
 export const USER_START = "<!-- fabdesk:user-start -->";
 export const USER_END = "<!-- fabdesk:user-end -->";
 const HEADER =
   "<!-- generated by fabdesk — regenerated before every agent run. Keep your own notes inside the user section below; everything else is overwritten. -->";
 const DEFAULT_USER_SECTION =
   "<!-- Add project notes for the agent here. This section survives regeneration. -->";
+
+function boardLayers(board: AgentDocsContext["board"]): string {
+  return board.layers !== undefined ? String(board.layers) : "not fixed";
+}
 
 function boardSize(board: AgentDocsContext["board"]): string {
   if (board.widthMm !== undefined && board.heightMm !== undefined)
@@ -116,10 +82,11 @@ export function renderAgentsMd(
 
 ${interfaceNote}
 ${ipcNote}
-${ctx.fabdeskCliUnavailableReason ?? (ctx.fabdeskCli ? `Active desktop CLI: \`${ctx.fabdeskCli}\`. For authenticated shell tool access use \`"$FABDESK_CLI" tool describe <name>\` or \`"$FABDESK_CLI" tool call <name> --request '<json>'\` (PowerShell: \`& $env:FABDESK_CLI tool describe <name>\`). This executable and the inherited endpoint/token belong to this running desktop. Keep credentials out of output.` : "")}
+${ctx.fabdeskCliUnavailableReason ?? (ctx.fabdeskCli ? `CLI \`${ctx.fabdeskCli}\` accepts \`"$FABDESK_CLI" tool describe <name>\` or \`"$FABDESK_CLI" tool call <name> --request '<json>'\` (PowerShell: \`& $env:FABDESK_CLI tool describe <name>\`). Never print credentials.` : "")}
 
-## Board constraints
-- Copper layers: ${ctx.board.layers}
+## Board constraints (saved settings)
+Follow explicit user requirements over defaults. Verify layers and size.
+- Copper layers: ${boardLayers(ctx.board)}
 - Size: ${boardSize(ctx.board)}
 ${ctx.board.template && TEMPLATE_NOTES[ctx.board.template] ? `\n${TEMPLATE_NOTES[ctx.board.template]}\n` : ""}
 ## Sketches
@@ -135,19 +102,31 @@ ${sketches}
 ${!ctx.interfaceMode && ctx.boardWorkflow ? "| `circuit.netlist.json` | Source for `circuit_build`, when that path is used. |\n" : ""}| \`sketches/\` | User-provided drawings and photos. |
 | \`renders/\` | Rendered artifacts. |
 | \`reports/\` | Machine-readable reports. |
-| \`exports/\` | Manufacturing and interchange outputs (gerbers, BOM, 3D-printed stencil STL, laser-cut stencil SVG/DXF/.lbrn2). |
-| \`project.parts.json\` | Off-board and mechanical parts (motors, displays, standoffs, screws). |
+| \`exports/\` | Gerbers, BOM and stencils. |
+| \`project.parts.json\` | Off-board parts. |
 
 ${
   ctx.interfaceMode
     ? ""
-    : `${TOOL_NEEDS}\n${ctx.kicadCli ? `Resolved KiCad CLI: \`${ctx.kicadCli}\`.\n` : ""}${
+    : `${ctx.toolsMarkdown ? `${ctx.toolsMarkdown}\n\n` : ""}- All core PCB MCP tools are already loaded on \`${mcp}\`. Help: project_status help=tool.field.
+- Edit with \`schematic_edit\` or compile via \`circuit_build\`.
+
+## Working guidelines
+- Freedom by default: direct edits, Python, \`$KICAD_CLI\`. \`board_check\` runs DRC, parity and ERC.
+- \`"$FABDESK_CLI" inspect\`: --geometry (GeoJSON), --all, --pad J1.1, --screen, --compare FILE, --symbol/--footprint Lib:ID.${ctx.bundledRouter ? '\n- Freerouting via `"$FABDESK_FREEROUTING_JAVA" -jar "$FREEROUTING_JAR"`.' : ""}
+- board.intent.json for confirmed drillProfile, railAmps, targets. board_route action=repair. Check export camDir. Report risks.
+- ${ctx.engineeringPython === "managed"
+  ? 'Optional SciPy, Shapely, kipy via `"$FABDESK_CLI" python` (`$FABDESK_PYTHON`); `python3` stays host Python.'
+  : ctx.engineeringPython === "custom"
+    ? 'Custom Python via `"$FABDESK_CLI" python` (`$FABDESK_PYTHON`); `python3` stays host Python.'
+    : 'Optional SciPy, Shapely, kipy via `"$FABDESK_CLI" python setup`.'} \`"$FABDESK_CLI" python --board FILE\` for kipy.KiCad(). \`"$FABDESK_CLI" env inventory\` for versions.
+- Never create symlinks in the project root. Respect KiCad locked items unless explicitly approved.${ctx.kicadCli ? `\n- KiCad: \`${ctx.kicadCli}\`.` : ""}${
         ctx.shellExecutables
-          ? `Host executables available to the agent: ${Object.entries(ctx.shellExecutables)
+          ? `\n- Host tools: ${Object.entries(ctx.shellExecutables)
               .map(([name, path]) => `\`${name}\` = \`${path}\``)
-              .join("; ")}.\n`
+              .join("; ")}.`
           : ""
-      }\n${ctx.boardWorkflow ? `${BOARD_START_MAP_MD.replaceAll("{{MCP_SERVER_NAME}}", () => mcp)}\n${OTHER_TOOLSETS_SECTION}` : `${OFFBOARD_SECTION}\n\n${SHOPPING_SECTION}`}\n\n`
+      }\n\n`
 }${USER_START}
 ${userSection.trim() === "" ? DEFAULT_USER_SECTION : userSection.trim()}
 ${USER_END}
@@ -167,14 +146,8 @@ export function extractUserSection(existing: string | undefined): string | undef
 /** Refresh app-owned runtime context without writing repository instruction files. */
 export async function writeAgentDocs(projectDir: string, ctx: AgentDocsContext): Promise<string> {
   const rendered = renderAgentsMd(ctx).split(USER_START)[0]!
-    .replace(HEADER, "<!-- Generated Fabdesk runtime information; repository instructions are separate. -->")
-    .replaceAll("Canonical KiCad", "Default root KiCad")
-    .replace("## Board constraints", "## Workspace defaults (not selected-design evidence)");
-  const context = "Fabdesk runtime information describes available capabilities and workspace defaults. " +
-    "It does not replace repository instructions or grant permission to override project policy. " +
-    "Root board paths below are tool defaults, not evidence of which design the task concerns. " +
-    "Use repository instructions and relevant handoffs to identify the design and its actual settings.\n\n" +
-    rendered.trimEnd() + "\n";
+    .replace(HEADER, "<!-- Generated Fabdesk runtime context; repository instructions are preserved separately. -->");
+  const context = rendered.trimEnd() + "\n";
   const directory = join(projectDir, ".fabdesk");
   await mkdir(directory, { recursive: true });
   const temporary = join(directory, `agent-context-${randomUUID()}.tmp`);

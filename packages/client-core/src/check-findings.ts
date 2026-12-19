@@ -80,3 +80,16 @@ export function filterCheckFindings(findings: readonly Violation[], filter: { qu
     return rank(a.finding.severity) - rank(b.finding.severity) || a.index - b.index;
   });
 }
+
+/** Indexes refer to saved DRC order, before sorting, filtering or appending ERC. */
+export function pcbFindingChanges(report: unknown, total: number) {
+  const changes = asRecord(asRecord(report)?.["changes"]);
+  if (!changes) return null;
+  const { from, added, removed, retained } = changes;
+  const count = (n: unknown): n is number => typeof n === "number" && Number.isSafeInteger(n) && n >= 0;
+  if (typeof from !== "string" || !/^[a-f0-9]{64}$/.test(from) ||
+      !count(removed) || !count(retained) || !Array.isArray(added) ||
+      added.length + retained !== total || !added.every(i => count(i) && i < total)) return null;
+  const indexes = new Set<number>(added);
+  return indexes.size === added.length ? { from, indexes, removed, retained } : null;
+}

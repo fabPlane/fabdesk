@@ -114,14 +114,18 @@ export class ResourceGovernor {
     const base = RESOURCE_NEEDS[input.cls];
     const need = { ...base, memGiB: Math.max(base.memGiB, input.memGiB ?? 0) };
     let lastReason = "";
+    let waited = false;
     for (;;) {
-      if (input.signal?.aborted) throw new ToolError("cancelled while waiting for resources", "cancelled");
+      if (input.signal?.aborted)
+        throw new ToolError(waited ? "cancelled while waiting for resources" : "cancelled", "cancelled");
       const host = await this.sample(input.paths);
-      const lowDisk = host.disk.find((d) => d.freeGiB < need.diskGiB || (input.cls !== "light" && d.freeShare < 0.1));
+      const lowDisk = host.disk.find(
+        (d) => d.freeGiB < need.diskGiB || (input.cls !== "light" && d.freeGiB < 20 && d.freeShare < 0.1),
+      );
       if (lowDisk)
         throw new ToolError(
-          `disk: ${lowDisk.freeGiB} GiB free (${Math.round(lowDisk.freeShare * 100)} %) on ${lowDisk.path}; a ${input.cls} job needs ${need.diskGiB} GiB and 10 %. ` +
-            "Free reproducible copies first: board_route {\"action\": \"clean\"} lists the board copies from seeds, tries, candidates and old runs (apply: true deletes them).",
+          `disk: ${lowDisk.freeGiB} GiB free (${Math.round(lowDisk.freeShare * 100)} %) on ${lowDisk.path}; a ${input.cls} job needs at least ${need.diskGiB} GiB free. ` +
+            "Free reproducible copies first (old seeds, tries, candidates, or run logs).",
           "precondition",
         );
       // only the job's own board-based estimate can refuse it; class defaults are conservative constants, not this board
@@ -171,6 +175,7 @@ export class ResourceGovernor {
       const reason = why.replace(/[\d.]+/g, "#");
       if (reason !== lastReason) input.onWait?.(why);
       lastReason = reason;
+      waited = true;
       await new Promise<void>((resolve) => {
         const w: Waiter = () => {
           this.waiters.delete(w);

@@ -335,11 +335,11 @@ describe("shopping toolset", () => {
     await expect(none.invoke("inventory_search", {})).rejects.toMatchObject({ code: "unavailable", message: expect.stringContaining("Sign in to fabplane") });
   });
 
-  test("the shopping_list prompt text names the tools and the request", () => {
+  test("the shopping_list prompt text names the BOM tools and the request", () => {
     const text = shoppingListPromptText("move passives to LCSC", "blinky");
-    expect(text).toContain('load_toolset {"toolset":"shopping"}');
-    expect(text).toContain("shopping_list_sync_bom");
-    expect(text).toContain('project="blinky"');
+    expect(text).toContain("board_export");
+    expect(text).toContain("project.parts.json");
+    expect(text).toContain("Project: blinky");
     expect(text).toContain("Request: move passives to LCSC");
   });
 });

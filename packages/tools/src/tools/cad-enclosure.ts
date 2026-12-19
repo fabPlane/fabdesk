@@ -61,7 +61,7 @@ async function applyEnclosureToCad(
 ): Promise<string[]> {
   const model = await cad.model(dir);
   const stale = model.objects.filter(
-    (o) => o.name.startsWith("Enclosure") || o.label.startsWith("Enclosure"),
+    (o) => o.name === "Enclosure",
   );
   for (const o of stale) await cad.removeObject(dir, o.name, true);
   const group = await cad.addObject(dir, {

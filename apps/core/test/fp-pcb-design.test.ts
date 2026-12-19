@@ -1,9 +1,14 @@
 import { describe, expect, test } from "bun:test";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import type { FpPcbCompileJob } from "@fabdesk/protocol";
 import { FpPcbHealth } from "@fabdesk/protocol";
 import { create } from "@bufbuild/protobuf";
 import {
   BoardLayer,
+  DrcErrorType,
+  MarkerType,
   FootprintInstanceSchema,
   PadSchema,
   PadStackShape,
@@ -253,6 +258,71 @@ describe("FabPCB build recovery", () => {
     const unread = await design.build({ projectDir: "/workspace/four" });
     expect(unread.ok).toBe(true);
     expect(unread.copperLayers).toBeUndefined();
+  });
+
+  test("normalizes project-relative inline library URIs to ${KIPRJMOD}/... even before sym-lib-table exists", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "fabdesk-compile-rel-lib-"));
+    try {
+      let sentSource = "";
+      const job = {
+        id: "compile-rel-lib",
+        state: "done",
+        result: {
+          ok: true,
+          diagnostics: [],
+          counts: { components: 1, nets: 1, viasAdded: 0, holesAdded: 0, footprintsAdded: 1, footprintsPlaced: 1 },
+          durationMs: 1,
+        },
+      } as FpPcbCompileJob;
+      const bridge = {
+        compile: async (_sid: string, req: { source: { files: Record<string, string>; entrypoint: string } }) => {
+          sentSource = req.source.files[req.source.entrypoint] ?? "";
+          return job;
+        },
+      } as unknown as FpPcbBridgeClient;
+      const session = { id: "session-rel", path: join(dir, "board.kicad_pro") } as ProjectSession;
+      const sessions = {
+        preservingProjectLibraries: async <T>(_d: string, _s: ProjectSession, write: () => Promise<T>) => write(),
+        withRetry: async (_d: string, run: (value: ProjectSession) => Promise<FpPcbCompileJob>) => run(session),
+        board: async () => ({ enabledLayers: async () => ({ copperLayerCount: 2, layers: [] }) }),
+      } as unknown as FpPcbSessions;
+      const netlist = {
+        libraries: [
+          { kind: "symbol", nickname: "RS485", uri: "libraries/RS485.kicad_sym" },
+          { kind: "footprint", nickname: "LocalFp", uri: "./footprints/Local.pretty" },
+          { kind: "symbol", nickname: "AlreadyMacro", uri: "${KIPRJMOD}/libraries/Macro.kicad_sym" },
+          { kind: "symbol", nickname: "Bundled", uri: "${KICAD9_SYMBOL_DIR}/Device.kicad_sym" },
+        ],
+        netlist: { components: [], nets: [] },
+      };
+      const entryPath = join(dir, "circuit.netlist.json");
+      await writeFile(entryPath, JSON.stringify(netlist));
+      const design = createFpPcbDesign({
+        bridge: () => bridge,
+        sessions,
+      });
+
+      const res = await design.build({ projectDir: dir });
+      expect(res.ok).toBe(true);
+      const parsed = JSON.parse(sentSource) as { libraries: Array<{ nickname: string; uri: string }> };
+      expect(parsed.libraries).toEqual([
+        { kind: "symbol", nickname: "RS485", uri: "${KIPRJMOD}/libraries/RS485.kicad_sym" },
+        { kind: "footprint", nickname: "LocalFp", uri: "${KIPRJMOD}/footprints/Local.pretty" },
+        { kind: "symbol", nickname: "AlreadyMacro", uri: "${KIPRJMOD}/libraries/Macro.kicad_sym" },
+        { kind: "symbol", nickname: "Bundled", uri: "${KICAD9_SYMBOL_DIR}/Device.kicad_sym" },
+      ]);
+
+      await writeFile(
+        entryPath,
+        JSON.stringify({
+          libraries: [{ kind: "symbol", nickname: "Escape", uri: "../outside.kicad_sym" }],
+          netlist: { components: [], nets: [] },
+        }),
+      );
+      await expect(design.build({ projectDir: dir })).rejects.toThrow(/escapes/i);
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
   });
 });
 
@@ -563,6 +633,35 @@ describe("copper edits refill pours before saving", () => {
     };
   };
 
+  for (const kind of ["track", "arc", "via", "group member"]) {
+    test(`mixed ID and net removal checks locked ${kind} before committing`, async () => {
+      const { calls, board } = fakeBoard();
+      const items = [
+        { id: "free", net: "A", locked: false, typeName: "track" },
+        { id: "protected", net: "B", locked: kind !== "group member", typeName: kind },
+      ];
+      const native = {
+        ...board,
+        getTracks: async () => items,
+        getItemsById: async (ids: string[]) => items.filter(item => ids.includes(item.id)),
+        getGroups: async () => kind === "group member"
+          ? [{ id: "group", items: ["protected"], locked: true }] : [],
+      };
+      const design = createFpPcbDesign({
+        bridge: () => ({}) as never,
+        sessions: { board: async () => native } as unknown as FpPcbSessions,
+      });
+      const edit = { removeNets: ["A"], deleteItemIds: ["protected"] };
+      await expect(design.editBoardGeometry("/p", edit)).rejects.toMatchObject({
+        code: "precondition",
+        data: { lockedItems: [{ id: "protected", net: "B", kind }] },
+      });
+      expect(calls).toEqual([]);
+      await design.editBoardGeometry("/p", { ...edit, locksApproved: "Remove the locked B item" });
+      expect(calls).toEqual(["commit", "refillZones", "save"]);
+    });
+  }
+
   test("editBoardGeometry refills between the commit and the save", async () => {
     const { calls, board } = fakeBoard();
     const design = createFpPcbDesign({
@@ -824,6 +923,7 @@ describe("embedded footprint placement recovery", () => {
       unsavedSchematic?: boolean;
       unsavedPcb?: boolean;
       withCopper?: boolean;
+      groupLock?: boolean;
       failDelete?: boolean;
     } = {},
   ) {
@@ -875,7 +975,7 @@ describe("embedded footprint placement recovery", () => {
             width: 200_000,
             layer: BoardLayer.BL_F_Cu,
             net: { name: "GND", code: 1 },
-            locked: true,
+            locked: !options.groupLock,
           }),
         ]
       : [];
@@ -888,7 +988,10 @@ describe("embedded footprint placement recovery", () => {
     let failSave = options.failSave ?? false;
     const board = {
       getFootprints: async () => [live],
-      getGroups: async () => [],
+      getGroups: async () => options.groupLock ? [
+        { id: "inner", items: ["fanout"], locked: false },
+        { id: "outer", items: ["inner"], locked: true },
+      ] : [],
       getPads: async () => live.pads,
       getTracks: async () => routes,
       getZones: async () => [],
@@ -954,7 +1057,8 @@ describe("embedded footprint placement recovery", () => {
             update: async (items) => {
               live = items[0]!.clone();
             },
-            delete: async (ids) => {
+            delete: async (items: Array<string | { id: string }>) => {
+              const ids = items.map(item => typeof item === "string" ? item : item.id);
               calls.push(`delete ${ids.join(",")}`);
               if (options.failDelete) throw new Error("delete failed");
               routes = routes.filter((route) => !ids.includes(route.id));
@@ -1013,6 +1117,19 @@ describe("embedded footprint placement recovery", () => {
       live: () => live,
       routeIds: () => routes.map((route) => route.id),
     };
+  }
+  for (const groupLock of [false, true]) {
+    test(`unroute requires owner approval before deleting locked copper (group=${groupLock})`, async () => {
+      const state = setup({ withCopper: true, groupLock });
+      await state.design.unroute("/p", ["OTHER"]);
+      await expect(state.design.unroute("/p", ["GND"])).rejects.toThrow("locksApproved");
+      await expect(state.design.unroute("/p", undefined, " ")).rejects.toThrow("locksApproved");
+      expect(state.calls).toEqual([]);
+      expect(state.routeIds()).toEqual(["fanout"]);
+      await state.design.unroute("/p", ["GND"], "Remove the locked GND track");
+      expect(state.calls).toContain("save");
+      expect(state.routeIds()).toEqual([]);
+    });
   }
   test("moves and physically rotates embedded pads without accessing a library", async () => {
     const state = setup();
@@ -1120,10 +1237,25 @@ describe("embedded footprint placement recovery", () => {
     expect(state.live().pads[0]?.position).toEqual(state.original.pads[0]?.position);
   });
 
+  for (const groupLock of [false, true]) {
+    test(`locked stale copper prevents placement before commit (group=${groupLock})`, async () => {
+      const state = setup({ withCopper: true, groupLock });
+      await expect(state.design.placeFootprints("/p", [{ reference: "J13", rotation: 90 }], {
+        staleCopper: "remove",
+      })).rejects.toMatchObject({
+        code: "precondition",
+        data: { lockedItems: [expect.objectContaining({ id: "fanout", net: "GND" })] },
+      });
+      expect(state.calls).toEqual([]);
+      expect(state.live().equals(state.original)).toBe(true);
+      expect(state.routeIds()).toEqual(["fanout"]);
+    });
+  }
+
   test("opt-in stale fan-out removal is atomic, refills before save, and reports locked copper", async () => {
     const state = setup({ withCopper: true });
     const result = await state.design.placeFootprints("/p", [{ reference: "J13", rotation: 90 }], {
-      staleCopper: "remove",
+      staleCopper: "remove", locksApproved: "Remove the locked GND fan-out",
     });
     expect(result.staleCopper?.J13).toMatchObject({
       staleCount: 1,
@@ -1148,11 +1280,260 @@ describe("embedded footprint placement recovery", () => {
     const state = setup({ withCopper: true, failDelete: true });
     await expect(
       state.design.placeFootprints("/p", [{ reference: "J13", rotation: 90 }], {
-        staleCopper: "remove",
+        staleCopper: "remove", locksApproved: "Remove the locked GND fan-out",
       }),
     ).rejects.toThrow("delete failed");
     expect(state.live().equals(state.original)).toBe(true);
     expect(state.routeIds()).toEqual(["fanout"]);
     expect(state.calls).toContain("delete fanout");
+  });
+
+  test("circuit_build enriches schematic_parity failures with concrete live DRC parity markers before restarting session", async () => {
+    const { mkdtemp, rm, writeFile } = await import("node:fs/promises");
+    const { tmpdir } = await import("node:os");
+    const { join } = await import("node:path");
+    const dir = await mkdtemp(join(tmpdir(), "parity-build-test-"));
+    try {
+      await writeFile(
+        join(dir, "circuit.netlist.json"),
+        JSON.stringify({
+          format: "fabplane.netlist.v1",
+          netlist: {
+            components: [{ ref: "U1", value: "RS485", footprint: "Package_SO:SOIC-8" }],
+            nets: [{ name: "GND", pins: ["U1.1"] }],
+          },
+        }),
+      );
+      const events: string[] = [];
+      const job: FpPcbCompileJob = {
+        id: "job-parity-1",
+        state: "succeeded",
+        result: {
+          ok: false,
+          diagnostics: [
+            {
+              severity: "error",
+              code: "schematic_parity",
+              message: "PCB does not match schematic",
+            },
+          ],
+          counts: { components: 1, nets: 1, footprintsAdded: 0, footprintsPlaced: 0 },
+        },
+      };
+      const bridge = {
+        compile: async () => job,
+      } as unknown as FpPcbBridgeClient;
+      let available = true;
+      const board = {
+        getFootprints: async () => [{ id: "fp", reference: "J8" }],
+        drc: {
+          markers: async () => {
+            events.push("markers");
+            if (!available) throw new Error("session lost");
+            return {
+              markers: [
+                { errorType: DrcErrorType.DRCET_MISSING_FOOTPRINT, description: "Missing footprint for U1 (SOIC-8)" },
+                { errorType: DrcErrorType.DRCET_NET_CONFLICT, description: "Pad U1:3 net mismatch (schematic=TXD, pcb=GND)" },
+                { markerType: MarkerType.MT_PARITY, items: [{ value: "fp" }], description: "filter mismatch" },
+                { markerType: MarkerType.MT_PARITY, excluded: true, description: "excluded" },
+                { errorType: DrcErrorType.DRCET_MISSING_COURTYARD, description: "Missing footprint courtyard" },
+              ],
+            };
+          },
+        },
+      };
+      const sessions = {
+        withRetry: async (_dir: string, fn: (s: unknown) => unknown) =>
+          fn({ id: "sess-1", path: join(dir, "board.kicad_pro"), kicad: { currentBoard: async () => board } }),
+        board: async () => { throw Error("reconciliation would reject the dirty board"); },
+        restart: async () => {
+          events.push("restart");
+        },
+        preservingProjectLibraries: async (_dir: string, _session: unknown, fn: () => unknown) => fn(),
+      } as unknown as FpPcbSessions;
+      const design = createFpPcbDesign({ bridge: () => bridge, sessions });
+      const res = await design.build({ projectDir: dir });
+      expect(res.ok).toBe(false);
+      expect(events).toEqual(["markers", "restart"]);
+      expect(res.errors[0]?.message).toContain("J8: filter mismatch");
+      expect(res.errors[0]?.message).not.toContain("excluded");
+      expect(res.errors[0]?.message).not.toContain("courtyard");
+      expect(res.errors[0]?.message).toContain("Missing footprint for U1 (SOIC-8)");
+      expect(res.errors[0]?.message).toContain("Pad U1:3 net mismatch");
+
+      available = false;
+      const fallback = await design.build({ projectDir: dir });
+      expect(fallback.ok).toBe(false);
+      expect(fallback.errors[0]?.message).toContain("Rejected board was not saved");
+      expect(events).toEqual(["markers", "restart", "markers", "restart"]);
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("schematic_edit strips leading '/' on root-sheet connection names so KiCad does not escape them to {slash}", async () => {
+    const rootEntry = create(SheetInstanceSchema, {
+      name: "",
+      filename: "board.kicad_sch",
+      path: create(SheetPathSchema, { path: [{ value: "root" }], pathHumanReadable: "/" }),
+    });
+    const symbol = new SchematicSymbol(
+      create(SchematicSymbolInstanceSchema, {
+        id: { value: "sym-d2" },
+        referenceField: { text: { text: "D2" } },
+        valueField: { text: { text: "SMBJ5.0CA" } },
+        position: { xNanometers: 50_800_000n, yNanometers: 50_800_000n },
+      }),
+    );
+    Object.defineProperty(symbol, "pins", {
+      value: [
+        { number: "1", name: "A1", position: { x: -2_540_000, y: 0 } },
+        { number: "2", name: "A2", position: { x: 2_540_000, y: 0 } },
+      ],
+    });
+    const createdTexts: string[] = [];
+    const root = {
+      getAllItems: async () => [symbol],
+      commit: async (_message: string, fn: (tx: any) => Promise<void>) => {
+        const created: any[] = [];
+        await fn({
+          create: async (items: any[]) => {
+            created.push(...items);
+            for (const item of items) {
+              const t = item?.proto?.text?.text;
+              if (typeof t === "string") createdTexts.push(t);
+            }
+          },
+        });
+        return { created, updated: [], deleted: [] };
+      },
+    };
+    const schematic = {
+      hierarchy: async () => [rootEntry],
+      sheet: () => root,
+      revision: async () => 1n,
+    };
+    const sessions = {
+      ensureProject: async () => ({ schematic, session: {} }),
+    } as unknown as FpPcbSessions;
+    const design = createFpPcbDesign({ bridge: () => ({}) as never, sessions });
+    await design.schematicEdit("/slash-test", {
+      connections: [
+        { name: "/GND", nodes: [{ reference: "D2", pin: "1" }], label: "local" },
+        { name: "/IN+", nodes: [{ reference: "D2", pin: "2" }], label: "global" },
+      ],
+      save: false,
+    });
+    expect(createdTexts).toEqual(["GND", "IN+"]);
+  });
+
+  test("schematicInspect reloads pre-KiCad-10 load-dirty schematic after ERC bumps revision so assertSchematicSaved passes", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "fp-pcb-erc-reload-"));
+    try {
+      await writeFile(join(dir, "board.kicad_sch"), "(kicad_sch)\n");
+      const rootEntry = create(SheetInstanceSchema, {
+        name: "",
+        filename: "board.kicad_sch",
+        path: create(SheetPathSchema, { path: [{ value: "root" }], pathHumanReadable: "/" }),
+      });
+      let revision = 10n;
+      let closes = 0;
+      let opens = 0;
+      const makeSchematic = () => ({
+        hierarchy: async () => [rootEntry],
+        sheet: () => ({
+          getSymbols: async () => [],
+          getAllItems: async () => [],
+        }),
+        netlist: async () => [],
+        erc: {
+          run: async () => {
+            // KiCad 10 ERC increments the in-memory schematic revision when adding ERC markers.
+            revision += 1n;
+            return { errorCount: 0, warningCount: 0, markers: [] };
+          },
+        },
+        // Pre-KiCad-10 schematics are already marked modified() === true immediately on load.
+        modified: async () => true,
+        revision: async () => revision,
+        close: async () => {
+          closes += 1;
+        },
+      });
+      let liveSchematic = makeSchematic();
+      const sessions = new FpPcbSessions(() => ({}) as never);
+      const fakeSession = {
+        id: "sess-erc",
+        path: join(dir, "board.kicad_pro"),
+        kicad: {
+          currentSchematic: async () => liveSchematic,
+          openSchematic: async () => {
+            opens += 1;
+            revision = 10n;
+            liveSchematic = makeSchematic();
+            return liveSchematic;
+          },
+        },
+      } as unknown as ProjectSession;
+      sessions.session = async () => fakeSession;
+      await (sessions as unknown as { recordLoadState: (d: string, f: string, doc: unknown) => Promise<void> })
+        .recordLoadState(dir, "board.kicad_sch", liveSchematic);
+      sessions.ensureProject = async () =>
+        ({
+          session: fakeSession,
+          schematic: liveSchematic,
+          board: { revision: async () => 1n },
+        }) as never;
+
+      // Before schematicInspect, pre-10 load-dirty schematic is NOT considered unsaved.
+      await sessions.assertSchematicSaved(dir);
+      const design = createFpPcbDesign({ bridge: () => ({}) as never, sessions });
+      await design.schematicInspect(dir);
+      // schematicInspect reloaded the ERC-dirtied schematic and re-recorded load state.
+      expect(closes).toBe(1);
+      expect(opens).toBe(1);
+      // Subsequent pcb_place guard MUST still pass!
+      await sessions.assertSchematicSaved(dir);
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("failed greenfield build cleans up newly created empty stub board files", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "fp-pcb-stub-cleanup-"));
+    try {
+      await writeFile(join(dir, "circuit.netlist.json"), JSON.stringify({ netlist: { components: [], nets: [] } }));
+      const bridge = {
+        compile: async () => {
+          // Simulate KiCad creating empty stub files before failing ERC/compile.
+          await writeFile(join(dir, "board.kicad_pcb"), "(kicad_pcb)\n");
+          await writeFile(join(dir, "board.kicad_sch"), "(kicad_sch)\n");
+          await writeFile(join(dir, "board.kicad_pro"), "{}\n");
+          return {
+            id: "job-fail",
+            state: "done",
+            result: {
+              ok: false,
+              diagnostics: [{ severity: "error", code: "erc_errors", message: "Pin not connected" }],
+              counts: { components: 0, nets: 0, footprintsAdded: 0, footprintsPlaced: 0 },
+            },
+          };
+        },
+      } as unknown as FpPcbBridgeClient;
+      const sessions = {
+        withRetry: async (_dir: string, fn: (s: { id: string; path: string | null }) => unknown) =>
+          fn({ id: "sess-1", path: null }),
+        restart: async () => {},
+        preservingProjectLibraries: async (_dir: string, _session: unknown, fn: () => unknown) => fn(),
+      } as unknown as FpPcbSessions;
+      const design = createFpPcbDesign({ bridge: () => bridge, sessions });
+      const res = await design.build({ projectDir: dir });
+      expect(res.ok).toBe(false);
+      expect(await Bun.file(join(dir, "board.kicad_pcb")).exists()).toBe(false);
+      expect(await Bun.file(join(dir, "board.kicad_sch")).exists()).toBe(false);
+      expect(await Bun.file(join(dir, "board.kicad_pro")).exists()).toBe(false);
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
   });
 });

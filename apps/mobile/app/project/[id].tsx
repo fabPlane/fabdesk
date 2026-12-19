@@ -142,7 +142,9 @@ function ProjectScreenBody() {
         <Card>
           <View style={{ flexDirection: "row", alignItems: "center", gap: 8, marginBottom: 10 }}>
             <Text style={{ color: t.fg, fontSize: 15, fontWeight: "600", flex: 1 }}>Board</Text>
-            <Badge label={`${project.data.manifest.board.layers} layers`} />
+            {project.data.manifest.board.layers !== undefined ? (
+              <Badge label={`${project.data.manifest.board.layers} layers`} />
+            ) : null}
             {board ? (
               <Badge label="built" tone="success" />
             ) : (

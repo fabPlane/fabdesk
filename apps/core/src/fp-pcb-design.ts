@@ -4,11 +4,12 @@
  * through the typed client on the project's session. Positions come back in millimetres; the
  * client speaks nanometres.
  */
+import { captureProjectSettings } from "./project-settings-guard";
 import { captureProjectLibraryRows } from "./project-library-tables";
 import { jailPath, projectRelative } from "@fabdesk/tools";
 import { stat } from "node:fs/promises";
 import { assertNativeBoardOwnership } from "./assembly-board-binding";
-import { resizeNativeOutlineShapes, nativeGroupLocksAny } from "./pcb-outline-resize";
+import { resizeNativeOutlineShapes, nativeGroupLocksAny, nativeLockedGroupMembers } from "./pcb-outline-resize";
 import { createHash } from "node:crypto";
 import { resolveSchematicSheet } from "./schematic-sheet";
 import {
@@ -17,9 +18,11 @@ import {
 } from "./schematic-symbol-update-validation";
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { basename, join, resolve } from "node:path";
+import { basename, isAbsolute, join, resolve } from "node:path";
 import { create } from "@bufbuild/protobuf";
 import {
+  DrcErrorType,
+  MarkerType,
   ElectricalPinType,
   ErcErrorType,
   BoardGraphicShapeSchema,
@@ -78,6 +81,7 @@ import {
   type Board,
   type KiCad,
 } from "@fp-pcb/client";
+import { expandPowerFlags, NetlistFile } from "@fabdesk/protocol";
 import { readFootprintPlacements, stackedFootprints } from "@fabdesk/kicad";
 import type {
   FpPcbBoardSpec,
@@ -110,8 +114,8 @@ import {
   type RouteSummary,
 } from "@fabdesk/tools";
 import type { FpPcbBridgeClient } from "./fp-pcb-bridge";
-import { BOARD_PCB, BOARD_PRO, NativeRevisionConflict, type FpPcbSessions } from "./fp-pcb-session";
-import type { KicadLibraryCatalog } from "./kicad-library-catalog";
+import { BOARD_PCB, BOARD_PRO, NativeRevisionConflict, type FpPcbSessions, type ProjectSession } from "./fp-pcb-session";
+import { describeSourceSymbol, type KicadLibraryCatalog } from "./kicad-library-catalog";
 import { partSearchTokens, rankPartSearch } from "./part-search-ranking";
 import {
   analyzeStaleCopper,
@@ -156,6 +160,45 @@ function copperLayerUserName(id: BoardLayer): string {
   if (id >= BoardLayer.BL_In1_Cu && id < BoardLayer.BL_B_Cu)
     return `In${id - BoardLayer.BL_In1_Cu + 1}.Cu`;
   return BoardLayer[id] ?? String(id);
+}
+
+function copperLayerIdFromInput(layer: unknown): BoardLayer | undefined {
+  if (typeof layer === "number") return layer as BoardLayer;
+  if (layer === "F.Cu") return BoardLayer.BL_F_Cu;
+  if (layer === "B.Cu") return BoardLayer.BL_B_Cu;
+  if (typeof layer === "string") {
+    const inner = /^In(\d+)\.Cu$/.exec(layer);
+    if (inner) {
+      const n = Number(inner[1]);
+      if (n >= 1 && n <= 30) return (BoardLayer.BL_In1_Cu + n - 1) as BoardLayer;
+    }
+  }
+  return undefined;
+}
+
+/** Normalize caller route settings onto the bridge `FpPcbRouteRequest.options` contract. */
+export function normalizeBridgeRouteSettings(
+  settings: Record<string, unknown> | undefined,
+): Record<string, unknown> {
+  if (!settings) return {};
+  const { widthMm, layers, ...rest } = settings;
+  const mappedLayers = Array.isArray(layers)
+    ? layers.map(copperLayerIdFromInput).filter((id): id is BoardLayer => id !== undefined)
+    : undefined;
+  return {
+    ...rest,
+    ...(rest["trackWidthMm"] === undefined && typeof widthMm === "number"
+      ? { trackWidthMm: widthMm }
+      : {}),
+    ...(mappedLayers?.length ? { layers: mappedLayers } : {}),
+    ...(typeof settings["viaDiameterMm"] === "number" &&
+    typeof settings["viaDrillMm"] === "number"
+      ? {
+          viaDiameterNm: settings["viaDiameterMm"] * 1e6,
+          viaDrillNm: settings["viaDrillMm"] * 1e6,
+        }
+      : {}),
+  };
 }
 
 function arcPoints(start: CopperPoint, mid: CopperPoint, end: CopperPoint): CopperPoint[] {
@@ -213,6 +256,38 @@ function copperPolygon(polygon: PolygonWithHoles): CopperPolygon {
   };
 }
 
+// Read the compiler's markers on the same live document. Re-entering sessions.board()
+// would reconcile the rejected, unsaved board against disk before we can inspect it.
+async function compileParityDetails(session: ProjectSession): Promise<string[]> {
+  const board = await session.kicad.currentBoard();
+  if (!board) return [];
+  const drc = await board.drc.markers();
+  const parityTypes = new Set<DrcErrorType>([
+    DrcErrorType.DRCET_MISSING_FOOTPRINT,
+    DrcErrorType.DRCET_DUPLICATE_FOOTPRINT,
+    DrcErrorType.DRCET_NET_CONFLICT,
+    DrcErrorType.DRCET_EXTRA_FOOTPRINT,
+    DrcErrorType.DRCET_SCHEMATIC_PARITY,
+    DrcErrorType.DRCET_SCHEMATIC_FIELDS_PARITY,
+    DrcErrorType.DRCET_FOOTPRINT_FILTERS,
+  ]);
+  const markers = drc.markers.filter(
+    (m) => !m.excluded && (m.markerType === MarkerType.MT_PARITY || parityTypes.has(m.errorType)),
+  );
+  const refs = new Map<string, string>();
+  if (markers.some((m) => m.items?.length)) {
+    for (const fp of await board.getFootprints().catch(() => []))
+      refs.set(fp.id, fp.reference);
+  }
+  return markers
+    .flatMap((m) => {
+      const detail = m.description?.trim() || m.violatingRule?.trim();
+      const names = (m.items ?? []).map((id) => refs.get(id.value)).filter(Boolean);
+      return detail ? [(names.length ? names.join(", ") + ": " : "") + detail] : [];
+    })
+    .slice(0, 10);
+}
+
 async function copperPads(board: Board): Promise<CopperPad[]> {
   const [pads, footprints, enabled] = await Promise.all([
     board.getPads(),
@@ -261,6 +336,34 @@ async function copperPads(board: Board): Promise<CopperPad[]> {
       },
     ];
   });
+}
+
+/** Check the exact deletion set, including membership in nested locked groups. */
+async function assertLockedItemApproval(
+  board: Board,
+  items: Array<{ id: string; locked: boolean; net: string | undefined; typeName: string }>,
+  locksApproved?: string,
+) {
+  if (!items.length || locksApproved?.trim()) return;
+  const grouped = nativeLockedGroupMembers(await board.getGroups());
+  const lockedItems = items
+    .filter(item => item.locked || grouped.has(item.id))
+    .map(item => ({ id: item.id, kind: item.typeName, net: item.net ?? null }));
+  if (!lockedItems.length) return;
+  const examples = lockedItems.slice(0, 5).map(item => item.net ? `${item.id} (${item.net})` : item.id);
+  throw new ToolError(
+    `Deletion would affect ${lockedItems.length} locked item(s), including locked group members: ${examples.join(", ")}. Ask the owner and pass their words in locksApproved.`,
+    "precondition",
+    { lockedItems, repeat: { locksApproved: "<the owner's words>" } },
+  );
+}
+
+async function routedItems(board: Board, nets?: string[]) {
+  const wanted = nets?.length ? new Set(nets) : null;
+  // A free prefab via with no net is part of the blank, not routed copper.
+  return (await board.getTracks()).filter(
+    item => (!(item instanceof Via) || Boolean(item.net)) && (!wanted || wanted.has(item.net ?? "")),
+  );
 }
 
 function copperRoutes(
@@ -329,7 +432,6 @@ function copperZones(zones: Zone[]): CopperZone[] {
 }
 
 type FootprintCopperTransform = {
-  reference: string;
   anchor: CopperPoint;
   flip: boolean;
   translation: CopperPoint;
@@ -338,9 +440,8 @@ type FootprintCopperTransform = {
 
 function transformedCopperPads(
   pads: CopperPad[],
-  transforms: FootprintCopperTransform[],
+  byReference: ReadonlyMap<string, FootprintCopperTransform>,
 ): CopperPad[] {
-  const byReference = new Map(transforms.map((transform) => [transform.reference, transform]));
   const flipLayer = (layer: BoardLayer): BoardLayer => {
     if (layer === BoardLayer.BL_F_Cu) return BoardLayer.BL_B_Cu;
     if (layer === BoardLayer.BL_B_Cu) return BoardLayer.BL_F_Cu;
@@ -579,21 +680,70 @@ export function createFpPcbDesign(deps: FpPcbDesignDeps): DesignService {
     let sourceText = await readText(entryPath);
     const registered = (await Promise.all((["footprint", "symbol"] as const).map(async kind =>
       (await projectRows(opts.projectDir, kind)).map(row => ({ kind, row }))))).flat();
-    if (registered.length) {
-      let parsed: Record<string, unknown> | null = null;
-      try { const value: unknown = JSON.parse(sourceText); if (value && typeof value === "object" && !Array.isArray(value)) parsed = value as Record<string, unknown>; } catch { /* Let the compiler diagnose malformed sources. */ }
-      if (parsed && (parsed["libraries"] === undefined || Array.isArray(parsed["libraries"]))) {
-        // The bridge already supports frontend libraries after its bundled defaults. Supply
-        // project table overrides there so symbol generation/import use them, not just final tables.
-        const libraries = [...(parsed["libraries"] as unknown[] ?? []), ...registered.filter(({ row }) => !row.disabled).map(({ kind, row }) => {
-          if (row.type !== "KiCad" || row.options) throw new ToolError(`compile cannot represent project library ${row.name} (${row.type}, options=${row.options}); use native editing`, "precondition");
-          return { kind, nickname: row.name, uri: row.uri, description: row.descr };
-        })];
-        const components = (parsed["netlist"] as { components?: Array<{ footprint?: string; libSource?: { lib?: string } }> } | undefined)?.components ?? [];
-        for (const { kind, row } of registered.filter(({ row }) => row.disabled))
-          if (components.some(component => kind === "footprint" ? component.footprint?.split(":")[0] === row.name : component.libSource?.lib === row.name))
-            throw new ToolError(`project library ${row.name} is disabled; compile refused`, "precondition");
-        sourceText = JSON.stringify({ ...parsed, libraries });
+    let parsed: Record<string, unknown> | null = null;
+    try {
+      const value: unknown = JSON.parse(sourceText);
+      if (value && typeof value === "object" && !Array.isArray(value)) parsed = value as Record<string, unknown>;
+    } catch {
+      /* Let the compiler diagnose malformed sources. */
+    }
+    if (
+      parsed &&
+      (parsed["libraries"] === undefined || Array.isArray(parsed["libraries"])) &&
+      (registered.length > 0 || (Array.isArray(parsed["libraries"]) && parsed["libraries"].length > 0))
+    ) {
+      // The bridge already supports frontend libraries after its bundled defaults. Normalize any
+      // project-relative inline library URIs to ${KIPRJMOD}/... (matching describePart and
+      // registerLibrary) and supply project table overrides so symbol generation/import use them.
+      // Deduplicate case-colliding library names (e.g. Power vs power) so exports never collide.
+      const rawInline = (parsed["libraries"] as Array<Record<string, unknown>> | undefined) ?? [];
+      const normalizedInline = await Promise.all(
+        rawInline.map(async (entry) => {
+          const uri = entry["uri"];
+          if (
+            typeof uri === "string" &&
+            uri.trim().length > 0 &&
+            !/^\$\{/.test(uri) &&
+            !isAbsolute(uri) &&
+            !/^[a-zA-Z]:[\\/]/.test(uri)
+          ) {
+            const absolute = await jailPath(opts.projectDir, uri);
+            return { ...entry, uri: "${KIPRJMOD}/" + projectRelative(opts.projectDir, absolute) };
+          }
+          return entry;
+        }),
+      );
+      const seenLibs = new Set<string>();
+      const libraries = [
+        ...normalizedInline,
+        ...registered
+          .filter(({ row }) => !row.disabled)
+          .map(({ kind, row }) => {
+            if (row.type !== "KiCad" || row.options)
+              throw new ToolError(
+                `compile cannot represent project library ${row.name} (${row.type}, options=${row.options}); use native editing`,
+                "precondition",
+              );
+            return { kind, nickname: row.name, uri: row.uri, description: row.descr };
+          }),
+      ].filter((entry) => {
+        const key = `${String(entry["kind"] ?? "").toLowerCase()}:${String(entry["nickname"] ?? "").toLowerCase()}`;
+        if (seenLibs.has(key)) return false;
+        seenLibs.add(key);
+        return true;
+      });
+      const components = (parsed["netlist"] as { components?: Array<{ footprint?: string; libSource?: { lib?: string } }> } | undefined)?.components ?? [];
+      for (const { kind, row } of registered.filter(({ row }) => row.disabled))
+        if (components.some(component => kind === "footprint" ? component.footprint?.split(":")[0] === row.name : component.libSource?.lib === row.name))
+          throw new ToolError(`project library ${row.name} is disabled; compile refused`, "precondition");
+      sourceText = JSON.stringify({ ...parsed, libraries });
+    }
+    if (sourceText.includes("powerDriven")) {
+      try {
+        const raw = JSON.parse(sourceText);
+        if (NetlistFile.safeParse(raw).success) sourceText = JSON.stringify(expandPowerFlags(raw));
+      } catch {
+        /* Let the compiler diagnose malformed sources. */
       }
     }
     const source = {
@@ -609,44 +759,59 @@ export function createFpPcbDesign(deps: FpPcbDesignDeps): DesignService {
       for (const f of ["board.kicad_pcb", "board.kicad_pro", "board.kicad_prl", "board.kicad_sch"])
         await rm(join(opts.projectDir, f), { force: true });
     }
+    const generatedFiles = ["board.kicad_pcb", "board.kicad_pro", "board.kicad_prl", "board.kicad_sch"] as const;
+    const existedBefore = new Map<string, boolean>();
+    for (const f of generatedFiles) {
+      existedBefore.set(
+        f,
+        await stat(join(opts.projectDir, f))
+          .then((s) => s.isFile())
+          .catch(() => false),
+      );
+    }
+    const cleanupStubsFromFailedCompile = async (): Promise<void> => {
+      for (const f of generatedFiles) {
+        if (!existedBefore.get(f)) {
+          await rm(join(opts.projectDir, f), { force: true }).catch(() => undefined);
+        }
+      }
+    };
     opts.progress?.(0.05, "session");
-    let sessionWasBare = false;
-    const job = await deps.sessions.withRetry(opts.projectDir, (s) => {
-      sessionWasBare = !s.path;
+    const { job, parityDetails } = await deps.sessions.withRetry(opts.projectDir, (s) => {
       // The compile registers libraries, which saves KiCad's in-memory tables over the saved ones.
-      return deps.sessions.preservingProjectLibraries(opts.projectDir, s, () => deps.bridge().compile(
-        s.id,
-        {
-          source,
-          ...(s.path ? {} : { project: { path: join(opts.projectDir, BOARD_PRO) } }),
-          ...(opts.board ? { board: opts.board } : {}),
-          ...(opts.rebuild ? { rebuild: opts.rebuild } : {}),
-          autoplace: true,
-          save: true,
-          netlistPath: PROJECT_FILES.compileNet,
-        },
-        {
-          ...(opts.signal ? { signal: opts.signal } : {}),
-          onProgress: (j: FpPcbCompileJob) =>
-            opts.progress?.(STAGE_FRACTION[j.state] ?? 0.5, j.state),
-        },
-      ));
+      return deps.sessions.preservingProjectLibraries(opts.projectDir, s, async () => {
+        const job = await deps.bridge().compile(
+          s.id,
+          {
+            source,
+            ...(s.path ? {} : { project: { path: join(opts.projectDir, BOARD_PRO) } }),
+            ...(opts.board ? { board: opts.board } : {}),
+            ...(opts.rebuild ? { rebuild: opts.rebuild } : {}),
+            autoplace: true,
+            save: true,
+            netlistPath: PROJECT_FILES.compileNet,
+          },
+          {
+            ...(opts.signal ? { signal: opts.signal } : {}),
+            onProgress: (j: FpPcbCompileJob) =>
+              opts.progress?.(STAGE_FRACTION[j.state] ?? 0.5, j.state),
+          },
+        );
+        const parityDetails = job.result?.diagnostics.some((d) => d.code === "schematic_parity")
+          ? await compileParityDetails(s).catch(() => [])
+          : [];
+        return { job, parityDetails };
+      });
     });
     // The project may have been created by this job: the session now has a board and a path.
     if (job.state === "cancelled") throw new ToolError("compile cancelled", "cancelled");
     const durationMs = Math.round(performance.now() - started);
     const empty = { components: 0, nets: 0, footprintsAdded: 0, footprintsPlaced: 0 };
     if (!job.result) {
-      // NewProject can write its stub files before a later backend-load failure. The session is
-      // still recorded as bare in that case; release it so the next build reconnects through the
-      // generated board instead of calling NewProject again and getting "already exists" forever.
-      if (
-        sessionWasBare &&
-        /^NewProject:/i.test(job.error ?? "") &&
-        (await exists(join(opts.projectDir, BOARD_PCB)))
-      ) {
-        await deps.sessions.release(opts.projectDir);
-      }
+      // A failed compile job may have created stub files or left dirty in-memory state on the
+      // session; release it and remove any empty stubs that did not exist before the failed run.
+      await deps.sessions.release(opts.projectDir).catch(() => undefined);
+      await cleanupStubsFromFailedCompile();
       return {
         ok: false,
         errors: [
@@ -666,7 +831,25 @@ export function createFpPcbDesign(deps: FpPcbDesignDeps): DesignService {
       .filter((d) => d.severity === "warning")
       .map(toBuildError);
     const ok = job.result.ok && errors.length === 0;
-    if (ok) await afterSuccessfulBuild(opts, source.files[entrypoint], warnings);
+    if (ok) {
+      await deps.sessions.adoptSaved?.(opts.projectDir, BOARD_PCB);
+      await deps.sessions.adoptSaved?.(opts.projectDir, "board.kicad_sch");
+      await afterSuccessfulBuild(opts, source.files[entrypoint], warnings);
+    } else {
+      for (const err of errors) {
+        if (err.type !== "schematic_parity") continue;
+        // The rejected board will be discarded. DRC on disk would check another revision.
+        err.message = err.message.replace("; inspect DRC before routing or release.", ".");
+        err.message += parityDetails.length
+          ? ` Rejected board: ${parityDetails.join("; ")}`
+          : " Rejected board was not saved. Check source symbol, footprint and net assignments.";
+      }
+      // A rejected compile can leave the live KiCad session dirty relative to disk or leave empty
+      // stub files behind on a first greenfield compile. Close the session and remove any stub
+      // files that did not exist before this failed compile.
+      await deps.sessions.restart(opts.projectDir).catch(() => undefined);
+      await cleanupStubsFromFailedCompile();
+    }
     // The stackup the compile actually left on the board, so circuit_build can keep fabdesk.json
     // in step with it. Best effort: a build is not failed because this read failed.
     const copperLayers = ok
@@ -744,18 +927,48 @@ export function createFpPcbDesign(deps: FpPcbDesignDeps): DesignService {
     const rules = opts.board?.rules ?? fileRules(netlistText);
     if (rules) rulesByProject.set(opts.projectDir, rules);
     await keepNetClass(opts.projectDir);
+    await ensureSchematicSheetFits(opts.projectDir, { readText, writeText })
+      .then(async (resized) => {
+        if (!resized) return;
+        // Reload the live KiCad schematic from disk before adopting the new revision so a
+        // subsequent schematic.save() does not overwrite the expanded paper size with A4.
+        await deps.sessions
+          .withRetry(opts.projectDir, async (s) => {
+            const openSch = await s.kicad.currentSchematic?.().catch(() => null);
+            if (!openSch) return;
+            if (typeof deps.sessions.reloadSchematicFromDisk === "function") {
+              await deps.sessions.reloadSchematicFromDisk(opts.projectDir, s, openSch);
+            } else {
+              await openSch.close().catch(() => undefined);
+              await s.kicad.openSchematic(join(opts.projectDir, "board.kicad_sch")).catch(() => undefined);
+            }
+          })
+          .catch(() => undefined);
+        await deps.sessions.adoptSaved?.(opts.projectDir, "board.kicad_sch");
+      })
+      .catch(() => undefined);
   };
+
+  const boardUnsaved = async (projectDir: string, board: Board): Promise<boolean> =>
+    typeof deps.sessions.isBoardUnsaved === "function"
+      ? deps.sessions.isBoardUnsaved(projectDir, board)
+      : (await board.modified()) !== false;
 
   const schematicInspect = async (
     projectDir: string,
     selectedSheet?: string,
   ): Promise<NativeSchematicSnapshot> => {
-    const { schematic, board } = await deps.sessions.ensureProject(projectDir, {
+    const { session, schematic, board } = await deps.sessions.ensureProject(projectDir, {
       registerLibraries: false,
     });
     const hierarchy = await schematic.hierarchy();
     const { selected: selectedEntry } = resolveSchematicSheet(hierarchy, selectedSheet);
     const root = schematic.sheet(selectedEntry.path, selectedEntry);
+    const wasUnsaved =
+      typeof deps.sessions.isSchematicUnsaved === "function"
+        ? await deps.sessions.isSchematicUnsaved(projectDir).catch(() => true)
+        : (await schematic.modified().catch(() => undefined)) !== false;
+    const opsBefore = nativeOperations.get(projectDir) ?? 0;
     const [symbols, items, nets, erc, revision, pcbRevision] = await Promise.all([
       root.getSymbols(),
       root.getAllItems(),
@@ -764,6 +977,24 @@ export function createFpPcbDesign(deps: FpPcbDesignDeps): DesignService {
       schematic.revision(),
       board.revision(),
     ]);
+    // Read-only ERC in KiCad 10 can mark a schematic modified or increment its revision in memory
+    // (including pre-KiCad-10 schematics that were already load-dirty). Reload it from disk and
+    // re-record load state whenever it had no genuine unsaved user edits beforehand and no
+    // concurrent native operation overlapped this inspection.
+    const nowUnsaved =
+      typeof deps.sessions.isSchematicUnsaved === "function"
+        ? await deps.sessions.isSchematicUnsaved(projectDir).catch(() => false)
+        : (await schematic.modified().catch(() => false)) === true;
+    const concurrentOps = Math.max(opsBefore, nativeOperations.get(projectDir) ?? 0) > 1;
+    if (!wasUnsaved && !concurrentOps && nowUnsaved) {
+      if (typeof deps.sessions.reloadSchematicFromDisk === "function") {
+        await deps.sessions.reloadSchematicFromDisk(projectDir, session, schematic);
+      } else {
+        const schPath = join(projectDir, "board.kicad_sch");
+        await schematic.close().catch(() => undefined);
+        await session.kicad.openSchematic(schPath).catch(() => undefined);
+      }
+    }
     const netByItem = new Map<string, string>();
     for (const net of nets)
       for (const sheet of net.sheets)
@@ -1275,13 +1506,26 @@ export function createFpPcbDesign(deps: FpPcbDesignDeps): DesignService {
           : dy >= 0
             ? SchematicLabelSpinStyle.SLSS_UP
             : SchematicLabelSpinStyle.SLSS_BOTTOM;
+        const sheetPath = selectedEntry?.path?.pathHumanReadable ?? "/";
+        const sheetPrefix = sheetPath.endsWith("/") ? sheetPath : `${sheetPath}/`;
+        const labelText = (() => {
+          const raw = connection.name;
+          if (labelKind === "local" && raw.startsWith(sheetPrefix)) {
+            const rest = raw.slice(sheetPrefix.length);
+            if (rest && !rest.includes("/")) return rest;
+          }
+          if (raw.startsWith("/") && raw.length > 1 && !raw.slice(1).includes("/")) {
+            return raw.slice(1);
+          }
+          return raw;
+        })();
         addWire(pin, anchor);
         if (labelKind === "global")
           globalLabels.push(
             new GlobalLabel(
               create(GlobalLabelSchema, {
                 position: toVector2(anchor),
-                text: create(TextSchema, { text: connection.name, position: toVector2(anchor) }),
+                text: create(TextSchema, { text: labelText, position: toVector2(anchor) }),
                 spinStyle,
               }),
             ),
@@ -1291,7 +1535,7 @@ export function createFpPcbDesign(deps: FpPcbDesignDeps): DesignService {
             new LocalLabel(
               create(LocalLabelSchema, {
                 position: toVector2(anchor),
-                text: create(TextSchema, { text: connection.name, position: toVector2(anchor) }),
+                text: create(TextSchema, { text: labelText, position: toVector2(anchor) }),
                 spinStyle,
               }),
             ),
@@ -1441,11 +1685,13 @@ export function createFpPcbDesign(deps: FpPcbDesignDeps): DesignService {
     };
     if (applied.errorCount) {
       await board.undo().catch(() => undefined);
+      await deps.sessions.restart(projectDir).catch(() => undefined);
       return { ok: false, dryRun: false, erc: blocked.erc, update: appliedUpdate, saved: false };
     }
     const parity = await board.drc.run({ testFootprintsAgainstSchematic: true });
     if (parity.parityCount) {
       await board.undo().catch(() => undefined);
+      await deps.sessions.restart(projectDir).catch(() => undefined);
       return {
         ok: false,
         dryRun: false,
@@ -1537,7 +1783,7 @@ export function createFpPcbDesign(deps: FpPcbDesignDeps): DesignService {
     const matches =
       JSON.stringify(keys(existing)) ===
       JSON.stringify(keys(newEdges));
-    if ((await board.modified()) !== false)
+    if (await boardUnsaved(projectDir, board))
       throw new NativeRevisionConflict("Save the open PCB before resizing its outline.");
     await deps.sessions.assertSchematicSaved(projectDir);
     await assertExpectedSource();
@@ -1595,7 +1841,7 @@ export function createFpPcbDesign(deps: FpPcbDesignDeps): DesignService {
     if (nativeGroupLocksAny([...ids], await board.getGroups()))
       throw new ToolError("The outline belongs to a locked group. Unlock the group in KiCad before resizing.", "precondition");
     const proposal = resizeNativeOutlineShapes(edges, request.widthMm, request.heightMm);
-    if ((await board.modified()) !== false) throw new NativeRevisionConflict("Save the open PCB before resizing its outline.");
+    if (await boardUnsaved(projectDir, board)) throw new NativeRevisionConflict("Save the open PCB before resizing its outline.");
     await deps.sessions.assertSchematicSaved(projectDir);
     await assertSource();
     if (proposal.changed) {
@@ -1609,7 +1855,7 @@ export function createFpPcbDesign(deps: FpPcbDesignDeps): DesignService {
   const placeFootprints = async (
     projectDir: string,
     placements: PcbFootprintEdit[],
-    options: { staleCopper?: "keep" | "remove"; expectedSourceSha256?: string } = {},
+    options: NonNullable<Parameters<DesignService["placeFootprints"]>[2]> = {},
   ): Promise<PcbPlacementResult> => {
     const assertExpectedSource = async () => {
       if (!options.expectedSourceSha256) return;
@@ -1678,7 +1924,7 @@ export function createFpPcbDesign(deps: FpPcbDesignDeps): DesignService {
           throw new ToolError(`Footprint ${placement.reference} is locked. Unlock it before positioning it.`, "precondition");
       }
     }
-    if ((await board.modified()) !== false)
+    if (await boardUnsaved(projectDir, board))
       throw new NativeRevisionConflict(
         "save the open PCB before placing footprints; placement recovery may restart KiCad",
       );
@@ -1703,23 +1949,51 @@ export function createFpPcbDesign(deps: FpPcbDesignDeps): DesignService {
         }),
       })),
     );
-    // Recheck after asynchronous preflight; the native save guard covers later external writes.
-    await assertExpectedSource();
     const moved: string[] = [];
-    let staleAnalysis: ReturnType<typeof analyzeStaleCopper> = {
-      reports: {},
-      staleIds: [],
-      affectedNets: [],
+    const toFlip = planned.filter(
+      ({ placement, footprint }) => placement.flip !== undefined && footprint.isFlipped !== placement.flip,
+    );
+    const transforms = new Map<string, FootprintCopperTransform>();
+    const analyzePlacement = async (flippedById: Map<string, Footprint>) => {
+      for (const { placement, footprint } of planned) {
+        if (!geometryReferences.has(placement.reference)) continue;
+        const flipped = flippedById.get(footprint.id);
+        const start = flipped ?? footprint;
+        transforms.set(placement.reference, {
+          anchor: footprint.position,
+          flip: Boolean(flipped),
+          translation: placement.position
+            ? { x: toNm(placement.position.x) - start.position.x, y: toNm(placement.position.y) - start.position.y }
+            : { x: 0, y: 0 },
+          rotation: placement.rotation === undefined ? 0 : (placement.rotation - start.orientation) % 360,
+        });
+      }
+      const allPadsAfter = transformedCopperPads(allPadsBefore, transforms);
+      const analysis = analyzeStaleCopper({
+        beforePads,
+        afterPads: allPadsAfter.filter((pad) => geometryReferences.has(pad.reference)),
+        allPadsBefore,
+        allPadsAfter,
+        routes,
+        zones,
+      });
+      if (options.staleCopper === "remove" && analysis.staleIds.length) {
+        const stale = new Set(analysis.staleIds);
+        await assertLockedItemApproval(board, routeItems.filter(item => stale.has(item.id)), options.locksApproved);
+      }
+      return analysis;
     };
+    // Ordinary moves can be checked before BeginCommit. Flips require KiCad's
+    // canonical orientation inside the reversible commit, before update/delete.
+    let staleAnalysis: ReturnType<typeof analyzeStaleCopper> = geometryReferences.size && !toFlip.length
+      ? await analyzePlacement(new Map())
+      : { reports: {}, staleIds: [], affectedNets: [] };
     let zoneRefill: { refilled: boolean; error?: string } | undefined;
     let revision = 0;
+    // Recheck after asynchronous preflight; the native save guard covers later external writes.
+    await assertExpectedSource();
     try {
       await board.commit("fabPlane: place native PCB footprints", async (tx) => {
-        // KiCad's native flip transforms pads, fields, graphics and layers together.
-        const toFlip = planned.filter(
-          ({ placement, footprint }) =>
-            placement.flip !== undefined && footprint.isFlipped !== placement.flip,
-        );
         const flipped = toFlip.length
           ? await board.flip(toFlip.map(({ footprint }) => footprint.id))
           : [];
@@ -1729,11 +2003,10 @@ export function createFpPcbDesign(deps: FpPcbDesignDeps): DesignService {
             .map((item) => [item.id, item]),
         );
         const updates: Footprint[] = [];
-        const copperTransforms: FootprintCopperTransform[] = [];
+        if (toFlip.length) staleAnalysis = await analyzePlacement(flippedById);
         for (const { placement, footprint: initial } of planned) {
           let footprint = initial;
           let changed = false;
-          const didFlip = placement.flip !== undefined && footprint.isFlipped !== placement.flip;
           if (placement.flip !== undefined && footprint.isFlipped !== placement.flip) {
             const canonical = flippedById.get(footprint.id);
             if (!canonical)
@@ -1741,27 +2014,14 @@ export function createFpPcbDesign(deps: FpPcbDesignDeps): DesignService {
             footprint = canonical.clone();
             changed = true;
           }
-          const translation = { x: 0, y: 0 };
-          if (placement.position) {
-            const delta = {
-              x: toNm(placement.position.x) - footprint.position.x,
-              y: toNm(placement.position.y) - footprint.position.y,
-            };
-            if (delta.x || delta.y) {
-              footprint.translate(delta);
-              translation.x = delta.x;
-              translation.y = delta.y;
-              changed = true;
-            }
+          const transform = transforms.get(placement.reference);
+          if (transform && (transform.translation.x || transform.translation.y)) {
+            footprint.translate(transform.translation);
+            changed = true;
           }
-          let rotation = 0;
-          if (placement.rotation !== undefined) {
-            const delta = (placement.rotation - footprint.orientation) % 360;
-            if (delta) {
-              footprint.rotate(delta);
-              rotation = delta;
-              changed = true;
-            }
+          if (transform?.rotation) {
+            footprint.rotate(transform.rotation);
+            changed = true;
           }
           if (placement.lock !== undefined && footprint.locked !== placement.lock) {
             footprint.locked = placement.lock;
@@ -1797,29 +2057,10 @@ export function createFpPcbDesign(deps: FpPcbDesignDeps): DesignService {
             updates.push(footprint);
             moved.push(placement.reference);
           }
-          if (geometryReferences.has(placement.reference))
-            copperTransforms.push({
-              reference: placement.reference,
-              anchor: initial.position,
-              flip: didFlip,
-              translation,
-              rotation,
-            });
         }
         if (updates.length) await tx.update(updates);
-        if (geometryReferences.size) {
-          const allPadsAfter = transformedCopperPads(allPadsBefore, copperTransforms);
-          staleAnalysis = analyzeStaleCopper({
-            beforePads,
-            afterPads: allPadsAfter.filter((pad) => geometryReferences.has(pad.reference)),
-            allPadsBefore,
-            allPadsAfter,
-            routes,
-            zones,
-          });
-          if (options.staleCopper === "remove" && staleAnalysis.staleIds.length)
-            await tx.delete(staleAnalysis.staleIds);
-        }
+        if (options.staleCopper === "remove" && staleAnalysis.staleIds.length)
+          await tx.delete(staleAnalysis.staleIds);
       });
       if (options.staleCopper === "remove" && staleAnalysis.staleIds.length)
         zoneRefill = await refillAfterCopperChange(board);
@@ -1836,6 +2077,8 @@ export function createFpPcbDesign(deps: FpPcbDesignDeps): DesignService {
       await deps.sessions.release(projectDir).catch((cleanupError) => {
         console.warn("footprint placement session recovery failed:", cleanupError);
       });
+      // A rejected flip never reached save. Do not rewrite untouched files.
+      if (error instanceof ToolError && error.data?.["lockedItems"]) throw error;
       const cleanup = await Promise.allSettled(
         originals.map(async (original) => {
           if (original.text !== null) await writeText(original.path, original.text);
@@ -1982,13 +2225,18 @@ export function createFpPcbDesign(deps: FpPcbDesignDeps): DesignService {
         });
       }),
     ];
-    const deleteIds = edit.deleteItemIds ?? [];
+    const selected = new Set(edit.deleteItemIds);
+    if (edit.removeNets?.length) {
+      for (const item of await routedItems(board, edit.removeNets)) selected.add(item.id);
+    }
+    const deleteIds = [...selected];
     if (deleteIds.length) {
       const existing = await board.getItemsById(deleteIds);
       const found = new Set(existing.map((item) => item.id));
       const missing = deleteIds.filter((id) => !found.has(id));
       if (missing.length)
         throw new ToolError(`unknown PCB item ids: ${missing.join(", ")}`, "invalid_args");
+      await assertLockedItemApproval(board, existing, edit.locksApproved);
     }
     const result = await board.commit("Fabdesk: edit native PCB geometry", async (tx) => {
       const made = created.length ? await tx.create(created) : [];
@@ -2368,6 +2616,8 @@ export function createFpPcbDesign(deps: FpPcbDesignDeps): DesignService {
     hooks: { onProgress?: (p: RouteProgress) => void; signal?: AbortSignal },
   ): Promise<RouteSummary> => {
     await deps.sessions.board(projectDir); // fails early with a precondition when nothing is built
+    const proPath = join(projectDir, BOARD_PRO);
+    const restore = await captureProjectSettings(proPath);
     const job = await deps.sessions.withRetry(projectDir, async (s) => {
       active.set(projectDir, s.id);
       try {
@@ -2379,14 +2629,7 @@ export function createFpPcbDesign(deps: FpPcbDesignDeps): DesignService {
             options: {
               ...(opts.nets ? { nets: opts.nets } : {}),
               ...(opts.maxTimeMs ? { maxTimeMs: opts.maxTimeMs } : {}),
-              ...(opts.settings ?? {}),
-              ...(typeof opts.settings?.["viaDiameterMm"] === "number" &&
-              typeof opts.settings?.["viaDrillMm"] === "number"
-                ? {
-                    viaDiameterNm: opts.settings["viaDiameterMm"] * 1e6,
-                    viaDrillNm: opts.settings["viaDrillMm"] * 1e6,
-                  }
-                : {}),
+              ...normalizeBridgeRouteSettings(opts.settings),
             },
             ...(opts.refillZones !== undefined ? { refillZones: opts.refillZones } : {}),
           },
@@ -2397,9 +2640,12 @@ export function createFpPcbDesign(deps: FpPcbDesignDeps): DesignService {
           },
         );
       } finally {
-        // The job saved the live board itself; adopt that revision while routing still owns it.
-        await deps.sessions.adoptSaved?.(projectDir, BOARD_PCB);
-        active.delete(projectDir);
+        try {
+          await restore?.();
+          await deps.sessions.adoptSaved?.(projectDir, BOARD_PCB);
+        } finally {
+          active.delete(projectDir);
+        }
       }
     });
     if (job.state === "cancelled") throw new ToolError("route cancelled", "cancelled");
@@ -2410,7 +2656,12 @@ export function createFpPcbDesign(deps: FpPcbDesignDeps): DesignService {
       );
     // The route job saves before routing (for the DSN export), not after applying: every tool
     // downstream reads the file, so persist what the job put on the board.
-    await saveBoard(projectDir);
+    try {
+      await saveBoard(projectDir);
+    } finally {
+      await restore?.();
+    }
+    if (restore) await keepNetClass(projectDir);
     const s = job.summary;
     return {
       ...(s.diagnostics ? { diagnostics: s.diagnostics } : {}),
@@ -2515,22 +2766,19 @@ export function createFpPcbDesign(deps: FpPcbDesignDeps): DesignService {
   const unroute = async (
     projectDir: string,
     nets?: string[],
+    locksApproved?: string,
   ): Promise<{
     tracks: number;
     vias: number;
     zoneRefill: { refilled: boolean; error?: string };
   }> => {
     const board = await deps.sessions.board(projectDir);
-    const wanted = nets?.length ? new Set(nets) : null;
-    // A free prefab via has no net and is part of the blank, not routed copper. Preserve it when
-    // unrouting the whole board; an explicitly named-net unroute cannot select it anyway.
-    const items = (await board.getTracks()).filter(
-      (t) => (!(t instanceof Via) || Boolean(t.net)) && (!wanted || wanted.has(t.net ?? "")),
-    );
-    const vias = items.filter((t) => t.typeName.endsWith("Via")).length;
+    const items = await routedItems(board, nets);
+    await assertLockedItemApproval(board, items, locksApproved);
+    const vias = items.filter(item => item instanceof Via).length;
     let refill: { refilled: boolean; error?: string } = { refilled: false };
     if (items.length) {
-      await board.commit(wanted ? `Unroute ${[...wanted].join(", ")}` : "Unroute all", (tx) =>
+      await board.commit(nets?.length ? `Unroute ${nets.join(", ")}` : "Unroute all", (tx) =>
         tx.delete(items),
       );
       // Removing copper leaves the pours as stale as adding it does.
@@ -2606,7 +2854,22 @@ export function createFpPcbDesign(deps: FpPcbDesignDeps): DesignService {
       const primary = !projectNicknames && !/\s/.test(query.trim())
         ? query.trim().toLocaleLowerCase("en-US")
         : (numeric ?? [...rest].sort((a, b) => b.length - a.length || (a < b ? -1 : a > b ? 1 : 0))[0] ?? "");
-      const entries = await kicad.libraries.entries(kind, n, primary);
+      let entries: Awaited<ReturnType<typeof kicad.libraries.entries>>;
+      try {
+        entries = await kicad.libraries.entries(kind, n, primary);
+      } catch (error) {
+        const msg = error instanceof Error ? error.message : String(error);
+        // A broken/missing library row in a project's fp-lib-table/sym-lib-table should not
+        // abort searching the rest of the project and bundled libraries.
+        if (
+          /AS_BAD_REQUEST|not found|no such|does not exist|unable to load|cannot open|failed to load|invalid.*librar/i.test(
+            msg,
+          )
+        ) {
+          continue;
+        }
+        throw error;
+      }
       for (const e of entries) {
         candidates.push({
           libId: `${n}:${e.name}`,
@@ -2678,7 +2941,15 @@ export function createFpPcbDesign(deps: FpPcbDesignDeps): DesignService {
     kind: "footprint" | "symbol",
     libId: string,
     projectDir?: string,
+    symbolUri?: string,
   ): Promise<PartDescription> => {
+    if (kind === "symbol" && projectDir && symbolUri !== undefined && !/^\$\{(?!KIPRJMOD\})/.test(symbolUri)) {
+      const relative = symbolUri.replace(/^\$\{KIPRJMOD\}[\\/]/, "");
+      const path = await jailPath(projectDir, relative);
+      const item = describeSourceSymbol(libId, await readText(path));
+      if (!item) throw new ToolError("Unknown symbol " + libId + " in " + symbolUri, "not_found");
+      return item;
+    }
     const nickname = libId.split(":")[0];
     const row = projectDir ? (await projectRows(projectDir, kind)).find((row) => row.name === nickname) : undefined;
     if (row?.disabled) throw new ToolError(`${kind} library ${nickname} is disabled in this project`, "not_found");
@@ -2701,6 +2972,7 @@ export function createFpPcbDesign(deps: FpPcbDesignDeps): DesignService {
         kind,
         libId,
         description: item.description,
+        referencePrefix: item.reference,
         pins: pins.map((pin) => ({
           number: pin.number,
           name: pin.name,
@@ -2842,15 +3114,10 @@ export function createFpPcbDesign(deps: FpPcbDesignDeps): DesignService {
         return await operation(dir, ...args);
       } catch (error) {
         if (error instanceof CommitRecoveryError) {
-          const recovery = JSON.stringify({
-            name: "project_import_kicad",
-            arguments: { project: "<new-project-id>", path: join(dir, "board.kicad_pcb") },
-          });
           throw new ToolError(
-            `${error.message} To resume from saved files only: create a fresh project, find ` +
-              `project_import_kicad with capability_search, call it through capability_call with ` +
-              `${recovery}, then schematic_inspect on the new project. This retains the original ` +
-              `live session; it does not recover unsaved edits.`,
+            `${error.message} To resume from saved files only: open or import ` +
+              `${join(dir, "board.kicad_pcb")} in a fresh project, then run schematic_inspect on the new project. ` +
+              `This retains the original live session; it does not recover unsaved edits.`,
             "internal",
           );
         }
@@ -2956,6 +3223,71 @@ export function evaluatePartCompatibility(
     issues,
     warnings,
   };
+}
+
+const KICAD_SHEET_SIZES: ReadonlyArray<{ name: string; width: number; height: number }> = [
+  { name: "A4", width: 297, height: 210 },
+  { name: "A3", width: 420, height: 297 },
+  { name: "A2", width: 594, height: 420 },
+  { name: "A1", width: 841, height: 594 },
+  { name: "A0", width: 1189, height: 841 },
+];
+
+/**
+ * Expand `board.kicad_sch`'s `(paper ...)` declaration when placed symbols extend beyond the
+ * sheet's drawable area (leaving a 15 mm border margin), preventing `S1_sheet_bounds` overflows
+ * on larger `circuit_build` designs without altering symbol coordinates.
+ */
+export function fitSchematicPaperDeclaration(schText: string): string | null {
+  const paperMatch = /\(paper\s+(?:"([^"]+)"(?:\s+([0-9.]+)\s+([0-9.]+))?)\)/.exec(schText);
+  if (!paperMatch) return null;
+  const currentName = paperMatch[1]!;
+  let curW = 297;
+  let curH = 210;
+  if (currentName === "User" && paperMatch[2] && paperMatch[3]) {
+    curW = Number(paperMatch[2]);
+    curH = Number(paperMatch[3]);
+  } else {
+    const known = KICAD_SHEET_SIZES.find((s) => s.name === currentName);
+    if (!known) return null;
+    curW = known.width;
+    curH = known.height;
+  }
+
+  let maxX = 0;
+  let maxY = 0;
+  const symRe = /\(symbol\s+\(lib_id\s+"[^"]+"\)\s+\(at\s+(-?[0-9.]+)\s+(-?[0-9.]+)/g;
+  let m: RegExpExecArray | null;
+  while ((m = symRe.exec(schText)) !== null) {
+    const x = Number(m[1]);
+    const y = Number(m[2]);
+    if (Number.isFinite(x) && x > maxX) maxX = x;
+    if (Number.isFinite(y) && y > maxY) maxY = y;
+  }
+  const margin = 20;
+  const neededW = maxX + margin;
+  const neededH = maxY + margin;
+  if (neededW <= curW && neededH <= curH) return null;
+
+  const standard = KICAD_SHEET_SIZES.find((s) => s.width >= neededW && s.height >= neededH);
+  const replacement = standard
+    ? `(paper "${standard.name}")`
+    : `(paper "User" ${Math.ceil(Math.max(curW, neededW) / 10) * 10} ${Math.ceil(Math.max(curH, neededH) / 10) * 10})`;
+  if (replacement === paperMatch[0]) return null;
+  return schText.slice(0, paperMatch.index) + replacement + schText.slice(paperMatch.index + paperMatch[0].length);
+}
+
+async function ensureSchematicSheetFits(
+  projectDir: string,
+  io: { readText: (p: string) => Promise<string>; writeText: (p: string, text: string) => Promise<void> },
+): Promise<boolean> {
+  const schPath = join(projectDir, "board.kicad_sch");
+  const text = await io.readText(schPath).catch(() => null);
+  if (!text) return false;
+  const updated = fitSchematicPaperDeclaration(text);
+  if (!updated) return false;
+  await io.writeText(schPath, updated);
+  return true;
 }
 
 /** Exposed for tests. */

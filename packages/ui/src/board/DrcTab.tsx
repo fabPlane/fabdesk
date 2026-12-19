@@ -10,7 +10,7 @@ import { Icon } from "../components/Icon";
 import { cn } from "../util";
 import { useRunTool } from "@fabdesk/client-core";
 
-import { filterCheckFindings, normalizeReport, useBoardSources, useProject } from "@fabdesk/client-core";
+import { pcbFindingChanges, filterCheckFindings, normalizeReport, useBoardSources, useProject } from "@fabdesk/client-core";
 import { CheckFindingFilters } from "./CheckFindingFilters";
 import { AssemblyChecks } from "./AssemblyChecks";
 export { normalizeReport, type Violation, type ViolationItem } from "@fabdesk/client-core";
@@ -35,7 +35,7 @@ function SingleBoardChecks({ projectId, scopeVerified, contextual, onNavigate }:
   const returnFinding = useUiStore(state => state.rootFinding);
   const restored = useRef(false), root = useRef<HTMLDivElement>(null);
   const returnFocus = useRef<number | null>(null);
-  const [filter, setFilter] = useState<"all" | "drc" | "erc">("all");
+  const [filter, setFilter] = useState<"all" | "drc" | "erc" | "new">("all");
   const [findingQuery, setFindingQuery] = useState(""), [severity, setSeverity] = useState("all");
   const filterFindings = (query: string, severity: string) => { setFindingQuery(query); setSeverity(severity); setSelected(null); };
   const clearFilters = () => { root.current?.querySelector<HTMLInputElement>('input[aria-label="Find saved check findings"]')?.focus(); setFilter("all"); filterFindings("", "all"); };
@@ -46,6 +46,8 @@ function SingleBoardChecks({ projectId, scopeVerified, contextual, onNavigate }:
     [drc.data, erc.data],
   );
 
+  const changes = useMemo(() => pcbFindingChanges(drc.data, rows.filter(v => v.source === "drc").length), [drc.data, rows]);
+  const activeFilter = filter === "new" && !changes?.indexes.size ? "drc" : filter;
   const busy = tool.state.status === "running";
   const sourceReady = scopeVerified && !!project.data && !project.isFetching && !project.isError;
   useEffect(() => {
@@ -69,11 +71,12 @@ function SingleBoardChecks({ projectId, scopeVerified, contextual, onNavigate }:
   const run = async (kind: "drc" | "erc") => {
     if (busy || !sourceReady || !(kind === "drc" ? hasPcb : hasSchematic) || useUiStore.getState().activeProjectId !== projectId) return;
     setRunningCheck(kind);
-    const result = await tool.run(kind, { projectId, ...(kind === "drc" && !hasSchematic ? { schematicParity: false } : {}) });
+    const result = await tool.run(kind, { projectId, ...(kind === "drc" ? { severity: "project", refillZones: true, schematicParity: hasSchematic } : {}) });
     if (result.status === "done") { setSelected(null); await Promise.all([drc.refetch(), erc.refetch()]); }
   };
-  const filteredRows = filterCheckFindings(rows, { source: filter, query: findingQuery, severity });
-  const scopedRows = rows.filter(finding => filter === "all" || finding.source === filter);
+  const filteredRows = filterCheckFindings(rows, { source: activeFilter === "new" ? "drc" : activeFilter, query: findingQuery, severity })
+    .filter(({index}) => activeFilter !== "new" || changes?.indexes.has(index));
+  const scopedRows = rows.filter((finding, index) => activeFilter === "new" ? changes?.indexes.has(index) : activeFilter === "all" || finding.source === activeFilter);
   const failed = drc.isError || erc.isError || drc.parseError || erc.parseError;
   const loading = drc.isLoading || erc.isLoading;
   const noReports = drc.data === null && erc.data === null;
@@ -102,9 +105,9 @@ function SingleBoardChecks({ projectId, scopeVerified, contextual, onNavigate }:
       {toolbar}
       <div className="fd-checks-body" data-detail-open={!!sel}>
       <CheckReportStatus projectId={projectId} drc={drc.data} erc={erc.data} hasPcb={hasPcb} hasSchematic={hasSchematic} sourceReady={sourceReady} loading={loading} drcError={!!drc.isError || !!drc.parseError} ercError={!!erc.isError || !!erc.parseError} runningCheck={busy ? runningCheck : null} pcbAction={pcbAction} schematicAction={schematicAction} onOpenPcb={() => openSource("pcb")} onOpenSchematic={() => openSource("schematic")} />
-      <div className="fd-checks-findings-heading"><h3>Saved findings</h3><p>Findings belong to the saved reports above. Re-run a check when its source changes.</p></div>
+      <div className="fd-checks-findings-heading"><h3>Saved findings</h3><p>{changes && !failed && !loading ? <>Since the previous PCB check · {changes.indexes.size} new · {changes.retained} repeated · {changes.removed} no longer reported</> : "Findings belong to the saved reports above. Re-run a check when its source changes."}</p></div>
       <div className="fd-single-checks-filters">
-      {!loading && !failed && rows.length > 0 && <div className="fd-single-checks-filter"><label>Findings<Select aria-label="Filter saved check findings" value={filter} onChange={event => { setFilter(event.target.value as typeof filter); filterFindings("", "all"); }}><option value="all">All checks</option><option value="drc">PCB · DRC</option><option value="erc">Schematic · ERC</option></Select></label></div>}
+      {!loading && !failed && rows.length > 0 && <div className="fd-single-checks-filter"><label>Findings<Select aria-label="Filter saved check findings" value={activeFilter} onChange={event => { setFilter(event.target.value as typeof filter); filterFindings("", "all"); }}><option value="all">All checks</option><option value="drc">PCB · DRC</option>{!!changes?.indexes.size && <option value="new">New PCB findings ({changes.indexes.size})</option>}<option value="erc">Schematic · ERC</option></Select></label></div>}
       {!loading && !failed && rows.length > 0 && <CheckFindingFilters rows={scopedRows} count={filteredRows.length} query={findingQuery} severity={severity} onChange={filterFindings} />}</div>
       {failed ? <LoadError title="Checks could not be verified" onRetry={() => { void drc.refetch(); void erc.refetch(); }} /> : loading ? (
         <div className="flex flex-1 items-center justify-center">
@@ -147,7 +150,7 @@ function SingleBoardChecks({ projectId, scopeVerified, contextual, onNavigate }:
                       <Badge tone={v.severity === "error" ? "danger" : v.severity === "warning" ? "warning" : "neutral"}>{v.severity}</Badge>
                     </td>
                     <td className="px-2 py-1.5 font-mono">{v.type}</td>
-                    <td className="px-2 py-1.5">{v.description}</td>
+                    <td className="px-2 py-1.5">{changes?.indexes.has(i) && <Badge tone="neutral">New</Badge>} {v.description}</td>
                   </tr>
                 ))}
               </tbody>
