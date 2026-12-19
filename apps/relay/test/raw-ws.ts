@@ -1,6 +1,6 @@
 /**
  * A WebSocket peer built on a raw TCP socket, for tests that need what a real client never
- * offers: not answering pings (idle timeout) and not reading (backpressure). Server → client
+ * offers: choosing when to answer pings (idle timeout) and not reading (backpressure). Server → client
  * frames are unmasked, so decoding them is a few lines.
  */
 import net from "node:net";
@@ -111,6 +111,14 @@ export class RawWebSocket {
       .filter((f) => f.opcode === 0x1)
       .map((f) => f.payload.toString())
       .join("");
+  }
+
+  /** Sends a small masked client frame, e.g. a pong echoing the relay's ping payload. */
+  send(opcode: number, payload: Buffer) {
+    if (payload.length > 125) throw new Error("raw ws: only short outgoing frames are supported");
+    const mask = Buffer.from([5, 7, 11, 13]);
+    const masked = payload.map((byte, i) => byte ^ mask[i % mask.length]!);
+    this.sock.write(Buffer.concat([Buffer.from([0x80 | opcode, 0x80 | payload.length]), mask, masked]));
   }
 
   pause() {

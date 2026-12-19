@@ -2,7 +2,7 @@
 # Idempotent bootstrap for a Fabdesk Cursor Cloud Agent.
 #
 # Responsibilities (all safe to re-run):
-#   1. Install Bun 1.4.0 (the version pinned by package.json / CI).
+#   1. Install Bun 1.5.0 (the version pinned by package.json / CI).
 #   2. Check out the private `vendor/fabplane` submodule, which provides the
 #      shared `tsconfig.base.json` and the `@pcb/*` workspace packages that the
 #      whole monorepo depends on. Requires the generated GitHub token to have
@@ -14,7 +14,7 @@
 # every dependency.
 set -euo pipefail
 
-BUN_VERSION="1.4.0"
+BUN_VERSION="1.5.0"
 
 log() { printf '\n\033[1;34m[cloud-setup]\033[0m %s\n' "$*"; }
 

@@ -67,7 +67,7 @@ jobs:
 
       - uses: oven-sh/setup-bun@v2
         with:
-          bun-version: 1.4.0
+          bun-version: 1.5.0
           no-cache: ${{ startsWith(runner.name, 'tf-nas-') }}
 
       # NAS containers do not include gh. Keep the verified binary in job temp
@@ -180,7 +180,7 @@ jobs:
 
       - uses: oven-sh/setup-bun@v2
         with:
-          bun-version: 1.4.0
+          bun-version: 1.5.0
           no-cache: ${{ startsWith(runner.name, 'tf-nas-') }}
       - uses: actions/setup-node@v5
         with:
@@ -463,7 +463,7 @@ jobs:
           fetch-depth: 0 # full history + tags for the release notes
       - uses: oven-sh/setup-bun@v2
         with:
-          bun-version: 1.4.0
+          bun-version: 1.5.0
           no-cache: ${{ startsWith(runner.name, 'tf-nas-') }}
       - *setup-linux-gh
       - name: Download staged installers
@@ -620,7 +620,7 @@ jobs:
 
       - uses: oven-sh/setup-bun@v2
         with:
-          bun-version: 1.4.0
+          bun-version: 1.5.0
           no-cache: ${{ startsWith(runner.name, 'tf-nas-') }}
 
       - uses: actions/setup-node@v5
