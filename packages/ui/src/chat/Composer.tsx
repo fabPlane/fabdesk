@@ -676,7 +676,7 @@ export function Composer({ thread, loadingThread = false, onCreateThread, startM
               aria-label="Markup"
               aria-pressed={markupOpen}
               disabled={!markupAvailable && !markupOpen}
-              title={markupOpen ? "Exit markup (Esc)" : markupAvailable ? "Markup: draw on the current view and ask about it" : "Markup is available on schematic, PCB, placement, routing, 3D, CAD, and artwork views"}
+              title={markupOpen ? "Exit markup (Esc)" : markupAvailable ? "Markup: draw on the current view and ask about it" : "Markup is available on schematic, 2D, layers, placement, routing, 3D, CAD, and artwork views"}
               data-testid="markup-toggle"
               onClick={() => setMarkupOpen(!markupOpen)}
             >

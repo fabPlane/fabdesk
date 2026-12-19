@@ -8,7 +8,7 @@ export function reviewFailedPrompt(message: Message) {
   if (!(ui.drafts[message.threadId] ?? "").trim() && !(ui.attachments[message.threadId]?.length)) {
     ui.setDraft(message.threadId, message.contentMd);
     for (const part of message.parts) if (part.type === "image") ui.addAttachment(message.threadId, {
-      path: part.path, mime: part.mime, label: part.path.split(/[\\/]/).pop() ?? "Attachment",
+      path: part.path, mime: part.mime, label: part.path.split(/[\\/]/).pop() ?? "Attachment", ...(part.role ? { role: part.role } : {}),
     });
   }
   ui.focusComposer();
