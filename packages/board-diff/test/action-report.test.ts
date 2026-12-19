@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { COMMENT_MARKER, buildBoardReports, code, detailBox, renderMarkdown } from "../src/action/report";
+import { COMMENT_MARKER, buildBoardReports, code, detailBox, findStickyComment, renderMarkdown } from "../src/action/report";
 
 const part = (ref: string, x: number, y: number, value = "1k") => `(footprint "Lib:Part"
     (layer "F.Cu")
@@ -117,4 +117,22 @@ test("code() strips backticks, pipes and newlines and truncates", () => {
   expect(code("a`b|c\nd")).toBe("`a b c d`");
   expect(code("x".repeat(100), 10)).toBe("`xxxxxxxxx…`");
   expect(code("")).toBe("");
+});
+
+describe("findStickyComment", () => {
+  test("picks the comment that starts with the marker, preferring a bot's", () => {
+    const quoted = { id: 1, body: `> ${COMMENT_MARKER}\n> quoted`, user: { type: "User" } };
+    const human = { id: 2, body: `${COMMENT_MARKER}\npasted by hand`, user: { type: "User" } };
+    const bot = { id: 3, body: `${COMMENT_MARKER}\n## PCB diff`, user: { type: "Bot" } };
+    expect(findStickyComment([quoted, human, bot])?.id).toBe(3);
+    expect(findStickyComment([quoted, human])?.id).toBe(2);
+    expect(findStickyComment([quoted, { id: 4, body: null }])).toBeUndefined();
+  });
+});
+
+test("a board stored in Git LFS gets a clear error instead of a parse failure", () => {
+  const pointer = "version https://git-lfs.github.com/spec/v1\noid sha256:abc\nsize 123\n";
+  const [report] = buildBoardReports([{ path: "lfs.kicad_pcb", status: "added", after: pointer }]);
+  expect(report).toMatchObject({ headline: "Could not read this board", hasDesignChange: true });
+  expect(report!.error).toContain("Git LFS");
 });

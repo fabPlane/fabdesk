@@ -343,7 +343,7 @@ test("revision comparison preserves unordered concave edges and separate cutouts
   const source = { kicadPcb, kicadSch: SCH_FROM, netlistJson: NETLIST_FROM };
   const result = compareRevisions(source, source);
   expect(result.from.outlinePaths).toHaveLength(paths.length);
-  expect(result.to.outlinePaths).toEqual(result.from.outlinePaths);
+  expect(result.to.outlinePaths).toEqual(result.from.outlinePaths!);
   const expected = new Set(paths.map(path => path.map((point, i) => `${i ? "L" : "M"}${point.join(" ")}`).join(" ")));
   for (const mode of ["structured", "overlay", "sideBySide"] as const) {
     const drawn = [...result.pcb[mode].matchAll(/data-board-outline="true" d="([^"]+)"/g)].map(match => match[1]);

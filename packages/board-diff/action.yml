@@ -1,4 +1,4 @@
-name: PCB diff
+name: fabPlane PCB Diff
 description: Comment on pull requests with before/after drawings and a part, copper and net summary for every changed KiCad board.
 author: fabPlane
 branding:
@@ -36,6 +36,9 @@ inputs:
   pr-number:
     description: Pull request to comment on. Defaults to the pull request that triggered the workflow.
     default: ""
+  working-directory:
+    description: Git checkout to compare in, when `actions/checkout` used a `path`.
+    default: "."
 
 outputs:
   changed-boards:
@@ -47,6 +50,9 @@ outputs:
   report-dir:
     description: Directory holding the drawings, report.json and comment.md.
     value: ${{ steps.diff.outputs.report-dir }}
+  comment-url:
+    description: URL of the pull request comment, when one was created or updated.
+    value: ${{ steps.diff.outputs.comment-url }}
 
 runs:
   using: composite
@@ -60,13 +66,14 @@ runs:
       shell: bash
       run: |
         if ! command -v rsvg-convert >/dev/null; then
-          sudo apt-get update -qq || true
-          sudo apt-get install -y -qq --no-install-recommends librsvg2-bin || echo "::warning title=PCB diff::could not install librsvg2-bin"
+          sudo -n apt-get update -qq || true
+          sudo -n apt-get install -y -qq --no-install-recommends librsvg2-bin || echo "::warning title=PCB diff::could not install librsvg2-bin, drawings will be SVG"
         fi
 
     - name: Diff boards
       id: diff
       shell: bash
+      working-directory: ${{ inputs.working-directory }}
       env:
         PCB_DIFF_TOKEN: ${{ inputs.github-token }}
         PCB_DIFF_PATHS: ${{ inputs.paths }}
@@ -77,6 +84,7 @@ runs:
         PCB_DIFF_IMAGE_FORMAT: ${{ inputs.image-format }}
         PCB_DIFF_TITLE: ${{ inputs.title }}
         PCB_DIFF_PR: ${{ inputs.pr-number }}
+        PCB_DIFF_UPLOAD_ARTIFACT: ${{ inputs.upload-artifact }}
         PCB_DIFF_OUT: ${{ runner.temp }}/pcb-diff
       run: bun "$GITHUB_ACTION_PATH/src/action/main.ts"
 

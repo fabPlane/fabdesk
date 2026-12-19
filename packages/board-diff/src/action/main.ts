@@ -6,17 +6,19 @@
  * Node built-ins only, so the same file can be bundled for Node when the action moves to its own
  * repository.
  */
-import { execFileSync, spawnSync } from "node:child_process";
+import { spawnSync } from "node:child_process";
+import { randomUUID } from "node:crypto";
 import { appendFileSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
-  COMMENT_MARKER,
   buildBoardReports,
+  findStickyComment,
   renderMarkdown,
   type BoardFileChange,
   type BoardImageName,
   type BoardReport,
+  type IssueComment,
   type RenderOptions,
 } from "./report";
 
@@ -86,7 +88,11 @@ async function api<T>(method: string, path: string, body?: unknown): Promise<T> 
 }
 
 type GithubEvent = {
-  pull_request?: { number: number; base: { sha: string }; head: { sha: string } };
+  pull_request?: {
+    number: number;
+    base: { sha: string; repo?: { full_name?: string } | null };
+    head: { sha: string; repo?: { full_name?: string } | null };
+  };
   before?: string;
   after?: string;
 };
@@ -120,9 +126,25 @@ async function resolveRange(event: GithubEvent): Promise<{ base: string; head: s
     }
     baseRef ||= pr.base.sha;
   }
-  if (!baseRef && event.before && !/^0+$/.test(event.before)) baseRef = event.before;
+  if (!baseRef && event.before && !/^0+$/.test(event.before)) {
+    // A force push can leave `before` unreachable; that is no reason to fail the job.
+    const before = tryResolveCommit(event.before);
+    if (!before) {
+      notice(`the previous commit ${event.before.slice(0, 10)} of this push is no longer available; nothing to compare.`);
+      return undefined;
+    }
+    return { base: before, head: resolveCommit(headRef) };
+  }
   if (!baseRef) return undefined;
   return { base: resolveCommit(baseRef), head: resolveCommit(headRef) };
+}
+
+function tryResolveCommit(ref: string): string | undefined {
+  try {
+    return resolveCommit(ref);
+  } catch {
+    return undefined;
+  }
 }
 
 function pathspecs(): string[] {
@@ -133,7 +155,8 @@ function pathspecs(): string[] {
 function changedBoards(base: string, head: string): BoardFileChange[] {
   const raw = git(["diff", "--name-status", "-z", "--find-renames", "--no-ext-diff", base, head, "--", ...pathspecs()]) ?? "";
   const fields = raw.split("\0").filter(Boolean);
-  const show = (rev: string, path: string) => git(["show", `${rev}:${path}`]);
+  // `cat-file blob` returns the stored bytes: no textconv, no smudge filter, no pager.
+  const show = (rev: string, path: string) => git(["cat-file", "blob", `${rev}:${path}`]);
   const changes: BoardFileChange[] = [];
   for (let i = 0; i < fields.length; ) {
     const status = fields[i++]!;
@@ -162,11 +185,17 @@ function changedBoards(base: string, head: string): BoardFileChange[] {
 
 type WrittenImage = { report: BoardReport; name: BoardImageName; file: string; relative: string };
 
-/** Write every drawing as SVG, plus PNG when `rsvg-convert` is on the PATH (GitHub's mobile apps and e-mail do not show SVG). */
+/**
+ * Write every drawing as SVG, plus PNG when `rsvg-convert` is on the PATH (GitHub's mobile apps
+ * and e-mail do not show SVG). A drawing that fails to convert, or takes too long, is published
+ * as SVG instead of failing the job. `PCB_DIFF_RSVG_CONVERT` overrides the converter command.
+ */
 function writeImages(reports: BoardReport[], outDir: string, wantPng: boolean): { images: WrittenImage[]; png: boolean } {
-  const png = wantPng && spawnSync("rsvg-convert", ["--version"], { stdio: "ignore" }).status === 0;
+  const converter = env("PCB_DIFF_RSVG_CONVERT") || "rsvg-convert";
+  const png = wantPng && spawnSync(converter, ["--version"], { stdio: "ignore" }).status === 0;
   if (wantPng && !png) warn("rsvg-convert is not installed, publishing SVG drawings instead of PNG");
   const images: WrittenImage[] = [];
+  let failedConversions = 0;
   for (const report of reports) {
     for (const [name, svg] of Object.entries(report.images) as [BoardImageName, string][]) {
       const dir = join(outDir, report.slug);
@@ -178,10 +207,21 @@ function writeImages(reports: BoardReport[], outDir: string, wantPng: boolean): 
         continue;
       }
       const pngFile = join(dir, `${name}.png`);
-      execFileSync("rsvg-convert", ["--width", "1200", "--keep-aspect-ratio", "--output", pngFile, svgFile]);
-      images.push({ report, name, file: pngFile, relative: `${report.slug}/${name}.png` });
+      const converted = spawnSync(converter, ["--width", "1200", "--keep-aspect-ratio", "--output", pngFile, svgFile], {
+        stdio: ["ignore", "ignore", "pipe"],
+        encoding: "utf8",
+        timeout: 120_000,
+      });
+      if (converted.status === 0) {
+        images.push({ report, name, file: pngFile, relative: `${report.slug}/${name}.png` });
+      } else {
+        failedConversions += 1;
+        console.log(`rsvg-convert failed on ${report.path} (${name}): ${(converted.stderr || converted.error?.message || `signal ${converted.signal}`).trim()}`);
+        images.push({ report, name, file: svgFile, relative: `${report.slug}/${name}.svg` });
+      }
     }
   }
+  if (failedConversions) warn(`${failedConversions} drawing(s) could not be converted to PNG and are published as SVG`);
   return { images, png };
 }
 
@@ -224,16 +264,20 @@ function publishImages(images: WrittenImage[], branch: string, folder: string): 
   return undefined;
 }
 
-async function upsertComment(pr: number, body: string, createIfMissing: boolean): Promise<void> {
-  type Comment = { id: number; body?: string };
-  let existing: Comment | undefined;
+async function upsertComment(pr: number, body: string, createIfMissing: boolean): Promise<{ result: "created" | "updated" | "skipped"; url: string }> {
+  let existing: IssueComment | undefined;
   for (let page = 1; page <= 20 && !existing; page += 1) {
-    const comments = await api<Comment[]>("GET", `/repos/${repository}/issues/${pr}/comments?per_page=100&page=${page}`);
-    existing = comments.find((comment) => comment.body?.includes(COMMENT_MARKER));
+    const comments = await api<IssueComment[]>("GET", `/repos/${repository}/issues/${pr}/comments?per_page=100&page=${page}`);
+    existing = findStickyComment(comments);
     if (comments.length < 100) break;
   }
-  if (existing) await api("PATCH", `/repos/${repository}/issues/comments/${existing.id}`, { body });
-  else if (createIfMissing) await api("POST", `/repos/${repository}/issues/${pr}/comments`, { body });
+  if (existing) {
+    const updated = await api<IssueComment>("PATCH", `/repos/${repository}/issues/comments/${existing.id}`, { body });
+    return { result: "updated", url: updated.html_url ?? existing.html_url ?? "" };
+  }
+  if (!createIfMissing) return { result: "skipped", url: "" };
+  const created = await api<IssueComment>("POST", `/repos/${repository}/issues/${pr}/comments`, { body });
+  return { result: "created", url: created.html_url ?? "" };
 }
 
 /** GitHub rejects comments over 65536 characters; shed detail until the report fits. */
@@ -253,10 +297,22 @@ function renderWithinLimit(reports: BoardReport[], opts: RenderOptions): string 
 
 function setOutput(name: string, value: string): void {
   const file = env("GITHUB_OUTPUT");
-  if (file) appendFileSync(file, `${name}<<__PCB_DIFF__\n${value}\n__PCB_DIFF__\n`);
+  if (!file) return;
+  // A random delimiter, so no value (board paths come from the pull request) can end the block early.
+  const delimiter = `PCB_DIFF_${randomUUID()}`;
+  appendFileSync(file, `${name}<<${delimiter}\n${value}\n${delimiter}\n`);
+}
+
+/** Pull requests from forks run with a read-only token and no secrets under `pull_request`. */
+function isForkPullRequest(event: GithubEvent): boolean {
+  const head = event.pull_request?.head.repo?.full_name;
+  return env("GITHUB_EVENT_NAME") === "pull_request" && !!head && !!repository && head.toLowerCase() !== repository.toLowerCase();
 }
 
 async function main(): Promise<void> {
+  if (git(["rev-parse", "--git-dir"], { allowFail: true }) === undefined) {
+    throw new Error(`${process.cwd()} is not a git repository. Run actions/checkout before this action, or set \`working-directory\` to the checkout.`);
+  }
   const event = readEvent();
   const outDir = env("PCB_DIFF_OUT") || join(env("RUNNER_TEMP") || tmpdir(), "pcb-diff");
   mkdirSync(outDir, { recursive: true });
@@ -266,6 +322,8 @@ async function main(): Promise<void> {
   if (!range) {
     notice("nothing to compare: no base revision for this event. Pass the `base` input to compare two revisions.");
     setOutput("changed-boards", "0");
+    setOutput("boards", "[]");
+    setOutput("comment-url", "");
     return;
   }
   const reports = buildBoardReports(changedBoards(range.base, range.head));
@@ -282,7 +340,9 @@ async function main(): Promise<void> {
   const prNumber = Number(env("PCB_DIFF_PR")) || event.pull_request?.number || 0;
   const branch = env("PCB_DIFF_ASSETS_BRANCH");
   const folder = prNumber ? `pr-${prNumber}` : `commit-${range.head.slice(0, 12)}`;
-  const mayPublish = !!branch && images.length > 0 && (prNumber > 0 || env("GITHUB_EVENT_NAME") === "workflow_dispatch");
+  const fork = isForkPullRequest(event);
+  if (fork) notice("pull request from a fork: its token is read-only, so the report is in the job summary and the drawings are in the workflow artifact.");
+  const mayPublish = !fork && !!branch && images.length > 0 && (prNumber > 0 || env("GITHUB_EVENT_NAME") === "workflow_dispatch");
   const assetCommit = mayPublish ? publishImages(images, branch, folder) : undefined;
   const urls = new Map<string, string>();
   if (assetCommit) {
@@ -297,7 +357,9 @@ async function main(): Promise<void> {
     base: range.base,
     head: range.head,
     imageUrl: (report, name) => urls.get(`${report.slug}/${name}`),
-    ...(runUrl ? { artifactNote: `Drawings were not published inline; download them from the [workflow run](${runUrl}) artifacts.` } : {}),
+    ...(runUrl && flag("PCB_DIFF_UPLOAD_ARTIFACT", true)
+      ? { artifactNote: `Drawings were not published inline; download them from the [workflow run](${runUrl}) artifacts.` }
+      : {}),
   });
 
   writeFileSync(join(outDir, "comment.md"), body);
@@ -306,14 +368,18 @@ async function main(): Promise<void> {
   console.log(`PCB diff ${range.base.slice(0, 10)} → ${range.head.slice(0, 10)}: ${changed.length} changed board(s), ${reports.length - changed.length} touched without design changes`);
   for (const report of changed) console.log(`  ${report.path}: ${report.headline}`);
 
-  if (prNumber && flag("PCB_DIFF_COMMENT", true)) {
+  let commentUrl = "";
+  if (prNumber && !fork && flag("PCB_DIFF_COMMENT", true)) {
     try {
       // With no board changes, only refresh a comment that an earlier push created.
-      await upsertComment(prNumber, body, changed.length > 0);
+      const comment = await upsertComment(prNumber, body, changed.length > 0);
+      commentUrl = comment.url;
+      console.log(`Pull request comment ${comment.result}${comment.url ? `: ${comment.url}` : ""}`);
     } catch (error) {
       warn(`could not write the pull request comment (${(error as Error).message}). The job needs "pull-requests: write"; pull requests from forks never get it. The report is in the job summary.`);
     }
   }
+  setOutput("comment-url", commentUrl);
 }
 
 main().catch((error: unknown) => {

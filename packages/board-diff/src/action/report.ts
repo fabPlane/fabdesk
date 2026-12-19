@@ -19,6 +19,17 @@ import type { BoardDiff } from "../types";
 
 export const COMMENT_MARKER = "<!-- fabplane-pcb-diff -->";
 
+export type IssueComment = { id: number; body?: string | null; html_url?: string; user?: { type?: string } | null };
+
+/**
+ * The comment the action keeps up to date: one that starts with the marker, preferring one written
+ * by a bot, so a person who quotes the report is never the one edited.
+ */
+export function findStickyComment(comments: IssueComment[]): IssueComment | undefined {
+  const ours = comments.filter((comment) => (comment.body ?? "").trimStart().startsWith(COMMENT_MARKER));
+  return ours.find((comment) => comment.user?.type === "Bot") ?? ours[0];
+}
+
 export type BoardFileStatus = "added" | "modified" | "removed" | "renamed";
 
 export type BoardFileChange = {
@@ -94,7 +105,12 @@ function headlineOf(parts: BoardPartChange[], diff: BoardDiff): string {
   return bits.join(" · ");
 }
 
+const LFS_POINTER = /^version https:\/\/git-lfs\.github\.com\/spec\/v1\b/;
+
 function parse(text: string) {
+  if (LFS_POINTER.test(text.trimStart())) {
+    throw new Error("this file is a Git LFS pointer, not board text: the action reads committed blobs and cannot draw boards stored in Git LFS");
+  }
   assertKicadPcbText(text);
   return snapshotFromKicadPcb(text);
 }
@@ -275,7 +291,7 @@ export function renderMarkdown(reports: BoardReport[], opts: RenderOptions = {})
   if (shown.length > maxImages) lines.push(`Drawings are shown for the first ${maxImages} boards only.`, "");
   if (quiet.length) {
     lines.push("<details><summary>Files touched without design changes</summary>", "");
-    lines.push(...quiet.map((r) => `- ${code(r.path, 120)}`), "", "</details>", "");
+    lines.push(...quiet.map((r) => `- ${code(r.path, 120)}${r.previousPath ? ` (renamed from ${code(r.previousPath, 120)})` : ""}`), "", "</details>", "");
   }
   return lines.join("\n");
 }
