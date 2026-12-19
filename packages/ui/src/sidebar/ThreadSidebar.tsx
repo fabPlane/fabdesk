@@ -251,8 +251,8 @@ export function ThreadSidebar({ onNewChat, onOpenProject, projectOnly: requested
       {sidebarListTab === "projects" && (
         <>
           <div className="px-3 pt-1">
-            <Button variant="secondary" className="fd-new-chat-button w-full" onClick={onNewChat} aria-label={t("New chat")} data-testid="sidebar-new-chat">
-              <Icon name="compose" width={18} height={18} /><span className="fd-new-chat-label text-left">{t("New chat")}</span>
+            <Button variant="secondary" className="fd-new-chat-button w-full" onClick={onNewChat} aria-label={t("chat.new")} data-testid="sidebar-new-chat">
+              <Icon name="compose" width={18} height={18} /><span className="fd-new-chat-label text-left">{t("chat.new")}</span>
             </Button>
           </div>
           <div className="fd-sidebar-search relative mx-3 mb-1 mt-2">
@@ -267,7 +267,7 @@ export function ThreadSidebar({ onNewChat, onOpenProject, projectOnly: requested
       <div className="min-h-0 flex-1 overflow-y-auto px-2 pb-3 pt-1">
         {q.trim().length >= 2 ? <>
           {!projectOnly && <section aria-label="Project search results" className="mb-4">
-            <h2 className="px-2 py-2 text-[11px] font-medium text-muted">{t("Projects")}</h2>
+            <h2 className="px-2 py-2 text-[11px] font-medium text-muted">{t("home.view.projects")}</h2>
             {projects.isLoading ? <p className="px-2 py-2 text-xs text-muted">Loading projects…</p> : projects.isError ? <p role="alert" className="px-2 py-2 text-xs text-danger">Could not load projects. <button className="underline" onClick={() => void projects.refetch()}>Try again</button></p> : projectMatches.length ? projectMatches.map(group => <button key={group.key} className="flex w-full items-center gap-2 rounded-lg px-2 py-2 text-left text-[13px] hover:bg-panel-2 focus-visible:outline focus-visible:outline-accent" onClick={() => {
               if (!group.projectId) return;
               if (onOpenProject) onOpenProject(group.projectId);

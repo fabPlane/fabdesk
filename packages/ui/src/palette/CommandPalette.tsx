@@ -1,3 +1,4 @@
+import { commandValues } from "./localized-commands";
 import { useLanguage } from "../i18n/LanguageProvider";
 import { Command } from "cmdk";
 import { useCallback, useDeferredValue, useState } from "react";
@@ -13,6 +14,7 @@ import { useOpenWhatsNew } from "../whatsnew/WhatsNew";
 
 export function CommandPalette() {
   const { t } = useLanguage();
+  const commands = commandValues(t);
   const thicknessMm = useUiStore((s) => stencilThicknessMm(s.activeProjectId ? s.stencilThicknessByProject?.[s.activeProjectId] : undefined));
   const { host, client } = useCore();
   const open = useUiStore((s) => s.paletteOpen);
@@ -61,7 +63,7 @@ export function CommandPalette() {
         />
         <Command.List className="min-h-0 flex-1 overflow-auto p-1.5">
           <Command.Empty>No results.</Command.Empty>
-          {projectId && <Command.Group heading="Project"><Command.Item value="close project return home open different project" onSelect={pick(() => useUiStore.getState().goHome(client.baseUrl))}>{t("Home")}</Command.Item></Command.Group>}
+          {projectId && <Command.Group heading="Project"><Command.Item value={commands.home} onSelect={pick(() => useUiStore.getState().goHome(client.baseUrl))}>{t("nav.home")}</Command.Item></Command.Group>}
           {canvasMode && projectId && (Object.keys(WORKSPACE_AREAS) as WorkspaceArea[]).map(area => (
             <Command.Group key={area} heading={area === "boards" && assembly ? "Boards" : WORKSPACE_AREAS[area].label}>
               {workspaceViews(area).length === 0 && <Command.Item disabled={!projectId} value={area === "connections" ? "connections linked parts across boards cable relationships" : area === "history" ? "board history revisions timeline compare parts changes" : "project overview all boards assembly"} onSelect={pick(() => useUiStore.getState().setWorkspaceArea(area))}>{area === "overview" ? "Project overview" : WORKSPACE_AREAS[area].label}</Command.Item>}
@@ -75,8 +77,8 @@ export function CommandPalette() {
             </Command.Group>
           ))}
           <Command.Group heading="Actions">
-            <Command.Item value="new chat conversation" onSelect={pick(actions.newChat)}>
-              {canvasMode ? t("New conversation") : t("New chat")} <span className="ml-auto"><Kbd>{mod} + Shift + O</Kbd></span>
+            <Command.Item value={commands.chat} onSelect={pick(actions.newChat)}>
+              {canvasMode ? t("chat.newConversation") : t("chat.new")} <span className="ml-auto"><Kbd>{mod} + Shift + O</Kbd></span>
             </Command.Item>
             {!canvasMode && <><Command.Item value="finish it" onSelect={pick(() => void actions.finishIt())}>
               Finish it
@@ -109,8 +111,8 @@ export function CommandPalette() {
             <Command.Item value="open sketch pad drawing" onSelect={pick(actions.openSketch)}>
               Open sketch pad <span className="ml-auto"><Kbd>{mod} + Shift + S</Kbd></span>
             </Command.Item>
-            <Command.Item value="settings" onSelect={pick(actions.openSettings)}>
-              {t("Settings")} <span className="ml-auto"><Kbd>{mod} + ,</Kbd></span>
+            <Command.Item value={commands.settings} onSelect={pick(actions.openSettings)}>
+              {t("settings.title")} <span className="ml-auto"><Kbd>{mod} + ,</Kbd></span>
             </Command.Item>
             {openWhatsNew && (
               <Command.Item value="whats new release notes" onSelect={pick(openWhatsNew)}>

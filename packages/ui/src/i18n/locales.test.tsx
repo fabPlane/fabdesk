@@ -1,9 +1,8 @@
 import { expect, test } from "bun:test";
 import { renderToStaticMarkup } from "react-dom/server";
-import { createUiStore } from "../stores/ui";
 import { catalogs } from "./catalogs";
 import { LanguageProvider, useLanguage } from "./LanguageProvider";
-import { detectLanguage, htmlLanguage, languagePreference, languages } from "./locales";
+import { detectLanguage, htmlLanguage, languagePreference, languages, savedOn } from "./locales";
 
 test("detection respects preference order, regional tags and English fallback", () => {
   expect(detectLanguage(["sv-SE", "pt_BR", "ja-JP"])).toBe("pt");
@@ -16,25 +15,18 @@ test("detection respects preference order, regional tags and English fallback", 
   expect(languagePreference(null)).toBe("auto");
 });
 
-test("an explicit language survives reload and can be returned to automatic detection", () => {
-  let saved: string | null = null;
-  const storage = {
-    getItem: () => saved,
-    setItem: (_key: string, value: string) => { saved = value; },
-    removeItem: () => { saved = null; },
-  };
-  const initial = createUiStore(storage);
-  expect(initial.getState().language).toBe("auto");
-  initial.getState().setLanguage("ja");
-  const reopened = createUiStore(storage);
-  expect(reopened.getState().language).toBe("ja");
-  reopened.getState().setLanguage("auto");
-  expect(createUiStore(storage).getState().language).toBe("auto");
+test("Traditional Chinese skips the Simplified catalog unless explicitly requested", () => {
+  for (const tag of ["zh-TW", "zh_HK", "zh-MO", "zh-Hant", "zh-Hant-CN"]) {
+    expect(detectLanguage([tag])).toBe("en");
+    expect(detectLanguage([tag, "ja-JP"])).toBe("ja");
+  }
+  expect(detectLanguage(["zh-Hans-TW"])).toBe("zh");
 });
 
 test("every supported language has a complete catalog", () => {
   expect(Object.keys(catalogs)).toEqual(Object.keys(languages));
   for (const catalog of Object.values(catalogs)) {
+    expect(catalog["home.savedOn"].split("{date}")).toHaveLength(2);
     expect(Object.keys(catalog).sort()).toEqual(Object.keys(catalogs.en).sort());
     expect(Object.values(catalog).every(value => value.trim().length > 0)).toBe(true);
   }
@@ -43,8 +35,15 @@ test("every supported language has a complete catalog", () => {
 test("the desktop preference list selects the rendered language", () => {
   function Label() {
     const { t } = useLanguage();
-    return <span>{t("Settings")}</span>;
+    return <span>{t("settings.title")}</span>;
   }
   expect(renderToStaticMarkup(<LanguageProvider preferred={["sv", "ja-JP"]}><Label /></LanguageProvider>))
     .toBe("<span>設定</span>");
+});
+
+test("the regional date can come before or after the translated text", () => {
+  const date = new Date(2026, 11, 19);
+  const regional = date.toLocaleDateString();
+  expect(savedOn(catalogs.en["home.savedOn"], date)).toBe(`Saved ${regional}`);
+  expect(savedOn(catalogs.ja["home.savedOn"], date)).toBe(`${regional}に保存`);
 });

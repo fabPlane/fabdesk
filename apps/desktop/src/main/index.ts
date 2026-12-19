@@ -358,6 +358,7 @@ if (!app.requestSingleInstanceLock()) {
     });
     installAppMenu();
     registerIpc(supervisor);
+    ipcMain.handle("fabdesk:preferred-languages", () => preferredLanguages(app));
     ipcMain.handle("fabdesk:pending-open-shared-project", () => openSharedProject.take());
     ipcMain.handle("fabdesk:pending-open-catalog", () => openCatalog.take());
     const developmentCadReady = !app.isPackaged && Boolean(cadEnv["FABDESK_FAB_CAD_BRIDGE_URL"]);

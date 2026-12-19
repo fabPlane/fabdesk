@@ -83,7 +83,7 @@ export function ThreadView({ presentation = "chat", referenceStart = false }: { 
       <div className="fd-thread-header relative flex min-h-16 shrink-0 flex-wrap items-center gap-2 py-2 pl-5 pr-[52px]">
         <div className="flex min-w-0 flex-1 items-center gap-3">
           <Icon name="folder" width={18} height={18} className="shrink-0 text-fg" />
-          <div className="min-w-0 truncate text-[13px] font-semibold tracking-[-0.01em]" title={thread?.title ?? (activeThreadId ? "Loading chat…" : t("New chat"))}>{thread?.title ?? (activeThreadId ? "Loading chat…" : t("New chat"))}</div>
+          <div className="min-w-0 truncate text-[13px] font-semibold tracking-[-0.01em]" title={thread?.title ?? (activeThreadId ? t("chat.loading") : t("chat.new"))}>{thread?.title ?? (activeThreadId ? t("chat.loading") : t("chat.new"))}</div>
         </div>
         {thread?.pinned && <Badge tone="accent">pinned</Badge>}
       </div>
@@ -95,13 +95,13 @@ export function ThreadView({ presentation = "chat", referenceStart = false }: { 
         <div className="fd-empty-hero">
           <CircuitLogo className="fd-hero-icon mb-3 shrink-0 text-accent" />
           <div className="fd-eyebrow">Your PCB workspace</div>
-          <h1>{presentation === "start" ? t("What would you like to make?") : ideaDraft ? "Explore your idea" : projectId ? "What would you like to work on?" : "How can I help with your board?"}</h1>
+          <h1>{presentation === "start" ? t("chat.startTitle") : ideaDraft ? "Explore your idea" : projectId ? "What would you like to work on?" : "How can I help with your board?"}</h1>
           <div className="fd-hero-description">
-            {presentation === "start" ? t("Start with an idea, a sketch, or an existing design.") : ideaDraft ? "Discuss your plan or ask to build it. We’ll create a project before generating engineering files." : projectId ? "Ask about this project, describe a change, or attach a reference." : "Describe your circuit, ask a question or attach a sketch."}
+            {presentation === "start" ? t("chat.startHint") : ideaDraft ? "Discuss your plan or ask to build it. We’ll create a project before generating engineering files." : projectId ? "Ask about this project, describe a change, or attach a reference." : "Describe your circuit, ask a question or attach a sketch."}
           </div>
           {presentation !== "start" && !ideaDraft && <div className="mt-5 flex flex-wrap justify-center gap-2" aria-label="Start from a sketch">
-            <Button onClick={() => setSketchOpen(true, "draw")}><Icon name="compose" width={16} height={16} />{t("Draw a sketch")}</Button>
-            <Button onClick={() => setSketchOpen(true, "upload")}><Icon name="paperclip" width={16} height={16} />{t("Upload an image")}</Button>
+            <Button onClick={() => setSketchOpen(true, "draw")}><Icon name="compose" width={16} height={16} />{t("chat.draw")}</Button>
+            <Button onClick={() => setSketchOpen(true, "upload")}><Icon name="paperclip" width={16} height={16} />{t("chat.upload")}</Button>
           </div>
           }
           {presentation !== "start" && !projectId && <p className="mt-3 text-xs text-muted">Saving a sketch creates a project automatically.</p>}

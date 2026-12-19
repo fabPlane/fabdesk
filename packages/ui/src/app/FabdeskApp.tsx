@@ -35,7 +35,7 @@ export interface FabdeskAppProps {
 export function FabdeskApp({ client, host = browserHost, coreStatus, onRestartCore, children }: FabdeskAppProps) {
   return (
     <CoreProvider client={client} host={host}>
-      <LanguageProvider preferred={host.preferredLanguages}>
+      <LanguageProvider preferred={host.preferredLanguages} refreshLanguages={host.refreshLanguages}>
         <AppInner coreStatus={coreStatus} onRestartCore={onRestartCore} />
         {children}
       </LanguageProvider>

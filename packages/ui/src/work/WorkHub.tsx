@@ -212,7 +212,7 @@ function RepoCard({ repo, onImport }: { repo: WorkRepo; onImport?: RepoAction | 
   const { t } = useLanguage();
   return <li className="fd-work-repo-item">{onImport && <span className="fd-work-repo-actions">
     <Button size="sm" className="fd-work-repo-share" title={`Put ${repo.fullName} on the web for people you choose`} onClick={() => onImport(repo.url, "share")}><Icon name="share" width={14} height={14} />Share</Button>
-    <Button size="sm" variant="ghost" className="fd-work-repo-import" title={`Copy ${repo.fullName} to this computer to work on it`} onClick={() => onImport(repo.url, "import")}><Icon name="download" width={14} height={14} />{t("Import")}</Button>
+    <Button size="sm" variant="ghost" className="fd-work-repo-import" title={`Copy ${repo.fullName} to this computer to work on it`} onClick={() => onImport(repo.url, "import")}><Icon name="download" width={14} height={14} />{t("project.import")}</Button>
   </span>}<ExternalRow url={repo.url} className="fd-work-repo">
     <span className="fd-work-repo-title"><Icon name={repo.hardware ? "pcb" : "folder"} width={16} height={16} /><strong>{repo.fullName}</strong>{repo.private && <Badge>Private</Badge>}{repo.archived && <Badge>Archived</Badge>}{repo.fork && <Badge>Fork</Badge>}</span>
     {repo.description && <span className="fd-work-repo-description">{repo.description}</span>}
@@ -254,7 +254,7 @@ function PublishDialog({ project, connection, onClose }: { project: ProjectSumma
       if (valid) publish.mutate({ projectId: project.id, input: { owner, name, private: isPrivate, ...(description.trim() ? { description: description.trim() } : {}) } });
     }}>
       <p>fabPlane commits the project’s current files, creates the repository and pushes to it.</p>
-      <label>{t("Account")}<Select value={owner} onChange={event => setOwner(event.target.value)}>{connection.owners.map(item => <option key={item.login} value={item.login}>{item.login}</option>)}</Select></label>
+      <label>{t("github.owner")}<Select value={owner} onChange={event => setOwner(event.target.value)}>{connection.owners.map(item => <option key={item.login} value={item.login}>{item.login}</option>)}</Select></label>
       <label>Repository name<Input value={name} onChange={event => setName(event.target.value)} spellCheck={false} aria-invalid={!valid} /></label>
       {!valid && <p role="alert" className="fd-work-error">Use letters, numbers, dots, dashes and underscores.</p>}
       <label>Description (optional)<Input value={description} maxLength={350} onChange={event => setDescription(event.target.value)} /></label>
@@ -300,7 +300,7 @@ export function WorkHub({ compact = false, onShowAll, onImportRepo }: { compact?
   const more = compact ? onShowAll : undefined;
   return <div className="fd-project-home fd-work-hub" data-testid="work-hub" data-compact={compact || undefined}>
     <header>
-      <div>{compact ? <h2 className="fd-work-title">{t("Work")}</h2> : <h1>{t("Work")}</h1>}<p>{connected ? `Pull requests, issues and commits across ${connected.owners.filter(owner => owner.watched).map(owner => owner.login).join(", ") || "no accounts yet"}.` : "Everything going on across your team’s repositories, in one place."}</p></div>
+      <div>{compact ? <h2 className="fd-work-title">{t("home.view.work")}</h2> : <h1>{t("home.view.work")}</h1>}<p>{connected ? `Pull requests, issues and commits across ${connected.owners.filter(owner => owner.watched).map(owner => owner.login).join(", ") || "no accounts yet"}.` : "Everything going on across your team’s repositories, in one place."}</p></div>
       {connected && <div className="fd-home-actions">
         <div className="fd-work-scope" role="group" aria-label="Which repositories to show">
           <button type="button" aria-pressed={scope === "hardware"} onClick={() => setScope("hardware")}><Icon name="pcb" width={15} height={15} />Hardware</button>

@@ -38,10 +38,10 @@ export function FreshStartActions() {
   };
   return <>
     <div className="fd-fresh-actions" aria-label="Start your project">
-      <Button onClick={() => ui().setSketchOpen(true, "draw")}><Icon name="compose" width={18} height={18} />{t("Draw a sketch")}</Button>
-      <Button onClick={() => ui().setSketchOpen(true, "upload")}><Icon name="image" width={18} height={18} />{t("Upload an image")}</Button>
-      {home && <Button disabled={creating} onClick={() => void createArt()}><Icon name="image" width={18} height={18} />{creating ? "Creating art board…" : t("Start with artwork")}</Button>}
-      {home && <Button onClick={() => setImporting(true)}><Icon name="folderOpen" width={18} height={18} />{t("Import")}</Button>}
+      <Button onClick={() => ui().setSketchOpen(true, "draw")}><Icon name="compose" width={18} height={18} />{t("chat.draw")}</Button>
+      <Button onClick={() => ui().setSketchOpen(true, "upload")}><Icon name="image" width={18} height={18} />{t("chat.upload")}</Button>
+      {home && <Button disabled={creating} onClick={() => void createArt()}><Icon name="image" width={18} height={18} />{creating ? "Creating art board…" : t("chat.startArtwork")}</Button>}
+      {home && <Button onClick={() => setImporting(true)}><Icon name="folderOpen" width={18} height={18} />{t("project.import")}</Button>}
     </div>
     {!home && !project.data?.manifest.ideaDraft && <button className="fd-fresh-art-link" disabled={creating} onClick={() => void createArt()}>{creating ? "Creating art board…" : "Create an art board"}</button>}
     {error && <p role="alert" className="text-center text-sm text-danger">{error}</p>}

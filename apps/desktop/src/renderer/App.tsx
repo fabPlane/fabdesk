@@ -61,6 +61,7 @@ const host: HostAdapter = withReleaseNotes(
   bridge
     ? {
         platform: bridge.platform,
+        refreshLanguages: bridge.refreshLanguages,
         preferredLanguages: bridge.preferredLanguages,
         ...(bridge.platform === "darwin" ? { nativeSpeech: bridge.nativeSpeech } : {}),
         devBuild: bridge.devBuild,

@@ -5,7 +5,6 @@ import type { ProjectBomLine } from "@fabdesk/protocol";
 import { create } from "zustand";
 import { DRAFT_KEY_NEW, WORKSPACE_AREAS, newChatDraftKey, parseAssemblyMapPosition, type AssemblyMapPosition, type AssemblyMapLayout, workspaceAreaForView, workspaceViews, workspaceTabForArea, type WorkspaceArea, type AssemblySceneSelection, type AssemblyCheckFinding, type RootCheckFinding, type KeptOutputChoice } from "@fabdesk/client-core";
 import { createJSONStorage, persist, type StateStorage } from "zustand/middleware";
-import { languagePreference, type LanguagePreference } from "../i18n/locales";
 import { readStoredThemeId, type ThemeId } from "../theme/resolve";
 import { stencilThicknessMm } from "./stencil-thickness";
 
@@ -74,8 +73,6 @@ export interface UiState {
   selectedFileByProject: Record<string, string>;
   rememberProjectFile: (projectId: string, path: string) => void;
   /** Theme chosen in Settings → Appearance; null = derive from the core setting / OS. */
-  language: LanguagePreference;
-  setLanguage: (language: LanguagePreference) => void;
   themeId: ThemeId | null;
   setThemeId: (id: UiState["themeId"]) => void;
   canvasMode: boolean;
@@ -305,8 +302,6 @@ export function createUiStore(storage?: StateStorage) {
       navigationHistory: s.navigationHistory.slice(0, -1), canvasNavigationOpen: false };
   }),
   // Seed from localStorage so the first React render matches the pre-paint boot script.
-  language: "auto",
-  setLanguage: (language) => set({ language }),
   themeId: readStoredThemeId(),
   setThemeId: (themeId) => set({ themeId }),
   canvasMode: true,
@@ -574,7 +569,6 @@ export function createUiStore(storage?: StateStorage) {
         const active = restoreWorkspace(state.workspaceArea, state.boardTab);
         return {
           ...state,
-          language: languagePreference(state.language),
           workspaceArea: active.area,
           boardTab: active.tab,
           workspaceByProject: Object.fromEntries(
@@ -600,7 +594,6 @@ export function createUiStore(storage?: StateStorage) {
       },
       // Survive full reloads (Vite HMR fallbacks, core reloads) without leaking transient state.
       partialize: (s) => ({
-        language: s.language,
         themeId: s.themeId,
         canvasMode: s.canvasMode,
         assistantOpen: s.assistantOpen,

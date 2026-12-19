@@ -85,9 +85,9 @@ export function UserFooter() {
             )}
           </div>
           <div className="my-1 border-t border-border" />
-          <MenuItem onClick={() => openSettings("auth")}>{t("Account")}</MenuItem>
+          <MenuItem onClick={() => openSettings("auth")}>{t("settings.section.auth")}</MenuItem>
           <MenuItem onClick={() => openSettings()}>
-            <span>{t("Settings")}</span>
+            <span>{t("settings.title")}</span>
             <span className="ml-auto">
               <Kbd>{mod} + ,</Kbd>
             </span>

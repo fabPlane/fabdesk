@@ -14,6 +14,7 @@ export interface PickFileOptions {
 export interface FabdeskBridge extends CadRuntimeBridge {
   getZoomFactor(): number;
   nativeSpeech: NonNullable<HostAdapter["nativeSpeech"]>;
+  refreshLanguages: () => Promise<string[]>;
   preferredLanguages: string[];
   platform: NodeJS.Platform | string;
   /** True when the main process started Sentry (DSN configured and the user has not opted out). */
