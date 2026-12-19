@@ -1,12 +1,12 @@
 /**
  * Backpressure between a phone socket and the daemon socket it is proxied over.
  *
- * Bun cannot pause reading a WebSocket, so "stop reading the phone" is realised as "stop
- * forwarding": while the daemon's send buffer is above `pauseAt`, the phone's messages are held
- * in a per-socket queue and flushed when the daemon drains. A phone whose held bytes would pass
+ * Instead of pausing reads, the relay holds phone messages in a per-socket queue while the daemon's
+ * send buffer exceeds `pauseAt`, and flushes them when the daemon drains. A phone whose held bytes would pass
  * `closeAt` is closed (1013, try again later) instead of growing relay memory, and a phone that
  * itself stops reading and buffers past `closeAt` is closed the same way. Proxied HTTP is refused
- * with 503 while the daemon is above `closeAt`.
+ * with 503 while the daemon is above `closeAt` or a held-queue overflow has not been acknowledged
+ * by the daemon (an ordered WebSocket ping/pong).
  */
 export interface FlowConfig {
   /** Daemon buffered bytes above which phone messages are queued instead of sent. */
