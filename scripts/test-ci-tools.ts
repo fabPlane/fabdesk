@@ -84,10 +84,10 @@ try {
   if (process.platform === "linux") {
     const version = Bun.spawnSync([bunExecutable, "--version"], { stdout: "pipe", stderr: "pipe" });
     assert.equal(version.exitCode, 0, version.stderr.toString());
-    assert.equal(version.stdout.toString().trim(), "1.4.0");
+    assert.equal(version.stdout.toString().trim(), "1.5.0");
     const bunxVersion = Bun.spawnSync([bunxExecutable, "--version"], { stdout: "pipe", stderr: "pipe" });
     assert.equal(bunxVersion.exitCode, 0, bunxVersion.stderr.toString());
-    assert.equal(bunxVersion.stdout.toString().trim(), "1.4.0");
+    assert.equal(bunxVersion.stdout.toString().trim(), "1.5.0");
   }
   console.log("PASS verified job-local Bun recovery archive and binary");
 
