@@ -10,5 +10,10 @@ test("command search includes translated labels and English aliases in both layo
     expect(values.chat).toContain(catalog["chat.newConversation"]);
     expect(values.settings).toContain(catalog["settings.title"]);
     expect(values.settings).toContain("settings");
+    expect(values.finish).toContain("finish it");
+    expect(values.finish).toContain(catalog["palette.finish"]);
+    expect(values.inventory).toContain(catalog["nav.inventory"]);
+    expect(values.sidebar).toContain(catalog["palette.browse"]);
+    expect(values.panel).toContain(catalog["palette.switch"]);
   }
 });

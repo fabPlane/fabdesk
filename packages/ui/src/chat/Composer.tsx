@@ -492,11 +492,11 @@ export function Composer({ thread, loadingThread = false, onCreateThread, startM
       ? t("chat.projectPlaceholder")
       : t("chat.sketchPlaceholder");
 
-  const finishAction = <Button variant="secondary" size="sm" aria-label="Finish it"
+  const finishAction = <Button variant="secondary" size="sm" aria-label={t("palette.finish")}
                 title={alreadyFinished ? "Board already finished. Make changes to enable Finish it again." : "Finish schematic, place, route and verify without step-by-step prompts"}
                 onClick={() => void beginFinishIt()} disabled={finishItBusy || alreadyFinished || agentMissing || loadingThread || !settings.data || savePreference.isPending} data-testid="finish-it">
                 <Icon name="play" width={14} height={14} />
-                <span className="fd-action-label">Finish it</span>
+                <span className="fd-action-label">{t("palette.finish")}</span>
               </Button>;
 
   if (compactQuestion) return <div className="fd-composer-dock bg-bg px-5 pb-3 pt-2">
