@@ -318,7 +318,7 @@ async function extractArchive(
   const archive = join(stageDir, kind === "zip" ? "_bundle.zip" : "_bundle.tar.gz");
   await writeFile(archive, buf);
   // windows-2025 does not guarantee Info-ZIP on the native Bun PATH.
-  // Keep paths as data, not interpolated PowerShell source.
+  // Use .NET so both paths are literal, including bracketed directory names.
   const windowsZip = kind === "zip" && process.platform === "win32";
   const extract = windowsZip
     ? [
@@ -326,7 +326,9 @@ async function extractArchive(
         "-NoProfile",
         "-NonInteractive",
         "-Command",
-        "Expand-Archive -LiteralPath $env:FABDESK_STAGE_ZIP -DestinationPath $env:FABDESK_STAGE_DEST -ErrorAction Stop",
+        "$ErrorActionPreference = 'Stop'; " +
+          "Add-Type -AssemblyName System.IO.Compression.FileSystem; " +
+          "[IO.Compression.ZipFile]::ExtractToDirectory($env:FABDESK_STAGE_ZIP, $env:FABDESK_STAGE_DEST)",
       ]
     : kind === "zip"
       ? ["unzip", "-q", archive, "-d", stageDir]
