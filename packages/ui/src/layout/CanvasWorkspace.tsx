@@ -36,10 +36,10 @@ import { WorkspaceMenu } from "./WorkspaceMenu";
 
 type HomeView = "all" | "projects" | "work";
 const HOME_VIEW_KEY = "fabdesk.home.view";
-const HOME_VIEWS: Array<{ id: HomeView; hint: string; icon: "library" | "folder" | "activity" }> = [
-  { id: "all", hint: "Start an idea, recent projects and your team's work", icon: "library" },
-  { id: "projects", hint: "Only your projects and ideas", icon: "folder" },
-  { id: "work", hint: "Only pull requests, issues and team activity from GitHub", icon: "activity" },
+const HOME_VIEWS: Array<{ id: HomeView; icon: "library" | "folder" | "activity" }> = [
+  { id: "all", icon: "library" },
+  { id: "projects", icon: "folder" },
+  { id: "work", icon: "activity" },
 ];
 function readHomeView(): HomeView {
   try { const saved = localStorage.getItem(HOME_VIEW_KEY); return saved === "projects" || saved === "work" ? saved : "all"; } catch { return "all"; }
@@ -197,7 +197,7 @@ export function CanvasWorkspace({ onNewChat, coreStatus, banner }: AppShellProps
     {banner}
     {home ? <main className="fd-home-surface" data-home-view={homeView}>
       <div className="fd-home-view-bar"><div className="fd-home-view-switch" role="group" aria-label="What Home shows">
-        {HOME_VIEWS.map(view => <button key={view.id} type="button" aria-pressed={homeView === view.id} title={view.hint} onClick={() => setHomeView(view.id)}><Icon name={view.icon} width={15} height={15} />{t(`home.view.${view.id}`)}</button>)}
+        {HOME_VIEWS.map(view => <button key={view.id} type="button" aria-pressed={homeView === view.id} title={t(`home.hint.${view.id}`)} onClick={() => setHomeView(view.id)}><Icon name={view.icon} width={15} height={15} />{t(`home.view.${view.id}`)}</button>)}
       </div></div>
       {homeView !== "work" && <ProjectHome listing={homeView === "projects"} onViewProjects={() => setHomeView("projects")} onCreate={() => setCreating("create")} onImport={() => setCreating("github")} onBrowse={() => { ui().setSidebarListTab("open_source"); setNavigationOpen(true); }} />}
       {homeView !== "projects" && <WorkHub compact={homeView === "all"} onShowAll={() => setHomeView("work")} onImportRepo={(url, purpose) => { setImportUrl(url); setImportPurpose(purpose); setCreating("github"); }} />}

@@ -268,7 +268,7 @@ export function ThreadSidebar({ onNewChat, onOpenProject, projectOnly: requested
         {q.trim().length >= 2 ? <>
           {!projectOnly && <section aria-label="Project search results" className="mb-4">
             <h2 className="px-2 py-2 text-[11px] font-medium text-muted">{t("home.view.projects")}</h2>
-            {projects.isLoading ? <p className="px-2 py-2 text-xs text-muted">Loading projects…</p> : projects.isError ? <p role="alert" className="px-2 py-2 text-xs text-danger">Could not load projects. <button className="underline" onClick={() => void projects.refetch()}>Try again</button></p> : projectMatches.length ? projectMatches.map(group => <button key={group.key} className="flex w-full items-center gap-2 rounded-lg px-2 py-2 text-left text-[13px] hover:bg-panel-2 focus-visible:outline focus-visible:outline-accent" onClick={() => {
+            {projects.isLoading ? <p className="px-2 py-2 text-xs text-muted">{t("home.loading")}</p> : projects.isError ? <p role="alert" className="px-2 py-2 text-xs text-danger">{t("home.loadError")} <button className="underline" onClick={() => void projects.refetch()}>{t("common.retry")}</button></p> : projectMatches.length ? projectMatches.map(group => <button key={group.key} className="flex w-full items-center gap-2 rounded-lg px-2 py-2 text-left text-[13px] hover:bg-panel-2 focus-visible:outline focus-visible:outline-accent" onClick={() => {
               if (!group.projectId) return;
               if (onOpenProject) onOpenProject(group.projectId);
               else { setActiveOpenSourceId(null); setActiveProject(group.projectId); setActiveThread(null); }

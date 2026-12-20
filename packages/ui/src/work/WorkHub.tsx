@@ -6,7 +6,7 @@ import { Icon } from "../components/Icon";
 import { Badge, Button, Dialog, EmptyState, Input, Select, Spinner } from "../components/ui";
 import { WorkspaceMenu } from "../layout/WorkspaceMenu";
 import type { Locale } from "../i18n/locales";
-import type { Message } from "../i18n/catalogs";
+import { WorkEventText } from "./WorkEventText";
 import "./work-hub.css";
 
 type Connected = Extract<WorkConnection, { connected: true }>;
@@ -49,12 +49,6 @@ function Avatar({ actor, size = 22 }: { actor: WorkActor | null; size?: number }
 function ExternalRow({ url, className, children, label }: { url: string; className?: string; children: React.ReactNode; label?: string }) {
   const { host } = useCore();
   return <button type="button" className={className} aria-label={label} onClick={() => void host.openExternal(url)}>{children}</button>;
-}
-
-function eventText(event: WorkEvent, t: (key: Message) => string): string {
-  const kind = event.kind !== "review" ? event.kind
-    : event.review === "approved" ? "approved" : event.review === "changes_requested" ? "requested" : "review";
-  return t(`work.${kind}`).replace("{id}", event.number ? `#${event.number}` : "");
 }
 
 function dayLabel(iso: string, locale: Locale): string {
@@ -135,7 +129,7 @@ function AttentionList({ items, limit = 8, onShowAll }: { items: AttentionItem[]
       <Icon name={item.kind === "pull_request" ? "route" : "checkCircle"} width={17} height={17} />
       <span className="fd-work-row-copy">
         <strong>{item.title}</strong>
-        <small>{item.repo}#{item.number}{item.author ? ` · ${item.author.login}` : ""} · {t("work.updated")} {ago(item.updatedAt, locale)}{item.draft ? ` · ${t("project.draft")}` : ""}</small>
+        <small>{item.repo}#{item.number}{item.author ? ` · ${item.author.login}` : ""} · {t("work.updated").replace("{time}", ago(item.updatedAt, locale))}{item.draft ? ` · ${t("project.draft")}` : ""}</small>
       </span>
       <span className="fd-work-reasons">{item.reasons.map(reason => <Badge key={reason} tone={REASONS[reason].tone}>{t(`work.${reason}`)}</Badge>)}</span>
     </ExternalRow>
@@ -162,7 +156,7 @@ function Feed({ events, limit = 40, onShowAll }: { events: WorkEvent[]; limit?: 
         <ExternalRow url={event.url} className="fd-work-event">
           <Avatar actor={event.actor} />
           <span className="fd-work-row-copy">
-            <span><b>{event.actor?.login ?? event.actorName ?? t("work.someone")}</b> {eventText(event, t)} <em>{event.title}</em></span>
+            <span><WorkEventText event={event} /></span>
             <small>{event.repo} · {new Date(event.at).toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" })}</small>
           </span>
         </ExternalRow>
@@ -184,10 +178,10 @@ function Team({ members, sinceDays, limit, onShowAll }: { members: TeamMember[];
       member.issues && `${t("work.issueUpdates")} (${member.issues})`,
     ].filter(Boolean).join(" · ");
     return <li key={member.login}>
-      <div className="fd-work-member"><Avatar actor={member} size={28} /><span className="fd-work-row-copy"><strong>{member.login}</strong><small>{t("work.active")} {ago(member.lastActiveAt, locale)} · {counts}</small></span></div>
-      <ExternalRow url={member.latest.url} className="fd-work-member-latest"><span>{t("work.latest")} · {eventText(member.latest, t)} <em>{member.latest.title}</em></span></ExternalRow>
+      <div className="fd-work-member"><Avatar actor={member} size={28} /><span className="fd-work-row-copy"><strong>{member.login}</strong><small>{t("work.active").replace("{time}", ago(member.lastActiveAt, locale))} · {counts}</small></span></div>
+      <ExternalRow url={member.latest.url} className="fd-work-member-latest"><span>{t("work.latest")} · <WorkEventText event={member.latest} /></span></ExternalRow>
       {member.openPullRequests.slice(0, 3).map(pr => <ExternalRow key={pr.url} url={pr.url} className="fd-work-member-latest"><span>{t("work.openItems")} · <em>{pr.title}</em> · {pr.repo.split("/")[1]}#{pr.number}{pr.draft ? ` · ${t("project.draft")}` : ""}</span></ExternalRow>)}
-      {member.openPullRequests.length > 3 && <small className="fd-work-more">+{member.openPullRequests.length - 3} {t("work.openItems")} PR</small>}
+      {member.openPullRequests.length > 3 && <small className="fd-work-more">{t("work.morePRs").replace("{count}", (member.openPullRequests.length - 3).toLocaleString(locale))}</small>}
     </li>;
   })}</ul>{members.length > shown.length && onShowAll && <Button size="sm" variant="ghost" className="fd-work-show-more" onClick={onShowAll}>{t("work.showAll")} ({members.length})</Button>}</>;
 }
@@ -222,9 +216,9 @@ function RepoCard({ repo, onImport }: { repo: WorkRepo; onImport?: RepoAction | 
     <Button size="sm" className="fd-work-repo-share" title={t("work.shareHint").replace("{repo}", () => repo.fullName)} onClick={() => onImport(repo.url, "share")}><Icon name="share" width={14} height={14} />{t("work.share")}</Button>
     <Button size="sm" variant="ghost" className="fd-work-repo-import" title={t("work.copy").replace("{repo}", () => repo.fullName)} onClick={() => onImport(repo.url, "import")}><Icon name="download" width={14} height={14} />{t("project.import")}</Button>
   </span>}<ExternalRow url={repo.url} className="fd-work-repo">
-    <span className="fd-work-repo-title"><Icon name={repo.hardware ? "pcb" : "folder"} width={16} height={16} /><strong>{repo.fullName}</strong>{repo.private && <Badge>{t("work.private")}</Badge>}{repo.archived && <Badge>{t("common.archived")}</Badge>}{repo.fork && <Badge>Fork</Badge>}</span>
+    <span className="fd-work-repo-title"><Icon name={repo.hardware ? "pcb" : "folder"} width={16} height={16} /><strong>{repo.fullName}</strong>{repo.private && <Badge>{t("work.private")}</Badge>}{repo.archived && <Badge>{t("common.archived")}</Badge>}{repo.fork && <Badge>{t("work.fork")}</Badge>}</span>
     {repo.description && <span className="fd-work-repo-description">{repo.description}</span>}
-    <small>{[repo.language, repo.pushedAt && `${t("work.commit")} ${ago(repo.pushedAt, locale)}`, repo.hardware && `${t("work.hardware")} · ${repo.hardwareSignals.slice(0, 3).join(", ")}`].filter(Boolean).join(" · ")}</small>
+    <small>{[repo.language, repo.pushedAt && t("work.pushed").replace("{time}", ago(repo.pushedAt, locale)), repo.hardware && `${t("work.hardware")} · ${repo.hardwareSignals.slice(0, 3).join(", ")}`].filter(Boolean).join(" · ")}</small>
   </ExternalRow></li>;
 }
 
@@ -318,7 +312,7 @@ export function WorkHub({ compact = false, onShowAll, onImportRepo }: { compact?
           <button type="button" aria-pressed={scope === "all"} onClick={() => setScope("all")}>{t("work.all")}</button>
         </div>
         <AccountsMenu connection={connected} />
-        <Button disabled={busy} title={overview.data ? `${t("work.updated")} ${ago(overview.data.fetchedAt, locale)}` : t("work.refresh")} onClick={() => refresh.mutate(scope)}><Icon name="refresh" width={16} height={16} />{busy ? t("work.refreshing") : t("work.refresh")}</Button>
+        <Button disabled={busy} title={overview.data ? t("work.updated").replace("{time}", ago(overview.data.fetchedAt, locale)) : t("work.refresh")} onClick={() => refresh.mutate(scope)}><Icon name="refresh" width={16} height={16} />{busy ? t("work.refreshing") : t("work.refresh")}</Button>
       </div>}
     </header>
     {connection.isPending ? <p role="status" className="fd-work-empty"><Spinner /> {t("work.checkGitHub")}</p>

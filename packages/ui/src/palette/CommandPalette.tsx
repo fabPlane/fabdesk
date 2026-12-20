@@ -64,18 +64,28 @@ export function CommandPalette() {
         <Command.List className="min-h-0 flex-1 overflow-auto p-1.5">
           <Command.Empty>{t("palette.empty")}</Command.Empty>
           {projectId && <Command.Group heading={t("home.project")}><Command.Item value={commands.home} onSelect={pick(() => useUiStore.getState().goHome(client.baseUrl))}>{t("nav.home")}</Command.Item></Command.Group>}
-          {canvasMode && projectId && (Object.keys(WORKSPACE_AREAS) as WorkspaceArea[]).map(area => (
-            <Command.Group key={area} heading={area === "boards" && assembly ? "Boards" : WORKSPACE_AREAS[area].label}>
-              {workspaceViews(area).length === 0 && <Command.Item disabled={!projectId} value={area === "connections" ? "connections linked parts across boards cable relationships" : area === "history" ? "board history revisions timeline compare parts changes" : "project overview all boards assembly"} onSelect={pick(() => useUiStore.getState().setWorkspaceArea(area))}>{area === "overview" ? "Project overview" : WORKSPACE_AREAS[area].label}</Command.Item>}
+          {canvasMode && projectId && (Object.keys(WORKSPACE_AREAS) as WorkspaceArea[]).map(area => {
+            const heading = area === "boards" && assembly ? t("palette.boards") : t(`palette.area.${area}`);
+            const label = area === "overview" ? t("palette.overview") : heading;
+            const aliases = area === "connections" ? "linked parts across boards cable relationships"
+              : area === "history" ? "board revisions timeline compare parts changes"
+              : area === "overview" ? "project all boards assembly" : "";
+            return <Command.Group key={area} heading={heading}>
+              {workspaceViews(area).length === 0 && (
+                <Command.Item value={`${WORKSPACE_AREAS[area].label} ${aliases} ${label}`}
+                  onSelect={pick(() => useUiStore.getState().setWorkspaceArea(area))}>
+                  {label}
+                </Command.Item>
+              )}
               {workspaceViews(area).filter(view => !(assembly && area === "boards" && (view.tab === "cinema" || view.tab === "art"))).map(view => {
                 const index = BOARD_TABS.indexOf(view.tab);
 
-                return <Command.Item key={view.tab} disabled={!projectId} value={workspaceViewSearchTerms(area, view)} onSelect={pick(() => { const ui = useUiStore.getState(); ui.setWorkspaceArea(area); ui.setWorkspaceTab(view.tab); })}>
+                return <Command.Item key={view.tab} disabled={!projectId} value={`${workspaceViewSearchTerms(area, view)} ${heading}`} onSelect={pick(() => { const ui = useUiStore.getState(); ui.setWorkspaceArea(area); ui.setWorkspaceTab(view.tab); })}>
                   {view.label}{index >= 0 && index < 9 && workspaceAreaForView(view.tab) === area ? <span className="ml-auto"><Kbd>{mod} + {index + 1}</Kbd></span> : null}
                 </Command.Item>;
               })}
-            </Command.Group>
-          ))}
+            </Command.Group>;
+          })}
           <Command.Group heading={t("palette.actions")}>
             <Command.Item value={commands.chat} onSelect={pick(actions.newChat)}>
               {canvasMode ? t("chat.newConversation") : t("chat.new")} <span className="ml-auto"><Kbd>{mod} + Shift + O</Kbd></span>

@@ -48,11 +48,11 @@ test("the regional date can come before or after the translated text", () => {
   expect(savedOn(catalogs.ja["home.savedOn"], date)).toBe(`${regional}に保存`);
 });
 
-test("translations retain the placeholders needed for Work events and repository actions", () => {
+test("every translation has exactly the placeholders of its English message", () => {
   const slots = (value: string) => value.match(/\{\w+\}/g)?.sort() ?? [];
   for (const catalog of Object.values(catalogs)) {
     for (const key of Object.keys(catalogs.en) as (keyof typeof catalogs.en)[]) {
-      if (catalogs.en[key].includes("{")) expect(slots(catalog[key])).toEqual(slots(catalogs.en[key]));
+      expect(slots(catalog[key])).toEqual(slots(catalogs.en[key]));
     }
   }
 });
