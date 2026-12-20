@@ -6,7 +6,7 @@
  * `closeAt` is closed (1013, try again later) instead of growing relay memory, and a phone that
  * itself stops reading and buffers past `closeAt` is closed the same way. Proxied HTTP is refused
  * with 503 while the daemon is above `closeAt` or a held-queue overflow has not been acknowledged
- * by the daemon (an ordered WebSocket ping/pong).
+ * by the daemon (an ordered WebSocket ping/pong). A missing acknowledgment forces reconnect.
  */
 export interface FlowConfig {
   /** Daemon buffered bytes above which phone messages are queued instead of sent. */
