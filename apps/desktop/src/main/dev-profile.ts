@@ -25,6 +25,15 @@ export const LINUX_DEV_DESKTOP_ENTRY_MARKER = "# Managed by fabPlane dev launch"
 /** Fixed loopback port for a dev-profile core so MCP configs survive `bun --watch` reloads. */
 export const DEFAULT_DEV_CORE_PORT = "47831";
 
+/** The Dev profile isolates storage. Only an explicit choice should skip account sign-in. */
+export function useLocalAuth(opts: {
+  devProfile: boolean;
+  preference: boolean | undefined;
+  env: NodeJS.ProcessEnv;
+}): boolean {
+  return opts.preference ?? (opts.devProfile && opts.env["FABDESK_AUTH_MODE"] === "local");
+}
+
 export type DesktopIdentity = {
   devProfile: boolean;
   productName: string;

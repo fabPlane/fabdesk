@@ -53,6 +53,8 @@ export const ToolsetIdOrAlias = z
         : (id as ToolsetId),
   );
 
+export const TOOL_CONTRACT_VERSION = "option-1-mcp/1.0.0";
+
 export const TOOL_NAME_RE = /^[a-z][a-z0-9_]*$/;
 
 export type ToolAnnotations = {
@@ -181,6 +183,7 @@ export class ToolError extends Error {
       | "cancelled"
       | "unavailable"
       | "internal" = "internal",
+    readonly data?: Record<string, unknown>,
   ) {
     super(message);
     this.name = "ToolError";
@@ -226,7 +229,7 @@ export const PROJECT_ARG = z
   .min(1)
   .optional()
   .describe(
-    "Project id, name or absolute path. Optional when the session already has a current project.",
+    "ID, name or absolute path (default current).",
   );
 
 /** A parsed mutating call must never lose input fields before reaching its handler.
@@ -287,7 +290,7 @@ export class ToolRegistry {
   /** Input shape as exposed to clients: project-scoped tools gain the optional `project` argument. */
   inputShape(def: ToolDef): z.ZodRawShape {
     if ((def.scope ?? "project") === "global") return def.inputSchema;
-    return { ...def.inputSchema, project: PROJECT_ARG, ...(def.boardScoped ? { board: BoardSourceSelection.optional().describe("Explicit assembly source ID and captured manifest SHA from project_status or board-source inspection") } : {}) };
+    return { ...def.inputSchema, project: PROJECT_ARG, ...(def.boardScoped ? { board: BoardSourceSelection.optional().describe("Assembly member at saved revision.") } : {}) };
   }
 
   inputObject(def: ToolDef): z.ZodObject<z.ZodRawShape> {
@@ -318,7 +321,7 @@ export class ToolRegistry {
     if (!this.contractCache) {
       const encoded = JSON.stringify(this.manifest());
       this.contractCache = {
-        version: "option-1-mcp/1.0.0",
+        version: TOOL_CONTRACT_VERSION,
         sha256: createHash("sha256").update(encoded).digest("hex"),
       };
     }

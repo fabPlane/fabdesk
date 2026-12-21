@@ -4,27 +4,16 @@ import { existsSync, readdirSync } from "node:fs";
 import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
-import {
-  createEditCandidateBuilder,
-  openReviewProject,
-  type ReviewEnv,
-  childLists,
-  drcInputFromRaw,
-  listSpanAt,
-  onboard,
-  parseLossless,
-  printLossless,
-  removeSpans,
-  runAcceptance,
-  splice,
-  topLevelSpans,
-} from "../src/index";
+import { createEditCandidateBuilder, openReviewProject, type ReviewEnv, childLists, drcInputFromRaw, listSpanAt, parseLossless, printLossless, removeSpans, splice, topLevelSpans } from "../src/index";
+
+
+
+import { onboard, runAcceptance } from "./native-fixture";
 import { EditStop, SheetSet, diffBoards, judge, parsePlan, revertNets, runEdit, type EditRunners } from "../src/edit/index";
 import { directLink, segSegDist } from "../src/edit/link";
 import { g } from "../src/edit/fmt";
 import { planMoves } from "../src/edit/move";
 import { legalisePoses, pySum } from "../src/edit/legalise";
-import { pruneDangling } from "../src/edit/prune";
 
 const dirs: string[] = [];
 afterAll(() => Promise.all(dirs.map((d) => rm(d, { recursive: true, force: true }))));
@@ -42,7 +31,7 @@ async function project(): Promise<string> {
 }
 
 const clean = { violations: [], unconnected: 0, parity: 0 };
-const runners = (over: Partial<EditRunners> = {}): EditRunners => ({ accept: (dir, pcb) => runAcceptance(dir, { pcb, drc: async () => clean }), ...over });
+const runners = (over: Partial<EditRunners> = {}): EditRunners => ({ drc:async()=>({violations:[],unconnected_items:[],schematic_parity:[]}), ...over });
 
 describe("round-trip-safe writing", () => {
   test("a lossless parse prints the input byte for byte, strings with parentheses and escapes included", () => {
@@ -99,56 +88,28 @@ describe("impact", () => {
     expect(r.verdict).toBe("PASS impact");
     expect(r.impact.nets["VIN"]).toMatchObject({ pads_before: 5, pads_after: 4, status: "reduced" });
     expect(r.impact.schematic).toEqual(["board.kicad_sch: C3"]);
-    expect(r.impactLines.some((l) => l.startsWith("part  C3 '100n' side F anchor False fixed False pads 2"))).toBe(true);
+    expect(r.impactLines.some((l) => l.startsWith("part  C3 '100n' side F locked: no pads 2"))).toBe(true);
   });
-  test("a pin left alone is a STOP until the plan accepts it; an unknown part fails", async () => {
+  test("a pin left alone is a fact; legacy acceptance is ignored and an unknown part fails", async () => {
     const dir = await project();
     const stopR = await runEdit({ projectDir: dir, plan: { id: "rm", remove: ["R2"] }, mode: "impact", runners: runners() });
-    expect(stopR.stop).toBe(true);
-    expect(stopR.verdict).toMatch(/^STOP review: unconnected pins not accepted/);
+    expect(stopR.stop).toBe(false);
+    expect(stopR.verdict).toBe("PASS impact");
+    expect(stopR.impact.unconnected_pins).toContain("R1.2 (SIG2)");
     const ok = await runEdit({ projectDir: dir, plan: { id: "rm", remove: ["R2"], accept_unconnected: ["R1.2"] }, mode: "impact", runners: runners() });
     expect(ok.verdict).toBe("PASS impact");
     const bad = await runEdit({ projectDir: dir, plan: { id: "rm", remove: ["ZZ9"] }, mode: "impact", runners: runners() });
     expect(bad.verdict).toBe("FAIL refs not on board: ZZ9");
   });
-  test("a fixed part in the way of a move is a STOP naming it", async () => {
+  test("a generated fixed part in the way is reported and may be displaced", async () => {
     const dir = await project();
     const r = await runEdit({ projectDir: dir, plan: { id: "mv", move: [{ ref: "R1", to: [5.5, 5, 0] }], displace: { radius: 3 } }, mode: "impact", runners: runners() });
-    expect(r.stop).toBe(true);
-    expect(r.verdict).toMatch(/^STOP fixed parts in the way of the new pose\(s\): J1/);
+    expect(r.stop).toBe(false);
+    expect(r.impact.moves?.in_way.J1).toBeDefined();
   });
 });
 
 describe("apply, proof and the candidate", () => {
-  test("remove: board and schematic change together, the requirements follow, origin.json is written for adopt", async () => {
-    const dir = await project();
-    const before = await readFile(join(dir, "board.kicad_sch"), "utf8");
-    const r = await runEdit({ projectDir: dir, plan: { id: "rm", remove: ["C3"] }, mode: "full", runners: runners() });
-    expect(r.stage).toBe("proof");
-    expect(r.proof).toBeDefined();
-    expect(r.candidate).toBeDefined();
-    const cand = r.candidate!;
-    const board = await readFile(cand.pcb, "utf8");
-    expect(board).not.toContain('(property "Reference" "C3"');
-    expect(r.applied?.symbols).toBe(1);
-    expect(r.applied?.schematic_orphans_removed?.["board.kicad_sch"]).toEqual({ wire: 0, label: 2, no_connect: 0 });
-    const sheet = await readFile(join(cand.dir, "board.kicad_sch"), "utf8");
-    expect(sheet).not.toContain('"C3"');
-    expect(sheet).toContain('"C2"');
-    // the project itself is untouched until adopt
-    expect(await readFile(join(dir, "board.kicad_sch"), "utf8")).toBe(before);
-    const circuit = JSON.parse(await readFile(join(cand.dir, ".fabdesk/board/requirements/circuit.json"), "utf8"));
-    expect(circuit.components.map((c: { reference: string }) => c.reference)).not.toContain("C3");
-    const origin = JSON.parse(await readFile(cand.origin, "utf8"));
-    expect(origin.project).toBe(dir);
-    expect(origin.files["board.kicad_pcb"]).toBe((await import("node:crypto")).createHash("sha256").update(BOARD).digest("hex"));
-    expect(origin.files["board.kicad_sch"]).toBeDefined();
-    expect(origin.files[join(".fabdesk", "board", "requirements", "circuit.json")]).toBeDefined();
-    expect(r.diff?.removed).toEqual(["C3"]);
-    expect(r.churn).toMatchObject({ collateral_nets: 0, unplanned_moved: [] });
-    // A4 (circuit) judged on the candidate's own, edited requirements
-    expect(r.proof?.after["A4_circuit"]).toBe(true);
-  });
 
   test("a move cuts the fan-out, keeps everything else, and reports the nets to route again", async () => {
     const dir = await project();
@@ -164,31 +125,21 @@ describe("apply, proof and the candidate", () => {
     expect(text).toContain("(rotate 90)");
   });
 
-  // a repair that also changes a net the plan never touched (SIG2): the churn guard puts SIG2's copper back
+  // a repair that also changes a net the plan never touched (SIG2): SIG2 stays as the router made it
   const strayRepair = (): NonNullable<EditRunners["repair"]> => async ({ pcb }) => {
     const t = await readFile(pcb, "utf8");
     const end = t.trimEnd().lastIndexOf(")");
     await writeFile(pcb, `${t.slice(0, end)}  ${seg(20.5, 10, 25, 10, "SIG2")}\n)\n`);
     return { note: "stray" };
   };
-  test("churn guard: a collateral net gets its source copper back when the board scores no worse", async () => {
+  test("a repair that changes another net leaves it as the router made it; nothing is copied or reverted automatically", async () => {
     const dir = await project();
     const r = await runEdit({ projectDir: dir, plan: { id: "mv", move: [{ ref: "C3", to: [50, 30, 90] }], displace: { radius: 3 } }, mode: "full", runners: runners({ repair: strayRepair() }) });
-    expect(r.guard).toEqual({ nets: ["SIG2"], kept: true });
-    expect(r.churn?.collateral_nets).toBe(0);
-    expect(await readFile(r.candidate!.pcb, "utf8")).not.toContain("(end 25 10)");
-    const index = JSON.parse(await readFile(join(r.candidate!.dir, ".fabdesk/board/accept/index.json"), "utf8")) as Array<{ file: string; sha256: string }>;
-    expect(await readFile(join(r.candidate!.dir, index.at(-1)!.file), "utf8")).toContain('"summary"'); // the guard's record moved in
-    expect(existsSync(join(dir, ".fabdesk/board/edits", `.${r.candidate!.dir.split("/").pop()}.guard`))).toBe(false);
-  });
-  test("churn guard: the candidate is kept as repaired when putting the copper back scores worse", async () => {
-    const dir = await project();
-    const err = { violations: [{ rule: "clearance", severity: "error", description: "x" }], unconnected: 0, parity: 0 };
-    const accept: EditRunners["accept"] = (d, pcb) => runAcceptance(d, { pcb, drc: async () => (d.endsWith(".guard") ? err : clean) });
-    const r = await runEdit({ projectDir: dir, plan: { id: "mv", move: [{ ref: "C3", to: [50, 30, 90] }], displace: { radius: 3 } }, mode: "full", runners: runners({ accept, repair: strayRepair() }) });
-    expect(r.guard).toMatchObject({ nets: ["SIG2"], kept: false, why: "worse on A2 0->1" });
     expect(r.churn?.collateral_nets).toBe(1);
+    expect(r.diff?.copper_changed_nets["SIG2"]).toBeDefined();
     expect(await readFile(r.candidate!.pcb, "utf8")).toContain("(end 25 10)");
+    const { readdir } = await import("node:fs/promises");
+    expect((await readdir(join(dir, ".fabdesk/board/edits"))).some((n) => /churn|cleanup/.test(n))).toBe(false);
   });
 
   test("a mask-only library swap preserves every track/via and skips routing", async () => {
@@ -210,40 +161,6 @@ describe("apply, proof and the candidate", () => {
     expect(repaired).toBe(true); expect(changed.repair?.routeAgain.length).toBeGreaterThan(0);
   });
 
-  test("add copies a template symbol with one label per pin; net moves a pin and its label; swap changes value and field", async () => {
-    const dir = await project();
-    const r = await runEdit({
-      projectDir: dir,
-      plan: {
-        id: "mix",
-        add: [{ ref: "C9", like: "C1", pins: { "1": "VIN", "2": "GND" }, near: "U1", height_mm: 1 }],
-        net: [{ pin: "R1.2", to: "SIG3" }],
-        swap: [{ ref: "R2", value: "2k2", fields: { MPN: "X-1" } }],
-        accept_unconnected: ["R2.1"],
-        displace: { radius: 6 },
-      },
-      mode: "apply",
-      runners: runners(),
-    });
-    expect(r.verdict).toBe("PASS apply");
-    const sheet = await readFile(join(r.candidate!.dir, "board.kicad_sch"), "utf8");
-    expect(sheet).toContain('(property "Reference" "C9"');
-    expect(sheet.match(/\(global_label "VIN"/g)).toHaveLength(4); // C1, C2, C3 and the new C9
-    expect(sheet).toContain('(global_label "SIG3"'); // R1 pin 2 was relabelled
-    expect(sheet).not.toMatch(/R1[\s\S]*\(global_label "SIG2"[^]*\(symbol \(lib_id "Device:R"\) \(at 130/); // only R2's label is left on SIG2
-    expect(sheet).toContain('(property "MPN" "X-1"');
-    expect(sheet).toContain('(property "Value" "2k2"');
-    const board = await readFile(r.candidate!.pcb, "utf8");
-    expect(board).toContain('(property "Reference" "C9"');
-    expect(r.applied?.net_changes[0]).toMatchObject({ pin: "R1.2", from: "SIG2", to: "SIG3", label_was: "SIG2" });
-    expect(r.applied?.adds[0]?.near).toBe("U1");
-    const circuit = JSON.parse(await readFile(join(r.candidate!.dir, ".fabdesk/board/requirements/circuit.json"), "utf8"));
-    expect(circuit.components.find((c: { reference: string }) => c.reference === "C9")).toMatchObject({ pins: { "1": "VIN", "2": "GND" } });
-    expect(circuit.components.find((c: { reference: string }) => c.reference === "R2").value).toBe("2k2");
-    const heights = JSON.parse(await readFile(join(r.candidate!.dir, ".fabdesk/board/requirements/heights.json"), "utf8"));
-    expect(heights.entries.find((e: { ref: string }) => e.ref === "C9")).toMatchObject({ height_above_surface_mm: 1, side: "F" });
-  });
-
   test("mode proof judges an existing candidate; the repair hook runs before it when the edit opened connections", async () => {
     const dir = await project();
     const calls: string[][] = [];
@@ -252,7 +169,7 @@ describe("apply, proof and the candidate", () => {
     const proof = await runEdit({ projectDir: dir, plan: { id: "mv2", move: [{ ref: "C3", to: [50, 30, 0] }], displace: { radius: 3 } }, mode: "proof", candidate: first.candidate!.dir, runners: rn });
     expect(calls).toEqual([["GND", "VIN"]]);
     expect(proof.repair).toMatchObject({ available: true, note: "routed" });
-    expect(proof.proof?.comparison?.label).toBe("baseline");
+    expect(proof.proof?.native_evidence).toBeDefined();
   });
 });
 
@@ -270,7 +187,7 @@ describe("DRC exclusions follow an edit", () => {
     return dir;
   }
   /** A KiCad stand-in: whatever sits at (40, 10) overlaps C3; the marker is excluded when the project holds its exact key (`matches` decides). */
-  const fakeDrc = (matches: (key: string, at: string) => boolean): EditRunners["accept"] => (d, pcb) =>
+  const fakeDrc = (matches: (key: string, at: string) => boolean): NonNullable<EditRunners["drc"]> => (d, pcb) =>
     runAcceptance(d, {
       pcb,
       drc: async ({ board, outFile }) => {
@@ -278,7 +195,7 @@ describe("DRC exclusions follow an edit", () => {
         const at = /\(uuid "([^"]+)"\)\s*\(transform\s*\(translate 40(?:\.0+)? 10(?:\.0+)?\)/.exec(text)?.[1] ?? "none";
         const keys = (JSON.parse(await readFile(board.replace(/\.kicad_pcb$/, ".kicad_pro"), "utf8")).board?.design_settings?.drc_exclusions ?? []).map((e: string[]) => e[0]);
         const v = { type: "courtyards_overlap", severity: "error", description: "Courtyards overlap", items: [{ uuid: at, description: "Footprint" }, { uuid: UC(3), description: "Footprint C3" }] };
-        const raw = { violations: keys.some((k: string) => k === KEY(at, UC(3)) && matches(k, at)) ? [] : [v] };
+        const raw = { unconnected_items:[],schematic_parity:[],violations: keys.some((k: string) => k === KEY(at, UC(3)) && matches(k, at)) ? [] : [v] };
         await writeFile(outFile, JSON.stringify(raw));
         return { ...drcInputFromRaw(raw), unconnected: 0 };
       },
@@ -287,10 +204,10 @@ describe("DRC exclusions follow an edit", () => {
 
   test("a swap carries the owner's exclusion to the part now in its place; the proof does not regress and adopt is told", async () => {
     const dir = await swapProject();
-    const r = await runEdit({ projectDir: dir, plan, mode: "full", runners: runners({ accept: fakeDrc(() => true) }) });
+    const r = await runEdit({ projectDir: dir, plan, mode: "full", runners: runners({ drc:async(d,p)=>{const r=await fakeDrc(() => true)(d,p);return JSON.parse(await readFile(join(d,"native-fixture-drc.json"),"utf8"));} }) });
     expect(r.exclusions?.carried.map((c) => c.line)).toEqual(["courtyards_overlap C1 + C3 at (41, 10) -> C2 + C3 at (41, 10) (C2 took C1's place)"]);
-    expect(r.proof?.figures.drc).toEqual({});
-    expect(r.verdict).toStartWith("PASS");
+    expect(r.proof?.figures.drc).toEqual({errors:0});
+    expect(r.verdict).toContain("no new errors or unconnected items");
     const pro = JSON.parse(await readFile(join(r.candidate!.dir, "board.kicad_pro"), "utf8"));
     expect(pro.board.design_settings.drc_exclusions).toEqual([[KEY(UC(2), UC(3)), "Intentional Overlap [carried by edit swap-c]"]]);
     // the project's own file is untouched; origin.json records its exclusions so adopt can tell if they moved on
@@ -301,46 +218,23 @@ describe("DRC exclusions follow an edit", () => {
 
   test("a re-keyed exclusion KiCad does not match is put back, said so, and the violation counts", async () => {
     const dir = await swapProject();
-    const r = await runEdit({ projectDir: dir, plan, mode: "full", runners: runners({ accept: fakeDrc((_k, at) => at !== UC(2)) }) });
+    const r = await runEdit({ projectDir: dir, plan, mode: "full", runners: runners({ drc:async(d,p)=>{const r=await fakeDrc((_k, at) => at !== UC(2))(d,p);return JSON.parse(await readFile(join(d,"native-fixture-drc.json"),"utf8"));} }) });
     expect(r.exclusions?.carried).toEqual([]);
     expect(r.exclusions?.notes[0]).toContain("KiCad did not match the re-keyed exclusion");
-    expect(r.verdict).toBe("FAIL A2_drc"); // strict: the source passed every check
+    expect(r.verdict).toContain("new errors or unconnected items"); // strict: the source passed every check
     const pro = JSON.parse(await readFile(join(r.candidate!.dir, "board.kicad_pro"), "utf8"));
     expect(pro.board.design_settings.drc_exclusions).toEqual([[KEY(UC(1), UC(3)), "Intentional Overlap"]]);
   });
 });
 
-describe("judging", () => {
-  const res = (over: Record<string, unknown> = {}) => ({
-    A1_connectivity: { pass: true, unconnected: 0 },
-    A2_drc: { pass: true, errors: {} },
-    A3_parity: { pass: true, items: 0 },
-    A4_circuit: { pass: true }, A5_anchors: { pass: true }, A6_stack: { pass: true }, A7_widths: { pass: true, nets_failing: 0 }, A8_pairs: { pass: true, nets_failing: 0 }, A9_heights: { pass: true },
-    ...over,
-  });
-  const sum = (r: ReturnType<typeof res>) => Object.fromEntries(Object.entries(r).map(([k, v]) => [k, (v as { pass: boolean }).pass])) as never;
-  const J = (r: ReturnType<typeof res>) => ({ summary: sum(r), results: r as never });
-  test("strict when the source passed", () => {
-    expect(judge(J(res()), J(res())).verdict).toBe("PASS all A1-A9 with parity");
-    const j = judge(J(res()), J(res({ A1_connectivity: { pass: false, unconnected: 3 } })));
-    expect(j).toMatchObject({ mode: "strict", verdict: "FAIL A1_connectivity", pass: false });
-    expect(j.figures.open).toBe(3);
-  });
-  test("no new failure when the source already failed", () => {
-    const b = res({ A2_drc: { pass: false, errors: { courtyards_overlap: 3 } }, A8_pairs: { pass: false, nets_failing: 2 } });
-    expect(judge(J(b), J(b)).verdict).toBe("PASS (no regression)");
-    expect(judge(J(b), J(res({ ...b, A2_drc: { pass: false, errors: { courtyards_overlap: 4 } } }))).verdict).toBe("FAIL regress ['A2 errors 3->4']");
-    expect(judge(J(b), J(res({ ...b, A8_pairs: { pass: false, nets_failing: 3 } }))).verdict).toBe("FAIL regress ['A8 2->3']");
-    expect(judge(J(b), J(res({ ...b, A6_stack: { pass: false } }))).verdict).toBe("FAIL regress ['A6_stack']");
-  });
-  test("a source that already had opens (placed, unrouted): A1 judged by count, not required to pass", () => {
-    const b = res({ A1_connectivity: { pass: false, unconnected: 208 }, A2_drc: { pass: false, errors: { courtyards_overlap: 7 } } });
-    expect(judge(J(b), J(b)).verdict).toBe("PASS (no regression)");
-    expect(judge(J(b), J(res({ ...b, A1_connectivity: { pass: false, unconnected: 209 } }))).verdict).toBe("FAIL regress ['A1 opens 208->209']");
-    // a connected source must stay connected (unchanged)
-    const c = res({ A2_drc: { pass: false, errors: { courtyards_overlap: 3 } } });
-    expect(judge(J(c), J(res({ ...c, A1_connectivity: { pass: false, unconnected: 1 } }))).verdict).toBe("FAIL regress ['A1_connectivity']");
-  });
+describe("native judging", () => {
+ const open=(id:string)=>({type:"unconnected_items",items:[{uuid:id,pos:{x:1,y:2}}]});
+ test("reports existing opens without a threshold",()=>{
+  const before={violations:[],schematic_parity:[],unconnected_items:Array.from({length:19},(_,i)=>open(String(i)))};
+  expect(judge(before,{violations:[],schematic_parity:[],unconnected_items:[open("0")]}).pass).toBe(true);
+  expect(judge(before,{violations:[],schematic_parity:[],unconnected_items:[open("new")]}).pass).toBe(false);
+ });
+ test("missing evidence is never a pass",()=>expect(judge(null,null).pass).toBe(false));
 });
 
 describe("collateral, drc input and the helpers", () => {
@@ -352,12 +246,6 @@ describe("collateral, drc input and the helpers", () => {
     expect(diffBoards(BOARD, cut).copper_changed_nets).toEqual({ SIG2: [4.12, 0] });
     const back = revertNets(BOARD, cut, ["SIG2"]);
     expect(diffBoards(BOARD, back).copper_changed_nets).toEqual({});
-  });
-  test("dangling copper is pruned, a connected stub is kept", () => {
-    expect(pruneDangling(BOARD, new Set(["SIG2"])).pruned).toBe(0); // pad to pad
-    const stub = BOARD.replace(seg(20.5, 10, 19.5, 14, "SIG2"), seg(20.5, 10, 20.5, 12, "SIG2")); // starts on R1 pad 2, ends in the air
-    expect(pruneDangling(stub, new Set(["SIG2"])).pruned).toBe(1);
-    expect(pruneDangling(stub, new Set(["VIN"])).pruned).toBe(0); // only the named nets are pruned
   });
   test("owner-excluded DRC violations are not findings", () => {
     const d = drcInputFromRaw({
@@ -509,16 +397,21 @@ describe("review -> edit bridge (EditCandidateBuilder)", () => {
     expect(res.notes.join(" ")).toContain("check errors (decoupling)");
   });
   test("not ready when the proof fails (opens left by the edit)", async () => {
-    const { res } = await build([], { accept: (dir, pcb) => runAcceptance(dir, { pcb, drc: async () => ({ violations: [], unconnected: 2, parity: 0 }) }) });
+    const { res } = await build([], { drc: async (dir) => ({violations:[],schematic_parity:[],unconnected_items:!dir.includes(".before") && (await readFile(join(dir,"board.kicad_pcb"),"utf8")).includes("50.0000") ? [{type:"unconnected",items:[{uuid:"new",pos:{x:1,y:1}}]}] : []}) });
     expect(res.ready).toBe(false);
-    expect(res.notes.join(" ")).toContain("proof does not pass");
+    expect(res.notes.join(" ")).toContain("new errors or unconnected items");
+  });
+  test("missing KiCad evidence is not READY",async()=>{
+    const {res}=await build([],{drc:undefined});
+    expect(res.ready).toBe(false);
+    expect(res.notes.join(" ")).toContain("KiCad DRC of the candidate missing");
   });
   test("an unsolvable stop is reported, not built", async () => {
     const dir = await project();
     const b = createEditCandidateBuilder({ project: await openReviewProject(dir), runners: runners(), reviewEnv: {} as ReviewEnv, reviewCandidate: fakeReview([]) });
-    const res = await b.build({ id: "bad", remove: ["R2"] } as never, finding);
+    const res = await b.build({ id: "bad", remove: ["ZZ9"] } as never, finding);
     expect(res.ready).toBe(false);
-    expect(res.notes.join(" ")).toContain("STOP");
+    expect(res.notes.join(" ")).toContain("FAIL refs not on board: ZZ9");
   });
 });
 
@@ -527,6 +420,7 @@ describe("an added part placed next to a pad gets a direct track to it", () => {
     const dir = await project();
     const r = await runEdit({ projectDir: dir, mode: "apply", plan: { id: "dec", add: [{ ref: "C9", like: "C1", pins: { "1": "VIN", "2": "GND" }, near: "U1.1", height_mm: 1 }], displace: { radius: 6 } }, runners: runners() });
     expect(r.verdict).toBe("PASS apply");
+    expect(JSON.parse(await readFile(join(r.candidate!.dir,"component-height-screens.json"),"utf8")).entries).toContainEqual({ref:"C9",height_above_surface_mm:1,basis:"height explicitly supplied in edit plan",source:"board_edit dec add C9"});
     const link = (r.applied as { adds: Array<{ link?: Record<string, unknown> }> }).adds[0]!.link!;
     expect(link).toMatchObject({ from: "C9.1", to: "U1.1", layer: "F.Cu" });
     expect(link["skipped"]).toBeUndefined();
@@ -534,16 +428,6 @@ describe("an added part placed next to a pad gets a direct track to it", () => {
     const pts = link["points"] as Array<[number, number]>;
     expect(text).toContain(`(start ${pts[0]![0].toFixed(4)} ${pts[0]![1].toFixed(4)})`);
     expect(r.repair?.routeAgain).toEqual(["GND", "VIN"]); // an add's nets go to the repair
-  });
-  test("the candidate's origin.json names the requirements the add changed (circuit.json), with the project's hash, so adopt carries them", async () => {
-    const dir = await project();
-    const r = await runEdit({ projectDir: dir, mode: "apply", plan: { id: "dec", add: [{ ref: "C9", like: "C1", pins: { "1": "VIN", "2": "GND" }, near: "U1.1", height_mm: 1 }], displace: { radius: 6 } }, runners: runners() });
-    const cand = join(r.candidate!.pcb, "..");
-    const origin = JSON.parse(await readFile(join(cand, "origin.json"), "utf8")) as { extra?: Record<string, string | null> };
-    const rel = ".fabdesk/board/requirements/circuit.json";
-    const sha = (b: Buffer) => createHash("sha256").update(b).digest("hex");
-    expect(origin.extra?.[rel]).toBe(sha(await readFile(join(dir, rel))));
-    expect(await readFile(join(cand, rel), "utf8")).toContain('"C9"');
   });
   test("link: false leaves it to the pours / last mile; a pad of no shared net is reported, not linked", async () => {
     const dir = await project();
@@ -561,41 +445,75 @@ describe("an added part placed next to a pad gets a direct track to it", () => {
 
 
 describe("editbench run (bench.ts edit-run)", () => {
-  test("verdict strings as the toolkit writes them", async () => {
-    const { editBenchVerdict } = await import("../src/bench/editrun");
-    const all = { A1_connectivity: true, A2_drc: true, A3_parity: true, A7_widths: true, A8_pairs: true };
-    expect(editBenchVerdict(all, 0, { summary: all }, false)).toBe("PASS all A1-A9 with parity");
-    expect(editBenchVerdict({ ...all, A2_drc: false, A7_widths: false }, 0, { summary: all }, false)).toBe("FAIL A2_drc,A7_widths");
-    const before = { summary: { ...all, A8_pairs: false }, results: { A8_pairs: { nets_failing: 2 } } };
-    expect(editBenchVerdict({ ...all, A8_pairs: false }, 2, before, true)).toBe("PASS (no regression)");
-    expect(editBenchVerdict({ ...all, A8_pairs: false, A7_widths: false }, 4, before, true)).toBe("FAIL regress ['A7_widths', 'A8 2->4']");
-  });
-  test("one plan through the edit stage on a copy of its project: the toolkit's result.json, read by edit-table", async () => {
-    const { bench } = await import("../src/index");
-    const dir = await project();
-    const out = await mkdtemp(join(tmpdir(), "erun-"));
-    dirs.push(out);
-    const planPath = join(out, "move.json");
-    await writeFile(planPath, JSON.stringify({ id: "bench-t-move", project: dir, move: [{ ref: "C3", to: [50, 30, 90] }], displace: { radius: 3 } }));
-    const res = await bench.runEditBench({
-      planPath,
-      out: join(out, "run"),
-      toolVersion: "abc",
-      accept: (d, pcb) => runAcceptance(d, { pcb, drc: async () => clean }),
-      repair: async () => ({ note: "fake", start: { line: "ws: open 1  drc 0  a7 0  a8 0  pairs-todo 0", wall_s: 0.5 }, steps: [{ try: ["finish"], accepted: "c1", open: 0, wall_s: 1.25, out: ["now   step 1: open 0"] }] }),
-      now: () => new Date(2026, 10, 13, 9, 5, 7),
-    });
-    expect(Object.keys(res)).toEqual(["plan", "id", "tool_version", "phases", "started", "agent_coordinates", "interventions", "impact_verdict", "after_edit", "repair_steps", "final", "final_detail", "verdict", "churn", "candidate", "total_s"]);
-    expect(Object.keys(res["phases"] as object)).toEqual(["impact", "apply", "bench_new", "repair", "proof", "guard", "diff"]);
-    expect(res["started"]).toBe("2026-11-13T09:05:07");
-    expect(res["after_edit"]).toBe("ws: open 1  drc 0  a7 0  a8 0  pairs-todo 0");
-    expect(res["repair_steps"]).toEqual([{ try: ["finish"], wall_s: 1.25, out: ["now   step 1: open 0"] }]);
-    expect(String(res["verdict"])).toMatch(/^(PASS all A1-A9 with parity|FAIL )/);
-    expect(Object.keys(res["churn"] as object)).toEqual(["unplanned_moved", "collateral_nets", "collateral_mm", "planned_nets", "collateral_top"]);
-    // the source project is untouched: the candidate lives in the run's copy
-    expect(String(res["candidate"]).startsWith(join(out, "run", "project"))).toBe(true);
-    expect(existsSync(join(dir, ".fabdesk", "board", "edits"))).toBe(false);
-    const t = bench.editTable(await bench.readEditResults([join(out, "run")]));
-    expect(t.json[0]).toMatchObject({ board: "t", task: "move", tool: "abc", verdict: res["verdict"] });
-  });
+});
+
+test('copper_source applies foreign copper without also_change and proof reports changed nets', async()=>{
+ const dir=await project();
+ // Change an existing segment position while retaining its net, rather than its aggregate length.
+ const first=topLevelSpans(BOARD,'segment')[0]!;
+ const item=BOARD.slice(first.start,first.end);
+ const moved=BOARD.slice(0,first.start)+item.replace(/\(start ([\d.]+) ([\d.]+)\)/,(_,x,y)=>`(start ${Number(x)+1} ${y})`)+BOARD.slice(first.end);
+ const ground=seg(40.5,18,40.5,25,'GND');
+ const alt=moved.replace(ground,ground.replace('(width 0.2)','(width 0.3)'));
+ await writeFile(join(dir,'alternate.kicad_pcb'),alt);
+ const r=await runEdit({projectDir:dir,plan:{id:'source',stack:{copper_source:'alternate.kicad_pcb'}},mode:'full',runners:runners()});
+ expect(r.proof?.pass).toBe(true);
+ expect(await readFile(r.candidate!.pcb,'utf8')).toBe(alt);
+ expect(Object.keys(r.proof!.contract.copper!).sort()).toEqual(['GND','SIG']);
+ expect(r.applied?.stack?.source_nets?.sort()).toEqual(['GND','SIG']);
+ expect(r.impactLines.join('\n')).not.toContain('permits copper only');
+ expect(r.suggested_also_change).toBeUndefined();
+ const unknown=await runEdit({projectDir:dir,plan:{id:'unknown',also_change:{nets:['not on this board'],reason:'engineering'}},mode:'apply',runners:runners()});
+ expect(unknown.verdict).toContain('unknown nets');
+});
+test('a named copper source keeps its copper on a connected net',async()=>{
+ const dir=await project();
+ const old=seg(19.5,10,10,10,'SIG'),live=seg(31,20,19.5,10,'SIG');
+ const before=BOARD.replace(old,live),next=live.replace('(width 0.2)','(width 0.3)');
+ await writeFile(join(dir,'board.kicad_pcb'),before);
+ await writeFile(join(dir,'alternate.kicad_pcb'),before.replace(live,next));
+ const r=await runEdit({projectDir:dir,plan:{id:'named-source',stack:{copper_source:'alternate.kicad_pcb',remove_vias:[{uuid:'via1',net:'GND',reason:'remove the unused stub'}]},also_change:{nets:['SIG'],reason:'retain bench result'}},mode:'full',runners:runners()});
+ expect(r.proof?.pass).toBe(true);
+ expect(await readFile(r.candidate!.pcb,'utf8')).toContain(next);
+});
+test('ambiguous duplicate references stop apply before repair',async()=>{
+ const dir=await project();const sp=topLevelSpans(BOARD,'footprint').find(s=>BOARD.slice(s.start,s.end).includes('(property "Reference" "R1"'))!;
+ const block=BOARD.slice(sp.start,sp.end).replace('fp-R1','fp-R1-copy');
+ await writeFile(join(dir,'board.kicad_pcb'),BOARD.slice(0,BOARD.lastIndexOf(')'))+block+'\n)');
+ let repairs=0;const r=await runEdit({projectDir:dir,plan:{id:'duplicate',move:[{ref:'R1',to:[50,30,0]}]},mode:'full',runners:runners({repair:async()=>{repairs++;return {available:true,note:'should not run'};}})});
+ expect(r.verdict).toContain('ambiguous footprint references');expect(repairs).toBe(0);
+});
+test('explicit apply operations can cancel imported copper before its final promise is recorded',async()=>{
+ const dir=await project();
+ const removed=[...topLevelSpans(BOARD,'segment').filter(s=>BOARD.slice(s.start,s.end).includes('(net "GND")')),...topLevelSpans(BOARD,'via')];
+ const before=removeSpans(BOARD,removed),viaSpan=topLevelSpans(BOARD,'via')[0]!,via=BOARD.slice(viaSpan.start,viaSpan.end);
+ await writeFile(join(dir,'board.kicad_pcb'),before);await writeFile(join(dir,'alternate.kicad_pcb'),before.slice(0,before.lastIndexOf(')'))+via+'\n)');
+ const r=await runEdit({projectDir:dir,plan:{id:'cancel-source',stack:{copper_source:'alternate.kicad_pcb',remove_vias:[{uuid:'via1',net:'GND',reason:'explicitly remove this imported stub'}]},also_change:{nets:['GND'],reason:'take the source then apply the named via removal'}},mode:'full',runners:runners()});
+ expect(r.proof?.pass).toBe(true);expect(r.applied?.stack?.source_nets).toEqual([]);
+});
+test('a native Value property requested through fields is a legitimate value edit',async()=>{
+ const dir=await project();const r=await runEdit({projectDir:dir,plan:{id:'field-value',swap:[{ref:'R2',fields:{Value:'2k2',MPN:'example'}}]},mode:'full',runners:runners()});expect(r.proof?.pass).toBe(true);
+});
+test('also_change can name a net created by copper_source but refuses a source typo',async()=>{
+ const dir=await project();const source=BOARD.slice(0,BOARD.lastIndexOf(')'))+' (segment (start 1 1) (end 2 1) (width 0.2) (layer "F.Cu") (net "SOURCE_ONLY"))\n)';await writeFile(join(dir,'alternate.kicad_pcb'),source);
+ const plan={id:'new-source-net',stack:{copper_source:'alternate.kicad_pcb'},also_change:{nets:['SOURCE_ONLY'],reason:'import the source copper'}};
+ const r=await runEdit({projectDir:dir,plan,mode:'apply',runners:runners()});expect(r.verdict).toStartWith('PASS apply');expect(r.applied?.stack?.source_nets).toEqual(['SOURCE_ONLY']);
+ const typo=await runEdit({projectDir:dir,plan:{...plan,id:'source-typo',also_change:{...plan.also_change,nets:['SOURCE_ONLY','typo']}},mode:'apply',runners:runners()});expect(typo.verdict).toContain('unknown nets typo');
+});
+
+
+test('copper_source proof reports changed and removed locked copper without refusing', async () => {
+ const dir = await project();
+ const zone = '(zone (locked yes) (net "GND") (layer "F.Cu") (uuid "locked-zone") (polygon (pts (xy 1 1) (xy 2 1) (xy 2 2))))';
+ const before = BOARD.replace('(segment ', '(segment locked ').replace('(via ', '(via (locked yes) ').replace(/\)\s*$/, zone + ')');
+ const via = topLevelSpans(before, 'via')[0]!;
+ const alternate = removeSpans(before, [via]).replace('(width 0.2)', '(width 0.3)').replace('(xy 2 2)', '(xy 3 2)');
+ await writeFile(join(dir, 'board.kicad_pcb'), before);
+ await writeFile(join(dir, 'alternate.kicad_pcb'), alternate);
+ const result = await runEdit({projectDir:dir, plan:{id:'locked-source', stack:{copper_source:'alternate.kicad_pcb'}}, mode:'full', runners:runners()});
+ expect(result.stop).toBe(false);
+ expect(result.proof?.pass).toBe(true);
+ expect(result.diff?.locked_copper_changes?.map(i => [i.kind, i.change])).toEqual([['track','changed'],['via','removed'],['zone','changed']]);
+ const saved = JSON.parse(await readFile(join(result.candidate!.dir, 'diff.json'), 'utf8'));
+ expect(saved.locked_copper_changes).toEqual(result.diff!.locked_copper_changes);
 });

@@ -60,6 +60,17 @@ test("preview mappings bind to saved PCB hashes, and stale previews lose selecti
   f.files.set("board.kicad_pcb", new Blob([pcb.replace("20 30", "40 50")]));
   const stale = await inspectSelectionIndex(f.client, "p"); expect(stale.pcb).toBeNull(); expect(stale.model).toBeNull();
 });
+test("picker references come from the board even when its previews have no geometry mappings", async () => {
+  const f = await fixture();
+  const footprints = ["TP10", "J3", "TP2", "H1"].map(ref =>
+    `(footprint "pad" (at 10 20) (uuid "${ref}") (property "Reference" "${ref}") (pad "1" smd circle (at 0 0) (size 2 2)))`
+  );
+  f.files.set("board.kicad_pcb", new Blob([`(kicad_pcb ${footprints.join(" ")})`]));
+  const index = await inspectSelectionIndex(f.client, "p");
+  expect(index.references).toEqual(["H1", "J3", "TP2", "TP10"]);
+  expect(index.model).toBeNull();
+  expect(index.pcb).toBeNull();
+});
 test("source changes during inspection reject the entire mapping", async () => {
   const f = await fixture(), read = f.client.readFileBlob; let reads = 0;
   f.client.readFileBlob = async (project, path) => { const result = await read(project, path); if (path === "board.kicad_pcb" && ++reads === 1) f.files.set(path, new Blob([pcb + " "])); return result; };
@@ -143,4 +154,14 @@ test("schematic color fill follows the symbol body without enclosing its distant
   expect(part!.hull).toHaveLength(4);
   expect(Math.max(...part!.hull!.map(p=>p.x))).toBe(21);
   expect(part!.box.x + part!.box.width).toBeCloseTo(26.4);
+});
+
+test("RF antenna courtyard does not expand component selection beyond the housing", () => {
+  const part = (body: string) => pcbSelectionParts(`(kicad_pcb (footprint "RF" (at 30 20)
+    (property "Reference" "U1")
+    (fp_rect (start -24 -28) (end 24 13) (layer "F.CrtYd")) ${body}))`)[0]!;
+  const outline = part('(fp_rect (start -9 -12) (end 9 12) (layer "F.Fab"))');
+  expect(outline.box.width).toBeLessThan(20);
+  expect(outline.box.y).toBeGreaterThan(7);
+  expect(part("").box.width).toBeGreaterThanOrEqual(48);
 });

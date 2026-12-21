@@ -1,0 +1,702 @@
+[
+  {
+    "keyword": "operational amplifier",
+    "code": "C7299",
+    "mpn": "MC33078DR2G",
+    "pkg": "SOIC-8",
+    "type": "Operational Amplifier"
+  },
+  {
+    "keyword": "operational amplifier",
+    "code": "C7576",
+    "mpn": "MC3403DR2G",
+    "pkg": "SOIC-14-150mil",
+    "type": "Operational Amplifier"
+  },
+  {
+    "keyword": "operational amplifier",
+    "code": "C7942",
+    "mpn": "LM324PWR",
+    "pkg": "TSSOP-14",
+    "type": "Operational Amplifier"
+  },
+  {
+    "keyword": "operational amplifier",
+    "code": "C7943",
+    "mpn": "LM324DR",
+    "pkg": "SOIC-14",
+    "type": "Operational Amplifier"
+  },
+  {
+    "keyword": "operational amplifier",
+    "code": "C8943",
+    "mpn": "NJM3414AM-TE1",
+    "pkg": "SOIC-8-208mil",
+    "type": "Operational Amplifier"
+  },
+  {
+    "keyword": "DC-DC Converters",
+    "code": "C7097",
+    "mpn": "TPS62000DGSR",
+    "pkg": "VSSOP-10-0.5mm",
+    "type": "DC-DC Converters"
+  },
+  {
+    "keyword": "DC-DC Converters",
+    "code": "C13530",
+    "mpn": "TPS54160DGQR",
+    "pkg": "MSOP-10-EP",
+    "type": "DC-DC Converters"
+  },
+  {
+    "keyword": "DC-DC Converters",
+    "code": "C9048",
+    "mpn": "TPS62200DBVR",
+    "pkg": "SOT-23-5",
+    "type": "DC-DC Converters"
+  },
+  {
+    "keyword": "DC-DC Converters",
+    "code": "C12061",
+    "mpn": "LM2575SX-5.0/NOPB",
+    "pkg": "TO-263-5",
+    "type": "DC-DC Converters"
+  },
+  {
+    "keyword": "DC-DC Converters",
+    "code": "C7722",
+    "mpn": "TPS61040DBVR",
+    "pkg": "SOT-23-5",
+    "type": "DC-DC Converters"
+  },
+  {
+    "keyword": "linear voltage regulator",
+    "code": "C7103",
+    "mpn": "TPS793285DBVR",
+    "pkg": "SOT-23-5",
+    "type": "Voltage Regulators - Linear, Low Drop Out (LDO) Regulators"
+  },
+  {
+    "keyword": "linear voltage regulator",
+    "code": "C3798",
+    "mpn": "L7824CV-DG",
+    "pkg": "TO-220",
+    "type": "Voltage Regulators - Linear, Low Drop Out (LDO) Regulators"
+  },
+  {
+    "keyword": "linear voltage regulator",
+    "code": "C7373",
+    "mpn": "MC78L12ACDR2G",
+    "pkg": "SOIC-8",
+    "type": "Voltage Regulators - Linear, Low Drop Out (LDO) Regulators"
+  },
+  {
+    "keyword": "linear voltage regulator",
+    "code": "C2914",
+    "mpn": "L7812CV-DG",
+    "pkg": "TO-220",
+    "type": "Voltage Regulators - Linear, Low Drop Out (LDO) Regulators"
+  },
+  {
+    "keyword": "linear voltage regulator",
+    "code": "C3797",
+    "mpn": "L7912CV-DG",
+    "pkg": "TO-220",
+    "type": "Voltage Regulators - Linear, Low Drop Out (LDO) Regulators"
+  },
+  {
+    "keyword": "microcontroller",
+    "code": "C8242",
+    "mpn": "STM8S103F2P6TR",
+    "pkg": "TSSOP-20",
+    "type": "Microcontrollers (MCU/MPU/SOC)"
+  },
+  {
+    "keyword": "microcontroller",
+    "code": "C8304",
+    "mpn": "STM32F103CBT6",
+    "pkg": "LQFP-48(7x7)",
+    "type": "Microcontrollers (MCU/MPU/SOC)"
+  },
+  {
+    "keyword": "microcontroller",
+    "code": "C8307",
+    "mpn": "STM32F101VET6",
+    "pkg": "LQFP-100(14x14)",
+    "type": "Microcontrollers (MCU/MPU/SOC)"
+  },
+  {
+    "keyword": "microcontroller",
+    "code": "C8314",
+    "mpn": "STM32F103VBT6",
+    "pkg": "LQFP-100(14x14)",
+    "type": "Microcontrollers (MCU/MPU/SOC)"
+  },
+  {
+    "keyword": "microcontroller",
+    "code": "C5659",
+    "mpn": "ATMEGA32A-AU",
+    "pkg": "TQFP-44(10x10)",
+    "type": "Microcontrollers (MCU/MPU/SOC)"
+  },
+  {
+    "keyword": "MOSFET",
+    "code": "C2618",
+    "mpn": "IRF3808PBF",
+    "pkg": "TO-220AB",
+    "type": "MOSFETs"
+  },
+  {
+    "keyword": "MOSFET",
+    "code": "C2616",
+    "mpn": "IRF3710STRLPBF",
+    "pkg": "D2PAK",
+    "type": "MOSFETs"
+  },
+  {
+    "keyword": "MOSFET",
+    "code": "C2620",
+    "mpn": "IRF4905STRLPBF",
+    "pkg": "D2PAK",
+    "type": "MOSFETs"
+  },
+  {
+    "keyword": "MOSFET",
+    "code": "C2565",
+    "mpn": "IRF530NPBF",
+    "pkg": "TO-220AB",
+    "type": "MOSFETs"
+  },
+  {
+    "keyword": "MOSFET",
+    "code": "C2592",
+    "mpn": "IRLML5203TRPBF",
+    "pkg": "SOT-23",
+    "type": "MOSFETs"
+  },
+  {
+    "keyword": "Schottky diode",
+    "code": "C8598",
+    "mpn": "B5819W SL",
+    "pkg": "SOD-123",
+    "type": "Schottky Diodes"
+  },
+  {
+    "keyword": "Schottky diode",
+    "code": "C2479",
+    "mpn": "SS12",
+    "pkg": "SMA(DO-214AC)",
+    "type": "Schottky Diodes"
+  },
+  {
+    "keyword": "Schottky diode",
+    "code": "C8651",
+    "mpn": "BAS70-06,215",
+    "pkg": "SOT-23",
+    "type": "Schottky Diodes"
+  },
+  {
+    "keyword": "Schottky diode",
+    "code": "C8572",
+    "mpn": "B0540W",
+    "pkg": "SOD-123",
+    "type": "Schottky Diodes"
+  },
+  {
+    "keyword": "Schottky diode",
+    "code": "C8657",
+    "mpn": "BAT54W,115",
+    "pkg": "SC-70",
+    "type": "Schottky Diodes"
+  },
+  {
+    "keyword": "optoisolator",
+    "code": "C5241",
+    "mpn": "4N25M",
+    "pkg": "DIP-6",
+    "type": "Transistor, Photovoltaic Output Optoisolators"
+  },
+  {
+    "keyword": "optoisolator",
+    "code": "C8965",
+    "mpn": "MOC3052M",
+    "pkg": "DIP-6",
+    "type": "Triac, SCR Output Optoisolators"
+  },
+  {
+    "keyword": "optoisolator",
+    "code": "C6658",
+    "mpn": "FOD817AS",
+    "pkg": "SOP-4-2.54mm",
+    "type": "Transistor, Photovoltaic Output Optoisolators"
+  },
+  {
+    "keyword": "optoisolator",
+    "code": "C10809",
+    "mpn": "CNY17-4",
+    "pkg": "DIP-6",
+    "type": "Transistor, Photovoltaic Output Optoisolators"
+  },
+  {
+    "keyword": "optoisolator",
+    "code": "C10794",
+    "mpn": "LTV-847",
+    "pkg": "DIP-16",
+    "type": "Transistor, Photovoltaic Output Optoisolators"
+  },
+  {
+    "keyword": "logic gate",
+    "code": "C6807",
+    "mpn": "SN74HC00PWR",
+    "pkg": "TSSOP-14",
+    "type": "Logic Gates"
+  },
+  {
+    "keyword": "logic gate",
+    "code": "C5632",
+    "mpn": "74HC32D,653",
+    "pkg": "SO-14",
+    "type": "Logic Gates"
+  },
+  {
+    "keyword": "logic gate",
+    "code": "C5593",
+    "mpn": "74HC08D,653",
+    "pkg": "SO-14",
+    "type": "Logic Gates"
+  },
+  {
+    "keyword": "logic gate",
+    "code": "C6764",
+    "mpn": "SN74HCT00DR",
+    "pkg": "SOIC-14",
+    "type": "Logic Gates"
+  },
+  {
+    "keyword": "logic gate",
+    "code": "C2897",
+    "mpn": "SN74HC02N",
+    "pkg": "DIP-14",
+    "type": "Logic Gates"
+  },
+  {
+    "keyword": "comparators",
+    "code": "C43498",
+    "mpn": "LM293ADR",
+    "pkg": "SOIC-8",
+    "type": "Comparators"
+  },
+  {
+    "keyword": "comparators",
+    "code": "C7932",
+    "mpn": "LM2901DR",
+    "pkg": "SOIC-14",
+    "type": "Comparators"
+  },
+  {
+    "keyword": "comparators",
+    "code": "C43484",
+    "mpn": "TLV3501AIDR",
+    "pkg": "SOP-8",
+    "type": "Comparators"
+  },
+  {
+    "keyword": "comparators",
+    "code": "C7545",
+    "mpn": "LM219DT",
+    "pkg": "SOIC-14",
+    "type": "Comparators"
+  },
+  {
+    "keyword": "comparators",
+    "code": "C7948",
+    "mpn": "LM339DR",
+    "pkg": "SOIC-14",
+    "type": "Comparators"
+  },
+  {
+    "keyword": "crystal oscillator",
+    "code": "C9900002141",
+    "mpn": "Crystal oscillator(13.56M)",
+    "pkg": "SMD3225",
+    "type": "SMT"
+  },
+  {
+    "keyword": "crystal oscillator",
+    "code": "C9900043671",
+    "mpn": "Passive Crystal Oscillator",
+    "pkg": "SMD5050-8P",
+    "type": "New Arrivals"
+  },
+  {
+    "keyword": "crystal oscillator",
+    "code": "C9900005113",
+    "mpn": "Crystal oscillator-1.8432MHz",
+    "pkg": "Plugin",
+    "type": "SMT"
+  },
+  {
+    "keyword": "crystal oscillator",
+    "code": "C9900042721",
+    "mpn": "Active Crystal Oscillator100.00",
+    "pkg": "SMD7050-4P",
+    "type": "New Arrivals"
+  },
+  {
+    "keyword": "crystal oscillator",
+    "code": "C9900292708",
+    "mpn": "Crystal Oscillator",
+    "pkg": "SMD2520-4P",
+    "type": "SMT"
+  },
+  {
+    "keyword": "resistors",
+    "code": "C1996",
+    "mpn": "4D03WGJ0104T5E",
+    "pkg": "0603x4",
+    "type": "Resistor Networks, Arrays"
+  },
+  {
+    "keyword": "resistors",
+    "code": "C1297",
+    "mpn": "RS-05L1R8JT",
+    "pkg": "0805",
+    "type": "Chip Resistor - Surface Mount"
+  },
+  {
+    "keyword": "resistors",
+    "code": "C1426",
+    "mpn": "RS-06K110JT",
+    "pkg": "1206",
+    "type": "Chip Resistor - Surface Mount"
+  },
+  {
+    "keyword": "resistors",
+    "code": "C1440",
+    "mpn": "RS-06K430JT",
+    "pkg": "1206",
+    "type": "Chip Resistor - Surface Mount"
+  },
+  {
+    "keyword": "resistors",
+    "code": "C1966",
+    "mpn": "RC-ML08W271JT",
+    "pkg": "0603x4",
+    "type": "Resistor Networks, Arrays"
+  },
+  {
+    "keyword": "ceramic capacitor",
+    "code": "C9900307831",
+    "mpn": "Capacitor ceramic 47pF 50V C0G (NP0) ±5% THT 5mm",
+    "pkg": "Through hole",
+    "type": "SMT"
+  },
+  {
+    "keyword": "ceramic capacitor",
+    "code": "C9900256901",
+    "mpn": ".1UFDCERAMICSMD020116VORHIGHERCAPACITORX7R",
+    "pkg": "C0201",
+    "type": "SMT"
+  },
+  {
+    "keyword": "ceramic capacitor",
+    "code": "C9900307830",
+    "mpn": "Capacitor ceramic 15pF 100V C0G (NP0) ±10% THT 5mm",
+    "pkg": "Through hole",
+    "type": "SMT"
+  },
+  {
+    "keyword": "ceramic capacitor",
+    "code": "C9900307833",
+    "mpn": "Capacitor ceramic 180pF 500V C0G Y5P ±10% THT 5mm",
+    "pkg": "Through hole",
+    "type": "SMT"
+  },
+  {
+    "keyword": "ceramic capacitor",
+    "code": "C9900046187",
+    "mpn": "Through-hole ceramic capacitor,0.068UF5%50VPOLYFILMRADIAL",
+    "pkg": "CAP-TH_L5.5-W2.0-P5.00-D1.0",
+    "type": "New Arrivals"
+  },
+  {
+    "keyword": "power inductor",
+    "code": "C6401079",
+    "mpn": "TCK-102",
+    "pkg": "SMD,6.5x6.5mm",
+    "type": "Power Inductors"
+  },
+  {
+    "keyword": "power inductor",
+    "code": "C17542881",
+    "mpn": "TCK-078",
+    "pkg": "SMD,5.8x5.2mm",
+    "type": "Power Inductors"
+  },
+  {
+    "keyword": "power inductor",
+    "code": "C17241723",
+    "mpn": "TCK-151",
+    "pkg": "SMD,3.5x3mm",
+    "type": "Power Inductors"
+  },
+  {
+    "keyword": "power inductor",
+    "code": "C17507122",
+    "mpn": "MPL-SE2512-220",
+    "pkg": "1008",
+    "type": "Power Inductors"
+  },
+  {
+    "keyword": "power inductor",
+    "code": "C17651861",
+    "mpn": "MPL-SE6040-4R7",
+    "pkg": "SMD,6x6mm",
+    "type": "Power Inductors"
+  },
+  {
+    "keyword": "LED",
+    "code": "C71796",
+    "mpn": "KT-1206W",
+    "pkg": "1206",
+    "type": "LED Indication - Discrete"
+  },
+  {
+    "keyword": "LED",
+    "code": "C73535",
+    "mpn": "67-21S/KK3C-H4040M42P32936Z6/2T",
+    "pkg": "SMD2835-2P",
+    "type": "LED Indication - Discrete"
+  },
+  {
+    "keyword": "LED",
+    "code": "C73644",
+    "mpn": "333-2UYC/S530-A3-L",
+    "pkg": "Plugin,D=5mm",
+    "type": "LED Indication - Discrete"
+  },
+  {
+    "keyword": "LED",
+    "code": "C2286",
+    "mpn": "KT-0603R",
+    "pkg": "0603",
+    "type": "LED Indication - Discrete"
+  },
+  {
+    "keyword": "LED",
+    "code": "C74270",
+    "mpn": "27-21SYGC/S530-E3/TR8",
+    "pkg": "SMD,1.7x1.1mm",
+    "type": "LED Indication - Discrete"
+  },
+  {
+    "keyword": "tactile switch",
+    "code": "C9900012348",
+    "mpn": "4-Pole Tactile Switch",
+    "pkg": "SW-PB",
+    "type": "SMT"
+  },
+  {
+    "keyword": "tactile switch",
+    "code": "C9900050207",
+    "mpn": "6*6*4.3Tactile switch",
+    "pkg": "6*6*4.3Tactile switch（Straight）",
+    "type": "New Arrivals"
+  },
+  {
+    "keyword": "tactile switch",
+    "code": "C14121",
+    "mpn": "Tactile switch 12*12*12",
+    "pkg": "Plugin",
+    "type": "Tactile Switches"
+  },
+  {
+    "keyword": "tactile switch",
+    "code": "C9900023292",
+    "mpn": "Tactile switch4x4x4mm",
+    "pkg": "SW-SMD_4P",
+    "type": "SMT"
+  },
+  {
+    "keyword": "tactile switch",
+    "code": "C9900024647",
+    "mpn": "Tactile switch",
+    "pkg": "KEY-TH_3P",
+    "type": "SMT"
+  },
+  {
+    "keyword": "USB Connectors",
+    "code": "C39429",
+    "mpn": "910-151A2022S10100",
+    "pkg": "SMD",
+    "type": "USB Connectors"
+  },
+  {
+    "keyword": "USB Connectors",
+    "code": "C39440",
+    "mpn": "912-121A1014D10100",
+    "pkg": "Plugin",
+    "type": "USB Connectors"
+  },
+  {
+    "keyword": "USB Connectors",
+    "code": "C39450",
+    "mpn": "906-561A1024D10200",
+    "pkg": "Plugin",
+    "type": "USB Connectors"
+  },
+  {
+    "keyword": "USB Connectors",
+    "code": "C40949",
+    "mpn": "920-F62A2021S10101",
+    "pkg": "SMD",
+    "type": "USB Connectors"
+  },
+  {
+    "keyword": "USB Connectors",
+    "code": "C2345",
+    "mpn": "902-131A1011D10100",
+    "pkg": "Plugin",
+    "type": "USB Connectors"
+  },
+  {
+    "keyword": "pin header",
+    "code": "C50951",
+    "mpn": "2.54mm 1*5P Straight Pin Header",
+    "pkg": "HDR-TH",
+    "type": "Pin Headers"
+  },
+  {
+    "keyword": "pin header",
+    "code": "C173991",
+    "mpn": "4.2-1*3A4.2 mm pitch 2×1 solid pin header",
+    "pkg": "Plugin,P=4.2mm",
+    "type": "Wire To Board Connector"
+  },
+  {
+    "keyword": "pin header",
+    "code": "C49727",
+    "mpn": "4.2-2*1A4.2 mm pitch 2×1 solid pin header",
+    "pkg": "Plugin,P=4.2mm",
+    "type": "Wire To Board Connector"
+  },
+  {
+    "keyword": "pin header",
+    "code": "C28953",
+    "mpn": "1.27mm1*12P Straight Pin header",
+    "pkg": "HDR-TH",
+    "type": "Pin Headers"
+  },
+  {
+    "keyword": "pin header",
+    "code": "C9900032286",
+    "mpn": "Pin header",
+    "pkg": "HDR-TH",
+    "type": "New Arrivals"
+  },
+  {
+    "keyword": "accelerometers",
+    "code": "C432308",
+    "mpn": "FXOS8700CQR1",
+    "pkg": "QFN-16(3x3)",
+    "type": "Accelerometers"
+  },
+  {
+    "keyword": "accelerometers",
+    "code": "C155639",
+    "mpn": "LIS2DE12TR",
+    "pkg": "LGA-12(2x2)",
+    "type": "Accelerometers"
+  },
+  {
+    "keyword": "accelerometers",
+    "code": "C194919",
+    "mpn": "BMI088",
+    "pkg": "LGA-16(3x4.5)",
+    "type": "Accelerometers"
+  },
+  {
+    "keyword": "accelerometers",
+    "code": "C192252",
+    "mpn": "ADXL362BCCZ-RL7",
+    "pkg": "LGA-16_3.3x3mm",
+    "type": "Accelerometers"
+  },
+  {
+    "keyword": "accelerometers",
+    "code": "C24112",
+    "mpn": "MPU-6050",
+    "pkg": "QFN-24-EP(4x4)",
+    "type": "Accelerometers"
+  },
+  {
+    "keyword": "EEPROM",
+    "code": "C18091",
+    "mpn": "24LC512T-I/SM",
+    "pkg": "SOIC-8-208mil",
+    "type": "EEPROM"
+  },
+  {
+    "keyword": "EEPROM",
+    "code": "C8810",
+    "mpn": "AT24C02C-PUM",
+    "pkg": "DIP-8",
+    "type": "EEPROM"
+  },
+  {
+    "keyword": "EEPROM",
+    "code": "C13645",
+    "mpn": "CAT24C64WI-GT3",
+    "pkg": "SOIC-8",
+    "type": "EEPROM"
+  },
+  {
+    "keyword": "EEPROM",
+    "code": "C6487",
+    "mpn": "AT24C64D-SSHM-T",
+    "pkg": "SOIC-8",
+    "type": "EEPROM"
+  },
+  {
+    "keyword": "EEPROM",
+    "code": "C30841",
+    "mpn": "AT93C66B-SSHM-T",
+    "pkg": "SOIC-8",
+    "type": "EEPROM"
+  },
+  {
+    "keyword": "buzzer",
+    "code": "C95299",
+    "mpn": "MLT-7525",
+    "pkg": "SMD,7.5x7.5mm",
+    "type": "Buzzers"
+  },
+  {
+    "keyword": "buzzer",
+    "code": "C126347",
+    "mpn": "HMB1275-03B",
+    "pkg": "Plugin,D=12mm",
+    "type": "Buzzers"
+  },
+  {
+    "keyword": "buzzer",
+    "code": "C96256",
+    "mpn": "QMB-09B-03",
+    "pkg": "Plugin,D=9mm",
+    "type": "Buzzers"
+  },
+  {
+    "keyword": "buzzer",
+    "code": "C96094",
+    "mpn": "HMB1275-12B",
+    "pkg": "Plugin,D=12mm",
+    "type": "Buzzers"
+  },
+  {
+    "keyword": "buzzer",
+    "code": "C113159",
+    "mpn": "PKLCS1212E4001-R1",
+    "pkg": "SMD,12x12mm",
+    "type": "Buzzers"
+  }
+]

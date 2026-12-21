@@ -555,7 +555,7 @@ async function applyCandidate(
     };
     const statsPath = p(project, PROJECT_FILES.reports, "stats.json");
     await rm(statsPath, { force: true });
-    const cli = await ctx.services.kicad.resolveCli();
+    const cli = await ctx.services.kicad.resolveCli(ctx.signal);
     if (cli)
       await ctx.services.kicad
         .boardStats(cli, { board: boardPath, scratchFile: statsPath })
@@ -664,7 +664,7 @@ async function executeRoute(
     throwIfAborted(signal);
     const beforeInventory = await boardInventory(ctx, snapshotDir);
     const startingCopper = await readCopper(snapshotDir);
-    const drcCli = await ctx.services.kicad.resolveCli();
+    const drcCli = await ctx.services.kicad.resolveCli(ctx.signal);
     if (!drcCli)
       throw new ToolError(
         "Routing requires native DRC before candidate application; KiCad CLI is unavailable",
@@ -773,7 +773,15 @@ async function executeRoute(
         : {}),
       ...(args.rules?.viaDrillMm !== undefined ? { viaDrillMm: args.rules.viaDrillMm } : {}),
     };
-    const board: { layers: number; widthMm?: number | undefined; heightMm?: number | undefined; template?: string | undefined } = ctx.board ? { layers: args.sourceLayers!.length } : project.manifest().board;
+    const nativeLayers =
+      args.sourceLayers ??
+      (await readFile(join(snapshotDir, PROJECT_FILES.boardPcb), "utf8")
+        .then((text) => routingCopperLayers(text))
+        .catch(() => undefined));
+    const manifestBoard = ctx.board ? undefined : project.manifest().board;
+    const layerCount = nativeLayers?.length ?? manifestBoard?.layers ?? 2;
+    const board: { layers: number; widthMm?: number | undefined; heightMm?: number | undefined; template?: string | undefined } =
+      manifestBoard ? { ...manifestBoard, layers: layerCount } : { layers: layerCount };
     if (board.template !== undefined && ruleSettings["preset"] === undefined)
       ruleSettings["preset"] = "laser-prefab";
     const outlineRows = await ctx.services.design
@@ -792,7 +800,7 @@ async function executeRoute(
             y2: -Math.min(...points.map((v) => v.y)),
           }
         : { x1: 0, y1: -(board.heightMm ?? 0), x2: board.widthMm ?? 0, y2: 0 },
-      layers: args.sourceLayers ?? Array.from({ length: board.layers }, (_, i) =>
+      layers: nativeLayers ?? Array.from({ length: board.layers }, (_, i) =>
         i === 0 ? "F.Cu" : i === board.layers - 1 ? "B.Cu" : `In${i}.Cu`,
       ),
       unitsPerMm: 1,

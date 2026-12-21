@@ -473,8 +473,7 @@ type ObjectFact = {
   net: string | null;
   value: string;
 };
-function pcbFacts(text: string): ObjectFact[] {
-  const board = parsePcb(text);
+function pcbFacts(board: Node[]): ObjectFact[] {
   const names = new Map(
     children(board, "net").map((node) => [String(node[1]), String(node[2] ?? node[1])]),
   );
@@ -579,7 +578,11 @@ export function compareTaskPcb(
   after: string,
   scope: z.infer<typeof TaskScope> | null,
 ) {
-  const toMap = (text: string) => {
+  return compareParsedPcb(parsePcb(before), parsePcb(after), scope);
+}
+
+function compareParsedPcb(before: Node[], after: Node[], scope: z.infer<typeof TaskScope> | null) {
+  const toMap = (text: Node[]) => {
     const map = new Map<string, ObjectFact>();
     for (const fact of pcbFacts(text)) {
       const key = `${fact.category}:${fact.id}`;
@@ -639,6 +642,50 @@ export function compareTaskPcb(
   return changes;
 }
 
+// Narrow only when both trees match except for text positions on silkscreen.
+// A missing measured change alone says nothing about zones, rules or graphics.
+function silkPositionOnly(before: Node[], after: Node[]) {
+  let moved = false;
+  const same = (a: Node, b: Node): boolean => {
+    if (!Array.isArray(a) || !Array.isArray(b)) return a === b;
+    if (a.length !== b.length || a[0] !== b[0]) return false;
+    const silk = (a[0] === "gr_text" || a[0] === "fp_text" || a[0] === "property") &&
+      ["F.SilkS", "B.SilkS"].includes(string(a, "layer"));
+    return a.every((item, i) => {
+      const next = b[i]!;
+      if (silk && Array.isArray(item) && Array.isArray(next) && item[0] === "at" && next[0] === "at") {
+        if (!same(item, next)) moved = true;
+        return true;
+      }
+      return same(item, next);
+    });
+  };
+  return same(before, after) && moved;
+}
+
+function verificationFocus(
+  paths: string[], changes: TaskChange[], silkOnly: boolean, hasBoard: boolean, hasSheet: boolean,
+) {
+  if (!paths.length) return { focus: "unchanged", suggestion: "No captured native file changed." };
+  if (silkOnly)
+    return { focus: "silkscreen", suggestion: "Only silkscreen text moved. Check label clearance with board_silk check and inspect the affected side." };
+  if (!hasBoard && hasSheet)
+    return { focus: "schematic", suggestion: "Check the saved hierarchy with board_check drc=false erc=true." };
+  if (!hasBoard || paths.some(path => path !== "board.kicad_pcb"))
+    return { focus: "project", suggestion: "Review changed sheets, rules and project files. Check affected boards and schematic parity where applicable." };
+  const measured = changes.filter(c => c.kind !== "identity-only");
+  const pads = measured.some(c => c.category === "pad" || c.category === "footprint");
+  const copper = measured.some(c => ["arc","segment","via"].includes(c.category));
+  const focus = pads && copper ? "mixed" : pads ? "placement" : copper ? "routing" : "board";
+  const hint = [
+    "PCB edit. Start with board_check erc=false (DRC with parity where available).",
+    ...(pads ? ["Check affected pad assignments and fit against the drawing."] : []),
+    ...(copper ? ["Inspect connectivity and widths on changed nets."] : []),
+    ...(!pads && !copper ? ["Inspect the native diff for changes outside measured objects."] : []),
+  ].join(" ");
+  return { focus, suggestion: hint };
+}
+
 export async function compareTaskCheckpoint(project: ProjectHandle, checkpointId?: string) {
   const records = await listTaskCheckpoints(project);
   const checkpoint = checkpointId
@@ -663,11 +710,18 @@ export async function compareTaskCheckpoint(project: ProjectHandle, checkpointId
     .filter((file) => file.before !== file.after);
   const before = saved.find((value) => value.path === "board.kicad_pcb")?.data;
   const after = current.find((value) => value.path === "board.kicad_pcb")?.data;
-  const changes =
-    before && after
-      ? compareTaskPcb(before.toString("utf8"), after.toString("utf8"), checkpoint.scope)
-      : [];
+  let changes: TaskChange[] = [];
+  let silkOnly = false;
+  if (before && after && files.some(f => f.path === "board.kicad_pcb")) {
+    const start = parsePcb(before.toString("utf8"));
+    const end = parsePcb(after.toString("utf8"));
+    changes = compareParsedPcb(start, end, checkpoint.scope);
+    silkOnly = files.length === 1 && silkPositionOnly(start, end);
+  }
+  const verification = verificationFocus(files.map(f => f.path), changes, silkOnly,
+    !!after, current.some(f => f.path === "board.kicad_sch"));
   return {
+    verification,
     checkpointId: checkpoint.id,
     name: checkpoint.name,
     baselineRevision: checkpoint.revision,
@@ -710,8 +764,8 @@ export async function compareTaskCheckpoint(project: ProjectHandle, checkpointId
 }
 export function taskCheckpointText(comparison: Awaited<ReturnType<typeof compareTaskCheckpoint>>) {
   if (!comparison)
-    return "Task baseline: none retained; project_checkpoint can retain explicit scope and native files.";
-  return `Task baseline ${comparison.checkpointId}: ${comparison.files.length} native file(s) changed, ${comparison.changeCount} measured PCB object changes (${comparison.identityChangeCount} equivalent-content identity replacements), ${comparison.outsideScopeCount} outside declared scope${comparison.scope === null ? "; scope undeclared" : ""}. Native checks not run; schematic/zone-fill changes are not semantically measured.`;
+    return "Task baseline: none retained; board_revision (action='save') can retain explicit scope and native files.";
+  return `Task baseline ${comparison.checkpointId}: ${comparison.files.length} native file(s) changed, ${comparison.changeCount} measured PCB object changes (${comparison.identityChangeCount} equivalent-content identity replacements), ${comparison.outsideScopeCount} outside declared scope${comparison.scope === null ? "; scope undeclared" : ""}. Native checks not run; schematic/zone-fill changes are not semantically measured. ${comparison.verification.suggestion}`;
 }
 
 export function compactTaskComparison(
@@ -734,4 +788,21 @@ export function compactTaskComparison(
         changedReferenceCount: comparison.changedReferences.length,
       }
     : null;
+}
+
+/** Read only the requested native board from the retained task baseline, checking its recorded identity. */
+export async function readTaskStartBoard(project: ProjectHandle, path: string) {
+  const checkpoint = (await listTaskCheckpoints(project)).find(c=>c.role === "baseline");
+  const file = checkpoint?.files.find(f=>f.path === path && f.sha256 !== null);
+  if (!checkpoint || !file) return null;
+  const saved = await checkpointFiles(project, {...checkpoint,files:[file]});
+  return saved[0]?.data ? {checkpointId:checkpoint.id,createdAt:checkpoint.createdAt,text:saved[0].data.toString("utf8")} : null;
+}
+
+/** The first edit starts a retained board task. Never retroactively label an older saved task's board as its start. */
+export async function ensureEditTaskStart(project: ProjectHandle, runtimeId: string | null) {
+  return withCheckpointLock(project, async () => {
+    if ((await listTaskCheckpoints(project)).length) return;
+    await retainUnlocked(project, {name:"Before first board edit",reason:"Native board task start before board_edit changes",role:"baseline"}, runtimeId);
+  });
 }

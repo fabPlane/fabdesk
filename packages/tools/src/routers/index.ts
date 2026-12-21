@@ -47,6 +47,7 @@ export {
   KRT_URL,
   KRT_VERSION,
   cargoArtifactName,
+  findBundledKrtDir,
   findCargo,
   findUv,
   krtLockText,

@@ -28,7 +28,27 @@ export function SelectableSvgViewer({ selectionSource, selectionView, sheetPath,
     const sheets = selected.index.data!.sheets.filter(s => s.parts.some(p => p.ref === selected.ref));
     if (!sheets.some(s => s.path === sheetPath) && sheets.length === 1) onSelectionSheet(sheets[0]!.path);
   }, [selectionView, selected.ready, selected.scope, selected.ref, selected.index.data, sheetPath, onSelectionSheet]);
-  const notice = !valid ? selected.index.isFetching ? "Loading components…" : selected.index.isError ? "Could not load components · retry inspection" : "Update the preview to select components" : selected.ref && !targets.length ? `${selected.ref} ${selectionView === "schematic" && otherSheet ? `is on sheet ${otherSheet.name}` : "is not present in this view"}` : undefined;
+  // Keep the user's pan and zoom. Offer Focus when none of the selected units are visible.
+  const [firstMarker, setFirstMarker] = useState<HTMLDivElement | null>(null);
+  const [offscreen, setOffscreen] = useState(false);
+  useEffect(() => {
+    setOffscreen(false);
+    const root = firstMarker?.closest(".fd-svg-viewport");
+    if (!root || !targets.length || typeof IntersectionObserver === "undefined") return;
+    const markers = root.querySelectorAll(".fd-part-selection-highlight");
+    if (!markers.length) return;
+    const visible = new Set<Element>();
+    const observer = new IntersectionObserver(entries => {
+      for (const entry of entries) {
+        if (entry.isIntersecting) visible.add(entry.target);
+        else visible.delete(entry.target);
+      }
+      setOffscreen(visible.size === 0);
+    }, { root });
+    markers.forEach(marker => observer.observe(marker));
+    return () => observer.disconnect();
+  }, [firstMarker, selected.ref, targets.length, props.svg]);
+  const notice = !valid ? selected.index.isFetching ? "Loading components…" : selected.index.isError ? "Could not load components · retry inspection" : "Updating preview…" : selected.ref && !targets.length ? `${selected.ref} ${selectionView === "schematic" && otherSheet ? `is on sheet ${otherSheet.name}` : "is not present in this view"}` : offscreen && targets.length ? "Off screen" : undefined;
   const retryInspection = async () => {
     const trigger = document.activeElement;
     const drawing = currentDrawing.current;
@@ -43,9 +63,28 @@ export function SelectableSvgViewer({ selectionSource, selectionView, sheetPath,
       }
     });
   };
-  useEffect(() => setFocus(undefined), [props.svg, selected.scope]);
+  const following = useRef(false);
+  useEffect(() => { setFocus(undefined); following.current = false; }, [props.svg, selected.scope]);
   const selectPart = (ref: string) => { onPartSelected?.(); selected.select(ref); };
-  const focusSelected = () => { if (!targets.length) return; const x = Math.min(...targets.map(p => p.box.x)), y = Math.min(...targets.map(p => p.box.y)); setFocus({ x: x - 3, y: y - 3, width: Math.max(...targets.map(p => p.box.x + p.box.width)) - x + 6, height: Math.max(...targets.map(p => p.box.y + p.box.height)) - y + 6, key: `${selected.scope}/${selected.ref}/${performance.now()}`, animate: true, reference: selected.ref }); };
+  const focusPart = (ref: string | null) => {
+    const units = parts.filter(part => part.ref === ref);
+    if (!units.length) return;
+    following.current = true;
+    // Symbol bounds omit the reference and value above and below the body.
+    const padding = selectionView === "schematic" ? 7 : 3;
+    const x = Math.min(...units.map(p => p.box.x)), y = Math.min(...units.map(p => p.box.y));
+    setFocus({
+      x: x - padding, y: y - padding,
+      width: Math.max(...units.map(p => p.box.x + p.box.width)) - x + 2 * padding,
+      height: Math.max(...units.map(p => p.box.y + p.box.height)) - y + 2 * padding,
+      key: `${selected.scope}/${ref}/${performance.now()}`, animate: true, reference: ref,
+    });
+  };
+  const focusSelected = () => focusPart(selected.ref);
+  const pickPart = (ref: string) => {
+    if (following.current && selected.ref && focus?.reference === selected.ref) focusPart(ref);
+    selectPart(ref);
+  };
   const lastLinkedFocus = useRef<number | null>(null);
   useEffect(() => {
     if (selected.linkedFocus === null || selected.linkedFocus === lastLinkedFocus.current || !valid || !targets.length) return;
@@ -53,12 +92,12 @@ export function SelectableSvgViewer({ selectionSource, selectionView, sheetPath,
     focusSelected();
   }, [selected.linkedFocus, valid, props.svg]);
   return <div ref={container} className="fd-selectable-drawing" data-selected-component={selected.ref ?? ""} onKeyDown={event => { if (!event.defaultPrevented && event.key === "Escape" && selected.ref && !props.commentMode && !(event.target instanceof Element && event.target.closest("input, textarea, select, [role=dialog]"))) { if (!props.onDrawingEscape?.()) selected.clear(); event.preventDefault(); event.stopPropagation(); } }}>
-    <PartSelectionBar reference={selected.ref} references={references} onSelect={selectPart} onClear={selected.clear} onFocus={targets.length ? focusSelected : undefined} notice={notice} onRetry={selected.index.isError ? () => void retryInspection() : undefined} retrying={selected.index.isFetching} onActions={targets.length && props.onDrawingClick ? () => { const b = targets[0]!.box; props.onDrawingClick?.({ x: b.x + b.width / 2, y: b.y + b.height / 2 }); } : undefined} />
+    <PartSelectionBar reference={selected.ref} references={references} onSelect={pickPart} onClear={selected.clear} onFocus={targets.length ? focusSelected : undefined} notice={notice} onRetry={selected.index.isError ? () => void retryInspection() : undefined} retrying={selected.index.isFetching} onActions={targets.length && props.onDrawingClick ? () => { const b = targets[0]!.box; props.onDrawingClick?.({ x: b.x + b.width / 2, y: b.y + b.height / 2 }); } : undefined} />
     {drawingHeader}
-    <div className="min-h-0 flex-1"><SvgViewer {...props} focusMotionEnabled={!!selected.ref && valid && focus?.reference === selected.ref} {...(focus && valid ? { focusRegion: focus } : {})}
+    <div className="min-h-0 flex-1"><SvgViewer {...props} onManualView={() => { following.current = false; props.onManualView?.(); }} focusMotionEnabled={!!selected.ref && valid && focus?.reference === selected.ref} {...(focus && valid ? { focusRegion: focus } : {})}
       onDrawingClick={(point, event) => { if (!props.commentMode && valid) { const hit = hitSelectionPart(parts, point); if (hit) { selectPart(hit.ref); return; } } props.onDrawingClick?.(point, event); }}
       onDrawingEscape={() => { if (props.onDrawingEscape?.()) return true; if (selected.ref && !props.commentMode) { selected.clear(); return true; } return false; }}
-      overlay={box => <>{typeof props.overlay === "function" ? props.overlay(box) : props.overlay}{box && targets.map((part, i) => <div key={`${part.uuid}/${i}`} className="fd-part-selection-highlight" role="img" aria-label={`${part.ref} highlighted`} data-component-ref={part.ref} style={{ left: `${(part.box.x - box.x) / box.width * 100}%`, top: `${(part.box.y - box.y) / box.height * 100}%`, width: `${part.box.width / box.width * 100}%`, height: `${part.box.height / box.height * 100}%` }}><svg aria-hidden="true" viewBox={`${part.box.x} ${part.box.y} ${part.box.width} ${part.box.height}`} preserveAspectRatio="none"><polygon points={(part.hull?.length && part.hull.length >= 3 ? part.hull : [{x:part.box.x,y:part.box.y},{x:part.box.x+part.box.width,y:part.box.y},{x:part.box.x+part.box.width,y:part.box.y+part.box.height},{x:part.box.x,y:part.box.y+part.box.height}]).map(p => `${p.x},${p.y}`).join(" ")} /></svg><span>{part.ref}</span></div>)}</>}
+      overlay={box => <>{typeof props.overlay === "function" ? props.overlay(box) : props.overlay}{box && targets.map((part, i) => <div key={`${part.uuid}/${i}`} ref={i === 0 ? setFirstMarker : undefined} className="fd-part-selection-highlight" role="img" aria-label={`${part.ref} highlighted`} data-component-ref={part.ref} style={{ left: `${(part.box.x - box.x) / box.width * 100}%`, top: `${(part.box.y - box.y) / box.height * 100}%`, width: `${part.box.width / box.width * 100}%`, height: `${part.box.height / box.height * 100}%` }}><svg aria-hidden="true" viewBox={`${part.box.x} ${part.box.y} ${part.box.width} ${part.box.height}`} preserveAspectRatio="none"><polygon points={(part.hull?.length && part.hull.length >= 3 ? part.hull : [{x:part.box.x,y:part.box.y},{x:part.box.x+part.box.width,y:part.box.y},{x:part.box.x+part.box.width,y:part.box.y+part.box.height},{x:part.box.x,y:part.box.y+part.box.height}]).map(p => `${p.x},${p.y}`).join(" ")} /></svg></div>)}</>}
     /></div>
   </div>;
 }

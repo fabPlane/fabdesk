@@ -296,7 +296,7 @@ export function projectBomLines(
     if (excludedFromBom(c)) continue;
     const mpn = fieldValue(c.fields, ...MPN_KEYS);
     const manufacturer = fieldValue(c.fields, ...MANUFACTURER_KEYS);
-    const key = [norm(c.value), norm(c.footprint), norm(mpn), norm(manufacturer)].join("\u0000");
+    const key = [norm(c.value), norm(c.footprint), norm(mpn), norm(manufacturer), norm(fieldValue(c.fields, "lcsc", "lcsc part", "lcsc part #", "lcsc#"))].join("\u0000");
     const g = groups.get(key);
     if (g) g.refs.push(c.ref);
     else groups.set(key, { c, refs: [c.ref] });

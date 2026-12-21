@@ -546,7 +546,15 @@ export const app_wait_for = defineTool({
     openWorldHint: true,
     idempotentHint: false,
   },
+  // Arbitrary JavaScript predicate in the renderer, same privilege boundary as app_eval.
+  localOnly: true,
   handler: async ({ predicate, timeoutMs }, ctx) => {
+    requireBridge(ctx);
+    if (!appEvalEnabled())
+      throw new ToolError(
+        "app_wait_for is off: it evaluates arbitrary JavaScript in the renderer. Set FABDESK_APP_EVAL=1 on the daemon to enable it for a debugging session.",
+        "precondition",
+      );
     const result = await ui<{ ok: boolean; value?: unknown; elapsedMs: number; error?: string }>(
       ctx,
       "waitFor",

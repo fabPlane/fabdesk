@@ -14,7 +14,7 @@ import { copyFile, mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { parseArgs } from "node:util";
 import { parseBoard } from "../src/index";
-import type { Requirements } from "../src/requirements";
+import type { OperationInputs } from "../src/operation-input-types";
 import { kid, kids, keepoutBlocks, num, parseSexpr, topLevelSpans } from "../src/sexpr";
 import { fitStep, NudgeError, nudgeContext, nudgeStep, seatParts, type NudgeMoves, type NudgeRecord } from "../src/lastmile/nudge";
 
@@ -40,9 +40,9 @@ const BOARDS: Record<string, { dir: string; spec: string }> = {
 };
 
 /** The requirements the nudge reads (acceptance, mechanical); the C6 release folder has no heights.json. */
-async function readRequirementsDir(dir: string): Promise<Requirements> {
+async function readRequirementsDir(dir: string): Promise<OperationInputs> {
   const j = async (f: string) => JSON.parse(await readFile(join(dir, f), "utf8"));
-  return { acceptance: await j("acceptance.json"), mechanical: await j("mechanical.json"), circuit: { components: [], basis: "" }, heights: { entries: [], basis: "" } } as unknown as Requirements;
+  return { acceptance: await j("acceptance.json"), mechanical: await j("mechanical.json"), circuit: { components: [], basis: "" }, heights: { entries: [], basis: "" } } as unknown as OperationInputs;
 }
 
 async function run(cmd: string[], env: Record<string, string>) {

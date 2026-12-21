@@ -26,7 +26,18 @@ export interface Pad {
   net: string;
   x: number;
   y: number;
-  /** Copper extent as a circle radius (custom pads include their primitives). */
+  /** Saved land data, when requested. Dimensions are before rotation. */
+  land?: {
+    shape: string;
+    type: string;
+    width: number;
+    height: number;
+    angle: number;
+    customStack: boolean;
+    roundDrillMm?: number;
+    slotDrill?: { widthMm: number; heightMm: number };
+  };
+  /** Approximate radius used by routing heuristics. */
   r: number;
   /** Copper layers the pad is on as written; `*.Cu` means every copper layer. */
   layers: string[];
@@ -107,9 +118,23 @@ function copperOrder(a: string, b: string): number {
   return ka[0] - kb[0] || ka[1] - kb[1] || ka[2] - kb[2];
 }
 
-function readFootprint(fp: SNode, pads: Pad[]): Footprint | null {
+/** KiCad 6 and 7 store built-in fields as fp_text. Prefer modern properties
+ * even when intentionally blank. Never infer identity from user graphics. */
+export function footprintProperties(fp: SNode): Record<string, string> {
   const props: Record<string, string> = {};
   for (const p of kids(fp, "property")) props[String(p[1])] = String(p[2] ?? "");
+  if (props["Reference"] === undefined || props["Value"] === undefined) {
+    for (const field of kids(fp, "fp_text")) {
+      if (typeof field[2] !== "string") continue;
+      if (field[1] === "reference") props["Reference"] ??= field[2];
+      if (field[1] === "value") props["Value"] ??= field[2];
+    }
+  }
+  return props;
+}
+
+function readFootprint(fp: SNode, pads: Pad[], detailed: boolean): Footprint | null {
+  const props = footprintProperties(fp);
   const ref = props["Reference"];
   if (ref === undefined) return null;
   const tr = kid(fp, "transform");
@@ -129,8 +154,8 @@ function readFootprint(fp: SNode, pads: Pad[]): Footprint | null {
   const pins: Record<string, string> = {};
   for (const pad of kids(fp, "pad")) {
     const net = kid(pad, "net");
-    if (!net) continue;
-    const name = String(net[net.length - 1] ?? "");
+    if (!net && !detailed) continue;
+    const name = net ? String(net[net.length - 1] ?? "") : "";
     const number = String(pad[1]);
     pins[number] = name;
     const [px, py] = pair(kid(pad, "at"));
@@ -144,6 +169,10 @@ function readFootprint(fp: SNode, pads: Pad[]): Footprint | null {
           for (const q of kids(pts, "xy")) r = Math.max(r, Math.hypot(num(q[1]), num(q[2])));
       }
     }
+    const drill = detailed ? kid(pad, "drill") : undefined;
+    const hasOffset = !!drill && !!kid(drill, "offset");
+    const isOvalDrill = !!drill && !hasOffset && drill[1] === "oval" && num(drill[2]) > 0 && num(drill[3]) > 0;
+    const roundDrillMm = !!drill && !hasOffset && !isOvalDrill && num(drill[1]) > 0 ? num(drill[1]) : undefined;
     pads.push({
       ref,
       pad: number,
@@ -151,6 +180,12 @@ function readFootprint(fp: SNode, pads: Pad[]): Footprint | null {
       x: x + px * c + py * s,
       y: y - px * s + py * c,
       r,
+      ...(detailed ? { land: {
+        ...(roundDrillMm !== undefined ? { roundDrillMm } : {}),
+        ...(isOvalDrill ? { slotDrill: { widthMm: num(drill![2]), heightMm: num(drill![3]) } } : {}),
+        shape: String(pad[3]), type: String(pad[2]), width: num(size?.[1]), height: num(size?.[2]),
+        angle: num(kid(pad, "at")?.[3]), customStack: !!kid(pad, "padstack"),
+      } } : {}),
       layers: atoms(kid(pad, "layers")),
     });
   }
@@ -216,11 +251,11 @@ function readStackup(root: SNode): StackupLayer[] {
   });
 }
 
-export function readBoard(root: SNode): Board {
+export function readBoard(root: SNode, options?: { includeAllLands?: boolean }): Board {
   const pads: Pad[] = [];
   const footprints = new Map<string, Footprint>();
   for (const fp of kids(root, "footprint")) {
-    const f = readFootprint(fp, pads);
+    const f = readFootprint(fp, pads, !!options?.includeAllLands);
     if (f) footprints.set(f.ref, f);
   }
   const segments: Segment[] = kids(root, "segment").map((sg) => ({

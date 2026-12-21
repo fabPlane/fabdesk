@@ -1,3 +1,4 @@
+import { compareDrc, changeSummary, prioritizeChanges } from "../drc-changes";
 import { snapshotProjectDependencies, assertProjectDependencies } from "../project-dependencies";
 import { canonicalReportStatus } from "../canonical-report-status";
 import { outputRevision } from "../output-revision";
@@ -13,12 +14,10 @@ import { readFile, readdir, lstat, mkdtemp, rm } from "node:fs/promises";
 import { z } from "zod/v4";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { ASSEMBLY_MANIFEST_PATH, AssemblyPcbCheckReceipt, type ProjectBoardSources, type FpPcbBoardSpec, type NetlistFile } from "@fabdesk/protocol";
+import { ASSEMBLY_MANIFEST_PATH, AssemblyPcbCheckReceipt, type ProjectBoardSources, type FpPcbBoardSpec, NetlistFile } from "@fabdesk/protocol";
 import { PROJECT_FILES, exists, jailPath, mtimeMs, readJsonOrNull, writeAtomic, writeJson } from "../fs";
 import {
   ToolError,
-  ToolsetIdOrAlias,
-  TOOLSET_ALIASES,
   defineTool,
   TOOLSETS,
   type ProjectHandle,
@@ -40,36 +39,6 @@ import { ROUTE_RUN_DEFAULT_WAIT_MS, ROUTE_RUN_MAX_WAIT_MS, runRoute, RouteRunArg
 import { inspectProjectBoardSources } from "../assembly";
 import { compilerSourceHelp, formatCompilerSourceHelp } from "./compiler-source-guide";
 
-export const load_toolset = defineTool({
-  name: "load_toolset",
-  toolset: "core",
-  scope: "global",
-  title: "Load a toolset",
-  description:
-    "Enable an additional group of fabdesk tools for this session. Available toolsets are project (files, board settings, off-board parts library), circuit, route, kicad, verify, render, export, sim, app, shopping (fabplane.com shopping list and team inventory), cad (the mechanical model in FreeCAD), and board (board workflow jobs and stages). Core tools are always available.",
-  inputSchema: {
-    toolset: ToolsetIdOrAlias.describe(
-      `Toolset to enable. Aliases ${Object.entries(TOOLSET_ALIASES)
-        .map(([alias, id]) => `${alias}=${id}`)
-        .join(", ")} are accepted; the result reports the canonical id.`,
-    ),
-  },
-  annotations: {
-    readOnlyHint: false,
-    destructiveHint: false,
-    openWorldHint: false,
-    idempotentHint: true,
-  },
-  handler: async ({ toolset }, ctx) => {
-    if (ctx.session) ctx.session.enableToolset(toolset);
-    const enabled = ctx.session ? ctx.session.enabledToolsets() : [...TOOLSETS];
-    return ok(
-      `Toolset "${toolset}" enabled. Enabled toolsets: ${enabled.join(", ")}. Tool list has been refreshed.`,
-      { toolset, enabled },
-    );
-  },
-});
-
 export const request_project_creation = defineTool({
   name: "request_project_creation", toolset: "core", title: "Prepare an idea for project setup",
   description: "When a user asks to generate or edit engineering files in an idea draft, record the requested next action and show project setup in fabPlane. This does not create a board or run engineering tools. After this call, stop and explain that the user can create the project or keep exploring.",
@@ -80,84 +49,6 @@ export const request_project_creation = defineTool({
     if (!project.manifest().ideaDraft) throw new ToolError("This is already a project. Use its existing engineering tools.", "precondition");
     await project.updateManifest({ ideaDraft: { requestedBuild: instruction } });
     return ok("Project setup is ready. No engineering files have been created. The user can create the project to continue this request, or keep exploring.", { projectSetupRequired: true, projectId: project.id });
-  },
-});
-
-/** Describe the available workbench interfaces. */
-export const pcb_environment = defineTool({
-  name: "pcb_environment",
-  toolset: "core",
-  title: "Inspect the PCB workbench and script interface",
-  description:
-    "Return current project paths, kicad-cli identity, FabPCB bridge status, desktop-UI availability, and available interfaces.",
-  inputSchema: {},
-  annotations: {
-    readOnlyHint: true,
-    destructiveHint: false,
-    openWorldHint: false,
-    idempotentHint: true,
-  },
-  handler: async (_args, ctx) => {
-    const project = ctx.requireProject();
-    const [cli, bridge, app] = await Promise.all([
-      ctx.services.kicad.resolveCli().catch(() => null),
-      ctx.services.design.status(),
-      ctx.services.appBridge?.status().catch((error) => ({
-        running: false,
-        reason: error instanceof Error ? error.message : String(error),
-      })) ?? Promise.resolve({ running: false, reason: "desktop automation is not enabled" }),
-    ]);
-    const files = {
-      project: p(project, PROJECT_FILES.boardPro),
-      schematic: p(project, PROJECT_FILES.boardSch),
-      board: p(project, PROJECT_FILES.boardPcb),
-    };
-    const present: Record<string, boolean> = Object.fromEntries(
-      await Promise.all(
-        Object.entries(files).map(async ([name, path]) => [name, await exists(path)]),
-      ),
-    );
-    const interfaces = {
-      mcp: "Structured KiCad, FabPCB, project, render, verification, and export operations.",
-      cli: "Bundled kicad-cli path and version.",
-      script:
-        "Shell registry access has not been preflighted in this session; use MCP tools.",
-      ui: "Desktop application automation status.",
-      files: "Project-local files are directly accessible.",
-    };
-    const json = {
-      project: { id: project.id, name: project.name, dir: project.dir, files, present },
-      kicadCli: cli ? { path: cli.path, version: cli.version } : null,
-      bridge,
-      desktopUi: app,
-      interfaces,
-      scriptCli: { status: "unverified", reason: "The shell executable and authenticated core endpoint have not been preflighted in this session." },
-      uiConventions: {
-        canonicalFiles: files,
-        renders: p(project, PROJECT_FILES.renders),
-        reports: p(project, PROJECT_FILES.reports),
-        exports: p(project, PROJECT_FILES.exports),
-      },
-      stateVisibility:
-        "MCP operations may address live KiCad state; CLI and direct-file operations address persisted files.",
-    };
-    return ok(
-      [
-        `PCB workbench for ${project.name} at ${project.dir}`,
-        `KiCad CLI: ${cli ? `${cli.path} (${cli.version})` : "not found"}`,
-        `FabPCB bridge: ${bridge.ok ? "ready" : "unavailable"} at ${bridge.url}${bridge.reason ? ` — ${bridge.reason}` : ""}`,
-        "Shell registry: unverified in this session; use structured tools until its endpoint is preflighted.",
-        `Routers (default freerouting → fab_router fallback): fab_router=${bridge.routers?.fab_router?.ok ? "ready" : `unavailable${bridge.routers?.fab_router?.reason ? ` — ${bridge.routers.fab_router.reason}` : ""}`}; freerouting=${bridge.routers?.freerouting?.ok ? "ready" : `unavailable${bridge.routers?.freerouting?.reason ? ` — ${bridge.routers.freerouting.reason}` : ""}`}; tracemaker=${ctx.services.routers?.get("tracemaker").ready ? "ready" : "not installed — Settings → Routers or TRACEMAKER_BIN"}`,
-        `Desktop UI automation: ${app.running ? "available" : `unavailable${app.reason ? ` — ${app.reason}` : ""}`}`,
-        `Project files: ${Object.entries(files)
-          .map(([name, path]) => `${name}=${path}${present[name] ? "" : " (missing)"}`)
-          .join(", ")}`,
-        "Available interfaces: MCP, bundled kicad-cli, desktop UI automation, and direct project files.",
-        "Fabdesk UI directories: renders/, reports/, exports/.",
-        "State visibility: MCP operations may address live KiCad state; CLI and file operations address persisted state.",
-      ].join("\n"),
-      json,
-    );
   },
 });
 
@@ -241,7 +132,7 @@ export const project_status = defineTool({
       ...(assembly ? [assembly.status === "inspected"
         ? `Assembly instances: ${assembly.membership.assembly!.instances.length}; source boards: ${assembly.membership.sources.length}; declared connections: ${assembly.membership.assembly!.connections.length}. Source files available: ${assembly.membership.sources.filter(source => source.status === "available").length}/${assembly.membership.sources.length}. Geometry, schematic parity and connection compatibility are unverified. Explicit source tools accept board {sourceId, manifestSha256}: native PCB inspection, saved schematic inspection/rendering, PCB previews, placement/resize, PCB-only DRC, GLB/images/video, manufacturing exports, board_revision_list/diff/checkpoint, and comment_list/pin/answer/resolve. Placement, resize, DRC, GLB/images/video and manufacturing exports require the selected PCB's inspected expectedSourceSha256. Member render_schematic_svg requires expectedHierarchyRevision from schematic_inspect and publishes immutable sheet previews with one source receipt. Member schematic_inspect supports saved-hierarchy summary only, using independently owned source snapshots; live authoring, ERC and parity remain unavailable. Member DRC is PCB-only: pass schematicParity=false explicitly; its report is not schematic parity, ERC or inter-board compatibility. Member GLB receipts track source and model bytes; external component models and fit remain unverified. Shared physical instances use the same source and source-local comments.json. Member route_run requires expectedSourceSha256 and applyPolicy=manual; route_status/cancel/apply require the same explicit source selector. Candidates use private source snapshots and need explicit revision-bound Apply. Live schematic authoring remains unavailable; do not substitute the root board. Canvas placement and rectangular resizing require verified preview coordinates and captured source ownership. Remaining native status below describes only the project root.`
         : assembly.reason] : []),
-      `${assembly ? "Root project defaults" : "Board"}: ${manifest.board.layers} layers${manifest.board.widthMm ? `, ${manifest.board.widthMm}×${manifest.board.heightMm ?? "?"} mm` : ""}; router: ${manifest.router === "capacity" ? "fab_router" : (manifest.router ?? "freerouting (default; fab_router fallback)")}`,
+      `${assembly ? "Root project defaults" : "Board"}: ${manifest.board.layers !== undefined ? `${manifest.board.layers} layers` : "layers not fixed"}${manifest.board.widthMm ? `, ${manifest.board.widthMm}×${manifest.board.heightMm ?? "?"} mm` : ""}; router: ${manifest.router === "capacity" ? "fab_router" : (manifest.router ?? "freerouting (default; fab_router fallback)")}`,
       `${assembly ? "Root files" : "Files"}: ${Object.entries(files)
         .map(([k, v]) => `${k}=${v.exists ? "yes" : "no"}`)
         .join(", ")}`,
@@ -278,19 +169,19 @@ export type BuildSummary = {
 };
 
 /**
- * Compare fabdesk.json's declared stackup with the board a successful build produced. The manifest
- * is never rewritten here: board.layers always has a value (schema default 2) and may be an
- * explicit `project_set_board` choice that the compile did not apply. A disagreement becomes a
- * build warning so it is visible instead of silent (issue #92).
+ * Compare fabdesk.json's declared stackup with the board a successful build produced.
+ * When board.layers is unset, any built stackup is accepted without warning. When an explicit
+ * board.layers disagrees with the built board, emit a visible `layer_mismatch` warning without
+ * rewriting fabdesk.json (issue #92).
  */
 export function checkBoardLayers(
-  declared: number,
+  declared: number | undefined,
   built: number | undefined,
 ): {
   layers?: NonNullable<BuildSummary["copperLayers"]>;
   warning?: BuildResult["warnings"][number];
 } {
-  if (built === undefined || !Number.isInteger(built)) return {};
+  if (declared === undefined || built === undefined || !Number.isInteger(built)) return {};
   const layers = { declared, built, match: declared === built };
   if (layers.match) return { layers };
   return {
@@ -298,7 +189,7 @@ export function checkBoardLayers(
     warning: {
       type: "layer_mismatch",
       file: PROJECT_FILES.manifest,
-      message: `fabdesk.json board.layers is ${declared} but the built board has ${built} copper layers. fabdesk.json was not changed. Make the netlist's board.copperLayers and project_set_board layers agree, then rebuild.`,
+      message: `fabdesk.json board.layers is ${declared} but the built board has ${built} copper layers. fabdesk.json was not changed. Make the netlist's board.copperLayers and fabdesk.json board.layers agree, then rebuild.`,
     },
   };
 }
@@ -375,7 +266,11 @@ export const circuit_build = defineTool({
   handler: async ({ entrypoint, rebuild, fresh }, ctx) => {
     const project = ctx.requireProject();
     ctx.progress(0.05, "building");
-    const file = entrypoint ? null : await loadNetlist(project).catch(() => null);
+    const file = entrypoint
+      ? await readFile(await jailPath(project.dir, entrypoint), "utf8")
+          .then((raw) => NetlistFile.parse(JSON.parse(raw)))
+          .catch(() => null)
+      : await loadNetlist(project).catch(() => null);
     const escaped = file ? escapedNetNames(file) : [];
     const board = await buildBoardSpec(project);
     const rules = board?.rules ?? file?.board?.rules;
@@ -449,12 +344,20 @@ export const circuit_build = defineTool({
     await writeReport(project, "build", summary);
     ctx.progress(1, "done");
     const c = result.counts;
+    const missingEntrypoint = !result.ok && result.errors.some((e) => e.type === "missing_entrypoint");
+    const hasNativeFiles =
+      missingEntrypoint &&
+      ((await exists(p(project, PROJECT_FILES.boardPcb))) ||
+        (await exists(p(project, "board.kicad_sch"))));
+    const nativeNote = hasNativeFiles
+      ? "\nThis project already has native KiCad files (board.kicad_sch / board.kicad_pcb) and no circuit.netlist.json; edit it directly with schematic_edit, pcb_update_from_schematic, pcb_place, or board_eco instead of circuit_build."
+      : "";
     const text = result.ok
       ? `Build OK (${rebuild} rebuild) in ${Math.round(result.durationMs)} ms: ${c.components} components, ${c.nets} nets, ${c.footprintsAdded} footprints added, ${c.footprintsPlaced} placed${result.removedCopper ? `, ${result.removedCopper.tracks} old tracks/arcs and ${result.removedCopper.vias} routed vias removed` : ""}${c.viasAdded ? `, blank drawn (${c.viasAdded} free vias, ${c.holesAdded ?? 0} holes)` : ""}.${project.manifest().board.template ? ` Template ${project.manifest().board.template}: the netlist's own board spec was replaced by the blank.` : ""}${warnings.length ? `\nWarnings:\n${formatErrors(warnings)}` : ""}`
-      : `Build FAILED (${result.errors.length} errors):\n${formatErrors(result.errors)}${result.rejectedSchematicPath ? `\nRejected schematic preserved at ${result.rejectedSchematicPath}; the canonical schematic was restored.` : ""}`;
+      : `Build FAILED (${result.errors.length} errors):\n${formatErrors(result.errors)}${result.rejectedSchematicPath ? `\nRejected schematic preserved at ${result.rejectedSchematicPath}; the canonical schematic was restored.` : ""}${nativeNote}`;
     const sourceGuide = result.ok ? undefined : compilerSourceHelp(result.errors);
     return {
-      text: sourceGuide ? text + "\n\n" + formatCompilerSourceHelp(sourceGuide) : text,
+      text: text + (sourceGuide ? "\n\n" + formatCompilerSourceHelp(sourceGuide) : ""),
       json: { ...summary, ...(sourceGuide ? { sourceGuide } : {}) },
       isError: !result.ok,
     };
@@ -519,33 +422,6 @@ export function formatErrors(errs: BuildResult["errors"]): string {
     .join("\n");
 }
 
-export const circuit_read_errors = defineTool({
-  name: "circuit_read_errors",
-  toolset: "core",
-  title: "Read build errors",
-  description: "Return errors and warnings from reports/build.json.",
-  inputSchema: {},
-  annotations: {
-    readOnlyHint: true,
-    destructiveHint: false,
-    openWorldHint: false,
-    idempotentHint: true,
-  },
-  handler: async (_args, ctx) => {
-    const project = ctx.requireProject();
-    const build = await readJsonOrNull<BuildSummary>(
-      p(project, PROJECT_FILES.reports, "build.json"),
-    );
-    if (!build) return ok("No build yet. Run circuit_build.", { build: null });
-    const parts = [
-      `Last source/compiler build (${build.at}): ${build.ok ? "ok" : "failed"}, ${build.errors.length} errors, ${build.warnings.length} warnings`,
-    ];
-    if (build.errors.length) parts.push(`Errors:\n${formatErrors(build.errors)}`);
-    if (build.warnings.length) parts.push(`Warnings:\n${formatErrors(build.warnings)}`);
-    return ok(parts.join("\n\n"), { build });
-  },
-});
-
 function routeRunTool(inputSchema: typeof RouteRunArgs) {
   return defineTool({
     name: "route_run",
@@ -602,13 +478,14 @@ export const verify_drc = defineTool({
   toolset: "core",
   title: "Run KiCad DRC",
   description:
-    "Run KiCad design rule check on board.kicad_pcb. When parity is enabled, require a complete saved schematic hierarchy and bind parity evidence to its aggregate revision. Explicit assembly members currently support PCB-only DRC: provide expectedSourceSha256 and schematicParity=false. Returns violation descriptions, rule types and native item IDs with actionable geometry; responseMode=full returns all rows. Writes reports/drc.json inside the selected source directory. For a board in the board workflow, board_check supersedes this: the same DRC with refilled zones and schematic parity, plus A1-A9 recorded against the board as onboarded.",
+    "Run KiCad design rule check on board.kicad_pcb. When parity is enabled, require a complete saved schematic hierarchy and bind parity evidence to its aggregate revision. Explicit assembly members currently support PCB-only DRC: provide expectedSourceSha256 and schematicParity=false. Returns violation descriptions, rule types and native item IDs with actionable geometry; responseMode=full returns all rows. Writes reports/drc.json inside the selected source directory. For a board in the board workflow, board_check supersedes this: the same DRC with refilled zones and schematic parity, with measurements kept by native design hash.",
   inputSchema: {
     expectedSourceSha256: z.string().regex(/^[a-f0-9]{64}$/).optional().describe("Required for an assembly member: SHA256 of its inspected saved PCB"),
     severity: z
-      .enum(["all", "error"])
+      .enum(["all", "error", "project"])
       .default("all")
       .describe("Report all severities or errors only"),
+    refillZones: z.boolean().default(false),
     schematicParity: z.boolean().default(true).describe("Include PCB↔schematic parity checks"),
     limit: z
       .number()
@@ -633,7 +510,7 @@ export const verify_drc = defineTool({
     idempotentHint: true,
   },
   longRunning: true,
-  handler: async ({ severity, schematicParity, limit, responseMode, expectedSourceSha256 }, ctx) => {
+  handler: async ({ severity, schematicParity, limit, responseMode, expectedSourceSha256, refillZones }, ctx) => {
     const project = ctx.requireProject();
     if (ctx.board && !expectedSourceSha256) throw new ToolError("Inspect the selected member PCB and provide expectedSourceSha256 before running its check.", "precondition");
     if (ctx.board && schematicParity) throw new ToolError("Member checks currently support PCB-only DRC. Set schematicParity=false explicitly; member schematic parity is not yet available.", "precondition");
@@ -660,6 +537,7 @@ export const verify_drc = defineTool({
         board,
         outFile: join(scratch, "drc.json"),
         severity,
+        ...(refillZones ? { refillZones } : {}),
         schematicParity,
         signal: ctx.signal,
       });
@@ -703,19 +581,23 @@ export const verify_drc = defineTool({
         : {}),
     };
     if (ctx.board) AssemblyPcbCheckReceipt.parse(checkedReport);
+    const comparison = ctx.board ? undefined : await compareDrc(outFile, checkedReport, {
+      cli: cli.version, severity, parity: schematicParity, refill: refillZones, dependencies: dependencies.revision,
+    });
     // Revalidate the output jail and captured native ownership immediately before publication.
     await jailPath(project.dir, reportPath);
     await ctx.runInScope?.(async () => {});
     ctx.signal.throwIfAborted();
-    await writeJson(outFile, checkedReport);
+    await writeJson(outFile, { ...checkedReport, ...comparison });
     ctx.progress(1, "done");
     const c = enriched.counts;
     const savedReport = await readFile(outFile);
-    const outcome = c.errors > 0 || c.unconnected > 0 ? "violations" : "clean";
+    const outcome = c.errors > 0 || c.unconnected > 0 ? "violations" : c.warnings > 0 ? "warnings" : "clean";
     const lines = [`DRC: ${c.errors} errors, ${c.warnings} warnings, ${c.unconnected} unconnected`];
     lines.push(
       `Check completed on PCB ${afterRevision.sha256.slice(0, 12)}; outcome: ${outcome}. This result is a measurement, not a tool failure.`,
     );
+    if (comparison) lines.push(...changeSummary(comparison));
     // A completed check is reported as a successful result whatever it found: the model must be able
     // to ask "how many opens?" without a failed tool call. Enforcement lives in verify_gate and
     // release_build, which read reports/drc.json independently.
@@ -772,17 +654,18 @@ export const verify_drc = defineTool({
       }
       return { rows, described, total: items.length, stop };
     };
+    const ordered = prioritizeChanges(enriched, comparison);
     const sampled = {
-      violations: sample(enriched.violations),
-      unconnected: sample(enriched.unconnected),
-      schematicParity: sample(enriched.schematicParity),
+      violations: sample(ordered.violations),
+      unconnected: sample(ordered.unconnected),
+      schematicParity: sample(ordered.schematicParity),
     };
     const show = (label: string, part: ReturnType<typeof sample>) => {
       if (!part.total) return;
       lines.push(
         `${label} (${part.total}${part.rows.length < part.total ? `, showing ${part.rows.length}` : ""}):`,
       );
-      for (const v of part.described) lines.push(`- ${describeViolation(v)}`);
+      for (const v of part.described) lines.push(`- ${ordered.label(v)}${describeViolation(v)}`);
     };
     show("Violations", sampled.violations);
     show("Unconnected", sampled.unconnected);
@@ -1069,13 +952,10 @@ export const render_board = defineTool({
 });
 
 export const coreTools = [
-  load_toolset,
   request_project_creation,
-  pcb_environment,
   project_status,
   circuit_build,
   circuit_place,
-  circuit_read_errors,
   route_run,
   verify_drc,
   render_board,

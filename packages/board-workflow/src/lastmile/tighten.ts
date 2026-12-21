@@ -1,3 +1,4 @@
+import { pairTuningSelection } from "./tune-eligibility";
 /**
  * Pairs to class width and spacing, in place, on a routed board: no rip, no router (toolkit tools/pairfix.py `run`,
  * ops `width` and `tighten`). The path is kept and the copper moves:
@@ -15,16 +16,18 @@
  * Before the rounds, as their own DRC-guarded passes (pairops.ts): vias, mirror / mirror-force, retune; after them: skew.
  * The order and the default `--ops vias,mirror,retune,width,tighten,skew` are the toolkit's `cmd_run`.
  */
+import { readRoutingKeep, adaptRoutingKeep } from "../edit/routing-keep";
+import { keepNets, readKeep } from "./keep";
 import { readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import { checkAcceptance, profile, pyRound } from "../accept";
+import { profile, pyRound } from "../accept";
 import { parseBoard, viaSpan, type Board, type Pad } from "../board";
-import type { Requirements } from "../requirements";
+import type { OperationInputs } from "../operation-input-types";
 import type { Step } from "./actions";
 import type { StepInput, StepOutcome } from "./bench";
 import { copyBoardFolder } from "./bench";
 import { add, cross2, dot, mul, norm, segDist, sub, type Pt } from "./geometry";
-import { Grid, classesAndPairs, measurePairs, padLayers, type PairSpec } from "./pairs";
+import { Grid, measurePairs, padLayers, type PairSpec } from "./pairs";
 import { NUM, drcItems, drcRun, fmt, mirrorPass, readSegments, retunePass, sig, skewPass, unit, uuid5url, viasPass, type Item, type PassCtx, type PSeg } from "./pairops";
 import type { DrcFn } from "./scoring";
 
@@ -461,7 +464,7 @@ export const DEFAULT_OPS = "vias,mirror,retune,width,tighten,skew";
 export interface TightenInput {
   step: Step;
   input: StepInput;
-  req: Requirements;
+  req: OperationInputs;
   drc: DrcFn;
   /** Rounds of DRC-guarded edits per pass (default 12; `--rounds N` in the step's args wins). */
   rounds?: number;
@@ -471,22 +474,16 @@ export interface TightenInput {
  * Nets failing A8 on the source board (pairfix.py reads SRC/acceptance.json): the scorer's `.lastmile/acceptance.json` in
  * `cur` when present, else A8 computed here from the base DRC. null (every pair) when neither is available.
  */
-async function failingNets(cur: string, text: string, req: Requirements, run: Awaited<ReturnType<typeof drcRun>>["run"]): Promise<Set<string> | null> {
-  const det = (acc: { results?: Record<string, Record<string, unknown>> }) => new Set(Object.keys((acc.results?.["A8_pairs"]?.["detail"] ?? {}) as object));
-  for (const f of [join(cur, ".lastmile", "acceptance.json"), join(cur, "acceptance.json")]) {
-    const t = await readFile(f, "utf8").catch(() => null);
-    if (t !== null) return det(JSON.parse(t));
-  }
-  try {
-    return det(checkAcceptance(parseBoard(text), req, { violations: run.violations, unconnected: run.unconnected.length, parity: 0 }) as never);
-  } catch {
-    return null;
-  }
+async function failingNets(cur: string, text: string, req: OperationInputs, run: Awaited<ReturnType<typeof drcRun>>["run"]): Promise<Set<string> | null> {
+  return null; // Explicit pair operations apply to the selected pairs; no requirement verdict selects them.
+
 }
 
 /** One pairfix step: copy the board folder to `input.out`, edit the pair copper there, return the folder. */
 export async function runTighten(o: TightenInput): Promise<StepOutcome> {
   const t0 = Date.now();
+  const adapted = adaptRoutingKeep(await readRoutingKeep(o.input.cur, o.input.pcb), "native", o.req);
+  o = { ...o, req: adapted.req };
   const args = o.step.args ?? [];
   const arg = (name: string) => (args.includes(name) ? args[args.indexOf(name) + 1] : undefined);
   const ops = new Set((arg("--ops") ?? DEFAULT_OPS).split(","));
@@ -499,7 +496,7 @@ export async function runTighten(o: TightenInput): Promise<StepOutcome> {
   let text = textOrig;
   const prof = profile(o.req.acceptance);
   const stack = prof.copper;
-  const pairs = classesAndPairs(o.req, arg("--pairs") ?? null);
+  const pairs = pairTuningSelection(o.req, arg("--pairs") ?? null).map(s=>s.pair);
   const maxRounds = arg("--rounds") !== undefined ? Number(arg("--rounds")) : (o.rounds ?? 12);
   const baseRun = await drcRun(o.drc, join(input.cur, input.pcb), join(input.out, "base.drc.json"), input.signal);
   const base = new Set(baseRun.items.map(sig));
@@ -630,7 +627,7 @@ export async function runTighten(o: TightenInput): Promise<StepOutcome> {
   passS["width_tighten"] = Math.round((Date.now() - tTight) / 100) / 10;
   if (ops.has("skew")) {
     const cur = await readFile(boardFile, "utf8");
-    ({ rep: skewRep } = await timed("skew", () => skewPass(cur, pairs, ctx)));
+    ({ rep: skewRep } = await timed("skew", () => skewPass(cur, pairs, ctx, arg("--target-mm") !== undefined ? Number(arg("--target-mm")) : undefined)));
   }
   const finalText = await readFile(boardFile, "utf8");
   const after = measurePairs(parseBoard(finalText), pairs, stack);
@@ -655,6 +652,7 @@ export async function runTighten(o: TightenInput): Promise<StepOutcome> {
   return {
     dir: input.out,
     info: {
+      ...(skewRep && typeof skewRep === "object" && "message" in skewRep ? {message:String(skewRep.message)} : {}),
       pairfix: {
         pairs: arg("--pairs") ?? null,
         ops: [...ops].sort(),

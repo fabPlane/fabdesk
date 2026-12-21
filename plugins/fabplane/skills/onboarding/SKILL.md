@@ -1,21 +1,19 @@
 ---
 name: onboarding
-description: Check that fabPlane is installed and reachable, point out a missing sign-in for shopping lists, then open the fabPlane Boards view. Use when the user chooses Set up for fabPlane or asks for onboarding.
+description: Check the fabPlane connection, open the Boards view and check shopping access when the user chooses Set up or asks for onboarding.
 ---
 
 # Set up fabPlane
 
-1. Call `pcb_environment` with `{}`. If the `fabdesk` server is not reachable, tell the user to
-   install the fabPlane desktop app from https://fabplane.com, run
-   `fabdesk-core install-cli` once (it links `fabdesk` into `~/.local/bin`) and make sure that
-   folder is on `PATH`, then restart the host. On Windows, add the app's `resources\core` folder to
-   `PATH` instead. Stop there.
-2. Summarize what it reports in one or two lines: KiCad found or not, and the projects available.
-   Mention a missing KiCad only as something render, DRC and export tools will need.
-3. Call `board_viewer` with `{}` to open fabPlane Boards and invite the user to pick a project.
-4. Ask whether they use shopping lists. If yes, call `shopping_list_viewer` with `{}`. If it
-   reports that fabplane.com is not connected, tell them to sign in from the fabPlane app
-   (Settings -> Account); do not ask for credentials in chat.
-
-If the user installed the plugin in the middle of a task, continue that task in the same
-conversation after step 3.
+1. If listed, call `board_viewer` with `{}` to open fabPlane Boards and list projects.
+   Otherwise use `project_status` with the known project ID, name or absolute path.
+   If no project is selected, ask which project to use. A missing project or viewer
+   does not mean the server is offline.
+2. If the `fabdesk` server is unreachable, point the user to https://fabplane.com to install
+   the desktop app. Run `fabdesk-core install-cli` once and put `~/.local/bin` on PATH.
+   On Windows, add the app's `resources\core` folder to PATH instead. Restart the host.
+3. Once a project is selected, use `project_status` to report its KiCad and router
+   availability. Explain any missing dependency relevant to the user's task.
+4. Resume an interrupted task. If the user wants shopping access, open `shopping_list_viewer`
+   when available or use `shopping_list` with action `get` if listed. If disconnected,
+   direct the user to fabPlane Settings → Account. Never request credentials in chat.

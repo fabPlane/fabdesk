@@ -23,7 +23,7 @@ import {
   type LayoutHost,
   type LayoutSpec,
 } from "../src/layout/index";
-import { deriveRequirements, parseBoard, readProjectSettings } from "../src/index";
+import { parseBoard, readProjectSettings } from "../src/index";
 
 const { values: a } = parseArgs({
   options: {
@@ -100,9 +100,9 @@ if (stages.includes("check")) {
 if (a.source) {
   // groups, keep-outs and the fixed regex derived from the board, against the spec the toolkit's onboard wrote
   const text = await readFile(a.source, "utf8");
-  const d = deriveRequirements(text, readProjectSettings("{}"), { pcbName: "board.kicad_pcb" });
+
   const board = parseBoard(text);
-  const fixed = d.fixed;
+  const fixed = [...board.footprints.values()].filter(f=>f.locked).map(f=>f.ref);
   const pyGroups = JSON.parse(await readFile(spec.groups, "utf8")) as { groups: unknown[] };
   rec("derived fixed regex", fixedRegex(fixed), spec.fixed);
   rec("derived keepouts", escapeKeepouts(board.pads, fixed), spec.keepouts ?? []);

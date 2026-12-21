@@ -2,7 +2,7 @@ import { afterAll, describe, expect, test } from "bun:test";
 import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { lastmile as L, removeSpans, type Requirements } from "../src/index";
+import { lastmile as L, removeSpans, type OperationInputs } from "../src/index";
 import * as R from "../src/lastmile/rip";
 import { fpT, seg } from "./edit-fixture";
 
@@ -56,7 +56,7 @@ const ACC = {
     },
   },
 };
-const req = { acceptance: ACC, circuit: { components: [], basis: "" }, mechanical: { units: "mm", anchors: [], basis: "" }, heights: { entries: [], basis: "" } } as unknown as Requirements;
+const req = { acceptance: ACC, circuit: { components: [], basis: "" }, mechanical: { units: "mm", anchors: [], basis: "" }, heights: { entries: [], basis: "" } } as unknown as OperationInputs;
 const ctx = R.ripContext(req);
 
 const item = (desc: string, x: number, y: number) => ({ description: desc, pos: { x, y } });

@@ -19,7 +19,7 @@ import { parseArgs } from "node:util";
 import { parseBoard } from "../src/board";
 import { applyNetclasses } from "../src/layout/score";
 import { powerEscape, powerPlanes, pourOpens, type PlanesPlan } from "../src/power/index";
-import type { Acceptance } from "../src/requirements";
+import type { OperationRules } from "../src/operation-input-types";
 import { kid, kids, parseSexpr, type SNode } from "../src/sexpr";
 
 const { values: a } = parseArgs({
@@ -88,10 +88,10 @@ async function run(cmd: string[], env: Record<string, string> = {}): Promise<str
 }
 
 /** A requirements folder with an edited acceptance, and a flow spec naming it (FLOW_SPEC for the toolkit). */
-async function reqVariant(dir: string, b: Board, edit: (acc: Acceptance) => void): Promise<{ acc: Acceptance; spec: string }> {
+async function reqVariant(dir: string, b: Board, edit: (acc: OperationRules) => void): Promise<{ acc: OperationRules; spec: string }> {
   await rm(dir, { recursive: true, force: true });
   await cp(b.req, join(dir, "requirements"), { recursive: true });
-  const acc = JSON.parse(await readFile(join(b.req, "acceptance.json"), "utf8")) as Acceptance;
+  const acc = JSON.parse(await readFile(join(b.req, "acceptance.json"), "utf8")) as OperationRules;
   edit(acc);
   await writeFile(join(dir, "requirements", "acceptance.json"), JSON.stringify(acc, null, 1));
   const spec = join(dir, "spec.json");
@@ -101,7 +101,7 @@ async function reqVariant(dir: string, b: Board, edit: (acc: Acceptance) => void
 
 const POWERISH = /(^|[:/_])(\+?\d+V\d*|\d+V\d+|VDD\w*|VCC\w*|VBUS\w*|VSYS|VIN\w*|PP\w+|P\d+V\d+\w*|\+\w+)$/i;
 /** Give a board without (wide) power classes one, so the escape and pour code paths run: its power-looking nets at 0.6 mm. */
-function widePower(acc: Acceptance, text: string): void {
+function widePower(acc: OperationRules, text: string): void {
   const counts = new Map<string, number>();
   for (const p of parseBoard(text).pads) if (POWERISH.test(p.net)) counts.set(p.net, (counts.get(p.net) ?? 0) + 1);
   const nets = [...counts].sort((x, y) => y[1] - x[1]).slice(0, 12).map(([n]) => n);
@@ -225,7 +225,7 @@ for (const b of boards) {
       const counts = new Map<string, number>();
       for (const p of bd.pads) if (POWERISH.test(p.net)) counts.set(p.net, (counts.get(p.net) ?? 0) + 1);
       const nets = [...counts].sort((x, y) => y[1] - x[1]).slice(0, 3).map(([n], k) => ({ net: n, weight: 1 + 0.25 * k }));
-      const acc = JSON.parse(await readFile(join(b.req, "acceptance.json"), "utf8")) as Acceptance;
+      const acc = JSON.parse(await readFile(join(b.req, "acceptance.json"), "utf8")) as OperationRules;
       const o = bd.outline!;
       plan = { layer: inner ?? "In1.Cu", cell_mm: 0.5, edge_mm: 0.5, reach_mm: 8, clearance_mm: 0.2, fill_net: acc.stack_policy.ground_net ?? "GND", nets, box: [o.minX, o.minY, o.maxX, o.maxY] };
       // the script with its C6 box replaced by the plan's (the only change)
@@ -254,7 +254,7 @@ for (const b of boards) {
   }
 
   if (only.has("pour")) {
-    const acc = JSON.parse(await readFile(join(b.req, "acceptance.json"), "utf8")) as Acceptance;
+    const acc = JSON.parse(await readFile(join(b.req, "acceptance.json"), "utf8")) as OperationRules;
     const spec = join(w, "pour-spec.json");
     await writeFile(spec, JSON.stringify({ stem: b.stem, requirements: b.req }));
     // the script up to its pours (scoring needs kicad-cli: --score runs the original once, below)
@@ -292,8 +292,8 @@ for (const b of boards) {
 if (a.score && only.has("pour")) {
   // the original script end to end (pours, rules, A1-A9 on refilled DRC) against the port's pours scored the same way.
   // On cm5 (an onboarded board: checkAcceptance reads the onboarding schema, not C6's legacy acceptance file).
-  const { checkAcceptance } = await import("../src/accept");
-  const { readRequirementsDir } = await import("../src/layout/score");
+  const { operationScore: checkAcceptance } = await import("../src/operation-score");
+  const { readOperationInputs: readRequirementsDir } = await import("../src/project-inputs");
   const { runDrc } = await import("../../kicad/src/index");
   const b = BOARDS.find((x) => x.key === "cm5")!;
   const dir = b.scored[0] as string;
@@ -307,7 +307,7 @@ if (a.score && only.has("pour")) {
   const pyLine = (await run(["python3", join(TOOLS, "pour_opens.py"), dir, join(w, "py"), "--nets", ...nets], { FLOW_SPEC: spec })).trim().split("\n").pop()!;
   const py = JSON.parse(pyLine) as Record<string, unknown>;
   const pyS = (Date.now() - t0) / 1000;
-  const req = await readRequirementsDir(b.req);
+  const req = await readRequirementsDir(dir, `${b.stem}.kicad_pcb`);
   const tsDir = join(w, "ts");
   await cp(dir, tsDir, { recursive: true, filter: (s) => !/acceptance.*\.json$|score\.json$|\.kicad_prl$/.test(s) });
   const board = join(tsDir, `${b.stem}.kicad_pcb`);
@@ -324,7 +324,7 @@ if (a.score && only.has("pour")) {
   const t1 = Date.now();
   // no severity flag, as check_acceptance.py runs it
   const rep = await runDrc({ path: a["kicad-cli"]!, version: "" } as never, { board, outFile: join(tsDir, "acceptance.drc.json"), severity: "project", schematicParity: true, refillZones: true });
-  const res = checkAcceptance(parseBoard(await readFile(board, "utf8")), req, { violations: rep.violations, unconnected: rep.unconnected.length, parity: rep.schematicParity.length }, { parityChecked: true, boardPath: board });
+  const res = checkAcceptance(await readFile(board, "utf8"), req, { violations: rep.violations, unconnected: rep.unconnected.length, parity: rep.schematicParity.length });
   const tsS = (Date.now() - t1) / 1000;
   const ts = { summary: res.summary, open: res.results.A1_connectivity["unconnected"], drc_errors: res.results.A2_drc["errors"], A7_nets_failing: res.results.A7_widths["nets_failing"], A8_nets_failing: res.results.A8_pairs["nets_failing"], pours: r.made.filter((m) => "layer" in m).length };
   const same = JSON.stringify(py) === JSON.stringify(ts);

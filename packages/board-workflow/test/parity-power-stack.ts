@@ -11,7 +11,7 @@
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { parseArgs } from "node:util";
-import { auditPower, loadNetlist, readBoard, stackCensus, type Acceptance } from "../src/index";
+import { auditPower, loadNetlist, readBoard, stackCensus, type OperationRules } from "../src/index";
 import { parseSexpr } from "../src/sexpr";
 
 const { values: a } = parseArgs({
@@ -51,7 +51,7 @@ if (py.exitCode !== 0) throw new Error(`toolkit failed: ${py.stderr.toString()}`
 
 const text = await readFile(a.pcb, "utf8");
 const root = parseSexpr(text);
-const acc = JSON.parse(await readFile(a.acceptance, "utf8")) as Acceptance;
+const acc = JSON.parse(await readFile(a.acceptance, "utf8")) as OperationRules;
 const comps = loadNetlist(await readFile(a.netlist, "utf8"));
 const t0 = performance.now();
 const census = stackCensus(text, root, readBoard(root), acc, comps, a.pcb);

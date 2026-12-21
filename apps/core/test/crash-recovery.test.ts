@@ -6,7 +6,7 @@ import { runAgentProcess } from "@fabdesk/agents";
 import { trackAgentProcess } from "../../../packages/agents/src/process-ownership";
 import { mockServices } from "../../../packages/tools/test/mock-services";
 import { Store } from "../src/db";
-import { serve, type Daemon } from "../src/serve";
+import { serve, type Daemon } from "./serve-fixture";
 
 // Python's flock models Codex's OS-held writer: it remains locked while the orphan lives.
 const lockScript = `import fcntl,sys,time\nf=open(sys.argv[1],'w')\nfcntl.flock(f,fcntl.LOCK_EX|fcntl.LOCK_NB)\nprint('locked',flush=True)\ntime.sleep(60)`;

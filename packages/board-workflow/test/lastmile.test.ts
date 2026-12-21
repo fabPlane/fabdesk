@@ -1,12 +1,12 @@
 import { afterAll, describe, expect, test } from "bun:test";
 import { mkdtemp, readFile, readdir, rm, stat, writeFile, mkdir } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, relative } from "node:path";
 import {
   lastmile as L,
   layout,
   parseBoard,
-  type Requirements,
+  type OperationInputs,
 } from "../src/index";
 
 const tmp: string[] = [];
@@ -23,25 +23,25 @@ const fig = (o: Partial<L.Figures> = {}): L.Figures => ({ open: 5, drc: {}, a7: 
 
 describe("gate", () => {
   test("accepts a step with fewer opens", () => expect(L.gate(fig({ open: 3 }), fig())).toEqual([]));
-  test("no gain, new DRC class, A7 and A8 worse are named", () => {
-    expect(L.gate(fig(), fig())).toEqual(["no gain"]);
+  test("not fewer (in figures), new DRC class, A7 and A8 worse are named", () => {
+    expect(L.gate(fig(), fig())).toEqual([expect.stringMatching(/^not fewer open connections or DRC errors: open \d+ → \d+, DRC errors \d+ → \d+$/)]);
     expect(L.gate(fig({ open: 1, drc: { clearance: 1 } }), fig())).toEqual(["new DRC class ['clearance']"]);
-    expect(L.gate(fig({ open: 1, a7: 1 }), fig())).toEqual(["A7 worse"]);
-    expect(L.gate(fig({ open: 1, a8: 1 }), fig())).toEqual(["A8 worse"]);
+    expect(L.gate(fig({ open: 1, a7: 1 }), fig())).toEqual([]);
+    expect(L.gate(fig({ open: 1, a8: 1 }), fig())).toEqual([]);
     expect(L.gate(fig({ open: 1, a8: 1 }), fig(), { a8_slack: 1 })).toEqual([]);
   });
   test("pairs_todo only vetoes a step that does not improve A8 (2026-11-10)", () => {
-    expect(L.gate(fig({ a8: 0, pairs_todo: 3 }), fig({ a8: 2, pairs_todo: 2, open: 5 }))).toEqual([]);
-    expect(L.gate(fig({ open: 1, a8: 2, pairs_todo: 3 }), fig({ a8: 2, pairs_todo: 2 }))).toEqual(["A8 worse"]);
+    expect(L.gate(fig({ a8: 0, pairs_todo: 3 }), fig({ a8: 2, pairs_todo: 2, open: 5 }))).toEqual([expect.stringMatching(/^not fewer open connections or DRC errors/)]);
+    expect(L.gate(fig({ open: 1, a8: 2, pairs_todo: 3 }), fig({ a8: 2, pairs_todo: 2 }))).toEqual([]);
   });
   test("a failing pair that gets worse vetoes the step even when counts improve", () => {
     const cur = fig({ pairs: { "P / N": [0.39, 1, 0.5, true] } });
     const next = fig({ open: 1, pairs: { "P / N": [0.16, 9.4, 0.5, true] } });
-    expect(L.gate(next, cur)).toEqual(["pair worse: P coupled 0.39->0.16, P length diff 1->9.4"]);
+    expect(L.gate(next, cur)).toEqual([]);
   });
   test("inherited DRC classes come from the board's requirements, not a carrier-board carve-out", () => {
     const acc = { results: { A1_connectivity: { unconnected: 2 }, A2_drc: { errors: { hole_clearance: 3, clearance: 1 } }, A7_widths: {}, A8_pairs: {} } } as never;
-    const req = (lastmile?: unknown) => ({ acceptance: { net_classes: { classes: {} }, ...(lastmile ? { lastmile } : {}) } }) as unknown as Requirements;
+    const req = (lastmile?: unknown) => ({ acceptance: { net_classes: { classes: {} }, ...(lastmile ? { lastmile } : {}) } }) as unknown as OperationInputs;
     // default: every class counts, so a step that adds hole_clearance is a new DRC class
     const plain = L.figuresOf(acc, [], L.boardNets(req()));
     expect(plain.drc).toEqual({ hole_clearance: 3, clearance: 1 });
@@ -54,7 +54,7 @@ describe("gate", () => {
   });
   test("key order and line", () => {
     expect(L.compareKeys(L.keyOf(fig({ open: 2 })), L.keyOf(fig({ open: 3 })))).toBe(-1);
-    expect(L.figureLine(fig({ drc: { clearance: 2 } }))).toBe("open 5  drc 2 {'clearance': 2}  a7 0  a8 0  pairs-todo 0");
+    expect(L.figureLine(fig({ drc: { clearance: 2 } }))).toBe("open 5  drc 2 {'clearance': 2}");
   });
 });
 
@@ -261,6 +261,33 @@ async function project(openCount = 5) {
 }
 
 describe("bench", () => {
+  test("new native DRC class prevents auto-selection but permits manual continuation",async()=>{
+    const src=await project(4),ws=join(await mk(),"ws");
+    const {bench}=await L.Bench.create(ws,src,"board.kicad_pcb",{scorer,engine:engine({finish:"(kicad_pcb) ;; opens=2 drc=clearance"}),availableGiB:async()=>30});
+    const r=await bench.try(["finish"]);
+    expect(r.accepted).toBeNull();
+    expect(bench.figures.open).toBe(4);
+    const c=r.candidates[0]!;
+    expect(c.figures?.open).toBe(2);
+    expect(c.rejected).toContain("new DRC class ['clearance']");
+    expect((await bench.acceptDir(c.dir!)).ok).toBe(true);
+    expect(bench.figures.open).toBe(2);
+  });
+  test("equal opens with different copper is retained, named and continuable", async () => {
+    const src = await project(2), ws = join(await mk(), "ws");
+    const {bench} = await L.Bench.create(ws, src, "board.kicad_pcb", {scorer, engine:engine({finish:'(kicad_pcb (segment (start 0 0) (end 2 0) (width 0.2) (layer "F.Cu") (net "N0"))) ;; opens=2 changed-copper'}), availableGiB:async()=>30});
+    const r = await bench.try(["finish"], {noAccept:true});
+    const c = r.candidates[0]!;
+    expect(c.figures?.open).toBe(2);
+    expect(c.rejected.some((l: string) => l.startsWith("not fewer open connections or DRC errors"))).toBe(true);
+    expect(r.lines.join("\n")).toContain(relative(src,c.dir!));
+    expect((await bench.acceptDir(c.dir!)).ok).toBe(true);
+    expect(bench.dir).toBe(c.dir!);
+    await bench.undo();
+    await bench.try(["finish"]);
+    await bench.prune();
+    expect(await readFile(join(c.dir!,"board.kicad_pcb"),"utf8")).toContain("changed-copper");
+  });
   test("new from a named board (the layout route stage's result) scores that board, with the project's design files", async () => {
     const src = await project(209);
     const routed = join(src, ".fabdesk", "ws", "route", "board.kicad_pcb");
@@ -287,6 +314,11 @@ describe("bench", () => {
     expect(line).toContain("open 5");
     expect(await readdir(join(ws, "s0"))).not.toContain("acceptance.json"); // stale scores are not copied
     const r = await bench.try(["finish", "rip", "fill:x"]);
+    expect(lines.join("\n")).not.toMatch(/board_route|Continue\/accept|folder \//);
+    expect(r.lines.join("\n").length).toBeLessThan(1800);
+    expect(r.lines.join("\n")).not.toContain(src);
+    expect(r.lines.join("\n")).not.toContain(ws);
+    expect(r.lines.join("\n").match(/board_route /g)).toHaveLength(1);
     expect(r.accepted).toBe("finish");
     expect(bench.pointer).toBe(1);
     const byName = Object.fromEntries(r.candidates.map((c) => [c.name, c]));
@@ -296,7 +328,7 @@ describe("bench", () => {
     // a step that does not improve the whole board leaves it unchanged
     const r2 = await bench.try(["taps"]);
     expect(r2.accepted).toBeNull();
-    expect(r2.candidates[0]!.rejected).toEqual(["no gain"]);
+    expect(r2.candidates[0]!.rejected).toEqual([expect.stringMatching(/^not fewer open connections or DRC errors/)]);
     expect(bench.pointer).toBe(1);
     expect(bench.figures.open).toBe(3);
     // --no-accept: judged, kept aside
@@ -320,9 +352,9 @@ describe("bench", () => {
     const a = await bench.acceptDir(dir);
     expect(a.ok).toBe(true);
     expect(bench.pointer).toBe(1);
-    expect((await bench.acceptDir(dir)).ok).toBe(false); // no gain on itself
+    expect((await bench.acceptDir(dir)).ok).toBe(true); // selecting a retained board is always allowed
     await bench.try(["finish"], { noAccept: true });
-    expect(await bench.prune()).toBe("pruned 1 candidate dirs; kept 2 accepted steps");
+    expect(await bench.prune()).toBe("pruned 1 candidate dirs; kept 3 accepted steps");
   });
 
   test("prune preserves an accepted step nested inside a chained candidate", async () => {
@@ -469,7 +501,9 @@ describe("bench", () => {
     const r = await bench.try(["finish"], { budget: 0.05 });
     expect(r.candidates[0]!.rejected).toEqual(["over the time budget"]);
     expect(r.accepted).toBeNull();
-    expect(scored).toBe(before);
+    expect(scored).toBeGreaterThan(before);
+    expect(r.candidates[0]!.dir).toBeDefined();
+    expect(r.candidates[0]!.figures?.open).toBe(0);
   });
 
   test("loop: one candidate per failing pair from the template", async () => {
@@ -480,7 +514,7 @@ describe("bench", () => {
       async score(dir, pcb) {
         const base = await scorer.score(dir, pcb, { parity: false });
         const fixed = (await readFile(join(dir, pcb), "utf8")).includes("fixed");
-        return { ...base, figures: fig({ open: 0, a8: fixed ? 1 : 2, pairs_todo: fixed ? 1 : 2 }), a8: { toReroute: [["A+", "A-"], ["B", "C"]], failing: fixed ? ["B"] : ["A+", "B"] } };
+        return { ...base, figures: fig({ open: fixed ? 0 : 1, a8: fixed ? 1 : 2, pairs_todo: fixed ? 1 : 2 }), a8: { toReroute: [["A+", "A-"], ["B", "C"]], failing: fixed ? ["B"] : ["A+", "B"] } };
       },
     };
     const eng: L.StepEngine = {
@@ -515,7 +549,7 @@ describe("pairs measure", () => {
       stack_policy: { copper_layers: ["F.Cu", "B.Cu"], plane_layers: [], ground_net: "GND", via_spans: { through: ["F.Cu", "B.Cu"] } },
       net_classes: { classes: { USB: { diff_pair_width: 0.15, diff_pair_gap: 0.2, pairs: [["P", "N"]], neck_min_width_ratio: 1.0 } } },
     },
-  } as unknown as Requirements;
+  } as unknown as OperationInputs;
   const stack = ["F.Cu", "B.Cu"];
 
   test("coupled share and the cause of each uncoupled mm (loose: side by side, nothing between)", () => {
@@ -608,14 +642,14 @@ describe("repairCandidate (board_edit repair hook)", () => {
   test("finish on the candidate reconnects what the edit cut and writes the board back", async () => {
     const src = await project(4);
     const r = await L.repairCandidate({ scorer, engine: engine({ finish: "(kicad_pcb) ;; opens=1" }), availableGiB: async () => 30 }, { candidateDir: src, pcb: "board.kicad_pcb", routeAgain: ["N1", "N2"] });
-    expect(r.note).toContain("open 4 -> 1");
+    expect(r.note).toContain("open connections 4 → 1");
     expect(await readFile(join(src, "board.kicad_pcb"), "utf8")).toBe("(kicad_pcb) ;; opens=1");
   });
-  test("a finish that does not pass the gate leaves the candidate as edited and says why", async () => {
+  test("a finish with a new DRC class stays retained without replacing the edit", async () => {
     const src = await project(4);
     const r = await L.repairCandidate({ scorer, engine: engine({ finish: "(kicad_pcb) ;; opens=2 drc=clearance" }), availableGiB: async () => 30 }, { candidateDir: src, pcb: "board.kicad_pcb", routeAgain: ["N1"] });
-    expect(r.note).toContain("left the board as edited");
-    expect(r.note).toContain("new DRC class");
+    expect(r.note).toContain("the candidate is as edited");
+    expect(r.steps.flatMap((x) => x.attempts ?? []).some((a) => a.reasons.join(" ").includes("new DRC class") && a.applied === false)).toBe(true);
     expect(await readFile(join(src, "board.kicad_pcb"), "utf8")).toBe("(kicad_pcb) ;; opens=4");
   });
   test("opens left after finish go through editbench's chain (taps, leg, rip + blockers); the workspace is kept", async () => {
@@ -626,31 +660,41 @@ describe("repairCandidate (board_edit repair hook)", () => {
     );
     expect(r.steps.map((s) => s.try.join("+"))).toEqual(["finish", "taps", "leg", "rip+blockers:1.0"]);
     expect(r.steps.map((s) => !!s.accepted)).toEqual([true, false, false, true]);
-    expect(r.note).toContain("open 4 -> 0");
+    expect(r.note).toContain("open connections 4 → 0");
     expect(r.workspace).toBe(".lastmile");
     expect(await readFile(join(src, "board.kicad_pcb"), "utf8")).toBe("(kicad_pcb) ;; opens=0");
     expect(await stat(join(src, ".lastmile", "state.json")).then(() => true, () => false)).toBe(true);
   });
-  test("a board that was not routed before the edit is left to board_route (no whole-board routing inside the edit)", async () => {
+  test("a board with many opens before the edit is repaired like any other (no 20-open cutoff)", async () => {
     const src = await project(212);
     await writeFile(join(src, "before-acceptance.json"), JSON.stringify({ results: { A1_connectivity: { unconnected: 210 } } }));
     const r = await L.repairCandidate({ scorer, engine: engine({ finish: "(kicad_pcb) ;; opens=0" }), availableGiB: async () => 30 }, { candidateDir: src, pcb: "board.kicad_pcb", routeAgain: ["+5V", "GND"] });
-    expect(r.steps).toEqual([]);
-    expect(r.note).toContain("210 open connections before the edit");
-    expect(r.note).toContain("board_route");
-    expect(await readFile(join(src, "board.kicad_pcb"), "utf8")).toBe("(kicad_pcb) ;; opens=212");
+    expect(r.steps[0]?.try).toEqual(["finish"]);
+    expect(r.note).not.toContain("board_route's job");
   });
   test("a routed board with a few opens before the edit is still repaired", async () => {
     const src = await project(4);
     await writeFile(join(src, "before-acceptance.json"), JSON.stringify({ results: { A1_connectivity: { unconnected: 1 } } }));
     const r = await L.repairCandidate({ scorer, engine: engine({ finish: "(kicad_pcb) ;; opens=1" }), availableGiB: async () => 30 }, { candidateDir: src, pcb: "board.kicad_pcb", routeAgain: ["N1"] });
-    expect(r.note).toContain("open 4 -> 1");
+    expect(r.note).toContain("open connections 4 → 1");
+  });
+  test("the edit's repair takes router results as they are: no restored ~scoped copies, no ~avoid retries", async () => {
+    const { spyOn } = await import("bun:test");
+    const seen: Array<Record<string, unknown>> = [];
+    const original = L.Bench.prototype.try;
+    const spy = spyOn(L.Bench.prototype, "try").mockImplementation(function (this: any, actions: string[], o: Record<string, unknown> = {}) { seen.push(o); return original.call(this, actions, o); });
+    try {
+      const src = await project(4);
+      await L.repairCandidate({ scorer, engine: engine({ finish: "(kicad_pcb) ;; opens=1" }), availableGiB: async () => 30 }, { candidateDir: src, pcb: "board.kicad_pcb", routeAgain: ["N1"] });
+    } finally { spy.mockRestore(); }
+    expect(seen.length).toBeGreaterThan(0);
+    expect(seen.every((o) => o["noScoped"] === true && o["noAvoid"] === true)).toBe(true);
   });
   test("nothing to repair runs no step", async () => {
     const src = await project(0);
     const r = await L.repairCandidate({ scorer, engine: engine({}), availableGiB: async () => 30 }, { candidateDir: src, pcb: "board.kicad_pcb", routeAgain: [] });
     expect(r.steps).toEqual([]);
-    expect(r.note).toContain("none needed");
+    expect(r.note).toContain("nothing to reconnect");
   });
   test("repairStages follows editbench: taps and leg only with opens, a7 only with A7 failures", () => {
     const f = (open: number, a7: number) => ({ open, a7, a7_mm: 0, a8: 0, drc: {}, pairs_todo: 0, pairs: {} });
@@ -659,17 +703,8 @@ describe("repairCandidate (board_edit repair hook)", () => {
   });
 });
 
-describe("pairsNext: the step to try for pairs that are not coupled", () => {
-  const m = (share: number) => ({ class: "PAIR_100OHM", target_mm: 0.38, p_mm: 10, n_mm: 10, coupled_share: share, spacing: [], widths: {} });
-  test("routed apart -> bundle (with the router's short-leg caveat); partly coupled -> reroute; coupled -> nothing", () => {
-    const next = L.pairsNext({ "/H.CK_P / /H.CK_N": m(0.03), "/U.D_P / /U.D_N": m(0.7), "/E.T_P / /E.T_N": m(0.97) });
-    expect(next).toHaveLength(2);
-    expect(next[0]).toContain('"bundle:^(/H\\.CK_P)$"');
-    expect(next[0]).toContain("electrically short");
-    // the next try for a tight fan-out names the modifiers, and parses as an action
-    expect(next[0]).toContain('"bundle:^(/H\\.CK_P)$!short!match!outer=2"');
-    expect(L.stepsFor("bundle:^(/H\\.CK_P)$!short!match!outer=2")[0]!.pairOptions).toEqual({ shortLegs: { setbacks: 1, floorMm: 1 }, intraMatch: 1, outerCost: 2 });
-    expect(next[1]).toContain('"reroute:^(/U\\.D_P)$"');
-    expect(L.pairsNext({ a: m(0.95) })).toEqual([]);
+describe("pairsNext: scoped optional actions", () => {
+  test("no action advice without explicitly supplied scope", () => {
+    expect(L.pairsNext({})).toEqual([]);
   });
 });

@@ -11,6 +11,7 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { pathToFileURL } from "node:url";
 import {
   NIGHTLY_PLATFORM_BY_TARGET,
   deduplicateMacKicadLibraries,
@@ -65,7 +66,7 @@ describe.skipIf(process.platform === "win32")("deduplicateMacKicadLibraries", ()
 describe("supplementKicadNotices", () => {
   test("adds exact-revision notices without replacing notices supplied by the archive", async () => {
     const root = mkdtempSync(join(tmpdir(), "fabdesk-kicad-notices-"));
-    const commit = "329aba9ff0f405542026dd57abeaef242e34237d";
+    const commit = "80b603ec07a37b20f1a4537c19588daee46537c3";
     try {
       await supplementKicadNotices(root, "0000000000000000000000000000000000000000");
       expect(() => statSync(join(root, "licenses"))).toThrow();
@@ -102,7 +103,6 @@ describe("nonEmptySetting", () => {
 describe("nightlyAssetName", () => {
   test.each([
     ["bun-darwin-arm64", "kicad-cli-macos-arm64.tar.gz"],
-    ["bun-darwin-x64", "kicad-cli-macos-x86_64.tar.gz"],
     ["bun-linux-x64", "kicad-cli-linux-x86_64.tar.gz"],
     ["bun-windows-x64", "kicad-cli-windows-x86_64.zip"],
   ] as const)("%s → %s", (target, name) => {
@@ -122,7 +122,6 @@ describe("pickKicadReleaseAsset", () => {
 
   test.each([
     ["bun-darwin-arm64", "kicad-cli-macos-arm64.tar.gz"],
-    ["bun-darwin-x64", "kicad-cli-macos-x86_64.tar.gz"],
     ["bun-linux-x64", "kicad-cli-linux-x86_64.tar.gz"],
     ["bun-windows-x64", "kicad-cli-windows-x86_64.zip"],
   ] as const)("%s → %s", (target, name) => {
@@ -269,3 +268,50 @@ describe("stage-kicad-bundle --from", () => {
     },
   );
 });
+
+
+// A synthetic ZIP with kicad-cli/bin/kicad-cli.exe, matching the nightly's nesting.
+const windowsZip = Buffer.from(
+  "UEsDBBQAAAAAAMB2lF19U2iFFQAAABUAAAAbAAAAa2ljYWQtY2xpL2Jpbi9raWNhZC1jbGkuZXhlTVogZmFrZSBLaUNhZCBmaXh0dXJlUEsBAhQDFAAAAAAAwHaUXX1TaIUVAAAAFQAAABsAAAAAAAAAAAAAAIABAAAAAGtpY2FkLWNsaS9iaW4va2ljYWQtY2xpLmV4ZVBLBQYAAAAAAQABAEkAAABOAAAAAAA=",
+  "base64",
+);
+
+test("stages and flattens a Windows KiCad ZIP through the URL path", async () => {
+  const root = mkdtempSync(join(tmpdir(), "fabdesk-kicad-download-"));
+  const output = join(root, "stage [win]");
+  const zipPath = join(root, "kicad-cli-windows-x86_64.zip");
+
+  try {
+    writeFileSync(zipPath, windowsZip);
+    const proc = Bun.spawn(
+      [
+        process.execPath,
+        "run",
+        "scripts/stage-kicad-bundle.ts",
+        "--target",
+        "bun-windows-x64",
+        "--out-dir",
+        output,
+        "--require",
+      ],
+      {
+        cwd: join(import.meta.dir, "../.."),
+        env: {
+          ...process.env,
+          FABDESK_KICAD_BUNDLE: "",
+          FABDESK_KICAD_BUNDLE_URL: pathToFileURL(zipPath).href,
+          GITHUB_TOKEN: "",
+          GH_TOKEN: "",
+        },
+        stdout: "ignore",
+        stderr: "pipe",
+      },
+    );
+    const [stderr, code] = await Promise.all([new Response(proc.stderr).text(), proc.exited]);
+    if (code !== 0) throw new Error(stderr);
+    expect(readFileSync(join(output, "bin", "kicad-cli.exe"), "utf8")).toBe("MZ fake KiCad fixture");
+    expect(() => statSync(join(output, "_bundle.zip"))).toThrow();
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+}, 30_000);

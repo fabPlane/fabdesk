@@ -33,6 +33,24 @@ export function resolveWindowsShim(path: string): string | undefined {
   } catch {
     return undefined;
   }
+  // Codex's npm shim checks for node.exe before invoking codex.js. The
+  // Windows shell rejects quoted MCP settings, and node.exe alone isn't
+  // the CLI. Follow only the recognized package layout, without a shell.
+  if (/"%dp0%[\\/]?node_modules[\\/]@openai[\\/]codex[\\/]bin[\\/]codex\.js"/i.test(text)) {
+    const arch = process.arch === "arm64" ? "arm64" : process.arch === "x64" ? "x64" : undefined;
+    if (!arch) return undefined;
+    const triple = arch === "arm64" ? "aarch64-pc-windows-msvc" : "x86_64-pc-windows-msvc";
+    const modules = join(dirname(path), "node_modules");
+    const pkg = join(modules, "@openai", "codex");
+    const platform = `codex-win32-${arch}`;
+    for (const root of [join(pkg, "node_modules", "@openai", platform), join(modules, "@openai", platform), pkg]) {
+      for (const folder of ["bin", "codex"]) {
+        const exe = join(root, "vendor", triple, folder, "codex.exe");
+        if (isExecutableFile(exe)) return exe;
+      }
+    }
+    return undefined;
+  }
   const m = /"%(?:dp0|~dp0)%[\\/]?([^"]+\.(?:exe|cmd|bat))"/i.exec(text);
   if (!m?.[1]) return undefined;
   // The shim spells its target with backslashes; split on either separator so the join is correct
@@ -42,13 +60,46 @@ export function resolveWindowsShim(path: string): string | undefined {
   return target;
 }
 
-/** Resolves a command name or path to an executable, honoring the current `PATH`. */
-export function resolveBinary(candidate: string): string | undefined {
+/**
+ * Where package managers put per-user commands (Homebrew, npm prefixes, installers' `~/.local/bin`, …).
+ * A desktop app started from Finder or a launcher does not have these on `PATH`, so a bare command
+ * name is also looked up here. Empty on Windows, where GUI apps get the user's `PATH`.
+ */
+export function commonBinDirs(
+  home: string = homedir(),
+  platform: NodeJS.Platform = process.platform,
+): string[] {
+  if (platform === "win32") return [];
+  const shared = [
+    "/usr/local/bin",
+    join(home, ".local", "bin"),
+    join(home, "bin"),
+    join(home, ".bun", "bin"),
+    join(home, ".cargo", "bin"),
+    join(home, ".npm-global", "bin"),
+    join(home, ".volta", "bin"),
+  ];
+  return platform === "darwin"
+    ? ["/opt/homebrew/bin", "/opt/homebrew/sbin", ...shared, "/opt/local/bin"]
+    : [...shared, "/home/linuxbrew/.linuxbrew/bin", "/snap/bin"];
+}
+
+/**
+ * Resolves a command name or path to an executable: the current `PATH` first, then, for a bare
+ * name, `searchDirs` (the common install folders unless given).
+ */
+export function resolveBinary(
+  candidate: string,
+  searchDirs: string[] = commonBinDirs(),
+): string | undefined {
   const expanded = expandHome(candidate);
   const looksLikePath = expanded.includes("/") || expanded.includes("\\") || isAbsolute(expanded);
   let found: string | undefined;
   if (looksLikePath) found = isExecutableFile(expanded) ? expanded : undefined;
-  else found = Bun.which(expanded, { PATH: process.env["PATH"] ?? "" }) ?? undefined;
+  else
+    found =
+      Bun.which(expanded, { PATH: process.env["PATH"] ?? "" }) ??
+      searchDirs.map((dir) => join(dir, expanded)).find(isExecutableFile);
   if (found && process.platform === "win32") return resolveWindowsShim(found) ?? found;
   return found;
 }
@@ -69,6 +120,7 @@ export async function readVersion(
 ): Promise<string | undefined> {
   try {
     const proc = Bun.spawn([bin, ...args], {
+      windowsHide: true,
       stdin: "ignore",
       stdout: "pipe",
       stderr: "pipe",

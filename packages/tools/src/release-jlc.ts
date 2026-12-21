@@ -5,12 +5,15 @@
  * parts it has no JLC footprint for keep KiCad's rotation (bottom parts seen from below), which the note says.
  */
 import { readFileSync } from "node:fs";
-import { cp, mkdir, readFile, readdir, rm, writeFile } from "node:fs/promises";
+import { cp, mkdir, readFile, readdir, rm } from "node:fs/promises";
 import { join } from "node:path";
+import { writeAtomic } from "./fs";
 import { release } from "@fabdesk/board-workflow";
 import { bomDirOf, readBomState, readProxies, releaseHome } from "./release-state";
 
 export interface JlcExport {
+  overlay: string;
+  report: string;
   cpl: string;
   bom: string;
   summary: { placements: number; pass: number; fail: number; noFootprint: string[]; rotationDiffers: number; noLcscCode: string[] };
@@ -18,19 +21,25 @@ export interface JlcExport {
   failing: string[];
 }
 
-export async function writeJlcExports(input: { exportGerbers: (outDir: string) => Promise<unknown>; projectDir: string; pcb: string; stem: string; posCsv: string; outDir: string; signal?: AbortSignal }): Promise<JlcExport> {
+/**
+ * JLC CPL/BOM beside a placement export. Reads the project's BOM check (`projectDir`); its own working files (an offline
+ * BOM check when none is current, the copper Gerbers) go under `scratchDir` when given (the caller owns and removes it),
+ * else under the project's release folder.
+ */
+export async function writeJlcExports(input: { exportGerbers: (outDir: string) => Promise<unknown>; projectDir: string; pcb: string; stem: string; posCsv: string; outDir: string; scratchDir?: string; signal?: AbortSignal }): Promise<JlcExport> {
   const state = await readBomState(input.projectDir, input.pcb);
+  const work = input.scratchDir ?? releaseHome(input.projectDir);
   let bomDir = state.dir;
   let source: JlcExport["source"] = "current BOM check";
   if (state.state !== "current") {
     source = "evidence cache (no current BOM check)";
-    bomDir = join(releaseHome(input.projectDir), "pos-bom");
+    bomDir = join(work, "pos-bom");
     await rm(bomDir, { recursive: true, force: true });
     await mkdir(bomDir, { recursive: true });
     await cp(join(bomDirOf(input.projectDir), "cache"), join(bomDir, "cache"), { recursive: true }).catch(() => {});
     await release.bomCheck({ project: input.projectDir, stem: input.stem, out: bomDir, offline: true, ...(input.signal ? { signal: input.signal } : {}) });
   }
-  const gdir = join(releaseHome(input.projectDir), "pos-gerbers");
+  const gdir = join(work, "pos-gerbers");
   await rm(gdir, { recursive: true, force: true });
   await mkdir(gdir, { recursive: true });
   await input.exportGerbers(gdir);
@@ -46,11 +55,12 @@ export async function writeJlcExports(input: { exportGerbers: (outDir: string) =
   await mkdir(input.outDir, { recursive: true });
   const cplPath = join(input.outDir, "positions-jlc.csv");
   const bomPath = join(input.outDir, "bom-jlc.csv");
-  await writeFile(cplPath, release.toCsv(release.JLC_CPL_FIELDS, rows.cpl));
-  await writeFile(bomPath, release.toCsv(release.JLC_BOM_FIELDS, rows.bom));
+  await writeAtomic(cplPath, release.toCsv(release.JLC_CPL_FIELDS, rows.cpl));
+  await writeAtomic(bomPath, release.toCsv(release.JLC_BOM_FIELDS, rows.bom));
   const codes: Record<string, string | undefined> = {};
   for (const r of rows.bom) for (const d of r[1]!.split(",")) codes[d] = r[3];
   const sim = release.simulatePlacement({
+    captureOverlay: true,
     cpl: rows.cpl.map((r) => ({ Designator: r[0]!, "Mid X": r[1]!, "Mid Y": r[2]!, Layer: r[3]!, Rotation: r[4]! })),
     codes,
     top,
@@ -64,8 +74,13 @@ export async function writeJlcExports(input: { exportGerbers: (outDir: string) =
       }
     },
   });
+  const report = join(input.outDir, "placement-verification.json");
+  const overlay = join(input.outDir, "placement-overlay.svg");
+  await writeAtomic(report, JSON.stringify({convention:sim.convention,summary:sim.summary,parts:sim.parts},null,2));
+  await writeAtomic(overlay,release.placementOverlay(sim.parts));
   await rm(gdir, { recursive: true, force: true });
   return {
+    report, overlay,
     cpl: cplPath,
     bom: bomPath,
     source,

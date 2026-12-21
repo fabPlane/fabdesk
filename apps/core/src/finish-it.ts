@@ -61,7 +61,7 @@ export type FinishItDeps = {
   commit?: (dir: string, message: string) => Promise<string | null>;
   maxFollowUps?: number;
   /**
-   * Whether the board workflow judges this project: its A1-A9 then decide "verified", the review milestone is planned
+   * Whether the board workflow judges this project: its KiCad measurement then decides "verified", the review milestone is planned
    * and the prompt names the board tools. The daemon answers per project (a placed board, the workflow registered and
    * the `boardChecksInFinishIt` setting on); decided once when a run starts, so a run keeps one plan.
    */
@@ -234,7 +234,7 @@ export class FinishItManager {
           this.finish(
             project.id,
             "failed",
-            `agent stopped after ${this.maxFollowUps} follow-up${this.maxFollowUps === 1 ? "" : "s"} with work still remaining: ${remaining.join(", ")}`,
+            `The agent stopped after ${this.maxFollowUps + 1} attempts with steps still unfinished: ${remaining.map((id) => FINISH_IT_MILESTONE_LABELS[id]).join(", ")}.`,
           );
           return;
         }

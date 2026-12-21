@@ -28,12 +28,16 @@ import { cp, mkdir, readFile, readdir, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { homedir } from "node:os";
 import { parseArgs } from "node:util";
-import { onboard, runAcceptance } from "../src/index";
+
+
+
+
+import { onboard, runAcceptance } from "./native-fixture";
 import { runEdit } from "../src/edit/index";
 import { copperPlan, sha256, type CopperSpec } from "../src/edit/copper";
 import { crossPoint, interpolate, pointSegDist, project, type P } from "../src/edit/geos";
 import { holeEdit } from "../src/edit/hole";
-import { stackAcceptance, stackBoard, type StackSpec } from "../src/edit/stack";
+import { stackBoard, type StackSpec } from "../src/edit/stack";
 import { topLevelSpans } from "../src/sexpr";
 
 const { values: a } = parseArgs({ options: { out: { type: "string" }, toolkit: { type: "string", default: join(homedir(), "pcb") }, only: { type: "string" } } });
@@ -272,12 +276,9 @@ if (want("stack")) {
     if (r.code) throw new Error(`${step}: ${r.stderr.slice(-1500)}`);
     pyDir = o;
     tsBoard = stackBoard(tsBoard, plan).text;
-    stackAcceptance(tsAcc, plan);
+
     const pyB = await readFile(join(o, "C6.kicad_pcb"), "utf8");
     record("stack", `${step}${note}: board byte-identical`, pyB === tsBoard, pyB === tsBoard ? "" : firstDiff(pyB, tsBoard));
-    await writeFile(join(d, `ts-${step}.acceptance.json`), JSON.stringify(tsAcc, null, 1));
-    const c = await accCompare(join(o, "requirements/acceptance.json"), join(d, `ts-${step}.acceptance.json`));
-    record("stack", `${step}: acceptance.json equal (values, key order${c.bytes ? ", bytes" : "; integral floats spelt 4 for 4.0"})`, c.equal && !c.order, c.equal && !c.order ? "" : c);
   }
   // copper_source: the whole board taken from another file, then the plan's own edits
   const cs = { name: "C6-cs", source: src, copper_source: `${KB}/before/C6.kicad_pcb`, dielectrics: { "dielectric 3": { er: 4.16 } }, remove_vias: [] };
@@ -307,7 +308,7 @@ if (want("pipeline")) {
     return p;
   };
   const accept_before = { A3_parity: "parity harness: stub DRC", A4_circuit: "onboarded here", A5_anchors: "onboarded here", A9_heights: "onboarded here" };
-  const runners = { accept: (dir: string, pcb: string) => runAcceptance(dir, { pcb, drc: async () => ({ violations: [], unconnected: 0, parity: 0 }) }) };
+  const runners = { drc: (dir: string, pcb: string) => runAcceptance(dir, { pcb, drc: async () => ({ violations: [], unconnected: 0, parity: 0 }) }) };
   const report = (name: string, r: Awaited<ReturnType<typeof runEdit>>) =>
     console.log(`       ${name}: ${r.stage} ${r.verdict}; collateral ${r.churn?.collateral_nets ?? "-"} nets; opens ${r.proof?.figures.open ?? "-"}; phases ${JSON.stringify(r.phases)}`);
   // hole

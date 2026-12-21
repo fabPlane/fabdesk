@@ -254,7 +254,7 @@ describe.skipIf(!cli)("with kicad-cli", () => {
       if (url.includes("jlcpcb")) return { data: { componentPageInfo: { list: [{ componentCode: "C12345", stockCount: 80000, componentLibraryType: "base" }] } } };
       return { result: { packageDetail: { title: "R0603", dataStr: { head: { x: 0, y: 0 }, shape: ["PAD~RECT~-3.2480315~0~3.1496063~3.7401575~1~~1~0", "PAD~RECT~3.2480315~0~3.1496063~3.7401575~1~~2~0"] } }, dataStr: { shape: [] } } };
     } } });
-    const allPass = Object.fromEntries(["A1_connectivity", "A2_drc", "A3_parity", "A4_circuit", "A5_anchors", "A6_stack", "A7_widths", "A8_pairs", "A9_heights"].map((k) => [k, true]));
+    const allPass = Object.fromEntries(["errors","unconnected","parity","current"].map((k) => [k, true]));
     const r = await release.releaseFab({
       project: dir, stem: "fx", pcb, schematic: null, out, cli: cli!, step: false, bomDir, bomBoardSha: release.sha256(await readFile(pcb)),
       gates: { review: async () => ({ state: "pass" }), acceptance: async () => ({ summary: allPass }) },

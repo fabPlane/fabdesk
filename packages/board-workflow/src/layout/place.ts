@@ -1,3 +1,4 @@
+import { nativeFixed } from "../project-inputs";
 /**
  * Seeded placement with the KiCadRoutingTools placer, every seed gated natively (port of `krt_place.py`):
  * fixed parts locked, KRT places each seed, the poses go back onto a copy of the native project, and KiCad's own
@@ -83,7 +84,8 @@ export async function placeKrt(host: LayoutHost, o: PlaceOptions): Promise<Place
   const nativePath = join(o.placed, `${o.stem}.kicad_pcb`);
   let text = await readFile(nativePath, "utf8");
   const nativeSpans = footprintSpans(text);
-  const fixedRefs = [...nativeSpans.keys()].filter((r) => o.fixed.test(r)).sort();
+  const fixedPattern = nativeFixed(text, o.fixed.source);
+  const fixedRefs = [...nativeSpans.keys()].filter((r) => fixedPattern.test(r)).sort();
   // Lock every connector/switch/mechanical part, not only the mechanical anchors: place_simple moves anything left unlocked.
   text = lockFootprints(text, fixedRefs);
   rec.locked_fixed = fixedRefs;

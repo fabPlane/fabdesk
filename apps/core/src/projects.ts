@@ -4,9 +4,11 @@
  */
 import { watch, type FSWatcher } from "node:fs";
 import { mkdir, readdir, readFile, realpath, rename, rm, rmdir, stat } from "node:fs/promises";
-import { isAbsolute, join, relative, resolve, sep } from "node:path";
+import { basename, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { spawn } from "node:child_process";
 import {
+  ASSEMBLY_MANIFEST_PATH,
+  ProjectAssembly,
   ProjectManifest,
   type CoreEvent,
   type FileEntry,
@@ -14,6 +16,7 @@ import {
   type ProjectSummary,
 } from "@fabdesk/protocol";
 import {
+  inspectOwnedProjectFile,
   PROJECT_FILES,
   ToolError,
   jailPath,
@@ -65,30 +68,79 @@ export class ProjectStore implements ProjectResolver {
     private readonly opts: { watch?: boolean; debounceMs?: number } = {},
   ) {}
 
+  private uniqueSlug(preferred: string, id: string, existingSlug?: string): string {
+    const taken = new Set(
+      this.repo
+        .list()
+        .filter((project) => project.id !== id)
+        .map((project) => project.slug),
+    );
+    if (!taken.has(preferred)) return preferred;
+    if (existingSlug && !taken.has(existingSlug)) return existingSlug;
+    const base = `${preferred}-${id}`;
+    if (!taken.has(base)) return base;
+    for (let i = 2; ; i++) {
+      const candidate = `${base}-${i}`;
+      if (!taken.has(candidate)) return candidate;
+    }
+  }
+
   /** Scan the projects directory and reconcile with the DB (manifests on disk win). */
   async init(): Promise<void> {
     await mkdir(this.rootDir, { recursive: true });
-    const entries = await readdir(this.rootDir, { withFileTypes: true }).catch(() => []);
+    // Discover moves before pruning stale registrations. Deleting and re-inserting the
+    // same ID would cascade to saved quotes and unlink its conversation threads.
+    const entries = await readdir(this.rootDir, { withFileTypes: true });
+    const discovered = new Map<string, { dir: string; real: string; manifest: ProjectManifest }>();
+    const byPath = new Map<string, string>();
     for (const e of entries) {
       if (!e.isDirectory()) continue;
       const dir = join(this.rootDir, e.name);
       const manifest = await this.readManifest(dir);
       if (!manifest) continue;
-      this.repo.upsert({
-        id: manifest.id,
-        name: manifest.name,
-        slug: e.name,
-        path: dir,
-        createdAt: manifest.createdAt,
-        updatedAt: manifest.updatedAt,
-      });
-    }
-    for (const p of this.repo.list()) {
-      if (!(await stat(p.path).catch(() => null))) {
-        logger.warn("project directory missing; unregistering", { id: p.id, path: p.path });
-        this.repo.delete(p.id);
-        continue;
+      const real = await realpath(dir);
+      byPath.set(real, manifest.id);
+      const previous = discovered.get(manifest.id);
+      if (previous) {
+        // A copy must never take over an existing canonical registration.
+        const existing = this.repo.get(manifest.id);
+        if (!existing || (await realpath(existing.path).catch(() => existing.path)) !== real) continue;
       }
+      discovered.set(manifest.id, { dir, real, manifest });
+    }
+
+    const moved = new Set<string>();
+    const stale: string[] = [];
+    for (const p of this.repo.list()) {
+      const real = await realpath(p.path).catch((error: NodeJS.ErrnoException) => {
+        if (error.code === "ENOENT") return null;
+        throw error;
+      });
+      const found = discovered.get(p.id);
+      if (real && (!byPath.has(real) || byPath.get(real) === p.id)) {
+        // Prefer the registered path (including external imports) over a duplicate.
+        if (found && found.real !== real) discovered.delete(p.id);
+      } else if (found) {
+        moved.add(p.id);
+      } else {
+        stale.push(p.id);
+      }
+    }
+    this.repo.reconcilePaths(moved, stale, () => {
+      for (const { dir: rawDir, manifest } of discovered.values()) {
+        const existingById = moved.has(manifest.id) ? null : this.repo.get(manifest.id);
+        const slug = this.uniqueSlug(basename(rawDir), manifest.id, existingById?.slug);
+        this.repo.upsert({
+          id: manifest.id,
+          name: manifest.name,
+          slug,
+          path: existingById?.path ?? rawDir,
+          createdAt: manifest.createdAt,
+          updatedAt: manifest.updatedAt,
+        });
+      }
+    });
+    for (const p of this.repo.list()) {
       if ((await this.readManifest(p.path))?.ideaDraft) this.draftIds.add(p.id);
       if (this.opts.watch !== false) this.watchDir(p.id, p.path);
     }
@@ -239,7 +291,7 @@ export class ProjectStore implements ProjectResolver {
       ...(draft ? { ideaDraft: {} } : {}),
       createdAt: ts,
       updatedAt: ts,
-      board: { layers: 2 },
+      board: {},
     });
     for (const sub of [
       PROJECT_FILES.sketches,
@@ -295,7 +347,8 @@ export class ProjectStore implements ProjectResolver {
         await rename(row.path, destination);
         try {
           await writeJson(join(destination, PROJECT_FILES.manifest), manifest);
-          this.repo.upsert({ ...row, slug, path: destination, name, updatedAt: manifest.updatedAt });
+          const registeredSlug = this.uniqueSlug(slug, id, row.slug);
+          this.repo.upsert({ ...row, slug: registeredSlug, path: destination, name, updatedAt: manifest.updatedAt });
         } catch (error) {
           await writeJson(join(destination, PROJECT_FILES.manifest), old);
           await rename(destination, row.path);
@@ -319,6 +372,66 @@ export class ProjectStore implements ProjectResolver {
   }
 
   isPromoting(id: string): boolean { return this.promoting.has(id); }
+
+  /**
+   * Register a folder on this computer as a project where it is: nothing is copied or moved.
+   * fabPlane adds its manifest and working folders; a manifest already there (or one set aside
+   * when the project was removed from the list) is kept, so its history comes back.
+   */
+  async importFromFolder(opts: { name: string; source: string }): Promise<ProjectDetail> {
+    if (!isAbsolute(opts.source)) throw new ToolError("Choose an absolute folder to import", "invalid_args");
+    const dir = await realpath(opts.source).catch(() => null);
+    if (!dir || !(await stat(dir)).isDirectory()) throw new ToolError("Choose a folder that exists on this computer", "invalid_args");
+    // Two imports of one folder would each write its manifest with a different id. No await
+    // between the check and the claim.
+    if (this.importingFolders.has(dir)) throw new ToolError("This folder is already being imported.", "precondition");
+    this.importingFolders.add(dir);
+    try { return await this.registerFolder(dir, opts.name); }
+    finally { this.importingFolders.delete(dir); }
+  }
+
+  private readonly importingFolders = new Set<string>();
+
+  private async registerFolder(dir: string, name: string): Promise<ProjectDetail> {
+    const within = (parent: string, child: string) => child === parent || child.startsWith(parent + sep);
+    const root = await realpath(this.rootDir).catch(() => this.rootDir);
+    if (within(dir, root)) throw new ToolError("This folder holds your fabPlane projects. Choose a single project folder inside it.", "invalid_args");
+    for (const row of this.repo.list()) {
+      const path = await realpath(row.path).catch(() => row.path);
+      if (path === dir) throw new ToolError(`This folder is already the project “${row.name}”.`, "invalid_args");
+      if (within(path, dir)) throw new ToolError(`This folder is inside the project “${row.name}”.`, "invalid_args");
+      if (within(dir, path)) throw new ToolError(`This folder contains the project “${row.name}”. Choose a folder that holds one project.`, "invalid_args");
+    }
+    const manifestPath = join(dir, PROJECT_FILES.manifest);
+    // A manifest this version cannot read (damaged, or written by a newer fabPlane) is the
+    // person's project data: refuse rather than replace it.
+    const unreadable = () => new ToolError(`This folder has a ${PROJECT_FILES.manifest} that fabPlane cannot read, so it was left untouched. Update fabPlane, or move that file out of the folder to import it as a new project.`, "precondition");
+    let existing = await this.readManifest(dir);
+    if (!existing && (await stat(manifestPath).catch(() => null))) throw unreadable();
+    if (!existing && (await stat(join(dir, FORGOTTEN_MANIFEST)).catch(() => null))) {
+      await rename(join(dir, FORGOTTEN_MANIFEST), manifestPath);
+      existing = await this.readManifest(dir);
+      if (!existing) {
+        await rename(manifestPath, join(dir, FORGOTTEN_MANIFEST));
+        throw unreadable();
+      }
+    }
+    const ts = new Date().toISOString();
+    const manifest = ProjectManifest.parse(existing
+      // A copied project folder carries the id of the project it was copied from.
+      ? { ...existing, id: this.repo.get(existing.id) ? newId("prj") : existing.id, name: name, updatedAt: ts }
+      : { schema: 1, id: newId("prj"), name: name, createdAt: ts, updatedAt: ts, board: {}, linkedFolder: true });
+    for (const sub of [PROJECT_FILES.sketches, PROJECT_FILES.renders, PROJECT_FILES.reports, PROJECT_FILES.exports, PROJECT_FILES.runs])
+      await mkdir(join(dir, sub), { recursive: true });
+    await writeJson(manifestPath, manifest);
+    const slug = slugify(name);
+    const registeredSlug = this.repo.list().some((project) => project.slug === slug) ? `${slug}-${manifest.id}` : slug;
+    this.repo.upsert({ id: manifest.id, name: name, slug: registeredSlug, path: dir, createdAt: manifest.createdAt, updatedAt: ts });
+    if (manifest.ideaDraft) this.draftIds.add(manifest.id);
+    if (this.opts.watch !== false) this.watchDir(manifest.id, dir);
+    this.emit({ ts: Date.now(), topic: "project.changed", projectId: manifest.id, paths: [PROJECT_FILES.manifest] });
+    return (await this.detail(manifest.id))!;
+  }
 
   /** Clone an allowed git URL into the projects root and register it as a fabPlane project. */
   async importFromGit(opts: {
@@ -374,7 +487,7 @@ export class ProjectStore implements ProjectResolver {
       name: opts.name,
       createdAt: existing?.createdAt ?? ts,
       updatedAt: ts,
-      board: existing?.board ?? { layers: 2 },
+      board: existing?.board ?? {},
       ...(existing?.router ? { router: existing.router } : {}),
     });
     for (const sub of [
@@ -453,30 +566,68 @@ export class ProjectStore implements ProjectResolver {
   }
 
   async listFiles(dir: string, max = 2000): Promise<FileEntry[]> {
-    const out: FileEntry[] = [];
-    const walk = async (d: string): Promise<void> => {
-      if (out.length >= max) return;
+    const out = new Map<string, FileEntry>();
+    const walk = async (d: string, target: Map<string, FileEntry>): Promise<void> => {
+      if (target.size >= max) return;
       const entries = await readdir(d, { withFileTypes: true }).catch(() => []);
-      for (const e of entries) {
-        if (e.name === "node_modules" || e.name === ".git") continue;
+      // A project's immediate files take precedence over nested output history.
+      for (const e of entries.filter(entry => entry.isFile())) {
         const abs = join(d, e.name);
-        if (e.isDirectory()) {
-          if (e.name === ".fabdesk") continue;
-          await walk(abs);
-        } else if (e.isFile()) {
+        const path = relative(dir, abs).split(sep).join("/");
+        if (target.has(path)) continue;
+        const listed = out.get(path);
+        if (listed) target.set(path, listed);
+        else {
           const st = await stat(abs).catch(() => null);
-          if (st)
-            out.push({
-              path: relative(dir, abs).split(sep).join("/"),
-              size: st.size,
-              mtime: st.mtime.toISOString(),
-            });
+          if (st) target.set(path, { path, size: st.size, mtime: st.mtime.toISOString() });
         }
-        if (out.length >= max) return;
+        if (target.size >= max) return;
+      }
+      for (const e of entries) {
+        if (!e.isDirectory() || [".git", ".fabdesk", "node_modules"].includes(e.name)) continue;
+        await walk(join(d, e.name), target);
+        if (target.size >= max) return;
       }
     };
-    await walk(dir);
-    return out.sort((a, b) => a.path.localeCompare(b.path));
+    await walk(dir, out);
+    if (max > 0 && out.size === max) {
+      // Board tools share this bounded inventory. Reserve entries for canonical
+      // sources and their drawings even if a large vendor directory was visited first.
+      const root = await realpath(dir);
+      const directories = new Set(["."]);
+      const manifest = await inspectOwnedProjectFile(root, ASSEMBLY_MANIFEST_PATH, 512 * 1024, true).catch(() => null);
+      if (manifest?.text) {
+        try {
+          for (const source of ProjectAssembly.parse(JSON.parse(manifest.text)).sources) {
+            if (source.location === "project" && !source.directory.split("/").some(part => [".git", ".fabdesk", "node_modules"].includes(part))) directories.add(source.directory);
+          }
+        } catch { /* The board-source inspector reports invalid manifests. */ }
+      }
+      const priority = new Map<string, FileEntry>();
+      for (const directory of directories) {
+        for (const name of [PROJECT_FILES.boardPcb, PROJECT_FILES.boardSch, "renders/pcb.svg", "renders/schematic.svg", "renders/board.glb", "renders/board-layers.json"]) {
+          const path = directory === "." ? name : directory + "/" + name;
+          const listed = out.get(path);
+          if (listed) { priority.set(path, listed); continue; }
+          const absolute = resolve(root, path);
+          if (await realpath(absolute).catch(() => null) !== absolute) continue;
+          const info = await stat(absolute).catch(() => null);
+          if (info?.isFile()) priority.set(path, { path, size: info.size, mtime: info.mtime.toISOString() });
+        }
+      }
+      // Review, downloads and the library consume this same inventory. Give
+      // owned output folders the remaining slots before unrelated vendor files.
+      for (const directory of directories) {
+        for (const folder of [PROJECT_FILES.renders, PROJECT_FILES.exports]) {
+          if (priority.size >= max) break;
+          const absolute = resolve(root, directory, folder);
+          if (await realpath(absolute).catch(() => null) === absolute) await walk(join(dir, directory, folder), priority);
+        }
+      }
+      const reserved = [...priority.values(), ...Array.from(out.values()).filter(file => !priority.has(file.path))];
+      return reserved.slice(0, max).sort((a, b) => a.path.localeCompare(b.path));
+    }
+    return [...out.values()].sort((a, b) => a.path.localeCompare(b.path));
   }
 
   private async readManifest(dir: string): Promise<ProjectManifest | null> {
@@ -526,7 +677,16 @@ export class ProjectStore implements ProjectResolver {
       this.pendingChanges.delete(id);
       this.handles.get(id); // keep handle cache; manifest edits are re-read lazily below
       if (paths.has(PROJECT_FILES.manifest)) this.handles.delete(id);
-      this.repo.touch(id);
+      // This updates list recency only. A disk I/O failure must not kill the
+      // daemon or prevent the client from refreshing files that already changed.
+      try {
+        this.repo.touch(id);
+      } catch (error) {
+        const code = error instanceof Error && "code" in error ? error.code : undefined;
+        if (typeof code !== "string" || (code !== "SQLITE_IOERR" && !code.startsWith("SQLITE_IOERR_")))
+          throw error;
+        logger.warn("project watch could not update recency", { code });
+      }
       try {
         this.emit({
           ts: Date.now(),
@@ -575,12 +735,17 @@ export function gitMissingFromClone(error: unknown): string | null {
   return null;
 }
 
-async function defaultGitClone(url: string, dir: string, signal?: AbortSignal): Promise<void> {
+/**
+ * `full` fetches every file of every commit up front instead of on demand. A private repository
+ * needs that: the later on-demand fetches would run without the credentials this clone was given.
+ */
+export async function defaultGitClone(url: string, dir: string, signal?: AbortSignal, options: { env?: NodeJS.ProcessEnv; full?: boolean } = {}): Promise<void> {
   await new Promise<void>((resolve, reject) => {
     // Full history without every old file: Board History lists commits at once and fetches a revision when it is opened.
-    const child = spawn("git", ["-c", "credential.helper=", "clone", "--filter=blob:none", "--progress", url, dir], {
+    const child = spawn("git", ["-c", "credential.helper=", "clone", ...(options.full ? [] : ["--filter=blob:none"]), "--progress", url, dir], {
+      windowsHide: true,
       stdio: ["ignore", "pipe", "pipe"],
-      env: { ...process.env, GIT_TERMINAL_PROMPT: "0", GCM_INTERACTIVE: "Never" },
+      env: { ...process.env, ...options.env, GIT_TERMINAL_PROMPT: "0", GCM_INTERACTIVE: "Never" },
       ...(signal ? { signal } : {}),
     });
     let stderr = "";

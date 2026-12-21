@@ -1,0 +1,4 @@
+#!/bin/sh
+# Keep the PCB bundle's OpenSSL, libcurl, etc. out of host processes.
+export LD_LIBRARY_PATH="${FABDESK_KICAD_LIBRARY_PATH:?}${LD_LIBRARY_PATH:+:${LD_LIBRARY_PATH}}"
+exec "${FABDESK_KICAD_BINARY:?}" "$@"

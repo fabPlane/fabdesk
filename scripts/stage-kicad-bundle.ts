@@ -12,7 +12,7 @@
  *
  * Nightly asset names (see TensorFleet/kicad `tools/nightly/README.md`):
  *   kicad-cli-linux-x86_64.tar.gz | kicad-cli-macos-arm64.tar.gz |
- *   kicad-cli-macos-x86_64.tar.gz | kicad-cli-windows-x86_64.zip
+ *   kicad-cli-windows-x86_64.zip
  *
  * After staging (top-level `kicad-cli/` flattened):
  *   Linux/macOS: ./kicad-cli
@@ -26,7 +26,7 @@ import { cp, lstat, mkdir, readFile, rm, symlink, unlink, writeFile } from "node
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
-const TARGETS = ["bun-darwin-arm64", "bun-darwin-x64", "bun-linux-x64", "bun-windows-x64"] as const;
+const TARGETS = ["bun-darwin-arm64", "bun-linux-x64", "bun-windows-x64"] as const;
 export type Target = (typeof TARGETS)[number];
 
 export const DEFAULT_KICAD_REPO = "TensorFleet/kicad";
@@ -93,7 +93,6 @@ export function nonEmptySetting(value: string | undefined, fallback: string): st
 /** Nightly manifest / asset platform keys ↔ fabdesk package targets. */
 export const NIGHTLY_PLATFORM_BY_TARGET: Record<Target, string> = {
   "bun-darwin-arm64": "macos-arm64",
-  "bun-darwin-x64": "macos-x86_64",
   "bun-linux-x64": "linux-x86_64",
   "bun-windows-x64": "windows-x86_64",
 };
@@ -318,11 +317,29 @@ async function extractArchive(
   await mkdir(stageDir, { recursive: true });
   const archive = join(stageDir, kind === "zip" ? "_bundle.zip" : "_bundle.tar.gz");
   await writeFile(archive, buf);
-  const extract =
-    kind === "zip"
+  // windows-2025 does not guarantee Info-ZIP on the native Bun PATH.
+  // Use .NET so both paths are literal, including bracketed directory names.
+  const windowsZip = kind === "zip" && process.platform === "win32";
+  const extract = windowsZip
+    ? [
+        "powershell.exe",
+        "-NoProfile",
+        "-NonInteractive",
+        "-Command",
+        "$ErrorActionPreference = 'Stop'; " +
+          "Add-Type -AssemblyName System.IO.Compression.FileSystem; " +
+          "[IO.Compression.ZipFile]::ExtractToDirectory($env:FABDESK_STAGE_ZIP, $env:FABDESK_STAGE_DEST)",
+      ]
+    : kind === "zip"
       ? ["unzip", "-q", archive, "-d", stageDir]
       : ["tar", "-xzf", archive, "-C", stageDir];
-  const proc = Bun.spawn(extract, { stdout: "inherit", stderr: "inherit" });
+  const proc = Bun.spawn(extract, {
+    stdout: "inherit",
+    stderr: "inherit",
+    ...(windowsZip
+      ? { env: { ...process.env, FABDESK_STAGE_ZIP: archive, FABDESK_STAGE_DEST: stageDir } }
+      : {}),
+  });
   if ((await proc.exited) !== 0) throw new Error(`extract failed for ${archive}`);
   await rm(archive, { force: true });
   await flattenIfNeeded(stageDir, os);

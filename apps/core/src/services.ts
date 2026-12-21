@@ -3,11 +3,10 @@ import { createRunChild } from "./child-runner";
 import * as kicad from "@fabdesk/kicad";
 import * as sim from "@fabdesk/sim";
 import type { Principal, Settings } from "@fabdesk/protocol";
-import { existsSync } from "node:fs";
 import {
-  FREEROUTING_VERSION,
   ToolError,
   createRouterRegistry,
+  formatTooNew,
   type CoreServices,
   type KicadCli,
   type RouteRunStore,
@@ -87,16 +86,47 @@ function simService(settings: () => Settings): SimService {
   };
 }
 
+/**
+ * When adopting a board locally alongside the bundled PCB bridge, avoid using a newer external
+ * `kicad-cli` (e.g. KiCad nightly) that would silently upgrade a compatible board past the file
+ * format the bundled bridge can open. Older explicit CLIs (e.g. stable 10.0.x) stay untouched, and
+ * boards already saved in a newer format fall back to `input.cli` on `formatTooNew`.
+ */
+export async function adoptBoardPreferringBridgeCli(
+  input: Parameters<typeof adoptBoard>[0],
+  deps: {
+    findBundledCli: (signal?: AbortSignal) => Promise<KicadCli | null>;
+    adopt: typeof adoptBoard;
+    useBundledBridge: boolean;
+  },
+) {
+  if (deps.useBundledBridge) {
+    const bundled = await deps.findBundledCli(input.signal).catch(() => null);
+    if (
+      bundled &&
+      bundled.path !== input.cli.path &&
+      kicad.kicadVersionAtLeast(input.cli.version, bundled.version)
+    ) {
+      try {
+        return await deps.adopt({ ...input, cli: bundled });
+      } catch (error) {
+        if (!formatTooNew(error)) throw error;
+      }
+    }
+  }
+  return deps.adopt(input);
+}
+
 export async function createServices(
   deps: ServiceDeps,
 ): Promise<CoreServices & { dispose(): Promise<void> }> {
-  const resolveCli = async (): Promise<KicadCli | null> => {
+  const resolveCli = async (signal?: AbortSignal): Promise<KicadCli | null> => {
     const explicit = deps.settings().kicadCliPath ?? undefined;
     const trace = deps.telemetry
       ? (input: kicad.KicadInvocation, invoke: () => Promise<kicad.RunResult>) =>
           deps.telemetry!.traceKicadCli(input, invoke)
       : undefined;
-    return kicad.findKicadCli(explicit, { ...(trace ? { trace } : {}) });
+    return kicad.findKicadCli(explicit, { ...(trace ? { trace } : {}), ...(signal ? { signal } : {}) });
   };
 
   // One bridge client per configured URL; re-created when the setting changes.
@@ -153,6 +183,7 @@ export async function createServices(
       renderPng: (cli, o) => kicad.renderPng(cli, o),
       rasterizeSvg: (svg, o) => kicad.rasterizeSvg(svg, o),
       exportGlb: (cli, o) => kicad.exportGlb(cli, o),
+      prepareModels: (cli, o) => kicad.prepareBoardModels(cli, o),
       measureMechanical: (cli, o) => kicad.collectMechanical(cli, o),
       boardStats: async (cli, o) => {
         try {
@@ -185,15 +216,22 @@ export async function createServices(
     routers: createRouterRegistry({
       home: deps.home,
       settings: () => deps.settings(),
-      bundled: {
-        fab_router: { version: "bundled" },
-        ...(process.env["FREEROUTING_JAR"] && existsSync(process.env["FREEROUTING_JAR"])
-          ? { freerouting: { version: FREEROUTING_VERSION, path: process.env["FREEROUTING_JAR"] } }
-          : {}),
-      },
     }),
     cad,
-    boardAdopt: { adopt: (input) => adoptBoard(input) },
+    boardAdopt: {
+      adopt: (input) =>
+        adoptBoardPreferringBridgeCli(input, {
+          findBundledCli: (signal) => {
+            const trace = deps.telemetry
+              ? (invocation: kicad.KicadInvocation, invoke: () => Promise<kicad.RunResult>) =>
+                  deps.telemetry!.traceKicadCli(invocation, invoke)
+              : undefined;
+            return kicad.findBundledKicadCli({ ...(trace ? { trace } : {}), ...(signal ? { signal } : {}) });
+          },
+          adopt: adoptBoard,
+          useBundledBridge: !deps.settings().fpPcbBridgeUrl,
+        }),
+    },
     runChild: createRunChild(),
     dispose: async () => {
       await Promise.all([sessions.dispose(), cad.dispose()]);

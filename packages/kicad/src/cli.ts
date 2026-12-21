@@ -87,7 +87,7 @@ export function bundledKicadCliCandidates(roots: string[] = bundledKicadRoots())
   return out;
 }
 
-function knownLocations(): string[] {
+function knownLocations(env: NodeJS.ProcessEnv = process.env): string[] {
   switch (process.platform) {
     case "darwin":
       return [
@@ -99,7 +99,7 @@ function knownLocations(): string[] {
       ];
     case "win32": {
       // Per-machine installs, then the per-user installs winget and the "current user" installer write.
-      const local = process.env["LOCALAPPDATA"] ?? join(homedir(), "AppData", "Local");
+      const local = env["LOCALAPPDATA"] ?? join(homedir(), "AppData", "Local");
       return ["10.0", "9.0", "10.99"].flatMap((v) => [
         join(local, "Programs", "FabPlane", "KiCad", v, "bin", "kicad-cli.exe"),
         `C:\\Program Files\\KiCad\\${v}\\bin\\kicad-cli.exe`,
@@ -144,30 +144,23 @@ export function kicadVersionAtLeast(actual: string, required: string): boolean {
   );
 }
 
-export async function findKicadCli(
-  explicit?: string,
-  opts: { extraLocations?: string[]; trace?: KicadInvocationTracer; minimumVersion?: string } = {},
+async function probeKicadCli(
+  candidates: readonly (string | null | undefined)[],
+  opts: { trace?: KicadInvocationTracer; minimumVersion?: string; signal?: AbortSignal } = {},
 ): Promise<KicadCli | null> {
-  const candidates = [
-    explicit,
-    process.env.KICAD_CLI,
-    ...bundledKicadCliCandidates(),
-    Bun.which("kicad-cli"),
-    ...(process.platform === "win32" ? [Bun.which("kicad-cli.exe")] : []),
-    ...(opts.extraLocations ?? []),
-    ...knownLocations(),
-  ].filter((c): c is string => typeof c === "string" && c.length > 0);
+  opts.signal?.throwIfAborted();
   const seen = new Set<string>();
   for (const path of candidates) {
-    if (seen.has(path)) continue;
+    if (typeof path !== "string" || path.length === 0 || seen.has(path)) continue;
     seen.add(path);
     if (!isFile(path)) continue;
     try {
       const result = await runKicadCli(
         { path, version: "", ...(opts.trace ? { trace: opts.trace } : {}) },
         ["version"],
-        { tolerateExit: true },
+        { tolerateExit: true, ...(opts.signal ? { signal: opts.signal } : {}) },
       );
+      opts.signal?.throwIfAborted();
       const version = result.stdout.trim().split("\n")[0]?.trim() ?? "";
       if (
         result.exitCode === 0 &&
@@ -176,10 +169,36 @@ export async function findKicadCli(
       )
         return { path, version, ...(opts.trace ? { trace: opts.trace } : {}) };
     } catch {
+      opts.signal?.throwIfAborted();
       // Try the next candidate.
     }
   }
   return null;
+}
+
+/** Locates only the FabPlane-bundled `kicad-cli` matching the local PCB bridge, if present. */
+export async function findBundledKicadCli(
+  opts: { trace?: KicadInvocationTracer; minimumVersion?: string; signal?: AbortSignal } = {},
+): Promise<KicadCli | null> {
+  return probeKicadCli(bundledKicadCliCandidates(), opts);
+}
+
+export async function findKicadCli(
+  explicit?: string,
+  opts: { extraLocations?: string[]; trace?: KicadInvocationTracer; minimumVersion?: string; signal?: AbortSignal } = {},
+): Promise<KicadCli | null> {
+  return probeKicadCli(
+    [
+      explicit,
+      process.env.KICAD_CLI,
+      ...bundledKicadCliCandidates(),
+      Bun.which("kicad-cli"),
+      ...(process.platform === "win32" ? [Bun.which("kicad-cli.exe")] : []),
+      ...(opts.extraLocations ?? []),
+      ...knownLocations(),
+    ],
+    opts,
+  );
 }
 
 const NOISE = [
@@ -189,15 +208,50 @@ const NOISE = [
   "Fontconfig warning:",
 ];
 
-/** Runs kicad-cli with `args`, filtering platform noise from stderr. Throws on non-zero exit unless `tolerateExit`. */
+/** Model libraries can accompany a prefix, a macOS app, or a nested nightly tree. */
+function modelLibrariesUnder(root: string): string[] {
+  return [root, join(root, "kicad-cli")].flatMap(prefix => [
+    join(prefix, "share", "kicad", "3dmodels"),
+    join(prefix, "KiCad.app", "Contents", "SharedSupport", "3dmodels"),
+    join(prefix, "Contents", "SharedSupport", "3dmodels"),
+    join(prefix, "SharedSupport", "3dmodels"),
+  ]);
+}
+
+function modelLibrariesNearCli(path: string): string[] {
+  return [dirname(path), dirname(dirname(path))].flatMap(modelLibrariesUnder);
+}
+
 /** Resolve legacy versioned model variables against an available configured/bundled stock tree.
+ * Reuse assets in place: never download/copy models or rewrite project paths/transforms.
  * Explicit per-version overrides win; absent model assets remain absent. */
-export function componentModelEnvironment(env: NodeJS.ProcessEnv = process.env): NodeJS.ProcessEnv {
-  const candidates = [env["FABDESK_KICAD_MODELS"], ...[11, 10, 9, 8, 7, 6].map(v => env[`KICAD${v}_3DMODEL_DIR`]), env["KICAD_STOCK_DATA_HOME"] ? join(env["KICAD_STOCK_DATA_HOME"]!, "3dmodels") : undefined,
-    ...bundledKicadRoots(env).map(root => join(root, "share/kicad/3dmodels")),
+export function componentModelLibraryRoots(
+  env: NodeJS.ProcessEnv = process.env,
+  cliPath: string | undefined = env["KICAD_CLI"],
+): string[] {
+  const resourceRoots = [env["FABDESK_RESOURCES"], join(dirname(process.execPath), "..")]
+    .filter((root): root is string => !!root);
+  const candidates = [
+    env["FABDESK_KICAD_MODELS"],
+    ...[11, 10, 9, 8, 7, 6].map(v => env[`KICAD${v}_3DMODEL_DIR`]),
+    env["KICAD_STOCK_DATA_HOME"] ? join(env["KICAD_STOCK_DATA_HOME"]!, "3dmodels") : undefined,
+    ...bundledKicadRoots(env).flatMap(modelLibrariesUnder),
+    ...resourceRoots.flatMap(root => modelLibrariesUnder(join(root, "pcb", "kicad"))),
+    ...(cliPath ? modelLibrariesNearCli(cliPath) : []),
+    ...knownLocations(env).flatMap(modelLibrariesNearCli),
     ...(process.platform === "linux" ? ["/usr/share/kicad/3dmodels", "/usr/share/kicad-nightly/3dmodels"] : process.platform === "darwin" ? ["/Applications/KiCad/KiCad.app/Contents/SharedSupport/3dmodels"] : []),
   ];
-  const root = candidates.find(path => path && existsSync(path) && statSync(path).isDirectory());
+  return [...new Set(candidates)].filter((path): path is string => {
+    if (!path) return false;
+    try { return statSync(path).isDirectory(); } catch { return false; }
+  });
+}
+
+export function componentModelEnvironment(
+  env: NodeJS.ProcessEnv = process.env,
+  cliPath: string | undefined = env["KICAD_CLI"],
+): NodeJS.ProcessEnv {
+  const root = componentModelLibraryRoots(env, cliPath)[0];
   if (!root) return env;
   const out = { ...env };
   for (const version of [6, 7, 8, 9, 10, 11]) if (!out[`KICAD${version}_3DMODEL_DIR`]) out[`KICAD${version}_3DMODEL_DIR`] = root;
@@ -221,9 +275,10 @@ async function runKicadCliUntraced(
 ): Promise<RunResult> {
   opts.signal?.throwIfAborted();
   const proc = Bun.spawn([cli.path, ...args], {
+    windowsHide: true,
     stdout: "pipe",
     stderr: "pipe",
-    env: componentModelEnvironment(),
+    env: componentModelEnvironment(process.env, cli.path),
     ...(opts.cwd ? { cwd: opts.cwd } : {}),
   });
   const onAbort = () => proc.kill();

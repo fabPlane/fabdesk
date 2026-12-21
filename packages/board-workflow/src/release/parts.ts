@@ -3,6 +3,7 @@
  * 3D models. Built over the same s-expression tree as the shared board model (`readBoard`), which keeps only what the
  * acceptance checks need.
  */
+import { footprintProperties } from "../board";
 import { kid, kids, num, type SNode } from "../sexpr";
 
 export interface PartPad {
@@ -45,8 +46,7 @@ export function placement(fp: SNode): { x: number; y: number; rot: number } {
 export function boardParts(root: SNode): BomPart[] {
   const out: BomPart[] = [];
   for (const fp of kids(root, "footprint")) {
-    const props: Record<string, string> = {};
-    for (const p of kids(fp, "property")) props[String(p[1])] = String(p[2] ?? "");
+    const props = footprintProperties(fp);
     const ref = props["Reference"];
     if (ref === undefined) continue;
     const attr = kid(fp, "attr") ?? [];

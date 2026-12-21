@@ -1,0 +1,211 @@
+KRT_OVERRIDES: {"single_ended_routing.PAD_ENTRY_NECK_MM": {"copies": ["routing_defaults"], "new": 0.9, "old": 2.0}}
+CMD: python -E -s /home/shane/fabdesk-evals/runs/diagnostics/board-edit-tool-facts-2026-11-20/router-blockers-evidence/krt-native-ledger/krt_override.py --set single_ended_routing.PAD_ENTRY_NECK_MM=0.9 -- /home/shane/.local/share/fabdesk-0411-manual/home/routers/krt/src/plugins/py_router/route.py /home/shane/fabdesk-evals/runs/diagnostics/board-edit-tool-facts-2026-11-20/router-blockers-evidence/krt-native-ledger/s0.kicad_pcb /home/shane/fabdesk-evals/runs/diagnostics/board-edit-tool-facts-2026-11-20/router-blockers-evidence/krt-native-ledger/s1.kicad_pcb --layers F.Cu B.Cu --escalation off --no-fix-drc-settings --neckdown-length 0.9 --neckdown-taper-length 0 --power-nets USB_A_DP --power-nets-widths 0.2 --track-width 0.2 --nets USB_A_DP
+ENV KNOBS: KICAD_FINALIZE_RIP=0 KICAD_RECONCILE_RIP_ESCALATION=0 KICAD_RIP_PREEXISTING=0
+--via-size not given; using the board Default net-class 0.6mm.
+--via-drill not given; using the board Default net-class 0.3mm.
+--clearance not given; honoring net classes with base = the board Default net-class clearance 0.2mm.
+--hole-to-hole-clearance not given; using 0.25mm [board constraint].
+--board-edge-clearance not given; using 0.5mm [board constraint].
+Loading /home/shane/fabdesk-evals/runs/diagnostics/board-edit-tool-facts-2026-11-20/router-blockers-evidence/krt-native-ledger/s0.kicad_pcb to expand net patterns...
+Routing 1 nets: ['USB_A_DP']
+Loading /home/shane/fabdesk-evals/runs/diagnostics/board-edit-tool-facts-2026-11-20/router-blockers-evidence/krt-native-ledger/s0.kicad_pcb...
+Using 2 routing layers: ['F.Cu', 'B.Cu']
+  Layer costs: F.Cu=1.0x, B.Cu=3.0x
+No BGA components detected - no exclusion zones needed
+
+Power net width assignments (1 nets):
+  0.2mm: USB_A_DP
+
+Using MPS ordering strategy...
+MPS: Using segment intersection method (no nets on BGA chips)
+MPS: 1 nets with 0 crossing conflicts detected
+MPS Round 1: 1 units: USB_A_DP
+
+Routing 1 single-ended net(s)...
+============================================================
+Building base obstacle map...
+Copper-to-hole 0.25mm for NPTH holes (from the board's own min_hole_clearance, above the 0.2mm fab floor); plated holes and vias: copper clearance
+Base obstacle map built in 0.17s
+Found 41 unrouted nets in PCB for stub proximity
+Pre-computing net obstacle cache...
+Net obstacle cache built in 0.03s (41 nets)
+History congestion (#590) armed: +0.1mm-equiv per contest, cap 0.5, escalate 0.0, rip weight 1.0 (radius +0.25mm), frontier weight 0.25
+
+[1/1] Routing USB_A_DP (id=8)
+backward stuck (4414 < 5000), forward=5000
+  backward cell (805, 589, layer=0): ok, 3/8 neighbors blocked
+    Blocking obstacles: USB_KB_DN(1 pad)
+No route found after 9414 iterations (both directions)
+  FAILED: Could not find route (0.37s)
+  ROUTE FAILED - no rippable blockers found
+  Hint: search exhausted after only 9414 iterations with no rippable blockers - the start/target pads are boxed in by static obstacles (neighboring pads + clearance), not by congestion. For fine-pitch parts try a finer grid and/or smaller clearance/track, e.g. --grid-step 0.05 --clearance 0.15 --track-width 0.15 (current: grid 0.1, clearance 0.2, track 0.2 mm)
+  Hint: the blocking copper belongs to 7 pre-existing net(s) committed by an earlier run/step; 7 of them this run may not rip. Retry with --rip-existing-nets 'USB_A2_DP' 'SD_PWR_ON' 'SD_CMD' 'VBUS_IN' '+3V3' 'USB_A_DN' 'USB_KB_DN' to rip and re-route them in this run (issue #103) -- the decisive blocker may be any of them, so start with the full set (each ripped net is re-routed and the run reports honestly if one cannot be), then bisect if you want a minimal rip. A rip lifts their tracks and vias only; their pads stay. If pads wall the failed pad, no rip frees it: check the pad first with py_tools/check_reachability.py <board> --pad <REF.PAD>, which sets the routing aside -- CAGED there is placement, not copper.
+
+Per-net fine-parameter rescue (#331/#371): 1 candidate net(s)
+  Rescuing USB_A_DP (failed, 2 disconnected parts)
+BGA Grid Analysis for U1:
+  Pitch: 0.64 x 5.20 mm
+  Grid: 2 rows x 14 columns
+  Center: (81.50, 61.50)
+  Boundary: X[77.05, 85.95], Y[56.30, 66.70]
+  Under-pad: WARNING via 0.60mm is large for 0.64mm pitch (track 0.20, clearance 0.20); expect drops. No via fits: the smallest the fab ladder reaches is 0.25mm. A narrower track or clearance, or a via-less escape, is the lever.
+  Dog-bone: 0/1 inner balls got a gap via site (1 via-in-pad fallback)
+  Dog-bone escape: 0/1 signals escaped, 0 vias, 0 plane balls skipped, 17 already-fanned skipped, 1 failed
+  Dog-bone: 0 single-ended run(s) started at a gap via (0 gap sites assigned)
+  Dropped ball(s) on U1, and what crowds each (#1217):
+    U1.9 USB_A_DP: no room for a 0.6mm via at the ball (SD_CMD track on B.Cu overlapping, +3V3 track on B.Cu 0.03mm from it); nearest foreign copper (edge to ball centre): F.Cu: USB_A_DN track 0.53mm, USB_KB_DN track 0.54mm; B.Cu: SD_CMD track 0.26mm, +3V3 track 0.33mm
+BGA Grid Analysis for U1:
+  Pitch: 0.64 x 5.20 mm
+  Grid: 2 rows x 14 columns
+  Center: (81.50, 61.50)
+  Boundary: X[77.05, 85.95], Y[56.30, 66.70]
+  Under-pad: WARNING via 0.60mm is large for 0.64mm pitch (track 0.20, clearance 0.20); expect drops. No via fits: the smallest the fab ladder reaches is 0.25mm. A narrower track or clearance, or a via-less escape, is the lever.
+  Dog-bone: 0/1 inner balls got a gap via site (1 via-in-pad fallback)
+  Dog-bone escape: 0/1 signals escaped, 0 vias, 0 plane balls skipped, 17 already-fanned skipped, 1 failed
+  Dog-bone: 0 single-ended run(s) started at a gap via (0 gap sites assigned)
+  Dropped ball(s) on U1, and what crowds each (#1217):
+    U1.9 USB_A_DP: no room for a 0.6mm via at the ball (SD_CMD track on B.Cu overlapping, +3V3 track on B.Cu 0.03mm from it); nearest foreign copper (edge to ball centre): F.Cu: USB_A_DN track 0.53mm, USB_KB_DN track 0.54mm; B.Cu: SD_CMD track 0.26mm, +3V3 track 0.33mm
+Probe: forward=5000, backward=5000 iters, trying forward with full iterations...
+No route found after 910661 iterations (forward), trying backward...
+No route found after 1098503 iterations (both directions)
+Probe: forward=5000, backward=5000 iters, trying forward with full iterations...
+No route found after 910661 iterations (forward), trying backward...
+No route found after 1098503 iterations (both directions)
+    rescue failed (1.7s)
+Rescue pass: 0 recovered, 0 improved, 1 unchanged (1.7s)
+
+============================================================
+Routing complete
+============================================================
+  Single-ended:  0/1 routed (1 FAILED)
+  Total vias:    0
+  Total time:    0.37s
+  Iterations:    9,414
+
+Failed single-ended nets:
+  USB_A_DP
+
+============================================================
+FAILED NET HISTORIES
+============================================================
+
+USB_A_DP:
+  [0] Re-route FAILED: no rippable blockers found
+  [0] Boxed in at this geometry after 9414 iteration(s) (grid 0.1, clearance 0.2, track 0.2 mm)
+  [0] Blocked by pre-existing copper: USB_A2_DP, SD_PWR_ON, SD_CMD (+4 more)
+         Hint: the blocking copper belongs to 7 pre-existing net(s) committed by an earlier run/step; 7 of them this run may not rip. Retry with --rip-existing-nets 'USB_A2_DP' 'SD_PWR_ON' 'SD_CMD' 'VBUS_IN' '+3V3' 'USB_A_DN' 'USB_KB_DN' to rip and re-route them in this run (issue #103) -- the decisive blocker may be any of them, so start with the full set (each ripped net is re-routed and the run reports honestly if one cannot be), then bisect if you want a minimal rip. A rip lifts their tracks and vias only; their pads stay. If pads wall the failed pad, no rip frees it: check the pad first with py_tools/check_reachability.py <board> --pad <REF.PAD>, which sets the routing aside -- CAGED there is placement, not copper.
+  [0] rescue_failed
+
+Power trace ampacity (bottleneck segment, IPC-2152):
+  USB_A_DP: 0.74A max (0.200mm on B.Cu (1 oz copper, 10°C rise), IPC-2221: 0.74A)
+JSON_SUMMARY: {"routed_single": [], "failed_single": ["USB_A_DP"], "open_single": [], "failed_multipoint": [], "multipoint_nets": 0, "multipoint_pads_connected": 0, "multipoint_pads_total": 0, "multipoint_edges_routed": 0, "multipoint_edges_failed": 0, "ripup_success_pairs": [], "rerouted_pairs": [], "single_ended_target_swaps": [], "layer_swaps": 0, "successful": 0, "failed": 1, "total_time": 0.37, "total_iterations": 9414, "total_vias": 0, "cleanup_disconnected": [], "min_clearance_used": 0.2, "design_rules": {"escalation_policy": "off", "fab_tier": "auto", "board_floors": {"track_width": 0.2, "via_diameter": 0.5, "via_drill": 0.3, "hole_to_hole": 0.25, "annular": 0.1, "board_edge": 0.5, "clearance": 0.2}, "count": 0, "nets": [], "narrowed": [], "min_delivered": {}, "fab_tier_escalations": 0, "fab_tier_contexts": [], "fab_tier_target": "advanced", "unsupported_rules": []}, "plane_fragility": {"source": "none", "islands": 0, "refill_status": null, "why": "the board has no zones", "machine_dependent": false}, "rescue": {"attempted": 1, "recovered": [], "improved": [], "unchanged": ["USB_A_DP"], "pads_reconnected": 0, "widths": {}, "time": 1.69}, "oracle_check": "disabled", "blockers": [{"net": "USB_A_DP", "stage": "preexisting", "blocked_by": [{"net": "USB_A2_DP", "preexisting": true}, {"net": "SD_PWR_ON", "preexisting": true}, {"net": "SD_CMD", "preexisting": true}, {"net": "VBUS_IN", "preexisting": true}, {"net": "+3V3", "preexisting": true}, {"net": "USB_A_DN", "preexisting": true}, {"net": "USB_KB_DN", "preexisting": true}]}], "boxed_in": [{"verdict": "boxed_in_static", "iterations": 9414, "geometry": {"grid_step": 0.1, "clearance": 0.2, "track_width": 0.2, "via_diameter": null}, "net": "USB_A_DP"}], "pad_pairs_connected": 2, "pad_pairs_total": 3, "pad_pairs_open": [{"net": "USB_A_DP", "pairs_connected": 2, "pairs_total": 3, "outcome": "open", "open_subtype": "unrouted"}], "power_trace_ampacity": [{"net": "USB_A_DP", "bottleneck_width_mm": 0.2, "bottleneck_layer": "B.Cu", "copper_oz": 1.0, "max_current_a": 0.74, "max_current_ipc2152_a": 0.74, "temp_rise_c": 10.0, "trace_length_mm": 75.0}], "scope": "run", "env_knobs": {"KICAD_FINALIZE_RIP": "0", "KICAD_RECONCILE_RIP_ESCALATION": "0", "KICAD_RIP_PREEXISTING": "0"}}
+Wrote unchanged copy to /home/shane/fabdesk-evals/runs/diagnostics/board-edit-tool-facts-2026-11-20/router-blockers-evidence/krt-native-ledger/s1.kicad_pcb (nothing to route)
+
+Final reconciliation: retrying 1 incomplete/custody net(s) against the finished board: USB_A_DP
+  Reconciliation rip-escalation DISABLED (KICAD_RECONCILE_RIP_ESCALATION=0): dropping 6 hinted blocker(s)
+Loading /home/shane/fabdesk-evals/runs/diagnostics/board-edit-tool-facts-2026-11-20/router-blockers-evidence/krt-native-ledger/s1.kicad_pcb...
+Using 2 routing layers: ['F.Cu', 'B.Cu']
+  Layer costs: F.Cu=1.0x, B.Cu=3.0x
+No BGA components detected - no exclusion zones needed
+
+Power net width assignments (1 nets):
+  0.2mm: USB_A_DP
+
+Using MPS ordering strategy...
+MPS: Using segment intersection method (no nets on BGA chips)
+MPS: 1 nets with 0 crossing conflicts detected
+MPS Round 1: 1 units: USB_A_DP
+
+Routing 1 single-ended net(s)...
+============================================================
+Building base obstacle map...
+Copper-to-hole 0.25mm for NPTH holes (from the board's own min_hole_clearance, above the 0.2mm fab floor); plated holes and vias: copper clearance
+Base obstacle map built in 0.01s
+Found 41 unrouted nets in PCB for stub proximity
+Pre-computing net obstacle cache...
+Net obstacle cache built in 0.02s (41 nets)
+History congestion (#590) armed: +0.1mm-equiv per contest, cap 0.5, escalate 0.0, rip weight 1.0 (radius +0.25mm), frontier weight 0.25
+
+[1/1] Routing USB_A_DP (id=8)
+backward stuck (4414 < 5000), forward=5000
+  backward cell (805, 589, layer=0): ok, 3/8 neighbors blocked
+    Blocking obstacles: USB_KB_DN(1 pad)
+No route found after 9414 iterations (both directions)
+  FAILED: Could not find route (0.03s)
+  ROUTE FAILED - no rippable blockers found
+  Hint: search exhausted after only 9414 iterations with no rippable blockers - the start/target pads are boxed in by static obstacles (neighboring pads + clearance), not by congestion. For fine-pitch parts try a finer grid and/or smaller clearance/track, e.g. --grid-step 0.05 --clearance 0.15 --track-width 0.15 (current: grid 0.1, clearance 0.2, track 0.2 mm)
+  Hint: the blocking copper belongs to 7 pre-existing net(s) committed by an earlier run/step; 7 of them this run may not rip. Retry with --rip-existing-nets 'USB_A2_DP' 'SD_PWR_ON' 'SD_CMD' 'VBUS_IN' '+3V3' 'USB_A_DN' 'USB_KB_DN' to rip and re-route them in this run (issue #103) -- the decisive blocker may be any of them, so start with the full set (each ripped net is re-routed and the run reports honestly if one cannot be), then bisect if you want a minimal rip. A rip lifts their tracks and vias only; their pads stay. If pads wall the failed pad, no rip frees it: check the pad first with py_tools/check_reachability.py <board> --pad <REF.PAD>, which sets the routing aside -- CAGED there is placement, not copper.
+
+Per-net fine-parameter rescue (#331/#371): 1 candidate net(s)
+  Rescuing USB_A_DP (failed, 2 disconnected parts)
+BGA Grid Analysis for U1:
+  Pitch: 0.64 x 5.20 mm
+  Grid: 2 rows x 14 columns
+  Center: (81.50, 61.50)
+  Boundary: X[77.05, 85.95], Y[56.30, 66.70]
+  Under-pad: WARNING via 0.60mm is large for 0.64mm pitch (track 0.20, clearance 0.20); expect drops. No via fits: the smallest the fab ladder reaches is 0.25mm. A narrower track or clearance, or a via-less escape, is the lever.
+  Dog-bone: 0/1 inner balls got a gap via site (1 via-in-pad fallback)
+  Dog-bone escape: 0/1 signals escaped, 0 vias, 0 plane balls skipped, 17 already-fanned skipped, 1 failed
+  Dog-bone: 0 single-ended run(s) started at a gap via (0 gap sites assigned)
+  Dropped ball(s) on U1, and what crowds each (#1217):
+    U1.9 USB_A_DP: no room for a 0.6mm via at the ball (SD_CMD track on B.Cu overlapping, +3V3 track on B.Cu 0.03mm from it); nearest foreign copper (edge to ball centre): F.Cu: USB_A_DN track 0.53mm, USB_KB_DN track 0.54mm; B.Cu: SD_CMD track 0.26mm, +3V3 track 0.33mm
+BGA Grid Analysis for U1:
+  Pitch: 0.64 x 5.20 mm
+  Grid: 2 rows x 14 columns
+  Center: (81.50, 61.50)
+  Boundary: X[77.05, 85.95], Y[56.30, 66.70]
+  Under-pad: WARNING via 0.60mm is large for 0.64mm pitch (track 0.20, clearance 0.20); expect drops. No via fits: the smallest the fab ladder reaches is 0.25mm. A narrower track or clearance, or a via-less escape, is the lever.
+  Dog-bone: 0/1 inner balls got a gap via site (1 via-in-pad fallback)
+  Dog-bone escape: 0/1 signals escaped, 0 vias, 0 plane balls skipped, 17 already-fanned skipped, 1 failed
+  Dog-bone: 0 single-ended run(s) started at a gap via (0 gap sites assigned)
+  Dropped ball(s) on U1, and what crowds each (#1217):
+    U1.9 USB_A_DP: no room for a 0.6mm via at the ball (SD_CMD track on B.Cu overlapping, +3V3 track on B.Cu 0.03mm from it); nearest foreign copper (edge to ball centre): F.Cu: USB_A_DN track 0.53mm, USB_KB_DN track 0.54mm; B.Cu: SD_CMD track 0.26mm, +3V3 track 0.33mm
+Probe: forward=5000, backward=5000 iters, trying forward with full iterations...
+No route found after 910661 iterations (forward), trying backward...
+No route found after 1098503 iterations (both directions)
+Probe: forward=5000, backward=5000 iters, trying forward with full iterations...
+No route found after 910661 iterations (forward), trying backward...
+No route found after 1098503 iterations (both directions)
+    rescue failed (1.2s)
+Rescue pass: 0 recovered, 0 improved, 1 unchanged (1.2s)
+
+============================================================
+Routing complete
+============================================================
+  Single-ended:  0/1 routed (1 FAILED)
+  Total vias:    0
+  Total time:    0.03s
+  Iterations:    9,414
+
+Failed single-ended nets:
+  USB_A_DP
+
+============================================================
+FAILED NET HISTORIES
+============================================================
+
+USB_A_DP:
+  [0] Re-route FAILED: no rippable blockers found
+  [0] Boxed in at this geometry after 9414 iteration(s) (grid 0.1, clearance 0.2, track 0.2 mm)
+  [0] Blocked by pre-existing copper: USB_A2_DP, SD_PWR_ON, SD_CMD (+4 more)
+         Hint: the blocking copper belongs to 7 pre-existing net(s) committed by an earlier run/step; 7 of them this run may not rip. Retry with --rip-existing-nets 'USB_A2_DP' 'SD_PWR_ON' 'SD_CMD' 'VBUS_IN' '+3V3' 'USB_A_DN' 'USB_KB_DN' to rip and re-route them in this run (issue #103) -- the decisive blocker may be any of them, so start with the full set (each ripped net is re-routed and the run reports honestly if one cannot be), then bisect if you want a minimal rip. A rip lifts their tracks and vias only; their pads stay. If pads wall the failed pad, no rip frees it: check the pad first with py_tools/check_reachability.py <board> --pad <REF.PAD>, which sets the routing aside -- CAGED there is placement, not copper.
+  [0] rescue_failed
+
+Power trace ampacity (bottleneck segment, IPC-2152):
+  USB_A_DP: 0.74A max (0.200mm on B.Cu (1 oz copper, 10°C rise), IPC-2221: 0.74A)
+JSON_SUMMARY: {"routed_single": [], "failed_single": ["USB_A_DP"], "open_single": [], "failed_multipoint": [], "multipoint_nets": 0, "multipoint_pads_connected": 0, "multipoint_pads_total": 0, "multipoint_edges_routed": 0, "multipoint_edges_failed": 0, "ripup_success_pairs": [], "rerouted_pairs": [], "single_ended_target_swaps": [], "layer_swaps": 0, "successful": 0, "failed": 1, "total_time": 0.03, "total_iterations": 9414, "total_vias": 0, "cleanup_disconnected": [], "min_clearance_used": 0.2, "design_rules": {"escalation_policy": "off", "fab_tier": "auto", "board_floors": {"track_width": 0.2, "via_diameter": 0.5, "via_drill": 0.3, "hole_to_hole": 0.25, "annular": 0.1, "board_edge": 0.5, "clearance": 0.2}, "count": 0, "nets": [], "narrowed": [], "min_delivered": {}, "fab_tier_escalations": 0, "fab_tier_contexts": [], "fab_tier_target": "advanced", "unsupported_rules": []}, "plane_fragility": {"source": "none", "islands": 0, "refill_status": null, "why": "the board has no zones", "machine_dependent": false}, "rescue": {"attempted": 1, "recovered": [], "improved": [], "unchanged": ["USB_A_DP"], "pads_reconnected": 0, "widths": {}, "time": 1.21}, "oracle_check": "skipped", "blockers": [{"net": "USB_A_DP", "stage": "preexisting", "blocked_by": [{"net": "USB_A2_DP", "preexisting": true}, {"net": "SD_PWR_ON", "preexisting": true}, {"net": "SD_CMD", "preexisting": true}, {"net": "VBUS_IN", "preexisting": true}, {"net": "+3V3", "preexisting": true}, {"net": "USB_A_DN", "preexisting": true}, {"net": "USB_KB_DN", "preexisting": true}]}], "boxed_in": [{"verdict": "boxed_in_static", "iterations": 9414, "geometry": {"grid_step": 0.1, "clearance": 0.2, "track_width": 0.2, "via_diameter": null}, "net": "USB_A_DP"}], "pad_pairs_connected": 2, "pad_pairs_total": 3, "pad_pairs_open": [{"net": "USB_A_DP", "pairs_connected": 2, "pairs_total": 3, "outcome": "open", "open_subtype": "unrouted"}], "power_trace_ampacity": [{"net": "USB_A_DP", "bottleneck_width_mm": 0.2, "bottleneck_layer": "B.Cu", "copper_oz": 1.0, "max_current_a": 0.74, "max_current_ipc2152_a": 0.74, "temp_rise_c": 10.0, "trace_length_mm": 75.0}], "scope": "reconciliation-subset", "board_scoped_keys": ["power_trace_ampacity", "min_clearance_used"], "env_knobs": {"KICAD_FINALIZE_RIP": "0", "KICAD_RECONCILE_RIP_ESCALATION": "0", "KICAD_RIP_PREEXISTING": "0"}}
+Note: the JSON_SUMMARY above covers only the reconciliation subset (it carries scope="reconciliation-subset"). The run's tally is the final re-grade of the shipped board (JSON_REGRADE, folded into JSON_SUMMARY_MIN and --json-out). Never scrape the LAST JSON_SUMMARY of a route log.
+
+  FAB NOTE (route): 3 via(s) in a pad or paste opening [C13.2 B.Paste (pad), C7.2 F.Paste (pad), J7.SH F.Paste (pad)] -- 0 stamped (capping yes) (filling yes), 3 already filled+capped. via-in-pad requires IPC-4761 Type VII (filled + capped + plated); state it on the fab drawing or solder wicks into the barrel.
+VIA_IN_PAD_JSON: {"count": 3, "sites": ["C13.2 B.Paste (pad)", "C7.2 F.Paste (pad)", "J7.SH F.Paste (pad)"], "stamped": 0, "restored": 0, "protected": 3, "unstampable": 0, "site_created": 0, "unprotected": [], "note": "via-in-pad requires IPC-4761 Type VII (filled + capped + plated); state it on the fab drawing or solder wicks into the barrel"}
+JSON_REGRADE: {"board": "file", "graded_nets": 1, "seconds": 0.04, "routed_single": [], "failed_single": ["USB_A_DP"], "open_single": [], "failed_multipoint": [], "multipoint_pads_total": 0, "multipoint_pads_connected": 0, "successful": 0, "failed": 1, "unowned_broken": [], "recovered": [], "pad_pairs": {"USB_A_DP": {"total": 3, "connected": 2, "copper": true}}, "broken_by_run": []}
+
+============================================================
+Run complete -- whole run, re-graded on the written board (1 net(s), 0.0s)
+============================================================
+  Single-ended:  0/1 routed (1 FAILED)
+  Ships broken: 1 net(s) -- the `failed` count, over every net the run owns
+JSON_IMPROVEMENT_GATE: {"lost": [], "gained": [], "lost_zone": [], "gained_zone": [], "worsened": [], "disconnected_pads_before": 1, "disconnected_pads_after": 1, "nets_compared": 41, "verdict": "accept"}
+JSON_SUMMARY_MIN: {"escalations": 0, "failed": 1, "failed_single": ["USB_A_DP"], "main_loop_time_s": 0.4, "min_clearance_used": 0.2, "multipoint_deficit": 0, "open_single": [], "pad_pairs_open": {"count": 1, "nets": ["USB_A_DP"]}, "regraded_nets": 1, "routed": 0, "scope": "merged", "terminal_restores_broken": [], "vias": 0}
+  Power-net widths (measured by board_score): 1 recorded in s1.kicad_pro (+1 this step)
+EXIT=0

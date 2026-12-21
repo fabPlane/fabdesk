@@ -10,6 +10,23 @@ afterEach(async () =>
 );
 
 describe("bundled KiCad library catalog", () => {
+  test("USB name queries prefer the matching data part; explicit power-only queries keep the role boost", async () => {
+    const root = await mkdtemp(join(tmpdir(), "catalog-ranking-"));
+    roots.push(root);
+    await writeFile(join(root, "Connector.kicad_sym"), `(kicad_symbol_lib
+      (symbol "USB_C_Receptacle_USB2.0_16P" (property "Description" "USB data connector"))
+      (symbol "USB_C_Receptacle_PowerOnly_24P" (property "Description" "USB power-only connector")
+        (pin passive line (name "VBUS") (number "A9"))
+        (pin passive line (name "GND") (number "A12"))
+        (pin passive line (name "CC1") (number "A5"))))`);
+    const catalog = new KicadLibraryCatalog({ symbols: root });
+    for (const query of ["USB_C_Receptacle_USB2.0_16P_X", "USB_C_Receptacle_USB2.0_X"]) {
+      expect((await catalog.search("symbol", query, 3))[0]?.libId).toBe("Connector:USB_C_Receptacle_USB2.0_16P");
+      expect((await catalog.search("symbol", query, 3, { nameOnly: true }))[0]?.libId).toBe("Connector:USB_C_Receptacle_USB2.0_16P");
+    }
+    expect((await catalog.search("symbol", "USB C power-only", 3))[0]?.libId).toBe("Connector:USB_C_Receptacle_PowerOnly_24P");
+  });
+
   test("searches without a project and describes symbol pins and footprint pads", async () => {
     const root = await mkdtemp(join(tmpdir(), "fabdesk-library-catalog-"));
     roots.push(root);

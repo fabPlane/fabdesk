@@ -19,7 +19,10 @@ Usage:
   fabdesk-core devices list [--json]                     # paired phones on the running daemon
   fabdesk-core devices revoke <id|label>
   fabdesk-core mcp [--standalone] [--apps] [--project <dir>] [--tool-timeout <sec>]   # --tool-timeout: the host's per-call timeout, if raised
+  fabpcb python setup | [--board FILE] <python arguments...>  # isolated scientific Python and KiCad IPC
+  fabpcb inspect [--board file.kicad_pcb] [--screen | --compare FILE | --geometry | --symbol ID | --footprint ID | --all | --net name | --ref J1 | --pad J1.1 | --request @query.json]
   fabpcb tool search <words> | describe <name> | call <name> [--request <json>] | batch --input @calls.jsonl
+  fabpcb env inventory                                  # runtime paths, Python imports, KiCad, routers and versions
   fabpcb env describe [--project <dir>]
   fabpcb env exec [--project <dir>] -- <command> [arguments...]
   fabpcb revision status|checkpoint|accept|discard [--project <dir>] [--label <text>]
@@ -31,6 +34,7 @@ Usage:
   fabpcb ipc call <operation> [--request <json> | --request-file <path>] [--project <dir>] [--bridge-url <url>] [--timeout-ms 30000] [--expected-document-revision <n>]
   fabdesk-core login | logout | whoami
   fabdesk-core login --email <email> --password <password>   # staging/local only
+  fabdesk-core funnel [--json]                    # this-machine onboarding funnel snapshot
   fabdesk-core doctor [--json]
                            [--timeout-ms 120000] [--refs U701,U702,...] [--frame-interval-ms N] [--pours polygon|omit] [--copper obstacles|omit]
                            [--label <tag>] [--json <out.json>]
@@ -52,13 +56,16 @@ Environment:
   SENTRY_ENVIRONMENT     Sentry environment tag (default production for compiled builds, else development)
   SENTRY_RELEASE         Sentry release (default fabdesk-core@<version>+<git-sha>)
   FABDESK_SENTRY_TEST    1 sends one handled test event at startup and prints its id
+  POSTHOG_KEY            onboarding funnel ingest key (off when unset; see docs/onboarding-funnel.md)
+  POSTHOG_HOST           ingest host (default https://us.i.posthog.com)
+  FABDESK_PH_ID          website PostHog distinct_id from a download / open-app link
   FABDESK_TAILSCALE_CLI  path to the tailscale binary for endpoint discovery, or "off"
 `;
 
 export function cliUsage(env: NodeJS.ProcessEnv = process.env): string {
   const mode = env["FABDESK_AGENT_INTERFACE"];
   if (mode !== "substrate" && mode !== "programmable") return FULL_USAGE;
-  let usage = FULL_USAGE.replace(/^  fabdesk-core mcp.*\n/m, "").replace(/^  fabpcb tool.*\n/m, "");
+  let usage = FULL_USAGE.replace(/^  fabpcb (?:inspect|python|env inventory).*\n/gm, "").replace(/^  fabdesk-core mcp.*\n/m, "").replace(/^  fabpcb tool.*\n/m, "");
   if (mode === "substrate") usage = usage.replace(/^  fabpcb ipc .*\n/gm, "");
   return usage;
 }
@@ -149,6 +156,9 @@ export async function main(argv: string[] = process.argv.slice(2)): Promise<numb
           return 2;
         }
       }
+      // A Finder / launcher start has no shell PATH; agent CLIs and their tools live on it.
+      const { adoptUserPath } = await import("./user-path");
+      void adoptUserPath();
       const { serve } = await import("./serve");
       const daemon = await serve({
         ...(num(f, "port") !== undefined ? { port: num(f, "port")! } : {}),
@@ -181,6 +191,16 @@ export async function main(argv: string[] = process.argv.slice(2)): Promise<numb
       });
       return 0;
     }
+    case "python": {
+      if (constrainedAgentInterface()) return 2;
+      const { engineeringPython } = await import("./engineering-python");
+      return engineeringPython(fabdeskHome(), argv.slice(1));
+    }
+    case "inspect": {
+      if (constrainedAgentInterface()) return 2;
+      const { inspectCli } = await import("./inspect-cli");
+      return inspectCli(argv.slice(1));
+    }
     case "tool": {
       if (constrainedAgentInterface()) {
         process.stderr.write("fabpcb tool is not exposed in this agent interface\n");
@@ -190,6 +210,7 @@ export async function main(argv: string[] = process.argv.slice(2)): Promise<numb
       const action = f._[1] as "search" | "describe" | "call" | "batch" | undefined;
       const positional = f._.slice(2);
       return runToolCli({
+        ui: flag(f, "ui"),
         ...(action ? { action } : {}),
         ...(action === "search" ? { query: str(f, "query") ?? positional.join(" ") } : {}),
         ...((action === "describe" || action === "call") && positional[0]
@@ -203,6 +224,13 @@ export async function main(argv: string[] = process.argv.slice(2)): Promise<numb
       });
     }
     case "env": {
+      if (f._[1] === "inventory") {
+        if (constrainedAgentInterface()) return 2;
+        const { engineeringInventory } = await import("./engineering-inventory");
+        const report = await engineeringInventory(fabdeskHome());
+        await new Promise<void>((done, fail) => process.stdout.write(JSON.stringify(report) + "\n", error => error ? fail(error) : done()));
+        return 0;
+      }
       const { runHermeticEnv } = await import("./hermetic-env");
       const action = f._[1] as "describe" | "exec" | undefined;
       return runHermeticEnv({
@@ -379,6 +407,22 @@ export async function main(argv: string[] = process.argv.slice(2)): Promise<numb
         process.stderr.write(`${cmd}: ${errMsg(e)}\n`);
         return 1;
       }
+    }
+    case "funnel": {
+      const config = resolveConfig({
+        ...(str(f, "data-dir") ? { dataDir: str(f, "data-dir")! } : {}),
+      });
+      const { Store } = await import("./db");
+      const { Funnel, formatFunnelSnapshot } = await import("./funnel");
+      await mkdir(config.home, { recursive: true });
+      const store = Store.open(config.dbPath);
+      const funnel = new Funnel({ store });
+      const snap = funnel.snapshot();
+      store.close();
+      process.stdout.write(
+        flag(f, "json") ? JSON.stringify(snap, null, 2) + "\n" : formatFunnelSnapshot(snap) + "\n",
+      );
+      return 0;
     }
     case "doctor": {
       const config = resolveConfig();

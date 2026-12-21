@@ -3,6 +3,7 @@ import { chmod, mkdtemp, readFile, readdir, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { adoptBoard, apiServerEndpoint, diffItems, killTree, normalisedItemJson } from "./workflow-adopt";
+import { adoptBoardPreferringBridgeCli } from "./services";
 
 const item = (typeName: string, id: string, body: Record<string, unknown>) => ({
   typeName,
@@ -88,5 +89,108 @@ describe("adopt server cleanup", () => {
     killTree({ pid: 4242 }, "SIGTERM", "win32", (cmd, args) => void calls.push([cmd, args]));
     killTree({ pid: undefined }, "SIGKILL", "win32", (cmd, args) => void calls.push([cmd, args]));
     expect(calls).toEqual([["taskkill", ["/PID", "4242", "/T", "/F"]]]);
+  });
+});
+
+describe("adoptBoardPreferringBridgeCli", () => {
+  const okResult = (kicadCli: string) =>
+    ({
+      delta: { removed: {}, added: {}, changed: {} },
+      residual: { removed: {}, added: {}, changed: {} },
+      zoneRefill: { refilled: false },
+      targetSha256Before: "a",
+      targetSha256After: "b",
+      timingsMs: {},
+      kicadCli,
+    }) as Awaited<ReturnType<typeof adoptBoard>>;
+
+  test("prefers bundled kicad-cli over a same-or-newer external nightly CLI so boards stay bridge-readable", async () => {
+    const used: string[] = [];
+    const res = await adoptBoardPreferringBridgeCli(
+      { target: "/p/board.kicad_pcb", candidate: "/p/cand.kicad_pcb", cli: { path: "/usr/bin/kicad-cli-nightly", version: "10.99.0" } },
+      {
+        useBundledBridge: true,
+        findBundledCli: async () => ({ path: "/bundle/kicad-cli", version: "10.99.0" }),
+        adopt: async (input) => {
+          used.push(input.cli.path);
+          return okResult(input.cli.path);
+        },
+      },
+    );
+    expect(used).toEqual(["/bundle/kicad-cli"]);
+    expect(res.kicadCli).toBe("/bundle/kicad-cli");
+  });
+
+  test("falls back to configured newer CLI when the board is already too new for the bundled CLI", async () => {
+    const used: string[] = [];
+    const res = await adoptBoardPreferringBridgeCli(
+      { target: "/p/board.kicad_pcb", candidate: "/p/cand.kicad_pcb", cli: { path: "/usr/bin/kicad-cli-nightly", version: "10.99.0" } },
+      {
+        useBundledBridge: true,
+        findBundledCli: async () => ({ path: "/bundle/kicad-cli", version: "10.99.0" }),
+        adopt: async (input) => {
+          used.push(input.cli.path);
+          if (input.cli.path === "/bundle/kicad-cli") {
+            throw new Error("Failed to load board: KiCad was unable to open this file because it was created with a more recent version than the one you are running.");
+          }
+          return okResult(input.cli.path);
+        },
+      },
+    );
+    expect(used).toEqual(["/bundle/kicad-cli", "/usr/bin/kicad-cli-nightly"]);
+    expect(res.kicadCli).toBe("/usr/bin/kicad-cli-nightly");
+  });
+
+  test("does not mask non-format errors from the bundled CLI", async () => {
+    const used: string[] = [];
+    await expect(
+      adoptBoardPreferringBridgeCli(
+        { target: "/p/board.kicad_pcb", candidate: "/p/cand.kicad_pcb", cli: { path: "/usr/bin/kicad-cli-nightly", version: "10.99.0" } },
+        {
+          useBundledBridge: true,
+          findBundledCli: async () => ({ path: "/bundle/kicad-cli", version: "10.99.0" }),
+          adopt: async (input) => {
+            used.push(input.cli.path);
+            throw new Error("disk full");
+          },
+        },
+      ),
+    ).rejects.toThrow("disk full");
+    expect(used).toEqual(["/bundle/kicad-cli"]);
+  });
+
+  test("keeps an explicitly configured older stable CLI (e.g. 10.0.6) without upgrading to bundled 10.99.0", async () => {
+    const used: string[] = [];
+    const res = await adoptBoardPreferringBridgeCli(
+      { target: "/p/board.kicad_pcb", candidate: "/p/cand.kicad_pcb", cli: { path: "/usr/bin/kicad-cli", version: "10.0.6" } },
+      {
+        useBundledBridge: true,
+        findBundledCli: async () => ({ path: "/bundle/kicad-cli", version: "10.99.0" }),
+        adopt: async (input) => {
+          used.push(input.cli.path);
+          return okResult(input.cli.path);
+        },
+      },
+    );
+    expect(used).toEqual(["/usr/bin/kicad-cli"]);
+    expect(res.kicadCli).toBe("/usr/bin/kicad-cli");
+  });
+
+  test("uses input.cli directly when not using the local bundled bridge", async () => {
+    const used: string[] = [];
+    await adoptBoardPreferringBridgeCli(
+      { target: "/p/board.kicad_pcb", candidate: "/p/cand.kicad_pcb", cli: { path: "/usr/bin/kicad-cli-nightly", version: "10.99.0" } },
+      {
+        useBundledBridge: false,
+        findBundledCli: async () => {
+          throw new Error("should not probe bundled CLI");
+        },
+        adopt: async (input) => {
+          used.push(input.cli.path);
+          return okResult(input.cli.path);
+        },
+      },
+    );
+    expect(used).toEqual(["/usr/bin/kicad-cli-nightly"]);
   });
 });

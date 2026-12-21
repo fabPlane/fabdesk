@@ -229,7 +229,6 @@ export function MessageBubble({ message, streaming, latestReply = false }: { mes
         {isUser ? (
           <>
             {message.contentMd && <div className="whitespace-pre-wrap">{message.contentMd}</div>}
-            {message.parts.filter(part => part.type === "workspace_context").map((part, index) => part.type === "workspace_context" && <details key={`context-${index}`} className="fd-message-workspace-context"><DisclosureSummary icon="sparkles" label={`Context · ${part.context.label}`} variant="compact" /><pre>{part.context.details}</pre></details>)}
             {/* A photo attached on the phone arrives as an image part next to the text. */}
             {message.parts
               .filter((p) => p.type === "image")
@@ -353,7 +352,7 @@ export function MessageList({
 
   const waiting = activeMessages.some((m) => m.parts.some((p) => (p.type === "approval" && p.decision === "pending") || (p.type === "question" && p.answer === null)));
   return (
-    <div ref={ref} className="min-h-0 flex-1 overflow-y-auto px-5 py-6">
+    <div ref={ref} data-chat-find-root className="min-h-0 flex-1 overflow-y-auto px-5 py-6">
       <div className="mx-auto flex max-w-3xl flex-col gap-5">
         {thread && <BranchHeader thread={thread} />}
         {loading && messages.length === 0 && (

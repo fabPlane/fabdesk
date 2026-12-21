@@ -2,10 +2,10 @@
 import { describe, expect, test } from "bun:test";
 import { parseBoard } from "../src/board";
 import { pairSeat, seatGroups } from "../src/layout/pairseat";
-import type { Acceptance } from "../src/requirements";
+import type { OperationRules } from "../src/operation-input-types";
 import { SEAT_BOARD } from "./fixtures";
 
-const acc = (pairs: Array<[string, string]>) => ({ net_classes: { classes: { PAIR_X: { pairs } } } }) as unknown as Acceptance;
+const acc = (pairs: Array<[string, string]>) => ({ net_classes: { classes: { PAIR_X: { pairs } } } }) as unknown as OperationRules;
 const PAIRS: Array<[string, string]> = [["USB_C_DP", "USB_C_DN"], ["LV1_P", "LV1_N"], ["USB_DP", "USB_DN"]];
 
 describe("pairSeat", () => {

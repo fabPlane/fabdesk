@@ -1,3 +1,4 @@
+import type { GitHubBoardRevision, OpenGitHubBoardIntent } from "@fabdesk/protocol";
 /** Typed fetch wrapper over the fabdesk-core control API plus SSE subscription. */
 import { BoardChecks, TeamProjects, ContributionBoards, ProjectShareState, ProjectShareSnapshot, SharedProject, SharedProjectStatus, BoardSourceSelection } from "@fabdesk/protocol";
 import type {
@@ -17,6 +18,13 @@ import type {
   CloudStatus,
   Destination,
   InventoryItem,
+  ProjectGitHubLink,
+  PublishProject,
+  UpdateWorkConnection,
+  WorkConnection,
+  WorkOverview,
+  WorkRepoList,
+  WorkScope,
   InventoryItemInput,
   ShoppingListResponse,
   CoreEvent,
@@ -32,6 +40,9 @@ import type {
   Message,
   OpenCatalogEntry,
   OpenCatalogIndex,
+  FabQuote,
+  FabQuoteHistory,
+  RecordFabQuote,
   OrderReadiness,
   OrderSession,
   OrderVendorId,
@@ -52,6 +63,9 @@ import type {
   RouteFrameLine,
   RouteResult,
   Settings,
+  ClientFunnelEvent,
+  FunnelHandoff,
+  FunnelSnapshot,
   SpeechStatus,
   SpeechTranscript,
   Run,
@@ -291,6 +305,14 @@ export class CoreClient {
   async readFileBlob(projectId: string, path: string): Promise<Blob> {
     const res = await this.fetchImpl(this.fileUrl(projectId, path), { headers: this.headers() });
     if (!res.ok) throw new CoreHttpError(res.status, path, res.statusText);
+    // Electron can reject response.blob() for a large GLB even after the
+    // complete response arrived. Buffer only known, preview-sized models.
+    if (/\.glb$/i.test(path)) {
+      const length = Number(res.headers.get("content-length"));
+      if (length > 0 && length <= 80 * 1024 * 1024) {
+        return new Blob([await res.arrayBuffer()], { type: res.headers.get("content-type") ?? "model/gltf-binary" });
+      }
+    }
     return res.blob();
   }
   async readJson<T = unknown>(projectId: string, path: string): Promise<T> {
@@ -417,6 +439,14 @@ export class CoreClient {
     });
   }
 
+  fabQuoteHistory(id: string, archive?: string): Promise<FabQuoteHistory> {
+    const search = archive ? `?${new URLSearchParams({ archive })}` : "";
+    return this.request(`/projects/${encodeURIComponent(id)}/fab-quotes${search}`);
+  }
+  recordFabQuote(id: string, input: RecordFabQuote): Promise<FabQuote> {
+    return this.request(`/projects/${encodeURIComponent(id)}/fab-quotes`, { method: "POST", json: input });
+  }
+
   // fabplane.com shopping lists & inventory (proxied by the core)
   cloudStatus(): Promise<CloudStatus> {
     return this.request("/cloud/status");
@@ -506,11 +536,43 @@ export class CoreClient {
     if (parentDirectory) params.set("parentDirectory", parentDirectory);
     return this.request(`/projects/import-github/destination?${params}`);
   }
-  importGitHub(url: string, name: string, parentDirectory?: string, signal?: AbortSignal): Promise<{ project: ProjectDetail; boards: string[]; adoptedBoard: string | null }> {
+  importGitHub(url: string, name: string, parentDirectory?: string, signal?: AbortSignal, board?: GitHubBoardRevision): Promise<{ project: ProjectDetail; boards: string[]; adoptedBoard: string | null }> {
     return this.request("/projects/import-github", {
-      method: "POST", json: { url, name, ...(parentDirectory ? { parentDirectory } : {}) },
+      method: "POST", json: { url, name, ...(parentDirectory ? { parentDirectory } : {}), ...(board ? { board } : {}) },
       ...(signal ? { signal } : {}),
     });
+  }
+  resolveGitHubBoard(intent: OpenGitHubBoardIntent): Promise<{ projectId: string; active: boolean; preview: string | null } | null> {
+    return this.request("/projects/github-board/resolve", { method: "POST", json: intent });
+  }
+  /** Opens a folder on the core's computer as a project where it is (`POST /projects/import-folder`); nothing is copied. */
+  importFolder(path: string, name: string, signal?: AbortSignal): Promise<{ project: ProjectDetail; boards: string[]; adoptedBoard: string | null }> {
+    return this.request("/projects/import-folder", {
+      method: "POST", json: { path, name },
+      ...(signal ? { signal } : {}),
+    });
+  }
+  // GitHub work hub (the core holds the token)
+  workConnection(refresh = false): Promise<WorkConnection> {
+    return this.request(`/work/connection${refresh ? "?refresh=1" : ""}`);
+  }
+  updateWorkConnection(input: UpdateWorkConnection): Promise<WorkConnection> {
+    return this.request("/work/connection", { method: "PUT", json: input });
+  }
+  disconnectWork(): Promise<WorkConnection> {
+    return this.request("/work/connection", { method: "DELETE" });
+  }
+  workRepos(refresh = false): Promise<WorkRepoList> {
+    return this.request(`/work/repos${refresh ? "?refresh=1" : ""}`);
+  }
+  workOverview(scope: WorkScope, refresh = false): Promise<WorkOverview> {
+    return this.request(`/work/overview?scope=${scope}${refresh ? "&refresh=1" : ""}`);
+  }
+  projectGitHub(projectId: string): Promise<ProjectGitHubLink> {
+    return this.request(`/projects/${encodeURIComponent(projectId)}/github`);
+  }
+  publishProjectToGitHub(projectId: string, input: PublishProject): Promise<ProjectGitHubLink> {
+    return this.request(`/projects/${encodeURIComponent(projectId)}/github`, { method: "POST", json: input });
   }
   adoptImportedBoard(projectId: string, path: string): Promise<{ project: ProjectDetail; pcbPath: string }> {
     return this.request(`/projects/${encodeURIComponent(projectId)}/adopt-board`, { method: "POST", json: { path } });
@@ -588,10 +650,11 @@ export class CoreClient {
     return this.request(`/jobs/${encodeURIComponent(id)}`);
   }
   /** Waits for a job to finish, polling; resolves with the final Job. */
-  async waitJob(id: string, opts?: { intervalMs?: number; signal?: AbortSignal }): Promise<Job> {
+  async waitJob(id: string, opts?: { onNote?: (note:string|null)=>void; intervalMs?: number; signal?: AbortSignal }): Promise<Job> {
     const interval = opts?.intervalMs ?? 750;
     for (;;) {
       const job = await this.getJob(id);
+      opts?.onNote?.(job.note);
       if (job.status === "done" || job.status === "failed" || job.status === "cancelled")
         return job;
       if (opts?.signal?.aborted) return job;
@@ -706,6 +769,21 @@ export class CoreClient {
   }
   installLocalSpeech(): Promise<{ modelPath: string; status: SpeechStatus }> {
     return this.request("/v1/speech/local/install", { method: "POST" });
+  }
+  getFunnel(): Promise<FunnelSnapshot> {
+    return this.request("/funnel");
+  }
+  submitFunnelHandoff(handoff: FunnelHandoff): Promise<FunnelSnapshot> {
+    return this.request("/funnel/handoff", { method: "POST", json: handoff });
+  }
+  trackFunnelEvent(
+    event: ClientFunnelEvent,
+    properties?: Record<string, string>,
+  ): Promise<{ recorded: boolean }> {
+    return this.request("/funnel/events", {
+      method: "POST",
+      json: { event, ...(properties ? { properties } : {}) },
+    });
   }
   getSettings(): Promise<Settings> {
     return this.request("/settings");

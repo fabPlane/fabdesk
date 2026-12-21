@@ -26,7 +26,7 @@ export function strokeWidth(g: SNode): number {
 }
 
 /** Points along the arc through start, mid, end (chord error <= tol). */
-export function arcPoints(a: Pt, m: Pt, b: Pt, tol = 0.01): Pt[] {
+export function arcPoints(a: Pt, m: Pt, b: Pt, tol = 0.01, minStep = 0.05): Pt[] {
   const [x1, y1] = a;
   const [x2, y2] = m;
   const [x3, y3] = b;
@@ -43,12 +43,18 @@ export function arcPoints(a: Pt, m: Pt, b: Pt, tol = 0.01): Pt[] {
   const ccw = mod(a2 - a1) < mod(a3 - a1);
   const sweep = ccw ? mod(a3 - a1) : -mod(a1 - a3);
   const step = 2 * Math.acos(Math.max(0, 1 - tol / Math.max(r, tol)));
-  const n = Math.max(2, Math.ceil(Math.abs(sweep) / Math.max(step, 0.05)));
+  const n = Math.max(2, Math.ceil(Math.abs(sweep) / Math.max(step, minStep)));
   const out: Pt[] = [];
   for (let i = 0; i <= n; i++) out.push([ux + r * Math.cos(a1 + (sweep * i) / n), uy + r * Math.sin(a1 + (sweep * i) / n)]);
   out[0] = a;
   out[n] = b;
   return out;
+}
+
+/** Round to quadrants so the vertices include the extrema. */
+export function circleSteps(radius: number, tolerance: number) {
+  const step = Math.acos(Math.max(0, 1 - tolerance / Math.max(radius, tolerance)));
+  return 4 * Math.ceil(Math.PI / (4 * Math.max(step, 0.0005)));
 }
 
 export function circlePoly(c: Pt, r: number, n = 32): Poly {
@@ -58,7 +64,7 @@ export function circlePoly(c: Pt, r: number, n = 32): Poly {
 export type Shape = { type: "line" | "arc" | "rect" | "circle" | "poly"; pts: Pt[]; closed: boolean; width: number };
 
 /** Shapes of one kind of graphic on `layer` in a footprint or board node, as local point lists. */
-export function shapesOn(node: SNode, layer: string, prefix: "fp_" | "gr_"): Shape[] {
+export function shapesOn(node: SNode, layer: string, prefix: "fp_" | "gr_", tolerance?: number): Shape[] {
   const out: Shape[] = [];
   for (const g of node) {
     if (!Array.isArray(g) || typeof g[0] !== "string" || !g[0].startsWith(prefix)) continue;
@@ -66,14 +72,16 @@ export function shapesOn(node: SNode, layer: string, prefix: "fp_" | "gr_"): Sha
     const kind = g[0].slice(prefix.length);
     const width = strokeWidth(g);
     if (kind === "line") out.push({ type: "line", pts: [pt(kid(g, "start")), pt(kid(g, "end"))], closed: false, width });
-    else if (kind === "arc") out.push({ type: "arc", pts: arcPoints(pt(kid(g, "start")), pt(kid(g, "mid")), pt(kid(g, "end"))), closed: false, width });
+    else if (kind === "arc") out.push({ type: "arc", pts: arcPoints(pt(kid(g, "start")), pt(kid(g, "mid")), pt(kid(g, "end")), tolerance, tolerance ? 0.001 : 0.05), closed: false, width });
     else if (kind === "rect") {
       const [a, b] = [pt(kid(g, "start")), pt(kid(g, "end"))];
       out.push({ type: "rect", pts: [a, [b[0], a[1]], b, [a[0], b[1]]], closed: true, width });
     } else if (kind === "circle") {
       const c = pt(kid(g, "center"));
       const e = pt(kid(g, "end"));
-      out.push({ type: "circle", pts: circlePoly(c, Math.hypot(e[0] - c[0], e[1] - c[1])), closed: true, width });
+      const radius = Math.hypot(e[0] - c[0], e[1] - c[1]);
+      const count = tolerance ? circleSteps(radius, tolerance) : 32;
+      out.push({ type: "circle", pts: circlePoly(c, radius, count), closed: true, width });
     } else if (kind === "poly") {
       const pts = kids(kid(g, "pts") ?? [], "xy").map(pt);
       if (pts.length) out.push({ type: "poly", pts, closed: true, width });
@@ -89,7 +97,7 @@ export function shapesOn(node: SNode, layer: string, prefix: "fp_" | "gr_"): Sha
  * Closed outlines from a set of shapes: closed shapes as they are, open ones (lines, arcs) chained by their endpoints
  * (within `tol` mm) into loops. Open chains that do not close are dropped.
  */
-export function loops(shapes: Shape[], tol = 0.02): Poly[] {
+export function loops(shapes: Shape[], tol = 0.02, onOpen?: () => void): Poly[] {
   const out: Poly[] = shapes.filter((s) => s.closed && s.pts.length >= 3).map((s) => s.pts);
   const open = shapes.filter((s) => !s.closed && s.pts.length >= 2).map((s) => s.pts.map((p) => [...p] as Pt));
   const near = (a: Pt, b: Pt) => Math.hypot(a[0] - b[0], a[1] - b[1]) <= tol;
@@ -115,6 +123,7 @@ export function loops(shapes: Shape[], tol = 0.02): Poly[] {
       }
     }
     if (chain.length >= 4 && near(chain[0]!, chain[chain.length - 1]!)) out.push(chain.slice(0, -1));
+    else onOpen?.();
   }
   return out;
 }

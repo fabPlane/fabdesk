@@ -9,8 +9,9 @@
  * JSON file, progress comes back as stdout lines `@@progress {"p":0.5,"n":"note"}`, the result as a JSON file
  * `{ok:true,result}` or `{ok:false,error,name}`. Tasks are named here; add one by adding a case to `runChildTask`.
  */
+import { join } from "node:path";
 import { readFile } from "node:fs/promises";
-import { runAcceptance, edit } from "@fabdesk/board-workflow";
+import { edit } from "@fabdesk/board-workflow";
 import { parseDrcJson, runDrc } from "@fabdesk/kicad";
 
 export type ChildTaskName = "edit";
@@ -41,6 +42,7 @@ export interface EditChildInput {
   mode: "impact" | "apply" | "proof";
   pcb?: string;
   candidate?: string;
+  afterRepair?: boolean;
   /** kicad-cli for the scoring DRC (null for impact, which runs none). */
   kicadCli: string | null;
 }
@@ -66,18 +68,17 @@ export async function runChildTask(task: string, input: unknown, onProgress: (fr
       mode: i.mode,
       ...(i.pcb ? { pcb: i.pcb } : {}),
       ...(i.candidate ? { candidate: i.candidate } : {}),
+      ...(i.afterRepair ? { afterRepair: true } : {}),
       runners: {
         progress: onProgress,
-        accept: (dir, pcb) => {
-          if (!cli) throw new Error("kicad-cli is needed to score the board");
-          return runAcceptance(dir, {
-            pcb,
-            parity: true,
-            drc: async ({ board, parity, outFile }) => {
-              const r = await liveDrc(cli, { board, outFile, parity });
-              return { violations: r.violations, unconnected: r.unconnected.length, parity: r.schematicParity.length };
-            },
-          });
+        drc: async (dir, pcb) => {
+          if (!cli) throw new Error("kicad-cli is needed for native evidence");
+          const outFile = join(dir, "edit-native-drc.json");
+          await runDrc(
+            { path: cli, version: "" },
+            { board: join(dir, pcb), outFile, severity: "project", schematicParity: true, refillZones: true, includeDangling: true },
+          );
+          return JSON.parse(await readFile(outFile, "utf8"));
         },
         // repair (the last-mile bench) runs in the parent between apply and proof
       },

@@ -3,13 +3,11 @@ import { acceptSummary, AcceptRecord, boardChecksLabel, boardReviewLabel, BoardC
 
 const base: BoardChecks = { used: true, state: "current", failing: [], baselineFailing: [], regressions: [], mode: "strict" };
 describe("boardChecksLabel", () => {
-  test("says what is known and never approves", () => {
-    expect(boardChecksLabel({ ...base, state: "none" })).toBe("A1-A9 not measured yet");
-    expect(boardChecksLabel({ ...base, state: "stale" })).toBe("A1-A9 measured on an earlier board");
-    expect(boardChecksLabel(base)).toBe("A1-A9 pass");
-    expect(boardChecksLabel({ ...base, failing: ["A3"], regressions: ["A3"] })).toBe("A1-A9: newly failing A3");
-    expect(boardChecksLabel({ ...base, failing: ["A2", "A3"], baselineFailing: ["A2", "A3"], mode: "no-regression" })).toBe("No new failure; 2 checks failed before the work (A2, A3)");
-    expect(boardChecksLabel({ ...base, failing: ["A8"], baselineFailing: ["A8"] })).toBe("A1-A9 failing A8");
+  test("reports native counts without acceptance styling",()=>{
+    expect(boardChecksLabel({...base,state:"none"})).toBe("KiCad DRC not measured yet");
+    expect(boardChecksLabel({...base,state:"stale"})).toBe("KiCad DRC measured on an earlier design");
+    expect(boardChecksLabel(base)).toContain("Legacy check record");
+    expect(boardChecksLabel({...base,kicad:{errors:2,warnings:3,unconnected:4,parity:5},newItems:{errors:1,unconnected:2,parity:3}})).toBe("KiCad: 2 errors, 4 unconnected, 3 warnings; new: 1 errors, 2 unconnected, 3 parity");
   });
 });
 
@@ -29,4 +27,9 @@ describe("acceptance records", () => {
     expect(r.results[0]).toEqual({ code: "A3", status: "fail", figures: {}, evidence: [] });
     expect(AcceptRecord.safeParse({ at: "t", sha256: "x", results: [{ code: "A10", status: "pass" }] }).success).toBe(false);
   });
+});
+
+test("old check answers remain parseable without claiming native evidence",()=>{
+ const state=BoardChecks.parse({...base,baseline:"unknown",failing:["A1"],regressions:[],mode:"no-regression"});
+ expect(boardChecksLabel(state)).toContain("Legacy check record");
 });

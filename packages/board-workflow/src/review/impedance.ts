@@ -105,12 +105,9 @@ export function zdiff(w: number, s: number, geo: Geo): number {
 
 /** (ohm, tolerance, profile key) from the class's own target text, its name (USB90, PAIR_HDMI_100R), or the profiles file. */
 export function targetOf(name: string, cls: { target?: unknown }, profiles: Record<string, InterfaceProfile>): [number | null, number, string | null] {
-  const txt = String(cls.target ?? "");
-  const m = /(\d{2,3})\s*ohm/i.exec(txt) ?? /(\d{2,3})R(?:_|$)/.exec(name) ?? /(?:USB|LVDS|HDMI|PCIE|DP)(\d{2,3})/i.exec(name);
-  const tol = /\+\/-\s*(\d+)\s*%/.exec(txt);
-  for (const [key, prof] of Object.entries(profiles))
-    if (new RegExp(prof.match, "i").test(name)) return [m ? Number(m[1]) : prof.zdiff, tol ? Number(tol[1]) : prof.tol_pct, key];
-  return [m ? Number(m[1]) : null, tol ? Number(tol[1]) : 10.0, null];
+  const txt=String(cls.target??"");
+  const m=/(\d+(?:\.\d+)?)\s*(?:ohm|Ω)/i.exec(txt),tol=/\+\/-\s*(\d+)\s*%/.exec(txt);
+  return [m?Number(m[1]):null,tol?Number(tol[1]):10,null];
 }
 
 function segDist(p: [number, number], a: [number, number], b: [number, number]): number {

@@ -1,5 +1,5 @@
 /** Explicit native PCB setup and placement following schematic forward annotation. */
-import { readCopper, recordRemoval, quality, qualityText } from "../routing-quality";
+import { readCopper, recordRemoval, quality, copperChangeText } from "../routing-quality";
 import { z } from "zod/v4";
 import { ToolError, defineTool, mutationInputObject } from "../registry";
 import { ok } from "./common";
@@ -126,12 +126,7 @@ export const pcb_place = defineTool({
       );
     if (removedFacts)
       staleLines.push(
-        qualityText({
-          nets: removedFacts.nets,
-          pairs: [],
-          reference: [],
-          lengthConvention: "chord",
-        }),
+        copperChangeText(removedFacts),
       );
     const base = result.missing.length
       ? `Placement blocked; unknown references: ${result.missing.join(", ")}.`

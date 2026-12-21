@@ -145,13 +145,11 @@ export function buildCommentAskPrompt(comment: BoardComment): string {
   const inspect =
     comment.anchor.view === "schematic"
       ? "schematic_inspect"
-      : comment.anchor.view === "pcb"
-        ? "pcb_inspect"
-        : "design_inspect";
+      : "pcb_inspect";
   const lines = [
     "Answer the pinned board comment below from what the design says is there.",
-    `Use ${inspect} (and design_inspect if you need the wider net) with the reference, net, or nearby coordinates.`,
-    "Then call comment_answer with this comment id. If the design does not say, say so.",
+    `Use ${inspect} with the reference, net, or nearby coordinates.`,
+    "Then call board_comments (action='answer') with this comment id. If the design does not say, say so.",
     "",
     `Comment id: ${comment.id}`,
     `View: ${comment.anchor.view}`,
