@@ -19,7 +19,8 @@ The action keeps a single comment per pull request, headed **PCB diff** (or your
 - One section per changed board:
   - its path (and its old path if it was renamed);
   - a one-line headline such as `1 part added · 2 parts moved · tracks +14 / −9 · nets +1 / −0`,
-    plus the board size, shown as `old → new` when the outline changed;
+    plus the board size, shown as `old → new` when the size changed. A change to the Edge.Cuts
+    shape (a cutout, a moved edge) is reported as "outline changed" and drawn in red and green;
   - a **Before | After** pair of drawings, both in the same frame so they line up;
   - a **Detail · before | Detail · after** pair cropped to the changed area, when the change
     covers only a small part of the board;
@@ -44,8 +45,6 @@ name: PCB diff
 
 on:
   pull_request:
-    paths:
-      - "**/*.kicad_pcb"
 
 permissions:
   contents: write # push drawings to the pcb-diff-assets branch
@@ -66,7 +65,13 @@ jobs:
       - uses: fabPlane/fabdesk/packages/board-diff@main
 ```
 
-That's the whole setup. You don't need `fetch-depth: 0`: the action fetches the two commits it
+That's the whole setup. Leave `paths:` off the `pull_request` trigger: GitHub checks that filter
+against the whole pull request, so a push that reverts every board change would skip the run and
+leave the old report in the comment. Without the filter that run replaces it with "No board files
+changed". A pull request that never touched a board gets no comment. To watch only some boards,
+use the action's `paths` input instead.
+
+You don't need `fetch-depth: 0`: the action fetches the two commits it
 compares from a default one-commit checkout. For reproducible runs, pin a commit SHA instead of
 `@main`.
 

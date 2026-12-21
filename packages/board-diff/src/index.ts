@@ -26,6 +26,7 @@ export { mergeSnapshots, snapshotFromSources } from "./snapshot";
 export { diffBoards, diffSummary, formatDiffText } from "./diff";
 export {
   boardChangeRegion,
+  boardOutlineChange,
   boardDrawingSvg,
   boardPadBoxes,
   boardPairDrawings,

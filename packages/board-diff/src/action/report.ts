@@ -5,6 +5,7 @@
 import {
   boardChangeRegion,
   boardDrawingSvg,
+  boardOutlineChange,
   boardPairDrawings,
   boardPairFrame,
   boardSize,
@@ -145,8 +146,11 @@ export function buildBoardReport(change: BoardFileChange, taken: Set<string> = n
     const { diff, changes } = comparison;
     const size = boardSize(comparison.to), previousSize = boardSize(comparison.from);
     const resized = !!size !== !!previousSize || (!!size && !!previousSize && (size.width !== previousSize.width || size.height !== previousSize.height));
-    const headline = headlineOf(changes, diff);
-    const hasDesignChange = headline !== "" || resized;
+    // The Edge.Cuts geometry itself, so a cutout or a reshaped edge inside the same bounds counts.
+    const outline = boardOutlineChange(comparison);
+    const outlineChanged = resized || outline.added.length > 0 || outline.removed.length > 0;
+    const headline = [headlineOf(changes, diff), ...(outlineChanged ? ["outline changed"] : [])].filter(Boolean).join(" · ");
+    const hasDesignChange = headline !== "";
     const images: BoardReport["images"] = {};
     if (hasDesignChange) {
       const pair = boardPairDrawings(comparison);
@@ -161,7 +165,7 @@ export function buildBoardReport(change: BoardFileChange, taken: Set<string> = n
     }
     return {
       ...base,
-      headline: headline || (resized ? "Outline changed" : "No part, copper or net changes"),
+      headline: headline === "outline changed" ? "Outline changed" : headline || "No part, copper or net changes",
       hasDesignChange,
       ...(size ? { size } : {}),
       ...(resized && previousSize ? { previousSize } : {}),

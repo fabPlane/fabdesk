@@ -1,16 +1,14 @@
 # Dogfoods the PCB diff action (packages/board-diff/action.yml) on this repository's own boards
-# (test fixtures under packages/*/test and apps/*/test, for example). A pull request that touches
-# only the action runs it too: with no board changes it comments nothing, so the run just proves
-# the action still starts. Use workflow_dispatch to draw any two revisions.
+# (test fixtures under packages/*/test and apps/*/test, for example). It runs on every pull
+# request, with no `paths` filter: GitHub evaluates that filter against the whole pull request, so
+# a push that reverts every board change would skip the run that has to refresh the old comment.
+# With no board changes and no earlier comment it comments nothing. Use workflow_dispatch to draw
+# any two revisions.
 # Usage for other repositories: packages/board-diff/README.md; notes: docs/pcb-diff-action.md.
 name: PCB diff
 
 on:
   pull_request:
-    paths:
-      - "**/*.kicad_pcb"
-      - "packages/board-diff/**"
-      - ".github/workflows/pcb-diff.yml"
   workflow_dispatch:
     inputs:
       base:

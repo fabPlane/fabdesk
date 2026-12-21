@@ -94,6 +94,33 @@ export function boardPadBoxes(component: ComponentSnapshot): BoardPadBox[] {
   });
 }
 
+function outlineSegments(snapshot: BoardSnapshot): Map<string, Point[][]> {
+  const paths = snapshot.outlinePaths ?? (snapshot.outline.length > 1 ? [[...snapshot.outline, snapshot.outline[0]!]] : []);
+  // Hundredths of a millimetre: far below anything a fab resolves, above arc-flattening noise.
+  const key = (p: Point) => `${Math.round(p.x * 100)},${Math.round(p.y * 100)}`;
+  const segments = new Map<string, Point[][]>();
+  for (const path of paths) {
+    for (let i = 1; i < path.length; i += 1) {
+      const a = key(path[i - 1]!), b = key(path[i]!);
+      if (a === b) continue;
+      const id = a < b ? `${a} ${b}` : `${b} ${a}`;
+      segments.set(id, [...(segments.get(id) ?? []), [path[i - 1]!, path[i]!]]);
+    }
+  }
+  return segments;
+}
+
+/**
+ * Edge.Cuts segments that exist on only one side, compared as geometry: drawing order, direction
+ * and the primitive used (a rectangle or four lines) do not matter, an internal cutout does.
+ */
+export function boardOutlineChange(comparison: Pick<BoardPairComparison, "from" | "to">): { added: Point[][]; removed: Point[][] } {
+  const before = outlineSegments(comparison.from), after = outlineSegments(comparison.to);
+  const only = (mine: Map<string, Point[][]>, other: Map<string, Point[][]>) =>
+    [...mine].flatMap(([id, segments]) => segments.slice(other.get(id)?.length ?? 0));
+  return { added: only(after, before), removed: only(before, after) };
+}
+
 /** Physical board size from Edge.Cuts; null when the board declares no outline. */
 export function boardSize(snapshot: BoardSnapshot): { width: number; height: number } | null {
   const box = boxOf(snapshot.outline);
@@ -211,11 +238,18 @@ function unionBox(boxes: Array<BoardBox | null>): BoardBox {
   };
 }
 
+function changedOutline(segments: Point[][] | undefined, color: string): string {
+  return (segments ?? []).map((segment) => `<path data-board-outline-change="true" d="${segment.map((p, i) => `${i === 0 ? "M" : "L"}${p.x} ${p.y}`).join(" ")}" fill="none" stroke="${color}" stroke-width="0.35" stroke-linecap="round"/>`).join("");
+}
+
 export function boardDrawingSvg(snapshot: BoardSnapshot, opts: {
   box?: BoardBox;
   roles?: ReadonlyMap<string, BoardPartRole>;
   addedCopper?: ReadonlySet<string>;
   removedCopper?: ReadonlySet<string>;
+  /** Edge.Cuts segments to draw in the added / removed colour, over the outline. */
+  addedOutline?: Point[][];
+  removedOutline?: Point[][];
 } = {}): string {
   const box = opts.box ?? unionBox([collectBox(snapshot)]);
   const margin = Math.max(2, Math.max(box.maxX - box.minX, box.maxY - box.minY) * 0.04);
@@ -234,6 +268,7 @@ export function boardDrawingSvg(snapshot: BoardSnapshot, opts: {
   ${drawTracks(loud, "pcb", changedColor)}
   ${drawVias(snapshot.vias, MUTED_COPPER)}
   ${drawOutline(snapshot.outline, "#0f172a", snapshot.outlinePaths)}
+  ${changedOutline(opts.removedOutline, ROLE_COLORS.removed)}${changedOutline(opts.addedOutline, ROLE_COLORS.added)}
   ${parts}
 </svg>
 `;
@@ -266,6 +301,8 @@ export function boardChangeRegion(comparison: BoardPairComparison): BoardBox | n
   for (const zone of [...diff.zones.added, ...diff.zones.removed, ...diff.zones.changed.flatMap((c) => [c.before, c.after])]) {
     points.push(...zone.points);
   }
+  const outline = boardOutlineChange(comparison);
+  points.push(...outline.added.flat(), ...outline.removed.flat());
   return boxOf(points);
 }
 
@@ -282,8 +319,9 @@ export function boardPairDrawings(comparison: BoardPairComparison, opts: { box?:
     if (change.fromRef) fromRoles.set(change.fromRef, role);
     if (change.toRef) toRoles.set(change.toRef, role);
   }
+  const outline = boardOutlineChange(comparison);
   return {
-    from: boardDrawingSvg(from, { box, roles: fromRoles, removedCopper: new Set(diff.tracks.removed.map((track) => track.id)) }),
-    to: boardDrawingSvg(to, { box, roles: toRoles, addedCopper: new Set(diff.tracks.added.map((track) => track.id)) }),
+    from: boardDrawingSvg(from, { box, roles: fromRoles, removedCopper: new Set(diff.tracks.removed.map((track) => track.id)), removedOutline: outline.removed }),
+    to: boardDrawingSvg(to, { box, roles: toRoles, addedCopper: new Set(diff.tracks.added.map((track) => track.id)), addedOutline: outline.added }),
   };
 }

@@ -59,6 +59,37 @@ describe("buildBoardReports", () => {
     expect(report).toMatchObject({ hasDesignChange: true, headline: "Outline changed", size: { width: 120, height: 80 }, previousSize: { width: 100, height: 80 } });
   });
 
+  test("an internal cutout that keeps the outer size is a design change with drawings", () => {
+    const before = pcb([part("R1", 10, 10)]);
+    const cutout = `(gr_rect (start 40 30) (end 50 40) (stroke (width 0.1)) (layer "Edge.Cuts"))`;
+    const [report] = buildBoardReports([{ path: "a.kicad_pcb", status: "modified", before, after: pcb([part("R1", 10, 10)], cutout) }]);
+    expect(report).toMatchObject({ hasDesignChange: true, headline: "Outline changed", size: { width: 100, height: 80 } });
+    expect(report!.previousSize).toBeUndefined();
+    expect(Object.keys(report!.images).sort()).toEqual(["after", "before", "detail-after", "detail-before"]);
+    expect(report!.images.after).toContain("data-board-outline-change");
+    expect(report!.images.before).not.toContain("data-board-outline-change");
+
+    const [circle] = buildBoardReports([{
+      path: "b.kicad_pcb",
+      status: "modified",
+      before: pcb([part("R1", 10, 10)], track(10, 10, 14, 10)),
+      after: pcb([part("R1", 10, 10)], `${track(10, 10, 14, 12)} (gr_circle (center 50 40) (end 53 40) (stroke (width 0.1)) (layer "Edge.Cuts"))`),
+    }]);
+    expect(circle!.headline).toBe("tracks +1 / −1 · outline changed");
+  });
+
+  test("the same outline redrawn with other primitives or on another sheet position is not a change", () => {
+    const rect = pcb([part("R1", 10, 10)]);
+    const lines = rect.replace(
+      /\(gr_rect[^\n]*/,
+      [[100, 80, 0, 80], [0, 0, 100, 0], [100, 0, 100, 80], [0, 80, 0, 0]]
+        .map(([x1, y1, x2, y2]) => `(gr_line (start ${x1} ${y1}) (end ${x2} ${y2}) (stroke (width 0.1)) (layer "Edge.Cuts"))`).join("\n  "),
+    );
+    expect(lines).not.toContain("gr_rect");
+    const [redrawn] = buildBoardReports([{ path: "a.kicad_pcb", status: "modified", before: rect, after: lines }]);
+    expect(redrawn).toMatchObject({ hasDesignChange: false, images: {} });
+  });
+
   test("slugs stay unique when two paths collapse to the same name", () => {
     const text = pcb([]);
     const slugs = buildBoardReports([

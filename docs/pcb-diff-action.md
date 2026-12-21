@@ -13,7 +13,8 @@ repository.
 
 - Other repositories use it as `uses: fabPlane/fabdesk/packages/board-diff@main` (or a pinned
   SHA). Inside fabdesk, `.github/workflows/pcb-diff.yml` uses `./packages/board-diff` and runs
-  on pull requests that touch a board, the package or the workflow. It also has a
+  on every pull request (no `paths` filter, so a push that reverts every board change still
+  refreshes the comment). It also has a
   `workflow_dispatch` form for comparing any two revisions.
 - The drawings use the pure-TypeScript parser and renderer in `@fabdesk/board-diff`, the same
   engine as the desktop Diff tab (see `visual-diff.md`).
