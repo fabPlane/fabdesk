@@ -542,7 +542,10 @@ jobs:
             exit 1
           fi
           run_id="$(printf '%s\n' "$out" | sed -n 's#.*github.com/.*/actions/runs/\([0-9][0-9]*\).*#\1#p' | tail -1)"
+          initial_not_found_retries=5
           if [ -z "$run_id" ]; then
+            # The list fallback is not an exact run ID returned by dispatch.
+            initial_not_found_retries=0
             for attempt in $(seq 1 12); do
               run_id="$(gh run list --repo TensorFleet/fabplane.com --workflow=desktop-release.yml --event workflow_dispatch --limit 10 --json databaseId,createdAt | jq --argjson since "$dispatched_at" '[.[] | select((.createdAt | fromdateiso8601) >= ($since - 60))] | first | .databaseId // empty')" || true
               if [ -n "$run_id" ]; then break; fi
@@ -559,11 +562,23 @@ jobs:
           # Start the 55-minute clock only after the run leaves `queued` so
           # tf-nas-ephemeral backlog does not fail a release that later succeeds.
           deadline=""
+          poll_error="$(mktemp)"
+          trap 'rm -f "$poll_error"' EXIT
           while true; do
-            info="$(gh run view "$run_id" --repo TensorFleet/fabplane.com --json status,conclusion)" || {
-              echo "::error::Failed to read TensorFleet/fabplane.com desktop-release.yml run $run_id. Secret FABPLANE_RELEASE_DISPATCH_TOKEN needs Actions read on TensorFleet/fabplane.com."
+            if ! info="$(gh run view "$run_id" --repo TensorFleet/fabplane.com --json status,conclusion 2>"$poll_error")"; then
+              # GitHub can return the dispatched run ID before the run is readable.
+              # Retry only the initial 404 for that ID; never dispatch again.
+              if [ "$initial_not_found_retries" -gt 0 ] && grep -Fq 'HTTP 404: Not Found' "$poll_error"; then
+                initial_not_found_retries=$((initial_not_found_retries - 1))
+                echo "Run $run_id is not visible yet; retrying in 5 seconds"
+                sleep 5
+                continue
+              fi
+              cat "$poll_error" >&2
+              echo "::error::Failed to read TensorFleet/fabplane.com desktop-release.yml run $run_id. Check the GitHub CLI error above."
               exit 1
-            }
+            fi
+            initial_not_found_retries=0
             status="$(printf '%s\n' "$info" | jq -r '.status // empty')"
             conclusion="$(printf '%s\n' "$info" | jq -r '.conclusion // empty')"
             if [ "$status" = "completed" ]; then
