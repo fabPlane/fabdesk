@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { useQueryClient } from "@tanstack/react-query";
-import { Badge, Button, Input, Spinner } from "../components/ui";
+import { Button, Input, Spinner } from "../components/ui";
 import { acceptAuthSnapshot, deviceLoginUrl, useCore } from "@fabdesk/client-core";
 import { useAuthStore } from "@fabdesk/client-core";
 import { isMac } from "../util";
@@ -158,11 +158,18 @@ export function LoginScreen() {
         )}
         {(error || state?.error) && <div className="mt-3 text-xs text-danger">{error ?? state?.error}</div>}
         {devOptions && host.setLocalAuth && (
-          <div className="mt-5 border-t border-border pt-4">
-            <div className="mb-2 flex items-center justify-center gap-2 text-xs text-muted">
-              <Badge tone="warning">dev</Badge> Local mode skips sign-in and restarts the core daemon with --local-auth.
+          <div className="mt-5">
+            <div className="mb-4 flex items-center gap-3 text-[11px] uppercase tracking-wider text-muted">
+              <span className="h-px flex-1 bg-border" />
+              or
+              <span className="h-px flex-1 bg-border" />
             </div>
-            <Button className="w-full" onClick={() => void host.setLocalAuth?.(true)}>
+            <Button
+              className="w-full shadow-sm"
+              // Inline, because `cn` does not resolve conflicts with the Button's own size classes.
+              style={{ height: 44, fontSize: 14, fontWeight: 600, borderRadius: 8 }}
+              onClick={() => void host.setLocalAuth?.(true)}
+            >
               Continue in local mode
             </Button>
           </div>
