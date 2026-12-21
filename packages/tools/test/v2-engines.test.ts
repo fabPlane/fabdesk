@@ -1975,3 +1975,24 @@ test("routing replies bound large lists without changing the score used for adop
   expect(preview).toMatchObject({ totals: { openNets: 100, shortIds: 100 } });
   expect(score.openNets).toHaveLength(100);
 });
+
+test("repair remembers stalls across registries, changing budget or geometry permits another solve", async () => {
+  const { project, invoke, services } = await makeV2Fixture("repair-convergence");
+  await writeFile(
+    join(project.dir, "board.intent.json"),
+    JSON.stringify({ source: "brief", minWidthMm: { LED_A: 0.4 } }),
+  );
+  const args = { action: "repair", router: "fab_router", adopt: "never" };
+  for (let i = 0; i < 3; i++)
+    expect((await invoke("board_route", args)).json).toMatchObject({ stop: "no progress" });
+  const registry = createV2Registry();
+  const factory = contextFactory(services, project);
+  const run = (params: typeof args & { timeoutSeconds?: number }) =>
+    registry.invoke("board_route", params, (ref) =>
+      factory({ def: registry.get("board_route")!, projectRef: ref }),
+    );
+  expect((await run(args)).json).toMatchObject({ history: [], convergence: { shouldStop: true } });
+  expect((await run({ ...args, timeoutSeconds: 50 })).json).toMatchObject({ stop: "no progress" });
+  await writeFile(join(project.dir, "board.kicad_pcb"), SAMPLE_PCB.replace("(width 0.35)", "(width 0.34)"));
+  expect((await run(args)).json).toMatchObject({ stop: "no progress" });
+});

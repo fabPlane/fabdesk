@@ -9,7 +9,10 @@ import { pathInputs, pathPairs } from "./saved-board";
  * project-severity DRC scoring, `.kicad_pro` preservation, and ONE unified durable job controller.
  */
 import { conflictingCopper, conflictIds, mergeConflictRepair } from "./conflicts";
-import { randomUUID } from "node:crypto";
+import { routing } from "@fabdesk/board-workflow";
+import { snapshotFromKicadPcb } from "@fabdesk/board-diff";
+import { priorConvergence, recordConvergenceAttempt } from "../convergence-ledger";
+import { createHash, randomUUID } from "node:crypto";
 import { copyFile, mkdir, readFile, rename, writeFile } from "node:fs/promises";
 import { basename, dirname, join, relative } from "node:path";
 import { z } from "zod/v4";
@@ -333,6 +336,7 @@ async function pickAutoRouter(
 }
 
 type VariantOutcome = {
+  observedStages?: routing.StageDiagnostic[];
   label: string;
   router: ConcreteRouter;
   stageDir: string;
@@ -345,6 +349,55 @@ type VariantOutcome = {
   narrowedNets: string[];
   regressions?: string[];
 };
+
+function solverReport(attempt: VariantOutcome) {
+  const engine = attempt.router;
+  const measured = attempt.after;
+  const error = attempt.error ?? "";
+  const timedOut = /timeout|timed out|deadline/i.test(error);
+  const unsupported = /unsupported|does not support/i.test(error);
+  const stages = attempt.observedStages ?? [];
+  const result =
+    !measured && !timedOut && !unsupported
+      ? null
+      : routing.classifySolverOutcome({
+          engine,
+          stages,
+          timedOut,
+          completed:
+            !!measured &&
+            !error &&
+            !measured.errors &&
+            !attempt.narrowedNets.length &&
+            !attempt.regressions?.length,
+          unroutedCount: measured?.unconnected ?? attempt.before.unconnected,
+          ...(unsupported ? { unsupportedCapability: error } : {}),
+        });
+  return {
+    label: attempt.label,
+    engine,
+    plannedStages: routing.ENGINE_STAGE_MAP[engine],
+    stages,
+    result,
+    ...(error ? { error } : {}),
+  };
+}
+
+function escapeScreen(text: string, width?: number, clearance?: number) {
+  const snapshot = snapshotFromKicadPcb(text);
+  if (snapshot.components.reduce((n, c) => n + (c.pads?.length ?? 0), 0) > 4000)
+    return { skipped: "pad count exceeds pairwise screening budget" };
+  const analysis = routing.analyzePadEscapeFeasibility(snapshot, {
+    ...(width ? { minTraceWidthMm: width } : {}),
+    ...(clearance !== undefined ? { minClearanceMm: clearance } : {}),
+  });
+  return {
+    advisory: true,
+    checkedPads: analysis.checkedPads,
+    possibleTraps: analysis.trappedPads.length,
+    examples: analysis.trappedPads.slice(0, 20),
+  };
+}
 
 export function isVariantBetter(v: VariantOutcome, before: ScoreSummary): boolean {
   if (v.error || !v.after || v.regressions?.length) return false;
@@ -449,6 +502,21 @@ async function runSingleVariant(
   },
 ): Promise<VariantOutcome> {
   const started = Date.now();
+  const observedStages: routing.StageDiagnostic[] = [];
+  let activeStage: routing.RoutingStageName | undefined;
+  let stageStart = started;
+  const record = (
+    stage: routing.RoutingStageName,
+    status: routing.StageDiagnostic["status"],
+    detail?: string,
+  ) =>
+    observedStages.push({
+      engine: params.router,
+      stage,
+      status,
+      durationMs: Date.now() - stageStart,
+      ...(detail ? { detail } : {}),
+    });
   const toClear = [...new Set([...(params.unrouteFirst ? (params.nets ?? []) : []), ...(params.ripNets ?? [])])];
   const usesCanonicalStageName =
     params.router === "freerouting" ||
@@ -534,6 +602,8 @@ async function runSingleVariant(
         : undefined;
 
     let message = "";
+    stageStart = Date.now();
+    activeStage = "global_and_detail_route";
     if (params.router === "freerouting" || params.router === "fab_router") {
       bridgeOpen = true;
       const targetNets = effectiveNets;
@@ -691,6 +761,8 @@ async function runSingleVariant(
       message = `KRT completed (${record.stages.length} stage(s))`;
     }
 
+    record("global_and_detail_route","executed");
+    activeStage = undefined;
     await restorePro();
     await releaseStageBridge();
     if (params.repair) {
@@ -700,7 +772,11 @@ async function runSingleVariant(
     }
     await finalizeStageNames(params.stageDir, stageStem, stagePcbName, params.stem, params.pcbName);
 
+    activeStage = "independent_drc_verify";
+    stageStart = Date.now();
     const score = await scoreStageBoard(ctx, cli, finalBoardPath, join(params.stageDir, "drc-after.json"));
+    record("independent_drc_verify","executed","KiCad project severity with zone refill");
+    activeStage = undefined;
     const priorOpens = new Set(params.before.openNets);
     const after = {
       ...score,
@@ -749,6 +825,7 @@ async function runSingleVariant(
       router: params.router,
       stageDir: params.stageDir,
       boardPath: finalBoardPath,
+      observedStages,
       wallMs: Date.now() - started,
       message,
       before: params.before,
@@ -756,6 +833,7 @@ async function runSingleVariant(
       narrowedNets,
     };
   } catch (error) {
+    if (activeStage) record(activeStage,"failed");
     await restorePro().catch(() => undefined);
     if (ctx.signal.aborted || (error instanceof ToolError && error.code === "cancelled")) {
       throw error instanceof ToolError ? error : new ToolError("route cancelled", "cancelled");
@@ -765,6 +843,7 @@ async function runSingleVariant(
       router: params.router,
       stageDir: params.stageDir,
       boardPath: finalBoardPath,
+      observedStages,
       wallMs: Date.now() - started,
       message: "",
       error: error instanceof Error ? error.message : String(error),
@@ -951,6 +1030,7 @@ export const board_route = defineTool({
         ];
         return ok(lines.join("\n"), {
           drc,
+          padEscape:escapeScreen(await readFile(files.pcb,"utf8"),args.widthMm,args.clearanceMm),
           walls: walls.slice(0, 40),
           crossings: crossings.slice(0, 30),
           pairs: pairMeasures,
@@ -988,6 +1068,7 @@ export const board_route = defineTool({
         // Capture one consistent pre-routing origin snapshot before staging or routing any variant.
         const originFiles = await designFileHashes(project.dir, { pcb: pcbRel });
         const boardText = await readFile(files.pcb, "utf8");
+        const padEscape = escapeScreen(boardText,args.widthMm,args.clearanceMm);
         const before = await scoreStageBoard(ctx, cli, files.pcb, join(runDir, "drc-before.json"));
         const preview = inlineScore(before);
         const scoreFile = join(runDir, "score-before.json");
@@ -999,6 +1080,10 @@ export const board_route = defineTool({
         const baseline = { before: preview, ...(scoreReport ? { scoreReport } : {}) };
         const intent = await loadIntent(project.dir, files.pcb);
         if (args.action === "repair") {
+          const reservations = new routing.ReversibleReservationSet();
+          const released:string[] = [];
+          const diagnostics:ReturnType<typeof solverReport>[] = [];
+          let convergence;
           const skippedLocked = new Map<string, ReturnType<typeof conflictingCopper>["skippedLocked"][number]>();
           const history = [];
           let best = before;
@@ -1017,16 +1102,24 @@ export const board_route = defineTool({
               args.locksApproved,
             );
             for (const item of repair.skippedLocked) skippedLocked.set(item.id, item);
+            for (const item of repair.skippedLocked) reservations.add(item.net,"user_locked");
             const opens = best.openNets.filter(inScope);
             const violation = review.checks.find(
               (c) => c.status === "outside" && c.nets.every(inScope),
             );
             const reroute = !repair.nets.length && !opens.length;
-            const targets = repair.nets.length
+            let targets = repair.nets.length
               ? repair.nets
               : opens.length
                 ? opens
                 : (violation?.nets ?? []);
+            const held = new Set(reservations.activeNets());
+            const unreserved = targets.filter((net) => !held.has(net));
+            if (unreserved.length) targets = unreserved;
+            else if (targets.length) {
+              released.push(...reservations.releaseSolverReservations());
+              targets = targets.filter((net) => !reservations.activeNets().includes(net));
+            }
             if (!targets.length) {
               stop = repair.skippedLocked.length ? "locked shorted copper" : "no eligible routing targets";
               break;
@@ -1050,6 +1143,23 @@ export const board_route = defineTool({
             const timeoutMs = deadline - Date.now();
             if (timeoutMs < 1) {
               stop = "time limit";
+              break;
+            }
+            const geometryHash = createHash("sha256")
+              .update(seed)
+              .update(JSON.stringify([originFiles, intent?.sha256]))
+              .digest("hex");
+            const strategyKey = createHash("sha256")
+              .update(JSON.stringify([router, targets, perNet, pairs, args]))
+              .digest("hex");
+            convergence = await priorConvergence(
+              project.dir,
+              geometryHash,
+              strategyKey,
+              project.workspaceDir,
+            );
+            if (convergence.shouldStop) {
+              stop = convergence.reason!;
               break;
             }
             const attempt = await runSingleVariant(ctx, cli, {
@@ -1080,6 +1190,7 @@ export const board_route = defineTool({
             });
             const candidatePath = relative(project.dir, attempt.boardPath);
             if (!attempt.after || attempt.error) {
+              diagnostics.push(solverReport(attempt));
               history.push({ pass, router, targets, accepted: false, error: attempt.error });
               stop = "router failed";
               break;
@@ -1087,6 +1198,8 @@ export const board_route = defineTool({
             const next = await readFile(attempt.boardPath, "utf8");
             const measured = repairMetrics(next, intent?.data);
             const regressions = regressionsSince(review, measured);
+            attempt.regressions = regressions;
+            diagnostics.push(solverReport(attempt));
             const after = attempt.after;
             // Keep measurable progress toward this pass's target, even across several passes.
             const targetIndex = violation ? review.checks.indexOf(violation) : -1;
@@ -1114,10 +1227,28 @@ export const board_route = defineTool({
               narrowed: attempt.narrowedNets,
               checks: measured.checks,
             });
+            ctx.signal.throwIfAborted();
+            if ((await readFile(files.pcb, "utf8")) !== boardText)
+              throw new ToolError("Source changed during repair.", "precondition");
+            convergence = await recordConvergenceAttempt({
+              projectDir: project.dir,
+              ...(project.workspaceDir ? { workspaceDir: project.workspaceDir } : {}),
+              geometryHash,
+              strategyKey,
+              failureSignature: JSON.stringify([
+                safe ? "no progress" : "regression",
+                after.errors,
+                after.openNets,
+                regressions,
+              ]),
+              outcome: accepted ? "progress" : "failed",
+            });
             if (!accepted) {
+              released.push(...reservations.releaseSolverReservations());
               stop = safe ? "no progress" : "regression";
               break;
             }
+            for (const net of targets) if (!after.openNets.includes(net)) reservations.add(net,"solver_reserved","completed repair target");
             best = after;
             seed = next;
             review = measured;
@@ -1134,7 +1265,7 @@ export const board_route = defineTool({
             );
           const candidatePath = winner ? relative(project.dir, winner.boardPath) : null;
           const report = join(runDir, "repair.json");
-          await writeJson(report, { before, history, stop, candidatePath, intent, skippedLocked: [...skippedLocked.values()] });
+          await writeJson(report, { before, history, stop, candidatePath, intent, diagnostics, convergence, padEscape, reservations:reservations.snapshot(),released, skippedLocked: [...skippedLocked.values()] });
           let adoption;
           if (winner && args.adopt !== "never") {
             releaseJob();
@@ -1173,6 +1304,7 @@ export const board_route = defineTool({
             {
               before: preview,
               best: inlineScore(best),
+              convergence, padEscape, diagnostics, reservations:reservations.snapshot(),released,
               skippedLocked: [...skippedLocked.values()],
               history: history.map(step => ({
                 ...step,
@@ -1476,6 +1608,7 @@ export const board_route = defineTool({
             adopted: adoptedLabel,
             ...(intent ? {intent: intent.sha256, regressions: outcomes.map(o => o.regressions ?? [])} : {}),
             variants: summaryRows,
+            padEscape, diagnostics: outcomes.map(solverReport),
             ...(adoption ? { adoption: adoption.data } : {}),
             ...(!adoption && nextAdoptArgs
               ? {

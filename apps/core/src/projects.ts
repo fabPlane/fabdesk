@@ -2,9 +2,10 @@
  * Project store: `~/fabdesk/<slug>/` directories with `fabdesk.json` manifests, mirrored in SQLite
  * for listing/lookup. Emits `project.changed` from a debounced recursive fs.watch.
  */
+import { createHash } from "node:crypto";
 import { watch, type FSWatcher } from "node:fs";
 import { mkdir, readdir, readFile, realpath, rename, rm, rmdir, stat } from "node:fs/promises";
-import { basename, isAbsolute, join, relative, resolve, sep } from "node:path";
+import { basename, dirname, extname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { spawn } from "node:child_process";
 import {
   ASSEMBLY_MANIFEST_PATH,
@@ -18,6 +19,7 @@ import {
 import {
   inspectOwnedProjectFile,
   PROJECT_FILES,
+  resolveExternalWorkspaceDir,
   ToolError,
   jailPath,
   writeJson,
@@ -65,8 +67,12 @@ export class ProjectStore implements ProjectResolver {
     private readonly repo: ProjectRepo,
     private readonly rootDir: string,
     private readonly emit: (e: CoreEvent) => void,
-    private readonly opts: { watch?: boolean; debounceMs?: number } = {},
+    private readonly opts: { watch?: boolean; debounceMs?: number; workspaceRootDir?: string } = {},
   ) {}
+
+  private workspaceRoot(): string {
+    return this.opts.workspaceRootDir ?? join(dirname(resolve(this.rootDir)), "workspaces");
+  }
 
   private uniqueSlug(preferred: string, id: string, existingSlug?: string): string {
     const taken = new Set(
@@ -181,53 +187,154 @@ export class ProjectStore implements ProjectResolver {
     return { path, exists: !!(await stat(path).catch(() => null)) };
   }
 
-  async resolve(ref: string): Promise<ProjectHandle | null> {
+  async resolve(ref: string, opts?: { boardName?: string }): Promise<ProjectHandle | null> {
     // Absolute selectors are deliberately ephemeral. In particular, a copied manifest must never
     // repoint the persistent row or ID-keyed handle belonging to the canonical project.
-    if (isAbsolute(ref) || /^[A-Za-z]:[\\/]/.test(ref)) return this.ephemeralHandle(ref);
+    if (isAbsolute(ref) && /\.kicad_(pcb|pro|sch)$/i.test(ref) && (await stat(ref).catch(()=>null))?.isFile())
+      return this.ephemeralHandle(dirname(ref), {boardName:basename(ref,extname(ref))});
+    if (isAbsolute(ref) || /^[A-Za-z]:[\\/]/.test(ref)) return this.ephemeralHandle(ref, opts);
     const row = this.repo.find(ref) ?? (ref.includes(sep) ? this.repo.find(resolve(ref)) : null);
     if (row) return this.handle(row.id);
     return null;
   }
 
-  private async ephemeralHandle(requestedDir: string): Promise<ProjectHandle | null> {
+  /**
+   * Discover ordinary (non-Fabdesk) KiCad boards in a directory without writing any files.
+   * Groups `.kicad_pro`, `.kicad_pcb`, and `.kicad_sch` files by board stem.
+   */
+  async discoverKicadBoards(dir: string): Promise<
+    Array<{ name: string; boardPro?: string; boardPcb?: string; boardSch?: string }>
+  > {
+    const entries = await readdir(dir, { withFileTypes: true }).catch(() => []);
+    const byStem = new Map<string, { name: string; boardPro?: string; boardPcb?: string; boardSch?: string }>();
+    for (const entry of entries) {
+      if (!entry.isFile()) continue;
+      const lower = entry.name.toLowerCase();
+      if (lower.endsWith(".kicad_pro") || lower.endsWith(".kicad_pcb") || lower.endsWith(".kicad_sch")) {
+        const stem = entry.name.slice(0, entry.name.length - extname(entry.name).length);
+        const rec = byStem.get(stem) ?? { name: stem };
+        if (lower.endsWith(".kicad_pro")) rec.boardPro = entry.name;
+        else if (lower.endsWith(".kicad_pcb")) rec.boardPcb = entry.name;
+        else if (lower.endsWith(".kicad_sch")) rec.boardSch = entry.name;
+        byStem.set(stem, rec);
+      }
+    }
+    const all = [...byStem.values()].sort((a, b) => a.name.localeCompare(b.name));
+    // Sub-sheets without a matching .kicad_pro or .kicad_pcb are secondary when a primary board exists.
+    const primary = all.filter((b) => b.boardPro || b.boardPcb);
+    return primary.length > 0 ? primary : all;
+  }
+
+  private async ephemeralHandle(
+    requestedDir: string,
+    opts?: { boardName?: string },
+  ): Promise<ProjectHandle | null> {
     const resolved = resolve(requestedDir);
     const metadata = await stat(resolved).catch(() => null);
     if (!metadata?.isDirectory()) return null;
     const dir = await realpath(resolved).catch(() => null);
     if (!dir) return null;
-    const required = [
-      PROJECT_FILES.manifest,
-      PROJECT_FILES.boardPro,
-      PROJECT_FILES.boardSch,
-      PROJECT_FILES.boardPcb,
-    ];
-    for (const path of required) {
-      const jailed = await jailPath(dir, path).catch(() => null);
-      const file = jailed ? await stat(jailed).catch(() => null) : null;
-      if (!file?.isFile()) return null;
-    }
+
+    // 1. Fabdesk project with manifest
     const manifest = await this.readManifest(dir);
-    if (!manifest) return null;
-    let current = manifest;
-    const h: ProjectHandle = {
-      id: manifest.id,
-      name: manifest.name,
-      dir,
-      manifest: () => current,
-      async updateManifest(patch) {
-        current = ProjectManifest.parse({
-          ...current,
-          ...patch,
+    if (manifest) {
+      const required = [
+        PROJECT_FILES.manifest,
+        PROJECT_FILES.boardPro,
+        PROJECT_FILES.boardSch,
+        PROJECT_FILES.boardPcb,
+      ];
+      let hasAllRequired = true;
+      for (const path of required) {
+        const jailed = await jailPath(dir, path).catch(() => null);
+        const file = jailed ? await stat(jailed).catch(() => null) : null;
+        if (!file?.isFile()) {
+          hasAllRequired = false;
+          break;
+        }
+      }
+      if (hasAllRequired) {
+        let current = manifest;
+        const h: ProjectHandle = {
           id: manifest.id,
-          updatedAt: new Date().toISOString(),
-        });
-        await writeJson(await jailPath(dir, PROJECT_FILES.manifest), current);
-        h.name = current.name;
-        return current;
+          name: manifest.name,
+          dir,
+          manifest: () => current,
+          async updateManifest(patch) {
+            current = ProjectManifest.parse({
+              ...current,
+              ...patch,
+              id: manifest.id,
+              updatedAt: new Date().toISOString(),
+            });
+            await writeJson(await jailPath(dir, PROJECT_FILES.manifest), current);
+            h.name = current.name;
+            return current;
+          },
+        };
+        return h;
+      }
+    }
+
+    if (manifest || await stat(join(dir,PROJECT_FILES.manifest)).catch(()=>null)) return null;
+
+    // 2. Ordinary Git-tracked / plain KiCad folder (no fabdesk.json required, zero source writes)
+    const boards = await this.discoverKicadBoards(dir);
+    if (boards.length === 0) return null;
+
+    const availableBoards = boards.map((b) => b.name);
+    let chosen = boards[0]!;
+    if (boards.length > 1 || opts?.boardName) {
+      if (!opts?.boardName) {
+        throw new ToolError(
+          `Multiple KiCad boards found in ${dir}: ${availableBoards.join(", ")}. Select a board by passing its absolute .kicad_pcb path.`,
+          "precondition",
+          { dir, availableBoards },
+        );
+      }
+      const match = boards.find((b) => b.name === opts.boardName);
+      if (!match) {
+        throw new ToolError(
+          `KiCad board "${opts.boardName}" not found in ${dir}. Available boards: ${availableBoards.join(", ")}.`,
+          "not_found",
+          { dir, availableBoards },
+        );
+      }
+      chosen = match;
+    }
+
+    const idHash = createHash("sha256").update(`${dir}\0${chosen.name}`).digest("hex").slice(0, 12);
+    const id = `ext_${idHash}`;
+    const workspaceDir = resolveExternalWorkspaceDir(`${dir}#${chosen.name}`, this.workspaceRoot());
+    const ts = new Date().toISOString();
+    const syntheticManifest = ProjectManifest.parse({
+      schema: 1,
+      id,
+      name: chosen.name || basename(dir),
+      createdAt: ts,
+      updatedAt: ts,
+      board: {},
+    });
+
+    return {
+      id,
+      name: syntheticManifest.name,
+      dir,
+      workspaceDir,
+      externalKicad: {
+        ...(chosen.boardPro ? { boardPro: chosen.boardPro } : {}),
+        ...(chosen.boardSch ? { boardSch: chosen.boardSch } : {}),
+        ...(chosen.boardPcb ? { boardPcb: chosen.boardPcb } : {}),
+        availableBoards,
+      },
+      manifest: () => syntheticManifest,
+      async updateManifest() {
+        throw new ToolError(
+          "External KiCad folders are non-destructive; fabdesk.json will not be written into the source tree.",
+          "precondition",
+        );
       },
     };
-    return h;
   }
 
   async handle(id: string): Promise<ProjectHandle | null> {

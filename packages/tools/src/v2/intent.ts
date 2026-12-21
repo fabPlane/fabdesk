@@ -1,3 +1,4 @@
+import { requirement } from "./requirements";
 import { createHash } from "node:crypto";
 import { lstat, readFile } from "node:fs/promises";
 import { relative } from "node:path";
@@ -26,6 +27,7 @@ export const intentSchema = z
     railAmps: z.record(name, positive).optional(),
     minWidthMm: z.record(name, positive).optional(),
     pairs: z.array(pair).max(100).optional(),
+    rules: z.array(requirement).min(1).max(100).optional(),
     requirements: z
       .array(z.strictObject({ source: name, requirement: z.string().trim().min(1).max(512) }))
       .max(100)

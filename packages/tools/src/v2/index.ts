@@ -1,3 +1,4 @@
+import { z } from "zod/v4";
 /**
  * Fabdesk v2 Agent Tool Surface: flat, strongly typed, direct-engine MCP primitives.
  *
@@ -22,19 +23,9 @@ import { v2PcbTools } from "./pcb";
 import { v2RouteTools } from "./route";
 import { v2DeliverTools } from "./deliver";
 import { V2_CAD_TOOLS, V2_SIM_TOOLS } from "./domains";
-import {
-  V2_COMMENTS_TOOLS,
-  V2_CONNECTIONS_TOOLS,
-  V2_SHOPPING_TOOLS,
-} from "./workspace";
+import { V2_COMMENTS_TOOLS, V2_CONNECTIONS_TOOLS, V2_SHOPPING_TOOLS } from "./workspace";
 
-export {
-  V2_CAD_TOOLS,
-  V2_SIM_TOOLS,
-  V2_COMMENTS_TOOLS,
-  V2_CONNECTIONS_TOOLS,
-  V2_SHOPPING_TOOLS,
-};
+export { V2_CAD_TOOLS, V2_SIM_TOOLS, V2_COMMENTS_TOOLS, V2_CONNECTIONS_TOOLS, V2_SHOPPING_TOOLS };
 export * from "./inspect";
 export * from "./check";
 export * from "./parts";
@@ -61,7 +52,6 @@ export const V2_CORE_TOOLS: readonly ToolDef[] = [
   ...v2RouteTools.map(asV2Core),
   // Render, Export & Revision History (3)
   ...v2DeliverTools.map(asV2Core),
-
 ];
 
 export const V2_CORE_TOOL_NAMES: readonly string[] = V2_CORE_TOOLS.map((t) => t.name);
@@ -74,6 +64,22 @@ export const V2_INSTRUCTIONS =
 export function isMcpV2Enabled(_env: NodeJS.ProcessEnv = process.env): boolean {
   return true;
 }
+
+// Keep the full definitions for project_status help. Both discovery modes expose
+// identical constraints, with longer field prose available through tool.field.
+const discoveryTools = V2_CORE_TOOLS.map((def) => ({
+  ...def,
+  inputSchema: Object.fromEntries(
+    Object.entries(def.inputSchema).map(([name, field]) => [
+      name,
+      field instanceof z.ZodType &&
+      (field.description?.length ?? 0) > 32 &&
+      !/lock|approv/i.test(name)
+        ? z.clone(field, field.def)
+        : field,
+    ]),
+  ),
+}));
 
 /** Build a flat v2 ToolRegistry containing all 19 core tools plus optional domain packs. */
 export function createV2Registry(
@@ -89,7 +95,7 @@ export function createV2Registry(
   } = {},
 ): ToolRegistry {
   const defs: ToolDef[] = [
-    ...(opts.compact ? V2_CORE_TOOLS.map(conciseTool) : V2_CORE_TOOLS),
+    ...(opts.compact ? discoveryTools.map(conciseTool) : discoveryTools),
     ...(opts.workspace ? [asV2Core(request_project_creation)] : []),
     ...(opts.includeSim ? V2_SIM_TOOLS : []),
     ...(opts.includeCad ? V2_CAD_TOOLS : []),

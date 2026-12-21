@@ -1,3 +1,4 @@
+import {datasheet,groundPart} from "./grounding";
 /**
  * Fabdesk v2 parts tools: `parts_search` and `part_describe`.
  * Direct KiCad library queries with zero hardcoded eval role filters.
@@ -10,6 +11,7 @@ async function resolveOptionalProjectDir(
   projectRef: string | undefined,
   ctx: ToolContext,
 ): Promise<string | undefined> {
+  if (ctx.accessMode === "review") return ctx.project?.dir;
   if (!projectRef) return ctx.project?.dir;
   const resolved = await ctx.services.projects.resolve(projectRef).catch(() => null);
   return resolved?.dir ?? ctx.project?.dir;
@@ -96,6 +98,8 @@ export const part_describe = defineTool({
   description:
     "Inspect exact pin numbers/names/positions of KiCad symbols or pad numbers/sizes/courtyard/3D availability of footprints. Pass libId for one part or libIds (up to 25) to inspect a batch in a single call. Omit kind to auto-detect symbol vs footprint. Pass checkFootprintLibId with a single symbol libId to verify pin-to-pad compatibility in the same call.",
   inputSchema: {
+    lcsc: z.string().regex(/^C[0-9]{1,12}$/).optional().describe("Public LCSC product code for timestamped availability."),
+    datasheet: datasheet.optional().describe("Project PDF page and optional exact rating quotations (pdftotext)."),
     kind: z.enum(["symbol", "footprint"]).optional().describe("Optional; omit to auto-detect symbol vs footprint."),
     libId: z.string().min(3).max(300).optional().describe("Single exact Library:Name identifier from parts_search."),
     libIds: z
@@ -116,9 +120,15 @@ export const part_describe = defineTool({
       .optional()
       .describe("Optional project selector (active project libraries are searched automatically when a project is open)."),
   },
-  annotations: READ_ONLY,
-  handler: async ({ kind, libId, libIds, checkFootprintLibId, project }, ctx) => {
+  annotations: {...READ_ONLY,openWorldHint:true},
+  handler: async ({ lcsc, datasheet: pdf, kind, libId, libIds, checkFootprintLibId, project }, ctx) => {
     const projectDir = await resolveOptionalProjectDir(project, ctx);
+    if ((lcsc || pdf) && libIds)
+      throw new ToolError("Ground one part per request.", "invalid_args");
+    if (lcsc && ctx.accessMode === "review")
+      throw new ToolError("Live supplier lookup unavailable in review mode.", "precondition");
+    const evidence = lcsc || pdf ? await groundPart(projectDir, lcsc, pdf, ctx.signal) : undefined;
+    if (evidence && !libId) return ok("Part evidence without CAD mapping.", evidence);
     const resolveOne = async (
       id: string,
       explicitKind?: "symbol" | "footprint",
@@ -222,6 +232,7 @@ export const part_describe = defineTool({
 
     return ok(lines.join("\n"), {
       kind: resolvedKind,
+      ...evidence,
       part,
       ...(compatibility ? { compatibility } : {}),
     });

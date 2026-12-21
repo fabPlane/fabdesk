@@ -1,3 +1,5 @@
+import { firmwareReport } from "./firmware";
+import {captureDesignRevisionFromDirectory} from "@fabdesk/board-diff";
 import { loadIntent } from "./intent";
 /**
  * Fabdesk v2 inspection tools: `project_status`, `pcb_inspect`, and `schematic_inspect`.
@@ -65,7 +67,8 @@ export const project_status = defineTool({
   handler: async ({ help }, ctx) => {
     if (help) {
       const { V2_CORE_TOOLS } = await import("./index");
-      return ok(toolHelp(help, V2_CORE_TOOLS));
+      const {isToolAllowedInMode} = await import("../access-policy");
+      return ok(toolHelp(help, V2_CORE_TOOLS.filter(t=>isToolAllowedInMode(t,ctx.accessMode ?? "edit"))));
     }
     const project = ctx.requireProject();
     const manifest = project.manifest();
@@ -157,7 +160,7 @@ export const project_status = defineTool({
       .join(", ");
 
     const lines = [
-      `Project "${project.name}" (${project.id}) at ${project.dir}`,
+      `Project "${project.name}" (${project.id}) at ${project.reviewSource ?? project.dir}`,
       `Board: ${manifest.board.layers !== undefined ? `${manifest.board.layers} copper layer(s)` : "copper layers not fixed"}${manifest.board.widthMm ? `, ${manifest.board.widthMm}x${manifest.board.heightMm ?? "?"} mm` : ""}`,
       `Files: ${Object.entries(files)
         .map(([name, info]) => `${name}=${info.exists ? info.sha256!.slice(0, 8) : "absent"}`)
@@ -181,7 +184,8 @@ export const project_status = defineTool({
     return ok(lines.join("\n"), {
       id: project.id,
       name: project.name,
-      dir: project.dir,
+      dir: project.reviewSource ?? project.dir,
+      designRevision:(await captureDesignRevisionFromDirectory(project.dir)).revisionId,
       board: manifest.board,
       files,
       kicadCli: cli ? { version: cli.version, path: cli.path } : null,
@@ -617,6 +621,7 @@ export const schematic_inspect = defineTool({
   description:
     "Inspect the saved KiCad schematic hierarchy (detail=summary) or bounded live sheet objects (detail=authoring|full, or filtered by references/netNames/objectIds). Use traces to follow a pin to a supply or signal through series R/L/FB components. Pin coordinates are absolute sheet millimetres.",
   inputSchema: {
+    firmwareMcu: z.string().min(1).optional().describe("MCU reference for saved XML pinmap and BME280 strap conflicts."),
     traces: z.array(traceQuery).min(1).max(16).optional(),
     detail: z.enum(["summary", "authoring", "full"]).default("summary"),
     sheet: z.string().min(1).optional(),
@@ -633,7 +638,7 @@ export const schematic_inspect = defineTool({
   },
   annotations: READ_ONLY,
   handler: async (
-    { traces, detail, sheet, references, netNames, objectIds, kinds, expand, limit, sheetOffset, sheetLimit },
+    { firmwareMcu, traces, detail, sheet, references, netNames, objectIds, kinds, expand, limit, sheetOffset, sheetLimit },
     ctx,
   ) => {
     const project = ctx.requireProject();
@@ -646,10 +651,34 @@ export const schematic_inspect = defineTool({
       );
     }
 
-    const hierarchy = await inspectSavedHierarchy(ctx, project, undefined, {ownedFilesOnly: !!traces});
+    const hierarchy = await inspectSavedHierarchy(ctx, project, undefined, {ownedFilesOnly: !!traces || !!firmwareMcu});
     if (ctx.board) await ctx.runInScope!(async () => {});
     const hierarchySummary = compactHierarchy(hierarchy, sheetOffset, cappedSheetLimit);
 
+    if (firmwareMcu) {
+      if (ctx.board || traces || targeted || sheet || detail !== "summary" || !hierarchy.complete)
+        throw new ToolError(
+          "Use firmwareMcu alone on a complete saved project hierarchy.",
+          "precondition",
+        );
+      const firmware = firmwareReport(await savedXml(ctx, hierarchy), firmwareMcu);
+      if (!firmware.pinmap.length)
+        throw new ToolError("No XML endpoints for this MCU.", "invalid_args");
+      return ok(
+        [
+          firmwareMcu + " pinmap: " + firmware.pinmap.length + " endpoints",
+          ...firmware.straps.map(
+            (s) =>
+              s.ref +
+              " " +
+              (s.address ?? "unresolved") +
+              " conflicting labels: " +
+              s.conflicts.join(", "),
+          ),
+        ].join("\n"),
+        { hierarchy: hierarchySummary, firmware },
+      );
+    }
     if (traces) {
       if (ctx.board || targeted || sheet || detail !== "summary" || !hierarchy.complete)
         throw new ToolError("Use traces alone on a complete saved project hierarchy.", "precondition");
