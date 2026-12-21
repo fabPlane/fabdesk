@@ -11,6 +11,7 @@ export { deduplicateChatNotices } from "./chat-notices";
 export { clampFindIndex,findCountLabel,findInSegments,foldForFind,stepFindIndex } from "./find-in-text";
 export type { SegmentMatch,SegmentPoint } from "./find-in-text";
 export { CoreClient,CoreHttpError,parseJsonl } from "./CoreClient";
+export { isNotFoundError,projectIsGone } from "./missing-project";
 export type {
 CoreClientOptions,CreateThreadInput,DeviceMe,DevicePushPrefs,
 DevicePushRegistration,

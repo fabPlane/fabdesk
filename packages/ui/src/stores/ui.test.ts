@@ -709,3 +709,27 @@ test("Back restores comparison after expanding a pane and skips pane focus histo
   expect(ui().boardComparisonByProject.compare).toBe(false);
   expect(ui().navigationHistory).toHaveLength(start);
 });
+
+describe("leaving a project the core no longer has", () => {
+  const memory = () => ({ getItem: () => null, setItem() {}, removeItem() {} });
+
+  test("returns Home even when an open edit would block leaving, and unpins it", () => {
+    const store = createUiStore(memory());
+    expect(store.getState().setActiveProject("gone")).toBe(true);
+    store.getState().setProjectPinned("gone", true);
+    store.setState({ projectExitBlocks: { edit: { projectId: "gone" } } as never });
+    expect(store.getState().closeProject()).toBe(false);
+    store.getState().leaveMissingProject("gone");
+    expect(store.getState().activeProjectId).toBeNull();
+    expect(store.getState().activeThreadId).toBeNull();
+    expect(store.getState().projectExitRequested).toBe(false);
+    expect(store.getState().pinnedProjectIds).toEqual([]);
+  });
+
+  test("does nothing when another project is open by then", () => {
+    const store = createUiStore(memory());
+    expect(store.getState().setActiveProject("kept")).toBe(true);
+    store.getState().leaveMissingProject("gone");
+    expect(store.getState().activeProjectId).toBe("kept");
+  });
+});
