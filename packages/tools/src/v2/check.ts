@@ -1,3 +1,6 @@
+import { layoutReview, lintOptions } from "./layout-review";
+import { verifyRequirements } from "./requirements";
+import { captureDesignRevision } from "@fabdesk/board-diff";
 import { loadIntent, reviewIntent } from "./intent";
 import { electrical, readCam } from "./engineering";
 import { compareDrc, changeSummary, prioritizeChanges } from "../drc-changes";
@@ -20,6 +23,10 @@ import { legacyNetRefs, loadNetlist, locateProject, release, upgradeCopy } from 
 import { formatTooNew, replaceBoardFile } from "../board-adopt";
 import { runDurable } from "../durable";
 import { PROJECT_FILES, exists, jailPath, writeJson } from "../fs";
+import { isolateReview, assertEditAccess, projectOutputRoot } from "../access-policy";
+import {compareSchematicPcbParity,captureDesignRevisionFromDirectory} from "@fabdesk/board-diff";
+import {computeDomainRevisions,lookupVerificationEvidence,recordVerificationEvidence} from "../verification-evidence";
+import { evaluateSavedReadiness } from "../readiness";
 import { defineTool, ToolError } from "../registry";
 import { inspectSavedHierarchy, ok, p, requireKicad, runLiveDrc } from "../tools/common";
 import { describeViolation } from "../tools/core";
@@ -59,6 +66,8 @@ export const board_check = defineTool({
   description:
     "Measure via drills by type, nominal rings and hole spacing (drillProfile sets limits), via processing and saved-board KiCad DRC (with refilled zones, project rule severities, unconnected items, and schematic parity) and/or saved-hierarchy ERC in one call. Use mating for drawing-based pad centers, long copper axes and a rigid pose fit. Use pinChecks for expected pin nets, named resistor paths and mechanical pad targets. Writes full JSON to reports/drc.json and reports/erc.json (alternate boards use reports/boards/<id>/) and returns bounded counts + top findings with isError=false. Pre-KiCad-10 numeric-net boards are checked automatically on a temporary upgraded copy without modifying disk (pass upgradePre10=true to upgrade in place).",
   inputSchema: {
+    lint: lintOptions.optional().describe("Advisory escape, BGA fanout, placement score, trace hygiene and return vias."),
+    expectedIntentSha256: z.string().regex(/^[a-f0-9]{64}$/).optional().describe("Require this exact saved .intent.json before checking."),
     camDir: z.string().min(1).optional().describe("Audit saved KiCad X2 copper and drills in this project folder."),
     railAmps: z.record(z.string().min(1), z.number().positive().max(10000)).optional().describe("Full-load A by exact net for width estimates."),
     drillProfile: release.drillProfile.optional().describe(
@@ -101,7 +110,8 @@ export const board_check = defineTool({
   longRunning: true,
   handler: (args, outerCtx) =>
     runDurable(outerCtx, "board_check", async (ctx) => {
-      if ((args.camDir || args.railAmps) && !args.drc) throw new ToolError("Electrical and CAM review requires drc=true.", "invalid_args");
+      ctx = await isolateReview(ctx);
+      if ((args.camDir || args.railAmps || args.lint || args.expectedIntentSha256) && !args.drc) throw new ToolError("Electrical and CAM review requires drc=true.", "invalid_args");
       if (args.drillProfile && !args.drc) throw new ToolError("drillProfile requires drc=true.", "invalid_args");
       const project = ctx.requireProject();
       const targets = (bytes: Buffer) => {
@@ -142,6 +152,27 @@ export const board_check = defineTool({
       const schematicPath = files ? join(dirname(files.pcb), `${files.stem}.kicad_sch`) : p(project, PROJECT_FILES.boardSch);
       const hasSchematic = await exists(schematicPath);
       const runErcFlag = args.erc ?? hasSchematic;
+      const initial = await captureDesignRevisionFromDirectory(project.dir);
+      let measuredXml: string | undefined;
+      const waivers = ctx.board ? [] : (project.manifest().allowedDrcWarnings ?? []);
+      const evidenceRoot = project.reviewSource ? dirname(project.dir) : project.workspaceDir;
+      const intent = args.drc && files ? await loadIntent(project.dir, files.pcb) : null;
+      if (args.expectedIntentSha256 && intent?.sha256 !== args.expectedIntentSha256)
+        throw new ToolError("Missing or changed design intent.", "precondition");
+      let electricalRules: ReturnType<typeof verifyRequirements> | undefined;
+      const evidenceKey = {
+        projectDir: project.dir,
+        ...(evidenceRoot ? { workspaceDir: evidenceRoot } : {}),
+        checkId: "board-check-" + createHash("sha256").update(reportDir).digest("hex"),
+        checkVersion: "1",
+        engineVersion: cli.version,
+        options: { ...args, intentSha256: intent?.sha256 ?? null, dependencies: (await snapshotProjectDependencies(project.dir)).revision },
+        waivers,
+      };
+      const previous = await lookupVerificationEvidence({ ...evidenceKey, currentRevision: initial });
+      payload["previousMeasurement"] = previous.fresh
+        ? { revision: previous.originalRevision, basis: previous.reuseBasis }
+        : { reason: previous.reason };
       payload["kicadCli"] = cli.version;
 
       if (args.drc) {
@@ -153,6 +184,7 @@ export const board_check = defineTool({
         let pre10TemporaryUpgrade: { legacyItems: number; method: string } | undefined;
 
         if (legacyCount > 0 && args.upgradePre10) {
+          assertEditAccess(ctx, "upgrade PCB in place");
           ctx.progress(0.1, "upgrading pre-10 board format");
           const outDir = join(
             project.dir,
@@ -196,7 +228,8 @@ export const board_check = defineTool({
           );
         }
 
-        const drcOut = await jailPath(project.dir, drcPath);
+        const outputRoot = projectOutputRoot(project, ctx.accessMode);
+        const drcOut = await jailPath(outputRoot, drcPath);
         const checkedBoardBytes = await readFile(boardPath);
         const pcbRevision = {
           sha256: createHash("sha256").update(checkedBoardBytes).digest("hex"),
@@ -243,7 +276,7 @@ export const board_check = defineTool({
               ...(ctx.signal ? { signal: ctx.signal } : {}),
             }).catch(() => undefined);
             const xml = await readFile(netlistXml, "utf8").catch(() => "");
-            if (xml) schematicComps = loadNetlist(xml);
+            if (xml) { schematicComps = loadNetlist(xml); measuredXml=xml; }
           }
         } finally {
           await rm(scratch, { recursive: true, force: true }).catch(() => undefined);
@@ -255,7 +288,7 @@ export const board_check = defineTool({
         if (!(await readFile(boardPath)).equals(checkedBoardBytes))
           throw new ToolError("PCB changed during verification. Repeat board_check on the saved revision.", "invalid_args");
         const result = targets(checkedBoardBytes);
-        const intent = await loadIntent(project.dir, boardPath);
+
         const profile = args.drillProfile ?? intent?.data.drillProfile;
         const drillScreen = inspectDrills(checkedBoardBytes, profile);
         coverage.drc = "measured";
@@ -372,6 +405,26 @@ export const board_check = defineTool({
           notes.push(
             "For scoped copper fixes use board_route action=repair on this PCB, then repeat board_check.",
           );
+        if (args.lint || intent?.data.rules) {
+          const measured = captureDesignRevision({
+            files: [{ path: "board.kicad_pcb", content: checkedBoardBytes }],
+            ...(measuredXml ? { kicadXmlNetlist: measuredXml } : {}),
+          });
+          if (args.lint) {
+            const lint = layoutReview(
+              { ...measured.pcbAssignments, ...measured.physicalCopper },
+              args.lint,
+              effectiveLimit,
+            );
+            engineering["lint"] = payload["lint"] = lint;
+            notes.push("Layout advisory findings: " + lint.count);
+          }
+          if (intent?.data.rules) {
+            electricalRules = verifyRequirements(measured, intent.data.rules);
+            engineering["electricalRules"] = payload["electricalRules"] = electricalRules;
+            notes.push("Electrical requirements: " + electricalRules.status);
+          }
+        }
         const persistedDrc = {
           ...engineering,
           drillScreen,
@@ -382,6 +435,7 @@ export const board_check = defineTool({
           } } : {}),
           ...result.data,
           ...drc,
+          severity:args.drcSeverity,
           schematicParityChecked,
           pcbRevision,
         };
@@ -472,7 +526,7 @@ export const board_check = defineTool({
             ...(files?.pro ? { projectFile: files.pro } : {}), signal: ctx.signal,
           });
           const hierarchy = await inspectCandidate();
-          const ercOut = await jailPath(project.dir, ercPath);
+          const ercOut = await jailPath(projectOutputRoot(project, ctx.accessMode), ercPath);
           if (!hierarchy.complete || hierarchy.counts.components === 0) {
             const reason = !hierarchy.complete
               ? `incomplete schematic hierarchy (${hierarchy.issues.map((i) => `${i.kind}: ${i.path}`).join(", ")})`
@@ -503,7 +557,7 @@ export const board_check = defineTool({
             if ((await inspectCandidate()).aggregateRevision !== hierarchy.aggregateRevision)
               throw new ToolError("Schematic changed during verification. Repeat board_check.", "precondition");
             ctx.signal.throwIfAborted();
-            await jailPath(project.dir, ercPath);
+            await jailPath(projectOutputRoot(project, ctx.accessMode), ercPath);
             await writeJson(ercOut, erc);
             coverage.erc = "measured";
             const shown = erc.violations.slice(0, effectiveLimit);
@@ -530,6 +584,73 @@ export const board_check = defineTool({
       }
 
       if (args.drc && coverage.erc === "skipped" && !ctx.board) lines.push("ERC skipped.");
+
+      const outputRoot = projectOutputRoot(project, ctx.accessMode);
+      const readiness = await evaluateSavedReadiness({
+        sourceDir: project.dir,
+        outputRoot,
+        reportDir,
+        schematicPath,
+        ...(files ? { pcbPath: files.pcb } : {}),
+        allowedWarnings: waivers,
+        skipDrc: !args.drc,
+        skipErc: !runErcFlag || !!ctx.board,
+      });
+      const current = await captureDesignRevisionFromDirectory(
+        project.dir,
+        measuredXml ? { kicadXmlNetlist: measuredXml } : {},
+      );
+      if (measuredXml && !alternate) {
+        const parity = compareSchematicPcbParity(current);
+        payload["structuralParity"] = {
+          status: parity.status,
+          schematicOnly: parity.schematicOnlyComponents.length,
+          pcbOnly: parity.pcbOnlyComponents.length,
+          mismatchedNets: parity.netMembershipMismatches.length,
+        };
+      }
+      if (initial.revisionId !== current.revisionId && !args.upgradePre10)
+        throw new ToolError("Project changed during checks. Repeat board_check.", "precondition");
+      if (
+        args.drc &&
+        files &&
+        (await loadIntent(project.dir, files.pcb))?.sha256 !== intent?.sha256
+      )
+        throw new ToolError(
+          "Intent changed during verification. Repeat board_check.",
+          "precondition",
+        );
+      const artifactHashes: Record<string, string> = {};
+      for (const path of [args.drc && drcPath, runErcFlag && !ctx.board && ercPath]) {
+        if (path)
+          artifactHashes[path] = createHash("sha256")
+            .update(await readFile(join(outputRoot, path)))
+            .digest("hex");
+      }
+      await recordVerificationEvidence(
+        project.dir,
+        {
+          schema: 1,
+          checkId: evidenceKey.checkId,
+          checkVersion: evidenceKey.checkVersion,
+          engineVersion: cli.version,
+          options: evidenceKey.options,
+          waivers,
+          revision: current.revisionId,
+          domainRevisions: computeDomainRevisions(current),
+          dependencyCoverage: ["schematic", "pcb", "rules", "libraries"],
+          artifactHashes,
+          ...(intent ? {rulesHash:intent.sha256}:{}),
+          status: readiness.verdict,
+          findings: {...readiness, electricalRules,lint:payload["lint"]},
+          recordedAt: new Date().toISOString(),
+        },
+        evidenceRoot,
+      );
+      payload["designRevision"] = current.revisionId;
+      if (project.reviewSource) payload["reviewWorkspace"] = project.dir;
+      payload["readiness"] = readiness;
+      lines.push(readiness.summary);
       ctx.progress(1, "done");
       return { ...ok(lines.join("\n"), payload), isError: false };
     }),

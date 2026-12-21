@@ -27,6 +27,7 @@ export type DurableJob = {
   done: Promise<void>;
 };
 
+const activeDurable = new WeakMap<ToolContext,string>();
 const jobs = new Map<string, DurableJob>();
 let waitMs = 25 * 60_000;
 /** Tests shorten the wait. */
@@ -125,6 +126,8 @@ export async function runDurable(
   fn: (ctx: ToolContext) => Promise<ToolOutput>,
   opts: { waitMs?: number } = {},
 ): Promise<ToolOutput> {
+  // A transaction can wrap an already durable handler. Its inner call must finish before readback.
+  if (activeDurable.get(ctx) === tool) return fn(ctx);
   const controller = new AbortController();
   const job = {
     id: `bj-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`,
@@ -150,6 +153,7 @@ export async function runDurable(
       }
     },
   });
+  activeDurable.set(jctx,tool);
   job.done = fn(jctx).then(
     (r) => {
       job.result = r;

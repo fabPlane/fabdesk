@@ -8,6 +8,7 @@ import { isAbsolute, join } from "node:path";
 import { z } from "zod/v4";
 import { NetlistFile } from "@fabdesk/protocol";
 import { PROJECT_FILES, exists, jailPath, writeAtomic } from "../fs";
+import { runMutationTransaction, withMutationReceipt } from "../mutation-kernel";
 import { defineTool, mutationInputObject, ToolError } from "../registry";
 import { buildBoardSpec, checkBoardLayers, describeViolation, escapedNetNames } from "../tools/core";
 import { COMPILER_SOURCE_GUIDE, formatCompilerSourceHelp } from "../tools/compiler-source-guide";
@@ -28,7 +29,44 @@ export const schematic_edit = defineTool({
   description:
     "Apply an atomic undoable edit batch directly to board.kicad_sch (symbols, multi-unit parts, symbol updates, pin-stub connections, wires, local/global labels, junctions, no-connects, notes, deletions). Optionally register project-local .kicad_sym/.pretty libraries first.",
   inputSchema: {
-    sheet: z.string().min(1).optional().describe("Target sheet identity, hierarchy path, name, or filename (default root)."),
+    sheet: z
+      .string()
+      .min(1)
+      .optional()
+      .describe("Target sheet identity, hierarchy path, name, or filename (default root)."),
+    moveConnected: z
+      .boolean()
+      .optional()
+      .describe(
+        "Stretch wire endpoints for position-only symbol updates and verify pin connectivity.",
+      ),
+    cleanup: z
+      .boolean()
+      .optional()
+      .describe("Remove duplicate wires on this sheet, preserving net membership. Use alone."),
+    buses: z
+      .array(mutationInputObject({ start: Point, end: Point }))
+      .max(200)
+      .optional(),
+    busEntries: z
+      .array(mutationInputObject({ position: Point, size: Point }))
+      .max(200)
+      .optional(),
+    hierarchicalLabels: z
+      .array(mutationInputObject({ text: z.string().min(1), position: Point }))
+      .max(200)
+      .optional(),
+    sheets: z
+      .array(
+        mutationInputObject({
+          name: z.string().min(1),
+          filename: z.string().regex(/^[a-zA-Z0-9_-]+\.kicad_sch$/),
+          position: Point,
+          size: mutationInputObject({ x: z.number().positive(), y: z.number().positive() }),
+        }),
+      )
+      .max(20)
+      .optional(),
     registerLibraries: z
       .array(
         mutationInputObject({
@@ -49,7 +87,9 @@ export const schematic_edit = defineTool({
           position: Point,
           unit: z.number().int().positive().optional(),
           bodyStyle: z.number().int().positive().optional(),
-          rotation: z.union([z.literal(0), z.literal(90), z.literal(180), z.literal(270)]).default(0),
+          rotation: z
+            .union([z.literal(0), z.literal(90), z.literal(180), z.literal(270)])
+            .default(0),
           mirrorX: z.boolean().default(false),
           mirrorY: z.boolean().default(false),
           fields: z.record(z.string(), z.string()).optional(),
@@ -64,7 +104,9 @@ export const schematic_edit = defineTool({
           unit: z.number().int().positive().optional(),
           newReference: z.string().min(1).optional(),
           position: Point.optional(),
-          rotation: z.union([z.literal(0), z.literal(90), z.literal(180), z.literal(270)]).optional(),
+          rotation: z
+            .union([z.literal(0), z.literal(90), z.literal(180), z.literal(270)])
+            .optional(),
           mirrorX: z.boolean().optional(),
           mirrorY: z.boolean().optional(),
           value: z.string().optional(),
@@ -89,14 +131,28 @@ export const schematic_edit = defineTool({
       )
       .max(500)
       .default([]),
-    wires: z.array(mutationInputObject({ start: Point, end: Point })).max(1000).default([]),
-    localLabels: z.array(mutationInputObject({ text: z.string().min(1), position: Point })).max(500).default([]),
-    globalLabels: z.array(mutationInputObject({ text: z.string().min(1), position: Point })).max(500).default([]),
+    wires: z
+      .array(mutationInputObject({ start: Point, end: Point }))
+      .max(1000)
+      .default([]),
+    localLabels: z
+      .array(mutationInputObject({ text: z.string().min(1), position: Point }))
+      .max(500)
+      .default([]),
+    globalLabels: z
+      .array(mutationInputObject({ text: z.string().min(1), position: Point }))
+      .max(500)
+      .default([]),
     junctions: z.array(Point).max(1000).default([]),
     noConnects: z.array(Point).max(1000).default([]),
-    texts: z.array(mutationInputObject({ text: z.string().min(1), position: Point })).max(200).default([]),
+    texts: z
+      .array(mutationInputObject({ text: z.string().min(1), position: Point }))
+      .max(200)
+      .default([]),
     deleteItemIds: z.array(z.string().min(1)).max(1000).default([]),
     save: z.boolean().default(true),
+    expectedRevision: z.string().min(1).optional(),
+    idempotencyKey: z.string().min(1).max(200).optional(),
   },
   annotations: {
     readOnlyHint: false,
@@ -104,25 +160,91 @@ export const schematic_edit = defineTool({
     openWorldHint: false,
     idempotentHint: false,
   },
-  handler: async ({ registerLibraries, ...edit }, ctx) => {
+  handler: async ({ registerLibraries, expectedRevision, idempotencyKey, ...edit }, ctx) => {
     const project = ctx.requireProject();
-    const registered: Array<{ kind: "symbol" | "footprint"; nickname: string; uri: string }> = [];
-    if (registerLibraries?.length) {
-      if (!ctx.services.design.registerLibrary) {
-        throw new ToolError("Project library registration is unavailable in this runtime.", "unavailable");
-      }
-      for (const lib of registerLibraries) {
-        const res = await ctx.services.design.registerLibrary(project.dir, lib.kind, lib.nickname, lib.path);
-        registered.push({ kind: lib.kind, nickname: res.nickname, uri: res.uri });
-      }
+    if (edit.moveConnected || edit.cleanup) {
+      if (
+        !edit.save ||
+        registerLibraries?.length ||
+        (edit.moveConnected && edit.cleanup) ||
+        Object.entries(edit).some(
+          ([k, v]) => Array.isArray(v) && v.length && k !== "symbolUpdates",
+        ) ||
+        (edit.cleanup
+          ? edit.symbolUpdates.length
+          : !edit.symbolUpdates.length ||
+            edit.symbolUpdates.some(
+              (u) =>
+                !u.position ||
+                Object.keys(u).some((k) => !["position", "reference", "unit"].includes(k)),
+            ))
+      )
+        throw new ToolError(
+          "Use cleanup alone or moveConnected with position-only updates and save=true.",
+          "invalid_args",
+        );
     }
-    const reported = await ctx.services.design.schematicEdit(project.dir, edit);
+    if (!edit.save && (idempotencyKey || expectedRevision))
+      throw new ToolError(
+        "File revision and idempotency guarantees require save=true.",
+        "invalid_args",
+      );
+    const receipt = await runMutationTransaction({
+      liveOnly: !edit.save,
+      project,
+      accessMode: ctx.accessMode,
+      operation: "schematic_edit",
+      target: edit.sheet ?? "board.kicad_sch",
+      normalizedArgs: { registerLibraries: registerLibraries ?? [], edit },
+      ...(expectedRevision ? { expectedRevision } : {}),
+      ...(idempotencyKey ? { idempotencyKey } : {}),
+      apply: async (_, markLibraryWrite) => {
+        const registered: Array<{ kind: "symbol" | "footprint"; nickname: string; uri: string }> =
+          [];
+        if (registerLibraries?.length) {
+          if (!ctx.services.design.registerLibrary) {
+            throw new ToolError(
+              "Project library registration is unavailable in this runtime.",
+              "unavailable",
+            );
+          }
+          for (const lib of registerLibraries) {
+            const res = await ctx.services.design.registerLibrary(
+              project.dir,
+              lib.kind,
+              lib.nickname,
+              lib.path,
+            );
+            await markLibraryWrite(lib.kind === "symbol" ? "sym-lib-table" : "fp-lib-table");
+            registered.push({ kind: lib.kind, nickname: res.nickname, uri: res.uri });
+          }
+        }
+        const reported = await ctx.services.design.schematicEdit(project.dir, edit);
+        return { reported, registered };
+      },
+    });
+    const { reported, registered } = receipt.result;
     const libLine = registered.length
       ? `Registered ${registered.length} library(ies): ${registered.map((l) => l.nickname).join(", ")}.\n`
       : "";
+    const replayTag = receipt.replayed ? " [replayed]" : "";
     return ok(
-      `${libLine}Schematic revision ${reported.revision}: created ${reported.created.symbols} symbols, ${reported.created.wires} wires, ${reported.created.localLabels} local/${reported.created.globalLabels} global labels, ${reported.created.junctions} junctions, ${reported.created.noConnects} no-connects, ${reported.created.texts} notes; updated ${reported.updated.symbols}; deleted ${reported.deleted}; ${reported.saved ? "saved" : "unsaved"}.`,
-      { ...reported, ...(registered.length ? { registeredLibraries: registered } : {}) },
+      `${libLine}Schematic revision ${reported.revision}${replayTag}: created ${reported.created.symbols} symbols, ${reported.created.wires} wires, ${reported.created.buses ?? 0} buses, ${reported.created.busEntries ?? 0} bus entries, ${reported.created.sheets ?? 0} sheets, ${reported.created.hierarchicalLabels ?? 0} hierarchical labels, ${reported.created.localLabels} local/${reported.created.globalLabels} global labels, ${reported.created.junctions} junctions, ${reported.created.noConnects} no-connects, ${reported.created.texts} notes; updated ${reported.updated.symbols}; deleted ${reported.deleted}; ${reported.saved ? "saved" : "unsaved"}.`,
+      {
+        ...reported,
+        ...(registered.length ? { registeredLibraries: registered } : {}),
+        receipt: {
+          kind: receipt.kind,
+          idempotencyKey: receipt.idempotencyKey,
+          baseRevision: receipt.baseRevision,
+          resultRevision: receipt.resultRevision,
+          currentHead: receipt.currentHead,
+          replayed: receipt.replayed,
+          verifiedDelta: receipt.verifiedDelta,
+          writeSet: receipt.writeSet,
+          expiresAt: receipt.expiresAt,
+        },
+      },
     );
   },
 });
@@ -477,4 +599,8 @@ export const pcb_update_from_schematic = defineTool({
   },
 });
 
-export const v2AuthorTools = [schematic_edit, circuit_build, pcb_update_from_schematic] as const;
+export const v2AuthorTools = [
+  schematic_edit,
+  withMutationReceipt(circuit_build, { isReadOnlyCall: (args) => args["showSchema"] === true || args["validateOnly"] === true }),
+  withMutationReceipt(pcb_update_from_schematic, { isReadOnlyCall: (args) => args["dryRun"] === true }),
+] as const;

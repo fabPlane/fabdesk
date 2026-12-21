@@ -77,7 +77,7 @@ export function boardPartBounds(component: ComponentSnapshot): BoardBox | null {
   return boxOf(corners) ?? { minX: component.x - half, minY: component.y - half, maxX: component.x + half, maxY: component.y + half };
 }
 
-export type BoardPadBox = { pin: string; net?: string; bounds: BoardBox };
+export type BoardPadBox = { drill?: number; pin: string; net?: string; bounds: BoardBox };
 
 /** Each numbered pad's placed bounds, for picking a pin instead of a whole part. */
 export function boardPadBoxes(component: ComponentSnapshot): BoardPadBox[] {
@@ -90,7 +90,7 @@ export function boardPadBoxes(component: ComponentSnapshot): BoardPadBox[] {
       x: center.x + x! * Math.cos(angle) + y! * Math.sin(angle),
       y: center.y - x! * Math.sin(angle) + y! * Math.cos(angle),
     })));
-    return bounds ? [{ pin: pad.pin, ...(pad.net ? { net: pad.net } : {}), bounds }] : [];
+    return bounds ? [{ pin: pad.pin, ...(pad.drill ? { drill: pad.drill } : {}), ...(pad.net ? { net: pad.net } : {}), bounds }] : [];
   });
 }
 

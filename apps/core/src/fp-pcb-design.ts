@@ -29,6 +29,7 @@ import {
   BoardLayer,
   PadType,
   PadstackPresence,
+  BusEntrySchema, BusEntryType, SheetSymbolSchema, HierarchicalLabelSchema,
   GlobalLabelSchema,
   JunctionSchema,
   KiCadObjectType,
@@ -46,6 +47,7 @@ import {
   type PolygonWithHoles,
 } from "@fp-pcb/proto";
 import {
+  BusEntry, Sheet, HierarchicalLabel,
   GlobalLabel,
   Junction,
   LocalLabel,
@@ -520,27 +522,17 @@ function segmentsIntersect(
   a: { start: { x: number; y: number }; end: { x: number; y: number } },
   b: { start: { x: number; y: number }; end: { x: number; y: number } },
 ) {
-  const aHorizontal = a.start.y === a.end.y;
-  const bHorizontal = b.start.y === b.end.y;
-  if (aHorizontal && bHorizontal)
-    return (
-      a.start.y === b.start.y &&
-      Math.max(Math.min(a.start.x, a.end.x), Math.min(b.start.x, b.end.x)) <=
-        Math.min(Math.max(a.start.x, a.end.x), Math.max(b.start.x, b.end.x))
+  const side = (line: typeof a, p: typeof a.start) =>
+    Math.sign(
+      (line.end.x - line.start.x) * (p.y - line.start.y) -
+        (line.end.y - line.start.y) * (p.x - line.start.x),
     );
-  if (!aHorizontal && !bHorizontal)
-    return (
-      a.start.x === b.start.x &&
-      Math.max(Math.min(a.start.y, a.end.y), Math.min(b.start.y, b.end.y)) <=
-        Math.min(Math.max(a.start.y, a.end.y), Math.max(b.start.y, b.end.y))
-    );
-  const horizontal = aHorizontal ? a : b;
-  const vertical = aHorizontal ? b : a;
   return (
-    vertical.start.x >= Math.min(horizontal.start.x, horizontal.end.x) &&
-    vertical.start.x <= Math.max(horizontal.start.x, horizontal.end.x) &&
-    horizontal.start.y >= Math.min(vertical.start.y, vertical.end.y) &&
-    horizontal.start.y <= Math.max(vertical.start.y, vertical.end.y)
+    pointOnSegment(a.start, b.start, b.end) ||
+    pointOnSegment(a.end, b.start, b.end) ||
+    pointOnSegment(b.start, a.start, a.end) ||
+    pointOnSegment(b.end, a.start, a.end) ||
+    (side(a, b.start) * side(a, b.end) < 0 && side(b, a.start) * side(b, a.end) < 0)
   );
 }
 
@@ -1134,6 +1126,38 @@ export function createFpPcbDesign(deps: FpPcbDesignDeps): DesignService {
     };
     const beforeById = new Map(beforeItems.map((item) => [item.id, signature(item)]));
     const requestedDeletes = new Set(edit.deleteItemIds ?? []);
+    const preserveNets = edit.cleanup || edit.moveConnected;
+    const connectivity = async () => {
+      const nets = await schematic.netlist([
+        KiCadObjectType.KOT_SCH_PIN,
+        KiCadObjectType.KOT_SCH_SHEET_PIN,
+      ]);
+      const entries = nets.flatMap((net) =>
+        net.sheets.flatMap((sheet) =>
+          sheet.items.map((item) =>
+            JSON.stringify([net.name, sheet.path?.pathHumanReadable, item.value]),
+          ),
+        ),
+      );
+      if (!entries.length && existing.some((s) => s.pins.length))
+        throw new ToolError("Cannot verify native pin membership.", "precondition");
+      return JSON.stringify(entries.sort());
+    };
+    if (preserveNets && (await deps.sessions.isSchematicUnsaved(projectDir)))
+      throw new ToolError("Save pending schematic changes first.", "precondition");
+    const beforeNets = preserveNets ? await connectivity() : undefined;
+    const positionKey = (p: { x: number; y: number }) => p.x + "," + p.y;
+    const stretched = new Map<string, { x: number; y: number }>();
+    const changedWires: SchematicLine[] = [];
+    if (edit.cleanup) {
+      const seen = new Set<string>();
+      for (const item of beforeItems)
+        if (item instanceof SchematicLine && item.isWire) {
+          const key = [positionKey(item.start), positionKey(item.end)].sort().join("/");
+          if (seen.has(key)) requestedDeletes.add(item.id);
+          seen.add(key);
+        }
+    }
     const projectSymbols = existing.filter((symbol) => !requestedDeletes.has(symbol.id));
     const referencesOnOtherSheets = new Set<string>();
     const projectReferences = new Map(
@@ -1174,6 +1198,9 @@ export function createFpPcbDesign(deps: FpPcbDesignDeps): DesignService {
       localLabels: edit.localLabels ?? [],
       globalLabels: edit.globalLabels ?? [],
       texts: edit.texts ?? [],
+      hierarchicalLabels: edit.hierarchicalLabels ?? [],
+      sheets: edit.sheets ?? [],
+      busEntries: edit.busEntries ?? [],
     }))
       inputs.forEach((input, i) => {
         if (input.position) checkGrid(`${kind}[${i}]`, input.position);
@@ -1182,6 +1209,15 @@ export function createFpPcbDesign(deps: FpPcbDesignDeps): DesignService {
       checkGrid(`wires[${i}].start`, wire.start);
       checkGrid(`wires[${i}].end`, wire.end);
     });
+    (edit.buses ?? []).forEach((bus, i) => {
+      checkGrid(`buses[${i}].start`, bus.start);
+      checkGrid(`buses[${i}].end`, bus.end);
+    });
+    for(const [kind,items] of Object.entries({sheets:edit.sheets??[],busEntries:edit.busEntries??[]})){
+      items.forEach((item,i)=>checkGrid(kind+"["+i+"].end",{
+        x:item.position.x+item.size.x,y:item.position.y+item.size.y,
+      }));
+    }
     (edit.junctions ?? []).forEach((point, i) => checkGrid(`junctions[${i}]`, point));
     (edit.noConnects ?? []).forEach((point, i) => checkGrid(`noConnects[${i}]`, point));
     const byReference = new Map(existing.map((symbol) => [symbol.reference, symbol]));
@@ -1204,6 +1240,19 @@ export function createFpPcbDesign(deps: FpPcbDesignDeps): DesignService {
           `cannot update missing schematic symbol ${input.reference}`,
           "invalid_args",
         );
+      if (edit.moveConnected && input.position) {
+        for (const pin of symbol.pins) {
+          const old = schematicPinSheetPosition(symbol, pin);
+          const next = {
+            x: old.x + toNm(input.position.x) - symbol.position.x,
+            y: old.y + toNm(input.position.y) - symbol.position.y,
+          };
+          const key = positionKey(old);
+          if (stretched.has(key) && positionKey(stretched.get(key)!) !== positionKey(next))
+            throw new ToolError("Ambiguous shared wire endpoint.", "invalid_args");
+          stretched.set(key, next);
+        }
+      }
       if (input.position)
         moveNativeSymbol(symbol, { x: toNm(input.position.x), y: toNm(input.position.y) });
       if (input.rotation !== undefined)
@@ -1348,6 +1397,68 @@ export function createFpPcbDesign(deps: FpPcbDesignDeps): DesignService {
       projectReferences.set(input.reference, placed.symbol.id);
     }
 
+    for (const item of beforeItems)
+      if (item instanceof SchematicLine && item.isWire) {
+        const start = stretched.get(positionKey(item.start));
+        const end = stretched.get(positionKey(item.end));
+        if (!start && !end) continue;
+        if (start) item.start = start;
+        if (end) item.end = end;
+        if (positionKey(item.start) === positionKey(item.end))
+          throw new ToolError("Move collapses a wire.", "invalid_args");
+        changedWires.push(item);
+      }
+    const vector = (p: { x: number; y: number }) => toVector2({ x: toNm(p.x), y: toNm(p.y) });
+    const buses = (edit.buses ?? []).map(
+      (b) =>
+        new SchematicLine(
+          create(SchematicLineSchema, {
+            start: vector(b.start),
+            end: vector(b.end),
+            type: SchematicLineType.SLT_BUS,
+          }),
+        ),
+    );
+    const entries = (edit.busEntries ?? []).map(
+      (e) =>
+        new BusEntry(
+          create(BusEntrySchema, {
+            position: vector(e.position),
+            size: vector(e.size),
+            type: BusEntryType.BET_WIRE_TO_BUS,
+          }),
+        ),
+    );
+    const labels = (edit.hierarchicalLabels ?? []).map(
+      (l) =>
+        new HierarchicalLabel(
+          create(HierarchicalLabelSchema, {
+            position: vector(l.position),
+            text: { text: l.text, position: vector(l.position) },
+            spinStyle: SchematicLabelSpinStyle.SLSS_LEFT,
+          }),
+        ),
+    );
+    const sheets: Sheet[] = [];
+    for (const child of edit.sheets ?? []) {
+      await jailPath(projectDir, child.filename);
+      if (
+        child.filename === "board.kicad_sch" ||
+        flat.some((f) => basename(f.filename) === child.filename) ||
+        sheets.some((s) => s.filename === child.filename)
+      )
+        throw new ToolError("Sheet filename already in hierarchy.", "invalid_args");
+      sheets.push(
+        new Sheet(
+          create(SheetSymbolSchema, {
+            position: vector(child.position),
+            size: vector(child.size),
+            nameField: { text: { text: child.name } },
+            filenameField: { text: { text: child.filename } },
+          }),
+        ),
+      );
+    }
     const wires: SchematicLine[] = [];
     const addWire = (start: { x: number; y: number }, end: { x: number; y: number }) => {
       if (start.x === end.x && start.y === end.y) return;
@@ -1415,6 +1526,8 @@ export function createFpPcbDesign(deps: FpPcbDesignDeps): DesignService {
       );
     });
 
+    const explicitObstacles = [...wires,...buses];
+    const explicitMarkers = [...junctions,...noConnects,...labels,...localLabels,...globalLabels];
     const pinNets = new Map<string, string>();
     for (const connection of edit.connections ?? [])
       for (const node of connection.nodes) {
@@ -1461,8 +1574,18 @@ export function createFpPcbDesign(deps: FpPcbDesignDeps): DesignService {
           const start = points[index - 1]!;
           const end = points[index]!;
           const elbow = { x: end.x, y: start.y };
+          const firstWire = wires.length;
           addWire(start, elbow);
           addWire(elbow, end);
+          for (const wire of wires.slice(firstWire)) {
+            if (
+              plannedStubs.some(
+                (stub) => stub.net !== connection.name && segmentsIntersect(wire, stub),
+              )
+            )
+              throw new ToolError("Direct wire crosses a planned stub.", "invalid_args");
+            explicitObstacles.push(wire);
+          }
         }
         continue;
       }
@@ -1480,7 +1603,7 @@ export function createFpPcbDesign(deps: FpPcbDesignDeps): DesignService {
         const nodeKey = `${node.reference}:${node.pin}`;
         for (const [otherKey, otherPins] of pins) {
           for (const otherPin of otherPins) {
-            if (otherKey === nodeKey || (otherPin.x === pin.x && otherPin.y === pin.y)) continue;
+            if (otherKey === nodeKey) continue;
             if (pinNets.get(otherKey) === connection.name) continue;
             if (pointOnSegment(otherPin, pin, anchor))
               throw new ToolError(
@@ -1490,6 +1613,27 @@ export function createFpPcbDesign(deps: FpPcbDesignDeps): DesignService {
           }
         }
         const candidate = { net: connection.name, node: nodeKey, start: pin, end: anchor };
+        for (const item of beforeItems) {
+          if (requestedDeletes.has(item.id)) continue;
+          if (
+            (item instanceof SchematicLine && (item.isWire || item.isBus) && segmentsIntersect(item, candidate)) ||
+            ((item instanceof Junction ||
+              item instanceof NoConnect ||
+              item instanceof LocalLabel ||
+              item instanceof GlobalLabel ||
+              item instanceof HierarchicalLabel) &&
+              pointOnSegment(item.position, pin, anchor))
+          )
+            throw new ToolError(
+              "Stub intersects existing schematic item " + item.id,
+              "invalid_args",
+            );
+        }
+        if (
+          explicitObstacles.some((w) => segmentsIntersect(w, candidate)) ||
+          explicitMarkers.some((i) => pointOnSegment(i.position, pin, anchor))
+        )
+          throw new ToolError("Stub intersects explicit wiring.", "invalid_args");
         const crossing = plannedStubs.find(
           (stub) => stub.net !== connection.name && segmentsIntersect(stub, candidate),
         );
@@ -1558,6 +1702,7 @@ export function createFpPcbDesign(deps: FpPcbDesignDeps): DesignService {
           "invalid_args",
         );
     const createdItems = [
+      ...buses, ...entries, ...sheets, ...labels,
       ...createdSymbols,
       ...wires,
       ...localLabels,
@@ -1574,12 +1719,24 @@ export function createFpPcbDesign(deps: FpPcbDesignDeps): DesignService {
     if (createdItems.length || updatedSymbols.length || deleteItems.length) {
       const committed = await root.commit("Fabdesk: edit native schematic", async (tx) => {
         if (deleteItems.length) await tx.delete(deleteItems);
-        if (updatedSymbols.length) await tx.update(updatedSymbols);
+        if (updatedSymbols.length) await tx.update([...updatedSymbols,...changedWires]);
         if (createdItems.length) await tx.create(createdItems);
       });
       changedObjectIds.created = committed.created.map((item) => item.id);
       changedObjectIds.updated = committed.updated.map((item) => item.id);
       changedObjectIds.deleted = committed.deleted;
+    }
+    if (beforeNets !== undefined) {
+      try {
+        if ((await connectivity()) !== beforeNets)
+          throw new ToolError(
+            "Edit changed pin membership. Reloading saved schematic.",
+            "precondition",
+          );
+      } catch (error) {
+        await deps.sessions.reloadSchematicFromDisk(projectDir, session, schematic);
+        throw error;
+      }
     }
     const save = edit.save ?? true;
     if (save) await schematic.save();
@@ -1624,6 +1781,10 @@ export function createFpPcbDesign(deps: FpPcbDesignDeps): DesignService {
       gridProblems,
       created: {
         symbols: actualCreated.filter((item) => item instanceof SchematicSymbol).length,
+        buses: actualCreated.filter(item=>item instanceof SchematicLine && item.isBus).length,
+        busEntries: actualCreated.filter(item=>item instanceof BusEntry).length,
+        sheets: actualCreated.filter(item=>item instanceof Sheet).length,
+        hierarchicalLabels: actualCreated.filter(item=>item instanceof HierarchicalLabel).length,
         wires: actualCreated.filter((item) => item instanceof SchematicLine && item.isWire).length,
         localLabels: actualCreated.filter((item) => item instanceof LocalLabel).length,
         globalLabels: actualCreated.filter((item) => item instanceof GlobalLabel).length,

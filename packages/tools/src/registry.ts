@@ -13,6 +13,7 @@ import type {
   ToolManifestEntry,
 } from "@fabdesk/protocol";
 import type { CoreServices } from "./services";
+import { isolateReview, assertToolAllowedInMode, type AccessMode } from "./access-policy";
 
 export const TOOLSETS = [
   "core",
@@ -81,6 +82,16 @@ export interface ProjectHandle {
   id: string;
   name: string;
   dir: string;
+  /** External directory for reports, renders, backups, lockfiles, and scratch outputs (outside `dir`). */
+  workspaceDir?: string;
+  reviewSource?: string;
+  /** True when discovered from an ordinary KiCad folder without a `fabdesk.json` manifest. */
+  externalKicad?: {
+    boardPro?: string;
+    boardSch?: string;
+    boardPcb?: string;
+    availableBoards: string[];
+  };
   manifest(): ProjectManifest;
   updateManifest(patch: Partial<ProjectManifest>): Promise<ProjectManifest>;
 }
@@ -92,6 +103,8 @@ export interface ToolContext {
   signal: AbortSignal;
   progress(p: number, note?: string): void;
   principal: Principal | null;
+  /** Enforced session access policy (`edit` by default, `review` for strict read-only). */
+  accessMode: AccessMode;
   /** MCP session hooks; absent over HTTP where every toolset is always available. */
   session?: ToolSession;
   /** Optional run-scoped tracing supplied by fabdesk-core. */
@@ -227,10 +240,7 @@ export function defineTool<I extends z.ZodRawShape>(def: ToolDef<I>): ToolDef<I>
 export const PROJECT_ARG = z
   .string()
   .min(1)
-  .optional()
-  .describe(
-    "ID, name or absolute path (default current).",
-  );
+  .optional();
 
 /** A parsed mutating call must never lose input fields before reaching its handler.
  * Compare recursively so this also covers nested objects in arrays/unions, while declared
@@ -361,7 +371,9 @@ export class ToolRegistry {
     };
     const board = !global && def.boardScoped && rest["board"] ? Object.freeze(BoardSourceSelection.parse(rest["board"])) : undefined;
     const args = global ? (parsed.data as Record<string, unknown>) : def.boardScoped ? Object.fromEntries(Object.entries(rest).filter(([key]) => key !== "board")) : rest;
-    const ctx = await makeContext(global ? undefined : projectRef, def, board);
+    let ctx = await makeContext(global ? undefined : projectRef, def, board);
+    if (ctx.project?.externalKicad) ctx = {...ctx,accessMode:"review"};
+    assertToolAllowedInMode(def, ctx.accessMode ?? "edit");
     assertBoardExecutionContext(ctx, board);
     if (!global && !ctx.project) {
       throw new ToolError(
@@ -369,6 +381,7 @@ export class ToolRegistry {
         "precondition",
       );
     }
+    if (ctx.accessMode === "review" && ctx.project) ctx = await isolateReview(ctx);
     const executionBoard = board && ctx.project ? { projectId: ctx.project.id, ...board } : null;
     const handler = () => def.handler(args as never, ctx);
     const invoke = () => ctx.runInScope ? ctx.runInScope(handler) : handler();
@@ -386,12 +399,13 @@ export class ToolRegistry {
       : invoke());
     const contract = this.contract();
     const structured = output.json;
+    const reviewed = ctx.project?.reviewSource ? {reviewWorkspace:ctx.project.dir,sourceDir:ctx.project.reviewSource}:{};
     return {
       ...output,
       json:
         structured && typeof structured === "object" && !Array.isArray(structured)
-          ? { ...(structured as Record<string, unknown>), ...(executionBoard ? { _board: executionBoard } : {}), _contract: contract }
-          : { value: structured ?? null, ...(executionBoard ? { _board: executionBoard } : {}), _contract: contract },
+          ? { ...(structured as Record<string, unknown>), ...reviewed, ...(executionBoard ? { _board: executionBoard } : {}), _contract: contract }
+          : { value: structured ?? null, ...reviewed, ...(executionBoard ? { _board: executionBoard } : {}), _contract: contract },
     };
   }
 }
@@ -409,6 +423,8 @@ export type ContextRequest = {
   sessionId?: string;
   /** Bearer token that authenticated the call, when the adapter knows it. */
   token?: string;
+  /** Session access policy override (`review` enforces strict read-only). */
+  accessMode?: AccessMode;
 };
 export type ContextFactory = (req: ContextRequest) => Promise<ToolContext> | ToolContext;
 
@@ -418,6 +434,7 @@ export function makeContext(opts: {
   signal?: AbortSignal;
   progress?: (p: number, note?: string) => void;
   principal?: Principal | null;
+  accessMode?: AccessMode;
   session?: ToolSession;
   telemetry?: ToolTelemetry;
   board?: BoardSourceSelection;
@@ -436,6 +453,7 @@ export function makeContext(opts: {
     signal: opts.signal ?? new AbortController().signal,
     progress: opts.progress ?? (() => {}),
     principal: opts.principal ?? null,
+    accessMode: opts.accessMode ?? "edit",
     ...(opts.session ? { session: opts.session } : {}),
     ...(opts.telemetry ? { telemetry: opts.telemetry } : {}),
     ...(opts.board ? { board: opts.board } : {}),
