@@ -9,13 +9,13 @@ const cues: Record<string, string> = {
   pcb_inspect:
     "Board geometry, pads, rules, nets, lengths, vias or mechanical coverage.",
   schematic_inspect:
-    "Sheets, symbols and wiring. Use traces alone for fitted R/L/FB paths.",
+    "Sheets, firmwareMcu straps and wiring. Use traces alone for fitted R/L/FB paths.",
   board_check:
-    "DRC, parity, ERC, pairs, rails, drillProfile limits and camDir readback. drc=false for mating or pinChecks only.",
+    "DRC, parity, ERC, lint, intent rules, rails, drillProfile limits and camDir readback. drc=false for mating or pinChecks only.",
   part_describe:
-    "Pins and lands by library ID. Check compatibility or batch up to 25 IDs.",
+    "Pins, PDF citations and LCSC stock. Check compatibility or batch up to 25 IDs.",
   schematic_edit:
-    "Edit native schematic symbols, wiring, labels and libraries atomically.",
+    "Edit symbols, sheets, buses or wiring. Use moveConnected or cleanup alone.",
   circuit_build:
     "Compile netlist to schematic and PCB. Saves inline source. Try showSchema or validateOnly.",
   pcb_update_from_schematic:
@@ -33,9 +33,9 @@ const cues: Record<string, string> = {
   board_route:
     "Route, repair, adopt, unroute or diagnose opens. action=measure with pathPairs for skew (no DRC).",
   job_control: "List, inspect, wait for or cancel project jobs.",
-  render_view: "Render PCB, schematic, 3D or handoff views. Use inlineImage=false for paths only.",
+  render_view: "Render PCB, schematic, 3D or handoff views.",
   board_export:
-    "CAM with copper audit, BOM, placements or stencils. pos with includeJlcPos for overlays.",
+    "CAM, BOM/CPL, ODB++, IPC-2581, variants and DFM audits.",
   board_revision:
     "Save, compare or restore checkpoints. Diff git refs or revisions.",
 };
@@ -46,6 +46,11 @@ export function conciseTool(def: ToolDef): ToolDef {
 
 // Examples are hints, never dispatched. Validate them against the live schemas in tests.
 export const examples: Record<string, Record<string, unknown>> = {
+  "board_check.lint": {lint:{ground:"GND",fanout:["U1"],under:["L1"]}},
+  "schematic_inspect.firmwareMcu": {firmwareMcu:"U1"},
+  "pcb_place.relative": {relative:[{kind:"decoupling",reference:"C1",anchor:"U1",pin:"8",ground:"GND"}]},
+  "part_describe.datasheet": {datasheet:{path:"parts/U1.pdf",page:3}},
+  "board_export.variant": {target:"ipc2581",variant:"production"},
   "board_check.camDir": { camDir: "exports/cam", railAmps: { VCC: 1 } },
   "board_check.drillProfile": { drillProfile: "jlcpcb-multilayer-1oz" },
   "board_check.mating": {
@@ -87,6 +92,7 @@ export function toolHelp(query: string, defs: readonly ToolDef[]) {
     "Save confirmed constraints beside the PCB as <stem>.intent.json. Use exact net names and cite sources. Omit unknowns. Example only:",
     JSON.stringify({source:"User brief", railAmps:{VCC:1}, minWidthMm:{VCC:0.4}, drillProfile:"jlcpcb-2layer-1oz",
       pairs:[{p:"D+",n:"D-",maxSkewMm:0.3,impedanceOhms:90}],
+      rules:[{kind:"supply",ref:"U1",pin:"8",net:"VCC",volts:3.3,maxV:3.6,source:"U1 datasheet §4"}],
       requirements:[{source:"U1 datasheet §4",requirement:"Verify bypass loop"}]}),
     "Run board_check. board_route action=repair stages up to three passes for shorts, opens or width/skew violations. Recheck after adoption.",
   ].join("\n");

@@ -231,3 +231,62 @@ test.skipIf(!url || !workspace || !process.env["KICAD_CLI"])(
   },
   60_000,
 );
+
+test.skipIf(!url || !workspace)(
+  "connected moves, cleanup, buses and hierarchical edits survive native save",
+  async () => {
+    const dir = await mkdtemp(join(workspace!, "connected-"));
+    const bridge = new FpPcbBridgeClient({ url: url! });
+    const sessions = new FpPcbSessions(() => bridge);
+    const design = createFpPcbDesign({ bridge: () => bridge, sessions });
+    try {
+      await design.schematicEdit(dir, {
+        symbols: [
+          { libId: "Device:R", reference: "R1", value: "1k", position: { x: 50.8, y: 50.8 } },
+        ],
+        connections: [{ name: "A", nodes: [{ reference: "R1", pin: "1" }] }],
+      });
+      const before = await design.schematicInspect(dir);
+      await design.schematicEdit(dir, {
+        moveConnected: true,
+        symbolUpdates: [{ reference: "R1", position: { x: 50.8, y: 53.34 } }],
+      });
+      const after = await design.schematicInspect(dir);
+      expect(after.wires).not.toEqual(before.wires);
+      expect(after.symbols[0]!.pins.map((p) => p.net)).toEqual(
+        before.symbols[0]!.pins.map((p) => p.net),
+      );
+      await design.schematicEdit(dir, { cleanup: true });
+      const batch = await design.schematicEdit(dir, {
+        buses: [{ start: { x: 100, y: 100 }, end: { x: 120, y: 100 } }],
+        busEntries: [{ position: { x: 110, y: 100 }, size: { x: 2.54, y: 2.54 } }],
+        sheets: [
+          {
+            name: "child",
+            filename: "child.kicad_sch",
+            position: { x: 150, y: 50 },
+            size: { x: 25, y: 25 },
+          },
+        ],
+      });
+      expect(batch.created).toMatchObject({ buses: 1, busEntries: 1, sheets: 1 });
+      expect(batch.gridProblems?.map((p) => p.object)).toEqual(
+        expect.arrayContaining(["buses[0].start", "busEntries[0]", "sheets[0]"]),
+      );
+      const saved = await readFile(join(dir, "board.kicad_sch"), "utf8");
+      expect(saved).toContain("(bus\n");
+      expect(saved).toContain("(bus_entry");
+      expect(saved).toContain("child.kicad_sch");
+      const childEdit = await design.schematicEdit(dir, {
+        sheet: "child.kicad_sch",
+        hierarchicalLabels: [{ text: "A", position: { x: 25.4, y: 25.4 } }],
+      });
+      expect(childEdit.created.hierarchicalLabels).toBe(1);
+      expect(await readFile(join(dir, "child.kicad_sch"), "utf8")).toContain("(hierarchical_label");
+    } finally {
+      await sessions.dispose();
+      await rm(dir, { recursive: true, force: true });
+    }
+  },
+  60000,
+);

@@ -160,6 +160,10 @@ export function mockServices(
         created: {
           symbols: edit.symbols?.length ?? 0,
           wires: edit.wires?.length ?? 0,
+          buses: edit.buses?.length ?? 0,
+          busEntries: edit.busEntries?.length ?? 0,
+          sheets: edit.sheets?.length ?? 0,
+          hierarchicalLabels: edit.hierarchicalLabels?.length ?? 0,
           localLabels: edit.localLabels?.length ?? 0,
           globalLabels: edit.globalLabels?.length ?? 0,
           junctions: edit.junctions?.length ?? 0,

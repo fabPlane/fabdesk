@@ -20,6 +20,7 @@ import {
   createUiToolRegistry,
   FABDESK_SERVER_ICONS,
   MCP_CLIENT_META,
+  type AccessMode,
   type McpClientHint,
   type ProjectHandle,
 } from "@fabdesk/tools";
@@ -46,6 +47,8 @@ export type McpStdioOptions = {
   standalone?: boolean;
   project?: string;
   dataDir?: string;
+  /** Access mode: `edit` (default) or `review` (strict read-only). */
+  mode?: AccessMode;
   /** Always list the MCP Apps views (Codex / ChatGPT plugin). Default: only for clients that advertise MCP Apps. */
   apps?: boolean;
   /**
@@ -98,7 +101,7 @@ export async function runMcpStdio(opts: McpStdioOptions = {}): Promise<void> {
     const hs = await findLiveDaemon(config.handshakePath);
     if (hs) {
       logger.info("proxying stdio MCP to the running daemon", { port: hs.port, pid: hs.pid });
-      await proxyToDaemon(hs, projectDir, opts.apps === true, opts.toolTimeoutSec);
+      await proxyToDaemon(hs, projectDir, opts.apps === true, opts.toolTimeoutSec, opts.mode);
       return;
     }
     logger.info("no live daemon; running standalone MCP server");
@@ -112,6 +115,7 @@ async function proxyToDaemon(
   projectDir: string | null,
   apps: boolean,
   toolTimeoutSec?: number,
+  mode?: AccessMode,
 ): Promise<void> {
   type Upstream = { client: Client; transport: StreamableHTTPClientTransport };
   let server: Server | null = null;
@@ -123,6 +127,7 @@ async function proxyToDaemon(
     // The daemon sees this proxy's capabilities, not the host's, so MCP Apps are requested explicitly.
     const url = new URL(`http://${hs.host}:${hs.port}/mcp`);
     if (withApps) url.searchParams.set("apps", "on");
+    if (mode) url.searchParams.set("mode", mode);
     // The daemon starts the session as a desktop run on this project would (the board toolset for a placed board).
     if (projectDir) url.searchParams.set("project", projectDir);
     const transport = new StreamableHTTPClientTransport(url, {
@@ -342,17 +347,20 @@ async function standalone(opts: McpStdioOptions, projectDir: string | null): Pro
         projectDir,
       });
   }
+  const accessMode: AccessMode = defaultProject?.externalKicad ? "review" : opts.mode ?? "edit";
   const ctxFactory = createContextFactory({
     services,
     projects,
     tokens: new TokenSet(config.token),
     defaultProject: async () => defaultProject,
+    accessMode,
   });
   // Share exact v2 agent registry, isolated UI registry, apps, and headless selection with the HTTP daemon.
   const surface = await resolveMcpSessionSurface({
     uiRegistry: () => createUiToolRegistry(),
     inProject: Boolean(defaultProject),
     defaultApps: opts.apps ? "on" : "auto",
+    mode: accessMode,
   });
   const server = new McpServer(
     { name: "fabdesk", title: "fabPlane", version: config.version, icons: FABDESK_SERVER_ICONS },

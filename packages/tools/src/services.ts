@@ -269,6 +269,12 @@ export type NativeSchematicConnectionInput = {
   label?: "local" | "global" | "none" | undefined;
 };
 export type NativeSchematicEdit = {
+  moveConnected?: boolean | undefined;
+  cleanup?: boolean | undefined;
+  buses?: Array<{ start:SchematicPoint; end:SchematicPoint }> | undefined;
+  busEntries?: Array<{ position:SchematicPoint; size:SchematicPoint }> | undefined;
+  sheets?: Array<{ name:string; filename:string; position:SchematicPoint; size:SchematicPoint }> | undefined;
+  hierarchicalLabels?: Array<{ text:string; position:SchematicPoint }> | undefined;
   sheet?: string | undefined;
   symbols?: NativeSchematicSymbolInput[];
   symbolUpdates?: NativeSchematicSymbolUpdate[];
@@ -371,6 +377,10 @@ export type NativeSchematicEditResult = {
   created: {
     symbols: number;
     wires: number;
+    buses?: number;
+    busEntries?: number;
+    sheets?: number;
+    hierarchicalLabels?: number;
     localLabels: number;
     globalLabels: number;
     junctions: number;

@@ -1,9 +1,12 @@
+import {reconcileAssembly} from "./assembly-review";
 import { assemblySourcingHints } from "@fabdesk/kicad";
 /**
  * Fabdesk v2 delivery tools: `render_view`, `board_export`, and `board_revision`.
  * Direct-engine rendering (bounded PNGs, never raw SVG dumps), flat typed fabrication exports
  * (fresh zone-refilled Gerbers, zero review-gate bureaucracy), and unified checkpoint/diff history.
  */
+import { compareCamExports } from "../cam-reproducibility";
+import {captureDesignRevisionFromDirectory} from "@fabdesk/board-diff";
 import { readCam } from "./engineering";
 import { createHash } from "node:crypto";
 import { mkdir, mkdtemp, readdir, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
@@ -18,6 +21,8 @@ import { csvRows } from "../bom-csv";
 import { runDurable } from "../durable";
 import { PROJECT_FILES, ensureDir, exists, jailPath, writeAtomic, writeJson } from "../fs";
 import { readProjectBom, assertProjectBomInputs } from "../project-bom";
+import { isolateReview, assertEditAccess, projectOutputRoot } from "../access-policy";
+import { evaluateSavedReadiness } from "../readiness";
 import { defineTool, mutationInputObject, ToolError, type ToolImage } from "../registry";
 import { writeJlcExports } from "../release-jlc";
 import { bomDirOf, releaseHome, sha256Of, writeBomMeta } from "../release-state";
@@ -75,11 +80,13 @@ export const render_view = defineTool({
   },
   longRunning: true,
   handler: async (args, ctx) => {
+    ctx = await isolateReview(ctx);
     if (args.overlays?.length && args.kind !== "pcb")
       throw new ToolError("Overlays require kind=pcb.", "invalid_args");
     const project = ctx.requireProject();
 
     if (args.kind === "publish") {
+      assertEditAccess(ctx, "publish handoff previews");
       const res = await render_publish.handler({ maxWidth: args.maxWidth }, ctx);
       const { images: rawImages, ...restRes } = res;
       if (!args.inlineImage) return restRes;
@@ -215,10 +222,12 @@ export const board_export = defineTool({
   toolset: "core",
   title: "Export fabrication, assembly, interchange, and stencil files",
   description:
-    "Export manufacturing artifacts directly from saved KiCad files with zero review-gate blocking. target='cam' writes fresh-zone-refilled Gerbers, separate PTH/NPTH drill+maps, BOM, pos, and optional Gerber render verification into outDir; 'gerbers' plots refilled-zone Gerbers; 'drill', 'bom', 'bom_jlc' (offline-safe LCSC/CPL), 'pos', 'zip', 'dxf', 'pdf', 'netlist', 'stencil', 'laser_stencil', and 'vias' (via-in-pad IPC-4761 check/apply) each run their engine directly.",
+    "Export manufacturing artifacts directly from saved KiCad files with zero review-gate blocking. Use odb or ipc2581 for interchange with audit.json. target='cam' writes fresh-zone-refilled Gerbers, separate PTH/NPTH drill+maps, BOM, pos, and optional Gerber render verification into outDir; 'gerbers' plots refilled-zone Gerbers; 'drill', 'bom', 'bom_jlc' (offline-safe LCSC/CPL), 'pos', 'zip', 'dxf', 'pdf', 'netlist', 'stencil', 'laser_stencil', and 'vias' (via-in-pad IPC-4761 check/apply) each run their engine directly.",
   inputSchema: {
     target: z.enum([
       "cam",
+      "odb",
+      "ipc2581",
       "gerbers",
       "drill",
       "bom",
@@ -235,7 +244,10 @@ export const board_export = defineTool({
     outDir: z.string().min(1).optional().describe("Project-relative output directory (for cam; default 'exports/cam')."),
     overwrite: z.boolean().default(true).describe("For cam: allow writing into an existing output directory."),
     pcb: z.string().min(1).optional().describe("Project-relative .kicad_pcb path; default board.kicad_pcb."),
+    variant: z.string().trim().min(1).max(100).optional().describe("Named KiCad variant for CAM assembly, ODB++ or IPC-2581."),
+    dfmProfile: release.drillProfile.optional().describe("Fab drill/ring/gap profile included in the audit."),
     gerberPreset: z.enum(["production", "all"]).default("production"),
+    verifyReproducibility: z.boolean().default(false).describe("For cam: run KiCad twice and compare the full artifact inventory."),
     verifyGerbers: z.boolean().default(true).describe("For cam: verify exported Gerbers against KiCad's plot."),
     dpi: z.number().int().min(100).max(1200).default(400),
     bomMode: z.enum(["physical_purchase", "engineering"]).default("physical_purchase"),
@@ -282,6 +294,72 @@ export const board_export = defineTool({
     runDurable(outerCtx, "board_export", async (ctx) => {
       const project = ctx.requireProject();
 
+      const variantArgs = args.variant ? ["--variant", args.variant] : [];
+      if ((args.variant || args.dfmProfile) && !["cam", "odb", "ipc2581"].includes(args.target))
+        throw new ToolError("Variant and DFM options require cam, odb or ipc2581.", "invalid_args");
+      // Some KiCad builds silently export the default for unknown variant names.
+      if (args.variant) {
+        const { pcb } = await locateProject(project.dir, args.pcb);
+        const pro = await jailPath(project.dir, pcb.replace(/\.kicad_pcb$/i, ".kicad_pro"));
+        const config = JSON.parse(await readFile(pro, "utf8").catch(() => "{}"));
+        const variants: unknown = config?.schematic?.variants;
+        if (
+          !Array.isArray(variants) ||
+          !variants.some((v) => v === args.variant || v?.name === args.variant)
+        )
+          throw new ToolError(
+            "Variant is not declared in the saved KiCad project.",
+            "invalid_args",
+          );
+      }
+      if (args.target === "odb" || args.target === "ipc2581") {
+        const files = await locateProject(project.dir, args.pcb);
+        const cli = await requireKicad(ctx);
+        const revision = (await captureDesignRevisionFromDirectory(project.dir)).revisionId;
+        const out = args.outDir ?? "exports/" + args.target;
+        const path = out + "/" + files.stem + (args.target === "odb" ? ".zip" : ".xml");
+        const dest = await jailPath(project.dir, path),
+          auditPath = await jailPath(project.dir, out + "/audit.json");
+        if (!args.overwrite && ((await exists(dest)) || (await exists(auditPath))))
+          throw new ToolError("Export already exists.", "invalid_args");
+        const scratch = await mkdtemp(join(tmpdir(), "fabdesk-interchange-"));
+        try {
+          const temp = join(scratch, basename(path));
+          await runKicadCli(
+            cli,
+            ["pcb", "export", args.target, "--check-zones", ...variantArgs, "-o", temp, files.pcb],
+            { signal: ctx.signal },
+          );
+          const bytes = await readFile(temp);
+          if (!bytes.length) throw new ToolError("Empty interchange export.", "precondition");
+          const dfm = args.dfmProfile
+            ? release.screenDrills(await readFile(files.pcb, "utf8"), args.dfmProfile)
+            : undefined;
+          const readiness = await evaluateSavedReadiness({
+            sourceDir: project.dir,
+            outputRoot: projectOutputRoot(project, ctx.accessMode),
+            pcbPath: files.pcb,
+            schematicPath: join(dirname(files.pcb), files.stem + ".kicad_sch"),
+            allowedWarnings: ctx.board ? [] : (project.manifest().allowedDrcWarnings ?? []),
+          });
+          if ((await captureDesignRevisionFromDirectory(project.dir)).revisionId !== revision)
+            throw new ToolError("Design changed during export.", "precondition");
+          const audit = {
+            revision,
+            readiness,
+            engine: cli.version,
+            variant: args.variant ?? null,
+            dfm,
+            dfmProfile: args.dfmProfile,
+            artifactHashes: { [path]: createHash("sha256").update(bytes).digest("hex") },
+          };
+          await writeAtomic(dest, bytes);
+          await writeAtomic(auditPath, JSON.stringify(audit, null, 2));
+          return ok("Exported " + path + "\n" + readiness.summary, { path, ...audit });
+        } finally {
+          await rm(scratch, { recursive: true, force: true });
+        }
+      }
       if (args.target === "cam") {
         const files = await locateProject(project.dir, args.pcb);
         const cli = await requireKicad(ctx);
@@ -301,100 +379,173 @@ export const board_export = defineTool({
           onWait: (w) => ctx.progress(0, w),
         });
         try {
-          const gerbers = join(outAbs, "gerbers");
-          const drill = join(outAbs, "drill");
-          const asm = join(outAbs, "assembly");
-          if (args.overwrite) {
-            await Promise.all([
-              rm(gerbers, { recursive: true, force: true }),
-              rm(drill, { recursive: true, force: true }),
-            ]);
-          }
-          await Promise.all([
-            mkdir(gerbers, { recursive: true }),
-            mkdir(drill, { recursive: true }),
-            mkdir(asm, { recursive: true }),
-          ]);
-          ctx.progress(0.15, "exporting Gerbers (fresh zone fill) and drill");
           const savedPcb = await readFile(files.pcb, "utf8");
-          await release.exportCam(
-            cli,
-            files.pcb,
-            gerbers,
-            release.requiredLayers(savedPcb),
-            ctx.signal,
-          );
-          let gerbCheckResult: Awaited<ReturnType<typeof release.gerbCheck>> | null = null;
-          if (args.verifyGerbers) {
-            ctx.progress(0.5, "verifying Gerbers against KiCad plot");
-            gerbCheckResult = await release.gerbCheck({
-              gerbers,
-              pcb: files.pcb,
-              out: join(releaseHome(project.dir), `v2-cam-check-${Date.now().toString(36)}`),
-              cli,
-              dpi: args.dpi,
-              signal: ctx.signal,
-            });
-          }
-          for (const name of await readdir(gerbers)) {
-            if (/\.drl$|-drl_map\./i.test(name)) {
-              await rename(join(gerbers, name), join(drill, name));
-            }
-          }
-          ctx.progress(0.8, "exporting BOM and placement CSV");
           const sch = join(dirname(files.pcb), `${files.stem}.kicad_sch`);
-          const bomOut = join(asm, `${files.stem}-bom.csv`);
-          const posOut = join(asm, `${files.stem}-pos.csv`);
-          const runOpts = ctx.signal ? { signal: ctx.signal } : {};
-          const wroteBom = await exists(sch);
-          if (wroteBom) {
+          const revision = (await captureDesignRevisionFromDirectory(project.dir)).revisionId;
+          const generate = async (outAbs: string, outRel: string, verifyGerbers: boolean) => {
+            const gerbers = join(outAbs, "gerbers");
+            const drill = join(outAbs, "drill");
+            const asm = join(outAbs, "assembly");
+            if (args.overwrite) {
+              await Promise.all([
+                rm(gerbers, { recursive: true, force: true }),
+                rm(drill, { recursive: true, force: true }),
+              ]);
+            }
+            await Promise.all([
+              mkdir(gerbers, { recursive: true }),
+              mkdir(drill, { recursive: true }),
+              mkdir(asm, { recursive: true }),
+            ]);
+            ctx.progress(0.15, "exporting Gerbers (fresh zone fill) and drill");
+
+            await release.exportCam(cli, files.pcb, gerbers, release.requiredLayers(savedPcb), ctx.signal);
+            let gerbCheckResult: Awaited<ReturnType<typeof release.gerbCheck>> | null = null;
+            if (verifyGerbers) {
+              ctx.progress(0.5, "verifying Gerbers against KiCad plot");
+              gerbCheckResult = await release.gerbCheck({
+                gerbers,
+                pcb: files.pcb,
+                out: join(releaseHome(project.dir), `v2-cam-check-${Date.now().toString(36)}`),
+                cli,
+                dpi: args.dpi,
+                signal: ctx.signal,
+              });
+            }
+            for (const name of await readdir(gerbers)) {
+              if (/\.drl$|-drl_map\./i.test(name)) {
+                await rename(join(gerbers, name), join(drill, name));
+              }
+            }
+            ctx.progress(0.8, "exporting BOM and placement CSV");
+
+            const bomOut = join(asm, `${files.stem}-bom.csv`);
+            const posOut = join(asm, `${files.stem}-pos.csv`);
+            const runOpts = ctx.signal ? { signal: ctx.signal } : {};
+            const wroteBom = await exists(sch);
+            if (wroteBom) {
+              await runKicadCli(
+                cli,
+                [
+                  "sch",
+                  "export",
+                  "bom",
+                  ...variantArgs,
+                  "--fields",
+                  "Reference,Value,Footprint,${QUANTITY},LCSC,MPN,Manufacturer",
+                  "--labels",
+                  "Designators,Value,Footprint,Qty,LCSC,MPN,Manufacturer",
+                  "--group-by",
+                  "Value,Footprint,LCSC,MPN",
+                  "--ref-range-delimiter",
+                  "",
+                  "--exclude-dnp",
+                  "--output",
+                  bomOut,
+                  sch,
+                ],
+                runOpts,
+              );
+            }
             await runKicadCli(
               cli,
               [
-                "sch",
+                "pcb",
                 "export",
-                "bom",
-                "--fields",
-                "Reference,Value,Footprint,${QUANTITY},LCSC,MPN,Manufacturer",
-                "--labels",
-                "Designators,Value,Footprint,Qty,LCSC,MPN,Manufacturer",
-                "--group-by",
-                "Value,Footprint,LCSC,MPN",
-                "--ref-range-delimiter",
-                "",
+                "pos",
+                ...variantArgs,
+                "--format",
+                "csv",
+                "--units",
+                "mm",
+                "--side",
+                "both",
                 "--exclude-dnp",
                 "--output",
-                bomOut,
-                sch,
+                posOut,
+                files.pcb,
               ],
               runOpts,
             );
+            const exportedFiles = [
+              ...(await readdir(gerbers)).map((n) => `${outRel}/gerbers/${n}`),
+              ...(await readdir(drill)).map((n) => `${outRel}/drill/${n}`),
+              ...(wroteBom ? [`${outRel}/assembly/${files.stem}-bom.csv`] : []),
+              `${outRel}/assembly/${files.stem}-pos.csv`,
+            ];
+            return { exportedFiles, gerbCheckResult };
+          };
+          const { exportedFiles, gerbCheckResult } = await generate(outAbs, outRel, args.verifyGerbers);
+          let reproducibility;
+          if (args.verifyReproducibility) {
+            const second = await mkdtemp(join(tmpdir(), "fabdesk-cam-"));
+            try {
+              const repeat = await generate(second, ".", false);
+              const declaredArtifacts = [
+                ...new Set([
+                  ...exportedFiles.map((path) => relative(outRel, path)),
+                  ...repeat.exportedFiles.map((path) => relative(".", path)),
+                ]),
+              ];
+              reproducibility = await compareCamExports({ dirA: outAbs, dirB: second, declaredArtifacts });
+            } finally {
+              await rm(second, { recursive: true, force: true });
+            }
           }
-          await runKicadCli(
-            cli,
-            ["pcb", "export", "pos", "--format", "csv", "--units", "mm", "--side", "both", "--exclude-dnp", "--output", posOut, files.pcb],
-            runOpts,
-          );
-          const exportedFiles = [
-            ...(await readdir(gerbers)).map((n) => `${outRel}/gerbers/${n}`),
-            ...(await readdir(drill)).map((n) => `${outRel}/drill/${n}`),
-            ...(wroteBom ? [`${outRel}/assembly/${files.stem}-bom.csv`] : []),
-            `${outRel}/assembly/${files.stem}-pos.csv`,
-          ];
+          if ((await captureDesignRevisionFromDirectory(project.dir)).revisionId !== revision)
+            throw new ToolError("Design changed during CAM generation. Repeat export.", "precondition");
           const screen = await readCam(project.dir, outRel, savedPcb, false).catch((error) => ({
             lines: ["CAM screen unavailable: " + String(error).slice(0, 180)],
             inline: { status: "unavailable" },
           }));
-          if (await readFile(files.pcb, "utf8") !== savedPcb)
+          if ((await readFile(files.pcb, "utf8")) !== savedPcb)
             throw new ToolError("PCB changed during export. Repeat board_export.", "precondition");
           const failingLayers = gerbCheckResult
             ? Object.entries(gerbCheckResult.layers)
                 .filter(([, v]) => !v.pass)
                 .map(([k]) => k)
             : [];
+          const artifactHashes: Record<string, string> = {};
+          for (const rel of exportedFiles) {
+            const bytes = await readFile(join(project.dir, rel));
+            if (bytes) artifactHashes[rel] = createHash("sha256").update(bytes).digest("hex");
+          }
+          const readiness = await evaluateSavedReadiness({
+            sourceDir: project.dir,
+            outputRoot: projectOutputRoot(project, ctx.accessMode),
+            pcbPath: files.pcb,
+            schematicPath: sch,
+            allowedWarnings: ctx.board ? [] : (project.manifest().allowedDrcWarnings ?? []),
+          });
+          let assembly: ReturnType<typeof reconcileAssembly> | {status:"unavailable"; reason:string} | null = null;
+          if (exportedFiles.some(f=>f.endsWith("-bom.csv"))) {
+            try {
+              assembly = reconcileAssembly(
+                await readFile(join(outAbs, "assembly", files.stem + "-bom.csv"), "utf8"),
+                await readFile(join(outAbs, "assembly", files.stem + "-pos.csv"), "utf8"),
+                savedPcb,
+              );
+            } catch (error) {
+              assembly = {status:"unavailable", reason:String(error).slice(0,240)};
+              screen.lines.push("Assembly reconciliation unavailable: " + assembly.reason);
+            }
+          }
+          const dfm = args.dfmProfile ? release.screenDrills(savedPcb, args.dfmProfile) : undefined;
+          const audit = {
+            revision,
+            artifactHashes,
+            readiness,
+            reproducibility,
+            engine: cli.version,
+            variant: args.variant ?? null,
+            assembly,
+            dfm,
+            dfmProfile: args.dfmProfile,
+          };
+          await writeAtomic(join(outAbs, "audit.json"), JSON.stringify(audit, null, 2));
           ctx.progress(1, "done");
           return ok(
-            `Exported CAM package (${exportedFiles.length} files, fresh zone fill) to ${outRel}.\n${screen.lines.join("\n")}${
+            `Exported CAM package (${exportedFiles.length} files, fresh zone fill) to ${outRel}.\n${readiness.summary}${reproducibility ? "\nRepeat export: " + (reproducibility.reproducible ? "matched" : "DIFFERENT, see audit.json") : ""}\n${screen.lines.join("\n")}${
               gerbCheckResult
                 ? `\nGerber render check (${args.dpi} dpi): ${gerbCheckResult.pass ? "PASS" : `FAIL (${failingLayers.join(", ")})`}.`
                 : ""
@@ -403,6 +554,7 @@ export const board_export = defineTool({
               ...scope.data,
               outDir: outRel,
               files: exportedFiles,
+              ...audit,
               camScreen: screen.inline,
               ...(gerbCheckResult
                 ? { gerberCheck: { pass: gerbCheckResult.pass, failingLayers, drill: gerbCheckResult.drill } }

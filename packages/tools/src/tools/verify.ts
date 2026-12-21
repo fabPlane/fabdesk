@@ -6,6 +6,8 @@ import { join } from "node:path";
 import { mkdtemp, rm, readFile } from "node:fs/promises";
 /** Verify toolset: ERC and the release gate (kicad-automation semantics). */
 import { z } from "zod/v4";
+import { assertEditAccess } from "../access-policy";
+import { evaluateReadiness } from "../readiness";
 import { PROJECT_FILES, jailPath, readJsonOrNull, writeJson } from "../fs";
 import { ToolError, defineTool } from "../registry";
 import type { DrcReport, ErcReport } from "../services";
@@ -214,6 +216,7 @@ export const verify_gate = defineTool({
     const dependencyFreshness = drc.projectDependencies && (!erc || erc.projectDependencies) && !currentDependencies.unresolved.length && [drc.projectDependencies, ...(erc ? [erc.projectDependencies] : [])].every(snapshot => snapshot?.revision === currentDependencies.revision) ? "current" : "unverified";
     let allowed = project.manifest().allowedDrcWarnings;
     let gate = ctx.services.kicad.gate(drc, erc ?? undefined, allowed);
+    if (acceptWarnings) assertEditAccess(ctx, "baseline DRC warnings");
     let baselined: string[] = [];
     if (acceptWarnings && staleEvidence.length === 0 && gate.newWarningSignatures.length) {
       baselined = gate.newWarningSignatures;
@@ -248,7 +251,39 @@ export const verify_gate = defineTool({
         : []),
       ...(erc ? [] : ["(no saved-file ERC report)"]),
     ].join("\n");
-    return { text, json: { ...gate, baselined, ercChecked: Boolean(erc), dependencyFreshness }, isError: !gate.pass };
+    const readiness = evaluateReadiness({
+      currentRevision: {
+        pcbSha256: currentPcb,
+        schematicRevision: currentHierarchy?.aggregateRevision ?? null,
+        dependenciesRevision: currentDependencies.revision,
+        unresolvedDependencies: currentDependencies.unresolved,
+        hasPcb: currentPcb !== null,
+        hasSchematic: Boolean(currentHierarchy || erc || hierarchyClaimed),
+      },
+      drc: {
+        counts: {
+          errors: drc.counts.errors,
+          warnings: drc.counts.warnings,
+          unconnected: drc.counts.unconnected,
+          parity: drc.schematicParity?.length ?? 0,
+        },
+        pcbSha256: checkedPcb ?? null,
+        schematicRevision: drc.schematicHierarchy?.aggregateRevision ?? null,
+        schematicParityChecked: Boolean(drc.schematicHierarchy?.aggregateRevision),
+        dependenciesRevision: drc.projectDependencies?.revision ?? null,
+        newWarningSignatures: gate.newWarningSignatures,
+      },
+      erc: erc
+        ? {
+            counts: erc.counts,
+            checkedRevision: erc.measurement?.checkedRevision ?? null,
+            revisionStable: erc.measurement?.revisionStable === true,
+            dependenciesRevision: erc.projectDependencies?.revision ?? null,
+          }
+        : null,
+      requireErc,
+    });
+    return { text, json: { ...gate, baselined, ercChecked: Boolean(erc), dependencyFreshness, readiness }, isError: !gate.pass };
   },
 });
 

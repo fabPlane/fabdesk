@@ -18,7 +18,7 @@ Usage:
   fabdesk-core pair [--no-wait] [--invert] [--json]      # pairing QR + link for the running daemon; waits for the phone
   fabdesk-core devices list [--json]                     # paired phones on the running daemon
   fabdesk-core devices revoke <id|label>
-  fabdesk-core mcp [--standalone] [--apps] [--project <dir>] [--tool-timeout <sec>]   # --tool-timeout: the host's per-call timeout, if raised
+  fabdesk-core mcp [--standalone] [--apps] [--mode edit|review] [--project <dir>] [--tool-timeout <sec>]   # --mode review: strict read-only; --tool-timeout: host timeout
   fabpcb python setup | [--board FILE] <python arguments...>  # isolated scientific Python and KiCad IPC
   fabpcb inspect [--board file.kicad_pcb] [--screen | --compare FILE | --geometry | --symbol ID | --footprint ID | --all | --net name | --ref J1 | --pad J1.1 | --request @query.json]
   fabpcb tool search <words> | describe <name> | call <name> [--request <json>] | batch --input @calls.jsonl
@@ -182,9 +182,12 @@ export async function main(argv: string[] = process.argv.slice(2)): Promise<numb
       }
       initSentry();
       const { runMcpStdio } = await import("./mcp-stdio");
+      const { parseAccessMode } = await import("@fabdesk/tools");
+      const mode = str(f, "mode") ? parseAccessMode(str(f, "mode")) : undefined;
       await runMcpStdio({
         ...(flag(f, "standalone") ? { standalone: true } : {}),
         ...(flag(f, "apps") ? { apps: true } : {}),
+        ...(mode ? { mode } : {}),
         ...(str(f, "project") ? { project: str(f, "project")! } : {}),
         ...(str(f, "data-dir") ? { dataDir: str(f, "data-dir")! } : {}),
         ...((num(f, "tool-timeout") ?? 0) > 0 ? { toolTimeoutSec: num(f, "tool-timeout")! } : {}),
