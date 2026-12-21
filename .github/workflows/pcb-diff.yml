@@ -1,0 +1,44 @@
+# Dogfoods the PCB diff action (packages/board-diff/action.yml) on this repository's own boards
+# (test fixtures under packages/*/test and apps/*/test, for example). It runs on every pull
+# request, with no `paths` filter: GitHub evaluates that filter against the whole pull request, so
+# a push that reverts every board change would skip the run that has to refresh the old comment.
+# With no board changes and no earlier comment it comments nothing. Use workflow_dispatch to draw
+# any two revisions.
+# Usage for other repositories: packages/board-diff/README.md; notes: docs/pcb-diff-action.md.
+name: PCB diff
+
+on:
+  pull_request:
+  workflow_dispatch:
+    inputs:
+      base:
+        description: Revision to compare from
+        required: true
+        type: string
+      head:
+        description: Revision to compare to (defaults to the selected branch)
+        required: false
+        type: string
+
+concurrency:
+  group: pcb-diff-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: write # push drawings to the pcb-diff-assets branch
+  pull-requests: write # keep the report comment up to date
+
+jobs:
+  diff:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          submodules: false
+          persist-credentials: false
+
+      - uses: ./packages/board-diff
+        with:
+          base: ${{ inputs.base }}
+          head: ${{ inputs.head }}

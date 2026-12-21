@@ -58,9 +58,12 @@ export {
   type SchematicPinIntent,
 } from "./design-revision";
 export {
+  boardChangeRegion,
+  boardOutlineChange,
   boardDrawingSvg,
   boardPadBoxes,
   boardPairDrawings,
+  boardPairFrame,
   boardPartBounds,
   boardSize,
   compareBoardPair,
