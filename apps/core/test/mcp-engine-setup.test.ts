@@ -1,3 +1,4 @@
+import { freeroutingJava } from "@fabdesk/tools";
 /**
  * PR 7B verification suite:
  * - Daemon stdio proxy reverse-request forwarding (`elicitation/create`, `roots/list`) with 2 concurrent sessions
@@ -101,6 +102,7 @@ describe("PR 7B · Proxy reverse-request forwarding", () => {
     const routers = createRouterRegistry({
       home,
       catalog: testCatalog(),
+        javaAvailable: () => true,
       env: {},
       requireConsent: true,
       settings: () => ({ autoInstallEngines: true }),
@@ -244,15 +246,17 @@ describe("PR 7B · Plan-bound consent, policy migration, and continuation", () =
       await writeFile(pcbPath, makeBoardText("v1"));
       const beforeHash = createHash("sha256").update(await readFile(pcbPath)).digest("hex");
 
+      const live = process.env.FABDESK_TEST_REAL_FREEROUTING === "1";
       let downloads = 0;
       const routers = createRouterRegistry({
         home,
-        catalog: testCatalog(),
+        ...(live ? {} : { catalog: testCatalog(), javaAvailable: () => true }),
         env: {},
         requireConsent: true,
         settings: () => ({ autoInstallEngines: true }),
-        fetch: (async () => {
+        fetch: (async (url: string, init: RequestInit) => {
           downloads++;
+          if (live) return fetch(url, init);
           return new Response(FAKE_JAR_BYTES, { status: 200 });
         }) as unknown as typeof fetch,
       });
@@ -263,6 +267,7 @@ describe("PR 7B · Plan-bound consent, policy migration, and continuation", () =
         javaAvailable: false,
       });
       expect(groupedPlan.items.map((i) => i.id)).toEqual(["freerouting", "java"]);
+      expect(groupedPlan.items[1]?.version).toMatch(/^25[.]/);
       expect(groupedPlan.manualCommand).toBe("fabdesk-core engine install freerouting --with-java");
       expect(groupedPlan.planDigest).toMatch(/^sha256:[0-9a-f]{64}$/);
       expect(downloads).toBe(0);
@@ -315,7 +320,7 @@ describe("PR 7B · Plan-bound consent, policy migration, and continuation", () =
       expect(receipt.verified).toBe(true);
       expect(receipt.consentSource).toBe("mcp_elicitation");
       expect(receipt.path && existsSync(receipt.path)).toBe(true);
-      expect(downloads).toBe(1);
+      expect(downloads).toBe(live ? 2 : 1);
       expect(elicitCalls).toBe(1);
 
       // Repeat offline: reuses cached install immediately with ZERO prompts and ZERO downloads
@@ -323,18 +328,30 @@ describe("PR 7B · Plan-bound consent, policy migration, and continuation", () =
       const offlineReceipt = await ensureEngineReadyWithConsent(ctx, "freerouting", {
         reason: "offline repeat route",
       });
+      if (live) {
+        const java = freeroutingJava(home, {});
+        expect(java).toBeTruthy();
+        const fixture = join(import.meta.dir, "../../../vendor/fab_pcb/benchmarks/tools/command-lifecycle/fixture/unrouted.dsn");
+        const ses = join(home, "result.ses");
+        const route = Bun.spawnSync([java!, "-Djava.awt.headless=true", "-Duser.home=" + home, "-jar", offlineReceipt.path!,
+          "-de", fixture, "-do", ses, "-mp", "2", "--gui.enabled=false", "--feature_flags.disable_analytics=true"],
+          { cwd: home, timeout: 45000, env: { HOME: home } });
+        expect(route.exitCode).toBe(0);
+        expect(await readFile(ses, "utf8")).toContain("(wire");
+        expect(route.stdout.toString() + route.stderr.toString()).toContain("0 unrouted and 0 violations");
+      }
       expect(offlineReceipt.alreadyInstalled).toBe(true);
       expect(offlineReceipt.installed).toBe(false);
       expect(offlineReceipt.path).toBe(receipt.path);
       expect(elicitCalls).toBe(1);
-      expect(downloads).toBe(1);
+      expect(downloads).toBe(live ? 2 : 1);
     } finally {
       if (prevOffline === undefined) delete process.env["FABDESK_OFFLINE"];
       else process.env["FABDESK_OFFLINE"] = prevOffline;
       await rm(home, { recursive: true, force: true });
       await rm(projDir, { recursive: true, force: true });
     }
-  });
+  }, 120000);
 
   test("autoInstallEngines policy migration: false suppresses prompts; true still requires trusted consent; startBackground returns null", async () => {
     const home = await makeTempDir("fabdesk-7b-policy-");
@@ -344,6 +361,7 @@ describe("PR 7B · Plan-bound consent, policy migration, and continuation", () =
       const routers = createRouterRegistry({
         home,
         catalog: testCatalog(),
+        javaAvailable: () => true,
         env: {},
         requireConsent: true,
         settings: () => ({ autoInstallEngines: autoInstall }),
@@ -431,6 +449,7 @@ describe("PR 7B · Plan-bound consent, policy migration, and continuation", () =
       const routers = createRouterRegistry({
         home,
         catalog: testCatalog(),
+        javaAvailable: () => true,
         env: {},
         requireConsent: true,
         settings: () => ({ autoInstallEngines: true }),
@@ -552,6 +571,7 @@ describe("PR 7B · Plan-bound consent, policy migration, and continuation", () =
       const routers = createRouterRegistry({
         home,
         catalog: testCatalog(),
+        javaAvailable: () => true,
         env: {},
         requireConsent: true,
         settings: () => ({ autoInstallEngines: true }),
@@ -608,6 +628,7 @@ describe("PR 7B · Plan-bound consent, policy migration, and continuation", () =
         const routers2 = createRouterRegistry({
           home: home2,
           catalog: testCatalog(),
+          javaAvailable: () => true,
           env: {},
           requireConsent: true,
           settings: () => ({ autoInstallEngines: true }),
@@ -651,6 +672,7 @@ describe("PR 7B · Plan-bound consent, policy migration, and continuation", () =
       const routers = createRouterRegistry({
         home,
         catalog: testCatalog(),
+        javaAvailable: () => true,
         env: {},
         requireConsent: true,
         settings: () => ({ autoInstallEngines: true }),

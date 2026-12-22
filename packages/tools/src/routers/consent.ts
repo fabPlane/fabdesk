@@ -13,7 +13,7 @@
  *   for the same refused plan in the same session, and always returns a copyable `manualCommand`.
  */
 import { createHash } from "node:crypto";
-import { spawnSync } from "node:child_process";
+import { freeroutingJava, javaDir, javaPack, javaVersion } from "./java";
 import { join } from "node:path";
 import type { RouterCatalogId, RouterSnapshot } from "@fabdesk/protocol";
 import type { RouterCatalogEntry } from "./catalog";
@@ -97,25 +97,7 @@ export function computePlanDigest(
 
 /** Check whether a runnable `java` runtime is available in PATH or JAVA_HOME. */
 export function isJavaRuntimeAvailable(env: NodeJS.ProcessEnv = process.env): boolean {
-  const javaHome = env["JAVA_HOME"]?.trim();
-  const candidates = [
-    ...(javaHome ? [join(javaHome, "bin", process.platform === "win32" ? "java.exe" : "java")] : []),
-    "java",
-  ];
-  for (const cmd of candidates) {
-    try {
-      const res = spawnSync(cmd, ["-version"], {
-        timeout: 2_000,
-        encoding: "utf8",
-        windowsHide: true,
-        env,
-      });
-      if (res.status === 0) return true;
-    } catch {
-      // try next candidate
-    }
-  }
-  return false;
+  return Boolean(freeroutingJava("", env));
 }
 
 export function buildEngineInstallPlan(input: {
@@ -159,16 +141,16 @@ export function buildEngineInstallPlan(input: {
 
   let needsJava = false;
   if (input.id === "freerouting") {
-    const javaOk = input.javaAvailable ?? isJavaRuntimeAvailable(env);
+    const javaOk = input.javaAvailable ?? Boolean(freeroutingJava(input.home, env));
     needsJava = !javaOk;
     if (needsJava) {
       items.push({
         id: "java",
-        displayName: "Java Runtime (Temurin JRE 21)",
-        version: "21",
-        source: "Adoptium Temurin JRE 21 (managed engine pack)",
-        downloadBytes: null,
-        installLocation: join(input.home, "engines", "java"),
+        displayName: "Java Runtime (Temurin JRE 25)",
+        version: javaVersion,
+        source: javaPack?.url ?? "Java 25 required (manual setup)",
+        downloadBytes: javaPack?.bytes ?? null,
+        installLocation: javaDir(input.home),
         license: "GPL-2.0-with-classpath-exception",
         required: true,
         alreadyInstalled: false,

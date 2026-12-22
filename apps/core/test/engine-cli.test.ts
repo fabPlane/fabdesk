@@ -272,7 +272,7 @@ describe.skipIf(process.platform === "win32")("fabdesk-core engine CLI", () => {
     ).toBe(1);
 
     const fakeJava = join(home, "java");
-    writeFileSync(fakeJava, `#!/bin/bash\necho "Freerouting usage"\nexit 0\n`);
+    writeFileSync(fakeJava, `#!/bin/bash\nif [ "$1" = "-version" ]; then echo 'openjdk version "25.0.1"'; else echo "Freerouting usage"; fi\nexit 0\n`);
     chmodSync(fakeJava, 0o755);
     expect(
       await runEngineCommand({

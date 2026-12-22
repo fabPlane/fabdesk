@@ -96,7 +96,8 @@ export async function ensureEngineReadyWithConsent(
     routerRuntime(id, snap, opts.bridgeStatus ?? undefined).ready;
 
   // 1. Reuse already-installed / bridge-ready engine immediately (works offline, zero prompts).
-  if (bridgeReady || (snap.ready && snap.path)) {
+  const needsJava = id === "freerouting" && routers.planInstall?.(id).items.some(item => item.id === "java");
+  if (bridgeReady || (snap.ready && snap.path && !needsJava)) {
     return {
       id,
       path: snap.path ?? null,
@@ -409,21 +410,22 @@ export const engine_setup = defineTool({
       if (!plan) {
         throw new ToolError(`Unable to build installation plan for ${args.engine}.`, "unavailable");
       }
+      const ready = snap.ready && !plan.items.some(item => item.id === "java");
       return ok(
-        snap.ready
+        ready
           ? `${snap.displayName} is already installed at ${snap.path ?? "managed location"} (ready). No download needed.`
           : `${formatEngineApprovalPrompt(plan)}\nManual command: ${plan.manualCommand}`,
         {
           action: "plan",
           engine: args.engine,
-          ready: snap.ready,
+          ready,
           path: snap.path ?? null,
           plan,
         },
       );
     }
     if (args.action === "verify") {
-      const verified = Boolean(snap.ready && (!snap.path || existsSync(snap.path)));
+      const verified = Boolean(!(args.engine === "freerouting" && routers.planInstall?.(args.engine).items.some(item => item.id === "java")) && snap.ready && (!snap.path || existsSync(snap.path)));
       return ok(
         verified
           ? `${snap.displayName} verified ready (${snap.path ?? "bridge"}).`

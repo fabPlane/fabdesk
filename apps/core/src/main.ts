@@ -525,6 +525,7 @@ export async function main(argv: string[] = process.argv.slice(2)): Promise<numb
         action: String(f._[1] ?? "list"),
         ...(f._[2] !== undefined ? { packArg: String(f._[2]) } : {}),
         ...(str(f, "manifest") ? { manifest: str(f, "manifest")! } : {}),
+        withJava: flag(f, "with-java"),
         force: flag(f, "force"),
         allowUnsigned: flag(f, "allow-unsigned"),
         json: flag(f, "json"),

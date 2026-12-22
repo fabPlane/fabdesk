@@ -1,3 +1,4 @@
+import { installFreeroutingJava } from "./java";
 import { routerRuntime } from "./runtime";
 import { spawnSync } from "node:child_process";
 import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
@@ -122,6 +123,7 @@ export type RouterRegistryDeps = {
   now?: () => number;
   fetch?: typeof fetch;
   catalog?: RouterCatalogEntry[];
+  javaAvailable?: () => boolean;
   bundled?: Partial<Record<RouterCatalogId, BundledRouter>>;
   env?: NodeJS.ProcessEnv;
   /** Live settings (re-read on each install). Env FABDESK_TRACEMAKER_MANIFEST_URL still wins. */
@@ -303,7 +305,7 @@ class FileRouterRegistry implements RouterRegistry {
       reason: opts.reason ?? `Install optional engineering engine "${entry.displayName}"`,
       env: this.env,
       ...(opts.hasActiveSessions !== undefined ? { hasActiveSessions: opts.hasActiveSessions } : {}),
-      ...(opts.javaAvailable !== undefined ? { javaAvailable: opts.javaAvailable } : {}),
+      ...((opts.javaAvailable !== undefined || this.deps.javaAvailable) ? { javaAvailable: opts.javaAvailable ?? this.deps.javaAvailable!() } : {}),
     });
   }
 
@@ -358,7 +360,9 @@ class FileRouterRegistry implements RouterRegistry {
   async ensure(id: RouterCatalogId, opts: EngineEnsureOptions = {}): Promise<EngineEnsureResult> {
     const entry = this.entry(id);
     const snap = this.snapshot(entry);
-    if (snap.ready && snap.path) return { id, path: snap.path };
+    const consentPlan = opts.consent ? this.planInstall(id, opts.reason ? { reason: opts.reason } : {}) : null;
+    const needsJava = consentPlan?.items.some(i => i.id === "java");
+    if (snap.ready && snap.path && !needsJava) return { id, path: snap.path };
     if (snap.ready && entry.install === "bundled") return { id, path: null, why: `${entry.displayName} is bundled; it has no separate path` };
     const problem = this.overrideProblem(id);
     if (problem) return { id, path: null, why: `${problem} Fix or clear it; an installed copy is not used while it is set.` };
@@ -389,7 +393,7 @@ class FileRouterRegistry implements RouterRegistry {
       if (failed) return { id, path: null, why: `${failed} (not retried automatically; install in Settings → Routers to retry)` };
     }
     if (this.deps.requireConsent || opts.consent) {
-      const plan = this.planInstall(id, { ...(opts.reason ? { reason: opts.reason } : {}) });
+      const plan = consentPlan ?? this.planInstall(id, { ...(opts.reason ? { reason: opts.reason } : {}) });
       if (!opts.consent) {
         return {
           id,
@@ -419,6 +423,11 @@ class FileRouterRegistry implements RouterRegistry {
           why: consumed.message,
         };
       }
+    }
+    if (needsJava) {
+      opts.onLine?.("Installing and verifying Temurin 25");
+      await installFreeroutingJava(this.deps.home, this.env, opts.signal, this.deps.fetch);
+      if (snap.ready && snap.path) return { id, path: snap.path, installed: true };
     }
     this.autoFailed.delete(id);
     const waiting = this.inflight.get(id);
@@ -483,7 +492,7 @@ class FileRouterRegistry implements RouterRegistry {
     if (resolved.origin !== "binary") return failed(`tracemaker-place is not beside ${tm.path}, and no TraceMaker binary release is reachable to reinstall from (${(resolved.warning ?? "source-only fallback").replace(/[.\s]*$/, "")}). Set ${TRACEMAKER_PLACE_ENV} to a tracemaker-place.`);
     if (!resolved.placer) return failed(`tracemaker-place is not beside ${tm.path}, and the published TraceMaker release has none yet (its archives predate it; the weekly TraceMaker binaries job adds it). Set ${TRACEMAKER_PLACE_ENV} to a tracemaker-place meanwhile.`);
     if (this.deps.requireConsent || opts.consent) {
-      const plan = this.planInstall("tracemaker", {
+      const plan = consentPlan ?? this.planInstall("tracemaker", {
         reason: opts.reason ?? "Upgrade TraceMaker to include tracemaker-place",
       });
       if (!opts.consent) {
