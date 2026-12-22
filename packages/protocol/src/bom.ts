@@ -24,6 +24,7 @@ export interface BomSourceCoverage {
 }
 
 export interface ProjectBomSnapshot {
+  variant?: string | null;
   contract: "fabplane.project-bom.v1";
   projectId: string;
   manifestSha256: string | null;

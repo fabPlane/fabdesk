@@ -1,3 +1,4 @@
+export { routerRuntime, withRouterRuntime, routerCapabilities } from "./runtime";
 export {
   FREEROUTING_SHA256,
   FREEROUTING_URL,

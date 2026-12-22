@@ -13,7 +13,7 @@ import { DEFAULT_REQUEST_TIMEOUT_MSEC } from "@modelcontextprotocol/sdk/shared/p
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import { z } from "zod/v4";
-import { DaemonHandshake } from "@fabdesk/protocol";
+import { DaemonHandshake, MCP_SESSION_CONTRACT, Health } from "@fabdesk/protocol";
 import {
   attachToRegistry,
   clientSupportsApps,
@@ -24,14 +24,13 @@ import {
   ToolError,
   type AccessMode,
   type McpClientHint,
-  type ProjectHandle,
 } from "@fabdesk/tools";
 import { locateAppBridgeFile } from "./app-bridge";
 import { TokenSet } from "./auth";
 import { createAuth } from "./auth-facade";
 import { createCloudService, storedCredentialToken } from "./cloud";
 import { EventBus } from "./bus";
-import { resolveConfig } from "./config";
+import { resolveConfig, VERSION } from "./config";
 import { createContextFactory } from "./context";
 import { Store } from "./db";
 import { logger, errMsg } from "./log";
@@ -41,6 +40,7 @@ import {
   INSTRUCTIONS,
   parseMcpDomains,
   resolveMcpSessionSurface,
+  resolveSessionProject,
   type McpDomainId,
 } from "./mcp-sessions";
 import { MCP_MAX_TOOL_INPUT_ELEMENTS } from "./mcp-limits";
@@ -79,15 +79,18 @@ export async function readHandshake(path: string): Promise<DaemonHandshake | nul
   }
 }
 
-export async function probeLiveDaemon(path: string): Promise<DaemonProbeResult> {
+export async function probeLiveDaemon(path: string, requireMcp = true): Promise<DaemonProbeResult> {
   if (!existsSync(path)) return { status: "absent" };
   const hs = await readHandshake(path);
   if (!hs) return { status: "stale", reason: "unreadable or invalid handshake file" };
+  if (!["127.0.0.1", "localhost", "[::1]"].includes(hs.host))
+    return { status: "incompatible", reason: "expected loopback daemon", handshake: hs };
   if (!pidAlive(hs.pid)) return { status: "stale", reason: `daemon pid ${hs.pid} is not running` };
 
   let healthRes: Response;
   try {
     healthRes = await fetch(`http://${hs.host}:${hs.port}/health`, {
+      redirect: "error",
       signal: AbortSignal.timeout(1500),
     });
   } catch (error) {
@@ -110,7 +113,7 @@ export async function probeLiveDaemon(path: string): Promise<DaemonProbeResult> 
     };
   }
 
-  let health: { runtimeId?: string | null };
+  let health: unknown;
   try {
     const parsed = await healthRes.json();
     if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
@@ -120,7 +123,7 @@ export async function probeLiveDaemon(path: string): Promise<DaemonProbeResult> 
         handshake: hs,
       };
     }
-    health = parsed as { runtimeId?: string | null };
+    health = parsed;
   } catch (error) {
     return {
       status: "incompatible",
@@ -129,18 +132,23 @@ export async function probeLiveDaemon(path: string): Promise<DaemonProbeResult> 
     };
   }
 
-  if (hs.runtimeId && health.runtimeId !== hs.runtimeId) {
-    return {
-      status: "incompatible",
-      reason: `runtimeId mismatch (handshake=${hs.runtimeId}, health=${health.runtimeId ?? "none"})`,
-      handshake: hs,
-    };
+  const identity = Health.pick({
+    ok: true, pid: true, version: true, channel: true, runtimeId: true, mcpContract: true,
+  }).safeParse(health);
+  if (!identity.success || identity.data.pid !== hs.pid ||
+      identity.data.runtimeId !== hs.runtimeId || identity.data.channel !== hs.channel ||
+      identity.data.version !== hs.version) {
+    return { status: "incompatible", reason: "daemon identity does not match its handshake", handshake: hs };
+  }
+  if (requireMcp && (identity.data.mcpContract !== MCP_SESSION_CONTRACT || hs.version !== VERSION)) {
+    return { status: "incompatible", reason: `expected core ${VERSION} and MCP contract ${MCP_SESSION_CONTRACT}`, handshake: hs };
   }
 
   // Health succeeded, confirming the daemon is reachable: any auth error or timeout is incompatible, never stale.
   try {
     const auth = await fetch(`http://${hs.host}:${hs.port}/settings`, {
       headers: { authorization: `Bearer ${hs.token}` },
+      redirect: "error",
       signal: AbortSignal.timeout(1500),
     });
     if (auth.status !== 200) {
@@ -162,7 +170,7 @@ export async function probeLiveDaemon(path: string): Promise<DaemonProbeResult> 
 }
 
 export async function findLiveDaemon(path: string): Promise<DaemonHandshake | null> {
-  const probe = await probeLiveDaemon(path);
+  const probe = await probeLiveDaemon(path, false);
   return probe.status === "ready" ? probe.handshake : null;
 }
 
@@ -241,14 +249,22 @@ async function proxyToDaemon(
     const url = new URL(`http://${hs.host}:${hs.port}/mcp`);
     if (withApps) url.searchParams.set("apps", "on");
     if (mode) url.searchParams.set("mode", mode);
-    if (domains.length > 0) url.searchParams.set("domains", domains.join(","));
+    if (domains.length) url.searchParams.set("domains", domains.join(","));
     if (toolTimeoutSec && toolTimeoutSec > 0) url.searchParams.set("toolTimeoutSec", String(toolTimeoutSec));
     // The daemon starts the session as a desktop run on this project would (the board toolset for a placed board).
     if (projectDir) url.searchParams.set("project", projectDir);
     const transport = new StreamableHTTPClientTransport(url, {
       requestInit: { headers: { authorization: `Bearer ${hs.token}` } },
     });
-    await client.connect(transport as unknown as Transport);
+    try {
+      await client.connect(transport as unknown as Transport);
+      if (client.getServerVersion()?.version !== hs.version)
+        throw new ToolError("MCP server version changed during attachment.", "precondition");
+    } catch (error) {
+      if (transport.sessionId) await transport.terminateSession().catch(() => {});
+      await client.close().catch(() => {});
+      throw error;
+    }
     client.fallbackNotificationHandler = async (n) => {
       await server
         ?.notification({ method: n.method, ...(n.params ? { params: n.params } : {}) } as never)
@@ -292,18 +308,29 @@ async function proxyToDaemon(
       .notification({ method: n.method, ...(n.params ? { params: n.params } : {}) } as never)
       .catch(() => {});
   };
-  const stdio = new StdioServerTransport();
-  await downstream.connect(stdio);
-  await new Promise<void>((resolveDone) => {
-    stdio.onclose = () => resolveDone();
-    // The SDK transport does not report stdin EOF, which is how hosts disconnect.
-    process.stdin.once("end", () => resolveDone());
-  });
-  await ready;
-  // Free the daemon-side session so the parent watchdog does not see a phantom MCP client.
-  upstream.client.onclose = () => {};
-  await upstream.transport.terminateSession().catch(() => {});
-  await upstream.client.close().catch(() => {});
+  try {
+    await serveStdio(downstream);
+  } finally {
+    await ready;
+    upstream.client.onclose = () => {};
+    await upstream.transport.terminateSession().catch(() => {});
+    await upstream.client.close().catch(() => {});
+  }
+}
+
+/** The SDK does not signal transport closure on stdin EOF. Listen before connecting. */
+async function serveStdio(server: Server | McpServer): Promise<void> {
+  const transport = new StdioServerTransport();
+  const { promise, resolve } = Promise.withResolvers<void>();
+  process.stdin.once("end", resolve);
+  transport.onclose = resolve;
+  try {
+    await server.connect(transport);
+    if (!process.stdin.readableEnded) await promise;
+  } finally {
+    process.stdin.off("end", resolve);
+    await server.close().catch(() => {});
+  }
 }
 
 /** Margin over the daemon's durable wait for the reply (the job id or result) to reach the proxy. */
@@ -404,126 +431,119 @@ async function standalone(
   await mkdir(config.home, { recursive: true });
   const bus = new EventBus();
   const store = Store.open(config.dbPath);
-  const auth = await createAuth({
-    mode: config.authMode,
-    channel: config.channel,
-    home: config.home,
-    apiOrigin: config.apiOrigin,
-    emit: () => {},
-  });
-  const projects = new ProjectStore(store.projects, config.projectsDir, (e) => bus.emit(e), {
-    watch: false,
-  });
-  await projects.init();
-  // Standalone: persist route frames under FABDESK_HOME/cinema too so the GUI can replay them later.
-  bus.subscribe(["route.*"], (events) => {
-    for (const ev of events) {
-      const e = ev.event;
-      const runId =
-        e.topic === "route.meta"
-          ? e.meta.runId
-          : e.topic === "route.static"
-            ? e.static.runId
-            : e.topic === "route.frame"
-              ? e.frame.runId
-              : e.topic === "route.done"
-                ? e.result.runId
-                : null;
-      if (!runId) continue;
-      const line =
-        JSON.stringify(
-          e.topic === "route.done"
-            ? { kind: "result", runId, result: e.result }
-            : e.topic === "route.meta"
-              ? e.meta
-              : e.topic === "route.static"
-                ? e.static
-                : e.topic === "route.frame"
-                  ? e.frame
-                  : e,
-        ) + "\n";
-      const path = join(config.home, "cinema", `${runId}.jsonl`);
-      void mkdir(join(config.home, "cinema"), { recursive: true })
-        .then(() =>
-          Bun.file(path)
-            .exists()
-            .then(async (ex) => {
-              const prev = ex ? await Bun.file(path).text() : "";
-              await Bun.write(path, prev + line);
-            }),
-        )
-        .catch(() => {});
-    }
-  });
-  const { createServices } = await import("./services");
-  const services = await createServices({
-    version: config.version,
-    runtimeId: config.runtimeId,
-    runtimeMode: "standalone",
-    channel: config.channel,
-    settings: () => store.settings.get(),
-    projects,
-    bus,
-    routeRuns: store.routeRuns,
-    principal: () => auth.principal(),
-    home: config.home,
-    token: config.token,
-    appBridgeFile: locateAppBridgeFile(config.handshakePath),
-  });
-  const storedToken =
-    auth.mode === "local"
-      ? storedCredentialToken({ home: config.home, apiOrigin: config.apiOrigin })
-      : () => null;
-  services.cloud = createCloudService({
-    apiOrigin: config.apiOrigin,
-    token: () => auth.token() ?? storedToken(),
-    settings: () => store.settings.get(),
-  });
-  let defaultProject: ProjectHandle | null = null;
-  if (projectDir) {
-    defaultProject = await projects.resolve(projectDir);
-    if (!defaultProject)
-      logger.warn("project directory has no fabdesk.json; tools need an explicit `project`", {
-        projectDir,
-      });
-  }
-  const accessMode: AccessMode = defaultProject?.externalKicad ? "review" : requestedMode;
-  // Share exact v2 agent registry, isolated UI registry, apps, and headless selection with the HTTP daemon.
-  const surface = await resolveMcpSessionSurface({
-    uiRegistry: () => createUiToolRegistry(),
-    inProject: Boolean(defaultProject),
-    defaultApps: opts.apps ? "on" : "auto",
-    mode: accessMode,
-    domains: requestedDomains,
-  });
-  const ctxFactory = createContextFactory({
-    services,
-    projects,
-    tokens: new TokenSet(config.token),
-    defaultProject: async () => defaultProject,
-    accessMode: surface.accessMode,
-  });
-  const server = new McpServer(
-    { name: "fabdesk", title: "fabPlane", version: config.version, icons: FABDESK_SERVER_ICONS },
-    {
-      instructions: surface.instructions,
-      maxToolInputElements: MCP_MAX_TOOL_INPUT_ELEMENTS,
-    },
-  );
-  attachToRegistry(server, surface.registry, ctxFactory, {
-    ...surface.attachOptions,
-    durableWaitMs: (client) =>
-      durableWaitForClient(client, { ...(opts.toolTimeoutSec ? { toolTimeoutSec: opts.toolTimeoutSec } : {}) }),
-  });
-  const stdio = new StdioServerTransport();
-  await server.connect(stdio);
-  await new Promise<void>((resolveDone) => {
-    stdio.onclose = () => resolveDone();
-  });
   try {
-    await services.dispose();
+    const auth = await createAuth({
+      mode: config.authMode,
+      channel: config.channel,
+      home: config.home,
+      apiOrigin: config.apiOrigin,
+      emit: () => {},
+    });
+    const projects = new ProjectStore(store.projects, config.projectsDir, (e) => bus.emit(e), {
+      watch: false,
+    });
+    await projects.init();
+    // Standalone: persist route frames under FABDESK_HOME/cinema too so the GUI can replay them later.
+    bus.subscribe(["route.*"], (events) => {
+      for (const ev of events) {
+        const e = ev.event;
+        const runId =
+          e.topic === "route.meta"
+            ? e.meta.runId
+            : e.topic === "route.static"
+              ? e.static.runId
+              : e.topic === "route.frame"
+                ? e.frame.runId
+                : e.topic === "route.done"
+                  ? e.result.runId
+                  : null;
+        if (!runId) continue;
+        const line =
+          JSON.stringify(
+            e.topic === "route.done"
+              ? { kind: "result", runId, result: e.result }
+              : e.topic === "route.meta"
+                ? e.meta
+                : e.topic === "route.static"
+                  ? e.static
+                  : e.topic === "route.frame"
+                    ? e.frame
+                    : e,
+          ) + "\n";
+        const path = join(config.home, "cinema", `${runId}.jsonl`);
+        void mkdir(join(config.home, "cinema"), { recursive: true })
+          .then(() =>
+            Bun.file(path)
+              .exists()
+              .then(async (ex) => {
+                const prev = ex ? await Bun.file(path).text() : "";
+                await Bun.write(path, prev + line);
+              }),
+          )
+          .catch(() => {});
+      }
+    });
+    const { createServices } = await import("./services");
+    const services = await createServices({
+      version: config.version,
+      runtimeId: config.runtimeId,
+      runtimeMode: "standalone",
+      channel: config.channel,
+      settings: () => store.settings.get(),
+      projects,
+      bus,
+      routeRuns: store.routeRuns,
+      principal: () => auth.principal(),
+      home: config.home,
+      token: config.token,
+      appBridgeFile: locateAppBridgeFile(config.handshakePath),
+    });
+    try {
+      const storedToken =
+        auth.mode === "local"
+          ? storedCredentialToken({ home: config.home, apiOrigin: config.apiOrigin })
+          : () => null;
+      services.cloud = createCloudService({
+        apiOrigin: config.apiOrigin,
+        token: () => auth.token() ?? storedToken(),
+        settings: () => store.settings.get(),
+      });
+      const defaultProject = projectDir
+        ? await resolveSessionProject(projectDir, ref => projects.resolve(ref))
+        : null;
+      const accessMode: AccessMode = defaultProject?.externalKicad ? "review" : requestedMode;
+      // Share exact v2 agent registry, isolated UI registry, apps, and headless selection with the HTTP daemon.
+      const surface = await resolveMcpSessionSurface({
+        uiRegistry: () => createUiToolRegistry(),
+        inProject: Boolean(defaultProject),
+        defaultApps: opts.apps ? "on" : "auto",
+        mode: accessMode,
+        domains: requestedDomains,
+      });
+      const ctxFactory = createContextFactory({
+        services,
+        projects,
+        tokens: new TokenSet(config.token),
+        defaultProject: async () => defaultProject,
+        accessMode: surface.accessMode,
+      });
+      const server = new McpServer(
+        { name: "fabdesk", title: "fabPlane", version: config.version, icons: FABDESK_SERVER_ICONS },
+        {
+          instructions: surface.instructions,
+          maxToolInputElements: MCP_MAX_TOOL_INPUT_ELEMENTS,
+        },
+      );
+      attachToRegistry(server, surface.registry, ctxFactory, {
+        ...surface.attachOptions,
+        durableWaitMs: (client) =>
+          durableWaitForClient(client, { ...(opts.toolTimeoutSec ? { toolTimeoutSec: opts.toolTimeoutSec } : {}) }),
+      });
+      await serveStdio(server);
+    } finally {
+      await services.dispose().catch(error => logger.warn("cleanup failed", { error: errMsg(error) }));
+    }
+  } finally {
     store.close();
-  } catch (e) {
-    logger.warn("cleanup failed", { error: errMsg(e) });
   }
 }

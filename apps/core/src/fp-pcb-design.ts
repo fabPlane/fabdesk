@@ -101,7 +101,6 @@ import {
   type DesignRow,
   type DesignSelect,
   type DesignService,
-  type DesignStatus,
   type FootprintHit,
   type NativeSchematicEdit,
   type NativeSchematicSnapshot,
@@ -115,7 +114,7 @@ import {
   type RouteProgress,
   type RouteSummary,
 } from "@fabdesk/tools";
-import type { FpPcbBridgeClient } from "./fp-pcb-bridge";
+import { probePcbBridge, type FpPcbBridgeClient } from "./fp-pcb-bridge";
 import { BOARD_PCB, BOARD_PRO, NativeRevisionConflict, type FpPcbSessions, type ProjectSession } from "./fp-pcb-session";
 import { describeSourceSymbol, type KicadLibraryCatalog } from "./kicad-library-catalog";
 import { partSearchTokens, rankPartSearch } from "./part-search-ranking";
@@ -3226,39 +3225,7 @@ export function createFpPcbDesign(deps: FpPcbDesignDeps): DesignService {
     return kicad;
   };
 
-  const status = async (): Promise<DesignStatus> => {
-    const bridge = deps.bridge();
-    try {
-      const h = await bridge.health();
-      const capacityRouter = h.capacityRouter ?? h.jsAutorouter;
-      return {
-        url: bridge.url,
-        ok: h.ok,
-        ...(h.kicadCliExists !== undefined ? { kicadCliExists: h.kicadCliExists } : {}),
-        ...(h.compile?.frontends ? { frontends: h.compile.frontends } : {}),
-        routers: {
-          ...(capacityRouter
-            ? {
-                fab_router: {
-                  ok: capacityRouter.ok,
-                  ...(capacityRouter.reason ? { reason: capacityRouter.reason } : {}),
-                },
-              }
-            : {}),
-          ...(h.freerouting
-            ? {
-                freerouting: {
-                  ok: h.freerouting.ok,
-                  ...(h.freerouting.reason ? { reason: h.freerouting.reason } : {}),
-                },
-              }
-            : {}),
-        },
-      };
-    } catch (e) {
-      return { url: bridge.url, ok: false, reason: e instanceof Error ? e.message : String(e) };
-    }
-  };
+  const status = () => probePcbBridge(deps.bridge());
 
   const nativeOperations = new Map<string, number>();
   const recovering = new Set<string>();

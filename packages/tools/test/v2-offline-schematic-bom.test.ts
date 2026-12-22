@@ -2,7 +2,7 @@ import { describe, expect, test } from "bun:test";
 import { createHash } from "node:crypto";
 import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import { createV2Registry, makeContext } from "../src";
+import { createRegistry, createV2Registry, makeContext } from "../src";
 import { mockServices, tempProject } from "./mock-services";
 
 const digest = (data: Buffer | string) => createHash("sha256").update(data).digest("hex");
@@ -352,6 +352,8 @@ describe("PR 4: offline schematic hierarchy inspection and read-only BOM extract
     expect(data["coverage"][0]["status"]).toBe("pcb-inventory");
     expect(data["unavailable"]["purchasing_bom"]).toBeTruthy();
 
+    await expect(createRegistry().invoke("export_bom", { allowPartial: true }, () => offlineContext(project)))
+      .rejects.toThrow("inventory");
     // R1 fitted, R2 marked dnp in PCB attr
     expect(data["lines"]).toEqual([
       expect.objectContaining({ refs: ["R1"], qty: 1, name: "10k", mpn: "RC0603FR-0710KL" }),
@@ -513,6 +515,32 @@ describe("PR 4: offline schematic hierarchy inspection and read-only BOM extract
       { includeDnp: true },
       { variant: "production", includeDnp: true },
     ]);
+
+    const selection = { variant: "production", expectedRevision: prodRes["revision"] };
+    const ui = createRegistry();
+    const displayed = await ui.invoke("bom_read", { variant: "production" }, () => ctx);
+    expect(displayed.json).toMatchObject({ variant: "production", revision: prodRes["revision"], lines: prodRes["lines"] });
+    await ui.invoke("export_bom", selection, () => ctx);
+    const csv = await readFile(join(project.dir, "exports/bom.csv"), "utf8");
+    await reg.invoke("board_export", {
+      target: "bom", variant: "production", expectedBomRevision: prodRes["revision"],
+    }, () => ctx);
+    expect(await readFile(join(project.dir, "exports/bom.csv"), "utf8")).toBe(csv);
+    expect(JSON.parse(await readFile(join(project.dir, "exports/bom.coverage.json"), "utf8")))
+      .toMatchObject({ variant: "production", revision: prodRes["revision"], lines: prodRes["lines"] });
+    await expect(ui.invoke("export_bom", { expectedRevision: prodRes["revision"] }, () => ctx))
+      .rejects.toThrow("changed");
+    services.cloud = {
+      signedIn: () => true,
+      client: () => ({}),
+      syncBom: async (_project: unknown, snapshot: unknown, options: unknown) => {
+        expect(snapshot).toMatchObject({ variant: "production", revision: prodRes["revision"], lines: prodRes["lines"] });
+        expect(options).toMatchObject(selection);
+        throw new Error("verified shopping snapshot");
+      },
+    } as never;
+    await expect(createV2Registry({ includeShopping: true }).invoke("shopping_list",
+      { action: "sync_bom", ...selection }, () => ctx)).rejects.toThrow("verified shopping snapshot");
 
     // Undeclared variant rejected even with kicad-cli.
     await expect(reg.invoke("bom_extract", { variant: "nonexistent" }, () => ctx)).rejects.toThrow(/not declared/i);

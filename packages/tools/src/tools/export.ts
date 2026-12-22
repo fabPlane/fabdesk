@@ -219,7 +219,7 @@ export const export_bom = defineTool({
   title: "Export BOM",
   description:
     "Export the project BOM from captured native schematic sources, explicit physical instances and project hardware. Writes exports/bom.csv and its coverage receipt. Incomplete or netlist-only coverage requires explicit allowPartial; pass expectedRevision from bom_read to refuse changed inputs.",
-  inputSchema: { expectedRevision: z.string().regex(/^[a-f0-9]{64}$/).optional(), allowPartial: z.boolean().default(false), mode: z.enum(["physical_purchase", "engineering"]).default("physical_purchase") },
+  inputSchema: { variant: z.string().trim().min(1).max(100).optional(), expectedRevision: z.string().regex(/^[a-f0-9]{64}$/).optional(), allowPartial: z.boolean().default(false), mode: z.enum(["physical_purchase", "engineering"]).default("physical_purchase") },
   annotations: {
     readOnlyHint: false,
     destructiveHint: true,
@@ -227,9 +227,11 @@ export const export_bom = defineTool({
     idempotentHint: true,
   },
   longRunning: true,
-  handler: async ({ expectedRevision, allowPartial, mode }, ctx) => {
+  handler: async ({ variant, expectedRevision, allowPartial, mode }, ctx) => {
     const project = ctx.requireProject();
-    const snapshot = await readProjectBom(ctx);
+    const snapshot = await readProjectBom(ctx, variant ? { variant } : {});
+    if (mode === "physical_purchase" && snapshot.coverage.some(source => source.status === "pcb-inventory"))
+      throw new ToolError("PCB inventory cannot be exported for purchasing. Use engineering mode for inspection.", "precondition");
     if (expectedRevision && snapshot.revision !== expectedRevision) throw new ToolError("BOM inputs changed; refresh and review the parts list before exporting.", "precondition");
     if (!snapshot.complete && !allowPartial) throw new ToolError("BOM source coverage is incomplete or netlist-only. Review bom_read coverage and explicitly choose allowPartial to export only listed parts.", "precondition");
     if (!snapshot.lines.length) throw new ToolError("No included parts are listed. Resolve the board sources or add project hardware before exporting.", "precondition");

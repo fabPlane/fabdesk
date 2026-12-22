@@ -147,6 +147,7 @@ describe("v2 pcb_inspect single-source fallback safety", () => {
     expect(json["reader"]).toBe("bridge");
     const r1 = json["results"]["components"]["rows"][0];
     expect(r1.padBbox).toBeDefined();
+    expect(json["revision"]).toBe(savedRevision);
     expect(json["unavailable"]).toBeUndefined();
   });
 
@@ -173,6 +174,8 @@ describe("v2 pcb_inspect single-source fallback safety", () => {
     const resLive = await inspectWithLiveBbox({ kinds: ["components"] });
     const jsonLive = resLive.json as Record<string, any>;
     expect(jsonLive["reader"]).toBe("bridge");
+    expect(jsonLive["revision"]).toBeNull();
+    expect(jsonLive["provenance"]).toMatchObject({ source: "bridge", savedRevisionConfirmed: false });
     expect(jsonLive["results"]["components"]["rows"][0].padBbox).toEqual(liveBbox);
     expect(jsonLive["unavailable"]).toBeUndefined();
 
@@ -217,8 +220,10 @@ describe("v2 pcb_inspect single-source fallback safety", () => {
     expect(combinedJson["routingQuality"]["source"]).toMatchObject({
       reader: "file",
       pcb: "board.kicad_pcb",
-      revision: combinedJson["revision"],
+      revision: combinedJson["savedRevision"],
     });
+    expect(combinedJson["revision"]).toBeNull();
+    expect(combinedJson["savedRevision"]).toBe(soloJson["revision"]);
     expect(combined.text).toContain("separate from live bridge state");
 
     // Combined with islandsOfNet (live queries happen after routing_quality), provenance text still appears.

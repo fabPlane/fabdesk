@@ -20,8 +20,9 @@ import {
   type EnginePackId,
   type EnginePackManifest,
 } from "@fabdesk/kicad/engines";
-import { createRouterRegistry, defaultRouterCatalog } from "@fabdesk/tools";
-import { VERSION } from "./config";
+import { createRouterRegistry, defaultRouterCatalog, withRouterRuntime } from "@fabdesk/tools";
+import { VERSION, fpPcbBridgeUrl } from "./config";
+import { FpPcbBridgeClient, probePcbBridge } from "./fp-pcb-bridge";
 import { errMsg } from "./log";
 
 const ROUTER_PACK_IDS = new Set<RouterCatalogId>(["freerouting", "tracemaker", "krt", "atlc"]);
@@ -465,7 +466,12 @@ export async function runEngineCommand(opts: {
         kicad: readEnginePackState(opts.home, "kicad"),
         "kicad-libraries": readEnginePackState(opts.home, "kicad-libraries"),
       };
-      const routerList = routers.list();
+      const bridge = opts.settings.fpPcbBridgeUrl || env["FABDESK_FP_PCB_BRIDGE_URL"]
+        ? await probePcbBridge(new FpPcbBridgeClient({
+            url: fpPcbBridgeUrl(opts.settings.fpPcbBridgeUrl, env), timeoutMs: 1500,
+          }))
+        : undefined;
+      const routerList = withRouterRuntime(routers.list(), bridge);
       const payload = {
         kicad: kicadRes,
         managedPacks,
@@ -478,7 +484,7 @@ export async function runEngineCommand(opts: {
         `  kicad-libraries: ${managedPacks["kicad-libraries"].current ? `${managedPacks["kicad-libraries"].current.version} (${managedPacks["kicad-libraries"].current.dir})` : "not installed"}`,
         `Routers:`,
         ...routerList.routers.map(
-          (r) => `  ${r.id}: ${r.state} (ready=${r.ready}${r.path ? `, path=${r.path}` : ""}${r.notice ? `, notice=${r.notice}` : ""})`,
+          (r) => `  ${r.id}: ${r.state} (installed=${r.ready}, runtime=${r.runtime?.ready ? "ready" : r.runtime?.reason ?? "unknown"}${r.path ? `, path=${r.path}` : ""}${r.notice ? `, notice=${r.notice}` : ""})`,
         ),
       ];
       emit(payload, lines.join("\n"));

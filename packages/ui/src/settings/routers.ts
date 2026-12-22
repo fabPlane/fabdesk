@@ -1,7 +1,7 @@
 import type { RouterCatalogId, RouterSnapshot } from "@fabdesk/protocol";
 
 export type RouterAction = "install" | "uninstall" | "cancel" | "set-default";
-export function routerUsable(router: RouterSnapshot): boolean { return router.ready && router.runtime?.ready !== false; }
+export function routerUsable(router: RouterSnapshot): boolean { return router.runtime?.ready ?? router.ready; }
 /** Board-workflow engines (KiCadRoutingTools) install here but are never a `route_run` router or the default. */
 export function isEngine(router: RouterSnapshot): boolean { return router.kind === "engine"; }
 
@@ -30,6 +30,7 @@ export function canCancel(router: RouterSnapshot): boolean {
 }
 
 export function stateLabel(router: RouterSnapshot): string {
+  if (!router.ready && router.runtime?.ready) return "available on PCB bridge";
   if (router.ready && router.runtime?.ready === false) return `${router.state === "bundled" ? "bundled" : "installed"} · unavailable`;
   switch (router.state) {
     case "bundled":

@@ -7,6 +7,7 @@ import { z } from "zod/v4";
 
 export const BomSyncOptions = z
   .object({
+    variant: z.string().trim().min(1).max(100).optional(),
     expectedRevision: z
       .string()
       .regex(/^[a-f0-9]{64}$/)

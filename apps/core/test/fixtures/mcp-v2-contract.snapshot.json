@@ -896,6 +896,10 @@
               "minItems": 1,
               "type": "array"
             },
+            "expectedBomRevision": {
+              "pattern": "^[a-f0-9]{64}$",
+              "type": "string"
+            },
             "fMaxMm": {
               "exclusiveMinimum": 0,
               "type": "number"
@@ -6113,6 +6117,10 @@
               "minItems": 1,
               "type": "array"
             },
+            "expectedBomRevision": {
+              "pattern": "^[a-f0-9]{64}$",
+              "type": "string"
+            },
             "fMaxMm": {
               "exclusiveMinimum": 0,
               "type": "number"
@@ -11071,6 +11079,10 @@
               "minItems": 1,
               "type": "array"
             },
+            "expectedBomRevision": {
+              "pattern": "^[a-f0-9]{64}$",
+              "type": "string"
+            },
             "fMaxMm": {
               "exclusiveMinimum": 0,
               "type": "number"
@@ -15896,6 +15908,10 @@
               "minItems": 1,
               "type": "array"
             },
+            "expectedBomRevision": {
+              "pattern": "^[a-f0-9]{64}$",
+              "type": "string"
+            },
             "fMaxMm": {
               "exclusiveMinimum": 0,
               "type": "number"
@@ -20186,6 +20202,11 @@
             "value": {
               "maxLength": 200,
               "type": "string"
+            },
+            "variant": {
+              "maxLength": 100,
+              "minLength": 1,
+              "type": "string"
             }
           },
           "type": "object"
@@ -21089,6 +21110,10 @@
               },
               "minItems": 1,
               "type": "array"
+            },
+            "expectedBomRevision": {
+              "pattern": "^[a-f0-9]{64}$",
+              "type": "string"
             },
             "fMaxMm": {
               "exclusiveMinimum": 0,
@@ -27045,6 +27070,10 @@
             "minItems": 1,
             "type": "array"
           },
+          "expectedBomRevision": {
+            "pattern": "^[a-f0-9]{64}$",
+            "type": "string"
+          },
           "fMaxMm": {
             "exclusiveMinimum": 0,
             "type": "number"
@@ -31869,6 +31898,10 @@
             },
             "minItems": 1,
             "type": "array"
+          },
+          "expectedBomRevision": {
+            "pattern": "^[a-f0-9]{64}$",
+            "type": "string"
           },
           "fMaxMm": {
             "exclusiveMinimum": 0,
@@ -37263,6 +37296,10 @@
             "minItems": 1,
             "type": "array"
           },
+          "expectedBomRevision": {
+            "pattern": "^[a-f0-9]{64}$",
+            "type": "string"
+          },
           "fMaxMm": {
             "exclusiveMinimum": 0,
             "type": "number"
@@ -37406,7 +37443,7 @@
             "type": "string"
           },
           "variant": {
-            "description": "Named KiCad variant for CAM assembly, ODB++ or IPC-2581.",
+            "description": "Named KiCad variant for BOM, CAM assembly, ODB++ or IPC-2581.",
             "maxLength": 100,
             "minLength": 1,
             "type": "string"
@@ -38444,6 +38481,11 @@
         "additionalProperties": false,
         "properties": {
           "project": {
+            "minLength": 1,
+            "type": "string"
+          },
+          "variant": {
+            "maxLength": 100,
             "minLength": 1,
             "type": "string"
           }
@@ -40966,6 +41008,11 @@
             "type": "string"
           },
           "project": {
+            "minLength": 1,
+            "type": "string"
+          },
+          "variant": {
+            "maxLength": 100,
             "minLength": 1,
             "type": "string"
           }
@@ -47768,6 +47815,11 @@
             "type": "string"
           },
           "project": {
+            "minLength": 1,
+            "type": "string"
+          },
+          "variant": {
+            "maxLength": 100,
             "minLength": 1,
             "type": "string"
           }

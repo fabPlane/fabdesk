@@ -1208,6 +1208,9 @@ describe("PR #122 root-cause regressions", () => {
 
   test("Trace Fix 1: board_route normalizes pre-KiCad-10 numeric net refs and auto-falls back from freerouting to fab_router", async () => {
     const { project, services, invoke } = await makeV2Fixture("v2-route-fixes");
+    services.design.status = async () => ({
+      url: "http://local", ok: true, routers: { freerouting: { ok: true }, fab_router: { ok: true } },
+    });
     const pre10Board = SAMPLE_PCB.replace('(net "LED_A")', "\n    (net 1)\n  ");
     await writeFile(join(project.dir, "board.kicad_pcb"), pre10Board);
 
@@ -1602,12 +1605,16 @@ describe("PR #122 root-cause regressions", () => {
     services.design.query = async () => [];
     const fallbackRes = await invoke("pcb_inspect", { kinds: ["outline"] });
     const fbJson = fallbackRes.json as { outline: { bounds: { widthMm: number; heightMm: number } } };
+    expect(fbJson).toMatchObject({ reader: "file", provenance: { savedRevisionConfirmed: true } });
     expect(fbJson.outline.bounds.widthMm).toBe(50);
     expect(fbJson.outline.bounds.heightMm).toBe(40);
   });
 
   test("Round 2 Fix 2: project_status reports each router once without contradicting bridge vs bundled snapshot", async () => {
     const { services, invoke } = await makeV2Fixture("v2-status-routers");
+    services.design.status = async () => ({
+      url: "http://local", ok: true, routers: { freerouting: { ok: true }, fab_router: { ok: true } },
+    });
     services.routers = {
       list: () => ({
         routers: [

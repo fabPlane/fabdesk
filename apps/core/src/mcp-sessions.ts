@@ -4,6 +4,8 @@
  * Desktop UI / MCP Apps callbacks (`fabdesk_ui_call`) dispatch against an isolated `uiRegistry`
  * without leaking UI tools into the agent's `tools/list`.
  */
+import { realpath, stat } from "node:fs/promises";
+import { basename, dirname, isAbsolute } from "node:path";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { WebStandardStreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/webStandardStreamableHttp.js";
 import type { ZodRawShapeCompat } from "@modelcontextprotocol/sdk/server/zod-compat.js";
@@ -29,6 +31,30 @@ import { PERMISSION_PROMPT_TOOL } from "@fabdesk/agents";
 import type { PermissionPromptResult } from "./agent-runs";
 import { logger, errMsg } from "./log";
 import { MCP_MAX_REQUEST_BYTES, MCP_MAX_TOOL_INPUT_ELEMENTS } from "./mcp-limits";
+
+/** An explicit selection must never silently fall back to a different project. */
+export async function resolveSessionProject(
+  ref: string,
+  resolve: (ref: string) => Promise<ProjectHandle | null>,
+): Promise<ProjectHandle> {
+  const project = await resolve(ref);
+  if (!project) throw new ToolError(`Cannot resolve requested project "${ref}". Select a valid project or KiCad file.`, "not_found");
+  if (isAbsolute(ref)) {
+    const target = await realpath(ref).catch(() => null);
+    const file = target && (await stat(target).catch(() => null))?.isFile();
+    if (!target || (file ? dirname(target) : target) !== project.dir)
+      throw new ToolError("Requested project resolved to a different directory.", "precondition");
+    if (file) {
+      const source = project.externalKicad;
+      const files = source
+        ? [source.boardPcb, source.boardSch, source.boardPro]
+        : ["board.kicad_pcb", "board.kicad_sch", "board.kicad_pro"];
+      if (!files.includes(basename(target)))
+        throw new ToolError("Selected file does not belong to the resolved board.", "precondition");
+    }
+  }
+  return project;
+}
 
 type Session = {
   id: string;
@@ -334,12 +360,12 @@ export class McpSessionManager {
     const explicitProjectRef = query.get("project");
     let resolvedProject: ProjectHandle | null = null;
     let forcedMode: AccessMode | undefined;
-    if (explicitProjectRef && this.opts.resolveProject) {
-      resolvedProject = await this.opts.resolveProject(explicitProjectRef).catch(() => null);
-      if (resolvedProject?.externalKicad) forcedMode = "review";
-    }
     let surface: ResolvedMcpSessionSurface;
     try {
+      if (explicitProjectRef && this.opts.resolveProject) {
+        resolvedProject = await resolveSessionProject(explicitProjectRef, this.opts.resolveProject);
+        if (resolvedProject.externalKicad) forcedMode = "review";
+      }
       surface = await resolveMcpSessionSurface({
         ...(this.opts.uiRegistry ?? this.opts.registry
           ? { uiRegistry: this.opts.uiRegistry ?? this.opts.registry }

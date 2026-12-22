@@ -27,6 +27,13 @@ test("unknown bridge engine capability stays unavailable and missing packages st
   expect(result.routers.find(router => router.id === "freerouting")?.runtime?.ready).toBe(false);
 });
 
+test("a bridge-provided router works without a second local installation", () => {
+  const result = withRouterRuntime(catalog(), { url: "local", ok: true, routers: { freerouting: { ok: true } } });
+  expect(result.routers.find(r => r.id === "freerouting")).toMatchObject({
+    state: "not_installed", ready: false, runtime: { ready: true },
+  });
+});
+
 test("a bundled Freerouting JAR stays installed when the bridge reports missing Java", () => {
   const entry = catalog().routers.find(router => router.id === "freerouting")!;
   const list: RouterList = { routers: [{ ...entry, state: "bundled", install: "bundled", ready: true }] };

@@ -4,7 +4,8 @@ import { join } from "node:path";
 import type { DoctorReport, Settings } from "@fabdesk/protocol";
 import { fabCadBridgeToken, fabCadBridgeUrl, fpPcbBridgeUrl, type CoreConfig } from "./config";
 import { FabCadBridgeClient } from "./fab-cad-bridge";
-import { FpPcbBridgeClient } from "./fp-pcb-bridge";
+import { createRouterRegistry, withRouterRuntime } from "@fabdesk/tools";
+import { FpPcbBridgeClient, probePcbBridge } from "./fp-pcb-bridge";
 import { errMsg } from "./log";
 import { userPathReady } from "./user-path";
 
@@ -22,6 +23,7 @@ export function isUnsupportedFpPcbKicad(version: string): boolean {
 export async function runDoctor(o: { config: CoreConfig; settings: Settings }): Promise<DoctorReport> {
   const warnings: string[] = [];
   let kicadOverrideProblem: string | null = null;
+  let bridgeCompatible = false;
   const kicad = await (async () => {
     try {
       const m = await import("@fabdesk/kicad");
@@ -35,6 +37,7 @@ export async function runDoctor(o: { config: CoreConfig; settings: Settings }): 
         );
         return { found: false };
       }
+      bridgeCompatible = res.capabilities.bridgeApi;
       const cli = res.cli;
       if (cli) {
         try {
@@ -61,16 +64,19 @@ export async function runDoctor(o: { config: CoreConfig; settings: Settings }): 
     }
   })();
   // The bridge runs the design server (compile + routing); reported in the `routers` slot the report has always had.
-  const routers = await (async () => {
-    const url = fpPcbBridgeUrl(o.settings.fpPcbBridgeUrl);
-    try {
-      const h = await new FpPcbBridgeClient({ url, timeoutMs: 3_000 }).health();
-      const ready = h.ok && h.kicadCliExists !== false;
-      return [{ id: "fp-pcb", present: true, ready, detail: `${url}${h.kicadCli ? ` (kicad-cli: ${h.kicadCli})` : ""}${h.kicadCliExists === false ? " — kicad-cli missing on the bridge" : ""}` }];
-    } catch (e) {
-      return [{ id: "fp-pcb", present: false, ready: false, detail: `${url}: ${errMsg(e)}` }];
-    }
-  })();
+  const url = fpPcbBridgeUrl(o.settings.fpPcbBridgeUrl);
+  const bridge = await probePcbBridge(new FpPcbBridgeClient({ url, timeoutMs: 3_000 }));
+  const routers = [{
+    id: "fp-pcb", present: !bridge.reason, ready: bridge.ok && bridge.kicadCliExists !== false,
+    detail: bridge.reason ? `${url}: ${bridge.reason}` : bridge.kicadCliExists === false ? `${url} — kicad-cli missing on the bridge` : url,
+  }];
+  const registry = createRouterRegistry({ home: o.config.home, settings: () => o.settings });
+  for (const router of withRouterRuntime(registry.list(), bridge).routers) {
+    routers.push({
+      id: router.id, present: router.ready || !!router.runtime?.ready, ready: !!router.runtime?.ready,
+      detail: router.runtime?.reason ?? router.path ?? router.state,
+    });
+  }
   // FreeCAD (the `cad` toolset) is optional: reported, never a warning.
   routers.push(await (async () => {
     const url = fabCadBridgeUrl();
@@ -97,9 +103,9 @@ export async function runDoctor(o: { config: CoreConfig; settings: Settings }): 
     warnings.push(
       "KiCad not found: install the compatible pack (`fabdesk-core engine install kicad`), reinstall fabPlane, or set Settings.kicadCliPath / KICAD_CLI (DRC, render and export need it)",
     );
-  } else if (kicad.version && isUnsupportedFpPcbKicad(kicad.version)) {
+  } else if (kicad.version && !bridgeCompatible) {
     warnings.push(
-      `KiCad ${kicad.version} at ${kicad.path ?? "the resolved path"} is older than 10.99; stock KiCad can run matching CLI checks, but native PCB bridge workflows require the fabPlane KiCad 10.99+ pack (\`fabdesk-core engine install kicad\`)`,
+      `KiCad ${kicad.version} at ${kicad.path ?? "the resolved path"} does not provide a compatible api-server; stock KiCad can run matching CLI checks, but native PCB bridge workflows require the fabPlane KiCad 10.99+ pack (\`fabdesk-core engine install kicad\`)`,
     );
   }
   if (!routers[0]?.present) warnings.push(`FabPlane PCB bridge not reachable at ${routers[0]?.detail ?? fpPcbBridgeUrl(o.settings.fpPcbBridgeUrl)}: start it (bun run --filter @fp-pcb/bridge start in a fab_pcb checkout) or set Settings.fpPcbBridgeUrl / FABDESK_FP_PCB_BRIDGE_URL; circuit_build and route_run need it`);

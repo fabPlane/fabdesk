@@ -1,3 +1,6 @@
+import { MCP_SESSION_CONTRACT } from "@fabdesk/protocol";
+import { VERSION } from "../src/config";
+import { probeLiveDaemon } from "../src/mcp-stdio";
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { mkdtemp, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -293,6 +296,38 @@ describe("stdio standalone mode matches daemon v2 default and app toolset exclus
     }
   }, 60_000);
 
+  test("the Fabdesk v2 endpoint, attached and standalone clients return the same saved board inventory", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "fabdesk-agent-parity-"));
+    const board = join(dir, "demo.kicad_pcb");
+    await Bun.write(board, Bun.file(join(import.meta.dir, "fixtures/reference-offline-board.kicad_pcb")));
+    const direct = new Client({ name: "fabdesk-agent", version: "0" }, {});
+    const url = new URL("/mcp", daemon.url);
+    url.searchParams.set("profile", "v2");
+    url.searchParams.set("project", board);
+    const transport = new StreamableHTTPClientTransport(url, {
+      requestInit: { headers: { authorization: `Bearer ${daemon.token}` } },
+    });
+    const clients = [direct];
+    try {
+      await direct.connect(transport);
+      clients.push(await connect(["--project", board], false));
+      clients.push(await connectStandalone({}, ["--project", board]));
+      const facts = [];
+      for (const client of clients) {
+        const result = await client.callTool({ name: "bom_extract", arguments: {} });
+        expect(result.isError).toBeFalsy();
+        const bom = result.structuredContent!;
+        expect(bom).toMatchObject({ bomKind: "board-inventory", cartSyncAllowed: false });
+        facts.push({ revision: bom["revision"], lines: bom["lines"], coverage: bom["coverage"] });
+      }
+      expect(facts[1]).toEqual(facts[0]);
+      expect(facts[2]).toEqual(facts[0]);
+    } finally {
+      await transport.terminateSession().catch(() => {});
+      await Promise.all(clients.map(c => c.close()));
+    }
+  }, 30000);
+
   test("unknown domains are rejected with a clear error on HTTP and CLI", async () => {
     const res = await fetch(`${daemon.url}/mcp?domains=nonexistent`, {
       method: "POST",
@@ -349,6 +384,47 @@ describe("stdio standalone mode matches daemon v2 default and app toolset exclus
     }
   }, 30_000);
 
+  test("authentication alone cannot establish daemon identity or contract compatibility", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "fabdesk-contract-"));
+    const path = join(dir, "daemon.json");
+    const identity = { ok: true, pid: process.pid, version: VERSION, channel: "public", mcpContract: MCP_SESSION_CONTRACT };
+    let health = identity;
+    const server = Bun.serve({ port: 0, fetch: () => Response.json(health) });
+    try {
+      const hs = { ...identity, port: server.port, startedAt: new Date().toISOString(), token: "fake-token-0123456789", authMode: "local" };
+      await writeFile(path, JSON.stringify(hs));
+      expect((await probeLiveDaemon(path)).status).toBe("ready");
+      for (const mismatch of [{ pid: 0 }, { channel: "internal" }, { mcpContract: 0 }]) {
+        health = { ...identity, ...mismatch };
+        expect((await probeLiveDaemon(path)).status).toBe("incompatible");
+      }
+      health = { ...identity, version: "0.0.1" };
+      await writeFile(path, JSON.stringify({ ...hs, version: health.version }));
+      expect((await probeLiveDaemon(path)).status).toBe("incompatible");
+    } finally {
+      server.stop(true);
+    }
+  });
+
+  test("a secondary PCB cannot silently select a managed project's default board", async () => {
+    const response = await fetch(`${daemon.url}/projects`, {
+      method: "POST", headers: { authorization: `Bearer ${daemon.token}`, "content-type": "application/json" },
+      body: JSON.stringify({ name: "Multiple boards" }),
+    });
+    const { path } = await response.json() as { path: string };
+    for (const name of ["board.kicad_pro", "board.kicad_sch", "board.kicad_pcb", "other.kicad_pcb"])
+      await writeFile(join(path, name), "");
+    const args = ["--project", join(path, "other.kicad_pcb")];
+    await expect(connectStandalone({}, args)).rejects.toThrow();
+    await expect(connect(args, false)).rejects.toThrow();
+  }, 15000);
+
+  test("unresolvable explicit targets cannot silently open a different project", async () => {
+    const missing = join(home, "missing-project");
+    await expect(connectStandalone({}, ["--project", missing])).rejects.toThrow();
+    await expect(connect(["--project", missing], false)).rejects.toThrow();
+  }, 15000);
+
   test("reachable incompatible daemon fails closed instead of silently starting standalone", async () => {
     const fakeHome = await mkdtemp(join(tmpdir(), "fabdesk-incompat-daemon-"));
     const fakeServer = Bun.serve({
@@ -368,7 +444,7 @@ describe("stdio standalone mode matches daemon v2 default and app toolset exclus
           port: fakeServer.port,
           pid: process.pid,
           token: "fake-token-0123456789abcdef",
-          version: "0.0.0-test",
+          version: VERSION,
           startedAt: new Date().toISOString(),
           channel: "public",
           authMode: "local",
@@ -403,7 +479,7 @@ describe("stdio standalone mode matches daemon v2 default and app toolset exclus
         name: "settings auth timeout after health succeeds",
         async fetch(req: Request) {
           if (new URL(req.url).pathname === "/health") {
-            return Response.json({ ok: true, runtimeId: "expected-runtime-id-0123456789" });
+            return Response.json({ ok: true, pid: process.pid, version: VERSION, channel: "public", mcpContract: MCP_SESSION_CONTRACT, runtimeId: "expected-runtime-id-0123456789" });
           }
           // Hold /settings open past the 1500ms probe timeout.
           await new Promise((r) => setTimeout(r, 2500));
@@ -423,7 +499,7 @@ describe("stdio standalone mode matches daemon v2 default and app toolset exclus
             port: fakeServer.port,
             pid: process.pid,
             token: "fake-token-0123456789abcdef",
-            version: "0.0.0-test",
+            version: VERSION,
             startedAt: new Date().toISOString(),
             channel: "public",
             authMode: "local",

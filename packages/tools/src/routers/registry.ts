@@ -1,3 +1,4 @@
+import { routerRuntime } from "./runtime";
 import { spawnSync } from "node:child_process";
 import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { chmod, mkdir, rename, rm, writeFile } from "node:fs/promises";
@@ -131,10 +132,11 @@ export async function buildAtlc(srcDir: string, log: (line: string) => void, sig
 /** Bridge capabilities used by both connect choices and readiness text. */
 export type BridgeRouterStatus = {
   ok: boolean;
+  kicadCliExists?: boolean;
   routers?: Partial<Record<"fab_router" | "freerouting", {ok: boolean}>>;
 };
 export function bridgeRouterReady(bridge: BridgeRouterStatus | null | undefined, id: "fab_router" | "freerouting"): boolean {
-  return bridge?.ok === true && bridge.routers?.[id]?.ok === true;
+  return routerRuntime(id, undefined, bridge ?? undefined).ready;
 }
 
 export interface RouterRegistry {
@@ -280,7 +282,7 @@ class FileRouterRegistry implements RouterRegistry {
       const id = entry.id;
       const name = id === "krt" ? "KRT" : entry.displayName;
       const snap = this.get(id);
-      if (id === "fab_router" || id === "freerouting") return bridgeRouterReady(bridge, id) ? `${name} ready (PCB bridge)` : `${name} unavailable (PCB bridge${bridge ? " reports unavailable" : " status not checked"})`;
+      if (id === "fab_router" || id === "freerouting") return routerRuntime(id, snap, bridge).ready ? `${name} ready (PCB bridge)` : `${name} unavailable (PCB bridge${bridge ? " reports unavailable" : " status not checked"})`;
       if (snap.ready) return `${name} ready`;
       const job = this.inflight.get(id);
       if (job && !job.done) return `${name} installing (${this.installSeconds(job)} s so far)`;

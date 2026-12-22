@@ -8,6 +8,7 @@ import { pathInputs, pathPairs } from "./saved-board";
  * (`freerouting`, `fab_router`, `krt`, `tracemaker`), seed-width preservation, side-by-side variants,
  * project-severity DRC scoring, `.kicad_pro` preservation, and ONE unified durable job controller.
  */
+import { routerRuntime } from "../routers/runtime";
 import { conflictingCopper, conflictIds, mergeConflictRepair } from "./conflicts";
 import { routing } from "@fabdesk/board-workflow";
 import { snapshotFromKicadPcb } from "@fabdesk/board-diff";
@@ -323,12 +324,9 @@ async function pickAutoRouter(
     const krtSnap = ctx.services.routers?.get("krt");
     if (krtSnap?.ready) return "krt";
   }
-  const designStatus = await ctx.services.design.status().catch(() => null);
-  if (designStatus?.routers?.freerouting?.ok !== false && designStatus?.ok !== false) {
-    return "freerouting";
-  }
-  if (designStatus?.routers?.fab_router?.ok !== false && designStatus?.ok !== false) {
-    return "fab_router";
+  const designStatus = await ctx.services.design.status().catch(() => undefined);
+  for (const id of ["freerouting", "fab_router"] as const) {
+    if (routerRuntime(id, ctx.services.routers?.get(id), designStatus).ready) return id;
   }
   if (ctx.services.routers?.get("krt")?.ready) return "krt";
   if (ctx.services.routers?.get("tracemaker")?.ready) return "tracemaker";
@@ -1423,11 +1421,9 @@ export const board_route = defineTool({
           outcomes[0]!.router === "freerouting"
         ) {
           const status = await ctx.services.design.status().catch(() => null);
-          const fabRouterAvailable = status
-            ? status.routers?.fab_router
-              ? status.routers.fab_router.ok
-              : status.ok
-            : false;
+          const fabRouterAvailable = routerRuntime(
+            "fab_router", ctx.services.routers?.get("fab_router"), status ?? undefined,
+          ).ready;
           if (fabRouterAvailable) {
             ctx.progress(0.75, "freerouting failed; trying fab_router fallback");
             const fallbackOutcome = await runSingleVariant(ctx, cli, {

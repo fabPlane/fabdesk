@@ -1059,7 +1059,7 @@ describe("http daemon", () => {
     expect(await Bun.file(join(project.path, "NOTES.md")).text()).toBe("Shared notes.\n");
   });
 
-  test("GET /routers lists bundled fab_router and install-on-demand TraceMaker", async () => {
+  test("GET /routers separates fab_router installation from unverified bridge readiness and install-on-demand TraceMaker", async () => {
     const res = await api("/routers");
     expect(res.status).toBe(200);
     const body = (await res.json()) as {
@@ -1069,9 +1069,9 @@ describe("http daemon", () => {
     expect(ids).toContain("fab_router");
     expect(ids).toContain("freerouting");
     expect(ids).toContain("tracemaker");
-    expect(body.routers.find((row) => row.id === "fab_router")).toMatchObject({
-      state: "bundled",
-      ready: true,
+    const installed = services.routers!.get("fab_router");
+    expect(body.routers.find(row => row.id === "fab_router")).toMatchObject({
+      state: installed.state, ready: installed.ready, runtime: { ready: false },
     });
     expect(body.routers.find((row) => row.id === "tracemaker")?.state).toBe("not_installed");
   });
