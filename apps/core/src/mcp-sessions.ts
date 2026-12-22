@@ -424,10 +424,14 @@ export class McpSessionManager {
     const ownRun = this.opts.ownRun?.(opts.token ?? null) === true;
     const declaredTimeout = Number(query.get("toolTimeoutSec"));
     const boundProjectRef = resolvedProject ? (explicitProjectRef ?? undefined) : undefined;
+    const boundProjectDir = resolvedProject?.dir;
+    const callerCwd = query.get("cwd")?.trim() || undefined;
     const sessionCtxFactory: ContextFactory = (req) =>
       this.opts.ctxFactory({
         ...req,
         projectRef: req.projectRef ?? boundProjectRef,
+        ...(boundProjectDir ? { boundProjectDir } : {}),
+        ...(callerCwd ? { cwd: callerCwd } : {}),
         accessMode: surface.accessMode,
       });
     attachToRegistry(server, surface.registry, sessionCtxFactory, {

@@ -3269,6 +3269,16 @@ export function createFpPcbDesign(deps: FpPcbDesignDeps): DesignService {
         recovering.delete(dir);
       }
     },
+    prepareSavedWrite: async (dir: string) => {
+      if (!deps.sessions.hasSession?.(dir)) return;
+      if (active.has(dir) || nativeOperations.has(dir) || recovering.has(dir))
+        throw new NativeRevisionConflict("A native operation is active. Wait for it to finish before writing.");
+      await deps.sessions.withSavedFilesRecovery(dir, async () => {});
+    },
+    unsavedDocuments: async (dir: string): Promise<string[]> =>
+      typeof deps.sessions.unsavedDocuments === "function"
+        ? deps.sessions.unsavedDocuments(dir)
+        : [],
     build: (opts: BuildOptions) => nativeOperation((_dir: string) => build(opts))(opts.projectDir),
     schematicInspect: nativeOperation(schematicInspect),
     schematicEdit: nativeOperation(schematicEdit),

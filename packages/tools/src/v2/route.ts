@@ -33,12 +33,15 @@ import {
   cancelDurableJob,
   getDurableJob,
   listDurableJobs,
+  listInterruptedDurableJobs,
   runDurable,
   settled,
   stillRunning,
   unknownJobReason,
   waitJob,
 } from "../durable";
+import { inspectExternalKicadLocks } from "../kicad-locks";
+import { reconcilePendingMutations, withMutationReceipt } from "../mutation-kernel";
 import { PROJECT_FILES, exists, jailPath, writeJson } from "../fs";
 import { defineTool, mutationInputObject, ToolError, type ToolContext } from "../registry";
 import { boardMemGiB, governor, routerFootprintFor } from "../resources";
@@ -853,7 +856,7 @@ async function runSingleVariant(
   }
 }
 
-export const board_route = defineTool({
+const routeTool = defineTool({
   name: "board_route",
   boardScoped: true,
   toolset: "core",
@@ -1035,6 +1038,23 @@ export const board_route = defineTool({
           pairPaths,
         });
       }
+
+      // A lock observed at the start makes this invocation candidate-only, even if
+      // KiCad closes before routing finishes. Adoption needs a separate, fresh call.
+      const initialLocks = await inspectExternalKicadLocks(project.dir, { pcb: pcbRel });
+      const adoptRoute = async (input: Parameters<typeof adoptCandidate>[1]) => {
+        const candidatePath = relative(project.dir, input.candidate);
+        try {
+          if (initialLocks.length)
+            throw new ToolError(`KiCad lock detected when routing began (${initialLocks.map(l => l.path).join(", ")}).`,
+              "precondition", { code: "kicad_lock_active", locks: initialLocks });
+          return await adoptCandidate(ctx, input);
+        } catch (error) {
+          if (!(error instanceof ToolError) || error.code !== "precondition") throw error;
+          throw new ToolError(`${error.message} Candidate retained at ${candidatePath}. Inspect the saved revision before explicit adoption.`,
+            "precondition", { ...error.data, candidatePath, adopted: false });
+        }
+      };
 
       // action === "route"
       const runId = `r-${Date.now().toString(36)}-${randomUUID().slice(0, 6)}`;
@@ -1269,7 +1289,7 @@ export const board_route = defineTool({
             releaseJob();
             if ((await readFile(winner.boardPath, "utf8")) !== seed)
               throw new ToolError("Repair candidate changed", "precondition");
-            adoption = await adoptCandidate(ctx, {
+            adoption = await adoptRoute({
               routeCandidate: true,
               candidate: winner.boardPath,
               board: pcbRel,
@@ -1483,14 +1503,14 @@ export const board_route = defineTool({
           // (< 3.5 GiB available) self-deadlock waiting for this same job to release.
           releaseJob();
           ctx.progress(0.92, `adopting winning candidate ${adoptTarget.label}`);
-          adoption = await adoptCandidate(ctx, {
+          adoption = await adoptRoute({
             routeCandidate: true,
             candidate: adoptTarget.boardPath,
             board: pcbRel,
             reason:
               args.reason ??
               `route (${adoptTarget.router}: ${before.unconnected}->${adoptTarget.after!.unconnected} opens)`,
-            ...(args.replaceNewer ? { replaceNewer: true } : {}),
+            // Automatic adoption never opts into replacing changes made during routing.
             replaceNewerArg: "replaceNewer",
             ...(args.locksApproved ? { locks_approved: args.locksApproved } : {}),
           });
@@ -1623,6 +1643,16 @@ export const board_route = defineTool({
     }),
 });
 
+// Routing and repair generate isolated candidates and use the guarded adoption path.
+// Unroute is a direct design edit, so it needs the same staging as pcb_copper.
+const guardedUnroute = withMutationReceipt(routeTool);
+export const board_route: typeof routeTool = {
+  ...routeTool,
+  handler: (args, ctx) => args.action === "unroute"
+    ? guardedUnroute.handler(args, ctx)
+    : routeTool.handler(args, ctx),
+};
+
 export const job_control = defineTool({
   name: "job_control",
   toolset: "core",
@@ -1642,6 +1672,7 @@ export const job_control = defineTool({
   },
   handler: async ({ action, jobId, waitSeconds }, ctx) => {
     const projectId = ctx.project?.id ?? null;
+    const project = ctx.project;
     if (action === "list") {
       const jobs = listDurableJobs(projectId).map((j) => ({
         jobId: j.id,
@@ -1650,17 +1681,79 @@ export const job_control = defineTool({
         elapsedSeconds: Math.round(((j.endedAt ?? Date.now()) - j.startedAt) / 1000),
         lastNotes: j.notes.slice(-5),
       }));
+      const interrupted = project
+        ? await listInterruptedDurableJobs(project.dir, project.workspaceDir).catch(() => [])
+        : [];
+      const activeIds = new Set(jobs.map((j) => j.jobId));
+      const interruptedSummaries = interrupted
+        .filter((r) => !activeIds.has(r.jobId))
+        .map((r) => ({
+          jobId: r.jobId,
+          tool: r.tool,
+          state: "interrupted" as const,
+          startedAt: r.startedAt,
+          endedAt: r.endedAt,
+          error: r.error ?? "Owning process exited before job completed.",
+          lastNotes: r.lastNotes.slice(-5),
+        }));
+      const reconciled =
+        project && interruptedSummaries.length > 0
+          ? await reconcilePendingMutations(project.dir, project.workspaceDir).catch(() => [])
+          : [];
+      const lines = [
+        ...jobs.map((j) => `${j.jobId} (${j.tool}): ${j.state}, ${j.elapsedSeconds}s`),
+        ...interruptedSummaries.map(
+          (j) =>
+            `${j.jobId} (${j.tool}): interrupted (${j.error}) — reconcile observed disk state before retrying`,
+        ),
+        ...reconciled.map(
+          (r) => `mutation ${r.idempotencyKey} (${r.operation}): ${r.action} — ${r.detail}`,
+        ),
+      ];
       return ok(
-        jobs.length
-          ? jobs.map((j) => `${j.jobId} (${j.tool}): ${j.state}, ${j.elapsedSeconds}s`).join("\n")
-          : "No durable jobs for this project.",
-        { jobs },
+        lines.length ? lines.join("\n") : "No durable jobs for this project.",
+        {
+          jobs,
+          ...(interruptedSummaries.length ? { interrupted: interruptedSummaries } : {}),
+          ...(reconciled.length ? { reconciledMutations: reconciled } : {}),
+        },
       );
     }
 
     if (!jobId) throw new ToolError(`action='${action}' requires jobId.`, "invalid_args");
     const job = getDurableJob(jobId);
     if (!job || (projectId && job.projectId && job.projectId !== projectId)) {
+      if (project) {
+        const interrupted = await listInterruptedDurableJobs(
+          project.dir,
+          project.workspaceDir,
+        ).catch(() => []);
+        const match = interrupted.find((r) => r.jobId === jobId);
+        if (match) {
+          const reconciled = await reconcilePendingMutations(
+            project.dir,
+            project.workspaceDir,
+          ).catch(() => []);
+          const detail = [
+            `Job ${match.jobId} (${match.tool}) was interrupted before completion (${match.error ?? "owning process exited"}).`,
+            ...(reconciled.length
+              ? reconciled.map(
+                  (r) => `Reconciled ${r.operation} (${r.idempotencyKey}): ${r.action} — ${r.detail}`,
+                )
+              : ["Inspect current project_status and design revision before retrying; no write was replayed automatically."]),
+          ].join("\n");
+          return ok(detail, {
+            jobId: match.jobId,
+            tool: match.tool,
+            state: "interrupted",
+            startedAt: match.startedAt,
+            endedAt: match.endedAt,
+            error: match.error ?? null,
+            lastNotes: match.lastNotes,
+            ...(reconciled.length ? { reconciledMutations: reconciled } : {}),
+          });
+        }
+      }
       throw new ToolError(unknownJobReason(jobId), "not_found");
     }
 

@@ -31,6 +31,57 @@ import { newId } from "./db";
 import { logger } from "./log";
 import { OutputGenerationTimes } from "./output-generation-times";
 
+export type GitWorktreeIdentity = {
+  worktreeRoot: string;
+  gitDir: string;
+  commonDir: string;
+  isLinkedWorktree: boolean;
+};
+
+/**
+ * Inspect whether `dir` resides inside a git repository or linked git worktree.
+ * Pure filesystem inspection (no git subprocess required).
+ */
+export async function inspectGitWorktree(dir: string): Promise<GitWorktreeIdentity | null> {
+  let current = await realpath(resolve(dir)).catch(() => null);
+  if (!current) return null;
+  while (true) {
+    const dotGit = join(current, ".git");
+    const st = await stat(dotGit).catch(() => null);
+    if (st?.isDirectory()) {
+      const gitDir = await realpath(dotGit).catch(() => dotGit);
+      return {
+        worktreeRoot: current,
+        gitDir,
+        commonDir: gitDir,
+        isLinkedWorktree: false,
+      };
+    }
+    if (st?.isFile()) {
+      const raw = await readFile(dotGit, "utf8").catch(() => "");
+      const match = /^gitdir:\s*(.+)$/m.exec(raw);
+      if (!match) return null;
+      const gitDirRaw = resolve(current, match[1]!.trim());
+      const gitDir = await realpath(gitDirRaw).catch(() => gitDirRaw);
+      const commonRaw = await readFile(join(gitDir, "commondir"), "utf8").catch(() => "");
+      const commonDir = commonRaw.trim()
+        ? await realpath(resolve(gitDir, commonRaw.trim())).catch(() =>
+            resolve(gitDir, commonRaw.trim()),
+          )
+        : gitDir;
+      return {
+        worktreeRoot: current,
+        gitDir,
+        commonDir,
+        isLinkedWorktree: commonDir !== gitDir,
+      };
+    }
+    const parent = dirname(current);
+    if (parent === current) return null;
+    current = parent;
+  }
+}
+
 /** A chosen parent directory that does not exist or is not a folder; HTTP answers 400 `invalid_parent_directory`. */
 export class InvalidParentDirectory extends ToolError {
   constructor(message = "Project location does not exist") {
@@ -196,6 +247,72 @@ export class ProjectStore implements ProjectResolver {
     const row = this.repo.find(ref) ?? (ref.includes(sep) ? this.repo.find(resolve(ref)) : null);
     if (row) return this.handle(row.id);
     return null;
+  }
+
+  /**
+   * Reject conflicting main/worktree targets on mutating calls unless explicitly selected.
+   * Prevents a session bound to a main checkout from mutating a linked worktree (or vice versa),
+   * and prevents an ambiguous ID/name selector from mutating the wrong worktree of the same repo.
+   */
+  async assertNoWorktreeConflict(
+    project: ProjectHandle,
+    opts: {
+      explicitAbsoluteRef: boolean;
+      boundProjectDir?: string | null;
+      cwd?: string | null;
+    },
+  ): Promise<void> {
+    const targetDir = await realpath(project.dir).catch(() => resolve(project.dir));
+    const targetGit = await inspectGitWorktree(targetDir);
+
+    // 1. Mid-session redirection guard: never silently redirect a write across main/worktree or copied project dirs.
+    if (opts.boundProjectDir) {
+      const boundDir = await realpath(opts.boundProjectDir).catch(() => resolve(opts.boundProjectDir!));
+      if (boundDir !== targetDir) {
+        const boundGit = await inspectGitWorktree(boundDir);
+        const boundManifest = await this.readManifest(boundDir);
+        const sameGitRepo = Boolean(targetGit && boundGit && targetGit.commonDir === boundGit.commonDir);
+        const sameProjectId = Boolean(boundManifest && boundManifest.id === project.id);
+        if (sameGitRepo || sameProjectId) {
+          throw new ToolError(
+            `Conflicting main/worktree target: this session is bound to ${boundDir}, refusing to write to ${targetDir}. Open a session targeting ${targetDir} explicitly.`,
+            "precondition",
+            {
+              code: "project_worktree_conflict",
+              projectId: project.id,
+              boundDir,
+              targetDir,
+              ...(targetGit ? { gitCommonDir: targetGit.commonDir } : {}),
+            },
+          );
+        }
+      }
+    }
+
+    // 2. Non-explicit selector (by ID, slug, or implicit default) when cwd is in a sibling git worktree of the same repo.
+    if (!opts.explicitAbsoluteRef && targetGit && opts.cwd) {
+      const cwdDir = await realpath(opts.cwd).catch(() => null);
+      if (cwdDir) {
+        const cwdGit = await inspectGitWorktree(cwdDir);
+        if (
+          cwdGit &&
+          cwdGit.commonDir === targetGit.commonDir &&
+          cwdGit.worktreeRoot !== targetGit.worktreeRoot
+        ) {
+          throw new ToolError(
+            `Ambiguous main/worktree target: resolved ${targetDir}, but current directory is in sibling worktree ${cwdGit.worktreeRoot}. Pass the explicit absolute project path to select which worktree to modify.`,
+            "precondition",
+            {
+              code: "project_worktree_conflict",
+              projectId: project.id,
+              targetDir,
+              cwdWorktreeRoot: cwdGit.worktreeRoot,
+              gitCommonDir: targetGit.commonDir,
+            },
+          );
+        }
+      }
+    }
   }
 
   /**

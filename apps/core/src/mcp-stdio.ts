@@ -46,7 +46,6 @@ import {
 import { MCP_MAX_TOOL_INPUT_ELEMENTS } from "./mcp-limits";
 import { ProjectStore } from "./projects";
 import { pidAlive } from "./serve";
-
 export type McpStdioOptions = {
   standalone?: boolean;
   project?: string;
@@ -253,6 +252,8 @@ async function proxyToDaemon(
     if (toolTimeoutSec && toolTimeoutSec > 0) url.searchParams.set("toolTimeoutSec", String(toolTimeoutSec));
     // The daemon starts the session as a desktop run on this project would (the board toolset for a placed board).
     if (projectDir) url.searchParams.set("project", projectDir);
+    // Forward the originating client's working directory for main/worktree conflict detection.
+    url.searchParams.set("cwd", process.cwd());
     const transport = new StreamableHTTPClientTransport(url, {
       requestInit: { headers: { authorization: `Bearer ${hs.token}` } },
     });
@@ -272,7 +273,10 @@ async function proxyToDaemon(
     };
     client.onclose = () => {
       logger.info("daemon connection closed; exiting");
-      void (server?.close() ?? Promise.resolve()).finally(() => process.exit(0));
+      // Give any in-flight forwardRequests error reply a brief window to flush over stdio before closing.
+      setTimeout(() => {
+        void (server?.close() ?? Promise.resolve()).finally(() => process.exit(0));
+      }, 150).unref?.();
     };
     return { client, transport };
   };
@@ -300,6 +304,7 @@ async function proxyToDaemon(
     return upstream.client;
   }, {
     projectDir,
+    sessionId: () => upstream.transport.sessionId,
     ...(toolTimeoutSec ? { toolTimeoutSec } : {}),
   });
   downstream.fallbackNotificationHandler = async (n) => {
@@ -351,9 +356,24 @@ export function proxyRequestTimeoutMs(method: string, hint: McpClientHint | unde
 export type ForwardOptions = {
   projectDir: string | null;
   toolTimeoutSec?: number;
+  /** Optional accessor for the current upstream MCP session id (for disconnect reporting). */
+  sessionId?: () => string | undefined;
   /** Override of `proxyRequestTimeoutMs` (tests). */
   timeoutMs?: (method: string, hint: McpClientHint | undefined) => number;
 };
+
+function isUpstreamDisconnectError(error: unknown): boolean {
+  const msg = errMsg(error);
+  return /connection closed|ECONNRESET|ECONNREFUSED|ConnectionRefused|fetch failed|socket hang up|terminated|stream closed|EOF|network error|aborted/i.test(
+    msg,
+  );
+}
+
+function extractJobIdFromText(text: string | undefined): string | null {
+  if (!text) return null;
+  const match = /\b(bj-[0-9a-z]+-[0-9a-z]+|job_[0-9a-zA-Z_-]+)\b/.exec(text);
+  return match ? match[1]! : null;
+}
 
 /**
  * Relays every host request the downstream server does not handle itself to the upstream (daemon) client: the detected
@@ -376,8 +396,9 @@ export function forwardRequests(downstream: Server, upstream: () => Promise<Clie
     const hostToken = meta["progressToken"] as string | number | undefined;
     delete meta["progressToken"];
     let hint: McpClientHint | undefined;
+    const toolName =
+      request.method === "tools/call" && typeof params["name"] === "string" ? params["name"] : "";
     if (request.method === "tools/call") {
-      const toolName = typeof params["name"] === "string" ? params["name"] : "";
       // Inject the detected project only for project-scoped tools that accept a `project` argument.
       if (opts.projectDir && !toolsWithoutProjectArg.has(toolName)) {
         const args = (params["arguments"] as Record<string, unknown> | undefined) ?? {};
@@ -394,18 +415,57 @@ export function forwardRequests(downstream: Server, upstream: () => Promise<Clie
     }
     if (Object.keys(meta).length) params["_meta"] = meta;
     else delete params["_meta"];
-    const result = await client.request({ method: request.method, params }, Any as never, {
-      timeout: (opts.timeoutMs ?? proxyRequestTimeoutMs)(request.method, hint),
-      resetTimeoutOnProgress: true,
-      signal: extra.signal,
-      // Always registered, so the daemon heartbeats and the timeout resets; relayed only when the host asked for progress.
-      onprogress: (progress) => {
-        if (hostToken === undefined) return;
-        void extra
-          .sendNotification({ method: "notifications/progress", params: { ...progress, progressToken: hostToken } })
-          .catch(() => {});
-      },
-    });
+    let observedJobId: string | null = null;
+    if (request.method === "tools/call") {
+      const args = params["arguments"] as Record<string, unknown> | undefined;
+      if (typeof args?.["jobId"] === "string") observedJobId = args["jobId"];
+    }
+    let result: unknown;
+    try {
+      result = await client.request({ method: request.method, params }, Any as never, {
+        timeout: (opts.timeoutMs ?? proxyRequestTimeoutMs)(request.method, hint),
+        resetTimeoutOnProgress: true,
+        signal: extra.signal,
+        // Always registered, so the daemon heartbeats and the timeout resets; relayed only when the host asked for progress.
+        onprogress: (progress) => {
+          const msg = (progress as { message?: string }).message;
+          const foundJob = extractJobIdFromText(msg);
+          if (foundJob) observedJobId = foundJob;
+          if (hostToken === undefined) return;
+          void extra
+            .sendNotification({ method: "notifications/progress", params: { ...progress, progressToken: hostToken } })
+            .catch(() => {});
+        },
+      });
+    } catch (error) {
+      if (request.method === "tools/call" && !extra.signal.aborted && isUpstreamDisconnectError(error)) {
+        const sessionId = opts.sessionId?.() ?? null;
+        const details = {
+          code: "daemon_disconnected",
+          interrupted: true,
+          replayed: false,
+          secondWriterStarted: false,
+          tool: toolName || null,
+          sessionId,
+          jobId: observedJobId,
+          projectDir: opts.projectDir,
+          cause: errMsg(error),
+          nextAction:
+            "Reconnect to the daemon, inspect the current project revision or run job_control to reconcile observed state before retrying. Do not blindly replay writes.",
+        };
+        const summary =
+          `Daemon connection interrupted during ${toolName || "tool call"}` +
+          `${sessionId ? ` (session ${sessionId})` : ""}` +
+          `${observedJobId ? ` [job ${observedJobId}]` : ""}. ` +
+          `No write was replayed and no second writer was started. Reconnect and inspect the current revision or reconcile pending jobs before retrying.`;
+        return {
+          isError: true,
+          content: [{ type: "text", text: summary }],
+          structuredContent: details,
+        } as never;
+      }
+      throw error;
+    }
     if (request.method === "tools/list" && result && typeof result === "object" && Array.isArray((result as { tools?: unknown[] }).tools)) {
       for (const t of (result as { tools: Array<{ name?: string; inputSchema?: { properties?: Record<string, unknown> } }> }).tools) {
         if (typeof t?.name === "string") {
@@ -486,7 +546,7 @@ async function standalone(
     const { createServices } = await import("./services");
     const services = await createServices({
       version: config.version,
-      runtimeId: config.runtimeId,
+      runtimeId: config.runtimeId ?? `standalone-${process.pid}`,
       runtimeMode: "standalone",
       channel: config.channel,
       settings: () => store.settings.get(),

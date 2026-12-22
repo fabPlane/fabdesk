@@ -18,7 +18,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { KiCad, type Board, type Schematic } from "@fp-pcb/client";
 import { DocumentType } from "@fp-pcb/proto";
 import { WebSocketTransport, bridgeWsUrl } from "@fp-pcb/client/transport";
-import { ToolError, NativeRevisionConflict, jailPath } from "@fabdesk/tools";
+import { assertNoExternalKicadLocks, isOwnedStagingDir, ToolError, NativeRevisionConflict, jailPath } from "@fabdesk/tools";
 export { NativeRevisionConflict } from "@fabdesk/tools";
 import type { FpPcbBridgeClient } from "./fp-pcb-bridge";
 import {
@@ -143,6 +143,48 @@ export class FpPcbSessions {
       target &&
         (await isDocumentUnsaved(this.loadDirtyRevisions, projectDir, BOARD_PCB, target)),
     );
+  }
+
+  hasSession(projectDir: string): boolean {
+    return this.open.has(projectDir);
+  }
+
+  /**
+   * Return filenames of documents with genuine unsaved edits in an ALREADY-OPEN live session.
+   * Never spawns KiCad or opens a new session when none is active.
+   * Fails closed (`NativeRevisionConflict`) if an open session exists but cannot be inspected.
+   */
+  async unsavedDocuments(projectDir: string): Promise<string[]> {
+    const pending = this.open.get(projectDir);
+    if (!pending) return [];
+    let session: ProjectSession;
+    try {
+      session = await pending;
+    } catch (error) {
+      throw new NativeRevisionConflict(
+        `live KiCad session for ${projectDir} could not be inspected (${error instanceof Error ? error.message : String(error)}); refusing saved-file mutation until live session state is reconciled`,
+      );
+    }
+    const unsaved: string[] = [];
+    try {
+      const board = await session.kicad.currentBoard();
+      if (board && (await isDocumentUnsaved(this.loadDirtyRevisions, projectDir, BOARD_PCB, board))) {
+        unsaved.push(BOARD_PCB);
+      }
+      const schematic = await session.kicad.currentSchematic();
+      if (
+        schematic &&
+        (await isDocumentUnsaved(this.loadDirtyRevisions, projectDir, "board.kicad_sch", schematic))
+      ) {
+        unsaved.push("board.kicad_sch");
+      }
+    } catch (error) {
+      if (error instanceof NativeRevisionConflict) throw error;
+      throw new NativeRevisionConflict(
+        `live KiCad document state for ${projectDir} could not be determined (${error instanceof Error ? error.message : String(error)}); refusing saved-file mutation until live session state is reconciled`,
+      );
+    }
+    return unsaved;
   }
 
   /**
@@ -632,6 +674,11 @@ export class FpPcbSessions {
     const save = document.save.bind(document);
     document.save = async () => {
       await assertNativeBoardOwnership(projectDir);
+      // Owned staging directories host Fabplane's own kicad-cli api-server (which writes its own
+      // ~board.kicad_pro.lck); canonical project files are guarded separately before adoption.
+      if (!isOwnedStagingDir(projectDir)) {
+        await assertNoExternalKicadLocks(projectDir, `save ${filename}`);
+      }
       if (
         this.recovering.has(projectDir) ||
         generation !== (this.generations.get(projectDir) ?? 0) ||

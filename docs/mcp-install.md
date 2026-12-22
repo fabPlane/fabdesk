@@ -61,6 +61,27 @@ Tools take an optional `project` argument (project id, name or absolute path). W
 `fabdesk-core mcp` inside a directory containing `fabdesk.json`, or pass `--project <dir>`, that
 project becomes the default and the argument can be omitted.
 
+### Working alongside Fabdesk and KiCad
+
+Use an absolute `--project` path when working in a linked Git worktree. If a session is bound
+to a different checkout of the same project, open a new session on the intended checkout.
+
+Run `project_status` to see the saved design revision, active writer, detected KiCad locks and
+interrupted jobs. External KiCad edits are visible only after saving. Saved inspection, BOM and
+snapshot DRC remain available while an editor holds a lock. To evaluate routing without changing
+the original, use `board_route` with `adopt: "never"`.
+
+If a write is refused, check the reported file and owner. Save or preserve live work before
+closing the editor. A lock without a PID can still belong to an active KiCad session. Verify
+ownership on the indicated host before treating a leftover lock as stale. Fabplane never clears
+KiCad locks. A project manager window alone may leave no lock. Revision checks remain active.
+
+After a conflict, inspect the new saved revision and the retained candidate. Closing KiCad never
+applies a held candidate. For a reviewed route, use `board_route` with `action: "adopt"` and the
+returned `candidatePath`. For an interrupted write, inspect `job_control` with `action: "list"`
+and reconcile saved files with the reported receipt or backup before retrying. Reconnection
+does not replay a write. Independent runtimes do not transfer running jobs.
+
 ## Claude Code
 
 ```bash

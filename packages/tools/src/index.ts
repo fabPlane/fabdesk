@@ -2,6 +2,7 @@ export * from "./registry";
 export * from "./access-policy";
 export * from "./readiness";
 export * from "./mutation-kernel";
+export * from "./kicad-locks";
 export * from "./cam-reproducibility";
 export * from "./verification-evidence";
 export * from "./convergence-ledger";

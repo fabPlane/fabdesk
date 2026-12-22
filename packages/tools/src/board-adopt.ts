@@ -20,6 +20,8 @@ import { governor } from "./resources";
 import { ToolError, type ToolContext } from "./registry";
 import type { BoardAdoptResult } from "./services";
 import { retainTaskCheckpoint } from "./task-checkpoints";
+import { assertNoExternalKicadLocks } from "./kicad-locks";
+import { withProjectWriterLock } from "./mutation-kernel";
 import { layout, childLists, edit, listSpanAt, parseSexpr } from "@fabdesk/board-workflow";
 
 const sha256File = async (path: string) => {
@@ -134,13 +136,13 @@ function itemDelta(a: string, b: string): BoardAdoptResult["delta"] {
  * possible and no KiCad session can be holding it). Read back: sha256 equal to the candidate's, and it parses as a
  * `kicad_pcb`. A kicad-cli load check is not possible: the selected kicad-cli has just refused this file format.
  */
-async function writeBoardFile(target: string, candidate: string, cli: { path: string }): Promise<BoardAdoptResult> {
+async function writeBoardFile(target: string, candidate: string, cli: { path: string }, verify: () => Promise<void>): Promise<BoardAdoptResult> {
   const t0 = performance.now();
   const was = await readFile(target, "utf8");
   const text = await readFile(candidate, "utf8");
   if (childLists(text, listSpanAt(text, text.indexOf("("))).some(span => /^\(zone\b/.test(text.slice(span.start, span.end))))
     throw new ToolError("This board has zones but no available KiCad can refill and save this format. Configure a compatible KiCad before adoption; the target was kept.", "precondition");
-  await writeAtomic(target, text);
+  await writeAtomic(target, text, verify);
   const back = await readFile(target);
   const want = createHash("sha256").update(text).digest("hex");
   const got = createHash("sha256").update(back).digest("hex");
@@ -357,6 +359,7 @@ export async function adoptCandidate(ctx: ToolContext, input: AdoptInput): Promi
   const snapshot = async () => JSON.stringify([[candidate, await sha256File(candidate)], ...await Promise.all(sheets.map(async (n) => [n, await sha256File(candPath(n))])),
     ...(exclusionsSource ? [[exclusionsSource, await sha256File(exclusionsSource)]] : [])]);
   await survey();
+  const reviewedTarget = targetSha;
   const frozenDir = await mkdtemp(join(tmpdir(), "fabplane-adopt-"));
   const frozenBoard = join(frozenDir, input.board);
   await mkdir(dirname(frozenBoard), { recursive: true });
@@ -370,173 +373,204 @@ export async function adoptCandidate(ctx: ToolContext, input: AdoptInput): Promi
     throw new ToolError(`the candidate changed while waiting to save; nothing was written. Save again: ${candidate}`, "precondition");
   const unlock = await lockSave(resolve(project.dir));
   try {
-  let ownerApproval = await checkOwnerLocks(target,frozenBoard,input.locks_approved);
-  ctx.progress(0.05, "retaining checkpoint");
-  // the board timeline (board history in the app) gets the step: the board before, then the saved one
-  await saveBoardPoint(project, pcbRel, "Before save").catch(() => null);
-  const checkpoint = await retainTaskCheckpoint(
-    project,
-    { name: `before-save-${Date.now()}`, reason: `before saving ${candidate}: ${input.reason}`, role: "checkpoint" },
-    ctx.services.runtimeId,
-  );
-  ctx.progress(0.2, sheets.length ? `writing ${sheets.length} design file(s), then the board as one KiCad commit` : "writing the candidate as one KiCad commit");
-  const job = await governor().admit({ cls: "light", label: "save", paths: [project.dir], signal: ctx.signal, onWait: (w) => ctx.progress(0.2, w) });
-  try {
-    const keep = join(project.dir, ".fabdesk", "board", "adopt", stamp(), "before");
-    let stackupWritten = false;
-    let fileWhy: string | null = null;
-    let savedOrigin: CandidateOrigin | null = null;
-    // all or nothing: the board and every design file are copied aside first; any failure after the first write puts
-    // them back, so the project never keeps new sheets beside the old board (or the reverse)
-    const apply = async () => {
-      // Recheck after admission and saved-file recovery, which can both wait: the project for newer work, the candidate
-      // for the frozen version.
-      await survey();
-      if ((await snapshot()) !== frozen) throw new ToolError(`the candidate changed while waiting to save; nothing was written. Save again: ${candidate}`, "precondition");
-      ownerApproval = await checkOwnerLocks(target,frozenBoard,input.locks_approved);
-      await mkdir(keep, { recursive: true });
-      const before: Array<{ name: string; dst: string; sha: string | null }> = [{ name: pcbRel, dst: target, sha: await sha256File(target) }];
-      for (const n of sheets) before.push({ name: n, dst: join(project.dir, n), sha: await sha256File(join(project.dir, n)) });
-      if (exclusions) before.push({ name: exclusions.rel, dst: exclusions.path, sha: await sha256File(exclusions.path) });
-      const pro = target.replace(/\.kicad_pcb$/, ".kicad_pro");
-      if (!before.some(b=>b.dst === pro)) before.push({name: relative(project.dir,pro),dst:pro,sha:await sha256File(pro)});
-      for (const b of before) if (b.sha) {
-        await mkdir(dirname(join(keep, b.name)), { recursive: true });
-        await copyFile(b.dst, join(keep, b.name));
-      }
-      let boardStarted = false;
+  return await withProjectWriterLock(
+    project.dir,
+    {
+      operation: input.routeCandidate ? "board_route:adopt" : "board_adopt",
+      projectId: project.id,
+      board: pcbRel,
+      sessionId: ctx.session?.id ?? null,
+      runtimeId: ctx.services.runtimeId ?? null,
+      runtimeMode: ctx.services.runtimeMode ?? null,
+    },
+    async () => {
+      await ctx.services.design.prepareSavedWrite?.(project.dir);
+      await assertNoExternalKicadLocks(project.dir, input.routeCandidate ? "board_route:adopt" : "board_adopt", { pcb: pcbRel });
+      let ownerApproval = await checkOwnerLocks(target,frozenBoard,input.locks_approved);
+      ctx.progress(0.05, "retaining checkpoint");
+      // the board timeline (board history in the app) gets the step: the board before, then the saved one
+      await saveBoardPoint(project, pcbRel, "Before save").catch(() => null);
+      const checkpoint = await retainTaskCheckpoint(
+        project,
+        { name: `before-save-${Date.now()}`, reason: `before saving ${candidate}: ${input.reason}`, role: "checkpoint" },
+        ctx.services.runtimeId,
+      );
+      ctx.progress(0.2, sheets.length ? `writing ${sheets.length} design file(s), then the board as one KiCad commit` : "writing the candidate as one KiCad commit");
+      const job = await governor().admit({ cls: "light", label: "save", paths: [project.dir], signal: ctx.signal, onWait: (w) => ctx.progress(0.2, w) });
       try {
-        ctx.signal?.throwIfAborted();
-        for (const n of sheets) {
-          await mkdir(dirname(join(project.dir, n)), { recursive: true });
-          await writeAtomic(join(project.dir, n), await readFile(join(frozenDir, n)));
-        }
-        ctx.signal?.throwIfAborted();
-        // last look before the board is replaced: a board saved meanwhile (e.g. in KiCad while the sheets were written) is
-        // newer work too; the sheets just written are put back with the rest
-        if ((await sha256File(target)) !== targetSha) {
-          if (!newer.includes(pcbRel)) newer.push(pcbRel);
-          if (!input.replaceNewer) throw conflict();
-        }
-        boardStarted = true;
-        let res: BoardAdoptResult;
-        try {
-          res = await adopter.adopt({ target, candidate: frozenBoard, cli, signal: ctx.signal });
-        } catch (e) {
-          // the selected kicad-cli cannot open the board either: no KiCad here can, so none can hold it open, and the
-          // candidate's text goes in as a file (any other failure is not worked around)
-          const why = formatTooNew(e);
-          if (!why) throw e;
-          fileWhy = `kicad-cli ${cli.path} (${cli.version || "version unknown"}) cannot open this board: ${why}`;
-          res = await writeBoardFile(target, frozenBoard, cli);
-        }
-        // the stackup (dielectrics) is board setup, not an item: the IPC delta cannot carry it, so it is written as text
-        // (a file write carried the whole candidate, stackup included)
-        const want = fileWhy ? null : edit.stackupText(await readFile(frozenBoard, "utf8"));
-        const have = await readFile(target, "utf8");
-        const cur = edit.stackupText(have);
-        if (want !== null && cur !== null && want.replace(/\s+/g, " ") !== cur.replace(/\s+/g, " ")) {
-          await writeAtomic(target, edit.withStackup(have, want));
-          stackupWritten = true;
-        }
-        const declared = editContext?.ledger.plan.stack;
-        if (!fileWhy && declared?.board_setup) {
-          const current=await readFile(target,"utf8");
-          const carried=edit.withDeclaredSetup(current,await readFile(frozenBoard,"utf8"),declared);
-          if (current!==carried) {await writeAtomic(target,carried);stackupWritten=true;}
-        }
-        // after the commit and save: KiCad's save may write the project file too (KiCad 10.99 re-stores every exclusion in
-        // its v3 form), so the edit's change is applied to the file as it is now, in the form it now uses
-        if (exclusions) await writeAtomic(exclusions.path, edit.withExclusionChanges(await readFile(exclusions.path, "utf8"), exclusions.from, exclusions.entries));
-        // Advance only this candidate's base, using the files as KiCad actually saved them. Keep bases for
-        // files this save did not write, so unrelated project changes still trigger the newer-work guard.
-        if (recorded) {
-          const files = { ...recorded.files, [pcbRel]: (await sha256File(target))! };
-          const extra = { ...recorded.extra };
-          const written = new Set([...sheets, relative(project.dir, pro), ...(exclusions ? [exclusions.rel] : [])]);
-          for (const rel of written) {
-            const hash = await sha256File(await jailPath(project.dir, rel));
-            if (hash !== null) files[rel] = hash;
-            if (Object.hasOwn(extra, rel)) extra[rel] = hash;
+        const keep = join(project.dir, ".fabdesk", "board", "adopt", stamp(), "before");
+        let stackupWritten = false;
+        let fileWhy: string | null = null;
+        let savedOrigin: CandidateOrigin | null = null;
+        // all or nothing: the board and every design file are copied aside first; any failure after the first write puts
+        // them back, so the project never keeps new sheets beside the old board (or the reverse)
+        const apply = async () => {
+          // Recheck after admission and saved-file recovery, which can both wait: external KiCad locks,
+          // newer work in the project, and the frozen candidate.
+          await assertNoExternalKicadLocks(project.dir, input.routeCandidate ? "board_route:adopt" : "board_adopt", { pcb: pcbRel });
+          await survey();
+          if (targetSha !== reviewedTarget) throw conflict();
+          if ((await snapshot()) !== frozen) throw new ToolError(`the candidate changed while waiting to save; nothing was written. Save again: ${candidate}`, "precondition");
+          ownerApproval = await checkOwnerLocks(target,frozenBoard,input.locks_approved);
+          await mkdir(keep, { recursive: true });
+          const before: Array<{ name: string; dst: string; sha: string | null }> = [{ name: pcbRel, dst: target, sha: await sha256File(target) }];
+          for (const n of sheets) before.push({ name: n, dst: join(project.dir, n), sha: await sha256File(join(project.dir, n)) });
+          if (exclusions) before.push({ name: exclusions.rel, dst: exclusions.path, sha: await sha256File(exclusions.path) });
+          const pro = target.replace(/\.kicad_pcb$/, ".kicad_pro");
+          if (!before.some(b=>b.dst === pro)) before.push({name: relative(project.dir,pro),dst:pro,sha:await sha256File(pro)});
+          for (const b of before) if (b.sha) {
+            await mkdir(dirname(join(keep, b.name)), { recursive: true });
+            await copyFile(b.dst, join(keep, b.name));
           }
-          const savedExclusions = recorded.exclusions && written.has(recorded.exclusions.file)
-            ? { ...recorded.exclusions, sha256: createHash("sha256").update(edit.exclusionsText(edit.readDrcExclusions(
-              await readFile(await jailPath(project.dir, recorded.exclusions.file), "utf8"),
-            ))).digest("hex") }
-            : recorded.exclusions;
-          savedOrigin = { ...recorded, files, ...(recorded.extra ? { extra } : {}),
-            ...(savedExclusions ? { exclusions: savedExclusions } : {}) };
+          let boardStarted = false;
+          try {
+            ctx.signal?.throwIfAborted();
+            for (const n of sheets) {
+              await mkdir(dirname(join(project.dir, n)), { recursive: true });
+              const bytes = await readFile(join(frozenDir, n));
+              await assertNoExternalKicadLocks(project.dir, "board_adopt", { pcb: pcbRel });
+              if (await sha256File(join(project.dir, n)) !== before.find(b => b.name === n)?.sha)
+                throw new ToolError(`External change during adoption: ${n}`, "precondition", { code: "stale_revision" });
+              await writeAtomic(join(project.dir, n), bytes);
+            }
+            ctx.signal?.throwIfAborted();
+            // last look before the board is replaced: a board saved meanwhile (e.g. in KiCad while the sheets were written) is
+            // newer work too; the sheets just written are put back with the rest
+            if ((await sha256File(target)) !== targetSha) {
+              if (!newer.includes(pcbRel)) newer.push(pcbRel);
+              throw conflict();
+            }
+            await assertNoExternalKicadLocks(project.dir, "board_adopt", { pcb: pcbRel });
+            const beforePublish = async () => {
+              if (await sha256File(target) !== reviewedTarget ||
+                  await sha256File(pro) !== before.find(b => b.dst === pro)?.sha)
+                throw new ToolError("Board or project changed during adoption. Review the retained candidate.", "precondition",
+                  { code: "stale_revision", candidate });
+              await assertNoExternalKicadLocks(project.dir, "board_adopt", { pcb: pcbRel });
+            };
+            boardStarted = true;
+            let res: BoardAdoptResult;
+            try {
+              res = await adopter.adopt({ target, candidate: frozenBoard, cli, beforePublish, signal: ctx.signal });
+            } catch (e) {
+              // the selected kicad-cli cannot open the board either: no KiCad here can, so none can hold it open, and the
+              // candidate's text goes in as a file (any other failure is not worked around)
+              const why = formatTooNew(e);
+              if (!why) throw e;
+              fileWhy = `kicad-cli ${cli.path} (${cli.version || "version unknown"}) cannot open this board: ${why}`;
+              res = await writeBoardFile(target, frozenBoard, cli, beforePublish);
+            }
+            // the stackup (dielectrics) is board setup, not an item: the IPC delta cannot carry it, so it is written as text
+            // (a file write carried the whole candidate, stackup included)
+            const want = fileWhy ? null : edit.stackupText(await readFile(frozenBoard, "utf8"));
+            const have = await readFile(target, "utf8");
+            const cur = edit.stackupText(have);
+            if (want !== null && cur !== null && want.replace(/\s+/g, " ") !== cur.replace(/\s+/g, " ")) {
+              await writeAtomic(target, edit.withStackup(have, want));
+              stackupWritten = true;
+            }
+            const declared = editContext?.ledger.plan.stack;
+            if (!fileWhy && declared?.board_setup) {
+              const current=await readFile(target,"utf8");
+              const carried=edit.withDeclaredSetup(current,await readFile(frozenBoard,"utf8"),declared);
+              if (current!==carried) {await writeAtomic(target,carried);stackupWritten=true;}
+            }
+            // after the commit and save: KiCad's save may write the project file too (KiCad 10.99 re-stores every exclusion in
+            // its v3 form), so the edit's change is applied to the file as it is now, in the form it now uses
+            if (exclusions) await writeAtomic(exclusions.path, edit.withExclusionChanges(await readFile(exclusions.path, "utf8"), exclusions.from, exclusions.entries));
+            // Advance only this candidate's base, using the files as KiCad actually saved them. Keep bases for
+            // files this save did not write, so unrelated project changes still trigger the newer-work guard.
+            if (recorded) {
+              const files = { ...recorded.files, [pcbRel]: (await sha256File(target))! };
+              const extra = { ...recorded.extra };
+              const written = new Set([...sheets, relative(project.dir, pro), ...(exclusions ? [exclusions.rel] : [])]);
+              for (const rel of written) {
+                const hash = await sha256File(await jailPath(project.dir, rel));
+                if (hash !== null) files[rel] = hash;
+                if (Object.hasOwn(extra, rel)) extra[rel] = hash;
+              }
+              const savedExclusions = recorded.exclusions && written.has(recorded.exclusions.file)
+                ? { ...recorded.exclusions, sha256: createHash("sha256").update(edit.exclusionsText(edit.readDrcExclusions(
+                  await readFile(await jailPath(project.dir, recorded.exclusions.file), "utf8"),
+                ))).digest("hex") }
+                : recorded.exclusions;
+              savedOrigin = { ...recorded, files, ...(recorded.extra ? { extra } : {}),
+                ...(savedExclusions ? { exclusions: savedExclusions } : {}) };
+            }
+            return res;
+          } catch (e) {
+            if (e instanceof ToolError && ["stale_revision", "kicad_lock_active", "kicad_lock_unreadable"].includes(String(e.data?.["code"]))) throw e;
+            await assertNoExternalKicadLocks(project.dir, "board_adopt:rollback");
+            throw await rolledBack(e, boardStarted ? before : before.filter((b) => b.dst !== target), keep, project.dir);
+          }
+        };
+        // the PCB bridge first closes any live session on the project (refusing over unsaved work); a bridge whose KiCad cannot
+        // load the board (saved by a newer KiCad) has none on it, so the save goes on with the selected kicad-cli
+        const recovery = ctx.services.design.withSavedFilesRecovery;
+        let started = false;
+        const run = () => ((started = true), apply());
+        let bridgeWhy: string | null = null;
+        let result: BoardAdoptResult;
+        try {
+          result = recovery ? await recovery(project.dir, run) : await run();
+        } catch (e) {
+          const why = formatTooNew(e);
+          if (!recovery || started || !why) throw e;
+          bridgeWhy = `the PCB bridge's KiCad cannot open this board (${why}), so no live KiCad session holds it`;
+          result = await run();
         }
-        return res;
-      } catch (e) {
-        throw await rolledBack(e, boardStarted ? before : before.filter((b) => b.dst !== target), keep, project.dir);
+        result.targetSha256After = (await sha256File(target))!;
+        // Recovery must also finish successfully before the candidate's receipt moves forward.
+        // The board is saved by now; a failed receipt write must not read as a failed save.
+        let receiptWhy: string | null = null;
+        if (savedOrigin && originRecord) await writeJson(originRecord.path, savedOrigin).catch((e) => { receiptWhy = e instanceof Error ? e.message : String(e); });
+        const viaNote = [bridgeWhy, fileWhy].filter(Boolean).join("; ") || null;
+        const clean = !Object.values(result.residual).some((m) => Object.keys(m).length);
+        const canonicalDrc = await checkCanonicalAdoption(ctx, target, cli);
+        const point = await saveBoardPoint(project, pcbRel, `Saved: ${input.reason}`.slice(0, 120), canonicalDrc.counts).catch(() => null);
+        const fmt = (m: Record<string, number>) =>
+          Object.entries(m).map(([k, n]) => `${k.replace("KOT_PCB_", "").toLowerCase()} ${n}`).join(", ") || "none";
+        const replyFacts = await (await import("./board-save-facts")).readSavedBoardFacts(async () => [
+          await readFile(join(keep,pcbRel),"utf8"), await readFile(frozenBoard,"utf8"), await readFile(target,"utf8"),
+        ]);
+        const approvalReceipt = join(keep,"..","save-receipt.json");
+        await writeJson(approvalReceipt,{ownerApproval, target:pcbRel}).catch(e=>{receiptWhy = String(e);});
+        const replaced = [...newer];
+        const drcLines = canonicalDrc.report
+          ? kicadReportLines("KiCad DRC of the saved board", canonicalDrc.report, canonicalDrc.file ? { file: canonicalDrc.file } : {})
+          : [`KiCad DRC of the saved board did not run: ${canonicalDrc.reason}.`];
+        const text = [
+          `Saved ${pcbRel} from ${relative(project.dir, candidate)} (checkpoint ${checkpoint.id}${point ? `, history point ${point.ref.slice(0, 12)}` : ""}).`,
+          ...(replaced.length ? [`Replaced newer work: ${replaced.join(", ")} (previous copies: ${relative(project.dir, keep)})`] : []),
+          ...(receiptWhy ? [`The candidate's record of what it was made from was not updated (${receiptWhy}); a later save from this candidate will report this save as newer work.`] : []),
+          drcLines[0]!,
+          ...replyFacts.lockLines,
+          ...replyFacts.viaLines,
+          ...(ownerApproval.words ? [`Owner approval: ${JSON.stringify(ownerApproval.words)}`] : []),
+          ...drcLines.slice(1),
+          `${replyFacts.changed} Copper/items: removed ${fmt(Object.fromEntries(Object.entries(result.delta.removed).filter(([k])=>!replyFacts.available || k!=="KOT_PCB_FOOTPRINT")))}; added ${fmt(Object.fromEntries(Object.entries(result.delta.added).filter(([k])=>!replyFacts.available || k!=="KOT_PCB_FOOTPRINT")))}; changed ${fmt(Object.fromEntries(Object.entries(result.delta.changed).filter(([k])=>!replyFacts.available || k!=="KOT_PCB_FOOTPRINT")))}.`,
+          ...(clean ? [] : [replyFacts.residual ?? "", ...(!replyFacts.residual || [result.residual.removed,result.residual.added,result.residual.changed].some(m=>Object.keys(m).some(k=>k!=="KOT_PCB_FOOTPRINT")) ? [`After KiCad's save, remaining item differences: removed ${fmt(result.residual.removed)}; added ${fmt(result.residual.added)}; changed ${fmt(result.residual.changed)}.`] : [])].filter(Boolean)),
+          ...(legacyOmitted.size ? [`Legacy files left out: ${[...legacyOmitted].join(", ")}.`] : []),
+          ...(sheets.length ? [`Design files written: ${sheets.join(", ")} (previous copies: ${relative(project.dir, keep)}).`] : [`Previous board kept: ${relative(project.dir, keep)}.`]),
+          ...(fileWhy
+            ? [`Written as a file, not as a KiCad commit: ${viaNote}. Read back: sha256 equal to the candidate's and it parses as a kicad_pcb; no KiCad load check is possible here (configure a kicad-cli that opens this format in Settings → KiCad CLI for one).`]
+            : bridgeWhy
+              ? [`${bridgeWhy}; written as one KiCad commit with kicad-cli ${cli.path}.`]
+              : []),
+          ...(stackupWritten ? ["Stackup written from the candidate (board setup; the KiCad commit carries items only)."] : []),
+          ...(exclusions ? [`DRC exclusions written to ${exclusions.rel} from the candidate (that key only; ${exclusions.entries.length} entries).`] : []),
+          `Undo: board_revision ${JSON.stringify({ action: "compare", checkpointId: checkpoint.id })}, then board_revision ${JSON.stringify({ action: "restore", checkpointId: checkpoint.id, expectedRevision: "<currentRevision from compare>", reason: "undo this save" })}.`,
+        ].join("\n");
+        return {
+          text,
+          data: { ...result, approvalReceipt:relative(project.dir,approvalReceipt), ownerApproval, locks:replyFacts.locks, vias:replyFacts.vias, canonicalDrc, checkpointId: checkpoint.id, target, clean, designFiles: sheets, replacedNewer: replaced, timelinePoint: point?.ref ?? null, via: fileWhy ? "file" : "ipc", viaNote, drcExclusions: exclusions ? exclusions.entries.length : null },
+          clean,
+        };
+      } finally {
+        job.release();
       }
-    };
-    // the PCB bridge first closes any live session on the project (refusing over unsaved work); a bridge whose KiCad cannot
-    // load the board (saved by a newer KiCad) has none on it, so the save goes on with the selected kicad-cli
-    const recovery = ctx.services.design.withSavedFilesRecovery;
-    let started = false;
-    const run = () => ((started = true), apply());
-    let bridgeWhy: string | null = null;
-    let result: BoardAdoptResult;
-    try {
-      result = recovery ? await recovery(project.dir, run) : await run();
-    } catch (e) {
-      const why = formatTooNew(e);
-      if (!recovery || started || !why) throw e;
-      bridgeWhy = `the PCB bridge's KiCad cannot open this board (${why}), so no live KiCad session holds it`;
-      result = await run();
-    }
-    result.targetSha256After = (await sha256File(target))!;
-    // Recovery must also finish successfully before the candidate's receipt moves forward.
-    // The board is saved by now; a failed receipt write must not read as a failed save.
-    let receiptWhy: string | null = null;
-    if (savedOrigin && originRecord) await writeJson(originRecord.path, savedOrigin).catch((e) => { receiptWhy = e instanceof Error ? e.message : String(e); });
-    const viaNote = [bridgeWhy, fileWhy].filter(Boolean).join("; ") || null;
-    const clean = !Object.values(result.residual).some((m) => Object.keys(m).length);
-    const canonicalDrc = await checkCanonicalAdoption(ctx, target, cli);
-    const point = await saveBoardPoint(project, pcbRel, `Saved: ${input.reason}`.slice(0, 120), canonicalDrc.counts).catch(() => null);
-    const fmt = (m: Record<string, number>) =>
-      Object.entries(m).map(([k, n]) => `${k.replace("KOT_PCB_", "").toLowerCase()} ${n}`).join(", ") || "none";
-    const replyFacts = await (await import("./board-save-facts")).readSavedBoardFacts(async () => [
-      await readFile(join(keep,pcbRel),"utf8"), await readFile(frozenBoard,"utf8"), await readFile(target,"utf8"),
-    ]);
-    const approvalReceipt = join(keep,"..","save-receipt.json");
-    await writeJson(approvalReceipt,{ownerApproval, target:pcbRel}).catch(e=>{receiptWhy = String(e);});
-    const replaced = [...newer];
-    const drcLines = canonicalDrc.report
-      ? kicadReportLines("KiCad DRC of the saved board", canonicalDrc.report, canonicalDrc.file ? { file: canonicalDrc.file } : {})
-      : [`KiCad DRC of the saved board did not run: ${canonicalDrc.reason}.`];
-    const text = [
-      `Saved ${pcbRel} from ${relative(project.dir, candidate)} (checkpoint ${checkpoint.id}${point ? `, history point ${point.ref.slice(0, 12)}` : ""}).`,
-      ...(replaced.length ? [`Replaced newer work: ${replaced.join(", ")} (previous copies: ${relative(project.dir, keep)})`] : []),
-      ...(receiptWhy ? [`The candidate's record of what it was made from was not updated (${receiptWhy}); a later save from this candidate will report this save as newer work.`] : []),
-      drcLines[0]!,
-      ...replyFacts.lockLines,
-      ...replyFacts.viaLines,
-      ...(ownerApproval.words ? [`Owner approval: ${JSON.stringify(ownerApproval.words)}`] : []),
-      ...drcLines.slice(1),
-      `${replyFacts.changed} Copper/items: removed ${fmt(Object.fromEntries(Object.entries(result.delta.removed).filter(([k])=>!replyFacts.available || k!=="KOT_PCB_FOOTPRINT")))}; added ${fmt(Object.fromEntries(Object.entries(result.delta.added).filter(([k])=>!replyFacts.available || k!=="KOT_PCB_FOOTPRINT")))}; changed ${fmt(Object.fromEntries(Object.entries(result.delta.changed).filter(([k])=>!replyFacts.available || k!=="KOT_PCB_FOOTPRINT")))}.`,
-      ...(clean ? [] : [replyFacts.residual ?? "", ...(!replyFacts.residual || [result.residual.removed,result.residual.added,result.residual.changed].some(m=>Object.keys(m).some(k=>k!=="KOT_PCB_FOOTPRINT")) ? [`After KiCad's save, remaining item differences: removed ${fmt(result.residual.removed)}; added ${fmt(result.residual.added)}; changed ${fmt(result.residual.changed)}.`] : [])].filter(Boolean)),
-      ...(legacyOmitted.size ? [`Legacy files left out: ${[...legacyOmitted].join(", ")}.`] : []),
-      ...(sheets.length ? [`Design files written: ${sheets.join(", ")} (previous copies: ${relative(project.dir, keep)}).`] : [`Previous board kept: ${relative(project.dir, keep)}.`]),
-      ...(fileWhy
-        ? [`Written as a file, not as a KiCad commit: ${viaNote}. Read back: sha256 equal to the candidate's and it parses as a kicad_pcb; no KiCad load check is possible here (configure a kicad-cli that opens this format in Settings → KiCad CLI for one).`]
-        : bridgeWhy
-          ? [`${bridgeWhy}; written as one KiCad commit with kicad-cli ${cli.path}.`]
-          : []),
-      ...(stackupWritten ? ["Stackup written from the candidate (board setup; the KiCad commit carries items only)."] : []),
-      ...(exclusions ? [`DRC exclusions written to ${exclusions.rel} from the candidate (that key only; ${exclusions.entries.length} entries).`] : []),
-      `Undo: board_revision ${JSON.stringify({ action: "compare", checkpointId: checkpoint.id })}, then board_revision ${JSON.stringify({ action: "restore", checkpointId: checkpoint.id, expectedRevision: "<currentRevision from compare>", reason: "undo this save" })}.`,
-    ].join("\n");
-    return {
-      text,
-      data: { ...result, approvalReceipt:relative(project.dir,approvalReceipt), ownerApproval, locks:replyFacts.locks, vias:replyFacts.vias, canonicalDrc, checkpointId: checkpoint.id, target, clean, designFiles: sheets, replacedNewer: replaced, timelinePoint: point?.ref ?? null, via: fileWhy ? "file" : "ipc", viaNote, drcExclusions: exclusions ? exclusions.entries.length : null },
-      clean,
-    };
-  } finally {
-    job.release();
-  }
+    },
+  );
   } finally { unlock(); await rm(frozenDir,{recursive:true,force:true}); }
 }
 
@@ -554,31 +588,48 @@ export async function replaceBoardFile(ctx: ToolContext, input: { candidate: str
   const route = ctx.services.routeRuns.latest(project.id);
   if (route && ["queued", "running", "cancel_requested", "cancelling"].includes(route.state)) throw new ToolError("refused: routing is active; wait for it to finish", "precondition");
   const pcbRel = relative(project.dir, target);
-  let approval = await checkOwnerLocks(target,input.candidate,input.locks_approved);
-  await saveBoardPoint(project, pcbRel, "Before board file replace").catch(() => null);
-  const checkpoint = await retainTaskCheckpoint(project, { name: `before-replace-${Date.now()}`, reason: `before replacing ${pcbRel}: ${input.reason}`, role: "checkpoint" }, ctx.services.runtimeId);
-  const job = await governor().admit({ cls: "light", label: "board file replace", paths: [project.dir], signal: ctx.signal, onWait: (w) => ctx.progress(0.2, w) });
-  try {
-    const keep = join(project.dir, ".fabdesk", "board", "adopt", stamp(), "before");
-    const apply = async () => {
-      approval = await checkOwnerLocks(target,input.candidate,input.locks_approved);
-      await mkdir(dirname(join(keep, pcbRel)), { recursive: true });
-      await copyFile(target, join(keep, pcbRel));
+  return withProjectWriterLock(
+    project.dir,
+    {
+      operation: "board_replace",
+      projectId: project.id,
+      board: pcbRel,
+      sessionId: ctx.session?.id ?? null,
+      runtimeId: ctx.services.runtimeId ?? null,
+      runtimeMode: ctx.services.runtimeMode ?? null,
+    },
+    async () => {
+      await ctx.services.design.prepareSavedWrite?.(project.dir);
+      await assertNoExternalKicadLocks(project.dir, "board_replace");
+      const originalHash = await sha256File(target);
+      const candidateHash = await sha256File(input.candidate);
+      let approval = await checkOwnerLocks(target,input.candidate,input.locks_approved);
+      await saveBoardPoint(project, pcbRel, "Before board file replace").catch(() => null);
+      const checkpoint = await retainTaskCheckpoint(project, { name: `before-replace-${Date.now()}`, reason: `before replacing ${pcbRel}: ${input.reason}`, role: "checkpoint" }, ctx.services.runtimeId);
+      const job = await governor().admit({ cls: "light", label: "board file replace", paths: [project.dir], signal: ctx.signal, onWait: (w) => ctx.progress(0.2, w) });
       try {
-        await writeAtomic(target, await readFile(input.candidate));
-      } catch (e) {
-        await copyFile(join(keep, pcbRel), target).catch(() => null);
-        throw e;
+        const keep = join(project.dir, ".fabdesk", "board", "adopt", stamp(), "before");
+        const apply = async () => {
+          approval = await checkOwnerLocks(target,input.candidate,input.locks_approved);
+          await mkdir(dirname(join(keep, pcbRel)), { recursive: true });
+          await copyFile(target, join(keep, pcbRel));
+          const bytes = await readFile(input.candidate);
+          if (createHash("sha256").update(bytes).digest("hex") !== candidateHash ||
+              await sha256File(target) !== originalHash)
+            throw new ToolError("Board or candidate changed before replacement. Review both before retrying.", "precondition");
+          await assertNoExternalKicadLocks(project.dir, "board_replace");
+          await writeAtomic(target, bytes);
+        };
+        const recovery = ctx.services.design.withSavedFilesRecovery;
+        if (recovery) await recovery(project.dir, apply);
+        else await apply();
+        const point = await saveBoardPoint(project, pcbRel, `Replaced: ${input.reason}`.slice(0, 120)).catch(() => null);
+        await writeJson(join(keep,"..","save-receipt.json"),{ownerApproval:approval,target:pcbRel});
+        const text = [...edit.boardLockLines(approval.locks), ...(approval.words ? [`Owner approval: ${JSON.stringify(approval.words)}`] : []), `Wrote ${pcbRel} (${input.reason}); previous board: ${relative(project.dir, join(keep, pcbRel))}; checkpoint ${checkpoint.id}${point ? `; board timeline point ${point.ref.slice(0, 12)}` : ""}`].join("\n");
+        return { text, keep: join(keep, pcbRel), checkpointId: checkpoint.id, timelinePoint: point?.ref ?? null };
+      } finally {
+        job.release();
       }
-    };
-    const recovery = ctx.services.design.withSavedFilesRecovery;
-    if (recovery) await recovery(project.dir, apply);
-    else await apply();
-    const point = await saveBoardPoint(project, pcbRel, `Replaced: ${input.reason}`.slice(0, 120)).catch(() => null);
-    await writeJson(join(keep,"..","save-receipt.json"),{ownerApproval:approval,target:pcbRel});
-    const text = [...edit.boardLockLines(approval.locks), ...(approval.words ? [`Owner approval: ${JSON.stringify(approval.words)}`] : []), `Wrote ${pcbRel} (${input.reason}); previous board: ${relative(project.dir, join(keep, pcbRel))}; checkpoint ${checkpoint.id}${point ? `; board timeline point ${point.ref.slice(0, 12)}` : ""}`].join("\n");
-    return { text, keep: join(keep, pcbRel), checkpointId: checkpoint.id, timelinePoint: point?.ref ?? null };
-  } finally {
-    job.release();
-  }
+    },
+  );
 }

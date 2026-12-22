@@ -343,6 +343,20 @@ export async function createServices(
       ? new Proxy(baseDesign, {
           get(target, prop, receiver) {
             const value = Reflect.get(target, prop, receiver);
+            if (prop === "unsavedDocuments") {
+              return async (dir: string) => {
+                // Inspect only already-open live sessions without ever spawning the engineering bridge.
+                if (!sessions.hasActiveSessions()) return [];
+                return target.unsavedDocuments ? target.unsavedDocuments(dir) : [];
+              };
+            }
+            if (prop === "release" || prop === "prepareSavedWrite") {
+              return async (dir: string) => {
+                // Releasing a staging or project session when no bridge session is active is a no-op.
+                if (!sessions.hasActiveSessions()) return;
+                return prop === "release" ? target.release(dir) : target.prepareSavedWrite?.(dir);
+              };
+            }
             if (prop === "status") {
               return async () => {
                 // Never probe the default port 4020 in standalone mode when no owned or explicit bridge exists.

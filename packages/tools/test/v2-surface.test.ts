@@ -501,14 +501,15 @@ describe("CP4 v2 ergonomic fixes & UI registry isolation", () => {
 
   test("circuit_build fast-validates duplicate pin nets, noConnects conflicts, and enriches rejected schematic ERC details", async () => {
     const project = await tempProject("v2-build-validate");
-    const rejectedSch = join(project.dir, ".fabdesk", "rejected.kicad_sch");
-    await mkdir(join(project.dir, ".fabdesk"), { recursive: true });
-    await writeFile(rejectedSch, "(kicad_sch)\n");
     const base = mockServices([project]);
     const services = mockServices([project], {
       design: {
         ...base.design,
-        build: async () => ({
+        build: async ({ projectDir }) => {
+          const rejectedSch = join(projectDir, ".fp-pcb", "rejected", "rejected.kicad_sch");
+          await mkdir(join(projectDir, ".fp-pcb", "rejected"), { recursive: true });
+          await writeFile(rejectedSch, "(kicad_sch)\n");
+          return {
           ok: false,
           errors: [
             {
@@ -519,8 +520,9 @@ describe("CP4 v2 ergonomic fixes & UI registry isolation", () => {
           warnings: [],
           counts: { components: 1, nets: 1, footprintsAdded: 0, footprintsPlaced: 0 },
           durationMs: 42,
-          rejectedSchematicPath: ".fabdesk/rejected.kicad_sch",
-        }),
+          rejectedSchematicPath: rejectedSch,
+          };
+        },
       },
       kicad: {
         ...base.kicad,
@@ -593,7 +595,9 @@ describe("CP4 v2 ergonomic fixes & UI registry isolation", () => {
     });
     expect(failedErc.isError).toBe(true);
     expect(failedErc.text).toContain("Pin 19 (INTA) of U1");
-    expect(failedErc.text).toContain(".fabdesk/rejected.kicad_sch");
+    const retained = join(project.dir, ".fp-pcb", "rejected", "rejected.kicad_sch");
+    expect(failedErc.text).toContain(retained);
+    expect(await Bun.file(retained).text()).toBe("(kicad_sch)\n");
   });
 
   test("pcb_place surfaces actionable hint when staleCopper='keep' leaves displaced tracks", async () => {

@@ -425,6 +425,10 @@ export type ContextRequest = {
   token?: string;
   /** Session access policy override (`review` enforces strict read-only). */
   accessMode?: AccessMode;
+  /** Canonical project directory bound to the session at initialization, if any. */
+  boundProjectDir?: string;
+  /** Caller working directory (used for main/worktree conflict checks; defaults to `process.cwd()`). */
+  cwd?: string;
 };
 export type ContextFactory = (req: ContextRequest) => Promise<ToolContext> | ToolContext;
 

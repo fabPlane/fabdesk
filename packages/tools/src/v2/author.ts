@@ -8,7 +8,7 @@ import { isAbsolute, join } from "node:path";
 import { z } from "zod/v4";
 import { NetlistFile } from "@fabdesk/protocol";
 import { PROJECT_FILES, exists, jailPath, writeAtomic } from "../fs";
-import { runMutationTransaction, withMutationReceipt } from "../mutation-kernel";
+import { buildUnsavedLiveEditsGuard, runMutationTransaction, withMutationReceipt } from "../mutation-kernel";
 import { defineTool, mutationInputObject, ToolError } from "../registry";
 import { buildBoardSpec, checkBoardLayers, describeViolation, escapedNetNames } from "../tools/core";
 import { COMPILER_SOURCE_GUIDE, formatCompilerSourceHelp } from "../tools/compiler-source-guide";
@@ -184,44 +184,67 @@ export const schematic_edit = defineTool({
           "invalid_args",
         );
     }
-    if (!edit.save && (idempotencyKey || expectedRevision))
+    if (!edit.save && (idempotencyKey || expectedRevision || registerLibraries?.length))
       throw new ToolError(
-        "File revision and idempotency guarantees require save=true.",
+        "Library registration, file revision and idempotency guarantees require save=true.",
         "invalid_args",
       );
+    const runEditInDir = async (
+      targetDir: string,
+      markLibraryWrite?: (path: "sym-lib-table" | "fp-lib-table") => Promise<void>,
+    ) => {
+      const registered: Array<{ kind: "symbol" | "footprint"; nickname: string; uri: string }> =
+        [];
+      if (registerLibraries?.length) {
+        if (!ctx.services.design.registerLibrary) {
+          throw new ToolError(
+            "Project library registration is unavailable in this runtime.",
+            "unavailable",
+          );
+        }
+        for (const lib of registerLibraries) {
+          const res = await ctx.services.design.registerLibrary(
+            targetDir,
+            lib.kind,
+            lib.nickname,
+            lib.path,
+          );
+          if (markLibraryWrite) {
+            await markLibraryWrite(lib.kind === "symbol" ? "sym-lib-table" : "fp-lib-table");
+          }
+          registered.push({ kind: lib.kind, nickname: res.nickname, uri: res.uri });
+        }
+      }
+      const reported = await ctx.services.design.schematicEdit(targetDir, edit);
+      return { reported, registered };
+    };
     const receipt = await runMutationTransaction({
       liveOnly: !edit.save,
       project,
       accessMode: ctx.accessMode,
       operation: "schematic_edit",
       target: edit.sheet ?? "board.kicad_sch",
+      ownerSessionId: ctx.session?.id ?? null,
+      ownerRuntimeId: ctx.services.runtimeId ?? null,
+      ownerRuntimeMode: ctx.services.runtimeMode ?? null,
       normalizedArgs: { registerLibraries: registerLibraries ?? [], edit },
       ...(expectedRevision ? { expectedRevision } : {}),
       ...(idempotencyKey ? { idempotencyKey } : {}),
-      apply: async (_, markLibraryWrite) => {
-        const registered: Array<{ kind: "symbol" | "footprint"; nickname: string; uri: string }> =
-          [];
-        if (registerLibraries?.length) {
-          if (!ctx.services.design.registerLibrary) {
-            throw new ToolError(
-              "Project library registration is unavailable in this runtime.",
-              "unavailable",
-            );
-          }
-          for (const lib of registerLibraries) {
-            const res = await ctx.services.design.registerLibrary(
-              project.dir,
-              lib.kind,
-              lib.nickname,
-              lib.path,
-            );
-            await markLibraryWrite(lib.kind === "symbol" ? "sym-lib-table" : "fp-lib-table");
-            registered.push({ kind: lib.kind, nickname: res.nickname, uri: res.uri });
-          }
-        }
-        const reported = await ctx.services.design.schematicEdit(project.dir, edit);
-        return { reported, registered };
-      },
+      ...(edit.save
+        ? (() => {
+            const guard = buildUnsavedLiveEditsGuard(ctx, project, "schematic_edit");
+            return {
+              ...(guard ? { assertNoUnsavedLiveEdits: guard } : {}),
+              stage: async (_beforeRev, stagedProject) => runEditInDir(stagedProject.dir),
+              ...(typeof ctx.services.design?.release === "function"
+                ? { releaseStageSession: (dir: string) => ctx.services.design.release(dir) }
+                : {}),
+            };
+          })()
+        : {
+            apply: async (_beforeRev, markLibraryWrite) =>
+              runEditInDir(project.dir, markLibraryWrite),
+          }),
     });
     const { reported, registered } = receipt.result;
     const libLine = registered.length

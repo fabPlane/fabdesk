@@ -546,6 +546,13 @@ export type PcbGeometrySnapshot = Record<string, unknown> & {
 export interface DesignService {
   /** Refuse unsaved live state and suspend session access while captured saved files are restored. */
   withSavedFilesRecovery?<T>(projectDir: string, replace: () => Promise<T>): Promise<T>;
+  /**
+   * Non-destructive check for genuinely unsaved documents in an ALREADY-OPEN live KiCad session.
+   * Returns `[]` immediately when no live session is open for `projectDir` (never spawns KiCad).
+   */
+  unsavedDocuments?(projectDir: string): Promise<string[]>;
+  /** Close a known, clean native session so KiCad releases its own lock before a saved write. */
+  prepareSavedWrite?(projectDir: string): Promise<void>;
   /** Compile the project's netlist into `board.kicad_pcb` through the bridge. */
   build(opts: BuildOptions): Promise<BuildResult>;
   /** Inspect the native KiCad schematic; creates the project's KiCad documents when requested by an edit. */
@@ -1281,6 +1288,8 @@ export interface BoardAdoptService {
   adopt(input: {
     target: string;
     candidate: string;
+    /** Revalidate the source after the isolated IPC commit, before publishing it. */
+    beforePublish?: () => Promise<void>;
     cli: KicadCli;
     signal?: AbortSignal;
   }): Promise<BoardAdoptResult>;

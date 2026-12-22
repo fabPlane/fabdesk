@@ -1,6 +1,6 @@
 /** Builds ToolContexts for the MCP and HTTP adapters: resolves the project from args, token or default. */
 import { lstat } from "node:fs/promises";
-import { join } from "node:path";
+import { isAbsolute, join } from "node:path";
 import { ASSEMBLY_MANIFEST_PATH, BoardSourceSelection } from "@fabdesk/protocol";
 import { resolveNativeBoardBinding, withNativeBoardBinding, withNativeRoutingSnapshot } from "./assembly-board-binding";
 import { assertToolAllowedInMode, ToolError, makeContext, type AccessMode, type ContextFactory, type CoreServices, type ProjectHandle, type ToolTelemetry, type ToolDef } from "@fabdesk/tools";
@@ -52,6 +52,20 @@ export function createContextFactory(deps: ContextDeps): ContextFactory {
     }
     if (project && deps.projects.isPromoting(project.id)) throw new ToolError("Project setup is in progress. Try again once it finishes.", "precondition");
     if (project?.manifest().ideaDraft && req.def.name !== "request_project_creation") throw new ToolError("Create a project from this idea before using engineering tools.", "precondition");
+    if (project && req.def.annotations.readOnlyHint !== true) {
+      const boundProjectDir =
+        req.boundProjectDir ??
+        (deps.defaultProject ? (await deps.defaultProject())?.dir : undefined) ??
+        null;
+      const explicitAbsoluteRef = Boolean(
+        req.projectRef && (isAbsolute(req.projectRef) || /^[A-Za-z]:[\\/]/.test(req.projectRef)),
+      );
+      await deps.projects.assertNoWorktreeConflict(project, {
+        explicitAbsoluteRef,
+        boundProjectDir,
+        cwd: req.cwd ?? process.cwd(),
+      });
+    }
     const board = req.board ? Object.freeze(BoardSourceSelection.parse(req.board)) : undefined;
     let runInScope: (<T>(operation: () => Promise<T>) => Promise<T>) | undefined;
     let boardRoot: Readonly<{ id: string; dir: string }> | undefined;

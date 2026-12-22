@@ -18,6 +18,9 @@ import { parseBoard } from "@fabdesk/board-workflow";
 import { formatTooNew } from "../board-adopt";
 import { assertValidKicadPcbSexpr, boardFileRows, boardLayerId, boardLayerName, FILE_READER_UNAVAILABLE, type BoardFileRows } from "../board-file-rows";
 import { PROJECT_FILES, exists, jailPath, readJsonOrNull } from "../fs";
+import { listInterruptedDurableJobs } from "../durable";
+import { inspectExternalKicadLocks } from "../kicad-locks";
+import { inspectProjectWriterLock } from "../mutation-kernel";
 import { routerCapabilities } from "../routers/runtime";
 import { readProjectBom } from "../project-bom";
 import { defineTool, ToolError, type ToolContext } from "../registry";
@@ -296,7 +299,18 @@ export const project_status = defineTool({
       .map(([id, info]) => `${id}=${info.ok ? `ready (${info.installState ?? "available"})` : (info.state ?? "unavailable")}`)
       .join(", ");
 
+    const [writerLock, externalKicadLocks, interruptedJobs, unsavedDocuments] = await Promise.all([
+      inspectProjectWriterLock(project.reviewSource ?? project.dir).catch(() => null),
+      inspectExternalKicadLocks(project.reviewSource ?? project.dir).catch(() => []),
+      listInterruptedDurableJobs(project.reviewSource ?? project.dir, project.workspaceDir).catch(() => []),
+      ctx.services.design?.unsavedDocuments
+        ? ctx.services.design.unsavedDocuments(project.dir).catch(() => ["unknown_live_session_state"])
+        : Promise.resolve([] as string[]),
+    ]);
+
+    const designRevision = (await captureDesignRevisionFromDirectory(project.dir)).revisionId;
     const lines = [
+      `Saved revision: ${designRevision}. Unsaved changes in external KiCad editors are unavailable.`,
       `Project "${project.name}" (${project.id}) at ${project.reviewSource ?? project.dir}`,
       `Board: ${manifest.board.layers !== undefined ? `${manifest.board.layers} copper layer(s)` : "copper layers not fixed"}${manifest.board.widthMm ? `, ${manifest.board.widthMm}x${manifest.board.heightMm ?? "?"} mm` : ""}`,
       `Files: ${Object.entries(files)
@@ -305,6 +319,25 @@ export const project_status = defineTool({
       `KiCad CLI: ${cli ? `${cli.version} (${cli.path})` : "unavailable"}`,
       `PCB bridge: ${pcbBridge.state} (${pcbBridge.state === "ready" ? pcbBridge.url : pcbBridge.startable ? "starts on demand" : designStatus.reason ?? "not running"})`,
       `Routers: ${routerSummary}`,
+      ...(writerLock?.locked
+        ? [
+            `Active writer: ${writerLock.owner ? `${writerLock.owner.operation} (${writerLock.owner.runtimeMode ?? "writer"} pid ${writerLock.owner.pid})` : "locked by another process"}`,
+          ]
+        : []),
+      ...(externalKicadLocks.length
+        ? [
+            "Close KiCad, verify ownership of any remaining locks, then inspect the saved revision again before retrying.",
+            `External KiCad locks: ${externalKicadLocks.map((l) => `${l.path} (${l.state}${l.pid ? `, pid ${l.pid}` : ""})`).join(", ")}`,
+          ]
+        : []),
+      ...(unsavedDocuments.length
+        ? [`Unsaved live edits: ${unsavedDocuments.join(", ")}`]
+        : []),
+      ...(interruptedJobs.length
+        ? [
+            `Interrupted jobs: ${interruptedJobs.map((j) => `${j.jobId} (${j.tool})`).join(", ")} — inspect via job_control before retrying`,
+          ]
+        : []),
       ...(intentError ? ["Design intent unavailable: " + intentError] : []),
       ...(intent ? ["Design intent " + intent.file + " (" + intent.sha256.slice(0,8) + "): " + JSON.stringify(intent.data).slice(0,1000)] : []),
       ...(sketches.length ? [`Sketches: ${sketches.map((s) => `${PROJECT_FILES.sketches}/${s}`).join(", ")}`] : []),
@@ -322,13 +355,17 @@ export const project_status = defineTool({
       id: project.id,
       name: project.name,
       dir: project.reviewSource ?? project.dir,
-      designRevision:(await captureDesignRevisionFromDirectory(project.dir)).revisionId,
+      designRevision,
       board: manifest.board,
       files,
       kicadCli: cli ? { version: cli.version, path: cli.path } : null,
       capabilities: { kicadCli, pcbBridge, routers },
       bridge: designStatus,
       routers,
+      ...(writerLock?.locked ? { activeWriter: writerLock.owner ?? { locked: true } } : {}),
+      ...(externalKicadLocks.length ? { externalKicadLocks } : {}),
+      ...(unsavedDocuments.length ? { unsavedDocuments } : {}),
+      ...(interruptedJobs.length ? { interruptedJobs } : {}),
       sketches: sketches.map((s) => `${PROJECT_FILES.sketches}/${s}`),
       intent: intentError ? { error: intentError } : intent,
       lastDrc: drc?.counts ?? null,

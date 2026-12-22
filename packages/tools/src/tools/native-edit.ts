@@ -1,3 +1,5 @@
+import { assertNoExternalKicadLocks } from "../kicad-locks";
+import { isOwnedStagingDir } from "../mutation-kernel";
 /** SHARED-003: revision-guarded, previewable native edit transactions with disk rollback. */
 import { readCopper, recordRemoval, copperChangeText } from "../routing-quality";
 import { createHash, randomUUID } from "node:crypto";
@@ -209,6 +211,7 @@ async function restore(projectDir: string, directory: string, files: unknown): P
     }
     let restored = 0;
     for (const entry of plan) {
+      if (!isOwnedStagingDir(projectDir)) await assertNoExternalKicadLocks(projectDir, "native_edit_rollback");
       const temporary = staged.get(entry);
       if (temporary) {
         await rename(temporary, entry.target);
@@ -730,7 +733,7 @@ export const applyNativeEdit: ToolHandler<typeof NativeEditInput> = async (
       // A lock refusal precedes the native commit. Preserve any open session and
       // avoid rewriting unchanged files when this was the first operation.
       if (error instanceof ToolError && error.data?.["lockedItems"] && !Object.keys(changes).length) throw error;
-      await ctx.services.design.release(project.dir).catch(() => undefined);
+      if (!isOwnedStagingDir(project.dir)) await ctx.services.design.release(project.dir).catch(() => undefined);
       const restoredFiles = await restore(project.dir, directory, files);
       throw new ToolError(
         `native edit ${transactionId} rejected; canonical files restored: ${error instanceof Error ? error.message : String(error)} (${restoredFiles} file(s))`,

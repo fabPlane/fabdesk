@@ -49,6 +49,7 @@ import {
 } from "@fabdesk/protocol";
 import { z } from "zod/v4";
 import {
+  writeProjectFile,
   PROJECT_FILES,
   inspectProjectBoardSources,
   readProjectBom,
@@ -449,10 +450,22 @@ export function createApp(deps: AppDeps): Hono<Env> {
     const rel = decodeURIComponent(c.req.path.split("/files/")[1] ?? "");
     if (h.manifest().ideaDraft && rel !== "NOTES.md") return c.json({ error: "Create a project before editing engineering files.", code: "draft_project_required" }, 412);
     if (rel === PROJECT_FILES.manifest) return c.json({ error: "use PATCH /projects/:id" }, 400);
-    const abs = await jailPath(h.dir, rel);
-    await writeAtomic(abs, new Uint8Array(await c.req.arrayBuffer()));
-    deps.store.projects.touch(id);
-    return c.json({ ok: true, path: rel });
+    const payload = new Uint8Array(await c.req.arrayBuffer());
+    const expectedRevision =
+      c.req.header("x-fabdesk-expected-revision")?.trim() ||
+      c.req.query("expectedRevision")?.trim() ||
+      undefined;
+    try {
+      const resultRevision = await writeProjectFile(deps, h, rel, payload, "http.put_file", expectedRevision);
+      deps.store.projects.touch(id);
+      deps.bus.emit({ ts: Date.now(), topic: "project.changed", projectId: id, paths: [rel] });
+      return c.json({ ok: true, path: rel, ...(resultRevision ? { revision: resultRevision } : {}) });
+    } catch (error) {
+      if (error instanceof ToolError && error.code === "precondition") {
+        return c.json({ error: error.message, ...(error.data ?? {}) }, 409);
+      }
+      throw error;
+    }
   });
 
   commentRoutes(app, deps);

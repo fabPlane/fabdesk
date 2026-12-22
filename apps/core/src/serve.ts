@@ -210,9 +210,12 @@ export async function serve(opts: ServeOptions = {}): Promise<Daemon> {
     logger.warn("stopped orphan agent writers after core crash", { count: orphanAgents.recovered });
   const store = Store.open(config.dbPath);
   await applyErrorReporting(store.settings.get().errorReporting);
-  // Direct serve has no single-instance lock. Never mutate another live core's runs;
-  // legacy ownership records cannot map individual records to run IDs.
-  const stale = orphanAgents.liveOwners.length ? 0 : store.jobs.failStale();
+  // Per-job/run ownership recovery: preserve jobs/route runs whose owning PID is still alive,
+  // while still failing unrelated crashed jobs even if an idle standalone MCP client is running.
+  const stale = store.jobs.failStale({
+    isAlive: pidAlive,
+    preserveUnowned: orphanAgents.liveOwners.length > 0,
+  });
   if (stale) logger.info("failed stale jobs from previous run", { count: stale });
   const staleRuns = orphanAgents.liveOwners.length ? [] : store.runs.failStale();
   if (staleRuns.length) {
@@ -231,7 +234,10 @@ export async function serve(opts: ServeOptions = {}): Promise<Daemon> {
       });
     }
   }
-  const staleRoutes = orphanAgents.liveOwners.length ? 0 : store.routeRuns.failStale();
+  const staleRoutes = store.routeRuns.failStale({
+    isAlive: pidAlive,
+    preserveUnowned: orphanAgents.liveOwners.length > 0,
+  });
   if (staleRoutes) logger.info("failed stale route runs from previous run", { count: staleRoutes });
   const staleFinish = store.finishIt.failStale();
   if (staleFinish) logger.info("failed stale Finish it sessions from previous run", { count: staleFinish });
