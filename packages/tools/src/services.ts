@@ -690,9 +690,30 @@ export type ErcReport = {
 };
 export type GateResult = { pass: boolean; reasons: string[]; newWarningSignatures: string[] };
 
+export interface KicadCliResolution {
+  state: "ready" | "missing" | "failed";
+  cli: KicadCli | null;
+  source: "override" | "bundled" | "managed" | "system" | null;
+  bridgeCompatible: boolean;
+  capabilities: {
+    drc: boolean;
+    erc: boolean;
+    render: boolean;
+    export: boolean;
+    bridgeApi: boolean;
+  };
+  override?: {
+    name: string;
+    value: string;
+    reason: string;
+  };
+}
+
 export interface KicadService {
-  /** settings → KICAD_CLI env → bundled FabPlane KiCad → PATH / known locations; null when none work. */
+  /** settings → KICAD_CLI env → bundled FabPlane KiCad → managed cache → PATH / known locations; null when none work. */
   resolveCli(signal?: AbortSignal): Promise<KicadCli | null>;
+  /** Detailed resolution surfacing broken explicit overrides, discovery source, and operation capabilities. */
+  resolveCliDetailed?(signal?: AbortSignal): Promise<KicadCliResolution>;
   runDrc(
     cli: KicadCli,
     opts: {

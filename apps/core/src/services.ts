@@ -1,13 +1,15 @@
 /** Real CoreServices: wires the sibling packages and the FabPlane PCB and CAD bridges into the interface `@fabdesk/tools` expects. */
 import { createRunChild } from "./child-runner";
 import * as kicad from "@fabdesk/kicad";
+import { resolveManagedEngineDir } from "@fabdesk/kicad/engines";
 import {
   availableLoopbackPort,
   buildCombinedBridgeCommand,
   PcbSupervisor,
   resolvePcbBackend,
 } from "@fabdesk/kicad/pcb-supervisor";
-import { resolve } from "node:path";
+import { existsSync } from "node:fs";
+import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 declare const FABDESK_COMPILED: boolean | undefined;
@@ -131,22 +133,74 @@ export async function adoptBoardPreferringBridgeCli(
 export async function createServices(
   deps: ServiceDeps,
 ): Promise<CoreServices & { dispose(): Promise<void> }> {
-  const resolveCli = async (signal?: AbortSignal): Promise<KicadCli | null> => {
+  const resolveCliDetailed = async (signal?: AbortSignal): Promise<kicad.KicadResolution> => {
     const explicit = deps.settings().kicadCliPath ?? undefined;
     const trace = deps.telemetry
       ? (input: kicad.KicadInvocation, invoke: () => Promise<kicad.RunResult>) =>
           deps.telemetry!.traceKicadCli(input, invoke)
       : undefined;
-    return kicad.findKicadCli(explicit, { ...(trace ? { trace } : {}), ...(signal ? { signal } : {}) });
+    return kicad.resolveKicadCliDetailed(explicit, {
+      home: deps.home,
+      ...(trace ? { trace } : {}),
+      ...(signal ? { signal } : {}),
+    });
   };
+  const resolveCli = async (signal?: AbortSignal): Promise<KicadCli | null> => {
+    const res = await resolveCliDetailed(signal);
+    return res.cli;
+  };
+
+  // Discover optional managed KiCad library pack when env vars are unset.
+  const managedLibDir = resolveManagedEngineDir(deps.home, "kicad-libraries");
+  const resolvedFootprintDir =
+    process.env["KICAD_FOOTPRINT_DIR"] ||
+    (managedLibDir && existsSync(join(managedLibDir, "footprints"))
+      ? join(managedLibDir, "footprints")
+      : undefined);
+  const resolvedSymbolDir =
+    process.env["KICAD_SYMBOL_DIR"] ||
+    (managedLibDir && existsSync(join(managedLibDir, "symbols"))
+      ? join(managedLibDir, "symbols")
+      : undefined);
+
+  const routers = createRouterRegistry({
+    home: deps.home,
+    settings: () => deps.settings(),
+  });
 
   // One bridge client per configured URL; re-created when the setting changes.
   let lazyBridgeUrl: string | null = null;
   let lazySupervisor: PcbSupervisor | null = null;
   let lazyBridgePromise: Promise<void> | null = null;
+  let lazyBridgeFreeroutingJar: string | null = null;
+  let pendingEngineRestartReason: string | null = null;
 
   const explicitBridgeUrl = (): string | null =>
     deps.settings().fpPcbBridgeUrl?.trim() || process.env["FABDESK_FP_PCB_BRIDGE_URL"]?.trim() || null;
+
+  const resolveFreeroutingRuntime = (): { jar: string | null; java: string | null } => {
+    const jar = routers.executable("freerouting") ?? process.env["FREEROUTING_JAR"]?.trim() ?? null;
+    const java =
+      process.env["FP_PCB_JAVA"]?.trim() ||
+      process.env["FABDESK_FREEROUTING_JAVA"]?.trim() ||
+      Bun.which("java") ||
+      null;
+    return { jar, java };
+  };
+
+  const hasLiveBridgeSessions = async (): Promise<boolean> => {
+    if (sessions.hasActiveSessions()) return true;
+    if (!lazyBridgeUrl) return false;
+    try {
+      const remote = await bridgeClient().sessions();
+      return remote.some(
+        (s) => s.state !== "failed" && s.state !== "stopped" && s.state !== "exited",
+      );
+    } catch {
+      // If we cannot confirm sessions are idle, fail safe and assume active.
+      return true;
+    }
+  };
 
   const ensureLazyBridge = async (): Promise<void> => {
     if (deps.runtimeMode !== "standalone") return;
@@ -154,7 +208,35 @@ export async function createServices(
     if (process.env["FABDESK_BRIDGE_SUPERVISED_BY"] === "desktop") return;
     // Respect an explicit bridge URL override (e.g. pointing to an external bridge or deliberately disabled).
     if (explicitBridgeUrl()) return;
-    if (lazyBridgeUrl && lazySupervisor) return;
+
+    const currentFreerouting = resolveFreeroutingRuntime();
+    if (lazyBridgeUrl && lazySupervisor) {
+      if (currentFreerouting.jar === lazyBridgeFreeroutingJar) {
+        pendingEngineRestartReason = null;
+        return;
+      }
+      // Never restart a bridge with active sessions (could discard unsaved PCB/schematic edits).
+      if (await hasLiveBridgeSessions()) {
+        pendingEngineRestartReason =
+          "Freerouting engine updated; bridge restart is deferred until active KiCad sessions close";
+        logger.info("deferring standalone PCB bridge restart while sessions are active", {
+          previous: lazyBridgeFreeroutingJar,
+          next: currentFreerouting.jar,
+        });
+        return;
+      }
+      logger.info("restarting standalone PCB bridge at safe boundary to pick up updated Freerouting JAR", {
+        previous: lazyBridgeFreeroutingJar,
+        next: currentFreerouting.jar,
+      });
+      await sessions.dispose().catch(() => undefined);
+      await lazySupervisor.stop().catch(() => undefined);
+      lazySupervisor = null;
+      lazyBridgeUrl = null;
+      lazyBridgeFreeroutingJar = null;
+      pendingEngineRestartReason = null;
+      bridge = null;
+    }
     if (lazyBridgePromise) return lazyBridgePromise;
 
     lazyBridgePromise = (async () => {
@@ -170,12 +252,25 @@ export async function createServices(
             keepStdoutClean: true,
             supervisedBy: "core",
           });
+          // If the bundle lacked Freerouting, propagate a managed/installed Freerouting JAR + Java.
+          if (cmd && currentFreerouting.jar && (!cmd.env.FREEROUTING_JAR || !existsSync(cmd.env.FREEROUTING_JAR))) {
+            cmd.env.FREEROUTING_JAR = currentFreerouting.jar;
+            if (currentFreerouting.java) cmd.env.FP_PCB_JAVA = currentFreerouting.java;
+          }
         }
         if (!cmd) {
-          const cli = await resolveCli().catch(() => null);
-          if (!cli || !kicad.kicadVersionAtLeast(cli.version, "10.99")) return;
+          const cliRes = await resolveCliDetailed().catch(() => null);
+          const cli = cliRes?.cli ?? null;
+          if (!cli || !cliRes?.capabilities.bridgeApi) return;
           // Allocate a dedicated loopback port so independent standalone sessions never collide on 4020.
           const port = await availableLoopbackPort();
+          const extraEnv: Record<string, string> = {};
+          if (process.env["LD_LIBRARY_PATH"]) extraEnv["LD_LIBRARY_PATH"] = process.env["LD_LIBRARY_PATH"];
+          if (currentFreerouting.jar) extraEnv["FREEROUTING_JAR"] = currentFreerouting.jar;
+          if (currentFreerouting.java) extraEnv["FP_PCB_JAVA"] = currentFreerouting.java;
+          if (process.env["FAB_ROUTER_MODULE"]?.trim()) {
+            extraEnv["FAB_ROUTER_MODULE"] = process.env["FAB_ROUTER_MODULE"].trim();
+          }
           cmd = buildCombinedBridgeCommand({
             executable: process.execPath,
             ...(compiled ? {} : { executableArgs: ["run", coreMainPath] }),
@@ -187,15 +282,16 @@ export async function createServices(
             ...(deps.runtimeId ? { runtimeId: deps.runtimeId } : {}),
             ownerPid: process.pid,
             ...(process.env["KICAD_STOCK_DATA_HOME"] ? { stockDataHome: process.env["KICAD_STOCK_DATA_HOME"] } : {}),
-            ...(process.env["KICAD_FOOTPRINT_DIR"] ? { footprintDir: process.env["KICAD_FOOTPRINT_DIR"] } : {}),
-            ...(process.env["KICAD_SYMBOL_DIR"] ? { symbolDir: process.env["KICAD_SYMBOL_DIR"] } : {}),
-            ...(process.env["LD_LIBRARY_PATH"] ? { extraEnv: { LD_LIBRARY_PATH: process.env["LD_LIBRARY_PATH"] } } : {}),
+            ...(resolvedFootprintDir ? { footprintDir: resolvedFootprintDir } : {}),
+            ...(resolvedSymbolDir ? { symbolDir: resolvedSymbolDir } : {}),
+            ...(Object.keys(extraEnv).length > 0 ? { extraEnv } : {}),
           });
         }
         const supervisor = new PcbSupervisor(cmd);
         lazySupervisor = supervisor;
         const started = await supervisor.start({ timeoutMs: 30_000 });
         lazyBridgeUrl = started.FABDESK_FP_PCB_BRIDGE_URL ?? supervisor.url;
+        lazyBridgeFreeroutingJar = currentFreerouting.jar;
         if (started.KICAD_FOOTPRINT_DIR && !process.env["KICAD_FOOTPRINT_DIR"]) {
           process.env["KICAD_FOOTPRINT_DIR"] = started.KICAD_FOOTPRINT_DIR;
         }
@@ -209,6 +305,7 @@ export async function createServices(
         await lazySupervisor?.stop().catch(() => undefined);
         lazySupervisor = null;
         lazyBridgeUrl = null;
+        lazyBridgeFreeroutingJar = null;
       } finally {
         lazyBridgePromise = null;
       }
@@ -237,8 +334,8 @@ export async function createServices(
     bridge: bridgeClient,
     sessions,
     catalog: new KicadLibraryCatalog({
-      footprints: process.env["KICAD_FOOTPRINT_DIR"],
-      symbols: process.env["KICAD_SYMBOL_DIR"],
+      footprints: resolvedFootprintDir,
+      symbols: resolvedSymbolDir,
     }),
   });
   const design =
@@ -252,7 +349,20 @@ export async function createServices(
                 if (!lazyBridgeUrl && !explicitBridgeUrl()) {
                   return { url: "", ok: false, reason: "PCB bridge is not running" };
                 }
-                return target.status();
+                const st = await target.status();
+                if (pendingEngineRestartReason && st.ok) {
+                  return {
+                    ...st,
+                    routers: {
+                      ...st.routers,
+                      freerouting: {
+                        ok: st.routers?.freerouting?.ok ?? false,
+                        reason: pendingEngineRestartReason,
+                      },
+                    },
+                  };
+                }
+                return st;
               };
             }
             if (typeof value !== "function") return value;
@@ -297,6 +407,7 @@ export async function createServices(
     design,
     kicad: {
       resolveCli,
+      resolveCliDetailed,
       runDrc: (cli, o) => kicad.runDrc(cli, o),
       runErc: (cli, o) => kicad.runErc(cli, o),
       inspectSchematicHierarchy: (cli, o) => kicad.inspectSchematicHierarchy(cli, o),
@@ -335,10 +446,7 @@ export async function createServices(
     ...(deps.token && deps.appBridgeFile
       ? { appBridge: new AppBridgeClient({ file: deps.appBridgeFile, token: deps.token }) }
       : {}),
-    routers: createRouterRegistry({
-      home: deps.home,
-      settings: () => deps.settings(),
-    }),
+    routers,
     cad,
     boardAdopt: {
       adopt: (input) =>

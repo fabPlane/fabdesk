@@ -457,6 +457,11 @@ export class FpPcbSessions {
       .catch(() => undefined);
   }
 
+  /** True when any project session is currently open or undergoing recovery. */
+  hasActiveSessions(): boolean {
+    return this.open.size > 0 || this.recovering.size > 0;
+  }
+
   async dispose(): Promise<void> {
     for (const dir of [...this.open.keys()]) await this.release(dir);
   }

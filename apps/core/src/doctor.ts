@@ -21,10 +21,21 @@ export function isUnsupportedFpPcbKicad(version: string): boolean {
 
 export async function runDoctor(o: { config: CoreConfig; settings: Settings }): Promise<DoctorReport> {
   const warnings: string[] = [];
+  let kicadOverrideProblem: string | null = null;
   const kicad = await (async () => {
     try {
       const m = await import("@fabdesk/kicad");
-      const cli = await m.findKicadCli(o.settings.kicadCliPath ?? undefined);
+      const res = await m.resolveKicadCliDetailed(o.settings.kicadCliPath ?? undefined, {
+        home: o.config.home,
+      });
+      if (res.state === "failed" && res.override) {
+        kicadOverrideProblem = `${res.override.name}=${res.override.value} is unusable: ${res.override.reason}`;
+        warnings.push(
+          `KiCad override broken (${kicadOverrideProblem}). Fix or clear ${res.override.name}; fabPlane will not silently replace a configured override.`,
+        );
+        return { found: false };
+      }
+      const cli = res.cli;
       if (cli) {
         try {
           if (!(await m.supportsBoardStats(cli)))
@@ -82,13 +93,13 @@ export async function runDoctor(o: { config: CoreConfig; settings: Settings }): 
     }
   })();
 
-  if (!kicad.found) {
+  if (!kicad.found && !kicadOverrideProblem) {
     warnings.push(
-      "KiCad not found: the FabPlane KiCad fork should ship inside the app bundle; reinstall fabPlane or set Settings.kicadCliPath / KICAD_CLI to override (DRC, render and export need it)",
+      "KiCad not found: install the compatible pack (`fabdesk-core engine install kicad`), reinstall fabPlane, or set Settings.kicadCliPath / KICAD_CLI (DRC, render and export need it)",
     );
   } else if (kicad.version && isUnsupportedFpPcbKicad(kicad.version)) {
     warnings.push(
-      `KiCad ${kicad.version} at ${kicad.path ?? "the resolved path"} is older than 10.99; use the bundled FabPlane KiCad fork because stock KiCad cannot run the PCB bridge contract`,
+      `KiCad ${kicad.version} at ${kicad.path ?? "the resolved path"} is older than 10.99; stock KiCad can run matching CLI checks, but native PCB bridge workflows require the fabPlane KiCad 10.99+ pack (\`fabdesk-core engine install kicad\`)`,
     );
   }
   if (!routers[0]?.present) warnings.push(`FabPlane PCB bridge not reachable at ${routers[0]?.detail ?? fpPcbBridgeUrl(o.settings.fpPcbBridgeUrl)}: start it (bun run --filter @fp-pcb/bridge start in a fab_pcb checkout) or set Settings.fpPcbBridgeUrl / FABDESK_FP_PCB_BRIDGE_URL; circuit_build and route_run need it`);

@@ -2,6 +2,7 @@
 import { existsSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
+import { resolveManagedEngineDir, resolveManagedEngineExecutable } from "./engine-installer";
 
 export type KicadInvocation = { command: string[]; cwd: string };
 export type KicadInvocationTracer = (
@@ -9,6 +10,29 @@ export type KicadInvocationTracer = (
   invoke: () => Promise<RunResult>,
 ) => Promise<RunResult>;
 export type KicadCli = { path: string; version: string; trace?: KicadInvocationTracer };
+
+export type KicadDiscoverySource = "override" | "bundled" | "managed" | "system";
+
+export interface KicadCapabilities {
+  drc: boolean;
+  erc: boolean;
+  render: boolean;
+  export: boolean;
+  bridgeApi: boolean;
+}
+
+export interface KicadResolution {
+  state: "ready" | "missing" | "failed";
+  cli: KicadCli | null;
+  source: KicadDiscoverySource | null;
+  bridgeCompatible: boolean;
+  capabilities: KicadCapabilities;
+  override?: {
+    name: string;
+    value: string;
+    reason: string;
+  };
+}
 
 export interface RunResult {
   stdout: string;
@@ -54,6 +78,46 @@ export function bundledKicadRoots(
   // Dev / stage-kicad-bundle output next to the core dist or cwd
   push(join(dirname(execPath), "kicad"));
   return roots;
+}
+
+/** Installed Fabdesk desktop bundle roots that may provide a compatible KiCad tree. */
+export function installedFabdeskKicadRoots(env: NodeJS.ProcessEnv = process.env): string[] {
+  switch (process.platform) {
+    case "darwin":
+      return [
+        "/Applications/FabPlane.app/Contents/Resources/pcb/kicad",
+        "/Applications/FabPlane.app/Contents/Resources/kicad",
+        join(homedir(), "Applications/FabPlane.app/Contents/Resources/pcb/kicad"),
+      ];
+    case "win32": {
+      const local = env["LOCALAPPDATA"] ?? join(homedir(), "AppData", "Local");
+      return [
+        join(local, "Programs", "FabPlane", "resources", "pcb", "kicad"),
+        join(local, "Programs", "FabPlane", "resources", "kicad"),
+      ];
+    }
+    default:
+      return [
+        "/opt/FabPlane/resources/pcb/kicad",
+        "/opt/fabplane/resources/pcb/kicad",
+        join(homedir(), ".local", "share", "fabdesk", "resources", "pcb", "kicad"),
+      ];
+  }
+}
+
+/** Candidate `kicad-cli` paths from the user-writable managed engine cache (`<home>/engines/kicad`). */
+export function managedKicadCliCandidates(
+  home?: string,
+  env: NodeJS.ProcessEnv = process.env,
+): string[] {
+  const effectiveHome = home ?? env["FABDESK_HOME"]?.trim();
+  if (!effectiveHome) return [];
+  const out: string[] = [];
+  const exec = resolveManagedEngineExecutable(effectiveHome, "kicad");
+  if (exec) out.push(exec);
+  const dir = resolveManagedEngineDir(effectiveHome, "kicad");
+  if (dir) out.push(...bundledKicadCliCandidates([dir]));
+  return [...new Set(out)];
 }
 
 /** Candidate `kicad-cli` paths inside a bundled (or staged) FabPlane KiCad tree. */
@@ -144,62 +208,309 @@ export function kicadVersionAtLeast(actual: string, required: string): boolean {
   );
 }
 
+const KICAD_VERSION_RE = /^\d+\.\d+(?:\.\d+)?(?:[-+][0-9A-Za-z._-]+)?$/;
+
+async function probeSingleKicadCli(
+  path: string,
+  opts: { trace?: KicadInvocationTracer; minimumVersion?: string; signal?: AbortSignal } = {},
+): Promise<{ cli: KicadCli | null; capabilities?: KicadCapabilities; reason?: string }> {
+  opts.signal?.throwIfAborted();
+  if (!existsSync(path)) {
+    return { cli: null, reason: `configured path does not exist: ${path}` };
+  }
+  if (!isFile(path)) {
+    return { cli: null, reason: `configured path is not a file: ${path}` };
+  }
+  try {
+    const cliStub: KicadCli = { path, version: "", ...(opts.trace ? { trace: opts.trace } : {}) };
+    const result = await runKicadCli(cliStub, ["version"], {
+      tolerateExit: true,
+      ...(opts.signal ? { signal: opts.signal } : {}),
+    });
+    opts.signal?.throwIfAborted();
+    const version = result.stdout.trim().split("\n")[0]?.trim() ?? "";
+    if (result.exitCode !== 0 || !version) {
+      const detail = lastLines(result.stderr || result.stdout);
+      return {
+        cli: null,
+        reason: `kicad-cli version failed (exit ${result.exitCode})${detail ? `: ${detail}` : ""}`,
+      };
+    }
+    if (!KICAD_VERSION_RE.test(version)) {
+      return {
+        cli: null,
+        reason: `unexpected version output from ${path}: "${version.slice(0, 60)}" (not a valid KiCad version)`,
+      };
+    }
+    if (opts.minimumVersion && !kicadVersionAtLeast(version, opts.minimumVersion)) {
+      return {
+        cli: null,
+        reason: `KiCad ${version} is older than required ${opts.minimumVersion}`,
+      };
+    }
+    // Verify actual kicad-cli identity and subcommand support via `--help`.
+    const help = await runKicadCli(cliStub, ["--help"], {
+      tolerateExit: true,
+      ...(opts.signal ? { signal: opts.signal } : {}),
+    });
+    opts.signal?.throwIfAborted();
+    const helpText = `${help.stdout}\n${help.stderr}`;
+    const hasKicadIdentity =
+      help.exitCode === 0 &&
+      (/\bkicad-cli\b/i.test(helpText) || (/\bpcb\b/.test(helpText) && /\bsch\b/.test(helpText)));
+    if (!hasKicadIdentity) {
+      return {
+        cli: null,
+        reason: `${path} did not report KiCad CLI subcommands on --help (not a valid kicad-cli binary)`,
+      };
+    }
+    const hasPcb = /\bpcb\b/.test(helpText);
+    const hasSch = /\bsch\b/.test(helpText);
+    // Initialize all capabilities conservatively to false; only enable after successful
+    // operation-specific subcommand probes.
+    let hasDrc = false;
+    let hasErc = false;
+    let hasRender = false;
+    let hasExport = false;
+    let hasApiServer = false;
+
+    if (hasPcb) {
+      const pcbHelp = await runKicadCli(cliStub, ["pcb", "--help"], {
+        tolerateExit: true,
+        ...(opts.signal ? { signal: opts.signal } : {}),
+      });
+      opts.signal?.throwIfAborted();
+      if (pcbHelp.exitCode === 0) {
+        const pcbText = `${pcbHelp.stdout}\n${pcbHelp.stderr}`;
+        hasDrc = /\bdrc\b/.test(pcbText);
+        hasRender = /\brender\b/.test(pcbText);
+        hasExport = /\bexport\b/.test(pcbText);
+      }
+    }
+    if (hasSch) {
+      const schHelp = await runKicadCli(cliStub, ["sch", "--help"], {
+        tolerateExit: true,
+        ...(opts.signal ? { signal: opts.signal } : {}),
+      });
+      opts.signal?.throwIfAborted();
+      if (schHelp.exitCode === 0) {
+        const schText = `${schHelp.stdout}\n${schHelp.stderr}`;
+        hasErc = /\berc\b/.test(schText);
+        if (/\bexport\b/.test(schText)) hasExport = true;
+      }
+    }
+    if (kicadVersionAtLeast(version, "10.99")) {
+      const apiHelp = await runKicadCli(cliStub, ["api-server", "--help"], {
+        tolerateExit: true,
+        ...(opts.signal ? { signal: opts.signal } : {}),
+      });
+      opts.signal?.throwIfAborted();
+      hasApiServer = apiHelp.exitCode === 0;
+    }
+
+    const capabilities: KicadCapabilities = {
+      drc: hasDrc,
+      erc: hasErc,
+      render: hasRender,
+      export: hasExport,
+      bridgeApi: kicadVersionAtLeast(version, "10.99") && hasApiServer,
+    };
+    return {
+      cli: { path, version, ...(opts.trace ? { trace: opts.trace } : {}) },
+      capabilities,
+    };
+  } catch (error) {
+    opts.signal?.throwIfAborted();
+    return {
+      cli: null,
+      reason: `failed to execute ${path}: ${error instanceof Error ? error.message : String(error)}`,
+    };
+  }
+}
+
 async function probeKicadCli(
   candidates: readonly (string | null | undefined)[],
   opts: { trace?: KicadInvocationTracer; minimumVersion?: string; signal?: AbortSignal } = {},
-): Promise<KicadCli | null> {
+): Promise<{ cli: KicadCli; capabilities: KicadCapabilities } | null> {
   opts.signal?.throwIfAborted();
   const seen = new Set<string>();
   for (const path of candidates) {
     if (typeof path !== "string" || path.length === 0 || seen.has(path)) continue;
     seen.add(path);
-    if (!isFile(path)) continue;
-    try {
-      const result = await runKicadCli(
-        { path, version: "", ...(opts.trace ? { trace: opts.trace } : {}) },
-        ["version"],
-        { tolerateExit: true, ...(opts.signal ? { signal: opts.signal } : {}) },
-      );
-      opts.signal?.throwIfAborted();
-      const version = result.stdout.trim().split("\n")[0]?.trim() ?? "";
-      if (
-        result.exitCode === 0 &&
-        version &&
-        (!opts.minimumVersion || kicadVersionAtLeast(version, opts.minimumVersion))
-      )
-        return { path, version, ...(opts.trace ? { trace: opts.trace } : {}) };
-    } catch {
-      opts.signal?.throwIfAborted();
-      // Try the next candidate.
+    const probed = await probeSingleKicadCli(path, opts);
+    if (probed.cli) {
+      return {
+        cli: probed.cli,
+        capabilities: probed.capabilities ?? capabilitiesFor(probed.cli).capabilities,
+      };
     }
   }
   return null;
+}
+
+const EMPTY_CAPABILITIES: KicadCapabilities = {
+  drc: false,
+  erc: false,
+  render: false,
+  export: false,
+  bridgeApi: false,
+};
+
+function capabilitiesFor(cli: KicadCli): { bridgeCompatible: boolean; capabilities: KicadCapabilities } {
+  const bridgeCompatible = kicadVersionAtLeast(cli.version, "10.99");
+  return {
+    bridgeCompatible,
+    capabilities: {
+      drc: true,
+      erc: true,
+      render: true,
+      export: true,
+      bridgeApi: bridgeCompatible,
+    },
+  };
+}
+
+/**
+ * Resolves `kicad-cli` with explicit priority and broken-override surfacing:
+ * 1. Explicit configured override (`Settings.kicadCliPath` or `$KICAD_CLI`). Never silently replaced if broken.
+ * 2. Compatible bundled / installed Fabdesk assets.
+ * 3. Managed user-writable engine cache (`<home>/engines/kicad`).
+ * 4. Supported system installations (`PATH`, `extraLocations`, known OS paths).
+ */
+export async function resolveKicadCliDetailed(
+  explicit?: string,
+  opts: {
+    extraLocations?: string[];
+    trace?: KicadInvocationTracer;
+    minimumVersion?: string;
+    signal?: AbortSignal;
+    home?: string;
+    env?: NodeJS.ProcessEnv;
+  } = {},
+): Promise<KicadResolution> {
+  const env = opts.env ?? process.env;
+  if (env["FABDESK_DISABLE_KICAD_CLI"] === "1") {
+    return {
+      state: "missing",
+      cli: null,
+      source: null,
+      bridgeCompatible: false,
+      capabilities: { ...EMPTY_CAPABILITIES },
+    };
+  }
+
+  const trimmedExplicit = explicit?.trim();
+  const trimmedEnv = env["KICAD_CLI"]?.trim();
+  const override = trimmedExplicit
+    ? { name: "Settings.kicadCliPath", value: trimmedExplicit }
+    : trimmedEnv
+      ? { name: "KICAD_CLI", value: trimmedEnv }
+      : null;
+
+  if (override) {
+    const probed = await probeSingleKicadCli(override.value, opts);
+    if (probed.cli) {
+      const caps = probed.capabilities ?? capabilitiesFor(probed.cli).capabilities;
+      return {
+        state: "ready",
+        cli: probed.cli,
+        source: "override",
+        bridgeCompatible: caps.bridgeApi,
+        capabilities: caps,
+      };
+    }
+    return {
+      state: "failed",
+      cli: null,
+      source: "override",
+      bridgeCompatible: false,
+      capabilities: { ...EMPTY_CAPABILITIES },
+      override: {
+        name: override.name,
+        value: override.value,
+        reason: probed.reason ?? `configured override ${override.value} is unusable`,
+      },
+    };
+  }
+
+  const bundled = await probeKicadCli(
+    [
+      ...bundledKicadCliCandidates(bundledKicadRoots(env)),
+      ...bundledKicadCliCandidates(installedFabdeskKicadRoots(env)),
+    ],
+    opts,
+  );
+  if (bundled) {
+    return {
+      state: "ready",
+      cli: bundled.cli,
+      source: "bundled",
+      bridgeCompatible: bundled.capabilities.bridgeApi,
+      capabilities: bundled.capabilities,
+    };
+  }
+
+  const managed = await probeKicadCli(managedKicadCliCandidates(opts.home, env), opts);
+  if (managed) {
+    return {
+      state: "ready",
+      cli: managed.cli,
+      source: "managed",
+      bridgeCompatible: managed.capabilities.bridgeApi,
+      capabilities: managed.capabilities,
+    };
+  }
+
+  const pathEnv = env["PATH"] ?? "";
+  const system = await probeKicadCli(
+    [
+      Bun.which("kicad-cli", { PATH: pathEnv }),
+      ...(process.platform === "win32" ? [Bun.which("kicad-cli.exe", { PATH: pathEnv })] : []),
+      ...(opts.extraLocations ?? []),
+      ...knownLocations(env),
+    ],
+    opts,
+  );
+  if (system) {
+    return {
+      state: "ready",
+      cli: system.cli,
+      source: "system",
+      bridgeCompatible: system.capabilities.bridgeApi,
+      capabilities: system.capabilities,
+    };
+  }
+
+  return {
+    state: "missing",
+    cli: null,
+    source: null,
+    bridgeCompatible: false,
+    capabilities: { ...EMPTY_CAPABILITIES },
+  };
 }
 
 /** Locates only the FabPlane-bundled `kicad-cli` matching the local PCB bridge, if present. */
 export async function findBundledKicadCli(
   opts: { trace?: KicadInvocationTracer; minimumVersion?: string; signal?: AbortSignal } = {},
 ): Promise<KicadCli | null> {
-  return probeKicadCli(bundledKicadCliCandidates(), opts);
+  const res = await probeKicadCli(bundledKicadCliCandidates(), opts);
+  return res?.cli ?? null;
 }
 
 export async function findKicadCli(
   explicit?: string,
-  opts: { extraLocations?: string[]; trace?: KicadInvocationTracer; minimumVersion?: string; signal?: AbortSignal } = {},
+  opts: {
+    extraLocations?: string[];
+    trace?: KicadInvocationTracer;
+    minimumVersion?: string;
+    signal?: AbortSignal;
+    home?: string;
+    env?: NodeJS.ProcessEnv;
+  } = {},
 ): Promise<KicadCli | null> {
-  if (process.env["FABDESK_DISABLE_KICAD_CLI"] === "1") return null;
-  return probeKicadCli(
-    [
-      explicit,
-      process.env.KICAD_CLI,
-      ...bundledKicadCliCandidates(),
-      Bun.which("kicad-cli"),
-      ...(process.platform === "win32" ? [Bun.which("kicad-cli.exe")] : []),
-      ...(opts.extraLocations ?? []),
-      ...knownLocations(),
-    ],
-    opts,
-  );
+  const res = await resolveKicadCliDetailed(explicit, opts);
+  return res.cli;
 }
 
 const NOISE = [

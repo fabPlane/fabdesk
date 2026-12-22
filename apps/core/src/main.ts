@@ -37,6 +37,7 @@ Usage:
   fabdesk-core login --email <email> --password <password>   # staging/local only
   fabdesk-core funnel [--json]                    # this-machine onboarding funnel snapshot
   fabdesk-core doctor [--json]
+  fabdesk-core engine list|plan|install|verify|rollback [pack] [--manifest <url|path>] [--force] [--json]  # manage optional engine packs
                            [--timeout-ms 120000] [--refs U701,U702,...] [--frame-interval-ms N] [--pours polygon|omit] [--copper obstacles|omit]
                            [--label <tag>] [--json <out.json>]
   fabdesk-core install-cli
@@ -509,6 +510,27 @@ export async function main(argv: string[] = process.argv.slice(2)): Promise<numb
         flag(f, "json") ? JSON.stringify(report, null, 2) + "\n" : formatDoctor(report) + "\n",
       );
       return 0;
+    }
+    case "engine": {
+      const config = resolveConfig({
+        ...(str(f, "data-dir") ? { dataDir: str(f, "data-dir")! } : {}),
+      });
+      const { Store } = await import("./db");
+      const { runEngineCommand } = await import("./engine-cli");
+      await mkdir(config.home, { recursive: true });
+      const store = Store.open(config.dbPath);
+      const settings = store.settings.get();
+      store.close();
+      return await runEngineCommand({
+        action: String(f._[1] ?? "list"),
+        ...(f._[2] !== undefined ? { packArg: String(f._[2]) } : {}),
+        ...(str(f, "manifest") ? { manifest: str(f, "manifest")! } : {}),
+        force: flag(f, "force"),
+        allowUnsigned: flag(f, "allow-unsigned"),
+        json: flag(f, "json"),
+        home: config.home,
+        settings,
+      });
     }
     case "install-cli": {
       const target = process.execPath;

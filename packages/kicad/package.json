@@ -5,6 +5,7 @@
   "type": "module",
   "exports": {
     ".": "./src/index.ts",
+    "./engines": "./src/engines.ts",
     "./pcb-supervisor": "./src/pcb-supervisor.ts",
     "./board-features": "./src/board-features.ts",
     "./enclosure": "./src/enclosure.ts",

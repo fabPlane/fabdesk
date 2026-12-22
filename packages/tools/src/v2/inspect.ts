@@ -99,8 +99,34 @@ export const fabplane_status = defineTool({
   inputSchema: {},
   annotations: READ_ONLY,
   handler: async (_args, ctx) => {
-    const [cli, designStatus] = await Promise.all([
-      ctx.services.kicad.resolveCli(ctx.signal).catch(() => null),
+    const [kicadResolution, designStatus] = await Promise.all([
+      ctx.services.kicad.resolveCliDetailed
+        ? ctx.services.kicad.resolveCliDetailed(ctx.signal).catch(() => null)
+        : ctx.services.kicad.resolveCli(ctx.signal).then(
+            (cli) =>
+              cli
+                ? {
+                    state: "ready" as const,
+                    cli,
+                    source: null,
+                    bridgeCompatible: isBridgeCompatibleKicadVersion(cli.version),
+                    capabilities: {
+                      drc: true,
+                      erc: true,
+                      render: true,
+                      export: true,
+                      bridgeApi: isBridgeCompatibleKicadVersion(cli.version),
+                    },
+                  }
+                : {
+                    state: "missing" as const,
+                    cli: null,
+                    source: null,
+                    bridgeCompatible: false,
+                    capabilities: { drc: false, erc: false, render: false, export: false, bridgeApi: false },
+                  },
+            () => null,
+          ),
       ctx.services.design.status().catch((error) => ({
         url: "",
         ok: false,
@@ -108,19 +134,40 @@ export const fabplane_status = defineTool({
       })),
     ]);
 
-    const kicadCli = cli
-      ? {
-          state: "ready" as const,
-          version: cli.version,
-          path: cli.path,
-          bridgeCompatible: isBridgeCompatibleKicadVersion(cli.version),
-          ...(!isBridgeCompatibleKicadVersion(cli.version)
-            ? {
-                bridgeNote: `KiCad ${cli.version} supports matching CLI checks, but native PCB bridge workflows require the fabPlane KiCad 10.99+ build`,
-              }
-            : {}),
-        }
-      : { state: "missing" as const, bridgeCompatible: false, action: "configure_or_install" };
+    const kicadSetupCommand = process.env["FABDESK_ENGINE_MANIFEST_URL"]?.trim()
+      ? "fabdesk-core engine install kicad"
+      : "fabdesk-core engine install kicad --manifest <manifest-url-or-path>";
+    const cli = kicadResolution?.cli ?? null;
+    const kicadCli =
+      kicadResolution?.state === "failed" && kicadResolution.override
+        ? {
+            state: "failed" as const,
+            bridgeCompatible: false,
+            source: "override" as const,
+            override: kicadResolution.override,
+            action: "fix_or_clear_override",
+          }
+        : cli
+          ? {
+              state: "ready" as const,
+              version: cli.version,
+              path: cli.path,
+              ...(kicadResolution?.source ? { source: kicadResolution.source } : {}),
+              bridgeCompatible: Boolean(kicadResolution?.bridgeCompatible),
+              ...(kicadResolution?.capabilities ? { capabilities: kicadResolution.capabilities } : {}),
+              ...(!kicadResolution?.bridgeCompatible
+                ? {
+                    bridgeNote: `KiCad ${cli.version} supports matching CLI checks, but native PCB bridge workflows require the fabPlane KiCad 10.99+ build with api-server support`,
+                    setupCommand: kicadSetupCommand,
+                  }
+                : {}),
+            }
+          : {
+              state: "missing" as const,
+              bridgeCompatible: false,
+              action: "configure_or_install",
+              setupCommand: kicadSetupCommand,
+            };
 
     const pcbBridge = designStatus.ok
       ? { state: "ready" as const, url: designStatus.url }
@@ -133,32 +180,60 @@ export const fabplane_status = defineTool({
     const routerSnapshots = ctx.services.routers?.list?.().routers ?? [];
     const snapshotById = new Map(routerSnapshots.map((entry) => [entry.id, entry]));
     const bridgeRouters = "routers" in designStatus ? (designStatus.routers ?? {}) : {};
-    const routers: Record<string, { state: string; path?: string; reason?: string; error?: string }> = {};
+    const routers: Record<
+      string,
+      { state: string; path?: string; reason?: string; error?: string; action?: string; setupCommand?: string }
+    > = {};
     for (const id of ["freerouting", "fab_router"] as const) {
       const snap = snapshotById.get(id);
       const bridgeInfo = bridgeRouters[id];
-      if (!designStatus.ok) {
+      if (snap && !snap.ready && snap.notice && snap.state === "not_installed") {
+        routers[id] = {
+          state: "failed",
+          reason: snap.notice,
+          action: "fix_or_clear_override",
+        };
+      } else if (!designStatus.ok) {
         routers[id] = {
           state: snap?.ready ? "unavailable" : "missing",
           ...(snap?.path ? { path: snap.path } : {}),
           reason: snap?.ready ? "requires running PCB bridge" : "not installed and PCB bridge is stopped",
+          ...(id === "freerouting" && !snap?.ready ? { setupCommand: "fabdesk-core engine install freerouting" } : {}),
+        };
+      } else if (!bridgeInfo) {
+        routers[id] = {
+          state: "unknown",
+          ...(snap?.path ? { path: snap.path } : {}),
+          reason: "PCB bridge health did not report router availability",
         };
       } else {
-        const okFlag = bridgeInfo ? Boolean(bridgeInfo.ok) : Boolean(snap?.ready);
+        const okFlag = Boolean(bridgeInfo.ok);
         routers[id] = {
           state: okFlag ? "ready" : (snap?.state === "not_installed" ? "missing" : "unavailable"),
           ...(snap?.path ? { path: snap.path } : {}),
-          ...(bridgeInfo?.reason ? { reason: bridgeInfo.reason } : snap?.error ? { error: snap.error } : {}),
+          ...(bridgeInfo.reason ? { reason: bridgeInfo.reason } : snap?.error ? { error: snap.error } : {}),
+          ...(!okFlag && id === "freerouting" ? { setupCommand: "fabdesk-core engine install freerouting" } : {}),
         };
       }
     }
     for (const entry of routerSnapshots) {
       if (entry.id === "atlc" || entry.id === "freerouting" || entry.id === "fab_router") continue;
-      routers[entry.id] = {
-        state: entry.ready ? "ready" : (entry.state === "not_installed" ? "missing" : entry.state),
-        ...(entry.path ? { path: entry.path } : {}),
-        ...(entry.error ? { error: entry.error } : {}),
-      };
+      if (!entry.ready && entry.notice && entry.state === "not_installed") {
+        routers[entry.id] = {
+          state: "failed",
+          reason: entry.notice,
+          action: "fix_or_clear_override",
+        };
+      } else {
+        routers[entry.id] = {
+          state: entry.ready ? "ready" : (entry.state === "not_installed" ? "missing" : entry.state),
+          ...(entry.path ? { path: entry.path } : {}),
+          ...(entry.error ? { error: entry.error } : {}),
+          ...(!entry.ready && entry.state === "not_installed"
+            ? { setupCommand: `fabdesk-core engine install ${entry.id}` }
+            : {}),
+        };
+      }
     }
 
     const cloud = ctx.principal
@@ -196,7 +271,7 @@ export const fabplane_status = defineTool({
         ? `Project: "${projectInfo.name}" (${projectInfo.id}) at ${projectInfo.dir}`
         : "Project: none selected (pass `project` with a directory or .kicad_pcb file path to inspect a board)",
       `Saved PCB reader: ready`,
-      `KiCad CLI: ${kicadCli.state}${cli ? ` (${cli.version})` : ""}`,
+      `KiCad CLI: ${kicadCli.state}${cli ? ` (${cli.version})` : "override" in kicadCli && kicadCli.override ? ` (${kicadCli.override.name}: ${kicadCli.override.reason})` : ""}`,
       `PCB bridge: ${pcbBridge.state}${designStatus.ok ? ` (${designStatus.url})` : ""}`,
       `Routers: ${Object.entries(routers).map(([id, r]) => `${id}=${r.state}`).join(", ")}`,
       `Cloud: ${cloud.state}`,

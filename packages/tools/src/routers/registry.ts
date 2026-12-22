@@ -8,6 +8,11 @@ import type {
   RouterList,
   RouterSnapshot,
 } from "@fabdesk/protocol";
+import {
+  readEnginePackState,
+  resolveManagedEngineExecutable,
+  type EnginePackId,
+} from "@fabdesk/kicad/engines";
 import { downloadAndVerify, offlineOrFetchError, verifyFileSha256 } from "./checksum";
 import {
   defaultRouterCatalog,
@@ -223,8 +228,11 @@ class FileRouterRegistry implements RouterRegistry {
     const jar = this.env["FREEROUTING_JAR"];
     const bundledKrt = findBundledKrtDir(this.env);
     const bundledKrtVersion = bundledKrt ? krtVersionAt(bundledKrt) : null;
+    const fabRouterModule = this.env["FAB_ROUTER_MODULE"]?.trim();
     this.bundled = {
-      fab_router: { version: "bundled" },
+      ...(fabRouterModule && isFile(fabRouterModule)
+        ? { fab_router: { version: "bundled", path: fabRouterModule } }
+        : {}),
       ...(version && jar && isFile(jar) ? { freerouting: { version, path: jar } } : {}),
       ...(bundledKrt
         ? { krt: { path: bundledKrt, ...(bundledKrtVersion ? { version: bundledKrtVersion } : {}) } }
@@ -505,7 +513,8 @@ class FileRouterRegistry implements RouterRegistry {
     const saved = this.persisted.routers[entry.id];
     const isExplicitOverride =
       override !== null &&
-      !(entry.id === "freerouting" && bundled?.path && override.value === bundled.path);
+      !(entry.id === "freerouting" && bundled?.path && override.value === bundled.path) &&
+      !(entry.id === "fab_router" && bundled?.path && override.value === bundled.path);
     if (isExplicitOverride && problem) {
       return {
         ...this.base(entry),
@@ -529,7 +538,7 @@ class FileRouterRegistry implements RouterRegistry {
         overriddenBy: envName,
       };
     }
-    if (bundled || entry.install === "bundled") {
+    if (bundled) {
       const path = bundled?.path ?? local;
       return {
         id: entry.id,
@@ -545,6 +554,15 @@ class FileRouterRegistry implements RouterRegistry {
         installHint: bundledHint(entry.id, path ?? undefined),
         versionInstalled: bundled?.version ?? entry.version,
         ...(path ? { path } : {}),
+      };
+    }
+    if (entry.install === "bundled") {
+      return {
+        ...this.base(entry),
+        state: "not_installed",
+        ready: false,
+        installHint: `${entry.displayName} is not bundled in this runtime. Use a PCB bridge with ${entry.displayName} loaded, set FAB_ROUTER_MODULE, or install freerouting / tracemaker / krt.`,
+        ...(problem ? { notice: problem } : {}),
       };
     }
     if (job && !job.done) {
@@ -570,6 +588,29 @@ class FileRouterRegistry implements RouterRegistry {
         path: local,
         overriddenBy: envName,
       };
+    }
+    const managedPackId =
+      entry.id === "freerouting" || entry.id === "tracemaker" || entry.id === "krt" || entry.id === "atlc"
+        ? (entry.id as EnginePackId)
+        : null;
+    if (managedPackId) {
+      const managedState = readEnginePackState(this.deps.home, managedPackId);
+      if (managedState.current?.dir && existsSync(managedState.current.dir)) {
+        const managedExec = resolveManagedEngineExecutable(this.deps.home, managedPackId);
+        const runnable = managedExec ?? this.resolveRunnable(entry, managedState.current.dir);
+        const ready = runnable !== null;
+        return {
+          ...this.base(entry),
+          state: "installed",
+          ready,
+          sourceOnly: !ready,
+          installHint: ready
+            ? `${entry.displayName} ${managedState.current.version} is installed in managed engine cache.`
+            : `${entry.displayName} ${managedState.current.version} at ${managedState.current.dir} is not runnable.`,
+          versionInstalled: managedState.current.version,
+          path: runnable ?? managedState.current.dir,
+        };
+      }
     }
     if (saved?.state === "installed" && saved.path && existsSync(saved.path)) {
       const runnable = this.resolveRunnable(entry, saved.path);
@@ -626,7 +667,17 @@ class FileRouterRegistry implements RouterRegistry {
   }
 
   private overrideEnv(id: RouterCatalogId): string {
-    return id === "tracemaker" ? "TRACEMAKER_BIN" : id === "freerouting" ? "FREEROUTING_JAR" : id === "krt" ? "FABDESK_KRT_DIR" : id === "atlc" ? "ATLC_BIN" : "";
+    return id === "tracemaker"
+      ? "TRACEMAKER_BIN"
+      : id === "freerouting"
+        ? "FREEROUTING_JAR"
+        : id === "krt"
+          ? "FABDESK_KRT_DIR"
+          : id === "atlc"
+            ? "ATLC_BIN"
+            : id === "fab_router"
+              ? "FAB_ROUTER_MODULE"
+              : "";
   }
 
   /** The override that is set, if any: Settings `krtDir` (KRT only), then the env var. */
