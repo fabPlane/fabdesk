@@ -17,6 +17,7 @@ import {
   FABDESK_SERVER_ICONS,
   filterRegistryForAccessMode,
   parseAccessMode,
+  REVIEW_INSTRUCTIONS,
   ToolError,
   V2_INSTRUCTIONS,
   type AccessMode,
@@ -190,12 +191,11 @@ export type ResolvedMcpSessionSurface = {
   instructions: string;
   attachOptions: Pick<
     NonNullable<Parameters<typeof attachToRegistry>[3]>,
-    "apps" | "excludeToolsets" | "initialToolsets" | "initialTools" | "toolsOnly" | "uiRegistry"
+    "apps" | "domains" | "excludeToolsets" | "initialToolsets" | "initialTools" | "toolsOnly" | "uiRegistry"
   >;
 };
 
-export const REVIEW_INSTRUCTIONS =
-  "Review mode (read-only): only inspect, check, render, and parts search tools are available. Source files are not modified; reports and renders go to an external workspace. Never recommend edit tools in this session.";
+export { REVIEW_INSTRUCTIONS };
 
 /**
  * Shared MCP surface selection for both the HTTP daemon (`McpSessionManager`) and `--standalone`
@@ -291,6 +291,7 @@ export async function resolveMcpSessionSurface(opts: {
     instructions,
     attachOptions: {
       apps,
+      domains: effectiveDomains,
       uiRegistry: resolvedUiRegistry,
       ...(excludeToolsets.length ? { excludeToolsets } : {}),
       initialToolsets,

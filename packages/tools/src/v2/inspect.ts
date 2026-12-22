@@ -85,7 +85,7 @@ function bridgeAbsentReason(error: unknown): string | null {
   return null;
 }
 
-async function engineeringStatus(ctx: ToolContext) {
+export async function engineeringStatus(ctx: ToolContext) {
   const [kicadResolution, designStatus] = await Promise.all([
     ctx.services.kicad.resolveCliDetailed
       ? ctx.services.kicad.resolveCliDetailed(ctx.signal).catch(() => null)
@@ -248,9 +248,18 @@ export const project_status = defineTool({
   annotations: READ_ONLY,
   handler: async ({ help }, ctx) => {
     if (help) {
-      const { V2_CORE_TOOLS } = await import("./index");
-      const {isToolAllowedInMode} = await import("../access-policy");
-      return ok(toolHelp(help, V2_CORE_TOOLS.filter(t=>isToolAllowedInMode(t,ctx.accessMode ?? "edit"))));
+      const v2 = await import("./index");
+      const { isToolAllowedInMode } = await import("../access-policy");
+      const enabledDomains = new Set(ctx.session?.enabledDomains ? ctx.session.enabledDomains() : ["core"]);
+      const defs = [
+        ...v2.V2_CORE_TOOLS,
+        ...(enabledDomains.has("cad") ? v2.V2_CAD_TOOLS : []),
+        ...(enabledDomains.has("sim") ? v2.V2_SIM_TOOLS : []),
+        ...(enabledDomains.has("comments") ? v2.V2_COMMENTS_TOOLS : []),
+        ...(enabledDomains.has("connections") ? v2.V2_CONNECTIONS_TOOLS : []),
+        ...(enabledDomains.has("shopping") ? v2.V2_SHOPPING_TOOLS : []),
+      ].filter((t) => isToolAllowedInMode(t, ctx.accessMode ?? "edit"));
+      return ok(toolHelp(help, defs));
     }
     const project = ctx.requireProject();
     const manifest = project.manifest();

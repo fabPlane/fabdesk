@@ -4011,6 +4011,40 @@
           "destructiveHint": false,
           "idempotentHint": true,
           "openWorldHint": false,
+          "readOnlyHint": true
+        },
+        "inputSchema": {
+          "$schema": "https://json-schema.org/draft/2020-12/schema",
+          "additionalProperties": false,
+          "properties": {
+            "topic": {
+              "default": "getting-started",
+              "description": "Workflow topic.",
+              "enum": [
+                "getting-started",
+                "review",
+                "design",
+                "placement",
+                "routing",
+                "simulation",
+                "sourcing",
+                "inventory",
+                "manufacturing",
+                "ordering"
+              ],
+              "type": "string"
+            }
+          },
+          "type": "object"
+        },
+        "name": "read_guide",
+        "toolset": "core"
+      },
+      {
+        "annotations": {
+          "destructiveHint": false,
+          "idempotentHint": true,
+          "openWorldHint": false,
           "readOnlyHint": false
         },
         "inputSchema": {
@@ -8999,6 +9033,40 @@
           "destructiveHint": false,
           "idempotentHint": true,
           "openWorldHint": false,
+          "readOnlyHint": true
+        },
+        "inputSchema": {
+          "$schema": "https://json-schema.org/draft/2020-12/schema",
+          "additionalProperties": false,
+          "properties": {
+            "topic": {
+              "default": "getting-started",
+              "description": "Workflow topic.",
+              "enum": [
+                "getting-started",
+                "review",
+                "design",
+                "placement",
+                "routing",
+                "simulation",
+                "sourcing",
+                "inventory",
+                "manufacturing",
+                "ordering"
+              ],
+              "type": "string"
+            }
+          },
+          "type": "object"
+        },
+        "name": "read_guide",
+        "toolset": "core"
+      },
+      {
+        "annotations": {
+          "destructiveHint": false,
+          "idempotentHint": true,
+          "openWorldHint": false,
           "readOnlyHint": false
         },
         "inputSchema": {
@@ -13961,6 +14029,40 @@
           "destructiveHint": false,
           "idempotentHint": true,
           "openWorldHint": false,
+          "readOnlyHint": true
+        },
+        "inputSchema": {
+          "$schema": "https://json-schema.org/draft/2020-12/schema",
+          "additionalProperties": false,
+          "properties": {
+            "topic": {
+              "default": "getting-started",
+              "description": "Workflow topic.",
+              "enum": [
+                "getting-started",
+                "review",
+                "design",
+                "placement",
+                "routing",
+                "simulation",
+                "sourcing",
+                "inventory",
+                "manufacturing",
+                "ordering"
+              ],
+              "type": "string"
+            }
+          },
+          "type": "object"
+        },
+        "name": "read_guide",
+        "toolset": "core"
+      },
+      {
+        "annotations": {
+          "destructiveHint": false,
+          "idempotentHint": true,
+          "openWorldHint": false,
           "readOnlyHint": false
         },
         "inputSchema": {
@@ -18914,6 +19016,40 @@
           "type": "object"
         },
         "name": "project_status",
+        "toolset": "core"
+      },
+      {
+        "annotations": {
+          "destructiveHint": false,
+          "idempotentHint": true,
+          "openWorldHint": false,
+          "readOnlyHint": true
+        },
+        "inputSchema": {
+          "$schema": "https://json-schema.org/draft/2020-12/schema",
+          "additionalProperties": false,
+          "properties": {
+            "topic": {
+              "default": "getting-started",
+              "description": "Workflow topic.",
+              "enum": [
+                "getting-started",
+                "review",
+                "design",
+                "placement",
+                "routing",
+                "simulation",
+                "sourcing",
+                "inventory",
+                "manufacturing",
+                "ordering"
+              ],
+              "type": "string"
+            }
+          },
+          "type": "object"
+        },
+        "name": "read_guide",
         "toolset": "core"
       },
       {
@@ -23993,6 +24129,40 @@
           "destructiveHint": false,
           "idempotentHint": true,
           "openWorldHint": false,
+          "readOnlyHint": true
+        },
+        "inputSchema": {
+          "$schema": "https://json-schema.org/draft/2020-12/schema",
+          "additionalProperties": false,
+          "properties": {
+            "topic": {
+              "default": "getting-started",
+              "description": "Workflow topic.",
+              "enum": [
+                "getting-started",
+                "review",
+                "design",
+                "placement",
+                "routing",
+                "simulation",
+                "sourcing",
+                "inventory",
+                "manufacturing",
+                "ordering"
+              ],
+              "type": "string"
+            }
+          },
+          "type": "object"
+        },
+        "name": "read_guide",
+        "toolset": "core"
+      },
+      {
+        "annotations": {
+          "destructiveHint": false,
+          "idempotentHint": true,
+          "openWorldHint": false,
           "readOnlyHint": false
         },
         "inputSchema": {
@@ -25858,6 +26028,40 @@
         "type": "object"
       },
       "name": "project_status",
+      "toolset": "core"
+    },
+    {
+      "annotations": {
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false,
+        "readOnlyHint": true
+      },
+      "inputSchema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "additionalProperties": false,
+        "properties": {
+          "topic": {
+            "default": "getting-started",
+            "description": "Workflow topic.",
+            "enum": [
+              "getting-started",
+              "review",
+              "design",
+              "placement",
+              "routing",
+              "simulation",
+              "sourcing",
+              "inventory",
+              "manufacturing",
+              "ordering"
+            ],
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "name": "read_guide",
       "toolset": "core"
     },
     {
@@ -29945,6 +30149,40 @@
         "type": "object"
       },
       "name": "project_status",
+      "toolset": "core"
+    },
+    {
+      "annotations": {
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false,
+        "readOnlyHint": true
+      },
+      "inputSchema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "additionalProperties": false,
+        "properties": {
+          "topic": {
+            "default": "getting-started",
+            "description": "Workflow topic.",
+            "enum": [
+              "getting-started",
+              "review",
+              "design",
+              "placement",
+              "routing",
+              "simulation",
+              "sourcing",
+              "inventory",
+              "manufacturing",
+              "ordering"
+            ],
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "name": "read_guide",
       "toolset": "core"
     },
     {
@@ -34774,6 +35012,40 @@
         "type": "object"
       },
       "name": "project_status",
+      "toolset": "core"
+    },
+    {
+      "annotations": {
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false,
+        "readOnlyHint": true
+      },
+      "inputSchema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "additionalProperties": false,
+        "properties": {
+          "topic": {
+            "default": "getting-started",
+            "description": "Workflow topic.",
+            "enum": [
+              "getting-started",
+              "review",
+              "design",
+              "placement",
+              "routing",
+              "simulation",
+              "sourcing",
+              "inventory",
+              "manufacturing",
+              "ordering"
+            ],
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "name": "read_guide",
       "toolset": "core"
     },
     {
@@ -45547,6 +45819,40 @@
       },
       "name": "project_write_file",
       "toolset": "project"
+    },
+    {
+      "annotations": {
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false,
+        "readOnlyHint": true
+      },
+      "inputSchema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "additionalProperties": false,
+        "properties": {
+          "topic": {
+            "default": "getting-started",
+            "description": "Workflow topic.",
+            "enum": [
+              "getting-started",
+              "review",
+              "design",
+              "placement",
+              "routing",
+              "simulation",
+              "sourcing",
+              "inventory",
+              "manufacturing",
+              "ordering"
+            ],
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "name": "read_guide",
+      "toolset": "core"
     },
     {
       "annotations": {

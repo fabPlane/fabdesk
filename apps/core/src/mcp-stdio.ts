@@ -383,6 +383,7 @@ function extractJobIdFromText(text: string | undefined): string | null {
  */
 const GLOBAL_TOOLS_NO_PROJECT_ARG: ReadonlySet<string> = new Set([
   "fabplane_status",
+  "read_guide",
   "request_project_creation",
 ]);
 

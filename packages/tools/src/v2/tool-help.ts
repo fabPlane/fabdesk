@@ -4,6 +4,10 @@ import { ToolError, ToolRegistry, type ToolDef } from "../registry";
 /** The MCP list carries a short decision cue. Full descriptions remain available
  * through project_status and the CLI, including inside network-isolated sessions. */
 const cues: Record<string, string> = {
+  fabplane_status:
+    "Runtime mode, access, project and engine/cloud readiness. Works offline.",
+  read_guide:
+    "Runtime-aware workflow guide by topic. Works offline without a project.",
   project_status:
     "Project files, tools and DRC changes. Pass help for usage or examples.",
   pcb_inspect:

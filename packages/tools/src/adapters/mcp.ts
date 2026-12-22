@@ -82,6 +82,8 @@ export type AttachOptions = {
   apps?: McpAppsMode;
   /** Isolated UI-only registry used by MCP Apps (`fabdesk_ui_call`); defaults to `registry`. */
   uiRegistry?: ToolRegistry;
+  /** Optional MCP domains enabled for this session (always includes `"core"`). */
+  domains?: readonly string[];
   /** The durable wait for this session's client (`ToolSession.durableWaitMs`); undefined keeps the default. */
   durableWaitMs?: (client: McpClientHint | undefined) => number | undefined;
 };
@@ -128,6 +130,12 @@ export function attachToRegistry(
         if (tool && !tool.enabled) tool.enable();
       }
     },
+    enabledDomains: () => {
+      const list = opts.domains ? [...opts.domains] : ["core"];
+      return list.includes("core") ? list : ["core", ...list];
+    },
+    availableTools: () =>
+      [...registered.entries()].filter(([, tool]) => tool.enabled).map(([name]) => name),
     ...(waitFor
       ? { durableWaitMs: () => waitFor(announced ?? (server.server.getClientVersion() as McpClientHint | undefined)) }
       : {}),

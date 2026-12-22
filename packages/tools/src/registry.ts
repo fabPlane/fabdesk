@@ -142,6 +142,10 @@ export interface ToolSession {
   id: string;
   enabledToolsets(): ToolsetId[];
   enableToolset(id: ToolsetId): void;
+  /** Optional MCP domains enabled for this session (e.g. `["core", "sim", "shopping"]`). */
+  enabledDomains?(): readonly string[];
+  /** Currently enabled tool names exposed in this session's `tools/list`. */
+  availableTools?(): readonly string[];
   /**
    * How long a durable tool waits before it returns a job id, chosen for this session's client (its tool-call
    * timeout); undefined keeps the default (`durable.ts`).
