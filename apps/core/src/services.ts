@@ -31,6 +31,7 @@ import { RouteTaskQueue } from "./route-tasks";
 export type ServiceDeps = {
   version: string;
   runtimeId?: string | null;
+  runtimeMode?: "daemon" | "standalone";
   channel: Channel;
   settings: () => Settings;
   projects: ProjectStore;
@@ -158,6 +159,7 @@ export async function createServices(
   const services: CoreServices & { dispose(): Promise<void> } = {
     version: deps.version,
     runtimeId: deps.runtimeId ?? null,
+    runtimeMode: deps.runtimeMode ?? "daemon",
     channel: deps.channel,
     settings: deps.settings,
     projects: deps.projects,

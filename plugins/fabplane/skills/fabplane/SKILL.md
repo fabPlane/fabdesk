@@ -12,6 +12,8 @@ a viewer into subsequent calls. For projects with several boards, specify the pr
 
 ## Inspect and show a project
 
+- Use `fabplane_status` to check runtime mode, permissions, and local/cloud capabilities
+  (works without a project or account).
 - Use `project_status` for saved files, KiCad and router availability. For help with inputs,
   try `project_status {"help":"board_check.pinChecks"}`.
 - Use `pcb_inspect` and `schematic_inspect` for engineering questions. Use `render_view`

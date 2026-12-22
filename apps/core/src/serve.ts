@@ -480,12 +480,15 @@ export async function serve(opts: ServeOptions = {}): Promise<Daemon> {
 
   const services: CoreServices =
     opts.services !== undefined
-      ? await opts.services({ config, projects, bus, store, auth })
+      ? Object.assign(await opts.services({ config, projects, bus, store, auth }), {
+          runtimeMode: "daemon" as const,
+        })
       : await (
           await import("./services")
         ).createServices({
           version: config.version,
           runtimeId: config.runtimeId,
+          runtimeMode: "daemon",
           channel: config.channel,
           settings: () => store.settings.get(),
           projects,
@@ -537,6 +540,7 @@ export async function serve(opts: ServeOptions = {}): Promise<Daemon> {
     },
     // only agents whose tool timeout fabdesk raised wait the full durable wait (Cursor and Grok keep their default)
     hasProject: token => Boolean(tokens.lookup(token)?.projectId),
+    resolveProject: (ref) => projects.resolve(ref),
     ownRun: (token) => RAISED_TOOL_TIMEOUT_AGENTS.has(runs.activeRunAgent(token) ?? ""),
   });
 

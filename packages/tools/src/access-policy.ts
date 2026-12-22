@@ -36,6 +36,7 @@ export function parseAccessMode(value: unknown, fallback: AccessMode = "edit"): 
  * (`upgradePre10`, `kind: "publish"`, etc.) via `assertEditAccess`.
  */
 export const REVIEW_CAPABLE_TOOLS: ReadonlySet<string> = new Set([
+  "fabplane_status",
   "project_status",
   "pcb_inspect",
   "schematic_inspect",

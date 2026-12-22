@@ -1269,6 +1269,8 @@ export interface CoreServices {
   version: string;
   /** Attested packaged runtime identity; null only for un-packaged development. */
   runtimeId: string | null;
+  /** Explicit execution mode of the core process serving this session. */
+  runtimeMode?: "daemon" | "standalone";
   channel: "public" | "internal";
   settings(): Settings;
   projects: ProjectResolver;

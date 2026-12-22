@@ -20,6 +20,8 @@ import {
   createUiToolRegistry,
   FABDESK_SERVER_ICONS,
   MCP_CLIENT_META,
+  parseAccessMode,
+  ToolError,
   type AccessMode,
   type McpClientHint,
   type ProjectHandle,
@@ -37,7 +39,9 @@ import {
   DURABLE_WAIT_MAX_MS,
   durableWaitForClient,
   INSTRUCTIONS,
+  parseMcpDomains,
   resolveMcpSessionSurface,
+  type McpDomainId,
 } from "./mcp-sessions";
 import { MCP_MAX_TOOL_INPUT_ELEMENTS } from "./mcp-limits";
 import { ProjectStore } from "./projects";
@@ -49,6 +53,8 @@ export type McpStdioOptions = {
   dataDir?: string;
   /** Access mode: `edit` (default) or `review` (strict read-only). */
   mode?: AccessMode;
+  /** Optional MCP domains (e.g. `cad`, `sim`, `shopping`, `comments`, `connections`). */
+  domains?: string[];
   /** Always list the MCP Apps views (Codex / ChatGPT plugin). Default: only for clients that advertise MCP Apps. */
   apps?: boolean;
   /**
@@ -57,6 +63,12 @@ export type McpStdioOptions = {
    */
   toolTimeoutSec?: number;
 };
+
+export type DaemonProbeResult =
+  | { status: "ready"; handshake: DaemonHandshake }
+  | { status: "absent" }
+  | { status: "stale"; reason: string }
+  | { status: "incompatible"; reason: string; handshake: DaemonHandshake };
 
 export async function readHandshake(path: string): Promise<DaemonHandshake | null> {
   try {
@@ -67,24 +79,91 @@ export async function readHandshake(path: string): Promise<DaemonHandshake | nul
   }
 }
 
-export async function findLiveDaemon(path: string): Promise<DaemonHandshake | null> {
+export async function probeLiveDaemon(path: string): Promise<DaemonProbeResult> {
+  if (!existsSync(path)) return { status: "absent" };
   const hs = await readHandshake(path);
-  if (!hs || !pidAlive(hs.pid)) return null;
+  if (!hs) return { status: "stale", reason: "unreadable or invalid handshake file" };
+  if (!pidAlive(hs.pid)) return { status: "stale", reason: `daemon pid ${hs.pid} is not running` };
+
+  let healthRes: Response;
   try {
-    const res = await fetch(`http://${hs.host}:${hs.port}/health`, {
+    healthRes = await fetch(`http://${hs.host}:${hs.port}/health`, {
       signal: AbortSignal.timeout(1500),
     });
-    if (!res.ok) return null;
-    const health = (await res.json()) as { runtimeId?: string | null };
-    if (hs.runtimeId && health.runtimeId !== hs.runtimeId) return null;
+  } catch (error) {
+    const msg = errMsg(error);
+    if (/ECONNREFUSED|ConnectionRefused|Unable to connect/i.test(msg)) {
+      return { status: "stale", reason: `daemon unreachable: ${msg}` };
+    }
+    return {
+      status: "incompatible",
+      reason: `daemon health probe failed while pid ${hs.pid} is alive: ${msg}`,
+      handshake: hs,
+    };
+  }
+
+  if (!healthRes.ok) {
+    return {
+      status: "incompatible",
+      reason: `daemon health returned HTTP ${healthRes.status}`,
+      handshake: hs,
+    };
+  }
+
+  let health: { runtimeId?: string | null };
+  try {
+    const parsed = await healthRes.json();
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+      return {
+        status: "incompatible",
+        reason: "daemon health returned non-object JSON",
+        handshake: hs,
+      };
+    }
+    health = parsed as { runtimeId?: string | null };
+  } catch (error) {
+    return {
+      status: "incompatible",
+      reason: `daemon health returned malformed JSON: ${errMsg(error)}`,
+      handshake: hs,
+    };
+  }
+
+  if (hs.runtimeId && health.runtimeId !== hs.runtimeId) {
+    return {
+      status: "incompatible",
+      reason: `runtimeId mismatch (handshake=${hs.runtimeId}, health=${health.runtimeId ?? "none"})`,
+      handshake: hs,
+    };
+  }
+
+  // Health succeeded, confirming the daemon is reachable: any auth error or timeout is incompatible, never stale.
+  try {
     const auth = await fetch(`http://${hs.host}:${hs.port}/settings`, {
       headers: { authorization: `Bearer ${hs.token}` },
       signal: AbortSignal.timeout(1500),
     });
-    return auth.status === 200 ? hs : null;
-  } catch {
-    return null;
+    if (auth.status !== 200) {
+      return {
+        status: "incompatible",
+        reason: `daemon token rejected with HTTP ${auth.status}`,
+        handshake: hs,
+      };
+    }
+  } catch (error) {
+    return {
+      status: "incompatible",
+      reason: `daemon auth check failed after health succeeded: ${errMsg(error)}`,
+      handshake: hs,
+    };
   }
+
+  return { status: "ready", handshake: hs };
+}
+
+export async function findLiveDaemon(path: string): Promise<DaemonHandshake | null> {
+  const probe = await probeLiveDaemon(path);
+  return probe.status === "ready" ? probe.handshake : null;
 }
 
 /** A project directory given explicitly, or the cwd when it holds fabdesk.json. */
@@ -97,16 +176,49 @@ function detectProjectDir(explicit?: string): string | null {
 export async function runMcpStdio(opts: McpStdioOptions = {}): Promise<void> {
   const config = resolveConfig({ ...(opts.dataDir ? { dataDir: opts.dataDir } : {}) });
   const projectDir = detectProjectDir(opts.project);
+  // Most-restrictive-wins precedence: a review environment restriction cannot be widened by --mode edit.
+  const envMode = parseAccessMode(process.env["FABDESK_MCP_MODE"], "edit");
+  const explicitMode = opts.mode ?? envMode;
+  const requestedMode: AccessMode = envMode === "review" || explicitMode === "review" ? "review" : "edit";
+  const requestedDomains: McpDomainId[] =
+    opts.domains !== undefined
+      ? parseMcpDomains(opts.domains)
+      : parseMcpDomains(process.env["FABDESK_MCP_V2_DOMAINS"]);
   if (!opts.standalone) {
-    const hs = await findLiveDaemon(config.handshakePath);
-    if (hs) {
-      logger.info("proxying stdio MCP to the running daemon", { port: hs.port, pid: hs.pid });
-      await proxyToDaemon(hs, projectDir, opts.apps === true, opts.toolTimeoutSec, opts.mode);
+    const probe = await probeLiveDaemon(config.handshakePath);
+    if (probe.status === "ready") {
+      logger.info("proxying stdio MCP to the running daemon", {
+        port: probe.handshake.port,
+        pid: probe.handshake.pid,
+        mode: requestedMode,
+        domains: requestedDomains,
+      });
+      await proxyToDaemon(
+        probe.handshake,
+        projectDir,
+        opts.apps === true,
+        opts.toolTimeoutSec,
+        requestedMode,
+        requestedDomains,
+      );
       return;
     }
-    logger.info("no live daemon; running standalone MCP server");
+    if (probe.status === "incompatible") {
+      throw new ToolError(
+        `Reachable fabdesk daemon (pid ${probe.handshake.pid}, port ${probe.handshake.port}) is incompatible (${probe.reason}). Refusing to start a second writer; restart the daemon or pass --standalone explicitly.`,
+        "precondition",
+        { reason: probe.reason, pid: probe.handshake.pid, port: probe.handshake.port },
+      );
+    }
+    if (probe.status === "stale") {
+      logger.info("ignoring stale daemon handshake; running standalone MCP server", {
+        reason: probe.reason,
+      });
+    } else {
+      logger.info("no live daemon; running standalone MCP server");
+    }
   }
-  await standalone(opts, projectDir);
+  await standalone(opts, projectDir, requestedMode, requestedDomains);
 }
 
 /** Generic JSON-RPC proxy: every request/notification is forwarded verbatim in both directions. */
@@ -116,6 +228,7 @@ async function proxyToDaemon(
   apps: boolean,
   toolTimeoutSec?: number,
   mode?: AccessMode,
+  domains: readonly McpDomainId[] = [],
 ): Promise<void> {
   type Upstream = { client: Client; transport: StreamableHTTPClientTransport };
   let server: Server | null = null;
@@ -128,6 +241,8 @@ async function proxyToDaemon(
     const url = new URL(`http://${hs.host}:${hs.port}/mcp`);
     if (withApps) url.searchParams.set("apps", "on");
     if (mode) url.searchParams.set("mode", mode);
+    if (domains.length > 0) url.searchParams.set("domains", domains.join(","));
+    if (toolTimeoutSec && toolTimeoutSec > 0) url.searchParams.set("toolTimeoutSec", String(toolTimeoutSec));
     // The daemon starts the session as a desktop run on this project would (the board toolset for a placed board).
     if (projectDir) url.searchParams.set("project", projectDir);
     const transport = new StreamableHTTPClientTransport(url, {
@@ -219,8 +334,14 @@ export type ForwardOptions = {
  * replaces it upstream with its message id, so tokens never clash), the host's cancellation aborts the upstream request,
  * and the timeout is the session's durable wait plus a margin, reset by each progress notification.
  */
+const GLOBAL_TOOLS_NO_PROJECT_ARG: ReadonlySet<string> = new Set([
+  "fabplane_status",
+  "request_project_creation",
+]);
+
 export function forwardRequests(downstream: Server, upstream: () => Promise<Client>, opts: ForwardOptions): void {
   const Any = z.looseObject({});
+  const toolsWithoutProjectArg = new Set<string>(GLOBAL_TOOLS_NO_PROJECT_ARG);
   downstream.fallbackRequestHandler = async (request, extra) => {
     const client = await upstream();
     const params = { ...((request.params as Record<string, unknown> | undefined) ?? {}) };
@@ -229,8 +350,9 @@ export function forwardRequests(downstream: Server, upstream: () => Promise<Clie
     delete meta["progressToken"];
     let hint: McpClientHint | undefined;
     if (request.method === "tools/call") {
-      // Inject the detected project when a tool call omits it.
-      if (opts.projectDir) {
+      const toolName = typeof params["name"] === "string" ? params["name"] : "";
+      // Inject the detected project only for project-scoped tools that accept a `project` argument.
+      if (opts.projectDir && !toolsWithoutProjectArg.has(toolName)) {
         const args = (params["arguments"] as Record<string, unknown> | undefined) ?? {};
         if (args["project"] === undefined) params["arguments"] = { ...args, project: opts.projectDir };
       }
@@ -245,7 +367,7 @@ export function forwardRequests(downstream: Server, upstream: () => Promise<Clie
     }
     if (Object.keys(meta).length) params["_meta"] = meta;
     else delete params["_meta"];
-    return client.request({ method: request.method, params }, Any as never, {
+    const result = await client.request({ method: request.method, params }, Any as never, {
       timeout: (opts.timeoutMs ?? proxyRequestTimeoutMs)(request.method, hint),
       resetTimeoutOnProgress: true,
       signal: extra.signal,
@@ -256,11 +378,28 @@ export function forwardRequests(downstream: Server, upstream: () => Promise<Clie
           .sendNotification({ method: "notifications/progress", params: { ...progress, progressToken: hostToken } })
           .catch(() => {});
       },
-    }) as never;
+    });
+    if (request.method === "tools/list" && result && typeof result === "object" && Array.isArray((result as { tools?: unknown[] }).tools)) {
+      for (const t of (result as { tools: Array<{ name?: string; inputSchema?: { properties?: Record<string, unknown> } }> }).tools) {
+        if (typeof t?.name === "string") {
+          if (t.inputSchema?.properties && "project" in t.inputSchema.properties) {
+            toolsWithoutProjectArg.delete(t.name);
+          } else {
+            toolsWithoutProjectArg.add(t.name);
+          }
+        }
+      }
+    }
+    return result as never;
   };
 }
 
-async function standalone(opts: McpStdioOptions, projectDir: string | null): Promise<void> {
+async function standalone(
+  opts: McpStdioOptions,
+  projectDir: string | null,
+  requestedMode: AccessMode,
+  requestedDomains: readonly McpDomainId[],
+): Promise<void> {
   const config = resolveConfig({ ...(opts.dataDir ? { dataDir: opts.dataDir } : {}) });
   await mkdir(config.home, { recursive: true });
   const bus = new EventBus();
@@ -320,6 +459,7 @@ async function standalone(opts: McpStdioOptions, projectDir: string | null): Pro
   const services = await createServices({
     version: config.version,
     runtimeId: config.runtimeId,
+    runtimeMode: "standalone",
     channel: config.channel,
     settings: () => store.settings.get(),
     projects,
@@ -347,20 +487,21 @@ async function standalone(opts: McpStdioOptions, projectDir: string | null): Pro
         projectDir,
       });
   }
-  const accessMode: AccessMode = defaultProject?.externalKicad ? "review" : opts.mode ?? "edit";
-  const ctxFactory = createContextFactory({
-    services,
-    projects,
-    tokens: new TokenSet(config.token),
-    defaultProject: async () => defaultProject,
-    accessMode,
-  });
+  const accessMode: AccessMode = defaultProject?.externalKicad ? "review" : requestedMode;
   // Share exact v2 agent registry, isolated UI registry, apps, and headless selection with the HTTP daemon.
   const surface = await resolveMcpSessionSurface({
     uiRegistry: () => createUiToolRegistry(),
     inProject: Boolean(defaultProject),
     defaultApps: opts.apps ? "on" : "auto",
     mode: accessMode,
+    domains: requestedDomains,
+  });
+  const ctxFactory = createContextFactory({
+    services,
+    projects,
+    tokens: new TokenSet(config.token),
+    defaultProject: async () => defaultProject,
+    accessMode: surface.accessMode,
   });
   const server = new McpServer(
     { name: "fabdesk", title: "fabPlane", version: config.version, icons: FABDESK_SERVER_ICONS },

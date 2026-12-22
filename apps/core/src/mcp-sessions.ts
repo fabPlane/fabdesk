@@ -15,12 +15,14 @@ import {
   FABDESK_SERVER_ICONS,
   filterRegistryForAccessMode,
   parseAccessMode,
+  ToolError,
   V2_INSTRUCTIONS,
   type AccessMode,
   type ToolsetId,
   type ContextFactory,
   type McpAppsMode,
   type McpClientHint,
+  type ProjectHandle,
   type ToolRegistry,
 } from "@fabdesk/tools";
 import { PERMISSION_PROMPT_TOOL } from "@fabdesk/agents";
@@ -76,6 +78,36 @@ export function durableWaitForClient(
   return DURABLE_WAIT_SHORT_MS;
 }
 
+export const KNOWN_MCP_DOMAINS = [
+  "core",
+  "cad",
+  "sim",
+  "comments",
+  "connections",
+  "shopping",
+] as const;
+export type McpDomainId = (typeof KNOWN_MCP_DOMAINS)[number];
+const KNOWN_MCP_DOMAIN_SET: ReadonlySet<string> = new Set(KNOWN_MCP_DOMAINS);
+
+/** Parse and validate optional MCP domain names; rejects unknown domains with a clear error. */
+export function parseMcpDomains(raw: string | readonly string[] | undefined | null): McpDomainId[] {
+  if (raw === undefined || raw === null) return [];
+  const tokens = (Array.isArray(raw) ? raw : String(raw).split(","))
+    .map((d) => String(d).trim().toLowerCase())
+    .filter(Boolean);
+  const invalid = tokens.filter((t) => !KNOWN_MCP_DOMAIN_SET.has(t));
+  if (invalid.length > 0) {
+    throw new ToolError(
+      `Unknown MCP domain(s): ${invalid.join(", ")}. Valid domains: ${KNOWN_MCP_DOMAINS.join(", ")}.`,
+      "invalid_args",
+      { invalidDomains: invalid, validDomains: [...KNOWN_MCP_DOMAINS] },
+    );
+  }
+  const seen = new Set<McpDomainId>();
+  for (const t of tokens) seen.add(t as McpDomainId);
+  return [...seen];
+}
+
 export type McpSessionOptions = {
   /** Isolated UI-only registry used by MCP Apps (`fabdesk_ui_call`); defaults to `createUiToolRegistry()`. */
   registry?: ToolRegistry;
@@ -86,6 +118,8 @@ export type McpSessionOptions = {
   allowedHosts?: string[];
   idleMs?: number;
   hasProject?: (token: string | null) => boolean;
+  /** Resolve an explicit `?project=` target so external KiCad folders enforce review mode on HTTP too. */
+  resolveProject?: (ref: string) => Promise<ProjectHandle | null>;
   /**
    * The token belongs to a run fabdesk launched whose agent it raised the tool timeout for (RAISED_TOOL_TIMEOUT_AGENTS);
    * see `durableWaitForClient`.
@@ -123,6 +157,7 @@ const PERMISSION_PROMPT_INPUT = {
 export type ResolvedMcpSessionSurface = {
   useV2: boolean;
   accessMode: AccessMode;
+  domains: McpDomainId[];
   nonInteractive: boolean;
   canAsk: boolean;
   registry: ToolRegistry;
@@ -147,6 +182,7 @@ export async function resolveMcpSessionSurface(opts: {
   uiRegistry?: ToolRegistry | (() => ToolRegistry);
   query?: URLSearchParams;
   env?: NodeJS.ProcessEnv;
+  domains?: readonly string[];
   inProject?: boolean;
   canAsk?: boolean;
   defaultApps?: McpAppsMode;
@@ -154,7 +190,10 @@ export async function resolveMcpSessionSurface(opts: {
 } = {}): Promise<ResolvedMcpSessionSurface> {
   const env = opts.env ?? process.env;
   const query = new URLSearchParams(opts.query ?? undefined);
-  const accessMode = opts.mode ?? parseAccessMode(query.get("mode") ?? env["FABDESK_MCP_MODE"], "edit");
+  const daemonMode = parseAccessMode(env["FABDESK_MCP_MODE"], "edit");
+  const requestedMode = opts.mode ?? parseAccessMode(query.get("mode"), daemonMode);
+  // Daemon policy can further restrict permissions; a caller can never widen review to edit.
+  const accessMode: AccessMode = daemonMode === "review" || requestedMode === "review" ? "review" : "edit";
   const nonInteractive = env["FABDESK_NONINTERACTIVE"] === "1";
   const canAsk = !nonInteractive && opts.canAsk === true;
   const profile = query.get("profile");
@@ -162,13 +201,14 @@ export async function resolveMcpSessionSurface(opts: {
   const isSubstrate = profile === "substrate";
   const useV2 = !isPlanning && !isSubstrate;
 
-  const domainsRaw = query.get("domains") ?? env["FABDESK_MCP_V2_DOMAINS"] ?? "";
-  const domains = new Set(
-    domainsRaw
-      .split(",")
-      .map((d) => d.trim().toLowerCase())
-      .filter(Boolean),
-  );
+  const parsedDomains =
+    opts.domains !== undefined
+      ? parseMcpDomains(opts.domains)
+      : query.has("domains")
+        ? parseMcpDomains(query.get("domains"))
+        : parseMcpDomains(env["FABDESK_MCP_V2_DOMAINS"]);
+  const domains = new Set<McpDomainId>(parsedDomains);
+  const effectiveDomains: McpDomainId[] = ["core", ...parsedDomains.filter((d) => d !== "core")];
   const includeApp = useV2 && accessMode === "edit" && env["FABDESK_MCP_ALLOW_APP_TOOLS"] === "1";
 
   const rawRegistry = createV2Registry({
@@ -218,6 +258,7 @@ export async function resolveMcpSessionSurface(opts: {
   return {
     useV2,
     accessMode,
+    domains: effectiveDomains,
     nonInteractive,
     canAsk,
     registry,
@@ -290,14 +331,34 @@ export class McpSessionManager {
     // New session: the transport validates that the body is an initialize request.
     const userInput = this.opts.userInput;
     const query = new URL(req.url).searchParams;
-    const surface = await resolveMcpSessionSurface({
-      ...(this.opts.uiRegistry ?? this.opts.registry
-        ? { uiRegistry: this.opts.uiRegistry ?? this.opts.registry }
-        : {}),
-      query,
-      inProject: this.opts.hasProject?.(opts.token ?? null) === true,
-      canAsk: userInput?.enabledFor(opts.token ?? null) === true,
-    });
+    const explicitProjectRef = query.get("project");
+    let resolvedProject: ProjectHandle | null = null;
+    let forcedMode: AccessMode | undefined;
+    if (explicitProjectRef && this.opts.resolveProject) {
+      resolvedProject = await this.opts.resolveProject(explicitProjectRef).catch(() => null);
+      if (resolvedProject?.externalKicad) forcedMode = "review";
+    }
+    let surface: ResolvedMcpSessionSurface;
+    try {
+      surface = await resolveMcpSessionSurface({
+        ...(this.opts.uiRegistry ?? this.opts.registry
+          ? { uiRegistry: this.opts.uiRegistry ?? this.opts.registry }
+          : {}),
+        query,
+        ...(forcedMode ? { mode: forcedMode } : {}),
+        inProject: this.opts.hasProject?.(opts.token ?? null) === true,
+        canAsk: userInput?.enabledFor(opts.token ?? null) === true,
+      });
+    } catch (error) {
+      if (error instanceof ToolError) {
+        return json(400, {
+          jsonrpc: "2.0",
+          error: { code: -32602, message: error.message, ...(error.data ? { data: error.data } : {}) },
+          id: null,
+        });
+      }
+      throw error;
+    }
     const server = new McpServer(
       {
         name: "fabdesk",
@@ -336,8 +397,13 @@ export class McpSessionManager {
     };
     const ownRun = this.opts.ownRun?.(opts.token ?? null) === true;
     const declaredTimeout = Number(query.get("toolTimeoutSec"));
+    const boundProjectRef = resolvedProject ? (explicitProjectRef ?? undefined) : undefined;
     const sessionCtxFactory: ContextFactory = (req) =>
-      this.opts.ctxFactory({ ...req, accessMode: surface.accessMode });
+      this.opts.ctxFactory({
+        ...req,
+        projectRef: req.projectRef ?? boundProjectRef,
+        accessMode: surface.accessMode,
+      });
     attachToRegistry(server, surface.registry, sessionCtxFactory, {
       ...surface.attachOptions,
       durableWaitMs: (client) =>

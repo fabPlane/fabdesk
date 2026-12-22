@@ -45,6 +45,245 @@ const READ_ONLY = {
   idempotentHint: true,
 } as const;
 
+/**
+ * Strict S-expression check for KiCad PCB files:
+ * - balanced parentheses and properly terminated double-quoted strings
+ * - exactly one top-level list (no trailing content or multiple root forms)
+ * - root atom is exact `kicad_pcb` (rejects `(kicad_pcb_invalid ...)`)
+ */
+export function assertValidKicadPcbSexpr(text: string, boardRel: string): void {
+  let i = 0;
+  const n = text.length;
+  const skipWsAndComments = () => {
+    while (i < n) {
+      const ch = text[i]!;
+      if (ch === " " || ch === "\t" || ch === "\r" || ch === "\n") {
+        i++;
+      } else if (ch === ";") {
+        while (i < n && text[i] !== "\n") i++;
+      } else {
+        break;
+      }
+    }
+  };
+  skipWsAndComments();
+  if (i >= n || text[i] !== "(") {
+    throw new ToolError(
+      `Invalid or unsupported KiCad PCB file "${boardRel}": expected a (kicad_pcb ...) S-expression.`,
+      "invalid_args",
+      { pcb: boardRel },
+    );
+  }
+  i++; // consume '('
+  skipWsAndComments();
+  const atomStart = i;
+  while (i < n && !/[\s()";]/.test(text[i]!)) i++;
+  const rootAtom = text.slice(atomStart, i);
+  if (rootAtom !== "kicad_pcb") {
+    throw new ToolError(
+      `Invalid or unsupported KiCad PCB file "${boardRel}": expected root atom "kicad_pcb", found "${rootAtom || "<empty>"}".`,
+      "invalid_args",
+      { pcb: boardRel, rootAtom },
+    );
+  }
+  let depth = 1;
+  let inString = false;
+  while (i < n && depth > 0) {
+    const ch = text[i]!;
+    if (inString) {
+      if (ch === "\\") {
+        i += 2;
+        continue;
+      }
+      if (ch === '"') inString = false;
+      i++;
+      continue;
+    }
+    if (ch === '"') {
+      inString = true;
+    } else if (ch === ";") {
+      while (i < n && text[i] !== "\n") i++;
+      continue;
+    } else if (ch === "(") {
+      depth++;
+    } else if (ch === ")") {
+      depth--;
+    }
+    i++;
+  }
+  if (inString || depth !== 0) {
+    throw new ToolError(
+      `Invalid or truncated KiCad PCB file "${boardRel}": unbalanced S-expression.`,
+      "invalid_args",
+      { pcb: boardRel },
+    );
+  }
+  skipWsAndComments();
+  if (i < n) {
+    throw new ToolError(
+      `Invalid KiCad PCB file "${boardRel}": unexpected trailing content after root (kicad_pcb ...) form.`,
+      "invalid_args",
+      { pcb: boardRel },
+    );
+  }
+}
+
+function isValidKicadPcbSexpr(text: string): boolean {
+  try {
+    assertValidKicadPcbSexpr(text, "board.kicad_pcb");
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Detect when the local PCB bridge is absent/unreachable (so saved-file inspection is safe),
+ * without masking live bridge crashes (HTTP 502 / closed by peer / ECONNRESET), malformed inputs,
+ * or auth errors.
+ */
+function bridgeAbsentReason(error: unknown): string | null {
+  if (error instanceof ToolError && (error.code === "invalid_args" || error.code === "precondition")) {
+    return null;
+  }
+  const msg = error instanceof Error ? error.message : String(error);
+  if (/FabPlane PCB bridge \d{3}\b|closed by peer|ECONNRESET|unauthorized|forbidden|401|403/i.test(msg)) {
+    return null;
+  }
+  if (
+    /ECONNREFUSED|ENOTFOUND|Unable to connect|ConnectionRefused|fetch failed|not running|not reachable|not configured|bridge unavailable|no pcb bridge/i.test(
+      msg,
+    )
+  ) {
+    return "PCB bridge is not running; reading saved board directly";
+  }
+  return null;
+}
+
+function isBridgeCompatibleKicadVersion(version: string): boolean {
+  const match = version.match(/^(\d+)\.(\d+)/);
+  if (!match) return true;
+  const major = Number(match[1]);
+  const minor = Number(match[2]);
+  return major > 10 || (major === 10 && minor >= 99);
+}
+
+export const fabplane_status = defineTool({
+  name: "fabplane_status",
+  scope: "global",
+  toolset: "core",
+  title: "Runtime and capability status",
+  description:
+    "Check runtime mode, access policy, selected project, and capability readiness (saved PCB, KiCad, bridge, routers, cloud). Works without a project or login.",
+  inputSchema: {},
+  annotations: READ_ONLY,
+  handler: async (_args, ctx) => {
+    const [cli, designStatus] = await Promise.all([
+      ctx.services.kicad.resolveCli(ctx.signal).catch(() => null),
+      ctx.services.design.status().catch((error) => ({
+        url: "",
+        ok: false,
+        reason: error instanceof Error ? error.message : String(error),
+      })),
+    ]);
+
+    const kicadCli = cli
+      ? {
+          state: "ready" as const,
+          version: cli.version,
+          path: cli.path,
+          bridgeCompatible: isBridgeCompatibleKicadVersion(cli.version),
+          ...(!isBridgeCompatibleKicadVersion(cli.version)
+            ? {
+                bridgeNote: `KiCad ${cli.version} supports matching CLI checks, but native PCB bridge workflows require the fabPlane KiCad 10.99+ build`,
+              }
+            : {}),
+        }
+      : { state: "missing" as const, bridgeCompatible: false, action: "configure_or_install" };
+
+    const pcbBridge = designStatus.ok
+      ? { state: "ready" as const, url: designStatus.url }
+      : {
+          state: "stopped" as const,
+          ...("reason" in designStatus && designStatus.reason ? { reason: designStatus.reason } : {}),
+          action: "start_bridge_or_fabdesk",
+        };
+
+    const routerSnapshots = ctx.services.routers?.list?.().routers ?? [];
+    const snapshotById = new Map(routerSnapshots.map((entry) => [entry.id, entry]));
+    const bridgeRouters = "routers" in designStatus ? (designStatus.routers ?? {}) : {};
+    const routers: Record<string, { state: string; path?: string; reason?: string; error?: string }> = {};
+    for (const id of ["freerouting", "fab_router"] as const) {
+      const snap = snapshotById.get(id);
+      const bridgeInfo = bridgeRouters[id];
+      if (!designStatus.ok) {
+        routers[id] = {
+          state: snap?.ready ? "unavailable" : "missing",
+          ...(snap?.path ? { path: snap.path } : {}),
+          reason: snap?.ready ? "requires running PCB bridge" : "not installed and PCB bridge is stopped",
+        };
+      } else {
+        const okFlag = bridgeInfo ? Boolean(bridgeInfo.ok) : Boolean(snap?.ready);
+        routers[id] = {
+          state: okFlag ? "ready" : (snap?.state === "not_installed" ? "missing" : "unavailable"),
+          ...(snap?.path ? { path: snap.path } : {}),
+          ...(bridgeInfo?.reason ? { reason: bridgeInfo.reason } : snap?.error ? { error: snap.error } : {}),
+        };
+      }
+    }
+    for (const entry of routerSnapshots) {
+      if (entry.id === "atlc" || entry.id === "freerouting" || entry.id === "fab_router") continue;
+      routers[entry.id] = {
+        state: entry.ready ? "ready" : (entry.state === "not_installed" ? "missing" : entry.state),
+        ...(entry.path ? { path: entry.path } : {}),
+        ...(entry.error ? { error: entry.error } : {}),
+      };
+    }
+
+    const cloud = ctx.principal
+      ? { state: "ready" as const, email: ctx.principal.email }
+      : { state: "signed_out" as const, action: "login_for_cloud_tools" };
+
+    const projectInfo = ctx.project
+      ? {
+          id: ctx.project.id,
+          name: ctx.project.name,
+          dir: ctx.project.reviewSource ?? ctx.project.dir,
+          externalKicad: Boolean(ctx.project.externalKicad || ctx.project.id.startsWith("ext_")),
+        }
+      : null;
+
+    const payload = {
+      contractVersion: 1,
+      version: ctx.services.version,
+      runtime: ctx.services.runtimeMode ?? "standalone",
+      access: ctx.accessMode ?? "edit",
+      project: projectInfo,
+      capabilities: {
+        savedPcb: { state: "ready" as const },
+        kicadCli,
+        pcbBridge,
+        routers,
+        cloud,
+      },
+    };
+
+    const lines = [
+      `fabPlane ${payload.version} (${payload.runtime}, access=${payload.access})`,
+      projectInfo
+        ? `Project: "${projectInfo.name}" (${projectInfo.id}) at ${projectInfo.dir}`
+        : "Project: none selected (pass `project` with a directory or .kicad_pcb file path to inspect a board)",
+      `Saved PCB reader: ready`,
+      `KiCad CLI: ${kicadCli.state}${cli ? ` (${cli.version})` : ""}`,
+      `PCB bridge: ${pcbBridge.state}${designStatus.ok ? ` (${designStatus.url})` : ""}`,
+      `Routers: ${Object.entries(routers).map(([id, r]) => `${id}=${r.state}`).join(", ")}`,
+      `Cloud: ${cloud.state}`,
+    ];
+
+    return ok(lines.join("\n"), payload);
+  },
+});
+
 async function fileMeta(path: string): Promise<{ exists: boolean; sha256?: string }> {
   try {
     const bytes = await readFile(path);
@@ -388,19 +627,27 @@ export const pcb_inspect = defineTool({
       };
     };
 
-    const fallback: { reader: { reason: string; rows: BoardFileRows } | null } = {
-      reader: isNonRootBoard
-        ? { reason: `selected non-root PCB ${boardRel}`, rows: boardFileRows(boardText) }
-        : null,
+    const buildFileReader = (reason: string): { reason: string; rows: BoardFileRows } => {
+      assertValidKicadPcbSexpr(boardText, boardRel);
+      return { reason, rows: boardFileRows(boardText) };
     };
+
+    const fallback: { reader: { reason: string; rows: BoardFileRows } | null } = {
+      reader: isNonRootBoard ? buildFileReader(`selected non-root PCB ${boardRel}`) : null,
+    };
+    let liveQuerySucceeded = false;
     const runQuery = async (kind: Exclude<DesignSelect, "outline">): Promise<DesignRow[] | null> => {
       if (!fallback.reader) {
         try {
-          return await ctx.services.design.query(project.dir, kind);
+          const liveRows = await ctx.services.design.query(project.dir, kind);
+          liveQuerySucceeded = true;
+          return liveRows;
         } catch (error) {
-          const reason = formatTooNew(error);
+          // Never mix live bridge results with saved-file fallback mid-inspection.
+          if (liveQuerySucceeded) throw error;
+          const reason = formatTooNew(error) ?? bridgeAbsentReason(error);
           if (!reason) throw error;
-          fallback.reader = { reason, rows: boardFileRows(boardText) };
+          fallback.reader = buildFileReader(reason);
         }
       }
       return fallback.reader.rows.rows(kind);
@@ -449,11 +696,30 @@ export const pcb_inspect = defineTool({
         return true;
       });
       const shown = filtered.slice(0, cappedLimit).map(formatRowLayers);
-      if (kind === "components" && shown.length && boardText.includes("(kicad_pcb")) {
-        const bounds = new Map(placementGeometry(boardText).footprints.map(f => [f.ref, f]));
+      if (kind === "components" && shown.length) {
+        const bounds = isValidKicadPcbSexpr(boardText)
+          ? new Map(placementGeometry(boardText).footprints.map((f) => [f.ref, f]))
+          : null;
+        let omittedUnverifiedGeometry = false;
         for (const row of shown) {
-          const f = bounds.get(String(row["ref"] ?? row["reference"]));
-          if (f) Object.assign(row, { padBbox: f.padBbox, ...(f.courtyardBbox ? { courtyardBbox: f.courtyardBbox } : {}) });
+          // 1. Live geometry already present on the row is authoritative; preserve it.
+          if (row["padBbox"] !== undefined && row["courtyardBbox"] !== undefined) continue;
+          // 2. Saved-file geometry enrichment is only permitted when reading from the saved revision
+          //    or when the live row explicitly confirms equivalence with this saved revision.
+          const savedRevisionConfirmed = Boolean(fallback.reader) || row["boardRevision"] === revision;
+          if (!savedRevisionConfirmed) {
+            if (row["padBbox"] === undefined) omittedUnverifiedGeometry = true;
+            continue;
+          }
+          const ref = String(row["ref"] ?? row["reference"]);
+          const f = bounds?.get(ref);
+          if (!f) continue;
+          if (row["padBbox"] === undefined) row["padBbox"] = f.padBbox;
+          if (row["courtyardBbox"] === undefined && f.courtyardBbox) row["courtyardBbox"] = f.courtyardBbox;
+        }
+        if (omittedUnverifiedGeometry) {
+          unavailable["component_geometry"] =
+            "saved-file padBbox/courtyardBbox omitted for live bridge components without confirmed saved-revision equivalence";
         }
       }
       allPoints.push(...shown.flatMap(rowPoints));
@@ -498,15 +764,16 @@ export const pcb_inspect = defineTool({
         .map(formatRowLayers);
       const edgePoints = edgeRows.flatMap(rowPoints);
       const b = pointBounds(edgePoints);
-      const parsedOutline = !b
-        ? (() => {
-            try {
-              return parseBoard(boardText).outline;
-            } catch {
-              return null;
-            }
-          })()
-        : null;
+      const parsedOutline =
+        !b && fallback.reader && isValidKicadPcbSexpr(boardText)
+          ? (() => {
+              try {
+                return parseBoard(boardText).outline;
+              } catch {
+                return null;
+              }
+            })()
+          : null;
       const bounds = b
         ? {
             ...b,
@@ -535,11 +802,15 @@ export const pcb_inspect = defineTool({
     }
 
     let routingQualityData: unknown;
+    let routingQualitySummary: string | null = null;
     if (wantQuality) {
       const copper = copperBoard(boardText);
       const facts = quality(copper, nets ?? copper.nets, [], await referenceFacts(project.dir, copper.revision));
-      routingQualityData = facts;
-      sections.push(qualityText(facts));
+      routingQualityData = {
+        ...facts,
+        source: { reader: "file" as const, pcb: boardRel, revision },
+      };
+      routingQualitySummary = qualityText(facts);
     }
 
     let islands: CopperIsland[] | undefined;
@@ -558,6 +829,13 @@ export const pcb_inspect = defineTool({
             .join("; ")}`,
         );
       }
+    }
+
+    if (routingQualitySummary !== null) {
+      const provenanceNote = liveQuerySucceeded
+        ? ` (computed from saved file ${boardRel} @ ${revision.slice(0, 8)}, separate from live bridge state)`
+        : "";
+      sections.push(`${routingQualitySummary}${provenanceNote}`);
     }
 
     let rulesSummary: DesignRulesSummary | null | undefined;
@@ -596,9 +874,21 @@ export const pcb_inspect = defineTool({
       sections.push(`${kind}: unavailable (${why})`);
     }
 
+    const copperLayers = (() => {
+      if (!fallback.reader) return [];
+      try {
+        return isValidKicadPcbSexpr(boardText) ? parseBoard(boardText).copperLayers : [];
+      } catch {
+        return [];
+      }
+    })();
+
+    const effectiveReader = fallback.reader || !liveQuerySucceeded ? "file" : "bridge";
+
     return ok(sections.join("\n\n"), {
       pcb: boardRel,
       revision,
+      ...(copperLayers.length ? { copperLayers } : {}),
       coordinateSystem: { units: "mm", origin: "KiCad board origin", x: "right", y: "down" },
       bounds: pointBounds(allPoints),
       results,
@@ -608,7 +898,8 @@ export const pcb_inspect = defineTool({
       ...(rulesSummary ? { designRules: rulesSummary } : {}),
       ...(mechanicalReport ? { mechanical: mechanicalReport } : {}),
       ...(Object.keys(unavailable).length ? { unavailable } : {}),
-      ...(fallback.reader ? { reader: "file", fileReaderReason: fallback.reader.reason } : {}),
+      reader: effectiveReader,
+      ...(fallback.reader ? { fileReaderReason: fallback.reader.reason } : {}),
     });
   },
 });
@@ -787,5 +1078,5 @@ export const schematic_inspect = defineTool({
   },
 });
 
-export const v2InspectTools = [project_status, pcb_inspect, schematic_inspect] as const;
+export const v2InspectTools = [fabplane_status, project_status, pcb_inspect, schematic_inspect] as const;
 void exists;

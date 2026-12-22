@@ -5,8 +5,9 @@ import { join } from "node:path";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
-import { MCP_APPS_EXTENSION, MCP_APP_MIME, V2_CORE_TOOL_NAMES, V2_INSTRUCTIONS, type CoreServices } from "@fabdesk/tools";
+import { MCP_APPS_EXTENSION, MCP_APP_MIME, REVIEW_CAPABLE_TOOLS, V2_CORE_TOOL_NAMES, V2_INSTRUCTIONS, type CoreServices } from "@fabdesk/tools";
 import { serve, type Daemon } from "./serve-fixture";
+import { canonicalizeJson } from "./mcp-contract.test";
 import { mockServices } from "../../../packages/tools/test/mock-services";
 
 let home: string;
@@ -38,11 +39,22 @@ afterAll(async () => {
 });
 
 /** `fabdesk-core mcp` as an MCP host would launch it, proxying to the daemon above. */
-async function connect(extraArgs: string[], uiHost: boolean, name?: string) {
+async function connect(
+  extraArgs: string[],
+  uiHost: boolean,
+  name?: string,
+  extraEnv: Record<string, string | undefined> = {},
+) {
+  const env: Record<string, string> = { ...(process.env as Record<string, string>), FABDESK_LOG_LEVEL: "error" };
+  delete env["FABDESK_MCP_V2_DOMAINS"];
+  for (const [k, v] of Object.entries(extraEnv)) {
+    if (v === undefined) delete env[k];
+    else env[k] = v;
+  }
   const transport = new StdioClientTransport({
     command: process.execPath,
     args: ["run", join(import.meta.dir, "../src/main.ts"), "mcp", "--data-dir", home, ...extraArgs],
-    env: { ...(process.env as Record<string, string>), FABDESK_LOG_LEVEL: "error" },
+    env,
     stderr: "ignore",
   });
   const client = new Client(
@@ -122,18 +134,22 @@ describe("stdio proxy: flat v2 surface for an external agent", () => {
 });
 
 describe("stdio standalone mode matches daemon v2 default and app toolset exclusion", () => {
-  async function connectStandalone(extraEnv: Record<string, string | undefined> = {}) {
+  async function connectStandalone(
+    extraEnv: Record<string, string | undefined> = {},
+    extraArgs: string[] = [],
+  ) {
     const standaloneHome = await mkdtemp(join(tmpdir(), "fabdesk-stdio-standalone-"));
     const env: Record<string, string> = { ...(process.env as Record<string, string>), FABDESK_LOG_LEVEL: "error" };
     delete env["FABDESK_MCP_ALLOW_APP_TOOLS"];
     delete env["FABDESK_MCP_V2"];
+    delete env["FABDESK_MCP_V2_DOMAINS"];
     for (const [k, v] of Object.entries(extraEnv)) {
       if (v === undefined) delete env[k];
       else env[k] = v;
     }
     const transport = new StdioClientTransport({
       command: process.execPath,
-      args: ["run", join(import.meta.dir, "../src/main.ts"), "mcp", "--standalone", "--data-dir", standaloneHome],
+      args: ["run", join(import.meta.dir, "../src/main.ts"), "mcp", "--standalone", "--data-dir", standaloneHome, ...extraArgs],
       env,
       stderr: "ignore",
     });
@@ -212,6 +228,245 @@ describe("stdio standalone mode matches daemon v2 default and app toolset exclus
       ]);
       if (prevNonInteractive === undefined) delete process.env["FABDESK_NONINTERACTIVE"];
       else process.env["FABDESK_NONINTERACTIVE"] = prevNonInteractive;
+    }
+  }, 60_000);
+
+  test("standalone and proxied daemon expose identical schemas when requesting shopping,sim,cad domains (PR 1/2 parity)", async () => {
+    const normalizeTools = (tools: Awaited<ReturnType<Client["listTools"]>>["tools"]) =>
+      canonicalizeJson([...tools].sort((a, b) => a.name.localeCompare(b.name)));
+
+    // 1. Requested via FABDESK_MCP_V2_DOMAINS env (reproduces the original 28 vs 20 discrepancy)
+    const standaloneEnv = await connectStandalone({
+      FABDESK_NONINTERACTIVE: "1",
+      FABDESK_MCP_V2_DOMAINS: "shopping,sim,cad",
+    });
+    const proxiedEnv = await connect([], false, "env-domain-agent", {
+      FABDESK_NONINTERACTIVE: "1",
+      FABDESK_MCP_V2_DOMAINS: "shopping,sim,cad",
+    });
+    // 2. Requested via --domains CLI flag
+    const proxiedFlag = await connect(["--domains", "shopping,sim,cad"], false, "flag-domain-agent", {
+      FABDESK_NONINTERACTIVE: "1",
+    });
+
+    try {
+      const [sTools, pEnvTools, pFlagTools] = await Promise.all([
+        standaloneEnv.listTools(),
+        proxiedEnv.listTools(),
+        proxiedFlag.listTools(),
+      ]);
+      const sNorm = normalizeTools(sTools.tools);
+      expect(normalizeTools(pEnvTools.tools)).toEqual(sNorm);
+      expect(normalizeTools(pFlagTools.tools)).toEqual(sNorm);
+      const names = sTools.tools.map((t) => t.name);
+      expect(names).toContain("cad_status");
+      expect(names).toContain("sim_run");
+      expect(names).toContain("shopping_list");
+    } finally {
+      await Promise.all([
+        standaloneEnv.close().catch(() => {}),
+        proxiedEnv.close().catch(() => {}),
+        proxiedFlag.close().catch(() => {}),
+      ]);
+    }
+  }, 60_000);
+
+  test("review mode blocks hidden mutations and external KiCad projects enforce review across standalone and daemon", async () => {
+    const extDir = await mkdtemp(join(tmpdir(), "fabdesk-ext-kicad-"));
+    await writeFile(join(extDir, "demo.kicad_pcb"), "(kicad_pcb (version 20240108))\n");
+
+    const standaloneExt = await connectStandalone({}, ["--project", extDir]);
+    const proxiedExt = await connect(["--project", extDir], false, "ext-agent");
+    try {
+      const [sTools, pTools] = await Promise.all([standaloneExt.listTools(), proxiedExt.listTools()]);
+      const sNames = sTools.tools.map((t) => t.name).sort();
+      const pNames = pTools.tools.map((t) => t.name).sort();
+      expect(pNames).toEqual(sNames);
+      for (const name of pNames) {
+        expect(REVIEW_CAPABLE_TOOLS.has(name)).toBe(true);
+      }
+      // Calling a hidden mutating tool by name must fail in review mode.
+      const denied = await proxiedExt.callTool({ name: "pcb_place", arguments: {} });
+      expect(denied.isError).toBe(true);
+    } finally {
+      await Promise.all([standaloneExt.close().catch(() => {}), proxiedExt.close().catch(() => {})]);
+    }
+  }, 60_000);
+
+  test("unknown domains are rejected with a clear error on HTTP and CLI", async () => {
+    const res = await fetch(`${daemon.url}/mcp?domains=nonexistent`, {
+      method: "POST",
+      headers: {
+        authorization: `Bearer ${daemon.token}`,
+        "content-type": "application/json",
+        accept: "application/json, text/event-stream",
+      },
+      body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "initialize", params: {} }),
+    });
+    expect(res.status).toBe(400);
+    const body = (await res.json()) as { error?: { message?: string } };
+    expect(body.error?.message).toContain("Unknown MCP domain");
+
+    const proc = Bun.spawn(
+      [process.execPath, "run", join(import.meta.dir, "../src/main.ts"), "mcp", "--domains", "bogus_domain"],
+      { stderr: "pipe", stdout: "pipe" },
+    );
+    const code = await proc.exited;
+    const stderr = await new Response(proc.stderr).text();
+    expect(code).toBe(2);
+    expect(stderr).toContain("Unknown MCP domain");
+  }, 30_000);
+
+  test("FABDESK_MCP_MODE=review is enforced on both standalone and proxied daemon", async () => {
+    const standaloneRev = await connectStandalone({ FABDESK_MCP_MODE: "review" });
+    const proxiedRev = await connect([], false, "env-review-agent", { FABDESK_MCP_MODE: "review" });
+    try {
+      const [sTools, pTools] = await Promise.all([standaloneRev.listTools(), proxiedRev.listTools()]);
+      const sNames = sTools.tools.map((t) => t.name).sort();
+      const pNames = pTools.tools.map((t) => t.name).sort();
+      expect(pNames).toEqual(sNames);
+      expect(sNames).not.toContain("pcb_place");
+      expect(pNames).not.toContain("pcb_place");
+      for (const name of sNames) expect(REVIEW_CAPABLE_TOOLS.has(name)).toBe(true);
+    } finally {
+      await Promise.all([standaloneRev.close().catch(() => {}), proxiedRev.close().catch(() => {})]);
+    }
+  }, 60_000);
+
+  test("fabplane_status succeeds through the desktop proxy with --project and reports runtime=daemon", async () => {
+    const extDir = await mkdtemp(join(tmpdir(), "fabdesk-proxy-status-"));
+    await writeFile(join(extDir, "demo.kicad_pcb"), "(kicad_pcb (version 20240108))\n");
+    const proxied = await connect(["--project", extDir], false, "status-proxy-agent");
+    try {
+      const res = await proxied.callTool({ name: "fabplane_status", arguments: {} });
+      expect(res.isError).toBeFalsy();
+      const data = res.structuredContent as Record<string, any>;
+      expect(data["runtime"]).toBe("daemon");
+      expect(data["access"]).toBe("review");
+      expect(data["project"]).toMatchObject({ externalKicad: true });
+    } finally {
+      await proxied.close();
+    }
+  }, 30_000);
+
+  test("reachable incompatible daemon fails closed instead of silently starting standalone", async () => {
+    const fakeHome = await mkdtemp(join(tmpdir(), "fabdesk-incompat-daemon-"));
+    const fakeServer = Bun.serve({
+      port: 0,
+      fetch(req) {
+        if (new URL(req.url).pathname === "/health") {
+          return Response.json({ ok: true, runtimeId: "different-runtime-id" });
+        }
+        return new Response("unauthorized", { status: 401 });
+      },
+    });
+    try {
+      await writeFile(
+        join(fakeHome, "daemon.json"),
+        JSON.stringify({
+          host: "127.0.0.1",
+          port: fakeServer.port,
+          pid: process.pid,
+          token: "fake-token-0123456789abcdef",
+          version: "0.0.0-test",
+          startedAt: new Date().toISOString(),
+          channel: "public",
+          authMode: "local",
+          runtimeId: "expected-runtime-id-0123456789",
+        }),
+      );
+      const proc = Bun.spawn(
+        [process.execPath, "run", join(import.meta.dir, "../src/main.ts"), "mcp", "--data-dir", fakeHome],
+        { stderr: "pipe", stdout: "pipe" },
+      );
+      const code = await proc.exited;
+      const stderr = await new Response(proc.stderr).text();
+      expect(code).toBe(2);
+      expect(stderr).toMatch(/incompatible|second writer/i);
+    } finally {
+      fakeServer.stop(true);
+    }
+  }, 30_000);
+
+  test("malformed daemon health JSON and auth timeout fail closed as incompatible (never stale)", async () => {
+    const cases = [
+      {
+        name: "malformed health JSON",
+        fetch(req: Request) {
+          if (new URL(req.url).pathname === "/health") {
+            return new Response("{not-valid-json", { status: 200, headers: { "content-type": "application/json" } });
+          }
+          return new Response("ok");
+        },
+      },
+      {
+        name: "settings auth timeout after health succeeds",
+        async fetch(req: Request) {
+          if (new URL(req.url).pathname === "/health") {
+            return Response.json({ ok: true, runtimeId: "expected-runtime-id-0123456789" });
+          }
+          // Hold /settings open past the 1500ms probe timeout.
+          await new Promise((r) => setTimeout(r, 2500));
+          return Response.json({});
+        },
+      },
+    ];
+
+    for (const c of cases) {
+      const fakeHome = await mkdtemp(join(tmpdir(), "fabdesk-incompat-probe-"));
+      const fakeServer = Bun.serve({ port: 0, fetch: c.fetch });
+      try {
+        await writeFile(
+          join(fakeHome, "daemon.json"),
+          JSON.stringify({
+            host: "127.0.0.1",
+            port: fakeServer.port,
+            pid: process.pid,
+            token: "fake-token-0123456789abcdef",
+            version: "0.0.0-test",
+            startedAt: new Date().toISOString(),
+            channel: "public",
+            authMode: "local",
+            runtimeId: "expected-runtime-id-0123456789",
+          }),
+        );
+        const proc = Bun.spawn(
+          [process.execPath, "run", join(import.meta.dir, "../src/main.ts"), "mcp", "--data-dir", fakeHome],
+          { stderr: "pipe", stdout: "pipe" },
+        );
+        const code = await proc.exited;
+        const stderr = await new Response(proc.stderr).text();
+        expect(code).toBe(2);
+        expect(stderr).toMatch(/incompatible|second writer/i);
+      } finally {
+        fakeServer.stop(true);
+      }
+    }
+  }, 30_000);
+
+  test("conflicting FABDESK_MCP_MODE=review and --mode edit agree on review across standalone and proxied daemon", async () => {
+    const standaloneConflict = await connectStandalone({ FABDESK_MCP_MODE: "review" }, ["--mode", "edit"]);
+    const proxiedConflict = await connect(["--mode", "edit"], false, "conflict-mode-agent", {
+      FABDESK_MCP_MODE: "review",
+    });
+    try {
+      const [sTools, pTools, sStatus, pStatus] = await Promise.all([
+        standaloneConflict.listTools(),
+        proxiedConflict.listTools(),
+        standaloneConflict.callTool({ name: "fabplane_status", arguments: {} }),
+        proxiedConflict.callTool({ name: "fabplane_status", arguments: {} }),
+      ]);
+      const sNames = sTools.tools.map((t) => t.name).sort();
+      const pNames = pTools.tools.map((t) => t.name).sort();
+      expect(pNames).toEqual(sNames);
+      expect(sNames).not.toContain("pcb_place");
+      expect((sStatus.structuredContent as Record<string, any>)["access"]).toBe("review");
+      expect((pStatus.structuredContent as Record<string, any>)["access"]).toBe("review");
+    } finally {
+      await Promise.all([
+        standaloneConflict.close().catch(() => {}),
+        proxiedConflict.close().catch(() => {}),
+      ]);
     }
   }, 60_000);
 });
