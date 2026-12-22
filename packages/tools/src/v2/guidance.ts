@@ -77,6 +77,7 @@ export type GuideRuntimeSnapshot = {
     state: "ready" | "missing" | "failed";
     version?: string;
     bridgeCompatible: boolean;
+    commands?: { drc: boolean; erc: boolean; render: boolean; zoneCheckedExports?: string[] };
     setupCommand?: string;
     overrideReason?: string;
   };
@@ -356,7 +357,9 @@ export function buildWorkflowGuide(
       nextSteps.push("Call `pcb_inspect` for components, pads, nets, tracks, rules, or routing quality on the saved board.");
       nextSteps.push("Call `schematic_inspect` for sheet hierarchy and symbols, and `bom_extract` for a read-only BOM or PCB board inventory.");
       if (state.kicadCli.state === "ready") {
-        nextSteps.push("Call `board_check` for DRC/ERC/parity and `render_view` for visual inspection (review mode writes outputs to an isolated workspace).");
+        const commands = state.kicadCli.commands;
+        if (commands?.drc || commands?.erc) nextSteps.push("Use board_check for the checks reported available by fabplane_status.");
+        if (commands?.render) nextSteps.push("Use render_view for visual inspection in the isolated review workspace.");
       } else {
         nextSteps.push("Run target-only `board_check` (`drc: false` with `mating` or `pinChecks`) if you have mechanical or pinout checks to verify offline.");
       }
@@ -419,7 +422,7 @@ export function buildWorkflowGuide(
       if (isReview) {
         prerequisites.push("Routing writes and adoption are disabled in review mode.");
         nextSteps.push("Inspect current tracks, vias, and routing quality on the saved board with `pcb_inspect` (`kinds: [\"tracks\", \"vias\", \"routing_quality\"]`).");
-        if (state.kicadCli.state === "ready") {
+        if (state.kicadCli.commands?.drc) {
           nextSteps.push("Run `board_check` to measure existing DRC violations and unconnected nets without modifying originals.");
         }
         nextSteps.push("To route or adopt candidates, restart on a writable project without `--mode review`.");
@@ -444,9 +447,7 @@ export function buildWorkflowGuide(
         );
         nextSteps.push("Inspect the saved board now with `pcb_inspect` (`kinds: [\"nets\", \"tracks\", \"vias\", \"routing_quality\"]`) or diagnose opens/skew with `board_route` (`action: \"diagnose\"` or `\"measure\"`).");
         nextSteps.push(
-          state.kicadCli.setupCommand
-            ? `Install or configure the missing engine: run \`${state.kicadCli.setupCommand}\` or configure routers in fabPlane Settings → Routers (or set \`FREEROUTING_JAR\` / \`TRACEMAKER_BIN\` / \`FABDESK_KRT_DIR\`).`
-            : "Configure a router in fabPlane Settings → Routers (or set `FREEROUTING_JAR` / `TRACEMAKER_BIN` / `FABDESK_KRT_DIR`) and ensure the PCB bridge is available.",
+          "Configure the installed router in Settings → Routers or set FREEROUTING_JAR and FP_PCB_JAVA (Java 25+ for Freerouting 2.4.1), TRACEMAKER_BIN or FABDESK_KRT_DIR. Check java -version and the selected bridge before routing.",
         );
         nextSteps.push("Call `fabplane_status` after setup to confirm a ready bridge and router before launching a route.");
         expectedOutputs.push("Saved-board routing diagnostics and explicit engine setup steps (no unsolicited downloads or installs).");
@@ -529,7 +530,7 @@ export function buildWorkflowGuide(
       if (state.kicadCli.state !== "ready") {
         prerequisites.push(`KiCad CLI is ${state.kicadCli.state}: Gerber/drill/DRC manufacturing checks require KiCad CLI${state.kicadCli.setupCommand ? ` (${state.kicadCli.setupCommand})` : ""}.`);
       } else {
-        prerequisites.push(`KiCad CLI ${state.kicadCli.version ?? "ready"} is available for DRC, ERC, and CAM exports.`);
+        prerequisites.push(`KiCad CLI ${state.kicadCli.version ?? "detected"}. Check fabplane_status for DRC and ERC. PCB exports with zone refill support: ${state.kicadCli.commands?.zoneCheckedExports?.join(", ") || "none confirmed"}.`);
       }
       nextSteps.push("Run `board_check` (DRC, schematic parity, ERC, drillProfile, and `board.intent.json` rules) and `bom_extract` to verify design readiness.");
       if (isReview) {
@@ -682,7 +683,8 @@ async function collectGuideRuntimeState(ctx: ToolContext): Promise<{
       state: kicadCli.state,
       ...(cli?.version ? { version: cli.version } : {}),
       bridgeCompatible: kicadCli.bridgeCompatible,
-      ...("setupCommand" in kicadCli && kicadCli.setupCommand ? { setupCommand: kicadCli.setupCommand } : {}),
+      ...("capabilities" in kicadCli && kicadCli.capabilities ? { commands: kicadCli.capabilities } : {}),
+      ...(!kicadCli.bridgeCompatible ? { setupCommand: kicadCli.manualSetup.configure + " " + kicadCli.manualSetup.verify } : {}),
       ...("override" in kicadCli && kicadCli.override ? { overrideReason: kicadCli.override.reason } : {}),
     },
     pcbBridge: {

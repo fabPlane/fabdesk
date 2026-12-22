@@ -19,6 +19,7 @@ export interface KicadCapabilities {
   render: boolean;
   export: boolean;
   bridgeApi: boolean;
+  zoneCheckedExports?: string[];
 }
 
 export interface KicadResolution {
@@ -308,7 +309,19 @@ async function probeSingleKicadCli(
       hasApiServer = apiHelp.exitCode === 0;
     }
 
+    // These board exports require a fresh zone fill. A generic export command
+    // (including schematic export) does not establish support for --check-zones.
+    const zoneCheckedExports: string[] = [];
+    if (hasPcb && hasExport) {
+      for (const target of ["gerbers", "ipc2581", "odb"]) {
+        const help = await runKicadCli(cliStub, ["pcb", "export", target, "--help"], {
+          tolerateExit: true, ...(opts.signal ? { signal: opts.signal } : {}),
+        });
+        if (help.exitCode === 0 && /--check-zones\b/.test(help.stdout + help.stderr)) zoneCheckedExports.push(target);
+      }
+    }
     const capabilities: KicadCapabilities = {
+      zoneCheckedExports,
       drc: hasDrc,
       erc: hasErc,
       render: hasRender,

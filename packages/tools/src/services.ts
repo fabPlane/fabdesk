@@ -708,6 +708,7 @@ export interface KicadCliResolution {
     render: boolean;
     export: boolean;
     bridgeApi: boolean;
+    zoneCheckedExports?: string[];
   };
   override?: {
     name: string;

@@ -121,9 +121,13 @@ export async function engineeringStatus(ctx: ToolContext) {
     })),
   ]);
 
-  const kicadSetupCommand = process.env["FABDESK_ENGINE_MANIFEST_URL"]?.trim()
-    ? "fabdesk-core engine install kicad"
-    : "fabdesk-core engine install kicad --manifest <manifest-url-or-path>";
+  const kicadSetupCommand = "kicad-cli version";
+  const manualSetup = {
+    configure: "Set KICAD_CLI to the absolute path of your installed kicad-cli or choose it in Settings. Fix or clear any broken override first.",
+    verify: "Run kicad-cli version, reconnect the MCP client and call fabplane_status. Check the reported executable path and per-command capabilities.",
+    bridge: "Live board operations require a FabPlane-compatible KiCad 10.99+ build. Check kicad-cli api-server --help.",
+    exports: "Use zoneCheckedExports to check which PCB export commands support --check-zones. File format compatibility still depends on the design.",
+  };
   const cli = kicadResolution?.cli ?? null;
   const kicadCli =
     kicadResolution?.state === "failed" && kicadResolution.override
@@ -168,7 +172,7 @@ export async function engineeringStatus(ctx: ToolContext) {
       };
 
   const routers = routerCapabilities(ctx.services.routers?.list?.().routers ?? [], designStatus);
-  return { cli, kicadCli, designStatus, pcbBridge, routers };
+  return { cli, kicadCli: { ...kicadCli, manualSetup }, designStatus, pcbBridge, routers };
 }
 
 export const fabplane_status = defineTool({
@@ -218,6 +222,7 @@ export const fabplane_status = defineTool({
         : "Project: none selected (pass `project` with a directory or .kicad_pcb file path to inspect a board)",
       `Saved PCB reader: ready`,
       `KiCad CLI: ${kicadCli.state}${cli ? ` (${cli.version})` : "override" in kicadCli && kicadCli.override ? ` (${kicadCli.override.name}: ${kicadCli.override.reason})` : ""}`,
+      ...(!cli ? [kicadCli.manualSetup.configure, kicadCli.manualSetup.verify] : []),
       `PCB bridge: ${pcbBridge.state}${pcbBridge.state === "ready" ? ` (${designStatus.url})` : pcbBridge.startable ? " (starts on demand)" : ""}`,
       `Routers: ${Object.entries(routers).map(([id, r]) => `${id}=${r.state}`).join(", ")}`,
       `Cloud: ${cloud.state}`,

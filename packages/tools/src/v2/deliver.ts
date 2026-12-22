@@ -330,6 +330,13 @@ export const board_export = defineTool({
       if (args.target === "odb" || args.target === "ipc2581") {
         const files = await locateProject(project.dir, args.pcb);
         const cli = await requireKicad(ctx);
+        const help = await runKicadCli(cli, ["pcb", "export", args.target, "--help"], { tolerateExit: true, signal: ctx.signal });
+        if (help.exitCode !== 0 || !/--check-zones\b/.test(help.stdout + help.stderr)) {
+          throw new ToolError(
+            `KiCad ${cli.version} cannot export ${args.target} with --check-zones. Set KICAD_CLI to a compatible executable, reconnect and check fabplane_status.`,
+            "precondition",
+          );
+        }
         const revision = (await captureDesignRevisionFromDirectory(project.dir)).revisionId;
         const out = args.outDir ?? "exports/" + args.target;
         const path = out + "/" + files.stem + (args.target === "odb" ? ".zip" : ".xml");

@@ -530,6 +530,7 @@ exit 1
     expect(res.state).toBe("ready");
     expect(res.bridgeCompatible).toBe(false);
     expect(res.capabilities).toEqual({
+      zoneCheckedExports: [],
       drc: false,
       erc: false,
       render: false,
@@ -564,6 +565,7 @@ exit 1
     expect(res.source).toBe("override");
     expect(res.bridgeCompatible).toBe(false);
     expect(res.capabilities).toEqual({
+      zoneCheckedExports: [],
       drc: true,
       erc: true,
       render: true,
