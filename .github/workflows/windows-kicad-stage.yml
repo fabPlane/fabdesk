@@ -26,5 +26,5 @@ jobs:
           persist-credentials: false
       - uses: oven-sh/setup-bun@v2
         with:
-          bun-version: 1.4.0
+          bun-version: 1.5.0
       - run: bun test scripts/test/stage-kicad-bundle.test.ts --test-name-pattern "Windows KiCad ZIP through the URL path"

@@ -63,7 +63,7 @@ have additional prerequisites.
 
 ## Setup
 
-Requires Bun 1.4.x and Node 22 (Electron tooling). Desktop installers bundle the FabPlane KiCad
+Requires Bun 1.5.x and Node 22 (Electron tooling). Desktop installers bundle the FabPlane KiCad
 fork from the rolling [`nightly` release](https://github.com/TensorFleet/kicad/releases/tag/nightly)
 on [`TensorFleet/kicad`](https://github.com/TensorFleet/kicad) (`Resources/kicad/`). Leave Settings →
 kicad-cli blank to use it, or set `Settings.kicadCliPath` / `KICAD_CLI` to override. Dev builds

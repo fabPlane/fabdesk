@@ -5,7 +5,7 @@ issues and PR discussions; new development and bug reports belong here.
 
 ## Build and verify
 
-Install Bun 1.4.x, Node 22 and Git. Clone with public submodules:
+Install Bun 1.5.x, Node 22 and Git. Clone with public submodules:
 
 ```sh
 git clone --recurse-submodules https://github.com/fabPlane/fabdesk.git
