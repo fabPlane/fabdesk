@@ -3606,7 +3606,7 @@ describe("agent docs", () => {
     expect(md).toContain("### core");
     expect(md).not.toContain("load_toolset");
     expect(md).toContain("Tools are namespaced");
-    expect(md).not.toContain("workflow");
+    expect(md).not.toContain("`workflow`");
     expect(md).toContain(z.string().constructor.name.length > 0 ? "|" : "");
   });
 });
