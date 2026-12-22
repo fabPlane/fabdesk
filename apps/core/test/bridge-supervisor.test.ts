@@ -16,7 +16,7 @@ import {
 } from "@fabdesk/kicad/pcb-supervisor";
 
 const CORE_MAIN = join(import.meta.dir, "../src/main.ts");
-const REFERENCE_PCB = join(import.meta.dir, "fixtures/reference-offline-board.kicad_pcb");
+const REFERENCE_PCB = join(import.meta.dir, "../../../packages/kicad/test/fixtures/mini-two-layer.kicad_pcb");
 const BUNDLED_KICAD_10_99 = join(import.meta.dir, "../../../dist/pcb/linux-x64/kicad/kicad-cli");
 const BUNDLED_KICAD_LIB = join(import.meta.dir, "../../../dist/pcb/linux-x64/kicad/lib");
 const cleanups: Array<() => Promise<void>> = [];
