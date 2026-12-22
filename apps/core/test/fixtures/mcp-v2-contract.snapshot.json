@@ -1688,6 +1688,40 @@
           "destructiveHint": false,
           "idempotentHint": true,
           "openWorldHint": false,
+          "readOnlyHint": true
+        },
+        "inputSchema": {
+          "$schema": "https://json-schema.org/draft/2020-12/schema",
+          "additionalProperties": false,
+          "properties": {
+            "includeDnp": {
+              "default": false,
+              "type": "boolean"
+            },
+            "pcb": {
+              "minLength": 1,
+              "type": "string"
+            },
+            "project": {
+              "minLength": 1,
+              "type": "string"
+            },
+            "variant": {
+              "maxLength": 100,
+              "minLength": 1,
+              "type": "string"
+            }
+          },
+          "type": "object"
+        },
+        "name": "bom_extract",
+        "toolset": "core"
+      },
+      {
+        "annotations": {
+          "destructiveHint": false,
+          "idempotentHint": true,
+          "openWorldHint": false,
           "readOnlyHint": false
         },
         "inputSchema": {
@@ -6868,6 +6902,40 @@
       },
       {
         "annotations": {
+          "destructiveHint": false,
+          "idempotentHint": true,
+          "openWorldHint": false,
+          "readOnlyHint": true
+        },
+        "inputSchema": {
+          "$schema": "https://json-schema.org/draft/2020-12/schema",
+          "additionalProperties": false,
+          "properties": {
+            "includeDnp": {
+              "default": false,
+              "type": "boolean"
+            },
+            "pcb": {
+              "minLength": 1,
+              "type": "string"
+            },
+            "project": {
+              "minLength": 1,
+              "type": "string"
+            },
+            "variant": {
+              "maxLength": 100,
+              "minLength": 1,
+              "type": "string"
+            }
+          },
+          "type": "object"
+        },
+        "name": "bom_extract",
+        "toolset": "core"
+      },
+      {
+        "annotations": {
           "destructiveHint": true,
           "idempotentHint": false,
           "openWorldHint": false,
@@ -11792,6 +11860,40 @@
       },
       {
         "annotations": {
+          "destructiveHint": false,
+          "idempotentHint": true,
+          "openWorldHint": false,
+          "readOnlyHint": true
+        },
+        "inputSchema": {
+          "$schema": "https://json-schema.org/draft/2020-12/schema",
+          "additionalProperties": false,
+          "properties": {
+            "includeDnp": {
+              "default": false,
+              "type": "boolean"
+            },
+            "pcb": {
+              "minLength": 1,
+              "type": "string"
+            },
+            "project": {
+              "minLength": 1,
+              "type": "string"
+            },
+            "variant": {
+              "maxLength": 100,
+              "minLength": 1,
+              "type": "string"
+            }
+          },
+          "type": "object"
+        },
+        "name": "bom_extract",
+        "toolset": "core"
+      },
+      {
+        "annotations": {
           "destructiveHint": true,
           "idempotentHint": false,
           "openWorldHint": false,
@@ -16579,6 +16681,40 @@
           "type": "object"
         },
         "name": "board_silk",
+        "toolset": "core"
+      },
+      {
+        "annotations": {
+          "destructiveHint": false,
+          "idempotentHint": true,
+          "openWorldHint": false,
+          "readOnlyHint": true
+        },
+        "inputSchema": {
+          "$schema": "https://json-schema.org/draft/2020-12/schema",
+          "additionalProperties": false,
+          "properties": {
+            "includeDnp": {
+              "default": false,
+              "type": "boolean"
+            },
+            "pcb": {
+              "minLength": 1,
+              "type": "string"
+            },
+            "project": {
+              "minLength": 1,
+              "type": "string"
+            },
+            "variant": {
+              "maxLength": 100,
+              "minLength": 1,
+              "type": "string"
+            }
+          },
+          "type": "object"
+        },
+        "name": "bom_extract",
         "toolset": "core"
       },
       {
@@ -21743,6 +21879,40 @@
       },
       {
         "annotations": {
+          "destructiveHint": false,
+          "idempotentHint": true,
+          "openWorldHint": false,
+          "readOnlyHint": true
+        },
+        "inputSchema": {
+          "$schema": "https://json-schema.org/draft/2020-12/schema",
+          "additionalProperties": false,
+          "properties": {
+            "includeDnp": {
+              "default": false,
+              "type": "boolean"
+            },
+            "pcb": {
+              "minLength": 1,
+              "type": "string"
+            },
+            "project": {
+              "minLength": 1,
+              "type": "string"
+            },
+            "variant": {
+              "maxLength": 100,
+              "minLength": 1,
+              "type": "string"
+            }
+          },
+          "type": "object"
+        },
+        "name": "bom_extract",
+        "toolset": "core"
+      },
+      {
+        "annotations": {
           "destructiveHint": true,
           "idempotentHint": false,
           "openWorldHint": false,
@@ -25293,6 +25463,40 @@
       "inputSchema": {
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "additionalProperties": false,
+        "properties": {
+          "includeDnp": {
+            "default": false,
+            "type": "boolean"
+          },
+          "pcb": {
+            "minLength": 1,
+            "type": "string"
+          },
+          "project": {
+            "minLength": 1,
+            "type": "string"
+          },
+          "variant": {
+            "maxLength": 100,
+            "minLength": 1,
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "name": "bom_extract",
+      "toolset": "core"
+    },
+    {
+      "annotations": {
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false,
+        "readOnlyHint": true
+      },
+      "inputSchema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "additionalProperties": false,
         "properties": {},
         "type": "object"
       },
@@ -27626,6 +27830,40 @@
         "type": "object"
       },
       "name": "board_silk",
+      "toolset": "core"
+    },
+    {
+      "annotations": {
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false,
+        "readOnlyHint": true
+      },
+      "inputSchema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "additionalProperties": false,
+        "properties": {
+          "includeDnp": {
+            "default": false,
+            "type": "boolean"
+          },
+          "pcb": {
+            "minLength": 1,
+            "type": "string"
+          },
+          "project": {
+            "minLength": 1,
+            "type": "string"
+          },
+          "variant": {
+            "maxLength": 100,
+            "minLength": 1,
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "name": "bom_extract",
       "toolset": "core"
     },
     {
@@ -32417,6 +32655,40 @@
         "type": "object"
       },
       "name": "board_silk",
+      "toolset": "core"
+    },
+    {
+      "annotations": {
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false,
+        "readOnlyHint": true
+      },
+      "inputSchema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "additionalProperties": false,
+        "properties": {
+          "includeDnp": {
+            "default": false,
+            "type": "boolean"
+          },
+          "pcb": {
+            "minLength": 1,
+            "type": "string"
+          },
+          "project": {
+            "minLength": 1,
+            "type": "string"
+          },
+          "variant": {
+            "maxLength": 100,
+            "minLength": 1,
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "name": "bom_extract",
       "toolset": "core"
     },
     {
@@ -38122,6 +38394,43 @@
       },
       "name": "board_view",
       "toolset": "project"
+    },
+    {
+      "annotations": {
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false,
+        "readOnlyHint": true
+      },
+      "inputSchema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "additionalProperties": false,
+        "properties": {
+          "includeDnp": {
+            "default": false,
+            "description": "Include DNP / exclude_from_bom items in the returned `excluded.items` list (omitted from fitted quantities).",
+            "type": "boolean"
+          },
+          "pcb": {
+            "description": "Project-relative .kicad_pcb path for single-board PCB footprint inventory.",
+            "minLength": 1,
+            "type": "string"
+          },
+          "project": {
+            "minLength": 1,
+            "type": "string"
+          },
+          "variant": {
+            "description": "Named KiCad variant declared in board.kicad_pro (requires kicad-cli).",
+            "maxLength": 100,
+            "minLength": 1,
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "name": "bom_extract",
+      "toolset": "core"
     },
     {
       "annotations": {

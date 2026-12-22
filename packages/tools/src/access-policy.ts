@@ -40,6 +40,7 @@ export const REVIEW_CAPABLE_TOOLS: ReadonlySet<string> = new Set([
   "project_status",
   "pcb_inspect",
   "schematic_inspect",
+  "bom_extract",
   "parts_search",
   "part_describe",
   "board_check",
@@ -159,7 +160,7 @@ export async function isolateReview(ctx: ToolContext): Promise<ToolContext> {
       }
       if (
         !entry.isFile() ||
-        !/(?:\.kicad_(?:sch|pcb|pro|dru|sym|mod)|-lib-table|\.(?:step|stp|wrl|intent\.json)|^(?:board\.components|circuit\.netlist|project\.parts|fabdesk)\.json)$/i.test(
+        !/(?:\.kicad_(?:sch|pcb|pro|dru|sym|mod)|-lib-table|\.(?:step|stp|wrl|intent\.json)|^(?:board\.components|circuit\.netlist|project\.parts|fabplane\.assembly|fabdesk)\.json)$/i.test(
           entry.name,
         )
       )

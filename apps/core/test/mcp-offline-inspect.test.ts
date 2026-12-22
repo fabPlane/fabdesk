@@ -46,6 +46,7 @@ async function connectOfflineStandalone(extraArgs: string[] = []) {
     FABDESK_NONINTERACTIVE: "1",
     // Point bridge & KiCad to guaranteed-absent locations so no local install leaks into the test.
     FABDESK_FP_PCB_BRIDGE_URL: "http://127.0.0.1:1",
+    FABDESK_DISABLE_KICAD_CLI: "1",
     KICAD_CLI: "/nonexistent/kicad-cli",
     PATH: "/nonexistent",
   };
@@ -172,6 +173,111 @@ describe("offline diagnostics and saved-board inspection over stdio MCP (PR 3)",
 
       const afterHash = createHash("sha256").update(await readFile(copied)).digest("hex");
       expect(afterHash).toBe(beforeHash);
+
+      // PR 4: PCB-only bom_extract returns a clearly scoped board-inventory, never a purchasing BOM.
+      const bomRes = await client.callTool({ name: "bom_extract", arguments: {} });
+      expect(bomRes.isError).toBeFalsy();
+      const bom = bomRes.structuredContent as Record<string, any>;
+      expect(bom["bomKind"]).toBe("board-inventory");
+      expect(bom["purchasingReady"]).toBe(false);
+      expect(bom["cartSyncAllowed"]).toBe(false);
+      expect(bom["complete"]).toBe(false);
+      expect(bom["coverage"][0]["status"]).toBe("pcb-inventory");
+      expect(bom["unavailable"]["purchasing_bom"]).toBeTruthy();
+      const allRefs = (bom["lines"] as Array<{ refs: string[] }>).flatMap((l) => l.refs).sort();
+      expect(allRefs).toEqual(["D1", "J1", "R1", "R2", "R3"]);
+      expect(createHash("sha256").update(await readFile(copied)).digest("hex")).toBe(beforeHash);
+    } finally {
+      await client.close();
+    }
+  }, 30_000);
+
+  test("offline schematic_inspect and bom_extract work over stdio MCP with no KiCad, bridge, or account (PR 4)", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "fabdesk-offline-sch-"));
+    const rootSch = `(kicad_sch
+  (version 20250114)
+  (generator "eeschema")
+  (generator_version "9.0")
+  (uuid "11111111-1111-4111-8111-111111111111")
+  (lib_symbols
+    (symbol "Device:R"
+      (symbol "R_1_1"
+        (pin passive line (at 0 3.81 270) (length 1.27) (name "~") (number "1"))
+        (pin passive line (at 0 -3.81 90) (length 1.27) (name "~") (number "2"))
+      )
+    )
+  )
+  (wire (pts (xy 100 96.19) (xy 110 96.19)))
+  (label "SIG_IN" (at 110 96.19 0))
+  (symbol (lib_id "Device:R") (at 100 100 0) (unit 1) (in_bom yes) (on_board yes) (dnp no)
+    (uuid "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa")
+    (property "Reference" "R1" (at 102 100 0))
+    (property "Value" "10k" (at 102 102 0))
+    (property "Footprint" "Resistor_SMD:R_0603" (at 100 100 0))
+  )
+  (symbol (lib_id "Device:R") (at 120 100 0) (unit 1) (in_bom yes) (on_board yes) (dnp yes)
+    (uuid "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb")
+    (property "Reference" "R2" (at 122 100 0))
+    (property "Value" "10k" (at 122 102 0))
+    (property "Footprint" "Resistor_SMD:R_0603" (at 120 100 0))
+  )
+  (sheet (at 50 50) (size 20 15)
+    (uuid "22222222-2222-4222-8222-222222222222")
+    (property "Sheetname" "Power" (at 50 49 0))
+    (property "Sheetfile" "power.kicad_sch" (at 50 66 0))
+  )
+)
+`;
+    const subSch = `(kicad_sch
+  (version 20250114)
+  (generator "eeschema")
+  (generator_version "9.0")
+  (uuid "33333333-3333-4333-8333-333333333333")
+  (lib_symbols)
+  (symbol (lib_id "Regulator:LDO_3V3") (at 50 50 0) (unit 1) (in_bom yes) (on_board yes) (dnp no)
+    (uuid "cccccccc-cccc-4ccc-8ccc-cccccccccccc")
+    (property "Reference" "U1" (at 52 50 0))
+    (property "Value" "AP2112K-3.3" (at 52 52 0))
+    (property "Footprint" "Package_TO_SOT_SMD:SOT-23-5" (at 50 50 0))
+  )
+)
+`;
+    const rootPath = join(dir, "sensor.kicad_sch");
+    const subPath = join(dir, "power.kicad_sch");
+    await writeFile(rootPath, rootSch);
+    await writeFile(subPath, subSch);
+    const rootBefore = createHash("sha256").update(await readFile(rootPath)).digest("hex");
+    const subBefore = createHash("sha256").update(await readFile(subPath)).digest("hex");
+
+    const { client } = await connectOfflineStandalone(["--project", rootPath]);
+    try {
+      const schRes = await client.callTool({ name: "schematic_inspect", arguments: {} });
+      expect(schRes.isError).toBeFalsy();
+      const sch = schRes.structuredContent as Record<string, any>;
+      expect(sch["reader"]).toBe("file");
+      expect(sch["scope"]).toBe("saved-schematic-partial");
+      expect(sch["complete"]).toBe(false);
+      expect(sch["hierarchyResolved"]).toBe(true);
+      expect(sch["hierarchy"]["counts"]["sheets"]).toBe(2);
+      expect(sch["components"]["rows"].map((c: any) => c.ref)).toEqual(["R1", "R2", "U1"]);
+      expect(sch["unresolved"]["missingLibraries"]).toEqual(["Regulator:LDO_3V3"]);
+      expect(sch["unavailable"]["full_netlist"]).toBeTruthy();
+
+      const bomRes = await client.callTool({ name: "bom_extract", arguments: { includeDnp: true } });
+      expect(bomRes.isError).toBeFalsy();
+      const bom = bomRes.structuredContent as Record<string, any>;
+      expect(bom["reader"]).toBe("file");
+      expect(bom["bomKind"]).toBe("partial-bom");
+      expect(bom["purchasingReady"]).toBe(false);
+      expect(bom["cartSyncAllowed"]).toBe(false);
+      expect(bom["coverage"][0]["status"]).toBe("saved-schematic");
+      expect((bom["lines"] as Array<{ refs: string[] }>).flatMap((l) => l.refs).sort()).toEqual(["R1", "U1"]);
+      expect(bom["excluded"]["count"]).toBe(1);
+      expect(bom["excluded"]["items"][0]["ref"]).toBe("R2");
+
+      // Source files untouched
+      expect(createHash("sha256").update(await readFile(rootPath)).digest("hex")).toBe(rootBefore);
+      expect(createHash("sha256").update(await readFile(subPath)).digest("hex")).toBe(subBefore);
     } finally {
       await client.close();
     }

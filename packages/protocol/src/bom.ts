@@ -7,7 +7,15 @@ export interface BomSourceCoverage {
   directory: string;
   instanceIds: string[];
   multiplier: number;
-  status: "native-schematic" | "saved-netlist" | "missing-schematic" | "unavailable" | "failed" | "unused";
+  status:
+    | "native-schematic"
+    | "saved-schematic"
+    | "saved-netlist"
+    | "pcb-inventory"
+    | "missing-schematic"
+    | "unavailable"
+    | "failed"
+    | "unused";
   componentCount: number;
   reason?: string;
   sourceRevision?: string;

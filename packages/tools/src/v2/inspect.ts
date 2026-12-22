@@ -16,13 +16,15 @@ import { z } from "zod/v4";
 import { readSavedBoardModels } from "@fabdesk/kicad";
 import { parseBoard } from "@fabdesk/board-workflow";
 import { formatTooNew } from "../board-adopt";
-import { boardFileRows, boardLayerId, boardLayerName, FILE_READER_UNAVAILABLE, type BoardFileRows } from "../board-file-rows";
+import { assertValidKicadPcbSexpr, boardFileRows, boardLayerId, boardLayerName, FILE_READER_UNAVAILABLE, type BoardFileRows } from "../board-file-rows";
 import { PROJECT_FILES, exists, jailPath, readJsonOrNull } from "../fs";
+import { extractProjectBom } from "../project-bom";
 import { defineTool, ToolError } from "../registry";
 import { copperBoard, quality, qualityText, referenceFacts } from "../routing-quality";
+import { inspectSavedSchematicOffline } from "../saved-schematic";
 import type { DesignRow, DesignSelect, DrcReport } from "../services";
 import { compactTaskComparison, compareTaskCheckpoint, taskCheckpointText } from "../task-checkpoints";
-import { compactHierarchy, inspectSavedHierarchy, ok, p, table } from "../tools/common";
+import { compactHierarchy, inspectSavedHierarchy, ok, p, requireSchematic, table } from "../tools/common";
 import { formatKicadIpcSessionDiagnostics, kicadIpcSessionDiagnostics } from "../tools/diagnostic-evidence";
 import { selectSchematic } from "../tools/schematic-selection";
 import {
@@ -45,88 +47,7 @@ const READ_ONLY = {
   idempotentHint: true,
 } as const;
 
-/**
- * Strict S-expression check for KiCad PCB files:
- * - balanced parentheses and properly terminated double-quoted strings
- * - exactly one top-level list (no trailing content or multiple root forms)
- * - root atom is exact `kicad_pcb` (rejects `(kicad_pcb_invalid ...)`)
- */
-export function assertValidKicadPcbSexpr(text: string, boardRel: string): void {
-  let i = 0;
-  const n = text.length;
-  const skipWsAndComments = () => {
-    while (i < n) {
-      const ch = text[i]!;
-      if (ch === " " || ch === "\t" || ch === "\r" || ch === "\n") {
-        i++;
-      } else if (ch === ";") {
-        while (i < n && text[i] !== "\n") i++;
-      } else {
-        break;
-      }
-    }
-  };
-  skipWsAndComments();
-  if (i >= n || text[i] !== "(") {
-    throw new ToolError(
-      `Invalid or unsupported KiCad PCB file "${boardRel}": expected a (kicad_pcb ...) S-expression.`,
-      "invalid_args",
-      { pcb: boardRel },
-    );
-  }
-  i++; // consume '('
-  skipWsAndComments();
-  const atomStart = i;
-  while (i < n && !/[\s()";]/.test(text[i]!)) i++;
-  const rootAtom = text.slice(atomStart, i);
-  if (rootAtom !== "kicad_pcb") {
-    throw new ToolError(
-      `Invalid or unsupported KiCad PCB file "${boardRel}": expected root atom "kicad_pcb", found "${rootAtom || "<empty>"}".`,
-      "invalid_args",
-      { pcb: boardRel, rootAtom },
-    );
-  }
-  let depth = 1;
-  let inString = false;
-  while (i < n && depth > 0) {
-    const ch = text[i]!;
-    if (inString) {
-      if (ch === "\\") {
-        i += 2;
-        continue;
-      }
-      if (ch === '"') inString = false;
-      i++;
-      continue;
-    }
-    if (ch === '"') {
-      inString = true;
-    } else if (ch === ";") {
-      while (i < n && text[i] !== "\n") i++;
-      continue;
-    } else if (ch === "(") {
-      depth++;
-    } else if (ch === ")") {
-      depth--;
-    }
-    i++;
-  }
-  if (inString || depth !== 0) {
-    throw new ToolError(
-      `Invalid or truncated KiCad PCB file "${boardRel}": unbalanced S-expression.`,
-      "invalid_args",
-      { pcb: boardRel },
-    );
-  }
-  skipWsAndComments();
-  if (i < n) {
-    throw new ToolError(
-      `Invalid KiCad PCB file "${boardRel}": unexpected trailing content after root (kicad_pcb ...) form.`,
-      "invalid_args",
-      { pcb: boardRel },
-    );
-  }
-}
+export { assertValidKicadPcbSexpr };
 
 function isValidKicadPcbSexpr(text: string): boolean {
   try {
@@ -261,6 +182,7 @@ export const fabplane_status = defineTool({
       project: projectInfo,
       capabilities: {
         savedPcb: { state: "ready" as const },
+        savedSchematic: { state: "ready" as const },
         kicadCli,
         pcbBridge,
         routers,
@@ -524,7 +446,7 @@ export const pcb_inspect = defineTool({
   toolset: "core",
   title: "Inspect PCB geometry, nets, outline, rules, and routing quality",
   description:
-    "Inspect bounded facts from the saved PCB by kind, reference, net, layer, region, or point/radius. Components include padBbox and available courtyardBbox in board mm. Supports outline (exact bounds + edgeIds for pcb_outline), routing_quality (per-net widths, lengths, vias, diff pairs), islandsOfNet (copper connectivity islands), includeRules (.kicad_pro design rules & netclasses), and mechanical (3D model bounds/coverage).",
+    "Inspect bounded facts from the saved PCB by kind, reference, net, layer, region, or point/radius. Components include padBbox and courtyardBbox in board mm when available from the saved board or live bridge. Supports outline (exact bounds + edgeIds for pcb_outline), routing_quality (per-net widths, lengths, vias, diff pairs), islandsOfNet (copper connectivity islands), includeRules (.kicad_pro design rules & netclasses), and mechanical (3D model bounds/coverage).",
   inputSchema: {
     kinds: z.array(PcbInspectKind).min(1).max(13).optional(),
     references: z.array(z.string().min(1)).max(100).optional(),
@@ -942,7 +864,192 @@ export const schematic_inspect = defineTool({
       );
     }
 
-    const hierarchy = await inspectSavedHierarchy(ctx, project, undefined, {ownedFilesOnly: !!traces || !!firmwareMcu});
+    const cli = await ctx.services.kicad.resolveCli(ctx.signal).catch(() => null);
+    if (!cli) {
+      if (firmwareMcu || traces) {
+        throw new ToolError(
+          `${firmwareMcu ? "firmwareMcu" : "traces"} requires kicad-cli to export the native KiCad XML netlist.`,
+          "unavailable",
+          { capability: "kicadCli" },
+        );
+      }
+      const rootSchematic = await requireSchematic(project);
+      const projectFilePath = p(project, PROJECT_FILES.boardPro);
+      const offline = await inspectSavedSchematicOffline({
+        projectDir: project.dir,
+        rootSchematic,
+        ...((await exists(projectFilePath)) ? { projectFile: projectFilePath } : {}),
+        ownedFilesOnly: Boolean(ctx.board),
+      });
+      if (offline.sheets.length === 0 && offline.issues.length > 0) {
+        const first = offline.issues[0]!;
+        throw new ToolError(
+          `Invalid or unreadable root schematic "${first.path}": ${first.detail}`,
+          first.kind === "parse" ? "invalid_args" : "precondition",
+          { schematic: first.path, issues: offline.issues },
+        );
+      }
+      if (ctx.board) await ctx.runInScope!(async () => {});
+      const hierarchySummary = compactHierarchy(offline as unknown as Parameters<typeof compactHierarchy>[0], sheetOffset, cappedSheetLimit);
+      const effectiveLimit = Math.min(limit ?? (targeted ? 500 : 200), 2000);
+      const refFilter = references.length ? new Set(references.map((r) => r.toLowerCase())) : null;
+      const netFilter = netNames.length ? new Set(netNames.map((n) => n.toLowerCase())) : null;
+
+      const unavailable: Record<string, string> = {
+        full_netlist:
+          "kicad-cli is not installed; full hierarchical netlist resolution, bus/sheet-pin connectivity, and ERC are unavailable offline.",
+      };
+
+      const unresolvedNotes: string[] = [];
+      if (offline.unresolved.hierarchy.length) {
+        unresolvedNotes.push(`Unresolved hierarchy: ${offline.unresolved.hierarchy.join("; ")}`);
+      }
+      if (offline.unresolved.missingLibraries.length) {
+        unresolvedNotes.push(`Missing cached lib_symbols: ${offline.unresolved.missingLibraries.join(", ")}`);
+      }
+      if (offline.unresolved.duplicateReferences.length) {
+        unresolvedNotes.push(`Duplicate references: ${offline.unresolved.duplicateReferences.join(", ")}`);
+      }
+      if (offline.unresolved.unannotatedReferences.length) {
+        unresolvedNotes.push(`Unannotated references: ${offline.unresolved.unannotatedReferences.join(", ")}`);
+      }
+
+      if (detail === "summary" && !targeted && !sheet) {
+        const shownComponents = offline.components.slice(0, effectiveLimit);
+        const shownNets = offline.nets.slice(0, effectiveLimit);
+        const lines = [
+          `Saved schematic hierarchy (offline file reader, PARTIAL — not a complete circuit, rev ${offline.aggregateRevision.slice(0, 12)}): ${offline.counts.components} component(s), ${offline.counts.nets} observed net label(s), ${offline.counts.sheets} sheet(s).`,
+          `Hierarchy files resolved: ${offline.hierarchyResolved ? "yes" : "no (incomplete)"}.`,
+          ...unresolvedNotes,
+          ...(shownComponents.length
+            ? [
+                table(
+                  shownComponents.map((c) => ({
+                    ref: c.ref,
+                    value: c.value,
+                    symbol: c.libId,
+                    footprint: c.footprint,
+                    sheet: c.sheet,
+                    ...(c.dnp ? { dnp: "yes" } : {}),
+                  })),
+                ),
+              ]
+            : ["No placed non-power components found."]),
+        ];
+        return ok(lines.join("\n\n"), {
+          reader: "file" as const,
+          scope: "saved-schematic-partial" as const,
+          complete: false as const,
+          hierarchyResolved: offline.hierarchyResolved,
+          hierarchy: hierarchySummary,
+          components: {
+            total: offline.components.length,
+            returned: shownComponents.length,
+            truncated: offline.components.length > shownComponents.length,
+            rows: shownComponents,
+          },
+          nets: {
+            total: offline.nets.length,
+            returned: shownNets.length,
+            truncated: offline.nets.length > shownNets.length,
+            rows: shownNets,
+          },
+          unresolved: offline.unresolved,
+          unavailable,
+        });
+      }
+
+      // Sheet-level or filtered offline inspection
+      const matchedSheet = sheet
+        ? offline.sheetObjects.find(
+            (s) =>
+              s.hierarchyPath === sheet ||
+              s.nativePath === sheet ||
+              s.name === sheet ||
+              s.hierarchyPath.replace(/\/$/, "") === sheet.replace(/\/$/, ""),
+          )
+        : offline.sheetObjects[0];
+      if (!matchedSheet) {
+        const available = offline.sheetObjects
+          .slice(0, 15)
+          .map((s) => `${s.hierarchyPath} (${s.name}) [${s.nativePath}]`)
+          .join(", ");
+        throw new ToolError(
+          `Sheet "${sheet}" not found in saved schematic hierarchy. Available sheets: ${available || "(none)"}.`,
+          "invalid_args",
+          { sheet },
+        );
+      }
+
+      unavailable["live_sheet_ipc"] =
+        "Live schematic IPC objects and session ERC are unavailable offline; returning parsed objects from saved .kicad_sch files.";
+
+      const wantKind = new Set(kinds);
+      const filteredSymbols = matchedSheet.symbols
+        .filter((sym) => !refFilter || refFilter.has(sym.reference.toLowerCase()))
+        .slice(0, effectiveLimit);
+      const filteredNets = offline.nets
+        .filter((net) => {
+          if (sheet && !net.sheets.includes(matchedSheet.hierarchyPath)) return false;
+          if (netFilter && !netFilter.has(net.name.toLowerCase())) return false;
+          return true;
+        })
+        .slice(0, effectiveLimit);
+      const includeDetails = detail === "full" || targeted;
+
+      const textLines = [
+        `Sheet ${matchedSheet.hierarchyPath} (${matchedSheet.nativePath}, offline file reader, PARTIAL, rev ${matchedSheet.sha256.slice(0, 12)}): ${matchedSheet.symbols.length} symbols, ${matchedSheet.wires.length} wires, ${matchedSheet.localLabels.length} local/${matchedSheet.globalLabels.length} global/${matchedSheet.hierarchicalLabels.length} hierarchical labels.`,
+        ...unresolvedNotes,
+        ...(filteredSymbols.length
+          ? [
+              table(
+                filteredSymbols.map((s) => ({
+                  ref: s.reference,
+                  value: s.value,
+                  symbol: s.libId,
+                  footprint: s.footprint,
+                  at: `${s.position.x},${s.position.y}`,
+                })),
+              ),
+            ]
+          : ["No matching symbols."]),
+      ];
+
+      return ok(textLines.join("\n\n"), {
+        reader: "file" as const,
+        scope: "saved-schematic-partial" as const,
+        complete: false as const,
+        hierarchyResolved: offline.hierarchyResolved,
+        sheet: {
+          hierarchyPath: matchedSheet.hierarchyPath,
+          nativePath: matchedSheet.nativePath,
+          name: matchedSheet.name,
+        },
+        revision: matchedSheet.sha256,
+        hierarchy: hierarchySummary,
+        ...(wantKind.has("symbols") || wantKind.has("pins") ? { symbols: filteredSymbols } : {}),
+        ...(includeDetails && wantKind.has("wires") ? { wires: matchedSheet.wires.slice(0, effectiveLimit) } : {}),
+        ...(includeDetails && wantKind.has("labels")
+          ? {
+              localLabels: matchedSheet.localLabels.slice(0, effectiveLimit),
+              globalLabels: matchedSheet.globalLabels.slice(0, effectiveLimit),
+              hierarchicalLabels: matchedSheet.hierarchicalLabels.slice(0, effectiveLimit),
+            }
+          : {}),
+        ...(includeDetails && wantKind.has("junctions")
+          ? { junctions: matchedSheet.junctions.slice(0, effectiveLimit) }
+          : {}),
+        ...(includeDetails && wantKind.has("noConnects")
+          ? { noConnects: matchedSheet.noConnects.slice(0, effectiveLimit) }
+          : {}),
+        ...(includeDetails && wantKind.has("texts") ? { texts: matchedSheet.texts.slice(0, effectiveLimit) } : {}),
+        nets: filteredNets,
+        unresolved: offline.unresolved,
+        unavailable,
+      });
+    }
+
+    const hierarchy = await inspectSavedHierarchy(ctx, project, cli, {ownedFilesOnly: !!traces || !!firmwareMcu});
     if (ctx.board) await ctx.runInScope!(async () => {});
     const hierarchySummary = compactHierarchy(hierarchy, sheetOffset, cappedSheetLimit);
 
@@ -1078,5 +1185,76 @@ export const schematic_inspect = defineTool({
   },
 });
 
-export const v2InspectTools = [fabplane_status, project_status, pcb_inspect, schematic_inspect] as const;
+export const bom_extract = defineTool({
+  name: "bom_extract",
+  toolset: "core",
+  title: "Extract read-only project BOM or board inventory",
+  description:
+    "Read-only BOM extraction backed by the project BOM model. Uses native KiCad schematic BOM when kicad-cli is available, offline saved .kicad_sch parsing when kicad-cli is absent, saved netlist when no schematic exists, or clearly scoped board-inventory when only a .kicad_pcb is present (never promoted to a purchasing BOM). Preserves assembly manifest multipliers, repeat sheet instances, DNP exclusions, and off-board parts. Never writes files.",
+  inputSchema: {
+    includeDnp: z
+      .boolean()
+      .default(false)
+      .describe("Include DNP / exclude_from_bom items in the returned `excluded.items` list (omitted from fitted quantities)."),
+    variant: z
+      .string()
+      .trim()
+      .min(1)
+      .max(100)
+      .optional()
+      .describe("Named KiCad variant declared in board.kicad_pro (requires kicad-cli)."),
+    pcb: z
+      .string()
+      .min(1)
+      .optional()
+      .describe("Project-relative .kicad_pcb path for single-board PCB footprint inventory."),
+  },
+  annotations: READ_ONLY,
+  handler: async ({ includeDnp, variant, pcb }, ctx) => {
+    const result = await extractProjectBom(ctx, {
+      includeDnp,
+      ...(variant ? { variant } : {}),
+      ...(pcb ? { pcb } : {}),
+    });
+
+    const scopeLabel =
+      result.bomKind === "board-inventory"
+        ? "BOARD INVENTORY ONLY (PCB footprints; not a purchasing BOM)"
+        : result.bomKind === "assembly-bom"
+          ? "Complete native project BOM"
+          : "Partial project BOM (review coverage before purchasing)";
+
+    const coverageSummary = result.coverage
+      .map(
+        (c) =>
+          `${c.name}: ${c.status} (x${c.multiplier}, ${c.componentCount} parts)${c.reason ? ` — ${c.reason}` : ""}`,
+      )
+      .join("\n");
+
+    const lines = [
+      `${scopeLabel} [${result.reader}, rev ${result.revision.slice(0, 12)}]: ${result.lines.length} line(s), ${result.excluded.count} excluded/DNP.`,
+      `Purchasing ready: ${result.purchasingReady ? "yes" : "no"} | Cart sync allowed: ${result.cartSyncAllowed ? "yes" : "no"}`,
+      ...(coverageSummary ? [`Coverage:\n${coverageSummary}`] : []),
+      ...(result.issues.length ? [`Issues:\n- ${result.issues.join("\n- ")}`] : []),
+      ...(result.lines.length
+        ? [
+            table(
+              result.lines.map((l) => ({
+                source: l.source,
+                refs: l.refs.join(", "),
+                qty: l.qty,
+                name: l.name,
+                footprint: l.footprint ?? "",
+                mpn: l.mpn ?? "",
+              })),
+            ),
+          ]
+        : ["No BOM lines extracted."]),
+    ];
+
+    return ok(lines.join("\n\n"), result);
+  },
+});
+
+export const v2InspectTools = [fabplane_status, project_status, pcb_inspect, schematic_inspect, bom_extract] as const;
 void exists;

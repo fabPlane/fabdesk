@@ -10,6 +10,8 @@ const cues: Record<string, string> = {
     "Board geometry, pads, rules, nets, lengths, vias or mechanical coverage.",
   schematic_inspect:
     "Sheets, firmwareMcu straps and wiring. Use traces alone for fitted R/L/FB paths.",
+  bom_extract:
+    "Read-only BOM or PCB board inventory with source coverage, repeat instances and DNP exclusions.",
   board_check:
     "DRC, parity, ERC, lint, intent rules, rails, drillProfile limits and camDir readback. drc=false for mating or pinChecks only.",
   part_describe:

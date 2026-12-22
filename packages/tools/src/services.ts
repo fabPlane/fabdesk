@@ -791,7 +791,7 @@ export interface KicadService {
   ): Promise<{ sourceRevision: string; sourceFiles: Array<{ path: string; sha256: string }>; sheets: Array<{ name: string; svg: Uint8Array; nativeSheet?: { identity: string; hierarchyPath: string; nativePath: string; pageNumber: number } }> }>;
   exportOwnedSchematicBom(
     cli: KicadCli,
-    opts: { projectDir: string; hierarchy: SchematicHierarchy; signal?: AbortSignal },
+    opts: { projectDir: string; hierarchy: SchematicHierarchy; variant?: string; includeDnp?: boolean; signal?: AbortSignal },
   ): Promise<{ sourceRevision: string; sourceFiles: Array<{ path: string; sha256: string }>; csv: string }>;
   exportSchematicSvg(
     cli: KicadCli,

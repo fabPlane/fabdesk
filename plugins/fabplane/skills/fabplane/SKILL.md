@@ -16,7 +16,7 @@ a viewer into subsequent calls. For projects with several boards, specify the pr
   (works without a project or account).
 - Use `project_status` for saved files, KiCad and router availability. For help with inputs,
   try `project_status {"help":"board_check.pinChecks"}`.
-- Use `pcb_inspect` and `schematic_inspect` for engineering questions. Use `render_view`
+- Use `pcb_inspect`, `schematic_inspect`, and `bom_extract` for engineering and parts questions. Use `render_view`
   for images or a 3D model, for example `{"kind":"3d","format":"glb"}`.
 - When the host offers `board_viewer`, open it for interactive viewing. Choose `view` from
   `pcb`, `schematic`, `3d` or `drawings`. Pass a project-relative `drawing` for a DXF, SVG,

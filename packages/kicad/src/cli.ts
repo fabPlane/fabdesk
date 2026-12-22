@@ -187,6 +187,7 @@ export async function findKicadCli(
   explicit?: string,
   opts: { extraLocations?: string[]; trace?: KicadInvocationTracer; minimumVersion?: string; signal?: AbortSignal } = {},
 ): Promise<KicadCli | null> {
+  if (process.env["FABDESK_DISABLE_KICAD_CLI"] === "1") return null;
   return probeKicadCli(
     [
       explicit,
