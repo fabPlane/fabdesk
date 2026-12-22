@@ -34,6 +34,7 @@ import {
   routingCopperLayers,
   type PairDefinition,
 } from "../routing-quality";
+import { ensureEngineReadyWithConsent } from "../v2/engine-setup";
 import { installHintFor, runTraceMaker } from "../routers";
 import { inspectOwnedProjectFile } from "../assembly";
 import { expectedPcbSource } from "../pcb-output";
@@ -876,10 +877,10 @@ async function executeRoute(
         if (rec.router === "tracemaker") {
           let binary = ctx.services.routers?.executable("tracemaker");
           if (!binary && ctx.services.routers) {
-            // install on first use, as the board tools do (off with Settings autoInstallEngines)
-            const got = await ctx.services.routers.ensure("tracemaker", { onLine: (line) => ctx.progress(0, line) });
+            const got = await ensureEngineReadyWithConsent(ctx, "tracemaker", {
+              reason: "route_run requested TraceMaker",
+            });
             binary = got.path ?? undefined;
-            if (!binary && got.why) throw new ToolError(got.why, "unavailable");
           }
           if (!binary) {
             throw new ToolError(

@@ -19,7 +19,7 @@ Pass `project` as an ID, name or absolute path when no project is selected, and 
 
 - **Inspect & verify**: `fabplane_status`, `read_guide`, `project_status`, `pcb_inspect`, `schematic_inspect`, `bom_extract`, `board_check`, `render_view` (and `board_viewer` when offered by the host).
 - **Parts & authoring**: `parts_search`, `part_describe`, `schematic_edit`, `circuit_build`, `pcb_update_from_schematic`, `board_eco`.
-- **Layout & routing**: `pcb_outline`, `pcb_place`, `pcb_copper`, `board_silk`, `board_route`, `job_control`.
+- **Layout & routing**: `pcb_outline`, `pcb_place`, `pcb_copper`, `board_silk`, `board_route`, `engine_setup`, `job_control`.
 - **Deliver & revisions**: `board_export` (`cam`, `bom`, `bom_jlc`, `dxf`, `stencil`, `laser_stencil`), `board_revision`.
 
 ## Optional domains

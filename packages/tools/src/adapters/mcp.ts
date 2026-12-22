@@ -34,6 +34,12 @@ import {
 import { p } from "../tools/common";
 import { registerMcpApps, type McpAppsMode } from "./mcp-apps";
 import { readProjectStatusEvidence } from "../tools/project-status-evidence";
+import {
+  formatEngineApprovalPrompt,
+  type EngineApprovalDecision,
+  type EngineApprovalRequester,
+  type EngineInstallPlan,
+} from "../routers/consent";
 
 /** How often a long-running tool repeats its last progress so the MCP client does not call it idle. */
 export const MCP_PROGRESS_HEARTBEAT_MS = 30_000;
@@ -84,6 +90,8 @@ export type AttachOptions = {
   uiRegistry?: ToolRegistry;
   /** Optional MCP domains enabled for this session (always includes `"core"`). */
   domains?: readonly string[];
+  /** Optional fallback approval hook (e.g. Fabdesk native desktop approval card) when the MCP client does not support form elicitation. */
+  fallbackEngineApproval?: EngineApprovalRequester;
   /** The durable wait for this session's client (`ToolSession.durableWaitMs`); undefined keeps the default. */
   durableWaitMs?: (client: McpClientHint | undefined) => number | undefined;
 };
@@ -114,6 +122,64 @@ export function attachToRegistry(
   };
   const clientName = (): string | undefined => announced?.name ?? (server.server.getClientVersion() as McpClientHint | undefined)?.name;
   const waitFor = opts.durableWaitMs;
+  const requestEngineApproval: EngineApprovalRequester = async (
+    plan: EngineInstallPlan,
+    signal: AbortSignal,
+  ): Promise<EngineApprovalDecision> => {
+    if (process.env["FABDESK_NONINTERACTIVE"] === "1") {
+      return { decision: "unavailable", reason: "Session is running in non-interactive mode (FABDESK_NONINTERACTIVE=1)." };
+    }
+    const caps = server.server.getClientCapabilities();
+    const elicitation = caps?.elicitation as { form?: unknown } | undefined;
+    const supportsForm =
+      Boolean(elicitation) &&
+      (elicitation?.form !== undefined || Object.keys(elicitation ?? {}).length === 0);
+    if (supportsForm) {
+      try {
+        const res = await server.server.elicitInput(
+          {
+            mode: "form",
+            message: formatEngineApprovalPrompt(plan),
+            requestedSchema: {
+              type: "object",
+              properties: {
+                confirm: {
+                  type: "boolean",
+                  title: "Approve installation",
+                  description: `Confirm downloading and installing ${plan.engine} (plan ${plan.planDigest})`,
+                },
+              },
+              required: ["confirm"],
+            },
+          },
+          { signal },
+        );
+        if (res.action === "accept" && res.content?.["confirm"] === true) {
+          return { decision: "approved", source: "mcp_elicitation" };
+        }
+        if (res.action === "cancel") {
+          return { decision: "cancelled", reason: "User cancelled the installation prompt." };
+        }
+        return { decision: "declined", reason: "User declined the installation plan." };
+      } catch (error) {
+        if (signal.aborted) {
+          return { decision: "cancelled", reason: "Installation approval cancelled." };
+        }
+        const msg = error instanceof Error ? error.message : String(error);
+        if (opts.fallbackEngineApproval) {
+          return opts.fallbackEngineApproval(plan, signal);
+        }
+        return { decision: "unavailable", reason: `Host elicitation failed: ${msg}` };
+      }
+    }
+    if (opts.fallbackEngineApproval) {
+      return opts.fallbackEngineApproval(plan, signal);
+    }
+    return {
+      decision: "unavailable",
+      reason: "Connected MCP client does not advertise form elicitation and no native approval UI is available.",
+    };
+  };
 
   const session: ToolSession = {
     id: sessionId,
@@ -136,6 +202,7 @@ export function attachToRegistry(
     },
     availableTools: () =>
       [...registered.entries()].filter(([, tool]) => tool.enabled).map(([name]) => name),
+    requestEngineApproval,
     ...(waitFor
       ? { durableWaitMs: () => waitFor(announced ?? (server.server.getClientVersion() as McpClientHint | undefined)) }
       : {}),

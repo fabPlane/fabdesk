@@ -1323,6 +1323,10 @@ export interface CoreServices {
   cadKernels?: import("./cad-kernel").CadKernelHost;
   /** Install-on-demand autorouter catalog (Settings → Routers). */
   routers?: RouterRegistry;
+  /** Optional trusted native approval UI callback (e.g. Fabdesk Desktop `agent.approval_requested`). */
+  requestEngineApproval?: import("./routers/consent").EngineApprovalRequester;
+  /** Optional per-runtime engine consent store (defaults to shared process manager keyed by sessionId + planDigest). */
+  engineConsent?: import("./routers/consent").EngineConsentManager;
   /**
    * Run a heavy board computation in a child process of the core (its own heap, killable, the event loop stays free).
    * Absent (tests, embedded hosts), tools run the computation in-process.

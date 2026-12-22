@@ -544,6 +544,9 @@ export async function serve(opts: ServeOptions = {}): Promise<Daemon> {
       enabledFor: (token) => runs.isSupervisedRunToken(token),
       handle: (token, req) => runs.permissionPrompt(token, req),
     },
+    engineApproval: {
+      handle: (token, plan, signal) => runs.requestEngineInstallApproval(token, plan, signal),
+    },
     // only agents whose tool timeout fabdesk raised wait the full durable wait (Cursor and Grok keep their default)
     hasProject: token => Boolean(tokens.lookup(token)?.projectId),
     resolveProject: (ref) => projects.resolve(ref),

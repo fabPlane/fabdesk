@@ -24,6 +24,12 @@ import { bundledHint, installHintFor } from "./hints";
 import { findBundledKrtDir, krtRootProblem, krtVersionAt, setupKrt, type KrtSetupDeps, type KrtSetupResult } from "./krt";
 import { parseTraceMakerVersion, resolveTraceMakerInstallArtifact } from "./tracemaker-release";
 import { extractZipArchive } from "./zip";
+import {
+  buildEngineInstallPlan,
+  sharedEngineConsentManager,
+  type EngineConsentManager,
+  type EngineInstallPlan,
+} from "./consent";
 
 export { extractZipArchive };
 
@@ -84,11 +90,30 @@ export type TraceMakerPlacerState = NonNullable<RouterSnapshot["placer"]>;
 export type PlacerEnsureResult = { path: string | null; why?: string; installed?: boolean };
 
 /** What `ensure` found or did: the path to run, or why there is none (already phrased for the agent). */
-export type EngineEnsureResult = { id: RouterCatalogId; path: string | null; why?: string; installed?: boolean };
+export type EngineEnsureResult = {
+  id: RouterCatalogId;
+  path: string | null;
+  why?: string;
+  installed?: boolean;
+  /** Structured failure code when installation was blocked by policy, consent, or offline mode. */
+  code?: string;
+  /** Structured installation plan when installation is needed. */
+  plan?: EngineInstallPlan;
+};
 
 export type EngineEnsureOptions = RouterInstallOptions & {
-  /** An explicit request (the `board_engines` tool, Settings): ignores `autoInstallEngines` and retries a failure. */
+  /** An explicit request (the `engine_setup` tool, Settings): ignores `autoInstallEngines` and retries a failure. */
   explicit?: boolean;
+  /** Why this engine is being requested (included in the structured installation plan). */
+  reason?: string;
+  /** Cancellation signal wired to `cancel(id)` while installing. */
+  signal?: AbortSignal;
+  /** Verified server-side single-use consent grant bound to `(sessionId, planDigest)`. */
+  consent?: {
+    sessionId: string;
+    planDigest: string;
+    manager?: EngineConsentManager;
+  };
 };
 
 export type RouterRegistryDeps = {
@@ -101,6 +126,11 @@ export type RouterRegistryDeps = {
   env?: NodeJS.ProcessEnv;
   /** Live settings (re-read on each install). Env FABDESK_TRACEMAKER_MANIFEST_URL still wins. */
   settings?: () => RouterRegistrySettings;
+  /**
+   * When true, `ensure()` and `ensurePlacer()` never download or upgrade optional software
+   * without a verified single-use `(sessionId, planDigest)` consent grant.
+   */
+  requireConsent?: boolean;
   spawn?: (cmd: string, args: string[]) => Promise<number>;
   /** KRT's post-extract step (venv + packages); injectable so tests need no Python or network. */
   krtSetup?: (root: string, deps: KrtSetupDeps) => Promise<KrtSetupResult>;
@@ -142,6 +172,11 @@ export function bridgeRouterReady(bridge: BridgeRouterStatus | null | undefined,
 export interface RouterRegistry {
   list(preferredRouter?: RouterCatalogId): RouterList;
   get(id: RouterCatalogId): RouterSnapshot;
+  /** Build a structured installation plan (with `planDigest` and grouped dependencies) without downloading or writing anything. */
+  planInstall?(
+    id: RouterCatalogId,
+    opts?: { reason?: string; hasActiveSessions?: boolean; javaAvailable?: boolean },
+  ): EngineInstallPlan;
   install(id: RouterCatalogId, opts?: RouterInstallOptions): Promise<RouterSnapshot>;
   /**
    * The engine's runnable path, installing it first when it is missing and installable (one shared install for
@@ -254,6 +289,24 @@ class FileRouterRegistry implements RouterRegistry {
     return this.snapshot(entry);
   }
 
+  planInstall(
+    id: RouterCatalogId,
+    opts: { reason?: string; hasActiveSessions?: boolean; javaAvailable?: boolean } = {},
+  ): EngineInstallPlan {
+    const entry = this.entry(id);
+    const snap = this.snapshot(entry);
+    return buildEngineInstallPlan({
+      id,
+      entry,
+      snapshot: snap,
+      home: this.deps.home,
+      reason: opts.reason ?? `Install optional engineering engine "${entry.displayName}"`,
+      env: this.env,
+      ...(opts.hasActiveSessions !== undefined ? { hasActiveSessions: opts.hasActiveSessions } : {}),
+      ...(opts.javaAvailable !== undefined ? { javaAvailable: opts.javaAvailable } : {}),
+    });
+  }
+
   executable(id: RouterCatalogId): string | null {
     const snap = this.get(id);
     return snap.ready && snap.path ? snap.path : null;
@@ -266,6 +319,8 @@ class FileRouterRegistry implements RouterRegistry {
   }
 
   startBackground(id: RouterCatalogId): Promise<EngineEnsureResult> | null {
+    // Background installs must never silently download optional software without trusted plan consent.
+    if (this.deps.requireConsent) return null;
     if (!this.catalog.some(entry => entry.id === id)) return null;
     if (this.backgroundStarted.has(id) || this.inflight.has(id) || this.get(id).ready || !this.canAutoInstall(id)) return null;
     this.backgroundStarted.add(id);
@@ -310,22 +365,79 @@ class FileRouterRegistry implements RouterRegistry {
     if (this.env["FABDESK_OFFLINE"] === "1") {
       const envName = this.overrideEnv(id);
       const hint = envName ? ` set ${envName} or` : "";
+      const plan = this.planInstall(id, { ...(opts.reason ? { reason: opts.reason } : {}) });
       return {
         id,
         path: null,
-        why: `Offline mode (FABDESK_OFFLINE=1): ${entry.displayName} is not installed locally;${hint} install when online.`,
+        code: "offline",
+        plan,
+        why: `Offline mode (FABDESK_OFFLINE=1): ${entry.displayName} is not installed locally;${hint} install when online (${plan.manualCommand}).`,
       };
     }
     if (!opts.explicit) {
-      if (this.deps.settings?.().autoInstallEngines === false)
-        return { id, path: null, why: `${entry.displayName} is not installed and automatic installs are off (Settings autoInstallEngines). Install it in Settings → Routers.` };
+      if (this.deps.settings?.().autoInstallEngines === false) {
+        const plan = this.planInstall(id, { ...(opts.reason ? { reason: opts.reason } : {}) });
+        return {
+          id,
+          path: null,
+          code: "auto_install_disabled",
+          plan,
+          why: `${entry.displayName} is not installed and automatic installs are off (Settings autoInstallEngines). Run \`${plan.manualCommand}\` or enable setup offers in Settings → Routers.`,
+        };
+      }
       const failed = this.autoFailed.get(id);
       if (failed) return { id, path: null, why: `${failed} (not retried automatically; install in Settings → Routers to retry)` };
+    }
+    if (this.deps.requireConsent || opts.consent) {
+      const plan = this.planInstall(id, { ...(opts.reason ? { reason: opts.reason } : {}) });
+      if (!opts.consent) {
+        return {
+          id,
+          path: null,
+          code: "consent_required",
+          plan,
+          why: `Trusted user approval is required before downloading ${entry.displayName} (${plan.planDigest}). Manual setup: ${plan.manualCommand}`,
+        };
+      }
+      if (opts.consent.planDigest !== plan.planDigest) {
+        return {
+          id,
+          path: null,
+          code: "plan_changed_reapproval_required",
+          plan,
+          why: `Installation plan for ${entry.displayName} changed (approved ${opts.consent.planDigest}, current ${plan.planDigest}). Fresh approval is required.`,
+        };
+      }
+      const manager = opts.consent.manager ?? sharedEngineConsentManager();
+      const consumed = manager.consumeGrant(opts.consent.sessionId, opts.consent.planDigest);
+      if (!consumed.ok) {
+        return {
+          id,
+          path: null,
+          code: consumed.code,
+          plan,
+          why: consumed.message,
+        };
+      }
     }
     this.autoFailed.delete(id);
     const waiting = this.inflight.get(id);
     if (!waiting) opts.onLine?.(`${entry.displayName} is not installed: installing it now (0 s so far)`);
-    const done = await this.install(id, opts.onLine ? { onLine: opts.onLine } : {});
+    const onAbort = () => {
+      void this.cancel(id);
+    };
+    if (opts.signal) {
+      if (opts.signal.aborted) {
+        return { id, path: null, code: "cancelled", why: `${entry.displayName} installation cancelled.` };
+      }
+      opts.signal.addEventListener("abort", onAbort, { once: true });
+    }
+    let done: RouterSnapshot;
+    try {
+      done = await this.install(id, opts.onLine ? { onLine: opts.onLine } : {});
+    } finally {
+      opts.signal?.removeEventListener("abort", onAbort);
+    }
     if (done.ready && done.path) {
       opts.onLine?.(`${entry.displayName} ${done.versionInstalled ?? ""} installed at ${done.path}`.replace(/\s+/g, " "));
       return { id, path: done.path, installed: true };
@@ -370,6 +482,22 @@ class FileRouterRegistry implements RouterRegistry {
     }));
     if (resolved.origin !== "binary") return failed(`tracemaker-place is not beside ${tm.path}, and no TraceMaker binary release is reachable to reinstall from (${(resolved.warning ?? "source-only fallback").replace(/[.\s]*$/, "")}). Set ${TRACEMAKER_PLACE_ENV} to a tracemaker-place.`);
     if (!resolved.placer) return failed(`tracemaker-place is not beside ${tm.path}, and the published TraceMaker release has none yet (its archives predate it; the weekly TraceMaker binaries job adds it). Set ${TRACEMAKER_PLACE_ENV} to a tracemaker-place meanwhile.`);
+    if (this.deps.requireConsent || opts.consent) {
+      const plan = this.planInstall("tracemaker", {
+        reason: opts.reason ?? "Upgrade TraceMaker to include tracemaker-place",
+      });
+      if (!opts.consent) {
+        return {
+          path: null,
+          why: `Trusted user approval is required before upgrading TraceMaker for tracemaker-place (${plan.planDigest}). Manual setup: ${plan.manualCommand}`,
+        };
+      }
+      const manager = opts.consent.manager ?? sharedEngineConsentManager();
+      const consumed = manager.consumeGrant(opts.consent.sessionId, plan.planDigest);
+      if (!consumed.ok) {
+        return { path: null, why: consumed.message };
+      }
+    }
     opts.onLine?.(`TraceMaker at ${tm.path} has no tracemaker-place (an older archive): reinstalling it from the current release`);
     const done = await this.install("tracemaker", { replace: true, ...(opts.onLine ? { onLine: opts.onLine } : {}) });
     const after = placer();

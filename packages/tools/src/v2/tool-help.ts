@@ -5,19 +5,19 @@ import { ToolError, ToolRegistry, type ToolDef } from "../registry";
  * through project_status and the CLI, including inside network-isolated sessions. */
 const cues: Record<string, string> = {
   fabplane_status:
-    "Runtime mode, access, project and engine/cloud readiness. Works offline.",
+    "Runtime, access, project and engine/cloud readiness (offline).",
   read_guide:
-    "Runtime-aware workflow guide by topic. Works offline without a project.",
+    "Runtime-aware workflow guide by topic (offline, no project).",
   project_status:
-    "Project files, tools and DRC changes. Pass help for usage or examples.",
+    "Project files, tools and DRC changes. Pass help for examples.",
   pcb_inspect:
-    "Board geometry, pads, rules, nets, lengths, vias or mechanical coverage.",
+    "Board geometry, pads, rules, nets, lengths, vias or coverage.",
   schematic_inspect:
-    "Sheets, firmwareMcu straps and wiring. Use traces alone for fitted R/L/FB paths.",
+    "Sheets, firmwareMcu straps and wiring. Use traces for fitted R/L/FB paths.",
   bom_extract:
-    "Read-only BOM or PCB board inventory with source coverage, repeat instances and DNP exclusions.",
+    "Read-only BOM or PCB inventory with coverage, repeats and DNP exclusions.",
   board_check:
-    "DRC, parity, ERC, lint, intent rules, rails, drillProfile limits and camDir readback. drc=false for mating or pinChecks only.",
+    "DRC, parity, ERC, lint, intent, rails, drills and camDir readback. drc=false for mating/pinChecks.",
   part_describe:
     "Pins, PDF citations and LCSC stock. Check compatibility or batch up to 25 IDs.",
   schematic_edit:
@@ -37,7 +37,9 @@ const cues: Record<string, string> = {
   board_silk:
     "Check, solve or render silk. Review before adoption.",
   board_route:
-    "Route, repair, adopt, unroute or diagnose opens. action=measure with pathPairs for skew (no DRC).",
+    "Route, repair, adopt, unroute or diagnose opens. action=measure with pathPairs for skew.",
+  engine_setup:
+    "Plan, approve+install or verify optional engines.",
   job_control: "List, inspect, wait for or cancel project jobs.",
   render_view: "Render PCB, schematic, 3D or handoff views.",
   board_export:

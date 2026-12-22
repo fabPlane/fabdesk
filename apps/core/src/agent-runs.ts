@@ -22,7 +22,14 @@ import type {
   RuntimeMode,
   Settings,
 } from "@fabdesk/protocol";
-import { ToolError, type ProjectHandle, type ToolAnnotations } from "@fabdesk/tools";
+import {
+  formatEngineApprovalPrompt,
+  ToolError,
+  type EngineApprovalDecision,
+  type EngineInstallPlan,
+  type ProjectHandle,
+  type ToolAnnotations,
+} from "@fabdesk/tools";
 import type { Store } from "./db";
 import { newId } from "./db";
 import { logger, errMsg } from "./log";
@@ -573,6 +580,42 @@ export class AgentRunManager {
           message:
             "The user denied this tool call. Do not retry it; ask or choose another approach.",
         };
+  }
+
+  /** Native Fabdesk Desktop approval fallback for optional engine installations (PR 7B). */
+  async requestEngineInstallApproval(
+    token: string | null,
+    plan: EngineInstallPlan,
+    signal: AbortSignal,
+  ): Promise<EngineApprovalDecision> {
+    if (process.env["FABDESK_NONINTERACTIVE"] === "1") {
+      return {
+        decision: "unavailable",
+        reason: "Session is running in non-interactive mode (FABDESK_NONINTERACTIVE=1).",
+      };
+    }
+    const info = this.deps.tokens.lookup(token);
+    const run = info?.kind === "run" && info.runId ? this.active.get(info.runId) : undefined;
+    if (!run) {
+      return {
+        decision: "unavailable",
+        reason: "No active Fabdesk desktop run is attached to collect engine approval.",
+      };
+    }
+    if (signal.aborted) {
+      return { decision: "cancelled", reason: "Installation approval cancelled." };
+    }
+    const decision = await this.requestApproval(run, {
+      tool: "engine_setup",
+      input: plan,
+      summary: formatEngineApprovalPrompt(plan),
+    });
+    if (signal.aborted) {
+      return { decision: "cancelled", reason: "Installation approval cancelled." };
+    }
+    return decision === "approve"
+      ? { decision: "approved", source: "fabdesk_approval" }
+      : { decision: "declined", reason: "User denied the engine installation plan in Fabdesk." };
   }
 
   /* ---------- runs ---------- */

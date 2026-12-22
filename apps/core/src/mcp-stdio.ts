@@ -228,6 +228,22 @@ export async function runMcpStdio(opts: McpStdioOptions = {}): Promise<void> {
   await standalone(opts, projectDir, requestedMode, requestedDomains);
 }
 
+/** Relay server→client reverse requests (e.g. `elicitation/create`, `roots/list`) from upstream daemon to downstream host. */
+export function forwardReverseRequests(upstreamClient: Client, downstreamServer: () => Server | null): void {
+  const Any = z.looseObject({});
+  upstreamClient.fallbackRequestHandler = async (request, extra) => {
+    const target = downstreamServer();
+    if (!target) {
+      throw new ToolError("Downstream stdio server is not ready to handle reverse requests.", "unavailable");
+    }
+    return await target.request(
+      { method: request.method, ...(request.params !== undefined ? { params: request.params } : {}) } as never,
+      Any as never,
+      { signal: extra.signal },
+    );
+  };
+}
+
 /** Generic JSON-RPC proxy: every request/notification is forwarded verbatim in both directions. */
 async function proxyToDaemon(
   hs: DaemonHandshake,
@@ -239,12 +255,16 @@ async function proxyToDaemon(
 ): Promise<void> {
   type Upstream = { client: Client; transport: StreamableHTTPClientTransport };
   let server: Server | null = null;
-  const open = async (withApps: boolean): Promise<Upstream> => {
+  const open = async (
+    withApps: boolean,
+    hostCaps: Record<string, unknown> = {},
+    hostInfo?: { name: string; version: string },
+  ): Promise<Upstream> => {
     const client = new Client(
-      { name: "fabdesk-core-stdio", version: hs.version },
-      { capabilities: {} },
+      hostInfo ?? { name: "fabdesk-core-stdio", version: hs.version },
+      { capabilities: hostCaps as never },
     );
-    // The daemon sees this proxy's capabilities, not the host's, so MCP Apps are requested explicitly.
+    forwardReverseRequests(client, () => server);
     const url = new URL(`http://${hs.host}:${hs.port}/mcp`);
     if (withApps) url.searchParams.set("apps", "on");
     if (mode) url.searchParams.set("mode", mode);
@@ -281,7 +301,9 @@ async function proxyToDaemon(
     return { client, transport };
   };
   let upstream = await open(apps);
-  // A host that advertises MCP Apps (known only after its initialize) gets a session with the views.
+  // Once the downstream host completes initialize, reopen upstream with the host's real capabilities
+  // (elicitation, roots, MCP Apps) and clientInfo so reverse requests and capability checks work identically
+  // over the daemon-proxied path as over direct stdio.
   let ready: Promise<void> = Promise.resolve();
   const remoteCaps = upstream.client.getServerCapabilities() ?? {};
   server = new Server(
@@ -290,14 +312,22 @@ async function proxyToDaemon(
   );
   const downstream = server;
   downstream.oninitialized = () => {
-    if (apps || !clientSupportsApps(downstream.getClientCapabilities())) return;
+    const hostCaps = (downstream.getClientCapabilities() ?? {}) as Record<string, unknown>;
+    const hostInfo = downstream.getClientVersion();
+    const needsApps = !apps && clientSupportsApps(downstream.getClientCapabilities());
+    const hasHostIdentity = Object.keys(hostCaps).length > 0 || Boolean(hostInfo?.name);
+    if (!needsApps && !hasHostIdentity) return;
     ready = (async () => {
       const previous = upstream;
-      upstream = await open(true);
+      upstream = await open(apps || needsApps, hostCaps, hostInfo);
       previous.client.onclose = () => {};
       await previous.transport.terminateSession().catch(() => {});
       await previous.client.close().catch(() => {});
-    })().catch((e) => logger.warn("MCP Apps session failed; keeping the plain one", { error: errMsg(e) }));
+    })().catch((e) =>
+      logger.warn("failed to reopen daemon session with host capabilities; keeping initial session", {
+        error: errMsg(e),
+      }),
+    );
   };
   forwardRequests(downstream, async () => {
     await ready;
@@ -384,6 +414,7 @@ function extractJobIdFromText(text: string | undefined): string | null {
 const GLOBAL_TOOLS_NO_PROJECT_ARG: ReadonlySet<string> = new Set([
   "fabplane_status",
   "read_guide",
+  "engine_setup",
   "request_project_creation",
 ]);
 

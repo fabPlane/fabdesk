@@ -21,6 +21,7 @@ import { v2PartsTools } from "./parts";
 import { v2AuthorTools } from "./author";
 import { v2PcbTools } from "./pcb";
 import { v2RouteTools } from "./route";
+import { engine_setup } from "./engine-setup";
 import { v2DeliverTools } from "./deliver";
 import { V2_CAD_TOOLS, V2_SIM_TOOLS } from "./domains";
 import { V2_COMMENTS_TOOLS, V2_CONNECTIONS_TOOLS, V2_SHOPPING_TOOLS } from "./workspace";
@@ -67,6 +68,7 @@ export * from "./parts";
 export * from "./author";
 export * from "./pcb";
 export * from "./route";
+export * from "./engine-setup";
 export * from "./deliver";
 export * from "./workspace";
 
@@ -84,8 +86,9 @@ export const V2_CORE_TOOLS: readonly ToolDef[] = [
   ...v2AuthorTools.map(asV2Core),
   // Direct PCB Layout, Copper, ECO & Silkscreen (5)
   ...v2PcbTools.map(asV2Core),
-  // Unified Routing & Durable Jobs (2)
+  // Unified Routing, Engine Setup & Durable Jobs (3)
   ...v2RouteTools.map(asV2Core),
+  asV2Core(engine_setup),
   // Render, Export & Revision History (3)
   ...v2DeliverTools.map(asV2Core),
 ];

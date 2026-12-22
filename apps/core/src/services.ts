@@ -166,6 +166,7 @@ export async function createServices(
   const routers = createRouterRegistry({
     home: deps.home,
     settings: () => deps.settings(),
+    requireConsent: true,
   });
 
   // One bridge client per configured URL; re-created when the setting changes.

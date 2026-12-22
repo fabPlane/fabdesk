@@ -49,6 +49,7 @@ import { runTraceMaker } from "../routers";
 import { copperBoard, quality, copperChangeText, recordRemoval } from "../routing-quality";
 import type { DrcViolation, KicadCli } from "../services";
 import { layoutHost } from "../tools/board-host";
+import { ensureEngineReadyWithConsent, type EngineReadyReceipt } from "./engine-setup";
 import { ok, requireKicad, runLiveDrc } from "../tools/common";
 
 type ConcreteRouter = "freerouting" | "fab_router" | "krt" | "tracemaker";
@@ -1382,6 +1383,28 @@ const routeTool = defineTool({
               },
             ];
 
+        // Resolve and verify every required router before starting a write.
+        // Preserves explicit router choices through consent + setup and rechecks
+        // project ownership, access, and board revision before continuing.
+        const engineSetupReceipts: EngineReadyReceipt[] = [];
+        if (ctx.services.routers) {
+          const bridgeStatus = await ctx.services.design.status().catch(() => null);
+          const uniqueRouters = [...new Set(variantSpecs.map((spec) => spec.router))];
+          for (const requestedRouter of uniqueRouters) {
+            const receipt = await ensureEngineReadyWithConsent(ctx, requestedRouter, {
+              reason: `board_route requested router "${requestedRouter}" on ${pcbRel}`,
+              bridgeStatus,
+              continuation: {
+                projectDir: project.dir,
+                pcbRel,
+                expectedHashes: originFiles,
+                requireEditAccess: true,
+              },
+            });
+            if (receipt.installed) engineSetupReceipts.push(receipt);
+          }
+        }
+
         const outcomes: VariantOutcome[] = [];
         for (const [index, spec] of variantSpecs.entries()) {
           if (ctx.signal.aborted) throw new ToolError("route cancelled", "cancelled");
@@ -1623,6 +1646,7 @@ const routeTool = defineTool({
             ...(conflictReport ? { conflictReport } : {}),
             adopted: adoptedLabel,
             ...(intent ? {intent: intent.sha256, regressions: outcomes.map(o => o.regressions ?? [])} : {}),
+            ...(engineSetupReceipts.length ? { engineSetup: engineSetupReceipts } : {}),
             variants: summaryRows,
             padEscape, diagnostics: outcomes.map(solverReport),
             ...(adoption ? { adoption: adoption.data } : {}),

@@ -2311,6 +2311,48 @@
       {
         "annotations": {
           "destructiveHint": false,
+          "idempotentHint": false,
+          "openWorldHint": true,
+          "readOnlyHint": false
+        },
+        "inputSchema": {
+          "$schema": "https://json-schema.org/draft/2020-12/schema",
+          "additionalProperties": false,
+          "properties": {
+            "action": {
+              "default": "plan",
+              "enum": [
+                "plan",
+                "install",
+                "verify"
+              ],
+              "type": "string"
+            },
+            "engine": {
+              "enum": [
+                "freerouting",
+                "krt",
+                "tracemaker",
+                "atlc"
+              ],
+              "type": "string"
+            },
+            "reason": {
+              "maxLength": 200,
+              "type": "string"
+            }
+          },
+          "required": [
+            "engine"
+          ],
+          "type": "object"
+        },
+        "name": "engine_setup",
+        "toolset": "core"
+      },
+      {
+        "annotations": {
+          "destructiveHint": false,
           "idempotentHint": true,
           "openWorldHint": false,
           "readOnlyHint": true
@@ -7333,6 +7375,48 @@
       {
         "annotations": {
           "destructiveHint": false,
+          "idempotentHint": false,
+          "openWorldHint": true,
+          "readOnlyHint": false
+        },
+        "inputSchema": {
+          "$schema": "https://json-schema.org/draft/2020-12/schema",
+          "additionalProperties": false,
+          "properties": {
+            "action": {
+              "default": "plan",
+              "enum": [
+                "plan",
+                "install",
+                "verify"
+              ],
+              "type": "string"
+            },
+            "engine": {
+              "enum": [
+                "freerouting",
+                "krt",
+                "tracemaker",
+                "atlc"
+              ],
+              "type": "string"
+            },
+            "reason": {
+              "maxLength": 200,
+              "type": "string"
+            }
+          },
+          "required": [
+            "engine"
+          ],
+          "type": "object"
+        },
+        "name": "engine_setup",
+        "toolset": "core"
+      },
+      {
+        "annotations": {
+          "destructiveHint": false,
           "idempotentHint": true,
           "openWorldHint": false,
           "readOnlyHint": true
@@ -12329,6 +12413,48 @@
       {
         "annotations": {
           "destructiveHint": false,
+          "idempotentHint": false,
+          "openWorldHint": true,
+          "readOnlyHint": false
+        },
+        "inputSchema": {
+          "$schema": "https://json-schema.org/draft/2020-12/schema",
+          "additionalProperties": false,
+          "properties": {
+            "action": {
+              "default": "plan",
+              "enum": [
+                "plan",
+                "install",
+                "verify"
+              ],
+              "type": "string"
+            },
+            "engine": {
+              "enum": [
+                "freerouting",
+                "krt",
+                "tracemaker",
+                "atlc"
+              ],
+              "type": "string"
+            },
+            "reason": {
+              "maxLength": 200,
+              "type": "string"
+            }
+          },
+          "required": [
+            "engine"
+          ],
+          "type": "object"
+        },
+        "name": "engine_setup",
+        "toolset": "core"
+      },
+      {
+        "annotations": {
+          "destructiveHint": false,
           "idempotentHint": true,
           "openWorldHint": false,
           "readOnlyHint": true
@@ -17187,6 +17313,48 @@
           "type": "object"
         },
         "name": "circuit_build",
+        "toolset": "core"
+      },
+      {
+        "annotations": {
+          "destructiveHint": false,
+          "idempotentHint": false,
+          "openWorldHint": true,
+          "readOnlyHint": false
+        },
+        "inputSchema": {
+          "$schema": "https://json-schema.org/draft/2020-12/schema",
+          "additionalProperties": false,
+          "properties": {
+            "action": {
+              "default": "plan",
+              "enum": [
+                "plan",
+                "install",
+                "verify"
+              ],
+              "type": "string"
+            },
+            "engine": {
+              "enum": [
+                "freerouting",
+                "krt",
+                "tracemaker",
+                "atlc"
+              ],
+              "type": "string"
+            },
+            "reason": {
+              "maxLength": 200,
+              "type": "string"
+            }
+          },
+          "required": [
+            "engine"
+          ],
+          "type": "object"
+        },
+        "name": "engine_setup",
         "toolset": "core"
       },
       {
@@ -22424,6 +22592,48 @@
           "type": "object"
         },
         "name": "circuit_build",
+        "toolset": "core"
+      },
+      {
+        "annotations": {
+          "destructiveHint": false,
+          "idempotentHint": false,
+          "openWorldHint": true,
+          "readOnlyHint": false
+        },
+        "inputSchema": {
+          "$schema": "https://json-schema.org/draft/2020-12/schema",
+          "additionalProperties": false,
+          "properties": {
+            "action": {
+              "default": "plan",
+              "enum": [
+                "plan",
+                "install",
+                "verify"
+              ],
+              "type": "string"
+            },
+            "engine": {
+              "enum": [
+                "freerouting",
+                "krt",
+                "tracemaker",
+                "atlc"
+              ],
+              "type": "string"
+            },
+            "reason": {
+              "maxLength": 200,
+              "type": "string"
+            }
+          },
+          "required": [
+            "engine"
+          ],
+          "type": "object"
+        },
+        "name": "engine_setup",
         "toolset": "core"
       },
       {
@@ -28456,6 +28666,48 @@
     {
       "annotations": {
         "destructiveHint": false,
+        "idempotentHint": false,
+        "openWorldHint": true,
+        "readOnlyHint": false
+      },
+      "inputSchema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "additionalProperties": false,
+        "properties": {
+          "action": {
+            "default": "plan",
+            "enum": [
+              "plan",
+              "install",
+              "verify"
+            ],
+            "type": "string"
+          },
+          "engine": {
+            "enum": [
+              "freerouting",
+              "krt",
+              "tracemaker",
+              "atlc"
+            ],
+            "type": "string"
+          },
+          "reason": {
+            "maxLength": 200,
+            "type": "string"
+          }
+        },
+        "required": [
+          "engine"
+        ],
+        "type": "object"
+      },
+      "name": "engine_setup",
+      "toolset": "core"
+    },
+    {
+      "annotations": {
+        "destructiveHint": false,
         "idempotentHint": true,
         "openWorldHint": false,
         "readOnlyHint": true
@@ -33314,6 +33566,48 @@
         "type": "object"
       },
       "name": "circuit_build",
+      "toolset": "core"
+    },
+    {
+      "annotations": {
+        "destructiveHint": false,
+        "idempotentHint": false,
+        "openWorldHint": true,
+        "readOnlyHint": false
+      },
+      "inputSchema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "additionalProperties": false,
+        "properties": {
+          "action": {
+            "default": "plan",
+            "enum": [
+              "plan",
+              "install",
+              "verify"
+            ],
+            "type": "string"
+          },
+          "engine": {
+            "enum": [
+              "freerouting",
+              "krt",
+              "tracemaker",
+              "atlc"
+            ],
+            "type": "string"
+          },
+          "reason": {
+            "maxLength": 200,
+            "type": "string"
+          }
+        },
+        "required": [
+          "engine"
+        ],
+        "type": "object"
+      },
+      "name": "engine_setup",
       "toolset": "core"
     },
     {
@@ -41251,6 +41545,48 @@
       },
       "name": "connection_suggest",
       "toolset": "project"
+    },
+    {
+      "annotations": {
+        "destructiveHint": false,
+        "idempotentHint": false,
+        "openWorldHint": true,
+        "readOnlyHint": false
+      },
+      "inputSchema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "additionalProperties": false,
+        "properties": {
+          "action": {
+            "default": "plan",
+            "enum": [
+              "plan",
+              "install",
+              "verify"
+            ],
+            "type": "string"
+          },
+          "engine": {
+            "enum": [
+              "freerouting",
+              "krt",
+              "tracemaker",
+              "atlc"
+            ],
+            "type": "string"
+          },
+          "reason": {
+            "maxLength": 200,
+            "type": "string"
+          }
+        },
+        "required": [
+          "engine"
+        ],
+        "type": "object"
+      },
+      "name": "engine_setup",
+      "toolset": "core"
     },
     {
       "annotations": {

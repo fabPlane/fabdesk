@@ -21,6 +21,8 @@ import {
   ToolError,
   V2_INSTRUCTIONS,
   type AccessMode,
+  type EngineApprovalDecision,
+  type EngineInstallPlan,
   type ToolsetId,
   type ContextFactory,
   type McpAppsMode,
@@ -171,6 +173,14 @@ export type McpSessionOptions = {
       token: string | null,
       req: { toolName: string; input: unknown; toolUseId?: string },
     ): Promise<PermissionPromptResult>;
+  };
+  /** Optional native Fabdesk Desktop approval fallback for engine installations when the client lacks form elicitation. */
+  engineApproval?: {
+    handle(
+      token: string | null,
+      plan: EngineInstallPlan,
+      signal: AbortSignal,
+    ): Promise<EngineApprovalDecision>;
   };
 };
 
@@ -435,8 +445,15 @@ export class McpSessionManager {
         ...(callerCwd ? { cwd: callerCwd } : {}),
         accessMode: surface.accessMode,
       });
+    const sessionTokenForApproval = opts.token ?? null;
     attachToRegistry(server, surface.registry, sessionCtxFactory, {
       ...surface.attachOptions,
+      ...(this.opts.engineApproval
+        ? {
+            fallbackEngineApproval: (plan, signal) =>
+              this.opts.engineApproval!.handle(sessionTokenForApproval, plan, signal),
+          }
+        : {}),
       durableWaitMs: (client) =>
         durableWaitForClient(client, {
           ownRun,

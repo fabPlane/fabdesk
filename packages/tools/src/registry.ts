@@ -151,6 +151,11 @@ export interface ToolSession {
    * timeout); undefined keeps the default (`durable.ts`).
    */
   durableWaitMs?(): number | undefined;
+  /**
+   * Trusted host approval hook (e.g. MCP form elicitation `elicitation/create`) bound to this session.
+   * Never fulfilled by model-supplied tool arguments.
+   */
+  requestEngineApproval?: import("./routers/consent").EngineApprovalRequester;
 }
 
 export type ToolHandler<I extends z.ZodRawShape> = (
