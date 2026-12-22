@@ -1,3 +1,4 @@
+import { V2_CORE_TOOL_NAMES } from "@fabdesk/tools";
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { mkdir, mkdtemp, writeFile, unlink, symlink } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -708,7 +709,7 @@ describe("http daemon", () => {
     const a = await connect(daemon.token);
     const names = (await a.client.listTools()).tools.map((t) => t.name);
     expect(new Set(names).size).toBe(names.length);
-    expect(names).toHaveLength(22);
+    expect([...names].sort()).toEqual([...V2_CORE_TOOL_NAMES, "request_project_creation"].sort());
     expect(names).toEqual(
       expect.arrayContaining([
         "project_status",
@@ -752,7 +753,7 @@ describe("http daemon", () => {
     // A second session gets the same flat v2 surface and optional domains add CAD/Sim cleanly.
     const b = await connect(daemon.token, "?domains=cad,sim");
     const domainNames = (await b.client.listTools()).tools.map((tool) => tool.name);
-    expect(domainNames).toHaveLength(27);
+    expect(domainNames).toHaveLength(names.length + 5);
     expect(domainNames).toEqual(
       expect.arrayContaining(["cad_status", "cad_python", "cad_export", "cad_enclosure", "sim_run"]),
     );
@@ -779,7 +780,7 @@ describe("http daemon", () => {
     });
     const c = await connect(runToken);
     const projectTools = (await c.client.listTools()).tools.map(tool => tool.name);
-    expect(projectTools).toHaveLength(21);
+    expect([...projectTools].sort()).toEqual([...V2_CORE_TOOL_NAMES].sort());
     expect(projectTools).not.toContain("request_project_creation");
     expect(projectTools).toContain("board_eco");
     const pinned = await c.client.callTool({ name: "project_status", arguments: {} });
