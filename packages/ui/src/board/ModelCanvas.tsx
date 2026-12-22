@@ -21,6 +21,8 @@ import { OBJLoader } from "three/addons/loaders/OBJLoader.js";
 import { RoomEnvironment } from "three/addons/environments/RoomEnvironment.js";
 import { useProjectBlobUrl } from "../hooks/queries";
 import { Button, Spinner } from "../components/ui";
+import { useUiStore } from "../stores/ui";
+import { bindMarkupWebglCanvas, unbindMarkupWebglCanvas } from "../markup/webgl";
 
 type CameraState = { position: THREE.Vector3; target: THREE.Vector3; up: THREE.Vector3; minDistance: number; board: SavedBoardCamera | null };
 
@@ -127,6 +129,8 @@ export default function ModelCanvas({ previewSettings,projectId, path, blob, sel
     selection.select(ref);
   };
   const fit = useRef<(() => void) | null>(null);
+  const controlsRef = useRef<OrbitControls | null>(null);
+  const markupOpen = useUiStore((s) => s.markupOpen);
   const query = useProjectBlobUrl(projectId, blob ? null : path);
   const data = blob ?? query.data, isPending = !blob && query.isPending, isError = !blob && query.isError, refetch = query.refetch;
   const [error, setError] = useState<string | null>(null);
@@ -250,6 +254,8 @@ export default function ModelCanvas({ previewSettings,projectId, path, blob, sel
         renderer.domElement.setAttribute("aria-label", "3D model. Drag to orbit, scroll to zoom, right-drag to pan. Use Fit view to reset.");
         target.append(renderer.domElement);
         controls = new OrbitControls(camera, renderer.domElement);
+        controlsRef.current = controls;
+        controls.enabled = !useUiStore.getState().markupOpen;
         controls.listenToKeyEvents(renderer.domElement);
         controls.enableDamping = false; controls.minDistance = span * .08; controls.maxDistance = span * 60;
         let measureSelection = () => {};
@@ -270,6 +276,7 @@ export default function ModelCanvas({ previewSettings,projectId, path, blob, sel
         const render = frames.render;
         stopRendering = frames.dispose;
         stopInput = previewInteraction(renderer.domElement, render);
+        bindMarkupWebglCanvas(renderer.domElement, render);
         let motionFrame = 0;
         stopMotion = () => { cancelAnimationFrame(motionFrame); motionFrame = 0; if (renderer) renderer.domElement.dataset["focusMotion"] = "idle"; };
         const reset = () => {
@@ -553,7 +560,7 @@ export default function ModelCanvas({ previewSettings,projectId, path, blob, sel
       }
     })();
     return () => {
-      disposed = true; applyPreview.current=null; clearTimeout(settleTimer); changeView.current = null; changeComponents.current = null; stopMotion(); stopInput(); stopRendering(); angledView.current = null; fit.current = null; zoom.current = null; updateSelection.current = null; focusSelection.current = null; cleanupSelection?.();
+      disposed = true; applyPreview.current=null; clearTimeout(settleTimer); changeView.current = null; changeComponents.current = null; stopMotion(); stopInput(); stopRendering(); angledView.current = null; fit.current = null; zoom.current = null; updateSelection.current = null; focusSelection.current = null; cleanupSelection?.(); controlsRef.current = null;
       if (camera && controls) savedCamera.current = {
         position: camera.position.clone(), target: controls.target.clone(), up: camera.up.clone(), minDistance: controls.minDistance,
         board: camera instanceof THREE.OrthographicCamera && appliedView ? { camera: camera.clone(), target: controls.target.clone(), view: appliedView, span: modelSpan } : null,
@@ -561,6 +568,7 @@ export default function ModelCanvas({ previewSettings,projectId, path, blob, sel
       observer?.disconnect(); cleanupContext?.(); controls?.dispose();
       inspectionMaterials?.dispose();
       if (model) disposeModel(model);
+      if (renderer) unbindMarkupWebglCanvas(renderer.domElement);
       if (renderer && renderer !== gpu.current?.renderer) renderer.dispose();
       renderer?.domElement.remove();
     };
@@ -570,6 +578,10 @@ export default function ModelCanvas({ previewSettings,projectId, path, blob, sel
     gpu.current?.renderer.dispose();
     gpu.current = null;
   }, [path, retry]);
+
+  useEffect(() => {
+    if (controlsRef.current) controlsRef.current.enabled = !markupOpen;
+  }, [markupOpen]);
 
   return <div className="fd-model-canvas" data-testid="model-canvas" onKeyDown={event => { if (event.key === "Escape" && selectionSource && selection.ref && !(event.target instanceof Element && event.target.closest("input, textarea, select, [role=dialog]"))) { selection.clear(); event.preventDefault(); event.stopPropagation(); } }}>
     {selectionSource && <PartSelectionBar target={selectionToolbar} reference={selection.ref} references={selection.ready && modelParts ? selection.index.data?.references ?? [] : []} onSelect={pickPart} onClear={selection.clear} onFocus={modelParts?.has(selection.ref ?? "") ? () => focusSelection.current?.() : undefined} notice={selectionNotice} />}

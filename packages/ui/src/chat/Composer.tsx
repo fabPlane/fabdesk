@@ -28,6 +28,8 @@ import { finishItActive } from "./finish-it-view";
 import { AntigravityProjectStartDialog } from "./AntigravityProjectStartDialog";
 import { needsAntigravityProjectStart, prepareAntigravityProject } from "./antigravity-project-start";
 import { asPngOrJpeg, pastedImageName, pastedImages } from "./pasted-images";
+import { captureMarkupSnapshot } from "../markup/session";
+import { markupAttachment, markupViewCapturable } from "../markup/payload";
 
 /** Bridge for the global shortcut hook (mod+Enter send, mod+. abort) and for app automation. */
 export const composerHandlers: {
@@ -94,6 +96,11 @@ export function Composer({ thread, loadingThread = false, onCreateThread, startM
   const addAttachment = useUiStore((s) => s.addAttachment);
   const removeAttachment = useUiStore((s) => s.removeAttachment);
   const setSketchOpen = useUiStore((s) => s.setSketchOpen);
+  const markupOpen = useUiStore((s) => s.markupOpen);
+  const setMarkupOpen = useUiStore((s) => s.setMarkupOpen);
+  const boardTab = useUiStore((s) => s.boardTab);
+  const workspaceArea = useUiStore((s) => s.workspaceArea);
+  const markupAvailable = markupViewCapturable(boardTab, workspaceArea);
   const setSettingsOpen = useUiStore((s) => s.setSettingsOpen);
   const focusNonce = useUiStore((s) => s.composerFocusNonce);
   const agentPickerOpen = useUiStore((s) => s.agentPickerOpen);
@@ -304,13 +311,15 @@ export function Composer({ thread, loadingThread = false, onCreateThread, startM
       setAntigravityProjectStart({ model });
       return;
     }
-    // `/shopping-list …` and friends expand into the instructions the agent needs.
-    const expanded = expandSlashCommand(typed) ?? typed;
-    const content = expanded;
     const workspaceContext = captureAssistantContext(selectAssistantState(useUiStore.getState()), boardSources.data, boardSources.isFetching || boardSources.isError, matchingContexts);
+    // Guard before capture/upload so a second Enter cannot double-send while the snapshot awaits.
     submitting.current = true;
     setSending(true);
     setError(null);
+    // `/shopping-list …` and friends expand into the instructions the agent needs.
+    const expanded = expandSlashCommand(typed) ?? typed;
+    let content = expanded;
+    const attachments = pending.map((a) => ({ path: a.path, mime: a.mime, ...(a.role ? { role: a.role } : {}) }));
     // Keep observing this chat even if navigation unmounts its composer. Comparing
     // only the final text cannot distinguish a newly retyped identical question.
     let textEditedSinceSubmission = false;
@@ -332,6 +341,26 @@ export function Composer({ thread, loadingThread = false, onCreateThread, startM
         settingUpProject = false;
         setAntigravityProjectStart(null);
       }
+      // Markup stays open (strokes intact) until the message is accepted, so a failed send can be retried.
+      const sentWithMarkup = useUiStore.getState().markupOpen;
+      if (sentWithMarkup) {
+        const unattached = "[markup]\nnote: marked view image was not attached; use this text context";
+        try {
+          const shot = await captureMarkupSnapshot();
+          const markupProject = destination ?? thread?.projectId ?? projectId;
+          if (shot) {
+            content = `${content}\n\n${shot.context}`;
+            if (shot.blob && markupProject) {
+              const { path } = await client.uploadSketch(markupProject, shot.blob, `markup-${Date.now()}.png`);
+              attachments.push(markupAttachment(path));
+            }
+          } else {
+            content = `${content}\n\n${unattached}`;
+          }
+        } catch {
+          content = `${content}\n\n${unattached}`;
+        }
+      }
       let threadId = thread?.id;
       let created = preparedThread.current;
       if (!threadId) {
@@ -349,12 +378,13 @@ export function Composer({ thread, loadingThread = false, onCreateThread, startM
       const input = {
         content,
         workspaceContext: created && !thread ? { ...workspaceContext, projectId: created.projectId } : workspaceContext,
-        attachments: pending.map((a) => ({ path: a.path, mime: a.mime })),
+        attachments,
         agentId,
         ...(model ? { model } : {}),
       };
       // The queue endpoint starts immediately when idle and queues if a run began meanwhile.
       await queueMessage.mutateAsync({ threadId, input });
+      if (sentWithMarkup) useUiStore.getState().setMarkupOpen(false);
       if (!textEditedSinceSubmission && (useUiStore.getState().drafts[draftKey] ?? "") === draft) voice.reset();
       useUiStore.setState(state => {
         const remaining = acknowledgeComposerDraft({ text: state.drafts[draftKey] ?? "", attachments: state.attachments[draftKey] ?? [], contexts: state.draftBoardContexts[draftKey] ?? [] },
@@ -483,7 +513,9 @@ export function Composer({ thread, loadingThread = false, onCreateThread, startM
 
   const suggestions = slashSuggestions(draft).filter(command => rootAutomation || !isFinishItCommand(`/${command.name}`));
   const mod = modKey(host.platform);
-  const placeholder = ideaDraft
+  const placeholder = markupOpen
+    ? "Draw on the canvas and ask about it"
+    : ideaDraft
     ? "Ask or describe the next step…" : thread
     ? "Message the agent..."
     : startMode ? "Describe your idea or ask a question…" : projectId
@@ -606,6 +638,11 @@ export function Composer({ thread, loadingThread = false, onCreateThread, startM
               void attachPastedImages(images);
             }}
             onKeyDown={(e) => {
+              if (e.key === "Escape" && markupOpen) {
+                e.preventDefault();
+                setMarkupOpen(false);
+                return;
+              }
               if (e.key === "Escape" && voice.state.phase !== "idle") {
                 e.preventDefault();
                 voice.cancel();
@@ -631,6 +668,19 @@ export function Composer({ thread, loadingThread = false, onCreateThread, startM
               onClick={() => setSketchOpen(true)}
             >
               <Icon name="compose" width={16} height={16} /><span className="fd-action-label">Sketch</span>
+            </Button>}
+            {!startMode && <Button
+              variant={markupOpen ? "primary" : "ghost"}
+              size="sm"
+              className="fd-markup-button"
+              aria-label="Markup"
+              aria-pressed={markupOpen}
+              disabled={!markupAvailable && !markupOpen}
+              title={markupOpen ? "Exit markup (Esc)" : markupAvailable ? "Markup: draw on the current view and ask about it" : "Markup is available on schematic, 2D, layers, placement, routing, 3D, CAD, and artwork views"}
+              data-testid="markup-toggle"
+              onClick={() => setMarkupOpen(!markupOpen)}
+            >
+              <Icon name="markup" width={16} height={16} /><span className="fd-action-label">Markup</span>
             </Button>}
             <MicButton
               active={voice.state.phase === "recording"}
