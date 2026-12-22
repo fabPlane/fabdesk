@@ -1,26 +1,114 @@
-# Using Fabdesk as an MCP server
+# Use fabPlane MCP with KiCad
 
-Fabdesk exposes its PCB tools (build, route, DRC, render, export, …) over the Model Context
-Protocol. Any MCP-capable coding agent can drive a Fabdesk project from the terminal.
+The local server can read saved boards and schematics and extract a parts
+list without Desktop, a KiCad installation, a fabPlane account or network
+access. Save changes in KiCad first. The file reader cannot see unsaved edits.
 
-Two transports are available:
+## Start in review mode
 
-| Transport           | Command / URL                                                      | When to use                                                                                                                                                                                                                  |
-| ------------------- | ------------------------------------------------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| **stdio**           | `fabdesk-core mcp`                                                 | Recommended. The subprocess proxies to the running Fabdesk app (so the GUI shows live routing frames and results) and falls back to a standalone in-process server when the app is not running (`--standalone` forces this). |
-| **streamable HTTP** | `http://127.0.0.1:<port>/mcp` with `Authorization: Bearer <token>` | When the client supports remote MCP servers. Port and token are in `daemon.json` (see below).                                                                                                                                |
+Choose the entry point you have. Use one server entry per client.
 
-Only the **core** toolset (`pcb_environment`, `project_status`, `circuit_build`, `circuit_read_errors`, `route_run`,
-`verify_drc`, `render_board`, `load_toolset`) is listed at start. Ask the agent to call
-`load_toolset` with `project`, `circuit`, `route`, `kicad`, `verify`, `render`, `export`, `sim`, `app`
-(drive the running desktop window; see [app-automation.md](app-automation.md)) or `shopping`
-to enable more; the tool list refreshes automatically.
+| Entry point | How to launch |
+| --- | --- |
+| Linux x64 npm candidate | Install the tarball below. The launcher supplies the `mcp` subcommand. |
+| Installed Desktop | Use [the core executable](#locating-the-binary) with `mcp --mode review --project /absolute/path/to/board.kicad_pcb`. |
+| Development checkout | Follow the [repository setup](../README.md), then use `bun run /absolute/path/to/fabdesk/apps/core/src/main.ts mcp --standalone --mode review --project /absolute/path/to/board.kicad_pcb`. |
 
-A project with a placed board starts with the **board** toolset instead (`board_check` …
-`board_release`, `board_job`) when `fabdesk-core mcp` runs in the project folder or with
-`--project <dir>`; the server instructions, the resource `fabdesk://docs/board-workflow` and the
-prompt `board_workflow` describe the board workflow. Board calls return a job id before a short
-client timeout; see [mcp-extensions.md](mcp-extensions.md#a-board-project-from-an-external-agent).
+These are stdio servers. A client launches the process and reads protocol
+messages from stdout. An idle terminal waiting for input is expected.
+
+### Linux x64 candidate
+
+**The package is unpublished.** A bare `npx -y @fabplane/mcp` in a fresh
+directory cannot fetch this candidate from npm. If you already have the
+tarball, start in a new, empty installation directory. The tested setup
+used Node 24 and npm 11. Substitute your actual tarball path below.
+
+```bash
+npm install --offline --ignore-scripts /absolute/path/to/fabplane-mcp-candidate.tgz
+mkdir -p ../fabplane-example
+cp node_modules/@fabplane/mcp/example.kicad_pcb ../fabplane-example/
+realpath node_modules/.bin/fabplane-mcp ../fabplane-example/example.kicad_pcb
+```
+
+Use the two absolute paths printed by
+`realpath` in a client that accepts an `mcpServers` configuration.
+
+```json
+{
+  "mcpServers": {
+    "fabplane": {
+      "command": "/absolute/path/to/node_modules/.bin/fabplane-mcp",
+      "args": ["--standalone", "--mode", "review", "--project", "/absolute/path/to/fabplane-example/example.kicad_pcb"]
+    }
+  }
+}
+```
+
+If the client starts in the installation directory, you can also use the
+[locally installed npx configuration](../scripts/mcp-launcher/README.md).
+Keep installation, application data and design files in separate directories.
+
+### Check the first result
+
+Ask the agent to do the following.
+
+> Run fabplane_status and confirm the project path and review access.
+> Call pcb_inspect with kinds ["components", "pads"]. Report the reader,
+> board revision, references, pad count and copper layers. Then call
+> bom_extract and show quantities, grouped references and coverage.
+> Do not change the design.
+
+For the packaged example, the saved file contains **D1, J1, R1, R2 and R3**,
+ten pads and two copper layers (`F.Cu`, `B.Cu`). The four inventory lines
+have quantities 1, 1, 2 and 1. R1 and R2 share a line. A PCB-only result
+has `bomKind: "board-inventory"` and `cartSyncAllowed: false`. For an
+assembly BOM, inspect the saved schematic with `schematic_inspect` and
+check missing sheets, variants, exclusions and fitted quantities.
+
+## Installed tools and checks
+
+| Task | Prerequisite and verification |
+| --- | --- |
+| Saved inspection and inventory | Use `pcb_inspect`, `schematic_inspect` and `bom_extract`. Check source, revision and unavailable fields. |
+| DRC on a compatible board | Run `kicad-cli version`. Check `fabplane_status` for the selected path and DRC capability, then call `board_check` with `{"drc":true,"erc":false}`. Inspect errors, warnings, unconnected items and skipped checks. |
+| PCB exports | Check `capabilities.kicadCli.capabilities.zoneCheckedExports` for the target. Some builds offer export but lack the required `--check-zones` flag for individual formats. |
+| Live PCB operations | A compatible FabPlane KiCad 10.99+ build must provide `kicad-cli api-server --help`. Check bridge readiness separately. A startable bridge can remain stopped until needed. |
+| Routing | Check `fabplane_status` and the [router prerequisites](routers.md). For Freerouting 2.4.1 check Java 25+ with `java -version`. Router availability is independent of offline inspection. |
+
+If KiCad is missing or the wrong executable is selected, set `KICAD_CLI`
+to the absolute executable path in the client's environment. A configured
+Desktop `Settings.kicadCliPath` takes precedence. Fix or clear a broken
+override, restart the affected process and recheck `fabplane_status`.
+An unavailable check provides no evidence that a board passed.
+
+The Linux x64 candidate ran DRC on [a compatible two-layer board](../packages/kicad/test/fixtures/mini-two-layer.kicad_pcb)
+with stock KiCad 10.0.6 and FabPlane KiCad 10.99.0. Both reported zero
+errors, five warnings and two unconnected items. The packaged inspection
+example uses a newer file format and may exceed your CLI's capabilities.
+The separate Freerouting engine test did not exercise routing through MCP.
+
+For optional engineering calculations, call `python_info` to check the
+interpreter, libraries and isolation support. `python_exec` requires
+[Linux process isolation](engineering-python.md#mcp-calculation-isolation).
+It works on a snapshot. Apply any proposed changes through the ordinary
+editing tools in an authorized session.
+
+## Sessions and tools
+
+Desktop agents, attached stdio and standalone stdio use the shared core.
+Without `--standalone`, stdio connects to a compatible running daemon or
+starts independently when none is running. A reachable incompatible daemon
+requires a restart or an explicit standalone session. Streamable HTTP clients
+can use the daemon's loopback `/mcp` endpoint with its bearer token.
+Keep [daemon credentials](#where-is-daemonjson) out of shared configuration.
+
+The client lists typed tools directly. The list depends on permissions,
+project and enabled domains. Call `read_guide` with a topic such as
+`review` or `routing` for prerequisites and next steps. Add optional
+domains at startup with `--domains cad,sim` or `?domains=cad,sim` over
+HTTP. Reconnect after changing the selection. See
+[board jobs and timeouts](mcp-extensions.md#a-board-project-from-an-external-agent).
 
 ### Interactive views (MCP Apps)
 
@@ -33,13 +121,9 @@ Codex and Claude Code lives in `plugins/fabplane/`. See [mcp-extensions.md](mcp-
 
 ### Shopping list and inventory
 
-The `shopping` toolset manages the project's fabplane.com shopping list (an org cart linked to the
-fabdesk project, grouped by purchase destination) and the team inventory: `shopping_list_get`,
-`shopping_list_sync_bom`, `shopping_list_add`, `shopping_list_update`, `shopping_list_remove`,
-`shopping_list_destinations`, `inventory_search`, `inventory_add`. They need a fabplane sign-in
-(Settings → Account); the active org is `Settings.cloudOrgId`, else the personal org. The server
-also offers an MCP prompt, `shopping_list` (`/mcp__fabdesk__shopping_list` in Claude Code), and the
-fabPlane composer expands `/shopping-list <request>` into the same instructions.
+Enable `--domains shopping` for `shopping_list`, `inventory_search` and
+`inventory_add` where permissions allow. Cloud operations require sign-in
+and the intended organization. Local `bom_extract` requires neither.
 
 ## Locating the binary
 
@@ -73,7 +157,7 @@ the original, use `board_route` with `adopt: "never"`.
 
 If a write is refused, check the reported file and owner. Save or preserve live work before
 closing the editor. A lock without a PID can still belong to an active KiCad session. Verify
-ownership on the indicated host before treating a leftover lock as stale. Fabplane never clears
+ownership on the indicated host before treating a leftover lock as stale. fabPlane never clears
 KiCad locks. A project manager window alone may leave no lock. Revision checks remain active.
 
 After a conflict, inspect the new saved revision and the retained candidate. Closing KiCad never
@@ -81,6 +165,28 @@ applies a held candidate. For a reviewed route, use `board_route` with `action: 
 returned `candidatePath`. For an interrupted write, inspect `job_control` with `action: "list"`
 and reconcile saved files with the reported receipt or backup before retrying. Reconnection
 does not replay a write. Independent runtimes do not transfer running jobs.
+
+## Build and verify the npm candidate
+
+From a Linux x64 development checkout with dependencies installed, run
+the following commands at the repository root. The builder stages a
+private tarball and draft `server.json` under `dist/mcp`. It does not publish.
+
+```bash
+node scripts/mcp-launcher/pack.mjs
+node scripts/mcp-launcher/smoke.mjs "dist/mcp/fabplane-mcp-0.0.0-rc.$(git rev-parse --short=12 HEAD).tgz"
+```
+
+The smoke test installs the local package in a temporary directory with an
+empty npm cache, disables KiCad, and uses the MCP SDK to check six offline
+review sessions. It verifies the example, missing DRC guidance and unchanged
+board bytes. This covers the local package and SDK transport. The following
+Desktop client configurations are examples for adapting an existing install.
+
+To recover from a broken first install, disable the server in your client,
+stop the process and run `npm uninstall @fabplane/mcp` from the installation
+directory. Keep the design and profile intact. Install a verified replacement
+when available and check the last saved revision before retrying any write.
 
 ## Claude Code
 
@@ -90,12 +196,8 @@ claude mcp add --transport stdio fabdesk -- "/Applications/fabPlane.app/Contents
 claude mcp add --scope project --transport stdio fabdesk -- "/Applications/fabPlane.app/Contents/Resources/core/fabdesk-core" mcp
 ```
 
-Tools appear as `mcp__fabdesk__<tool>`; allow them all with `--allowedTools "mcp__fabdesk__*"` or in
-`.claude/settings.json`:
-
-```json
-{ "permissions": { "allow": ["mcp__fabdesk__*"] } }
-```
+Tools appear as `mcp__fabdesk__<tool>`. Use `--mode review` for inspection
+and keep approval prompts enabled for operations that can change a design.
 
 Streamable HTTP alternative (port/token from `daemon.json`):
 
@@ -166,8 +268,6 @@ command = "/Applications/fabPlane.app/Contents/Resources/core/fabdesk-core"
 args = ["mcp"]
 ```
 
-Allow the tools with `--allow "MCPTool(fabdesk__*)"`.
-
 ## Where is `daemon.json`?
 
 The running app writes `daemon.json` (`{version, pid, port, host, token, startedAt, channel, authMode}`,
@@ -185,7 +285,6 @@ mode 0600) to the Fabdesk home directory:
 
 ```bash
 fabdesk-core serve --port 0                 # prints {"ok":true,"port":N,"pid":…,"version":…}
-FABDESK_AUTH_MODE=local fabdesk-core serve  # skip fabplane login (dev builds, or with a .fabdesk-dev marker)
 curl -s http://127.0.0.1:PORT/health
 curl -s -H "Authorization: Bearer TOKEN" http://127.0.0.1:PORT/tools/manifest | jq '.[].name'
 ```
