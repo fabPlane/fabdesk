@@ -1,3 +1,4 @@
+import { canSandbox, restrictions, sandboxArgs } from "./python-sandbox";
 import { createHash, randomUUID } from "node:crypto";
 import { existsSync } from "node:fs";
 import { chmod, copyFile, stat, mkdtemp, mkdir, readFile, realpath, rename, rm, writeFile } from "node:fs/promises";
@@ -204,6 +205,7 @@ const MAX_OUTPUT_BYTES = 131_072;
  */
 const ISOLATED_RUNNER_PY = `
 import builtins, json, os, pathlib, socket, subprocess, sys
+${restrictions}
 
 WORKSPACE_DIR = os.path.realpath(os.environ["FABDESK_WORKSPACE_DIR"])
 INPUT_PATH = os.environ.get("FABDESK_INPUT_PATH")
@@ -365,11 +367,12 @@ export function createEngineeringPythonService(opts: {
   isolationAvailable?: boolean;
 }): EngineeringPythonService {
   const sourceEnv = opts.env ?? process.env;
-  const isolationSupported = opts.isolationAvailable !== false;
+  const isolated = (path: string | null) => opts.isolationAvailable !== false && canSandbox(opts.home, path);
 
   return {
     async info(): Promise<EngineeringPythonInfo> {
       const resolved = resolvePythonInterpreter(opts.home, sourceEnv);
+      const isolationSupported = isolated(resolved.path);
       const cli = await findKicadCli().catch(() => null);
       if (!resolved.path) {
         return {
@@ -472,7 +475,7 @@ print(json.dumps({"version": sys.version.split()[0], "libraries": libs}))
             : [],
           limitations: isolationSupported
             ? [
-                "Pure-Python runtime guard (not a kernel VM); apply design changes only via typed MCP tools (pcb_place, pcb_copper, schematic_edit) with revision checks.",
+                "Linux bubblewrap and seccomp. Apply design changes only via typed MCP tools (pcb_place, pcb_copper, schematic_edit) with revision checks.",
               ]
             : ["Script isolation is unavailable in this runtime; python_exec is disabled while direct tools remain usable."],
         },
@@ -482,12 +485,12 @@ print(json.dumps({"version": sys.version.split()[0], "libraries": libs}))
     },
 
     async exec(input: EngineeringPythonExecInput): Promise<EngineeringPythonExecResult> {
-      if (!isolationSupported) {
+      const resolved = resolvePythonInterpreter(opts.home, sourceEnv);
+      if (!isolated(resolved.path)) {
         throw new Error(
           "Script isolation is unavailable in this runtime; refusing to run python_exec. Direct typed tools (pcb_place, pcb_copper, schematic_edit) remain usable.",
         );
       }
-      const resolved = resolvePythonInterpreter(opts.home, sourceEnv);
       if (!resolved.path) {
         throw new Error(
           "No Python interpreter is available for python_exec. Run `fabpcb python setup` or set FABDESK_PYTHON.",
@@ -514,7 +517,11 @@ print(json.dumps({"version": sys.version.split()[0], "libraries": libs}))
 
         let boardSnapshotPath: string | undefined;
         if (input.projectDir && input.pcbRel) {
-          const srcPcb = resolve(input.projectDir, input.pcbRel);
+          const root = await realpath(input.projectDir);
+          const srcPcb = await realpath(resolve(input.projectDir, input.pcbRel));
+          if (!srcPcb.startsWith(root + "/") || !srcPcb.endsWith(".kicad_pcb") || !(await stat(srcPcb)).isFile()) {
+            throw Error("Board snapshot must be a KiCad board within the selected project.");
+          }
           if (existsSync(srcPcb)) {
             const snapDir = join(realWorkDir, "snapshot");
             await mkdir(snapDir, { recursive: true, mode: 0o700 });
@@ -527,7 +534,8 @@ print(json.dumps({"version": sys.version.split()[0], "libraries": libs}))
 
         // Strict allowlist environment: zero host tokens, API keys, or cloud credentials.
         const sanitizedEnv: Record<string, string> = {
-          PATH: sourceEnv["PATH"] ?? "/usr/bin:/bin",
+          PATH: "/usr/bin:/bin",
+          OPENBLAS_NUM_THREADS: "1",
           HOME: realWorkDir,
           TMPDIR: realWorkDir,
           PYTHONDONTWRITEBYTECODE: "1",
@@ -545,7 +553,17 @@ print(json.dumps({"version": sys.version.split()[0], "libraries": libs}))
 
         let timedOut = false;
         let cancelled = false;
-        const proc = Bun.spawn([resolved.path, "-I", runnerPath], {
+        // Bind individual inputs read-only. Only a pre-created result file crosses back
+        // from private tmpfs, so a script cannot substitute a symlink or a FIFO.
+        await writeFile(resultPath, "", { mode: 0o600 });
+        const args = sandboxArgs(opts.home, resolved.path);
+        args.push("--dir", realWorkDir);
+        for (const file of [scriptPath, runnerPath, inputPath, boardSnapshotPath]) {
+          if (file && existsSync(file)) args.push("--ro-bind", file, file);
+        }
+        args.push("--bind", resultPath, resultPath, "--chdir", realWorkDir, resolved.path, "-I", "-B", runnerPath);
+        const proc = Bun.spawn(args, {
+          stdin: "ignore",
           cwd: realWorkDir,
           env: sanitizedEnv,
           stdout: "pipe",

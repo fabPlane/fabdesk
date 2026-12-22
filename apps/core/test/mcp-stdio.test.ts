@@ -1,3 +1,4 @@
+import { createEngineeringPythonService } from "../src/engineering-python";
 import { MCP_SESSION_CONTRACT } from "@fabdesk/protocol";
 import { VERSION } from "../src/config";
 import { probeLiveDaemon } from "../src/mcp-stdio";
@@ -31,6 +32,7 @@ beforeAll(async () => {
     services: async ({ projects, bus, store }) =>
       mockServices([], {
         projects,
+        engineeringPython: createEngineeringPythonService({ home }),
         bus: { emit: (e) => bus.emit(e) },
         routeRuns: store.routeRuns,
       }) as unknown as CoreServices,
@@ -296,7 +298,7 @@ describe("stdio standalone mode matches daemon v2 default and app toolset exclus
     }
   }, 60_000);
 
-  test("the Fabdesk v2 endpoint, attached and standalone clients return the same saved board inventory", async () => {
+  test("the Fabdesk v2 endpoint, attached and standalone clients return the same saved board inventory and Python snapshot facts", async () => {
     const dir = await mkdtemp(join(tmpdir(), "fabdesk-agent-parity-"));
     const board = join(dir, "demo.kicad_pcb");
     await Bun.write(board, Bun.file(join(import.meta.dir, "fixtures/reference-offline-board.kicad_pcb")));
@@ -318,7 +320,18 @@ describe("stdio standalone mode matches daemon v2 default and app toolset exclus
         expect(result.isError).toBeFalsy();
         const bom = result.structuredContent!;
         expect(bom).toMatchObject({ bomKind: "board-inventory", cartSyncAllowed: false });
-        facts.push({ revision: bom["revision"], lines: bom["lines"], coverage: bom["coverage"] });
+        const info = await client.callTool({ name: "python_info", arguments: {} });
+        expect(info.isError).toBeFalsy();
+        const isolation = info.structuredContent!["isolation"] as { supported: boolean };
+        const calculation = await client.callTool({
+          name: "python_exec",
+          arguments: { code: "import hashlib; write_result(hashlib.sha256(open(BOARD_PATH, 'rb').read()).hexdigest())" },
+        });
+        expect(Boolean(calculation.isError)).toBe(!isolation.supported);
+        const snapshot = calculation.structuredContent?.["result"];
+        if (isolation.supported) expect(snapshot).toBe(new Bun.CryptoHasher("sha256").update(await Bun.file(board).arrayBuffer()).digest("hex"));
+        facts.push({ revision: bom["revision"], lines: bom["lines"], coverage: bom["coverage"],
+          sandbox: isolation.supported, snapshot });
       }
       expect(facts[1]).toEqual(facts[0]);
       expect(facts[2]).toEqual(facts[0]);

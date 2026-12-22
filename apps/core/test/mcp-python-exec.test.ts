@@ -24,6 +24,7 @@ import {
   type CoreServices,
   type ProjectHandle,
 } from "@fabdesk/tools";
+import { canSandbox } from "../src/python-sandbox";
 import { createEngineeringPythonService } from "../src/engineering-python";
 
 const REFERENCE_PCB = join(import.meta.dir, "fixtures", "reference-offline-board.kicad_pcb");
@@ -131,6 +132,8 @@ async function createMcpHarness(opts: {
   };
 }
 
+const supported = canSandbox("", Bun.which("python3"));
+
 describe("PR 7C · Programmable engineering (python_info & python_exec)", () => {
   test("python_info reports interpreter, libraries, isolation, and stays distinct from cad_python", async () => {
     const home = await mkdtemp(join(tmpdir(), "fabdesk-7c-info-"));
@@ -144,7 +147,7 @@ describe("PR 7C · Programmable engineering (python_info & python_exec)", () => 
         expect(sc["available"]).toBe(true);
         expect(typeof sc["interpreter"]).toBe("string");
         expect(Array.isArray(sc["libraries"])).toBe(true);
-        expect((sc["isolation"] as Record<string, unknown>)["mode"]).toBe("isolated_workspace_copy");
+        expect((sc["isolation"] as Record<string, unknown>)["mode"]).toBe(supported ? "isolated_workspace_copy" : "unavailable");
         expect(sc["setupCommand"]).toBe("fabpcb python setup");
       } finally {
         await harness.close();
@@ -155,7 +158,7 @@ describe("PR 7C · Programmable engineering (python_info & python_exec)", () => 
     }
   });
 
-  test("shell-free client computes custom Python placement on read-only snapshot, previews, and applies permitted batch edit", async () => {
+  test.skipIf(!supported)("shell-free client computes custom Python placement on read-only snapshot, previews, and applies permitted batch edit", async () => {
     const home = await mkdtemp(join(tmpdir(), "fabdesk-7c-place-home-"));
     const projDir = await mkdtemp(join(tmpdir(), "fabdesk-7c-place-proj-"));
     try {
@@ -226,7 +229,7 @@ print(f"computed {len(placements)} placements")
     }
   });
 
-  test("isolation blocks outside writes, network, subprocesses, strips credentials, bounds output, and supports cancellation", async () => {
+  test.skipIf(!supported)("isolation blocks outside writes, network, subprocesses, strips credentials, bounds output, and supports cancellation", async () => {
     const home = await mkdtemp(join(tmpdir(), "fabdesk-7c-iso-home-"));
     const projDir = await mkdtemp(join(tmpdir(), "fabdesk-7c-iso-proj-"));
     try {
@@ -258,6 +261,12 @@ checks = {}
 checks["no_fabdesk_token"] = "FABDESK_TOKEN" not in os.environ
 checks["no_openai_key"] = "OPENAI_API_KEY" not in os.environ
 checks["no_github_token"] = "GITHUB_TOKEN" not in os.environ
+
+# Check the OS boundary independently of the Python open/socket wrappers.
+import ctypes, pathlib
+assert not pathlib.Path(INPUT_DATA["canonicalPcb"]).exists()
+assert ctypes.CDLL(None).socket(2, 1, 0) == -1
+assert not os.access(BOARD_PATH, os.W_OK)
 
 # Outside write blocked
 try:
@@ -344,8 +353,8 @@ write_result(checks)
           name: "python_exec",
           arguments: { code: `write_result({"sum": 2 + 2})` },
         });
-        expect(calc.isError).toBeFalsy();
-        expect((calc.structuredContent as { result?: unknown }).result).toEqual({ sum: 4 });
+        if (!supported) expect(calc.isError).toBe(true);
+        else expect((calc.structuredContent as { result?: unknown }).result).toEqual({ sum: 4 });
         expect(sha256(await readFile(pcbPath))).toBe(beforeHash);
       } finally {
         await revHarness.close();

@@ -10,7 +10,7 @@ const cues: Record<string, string> = {
   pcb_inspect: "Board geometry, pads, rules, nets, lengths, vias.",
   schematic_inspect: "Sheets, firmwareMcu straps, wiring, traces.",
   bom_extract: "Read-only BOM or PCB inventory, repeats, DNP.",
-  board_check: "DRC, parity, ERC, lint, intent, rails, drills, camDir.",
+  board_check: "DRC, parity, ERC, lint, intent, mating, rails, drills, camDir.",
   parts_search: "Search KiCad symbols, footprints and LCSC parts.",
   part_describe: "Pins, PDF citations, LCSC stock; batch up to 25 IDs.",
   schematic_edit: "Edit symbols, sheets, buses, wiring, cleanup.",

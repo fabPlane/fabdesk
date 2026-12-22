@@ -471,7 +471,7 @@ test("saved pair routing respects scope, either explicit leg and ready KRT selec
     differentialPairs: [{ p: "B", n: "A", gapMm: 0.2, skewToleranceMm: 1 }],
   });
   services.routers = {
-    get: (id: string) => ({ ready: id === "krt" }),
+    get: (id: string) => ({ ready: id === "krt", path: id === "krt" ? project.dir : null }),
     executable: () => null,
     ensure: async () => ({ path: null, why: "test stub" }),
   } as never;
