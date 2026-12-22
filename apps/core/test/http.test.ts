@@ -694,6 +694,49 @@ describe("http daemon", () => {
     expect(branch.parentThreadId).toBe(thread.id);
   });
 
+  test("Desktop board_check resolves the bound carrier directory and KiCad project filename", async () => {
+    const project = await (await api("/projects", {
+      method: "POST", body: JSON.stringify({ name: "CM5 carrier" }),
+    })).json() as { id: string; path: string };
+    const stem = "vaio_cm5_carrier";
+    const pcb = stem + ".kicad_pcb";
+    const pro = stem + ".kicad_pro";
+    await Bun.write(join(project.path, pcb), Bun.file(join(import.meta.dir, "fixtures/reference-offline-board.kicad_pcb")));
+    await writeFile(join(project.path, pro), "{}");
+    await writeFile(join(project.path, stem + ".kicad_sch"), "(kicad_sch)");
+    const token = daemon.tokens.mintRunToken({ runId: "cm5-check", projectId: project.id, threadId: "carrier" });
+    const client = new Client({ name: "test", version: "0" });
+    const transport = new StreamableHTTPClientTransport(new URL("/mcp", daemon.url), {
+      requestInit: { headers: { authorization: `Bearer ${token}` } },
+    });
+    await client.connect(transport);
+    try {
+      const check = (selector?: string) => client.callTool({
+        name: "board_check",
+        arguments: { ...(selector ? { project: selector } : {}), pcb, drc: true, drcSeverity: "error", parity: true, erc: false },
+      });
+      const byId = await check(project.id);
+      expect(byId.isError).toBeFalsy();
+      const expected = byId.structuredContent?.["drc"] as { pcbRevision: { sha256: string } };
+      expect(expected.pcbRevision.sha256).toMatch(/^[a-f0-9]{64}$/);
+      for (const selector of [undefined, pro, project.path, join(project.path, pro)]) {
+        const result = await check(selector);
+        expect(result.isError).toBeFalsy();
+        expect(result.structuredContent).toMatchObject({ drc: { pcb, pcbRevision: expected.pcbRevision } });
+      }
+      for (const invalid of ["other.kicad_pro", join(home, "missing"), "../" + pro]) {
+        const rejected = await check(invalid);
+        expect(rejected.isError).toBe(true);
+        expect(JSON.stringify(rejected.content)).toContain("omit project");
+      }
+      await writeFile(join(project.path, "other.kicad_pcb"), "(kicad_pcb)");
+      expect((await check(pro)).isError).toBe(true);
+    } finally {
+      await transport.terminateSession();
+      await client.close();
+    }
+  });
+
   test("MCP over streamable HTTP: flat v2 default surface, project_status, domains, profiles, apps isolation, run token binding", async () => {
     const created = (await (
       await api("/projects", { method: "POST", body: JSON.stringify({ name: "MCP Project" }) })

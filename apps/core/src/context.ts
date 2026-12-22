@@ -1,6 +1,6 @@
 /** Builds ToolContexts for the MCP and HTTP adapters: resolves the project from args, token or default. */
 import { lstat } from "node:fs/promises";
-import { isAbsolute, join } from "node:path";
+import { basename, isAbsolute, join } from "node:path";
 import { ASSEMBLY_MANIFEST_PATH, BoardSourceSelection } from "@fabdesk/protocol";
 import { resolveNativeBoardBinding, withNativeBoardBinding, withNativeRoutingSnapshot } from "./assembly-board-binding";
 import { assertToolAllowedInMode, ToolError, makeContext, type AccessMode, type ContextFactory, type CoreServices, type ProjectHandle, type ToolTelemetry, type ToolDef } from "@fabdesk/tools";
@@ -40,6 +40,26 @@ export function createContextFactory(deps: ContextDeps): ContextFactory {
     if (runProject?.manifest().ideaDraft && (req.def.name !== "request_project_creation" || req.projectRef && req.projectRef !== runProject.id))
       throw new ToolError("This is an idea draft. Use request_project_creation before generating or changing engineering files. Other project tools are unavailable during planning.", "precondition");
     if (req.projectRef) project = await deps.projects.resolve(req.projectRef);
+    // A Desktop run is already bound to a registered project. Its imported KiCad files
+    // can have a custom stem, so the generic board.kicad_* directory probe may fail.
+    // Never turn an arbitrary failed selector into a check of the current board.
+    if (!project && req.projectRef && runProject && req.def.name === "board_check") {
+      const ref = req.projectRef;
+      const root = runProject.dir;
+      const file = basename(ref);
+      if (ref === root) {
+        project = runProject;
+      } else if (!req.board && /\.kicad_pro$/i.test(file) && (ref === file || ref === join(root, file))) {
+        const boards = await deps.projects.discoverKicadBoards(root);
+        if (boards.length === 1 && boards[0]?.boardPro === file && boards[0].boardPcb) {
+          project = runProject;
+        }
+      }
+      if (!project) throw new ToolError(
+        `Cannot resolve project "${ref}". To check the current Desktop project, omit project or use "${runProject.id}" and pass the board path in pcb.`,
+        "precondition",
+      );
+    }
     if (!project && req.projectRef && deps.defaultProject) {
       const fallback = await deps.defaultProject();
       if (fallback && (req.projectRef === fallback.id || req.projectRef === fallback.name)) {

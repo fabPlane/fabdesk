@@ -145,6 +145,13 @@ Tools take an optional `project` argument (project id, name or absolute path). W
 `fabdesk-core mcp` inside a directory containing `fabdesk.json`, or pass `--project <dir>`, that
 project becomes the default and the argument can be omitted.
 
+A Desktop agent run already has a project. Omit `project` and use the
+`pcb` argument for a board with a custom filename. For example, call
+`board_check` with `{"pcb":"carrier.kicad_pcb","drc":true,"erc":false}`.
+For a single-board project, the run also recognizes its exact directory or
+matching top-level `.kicad_pro` filename. If several boards are present,
+use the project ID or omit `project` and specify the intended `pcb`.
+
 ### Working alongside Fabdesk and KiCad
 
 Use an absolute `--project` path when working in a linked Git worktree. If a session is bound
