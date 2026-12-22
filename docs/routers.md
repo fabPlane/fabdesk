@@ -373,3 +373,16 @@ Check: linux/macos/windows job results, the run summary (Windows pending/failed/
 the private `tracemaker-*` GitHub release, then anonymous
 `curl -fsSI https://downloads.fabplane.com/tracemaker/tracemaker-latest/manifest.json`
 and sha256 of each rewritten archive URL. This agent cannot dispatch Actions.
+
+### Freerouting Java runtime
+
+Freerouting 2.4.1 requires Java 25 or newer. Set `FP_PCB_JAVA` to a compatible
+executable or use `fabdesk-core engine install freerouting --with-java` on
+Linux x64 or arm64. The latter verifies a pinned Temurin JRE before activating
+it in the user profile. A configured incompatible override must be corrected
+or cleared first. No system Java installation is changed.
+
+For an opt-in Linux integration check, run
+`FABDESK_TEST_REAL_FREEROUTING=1 bun scripts/with-test-tmp.ts bun test apps/core/test/mcp-engine-setup.test.ts`.
+This simulates consent, downloads both pinned artifacts into a disposable
+profile, reuses the cached installation and routes the small DSN fixture.

@@ -20,7 +20,7 @@ import {
   type EnginePackId,
   type EnginePackManifest,
 } from "@fabdesk/kicad/engines";
-import { createRouterRegistry, defaultRouterCatalog, withRouterRuntime } from "@fabdesk/tools";
+import { freeroutingJava, installFreeroutingJava, createRouterRegistry, defaultRouterCatalog, withRouterRuntime } from "@fabdesk/tools";
 import { VERSION, fpPcbBridgeUrl } from "./config";
 import { FpPcbBridgeClient, probePcbBridge } from "./fp-pcb-bridge";
 import { errMsg } from "./log";
@@ -297,7 +297,7 @@ async function probeRouterExecution(
       };
     }
     try {
-      const res = await runQuickCommand([java, "-jar", snap.path, "-h"], 8_000);
+      const res = await runQuickCommand([java, "-Djava.awt.headless=true", "-jar", snap.path, "-h"], 8_000);
       const fatalJavaError =
         /invalid or corrupt jarfile|unable to access jarfile|noclassdeffounderror|exception in thread|could not find or load main class/i.test(
           res.output,
@@ -424,6 +424,7 @@ export async function runEngineCommand(opts: {
   packArg?: string;
   manifest?: string;
   force?: boolean;
+  withJava?: boolean;
   allowUnsigned?: boolean;
   trustedPublicKeys?: string[];
   json?: boolean;
@@ -554,7 +555,7 @@ export async function runEngineCommand(opts: {
 
     case "install": {
       if (!opts.packArg) {
-        writeErr("Usage: fabdesk-core engine install <kicad|kicad-libraries|freerouting|tracemaker|krt|atlc> [--manifest <url|path>] [--force] [--allow-unsigned] [--json]\n");
+        writeErr("Usage: fabdesk-core engine install <kicad|kicad-libraries|freerouting|tracemaker|krt|atlc> [--with-java] [--manifest <url|path>] [--force] [--allow-unsigned] [--json]\n");
         return 2;
       }
       const parsedId = EnginePackIdSchema.safeParse(opts.packArg);
@@ -565,6 +566,9 @@ export async function runEngineCommand(opts: {
       const packId: EnginePackId = parsedId.data;
       const explicitManifest = opts.manifest ?? env["FABDESK_ENGINE_MANIFEST_URL"]?.trim();
       if (!explicitManifest && ROUTER_PACK_IDS.has(packId as RouterCatalogId)) {
+        if (opts.withJava && packId === "freerouting") {
+          await installFreeroutingJava(opts.home, env, undefined, opts.fetchImpl);
+        }
         const snap = await routers.install(packId as RouterCatalogId, {
           replace: opts.force === true,
           onLine: (line) => {
@@ -662,7 +666,8 @@ export async function runEngineCommand(opts: {
       for (const id of ["freerouting", "tracemaker", "krt", "atlc"] as const) {
         if (target && target !== id) continue;
         const snap = routers.get(id);
-        results.push(await probeRouterExecution(id, snap, env));
+        const java = id === "freerouting" && freeroutingJava(opts.home, env);
+        results.push(await probeRouterExecution(id, snap, java ? { ...env, FP_PCB_JAVA: java } : env));
       }
 
       const allOk = results.length > 0 && results.every((r) => r.ok);

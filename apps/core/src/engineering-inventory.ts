@@ -4,6 +4,7 @@ import { delimiter, dirname, join, resolve } from "node:path";
 import { findKicadCli } from "@fabdesk/kicad";
 import {
   createRouterRegistry,
+  freeroutingJava,
   FREEROUTING_SHA256,
   FREEROUTING_VERSION,
   sha256File,
@@ -82,12 +83,8 @@ export async function engineeringInventory(home: string) {
     /* Standalone core without desktop resources. */
   }
   const jar = file(env.FREEROUTING_JAR || bundledJar);
-  const java =
-    file(
-      env.FABDESK_FREEROUTING_JAVA ||
-        bundledJava ||
-        join(pcb, "freerouting", "jre", "bin", process.platform === "win32" ? "java.exe" : "java"),
-    ) || Bun.which("java");
+  const java = freeroutingJava(home, env) || file(bundledJava ||
+    join(pcb, "freerouting", "jre", "bin", process.platform === "win32" ? "java.exe" : "java"));
   const jarVersion =
     jar && (await sha256File(jar).catch(() => null)) === FREEROUTING_SHA256
       ? FREEROUTING_VERSION

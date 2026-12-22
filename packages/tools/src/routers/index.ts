@@ -102,3 +102,4 @@ export {
   type EnginePlanItem,
   type EngineRestartImpact,
 } from "./consent";
+export { freeroutingJava, installFreeroutingJava } from "./java";

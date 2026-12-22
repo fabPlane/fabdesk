@@ -18,6 +18,7 @@ import type { Principal, Settings } from "@fabdesk/protocol";
 import {
   ToolError,
   createRouterRegistry,
+  freeroutingJava,
   formatTooNew,
   type CoreServices,
   type KicadCli,
@@ -181,11 +182,7 @@ export async function createServices(
 
   const resolveFreeroutingRuntime = (): { jar: string | null; java: string | null } => {
     const jar = routers.executable("freerouting") ?? process.env["FREEROUTING_JAR"]?.trim() ?? null;
-    const java =
-      process.env["FP_PCB_JAVA"]?.trim() ||
-      process.env["FABDESK_FREEROUTING_JAVA"]?.trim() ||
-      Bun.which("java") ||
-      null;
+    const java = freeroutingJava(deps.home, process.env);
     return { jar, java };
   };
 
