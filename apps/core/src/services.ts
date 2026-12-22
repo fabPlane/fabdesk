@@ -31,6 +31,7 @@ import type { ProjectStore } from "./projects";
 import { AppBridgeClient } from "./app-bridge";
 import { createFabCad } from "./fab-cad";
 import { FabCadBridgeClient } from "./fab-cad-bridge";
+import { createEngineeringPythonService } from "./engineering-python";
 import { FpPcbBridgeClient } from "./fp-pcb-bridge";
 import { createFpPcbDesign } from "./fp-pcb-design";
 import { FpPcbSessions } from "./fp-pcb-session";
@@ -168,6 +169,7 @@ export async function createServices(
     settings: () => deps.settings(),
     requireConsent: true,
   });
+  const engineeringPython = createEngineeringPythonService({ home: deps.home });
 
   // One bridge client per configured URL; re-created when the setting changes.
   let lazyBridgeUrl: string | null = null;
@@ -462,6 +464,7 @@ export async function createServices(
       ? { appBridge: new AppBridgeClient({ file: deps.appBridgeFile, token: deps.token }) }
       : {}),
     routers,
+    engineeringPython,
     cad,
     boardAdopt: {
       adopt: (input) =>

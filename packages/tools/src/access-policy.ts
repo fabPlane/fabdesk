@@ -38,6 +38,8 @@ export function parseAccessMode(value: unknown, fallback: AccessMode = "edit"): 
 export const REVIEW_CAPABLE_TOOLS: ReadonlySet<string> = new Set([
   "fabplane_status",
   "read_guide",
+  "python_info",
+  "python_exec",
   "project_status",
   "pcb_inspect",
   "schematic_inspect",

@@ -274,7 +274,7 @@
                 "additionalProperties": false,
                 "properties": {
                   "net": {
-                    "description": "Expected net name after traversing any named series resistors.",
+                    "description": "Expected net name.",
                     "maxLength": 180,
                     "minLength": 1,
                     "type": "string"
@@ -287,7 +287,7 @@
                   },
                   "position": {
                     "additionalProperties": false,
-                    "description": "Expected pad center in board mm and footprint side, from an independent mechanical specification.",
+                    "description": "Expected pad center (mm) and side.",
                     "properties": {
                       "side": {
                         "enum": [
@@ -316,7 +316,7 @@
                     "type": "object"
                   },
                   "through": {
-                    "description": "Ordered two-terminal resistor references, starting at pad. Omit for direct net membership.",
+                    "description": "Series resistor refs from pad.",
                     "items": {
                       "maxLength": 180,
                       "minLength": 1,
@@ -2697,7 +2697,7 @@
                         "type": "string"
                       }
                     ],
-                    "description": "KiCad layer name such as F.Cu, B.Cu, F.SilkS, B.SilkS, or Edge.Cuts; numeric IDs remain accepted"
+                    "description": "KiCad layer (F.Cu, B.Cu, Edge.Cuts) or ID"
                   },
                   "mid": {
                     "additionalProperties": false,
@@ -2835,7 +2835,7 @@
                           "type": "string"
                         }
                       ],
-                      "description": "KiCad layer name such as F.Cu, B.Cu, F.SilkS, B.SilkS, or Edge.Cuts; numeric IDs remain accepted"
+                      "description": "KiCad layer (F.Cu, B.Cu, Edge.Cuts) or ID"
                     },
                     "minItems": 1,
                     "type": "array"
@@ -2922,7 +2922,7 @@
                         "type": "string"
                       }
                     ],
-                    "description": "KiCad layer name such as F.Cu, B.Cu, F.SilkS, B.SilkS, or Edge.Cuts; numeric IDs remain accepted"
+                    "description": "KiCad layer (F.Cu, B.Cu, Edge.Cuts) or ID"
                   },
                   "position": {
                     "additionalProperties": false,
@@ -3037,7 +3037,7 @@
                         "type": "string"
                       }
                     ],
-                    "description": "KiCad layer name such as F.Cu, B.Cu, F.SilkS, B.SilkS, or Edge.Cuts; numeric IDs remain accepted"
+                    "description": "KiCad layer (F.Cu, B.Cu, Edge.Cuts) or ID"
                   },
                   "net": {
                     "minLength": 1,
@@ -3123,7 +3123,7 @@
                           "type": "string"
                         }
                       ],
-                      "description": "KiCad layer name such as F.Cu, B.Cu, F.SilkS, B.SilkS, or Edge.Cuts; numeric IDs remain accepted"
+                      "description": "KiCad layer (F.Cu, B.Cu, Edge.Cuts) or ID"
                     },
                     "minItems": 2,
                     "type": "array"
@@ -3206,7 +3206,7 @@
                           "type": "string"
                         }
                       ],
-                      "description": "KiCad layer name such as F.Cu, B.Cu, F.SilkS, B.SilkS, or Edge.Cuts; numeric IDs remain accepted"
+                      "description": "KiCad layer (F.Cu, B.Cu, Edge.Cuts) or ID"
                     },
                     "minItems": 1,
                     "type": "array"
@@ -3915,7 +3915,7 @@
                       "additionalProperties": false,
                       "properties": {
                         "net": {
-                          "description": "Expected net name after traversing any named series resistors.",
+                          "description": "Expected net name.",
                           "maxLength": 180,
                           "minLength": 1,
                           "type": "string"
@@ -3928,7 +3928,7 @@
                         },
                         "position": {
                           "additionalProperties": false,
-                          "description": "Expected pad center in board mm and footprint side, from an independent mechanical specification.",
+                          "description": "Expected pad center (mm) and side.",
                           "properties": {
                             "side": {
                               "enum": [
@@ -3957,7 +3957,7 @@
                           "type": "object"
                         },
                         "through": {
-                          "description": "Ordered two-terminal resistor references, starting at pad. Omit for direct net membership.",
+                          "description": "Series resistor refs from pad.",
                           "items": {
                             "maxLength": 180,
                             "minLength": 1,
@@ -4046,6 +4046,61 @@
           "type": "object"
         },
         "name": "project_status",
+        "toolset": "core"
+      },
+      {
+        "annotations": {
+          "destructiveHint": false,
+          "idempotentHint": false,
+          "openWorldHint": false,
+          "readOnlyHint": true
+        },
+        "inputSchema": {
+          "$schema": "https://json-schema.org/draft/2020-12/schema",
+          "additionalProperties": false,
+          "properties": {
+            "code": {
+              "maxLength": 65536,
+              "minLength": 1,
+              "type": "string"
+            },
+            "input": {},
+            "pcb": {
+              "minLength": 1,
+              "type": "string"
+            },
+            "project": {
+              "minLength": 1,
+              "type": "string"
+            },
+            "timeoutMs": {
+              "maximum": 60000,
+              "minimum": 500,
+              "type": "integer"
+            }
+          },
+          "required": [
+            "code"
+          ],
+          "type": "object"
+        },
+        "name": "python_exec",
+        "toolset": "core"
+      },
+      {
+        "annotations": {
+          "destructiveHint": false,
+          "idempotentHint": true,
+          "openWorldHint": false,
+          "readOnlyHint": true
+        },
+        "inputSchema": {
+          "$schema": "https://json-schema.org/draft/2020-12/schema",
+          "additionalProperties": false,
+          "properties": {},
+          "type": "object"
+        },
+        "name": "python_info",
         "toolset": "core"
       },
       {
@@ -5412,7 +5467,7 @@
                 "additionalProperties": false,
                 "properties": {
                   "net": {
-                    "description": "Expected net name after traversing any named series resistors.",
+                    "description": "Expected net name.",
                     "maxLength": 180,
                     "minLength": 1,
                     "type": "string"
@@ -5425,7 +5480,7 @@
                   },
                   "position": {
                     "additionalProperties": false,
-                    "description": "Expected pad center in board mm and footprint side, from an independent mechanical specification.",
+                    "description": "Expected pad center (mm) and side.",
                     "properties": {
                       "side": {
                         "enum": [
@@ -5454,7 +5509,7 @@
                     "type": "object"
                   },
                   "through": {
-                    "description": "Ordered two-terminal resistor references, starting at pad. Omit for direct net membership.",
+                    "description": "Series resistor refs from pad.",
                     "items": {
                       "maxLength": 180,
                       "minLength": 1,
@@ -7761,7 +7816,7 @@
                         "type": "string"
                       }
                     ],
-                    "description": "KiCad layer name such as F.Cu, B.Cu, F.SilkS, B.SilkS, or Edge.Cuts; numeric IDs remain accepted"
+                    "description": "KiCad layer (F.Cu, B.Cu, Edge.Cuts) or ID"
                   },
                   "mid": {
                     "additionalProperties": false,
@@ -7899,7 +7954,7 @@
                           "type": "string"
                         }
                       ],
-                      "description": "KiCad layer name such as F.Cu, B.Cu, F.SilkS, B.SilkS, or Edge.Cuts; numeric IDs remain accepted"
+                      "description": "KiCad layer (F.Cu, B.Cu, Edge.Cuts) or ID"
                     },
                     "minItems": 1,
                     "type": "array"
@@ -7986,7 +8041,7 @@
                         "type": "string"
                       }
                     ],
-                    "description": "KiCad layer name such as F.Cu, B.Cu, F.SilkS, B.SilkS, or Edge.Cuts; numeric IDs remain accepted"
+                    "description": "KiCad layer (F.Cu, B.Cu, Edge.Cuts) or ID"
                   },
                   "position": {
                     "additionalProperties": false,
@@ -8101,7 +8156,7 @@
                         "type": "string"
                       }
                     ],
-                    "description": "KiCad layer name such as F.Cu, B.Cu, F.SilkS, B.SilkS, or Edge.Cuts; numeric IDs remain accepted"
+                    "description": "KiCad layer (F.Cu, B.Cu, Edge.Cuts) or ID"
                   },
                   "net": {
                     "minLength": 1,
@@ -8187,7 +8242,7 @@
                           "type": "string"
                         }
                       ],
-                      "description": "KiCad layer name such as F.Cu, B.Cu, F.SilkS, B.SilkS, or Edge.Cuts; numeric IDs remain accepted"
+                      "description": "KiCad layer (F.Cu, B.Cu, Edge.Cuts) or ID"
                     },
                     "minItems": 2,
                     "type": "array"
@@ -8270,7 +8325,7 @@
                           "type": "string"
                         }
                       ],
-                      "description": "KiCad layer name such as F.Cu, B.Cu, F.SilkS, B.SilkS, or Edge.Cuts; numeric IDs remain accepted"
+                      "description": "KiCad layer (F.Cu, B.Cu, Edge.Cuts) or ID"
                     },
                     "minItems": 1,
                     "type": "array"
@@ -8979,7 +9034,7 @@
                       "additionalProperties": false,
                       "properties": {
                         "net": {
-                          "description": "Expected net name after traversing any named series resistors.",
+                          "description": "Expected net name.",
                           "maxLength": 180,
                           "minLength": 1,
                           "type": "string"
@@ -8992,7 +9047,7 @@
                         },
                         "position": {
                           "additionalProperties": false,
-                          "description": "Expected pad center in board mm and footprint side, from an independent mechanical specification.",
+                          "description": "Expected pad center (mm) and side.",
                           "properties": {
                             "side": {
                               "enum": [
@@ -9021,7 +9076,7 @@
                           "type": "object"
                         },
                         "through": {
-                          "description": "Ordered two-terminal resistor references, starting at pad. Omit for direct net membership.",
+                          "description": "Series resistor refs from pad.",
                           "items": {
                             "maxLength": 180,
                             "minLength": 1,
@@ -9110,6 +9165,61 @@
           "type": "object"
         },
         "name": "project_status",
+        "toolset": "core"
+      },
+      {
+        "annotations": {
+          "destructiveHint": false,
+          "idempotentHint": false,
+          "openWorldHint": false,
+          "readOnlyHint": true
+        },
+        "inputSchema": {
+          "$schema": "https://json-schema.org/draft/2020-12/schema",
+          "additionalProperties": false,
+          "properties": {
+            "code": {
+              "maxLength": 65536,
+              "minLength": 1,
+              "type": "string"
+            },
+            "input": {},
+            "pcb": {
+              "minLength": 1,
+              "type": "string"
+            },
+            "project": {
+              "minLength": 1,
+              "type": "string"
+            },
+            "timeoutMs": {
+              "maximum": 60000,
+              "minimum": 500,
+              "type": "integer"
+            }
+          },
+          "required": [
+            "code"
+          ],
+          "type": "object"
+        },
+        "name": "python_exec",
+        "toolset": "core"
+      },
+      {
+        "annotations": {
+          "destructiveHint": false,
+          "idempotentHint": true,
+          "openWorldHint": false,
+          "readOnlyHint": true
+        },
+        "inputSchema": {
+          "$schema": "https://json-schema.org/draft/2020-12/schema",
+          "additionalProperties": false,
+          "properties": {},
+          "type": "object"
+        },
+        "name": "python_info",
         "toolset": "core"
       },
       {
@@ -10476,7 +10586,7 @@
                 "additionalProperties": false,
                 "properties": {
                   "net": {
-                    "description": "Expected net name after traversing any named series resistors.",
+                    "description": "Expected net name.",
                     "maxLength": 180,
                     "minLength": 1,
                     "type": "string"
@@ -10489,7 +10599,7 @@
                   },
                   "position": {
                     "additionalProperties": false,
-                    "description": "Expected pad center in board mm and footprint side, from an independent mechanical specification.",
+                    "description": "Expected pad center (mm) and side.",
                     "properties": {
                       "side": {
                         "enum": [
@@ -10518,7 +10628,7 @@
                     "type": "object"
                   },
                   "through": {
-                    "description": "Ordered two-terminal resistor references, starting at pad. Omit for direct net membership.",
+                    "description": "Series resistor refs from pad.",
                     "items": {
                       "maxLength": 180,
                       "minLength": 1,
@@ -12799,7 +12909,7 @@
                         "type": "string"
                       }
                     ],
-                    "description": "KiCad layer name such as F.Cu, B.Cu, F.SilkS, B.SilkS, or Edge.Cuts; numeric IDs remain accepted"
+                    "description": "KiCad layer (F.Cu, B.Cu, Edge.Cuts) or ID"
                   },
                   "mid": {
                     "additionalProperties": false,
@@ -12937,7 +13047,7 @@
                           "type": "string"
                         }
                       ],
-                      "description": "KiCad layer name such as F.Cu, B.Cu, F.SilkS, B.SilkS, or Edge.Cuts; numeric IDs remain accepted"
+                      "description": "KiCad layer (F.Cu, B.Cu, Edge.Cuts) or ID"
                     },
                     "minItems": 1,
                     "type": "array"
@@ -13024,7 +13134,7 @@
                         "type": "string"
                       }
                     ],
-                    "description": "KiCad layer name such as F.Cu, B.Cu, F.SilkS, B.SilkS, or Edge.Cuts; numeric IDs remain accepted"
+                    "description": "KiCad layer (F.Cu, B.Cu, Edge.Cuts) or ID"
                   },
                   "position": {
                     "additionalProperties": false,
@@ -13139,7 +13249,7 @@
                         "type": "string"
                       }
                     ],
-                    "description": "KiCad layer name such as F.Cu, B.Cu, F.SilkS, B.SilkS, or Edge.Cuts; numeric IDs remain accepted"
+                    "description": "KiCad layer (F.Cu, B.Cu, Edge.Cuts) or ID"
                   },
                   "net": {
                     "minLength": 1,
@@ -13225,7 +13335,7 @@
                           "type": "string"
                         }
                       ],
-                      "description": "KiCad layer name such as F.Cu, B.Cu, F.SilkS, B.SilkS, or Edge.Cuts; numeric IDs remain accepted"
+                      "description": "KiCad layer (F.Cu, B.Cu, Edge.Cuts) or ID"
                     },
                     "minItems": 2,
                     "type": "array"
@@ -13308,7 +13418,7 @@
                           "type": "string"
                         }
                       ],
-                      "description": "KiCad layer name such as F.Cu, B.Cu, F.SilkS, B.SilkS, or Edge.Cuts; numeric IDs remain accepted"
+                      "description": "KiCad layer (F.Cu, B.Cu, Edge.Cuts) or ID"
                     },
                     "minItems": 1,
                     "type": "array"
@@ -14017,7 +14127,7 @@
                       "additionalProperties": false,
                       "properties": {
                         "net": {
-                          "description": "Expected net name after traversing any named series resistors.",
+                          "description": "Expected net name.",
                           "maxLength": 180,
                           "minLength": 1,
                           "type": "string"
@@ -14030,7 +14140,7 @@
                         },
                         "position": {
                           "additionalProperties": false,
-                          "description": "Expected pad center in board mm and footprint side, from an independent mechanical specification.",
+                          "description": "Expected pad center (mm) and side.",
                           "properties": {
                             "side": {
                               "enum": [
@@ -14059,7 +14169,7 @@
                           "type": "object"
                         },
                         "through": {
-                          "description": "Ordered two-terminal resistor references, starting at pad. Omit for direct net membership.",
+                          "description": "Series resistor refs from pad.",
                           "items": {
                             "maxLength": 180,
                             "minLength": 1,
@@ -14148,6 +14258,61 @@
           "type": "object"
         },
         "name": "project_status",
+        "toolset": "core"
+      },
+      {
+        "annotations": {
+          "destructiveHint": false,
+          "idempotentHint": false,
+          "openWorldHint": false,
+          "readOnlyHint": true
+        },
+        "inputSchema": {
+          "$schema": "https://json-schema.org/draft/2020-12/schema",
+          "additionalProperties": false,
+          "properties": {
+            "code": {
+              "maxLength": 65536,
+              "minLength": 1,
+              "type": "string"
+            },
+            "input": {},
+            "pcb": {
+              "minLength": 1,
+              "type": "string"
+            },
+            "project": {
+              "minLength": 1,
+              "type": "string"
+            },
+            "timeoutMs": {
+              "maximum": 60000,
+              "minimum": 500,
+              "type": "integer"
+            }
+          },
+          "required": [
+            "code"
+          ],
+          "type": "object"
+        },
+        "name": "python_exec",
+        "toolset": "core"
+      },
+      {
+        "annotations": {
+          "destructiveHint": false,
+          "idempotentHint": true,
+          "openWorldHint": false,
+          "readOnlyHint": true
+        },
+        "inputSchema": {
+          "$schema": "https://json-schema.org/draft/2020-12/schema",
+          "additionalProperties": false,
+          "properties": {},
+          "type": "object"
+        },
+        "name": "python_info",
         "toolset": "core"
       },
       {
@@ -15514,7 +15679,7 @@
                 "additionalProperties": false,
                 "properties": {
                   "net": {
-                    "description": "Expected net name after traversing any named series resistors.",
+                    "description": "Expected net name.",
                     "maxLength": 180,
                     "minLength": 1,
                     "type": "string"
@@ -15527,7 +15692,7 @@
                   },
                   "position": {
                     "additionalProperties": false,
-                    "description": "Expected pad center in board mm and footprint side, from an independent mechanical specification.",
+                    "description": "Expected pad center (mm) and side.",
                     "properties": {
                       "side": {
                         "enum": [
@@ -15556,7 +15721,7 @@
                     "type": "object"
                   },
                   "through": {
-                    "description": "Ordered two-terminal resistor references, starting at pad. Omit for direct net membership.",
+                    "description": "Series resistor refs from pad.",
                     "items": {
                       "maxLength": 180,
                       "minLength": 1,
@@ -17835,7 +18000,7 @@
                         "type": "string"
                       }
                     ],
-                    "description": "KiCad layer name such as F.Cu, B.Cu, F.SilkS, B.SilkS, or Edge.Cuts; numeric IDs remain accepted"
+                    "description": "KiCad layer (F.Cu, B.Cu, Edge.Cuts) or ID"
                   },
                   "mid": {
                     "additionalProperties": false,
@@ -17973,7 +18138,7 @@
                           "type": "string"
                         }
                       ],
-                      "description": "KiCad layer name such as F.Cu, B.Cu, F.SilkS, B.SilkS, or Edge.Cuts; numeric IDs remain accepted"
+                      "description": "KiCad layer (F.Cu, B.Cu, Edge.Cuts) or ID"
                     },
                     "minItems": 1,
                     "type": "array"
@@ -18060,7 +18225,7 @@
                         "type": "string"
                       }
                     ],
-                    "description": "KiCad layer name such as F.Cu, B.Cu, F.SilkS, B.SilkS, or Edge.Cuts; numeric IDs remain accepted"
+                    "description": "KiCad layer (F.Cu, B.Cu, Edge.Cuts) or ID"
                   },
                   "position": {
                     "additionalProperties": false,
@@ -18175,7 +18340,7 @@
                         "type": "string"
                       }
                     ],
-                    "description": "KiCad layer name such as F.Cu, B.Cu, F.SilkS, B.SilkS, or Edge.Cuts; numeric IDs remain accepted"
+                    "description": "KiCad layer (F.Cu, B.Cu, Edge.Cuts) or ID"
                   },
                   "net": {
                     "minLength": 1,
@@ -18261,7 +18426,7 @@
                           "type": "string"
                         }
                       ],
-                      "description": "KiCad layer name such as F.Cu, B.Cu, F.SilkS, B.SilkS, or Edge.Cuts; numeric IDs remain accepted"
+                      "description": "KiCad layer (F.Cu, B.Cu, Edge.Cuts) or ID"
                     },
                     "minItems": 2,
                     "type": "array"
@@ -18344,7 +18509,7 @@
                           "type": "string"
                         }
                       ],
-                      "description": "KiCad layer name such as F.Cu, B.Cu, F.SilkS, B.SilkS, or Edge.Cuts; numeric IDs remain accepted"
+                      "description": "KiCad layer (F.Cu, B.Cu, Edge.Cuts) or ID"
                     },
                     "minItems": 1,
                     "type": "array"
@@ -19053,7 +19218,7 @@
                       "additionalProperties": false,
                       "properties": {
                         "net": {
-                          "description": "Expected net name after traversing any named series resistors.",
+                          "description": "Expected net name.",
                           "maxLength": 180,
                           "minLength": 1,
                           "type": "string"
@@ -19066,7 +19231,7 @@
                         },
                         "position": {
                           "additionalProperties": false,
-                          "description": "Expected pad center in board mm and footprint side, from an independent mechanical specification.",
+                          "description": "Expected pad center (mm) and side.",
                           "properties": {
                             "side": {
                               "enum": [
@@ -19095,7 +19260,7 @@
                           "type": "object"
                         },
                         "through": {
-                          "description": "Ordered two-terminal resistor references, starting at pad. Omit for direct net membership.",
+                          "description": "Series resistor refs from pad.",
                           "items": {
                             "maxLength": 180,
                             "minLength": 1,
@@ -19184,6 +19349,61 @@
           "type": "object"
         },
         "name": "project_status",
+        "toolset": "core"
+      },
+      {
+        "annotations": {
+          "destructiveHint": false,
+          "idempotentHint": false,
+          "openWorldHint": false,
+          "readOnlyHint": true
+        },
+        "inputSchema": {
+          "$schema": "https://json-schema.org/draft/2020-12/schema",
+          "additionalProperties": false,
+          "properties": {
+            "code": {
+              "maxLength": 65536,
+              "minLength": 1,
+              "type": "string"
+            },
+            "input": {},
+            "pcb": {
+              "minLength": 1,
+              "type": "string"
+            },
+            "project": {
+              "minLength": 1,
+              "type": "string"
+            },
+            "timeoutMs": {
+              "maximum": 60000,
+              "minimum": 500,
+              "type": "integer"
+            }
+          },
+          "required": [
+            "code"
+          ],
+          "type": "object"
+        },
+        "name": "python_exec",
+        "toolset": "core"
+      },
+      {
+        "annotations": {
+          "destructiveHint": false,
+          "idempotentHint": true,
+          "openWorldHint": false,
+          "readOnlyHint": true
+        },
+        "inputSchema": {
+          "$schema": "https://json-schema.org/draft/2020-12/schema",
+          "additionalProperties": false,
+          "properties": {},
+          "type": "object"
+        },
+        "name": "python_info",
         "toolset": "core"
       },
       {
@@ -20793,7 +21013,7 @@
                 "additionalProperties": false,
                 "properties": {
                   "net": {
-                    "description": "Expected net name after traversing any named series resistors.",
+                    "description": "Expected net name.",
                     "maxLength": 180,
                     "minLength": 1,
                     "type": "string"
@@ -20806,7 +21026,7 @@
                   },
                   "position": {
                     "additionalProperties": false,
-                    "description": "Expected pad center in board mm and footprint side, from an independent mechanical specification.",
+                    "description": "Expected pad center (mm) and side.",
                     "properties": {
                       "side": {
                         "enum": [
@@ -20835,7 +21055,7 @@
                     "type": "object"
                   },
                   "through": {
-                    "description": "Ordered two-terminal resistor references, starting at pad. Omit for direct net membership.",
+                    "description": "Series resistor refs from pad.",
                     "items": {
                       "maxLength": 180,
                       "minLength": 1,
@@ -22983,7 +23203,7 @@
                         "type": "string"
                       }
                     ],
-                    "description": "KiCad layer name such as F.Cu, B.Cu, F.SilkS, B.SilkS, or Edge.Cuts; numeric IDs remain accepted"
+                    "description": "KiCad layer (F.Cu, B.Cu, Edge.Cuts) or ID"
                   },
                   "mid": {
                     "additionalProperties": false,
@@ -23121,7 +23341,7 @@
                           "type": "string"
                         }
                       ],
-                      "description": "KiCad layer name such as F.Cu, B.Cu, F.SilkS, B.SilkS, or Edge.Cuts; numeric IDs remain accepted"
+                      "description": "KiCad layer (F.Cu, B.Cu, Edge.Cuts) or ID"
                     },
                     "minItems": 1,
                     "type": "array"
@@ -23208,7 +23428,7 @@
                         "type": "string"
                       }
                     ],
-                    "description": "KiCad layer name such as F.Cu, B.Cu, F.SilkS, B.SilkS, or Edge.Cuts; numeric IDs remain accepted"
+                    "description": "KiCad layer (F.Cu, B.Cu, Edge.Cuts) or ID"
                   },
                   "position": {
                     "additionalProperties": false,
@@ -23323,7 +23543,7 @@
                         "type": "string"
                       }
                     ],
-                    "description": "KiCad layer name such as F.Cu, B.Cu, F.SilkS, B.SilkS, or Edge.Cuts; numeric IDs remain accepted"
+                    "description": "KiCad layer (F.Cu, B.Cu, Edge.Cuts) or ID"
                   },
                   "net": {
                     "minLength": 1,
@@ -23409,7 +23629,7 @@
                           "type": "string"
                         }
                       ],
-                      "description": "KiCad layer name such as F.Cu, B.Cu, F.SilkS, B.SilkS, or Edge.Cuts; numeric IDs remain accepted"
+                      "description": "KiCad layer (F.Cu, B.Cu, Edge.Cuts) or ID"
                     },
                     "minItems": 2,
                     "type": "array"
@@ -23492,7 +23712,7 @@
                           "type": "string"
                         }
                       ],
-                      "description": "KiCad layer name such as F.Cu, B.Cu, F.SilkS, B.SilkS, or Edge.Cuts; numeric IDs remain accepted"
+                      "description": "KiCad layer (F.Cu, B.Cu, Edge.Cuts) or ID"
                     },
                     "minItems": 1,
                     "type": "array"
@@ -24201,7 +24421,7 @@
                       "additionalProperties": false,
                       "properties": {
                         "net": {
-                          "description": "Expected net name after traversing any named series resistors.",
+                          "description": "Expected net name.",
                           "maxLength": 180,
                           "minLength": 1,
                           "type": "string"
@@ -24214,7 +24434,7 @@
                         },
                         "position": {
                           "additionalProperties": false,
-                          "description": "Expected pad center in board mm and footprint side, from an independent mechanical specification.",
+                          "description": "Expected pad center (mm) and side.",
                           "properties": {
                             "side": {
                               "enum": [
@@ -24243,7 +24463,7 @@
                           "type": "object"
                         },
                         "through": {
-                          "description": "Ordered two-terminal resistor references, starting at pad. Omit for direct net membership.",
+                          "description": "Series resistor refs from pad.",
                           "items": {
                             "maxLength": 180,
                             "minLength": 1,
@@ -24332,6 +24552,61 @@
           "type": "object"
         },
         "name": "project_status",
+        "toolset": "core"
+      },
+      {
+        "annotations": {
+          "destructiveHint": false,
+          "idempotentHint": false,
+          "openWorldHint": false,
+          "readOnlyHint": true
+        },
+        "inputSchema": {
+          "$schema": "https://json-schema.org/draft/2020-12/schema",
+          "additionalProperties": false,
+          "properties": {
+            "code": {
+              "maxLength": 65536,
+              "minLength": 1,
+              "type": "string"
+            },
+            "input": {},
+            "pcb": {
+              "minLength": 1,
+              "type": "string"
+            },
+            "project": {
+              "minLength": 1,
+              "type": "string"
+            },
+            "timeoutMs": {
+              "maximum": 60000,
+              "minimum": 500,
+              "type": "integer"
+            }
+          },
+          "required": [
+            "code"
+          ],
+          "type": "object"
+        },
+        "name": "python_exec",
+        "toolset": "core"
+      },
+      {
+        "annotations": {
+          "destructiveHint": false,
+          "idempotentHint": true,
+          "openWorldHint": false,
+          "readOnlyHint": true
+        },
+        "inputSchema": {
+          "$schema": "https://json-schema.org/draft/2020-12/schema",
+          "additionalProperties": false,
+          "properties": {},
+          "type": "object"
+        },
+        "name": "python_info",
         "toolset": "core"
       },
       {
@@ -25770,7 +26045,7 @@
               "additionalProperties": false,
               "properties": {
                 "net": {
-                  "description": "Expected net name after traversing any named series resistors.",
+                  "description": "Expected net name.",
                   "maxLength": 180,
                   "minLength": 1,
                   "type": "string"
@@ -25783,7 +26058,7 @@
                 },
                 "position": {
                   "additionalProperties": false,
-                  "description": "Expected pad center in board mm and footprint side, from an independent mechanical specification.",
+                  "description": "Expected pad center (mm) and side.",
                   "properties": {
                     "side": {
                       "enum": [
@@ -25812,7 +26087,7 @@
                   "type": "object"
                 },
                 "through": {
-                  "description": "Ordered two-terminal resistor references, starting at pad. Omit for direct net membership.",
+                  "description": "Series resistor refs from pad.",
                   "items": {
                     "maxLength": 180,
                     "minLength": 1,
@@ -26238,6 +26513,61 @@
         "type": "object"
       },
       "name": "project_status",
+      "toolset": "core"
+    },
+    {
+      "annotations": {
+        "destructiveHint": false,
+        "idempotentHint": false,
+        "openWorldHint": false,
+        "readOnlyHint": true
+      },
+      "inputSchema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "additionalProperties": false,
+        "properties": {
+          "code": {
+            "maxLength": 65536,
+            "minLength": 1,
+            "type": "string"
+          },
+          "input": {},
+          "pcb": {
+            "minLength": 1,
+            "type": "string"
+          },
+          "project": {
+            "minLength": 1,
+            "type": "string"
+          },
+          "timeoutMs": {
+            "maximum": 60000,
+            "minimum": 500,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "code"
+        ],
+        "type": "object"
+      },
+      "name": "python_exec",
+      "toolset": "core"
+    },
+    {
+      "annotations": {
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false,
+        "readOnlyHint": true
+      },
+      "inputSchema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "additionalProperties": false,
+        "properties": {},
+        "type": "object"
+      },
+      "name": "python_info",
       "toolset": "core"
     },
     {
@@ -26862,7 +27192,7 @@
               "additionalProperties": false,
               "properties": {
                 "net": {
-                  "description": "Expected net name after traversing any named series resistors.",
+                  "description": "Expected net name.",
                   "maxLength": 180,
                   "minLength": 1,
                   "type": "string"
@@ -26875,7 +27205,7 @@
                 },
                 "position": {
                   "additionalProperties": false,
-                  "description": "Expected pad center in board mm and footprint side, from an independent mechanical specification.",
+                  "description": "Expected pad center (mm) and side.",
                   "properties": {
                     "side": {
                       "enum": [
@@ -26904,7 +27234,7 @@
                   "type": "object"
                 },
                 "through": {
-                  "description": "Ordered two-terminal resistor references, starting at pad. Omit for direct net membership.",
+                  "description": "Series resistor refs from pad.",
                   "items": {
                     "maxLength": 180,
                     "minLength": 1,
@@ -29052,7 +29382,7 @@
                       "type": "string"
                     }
                   ],
-                  "description": "KiCad layer name such as F.Cu, B.Cu, F.SilkS, B.SilkS, or Edge.Cuts; numeric IDs remain accepted"
+                  "description": "KiCad layer (F.Cu, B.Cu, Edge.Cuts) or ID"
                 },
                 "mid": {
                   "additionalProperties": false,
@@ -29190,7 +29520,7 @@
                         "type": "string"
                       }
                     ],
-                    "description": "KiCad layer name such as F.Cu, B.Cu, F.SilkS, B.SilkS, or Edge.Cuts; numeric IDs remain accepted"
+                    "description": "KiCad layer (F.Cu, B.Cu, Edge.Cuts) or ID"
                   },
                   "minItems": 1,
                   "type": "array"
@@ -29277,7 +29607,7 @@
                       "type": "string"
                     }
                   ],
-                  "description": "KiCad layer name such as F.Cu, B.Cu, F.SilkS, B.SilkS, or Edge.Cuts; numeric IDs remain accepted"
+                  "description": "KiCad layer (F.Cu, B.Cu, Edge.Cuts) or ID"
                 },
                 "position": {
                   "additionalProperties": false,
@@ -29392,7 +29722,7 @@
                       "type": "string"
                     }
                   ],
-                  "description": "KiCad layer name such as F.Cu, B.Cu, F.SilkS, B.SilkS, or Edge.Cuts; numeric IDs remain accepted"
+                  "description": "KiCad layer (F.Cu, B.Cu, Edge.Cuts) or ID"
                 },
                 "net": {
                   "minLength": 1,
@@ -29478,7 +29808,7 @@
                         "type": "string"
                       }
                     ],
-                    "description": "KiCad layer name such as F.Cu, B.Cu, F.SilkS, B.SilkS, or Edge.Cuts; numeric IDs remain accepted"
+                    "description": "KiCad layer (F.Cu, B.Cu, Edge.Cuts) or ID"
                   },
                   "minItems": 2,
                   "type": "array"
@@ -29561,7 +29891,7 @@
                         "type": "string"
                       }
                     ],
-                    "description": "KiCad layer name such as F.Cu, B.Cu, F.SilkS, B.SilkS, or Edge.Cuts; numeric IDs remain accepted"
+                    "description": "KiCad layer (F.Cu, B.Cu, Edge.Cuts) or ID"
                   },
                   "minItems": 1,
                   "type": "array"
@@ -30270,7 +30600,7 @@
                     "additionalProperties": false,
                     "properties": {
                       "net": {
-                        "description": "Expected net name after traversing any named series resistors.",
+                        "description": "Expected net name.",
                         "maxLength": 180,
                         "minLength": 1,
                         "type": "string"
@@ -30283,7 +30613,7 @@
                       },
                       "position": {
                         "additionalProperties": false,
-                        "description": "Expected pad center in board mm and footprint side, from an independent mechanical specification.",
+                        "description": "Expected pad center (mm) and side.",
                         "properties": {
                           "side": {
                             "enum": [
@@ -30312,7 +30642,7 @@
                         "type": "object"
                       },
                       "through": {
-                        "description": "Ordered two-terminal resistor references, starting at pad. Omit for direct net membership.",
+                        "description": "Series resistor refs from pad.",
                         "items": {
                           "maxLength": 180,
                           "minLength": 1,
@@ -30401,6 +30731,61 @@
         "type": "object"
       },
       "name": "project_status",
+      "toolset": "core"
+    },
+    {
+      "annotations": {
+        "destructiveHint": false,
+        "idempotentHint": false,
+        "openWorldHint": false,
+        "readOnlyHint": true
+      },
+      "inputSchema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "additionalProperties": false,
+        "properties": {
+          "code": {
+            "maxLength": 65536,
+            "minLength": 1,
+            "type": "string"
+          },
+          "input": {},
+          "pcb": {
+            "minLength": 1,
+            "type": "string"
+          },
+          "project": {
+            "minLength": 1,
+            "type": "string"
+          },
+          "timeoutMs": {
+            "maximum": 60000,
+            "minimum": 500,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "code"
+        ],
+        "type": "object"
+      },
+      "name": "python_exec",
+      "toolset": "core"
+    },
+    {
+      "annotations": {
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false,
+        "readOnlyHint": true
+      },
+      "inputSchema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "additionalProperties": false,
+        "properties": {},
+        "type": "object"
+      },
+      "name": "python_info",
       "toolset": "core"
     },
     {
@@ -31767,7 +32152,7 @@
               "additionalProperties": false,
               "properties": {
                 "net": {
-                  "description": "Expected net name after traversing any named series resistors.",
+                  "description": "Expected net name.",
                   "maxLength": 180,
                   "minLength": 1,
                   "type": "string"
@@ -31780,7 +32165,7 @@
                 },
                 "position": {
                   "additionalProperties": false,
-                  "description": "Expected pad center in board mm and footprint side, from an independent mechanical specification.",
+                  "description": "Expected pad center (mm) and side.",
                   "properties": {
                     "side": {
                       "enum": [
@@ -31809,7 +32194,7 @@
                   "type": "object"
                 },
                 "through": {
-                  "description": "Ordered two-terminal resistor references, starting at pad. Omit for direct net membership.",
+                  "description": "Series resistor refs from pad.",
                   "items": {
                     "maxLength": 180,
                     "minLength": 1,
@@ -33957,7 +34342,7 @@
                       "type": "string"
                     }
                   ],
-                  "description": "KiCad layer name such as F.Cu, B.Cu, F.SilkS, B.SilkS, or Edge.Cuts; numeric IDs remain accepted"
+                  "description": "KiCad layer (F.Cu, B.Cu, Edge.Cuts) or ID"
                 },
                 "mid": {
                   "additionalProperties": false,
@@ -34095,7 +34480,7 @@
                         "type": "string"
                       }
                     ],
-                    "description": "KiCad layer name such as F.Cu, B.Cu, F.SilkS, B.SilkS, or Edge.Cuts; numeric IDs remain accepted"
+                    "description": "KiCad layer (F.Cu, B.Cu, Edge.Cuts) or ID"
                   },
                   "minItems": 1,
                   "type": "array"
@@ -34182,7 +34567,7 @@
                       "type": "string"
                     }
                   ],
-                  "description": "KiCad layer name such as F.Cu, B.Cu, F.SilkS, B.SilkS, or Edge.Cuts; numeric IDs remain accepted"
+                  "description": "KiCad layer (F.Cu, B.Cu, Edge.Cuts) or ID"
                 },
                 "position": {
                   "additionalProperties": false,
@@ -34297,7 +34682,7 @@
                       "type": "string"
                     }
                   ],
-                  "description": "KiCad layer name such as F.Cu, B.Cu, F.SilkS, B.SilkS, or Edge.Cuts; numeric IDs remain accepted"
+                  "description": "KiCad layer (F.Cu, B.Cu, Edge.Cuts) or ID"
                 },
                 "net": {
                   "minLength": 1,
@@ -34383,7 +34768,7 @@
                         "type": "string"
                       }
                     ],
-                    "description": "KiCad layer name such as F.Cu, B.Cu, F.SilkS, B.SilkS, or Edge.Cuts; numeric IDs remain accepted"
+                    "description": "KiCad layer (F.Cu, B.Cu, Edge.Cuts) or ID"
                   },
                   "minItems": 2,
                   "type": "array"
@@ -34466,7 +34851,7 @@
                         "type": "string"
                       }
                     ],
-                    "description": "KiCad layer name such as F.Cu, B.Cu, F.SilkS, B.SilkS, or Edge.Cuts; numeric IDs remain accepted"
+                    "description": "KiCad layer (F.Cu, B.Cu, Edge.Cuts) or ID"
                   },
                   "minItems": 1,
                   "type": "array"
@@ -35175,7 +35560,7 @@
                     "additionalProperties": false,
                     "properties": {
                       "net": {
-                        "description": "Expected net name after traversing any named series resistors.",
+                        "description": "Expected net name.",
                         "maxLength": 180,
                         "minLength": 1,
                         "type": "string"
@@ -35188,7 +35573,7 @@
                       },
                       "position": {
                         "additionalProperties": false,
-                        "description": "Expected pad center in board mm and footprint side, from an independent mechanical specification.",
+                        "description": "Expected pad center (mm) and side.",
                         "properties": {
                           "side": {
                             "enum": [
@@ -35217,7 +35602,7 @@
                         "type": "object"
                       },
                       "through": {
-                        "description": "Ordered two-terminal resistor references, starting at pad. Omit for direct net membership.",
+                        "description": "Series resistor refs from pad.",
                         "items": {
                           "maxLength": 180,
                           "minLength": 1,
@@ -35306,6 +35691,61 @@
         "type": "object"
       },
       "name": "project_status",
+      "toolset": "core"
+    },
+    {
+      "annotations": {
+        "destructiveHint": false,
+        "idempotentHint": false,
+        "openWorldHint": false,
+        "readOnlyHint": true
+      },
+      "inputSchema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "additionalProperties": false,
+        "properties": {
+          "code": {
+            "maxLength": 65536,
+            "minLength": 1,
+            "type": "string"
+          },
+          "input": {},
+          "pcb": {
+            "minLength": 1,
+            "type": "string"
+          },
+          "project": {
+            "minLength": 1,
+            "type": "string"
+          },
+          "timeoutMs": {
+            "maximum": 60000,
+            "minimum": 500,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "code"
+        ],
+        "type": "object"
+      },
+      "name": "python_exec",
+      "toolset": "core"
+    },
+    {
+      "annotations": {
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false,
+        "readOnlyHint": true
+      },
+      "inputSchema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "additionalProperties": false,
+        "properties": {},
+        "type": "object"
+      },
+      "name": "python_info",
       "toolset": "core"
     },
     {
@@ -37231,7 +37671,7 @@
               "additionalProperties": false,
               "properties": {
                 "net": {
-                  "description": "Expected net name after traversing any named series resistors.",
+                  "description": "Expected net name.",
                   "maxLength": 180,
                   "minLength": 1,
                   "type": "string"
@@ -37244,7 +37684,7 @@
                 },
                 "position": {
                   "additionalProperties": false,
-                  "description": "Expected pad center in board mm and footprint side, from an independent mechanical specification.",
+                  "description": "Expected pad center (mm) and side.",
                   "properties": {
                     "side": {
                       "enum": [
@@ -37273,7 +37713,7 @@
                   "type": "object"
                 },
                 "through": {
-                  "description": "Ordered two-terminal resistor references, starting at pad. Omit for direct net membership.",
+                  "description": "Series resistor refs from pad.",
                   "items": {
                     "maxLength": 180,
                     "minLength": 1,
@@ -42601,7 +43041,7 @@
                           "type": "string"
                         }
                       ],
-                      "description": "KiCad layer name such as F.Cu, B.Cu, F.SilkS, B.SilkS, or Edge.Cuts; numeric IDs remain accepted"
+                      "description": "KiCad layer (F.Cu, B.Cu, Edge.Cuts) or ID"
                     },
                     "mid": {
                       "additionalProperties": false,
@@ -42734,7 +43174,7 @@
                             "type": "string"
                           }
                         ],
-                        "description": "KiCad layer name such as F.Cu, B.Cu, F.SilkS, B.SilkS, or Edge.Cuts; numeric IDs remain accepted"
+                        "description": "KiCad layer (F.Cu, B.Cu, Edge.Cuts) or ID"
                       },
                       "minItems": 1,
                       "type": "array"
@@ -42804,7 +43244,7 @@
                           "type": "string"
                         }
                       ],
-                      "description": "KiCad layer name such as F.Cu, B.Cu, F.SilkS, B.SilkS, or Edge.Cuts; numeric IDs remain accepted"
+                      "description": "KiCad layer (F.Cu, B.Cu, Edge.Cuts) or ID"
                     },
                     "position": {
                       "additionalProperties": false,
@@ -42919,7 +43359,7 @@
                           "type": "string"
                         }
                       ],
-                      "description": "KiCad layer name such as F.Cu, B.Cu, F.SilkS, B.SilkS, or Edge.Cuts; numeric IDs remain accepted"
+                      "description": "KiCad layer (F.Cu, B.Cu, Edge.Cuts) or ID"
                     },
                     "net": {
                       "minLength": 1,
@@ -43005,7 +43445,7 @@
                             "type": "string"
                           }
                         ],
-                        "description": "KiCad layer name such as F.Cu, B.Cu, F.SilkS, B.SilkS, or Edge.Cuts; numeric IDs remain accepted"
+                        "description": "KiCad layer (F.Cu, B.Cu, Edge.Cuts) or ID"
                       },
                       "minItems": 2,
                       "type": "array"
@@ -43088,7 +43528,7 @@
                             "type": "string"
                           }
                         ],
-                        "description": "KiCad layer name such as F.Cu, B.Cu, F.SilkS, B.SilkS, or Edge.Cuts; numeric IDs remain accepted"
+                        "description": "KiCad layer (F.Cu, B.Cu, Edge.Cuts) or ID"
                       },
                       "minItems": 1,
                       "type": "array"
@@ -44047,7 +44487,7 @@
                       "type": "string"
                     }
                   ],
-                  "description": "KiCad layer name such as F.Cu, B.Cu, F.SilkS, B.SilkS, or Edge.Cuts; numeric IDs remain accepted"
+                  "description": "KiCad layer (F.Cu, B.Cu, Edge.Cuts) or ID"
                 },
                 "mid": {
                   "additionalProperties": false,
@@ -44185,7 +44625,7 @@
                         "type": "string"
                       }
                     ],
-                    "description": "KiCad layer name such as F.Cu, B.Cu, F.SilkS, B.SilkS, or Edge.Cuts; numeric IDs remain accepted"
+                    "description": "KiCad layer (F.Cu, B.Cu, Edge.Cuts) or ID"
                   },
                   "minItems": 1,
                   "type": "array"
@@ -44272,7 +44712,7 @@
                       "type": "string"
                     }
                   ],
-                  "description": "KiCad layer name such as F.Cu, B.Cu, F.SilkS, B.SilkS, or Edge.Cuts; numeric IDs remain accepted"
+                  "description": "KiCad layer (F.Cu, B.Cu, Edge.Cuts) or ID"
                 },
                 "position": {
                   "additionalProperties": false,
@@ -44387,7 +44827,7 @@
                       "type": "string"
                     }
                   ],
-                  "description": "KiCad layer name such as F.Cu, B.Cu, F.SilkS, B.SilkS, or Edge.Cuts; numeric IDs remain accepted"
+                  "description": "KiCad layer (F.Cu, B.Cu, Edge.Cuts) or ID"
                 },
                 "net": {
                   "minLength": 1,
@@ -44473,7 +44913,7 @@
                         "type": "string"
                       }
                     ],
-                    "description": "KiCad layer name such as F.Cu, B.Cu, F.SilkS, B.SilkS, or Edge.Cuts; numeric IDs remain accepted"
+                    "description": "KiCad layer (F.Cu, B.Cu, Edge.Cuts) or ID"
                   },
                   "minItems": 2,
                   "type": "array"
@@ -44556,7 +44996,7 @@
                         "type": "string"
                       }
                     ],
-                    "description": "KiCad layer name such as F.Cu, B.Cu, F.SilkS, B.SilkS, or Edge.Cuts; numeric IDs remain accepted"
+                    "description": "KiCad layer (F.Cu, B.Cu, Edge.Cuts) or ID"
                   },
                   "minItems": 1,
                   "type": "array"
@@ -44804,7 +45244,7 @@
                       "type": "string"
                     }
                   ],
-                  "description": "KiCad layer name such as F.Cu, B.Cu, F.SilkS, B.SilkS, or Edge.Cuts; numeric IDs remain accepted"
+                  "description": "KiCad layer (F.Cu, B.Cu, Edge.Cuts) or ID"
                 },
                 "net": {
                   "minLength": 1,
@@ -44890,7 +45330,7 @@
                         "type": "string"
                       }
                     ],
-                    "description": "KiCad layer name such as F.Cu, B.Cu, F.SilkS, B.SilkS, or Edge.Cuts; numeric IDs remain accepted"
+                    "description": "KiCad layer (F.Cu, B.Cu, Edge.Cuts) or ID"
                   },
                   "minItems": 2,
                   "type": "array"
@@ -45043,7 +45483,7 @@
                       "type": "string"
                     }
                   ],
-                  "description": "KiCad layer name such as F.Cu, B.Cu, F.SilkS, B.SilkS, or Edge.Cuts; numeric IDs remain accepted"
+                  "description": "KiCad layer (F.Cu, B.Cu, Edge.Cuts) or ID"
                 },
                 "mid": {
                   "additionalProperties": false,
@@ -45176,7 +45616,7 @@
                         "type": "string"
                       }
                     ],
-                    "description": "KiCad layer name such as F.Cu, B.Cu, F.SilkS, B.SilkS, or Edge.Cuts; numeric IDs remain accepted"
+                    "description": "KiCad layer (F.Cu, B.Cu, Edge.Cuts) or ID"
                   },
                   "minItems": 1,
                   "type": "array"
@@ -45292,7 +45732,7 @@
                       "type": "string"
                     }
                   ],
-                  "description": "KiCad layer name such as F.Cu, B.Cu, F.SilkS, B.SilkS, or Edge.Cuts; numeric IDs remain accepted"
+                  "description": "KiCad layer (F.Cu, B.Cu, Edge.Cuts) or ID"
                 },
                 "position": {
                   "additionalProperties": false,
@@ -45398,7 +45838,7 @@
                         "type": "string"
                       }
                     ],
-                    "description": "KiCad layer name such as F.Cu, B.Cu, F.SilkS, B.SilkS, or Edge.Cuts; numeric IDs remain accepted"
+                    "description": "KiCad layer (F.Cu, B.Cu, Edge.Cuts) or ID"
                   },
                   "minItems": 1,
                   "type": "array"
@@ -46155,6 +46595,61 @@
       },
       "name": "project_write_file",
       "toolset": "project"
+    },
+    {
+      "annotations": {
+        "destructiveHint": false,
+        "idempotentHint": false,
+        "openWorldHint": false,
+        "readOnlyHint": true
+      },
+      "inputSchema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "additionalProperties": false,
+        "properties": {
+          "code": {
+            "maxLength": 65536,
+            "minLength": 1,
+            "type": "string"
+          },
+          "input": {},
+          "pcb": {
+            "minLength": 1,
+            "type": "string"
+          },
+          "project": {
+            "minLength": 1,
+            "type": "string"
+          },
+          "timeoutMs": {
+            "maximum": 60000,
+            "minimum": 500,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "code"
+        ],
+        "type": "object"
+      },
+      "name": "python_exec",
+      "toolset": "core"
+    },
+    {
+      "annotations": {
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false,
+        "readOnlyHint": true
+      },
+      "inputSchema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "additionalProperties": false,
+        "properties": {},
+        "type": "object"
+      },
+      "name": "python_info",
+      "toolset": "core"
     },
     {
       "annotations": {

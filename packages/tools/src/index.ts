@@ -55,6 +55,8 @@ export {
   GUIDE_TOPICS,
   read_guide,
   engine_setup,
+  python_info,
+  python_exec,
   ensureEngineReadyWithConsent,
   buildWorkflowGuide,
   formatWorkflowGuide,

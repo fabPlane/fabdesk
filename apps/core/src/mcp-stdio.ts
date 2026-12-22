@@ -415,6 +415,7 @@ const GLOBAL_TOOLS_NO_PROJECT_ARG: ReadonlySet<string> = new Set([
   "fabplane_status",
   "read_guide",
   "engine_setup",
+  "python_info",
   "request_project_creation",
 ]);
 

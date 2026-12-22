@@ -364,7 +364,7 @@ const Polygon = mutationInputObject({
 const Layer = z
   .union([z.number().int(), z.string().min(3)])
   .describe(
-    "KiCad layer name such as F.Cu, B.Cu, F.SilkS, B.SilkS, or Edge.Cuts; numeric IDs remain accepted",
+    "KiCad layer (F.Cu, B.Cu, Edge.Cuts) or ID",
   );
 
 const LAYERS: Record<string, number> = {

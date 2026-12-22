@@ -1295,6 +1295,67 @@ export interface BoardAdoptService {
   }): Promise<BoardAdoptResult>;
 }
 
+export type EngineeringPythonLibrary = {
+  name: string;
+  version: string | null;
+  available: boolean;
+};
+
+export type EngineeringPythonInfo = {
+  available: boolean;
+  kind: "managed" | "custom" | "system" | "missing";
+  interpreter: string | null;
+  pythonVersion: string | null;
+  libraries: EngineeringPythonLibrary[];
+  boardAccess: {
+    readOnlySnapshot: boolean;
+    liveKicadApi: boolean;
+  };
+  isolation: {
+    supported: boolean;
+    mode: "isolated_workspace_copy" | "unavailable";
+    guarantees: string[];
+    limitations: string[];
+  };
+  missingPrerequisites: string[];
+  setupCommand: string;
+};
+
+export type EngineeringPythonExecInput = {
+  code: string;
+  projectDir?: string;
+  pcbRel?: string;
+  input?: unknown;
+  timeoutMs?: number;
+  maxOutputBytes?: number;
+  signal: AbortSignal;
+};
+
+export type EngineeringPythonExecResult = {
+  ok: boolean;
+  exitCode: number;
+  timedOut: boolean;
+  cancelled: boolean;
+  stdout: string;
+  stderr: string;
+  truncated: boolean;
+  result?: unknown;
+  durationMs: number;
+  isolation: {
+    mode: "isolated_workspace_copy";
+    workspaceDir: string;
+    boardSnapshotPath?: string;
+    networkBlocked: boolean;
+    subprocessBlocked: boolean;
+    credentialsStripped: boolean;
+  };
+};
+
+export interface EngineeringPythonService {
+  info(): Promise<EngineeringPythonInfo>;
+  exec(input: EngineeringPythonExecInput): Promise<EngineeringPythonExecResult>;
+}
+
 export interface CoreServices {
   version: string;
   /** Attested packaged runtime identity; null only for un-packaged development. */
@@ -1327,6 +1388,8 @@ export interface CoreServices {
   requestEngineApproval?: import("./routers/consent").EngineApprovalRequester;
   /** Optional per-runtime engine consent store (defaults to shared process manager keyed by sessionId + planDigest). */
   engineConsent?: import("./routers/consent").EngineConsentManager;
+  /** Optional isolated engineering Python service (`python_info`, `python_exec`; distinct from FreeCAD `cad_python`). */
+  engineeringPython?: EngineeringPythonService;
   /**
    * Run a heavy board computation in a child process of the core (its own heap, killable, the event loop stays free).
    * Absent (tests, embedded hosts), tools run the computation in-process.

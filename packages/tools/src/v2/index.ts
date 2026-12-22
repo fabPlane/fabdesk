@@ -22,6 +22,7 @@ import { v2AuthorTools } from "./author";
 import { v2PcbTools } from "./pcb";
 import { v2RouteTools } from "./route";
 import { engine_setup } from "./engine-setup";
+import { v2PythonTools } from "./python";
 import { v2DeliverTools } from "./deliver";
 import { V2_CAD_TOOLS, V2_SIM_TOOLS } from "./domains";
 import { V2_COMMENTS_TOOLS, V2_CONNECTIONS_TOOLS, V2_SHOPPING_TOOLS } from "./workspace";
@@ -69,6 +70,7 @@ export * from "./author";
 export * from "./pcb";
 export * from "./route";
 export * from "./engine-setup";
+export * from "./python";
 export * from "./deliver";
 export * from "./workspace";
 
@@ -86,9 +88,10 @@ export const V2_CORE_TOOLS: readonly ToolDef[] = [
   ...v2AuthorTools.map(asV2Core),
   // Direct PCB Layout, Copper, ECO & Silkscreen (5)
   ...v2PcbTools.map(asV2Core),
-  // Unified Routing, Engine Setup & Durable Jobs (3)
+  // Unified Routing, Engine Setup, Engineering Python & Durable Jobs (5)
   ...v2RouteTools.map(asV2Core),
   asV2Core(engine_setup),
+  ...v2PythonTools.map(asV2Core),
   // Render, Export & Revision History (3)
   ...v2DeliverTools.map(asV2Core),
 ];
@@ -100,6 +103,21 @@ export function isMcpV2Enabled(_env: NodeJS.ProcessEnv = process.env): boolean {
   return true;
 }
 
+function stripLongDesc(field: z.ZodType, name: string): z.ZodType {
+  if (/lock|approv/i.test(name)) return field;
+  let current: z.ZodType = field;
+  if (current instanceof z.ZodOptional) {
+    const inner = current.def.innerType as z.ZodType;
+    if (inner instanceof z.ZodType && (inner.description?.length ?? 0) > 32) {
+      current = z.optional(z.clone(inner, inner.def));
+    }
+  }
+  if ((current.description?.length ?? 0) > 32) {
+    current = z.clone(current, current.def);
+  }
+  return current;
+}
+
 // Keep the full definitions for project_status help. Both discovery modes expose
 // identical constraints, with longer field prose available through tool.field.
 const discoveryTools = V2_CORE_TOOLS.map((def) => ({
@@ -107,11 +125,7 @@ const discoveryTools = V2_CORE_TOOLS.map((def) => ({
   inputSchema: Object.fromEntries(
     Object.entries(def.inputSchema).map(([name, field]) => [
       name,
-      field instanceof z.ZodType &&
-      (field.description?.length ?? 0) > 32 &&
-      !/lock|approv/i.test(name)
-        ? z.clone(field, field.def)
-        : field,
+      field instanceof z.ZodType ? stripLongDesc(field, name) : field,
     ]),
   ),
 }));
