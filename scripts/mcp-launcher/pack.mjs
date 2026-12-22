@@ -1,0 +1,45 @@
+// Build an unpublished Linux x64 candidate directly from this checkout.
+import { execFileSync } from "node:child_process";
+import { createHash } from "node:crypto";
+import { chmodSync, copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
+
+if (process.platform !== "linux" || process.arch !== "x64") throw Error("Only Linux x64 has been exercised");
+const out = resolve(process.argv[2] ?? "dist/mcp");
+const stage = mkdtempSync(join(tmpdir(), "fabplane-npm-"));
+try {
+  mkdirSync(out, { recursive: true });
+  const revision = execFileSync("git", ["rev-parse", "--short=12", "HEAD"], { encoding: "utf8" }).trim();
+  const runtime = join(stage, "fabdesk-core");
+  // cbor-x has a JS implementation. Its optional native addon embeds the build directory.
+  execFileSync("bun", ["build", "--compile", "--minify", "--target=bun-linux-x64",
+    "--external", "cbor-extract", "--define", 'process.env.CBOR_NATIVE_ACCELERATION_DISABLED="true"',
+    "--define", 'FABDESK_CHANNEL="public"', "--define", 'process.env.FABDESK_CHANNEL="public"',
+    "--define", "FABDESK_COMPILED=true", "--define", "FABDESK_BUILD_COMMIT=" + JSON.stringify(revision),
+    "apps/core/src/main.ts", "--outfile", runtime], { stdio: "inherit" });
+  if (readFileSync(runtime).includes(Buffer.from(process.cwd()))) throw Error("Build directory embedded in runtime");
+  copyFileSync(new URL("./launch.mjs", import.meta.url), join(stage, "launch.mjs"));
+  copyFileSync(new URL("./README.md", import.meta.url), join(stage, "README.md"));
+  copyFileSync("LICENSE", join(stage, "LICENSE"));
+  copyFileSync("apps/core/test/fixtures/reference-offline-board.kicad_pcb", join(stage, "example.kicad_pcb"));
+  chmodSync(join(stage, "launch.mjs"), 0o755);
+  writeFileSync(join(stage, "runtime.sha256"), createHash("sha256").update(readFileSync(runtime)).digest("hex") + "\n");
+  const version = "0.0.0-rc." + revision;
+  const mcpName = "io.github.fabPlane/fabplane";
+  writeFileSync(join(stage, "package.json"), JSON.stringify({
+    name: "@fabplane/mcp", version, mcpName, private: true,
+    bin: { "fabplane-mcp": "launch.mjs" }, engines: { node: ">=22" },
+    os: ["linux"], cpu: ["x64"], files: ["example.kicad_pcb", "launch.mjs", "fabdesk-core", "runtime.sha256"],
+  }, null, 2));
+  // Staged separately. Namespace and publishing rights must be confirmed before submission.
+  writeFileSync(join(out, "server.json"), JSON.stringify({
+    $schema: "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
+    name: mcpName, version,
+    description: "Inspect saved KiCad boards and extract a local parts inventory on Linux x64.",
+    packages: [{ registryType: "npm", identifier: "@fabplane/mcp", version, transport: { type: "stdio" } }],
+  }, null, 2));
+  execFileSync("npm", ["pack", "--ignore-scripts", "--pack-destination", out], { cwd: stage, stdio: "inherit" });
+} finally {
+  rmSync(stage, { recursive: true, force: true });
+}
