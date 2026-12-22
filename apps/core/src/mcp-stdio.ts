@@ -521,7 +521,7 @@ async function standalone(
     stdio.onclose = () => resolveDone();
   });
   try {
-    services.dispose();
+    await services.dispose();
     store.close();
   } catch (e) {
     logger.warn("cleanup failed", { error: errMsg(e) });

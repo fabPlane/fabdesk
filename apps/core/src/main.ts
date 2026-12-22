@@ -19,6 +19,7 @@ Usage:
   fabdesk-core devices list [--json]                     # paired phones on the running daemon
   fabdesk-core devices revoke <id|label>
   fabdesk-core mcp [--standalone] [--apps] [--mode edit|review] [--domains <list>] [--project <dir>] [--tool-timeout <sec>]   # --mode review: strict read-only; --tool-timeout: host timeout
+  fabdesk-core bridge [--port <n>] [--host 127.0.0.1] [--socket-dir <dir>] [--parent-pid <pid>] [--runtime-id <id>]            # PCB bridge process role (logs to stderr)
   fabpcb python setup | [--board FILE] <python arguments...>  # isolated scientific Python and KiCad IPC
   fabpcb inspect [--board file.kicad_pcb] [--screen | --compare FILE | --geometry | --symbol ID | --footprint ID | --all | --net name | --ref J1 | --pad J1.1 | --request @query.json]
   fabpcb tool search <words> | describe <name> | call <name> [--request <json>] | batch --input @calls.jsonl
@@ -118,6 +119,62 @@ export async function main(argv: string[] = process.argv.slice(2)): Promise<numb
       // hidden: a heavy board computation started by the daemon (child-runner.ts); not for people
       const { boardChildMain } = await import("./child-runner");
       return boardChildMain(String(f._[1] ?? ""), String(f._[2] ?? ""), String(f._[3] ?? ""));
+    }
+    case "bridge": {
+      // Second process role of the single platform executable: runs the FabPlane PCB bridge
+      // with all logs directed to stderr so MCP stdio callers never see stdout pollution.
+      const { configFromEnv, startBridge } = await import("@fp-pcb/bridge");
+      const port = num(f, "port");
+      const host = str(f, "host");
+      const socketDir = str(f, "socket-dir");
+      const runtimeId = str(f, "runtime-id");
+      const parentPid = num(f, "parent-pid");
+      const config = configFromEnv(process.env, {
+        ...(port !== undefined && Number.isFinite(port) ? { port } : {}),
+        ...(host ? { hostname: host } : {}),
+        ...(socketDir ? { socketDir } : {}),
+        ...(runtimeId ? { runtimeId } : {}),
+        ...(parentPid !== undefined && Number.isFinite(parentPid) ? { ownerPid: parentPid } : {}),
+        log: (m) => {
+          process.stderr.write(`[bridge ${new Date().toISOString()}] ${m}\n`);
+        },
+      });
+      const bridge = await startBridge(config);
+      let stopping = false;
+      let parentTimer: ReturnType<typeof setInterval> | null = null;
+      await new Promise<void>((resolveDone) => {
+        const shutdown = async (reason: string) => {
+          if (stopping) return;
+          stopping = true;
+          if (parentTimer) {
+            clearInterval(parentTimer);
+            parentTimer = null;
+          }
+          config.log(`${reason}: shutting down`);
+          try {
+            await bridge.stop();
+          } finally {
+            resolveDone();
+          }
+        };
+        process.once("SIGINT", () => void shutdown("SIGINT"));
+        process.once("SIGTERM", () => void shutdown("SIGTERM"));
+        process.once("SIGHUP", () => void shutdown("SIGHUP"));
+        if (parentPid && parentPid > 1) {
+          parentTimer = setInterval(() => {
+            try {
+              process.kill(parentPid, 0);
+            } catch (error) {
+              const code = (error as NodeJS.ErrnoException).code;
+              if (code === "ESRCH") {
+                void shutdown(`parent pid ${parentPid} exited`);
+              }
+            }
+          }, 2_000);
+          parentTimer.unref();
+        }
+      });
+      return 0;
     }
     case "version":
     case "--version":

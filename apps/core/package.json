@@ -23,6 +23,7 @@
     "@fabdesk/sim": "workspace:*",
     "@fabdesk/tools": "workspace:*",
     "@fab-cad/client": "workspace:*",
+    "@fp-pcb/bridge": "workspace:*",
     "@fp-pcb/client": "workspace:*",
     "@fp-pcb/proto": "workspace:*",
     "fabplane-cli": "workspace:*",

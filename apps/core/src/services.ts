@@ -1,6 +1,16 @@
 /** Real CoreServices: wires the sibling packages and the FabPlane PCB and CAD bridges into the interface `@fabdesk/tools` expects. */
 import { createRunChild } from "./child-runner";
 import * as kicad from "@fabdesk/kicad";
+import {
+  availableLoopbackPort,
+  buildCombinedBridgeCommand,
+  PcbSupervisor,
+  resolvePcbBackend,
+} from "@fabdesk/kicad/pcb-supervisor";
+import { resolve } from "node:path";
+import { fileURLToPath } from "node:url";
+
+declare const FABDESK_COMPILED: boolean | undefined;
 import * as sim from "@fabdesk/sim";
 import type { Principal, Settings } from "@fabdesk/protocol";
 import {
@@ -131,9 +141,91 @@ export async function createServices(
   };
 
   // One bridge client per configured URL; re-created when the setting changes.
+  let lazyBridgeUrl: string | null = null;
+  let lazySupervisor: PcbSupervisor | null = null;
+  let lazyBridgePromise: Promise<void> | null = null;
+
+  const explicitBridgeUrl = (): string | null =>
+    deps.settings().fpPcbBridgeUrl?.trim() || process.env["FABDESK_FP_PCB_BRIDGE_URL"]?.trim() || null;
+
+  const ensureLazyBridge = async (): Promise<void> => {
+    if (deps.runtimeMode !== "standalone") return;
+    if (process.env["FABDESK_LAZY_BRIDGE"] === "0") return;
+    if (process.env["FABDESK_BRIDGE_SUPERVISED_BY"] === "desktop") return;
+    // Respect an explicit bridge URL override (e.g. pointing to an external bridge or deliberately disabled).
+    if (explicitBridgeUrl()) return;
+    if (lazyBridgeUrl && lazySupervisor) return;
+    if (lazyBridgePromise) return lazyBridgePromise;
+
+    lazyBridgePromise = (async () => {
+      try {
+        const compiled = typeof FABDESK_COMPILED === "boolean" && FABDESK_COMPILED;
+        const coreMainPath = resolve(fileURLToPath(new URL("./main.ts", import.meta.url)));
+        let cmd = null;
+        if (process.env["FABDESK_FP_PCB_BUNDLE"]) {
+          cmd = resolvePcbBackend({
+            packaged: compiled,
+            resourcesPath: deps.home,
+            ...(compiled ? { coreExecutable: process.execPath } : {}),
+            keepStdoutClean: true,
+            supervisedBy: "core",
+          });
+        }
+        if (!cmd) {
+          const cli = await resolveCli().catch(() => null);
+          if (!cli || !kicad.kicadVersionAtLeast(cli.version, "10.99")) return;
+          // Allocate a dedicated loopback port so independent standalone sessions never collide on 4020.
+          const port = await availableLoopbackPort();
+          cmd = buildCombinedBridgeCommand({
+            executable: process.execPath,
+            ...(compiled ? {} : { executableArgs: ["run", coreMainPath] }),
+            cwd: deps.home,
+            kicadCli: cli.path,
+            workspaceRoot: process.env["FABDESK_PROJECTS_DIR"] ?? deps.home,
+            url: `http://127.0.0.1:${port}`,
+            fixedUrl: false,
+            ...(deps.runtimeId ? { runtimeId: deps.runtimeId } : {}),
+            ownerPid: process.pid,
+            ...(process.env["KICAD_STOCK_DATA_HOME"] ? { stockDataHome: process.env["KICAD_STOCK_DATA_HOME"] } : {}),
+            ...(process.env["KICAD_FOOTPRINT_DIR"] ? { footprintDir: process.env["KICAD_FOOTPRINT_DIR"] } : {}),
+            ...(process.env["KICAD_SYMBOL_DIR"] ? { symbolDir: process.env["KICAD_SYMBOL_DIR"] } : {}),
+            ...(process.env["LD_LIBRARY_PATH"] ? { extraEnv: { LD_LIBRARY_PATH: process.env["LD_LIBRARY_PATH"] } } : {}),
+          });
+        }
+        const supervisor = new PcbSupervisor(cmd);
+        lazySupervisor = supervisor;
+        const started = await supervisor.start({ timeoutMs: 30_000 });
+        lazyBridgeUrl = started.FABDESK_FP_PCB_BRIDGE_URL ?? supervisor.url;
+        if (started.KICAD_FOOTPRINT_DIR && !process.env["KICAD_FOOTPRINT_DIR"]) {
+          process.env["KICAD_FOOTPRINT_DIR"] = started.KICAD_FOOTPRINT_DIR;
+        }
+        if (started.KICAD_SYMBOL_DIR && !process.env["KICAD_SYMBOL_DIR"]) {
+          process.env["KICAD_SYMBOL_DIR"] = started.KICAD_SYMBOL_DIR;
+        }
+      } catch (error) {
+        logger.warn("standalone lazy PCB bridge startup failed", {
+          error: error instanceof Error ? error.message : String(error),
+        });
+        await lazySupervisor?.stop().catch(() => undefined);
+        lazySupervisor = null;
+        lazyBridgeUrl = null;
+      } finally {
+        lazyBridgePromise = null;
+      }
+    })();
+    return lazyBridgePromise;
+  };
+
   let bridge: { url: string; client: FpPcbBridgeClient } | null = null;
   const bridgeClient = (): FpPcbBridgeClient => {
-    const url = fpPcbBridgeUrl(deps.settings().fpPcbBridgeUrl);
+    const configured = explicitBridgeUrl();
+    const url =
+      deps.runtimeMode === "standalone"
+        ? (lazyBridgeUrl ?? configured)
+        : fpPcbBridgeUrl(deps.settings().fpPcbBridgeUrl);
+    if (!url) {
+      throw new Error("PCB bridge unavailable: no compatible bridge is running for this standalone session");
+    }
     if (!bridge || bridge.url !== url) bridge = { url, client: new FpPcbBridgeClient({ url }) };
     return bridge.client;
   };
@@ -141,6 +233,41 @@ export async function createServices(
     clientName: `fabdesk/core/${process.pid}`,
     log: (m) => logger.info(m),
   });
+  const baseDesign = createFpPcbDesign({
+    bridge: bridgeClient,
+    sessions,
+    catalog: new KicadLibraryCatalog({
+      footprints: process.env["KICAD_FOOTPRINT_DIR"],
+      symbols: process.env["KICAD_SYMBOL_DIR"],
+    }),
+  });
+  const design =
+    deps.runtimeMode === "standalone"
+      ? new Proxy(baseDesign, {
+          get(target, prop, receiver) {
+            const value = Reflect.get(target, prop, receiver);
+            if (prop === "status") {
+              return async () => {
+                // Never probe the default port 4020 in standalone mode when no owned or explicit bridge exists.
+                if (!lazyBridgeUrl && !explicitBridgeUrl()) {
+                  return { url: "", ok: false, reason: "PCB bridge is not running" };
+                }
+                return target.status();
+              };
+            }
+            if (typeof value !== "function") return value;
+            return async (...args: unknown[]) => {
+              await ensureLazyBridge();
+              if (!lazyBridgeUrl && !explicitBridgeUrl()) {
+                throw new Error(
+                  "PCB bridge unavailable: no compatible bridge is running for this standalone session",
+                );
+              }
+              return (value as (...a: unknown[]) => unknown).apply(target, args);
+            };
+          },
+        })
+      : baseDesign;
   const routeTasks = new RouteTaskQueue();
   let cadBridge: FabCadBridgeClient | null = null;
   const cadBridgeClient = (): FabCadBridgeClient => {
@@ -167,14 +294,7 @@ export async function createServices(
     routeRuns: deps.routeRuns,
     routeTasks,
     principal: deps.principal,
-    design: createFpPcbDesign({
-      bridge: bridgeClient,
-      sessions,
-      catalog: new KicadLibraryCatalog({
-        footprints: process.env["KICAD_FOOTPRINT_DIR"],
-        symbols: process.env["KICAD_SYMBOL_DIR"],
-      }),
-    }),
+    design,
     kicad: {
       resolveCli,
       runDrc: (cli, o) => kicad.runDrc(cli, o),
@@ -237,6 +357,11 @@ export async function createServices(
     runChild: createRunChild(),
     dispose: async () => {
       await Promise.all([sessions.dispose(), cad.dispose()]);
+      if (lazySupervisor) {
+        await lazySupervisor.stop();
+        lazySupervisor = null;
+        lazyBridgeUrl = null;
+      }
     },
   };
   return services;

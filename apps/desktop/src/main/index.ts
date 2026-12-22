@@ -287,8 +287,19 @@ if (!app.requestSingleInstanceLock()) {
     if (process.platform === "darwin" && icon) app.dock?.setIcon(icon);
     void runSentryTest();
     const home = process.env["FABDESK_HOME"];
+    const coreBin = join(
+      process.resourcesPath,
+      "core",
+      process.platform === "win32" ? "fabdesk-core.exe" : "fabdesk-core",
+    );
     pcbSupervisor = new PcbSupervisor(
-      resolvePcbBackend({ packaged: app.isPackaged, resourcesPath: process.resourcesPath, appPath: app.getAppPath() }),
+      resolvePcbBackend({
+        packaged: app.isPackaged,
+        resourcesPath: process.resourcesPath,
+        appPath: app.getAppPath(),
+        ...(app.isPackaged ? { coreExecutable: coreBin } : {}),
+        supervisedBy: "desktop",
+      }),
     );
     let pcbEnv: Record<string, string>;
     try {

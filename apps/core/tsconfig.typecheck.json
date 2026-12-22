@@ -2,6 +2,9 @@
   "extends": "./tsconfig.json",
   "compilerOptions": {
     "paths": {
+      "@fp-pcb/bridge": [
+        "./src/fp-pcb-bridge-types.d.ts"
+      ],
       "@fp-pcb/client": [
         "../../vendor/fab_pcb/packages/client/dist/src/index.d.ts"
       ],
