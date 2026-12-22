@@ -492,7 +492,7 @@ class FileRouterRegistry implements RouterRegistry {
     if (resolved.origin !== "binary") return failed(`tracemaker-place is not beside ${tm.path}, and no TraceMaker binary release is reachable to reinstall from (${(resolved.warning ?? "source-only fallback").replace(/[.\s]*$/, "")}). Set ${TRACEMAKER_PLACE_ENV} to a tracemaker-place.`);
     if (!resolved.placer) return failed(`tracemaker-place is not beside ${tm.path}, and the published TraceMaker release has none yet (its archives predate it; the weekly TraceMaker binaries job adds it). Set ${TRACEMAKER_PLACE_ENV} to a tracemaker-place meanwhile.`);
     if (this.deps.requireConsent || opts.consent) {
-      const plan = consentPlan ?? this.planInstall("tracemaker", {
+      const plan = this.planInstall("tracemaker", {
         reason: opts.reason ?? "Upgrade TraceMaker to include tracemaker-place",
       });
       if (!opts.consent) {
