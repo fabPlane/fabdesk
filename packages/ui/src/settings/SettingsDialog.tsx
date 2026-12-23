@@ -11,6 +11,7 @@ import { THEME_IDS, THEME_LABELS, useTheme } from "../hooks/useTheme";
 import { THEME_BACKGROUNDS, THEME_PANELS, THEME_FOREGROUNDS } from "../theme/resolve";
 import { RemoteSection } from "./RemoteSection";
 import { RoutersSection } from "./RoutersSection";
+import { AddonsSection } from "./FabMillSection";
 import { VoiceSection } from "./VoiceSection";
 import { withoutRouterDefault } from "./routers";
 import { SETTINGS_SECTIONS, useUiStore, type SettingsSection } from "../stores/ui";
@@ -23,6 +24,7 @@ const LABELS: Record<SettingsSection, string> = {
   agents: "Agents",
   kicad: "KiCad & ngspice",
   router: "Routers",
+  addons: "Add-ons",
   auth: "Account",
   remote: "Remote access",
   voice: "Voice",
@@ -235,6 +237,8 @@ export function SettingsDialog() {
                 <input type="checkbox" checked={draft.boardChecksInFinishIt !== false} onChange={(e) => update((s) => ({ ...s, boardChecksInFinishIt: e.target.checked }))} />
               </Row>
             </div>
+          ) : section === "addons" ? (
+            <AddonsSection />
           ) : section === "auth" ? (
             <AuthSection />
           ) : section === "remote" ? (
@@ -285,7 +289,7 @@ export function SettingsDialog() {
           )}
         </div>
       </div>
-      {section !== "auth" && section !== "remote" && section !== "shortcuts" && (
+      {section !== "auth" && section !== "remote" && section !== "shortcuts" && section !== "addons" && (
         <div className="mt-4 flex shrink-0 items-center justify-end gap-2 border-t border-border pt-4">
           {patch.isError && <span className="mr-auto text-xs text-danger">{(patch.error as Error).message}</span>}
           {patch.isSuccess && !dirty && <span className="mr-auto text-xs text-success">Saved</span>}
