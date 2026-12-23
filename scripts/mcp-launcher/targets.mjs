@@ -17,3 +17,5 @@ export function platform(target) {
     stock: target === "darwin-arm64" ? "kicad/KiCad.app/Contents/SharedSupport" : "kicad/share/kicad",
   };
 }
+
+export const supportedTargets = Object.keys(targets);

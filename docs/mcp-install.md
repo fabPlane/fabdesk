@@ -254,9 +254,64 @@ returned `candidatePath`. For an interrupted write, inspect `job_control` with `
 and reconcile saved files with the reported receipt or backup before retrying. Reconnection
 does not replay a write. Independent runtimes do not transfer running jobs.
 
+## Lightweight npm launcher
+
+The launcher is still unpublished. After a prerelease, use
+`npx -y @fabplane/mcp@next doctor` before connecting a client, then
+`npx -y @fabplane/mcp@next init ./my-board`. See the
+[launcher README](../scripts/mcp-launcher/npm-README.md) for requirements.
+
+The launcher has no install script. First execution selects the full archive
+for the Node host, checks available space, streams the download and verifies
+its size and SHA-256 against metadata shipped inside the npm package. It
+extracts into a temporary directory before committing the version under
+`~/.local/share/fabplane/mcp`. The offline setup script shares the same
+cache and checksum receipt. Rerun after a failed download to start over.
+Concurrent first calls can download twice but only one copy is committed.
+`FABDESK_OFFLINE=1` prevents a missing kit from being downloaded.
+
+Generated project settings use the installed version directly. Switching
+npm versions leaves these settings and design files alone. Run the previous
+exact npm version to roll back. Keep the old directory while any client
+settings or library tables reference it.
+
+### Test without npm credentials
+
+From the repository root with the native backend staged as described below,
+use a fresh output directory containing one full archive per target. Choose
+a temporary filesystem with at least 10 GiB free after installation.
+
+```sh
+node scripts/mcp-launcher/pack.mjs dist/kits/linux-x64
+node scripts/mcp-launcher/cache-smoke.mjs
+node scripts/mcp-launcher/npm-smoke.mjs dist/kits
+```
+
+Substitute `windows-x64` or `darwin-arm64` on those hosts. The test runs
+a loopback npm registry and download endpoint with an isolated home and
+empty npm cache. It rejects broken downloads, installs through npx,
+initializes a project and removes the npm cache before routing offline.
+Loopback packages are private and only include their test host.
+
+### Prepare an npm prerelease
+
+1. Run **Native MCP** manually on main. After all three jobs pass, host
+   the three artifact bundles’ inner `.tgz` files unchanged in a public
+   HTTPS directory. Keep versioned URLs available for older installations.
+2. Run **Prepare or publish MCP next** on the same main commit with the
+   Native MCP run ID and that directory URL. Leave publish unchecked.
+   The workflow compares each public download with the tested artifact,
+   runs an npm publish dry run and saves the lightweight launcher artifact.
+3. After release approval and npm namespace setup, publish the reviewed
+   artifact with `npm publish --access public --tag next <launcher.tgz>`
+   from an authorized account. For subsequent releases configure npm
+   trusted publishing for `mcp-npm.yml` and select publish on dispatch.
+   The workflow never updates latest. Test the published next tag in a
+   clean profile before promoting it.
+
 ## Build and verify the npm candidate
 
-Use the candidate matching your machine. The native test workflow targets
+Use the candidate matching your machine. The native test workflow targets Linux x64,
 Apple Silicon (`darwin-arm64`) and Windows x64 (`windows-x64`). It builds
 the public Desktop core and exercises the Desktop supervisor and daemon
 without opening Electron. It runs the same two-net board test on the
