@@ -47,7 +47,7 @@ jobs:
           package-manager-cache: false
       - uses: oven-sh/setup-bun@v2
         with:
-          bun-version: 1.4.0
+          bun-version: 1.5.0
           no-cache: true
       - run: bun install --frozen-lockfile --ignore-scripts
       - name: Install verified GitHub CLI on the NAS
