@@ -168,7 +168,15 @@ export function codexForeignServers(json: string): string[] {
           !("type" in transport) ||
           transport.type !== "streamable_http"
         )
-          throw new Error("Codex MCP isolation: reserved fabdesk server must use HTTP");
+          throw new Error(
+            "Codex MCP isolation: reserved fabdesk server must use HTTP. " +
+              "FabDesk did not start Codex. Check the effective Codex settings for a conflicting " +
+              "[mcp_servers.fabdesk] entry (for example in the project's .codex/config.toml " +
+              "or the user CODEX_HOME/config.toml, normally ~/.codex/config.toml). " +
+              "If it is an intentionally configured external server, give it a different, unused " +
+              "server name and retry. Keep its settings intact; do not switch its transport just " +
+              "to bypass this check.",
+          );
       }
       return entry.name;
     })
