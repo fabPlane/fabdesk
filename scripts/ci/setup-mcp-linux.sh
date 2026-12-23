@@ -6,7 +6,9 @@ cli=dist/pcb/linux-x64/kicad/kicad-cli
 if "$cli" api-server --help >/dev/null 2>&1; then exit 0; fi
 root=$(mktemp -d "$RUNNER_TEMP/mcp-libs.XXXXXX")
 mkdir -p "$root/lists/partial" "$root/archives/partial"
-apt=(apt-get -o "Dir::State::lists=$root/lists" -o "Dir::Cache=$root"
+# APT takes its frontend lock next to the dpkg status file even for downloads.
+cp /var/lib/dpkg/status "$root/status"
+apt=(apt-get -o "Dir::State::status=$root/status" -o "Dir::State::lists=$root/lists" -o "Dir::Cache=$root"
   -o Acquire::Retries=3 -o Acquire::Languages=none)
 "${apt[@]}" update -qq
 "${apt[@]}" install -y --download-only --no-install-recommends \
