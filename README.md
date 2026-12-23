@@ -1,10 +1,33 @@
 # fabPlane
 
-fabPlane is a desktop PCB design application for macOS, Linux and Windows.
-In Desktop, describe a circuit or start with a sketch. An agent can build a
-KiCad board, show routing progress and run local checks. The same core also
-serves coding agents over the Model Context Protocol (MCP), so you can work
-with an existing KiCad design from the terminal.
+fabPlane is a desktop PCB design application and local KiCad MCP server for macOS, Linux and Windows.
+
+## Quickstart (MCP — paste into any agent)
+
+Requires Node.js 22+. Copy and paste this into Claude Code, Codex, Cursor, or any coding agent:
+
+```text
+Install fabPlane MCP and start a new PCB project in ./my-board:
+- macOS / Linux: curl -fsSL https://github.com/fabPlane/fabdesk/releases/latest/download/install.sh | sh
+- Windows (PowerShell): irm https://github.com/fabPlane/fabdesk/releases/latest/download/install.ps1 | iex
+Then run `fabplane-mcp init ./my-board`, verify `fabplane_status` (or `fabplane-mcp call ./my-board fabplane_status`), and confirm standalone edit access.
+```
+
+Or run directly in your terminal:
+
+```sh
+# macOS (Apple Silicon) / Linux (x64)
+curl -fsSL https://github.com/fabPlane/fabdesk/releases/latest/download/install.sh | sh
+fabplane-mcp init ./my-board && cd ./my-board
+```
+
+```powershell
+# Windows (x64 PowerShell)
+irm https://github.com/fabPlane/fabdesk/releases/latest/download/install.ps1 | iex
+fabplane-mcp init .\my-board; cd .\my-board
+```
+
+Bundles KiCad CLI, symbol/footprint libraries, Freerouting, and Java — works locally with no account or Desktop app required. See [docs/mcp-install.md](docs/mcp-install.md) for read-only review mode and offline/manual setup.
 
 ## Start a PCB design
 
