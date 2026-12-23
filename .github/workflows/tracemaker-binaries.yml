@@ -72,7 +72,7 @@ env:
 jobs:
   resolve:
     name: Resolve upstream ref
-    runs-on: blacksmith-4vcpu-ubuntu-2404
+    runs-on: [self-hosted, Linux, X64, tf-nas-ephemeral, fabdesk]
     outputs:
       skip: ${{ steps.resolve.outputs.skip }}
       force: ${{ steps.resolve.outputs.force }}
@@ -94,6 +94,7 @@ jobs:
           persist-credentials: false
           submodules: false
 
+      - run: bash scripts/ci/setup-linux-gh.sh
       - name: Resolve DingoOz/TraceMaker and skip if already published
         id: resolve
         env:
@@ -108,7 +109,7 @@ jobs:
     name: linux-x86_64
     needs: resolve
     if: needs.resolve.outputs.skip != 'true' && (needs.resolve.outputs.force == 'true' || contains(format(',{0},', needs.resolve.outputs.missing_platforms), ',linux-x86_64,'))
-    runs-on: blacksmith-4vcpu-ubuntu-2404
+    runs-on: [self-hosted, Linux, X64, tf-nas-ephemeral, fabdesk]
     container: ubuntu:26.04
     timeout-minutes: 60
     steps:
@@ -360,7 +361,7 @@ jobs:
     name: Publish GitHub release
     needs: [resolve, build-linux, build-macos, build-windows]
     if: needs.resolve.outputs.skip != 'true' && !cancelled() && (needs.build-linux.result == 'success' || needs.build-macos.result == 'success' || needs.build-windows.result == 'success')
-    runs-on: blacksmith-4vcpu-ubuntu-2404
+    runs-on: [self-hosted, Linux, X64, tf-nas-ephemeral, fabdesk]
     permissions:
       contents: write
     steps:
@@ -369,6 +370,7 @@ jobs:
           persist-credentials: false
           submodules: false
 
+      - run: bash scripts/ci/setup-linux-gh.sh
       # tracemaker-* also matches the failure-only build-log artifact; publish.sh
       # only reads */asset.json, then merges with the existing immutable tag
       # after checksum-verifying kept archives. Uploads use --clobber; both
@@ -397,7 +399,7 @@ jobs:
     # not mirror. Unset credentials still exit 0 inside the script; a
     # configured upload or sha256 failure fails this job.
     if: always() && !cancelled() && needs.resolve.result == 'success' && (needs.publish.result == 'success' || (needs.resolve.outputs.release_exists == 'true' && needs.publish.result != 'cancelled'))
-    runs-on: blacksmith-4vcpu-ubuntu-2404
+    runs-on: [self-hosted, Linux, X64, tf-nas-ephemeral, fabdesk]
     permissions:
       contents: read
     steps:
@@ -406,6 +408,7 @@ jobs:
           persist-credentials: false
           submodules: false
 
+      - run: bash scripts/ci/setup-linux-gh.sh
       - name: Download the immutable GitHub release
         env:
           GH_TOKEN: ${{ github.token }}
@@ -439,7 +442,7 @@ jobs:
     name: Summarize platform status
     needs: [resolve, build-linux, build-macos, build-windows, publish]
     if: always() && !cancelled() && needs.resolve.result == 'success' && needs.resolve.outputs.skip != 'true'
-    runs-on: blacksmith-4vcpu-ubuntu-2404
+    runs-on: [self-hosted, Linux, X64, tf-nas-ephemeral, fabdesk]
     permissions:
       contents: write
     steps:
@@ -448,6 +451,7 @@ jobs:
           persist-credentials: false
           submodules: false
 
+      - run: bash scripts/ci/setup-linux-gh.sh
       - name: Record Windows waiver / job summary
         env:
           GH_TOKEN: ${{ github.token }}

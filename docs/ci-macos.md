@@ -19,7 +19,7 @@ The job-completed hook removes the completed checkout.
   Rosetta. Ordinary CI remains on Linux.
 - **js_autorouter:** the audited default branch has no macOS Actions workflow.
   Its listener stays available, but no Linux/TypeScript task is moved to the Mac.
-- Fresh-machine installer checks remain on fresh Blacksmith VMs. The optional
+- macOS installer checks use fresh Blacksmith VMs. The optional
   large CAD runtime build keeps its dedicated hosted configuration.
 
 ## Capacity and concurrency
@@ -31,7 +31,7 @@ zero, stale, invalid, or future heartbeat values select Blacksmith. Published
 memory and iOS capability values also gate jobs with explicit requirements.
 A monitor failure makes the heartbeat stale and therefore fails over safely.
 
-`select-macos-runner.yml` runs on Blacksmith Linux without checking out project
+`select-macos-runner.yml` runs on the NAS without checking out project
 code. It also makes an atomic per-repository reservation using a
 fast-forward-only control ref, `ci-macos-lease`. Only one concurrent reservation
 can advance that ref. An always-run cleanup workflow releases the reservation;
