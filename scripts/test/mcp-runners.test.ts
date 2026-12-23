@@ -19,10 +19,10 @@ test("native MCP design uses private runners only for trusted revisions", () => 
   ] });
 });
 
-test("clean-profile discovery uses only GitHub-hosted Windows and macOS runners", () => {
+test("clean-profile discovery uses hosted Windows and Blacksmith macOS runners", () => {
   const { discovery } = jobs("mcp-native");
   expect(discovery["runs-on"]).toBe("${{ matrix.os }}");
-  expect(discovery.strategy.matrix).toEqual({ os: ["windows-2025", "macos-15"] });
+  expect(discovery.strategy.matrix).toEqual({ os: ["windows-2025", "blacksmith-6vcpu-macos-15"] });
 });
 
 test("npm preparation and publishing use only the NAS", () => {
