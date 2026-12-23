@@ -23,7 +23,9 @@ def main():
             if "\n  pull_request:" in text:
                 if "    if: github.event_name == 'workflow_dispatch'\n" in job:
                     continue
-                if "matrix.name" in job:
+                if "matrix.name" in job or "matrix.target" in job:
+                    assert '["self-hosted","macOS","ARM64","mac-mini"]' in job, path.name
+                    job = job.replace("darwin-arm64", "macos-arm64")
                     assert "github.event.pull_request.head.repo.full_name != github.repository" in job
                     assert """&& '["macos-arm64","windows-x64"]' || '["linux-x64","macos-arm64","windows-x64"]'""" in job
                 else:

@@ -9,7 +9,7 @@ Fork pull requests skip Linux jobs that would execute their code on the
 private network. Run the same checks on a reviewed same-repository branch
 before merging a fork contribution. A skipped check provides no test result.
 
-Trusted Native MCP and Desktop packaging use the shared Mac mini.
+Trusted Native MCP, board engines, assembly preview and Desktop packaging use the shared Mac mini.
 Windows jobs and isolated macOS checks use Blacksmith. Run
 `python3 scripts/test-runner-selection.py` and actionlint after workflow edits.
 

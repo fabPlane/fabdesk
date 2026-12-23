@@ -20,14 +20,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - { runner: ubuntu-24.04, target: linux-x64 }
-          # Queue trusted jobs on the shared Mac, even when it is busy.
-          # Fork code must never run on the private network.
-          - target: darwin-arm64
-            runner: ${{ fromJSON((github.event_name == 'workflow_dispatch' || github.event.pull_request.head.repo.full_name == github.repository) && '["self-hosted","macOS","ARM64","mac-mini"]' || '"blacksmith-6vcpu-macos-15"') }}
-          - { runner: blacksmith-4vcpu-windows-2025, target: windows-x64 }
-    runs-on: ${{ matrix.runner }}
+        target: ${{ fromJSON(github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository && '["darwin-arm64","windows-x64"]' || '["linux-x64","darwin-arm64","windows-x64"]') }}
+    runs-on: ${{ fromJSON(matrix.target == 'linux-x64' && '["self-hosted","Linux","X64","tf-nas-ephemeral","fabdesk"]' || matrix.target == 'darwin-arm64' && ((github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && '["self-hosted","macOS","ARM64","mac-mini"]' || '"blacksmith-6vcpu-macos-15"') || '"blacksmith-4vcpu-windows-2025"') }}
     timeout-minutes: 35
     defaults:
       run:
@@ -50,12 +44,11 @@ jobs:
       - uses: oven-sh/setup-bun@v2
         with:
           bun-version: 1.4.0
+          no-cache: true
       - run: bun install --frozen-lockfile --ignore-scripts
-      - name: Install Linux runtime libraries
+      - name: Install GitHub CLI on NAS
         if: runner.os == 'Linux'
-        run: |
-          sudo apt-get update -qq
-          sudo apt-get install -y --no-install-recommends libwebkit2gtk-4.1-0 libopengl0 libgl1 libsecret-1-0 fonts-dejavu-core
+        run: bash scripts/ci/setup-linux-gh.sh
       - name: Stage pinned native PCB backend
         env:
           GH_TOKEN: ${{ github.token }}
