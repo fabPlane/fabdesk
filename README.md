@@ -6,13 +6,26 @@ KiCad board, show routing progress and run local checks. The same core also
 serves coding agents over the Model Context Protocol (MCP), so you can work
 with an existing KiCad design from the terminal.
 
+## Start a PCB design
+
+**Desktop** users can open fabPlane and describe the board in chat. No MCP
+installation is needed.
+
+**Standalone** users with the Linux x64 candidate can point Claude Code or
+Codex at the supplied `INSTALL.md` next to the archive. For example,
+
+> Follow INSTALL.md to set up fabPlane MCP and start a new LED board.
+
+The agent installs and checks the local tools. Accept the client's usual
+trust prompt and reopen the new folder if the client needs to reload MCP.
+
 ## Inspect a KiCad board with an agent
 
 Start with the [MCP setup guide](docs/mcp-install.md). The **Linux x64 npm
 release candidate is unpublished**. You can use a local tarball or run the
 server from a development checkout. The [full standalone package](scripts/mcp-launcher/README.md)
-includes KiCad, libraries, Java and Freerouting. Run `fabplane-mcp doctor`
-and `fabplane-mcp init ../my-board` to get an editable project's client configuration.
+includes KiCad, libraries, Java and Freerouting. Run `fabplane-mcp doctor /path/to/my-board`
+to verify a standalone project and its edit access.
 Saved board inspection, schematic
 inspection and parts inventory work offline without Desktop, KiCad or a
 fabPlane account.

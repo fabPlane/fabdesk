@@ -77,6 +77,13 @@ async function designSmoke(cwd, env) {
   execFileSync(command, ["init", project], { cwd, env });
   const config = JSON.parse(await readFile(join(project, ".mcp.json"), "utf8"));
   assert.match(await readFile(join(project, ".codex/config.toml"), "utf8"), /\[mcp_servers\.fabplane\]/);
+  const verified = execFileSync(command, ["doctor", project], { cwd, env, encoding: "utf8" });
+  assert(verified.includes("OK  MCP standalone edit — " + project), verified);
+  const restricted = spawnSync(command, ["doctor", project], {
+    cwd, env: { ...env, FABDESK_MCP_MODE: "review" }, encoding: "utf8",
+  });
+  assert.equal(restricted.status, 1);
+  assert.match(restricted.stderr, /FAIL  MCP/);
   const manifest = await readFile(join(project, "fabdesk.json"));
   assert.equal(spawnSync(command, ["init", project], { cwd, env }).status, 2);
   assert.deepEqual(await readFile(join(project, "fabdesk.json")), manifest);

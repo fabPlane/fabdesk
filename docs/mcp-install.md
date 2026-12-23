@@ -6,7 +6,15 @@ access. Save changes in KiCad first. The file reader cannot see unsaved edits.
 
 ## Start a new design
 
-Create a PCB project in Desktop or use the standalone `init` command below.
+In Desktop, create a PCB project and use the built-in chat. You can skip
+the rest of this guide.
+
+For standalone use, keep the supplied `INSTALL.md` beside its Linux x64
+archive and tell your agent, “Follow INSTALL.md to set up fabPlane MCP and
+start my PCB design.” It checks the archive, installs the tools under your
+home directory, creates a new project and tests standalone MCP edit access.
+The manual `init` command below is also available.
+
 Open Claude Code or Codex in the new folder. Accept the client's normal
 trust or MCP prompt if shown. Ask it to run `fabplane_status` and confirm the
 project name and edit access. With Desktop open, expect `daemon`. Projects
@@ -256,7 +264,10 @@ tar -xzf dist/pcb/backend.tar.gz -C dist/pcb/linux-x64
 ```
 
 Run the following commands at the repository root. The builder stages a
-private tarball and draft `server.json` under `dist/mcp`. It does not publish.
+private tarball, agent instructions and draft `server.json` under `dist/mcp`.
+Distribute the full tarball with its matching `INSTALL.md`, which pins the
+filename and SHA-256 digest. The lite build omits agent setup. Packing does
+not publish.
 
 ```bash
 node scripts/mcp-launcher/pack.mjs

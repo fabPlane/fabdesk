@@ -3,7 +3,13 @@
 The full Linux x64 package includes the MCP server, a compatible KiCad CLI,
 symbol and footprint libraries, Freerouting and Java. Desktop, Bun, an account
 and a network connection are optional for local design. The package is a
-private release candidate. Install the supplied tarball first.
+private release candidate.
+
+Keep the supplied `INSTALL.md` next to the archive. Tell Claude Code or
+Codex, “Follow INSTALL.md to set up fabPlane MCP and start a new PCB.”
+It checks the archive, installs under your home directory, and verifies
+MCP edit access. Accept normal trust prompts and reopen the new folder
+if your client needs to reload tools. For manual setup, follow the steps below.
 
 ## Start a project
 
@@ -23,7 +29,8 @@ were `libwebkit2gtk-4.1-0 libopengl0 libgl1 libsecret-1-0 fonts-dejavu-core`.
 The launcher never runs a system package manager.
 
 `doctor` checks the selected KiCad CLI and native API support, library paths,
-and the Java/JAR combination. Fix or clear stale engine overrides before
+and the Java/JAR combination. `doctor /path/to/my-board` also connects to
+the standalone server and checks the project path and edit access. Fix or clear stale engine overrides before
 continuing. `init` creates a new directory with an empty schematic and PCB in
 the bundled KiCad development format. Older stock KiCad versions may not
 read these files. The command refuses existing directories.

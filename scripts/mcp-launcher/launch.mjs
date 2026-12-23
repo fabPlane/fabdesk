@@ -36,12 +36,16 @@ const args = process.argv.slice(2);
 if (args[0] === "--help") {
   console.log([
     "fabplane-mcp [--standalone] [--mode review|edit] [--project <path>]",
-    "fabplane-mcp doctor                   Check KiCad, libraries and Freerouting",
+    "fabplane-mcp doctor [project]         Check engines and optional standalone edit access",
     ...(bundled ? ["fabplane-mcp init <new-directory>     Create an editable project"] : []),
   ].join("\n"));
   process.exit(0);
 }
 if (args[0] === "doctor") {
+  if (args.length > 2) {
+    console.error("Usage: fabplane-mcp doctor [project]");
+    process.exit(2);
+  }
   let ok = true;
   for (const engine of ["kicad", "kicad-libraries", "freerouting"]) {
     const result = spawnSync(runtime, ["engine", "verify", engine, "--json"], {
@@ -58,6 +62,15 @@ if (args[0] === "doctor") {
   if (list.status !== 0 || !JSON.parse(list.stdout).kicad?.bridgeCompatible) {
     console.error("Live editing needs KiCad api-server support. Check KICAD_CLI and the system libraries listed in README.md.");
     ok = false;
+  }
+  if (ok && args[1]) {
+    try {
+      const { checkProject } = await import("./check-project.mjs");
+      await checkProject(fileURLToPath(import.meta.url), args[1]);
+    } catch (error) {
+      console.error("FAIL  MCP —", error.message);
+      ok = false;
+    }
   }
   process.exit(ok ? 0 : 1);
 }

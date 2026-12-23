@@ -23,6 +23,8 @@ try {
   if (readFileSync(runtime).includes(Buffer.from(process.cwd()))) throw Error("Build directory embedded in runtime");
   execFileSync("bun", ["build", "--target=node", "apps/core/src/project-mcp.ts",
     "--outfile", join(stage, "project-mcp.mjs")], { stdio: "inherit" });
+  execFileSync("bun", ["build", "--target=node", "--minify", "scripts/mcp-launcher/check-project.mjs",
+    "--outfile", join(stage, "check-project.mjs")], { stdio: "inherit" });
   copyFileSync(new URL("./launch.mjs", import.meta.url), join(stage, "launch.mjs"));
   copyFileSync(new URL("./README.md", import.meta.url), join(stage, "README.md"));
   copyFileSync("LICENSE", join(stage, "LICENSE"));
@@ -35,7 +37,7 @@ try {
   writeFileSync(join(stage, "package.json"), JSON.stringify({
     name: "@fabplane/mcp", version, mcpName, private: true,
     bin: { "fabplane-mcp": "launch.mjs" }, engines: { node: ">=22" },
-    os: ["linux"], cpu: ["x64"], files: ["example.kicad_pcb", "launch.mjs", "project-mcp.mjs", "fabdesk-core", "runtime.sha256", ...(lite ? [] : ["engines"])],
+    os: ["linux"], cpu: ["x64"], files: ["example.kicad_pcb", "launch.mjs", "project-mcp.mjs", "check-project.mjs", "fabdesk-core", "runtime.sha256", ...(lite ? [] : ["engines"])],
   }, null, 2));
   // Staged separately. Namespace and publishing rights must be confirmed before submission.
   writeFileSync(join(out, "server.json"), JSON.stringify({
@@ -46,6 +48,13 @@ try {
     packages: [{ registryType: "npm", identifier: "@fabplane/mcp", version, transport: { type: "stdio" } }],
   }, null, 2));
   execFileSync("npm", ["pack", "--silent", "--ignore-scripts", "--pack-destination", out], { cwd: stage, stdio: "inherit" });
+  if (!lite) {
+    const archive = `fabplane-mcp-${version}.tgz`;
+    const digest = createHash("sha256").update(readFileSync(join(out, archive))).digest("hex");
+    const instructions = readFileSync(new URL("./INSTALL.template.md", import.meta.url), "utf8")
+      .replace("@ARCHIVE@", archive).replace("@VERSION@", version).replace("@SHA256@", digest);
+    writeFileSync(join(out, "INSTALL.md"), instructions);
+  }
 } finally {
   rmSync(stage, { recursive: true, force: true });
 }
