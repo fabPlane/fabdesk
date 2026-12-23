@@ -195,7 +195,7 @@ export type RunMutationOptions<TResult> = {
    */
   stage?: (beforeRevision: DesignRevision, stagedProject: ProjectHandle) => Promise<TResult>;
   /** Convert staged boards before computing receipt hashes and publishing any files. */
-  prepareBoard?: (source: Buffer, candidate: Buffer, result: TResult) => Promise<Buffer>;
+  prepareBoard?: (source: Buffer, candidate: Buffer, result: TResult, stageDir: string) => Promise<Buffer>;
   /**
    * Optional cleanup hook called before removing or moving `stagedProject.dir` on success,
    * failure, or conflict (e.g. `ctx.services.design.release(stageDir)` to stop temporary
@@ -937,7 +937,7 @@ export async function runMutationTransaction<TResult>(
                 if (!existsSync(path)) continue;
                 const bytes = await readFile(path);
                 if (sha256(bytes) === pre.sha256) continue;
-                const ready = await opts.prepareBoard(await readFile(pre.backupPath), bytes, result);
+                const ready = await opts.prepareBoard(await readFile(pre.backupPath), bytes, result, stageDir);
                 if (ready !== bytes) await writeAtomic(path, ready);
               }
             }
@@ -1556,11 +1556,29 @@ export function withMutationReceipt<I extends z.ZodRawShape>(
           ...(def.name === "circuit_build" && typeof innerArgs["entrypoint"] === "string"
             ? { entrypoint: await netlistEntry(project.dir, innerArgs["entrypoint"]) }
             : {}),
-          prepareBoard: async (source, candidate, output) => {
+          prepareBoard: async (source, candidate, output, stageDir) => {
             // A failed compiler can truncate its scratch output. Preserve the last good
             // board and return the compiler's diagnostic instead of a format error.
             if (output.isError && !candidate.length) return source;
-            return compatibleBoardBytes(source, candidate, () => ctx.services.kicad.resolveCli(ctx.signal), ctx.signal);
+            const ready = await compatibleBoardBytes(
+              source, candidate, () => ctx.services.kicad.resolveCli(ctx.signal), ctx.signal,
+            );
+            if (ready !== candidate) {
+              // Native transactions record their own postimage before conversion. Only
+              // rebind that exact hash, never the preimage or an unrelated board.
+              const after = (output.json as { after?: { pcb?: string } } | undefined)?.after;
+              const nativeHash = sha256(candidate);
+              if (after?.pcb === nativeHash) {
+                after.pcb = sha256(ready);
+                const path = await jailPath(stageDir, ".fabdesk/native-revisions/last-accepted.json");
+                const entry = await readJsonIfPresent<{ after?: { pcb?: string } }>(path);
+                if (entry?.after?.pcb === nativeHash) {
+                  entry.after.pcb = after.pcb;
+                  await writeAtomic(path, JSON.stringify(entry, null, 2));
+                }
+              }
+            }
+            return ready;
           },
           stage: async (_beforeRev, stagedProject) => {
             const stagedCtx = Object.create(ctx) as ToolContext;

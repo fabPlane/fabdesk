@@ -5,7 +5,9 @@ import type { KicadCli } from "@fabdesk/kicad";
 import { captureDesignRevisionFromDirectory } from "@fabdesk/board-diff";
 import { compatibleBoardBytes, restorePolygonClosures } from "../src/board-format";
 import { runMutationTransaction } from "../src/mutation-kernel";
-import { tempProject } from "./mock-services";
+import { createHash } from "node:crypto";
+import { createV2Registry } from "../src/v2/index";
+import { contextFactory, mockServices, tempProject } from "./mock-services";
 
 const original = `(kicad_pcb (version 20241229)
  (footprint "Q" (uuid "fp") (at 10 20) (fp_poly
@@ -107,3 +109,32 @@ for (const [version, target] of [
     );
   });
 }
+
+test("pcb_copper returns the published revision and uses it for rollback", async () => {
+  const project = await tempProject("compatible-copper");
+  const path = join(project.dir, "board.kicad_pcb");
+  await writeFile(path, original);
+  const services = mockServices([project]);
+  services.kicad.resolveCli = async () => exporter(exported);
+  services.design.editBoardGeometry = async (dir) => {
+    await writeFile(join(dir, "board.kicad_pcb"), native);
+    return { createdIds: ["track"], deletedIds: [], revision: 2, saved: true };
+  };
+  const registry = createV2Registry();
+  const factory = contextFactory(services, project);
+  const result = await registry.invoke(
+    "pcb_copper",
+    {
+      tracks: [
+        { net: "VCC", layer: "F.Cu", width: 0.25, start: { x: 10, y: 20 }, end: { x: 11, y: 20 } },
+      ],
+    },
+    (ref) => factory({ def: registry.get("pcb_copper")!, projectRef: ref }),
+  );
+  const sha = (bytes: string | Buffer) => createHash("sha256").update(bytes).digest("hex");
+  const expected = { before: { pcb: sha(original) }, after: { pcb: sha(await readFile(path)) } };
+  expect(expected.after.pcb).not.toBe(sha(native));
+  expect(result.json).toMatchObject(expected);
+  const rollback = join(project.dir, ".fabdesk/native-revisions/last-accepted.json");
+  expect(JSON.parse(await readFile(rollback, "utf8"))).toMatchObject(expected);
+});
