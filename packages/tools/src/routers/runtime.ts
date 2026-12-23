@@ -52,13 +52,16 @@ export function withRouterRuntime(list: RouterList, status?: DesignStatus): Rout
   };
 }
 
-export function routerCapabilities(snapshots: RouterSnapshot[], status: DesignStatus) {
+export function routerCapabilities(snapshots: RouterSnapshot[], status: DesignStatus, bridgeStartable = false) {
   const byId = new Map(snapshots.map((s) => [s.id, s]));
   const ids = new Set<RouterCatalogId>(["freerouting", "fab_router", ...byId.keys()]);
   return Object.fromEntries(
     [...ids].map((id) => {
       const snap = byId.get(id);
-      const runtime = routerRuntime(id, snap, status);
+      // A cold standalone bridge has not checked Java or loaded its engines yet.
+      const runtime = bridgeStartable && !status.ok && id === "freerouting" && snap?.ready && !snap.notice
+        ? { ready: false, state: "on_demand", reason: "Installed. The bridge checks Java and the router on first use." }
+        : routerRuntime(id, snap, status);
       return [
         id,
         {

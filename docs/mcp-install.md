@@ -86,7 +86,22 @@ The Linux x64 candidate ran DRC on [a compatible two-layer board](../packages/ki
 with stock KiCad 10.0.6 and FabPlane KiCad 10.99.0. Both reported zero
 errors, five warnings and two unconnected items. The packaged inspection
 example uses a newer file format and may exceed your CLI's capabilities.
-The separate Freerouting engine test did not exercise routing through MCP.
+
+### Routing from an agent
+
+In edit mode, call `read_guide` with topic `routing`. On standalone startup,
+`freerouting=on_demand` means the JAR is installed and the bridge can start.
+The first live operation checks runtime availability. Inspect the board with
+`pcb_inspect` and recheck `fabplane_status` if startup fails. Inspection
+releases its own clean KiCad session before returning. Existing sessions,
+unsaved documents and external locks still need to be resolved before saving.
+
+On Linux x64, the packed standalone launcher and Desktop-supervised daemon
+both routed a placed copy of PrimePCB 0001 with Freerouting 2.4.1. After
+`pcb_inspect`, `board_route` with `adopt: "if_better"` reduced 46 open
+connections to zero. Stock KiCad 9 reopened both saved boards with zero
+DRC errors and remaining footprint library warnings. Placement quality
+and fabrication readiness require separate checks.
 
 For optional engineering calculations, call `python_info` to check the
 interpreter, libraries and isolation support. `python_exec` requires

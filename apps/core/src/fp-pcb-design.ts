@@ -3256,6 +3256,12 @@ export function createFpPcbDesign(deps: FpPcbDesignDeps): DesignService {
         else nativeOperations.delete(dir);
       }
     };
+  const prepareSavedWrite = async (dir: string) => {
+    if (!deps.sessions.hasSession?.(dir)) return;
+    if (active.has(dir) || nativeOperations.has(dir) || recovering.has(dir))
+      throw new NativeRevisionConflict("A native operation is active. Wait for it to finish before writing.");
+    await deps.sessions.withSavedFilesRecovery(dir, async () => {});
+  };
   return {
     withSavedFilesRecovery: async <T>(dir: string, replace: () => Promise<T>): Promise<T> => {
       if (active.has(dir) || nativeOperations.has(dir) || recovering.has(dir))
@@ -3269,12 +3275,9 @@ export function createFpPcbDesign(deps: FpPcbDesignDeps): DesignService {
         recovering.delete(dir);
       }
     },
-    prepareSavedWrite: async (dir: string) => {
-      if (!deps.sessions.hasSession?.(dir)) return;
-      if (active.has(dir) || nativeOperations.has(dir) || recovering.has(dir))
-        throw new NativeRevisionConflict("A native operation is active. Wait for it to finish before writing.");
-      await deps.sessions.withSavedFilesRecovery(dir, async () => {});
-    },
+    withBoardInspection: <T>(dir: string, inspect: () => Promise<T>) =>
+      deps.sessions.withBoardInspection(dir, inspect, () => prepareSavedWrite(dir)),
+    prepareSavedWrite,
     unsavedDocuments: async (dir: string): Promise<string[]> =>
       typeof deps.sessions.unsavedDocuments === "function"
         ? deps.sessions.unsavedDocuments(dir)

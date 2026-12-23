@@ -23,7 +23,7 @@ import { inspectExternalKicadLocks } from "../kicad-locks";
 import { inspectProjectWriterLock } from "../mutation-kernel";
 import { routerCapabilities } from "../routers/runtime";
 import { readProjectBom } from "../project-bom";
-import { defineTool, ToolError, type ToolContext } from "../registry";
+import { defineTool, ToolError, type ToolContext, type ToolHandler } from "../registry";
 import { copperBoard, quality, qualityText, referenceFacts } from "../routing-quality";
 import { inspectSavedSchematicOffline } from "../saved-schematic";
 import type { DesignRow, DesignSelect, DesignStatus, DrcReport } from "../services";
@@ -171,7 +171,7 @@ export async function engineeringStatus(ctx: ToolContext) {
         action: startable ? "start_on_demand" : "start_bridge_or_fabdesk",
       };
 
-  const routers = routerCapabilities(ctx.services.routers?.list?.().routers ?? [], designStatus);
+  const routers = routerCapabilities(ctx.services.routers?.list?.().routers ?? [], designStatus, startable);
   return { cli, kicadCli: { ...kicadCli, manualSetup }, designStatus, pcbBridge, routers };
 }
 
@@ -468,6 +468,14 @@ async function readNativeRulesSummary(
   };
 }
 
+function scopedBoardInspection<I extends z.ZodRawShape>(inspect: ToolHandler<I>): ToolHandler<I> {
+  return (args, ctx) => {
+    const design = ctx.services.design;
+    const read = () => inspect(args, ctx);
+    return design.withBoardInspection?.(ctx.requireProject().dir, read) ?? read();
+  };
+}
+
 export const pcb_inspect = defineTool({
   name: "pcb_inspect",
   boardScoped: true,
@@ -508,7 +516,7 @@ export const pcb_inspect = defineTool({
     limitPerKind: z.number().int().min(1).default(50).describe("Max rows returned per kind (clamped to 200)."),
   },
   annotations: READ_ONLY,
-  handler: async (
+  handler: scopedBoardInspection(async (
     { kinds, references, nets, layers, region, near, islandsOfNet, includeRules, mechanical, pcb, limitPerKind },
     ctx,
   ) => {
@@ -869,7 +877,7 @@ export const pcb_inspect = defineTool({
       reader: effectiveReader,
       ...(fallback.reader ? { fileReaderReason: fallback.reader.reason } : {}),
     });
-  },
+  }),
 });
 
 export const schematic_inspect = defineTool({

@@ -103,6 +103,7 @@ const MAIN_ENTRY = join(import.meta.dir, "main.ts");
 async function startHttpMcp(opts: {
   project?: Awaited<ReturnType<typeof tempProject>> | null;
   withBridge?: boolean;
+  coldStandalone?: boolean;
   withRouter?: boolean;
   signedIn?: boolean;
   query?: string;
@@ -114,6 +115,7 @@ async function startHttpMcp(opts: {
   let networkCalls = 0;
 
   const services = mockServices(project ? [project] : [], {
+    ...(opts.coldStandalone ? { runtimeMode: "standalone" as const } : {}),
     kicad: {
       ...base.kicad,
       resolveCli: async () =>
@@ -138,8 +140,8 @@ async function startHttpMcp(opts: {
     design: {
       ...base.design,
       status: async () =>
-        opts.withBridge
-          ? { url: "http://127.0.0.1:41999", ok: true, kicadCliExists: true }
+        opts.withBridge && !opts.coldStandalone
+          ? { url: "http://127.0.0.1:41999", ok: true, kicadCliExists: true, routers: { freerouting: { ok: Boolean(opts.withRouter) } } }
           : { url: "", ok: false, reason: "bridge stopped" },
       build: async () => {
         bridgeStartCalls++;
@@ -155,6 +157,7 @@ async function startHttpMcp(opts: {
                 name: "Freerouting",
                 state: "ready" as const,
                 available: true,
+                ready: true,
                 detail: "bundled",
                 installable: false,
               },
@@ -312,6 +315,22 @@ describe("PR 10: read_guide offline coverage, runtime tailoring, and safety boun
         expect(json.recovery.length).toBeGreaterThan(0);
         expect(text).toContain(topic);
       }
+      expect(srv.sideEffects()).toEqual({ installCalls: 0, bridgeStartCalls: 0, networkCalls: 0 });
+    } finally {
+      await srv.close();
+    }
+  });
+
+  test("cold standalone routing offers a candidate without claiming a successful engine probe", async () => {
+    const srv = await startHttpMcp({ withBridge: true, withRouter: true, coldStandalone: true });
+    try {
+      const { text, json } = parseGuide(
+        await srv.client.callTool({ name: "read_guide", arguments: { topic: "routing" } }),
+      );
+      expect(json.runtime.routers.freerouting).toMatchObject({ state: "on_demand", ok: false });
+      expect(text).toContain("starts on demand");
+      expect(text).toContain('adopt: "never"');
+      expect(text).not.toContain("Configure the installed router");
       expect(srv.sideEffects()).toEqual({ installCalls: 0, bridgeStartCalls: 0, networkCalls: 0 });
     } finally {
       await srv.close();

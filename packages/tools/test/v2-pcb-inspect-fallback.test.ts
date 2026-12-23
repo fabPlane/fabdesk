@@ -3,7 +3,7 @@ import { describe, expect, test } from "bun:test";
 import { writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { createV2Registry } from "../src";
-import type { DesignSelect } from "../src/services";
+import type { DesignSelect, DesignService } from "../src/services";
 import { contextFactory, mockServices, tempProject } from "./mock-services";
 
 const SAVED_BOARD = `(kicad_pcb
@@ -25,7 +25,10 @@ const SAVED_BOARD = `(kicad_pcb
 )
 `;
 
-async function setupV2Inspect(query: (select: DesignSelect) => Promise<Array<Record<string, unknown>>>) {
+async function setupV2Inspect(
+  query: (select: DesignSelect) => Promise<Array<Record<string, unknown>>>,
+  session: Pick<DesignService, "withBoardInspection"> = {},
+) {
   const reg = createV2Registry();
   const project = await tempProject("v2-pcb-fallback");
   await writeFile(join(project.dir, "board.kicad_pcb"), SAVED_BOARD);
@@ -33,6 +36,7 @@ async function setupV2Inspect(query: (select: DesignSelect) => Promise<Array<Rec
   const services = mockServices([project], {
     design: {
       ...base.design,
+      ...session,
       query: async (_dir, select) => query(select),
     },
   });
@@ -49,6 +53,22 @@ async function setupV2Inspect(query: (select: DesignSelect) => Promise<Array<Rec
 }
 
 describe("v2 pcb_inspect single-source fallback safety", () => {
+  test("keep all live queries in one inspection scope and finish it even on failure", async () => {
+    const events: string[] = [];
+    const inspect = await setupV2Inspect(async (kind) => {
+      events.push(kind);
+      if (kind === "pads") throw new Error("bridge disconnected");
+      return [];
+    }, {
+      withBoardInspection: async (_dir, read) => {
+        events.push("start");
+        try { return await read(); } finally { events.push("finish"); }
+      },
+    });
+    await expect(inspect({ kinds: ["components", "pads"] })).rejects.toThrow("bridge disconnected");
+    expect(events).toEqual(["start", "components", "pads", "finish"]);
+  });
+
   test("never mixes live bridge data with saved-file fallback when bridge disconnects mid-inspection", async () => {
     const inspect = await setupV2Inspect(async (select) => {
       if (select === "components") {

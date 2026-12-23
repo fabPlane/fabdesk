@@ -48,7 +48,11 @@ Live bridge operations need the FabPlane-compatible KiCad 10.99+ build with
 `api-server`. Check `kicad-cli api-server --help`. Stock KiCad CLI support
 varies by operation and file format. Router support is separate. Freerouting
 2.4.1 needs Java 25 or newer, `FP_PCB_JAVA` and `FREEROUTING_JAR` can select
-installed executables and archives. No end-to-end MCP routing claim is made.
+installed executables and archives. In edit mode, an installed router can
+show `on_demand` until the bridge starts. Call `pcb_inspect` and then
+`fabplane_status` to verify the live engine. Linux x64 testing covered
+inspection, Freerouting and saving a placed KiCad 9 board through this
+launcher with the separate engine prerequisites installed.
 
 To disable a failed first release, remove its MCP entry, stop its process and
 run `npm uninstall @fabplane/mcp` in the installation directory. Keep project

@@ -2,7 +2,7 @@ import { execFileSync } from "node:child_process";
 import assert from "node:assert/strict";
 import { mkdtemp, copyFile, rm, readFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
 
@@ -10,7 +10,7 @@ const tarball = resolve(process.argv[2]);
 const cwd = await mkdtemp(join(tmpdir(), "MCP clean install "));
 const board = join(await mkdtemp(join(cwd, "design ")), "demo board.kicad_pcb");
 const env = {
-  PATH: "/usr/bin:/bin", HOME: cwd, npm_config_cache: join(cwd, "cache"),
+  PATH: `${dirname(process.execPath)}:/usr/bin:/bin`, HOME: cwd, npm_config_cache: join(cwd, "cache"),
   npm_config_offline: "true", npm_config_update_notifier: "false", FABDESK_OFFLINE: "1", FABDESK_TELEMETRY_ENABLED: "false",
   FABDESK_DISABLE_KICAD_CLI: "1", FABDESK_PROJECTS_DIR: join(cwd, "projects"),
 };

@@ -343,6 +343,8 @@ export async function createServices(
       ? new Proxy(baseDesign, {
           get(target, prop, receiver) {
             const value = Reflect.get(target, prop, receiver);
+            // Entering an inspection scope must not start a bridge for a file-only read.
+            if (prop === "withBoardInspection") return value;
             if (prop === "unsavedDocuments") {
               return async (dir: string) => {
                 // Inspect only already-open live sessions without ever spawning the engineering bridge.

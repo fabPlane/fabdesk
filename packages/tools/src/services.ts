@@ -551,6 +551,8 @@ export interface DesignService {
    * Returns `[]` immediately when no live session is open for `projectDir` (never spawns KiCad).
    */
   unsavedDocuments?(projectDir: string): Promise<string[]>;
+  /** Release only a clean KiCad session created by this inspection. */
+  withBoardInspection?<T>(projectDir: string, inspect: () => Promise<T>): Promise<T>;
   /** Close a known, clean native session so KiCad releases its own lock before a saved write. */
   prepareSavedWrite?(projectDir: string): Promise<void>;
   /** Compile the project's netlist into `board.kicad_pcb` through the bridge. */

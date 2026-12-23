@@ -11,6 +11,7 @@
  * exist yet.
  */
 import { captureProjectSettings } from "./project-settings-guard";
+import { AsyncLocalStorage } from "node:async_hooks";
 import { join } from "node:path";
 import { assertNativeBoardOwnership } from "./assembly-board-binding";
 import { readFile, mkdir, writeFile, rm, readdir, stat } from "node:fs/promises";
@@ -41,6 +42,7 @@ export interface ProjectSession {
 }
 
 export class FpPcbSessions {
+  private readonly inspection = new AsyncLocalStorage<{ dir: string; created?: ProjectSession }>();
   private readonly open = new Map<string, Promise<ProjectSession>>();
   private readonly revisions = new Map<string, Map<string, string | null>>();
   /**
@@ -143,6 +145,21 @@ export class FpPcbSessions {
       target &&
         (await isDocumentUnsaved(this.loadDirtyRevisions, projectDir, BOARD_PCB, target)),
     );
+  }
+
+  // A cache miss can reconnect to a session owned by Desktop. Only a new KiCad
+  // process launched within this inspection is eligible for automatic cleanup.
+  async withBoardInspection<T>(dir: string, inspect: () => Promise<T>, closeClean: () => Promise<void>): Promise<T> {
+    const scope: { dir: string; created?: ProjectSession } = { dir };
+    try {
+      return await this.inspection.run(scope, inspect);
+    } finally {
+      const pending = this.open.get(dir);
+      if (scope.created && pending && (await pending.catch(() => null)) === scope.created && this.open.get(dir) === pending) {
+        // Preserve the inspection result and leave all lock checks in force on refusal.
+        await closeClean().catch(error => this.opts.log?.(`Retaining inspection session: ${String(error)}`));
+      }
+    }
   }
 
   hasSession(projectDir: string): boolean {
@@ -805,7 +822,10 @@ export class FpPcbSessions {
     if (loadedBoard) await this.recordLoadState(projectDir, BOARD_PCB, loadedBoard);
     const loadedSch = await connection.kicad.currentSchematic().catch(() => null);
     if (loadedSch) await this.recordLoadState(projectDir, "board.kicad_sch", loadedSch);
-    return { id: session.id, ...connection, path };
+    const created = { id: session.id, ...connection, path };
+    const scope = this.inspection.getStore();
+    if (scope?.dir === projectDir) scope.created = created;
+    return created;
   }
 
   private async recordLoadState(

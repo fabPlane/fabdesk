@@ -241,7 +241,8 @@ function hasReadyRouter(routers: GuideRuntimeSnapshot["routers"]): string[] {
 
 function hasRoutingEngine(state: GuideRuntimeSnapshot): boolean {
   const bridgeCapable = state.pcbBridge.state === "ready" || state.pcbBridge.startable;
-  return bridgeCapable && hasReadyRouter(state.routers).length > 0;
+  return bridgeCapable && (hasReadyRouter(state.routers).length > 0 ||
+    (state.pcbBridge.startable && state.routers["freerouting"]?.state === "on_demand"));
 }
 
 function buildToolLinks(
@@ -454,7 +455,12 @@ export function buildWorkflowGuide(
         verification.push("Confirm `fabplane_status` reports both a ready/startable PCB bridge and at least one ready router.");
         recovery.push("If a configured override is broken, fix or clear that environment variable/setting; Fabplane will not silently replace a broken override.");
       } else {
-        prerequisites.push(`Bridge is ${state.pcbBridge.state}${state.pcbBridge.startable ? " (starts on demand)" : ""} with ready router(s): ${readyRouters.join(", ")}.`);
+        if (state.routers["freerouting"]?.state === "on_demand") {
+          prerequisites.push("Freerouting is installed. The PCB bridge starts on demand and checks Java and router availability on first use.");
+          recovery.push("If startup fails, check fabplane_status, FREEROUTING_JAR and FP_PCB_JAVA (Java 25+ for Freerouting 2.4.1).");
+        } else {
+          prerequisites.push(`Bridge is ${state.pcbBridge.state}${state.pcbBridge.startable ? " (starts on demand)" : ""} with ready router(s): ${readyRouters.join(", ")}.`);
+        }
         nextSteps.push("Save a checkpoint (`board_revision` `action: \"save\"`) and run `board_route` with `action: \"route\"`, `adopt: \"never\"` to generate a candidate without mutating the saved board.");
         nextSteps.push("If a job ID is returned, wait via `job_control` (`action: \"wait\"`, `jobId`).");
         nextSteps.push("Compare candidate metrics and run `board_check` (DRC, opens, clearance, skew) on the candidate; use `board_route` `action: \"repair\"` or `pcb_copper` for targeted fixes.");
