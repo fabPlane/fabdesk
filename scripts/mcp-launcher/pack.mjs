@@ -55,10 +55,13 @@ try {
   if (!lite) {
     const archive = `fabplane-mcp-${version}.tgz`;
     const digest = createHash("sha256").update(readFileSync(join(out, archive))).digest("hex");
-    const instructions = readFileSync(new URL("./INSTALL.template.md", import.meta.url), "utf8")
+    for (const file of ["INSTALL.md", "setup.cjs"]) {
+      const template = file.replace(".", ".template.");
+      const instructions = readFileSync(new URL(template, import.meta.url), "utf8")
       .replace("@PLATFORM@", layout.label).replace("@TARGET@", target)
       .replace("@ARCHIVE@", archive).replace("@VERSION@", version).replace("@SHA256@", digest);
-    writeFileSync(join(out, "INSTALL.md"), instructions);
+      writeFileSync(join(out, file), instructions);
+    }
   }
 } finally {
   rmSync(stage, { recursive: true, force: true });

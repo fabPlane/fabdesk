@@ -7,20 +7,28 @@ import assert from "node:assert/strict";
 
 const cwd = resolve(process.argv[2]);
 const instructions = readFileSync(join(cwd, "INSTALL.md"), "utf8");
-const code = instructions.match(/```js\r?\n([\s\S]+?)```/)?.[1];
-assert(code);
+assert(instructions.includes("node setup.cjs"));
 const home = realpathSync(mkdtempSync(join(tmpdir(), "MCP agent ")));
 try {
-  const script = join(home, "setup.cjs");
+  const script = join(cwd, "setup.cjs");
   const project = join(home, "First LED board");
-  writeFileSync(script, code);
   const env = {
     ...process.env, HOME: home, USERPROFILE: home, FABDESK_HOME: join(home, "data"),
     FABDESK_PROJECTS_DIR: join(home, "projects"), FABDESK_OFFLINE: "1", FABDESK_TELEMETRY_ENABLED: "false",
   };
   // Keep the original input (including Windows short names) and expect the canonical path.
   const run = () => execFileSync(process.execPath, [script, project], { cwd, env, encoding: "utf8" });
-  assert(run().includes("OK  MCP standalone edit — " + realpathSync.native(project)));
+  const output = run();
+  assert(output.includes("OK  MCP standalone edit — " + realpathSync.native(project)));
+  const { launcher } = JSON.parse(output.trim().split("\n").at(-1));
+  const invoke = (command, ...args) => JSON.parse(execFileSync(process.execPath,
+    [launcher, command, project, ...args], { env, encoding: "utf8" }));
+  assert(invoke("tools").includes("circuit_build"));
+  assert(invoke("tools", "circuit_build").inputSchema.properties.showSchema);
+  assert.equal(invoke("call", "fabplane_status").access, "edit");
+  const file = join(home, "input arguments.json");
+  writeFileSync(file, '\uFEFF{"showSchema":true}');
+  assert(invoke("call", "circuit_build", "@" + file).example.netlist);
   const snapshot = () => ["fabdesk.json", ".mcp.json", ".codex/config.toml", "board.kicad_pcb"]
     .map(file => readFileSync(join(project, file), "utf8"));
   const before = snapshot();

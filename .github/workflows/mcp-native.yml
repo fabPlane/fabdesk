@@ -81,5 +81,6 @@ jobs:
           path: |
             dist/mcp/${{ matrix.target }}/*.tgz
             dist/mcp/${{ matrix.target }}/INSTALL.md
+            dist/mcp/${{ matrix.target }}/setup.cjs
           if-no-files-found: error
-          retention-days: 5
+          retention-days: 7

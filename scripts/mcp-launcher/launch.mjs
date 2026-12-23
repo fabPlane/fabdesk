@@ -39,8 +39,25 @@ if (args[0] === "--help") {
   console.log([
     "fabplane-mcp [--standalone] [--mode review|edit] [--project <path>]",
     "fabplane-mcp doctor [project]         Check engines and optional standalone edit access",
+    "fabplane-mcp tools <project> [name]  List tools or show a tool schema",
+    "fabplane-mcp call <project> <name> [JSON|@file]  Call a standalone MCP tool",
     ...(bundled ? ["fabplane-mcp init <new-directory>     Create an editable project"] : []),
   ].join("\n"));
+  process.exit(0);
+}
+if (args[0] === "tools" || args[0] === "call") {
+  const [action, directory, name, input] = args;
+  if (!directory || (action === "tools" ? args.length > 3 : !name || args.length > 4)) {
+    console.error("Expected tools <project> [name] or call <project> <name> [JSON|@file]");
+    process.exit(2);
+  }
+  try {
+    const { checkProject } = await import("./check-project.mjs");
+    await checkProject(fileURLToPath(import.meta.url), directory, action, name, input);
+  } catch (error) {
+    console.error(error.message);
+    process.exit(1);
+  }
   process.exit(0);
 }
 if (args[0] === "doctor") {
