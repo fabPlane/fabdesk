@@ -480,6 +480,17 @@ export class FpPcbSessions {
     }
   }
 
+  // Windows terminates api-server immediately on SIGTERM. Give KiCad the
+  // opportunity to release its own project lock before dropping the transport.
+  private async closeForShutdown(kicad: KiCad): Promise<void> {
+    try {
+      await kicad.closeAllDocuments(false);
+    } catch (error) {
+      // Release/restart also handle dead transports and rejected candidates.
+      this.opts.log?.(`Could not close native documents during shutdown: ${String(error)}`);
+    }
+  }
+
   /**
    * Drop the project's session and stop its KiCad process on the bridge. The bridge never reaps a
    * session on its own, so without this every built-then-deleted project (and every daemon restart
@@ -493,6 +504,7 @@ export class FpPcbSessions {
     this.loadDirtyRevisions.delete(projectDir);
     if (!pending) return;
     const s = await pending.catch(() => null);
+    if (s) await this.closeForShutdown(s.kicad);
     await s?.ws.close().catch(() => undefined);
     if (s)
       await this.bridge()
@@ -510,6 +522,7 @@ export class FpPcbSessions {
     if (!pending) return;
     const session = await pending.catch(() => null);
     if (!session) return;
+    await this.closeForShutdown(session.kicad);
     await session.ws.close().catch(() => undefined);
     await this.bridge()
       .deleteSession(session.id)
@@ -552,6 +565,9 @@ export class FpPcbSessions {
             throw new NativeRevisionConflict(
               "checkpoint restore refused: live document has unsaved or unknown changes; save or preserve that work before restoring",
             );
+        // A refusal to close must retain the live session and block replacement.
+        // Never force-close a dirty document or unlink a KiCad lock ourselves.
+        await session.kicad.closeAllDocuments(false);
         // A failed termination must not proceed to replacing saved files.
         await this.bridge().deleteSession(session.id);
         await session.ws.close().catch(() => undefined);
@@ -809,6 +825,7 @@ export class FpPcbSessions {
     const connection = await attach(session.id);
     for (const [filename, revision] of initial) {
       if ((await this.diskRevision(join(projectDir, filename))) !== revision) {
+        await this.closeForShutdown(connection.kicad);
         await connection.ws.close().catch(() => undefined);
         await bridge.deleteSession(session.id).catch(() => undefined);
         throw new NativeRevisionConflict(

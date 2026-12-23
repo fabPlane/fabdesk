@@ -22,7 +22,9 @@ if (!fs.existsSync(root)) {
   fs.mkdirSync(dirname(root), { recursive: true });
   const stage = fs.mkdtempSync(root + ".");
   try {
-    execFileSync("tar", ["-xzf", archive, "--strip-components=1", "-C", stage]);
+    // Git Bash tar can interpret a Windows drive letter as a remote host.
+    const tar = process.platform === "win32" ? join(process.env.SystemRoot, "System32", "tar.exe") : "tar";
+    execFileSync(tar, ["-xzf", archive, "--strip-components=1", "-C", stage]);
     fs.renameSync(stage, root);
   } finally {
     fs.rmSync(stage, { recursive: true, force: true });

@@ -31,6 +31,7 @@ test("PCB inspection releases only its own clean KiCad session", async () => {
   const dir = await mkdtemp(join(tmpdir(), "pcb-inspection-"));
   const path = join(dir, "board.kicad_pcb");
   const deleted: string[] = [];
+  let refuse = false;
   let dirty = false;
   let adopted = false;
   const bridge = {
@@ -43,11 +44,16 @@ test("PCB inspection releases only its own clean KiCad session", async () => {
   const api = spyOn(KiCad, "connect").mockResolvedValue({
     currentBoard: async () => ({ modified: async () => dirty, revision: async () => 2n }),
     currentSchematic: async () => null,
+    closeAllDocuments: async (force: boolean) => {
+      deleted.push(force === false ? "close" : "forced");
+      if (refuse) throw new Error("close refused");
+    },
   } as unknown as KiCad);
   try {
     await writeFile(path, "(kicad_pcb)");
-    for (const mode of ["clean", "failed", "cached", "adopted", "dirty"]) {
+    for (const mode of ["clean", "failed", "cached", "adopted", "dirty", "refused"]) {
       deleted.length = 0;
+      refuse = mode === "refused";
       dirty = false;
       adopted = mode === "adopted";
       const sessions = new FpPcbSessions(() => bridge);
@@ -62,7 +68,7 @@ test("PCB inspection releases only its own clean KiCad session", async () => {
       if (mode === "failed") await expect(result).rejects.toThrow("query failed");
       else expect(await result).toBe(42);
       const released = mode === "clean" || mode === "failed";
-      expect(deleted).toEqual(released ? ["inspection"] : []);
+      expect(deleted).toEqual(released ? ["close", "inspection"] : refuse ? ["close"] : []);
       expect(sessions.hasSession(dir)).toBe(!released);
     }
   } finally {
