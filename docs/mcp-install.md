@@ -9,13 +9,18 @@ access. Save changes in KiCad first. The file reader cannot see unsaved edits.
 In Desktop, create a PCB project and use the built-in chat. You can skip
 the rest of this guide.
 
-For standalone use, keep the supplied `INSTALL.md` beside the matching
-archive and tell your agent, “Follow INSTALL.md to set up fabPlane MCP and
+For standalone use, extract the download ZIP and keep `setup.cjs`,
+`INSTALL.md` and the matching archive together. Use Node.js 22+
+and system tar, and tell your agent, “Follow INSTALL.md to set up fabPlane MCP and
 start my PCB design.” It checks the archive, installs the tools under your
 home directory, creates a new project and tests standalone MCP edit access.
-The manual `init` command below is also available.
+If the current client cannot reload MCP servers, the instructions use the
+included MCP client immediately. It lists schemas and invokes tools over
+stdio, checking the target and edit access on every connection. No global
+configuration change is needed. Each command has its own session, so use
+synchronous operations. The manual `init` command below is also available.
 
-Open Claude Code or Codex in the new folder. Accept the client's normal
+For native discovery in a future session, open Claude Code or Codex in the new folder. Accept the client's normal
 trust or MCP prompt if shown. Ask it to run `fabplane_status` and confirm the
 project name and edit access. With Desktop open, expect `daemon`. Projects
 created by standalone `init` use `standalone` even if Desktop is running.

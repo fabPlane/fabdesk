@@ -58,8 +58,8 @@ try {
     for (const file of ["INSTALL.md", "setup.cjs"]) {
       const template = file.replace(".", ".template.");
       const instructions = readFileSync(new URL(template, import.meta.url), "utf8")
-      .replace("@PLATFORM@", layout.label).replace("@TARGET@", target)
-      .replace("@ARCHIVE@", archive).replace("@VERSION@", version).replace("@SHA256@", digest);
+        .replace("@PLATFORM@", layout.label).replace("@TARGET@", target)
+        .replace("@ARCHIVE@", archive).replace("@VERSION@", version).replace("@SHA256@", digest);
       writeFileSync(join(out, file), instructions);
     }
   }

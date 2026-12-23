@@ -7,11 +7,13 @@ private release candidate. Use the archive for your system (Linux x64,
 macOS Apple Silicon or Windows x64). These test archives are unsigned.
 Use Node.js 22 or later and the system tar utility for agent setup.
 
-Keep the supplied `INSTALL.md` next to the archive. Tell Claude Code or
-Codex, “Follow INSTALL.md to set up fabPlane MCP and start a new PCB.”
+Keep the supplied `INSTALL.md` and `setup.cjs` next to the archive. Tell your agent “Follow INSTALL.md to set up fabPlane MCP and start a new PCB.”
 It checks the archive, installs under your home directory, and verifies
-MCP edit access. Accept normal trust prompts and reopen the new folder
-if your client needs to reload tools. For manual setup, follow the steps below.
+MCP edit access. If your agent cannot reload MCP settings, it can use
+`node "<launcher>" tools "<project>"` and
+`node "<launcher>" call "<project>" fabplane_status` immediately, including
+in Antigravity and T3. Setup prints both paths. See INSTALL.md for schema
+discovery and JSON arguments. For manual setup, follow the steps below.
 
 ## Start a project
 
