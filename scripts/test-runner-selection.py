@@ -14,6 +14,13 @@ FALLBACK = "blacksmith-4vcpu-ubuntu-2404"
 
 
 def main():
+    # Check matrix entries and selector outputs as well as literal runs-on keys.
+    import re
+    hosted = re.compile(r"(?<![\w-])(?:ubuntu|windows|macos)-(?:latest|\d+(?:\.\d+)?)(?!\w)")
+    for path in [*WORKFLOW.parent.glob("*.yml"), *WORKFLOW.parent.glob("*.yaml")]:
+        for number, line in enumerate(path.read_text().splitlines(), 1):
+            if not line.lstrip().startswith("#"):
+                assert not hosted.search(line), f"{path.name}:{number}: GitHub-hosted label"
     workflow = WORKFLOW.read_text()
     shell = "\n".join(
         line[10:] for line in workflow.split("        run: |\n", 1)[1].splitlines()
@@ -30,7 +37,7 @@ def main():
         ("expired outage", "", str(NOW - 1), False, "", "", NAS),
         ("overlong outage lease", "", str(NOW + 901), False, "", "", NAS),
         ("invalid outage lease", "", "08", False, "", "", NAS),
-        ("fork stays isolated during outage", "", str(NOW + 300), True, "", "", "ubuntu-latest"),
+        ("fork stays isolated during outage", "", str(NOW + 300), True, "", "", FALLBACK),
         ("durable force true", str(NOW - 10), "", False, "true", "", FALLBACK),
         ("durable force TRUE", str(NOW - 10), "", False, "TRUE", "", FALLBACK),
         ("durable force 1", "", "", False, "1", "", FALLBACK),
@@ -42,11 +49,11 @@ def main():
         ("LINUX_RUNNER blacksmith", str(NOW - 10), "", False, "", "blacksmith", FALLBACK),
         ("LINUX_RUNNER BLACKSMITH", str(NOW - 10), "", False, "", "BLACKSMITH", FALLBACK),
         ("LINUX_RUNNER other keeps NAS", str(NOW - 10), "", False, "", "nas", NAS),
-        ("GitHub-hosted bootstrap", "", "", False, "", "github-hosted", "ubuntu-latest"),
-        ("GitHub-hosted normalized", "", "", False, "", " GITHUB-HOSTED ", "ubuntu-latest"),
+        ("retired GitHub override keeps NAS", "", "", False, "", "github-hosted", NAS),
+        ("retired normalized override keeps NAS", "", "", False, "", " GITHUB-HOSTED ", NAS),
         ("durable Blacksmith override beats bootstrap", "", "", False, "true", "github-hosted", FALLBACK),
-        ("fork stays isolated under bootstrap", "", "", True, "", "github-hosted", "ubuntu-latest"),
-        ("fork stays isolated under force", "", str(NOW + 300), True, "true", "blacksmith", "ubuntu-latest"),
+        ("fork stays isolated under bootstrap", "", "", True, "", "github-hosted", FALLBACK),
+        ("fork stays isolated under force", "", str(NOW + 300), True, "true", "blacksmith", FALLBACK),
     ]
     for name, heartbeat, lease, fork, force, linux_runner, expected in cases:
         with tempfile.NamedTemporaryFile() as output:

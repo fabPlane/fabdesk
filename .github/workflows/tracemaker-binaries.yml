@@ -72,7 +72,7 @@ env:
 jobs:
   resolve:
     name: Resolve upstream ref
-    runs-on: ubuntu-latest
+    runs-on: blacksmith-4vcpu-ubuntu-2404
     outputs:
       skip: ${{ steps.resolve.outputs.skip }}
       force: ${{ steps.resolve.outputs.force }}
@@ -108,7 +108,7 @@ jobs:
     name: linux-x86_64
     needs: resolve
     if: needs.resolve.outputs.skip != 'true' && (needs.resolve.outputs.force == 'true' || contains(format(',{0},', needs.resolve.outputs.missing_platforms), ',linux-x86_64,'))
-    runs-on: ubuntu-latest
+    runs-on: blacksmith-4vcpu-ubuntu-2404
     container: ubuntu:26.04
     timeout-minutes: 60
     steps:
@@ -240,7 +240,7 @@ jobs:
     name: windows-x86_64
     needs: resolve
     if: needs.resolve.outputs.skip != 'true' && (needs.resolve.outputs.force == 'true' || contains(format(',{0},', needs.resolve.outputs.missing_platforms), ',windows-x86_64,'))
-    runs-on: windows-latest
+    runs-on: blacksmith-4vcpu-windows-2025
     timeout-minutes: 90
     # A Windows failure must not fail the workflow or block linux/macos publish.
     continue-on-error: true
@@ -360,7 +360,7 @@ jobs:
     name: Publish GitHub release
     needs: [resolve, build-linux, build-macos, build-windows]
     if: needs.resolve.outputs.skip != 'true' && !cancelled() && (needs.build-linux.result == 'success' || needs.build-macos.result == 'success' || needs.build-windows.result == 'success')
-    runs-on: ubuntu-latest
+    runs-on: blacksmith-4vcpu-ubuntu-2404
     permissions:
       contents: write
     steps:
@@ -397,7 +397,7 @@ jobs:
     # not mirror. Unset credentials still exit 0 inside the script; a
     # configured upload or sha256 failure fails this job.
     if: always() && !cancelled() && needs.resolve.result == 'success' && (needs.publish.result == 'success' || (needs.resolve.outputs.release_exists == 'true' && needs.publish.result != 'cancelled'))
-    runs-on: ubuntu-latest
+    runs-on: blacksmith-4vcpu-ubuntu-2404
     permissions:
       contents: read
     steps:
@@ -439,7 +439,7 @@ jobs:
     name: Summarize platform status
     needs: [resolve, build-linux, build-macos, build-windows, publish]
     if: always() && !cancelled() && needs.resolve.result == 'success' && needs.resolve.outputs.skip != 'true'
-    runs-on: ubuntu-latest
+    runs-on: blacksmith-4vcpu-ubuntu-2404
     permissions:
       contents: write
     steps:

@@ -140,7 +140,7 @@ jobs:
           - os: ${{ fromJSON(needs.select-build-linux-runner.outputs.runner) }}
             target: bun-linux-x64
             eb: "--linux"
-          - { os: windows-2025, target: bun-windows-x64, eb: "--win" }
+          - { os: blacksmith-4vcpu-windows-2025, target: bun-windows-x64, eb: "--win" }
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v5
@@ -358,7 +358,7 @@ jobs:
       # electron-builder 26 Azure Trusted Signing (win.azureSignOptions) runs
       # Invoke-TrustedSigning from the TrustedSigning PowerShell module. It does not
       # need Azure.CodeSigning.Dlib, Azure PowerShell (Az), or an extra signtool install
-      # on windows-latest / windows-2025; the module is installed here so a PSGallery
+      # on Blacksmith Windows; the module is installed here so a PSGallery
       # failure is visible before packaging. PFX signing uses electron-builder's bundled
       # signtool. See scripts/windows-signing.cjs.
       - name: Prepare Windows Trusted Signing

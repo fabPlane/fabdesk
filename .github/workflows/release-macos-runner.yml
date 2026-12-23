@@ -10,7 +10,7 @@ permissions:
 jobs:
   release:
     if: inputs.lease != ''
-    runs-on: ubuntu-latest
+    runs-on: [self-hosted, Linux, X64, tf-nas-ephemeral, fabdesk]
     steps:
       - uses: actions/github-script@v8
         env:

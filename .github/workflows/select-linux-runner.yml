@@ -2,7 +2,7 @@
 #
 # Default: trusted work uses the existing ephemeral NAS label set
 #   ["self-hosted","Linux","X64","tf-nas-ephemeral","fabdesk"]
-# Fork PRs stay on isolated GitHub-hosted Ubuntu (never NAS).
+# Fork PRs stay on isolated Blacksmith Ubuntu (never NAS).
 #
 # Durable Blacksmith override (stays set until an admin unsets it):
 #   FORCE_BLACKSMITH_LINUX=true   (also 1 / yes / on)
@@ -40,9 +40,8 @@ permissions:
 
 jobs:
   select:
-    # One hosted control job replaces routine Blacksmith settle/select jobs. Requires
-    # GitHub-hosted Actions allowance; NAS cannot bootstrap its own outage fallback.
-    runs-on: ubuntu-latest
+    # Keep selection independent of NAS so its outage fallback can run.
+    runs-on: blacksmith-4vcpu-ubuntu-2404
     outputs:
       runner: ${{ steps.pick.outputs.runner }}
     steps:
@@ -76,15 +75,9 @@ jobs:
              [ "$linux_choice" = blacksmith ]; then
             force_blacksmith=true
           fi
-          if [ "$FORK_PR" = true ]; then
-            runner='"ubuntu-latest"'
-          elif [ "$force_blacksmith" = true ]; then
-            # Durable admin override. Idle evidence does not win; unset the
-            # variable to return trusted work to NAS.
+          if [ "$FORK_PR" = true ] || [ "$force_blacksmith" = true ]; then
+            # Forks always use an isolated VM. Explicit overrides win over idle signals.
             runner="$(jq -cn --arg label "$BLACKSMITH_RUNNER" '$label')"
-          elif [ "$linux_choice" = github-hosted ]; then
-            # Bootstrap a new repository without a private runner registration.
-            runner='"ubuntu-latest"'
           elif [ "$idle" = false ] &&
                [[ "${NAS_RUNNER_OUTAGE_UNTIL:-}" =~ ^[1-9][0-9]{0,9}$ ]] &&
                [ "$NAS_RUNNER_OUTAGE_UNTIL" -gt "$now" ] &&

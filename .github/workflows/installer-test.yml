@@ -47,7 +47,7 @@ jobs:
     # can still select a published tag or the site's latest release.
     if: github.event_name != 'workflow_run' || github.event.workflow_run.conclusion == 'success'
     # Metadata selection must not wait for a disposable NAS VM to rebuild.
-    runs-on: ubuntu-latest
+    runs-on: blacksmith-4vcpu-ubuntu-2404
     outputs:
       args: ${{ steps.pick.outputs.args }}
       label: ${{ steps.pick.outputs.label }}
@@ -109,8 +109,8 @@ jobs:
       matrix:
         include:
           # Installer verification requires a fresh machine; keep it off the shared build VM.
-          - { arch: arm64, ext: dmg, os: macos-15 }
-          - { arch: arm64, ext: zip, os: macos-15 }
+          - { arch: arm64, ext: dmg, os: blacksmith-6vcpu-macos-15 }
+          - { arch: arm64, ext: zip, os: blacksmith-6vcpu-macos-15 }
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
     steps:
@@ -137,7 +137,7 @@ jobs:
         format: [AppImage, deb]
     # Installing desktop packages requires sudo and a fresh machine.
     # Keep the previous Ubuntu 22.04 desktop baseline and package names.
-    runs-on: ubuntu-22.04
+    runs-on: blacksmith-4vcpu-ubuntu-2204
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v5
@@ -159,7 +159,7 @@ jobs:
   windows:
     if: inputs.upgrade_from == '' && (inputs.platform == '' || inputs.platform == 'all' || inputs.platform == 'windows')
     needs: select
-    runs-on: windows-2025
+    runs-on: blacksmith-4vcpu-windows-2025
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v5
@@ -198,7 +198,7 @@ jobs:
   upgrade-macos:
     needs: select
     if: needs.select.outputs.upgrade_from != '' && (inputs.platform == '' || inputs.platform == 'all' || inputs.platform == 'macos')
-    runs-on: macos-15
+    runs-on: blacksmith-6vcpu-macos-15
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v5
@@ -218,7 +218,7 @@ jobs:
   upgrade-linux:
     needs: select
     if: needs.select.outputs.upgrade_from != '' && (inputs.platform == '' || inputs.platform == 'all' || inputs.platform == 'linux')
-    runs-on: ubuntu-22.04
+    runs-on: blacksmith-4vcpu-ubuntu-2204
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v5
@@ -240,7 +240,7 @@ jobs:
   upgrade-windows:
     needs: select
     if: needs.select.outputs.upgrade_from != '' && (inputs.platform == '' || inputs.platform == 'all' || inputs.platform == 'windows')
-    runs-on: windows-2025
+    runs-on: blacksmith-4vcpu-windows-2025
     timeout-minutes: 40
     steps:
       - uses: actions/checkout@v5
