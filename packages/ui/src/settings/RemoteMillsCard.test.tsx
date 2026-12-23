@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { renderToStaticMarkup } from "react-dom/server";
 import type { RemoteMill, RemoteMillJob, RemoteMillJobState, RemoteMillsBridge, RemoteMillsState } from "@fabdesk/protocol";
-import { HomeMilling } from "../layout/HomeMilling";
+import { HomeRunning } from "../layout/HomeRunning";
 import { ipcErrorText, RemoteMillsCard } from "./RemoteMillsCard";
 import { duration, jobView } from "./remote-mill";
 
@@ -68,7 +68,7 @@ describe("RemoteMillsCard", () => {
 });
 
 describe("Home", () => {
-  const home = (s: RemoteMillsState) => renderToStaticMarkup(<HomeMilling bridge={bridge} initialState={s} />);
+  const home = (s: RemoteMillsState) => renderToStaticMarkup(<HomeRunning mills={bridge} initialMills={s} />);
   test("shows nothing unless something is being milled", () => {
     expect(home(none)).toBe("");
     expect(home(withMills(mill([job("completed"), job("queued"), job("held")])))).toBe("");

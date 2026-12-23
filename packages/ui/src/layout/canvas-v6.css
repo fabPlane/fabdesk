@@ -660,9 +660,9 @@
 .fd-home-idea .fd-start-view .fd-composer-dock { max-width:790px; }
 .fd-home-idea .fd-fresh-actions { margin-top:26px; }
 .fd-home-idea .fd-home-draft-note { text-align:center; margin:0 0 44px; font-size:12px; }
-.fd-home-milling { margin:0 0 20px; padding:18px 24px; border:1px solid var(--fd-border); border-radius:20px; background:var(--fd-panel); }
-.fd-home-milling .fd-home-list-heading { margin:0 0 10px; }
-.fd-home-milling ul { list-style:none; margin:0; padding:0; display:grid; gap:14px; }
+.fd-home-running { margin:0 0 20px; padding:18px 24px; border:1px solid var(--fd-border); border-radius:20px; background:var(--fd-panel); }
+.fd-home-running .fd-home-list-heading { margin:0 0 10px; }
+.fd-home-running ul { list-style:none; margin:0; padding:0; display:grid; gap:14px; }
 .fd-home-resume { padding:24px; border:1px solid color-mix(in srgb,var(--fd-accent) 18%,var(--fd-border)); border-top:2px solid color-mix(in srgb,var(--fd-accent) 35%,var(--fd-border)); border-radius:20px; background:color-mix(in srgb,var(--fd-accent) 5%,var(--fd-panel)); }
 .fd-home-resume .fd-home-list-heading { margin-top:0; }
 .fd-home-resume-description { margin:6px 0 0; font-size:12px; color:var(--fd-muted); }
