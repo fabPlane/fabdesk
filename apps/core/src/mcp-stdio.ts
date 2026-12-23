@@ -31,7 +31,7 @@ import { TokenSet } from "./auth";
 import { createAuth } from "./auth-facade";
 import { createCloudService, storedCredentialToken } from "./cloud";
 import { EventBus } from "./bus";
-import { resolveConfig, VERSION } from "./config";
+import { resolveConfig } from "./config";
 import { createContextFactory } from "./context";
 import { Store } from "./db";
 import { logger, errMsg } from "./log";
@@ -143,8 +143,8 @@ export async function probeLiveDaemon(path: string, requireMcp = true): Promise<
       identity.data.version !== hs.version) {
     return { status: "incompatible", reason: "daemon identity does not match its handshake", handshake: hs };
   }
-  if (requireMcp && (identity.data.mcpContract !== MCP_SESSION_CONTRACT || hs.version !== VERSION)) {
-    return { status: "incompatible", reason: `expected core ${VERSION} and MCP contract ${MCP_SESSION_CONTRACT}`, handshake: hs };
+  if (requireMcp && identity.data.mcpContract !== MCP_SESSION_CONTRACT) {
+    return { status: "incompatible", reason: `expected MCP contract ${MCP_SESSION_CONTRACT}`, handshake: hs };
   }
 
   // Health succeeded, confirming the daemon is reachable: any auth error or timeout is incompatible, never stale.
@@ -196,8 +196,27 @@ export async function runMcpStdio(opts: McpStdioOptions = {}): Promise<void> {
       ? parseMcpDomains(opts.domains)
       : parseMcpDomains(process.env["FABDESK_MCP_V2_DOMAINS"]);
   if (!opts.standalone) {
-    const probe = await probeLiveDaemon(opts.handshakeFile ?? config.handshakePath);
+    // Packaged Electron writes its handshake under productName, while the
+    // core's credentials and standalone daemon live under fabdesk.
+    const isolated = opts.handshakeFile || opts.dataDir || process.env["FABDESK_HOME"]?.trim();
+    const desktop = join(config.home, "..", "fabPlane", "daemon.json");
+    let probe = await probeLiveDaemon(opts.handshakeFile ?? (isolated ? config.handshakePath : desktop));
+    if (!isolated && (probe.status === "absent" || probe.status === "stale")) {
+      probe = await probeLiveDaemon(config.handshakePath);
+    }
     if (probe.status === "ready") {
+      // Only setup can create a new writer outside Desktop. Probe first so
+      // incompatible or unauthorized daemons still fail closed. Revalidate
+      // after opening the project store before exposing any local tools.
+      if (opts.mode === "edit" && requestedMode === "edit" && opts.project && projectDir) {
+        const entries = await readdir(projectDir).catch(() => null);
+        if (entries && (entries.length === 0 || (!entries.includes("fabdesk.json") &&
+            entries.some(name => /\.kicad_pro$/i.test(name)) &&
+            entries.some(name => /\.kicad_sch$/i.test(name)) &&
+            entries.some(name => /\.kicad_pcb$/i.test(name))))) {
+          return standalone(opts, projectDir, requestedMode, requestedDomains, true);
+        }
+      }
       logger.info("proxying stdio MCP to the running daemon", {
         port: probe.handshake.port,
         pid: probe.handshake.pid,
@@ -216,7 +235,7 @@ export async function runMcpStdio(opts: McpStdioOptions = {}): Promise<void> {
     }
     if (probe.status === "incompatible") {
       throw new ToolError(
-        `Reachable fabdesk daemon (pid ${probe.handshake.pid}, port ${probe.handshake.port}) is incompatible (${probe.reason}). Refusing to start a second writer; restart the daemon or pass --standalone explicitly.`,
+        `Reachable fabdesk daemon (pid ${probe.handshake.pid}, port ${probe.handshake.port}) is incompatible (${probe.reason}). Refusing to start a second writer; restart or update Desktop or @fabplane/mcp and reconnect.`,
         "precondition",
         { reason: probe.reason, pid: probe.handshake.pid, port: probe.handshake.port },
       );
@@ -530,6 +549,7 @@ async function standalone(
   projectDir: string | null,
   requestedMode: AccessMode,
   requestedDomains: readonly McpDomainId[],
+  setupOnly = false,
 ): Promise<void> {
   const config = resolveConfig({ ...(opts.dataDir ? { dataDir: opts.dataDir } : {}) });
   await mkdir(config.home, { recursive: true });
@@ -612,9 +632,9 @@ async function standalone(
         token: () => auth.token() ?? storedToken(),
         settings: () => store.settings.get(),
       });
-      // Only an explicit standalone edit request can enter setup. Unresolved,
+      // Only an explicit project and edit request can enter setup. Unresolved,
       // non-empty and missing targets still fail closed.
-      const allowSetup = opts.standalone && opts.mode === "edit" && requestedMode === "edit" && Boolean(opts.project);
+      const allowSetup = opts.mode === "edit" && requestedMode === "edit" && Boolean(opts.project);
       const empty = allowSetup && projectDir && (await readdir(projectDir).catch(() => null))?.length === 0;
       let defaultProject = projectDir && !empty
         ? await resolveSessionProject(projectDir, ref => projects.resolve(ref))
@@ -622,6 +642,9 @@ async function standalone(
       const native = defaultProject?.externalKicad;
       const setup = allowSetup && projectDir && (empty || (native?.boardPcb && native.boardSch && native.boardPro))
         ? defaultProject?.dir ?? await realpath(projectDir) : null;
+      if (setupOnly && !setup) {
+        throw new ToolError("Project is not eligible for local setup. Reconnect in review mode or select a complete design.", "precondition");
+      }
       let settingUp = Boolean(setup);
       const surface = await resolveMcpSessionSurface({
         uiRegistry: () => createUiToolRegistry(),

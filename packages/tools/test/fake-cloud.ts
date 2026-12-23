@@ -1,4 +1,4 @@
-/** In-memory fabplane API (the `CloudApi` slice of fabplane-cli's FabplaneClient) for tests. */
+/** In-memory fabplane API (the `CloudApi` slice of @fabdesk/cloud-client's FabplaneClient) for tests. */
 import {
   BUILTIN_DESTINATIONS,
   type Cart,

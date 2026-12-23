@@ -1,11 +1,11 @@
 /**
  * fabplane.com carts and inventory for the daemon: builds the `CloudService` the `/cloud` routes
- * and the `shopping` tools share. The API client comes from `fabplane-cli`.
+ * and the `shopping` tools share. The API client comes from `@fabdesk/cloud-client`.
  */
 import { readCredentials } from "@fabdesk/auth-client";
 import type { Settings } from "@fabdesk/protocol";
 import { CloudService, type CloudApiFactory } from "@fabdesk/tools";
-import { FabplaneClient } from "fabplane-cli";
+import { FabplaneClient } from "@fabdesk/cloud-client";
 
 /** A local 503, not an HTTP response from the cloud or a change in sharing access. */
 class CloudConnectionError extends Error {
@@ -17,7 +17,7 @@ class CloudConnectionError extends Error {
   }
 }
 
-/** The fabplane API client (`vendor/fabplane-cli`). Tests pass `api` to swap in a fake. */
+/** The fabplane API client (`packages/cloud-client`). Tests pass `api` to swap in a fake. */
 export const cloudApiFactory: CloudApiFactory = (o) =>
   new FabplaneClient({
     ...o,

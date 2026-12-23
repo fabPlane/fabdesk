@@ -3,7 +3,7 @@ import { MCP_SESSION_CONTRACT } from "@fabdesk/protocol";
 import { VERSION } from "../src/config";
 import { probeLiveDaemon } from "../src/mcp-stdio";
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
-import { mkdtemp, readFile, readdir, writeFile } from "node:fs/promises";
+import { copyFile, mkdir, unlink, mkdtemp, readFile, readdir, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { ElicitRequestSchema } from "@modelcontextprotocol/sdk/types.js";
@@ -118,6 +118,29 @@ describe("stdio proxy: flat v2 surface for an external agent", () => {
     await writeFile(join(created.path, "board.kicad_pcb"), pcb ?? "(kicad_pcb (version 20240108))\n");
     return created.path;
   };
+
+  test("one configuration reconnects offline, through Desktop and offline again", async () => {
+    const dir = await project("Reconnect board", null);
+    const profile = await mkdtemp(join(tmpdir(), "mcp-discovery-"));
+    const base = process.platform === "darwin" ? join(profile, "Library", "Application Support") : profile;
+    const handshake = join(base, "fabPlane", "daemon.json");
+    await mkdir(join(base, "fabPlane"), { recursive: true });
+    const args = ["run", join(import.meta.dir, "../src/main.ts"), "mcp", "--mode", "edit", "--project", dir];
+    const env = { ...process.env, HOME: profile, APPDATA: profile, XDG_CONFIG_HOME: profile,
+      FABDESK_PROJECTS_DIR: join(profile, "projects"), FABDESK_OFFLINE: "1", FABDESK_HOME: "" } as Record<string, string>;
+    for (const runtime of ["standalone", "daemon", "standalone"]) {
+      if (runtime === "daemon") await copyFile(join(home, "desktop-daemon.json"), handshake);
+      const client = new Client({ name: "discovery", version: "1" });
+      try {
+        await client.connect(new StdioClientTransport({ command: process.execPath, args, env, stderr: "ignore" }));
+        const status = await client.callTool({ name: "fabplane_status", arguments: {} });
+        expect(status.structuredContent).toMatchObject({ runtime, access: "edit", project: { dir } });
+      } finally {
+        await client.close();
+        if (runtime === "daemon") await unlink(handshake);
+      }
+    }
+  }, 30000);
 
   test("new Desktop projects connect both clients before the first build", async () => {
     const created = await (await api("/projects", { method: "POST", body: JSON.stringify({ name: "Fresh board" }) })).json() as { path: string; id: string };
@@ -354,6 +377,30 @@ describe("stdio standalone mode matches daemon v2 default and app toolset exclus
     }
   }, 30_000);
 
+  test("running Desktop allows explicit setup only on new folders and approved copies", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "desktop-setup-"));
+    const args = ["--mode", "edit", "--project", dir];
+    const empty = await connect(args, false);
+    try {
+      expect((await empty.listTools()).tools.map(t => t.name)).toContain("project_create");
+    } finally { await empty.close(); }
+    await writeFile(join(dir, "led.kicad_pro"), "{}");
+    await writeFile(join(dir, "led.kicad_sch"), "(kicad_sch)");
+    await writeFile(join(dir, "led.kicad_pcb"), "(kicad_pcb)");
+    const copy = dir + "-editable";
+    const source = await connect([...args, "--approve-import-copy", copy], false);
+    try {
+      expect((await source.callTool({ name: "project_import_copy", arguments: {} })).structuredContent)
+        .toMatchObject({ project: copy, access: "edit" });
+      expect(await Bun.file(join(dir, "fabdesk.json")).exists()).toBe(false);
+    } finally { await source.close(); }
+    const attached = await connect(["--mode", "edit", "--project", copy], false);
+    try {
+      expect((await attached.callTool({ name: "fabplane_status", arguments: {} })).structuredContent)
+        .toMatchObject({ runtime: "daemon", project: { dir: copy } });
+    } finally { await attached.close(); }
+  }, 30000);
+
   test("empty standalone target offers creation and stays empty on missing engine", async () => {
     const dir = await mkdtemp(join(tmpdir(), "empty board "));
     const client = await connectStandalone({ FABDESK_DISABLE_KICAD_CLI: "1" }, ["--mode", "edit", "--project", dir]);
@@ -508,8 +555,11 @@ describe("stdio standalone mode matches daemon v2 default and app toolset exclus
         expect((await probeLiveDaemon(path)).status).toBe("incompatible");
       }
       health = { ...identity, version: "0.0.1" };
-      await writeFile(path, JSON.stringify({ ...hs, version: health.version }));
       expect((await probeLiveDaemon(path)).status).toBe("incompatible");
+      // A separately released kit can attach if the daemon agrees with
+      // its own handshake and speaks the same session contract.
+      await writeFile(path, JSON.stringify({ ...hs, version: health.version }));
+      expect((await probeLiveDaemon(path)).status).toBe("ready");
     } finally {
       server.stop(true);
     }

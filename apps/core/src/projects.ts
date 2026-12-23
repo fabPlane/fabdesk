@@ -372,6 +372,13 @@ export class ProjectStore implements ProjectResolver {
         }
       }
       if (hasAllRequired) {
+        // Share Desktop's live handle only for the exact registered folder.
+        // A copied manifest can carry the same ID in a different worktree.
+        const registered = this.repo.get(manifest.id);
+        if (registered && await realpath(registered.path).catch(() => null) === dir) {
+          const live = await this.handle(registered.id);
+          if (live?.dir === dir) return live;
+        }
         let current = manifest;
         const h: ProjectHandle = {
           id: manifest.id,
@@ -478,7 +485,7 @@ export class ProjectStore implements ProjectResolver {
     const h: ProjectHandle = {
       id: row.id,
       name: row.name,
-      dir: row.path,
+      dir: await realpath(row.path),
       manifest: () => current,
       async updateManifest(patch) {
         current = ProjectManifest.parse({

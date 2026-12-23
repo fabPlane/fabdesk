@@ -112,15 +112,16 @@ export class CloudService {
     return orgs;
   }
 
-  /** Settings.cloudOrgId when the caller is still a member, else the personal org. */
+  /** Only default to the personal org when no organization was selected. */
   async activeOrgId(): Promise<string> {
     const orgs = await this.orgs();
     const wanted = this.opts.orgSetting();
-    const chosen =
-      (wanted ? orgs.find((o) => o.id === wanted) : undefined) ??
-      orgs.find((o) => o.personal) ??
-      orgs[0];
-    if (!chosen) throw new ToolError("fabplane.com returned no orgs for this account", "precondition");
+    if (wanted) {
+      if (orgs.some((org) => org.id === wanted)) return wanted;
+      throw new ToolError("Selected organization is unavailable. Choose an organization in Settings before continuing.", "precondition");
+    }
+    const chosen = orgs.find((org) => org.personal);
+    if (!chosen) throw new ToolError("Choose an organization in Settings before continuing", "precondition");
     return chosen.id;
   }
 
@@ -128,15 +129,16 @@ export class CloudService {
     const base = { available: this.available, dashboardUrl: this.dashboardUrl };
     if (!this.available || !this.signedIn())
       return { ...base, signedIn: false, orgs: [], activeOrgId: null };
+    let orgs: Org[] = [];
     try {
-      const orgs = await this.orgs(true);
+      orgs = await this.orgs(true);
       return { ...base, signedIn: true, orgs, activeOrgId: await this.activeOrgId() };
     } catch (e) {
       const err = cloudToolError(e);
       return {
         ...base,
         signedIn: true,
-        orgs: [],
+        orgs,
         activeOrgId: null,
         error: err instanceof Error ? err.message : String(err),
       };

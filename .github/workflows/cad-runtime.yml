@@ -20,8 +20,8 @@ jobs:
           ref: ${{ github.sha }}
           submodules: false
           persist-credentials: false
-      - name: Initialize public CLI and CAD submodules
-        run: git submodule update --init --depth 1 vendor/fabplane-cli vendor/fab_cad
+      - name: Initialize public CAD submodule
+        run: git submodule update --init --depth 1 vendor/fab_cad
       - name: Resolve exact PCB workspace pin
         id: fab-pcb
         run: echo "commit=$(git ls-tree HEAD vendor/fab_pcb | awk '{print $3}')" >> "$GITHUB_OUTPUT"

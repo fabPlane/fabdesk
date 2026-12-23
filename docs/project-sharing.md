@@ -20,7 +20,7 @@ Publication rechecks source membership, PCB hashes, preview, model and report by
 
 ## Companion API contract
 
-Cloud calls live in `fabPlane/fabplane-cli`; the renderer calls the daemon, which retains the cloud token. No team or organization selection is required for sharing.
+Cloud calls live in `@fabdesk/cloud-client`; the renderer calls the daemon, which retains the cloud token. No team or organization selection is required for sharing.
 
 | Cloud endpoint                                      | Behavior                                                                                                          |
 | --------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------- |
@@ -96,4 +96,4 @@ After accepting a Contributor invitation, use **Projects → Shared projects →
 
 Publication keeps the base recorded at download/last successful publish. The API checks live access and that exact board revision before saving. A stale copy offers **Get latest copy**, which creates another local project and leaves your edits intact. No automatic merge, force overwrite, team-owned workspace or realtime editing is included. Owner whole-project preview refreshes preserve boards managed by individual contribution revisions.
 
-The server companion is TensorFleet/fabplane.com (migrations0016/0017, staging first); authenticated methods come from fabPlane/fabplane-cli. Existing public link viewing stays separate. Removing/downgrading a Contributor or unpublishing blocks future downloads/writes but cannot recall downloaded files. Revision history is private and retained server-side for conflict protection; a history browsing UI is outside this MVP.
+The server companion is TensorFleet/fabplane.com (migrations0016/0017, staging first); authenticated methods come from @fabdesk/cloud-client. Existing public link viewing stays separate. Removing/downgrading a Contributor or unpublishing blocks future downloads/writes but cannot recall downloaded files. Revision history is private and retained server-side for conflict protection; a history browsing UI is outside this MVP.

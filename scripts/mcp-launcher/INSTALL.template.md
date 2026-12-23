@@ -8,7 +8,7 @@ failure. Never replace an existing design or change user-wide settings.
 
 Use the **launcher** and **project** paths printed on the final line.
 Prefer native tools when available. Check `fabplane_status` for the exact
-project, standalone runtime and edit access before editing. If tools are
+project, runtime and edit access before editing. If tools are
 absent or point elsewhere (including a running Codex, Antigravity or T3
 session), **continue now** through the included stdio MCP client. No restart,
 global registration, Desktop or login required. Substitute the printed paths.

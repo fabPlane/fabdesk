@@ -38,9 +38,10 @@ const args = process.argv.slice(2);
 if (args[0] === "--help") {
   console.log([
     "fabplane-mcp [--standalone] [--mode review|edit] [--project <path>]",
+    "fabplane-mcp login | logout | whoami  Manage your fabPlane cloud session",
     "fabplane-mcp doctor [project]         Check engines and optional standalone edit access",
     "fabplane-mcp tools <project> [name]  List tools or show a tool schema",
-    "fabplane-mcp call <project> <name> [JSON|@file]  Call a standalone MCP tool",
+    "fabplane-mcp call <project> <name> [JSON|@file]  Call a project MCP tool",
     ...(bundled ? ["fabplane-mcp init <new-directory>     Create an editable project"] : []),
   ].join("\n"));
   process.exit(0);
@@ -120,7 +121,7 @@ if (args[0] === "init") {
   write("fabdesk.json", JSON.stringify({
     schema: 1, id: `prj_${randomUUID()}`, name: basename(dir), board: {}, createdAt: now, updatedAt: now,
   }, null, 2));
-  const config = writeProjectMcp(dir, process.execPath, [fileURLToPath(import.meta.url), "--standalone", "--mode", "edit"]);
+  const config = writeProjectMcp(dir, process.execPath, [fileURLToPath(import.meta.url), "--mode", "edit"]);
   if (process.stdout.isTTY) {
     console.log("Open Claude Code or Codex in " + dir + ". The fabplane MCP server is configured.");
   } else {
@@ -128,7 +129,8 @@ if (args[0] === "init") {
   }
   process.exit(0);
 }
-const child = spawn(runtime, ["mcp", ...args], { env, stdio: "inherit" });
+const account = ["login", "logout", "whoami"].includes(args[0]);
+const child = spawn(runtime, account ? args : ["mcp", ...args], { env, stdio: "inherit" });
 for (const signal of ["SIGTERM", "SIGINT", "SIGHUP"]) {
   process.on(signal, () => child.kill(signal));
 }

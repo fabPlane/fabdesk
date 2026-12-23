@@ -25,9 +25,6 @@
       ],
       "@fab-cad/protocol": [
         "../../vendor/fab_cad/packages/protocol/dist/src/index.d.ts"
-      ],
-      "fabplane-cli": [
-        "../../vendor/fabplane-cli/src/index.ts"
       ]
     }
   }

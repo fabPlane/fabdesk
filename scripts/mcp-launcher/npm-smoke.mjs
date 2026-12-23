@@ -78,6 +78,8 @@ try {
   env.FABDESK_OFFLINE = "1";
   await npx("init", project);
   const config = JSON.parse(await readFile(join(project, ".mcp.json"), "utf8"));
+  assert(!config.mcpServers.fabplane.args.includes("--standalone"));
+  assert(!(await readFile(join(project, ".codex/config.toml"), "utf8")).includes("--standalone"));
   assert.equal(config.mcpServers.fabplane.args[0], join(root, "launch.mjs"));
   const status = JSON.parse((await npx("call", project, "fabplane_status")).stdout);
   assert.equal(status.access, "edit");

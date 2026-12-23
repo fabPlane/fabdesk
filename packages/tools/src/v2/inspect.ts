@@ -186,8 +186,8 @@ export const fabplane_status = defineTool({
   annotations: READ_ONLY,
   handler: async (_args, ctx) => {
     const { cli, kicadCli, designStatus, pcbBridge, routers } = await engineeringStatus(ctx);
-    const cloud = ctx.principal
-      ? { state: "ready" as const, email: ctx.principal.email }
+    const cloud = (ctx.services.cloud?.signedIn() ?? Boolean(ctx.principal))
+      ? { state: "ready" as const, ...(ctx.principal ? { email: ctx.principal.email } : {}) }
       : { state: "signed_out" as const, action: "login_for_cloud_tools" };
 
     const projectInfo = ctx.project

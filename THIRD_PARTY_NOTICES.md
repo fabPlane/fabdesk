@@ -19,7 +19,7 @@ outside existing permissions.
 | Agent logos | `packages/ui/src/components/agent-logos.LICENSE`: MIT, LobeHub attribution and exact upstream revision. Brand marks remain their owners' trademarks. |
 | FabPlane PCB bridge/client | Public pinned source at https://github.com/fabPlane/fab_pcb; preserve nested third-party and fixture notices. |
 | FabPlane CAD bridge/client | Public pinned source at https://github.com/fabPlane/fab_cad; preserve nested example and icon notices. |
-| API client | https://github.com/fabPlane/fabplane-cli, MIT. |
+| API client | Adapted from https://github.com/fabPlane/fabplane-cli at 6fd312a9. See `packages/cloud-client/LICENSE` (MIT). |
 | FreeCAD optional engine | https://github.com/fabPlane/FreeCAD; runtime staging requires `licenses/NOTICE.txt` and corresponding `sources/FreeCAD.tar.gz`. |
 | Freerouting and OpenJDK | `vendor/fab_pcb/packages/kicad-patches/licenses/NOTICE.txt`: separate processes, GPL-3.0 and GPL-2.0 with Classpath Exception respectively; retain exact corresponding-source references. |
 | TraceMaker optional router | https://github.com/DingoOz/TraceMaker, GPL-3.0-or-later; generated archives include LICENSE, NOTICE, SOURCE.txt and dependency notices. |

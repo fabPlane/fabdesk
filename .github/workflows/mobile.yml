@@ -87,8 +87,8 @@ jobs:
       # node_modules — so the root install is needed too, and that needs the submodule
       # public workspaces present, exactly like ci.yml. (Not tsconfig `paths`: Expo hands those to
       # Metro, and a path to @types/react breaks the bundle.)
-      - name: Initialize public CLI and CAD submodules
-        run: git submodule update --init --depth 1 vendor/fabplane-cli vendor/fab_cad
+      - name: Initialize public CAD submodule
+        run: git submodule update --init --depth 1 vendor/fab_cad
         working-directory: source
 
       - name: Resolve the fab_pcb pin
@@ -227,8 +227,8 @@ jobs:
 
       # e2e/daemon.ts is a real fabdesk-core, so it needs the root install too — and a root
       # install needs the submodule workspaces on disk (bun refuses a pruned checkout).
-      - name: Initialize public CLI and CAD submodules
-        run: git submodule update --init --depth 1 vendor/fabplane-cli vendor/fab_cad
+      - name: Initialize public CAD submodule
+        run: git submodule update --init --depth 1 vendor/fab_cad
 
       - name: Resolve the fab_pcb pin
         id: fab-pcb

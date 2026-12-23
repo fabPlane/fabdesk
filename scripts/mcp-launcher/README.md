@@ -45,7 +45,7 @@ already point to the installed server and this project. Keep the installation
 in place and leave these machine-specific files out of project copies.
 For other clients, use the server entry in `.mcp.json`.
 
-Ask the agent to call `fabplane_status` and confirm standalone edit access.
+Ask the agent to call `fabplane_status` and confirm the selected project, runtime and edit access.
 Try `parts_search` for `Device:R`, then ask it to build and place a simple
 circuit. The PCB bridge starts on demand. Check `board_check` before
 and after routing and confirm the saved board has no unintended opens.
@@ -84,3 +84,22 @@ The full package includes KiCad source notices in `engines/kicad/licenses`,
 library licenses in `engines/libraries/{symbols,footprints}/LICENSE.md`,
 and Freerouting and Java notices in `engines/freerouting/licenses` and
 `engines/freerouting/jre/legal`.
+
+## Connect to Desktop or work offline
+
+New projects use the installed kit for both Codex and Claude Code. Open the
+same folder in Desktop and reconnect the agent to use the running daemon.
+Check `fabplane_status` for the runtime, directory and access mode. A session
+keeps its initial runtime. If Desktop closes, reconnect and inspect the last
+edit before retrying. No live transfer or automatic replay takes place.
+
+Without a running daemon the kit works locally. Use `--standalone` for
+explicit offline setup or to import a copy of an external KiCad project.
+The original stays read-only. Use `doctor` to test the standalone kit.
+The `tools` and `call` commands follow normal Desktop discovery.
+
+For cloud access, run `npx -y @fabplane/mcp login`, follow the browser
+prompt, then check `npx -y @fabplane/mcp whoami`. Add `--domains shopping`
+to the server arguments and reconnect for inventory and shopping lists.
+Desktop sessions use Desktop's account. Use `npx -y @fabplane/mcp logout`
+to end the local cloud session. Offline engineering requires no login.
