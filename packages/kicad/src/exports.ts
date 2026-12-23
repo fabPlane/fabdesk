@@ -85,6 +85,8 @@ export async function exportDrill(
       "--format",
       "excellon",
       "--excellon-separate-th",
+      "--excellon-oval-format",
+      "route",
       "--generate-map",
       "--map-format",
       "svg",
