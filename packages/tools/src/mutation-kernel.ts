@@ -212,7 +212,22 @@ const inflightByKey = new Map<
   { payloadHash: string; promise: Promise<MutationReceipt<unknown>> }
 >();
 
-/** True while `dir` is an active isolated staging directory owned by `runMutationTransaction`. */
+/** Only a newly created route variant can own the lock from its private KiCad session.
+ * Never claim an existing directory, including a retained candidate or symlink. */
+export async function withNewRouteStage<T>(dir: string, run: () => Promise<T>): Promise<T> {
+  await mkdir(dir, { mode: 0o700 });
+  const canonical = await realpath(dir);
+  ownedStagingDirs.add(dir);
+  ownedStagingDirs.add(canonical);
+  try {
+    return await run();
+  } finally {
+    ownedStagingDirs.delete(dir);
+    ownedStagingDirs.delete(canonical);
+  }
+}
+
+/** True while a mutation or routing variant owns this isolated staging directory. */
 export function isOwnedStagingDir(dir: string): boolean {
   for (const root of ownedStagingDirs) {
     if (dir === root || dir.startsWith(root + sep)) return true;

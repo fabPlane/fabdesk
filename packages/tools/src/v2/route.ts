@@ -41,7 +41,7 @@ import {
   waitJob,
 } from "../durable";
 import { inspectExternalKicadLocks } from "../kicad-locks";
-import { reconcilePendingMutations, withMutationReceipt } from "../mutation-kernel";
+import { reconcilePendingMutations, withMutationReceipt, withNewRouteStage } from "../mutation-kernel";
 import { PROJECT_FILES, exists, jailPath, writeJson } from "../fs";
 import { defineTool, mutationInputObject, ToolError, type ToolContext } from "../registry";
 import { boardMemGiB, governor, routerFootprintFor } from "../resources";
@@ -148,7 +148,6 @@ async function stageBoardDir(
   stageStem: string,
   stagePcbName: string,
 ): Promise<void> {
-  await mkdir(stageDir, { recursive: true });
   // Stage only PCB, project settings, and design rules from the selected board's folder;
   // never copy .kicad_sch so routing adoption can never overwrite schematic edits.
   const pairs: Array<[string, string]> = [
@@ -502,6 +501,14 @@ async function runSingleVariant(
     krtGridMm?: number | undefined;
     krtViaCost?: number | undefined;
   },
+): Promise<VariantOutcome> {
+  return withNewRouteStage(params.stageDir, () => routeInStage(ctx, cli, params));
+}
+
+async function routeInStage(
+  ctx: ToolContext,
+  cli: KicadCli,
+  params: Parameters<typeof runSingleVariant>[2],
 ): Promise<VariantOutcome> {
   const started = Date.now();
   const observedStages: routing.StageDiagnostic[] = [];

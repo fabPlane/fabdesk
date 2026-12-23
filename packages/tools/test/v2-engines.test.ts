@@ -10,6 +10,7 @@ import {
   inspectSchematicHierarchy,
   runDrc,
 } from "@fabdesk/kicad";
+import { isOwnedStagingDir, withNewRouteStage } from "../src/mutation-kernel";
 import { createV2Registry, V2_INSTRUCTIONS } from "../src/v2/index";
 import { contextFactory, mockServices, tempProject } from "./mock-services";
 
@@ -1219,7 +1220,11 @@ describe("PR #122 root-cause regressions", () => {
     await writeFile(join(project.dir, "board.kicad_pcb"), pre10Board);
 
     const calls: Array<{ router: string; perNet?: Array<{ net: string; widthMm?: number }> }> = [];
+    const stages: string[] = [];
     services.design.route = async (_dir, opts) => {
+      expect(isOwnedStagingDir(project.dir)).toBe(false);
+      expect(isOwnedStagingDir(_dir)).toBe(true);
+      stages.push(_dir);
       calls.push({ router: opts.router ?? "default", perNet: opts.settings?.perNet });
       if (opts.router === "freerouting") {
         throw new Error("freerouting timed out after 300s");
@@ -1249,6 +1254,12 @@ describe("PR #122 root-cause regressions", () => {
     const res = await invoke("board_route", { action: "route", router: "auto", adopt: "never" });
     expect(res.isError).not.toBe(true);
     expect(calls.map((c) => c.router)).toEqual(["freerouting", "fab_router"]);
+    expect(stages).toHaveLength(2);
+    for (const stage of stages) {
+      expect(isOwnedStagingDir(stage)).toBe(false);
+    }
+    await expect(withNewRouteStage(project.dir, async () => {})).rejects.toThrow(/EEXIST/);
+    expect(isOwnedStagingDir(project.dir)).toBe(false);
     // Must normalize numeric net `1` to declared net name `"LED_A"` (never `"1"`).
     for (const call of calls) {
       expect(call.perNet?.map((w) => w.net)).toContain("LED_A");
