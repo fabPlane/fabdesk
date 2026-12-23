@@ -22,7 +22,10 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { runner: macos-15, target: darwin-arm64 }
+          # Queue trusted jobs on the shared Mac, even when it is busy.
+          # Fork code must never run on the private network.
+          - target: darwin-arm64
+            runner: ${{ fromJSON((github.event_name == 'workflow_dispatch' || github.event.pull_request.head.repo.full_name == github.repository) && '["self-hosted","macOS","ARM64","mac-mini"]' || '"macos-15"') }}
           - { runner: windows-2025, target: windows-x64 }
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 35
