@@ -4,40 +4,31 @@ import { ToolError, ToolRegistry, type ToolDef } from "../registry";
 /** The MCP list carries a short decision cue. Full descriptions remain available
  * through project_status and the CLI, including inside network-isolated sessions. */
 const cues: Record<string, string> = {
-  project_status:
-    "Project files, tools and DRC changes. Pass help for usage or examples.",
-  pcb_inspect:
-    "Board geometry, pads, rules, nets, lengths, vias or mechanical coverage.",
-  schematic_inspect:
-    "Sheets, firmwareMcu straps and wiring. Use traces alone for fitted R/L/FB paths.",
-  board_check:
-    "DRC, parity, ERC, lint, intent rules, rails, drillProfile limits and camDir readback. drc=false for mating or pinChecks only.",
-  part_describe:
-    "Pins, PDF citations and LCSC stock. Check compatibility or batch up to 25 IDs.",
-  schematic_edit:
-    "Edit symbols, sheets, buses or wiring. Use moveConnected or cleanup alone.",
-  circuit_build:
-    "Compile netlist to schematic and PCB. Saves inline source. Try showSchema or validateOnly.",
-  pcb_update_from_schematic:
-    "Sync PCB. Use dryRun with preview for missing poses and collisions.",
-  pcb_place:
-    "Place or flip in mm, check geometry or clear stale fan-out. Unlock first.",
-  pcb_outline:
-    "Create Edge.Cuts or resize with edge IDs and source hash from pcb_inspect.",
-  pcb_copper:
-    "Tracks, vias, zones, keepouts, graphics and text. candidateFile for waypoints, removeNets to reroute.",
-  board_eco:
-    "Preview schematic and PCB edits. apply checks a candidate, adopt commits it.",
-  board_silk:
-    "Check, solve or render silk. Review before adoption.",
-  board_route:
-    "Route, repair, adopt, unroute or diagnose opens. action=measure with pathPairs for skew (no DRC).",
+  fabplane_status: "Runtime, access, project and readiness (offline).",
+  read_guide: "Workflow guide by topic (offline, no project).",
+  project_status: "Project files, tools and DRC diff. help= for examples.",
+  pcb_inspect: "Board geometry, pads, rules, nets, lengths, vias.",
+  schematic_inspect: "Sheets, firmwareMcu straps, wiring, traces.",
+  bom_extract: "Read-only BOM or PCB inventory, repeats, DNP.",
+  board_check: "DRC, parity, ERC, lint, intent, mating, rails, drills, camDir.",
+  parts_search: "Search KiCad symbols, footprints and LCSC parts.",
+  part_describe: "Pins, PDF citations, LCSC stock; batch up to 25 IDs.",
+  schematic_edit: "Edit symbols, sheets, buses, wiring, cleanup.",
+  circuit_build: "Compile netlist to schematic+PCB. showSchema/validateOnly.",
+  pcb_update_from_schematic: "Sync PCB; dryRun+preview for poses/collisions.",
+  pcb_place: "Place/flip in mm, geometry check, clear fan-out.",
+  pcb_outline: "Create Edge.Cuts or resize with edge IDs + hash.",
+  pcb_copper: "Tracks, vias, zones, keepouts, graphics, text.",
+  board_eco: "Preview schematic+PCB edits; apply then adopt.",
+  board_silk: "Check, solve or render silk before adoption.",
+  board_route: "Route, repair, adopt, unroute, diagnose, measure.",
+  engine_setup: "Plan, approve+install or verify optional engines.",
+  python_info: "Engineering Python interpreter, libs, isolation (not cad_python).",
+  python_exec: "Isolated engineering Python calc on read-only board snapshot.",
   job_control: "List, inspect, wait for or cancel project jobs.",
   render_view: "Render PCB, schematic, 3D or handoff views.",
-  board_export:
-    "CAM, BOM/CPL, ODB++, IPC-2581, variants and DFM audits.",
-  board_revision:
-    "Save, compare or restore checkpoints. Diff git refs or revisions.",
+  board_export: "CAM, BOM/CPL, ODB++, IPC-2581, variants, DFM.",
+  board_revision: "Save, compare, restore checkpoints or diff refs.",
 };
 
 export function conciseTool(def: ToolDef): ToolDef {

@@ -10,6 +10,7 @@ import {
   inspectSchematicHierarchy,
   runDrc,
 } from "@fabdesk/kicad";
+import { isOwnedStagingDir, withNewRouteStage } from "../src/mutation-kernel";
 import { createV2Registry, V2_INSTRUCTIONS } from "../src/v2/index";
 import { contextFactory, mockServices, tempProject } from "./mock-services";
 
@@ -730,6 +731,9 @@ describe("PR #122 root-cause regressions", () => {
     const releasedDirs: string[] = [];
     services.design.unroute = async (dir, _nets, approval) => {
       expect(approval).toBe("Remove locked SUB_NET");
+      expect(dir).not.toBe(join(project.dir, "sub"));
+      expect(await readFile(join(dir, "board.kicad_pcb"), "utf8")).toBe(subPcbRouted);
+      await writeFile(join(dir, "board.kicad_pcb"), subPcbBefore);
       unroutedDirs.push(dir);
       return { tracks: 2, vias: 0 };
     };
@@ -744,8 +748,9 @@ describe("PR #122 root-cause regressions", () => {
       nets: ["SUB_NET"],
     });
     expect(unrouteRes.isError).not.toBe(true);
-    expect(unroutedDirs).toEqual([join(project.dir, "sub")]);
-    expect(releasedDirs).toEqual([join(project.dir, "sub")]);
+    expect(unroutedDirs).toHaveLength(1);
+    expect(releasedDirs).toContain(unroutedDirs[0]!);
+    expect(await readFile(join(project.dir, "sub/board.kicad_pcb"), "utf8")).toBe(subPcbBefore);
     expect(await readFile(join(project.dir, "board.kicad_pcb"), "utf8")).toBe(rootPcb);
 
     // Unsupported non-canonical basename on unroute is rejected cleanly BEFORE any mutation.
@@ -1208,11 +1213,18 @@ describe("PR #122 root-cause regressions", () => {
 
   test("Trace Fix 1: board_route normalizes pre-KiCad-10 numeric net refs and auto-falls back from freerouting to fab_router", async () => {
     const { project, services, invoke } = await makeV2Fixture("v2-route-fixes");
+    services.design.status = async () => ({
+      url: "http://local", ok: true, routers: { freerouting: { ok: true }, fab_router: { ok: true } },
+    });
     const pre10Board = SAMPLE_PCB.replace('(net "LED_A")', "\n    (net 1)\n  ");
     await writeFile(join(project.dir, "board.kicad_pcb"), pre10Board);
 
     const calls: Array<{ router: string; perNet?: Array<{ net: string; widthMm?: number }> }> = [];
+    const stages: string[] = [];
     services.design.route = async (_dir, opts) => {
+      expect(isOwnedStagingDir(project.dir)).toBe(false);
+      expect(isOwnedStagingDir(_dir)).toBe(true);
+      stages.push(_dir);
       calls.push({ router: opts.router ?? "default", perNet: opts.settings?.perNet });
       if (opts.router === "freerouting") {
         throw new Error("freerouting timed out after 300s");
@@ -1242,6 +1254,12 @@ describe("PR #122 root-cause regressions", () => {
     const res = await invoke("board_route", { action: "route", router: "auto", adopt: "never" });
     expect(res.isError).not.toBe(true);
     expect(calls.map((c) => c.router)).toEqual(["freerouting", "fab_router"]);
+    expect(stages).toHaveLength(2);
+    for (const stage of stages) {
+      expect(isOwnedStagingDir(stage)).toBe(false);
+    }
+    await expect(withNewRouteStage(project.dir, async () => {})).rejects.toThrow(/EEXIST/);
+    expect(isOwnedStagingDir(project.dir)).toBe(false);
     // Must normalize numeric net `1` to declared net name `"LED_A"` (never `"1"`).
     for (const call of calls) {
       expect(call.perNet?.map((w) => w.net)).toContain("LED_A");
@@ -1602,12 +1620,16 @@ describe("PR #122 root-cause regressions", () => {
     services.design.query = async () => [];
     const fallbackRes = await invoke("pcb_inspect", { kinds: ["outline"] });
     const fbJson = fallbackRes.json as { outline: { bounds: { widthMm: number; heightMm: number } } };
+    expect(fbJson).toMatchObject({ reader: "file", provenance: { savedRevisionConfirmed: true } });
     expect(fbJson.outline.bounds.widthMm).toBe(50);
     expect(fbJson.outline.bounds.heightMm).toBe(40);
   });
 
   test("Round 2 Fix 2: project_status reports each router once without contradicting bridge vs bundled snapshot", async () => {
     const { services, invoke } = await makeV2Fixture("v2-status-routers");
+    services.design.status = async () => ({
+      url: "http://local", ok: true, routers: { freerouting: { ok: true }, fab_router: { ok: true } },
+    });
     services.routers = {
       list: () => ({
         routers: [
@@ -1897,6 +1919,44 @@ test("a waypoint file resolves pads before removing routes and uses the normal t
   pads = [pad];
   await apply({paths:[path]});
   expect(calls).toEqual(["remove","edit"]);
+});
+
+test("a KiCad lock permits saved reads and routing candidates but closing it never auto-adopts", async () => {
+  const { project, services, invoke } = await makeV2Fixture("route-owner");
+  const adopted = attachMockBoardAdopt(services);
+  const lock = join(project.dir, "~board.kicad_pcb.lck");
+  const board = join(project.dir, "board.kicad_pcb");
+  const owner = JSON.stringify({ hostname: "bench", username: "engineer" });
+  await writeFile(lock, owner);
+  const status = await invoke("project_status");
+  expect(status.text).toContain("~board.kicad_pcb.lck");
+  expect(status.text).toContain("Saved revision");
+  expect((await invoke("pcb_inspect", { kinds: ["outline"] })).isError).not.toBe(true);
+  expect((await invoke("bom_extract")).isError).not.toBe(true);
+  expect((await invoke("board_check", { drc: true })).isError).not.toBe(true);
+  expect((await invoke("board_route", { router: "fab_router", adopt: "never" })).isError).not.toBe(true);
+  expect(await readFile(lock, "utf8")).toBe(owner);
+
+  for (const opening of [false, true]) {
+    const runDrc = services.kicad.runDrc;
+    let first = true;
+    services.kicad.runDrc = async (cli, opts) => {
+      if (first) {
+        first = false;
+        if (opening) await writeFile(lock, owner);
+        else await rm(lock);
+      }
+      return runDrc(cli, opts);
+    };
+    const error = await invoke("board_route", { router: "fab_router", adopt: "always" })
+      .then(() => null, err => err);
+    expect(error?.data).toMatchObject({ code: "kicad_lock_active", adopted: false });
+    expect(await Bun.file(join(project.dir, error.data.candidatePath)).exists()).toBe(true);
+    expect(adopted).toHaveLength(0);
+    expect(await readFile(board, "utf8")).toBe(SAMPLE_PCB);
+    services.kicad.runDrc = runDrc;
+  }
+  expect(await readFile(lock, "utf8")).toBe(owner);
 });
 
 test("board_route releases its router governor slot before adoptCandidate admits a save slot", async () => {

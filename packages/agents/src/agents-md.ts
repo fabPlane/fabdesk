@@ -108,10 +108,11 @@ ${!ctx.interfaceMode && ctx.boardWorkflow ? "| `circuit.netlist.json` | Source f
 ${
   ctx.interfaceMode
     ? ""
-    : `${ctx.toolsMarkdown ? `${ctx.toolsMarkdown}\n\n` : ""}- All core PCB MCP tools are already loaded on \`${mcp}\`. Help: project_status help=tool.field.
-- Edit with \`schematic_edit\` or compile via \`circuit_build\`.
-
-## Working guidelines
+    : `${
+        ctx.toolsMarkdown && ctx.toolsMarkdown.includes("read_guide")
+          ? `${ctx.toolsMarkdown}\n\n`
+          : `${ctx.toolsMarkdown ? `${ctx.toolsMarkdown}\n\n` : ""}- All core PCB MCP tools are already loaded on \`${mcp}\`. On-demand help: \`read_guide\` or \`project_status\` \`help=tool.field\`.\n- Edit with \`schematic_edit\` or compile via \`circuit_build\`.\n\n`
+      }## Working guidelines
 - Freedom by default: direct edits, Python, \`$KICAD_CLI\`. \`board_check\` runs DRC, parity and ERC.
 - \`"$FABDESK_CLI" inspect\`: --geometry (GeoJSON), --all, --pad J1.1, --screen, --compare FILE, --symbol/--footprint Lib:ID.${ctx.bundledRouter ? '\n- Freerouting via `"$FABDESK_FREEROUTING_JAVA" -jar "$FREEROUTING_JAR"`.' : ""}
 - board.intent.json for confirmed drillProfile, railAmps, targets. board_route action=repair. Check export camDir. Report risks.

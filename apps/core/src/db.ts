@@ -302,6 +302,16 @@ export const MIGRATIONS: Migration[] = [
       CREATE INDEX IF NOT EXISTS fab_quotes_project ON fab_quotes(project_id, recorded_at DESC);
     `,
   },
+  {
+    // Track owning OS PID per job and route run so startup stale-recovery preserves live
+    // standalone MCP / headless jobs while still recovering unrelated crashed jobs.
+    version: 17,
+    up: (db) => {
+      if (!hasColumn(db, "jobs", "owner_pid")) db.run("ALTER TABLE jobs ADD COLUMN owner_pid INTEGER");
+      if (!hasColumn(db, "route_runs", "owner_pid")) db.run("ALTER TABLE route_runs ADD COLUMN owner_pid INTEGER");
+    },
+    sql: "",
+  },
 ];
 
 export function openDatabase(path: string): Database {
@@ -339,7 +349,7 @@ export function migrate(db: Database): number {
     if (applied.has(m.version)) continue;
     db.transaction(() => {
       m.up?.(db);
-      db.run(m.sql);
+      if (m.sql.trim()) db.run(m.sql);
       db.run("INSERT INTO schema_migrations(version, applied_at) VALUES (?, ?)", [
         m.version,
         new Date().toISOString(),
@@ -1031,10 +1041,10 @@ export class JobRepo {
       endedAt: r.ended_at,
     });
   }
-  insert(j: { id: string; kind: string; projectId: string | null }): void {
+  insert(j: { id: string; kind: string; projectId: string | null; ownerPid?: number }): void {
     this.db.run(
-      "INSERT INTO jobs(id, kind, project_id, status, created_at) VALUES (?, ?, ?, 'queued', ?)",
-      [j.id, j.kind, j.projectId, nowIso()],
+      "INSERT INTO jobs(id, kind, project_id, status, created_at, owner_pid) VALUES (?, ?, ?, 'queued', ?, ?)",
+      [j.id, j.kind, j.projectId, nowIso(), j.ownerPid ?? process.pid],
     );
   }
   update(
@@ -1076,12 +1086,27 @@ export class JobRepo {
       : this.db.query<JobRow, [number]>("SELECT * FROM jobs ORDER BY created_at DESC LIMIT ?").all(limit);
     return rows.map((r) => this.toJob(r));
   }
-  /** Jobs still marked running/queued from a previous process are failed on startup. */
-  failStale(): number {
-    return this.db.run(
-      "UPDATE jobs SET status = 'failed', error = 'daemon restarted', ended_at = ? WHERE status IN ('queued', 'running')",
-      [nowIso()],
-    ).changes;
+  /**
+   * Fail jobs still marked running/queued whose owning process is no longer alive.
+   * Preserves live jobs owned by another running process (e.g. a headless standalone MCP runtime).
+   */
+  failStale(opts: { isAlive?: (pid: number) => boolean; preserveUnowned?: boolean } = {}): number {
+    const rows = this.db
+      .query<{ id: string; owner_pid: number | null }, []>(
+        "SELECT id, owner_pid FROM jobs WHERE status IN ('queued', 'running')",
+      )
+      .all();
+    const endedAt = nowIso();
+    let failed = 0;
+    for (const row of rows) {
+      if (row.owner_pid !== null && opts.isAlive?.(row.owner_pid)) continue;
+      if (row.owner_pid === null && opts.preserveUnowned) continue;
+      failed += this.db.run(
+        "UPDATE jobs SET status = 'failed', error = 'daemon restarted', ended_at = ? WHERE id = ? AND status IN ('queued', 'running')",
+        [endedAt, row.id],
+      ).changes;
+    }
+    return failed;
   }
 }
 
@@ -1204,9 +1229,9 @@ export class RouteRunRepo {
       terminalReason: r.error,
     };
   }
-  start(rec: RouteRunRecord): void {
+  start(rec: RouteRunRecord, ownerPid = process.pid): void {
     this.db.run(
-      "INSERT INTO route_runs(id, project_id, router, status, frames_path, result_json, error, started_at, ended_at, record_json) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+      "INSERT INTO route_runs(id, project_id, router, status, frames_path, result_json, error, started_at, ended_at, record_json, owner_pid) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
       [
         rec.id,
         rec.projectId,
@@ -1218,6 +1243,7 @@ export class RouteRunRepo {
         rec.startedAt,
         rec.endedAt,
         JSON.stringify(rec),
+        ownerPid,
       ],
     );
   }
@@ -1243,16 +1269,23 @@ export class RouteRunRepo {
       ],
     );
   }
-  /** Runs still marked running when the daemon starts were cut off by its restart; nobody will finish them. */
-  failStale(): number {
+  /**
+   * Mark route runs still marked running as interrupted when their owning process is no longer alive.
+   * Preserves live route runs owned by another running process.
+   */
+  failStale(opts: { isAlive?: (pid: number) => boolean; preserveUnowned?: boolean } = {}): number {
     const rows = this.db
       .query<
-        RouteRunRow,
+        RouteRunRow & { owner_pid?: number | null },
         []
       >("SELECT * FROM route_runs WHERE status IN ('queued', 'running', 'cancel_requested', 'cancelling')")
       .all();
     const endedAt = nowIso();
+    let failed = 0;
     for (const row of rows) {
+      const ownerPid = row.owner_pid ?? null;
+      if (ownerPid !== null && opts.isAlive?.(ownerPid)) continue;
+      if (ownerPid === null && opts.preserveUnowned) continue;
       const rec = this.toRec(row);
       this.update(rec.id, {
         state: "interrupted",
@@ -1268,8 +1301,9 @@ export class RouteRunRepo {
           heartbeatAt: rec.progress.heartbeatAt,
         },
       });
+      failed++;
     }
-    return rows.length;
+    return failed;
   }
   get(id: string): RouteRunRecord | null {
     const r = this.db.query<RouteRunRow, [string]>("SELECT * FROM route_runs WHERE id = ?").get(id);

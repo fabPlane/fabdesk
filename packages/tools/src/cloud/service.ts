@@ -219,6 +219,10 @@ export class CloudService {
   ): Promise<{ cart: Cart; summary: BomSyncSummary; cartUrl: string }> {
     this.client(); // Preserve sign-in errors before evaluating a potentially partial BOM.
     if (snapshot.projectId !== project.id || snapshot.contract !== "fabplane.project-bom.v1") throw new ToolError("BOM snapshot does not belong to this project.", "precondition");
+    if ((snapshot.variant ?? null) !== (options.variant ?? null))
+      throw new ToolError("BOM variant changed. Review the selected variant before syncing.", "precondition");
+    if (snapshot.coverage.some(source => source.status === "pcb-inventory"))
+      throw new ToolError("PCB inventory cannot be synced to a shopping cart.", "precondition");
     if (options.expectedRevision && snapshot.revision !== options.expectedRevision) throw new ToolError("BOM inputs changed; refresh and review before syncing.", "precondition");
     if (!snapshot.complete && !options.allowPartial) throw new ToolError("BOM coverage is incomplete or netlist-only. Review the Parts BOM and explicitly allow a partial sync.", "precondition");
     if (!snapshot.lines.length) throw new ToolError("No included parts are listed. Add design sources or project hardware first.", "precondition");

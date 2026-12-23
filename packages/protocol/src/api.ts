@@ -490,7 +490,11 @@ export const RelayPhase = z.enum(["connected", "connecting", "off"]);
 export type RelayPhase = z.infer<typeof RelayPhase>;
 
 /** `GET /health`: unauthenticated, so it carries nothing a stranger could use. */
+/** Increment on incompatible changes to session binding, policy or the v2 surface. */
+export const MCP_SESSION_CONTRACT = 1;
 export const Health = z.object({
+  mcpContract: z.number().int().optional(),
+  runtimeId: z.string().optional(),
   ok: z.literal(true),
   version: z.string(),
   pid: z.number().int(),

@@ -47,7 +47,20 @@ describe("npm .cmd shims on Windows", () => {
       writeFileSync(exe, "MZ");
       chmodSync(exe, 0o755);
       expect(resolveWindowsShim(shim)).toBe(exe);
-      if (process.platform === "win32") expect(resolveBinary(shim)).toBe(exe);
+      if (process.platform === "win32") {
+        expect(resolveBinary(shim)).toBe(exe);
+        writeFileSync(join(dir, "codex"), "#!/bin/sh");
+        const path = process.env["PATH"];
+        try {
+          process.env["PATH"] = join(dir, "empty");
+          expect(resolveBinary("codex", [dir])).toBe(exe);
+          process.env["PATH"] = dir;
+          expect(resolveBinary("codex", [])).toBe(exe);
+        } finally {
+          if (path === undefined) delete process.env["PATH"];
+          else process.env["PATH"] = path;
+        }
+      }
     });
   }
 

@@ -210,9 +210,12 @@ export async function serve(opts: ServeOptions = {}): Promise<Daemon> {
     logger.warn("stopped orphan agent writers after core crash", { count: orphanAgents.recovered });
   const store = Store.open(config.dbPath);
   await applyErrorReporting(store.settings.get().errorReporting);
-  // Direct serve has no single-instance lock. Never mutate another live core's runs;
-  // legacy ownership records cannot map individual records to run IDs.
-  const stale = orphanAgents.liveOwners.length ? 0 : store.jobs.failStale();
+  // Per-job/run ownership recovery: preserve jobs/route runs whose owning PID is still alive,
+  // while still failing unrelated crashed jobs even if an idle standalone MCP client is running.
+  const stale = store.jobs.failStale({
+    isAlive: pidAlive,
+    preserveUnowned: orphanAgents.liveOwners.length > 0,
+  });
   if (stale) logger.info("failed stale jobs from previous run", { count: stale });
   const staleRuns = orphanAgents.liveOwners.length ? [] : store.runs.failStale();
   if (staleRuns.length) {
@@ -231,7 +234,10 @@ export async function serve(opts: ServeOptions = {}): Promise<Daemon> {
       });
     }
   }
-  const staleRoutes = orphanAgents.liveOwners.length ? 0 : store.routeRuns.failStale();
+  const staleRoutes = store.routeRuns.failStale({
+    isAlive: pidAlive,
+    preserveUnowned: orphanAgents.liveOwners.length > 0,
+  });
   if (staleRoutes) logger.info("failed stale route runs from previous run", { count: staleRoutes });
   const staleFinish = store.finishIt.failStale();
   if (staleFinish) logger.info("failed stale Finish it sessions from previous run", { count: staleFinish });
@@ -354,8 +360,16 @@ export async function serve(opts: ServeOptions = {}): Promise<Daemon> {
       captureCoreException(e, { "job.kind": job.kind, "job.class": job.jobClass });
     },
   });
+  const coreCommand: [string, ...string[]] = /^(bun|bun-debug)(\.exe)?$/i.test(basename(process.execPath))
+    ? [process.execPath, fileURLToPath(new URL("./main.ts", import.meta.url))]
+    : [process.execPath];
+  const mcpBin = process.env["FABDESK_PROJECT_MCP_BIN"];
+  const mcpCommand: [string, ...string[]] = mcpBin ? [mcpBin] : coreCommand;
   const projects = new ProjectStore(store.projects, config.projectsDir, (e) => bus.emit(e), {
     watch: opts.watchProjects ?? true,
+    ...(opts.parentPid && opts.handshakeFile ? {
+      mcpCommand: [...mcpCommand, "mcp", "--data-dir", config.home, "--handshake-file", config.handshakePath],
+    } : {}),
   });
   await projects.init();
   const funnel = new Funnel({
@@ -480,12 +494,15 @@ export async function serve(opts: ServeOptions = {}): Promise<Daemon> {
 
   const services: CoreServices =
     opts.services !== undefined
-      ? await opts.services({ config, projects, bus, store, auth })
+      ? Object.assign(await opts.services({ config, projects, bus, store, auth }), {
+          runtimeMode: "daemon" as const,
+        })
       : await (
           await import("./services")
         ).createServices({
           version: config.version,
           runtimeId: config.runtimeId,
+          runtimeMode: "daemon",
           channel: config.channel,
           settings: () => store.settings.get(),
           projects,
@@ -535,8 +552,12 @@ export async function serve(opts: ServeOptions = {}): Promise<Daemon> {
       enabledFor: (token) => runs.isSupervisedRunToken(token),
       handle: (token, req) => runs.permissionPrompt(token, req),
     },
+    engineApproval: {
+      handle: (token, plan, signal) => runs.requestEngineInstallApproval(token, plan, signal),
+    },
     // only agents whose tool timeout fabdesk raised wait the full durable wait (Cursor and Grok keep their default)
     hasProject: token => Boolean(tokens.lookup(token)?.projectId),
+    resolveProject: (ref) => projects.resolve(ref),
     ownRun: (token) => RAISED_TOOL_TIMEOUT_AGENTS.has(runs.activeRunAgent(token) ?? ""),
   });
 
@@ -544,7 +565,7 @@ export async function serve(opts: ServeOptions = {}): Promise<Daemon> {
   const agentInterface = configuredAgentInterface();
   let mcpUrl = "";
   let cliPath: Promise<string> | undefined;
-  const activeCli = () => cliPath ??= prepareAgentCli(config.home, /^(bun|bun-debug)(\.exe)?$/i.test(basename(process.execPath)) ? [process.execPath, fileURLToPath(new URL("./main.ts", import.meta.url))] : [process.execPath]).catch(error => { cliPath = undefined; throw error; });
+  const activeCli = () => cliPath ??= prepareAgentCli(config.home, coreCommand).catch(error => { cliPath = undefined; throw error; });
   const pythonForAgent = () => agentPython(config.home).catch(error => {
     logger.warn("Agent Python unavailable", { error: String(error) });
     return undefined;

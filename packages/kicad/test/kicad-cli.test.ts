@@ -94,8 +94,10 @@ describe("findKicadCli", () => {
       // Known install paths can still succeed on a machine with KiCad; only assert the shape.
       expect(found === null || typeof found.version === "string").toBe(true);
     } finally {
-      process.env.KICAD_CLI = saved.KICAD_CLI;
-      process.env.PATH = saved.PATH;
+      if (saved.KICAD_CLI === undefined) delete process.env.KICAD_CLI;
+      else process.env.KICAD_CLI = saved.KICAD_CLI;
+      if (saved.PATH === undefined) delete process.env.PATH;
+      else process.env.PATH = saved.PATH;
     }
   });
 });

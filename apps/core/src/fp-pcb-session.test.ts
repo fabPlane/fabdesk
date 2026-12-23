@@ -224,6 +224,8 @@ test("saved-file recovery refuses unsaved state, blocks access while replacing, 
     const old = await f.sessions.board(f.dir);
     const session = await f.sessions.session(f.dir);
     let terminations = 0;
+    const closeRequests: boolean[] = [];
+    session.kicad.closeAllDocuments = async (force = false) => { closeRequests.push(force); };
     session.ws = { close: async () => {} } as never;
     (f.sessions as any).open.set(f.dir, Promise.resolve(session));
     (f.sessions as any).bridge = () => ({
@@ -241,6 +243,7 @@ test("saved-file recovery refuses unsaved state, blocks access while replacing, 
     expect(replaced).toBe(false);
     expect(terminations).toBe(0);
     expect(f.live()).toBe("unsaved candidate");
+    expect(closeRequests).toEqual([]);
     f.edit("checkpoint:pad-A", false);
     await f.sessions.withSavedFilesRecovery(f.dir, async () => {
       await expect(old.save()).rejects.toThrow("handle predates recovery/reload");
@@ -250,6 +253,7 @@ test("saved-file recovery refuses unsaved state, blocks access while replacing, 
       await writeFile(f.path, "restored");
     });
     expect(terminations).toBe(1);
+    expect(closeRequests).toEqual([false]);
     await expect(old.save()).rejects.toThrow("handle predates recovery/reload");
     expect(await readFile(f.path, "utf8")).toBe("restored");
   });

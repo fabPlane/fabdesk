@@ -2,8 +2,8 @@
  * Adopt a board candidate made by a board workflow stage (edit, last mile, review fixes) into a
  * project's saved board as one KiCad commit.
  *
- * Two private headless `kicad-cli api-server` processes: one holds the target board (the project's
- * saved file), one the candidate. The delta target → candidate is computed item by item and applied on
+ * Two private headless `kicad-cli api-server` processes: one holds a private copy of the saved
+ * target board, one the candidate. The delta target → candidate is computed item by item and applied on
  * the target inside a single BeginCommit/EndCommit, then the target is saved and read back.
  *
  * Comparison ignores what KiCad regenerates on every load: the per-session board parent id, and the
@@ -15,12 +15,12 @@ import { captureProjectSettings } from "./project-settings-guard";
 import { spawn, type ChildProcess } from "node:child_process";
 import { createHash } from "node:crypto";
 import { createServer } from "node:net";
-import { mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
+import { copyFile, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 import { KiCad, type Board } from "@fp-pcb/client";
 import { NngIpcTransport, NngWsTransport } from "@fp-pcb/client/transport";
-import { ToolError, type BoardAdoptResult, type KicadCli } from "@fabdesk/tools";
+import { compatibleBoardBytes, ToolError, writeAtomic, type BoardAdoptResult, type KicadCli } from "@fabdesk/tools";
 
 type AnyItem = { id: string; typeName: string; toJson(): unknown };
 type Summary = BoardAdoptResult["delta"];
@@ -231,6 +231,7 @@ export async function preservingAdjacentProjectFile<T>(
 export async function adoptBoard(input: {
   target: string;
   candidate: string;
+  beforePublish?: () => Promise<void>;
   cli: KicadCli;
   signal?: AbortSignal;
 }): Promise<BoardAdoptResult> {
@@ -240,7 +241,17 @@ export async function adoptBoard(input: {
   const before = await sha256(input.target);
   try {
     let t0 = performance.now();
-    const target = await serve(input.cli.path, input.target, held, input.signal);
+    // KiCad may create locks and rewrite adjacent settings even before save. Only the
+    // final board bytes cross from this private API server into the source tree.
+    const dir = await mkdtemp(join(tmpdir(), "fabdesk-adopt-target-"));
+    held.dirs.push(dir);
+    const staged = join(dir, basename(input.target));
+    await copyFile(input.target, staged);
+    for (const ext of [".kicad_pro", ".kicad_dru"]) {
+      await copyFile(input.target.replace(/\.kicad_pcb$/i, ext), staged.replace(/\.kicad_pcb$/i, ext))
+        .catch((error: NodeJS.ErrnoException) => { if (error.code !== "ENOENT") throw error; });
+    }
+    const target = await serve(input.cli.path, staged, held, input.signal);
     const candidate = await serve(input.cli.path, input.candidate, held, input.signal);
     lap("start", t0);
     t0 = performance.now();
@@ -269,10 +280,20 @@ export async function adoptBoard(input: {
     }
     if (hasZones || d.removed.length || d.added.length || d.changed.length) {
       t0 = performance.now();
-      await preservingAdjacentProjectFile(input.target, () => target.doc.save());
+      await target.doc.save();
       lap("save", t0);
     }
     const residual = diffItems(await snapshot(target.doc), b).summary;
+    const verify = async () => {
+      input.signal?.throwIfAborted();
+      if (await sha256(input.target) !== before)
+        throw new ToolError("Board changed during adoption. Review the candidate before retrying.", "precondition", { code: "stale_revision" });
+      await input.beforePublish?.();
+    };
+    if (await sha256(staged) !== before) {
+      const ready = await compatibleBoardBytes(await readFile(input.target), await readFile(staged), async () => input.cli, input.signal);
+      await writeAtomic(input.target, ready, verify);
+    } else await verify();
     return {
       delta: d.summary,
       residual,

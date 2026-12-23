@@ -83,8 +83,9 @@ test("circuit_build gathers incompatible references, connected and unused pins b
 
 test("inspect and placement report board-space geometry without rejecting collisions", async () => {
   const { services, invoke, path } = await fixture();
+  const savedRevision = new Bun.CryptoHasher("sha256").update(board).digest("hex");
   services.design.query = async (_, kind) =>
-    kind === "components" ? [{ ref: "R1", x: 5, y: 5 }] : [];
+    kind === "components" ? [{ ref: "R1", x: 5, y: 5, boardRevision: savedRevision }] : [];
   const f = placementGeometry(board).footprints[0]!;
   expect(f.padBbox).toEqual({ minX: 4, minY: 4.5, maxX: 6, maxY: 5.5 });
   expect(f.courtyardBbox).toEqual({ minX: 3, minY: 4, maxX: 7, maxY: 6 });
@@ -470,7 +471,7 @@ test("saved pair routing respects scope, either explicit leg and ready KRT selec
     differentialPairs: [{ p: "B", n: "A", gapMm: 0.2, skewToleranceMm: 1 }],
   });
   services.routers = {
-    get: (id: string) => ({ ready: id === "krt" }),
+    get: (id: string) => ({ ready: id === "krt", path: id === "krt" ? project.dir : null }),
     executable: () => null,
     ensure: async () => ({ path: null, why: "test stub" }),
   } as never;

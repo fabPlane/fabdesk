@@ -113,11 +113,12 @@ export async function readJsonIfPresent<T = unknown>(path: string): Promise<T | 
 }
 
 /** Atomic write: temp file + rename, creating parent dirs. */
-export async function writeAtomic(path: string, data: string | Uint8Array): Promise<void> {
+export async function writeAtomic(path: string, data: string | Uint8Array, beforeRename?: () => Promise<void>): Promise<void> {
   await mkdir(dirname(path), { recursive: true });
   const tmp = `${path}.${process.pid}.${randomUUID()}.tmp`;
   try {
     await writeFile(tmp, data, { flag: "wx" });
+    await beforeRename?.();
     await rename(tmp, path);
   } finally {
     await rm(tmp, { force: true }).catch(() => undefined);

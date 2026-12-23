@@ -126,3 +126,18 @@ test('save reply names new vias in solder pads and new fill/cap marks; a via reb
   expect(filled.inPad).toEqual([]);
   expect(filled.lines).toEqual(['Vias newly marked filled or capped: 1; this adds a fabrication process step.']);
 });
+
+test("KiCad 9 numeric copper nets support pose, lock and via readback", () => {
+  const board = (x: number) => `(kicad_pcb
+    (version 20241229)
+    (net 1 "GND")
+    (footprint "lib" (at ${x} 0) (layer "F.Cu") (uuid "id") (property "Reference" "J1"))
+    (via (at 10 10) (size 0.6) (drill 0.3) (layers "F.Cu" "B.Cu")
+      (net 1)
+      (uuid "via1"))
+  )`;
+  const facts = savedBoardFacts(board(0), board(2), board(2));
+  expect(facts.changed).toContain("moved J1");
+  expect(facts.locks.changed).toEqual([]);
+  expect(facts.vias.inPad).toEqual([]);
+});

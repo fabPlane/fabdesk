@@ -50,11 +50,15 @@ describe("Fabdesk v2 tool surface contract", () => {
     }
   });
 
-  test("exposes exact flat 19 core tools with zero dynamic discovery or app_* UI tools", () => {
+  test("exposes exact flat 25 core tools with zero dynamic discovery or app_* UI tools", () => {
     const reg = createV2Registry();
     const names = reg.list().map((t) => t.name);
     expect(names).toEqual([...V2_CORE_TOOL_NAMES]);
-    expect(names.length).toBe(19);
+    expect(names.length).toBe(25);
+    expect(names).toContain("read_guide");
+    expect(names).toContain("engine_setup");
+    expect(names).toContain("python_info");
+    expect(names).toContain("python_exec");
     expect(names).toContain("board_eco");
     expect(names).not.toContain("request_project_creation");
 
@@ -501,14 +505,15 @@ describe("CP4 v2 ergonomic fixes & UI registry isolation", () => {
 
   test("circuit_build fast-validates duplicate pin nets, noConnects conflicts, and enriches rejected schematic ERC details", async () => {
     const project = await tempProject("v2-build-validate");
-    const rejectedSch = join(project.dir, ".fabdesk", "rejected.kicad_sch");
-    await mkdir(join(project.dir, ".fabdesk"), { recursive: true });
-    await writeFile(rejectedSch, "(kicad_sch)\n");
     const base = mockServices([project]);
     const services = mockServices([project], {
       design: {
         ...base.design,
-        build: async () => ({
+        build: async ({ projectDir }) => {
+          const rejectedSch = join(projectDir, ".fp-pcb", "rejected", "rejected.kicad_sch");
+          await mkdir(join(projectDir, ".fp-pcb", "rejected"), { recursive: true });
+          await writeFile(rejectedSch, "(kicad_sch)\n");
+          return {
           ok: false,
           errors: [
             {
@@ -519,8 +524,9 @@ describe("CP4 v2 ergonomic fixes & UI registry isolation", () => {
           warnings: [],
           counts: { components: 1, nets: 1, footprintsAdded: 0, footprintsPlaced: 0 },
           durationMs: 42,
-          rejectedSchematicPath: ".fabdesk/rejected.kicad_sch",
-        }),
+          rejectedSchematicPath: rejectedSch,
+          };
+        },
       },
       kicad: {
         ...base.kicad,
@@ -593,7 +599,9 @@ describe("CP4 v2 ergonomic fixes & UI registry isolation", () => {
     });
     expect(failedErc.isError).toBe(true);
     expect(failedErc.text).toContain("Pin 19 (INTA) of U1");
-    expect(failedErc.text).toContain(".fabdesk/rejected.kicad_sch");
+    const retained = join(project.dir, ".fp-pcb", "rejected", "rejected.kicad_sch");
+    expect(failedErc.text).toContain(retained);
+    expect(await Bun.file(retained).text()).toBe("(kicad_sch)\n");
   });
 
   test("pcb_place surfaces actionable hint when staleCopper='keep' leaves displaced tracks", async () => {
@@ -669,7 +677,7 @@ test("compact help examples validate, and compact mode retains all argument cons
  }
  expect(toolHelp("differential paths",full.list())).toContain("board_route");
  expect(()=>toolHelp("board_check.__proto__",full.list())).toThrow("Unknown input");
- expect(Buffer.byteLength(JSON.stringify(compact.manifest()))).toBeLessThan(58000);
+ expect(Buffer.byteLength(JSON.stringify(compact.manifest()))).toBeLessThan(60000);
 });
 
 test("target-only checks read external edits without KiCad or overwriting DRC", async () => {

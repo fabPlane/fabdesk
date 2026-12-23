@@ -63,13 +63,25 @@ export function resolveWindowsShim(path: string): string | undefined {
 /**
  * Where package managers put per-user commands (Homebrew, npm prefixes, installers' `~/.local/bin`, …).
  * A desktop app started from Finder or a launcher does not have these on `PATH`, so a bare command
- * name is also looked up here. Empty on Windows, where GUI apps get the user's `PATH`.
+ * name is also looked up here. Windows launchers may inherit an older PATH than PowerShell.
  */
 export function commonBinDirs(
   home: string = homedir(),
   platform: NodeJS.Platform = process.platform,
 ): string[] {
-  if (platform === "win32") return [];
+  if (platform === "win32") {
+    const roaming = process.env["APPDATA"] || join(home, "AppData", "Roaming");
+    const local = process.env["LOCALAPPDATA"] || join(home, "AppData", "Local");
+    return [
+      join(roaming, "npm"),
+      join(home, ".local", "bin"),
+      join(home, ".codex", "bin"),
+      join(local, "Microsoft", "WinGet", "Links"),
+      join(home, "scoop", "shims"),
+      join(home, ".volta", "bin"),
+      join(home, ".bun", "bin"),
+    ].filter(dir => isAbsolute(dir));
+  }
   const shared = [
     "/usr/local/bin",
     join(home, ".local", "bin"),
@@ -96,10 +108,26 @@ export function resolveBinary(
   const looksLikePath = expanded.includes("/") || expanded.includes("\\") || isAbsolute(expanded);
   let found: string | undefined;
   if (looksLikePath) found = isExecutableFile(expanded) ? expanded : undefined;
-  else
-    found =
-      Bun.which(expanded, { PATH: process.env["PATH"] ?? "" }) ??
-      searchDirs.map((dir) => join(dir, expanded)).find(isExecutableFile);
+  else {
+    const windows = process.platform === "win32";
+    const path = process.env["PATH"] ?? (windows ? process.env["Path"] : undefined);
+    found = Bun.which(expanded, { PATH: path ?? "" }) ?? undefined;
+    // Windows npm installs an extensionless shell script alongside the .cmd launcher.
+    if (windows && found && !/\.(exe|cmd|bat)$/i.test(found)) {
+      const shim = found.replace(/\.ps1$/i, "") + ".cmd";
+      found = resolveWindowsShim(shim) ?? found;
+    }
+    if (!found && windows && !/\.(exe|cmd|bat)$/i.test(expanded)) {
+      for (const dir of searchDirs) {
+        const exe = join(dir, expanded + ".exe");
+        if (isExecutableFile(exe)) return exe;
+        const native = resolveWindowsShim(join(dir, expanded + ".cmd"));
+        if (native) return native;
+      }
+    } else if (!found) {
+      found = searchDirs.map((dir) => join(dir, expanded)).find(isExecutableFile);
+    }
+  }
   if (found && process.platform === "win32") return resolveWindowsShim(found) ?? found;
   return found;
 }

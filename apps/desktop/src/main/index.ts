@@ -1,6 +1,6 @@
 import { app, ipcMain, dialog, BrowserWindow, nativeTheme, session, shell } from "electron";
 import { join, resolve } from "node:path";
-import { mkdir } from "node:fs/promises";
+import { mkdir, rename, symlink } from "node:fs/promises";
 import { randomUUID } from "node:crypto";
 import { fileURLToPath } from "node:url";
 import { isCoreReady, type CoreInfo } from "../shared/core-info";
@@ -294,8 +294,19 @@ if (!app.requestSingleInstanceLock()) {
     if (process.platform === "darwin" && icon) app.dock?.setIcon(icon);
     void runSentryTest();
     const home = process.env["FABDESK_HOME"];
+    const coreBin = join(
+      process.resourcesPath,
+      "core",
+      process.platform === "win32" ? "fabdesk-core.exe" : "fabdesk-core",
+    );
     pcbSupervisor = new PcbSupervisor(
-      resolvePcbBackend({ packaged: app.isPackaged, resourcesPath: process.resourcesPath, appPath: app.getAppPath() }),
+      resolvePcbBackend({
+        packaged: app.isPackaged,
+        resourcesPath: process.resourcesPath,
+        appPath: app.getAppPath(),
+        ...(app.isPackaged ? { coreExecutable: coreBin } : {}),
+        supervisedBy: "desktop",
+      }),
     );
     let pcbEnv: Record<string, string>;
     try {
@@ -317,7 +328,22 @@ if (!app.requestSingleInstanceLock()) {
     } catch (error) {
       console.error(`[cad] ${error instanceof Error ? error.message : String(error)}`);
     }
+    // AppImage mounts change on every launch. Keep previously generated project
+    // commands pointing at the current mount while Desktop is running.
+    let mcpExecutable = coreBin;
+    if (app.isPackaged && process.platform === "linux" && process.env["APPIMAGE"]) {
+      const link = join(app.getPath("userData"), "fabdesk-mcp-core");
+      const temporary = link + "." + randomUUID();
+      try {
+        await symlink(coreBin, temporary);
+        await rename(temporary, link);
+        mcpExecutable = link;
+      } catch (error) {
+        console.warn("Could not persist the AppImage MCP path", error);
+      }
+    }
     const coreExtraEnv = {
+      ...(app.isPackaged && !process.env["FABDESK_CORE_BIN"] ? { FABDESK_PROJECT_MCP_BIN: mcpExecutable } : {}),
       ...coreSentryEnv(),
       ...corePosthogEnv(),
       ...funnelHandoffToEnv(launchHandoff),

@@ -1,24 +1,26 @@
-# Install-on-demand autorouters
+# Router selection and setup
 
 Settings → **Routers** lists every catalog router, its install state, and a default picker.
-Route Cinema’s empty state has the same picker. Agents pass `router` on `route_run`.
+Route Cinema’s empty state has the same picker. MCP agents pass `router` on `board_route`.
 
-Unpinned projects still default to **Freerouting → fab_router fallback**. Nothing changes
-until you pick a router in Settings, pin `fabdesk.json`, or pass `route_run.router`.
+With automatic selection, an unpinned project can fall back from Freerouting
+to fab_router. An explicit choice such as `{"router":"freerouting"}` keeps
+that selection. Check `fabplane_status` for the active bridge and routers.
+For Freerouting 2.4.1 see [Java prerequisites](#freerouting-java-runtime).
 
 | id | How it is installed | Strengths (team comparison) |
 |---|---|---|
 | `fab_router` | Bundled on the PCB bridge | Fast iteration, automatic selective reroutes, Freerouting fallback |
 | `freerouting` | Bundled in packaged desktop builds; otherwise downloaded (GPL-3.0 JAR) | Best simple-board routing quality |
 | `tracemaker` | Weekly TensorFleet binary (source tarball fallback) | Best whole-board routing and dense pads |
-| `krt` | Pinned upstream release + a private Python venv (see below) | Engine, not a `route_run` router: the board workflow's placer and KRT router |
+| `krt` | Pinned upstream release + a private Python venv (see below) | Placement and routing through the KRT engine |
 
 ## KiCadRoutingTools (engine)
 
-[KiCadRoutingTools](https://github.com/drandyhaas/KiCadRoutingTools) (KRT, **MIT**, Python + a Rust core) is what
-`board_route` places and routes with, and what every last-mile router, rip and nudge step runs. It sits in Settings →
+[KiCadRoutingTools](https://github.com/drandyhaas/KiCadRoutingTools) (KRT, **MIT**, Python + a Rust core) supports
+placement, routing and last-mile operations. Select it with `board_route` and `router: "krt"`. It sits in Settings →
 Routers as **KiCadRoutingTools** with `kind: "engine"`: it has Install / Uninstall / Reinstall like the routers, but no
-*Set default* and no entry in the Route Cinema picker or `route_run.router`.
+*Set default* and no entry in the Route Cinema picker.
 
 **Where the board tools find it** (`krtDir` in `packages/tools/src/tools/board-host.ts`):
 
@@ -93,31 +95,26 @@ needs Rust (cargo, https://rustup.rs) and a C compiler". **rustup is not bootstr
 The release ships no `Cargo.lock`, so a source build resolves the `pyo3 0.23` / `numpy 0.23` / `mimalloc 0.1` ranges at
 build time (not reproducible; not verified on real ARM hardware).
 
-**Install on first use.** The board tools call the registry's `ensure` (`packages/tools/src/routers/registry.ts`) through
-the layout host (`engineEnsurer` in `board-host.ts`, `engineReady` in `@fabdesk/board-workflow`'s `layout/ctx.ts`) at the
-point a step needs an engine: the layout `check` (KRT and TraceMaker), `place` / `rank` / `route` (KRT; TraceMaker for
-the route stage's TraceMaker branch), the last-mile router, rip and nudge steps and `why` (KRT), and `fill:tracemaker`.
-The missing engine is installed inline with progress lines and the step continues. Rules:
+### Optional engine setup from MCP
 
-- concurrent requests share one install (one download), whether they come from parallel candidates, two tools or
-  Settings;
-- an override that is set (Settings `krtDir`, `FABDESK_KRT_DIR`, `TRACEMAKER_BIN`) is used as given; when it is broken
-  that is reported and nothing is installed over it;
-- Settings `autoInstallEngines` (default on; Settings → Routers → *Install engines on first use*) turns it off: the
-  steps then report the missing engine;
-- an automatic install that failed is not retried automatically in the same core process; `board_engines install`
-  (or Settings → Install) retries;
-- `route_run router=tracemaker`, `why`'s cause classes and `validate`'s pair audit install TraceMaker on first use as well;
-- the floorplan path (`board_route action=floorplan`, `block_eval`, last-mile `replace:`) runs TraceMaker's placer
-  `tracemaker-place` through `ensurePlacer` (`placerEnsurer` in `board-host.ts`, `tracemakerPlacer` in
-  `layout/floorplan.ts`); see [TraceMaker's placer](#tracemakers-placer-tracemaker-place).
+Start with `fabplane_status` and `read_guide` using topic `routing`. Set
+`FABDESK_KRT_DIR` to a complete KRT installation, `TRACEMAKER_BIN` to the
+TraceMaker executable or `FREEROUTING_JAR` and `FP_PCB_JAVA` to the JAR
+and Java executable. Restart the affected process and check the selected
+paths. Fix or clear broken overrides before trying another installation.
 
-The agent can also see and install engines itself with the `board_engines` tool (`board` toolset, global): `status`
-lists each engine's state, path, override and last error (and, under TraceMaker, `placer:` with where `tracemaker-place`
-is or why it is missing) plus kicad-cli and the auto-install setting; `install` (`engine`: krt, tracemaker, freerouting,
-or all = krt + tracemaker; tracemaker also upgrades an install whose archive predates the placer) runs as a durable
-board job. Programmatic callers
-(CI) keep using `registry.install("krt")`.
+Where the session exposes `engine_setup`, call it with
+`{"action":"plan","engine":"krt"}` to inspect dependencies. Planning
+and verification do not download software. Managed installation requires
+trusted approval for the specific plan. Turning on `autoInstallEngines`
+allows a setup offer. Turning it off suppresses automatic offers. An explicit
+router choice never authorizes a download.
+
+If the host cannot collect approval, use Settings → Routers or the manual
+command in the plan with an installed core CLI. Recheck with
+`{"action":"verify","engine":"krt"}`. Check the original operation's
+status before retrying. Installation alone does not establish that a board
+was routed.
 
 Measured 2026-11-12 on Linux x86_64, **cold** on a bare-machine simulation (empty HOME, PATH without uv or Python, a
 fresh data dir): about **39 s** in all (uv download 3 s, managed CPython 1 s, hash-locked wheels 33 s); a second run on a
@@ -177,8 +174,7 @@ The registry resolves it (`traceMakerPlacerNear`, the snapshot's `placer` field,
 
 `ensurePlacer` installs TraceMaker first when it is missing (the same rules as `ensure`). A managed install from an
 archive that predates the placer (no `placer` key) is replaced once from the current release, but only after the
-manifest shows that release carries it, so nothing is re-downloaded for nothing; automatic upgrades honour
-`autoInstallEngines` and are not retried after a failure (`board_engines install tracemaker` retries). A
+manifest shows that release carries it, so nothing is re-downloaded for nothing; agent-initiated upgrades require plan approval. Retry a failed setup from Settings → Routers. A
 `TRACEMAKER_BIN` or source-package install is never replaced; the reason says what to build or set. `resolve-upstream.sh`
 counts a published platform only when its asset names the placer, so the first weekly run after this change rebuilds the
 existing `tracemaker-v0.12.1-db5950f` release's linux and macOS archives instead of skipping them.
@@ -241,7 +237,7 @@ fab_pcb’s older five-board JS vs Freerouting table remains in `vendor/fab_pcb/
 - **Progress.** While installing, the card shows bytes received / total (determinate bar), then *Verifying
   checksum…* and *Extracting…*; Cancel aborts the download.
 - **Defaults.** Uninstalling the router that is the saved default resets the default to automatic. A saved
-  default that is no longer ready (e.g. `TRACEMAKER_BIN` removed) makes unpinned `route_run` fall back to the
+  default that is no longer ready (e.g. `TRACEMAKER_BIN` removed) makes automatic router selection fall back to the
   automatic path with a fallback note instead of failing; an explicit `router` still returns the install hint.
 - **`TRACEMAKER_BIN` / `FREEROUTING_JAR`** routers are labelled with the env var, show the version reported by
   `tracemaker version` (then `--version`), and have no Uninstall (unset the variable instead).
@@ -334,7 +330,7 @@ bun run --filter @fabdesk/ui test src/settings/routers.test.ts
 # optional: point at a binary you built from DingoOz/TraceMaker
 export TRACEMAKER_BIN="$HOME/src/TraceMaker/build/macos-metal/src/app/tracemaker"
 # then Settings → Routers should show TraceMaker as installed, or:
-# route_run { "router": "tracemaker" }
+# board_route { "router": "tracemaker" }
 ```
 
 Desktop Freerouting is already bundled when `FREEROUTING_JAR` is set by the PCB supervisor.
@@ -373,3 +369,16 @@ Check: linux/macos/windows job results, the run summary (Windows pending/failed/
 the private `tracemaker-*` GitHub release, then anonymous
 `curl -fsSI https://downloads.fabplane.com/tracemaker/tracemaker-latest/manifest.json`
 and sha256 of each rewritten archive URL. This agent cannot dispatch Actions.
+
+## Freerouting Java runtime
+
+Freerouting 2.4.1 requires Java 25 or newer. Set `FP_PCB_JAVA` to a compatible
+executable or use `fabdesk-core engine install freerouting --with-java` on
+Linux x64 or arm64. The latter verifies a pinned Temurin JRE before activating
+it in the user profile. A configured incompatible override must be corrected
+or cleared first. No system Java installation is changed.
+
+For an opt-in Linux integration check, run
+`FABDESK_TEST_REAL_FREEROUTING=1 bun scripts/with-test-tmp.ts bun test apps/core/test/mcp-engine-setup.test.ts`.
+This simulates consent, downloads both pinned artifacts into a disposable
+profile, reuses the cached installation and routes the small DSN fixture.

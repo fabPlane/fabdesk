@@ -245,6 +245,7 @@ export const shopping_list = defineTool({
     }
     if (args.action === "sync_bom") {
       const syncArgs = BomSyncOptions.parse({
+        ...(args.variant ? { variant: args.variant } : {}),
         ...(args.expectedRevision !== undefined ? { expectedRevision: args.expectedRevision } : {}),
         ...(args.allowPartial !== undefined ? { allowPartial: args.allowPartial } : {}),
       });

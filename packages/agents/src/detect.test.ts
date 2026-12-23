@@ -108,7 +108,7 @@ describe("common install folders", () => {
       expect.arrayContaining(["/opt/homebrew/bin", "/usr/local/bin", "/Users/me/.local/bin"]),
     );
     expect(commonBinDirs("/home/me", "linux")).toContain("/home/me/.npm-global/bin");
-    expect(commonBinDirs("C:\\Users\\me", "win32")).toEqual([]);
+    expect(commonBinDirs("/home/me", "win32")).toContain("/home/me/.local/bin");
   });
 });
 

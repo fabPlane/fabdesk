@@ -37,7 +37,7 @@ export async function exportCam(cli: KicadCli, pcb: string, dir: string, layers:
   const o = { ...(signal ? { signal } : {}) };
   // refill first: saved fills go stale after edits
   await runKicadCli(cli, ["pcb", "export", "gerbers", "--check-zones", "--output", dir + "/", "--layers", layers.join(","), pcb], o);
-  await runKicadCli(cli, ["pcb", "export", "drill", "--output", dir + "/", "--format", "excellon", "--excellon-separate-th", "--generate-map", "--map-format", "gerberx2", pcb], o);
+  await runKicadCli(cli, ["pcb", "export", "drill", "--output", dir + "/", "--format", "excellon", "--excellon-separate-th", "--excellon-oval-format", "route", "--generate-map", "--map-format", "gerberx2", pcb], o);
 }
 
 export interface Reproducibility {

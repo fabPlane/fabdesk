@@ -142,11 +142,20 @@ export interface ToolSession {
   id: string;
   enabledToolsets(): ToolsetId[];
   enableToolset(id: ToolsetId): void;
+  /** Optional MCP domains enabled for this session (e.g. `["core", "sim", "shopping"]`). */
+  enabledDomains?(): readonly string[];
+  /** Currently enabled tool names exposed in this session's `tools/list`. */
+  availableTools?(): readonly string[];
   /**
    * How long a durable tool waits before it returns a job id, chosen for this session's client (its tool-call
    * timeout); undefined keeps the default (`durable.ts`).
    */
   durableWaitMs?(): number | undefined;
+  /**
+   * Trusted host approval hook (e.g. MCP form elicitation `elicitation/create`) bound to this session.
+   * Never fulfilled by model-supplied tool arguments.
+   */
+  requestEngineApproval?: import("./routers/consent").EngineApprovalRequester;
 }
 
 export type ToolHandler<I extends z.ZodRawShape> = (
@@ -425,6 +434,10 @@ export type ContextRequest = {
   token?: string;
   /** Session access policy override (`review` enforces strict read-only). */
   accessMode?: AccessMode;
+  /** Canonical project directory bound to the session at initialization, if any. */
+  boundProjectDir?: string;
+  /** Caller working directory (used for main/worktree conflict checks; defaults to `process.cwd()`). */
+  cwd?: string;
 };
 export type ContextFactory = (req: ContextRequest) => Promise<ToolContext> | ToolContext;
 

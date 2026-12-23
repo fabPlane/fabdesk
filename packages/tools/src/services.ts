@@ -546,6 +546,15 @@ export type PcbGeometrySnapshot = Record<string, unknown> & {
 export interface DesignService {
   /** Refuse unsaved live state and suspend session access while captured saved files are restored. */
   withSavedFilesRecovery?<T>(projectDir: string, replace: () => Promise<T>): Promise<T>;
+  /**
+   * Non-destructive check for genuinely unsaved documents in an ALREADY-OPEN live KiCad session.
+   * Returns `[]` immediately when no live session is open for `projectDir` (never spawns KiCad).
+   */
+  unsavedDocuments?(projectDir: string): Promise<string[]>;
+  /** Release only a clean KiCad session created by this inspection. */
+  withBoardInspection?<T>(projectDir: string, inspect: () => Promise<T>): Promise<T>;
+  /** Close a known, clean native session so KiCad releases its own lock before a saved write. */
+  prepareSavedWrite?(projectDir: string): Promise<void>;
   /** Compile the project's netlist into `board.kicad_pcb` through the bridge. */
   build(opts: BuildOptions): Promise<BuildResult>;
   /** Inspect the native KiCad schematic; creates the project's KiCad documents when requested by an edit. */
@@ -690,9 +699,31 @@ export type ErcReport = {
 };
 export type GateResult = { pass: boolean; reasons: string[]; newWarningSignatures: string[] };
 
+export interface KicadCliResolution {
+  state: "ready" | "missing" | "failed";
+  cli: KicadCli | null;
+  source: "override" | "bundled" | "managed" | "system" | null;
+  bridgeCompatible: boolean;
+  capabilities: {
+    drc: boolean;
+    erc: boolean;
+    render: boolean;
+    export: boolean;
+    bridgeApi: boolean;
+    zoneCheckedExports?: string[];
+  };
+  override?: {
+    name: string;
+    value: string;
+    reason: string;
+  };
+}
+
 export interface KicadService {
-  /** settings → KICAD_CLI env → bundled FabPlane KiCad → PATH / known locations; null when none work. */
+  /** settings → KICAD_CLI env → bundled FabPlane KiCad → managed cache → PATH / known locations; null when none work. */
   resolveCli(signal?: AbortSignal): Promise<KicadCli | null>;
+  /** Detailed resolution surfacing broken explicit overrides, discovery source, and operation capabilities. */
+  resolveCliDetailed?(signal?: AbortSignal): Promise<KicadCliResolution>;
   runDrc(
     cli: KicadCli,
     opts: {
@@ -791,7 +822,7 @@ export interface KicadService {
   ): Promise<{ sourceRevision: string; sourceFiles: Array<{ path: string; sha256: string }>; sheets: Array<{ name: string; svg: Uint8Array; nativeSheet?: { identity: string; hierarchyPath: string; nativePath: string; pageNumber: number } }> }>;
   exportOwnedSchematicBom(
     cli: KicadCli,
-    opts: { projectDir: string; hierarchy: SchematicHierarchy; signal?: AbortSignal },
+    opts: { projectDir: string; hierarchy: SchematicHierarchy; variant?: string; includeDnp?: boolean; signal?: AbortSignal },
   ): Promise<{ sourceRevision: string; sourceFiles: Array<{ path: string; sha256: string }>; csv: string }>;
   exportSchematicSvg(
     cli: KicadCli,
@@ -1260,15 +1291,80 @@ export interface BoardAdoptService {
   adopt(input: {
     target: string;
     candidate: string;
+    /** Revalidate the source after the isolated IPC commit, before publishing it. */
+    beforePublish?: () => Promise<void>;
     cli: KicadCli;
     signal?: AbortSignal;
   }): Promise<BoardAdoptResult>;
+}
+
+export type EngineeringPythonLibrary = {
+  name: string;
+  version: string | null;
+  available: boolean;
+};
+
+export type EngineeringPythonInfo = {
+  available: boolean;
+  kind: "managed" | "custom" | "system" | "missing";
+  interpreter: string | null;
+  pythonVersion: string | null;
+  libraries: EngineeringPythonLibrary[];
+  boardAccess: {
+    readOnlySnapshot: boolean;
+    liveKicadApi: boolean;
+  };
+  isolation: {
+    supported: boolean;
+    mode: "isolated_workspace_copy" | "unavailable";
+    guarantees: string[];
+    limitations: string[];
+  };
+  missingPrerequisites: string[];
+  setupCommand: string;
+};
+
+export type EngineeringPythonExecInput = {
+  code: string;
+  projectDir?: string;
+  pcbRel?: string;
+  input?: unknown;
+  timeoutMs?: number;
+  maxOutputBytes?: number;
+  signal: AbortSignal;
+};
+
+export type EngineeringPythonExecResult = {
+  ok: boolean;
+  exitCode: number;
+  timedOut: boolean;
+  cancelled: boolean;
+  stdout: string;
+  stderr: string;
+  truncated: boolean;
+  result?: unknown;
+  durationMs: number;
+  isolation: {
+    mode: "isolated_workspace_copy";
+    workspaceDir: string;
+    boardSnapshotPath?: string;
+    networkBlocked: boolean;
+    subprocessBlocked: boolean;
+    credentialsStripped: boolean;
+  };
+};
+
+export interface EngineeringPythonService {
+  info(): Promise<EngineeringPythonInfo>;
+  exec(input: EngineeringPythonExecInput): Promise<EngineeringPythonExecResult>;
 }
 
 export interface CoreServices {
   version: string;
   /** Attested packaged runtime identity; null only for un-packaged development. */
   runtimeId: string | null;
+  /** Explicit execution mode of the core process serving this session. */
+  runtimeMode?: "daemon" | "standalone";
   channel: "public" | "internal";
   settings(): Settings;
   projects: ProjectResolver;
@@ -1291,6 +1387,12 @@ export interface CoreServices {
   cadKernels?: import("./cad-kernel").CadKernelHost;
   /** Install-on-demand autorouter catalog (Settings → Routers). */
   routers?: RouterRegistry;
+  /** Optional trusted native approval UI callback (e.g. Fabdesk Desktop `agent.approval_requested`). */
+  requestEngineApproval?: import("./routers/consent").EngineApprovalRequester;
+  /** Optional per-runtime engine consent store (defaults to shared process manager keyed by sessionId + planDigest). */
+  engineConsent?: import("./routers/consent").EngineConsentManager;
+  /** Optional isolated engineering Python service (`python_info`, `python_exec`; distinct from FreeCAD `cad_python`). */
+  engineeringPython?: EngineeringPythonService;
   /**
    * Run a heavy board computation in a child process of the core (its own heap, killable, the event loop stays free).
    * Absent (tests, embedded hosts), tools run the computation in-process.

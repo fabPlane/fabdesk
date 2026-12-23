@@ -1767,8 +1767,8 @@ describe("registry", () => {
     const services = mockServices([project], {
       design: {
         ...base.design,
-        schematicEdit: async () => {
-          await Bun.write(join(project.dir, "board.kicad_sch"), "after-sch");
+        schematicEdit: async (dir) => {
+          await Bun.write(join(dir, "board.kicad_sch"), "after-sch");
           return {
             created: {
               symbols: 0,
@@ -1859,10 +1859,10 @@ describe("registry", () => {
     const services = mockServices([project], {
       design: {
         ...base.design,
-        schematicEdit: async () => {
+        schematicEdit: async (dir) => {
           editCalls++;
           for (const path of referencedFiles)
-            await writeFile(join(project.dir, path), `changed-${path}`);
+            await writeFile(join(dir, path), `changed-${path}`);
           return {
             created: {
               symbols: 0,
@@ -2007,8 +2007,8 @@ describe("registry", () => {
     const services = mockServices([project], {
       design: {
         ...base.design,
-        placeFootprints: async () => {
-          await writeFile(join(project.dir, "board.kicad_pcb"), "after-pcb");
+        placeFootprints: async (dir) => {
+          await writeFile(join(dir, "board.kicad_pcb"), "after-pcb");
           return {
             moved: ["R1"],
             missing: [],
@@ -2090,9 +2090,9 @@ describe("registry", () => {
       const services = mockServices([project], {
         design: {
           ...base.design,
-          schematicEdit: async () => {
+          schematicEdit: async (dir) => {
             for (const path of Object.keys(originals))
-              await writeFile(join(project.dir, path), `changed-${path}`);
+              await writeFile(join(dir, path), `changed-${path}`);
             return {
               created: {
                 symbols: 0,
@@ -2113,10 +2113,10 @@ describe("registry", () => {
         kicad: {
           ...base.kicad,
           // The aggregate revision follows the saved bytes, so rollback guards stay meaningful.
-          inspectSchematicHierarchy: async (cli) => {
+          inspectSchematicHierarchy: async (cli, { projectDir }) => {
             const sheets = await Promise.all(
               ["board.kicad_sch", ...referencedFiles].map(async (nativePath, index) => {
-                const data = await readFile(join(project.dir, nativePath));
+                const data = await readFile(join(projectDir, nativePath));
                 return {
                   hierarchyPath: index === 0 ? "/" : `/sheet-${index}/`,
                   nativePath,
@@ -2416,9 +2416,9 @@ describe("registry", () => {
       const services = mockServices([project], {
         design: {
           ...base.design,
-          placeFootprints: async () => {
-            await writeFile(join(project.dir, "board.kicad_pcb"), "after-pcb");
-            await writeFile(join(project.dir, "board.kicad_pro"), "after-pro");
+          placeFootprints: async (dir) => {
+            await writeFile(join(dir, "board.kicad_pcb"), "after-pcb");
+            await writeFile(join(dir, "board.kicad_pro"), "after-pro");
             return { moved: ["R1"], missing: [], libraryNormalized: 0, revision: 3, saved: true };
           },
         },
@@ -2470,7 +2470,8 @@ describe("registry", () => {
     const services = mockServices([project], {
       design: {
         ...base.design,
-        editBoardGeometry: async (_dir, edit) => {
+        editBoardGeometry: async (dir, edit) => {
+          const board = join(dir, "board.kicad_pcb");
           editCalls++;
           expect(edit.tracks).toHaveLength(1);
           expect(edit.tracks?.[0]?.layer).toBe(3);
@@ -2581,7 +2582,8 @@ describe("registry", () => {
     const services = mockServices([project], {
       design: {
         ...base.design,
-        editBoardGeometry: async (_dir, edit) => {
+        editBoardGeometry: async (dir, edit) => {
+          const board = join(dir, "board.kicad_pcb");
           editCalls++;
           expect(edit.texts?.[0]?.text).toBe("POWER");
           await Bun.write(board, "after-graphics\n");
@@ -2653,12 +2655,14 @@ describe("registry", () => {
     const services = mockServices([project], {
       design: {
         ...base.design,
-        unroute: async (_dir, nets) => {
+        unroute: async (dir, nets) => {
+          const board = join(dir, "board.kicad_pcb");
           order.push(`remove:${nets?.join(",")}`);
           await Bun.write(board, '(kicad_pcb (property "test" "route-removed"))\n');
           return { tracks: 12, vias: 2 };
         },
-        editBoardGeometry: async (_dir, edit) => {
+        editBoardGeometry: async (dir, edit) => {
+          const board = join(dir, "board.kicad_pcb");
           order.push(`create:${edit.tracks?.length ?? 0}`);
           await Bun.write(board, `${await Bun.file(board).text()}replacement-route\n`);
           if (rejectReplacement) throw new ToolError("replacement rejected", "invalid_args");
@@ -3304,6 +3308,7 @@ describe("registry", () => {
     expect(await Bun.file(join(project.dir, "board.kicad_pcb")).exists()).toBe(true);
     await mkdir(join(project.dir, "reports"), { recursive: true });
     await writeFile(join(project.dir, "reports/stats.json"), '{"stale":true}');
+    const routeStart = services.events.length;
     const route = await call("route_run", { timeoutMs: 5000, waitMs: 0 });
     expect(route.isError).toBeFalsy();
     const json = route.json as { runId: string; state: string };
@@ -3337,7 +3342,7 @@ describe("registry", () => {
     expect((JSON.parse(frames[0]!) as any).bounds).toEqual({ x1: 2, y1: -13, x2: 18, y2: -3 });
     expect((JSON.parse(frames.at(-1)!) as { shapes: unknown[] }).shapes).toHaveLength(1);
     await waitForRouteDone(services, json.runId);
-    expect(services.events.map((e) => e.topic)).toEqual([
+    expect(services.events.slice(routeStart).map((e) => e.topic)).toEqual([
       "route.meta",
       "route.static",
       "route.frame",
@@ -3352,10 +3357,12 @@ describe("registry", () => {
     const q = await call("pcb_inspect", { kinds: ["components"] });
     expect(q.text).toContain("R1");
     // Broken build
+    const priorBoard = await readFile(join(project.dir, "board.kicad_pcb"));
     await writeFile(join(project.dir, "circuit.netlist.json"), "BROKEN");
     const bad = await call("circuit_build");
     expect(bad.isError).toBe(true);
     expect(bad.text).toContain("BROKEN marker");
+    expect(await readFile(join(project.dir, "board.kicad_pcb"))).toEqual(priorBoard);
     await call("circuit_build").catch(() => {});
     await writeFile(join(project.dir, "board.kicad_pcb"), "(kicad_pcb)");
     const svg = await call("render_pcb_svg");
@@ -3601,7 +3608,7 @@ describe("agent docs", () => {
     expect(md).toContain("### core");
     expect(md).not.toContain("load_toolset");
     expect(md).toContain("Tools are namespaced");
-    expect(md).not.toContain("workflow");
+    expect(md).not.toContain("`workflow`");
     expect(md).toContain(z.string().constructor.name.length > 0 ? "|" : "");
   });
 });

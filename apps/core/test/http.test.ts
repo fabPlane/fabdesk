@@ -1,3 +1,4 @@
+import { V2_CORE_TOOL_NAMES } from "@fabdesk/tools";
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { mkdir, mkdtemp, writeFile, unlink, symlink } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -693,6 +694,49 @@ describe("http daemon", () => {
     expect(branch.parentThreadId).toBe(thread.id);
   });
 
+  test("Desktop board_check resolves the bound carrier directory and KiCad project filename", async () => {
+    const project = await (await api("/projects", {
+      method: "POST", body: JSON.stringify({ name: "CM5 carrier" }),
+    })).json() as { id: string; path: string };
+    const stem = "vaio_cm5_carrier";
+    const pcb = stem + ".kicad_pcb";
+    const pro = stem + ".kicad_pro";
+    await Bun.write(join(project.path, pcb), Bun.file(join(import.meta.dir, "fixtures/reference-offline-board.kicad_pcb")));
+    await writeFile(join(project.path, pro), "{}");
+    await writeFile(join(project.path, stem + ".kicad_sch"), "(kicad_sch)");
+    const token = daemon.tokens.mintRunToken({ runId: "cm5-check", projectId: project.id, threadId: "carrier" });
+    const client = new Client({ name: "test", version: "0" });
+    const transport = new StreamableHTTPClientTransport(new URL("/mcp", daemon.url), {
+      requestInit: { headers: { authorization: `Bearer ${token}` } },
+    });
+    await client.connect(transport);
+    try {
+      const check = (selector?: string) => client.callTool({
+        name: "board_check",
+        arguments: { ...(selector ? { project: selector } : {}), pcb, drc: true, drcSeverity: "error", parity: true, erc: false },
+      });
+      const byId = await check(project.id);
+      expect(byId.isError).toBeFalsy();
+      const expected = byId.structuredContent?.["drc"] as { pcbRevision: { sha256: string } };
+      expect(expected.pcbRevision.sha256).toMatch(/^[a-f0-9]{64}$/);
+      for (const selector of [undefined, pro, project.path, join(project.path, pro)]) {
+        const result = await check(selector);
+        expect(result.isError).toBeFalsy();
+        expect(result.structuredContent).toMatchObject({ drc: { pcb, pcbRevision: expected.pcbRevision } });
+      }
+      for (const invalid of ["other.kicad_pro", join(home, "missing"), "../" + pro]) {
+        const rejected = await check(invalid);
+        expect(rejected.isError).toBe(true);
+        expect(JSON.stringify(rejected.content)).toContain("omit project");
+      }
+      await writeFile(join(project.path, "other.kicad_pcb"), "(kicad_pcb)");
+      expect((await check(pro)).isError).toBe(true);
+    } finally {
+      await transport.terminateSession();
+      await client.close();
+    }
+  });
+
   test("MCP over streamable HTTP: flat v2 default surface, project_status, domains, profiles, apps isolation, run token binding", async () => {
     const created = (await (
       await api("/projects", { method: "POST", body: JSON.stringify({ name: "MCP Project" }) })
@@ -708,7 +752,7 @@ describe("http daemon", () => {
     const a = await connect(daemon.token);
     const names = (await a.client.listTools()).tools.map((t) => t.name);
     expect(new Set(names).size).toBe(names.length);
-    expect(names).toHaveLength(20);
+    expect([...names].sort()).toEqual([...V2_CORE_TOOL_NAMES, "request_project_creation"].sort());
     expect(names).toEqual(
       expect.arrayContaining([
         "project_status",
@@ -739,9 +783,10 @@ describe("http daemon", () => {
     expect(names).not.toContain("silk_art");
     expect(daemon.mcp.activeCount()).toBe(1);
 
-    // Without a project selector the tool asks for one; with it, it works.
+    // Without a project selector project_status lists available projects instead of failing (#180).
     const noProject = await a.client.callTool({ name: "project_status", arguments: {} });
-    expect(noProject.isError).toBe(true);
+    expect(noProject.isError).toBeFalsy();
+    expect(noProject.structuredContent).toMatchObject({ project: null });
     const withProject = await a.client.callTool({
       name: "project_status",
       arguments: { project: "MCP Project" },
@@ -752,7 +797,7 @@ describe("http daemon", () => {
     // A second session gets the same flat v2 surface and optional domains add CAD/Sim cleanly.
     const b = await connect(daemon.token, "?domains=cad,sim");
     const domainNames = (await b.client.listTools()).tools.map((tool) => tool.name);
-    expect(domainNames).toHaveLength(25);
+    expect(domainNames).toHaveLength(names.length + 5);
     expect(domainNames).toEqual(
       expect.arrayContaining(["cad_status", "cad_python", "cad_export", "cad_enclosure", "sim_run"]),
     );
@@ -779,7 +824,7 @@ describe("http daemon", () => {
     });
     const c = await connect(runToken);
     const projectTools = (await c.client.listTools()).tools.map(tool => tool.name);
-    expect(projectTools).toHaveLength(19);
+    expect([...projectTools].sort()).toEqual([...V2_CORE_TOOL_NAMES].sort());
     expect(projectTools).not.toContain("request_project_creation");
     expect(projectTools).toContain("board_eco");
     const pinned = await c.client.callTool({ name: "project_status", arguments: {} });
@@ -1059,7 +1104,7 @@ describe("http daemon", () => {
     expect(await Bun.file(join(project.path, "NOTES.md")).text()).toBe("Shared notes.\n");
   });
 
-  test("GET /routers lists bundled fab_router and install-on-demand TraceMaker", async () => {
+  test("GET /routers separates fab_router installation from unverified bridge readiness and install-on-demand TraceMaker", async () => {
     const res = await api("/routers");
     expect(res.status).toBe(200);
     const body = (await res.json()) as {
@@ -1069,9 +1114,9 @@ describe("http daemon", () => {
     expect(ids).toContain("fab_router");
     expect(ids).toContain("freerouting");
     expect(ids).toContain("tracemaker");
-    expect(body.routers.find((row) => row.id === "fab_router")).toMatchObject({
-      state: "bundled",
-      ready: true,
+    const installed = services.routers!.get("fab_router");
+    expect(body.routers.find(row => row.id === "fab_router")).toMatchObject({
+      state: installed.state, ready: installed.ready, runtime: { ready: false },
     });
     expect(body.routers.find((row) => row.id === "tracemaker")?.state).toBe("not_installed");
   });

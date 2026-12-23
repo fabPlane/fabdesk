@@ -8,6 +8,7 @@ import { statfs } from "node:fs/promises";
 import { layout, sysinfo } from "@fabdesk/board-workflow";
 import { boardMemGiB, governor, routerFootprintFor, sampleHost, type ResourceClass } from "../resources";
 import type { ToolContext } from "../registry";
+import { ensureEngineReadyWithConsent } from "../v2/engine-setup";
 import { requireKicad, runLiveDrc } from "./common";
 
 type LayoutHost = layout.LayoutHost;
@@ -32,7 +33,17 @@ export function engineEnsurer(ctx: ToolContext, note: (line: string) => void): N
     if (!p) {
       const routers = ctx.services.routers;
       p = routers
-        ? routers.ensure(engine, { onLine: note }).then((r) => (r.path ? { path: r.path } : { path: null, ...(r.why ? { why: r.why } : {}) }))
+        ? ensureEngineReadyWithConsent(ctx, engine, {
+            reason: `layout host requested optional engine "${engine}"`,
+          })
+            .then((r) => {
+              if (r.installed && r.path) note(`${engine} installed and verified at ${r.path}`);
+              return r.path ? { path: r.path } : { path: null, why: `${engine} has no executable path` };
+            })
+            .catch((err: unknown) => ({
+              path: null,
+              why: err instanceof Error ? err.message : String(err),
+            }))
         : Promise.resolve({ path: null, why: "this host has no router registry to install engines from" });
       once.set(engine, p);
     }
@@ -45,7 +56,17 @@ export function placerEnsurer(ctx: ToolContext, note: (line: string) => void): N
   let p: Promise<layout.EngineReady> | undefined;
   return () =>
     (p ??= ctx.services.routers
-      ? ctx.services.routers.ensurePlacer({ onLine: note }).then((r) => (r.path ? { path: r.path } : { path: null, ...(r.why ? { why: r.why } : {}) }))
+      ? ensureEngineReadyWithConsent(ctx, "tracemaker", {
+          reason: "layout host requested TraceMaker (for tracemaker-place)",
+        })
+          .then(async () => {
+            const r = await ctx.services.routers!.ensurePlacer({ onLine: note, signal: ctx.signal });
+            return r.path ? { path: r.path } : { path: null, ...(r.why ? { why: r.why } : {}) };
+          })
+          .catch((err: unknown) => ({
+            path: null,
+            why: err instanceof Error ? err.message : String(err),
+          }))
       : Promise.resolve({ path: null, why: "this host has no router registry to install engines from" }));
 }
 

@@ -11,6 +11,7 @@
  * exist yet.
  */
 import { captureProjectSettings } from "./project-settings-guard";
+import { AsyncLocalStorage } from "node:async_hooks";
 import { join } from "node:path";
 import { assertNativeBoardOwnership } from "./assembly-board-binding";
 import { readFile, mkdir, writeFile, rm, readdir, stat } from "node:fs/promises";
@@ -18,7 +19,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { KiCad, type Board, type Schematic } from "@fp-pcb/client";
 import { DocumentType } from "@fp-pcb/proto";
 import { WebSocketTransport, bridgeWsUrl } from "@fp-pcb/client/transport";
-import { ToolError, NativeRevisionConflict, jailPath } from "@fabdesk/tools";
+import { assertNoExternalKicadLocks, isOwnedStagingDir, ToolError, NativeRevisionConflict, jailPath } from "@fabdesk/tools";
 export { NativeRevisionConflict } from "@fabdesk/tools";
 import type { FpPcbBridgeClient } from "./fp-pcb-bridge";
 import {
@@ -41,6 +42,7 @@ export interface ProjectSession {
 }
 
 export class FpPcbSessions {
+  private readonly inspection = new AsyncLocalStorage<{ dir: string; created?: ProjectSession }>();
   private readonly open = new Map<string, Promise<ProjectSession>>();
   private readonly revisions = new Map<string, Map<string, string | null>>();
   /**
@@ -143,6 +145,63 @@ export class FpPcbSessions {
       target &&
         (await isDocumentUnsaved(this.loadDirtyRevisions, projectDir, BOARD_PCB, target)),
     );
+  }
+
+  // A cache miss can reconnect to a session owned by Desktop. Only a new KiCad
+  // process launched within this inspection is eligible for automatic cleanup.
+  async withBoardInspection<T>(dir: string, inspect: () => Promise<T>, closeClean: () => Promise<void>): Promise<T> {
+    const scope: { dir: string; created?: ProjectSession } = { dir };
+    try {
+      return await this.inspection.run(scope, inspect);
+    } finally {
+      const pending = this.open.get(dir);
+      if (scope.created && pending && (await pending.catch(() => null)) === scope.created && this.open.get(dir) === pending) {
+        // Preserve the inspection result and leave all lock checks in force on refusal.
+        await closeClean().catch(error => this.opts.log?.(`Retaining inspection session: ${String(error)}`));
+      }
+    }
+  }
+
+  hasSession(projectDir: string): boolean {
+    return this.open.has(projectDir);
+  }
+
+  /**
+   * Return filenames of documents with genuine unsaved edits in an ALREADY-OPEN live session.
+   * Never spawns KiCad or opens a new session when none is active.
+   * Fails closed (`NativeRevisionConflict`) if an open session exists but cannot be inspected.
+   */
+  async unsavedDocuments(projectDir: string): Promise<string[]> {
+    const pending = this.open.get(projectDir);
+    if (!pending) return [];
+    let session: ProjectSession;
+    try {
+      session = await pending;
+    } catch (error) {
+      throw new NativeRevisionConflict(
+        `live KiCad session for ${projectDir} could not be inspected (${error instanceof Error ? error.message : String(error)}); refusing saved-file mutation until live session state is reconciled`,
+      );
+    }
+    const unsaved: string[] = [];
+    try {
+      const board = await session.kicad.currentBoard();
+      if (board && (await isDocumentUnsaved(this.loadDirtyRevisions, projectDir, BOARD_PCB, board))) {
+        unsaved.push(BOARD_PCB);
+      }
+      const schematic = await session.kicad.currentSchematic();
+      if (
+        schematic &&
+        (await isDocumentUnsaved(this.loadDirtyRevisions, projectDir, "board.kicad_sch", schematic))
+      ) {
+        unsaved.push("board.kicad_sch");
+      }
+    } catch (error) {
+      if (error instanceof NativeRevisionConflict) throw error;
+      throw new NativeRevisionConflict(
+        `live KiCad document state for ${projectDir} could not be determined (${error instanceof Error ? error.message : String(error)}); refusing saved-file mutation until live session state is reconciled`,
+      );
+    }
+    return unsaved;
   }
 
   /**
@@ -421,6 +480,17 @@ export class FpPcbSessions {
     }
   }
 
+  // Windows terminates api-server immediately on SIGTERM. Give KiCad the
+  // opportunity to release its own project lock before dropping the transport.
+  private async closeForShutdown(kicad: KiCad): Promise<void> {
+    try {
+      await kicad.closeAllDocuments(false);
+    } catch (error) {
+      // Release/restart also handle dead transports and rejected candidates.
+      this.opts.log?.(`Could not close native documents during shutdown: ${String(error)}`);
+    }
+  }
+
   /**
    * Drop the project's session and stop its KiCad process on the bridge. The bridge never reaps a
    * session on its own, so without this every built-then-deleted project (and every daemon restart
@@ -434,6 +504,7 @@ export class FpPcbSessions {
     this.loadDirtyRevisions.delete(projectDir);
     if (!pending) return;
     const s = await pending.catch(() => null);
+    if (s) await this.closeForShutdown(s.kicad);
     await s?.ws.close().catch(() => undefined);
     if (s)
       await this.bridge()
@@ -451,10 +522,16 @@ export class FpPcbSessions {
     if (!pending) return;
     const session = await pending.catch(() => null);
     if (!session) return;
+    await this.closeForShutdown(session.kicad);
     await session.ws.close().catch(() => undefined);
     await this.bridge()
       .deleteSession(session.id)
       .catch(() => undefined);
+  }
+
+  /** True when any project session is currently open or undergoing recovery. */
+  hasActiveSessions(): boolean {
+    return this.open.size > 0 || this.recovering.size > 0;
   }
 
   async dispose(): Promise<void> {
@@ -488,6 +565,9 @@ export class FpPcbSessions {
             throw new NativeRevisionConflict(
               "checkpoint restore refused: live document has unsaved or unknown changes; save or preserve that work before restoring",
             );
+        // A refusal to close must retain the live session and block replacement.
+        // Never force-close a dirty document or unlink a KiCad lock ourselves.
+        await session.kicad.closeAllDocuments(false);
         // A failed termination must not proceed to replacing saved files.
         await this.bridge().deleteSession(session.id);
         await session.ws.close().catch(() => undefined);
@@ -627,6 +707,11 @@ export class FpPcbSessions {
     const save = document.save.bind(document);
     document.save = async () => {
       await assertNativeBoardOwnership(projectDir);
+      // Owned staging directories host Fabplane's own kicad-cli api-server (which writes its own
+      // ~board.kicad_pro.lck); canonical project files are guarded separately before adoption.
+      if (!isOwnedStagingDir(projectDir)) {
+        await assertNoExternalKicadLocks(projectDir, `save ${filename}`);
+      }
       if (
         this.recovering.has(projectDir) ||
         generation !== (this.generations.get(projectDir) ?? 0) ||
@@ -740,6 +825,7 @@ export class FpPcbSessions {
     const connection = await attach(session.id);
     for (const [filename, revision] of initial) {
       if ((await this.diskRevision(join(projectDir, filename))) !== revision) {
+        await this.closeForShutdown(connection.kicad);
         await connection.ws.close().catch(() => undefined);
         await bridge.deleteSession(session.id).catch(() => undefined);
         throw new NativeRevisionConflict(
@@ -753,7 +839,10 @@ export class FpPcbSessions {
     if (loadedBoard) await this.recordLoadState(projectDir, BOARD_PCB, loadedBoard);
     const loadedSch = await connection.kicad.currentSchematic().catch(() => null);
     if (loadedSch) await this.recordLoadState(projectDir, "board.kicad_sch", loadedSch);
-    return { id: session.id, ...connection, path };
+    const created = { id: session.id, ...connection, path };
+    const scope = this.inspection.getStore();
+    if (scope?.dir === projectDir) scope.created = created;
+    return created;
   }
 
   private async recordLoadState(

@@ -1,3 +1,4 @@
+export { routerRuntime, withRouterRuntime, routerCapabilities } from "./runtime";
 export {
   FREEROUTING_SHA256,
   FREEROUTING_URL,
@@ -86,3 +87,19 @@ export {
 } from "./select";
 export { runTraceMaker } from "./tracemaker";
 export { UV_ASSETS, UV_VERSION, bootstrapUv, bootstrappedUvPath, uvAsset, type UvAsset } from "./uv";
+export {
+  buildEngineInstallPlan,
+  computePlanDigest,
+  EngineConsentManager,
+  formatEngineApprovalPrompt,
+  isJavaRuntimeAvailable,
+  sharedEngineConsentManager,
+  type EngineApprovalDecision,
+  type EngineApprovalRequester,
+  type EngineConsentConsumeResult,
+  type EngineConsentSource,
+  type EngineInstallPlan,
+  type EnginePlanItem,
+  type EngineRestartImpact,
+} from "./consent";
+export { freeroutingJava, installFreeroutingJava } from "./java";
