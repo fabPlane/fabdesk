@@ -262,6 +262,31 @@ describe("finding mills on the network", () => {
     expect((await a.mills.getState()).mills).toEqual([]);
   });
 
+  test("giving up while the approved mill is being contacted does not add it", async () => {
+    const s = mockServer();
+    s.pair = "approved";
+    let contacted = () => {};
+    let answer = () => {};
+    const contact = new Promise<void>((r) => (contacted = r));
+    const gate = new Promise<void>((r) => (answer = r));
+    const slow = (async (url: string, init?: RequestInit) => {
+      if (url.endsWith("/v1/server")) {
+        contacted();
+        await gate;
+      }
+      return fetch(url, init);
+    }) as typeof fetch;
+    const a = setup(s.port, undefined, { find: finder(s.port).find, fetch: slow });
+    await a.mills.setDiscovery(true);
+    await a.mills.ask(ID);
+    await contact;
+    await a.mills.stopAsking();
+    answer();
+    await Bun.sleep(100);
+    expect((await a.mills.getState()).mills).toEqual([]);
+    expect(readFileSync(a.file, "utf8")).not.toContain(TOKEN);
+  });
+
   test("announcements are checked before they are shown", () => {
     const from = (address: string) => ({ address, family: "IPv4" as const, port: 5353, size: 1 });
     expect(foundMill({ port: 4330, txt: { id: ID, name: "Work\u202eshop" }, referer: from("192.168.1.5") })).toEqual({ id: ID, name: "Workshop", host: "192.168.1.5", port: 4330 });

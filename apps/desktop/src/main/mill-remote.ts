@@ -119,11 +119,12 @@ export class RemoteMills {
     return this.connect(parseMillLink(link));
   }
 
-  private async connect(to: Pairing): Promise<RemoteMillsState> {
+  private async connect(to: Pairing, signal?: AbortSignal): Promise<RemoteMillsState> {
     await this.start();
     // Prove the link works before replacing a connection that may still be good.
     const probe = this.connection({ ...to, id: randomUUID() });
     await probe.prove();
+    if (signal?.aborted) return this.state(); // the user stopped waiting meanwhile
     const same = this.mills.find((m) => m.isSameServer(probe));
     const next = same ? this.connection({ ...to, id: same.saved.id, name: same.saved.name, ...(probe.saved.serverId ? { serverId: probe.saved.serverId } : {}) }, probe.state) : probe;
     same?.stop();
@@ -220,7 +221,7 @@ export class RemoteMills {
         if (signal.aborted) return;
         if (r.state === "denied") return end(`${mill.name} refused the request.`);
         if (r.state === "approved" && r.token) {
-          await this.connect({ host: mill.host, port: mill.port, token: r.token, name: mill.name });
+          await this.connect({ host: mill.host, port: mill.port, token: r.token, name: mill.name }, signal);
           return end();
         }
       } catch (e) {
