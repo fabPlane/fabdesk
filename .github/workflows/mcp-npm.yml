@@ -62,7 +62,10 @@ jobs:
       - uses: actions/upload-artifact@v6
         with:
           name: npm-launcher
-          path: dist/npm/*.tgz
+          path: |
+            dist/npm/*.tgz
+            dist/npm/install.sh
+            dist/npm/install.ps1
           if-no-files-found: error
 
   publish:

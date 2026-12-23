@@ -122,7 +122,14 @@ if (args[0] === "init") {
   }, null, 2));
   const config = writeProjectMcp(dir, process.execPath, [fileURLToPath(import.meta.url), "--standalone", "--mode", "edit"]);
   if (process.stdout.isTTY) {
-    console.log("Open Claude Code or Codex in " + dir + ". The fabplane MCP server is configured.");
+    const cdArg = /\s/.test(args[1]) ? JSON.stringify(args[1]) : args[1];
+    console.log([
+      `Created fabPlane project in ${dir}`,
+      "Next steps:",
+      `  cd ${cdArg}`,
+      "  claude   # or: codex",
+      '  Ask your agent to run fabplane_status',
+    ].join("\n"));
   } else {
     console.log(JSON.stringify(config, null, 2));
   }

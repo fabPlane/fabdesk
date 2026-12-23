@@ -281,7 +281,36 @@ returned `candidatePath`. For an interrupted write, inspect `job_control` with `
 and reconcile saved files with the reported receipt or backup before retrying. Reconnection
 does not replay a write. Independent runtimes do not transfer running jobs.
 
-## Lightweight npm launcher
+## Lightweight npm launcher and one-line installers
+
+`pack-npm.mjs` generates both the lightweight `@fabplane/mcp` npm launcher and
+standalone one-line installers (`install.sh` for macOS Apple Silicon / Linux x64,
+`install.ps1` for Windows x64) pinned to the exact release URLs, byte sizes, and
+SHA-256 checksums.
+
+### One-line install (GitHub Release)
+
+macOS (Apple Silicon) and Linux (x64):
+
+```sh
+curl -fsSL https://github.com/fabPlane/fabdesk/releases/download/<tag>/install.sh | sh
+```
+
+Windows (x64 PowerShell):
+
+```powershell
+irm https://github.com/fabPlane/fabdesk/releases/download/<tag>/install.ps1 | iex
+```
+
+Each installer checks Node.js 22+, platform support, and free disk space (~2 GiB
+plus the archive) before downloading, verifies the SHA-256 checksum, atomically
+stages the kit into `~/.local/share/fabplane/mcp/<version>` (shared with `npx`
+and `setup.cjs`), installs a `fabplane-mcp` shim on `PATH` (`~/.local/bin/fabplane-mcp`
+on Unix; `%LOCALAPPDATA%\fabplane\bin\fabplane-mcp.cmd` on Windows), runs
+`fabplane-mcp doctor`, and prints next steps. It never modifies global Claude
+Code or Codex configuration.
+
+### Lightweight npm launcher
 
 The launcher is still unpublished. After a prerelease, use
 `npx -y @fabplane/mcp@next doctor` before connecting a client, then

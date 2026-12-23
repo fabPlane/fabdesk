@@ -40,7 +40,7 @@ try {
   const registry = "http://127.0.0.1:" + server.address().port;
   const out = join(home, "packed");
   execFileSync(process.execPath, ["scripts/mcp-launcher/pack-npm.mjs", kits, registry, out]);
-  const file = (await readdir(out))[0];
+  const file = (await readdir(out)).find(f => f.endsWith(".tgz"));
   tarball = await readFile(join(out, file));
   assert(tarball.length < 64 * 1024);
   const version = file.slice("fabplane-mcp-".length, -4);

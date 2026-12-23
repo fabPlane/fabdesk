@@ -15,7 +15,31 @@ MCP edit access. If your agent cannot reload MCP settings, it can use
 in Antigravity and T3. Setup prints both paths. See INSTALL.md for schema
 discovery and JSON arguments. For manual setup, follow the steps below.
 
-## Start a project
+## One-line installer (GitHub Release)
+
+Releases that ship `install.sh` (macOS Apple Silicon / Linux x64) and
+`install.ps1` (Windows x64) verify SHA-256, install into the shared cache at
+`~/.local/share/fabplane/mcp/<version>`, add `fabplane-mcp` to your user PATH,
+and run `fabplane-mcp doctor` without touching global Claude Code or Codex config:
+
+```sh
+# macOS / Linux
+curl -fsSL https://github.com/fabPlane/fabdesk/releases/download/<tag>/install.sh | sh
+```
+
+```powershell
+# Windows (PowerShell)
+irm https://github.com/fabPlane/fabdesk/releases/download/<tag>/install.ps1 | iex
+```
+
+Then create a project and open it in your agent:
+
+```sh
+fabplane-mcp init ./my-board
+cd ./my-board && claude   # or: codex
+```
+
+## Start a project (offline tarball)
 
 Use Node.js 22 or later (tested with Node 24 and npm 11). Run these commands
 from a new installation directory. Keep it separate from your projects.

@@ -16,16 +16,31 @@ async function download(asset, archive) {
     throw Error("Unexpected download redirect");
   const hash = createHash("sha256");
   let bytes = 0;
+  let lastPct = -5;
+  let lastLog = Date.now();
+  const totalMb = (asset.bytes / (1024 * 1024)).toFixed(1);
+  const logProgress = (force = false) => {
+    if (asset.bytes <= 0) return;
+    const pct = Math.min(100, Math.floor((bytes * 100) / asset.bytes));
+    const now = Date.now();
+    if (!force && pct < lastPct + 5 && now - lastLog < 2000) return;
+    lastPct = pct;
+    lastLog = now;
+    const doneMb = (bytes / (1024 * 1024)).toFixed(1);
+    console.error(`Downloading fabPlane MCP: ${pct}% (${doneMb}/${totalMb} MB)`);
+  };
   await pipeline(response.body, async function* (source) {
     for await (const chunk of source) {
       bytes += chunk.length;
       if (bytes > asset.bytes) throw Error("Archive larger than expected");
       hash.update(chunk);
+      logProgress();
       yield chunk;
     }
   }, createWriteStream(archive, { flags: "wx" }));
   if (bytes !== asset.bytes || hash.digest("hex") !== asset.sha256)
     throw Error("Archive checksum mismatch");
+  if (lastPct < 100 && bytes > 0) logProgress(true);
 }
 
 async function install() {
