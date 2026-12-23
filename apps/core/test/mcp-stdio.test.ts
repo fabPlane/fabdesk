@@ -387,6 +387,10 @@ describe("stdio standalone mode matches daemon v2 default and app toolset exclus
     await writeFile(join(dir, "led.kicad_pro"), "{}");
     await writeFile(join(dir, "led.kicad_sch"), "(kicad_sch)");
     await writeFile(join(dir, "led.kicad_pcb"), "(kicad_pcb)");
+    const file = await connect(["--mode", "edit", "--project", join(dir, "led.kicad_pcb")], false);
+    try {
+      expect((await file.listTools()).tools.map(t => t.name)).toContain("project_import_copy");
+    } finally { await file.close(); }
     const copy = dir + "-editable";
     const source = await connect([...args, "--approve-import-copy", copy], false);
     try {

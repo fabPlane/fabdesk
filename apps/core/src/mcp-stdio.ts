@@ -3,8 +3,8 @@
  * the activity; otherwise `--standalone` runs the registry in-process.
  */
 import { existsSync } from "node:fs";
-import { mkdir, readdir, realpath } from "node:fs/promises";
-import { join, resolve } from "node:path";
+import { mkdir, readdir, realpath, stat } from "node:fs/promises";
+import { basename, dirname, extname, join, resolve } from "node:path";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 import type { Transport } from "@modelcontextprotocol/sdk/shared/transport.js";
@@ -209,11 +209,15 @@ export async function runMcpStdio(opts: McpStdioOptions = {}): Promise<void> {
       // incompatible or unauthorized daemons still fail closed. Revalidate
       // after opening the project store before exposing any local tools.
       if (opts.mode === "edit" && requestedMode === "edit" && opts.project && projectDir) {
-        const entries = await readdir(projectDir).catch(() => null);
-        if (entries && (entries.length === 0 || (!entries.includes("fabdesk.json") &&
-            entries.some(name => /\.kicad_pro$/i.test(name)) &&
-            entries.some(name => /\.kicad_sch$/i.test(name)) &&
-            entries.some(name => /\.kicad_pcb$/i.test(name))))) {
+        const file = /\.kicad_(pro|sch|pcb)$/i.test(projectDir) &&
+          (await stat(projectDir).catch(() => null))?.isFile();
+        const directory = file ? dirname(projectDir) : projectDir;
+        const entries = await readdir(directory).catch(() => null);
+        const stems = file ? [basename(projectDir, extname(projectDir))]
+          : entries?.filter(name => name.endsWith(".kicad_pro")).map(name => basename(name, ".kicad_pro"));
+        const complete = stems?.some(stem => ["pro", "sch", "pcb"].every(ext =>
+          entries?.includes(stem + ".kicad_" + ext)));
+        if (entries && ((!file && entries.length === 0) || (!entries.includes("fabdesk.json") && complete))) {
           return standalone(opts, projectDir, requestedMode, requestedDomains, true);
         }
       }
