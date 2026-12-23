@@ -15,6 +15,8 @@ const cwd = await realpath(await mkdtemp(join(tmpdir(), "MCP clean install ")));
 const launcher = join(cwd, "node_modules/@fabplane/mcp/launch.mjs");
 const board = join(await mkdtemp(join(cwd, "design ")), "demo board.kicad_pcb");
 const env = {
+  ...(process.platform === "linux" && process.env.MCP_TEST_LIBRARY_PATH ? { LD_LIBRARY_PATH: process.env.MCP_TEST_LIBRARY_PATH } : {}),
+  ...(process.platform === "linux" && process.env.MCP_TEST_FONTCONFIG_FILE ? { FONTCONFIG_FILE: process.env.MCP_TEST_FONTCONFIG_FILE } : {}),
   ...(process.platform === "win32" ? {
     PATH: process.env.PATH, SystemRoot: process.env.SystemRoot, USERPROFILE: cwd,
     TEMP: tmpdir(), TMP: tmpdir(), LOCALAPPDATA: cwd, APPDATA: cwd, ComSpec: process.env.ComSpec,

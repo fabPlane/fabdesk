@@ -65,6 +65,9 @@ jobs:
           gh release download "backend-${commit:0:10}" --repo fabPlane/fab_pcb --pattern "$asset" --dir dist
           tar --exclude='*/.git' --exclude='*/.git/*' -xzf "dist/$asset" -C "dist/pcb/$TARGET"
           rm "dist/$asset"
+      - name: Provide KiCad host libraries on the NAS
+        if: runner.os == 'Linux'
+        run: bash scripts/ci/setup-mcp-linux.sh
       - name: Compile native core for Desktop
         run: bun run --cwd apps/core build --only "bun-$TARGET" --channel public
       - name: Desktop supervisor and daemon design test
