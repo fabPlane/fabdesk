@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { readdir, readFile } from "node:fs/promises";
-import { basename, join, relative, sep } from "node:path";
+import { basename, join, posix, relative, sep } from "node:path";
 import { diffBoards } from "./diff";
 import { snapshotFromKicadPcb } from "./kicad-pcb";
 import {
@@ -169,6 +169,8 @@ export type CaptureDesignFileInput = {
 export type CaptureDesignRevisionInput = {
   files: CaptureDesignFileInput[];
   kicadXmlNetlist?: string;
+  /** Optional relative path of the active root schematic (scopes sheet hierarchy). */
+  rootSchematic?: string;
 };
 
 export type NativeObjectsDiff = {
@@ -663,6 +665,64 @@ function parsePcbKeepouts(pcbText: string): ZoneSnapshot[] {
 }
 
 /**
+ * Resolve the active schematic hierarchy starting from the root schematic, following
+ * `(sheet ... (property "Sheetfile" "..."))` links. Unreferenced backup schematics
+ * (e.g. under `scratch/` or unpacked release copies) are excluded while legitimate
+ * nested/reused sheets and active-sheet duplicates remain intact (#191).
+ */
+export function selectActiveSchematicSheets(
+  schSheets: ReadonlyArray<{ path: string; text: string }>,
+  pcbPath?: string,
+  explicitRoot?: string,
+): Array<{ path: string; text: string }> {
+  if (schSheets.length <= 1) return [...schSheets];
+  const byPath = new Map(schSheets.map((s) => [normalizePath(s.path), s]));
+  let rootPath: string | undefined;
+  if (explicitRoot) {
+    const norm = normalizePath(explicitRoot);
+    if (byPath.has(norm)) rootPath = norm;
+  }
+  if (!rootPath && pcbPath) {
+    const candidate = normalizePath(pcbPath).replace(/\.kicad_pcb$/i, ".kicad_sch");
+    if (byPath.has(candidate)) rootPath = candidate;
+  }
+  if (!rootPath && byPath.has("board.kicad_sch")) {
+    rootPath = "board.kicad_sch";
+  }
+  if (!rootPath) {
+    const topLevel = [...byPath.keys()].filter((p) => !p.includes("/"));
+    if (topLevel.length === 1) rootPath = topLevel[0];
+  }
+  if (!rootPath) return [...schSheets];
+
+  const visited = new Set<string>();
+  const queue: string[] = [rootPath];
+  while (queue.length > 0) {
+    const current = queue.shift()!;
+    if (visited.has(current)) continue;
+    const sheet = byPath.get(current);
+    if (!sheet) continue;
+    visited.add(current);
+    const dir = posix.dirname(current);
+    for (const block of topLevelBlocks(sheet.text, "sheet")) {
+      const target =
+        propertyValue(block.body, "Sheetfile") ??
+        propertyValue(block.body, "Sheet file");
+      if (!target) continue;
+      const cleanTarget = target.replace(/\\/g, "/").trim();
+      if (!cleanTarget) continue;
+      const resolved = posix.normalize(dir === "." ? cleanTarget : posix.join(dir, cleanTarget));
+      if (byPath.has(resolved) && !visited.has(resolved)) {
+        queue.push(resolved);
+      }
+    }
+  }
+  return [...visited]
+    .sort((a, b) => a.localeCompare(b))
+    .map((p) => byPath.get(p)!);
+}
+
+/**
  * Capture a four-view `DesignRevision` from raw source files and an optional KiCad XML netlist.
  * Never merges schematic-only parts away when a PCB is present, and preserves per-file native object multisets.
  */
@@ -702,11 +762,12 @@ export function captureDesignRevision(input: CaptureDesignRevisionInput): Design
   const revisionSeed = sourceFiles.map((f) => `${f.path}\0${f.sha256}`).join("\n");
   const revisionId = sha256Hex(revisionSeed);
 
-  // View 1: Schematic Intent (prefer XML netlist for electrical truth, enrich with schematic positions)
+  // View 1: Schematic Intent (prefer XML netlist for electrical truth, enrich with active schematic hierarchy)
+  const activeSchSheets = selectActiveSchematicSheets(schSheets, pcbSource?.path, input.rootSchematic);
   let schematicIntent: SchematicIntentView;
-  if (input.kicadXmlNetlist && schSheets.length > 0) {
+  if (input.kicadXmlNetlist && activeSchSheets.length > 0) {
     const fromXml = parseSchematicIntentFromXml(input.kicadXmlNetlist);
-    const fromSch = parseSchematicIntentFromSch(schSheets);
+    const fromSch = parseSchematicIntentFromSch(activeSchSheets);
     const schByRef = new Map(fromSch.components.map((c) => [c.ref, c]));
     const enriched = fromXml.components.map((c) => {
       const s = schByRef.get(c.ref);
@@ -727,8 +788,8 @@ export function captureDesignRevision(input: CaptureDesignRevisionInput): Design
     };
   } else if (input.kicadXmlNetlist) {
     schematicIntent = parseSchematicIntentFromXml(input.kicadXmlNetlist);
-  } else if (schSheets.length > 0) {
-    schematicIntent = parseSchematicIntentFromSch(schSheets);
+  } else if (activeSchSheets.length > 0) {
+    schematicIntent = parseSchematicIntentFromSch(activeSchSheets);
   } else {
     schematicIntent = { present: false, source: "none", components: [], nets: [], ambiguities: [] };
   }
@@ -801,7 +862,7 @@ export function captureDesignRevision(input: CaptureDesignRevisionInput): Design
  */
 export async function captureDesignRevisionFromDirectory(
   dir: string,
-  opts: { kicadXmlNetlist?: string; pcbFile?: string } = {},
+  opts: { kicadXmlNetlist?: string; pcbFile?: string; rootSchematic?: string } = {},
 ): Promise<DesignRevision> {
   const collected: CaptureDesignFileInput[] = [];
 
@@ -828,6 +889,7 @@ export async function captureDesignRevisionFromDirectory(
   return captureDesignRevision({
     files: collected,
     ...(opts.kicadXmlNetlist ? { kicadXmlNetlist: opts.kicadXmlNetlist } : {}),
+    ...(opts.rootSchematic ? { rootSchematic: opts.rootSchematic } : {}),
   });
 }
 
