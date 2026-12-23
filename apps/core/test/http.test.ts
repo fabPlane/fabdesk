@@ -783,9 +783,10 @@ describe("http daemon", () => {
     expect(names).not.toContain("silk_art");
     expect(daemon.mcp.activeCount()).toBe(1);
 
-    // Without a project selector the tool asks for one; with it, it works.
+    // Without a project selector project_status lists available projects instead of failing (#180).
     const noProject = await a.client.callTool({ name: "project_status", arguments: {} });
-    expect(noProject.isError).toBe(true);
+    expect(noProject.isError).toBeFalsy();
+    expect(noProject.structuredContent).toMatchObject({ project: null });
     const withProject = await a.client.callTool({
       name: "project_status",
       arguments: { project: "MCP Project" },

@@ -21,7 +21,15 @@ export async function exerciseDesign({ runtime, config, cwd, env, cli, project, 
     if (setup) {
       const names = async () => (await client.listTools()).tools.map(tool => tool.name);
       assert((await names()).includes(setup.name));
-      assert(!(await names()).includes("circuit_build"));
+      if (setup.name === "project_import_copy") {
+        assert(!(await names()).includes("circuit_build"));
+      } else {
+        // Empty-folder edit setup exposes design tools up front for caching clients (#186),
+        // but rejects writes before project_create runs.
+        assert((await names()).includes("circuit_build"));
+        const pre = await client.callTool({ name: "circuit_build", arguments: { showSchema: true } });
+        assert(pre.isError, "circuit_build must be blocked before project_create");
+      }
       await call(setup.name, setup.args);
       assert((await names()).includes("circuit_build"));
     }

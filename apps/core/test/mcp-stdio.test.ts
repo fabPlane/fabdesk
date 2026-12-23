@@ -309,6 +309,8 @@ describe("stdio standalone mode matches daemon v2 default and app toolset exclus
       "led.kicad_sch": '(kicad_sch (sheet (property "Sheetfile" "child.kicad_sch")))',
       "child.kicad_sch": "(kicad_sch)",
       "led.kicad_dru": "(version 1)",
+      "fp-lib-table": "(fp_lib_table (version 7))\n",
+      "sym-lib-table": "(sym_lib_table (version 7))\n",
     };
     for (const [name, content] of Object.entries(files)) await writeFile(join(source, name), content);
     const args = ["--mode", "edit", "--project", source];
@@ -356,7 +358,15 @@ describe("stdio standalone mode matches daemon v2 default and app toolset exclus
     const dir = await mkdtemp(join(tmpdir(), "empty board "));
     const client = await connectStandalone({ FABDESK_DISABLE_KICAD_CLI: "1" }, ["--mode", "edit", "--project", dir]);
     try {
-      expect((await client.listTools()).tools.map(t => t.name).sort()).toEqual(["fabplane_status", "project_create"]);
+      const listed = (await client.listTools()).tools.map(t => t.name);
+      // Expose the full design toolset alongside project_create from init for caching clients (#186),
+      // while blocking design writes until project_create initializes the folder.
+      expect(listed).toContain("fabplane_status");
+      expect(listed).toContain("project_create");
+      expect(listed).toContain("circuit_build");
+      const preWrite = await client.callTool({ name: "circuit_build", arguments: { showSchema: true } });
+      expect(preWrite.isError).toBe(true);
+      expect(JSON.stringify(preWrite.content)).toContain("project_create");
       expect((await client.callTool({ name: "project_create", arguments: {} })).isError).toBe(true);
       expect(await readdir(dir)).toEqual([]);
     } finally { await client.close(); }

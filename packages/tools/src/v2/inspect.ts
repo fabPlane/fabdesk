@@ -274,10 +274,10 @@ export const project_status = defineTool({
     }
     let project = ctx.project;
     if (projectArg) {
-      if (ctx.accessMode === "review" && ctx.project) {
+      if (ctx.project && (ctx.accessMode === "review" || ctx.services.runtimeMode === "standalone")) {
         const matchesBound = [ctx.project.id, ctx.project.name, ctx.project.dir, ctx.project.reviewSource].includes(projectArg);
         if (!matchesBound) {
-          throw new ToolError("Review mode is bound to the current project only.", "precondition");
+          throw new ToolError("Use the currently selected project. Check fabplane_status.", "precondition");
         }
       } else {
         const resolved = await ctx.services.projects.resolve(projectArg);

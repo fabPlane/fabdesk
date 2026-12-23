@@ -59,8 +59,13 @@ async function nativeFiles(source: ProjectHandle): Promise<Files> {
   await add(boardPcb, "board.kicad_pcb");
   await add(boardSch, "board.kicad_sch");
   await add(boardPro, "board.kicad_pro");
+  const entries = await readdir(source.dir);
   const rules = boardPcb.replace(/\.kicad_pcb$/i, ".kicad_dru");
-  if ((await readdir(source.dir)).includes(rules)) await add(rules, "board.kicad_dru");
+  if (entries.includes(rules)) await add(rules, "board.kicad_dru");
+  // Preserve project library tables so imported boards keep clean DRC/ERC and footprint links (#185).
+  for (const tableFile of ["fp-lib-table", "sym-lib-table"]) {
+    if (entries.includes(tableFile)) await add(tableFile, tableFile);
+  }
   return files;
 }
 

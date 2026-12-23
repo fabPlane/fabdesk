@@ -361,13 +361,20 @@ async function proxyToDaemon(
 async function serveStdio(server: Server | McpServer): Promise<void> {
   const transport = new StdioServerTransport();
   const { promise, resolve } = Promise.withResolvers<void>();
-  process.stdin.once("end", resolve);
-  transport.onclose = resolve;
+  const done = () => resolve();
+  process.stdin.once("end", done);
+  process.stdin.once("close", done);
+  process.once("SIGINT", done);
+  process.once("SIGTERM", done);
+  transport.onclose = done;
   try {
     await server.connect(transport);
-    if (!process.stdin.readableEnded) await promise;
+    if (!process.stdin.readableEnded && !process.stdin.destroyed) await promise;
   } finally {
-    process.stdin.off("end", resolve);
+    process.stdin.off("end", done);
+    process.stdin.off("close", done);
+    process.off("SIGINT", done);
+    process.off("SIGTERM", done);
     await server.close().catch(() => {});
   }
 }
@@ -631,9 +638,9 @@ async function standalone(
         accessMode: surface.accessMode,
       });
       const setupInstructions = setup
-        ? (native ? "The selected KiCad source is read-only. For edits use project_import_copy with user approval."
-          : "Start with project_create to initialize the selected empty directory.")
-          + " After setup refresh tools/list and verify fabplane_status before editing.\n"
+        ? (native
+            ? "The selected KiCad source is read-only. For edits use project_import_copy with user approval. After import refresh tools/list and verify fabplane_status before editing.\n"
+            : "Start by calling project_create({}) to initialize this empty directory as an editable FabPlane project, then proceed directly with circuit_build and the design tools in the same session.\n")
         : "";
       const server = new McpServer(
         { name: "fabdesk", title: "fabPlane", version: config.version, icons: FABDESK_SERVER_ICONS },
@@ -642,8 +649,23 @@ async function standalone(
           maxToolInputElements: MCP_MAX_TOOL_INPUT_ELEMENTS,
         },
       );
+      const preInitReadOnlyTools = new Set([
+        "fabplane_status",
+        "project_status",
+        "read_guide",
+        "parts_search",
+        "part_describe",
+        "engine_setup",
+        "python_info",
+      ]);
       const attachment = attachToRegistry(server, surface.registry, req => {
         if (!setup) return context(req);
+        if (settingUp && !native && !preInitReadOnlyTools.has(req.def.name)) {
+          throw new ToolError(
+            "This empty directory is not initialized yet. Call project_create({}) first to initialize it as an editable FabPlane project, then retry.",
+            "precondition",
+          );
+        }
         if (req.projectRef && ![defaultProject?.dir, defaultProject?.id, defaultProject?.name].includes(req.projectRef))
           throw new ToolError("Use the currently selected project. Check fabplane_status.", "precondition");
         return context({ ...req, projectRef: undefined, accessMode: settingUp ? "review" : surface.accessMode });
@@ -651,7 +673,12 @@ async function standalone(
         ...surface.attachOptions,
         ...(setup ? {
           toolsOnly: true,
-          initialTools: surface.registry.list().filter(def => native ? isToolAllowedInMode(def, "review") : def.name === "fabplane_status").map(def => def.name),
+          // Plain KiCad sources stay strictly review-only until approved import; empty edit folders
+          // expose the full design toolset up front so clients that cache tools/list (e.g. Codex)
+          // can proceed immediately after project_create({}) without a mid-turn refresh (#186).
+          ...(native ? {
+            initialTools: surface.registry.list().filter(def => isToolAllowedInMode(def, "review")).map(def => def.name),
+          } : {}),
         } : {}),
         durableWaitMs: (client) =>
           durableWaitForClient(client, { ...(opts.toolTimeoutSec ? { toolTimeoutSec: opts.toolTimeoutSec } : {}) }),
