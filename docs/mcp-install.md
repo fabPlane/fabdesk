@@ -9,7 +9,7 @@ access. Save changes in KiCad first. The file reader cannot see unsaved edits.
 In Desktop, create a PCB project and use the built-in chat. You can skip
 the rest of this guide.
 
-For standalone use, keep the supplied `INSTALL.md` beside its Linux x64
+For standalone use, keep the supplied `INSTALL.md` beside the matching
 archive and tell your agent, “Follow INSTALL.md to set up fabPlane MCP and
 start my PCB design.” It checks the archive, installs the tools under your
 home directory, creates a new project and tests standalone MCP edit access.
@@ -33,14 +33,14 @@ Choose the entry point you have. Use one server entry per client.
 
 | Entry point | How to launch |
 | --- | --- |
-| Linux x64 npm candidate | Install the tarball below. The launcher supplies the `mcp` subcommand. |
+| Native npm candidate | Install the tarball below. The launcher supplies the `mcp` subcommand. |
 | Installed Desktop | Use [the core executable](#locating-the-binary) with `mcp --mode review --project /absolute/path/to/board.kicad_pcb`. |
 | Development checkout | Follow the [repository setup](../README.md), then use `bun run /absolute/path/to/fabdesk/apps/core/src/main.ts mcp --standalone --mode review --project /absolute/path/to/board.kicad_pcb`. |
 
 These are stdio servers. A client launches the process and reads protocol
 messages from stdout. An idle terminal waiting for input is expected.
 
-### Linux x64 candidate
+### Native candidates
 
 **The package is unpublished.** A bare `npx -y @fabplane/mcp` in a fresh
 directory cannot fetch this candidate from npm. If you already have the
@@ -251,6 +251,14 @@ does not replay a write. Independent runtimes do not transfer running jobs.
 
 ## Build and verify the npm candidate
 
+Use the candidate matching your machine. The native test workflow targets
+Apple Silicon (`darwin-arm64`) and Windows x64 (`windows-x64`). It builds
+the public Desktop core and exercises the Desktop supervisor and daemon
+without opening Electron. It runs the same two-net board test on the
+standalone package and verifies the generated agent instructions twice.
+The archives are unsigned test builds. Installer signing, notarization and
+interactive client approval are separate release checks.
+
 From a Linux x64 checkout with dependencies installed, stage the matching
 PCB backend under `dist/pcb/linux-x64` as in the release workflow. Set
 `FABPLANE_PCB_DIR` to use an alternate extracted bundle. The default build
@@ -273,6 +281,14 @@ not publish.
 node scripts/mcp-launcher/pack.mjs
 node scripts/mcp-launcher/smoke.mjs "dist/mcp/fabplane-mcp-0.0.0-rc.$(git rev-parse --short=12 HEAD).tgz"
 ```
+
+For native macOS or Windows builds, substitute the target above for
+`linux-x64` in the backend download. The builder detects the host and
+writes to `dist/mcp/<target>`. Run `node scripts/mcp-launcher/install-smoke.mjs dist/mcp/<target>`
+only on your own build output, followed by the smoke script with that
+folder's tarball. To cross-build on Linux, set `FABPLANE_MCP_TARGET` and
+stage both backends at the same KiCad commit. Cross-builds use host KiCad
+to generate blank documents and still require native execution tests.
 
 Choose a temporary filesystem with at least 10 GiB free after installation
 for the router. The smoke test installs offline with an empty npm cache,

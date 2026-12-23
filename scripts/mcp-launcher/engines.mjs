@@ -1,18 +1,20 @@
 // Stage just the redistributable engineering tools. The MCP core runs the
 // bridge itself. Never copy the Desktop bridge, private modules or Git metadata.
+import { host, platform } from "./targets.mjs";
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { cpSync, existsSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { basename, join, resolve, sep } from "node:path";
 
-export function stageEngines(stage, source) {
+export function stageEngines(stage, source, target) {
+  const layout = platform(target);
   const root = realpathSync(source);
   const manifest = JSON.parse(readFileSync(join(root, "bundle.json"), "utf8"));
   const fr = manifest.freerouting;
-  if (manifest.format !== 1 || manifest.target !== "linux-x64" ||
+  if (manifest.format !== 1 || manifest.target !== target ||
       !/^\d+\.\d+\.\d+$/.test(fr?.version) ||
       fr.jar !== `freerouting/freerouting-${fr.version}.jar` ||
-      fr.java !== "freerouting/jre/bin/java") throw Error("Expected a Linux x64 PCB bundle with Freerouting and Java");
+      fr.java !== layout.java) throw Error("Expected a " + target + " PCB bundle with Freerouting and Java");
   const hash = createHash("sha256").update(readFileSync(join(root, fr.jar))).digest("hex");
   if (hash !== fr.jarSha256) throw Error("Freerouting JAR checksum mismatch");
   const out = join(stage, "engines");
@@ -36,10 +38,15 @@ export function stageEngines(stage, source) {
   }
   for (const file of ["kicad/licenses/LICENSE", "libraries/footprints/LICENSE.md", "libraries/symbols/LICENSE.md",
     "libraries/footprints/Resistor_SMD.pretty/R_0603_1608Metric.kicad_mod", "libraries/symbols/Device.kicad_sym",
-    "freerouting/licenses/NOTICE.txt", "kicad/share/kicad/schemas/api.v1.schema.json"]) {
+    "freerouting/licenses/NOTICE.txt", layout.cli, layout.java, layout.stock + "/schemas/api.v1.schema.json"]) {
     if (!existsSync(join(out, file))) throw Error(`Missing required engine file: ${file}`);
   }
-  const cli = join(out, "kicad/kicad-cli");
+  // Cross builds generate blank documents with the same KiCad commit on the build host.
+  const native = target === host;
+  const hostRoot = resolve("dist/pcb", host);
+  if (!native && readFileSync(join(hostRoot, "kicad/KICAD_COMMIT"), "utf8").trim() !== commit)
+    throw Error("Cross builds require the same KiCad commit on the host");
+  const cli = native ? join(out, layout.cli) : join(hostRoot, platform(host).cli);
   execFileSync(cli, ["api-server", "--help"]);
   // Generate blank documents with this exact KiCad build. A hand-written
   // legacy PCB can force a lossy downgrade on the very first outline edit.
@@ -52,6 +59,6 @@ export function stageEngines(stage, source) {
   execFileSync(cli, ["pcb", "upgrade", pcb]);
   execFileSync(cli, ["sch", "upgrade", sch]);
   rmSync(join(out, "blank.kicad_prl"), { force: true });
-  execFileSync(join(out, fr.java), ["-version"], { stdio: "pipe" });
+  if (native) execFileSync(join(out, fr.java), ["-version"], { stdio: "pipe" });
   writeFileSync(join(out, "versions.json"), JSON.stringify({ kicadCommit: commit, freerouting: fr.version }));
 }

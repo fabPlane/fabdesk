@@ -1,0 +1,81 @@
+name: Native MCP
+on:
+  pull_request:
+    paths:
+      - ".github/workflows/mcp-native.yml"
+      - "scripts/mcp-launcher/**"
+      - "apps/core/src/project-mcp.ts"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: native-mcp-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  smoke:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { runner: macos-15, target: darwin-arm64 }
+          - { runner: windows-2025, target: windows-x64 }
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 35
+    defaults:
+      run:
+        shell: bash
+    env:
+      TARGET: ${{ matrix.target }}
+      FABDESK_TELEMETRY_ENABLED: "false"
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+          submodules: true
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 24
+          package-manager-cache: false
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.4.0
+      - run: bun install --frozen-lockfile --ignore-scripts
+      - name: Stage pinned native PCB backend
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          node --input-type=module -e 'import { host } from "./scripts/mcp-launcher/targets.mjs"; if (host !== process.env.TARGET) throw Error(host)'
+          commit="$(git -C vendor/fab_pcb rev-parse HEAD)"
+          asset="fp-pcb-backend-$TARGET.tar.gz"
+          mkdir -p "dist/pcb/$TARGET"
+          gh release download "backend-${commit:0:10}" --repo fabPlane/fab_pcb --pattern "$asset" --dir dist
+          tar --exclude='*/.git' --exclude='*/.git/*' -xzf "dist/$asset" -C "dist/pcb/$TARGET"
+          rm "dist/$asset"
+      - name: Compile native core for Desktop
+        run: bun run --cwd apps/core build --only "bun-$TARGET" --channel public
+      - name: Desktop supervisor and daemon design test
+        id: desktop
+        run: bun scripts/mcp-launcher/desktop-smoke.mjs
+      - name: Build native standalone archive and agent instructions
+        if: ${{ !cancelled() && (success() || steps.desktop.outcome == 'failure') }}
+        id: pack
+        run: node scripts/mcp-launcher/pack.mjs
+      - name: Exercise agent installation in a fresh home
+        if: ${{ !cancelled() && steps.pack.outcome == 'success' }}
+        run: node scripts/mcp-launcher/install-smoke.mjs "dist/mcp/$TARGET"
+      - name: Offline install, standalone design and read-only inspection
+        if: ${{ !cancelled() && steps.pack.outcome == 'success' }}
+        run: node scripts/mcp-launcher/smoke.mjs dist/mcp/"$TARGET"/*.tgz
+      - name: Keep tested unsigned candidates for internal testing
+        uses: actions/upload-artifact@v4
+        with:
+          name: mcp-${{ matrix.target }}
+          path: |
+            dist/mcp/${{ matrix.target }}/*.tgz
+            dist/mcp/${{ matrix.target }}/INSTALL.md
+          if-no-files-found: error
+          retention-days: 5

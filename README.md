@@ -11,7 +11,7 @@ with an existing KiCad design from the terminal.
 **Desktop** users can open fabPlane and describe the board in chat. No MCP
 installation is needed.
 
-**Standalone** users with the Linux x64 candidate can point Claude Code or
+**Standalone** users with the candidate for their platform can point Claude Code or
 Codex at the supplied `INSTALL.md` next to the archive. For example,
 
 > Follow INSTALL.md to set up fabPlane MCP and start a new LED board.
@@ -21,8 +21,7 @@ trust prompt and reopen the new folder if the client needs to reload MCP.
 
 ## Inspect a KiCad board with an agent
 
-Start with the [MCP setup guide](docs/mcp-install.md). The **Linux x64 npm
-release candidate is unpublished**. You can use a local tarball or run the
+Start with the [MCP setup guide](docs/mcp-install.md). The **native npm release candidates are unpublished**. You can use a local tarball or run the
 server from a development checkout. The [full standalone package](scripts/mcp-launcher/README.md)
 includes KiCad, libraries, Java and Freerouting. Run `fabplane-mcp doctor /path/to/my-board`
 to verify a standalone project and its edit access.

@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import { host, platform } from "./targets.mjs";
 import { projectMcpIgnores, writeProjectMcp } from "./project-mcp.mjs";
 import { createHash, randomUUID } from "node:crypto";
 import { createReadStream, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
@@ -6,7 +7,8 @@ import { fileURLToPath } from "node:url";
 import { spawn, spawnSync } from "node:child_process";
 import { basename, join, resolve } from "node:path";
 
-const runtime = fileURLToPath(new URL("./fabdesk-core", import.meta.url));
+const layout = platform(host);
+const runtime = fileURLToPath(new URL(layout.core, import.meta.url));
 const expected = readFileSync(new URL("./runtime.sha256", import.meta.url), "utf8").trim();
 const hash = createHash("sha256");
 for await (const chunk of createReadStream(runtime)) hash.update(chunk);
@@ -29,7 +31,7 @@ if (bundled) {
     env.FABDESK_BUNDLED_FREEROUTING_VERSION = freerouting;
   }
   if (!env.FP_PCB_JAVA && !env.FREEROUTING_JAVA && !env.FABDESK_FREEROUTING_JAVA)
-    env.FABDESK_FREEROUTING_JAVA = join(engines, "freerouting/jre/bin/java");
+    env.FABDESK_FREEROUTING_JAVA = join(engines, layout.java);
 }
 
 const args = process.argv.slice(2);

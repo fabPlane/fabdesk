@@ -1,9 +1,11 @@
 # fabPlane MCP for KiCad
 
-The full Linux x64 package includes the MCP server, a compatible KiCad CLI,
+The full package includes the MCP server, a compatible KiCad CLI,
 symbol and footprint libraries, Freerouting and Java. Desktop, Bun, an account
 and a network connection are optional for local design. The package is a
-private release candidate.
+private release candidate. Use the archive for your system (Linux x64,
+macOS Apple Silicon or Windows x64). These test archives are unsigned.
+Use Node.js 22 or later and the system tar utility for agent setup.
 
 Keep the supplied `INSTALL.md` next to the archive. Tell Claude Code or
 Codex, “Follow INSTALL.md to set up fabPlane MCP and start a new PCB.”
@@ -18,11 +20,11 @@ from a new installation directory. Keep it separate from your projects.
 
 ```bash
 npm install --offline --ignore-scripts --no-audit /absolute/path/to/fabplane-mcp-candidate.tgz
-./node_modules/.bin/fabplane-mcp doctor
-./node_modules/.bin/fabplane-mcp init ../my-board
+node node_modules/@fabplane/mcp/launch.mjs doctor
+node node_modules/@fabplane/mcp/launch.mjs init ../my-board
 ```
 
-Substitute the actual tarball name. The full package takes about 944 MiB
+Substitute the actual tarball name. The full package takes roughly 1 GiB
 installed, plus npm's cache. Routing requires at least 10 GiB free on the
 project filesystem. On minimal Debian 13 systems the tested OS prerequisites
 were `libwebkit2gtk-4.1-0 libopengl0 libgl1 libsecret-1-0 fonts-dejavu-core`.
