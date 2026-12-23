@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import { projectMcpIgnores, writeProjectMcp } from "./project-mcp.mjs";
 import { createHash, randomUUID } from "node:crypto";
 import { createReadStream, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
@@ -83,15 +84,16 @@ if (args[0] === "init") {
   write("board.kicad_pro", "{}");
   write("board.kicad_pcb", pcb);
   write("board.kicad_sch", sch.replace("11111111-1111-4111-8111-111111111111", randomUUID()));
-  write(".gitignore", ".fabdesk/\nrenders/\nexports/");
+  write(".gitignore", ".fabdesk/\nrenders/\nexports/\n" + projectMcpIgnores.trimEnd());
   write("fabdesk.json", JSON.stringify({
     schema: 1, id: `prj_${randomUUID()}`, name: basename(dir), board: {}, createdAt: now, updatedAt: now,
   }, null, 2));
-  // Use absolute paths so GUI clients need neither a shell PATH nor a particular cwd.
-  console.log(JSON.stringify({ mcpServers: { fabplane: {
-    command: process.execPath,
-    args: [fileURLToPath(import.meta.url), "--standalone", "--mode", "edit", "--project", dir],
-  } } }, null, 2));
+  const config = writeProjectMcp(dir, process.execPath, [fileURLToPath(import.meta.url), "--standalone", "--mode", "edit"]);
+  if (process.stdout.isTTY) {
+    console.log("Open Claude Code or Codex in " + dir + ". The fabplane MCP server is configured.");
+  } else {
+    console.log(JSON.stringify(config, null, 2));
+  }
   process.exit(0);
 }
 const child = spawn(runtime, ["mcp", ...args], { env, stdio: "inherit" });

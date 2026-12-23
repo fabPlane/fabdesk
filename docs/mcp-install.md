@@ -4,6 +4,21 @@ The local server can read saved boards and schematics and extract a parts
 list without Desktop, a KiCad installation, a fabPlane account or network
 access. Save changes in KiCad first. The file reader cannot see unsaved edits.
 
+## Start a new design
+
+Create a PCB project in Desktop or use the standalone `init` command below.
+Open Claude Code or Codex in the new folder. Accept the client's normal
+trust or MCP prompt if shown. Ask it to run `fabplane_status` and confirm the
+project name and edit access. With Desktop open, expect `daemon`. Projects
+created by standalone `init` use `standalone` even if Desktop is running.
+
+New projects include local `.mcp.json` and `.codex/config.toml` entries for
+`fabplane`. Both are Git-ignored and contain absolute machine paths. Do not
+copy them to another project. Removing them disables this automatic setup.
+Existing projects and global client settings are untouched. Keep the AppImage
+open when using its bundled server. For other clients or existing boards,
+use the manual instructions below.
+
 ## Start in review mode
 
 Choose the entry point you have. Use one server entry per client.
@@ -27,7 +42,7 @@ used Node 24 and npm 11. Substitute your actual tarball path below.
 The full package includes KiCad, its libraries, Freerouting and Java.
 See the [standalone quickstart](../scripts/mcp-launcher/README.md) for
 Linux system libraries, disk space and troubleshooting. For an editable
-project, run the following commands and use the printed client configuration.
+project, run the following commands and open the new folder in your agent.
 
 ```bash
 npm install --offline --ignore-scripts --no-audit /absolute/path/to/fabplane-mcp-candidate.tgz

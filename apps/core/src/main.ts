@@ -248,6 +248,7 @@ export async function main(argv: string[] = process.argv.slice(2)): Promise<numb
         mode = str(f, "mode") ? parseAccessMode(str(f, "mode")) : undefined;
         domains = str(f, "domains") ? parseMcpDomains(str(f, "domains")) : undefined;
         await runMcpStdio({
+          ...(str(f, "handshake-file") ? { handshakeFile: str(f, "handshake-file")! } : {}),
           ...(flag(f, "standalone") ? { standalone: true } : {}),
           ...(flag(f, "apps") ? { apps: true } : {}),
           ...(mode ? { mode } : {}),

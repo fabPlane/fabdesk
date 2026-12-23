@@ -26,9 +26,13 @@ The launcher never runs a system package manager.
 and the Java/JAR combination. Fix or clear stale engine overrides before
 continuing. `init` creates a new directory with an empty schematic and PCB in
 the bundled KiCad development format. Older stock KiCad versions may not
-read these files. The command refuses existing directories and prints
-a ready-to-use MCP client configuration with absolute paths. Copy the
-`fabplane` entry into your client's `mcpServers` and reconnect.
+read these files. The command refuses existing directories.
+
+Open Claude Code or Codex in the new project folder and accept any normal
+client trust prompt. The Git-ignored `.mcp.json` and `.codex/config.toml`
+already point to the installed server and this project. Keep the installation
+in place and leave these machine-specific files out of project copies.
+For other clients, use the server entry in `.mcp.json`.
 
 Ask the agent to call `fabplane_status` and confirm standalone edit access.
 Try `parts_search` for `Device:R`, then ask it to build and place a simple

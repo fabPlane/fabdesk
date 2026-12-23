@@ -208,6 +208,36 @@ describe("ProjectStore absolute-path resolution", () => {
 });
 
 describe("ProjectStore custom locations", () => {
+  test("MCP discovery follows draft promotion and respects client edits and removal on restart", async () => {
+    const root = await mkdtemp(join(tmpdir(), "fabdesk-mcp-draft-"));
+    const store = Store.open(":memory:");
+    const open = () => new ProjectStore(store.projects, root, () => {}, {
+      watch: false, mcpCommand: ["core with spaces", "mcp"],
+    });
+    const projects = open();
+    const restarted = open();
+    try {
+      const draft = await projects.create("Idea", undefined, true);
+      expect(await Bun.file(join(draft.path, ".mcp.json")).exists()).toBe(false);
+      const project = await projects.promoteDraft(draft.id, "Final design");
+      const claude = join(project.path, ".mcp.json");
+      const codex = join(project.path, ".codex/config.toml");
+      expect((await Bun.file(claude).json()).mcpServers.fabplane.args).toEqual(["mcp", "--project", project.path]);
+      expect(await Bun.file(join(project.path, ".gitignore")).text()).toContain("/.mcp.json\n/.codex/config.toml");
+      await unlink(claude);
+      await writeFile(codex, "# custom");
+      await restarted.init();
+      expect((await restarted.resolve(project.path))?.id).toBe(project.id);
+      expect(await Bun.file(claude).exists()).toBe(false);
+      expect(await Bun.file(codex).text()).toBe("# custom");
+    } finally {
+      projects.close();
+      restarted.close();
+      store.close();
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
   test("creates outside the default root, avoids existing folders, and survives restart", async () => {
     const dir = await mkdtemp(join(tmpdir(), "fabdesk-location-"));
     const store = Store.open(join(dir, "db.sqlite"));

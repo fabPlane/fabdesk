@@ -74,7 +74,9 @@ async function designSmoke(cwd, env) {
   const doctor = execFileSync(command, ["doctor"], { cwd, env, encoding: "utf8" });
   assert(doctor.includes(join(root, "kicad/kicad-cli")), doctor);
   assert(doctor.includes(join(root, "freerouting/jre/bin/java")), doctor);
-  const config = JSON.parse(execFileSync(command, ["init", project], { cwd, env, encoding: "utf8" }));
+  execFileSync(command, ["init", project], { cwd, env });
+  const config = JSON.parse(await readFile(join(project, ".mcp.json"), "utf8"));
+  assert.match(await readFile(join(project, ".codex/config.toml"), "utf8"), /\[mcp_servers\.fabplane\]/);
   const manifest = await readFile(join(project, "fabdesk.json"));
   assert.equal(spawnSync(command, ["init", project], { cwd, env }).status, 2);
   assert.deepEqual(await readFile(join(project, "fabdesk.json")), manifest);

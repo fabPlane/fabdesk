@@ -24,7 +24,7 @@ beforeAll(async () => {
   daemon = await serve({
     port: 0,
     dataDir: home,
-    handshakeFile: join(home, "daemon.json"),
+    handshakeFile: join(home, "desktop-daemon.json"),
     localAuth: true,
     parentPid: process.pid,
     quiet: true,
@@ -58,7 +58,7 @@ async function connect(
   }
   const transport = new StdioClientTransport({
     command: process.execPath,
-    args: ["run", join(import.meta.dir, "../src/main.ts"), "mcp", "--data-dir", home, ...extraArgs],
+    args: ["run", join(import.meta.dir, "../src/main.ts"), "mcp", "--data-dir", home, "--handshake-file", join(home, "desktop-daemon.json"), ...extraArgs],
     env,
     stderr: "ignore",
   });
@@ -117,6 +117,26 @@ describe("stdio proxy: flat v2 surface for an external agent", () => {
     await writeFile(join(created.path, "board.kicad_pcb"), pcb ?? "(kicad_pcb (version 20240108))\n");
     return created.path;
   };
+
+  test("new Desktop projects connect both clients before the first build", async () => {
+    const created = await (await api("/projects", { method: "POST", body: JSON.stringify({ name: "Fresh board" }) })).json() as { path: string; id: string };
+    const claude = await Bun.file(join(created.path, ".mcp.json")).json();
+    const codex = Bun.TOML.parse(await Bun.file(join(created.path, ".codex/config.toml")).text()) as {
+      mcp_servers: { fabplane: { command: string; args: string[] } };
+    };
+    for (const entry of [claude.mcpServers.fabplane, codex.mcp_servers.fabplane]) {
+      const client = new Client({ name: "project-discovery", version: "1" });
+      try {
+        await client.connect(new StdioClientTransport({ command: entry.command, args: entry.args, cwd: home }));
+        const status = await client.callTool({ name: "fabplane_status", arguments: {} });
+        expect(status.structuredContent).toMatchObject({
+          runtime: "daemon", access: "edit", project: { id: created.id, dir: created.path },
+        });
+      } finally {
+        await client.close();
+      }
+    }
+  }, 30_000);
 
   test("both placed and empty projects expose the flat 19-tool v2 surface and bind the proxy project", async () => {
     const placed = await project("Placed Board", '(kicad_pcb (version 20240108)\n  (footprint "Resistor_SMD:R_0402"\n  )\n)\n');

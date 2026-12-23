@@ -360,8 +360,16 @@ export async function serve(opts: ServeOptions = {}): Promise<Daemon> {
       captureCoreException(e, { "job.kind": job.kind, "job.class": job.jobClass });
     },
   });
+  const coreCommand: [string, ...string[]] = /^(bun|bun-debug)(\.exe)?$/i.test(basename(process.execPath))
+    ? [process.execPath, fileURLToPath(new URL("./main.ts", import.meta.url))]
+    : [process.execPath];
+  const mcpBin = process.env["FABDESK_PROJECT_MCP_BIN"];
+  const mcpCommand: [string, ...string[]] = mcpBin ? [mcpBin] : coreCommand;
   const projects = new ProjectStore(store.projects, config.projectsDir, (e) => bus.emit(e), {
     watch: opts.watchProjects ?? true,
+    ...(opts.parentPid && opts.handshakeFile ? {
+      mcpCommand: [...mcpCommand, "mcp", "--data-dir", config.home, "--handshake-file", config.handshakePath],
+    } : {}),
   });
   await projects.init();
   const funnel = new Funnel({
@@ -557,7 +565,7 @@ export async function serve(opts: ServeOptions = {}): Promise<Daemon> {
   const agentInterface = configuredAgentInterface();
   let mcpUrl = "";
   let cliPath: Promise<string> | undefined;
-  const activeCli = () => cliPath ??= prepareAgentCli(config.home, /^(bun|bun-debug)(\.exe)?$/i.test(basename(process.execPath)) ? [process.execPath, fileURLToPath(new URL("./main.ts", import.meta.url))] : [process.execPath]).catch(error => { cliPath = undefined; throw error; });
+  const activeCli = () => cliPath ??= prepareAgentCli(config.home, coreCommand).catch(error => { cliPath = undefined; throw error; });
   const pythonForAgent = () => agentPython(config.home).catch(error => {
     logger.warn("Agent Python unavailable", { error: String(error) });
     return undefined;

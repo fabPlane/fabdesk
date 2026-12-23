@@ -2,6 +2,7 @@
  * Project store: `~/fabdesk/<slug>/` directories with `fabdesk.json` manifests, mirrored in SQLite
  * for listing/lookup. Emits `project.changed` from a debounced recursive fs.watch.
  */
+import { projectMcpIgnores, writeProjectMcp } from "./project-mcp";
 import { createHash } from "node:crypto";
 import { watch, type FSWatcher } from "node:fs";
 import { mkdir, readdir, readFile, realpath, rename, rm, rmdir, stat } from "node:fs/promises";
@@ -118,7 +119,7 @@ export class ProjectStore implements ProjectResolver {
     private readonly repo: ProjectRepo,
     private readonly rootDir: string,
     private readonly emit: (e: CoreEvent) => void,
-    private readonly opts: { watch?: boolean; debounceMs?: number; workspaceRootDir?: string } = {},
+    private readonly opts: { watch?: boolean; debounceMs?: number; workspaceRootDir?: string; mcpCommand?: [string, ...string[]] } = {},
   ) {}
 
   private workspaceRoot(): string {
@@ -391,6 +392,17 @@ export class ProjectStore implements ProjectResolver {
         };
         return h;
       }
+      // A newly created Desktop project can be empty until its first build.
+      // Only its registered directory can use the managed handle before native files exist.
+      const row = this.repo.get(manifest.id);
+      if (
+        row &&
+        (await realpath(row.path).catch(() => null)) === dir &&
+        (await jailPath(dir, PROJECT_FILES.manifest).catch(() => null)) &&
+        !(await readdir(dir)).some(name => /^board\.kicad_(pro|sch|pcb)$/i.test(name))
+      ) {
+        return this.handle(row.id);
+      }
     }
 
     if (manifest || await stat(join(dir,PROJECT_FILES.manifest)).catch(()=>null)) return null;
@@ -492,6 +504,16 @@ export class ProjectStore implements ProjectResolver {
     return h;
   }
 
+  private configureMcp(dir: string) {
+    if (!this.opts.mcpCommand) return;
+    const [command, ...args] = this.opts.mcpCommand;
+    try {
+      writeProjectMcp(dir, command, args);
+    } catch (error) {
+      logger.warn("Could not configure project MCP clients", { dir, error: String(error) });
+    }
+  }
+
   async create(name: string, parentDirectory?: string, draft = false): Promise<ProjectDetail> {
     const root = await this.parentRoot(parentDirectory);
     await mkdir(root, { recursive: true });
@@ -526,7 +548,8 @@ export class ProjectStore implements ProjectResolver {
     ])
       await mkdir(join(dir, sub), { recursive: true });
     await writeJson(join(dir, PROJECT_FILES.manifest), manifest);
-    await Bun.write(join(dir, ".gitignore"), ".fabdesk/\nrenders/\nexports/\n");
+    await Bun.write(join(dir, ".gitignore"), ".fabdesk/\nrenders/\nexports/\n" + (this.opts.mcpCommand ? projectMcpIgnores : ""));
+    if (!draft) this.configureMcp(dir);
     // Concurrent creations in different parents may reserve the same basename.
     const registeredSlug = this.repo.list().some((project) => project.slug === slug) ? `${slug}-${manifest.id}` : slug;
     this.repo.upsert({ id: manifest.id, name, slug: registeredSlug, path: dir, createdAt: ts, updatedAt: ts });
@@ -584,6 +607,7 @@ export class ProjectStore implements ProjectResolver {
       }
       this.handles.delete(id);
       this.draftIds.delete(id);
+      this.configureMcp(destination);
       if (this.opts.watch !== false) this.watchDir(id, destination);
       destination = null;
       this.emit({ ts: Date.now(), topic: "project.changed", projectId: id, paths: [PROJECT_FILES.manifest] });
@@ -798,7 +822,7 @@ export class ProjectStore implements ProjectResolver {
       for (const e of entries.filter(entry => entry.isFile())) {
         const abs = join(d, e.name);
         const path = relative(dir, abs).split(sep).join("/");
-        if (target.has(path)) continue;
+        if (path === ".mcp.json" || path === ".codex/config.toml" || target.has(path)) continue;
         const listed = out.get(path);
         if (listed) target.set(path, listed);
         else {

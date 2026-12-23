@@ -50,6 +50,7 @@ export type McpStdioOptions = {
   standalone?: boolean;
   project?: string;
   dataDir?: string;
+  handshakeFile?: string;
   /** Access mode: `edit` (default) or `review` (strict read-only). */
   mode?: AccessMode;
   /** Optional MCP domains (e.g. `cad`, `sim`, `shopping`, `comments`, `connections`). */
@@ -192,7 +193,7 @@ export async function runMcpStdio(opts: McpStdioOptions = {}): Promise<void> {
       ? parseMcpDomains(opts.domains)
       : parseMcpDomains(process.env["FABDESK_MCP_V2_DOMAINS"]);
   if (!opts.standalone) {
-    const probe = await probeLiveDaemon(config.handshakePath);
+    const probe = await probeLiveDaemon(opts.handshakeFile ?? config.handshakePath);
     if (probe.status === "ready") {
       logger.info("proxying stdio MCP to the running daemon", {
         port: probe.handshake.port,
