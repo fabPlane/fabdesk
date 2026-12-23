@@ -34,10 +34,11 @@ export function printerView(p: Printer): { label: string; tone: Tone; detail: st
 
 /** Prints in progress, for Home. A printer that is added both directly and through Bambuddy counts once. */
 export function activePrints(state: PrintersState): Printer[] {
-  const active = state.printers.filter((p) => p.job && (p.activity === "preparing" || p.activity === "printing" || p.activity === "paused"));
-  return active.filter((p) => {
+  // Added twice (directly and through Bambuddy): believe the entry that is connected, then look at what it is doing.
+  const best = state.printers.filter((p) => {
     if (!p.serial) return true;
-    const same = active.filter((o) => o.serial === p.serial);
-    return p === (same.find((o) => o.connection === "online") ?? same[0]);
+    const same = state.printers.filter((o) => o.serial === p.serial);
+    return p === (same.find((o) => o.connection === "online") ?? same.find((o) => o.job) ?? same[0]);
   });
+  return best.filter((p) => p.job && (p.activity === "preparing" || p.activity === "printing" || p.activity === "paused"));
 }

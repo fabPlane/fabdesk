@@ -78,5 +78,8 @@ describe("Home", () => {
   test("a printer added directly and through Bambuddy is shown once, by the entry that answers", () => {
     const both = [printer({ connection: "offline" }), printer({ id: "s1-7", serverId: "s1" })];
     expect(activePrints({ ...none, printers: both }).map((p) => p.id)).toEqual(["s1-7"]);
+    // The one that answers says the print is over: the other's last known progress no longer counts.
+    const over = [both[0]!, printer({ id: "s1-7", serverId: "s1", activity: "finished" })];
+    expect(activePrints({ ...none, printers: over })).toEqual([]);
   });
 });
