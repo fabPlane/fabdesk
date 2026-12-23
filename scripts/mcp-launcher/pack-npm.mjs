@@ -62,28 +62,37 @@ try {
   npm(["pack", "--silent", "--ignore-scripts", "--pack-destination", out], { cwd: stage, stdio: "inherit" });
   const render = (template, vars) =>
     Object.entries(vars).reduce((text, [k, v]) => text.replaceAll(`@${k}@`, String(v ?? "")), template);
-  const shTemplate = await readFile(new URL("./install.template.sh", import.meta.url), "utf8");
-  const shOut = join(out, "install.sh");
-  await writeFile(shOut, render(shTemplate, {
-    RELEASE_VERSION: releaseVersion,
-    LINUX_X64_VERSION: assets["linux-x64"]?.version ?? "",
-    LINUX_X64_URL: assets["linux-x64"]?.url ?? "",
-    LINUX_X64_BYTES: assets["linux-x64"]?.bytes ?? "",
-    LINUX_X64_SHA256: assets["linux-x64"]?.sha256 ?? "",
-    DARWIN_ARM64_VERSION: assets["darwin-arm64"]?.version ?? "",
-    DARWIN_ARM64_URL: assets["darwin-arm64"]?.url ?? "",
-    DARWIN_ARM64_BYTES: assets["darwin-arm64"]?.bytes ?? "",
-    DARWIN_ARM64_SHA256: assets["darwin-arm64"]?.sha256 ?? "",
-  }));
-  await chmod(shOut, 0o755);
-  const ps1Template = await readFile(new URL("./install.template.ps1", import.meta.url), "utf8");
-  await writeFile(join(out, "install.ps1"), render(ps1Template, {
-    RELEASE_VERSION: releaseVersion,
-    WIN_VERSION: assets["windows-x64"]?.version ?? "",
-    WIN_URL: assets["windows-x64"]?.url ?? "",
-    WIN_BYTES: assets["windows-x64"]?.bytes ?? "",
-    WIN_SHA256: assets["windows-x64"]?.sha256 ?? "",
-  }));
+  // A reused output directory must never retain an installer for an absent kit.
+  if (assets["linux-x64"] || assets["darwin-arm64"]) {
+    const shTemplate = await readFile(new URL("./install.template.sh", import.meta.url), "utf8");
+    const shOut = join(out, "install.sh");
+    await writeFile(shOut, render(shTemplate.replaceAll("\r\n", "\n"), {
+      RELEASE_VERSION: releaseVersion,
+      LINUX_X64_VERSION: assets["linux-x64"]?.version ?? "",
+      LINUX_X64_URL: assets["linux-x64"]?.url ?? "",
+      LINUX_X64_BYTES: assets["linux-x64"]?.bytes ?? "",
+      LINUX_X64_SHA256: assets["linux-x64"]?.sha256 ?? "",
+      DARWIN_ARM64_VERSION: assets["darwin-arm64"]?.version ?? "",
+      DARWIN_ARM64_URL: assets["darwin-arm64"]?.url ?? "",
+      DARWIN_ARM64_BYTES: assets["darwin-arm64"]?.bytes ?? "",
+      DARWIN_ARM64_SHA256: assets["darwin-arm64"]?.sha256 ?? "",
+    }));
+    await chmod(shOut, 0o755);
+  } else {
+    await rm(join(out, "install.sh"), { force: true });
+  }
+  if (assets["windows-x64"]) {
+    const ps1Template = await readFile(new URL("./install.template.ps1", import.meta.url), "utf8");
+    await writeFile(join(out, "install.ps1"), render(ps1Template, {
+      RELEASE_VERSION: releaseVersion,
+      WIN_VERSION: assets["windows-x64"]?.version ?? "",
+      WIN_URL: assets["windows-x64"]?.url ?? "",
+      WIN_BYTES: assets["windows-x64"]?.bytes ?? "",
+      WIN_SHA256: assets["windows-x64"]?.sha256 ?? "",
+    }));
+  } else {
+    await rm(join(out, "install.ps1"), { force: true });
+  }
 } finally {
   await rm(stage, { recursive: true, force: true });
 }

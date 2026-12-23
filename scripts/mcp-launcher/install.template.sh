@@ -157,7 +157,8 @@ if [ ! -d "$ROOT_DIR" ]; then
   rm -f "$ARCHIVE"
   printf '%s' "$ASSET_SHA256" > "$STAGE_DIR/.archive-sha256"
 
-  if ! mv "$STAGE_DIR" "$ROOT_DIR" 2>/dev/null; then
+  # mv nests the stage inside an existing directory. Rename exactly once instead.
+  if ! node -e 'require("node:fs").renameSync(process.argv[1], process.argv[2])' "$STAGE_DIR" "$ROOT_DIR" 2>/dev/null; then
     # A concurrent installer may have committed the same archive first.
     [ -d "$ROOT_DIR" ] || fail "failed to move staged install into $ROOT_DIR"
     rm -rf "$STAGE_DIR"

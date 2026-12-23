@@ -3,6 +3,7 @@
 import assert from "node:assert/strict";
 import { execFile, execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
+import { renameSync } from "node:fs";
 import { copyFile, mkdir, mkdtemp, readFile, readdir, realpath, rm, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
@@ -34,10 +35,27 @@ const layout = platform(host);
 let mode = "ok";
 let requests = 0;
 let kitBytes;
+let onDownload;
+
+// Simulate another installer committing a complete kit during the download.
+async function checkConcurrentInstall(root, run) {
+  const expected = await readdir(root);
+  const winner = join(work, "winner");
+  renameSync(root, winner);
+  onDownload = () => renameSync(winner, root);
+  try {
+    await run();
+  } finally {
+    onDownload = undefined;
+  }
+  assert.deepEqual(await readdir(root), expected, "no nested staging directory");
+  assert.deepEqual(await readdir(dirname(root)), [version], "no leftover stage");
+}
 
 const server = createServer((req, res) => {
   if (req.url === "/" + kitName) {
     requests++;
+    onDownload?.();
     if (mode === "corrupt") {
       res.writeHead(200, { "content-type": "application/gzip" });
       res.end("corrupt-archive-payload");
@@ -96,25 +114,20 @@ async function smoke() {
 
   const outFiles = await readdir(outDir);
   assert(outFiles.some(f => f.endsWith(".tgz")), "expected packed npm tarball");
-  assert(outFiles.includes("install.sh"), "expected install.sh");
-  assert(outFiles.includes("install.ps1"), "expected install.ps1");
+  const windows = process.platform === "win32";
+  assert.equal(outFiles.includes("install.sh"), !windows);
+  assert.equal(outFiles.includes("install.ps1"), windows);
+  const installer = join(outDir, windows ? "install.ps1" : "install.sh");
+  const script = await readFile(installer, "utf8");
+  assert(!/@[A-Z0-9_]+@/.test(script), "unreplaced installer placeholder");
 
-  const installSh = join(outDir, "install.sh");
-  const installPs1 = join(outDir, "install.ps1");
-
-  // Verify no unreplaced template placeholders remain
-  const shText = await readFile(installSh, "utf8");
-  const ps1Text = await readFile(installPs1, "utf8");
-  assert(!/@[A-Z0-9_]+@/.test(shText), "unreplaced placeholder in install.sh");
-  assert(!/@[A-Z0-9_]+@/.test(ps1Text), "unreplaced placeholder in install.ps1");
-
-  if (process.platform === "win32") {
+  if (windows) {
     const home = join(work, "home");
     await mkdir(home);
-    // Stop at the size check after a valid digest, before writing the user's PATH.
-    const probe = ps1Text.replace(`$AssetBytesRaw = '${kitBytes.length}'`, "$AssetBytesRaw = '1'");
-    assert.notEqual(probe, ps1Text);
-    await writeFile(installPs1, probe);
+    // Force a size failure after a valid digest.
+    const probe = script.replace(`$AssetBytesRaw = '${kitBytes.length}'`, "$AssetBytesRaw = '1'");
+    assert.notEqual(probe, script);
+    await writeFile(installer, probe);
     for (const corrupt of [false, true]) {
       mode = corrupt ? "corrupt" : "ok";
       const command = [
@@ -122,16 +135,39 @@ async function smoke() {
         "iex ([IO.File]::ReadAllText($env:INSTALL_SCRIPT))",
       ].join("; ");
       const result = await runAsync("powershell.exe", ["-NoProfile", "-Command", command], {
-        env: { ...process.env, USERPROFILE: home, LOCALAPPDATA: home, INSTALL_SCRIPT: installPs1 },
+        env: { ...process.env, USERPROFILE: home, LOCALAPPDATA: home, INSTALL_SCRIPT: installer, FABPLANE_MCP_SESSION_ONLY: "1" },
       });
       assert.notEqual(result.status, 0);
       assert.match(result.stderr, corrupt ? /archive SHA-256 mismatch/ : /archive size mismatch/);
       assert.deepEqual(await readdir(join(home, ".local/share/fabplane/mcp")), []);
     }
-    console.log("Windows installer checksum smoke tests passed");
+    mode = "ok";
+    await writeFile(installer, script);
+    const env = { ...process.env, USERPROFILE: home, LOCALAPPDATA: home,
+      INSTALL_SCRIPT: installer, FABPLANE_MCP_SESSION_ONLY: "1" };
+    const command = [
+      "iex ([IO.File]::ReadAllText($env:INSTALL_SCRIPT))",
+      "if ((Get-Command fabplane-mcp).Source -ne (Join-Path $env:LOCALAPPDATA 'fabplane\\bin\\fabplane-mcp.cmd')) { throw 'Wrong shim' }",
+      "fabplane-mcp init ./my-board",
+    ].join("; ");
+    // Keep a pre-existing launcher on the developer's PATH out of the test.
+    const system = join(env.SystemRoot, "System32");
+    env.PATH = [dirname(process.execPath), system, join(system, "WindowsPowerShell/v1.0")].join(";");
+    const run = () => execFileAsync("powershell.exe", ["-NoProfile", "-Command", command], { env });
+    const ok = await run();
+    assert.match(ok.stdout, /OK  kicad/);
+    assert.match(ok.stdout, /INIT .+my-board/);
+    const root = join(home, ".local/share/fabplane/mcp", version);
+    assert.equal(await readFile(join(root, ".archive-sha256"), "utf8"), kitSha);
+    await checkConcurrentInstall(root, run);
+    env.FABDESK_OFFLINE = "1";
+    await run();
+    assert.equal(requests, 4);
+    console.log("Windows installer checksum, shim, doctor and offline reinstall passed");
     return;
   }
 
+  const installSh = installer;
   // 3. Syntax-check install.sh with sh -n and bash -n
   await execFileAsync("sh", ["-n", installSh]);
   await execFileAsync("bash", ["-n", installSh]);
@@ -202,6 +238,8 @@ async function smoke() {
   assert.match(bootOut, /fabplane-mcp stub help/);
   assert.equal(requests, 2, "bootstrap.mjs should reuse install.sh cache offline");
 
+  await checkConcurrentInstall(rootDir, () => execFileAsync("sh", [installSh], { env: baseEnv }));
+
   // 9. Corrupt receipt causes clean failure on re-run
   await writeFile(join(rootDir, ".archive-sha256"), "different");
   const mismatchReceipt = await runAsync("sh", [installSh], { env: baseEnv });
@@ -219,7 +257,7 @@ async function smoke() {
   });
   assert.notEqual(noNode.status, 0);
   assert.match(noNode.stderr, /Node\.js 22\+ is required/);
-  assert.equal(requests, 2, "missing node must fail fast before downloading");
+  assert.equal(requests, 3, "missing node must fail fast before downloading");
 
   // 11. Old Node.js (< 22) fails fast before downloading
   const oldNodeBin = join(work, "old-node-bin");
@@ -231,7 +269,7 @@ async function smoke() {
   });
   assert.notEqual(oldNode.status, 0);
   assert.match(oldNode.stderr, /Node\.js 22\+ is required \(found v20\.11\.0\)/);
-  assert.equal(requests, 2, "old node must fail fast before downloading");
+  assert.equal(requests, 3, "old node must fail fast before downloading");
 
   console.log("One-line installer smoke tests passed", { host, version, requests });
 }

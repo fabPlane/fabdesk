@@ -149,7 +149,7 @@ if (-not (Test-Path -LiteralPath $RootDir)) {
     )
 
     try {
-      Move-Item -LiteralPath $StageDir -Destination $RootDir
+      [System.IO.Directory]::Move($StageDir, $RootDir)
     } catch {
       if (-not (Test-Path -LiteralPath $RootDir)) {
         throw
@@ -181,7 +181,7 @@ foreach ($entry in $UserEntries) {
     break
   }
 }
-if (-not $InUserPath) {
+if (-not $InUserPath -and $env:FABPLANE_MCP_SESSION_ONLY -ne '1') {
   $NewUserPath = if ($UserPath) { "$UserPath;$BinDir" } else { $BinDir }
   [Environment]::SetEnvironmentVariable('Path', $NewUserPath, 'User')
 }

@@ -17,19 +17,26 @@ discovery and JSON arguments. For manual setup, follow the steps below.
 
 ## One-line installer (GitHub Release)
 
+Replace `<tag>` with a [release tag](https://github.com/fabPlane/fabdesk/releases)
+that includes the script for your platform. On Unix, add the PATH export
+to your shell profile for future sessions. Windows updates both the current
+session and user PATH by default. Set `$env:FABPLANE_MCP_SESSION_ONLY = '1'`
+before installation to skip the persistent PATH change.
+
 Releases that ship `install.sh` (macOS Apple Silicon / Linux x64) and
 `install.ps1` (Windows x64) verify SHA-256, install into the shared cache at
-`~/.local/share/fabplane/mcp/<version>`, add `fabplane-mcp` to your user PATH,
+`~/.local/share/fabplane/mcp/<version>`, install a `fabplane-mcp` shim,
 and run `fabplane-mcp doctor` without touching global Claude Code or Codex config:
 
 ```sh
 # macOS / Linux
-curl -fsSL https://github.com/fabPlane/fabdesk/releases/download/<tag>/install.sh | sh
+curl -fsSL "https://github.com/fabPlane/fabdesk/releases/download/<tag>/install.sh" | sh
+export PATH="$HOME/.local/bin:$PATH"
 ```
 
 ```powershell
 # Windows (PowerShell)
-irm https://github.com/fabPlane/fabdesk/releases/download/<tag>/install.ps1 | iex
+irm "https://github.com/fabPlane/fabdesk/releases/download/<tag>/install.ps1" | iex
 ```
 
 Then create a project and open it in your agent:
