@@ -486,6 +486,25 @@ describe("mock GitHub Release → install → launch → /bridge/health → stop
     await addon.shutdown();
   }, 30_000);
 
+  test("quitting while a launch is still being prepared starts nothing", async () => {
+    const rel = releaseServer({ archives: { portable: portableArchive() } });
+    const supervisor = new FabMillSupervisor({ env: { ...process.env, BUN_PATH: process.execPath }, log: () => {} });
+    supervisors.push(supervisor);
+    const { addon } = await addonFor({ FABDESK_FAB_MILL_MANIFEST_URL: rel.manifestUrl }, { process: supervisor });
+    const { installed } = await addon.install();
+    // Before the check of the installed files finishes…
+    const launch = addon.start();
+    await addon.shutdown();
+    expect((await launch).status).not.toBe("running");
+    expect(supervisor.pid).toBeUndefined();
+    // …and while the port is being chosen.
+    const direct = supervisor.start({ dir: addon.installDir, installed: installed! });
+    await Promise.resolve();
+    await supervisor.stop();
+    await expect(direct).rejects.toThrow("stopped before it started");
+    expect(supervisor.pid).toBeUndefined();
+  }, 30_000);
+
   test("an entry that exits during startup reports its output", async () => {
     if (process.platform === "win32") return;
     const entry = expectedEntry(HOST);

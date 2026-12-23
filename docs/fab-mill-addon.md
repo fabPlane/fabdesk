@@ -9,8 +9,8 @@ not bundled: the desktop installs it on demand from that repository's public Git
 | --- | --- |
 | ![Not installed](images/fab-mill-addon/v2/01-not-installed.png) | ![Installed](images/fab-mill-addon/v2/02-installed.png) |
 
-When it is running, **Open** shows the fab_mill web app inline under the card and **Expand** opens it in
-a near-full-window dialog, which is where CAM work is comfortable:
+When it is running, **Open** shows the fab_mill web app inline under the card and **Expand** enlarges that same view
+to nearly the whole window, without reloading it; Escape or **Shrink** puts it back.
 
 ![fab_mill running inside fabdesk with the A13 2L example board](images/fab-mill-addon/v2/03-running-a13-board.png)
 

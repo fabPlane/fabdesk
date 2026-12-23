@@ -375,6 +375,7 @@ export class FabMillAddon {
   private installed: FabMillInstalled | null = null;
   private operation: Promise<FabMillState> | null = null;
   private initialized: Promise<void> | null = null;
+  private shuttingDown = false;
 
   constructor(private readonly deps: FabMillAddonDeps) {
     deps.process.onExit((message) => {
@@ -568,6 +569,7 @@ export class FabMillAddon {
         });
       }
       const installed = this.installed;
+      if (this.shuttingDown) return this.current;
       this.set({ status: "starting", installed });
       try {
         const running = await this.deps.process.start({ dir: this.installDir, installed });
@@ -593,8 +595,9 @@ export class FabMillAddon {
     return this.set(this.idle());
   }
 
-  /** App quit: stop the process regardless of any in-flight operation. */
+  /** App quit: stop the process regardless of any in-flight operation, and let none start one. */
   async shutdown(): Promise<void> {
+    this.shuttingDown = true;
     await this.deps.process.stop();
   }
 }

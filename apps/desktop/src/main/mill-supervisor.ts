@@ -93,6 +93,8 @@ export class FabMillSupervisor implements FabMillProcess {
   private child: ChildProcess | null = null;
   private exitListeners: Array<(message: string) => void> = [];
   private tail: string[] = [];
+  /** Counts stops, so one that arrives while a start is still preparing cancels it. */
+  private stops = 0;
 
   constructor(private readonly options: FabMillSupervisorOptions = {}) {}
 
@@ -106,11 +108,13 @@ export class FabMillSupervisor implements FabMillProcess {
 
   async start({ dir, installed }: { dir: string; installed: FabMillInstalled }): Promise<FabMillRunning> {
     await this.stop();
+    const stops = this.stops;
     const env = this.options.env ?? process.env;
     const port = await availableLoopbackPort();
     const command = fabMillCommand(dir, installed, port, env);
     if (installed.target !== "portable" && process.platform !== "win32")
       await chmod(command.command, 0o755);
+    if (stops !== this.stops) throw new Error("fab_mill was stopped before it started");
     const childEnv: NodeJS.ProcessEnv = { ...env, HOST: "127.0.0.1", PORT: String(port) };
     for (const key of SECRET_ENV) delete childEnv[key];
     this.tail = [];
@@ -162,6 +166,7 @@ export class FabMillSupervisor implements FabMillProcess {
   }
 
   async stop(): Promise<void> {
+    this.stops++;
     const child = this.child;
     this.child = null;
     if (!child || child.exitCode !== null || child.signalCode !== null) return;

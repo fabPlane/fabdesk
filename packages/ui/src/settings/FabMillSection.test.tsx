@@ -70,9 +70,8 @@ describe("FabMillCard", () => {
     expect(disabledButtons(open)).toEqual(["Open"]);
     expect(buttons(open)).toContain("Expand");
     expect(buttons(open)).toContain("Hide");
-    // One frame only: the expanded dialog is closed until Expand is clicked.
     expect(open.match(/<iframe/g)?.length).toBe(1);
-    expect(open).not.toContain("fab-mill-embed-expanded");
+    expect(open).not.toContain('aria-modal="true"');
   });
 
   test("error: message is announced", () => {
