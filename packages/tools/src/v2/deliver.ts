@@ -117,7 +117,7 @@ export const render_view = defineTool({
           allowOffline: true,
           localOnly: process.env["FABDESK_OFFLINE"] === "1",
         })
-        .catch(() => ({ warnings: [] as string[] }));
+        .catch(() => ({ warnings: [] as string[], partModels: undefined }));
       const height = Math.round((args.maxWidth * 3) / 4);
       await ctx.services.kicad.renderPng(cli, {
         board,
@@ -126,6 +126,8 @@ export const render_view = defineTool({
         width: args.maxWidth,
         height,
         quality: args.quality,
+        ...(prepared?.partModels ? { partModels: prepared.partModels } : {}),
+        modelProjectDir,
         signal: ctx.signal,
       });
       const relPath = relative(project.dir, outPath);

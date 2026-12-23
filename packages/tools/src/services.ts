@@ -757,6 +757,8 @@ export interface KicadService {
       width?: number;
       height?: number;
       quality?: "basic" | "high";
+      partModels?: import("@fabdesk/kicad").PartVariants;
+      modelProjectDir?: string;
       signal?: AbortSignal;
     },
   ): Promise<void>;

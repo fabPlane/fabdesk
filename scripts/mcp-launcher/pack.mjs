@@ -6,36 +6,38 @@ import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { chmodSync, copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
+import { dirname, join, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
 
+const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), "../..");
 const target = process.env.FABPLANE_MCP_TARGET || host;
 const layout = platform(target);
 const lite = process.argv.includes("--lite");
-const out = resolve(process.argv.slice(2).find(arg => arg !== "--lite") ?? (target === "linux-x64" ? "dist/mcp" : "dist/mcp/" + target));
+const out = resolve(process.argv.slice(2).find(arg => arg !== "--lite") ?? join(repoRoot, target === "linux-x64" ? "dist/mcp" : "dist/mcp/" + target));
 const stage = mkdtempSync(join(tmpdir(), "fabplane-npm-"));
 try {
   mkdirSync(out, { recursive: true });
-  const revision = execFileSync("git", ["rev-parse", "--short=12", "HEAD"], { encoding: "utf8" }).trim();
+  const revision = execFileSync("git", ["rev-parse", "--short=12", "HEAD"], { cwd: repoRoot, encoding: "utf8" }).trim();
   const runtime = join(stage, layout.core);
   // cbor-x has a JS implementation. Its optional native addon embeds the build directory.
   execFileSync("bun", ["build", "--compile", "--minify", "--target=bun-" + target,
     "--external", "cbor-extract", "--define", 'process.env.CBOR_NATIVE_ACCELERATION_DISABLED="true"',
     "--define", 'FABDESK_CHANNEL="public"', "--define", 'process.env.FABDESK_CHANNEL="public"',
     "--define", "FABDESK_COMPILED=true", "--define", "FABDESK_BUILD_COMMIT=" + JSON.stringify(revision),
-    "apps/core/src/main.ts", "--outfile", runtime], { stdio: "inherit" });
-  if (readFileSync(runtime).includes(Buffer.from(process.cwd()))) throw Error("Build directory embedded in runtime");
+    "apps/core/src/main.ts", "--outfile", runtime], { cwd: repoRoot, stdio: "inherit" });
+  if (readFileSync(runtime).includes(Buffer.from(repoRoot))) throw Error("Build directory embedded in runtime");
   execFileSync("bun", ["build", "--target=node", "apps/core/src/project-mcp.ts",
-    "--outfile", join(stage, "project-mcp.mjs")], { stdio: "inherit" });
+    "--outfile", join(stage, "project-mcp.mjs")], { cwd: repoRoot, stdio: "inherit" });
   execFileSync("bun", ["build", "--target=node", "--minify", "scripts/mcp-launcher/check-project.mjs",
-    "--outfile", join(stage, "check-project.mjs")], { stdio: "inherit" });
+    "--outfile", join(stage, "check-project.mjs")], { cwd: repoRoot, stdio: "inherit" });
   copyFileSync(new URL("./targets.mjs", import.meta.url), join(stage, "targets.mjs"));
   copyFileSync(new URL("./launch.mjs", import.meta.url), join(stage, "launch.mjs"));
   copyFileSync(new URL("./README.md", import.meta.url), join(stage, "README.md"));
-  copyFileSync("LICENSE", join(stage, "LICENSE"));
-  copyFileSync("apps/core/test/fixtures/reference-offline-board.kicad_pcb", join(stage, "example.kicad_pcb"));
+  copyFileSync(join(repoRoot, "LICENSE"), join(stage, "LICENSE"));
+  copyFileSync(join(repoRoot, "apps/core/test/fixtures/reference-offline-board.kicad_pcb"), join(stage, "example.kicad_pcb"));
   chmodSync(join(stage, "launch.mjs"), 0o755);
   writeFileSync(join(stage, "runtime.sha256"), createHash("sha256").update(readFileSync(runtime)).digest("hex") + "\n");
-  if (!lite) stageEngines(stage, process.env.FABPLANE_PCB_DIR || "dist/pcb/" + target, target);
+  if (!lite) stageEngines(stage, process.env.FABPLANE_PCB_DIR || join(repoRoot, "dist/pcb/" + target), target);
   const version = "0.0.0-rc." + revision + (target === "linux-x64" ? "" : "." + target) + (lite ? ".lite" : "");
   const mcpName = "io.github.fabPlane/fabplane";
   writeFileSync(join(stage, "package.json"), JSON.stringify({

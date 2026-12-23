@@ -1804,7 +1804,7 @@ export function createFpPcbDesign(deps: FpPcbDesignDeps): DesignService {
 
   const syncSchematicToPcb = async (projectDir: string, dryRun: boolean) => {
     const { schematic, board } = await deps.sessions.ensureProject(projectDir);
-    await schematic.save();
+    if (!dryRun) await schematic.save();
     const erc = await schematic.erc.run();
     const blocked = {
       ok: false,

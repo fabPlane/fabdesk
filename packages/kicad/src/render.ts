@@ -20,6 +20,9 @@ export interface RenderPngOptions {
   quality?: "basic" | "high";
   /** Camera for the perspective view, as kicad-cli `--rotate` angles and `--zoom`. */
   perspective?: { rotate: string; zoom: number };
+  partModels?: PartVariants;
+  /** Preserve ${KIPRJMOD} model references when an imported board has an editable root copy. */
+  modelProjectDir?: string;
   signal?: AbortSignal;
 }
 
@@ -80,9 +83,15 @@ export async function renderPng(cli: KicadCli, options: RenderPngOptions): Promi
       break;
     }
   }
-  const modelDir = dirname(resolve(options.board)), env = componentModelEnvironment(process.env, cli.path);
+  const modelDir = options.modelProjectDir ?? dirname(resolve(options.board));
+  const env = componentModelEnvironment(process.env, cli.path);
+  const defineVars: string[] = [];
+  for (const [name, value] of Object.entries(env)) {
+    if (/^KICAD\d+_3DMODEL_DIR$/.test(name) && value) defineVars.push("--define-var", `${name}=${value}`);
+  }
+  defineVars.push("--define-var", `KIPRJMOD=${modelDir}`);
   await withRenderedModelBoard(options.board, modelDir, env, cli, board =>
-    runKicadCli(cli, [...args, "--define-var", `KIPRJMOD=${modelDir}`, board], { ...(options.signal ? { signal: options.signal } : {}) }));
+    runKicadCli(cli, [...args, ...defineVars, board], { ...(options.signal ? { signal: options.signal } : {}) }), options.partModels);
   if (!existsSync(options.output)) throw new Error(`kicad-cli did not write ${options.output}`);
 }
 
