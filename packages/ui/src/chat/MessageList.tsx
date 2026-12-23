@@ -156,6 +156,37 @@ export function renderParts(m: Message, streaming: boolean): ReactNode[] {
   return out;
 }
 
+async function copyTextToClipboard(text: string): Promise<void> {
+  const bridge = (globalThis as { fabdesk?: { copyText?: (value: string) => Promise<void> } }).fabdesk;
+  if (typeof bridge?.copyText === "function") {
+    await bridge.copyText(text);
+    return;
+  }
+  if (typeof navigator !== "undefined" && typeof navigator.clipboard?.writeText === "function") {
+    try {
+      await navigator.clipboard.writeText(text);
+      return;
+    } catch {
+      // Fall through to document.execCommand fallback when Clipboard API is blocked.
+    }
+  }
+  if (typeof document !== "undefined" && typeof document.execCommand === "function") {
+    const el = document.createElement("textarea");
+    el.value = text;
+    el.setAttribute("readonly", "");
+    el.style.position = "fixed";
+    el.style.opacity = "0";
+    document.body.appendChild(el);
+    el.select();
+    try {
+      if (document.execCommand("copy")) return;
+    } finally {
+      document.body.removeChild(el);
+    }
+  }
+  throw new Error("Clipboard write unavailable");
+}
+
 export function MessageActions({ message, latestReply = false }: { message: Message; latestReply?: boolean }) {
   const [feedback, setFeedback] = useState<"" | "copied" | "error">("");
   useEffect(() => {
@@ -177,7 +208,7 @@ export function MessageActions({ message, latestReply = false }: { message: Mess
         title={feedback === "copied" ? "Copied" : "Copy message"}
         onClick={async () => {
           try {
-            await navigator.clipboard.writeText(text);
+            await copyTextToClipboard(text);
             setFeedback("copied");
           } catch {
             setFeedback("error");

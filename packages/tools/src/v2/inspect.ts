@@ -243,15 +243,21 @@ async function fileMeta(path: string): Promise<{ exists: boolean; sha256?: strin
 
 export const project_status = defineTool({
   name: "project_status",
+  scope: "global",
   toolset: "core",
   title: "Project, KiCad, and router status",
   description:
-    "Inspect project files (with SHA-256 hashes), KiCad CLI version, PCB bridge readiness, installed/bundled routers (freerouting, fab_router, krt, tracemaker), latest DRC summary, and baseline checkpoint comparison.",
+    "Inspect project files (with SHA-256 hashes), KiCad CLI version, PCB bridge readiness, installed/bundled routers (freerouting, fab_router, krt, tracemaker), latest DRC summary, and baseline checkpoint comparison. Works without a selected project to list available projects or answer help queries.",
   inputSchema: {
     help: z.string().trim().min(1).max(120).optional().describe("PCB keywords, tool or tool.field, e.g. board_check.mating."),
+    project: z
+      .string()
+      .min(1)
+      .optional()
+      .describe("Optional project selector (id, name, or path). Omit to inspect the active project or discover available projects."),
   },
   annotations: READ_ONLY,
-  handler: async ({ help }, ctx) => {
+  handler: async ({ help, project: projectArg }, ctx) => {
     if (help) {
       const v2 = await import("./index");
       const { isToolAllowedInMode } = await import("../access-policy");
@@ -266,7 +272,71 @@ export const project_status = defineTool({
       ].filter((t) => isToolAllowedInMode(t, ctx.accessMode ?? "edit"));
       return ok(toolHelp(help, defs));
     }
-    const project = ctx.requireProject();
+    let project = ctx.project;
+    if (projectArg) {
+      if (ctx.accessMode === "review" && ctx.project) {
+        const matchesBound = [ctx.project.id, ctx.project.name, ctx.project.dir, ctx.project.reviewSource].includes(projectArg);
+        if (!matchesBound) {
+          throw new ToolError("Review mode is bound to the current project only.", "precondition");
+        }
+      } else {
+        const resolved = await ctx.services.projects.resolve(projectArg);
+        if (!resolved) {
+          throw new ToolError(
+            `Project "${projectArg}" was not found. Call project_status({}) without arguments to list available projects.`,
+            "not_found",
+          );
+        }
+        project = resolved;
+      }
+    }
+    if (!project) {
+      const [available, { cli, kicadCli, designStatus, pcbBridge, routers }] = await Promise.all([
+        ctx.services.projects.list().catch(() => []),
+        engineeringStatus(ctx),
+      ]);
+      const routerSummary = Object.entries(routers)
+        .filter(([id]) => id !== "atlc")
+        .map(([id, info]) => {
+          const stateLabel = info.ok
+            ? `ready (${info.installState && info.installState !== "not_installed" ? info.installState : "bundled"})`
+            : (info.state ?? "unavailable");
+          return `${id}=${stateLabel}`;
+        })
+        .join(", ");
+      const projectRows = available.map((item) => ({
+        id: item.id,
+        name: item.name,
+        dir: item.reviewSource ?? item.dir,
+      }));
+      const nextStep =
+        projectRows.length === 0
+          ? "No local projects found. Create a new project before editing."
+          : projectRows.length === 1
+            ? `One local project found: "${projectRows[0]!.name}" (${projectRows[0]!.id}). Pass project="${projectRows[0]!.id}" or its path to inspect or edit it, or create a new project.`
+            : `Multiple local projects found (${projectRows.length}). Ask the user which project to target or create a new one; pass project="<id|name|path>" explicitly instead of guessing.`;
+      const lines = [
+        "Project: none selected",
+        nextStep,
+        ...(projectRows.length
+          ? [
+              "Available projects:",
+              ...projectRows.map((row) => `  - ${row.name} (${row.id}) at ${row.dir}`),
+            ]
+          : []),
+        `KiCad CLI: ${cli ? `${cli.version} (${cli.path})` : "unavailable"}`,
+        `PCB bridge: ${pcbBridge.state} (${pcbBridge.state === "ready" ? pcbBridge.url : pcbBridge.startable ? "starts on demand" : designStatus.reason ?? "not running"})`,
+        `Routers: ${routerSummary}`,
+      ];
+      return ok(lines.join("\n"), {
+        project: null,
+        projects: projectRows,
+        kicadCli: cli ? { version: cli.version, path: cli.path } : null,
+        capabilities: { kicadCli, pcbBridge, routers },
+        bridge: designStatus,
+        routers,
+      });
+    }
     const manifest = project.manifest();
     let intent: Awaited<ReturnType<typeof loadIntent>> = null;
     let intentError: string | null = null;
@@ -310,7 +380,12 @@ export const project_status = defineTool({
 
     const routerSummary = Object.entries(routers)
       .filter(([id]) => id !== "atlc")
-      .map(([id, info]) => `${id}=${info.ok ? `ready (${info.installState ?? "available"})` : (info.state ?? "unavailable")}`)
+      .map(([id, info]) => {
+        const stateLabel = info.ok
+          ? `ready (${info.installState && info.installState !== "not_installed" ? info.installState : "bundled"})`
+          : (info.state ?? "unavailable");
+        return `${id}=${stateLabel}`;
+      })
       .join(", ");
 
     const [writerLock, externalKicadLocks, interruptedJobs, unsavedDocuments] = await Promise.all([

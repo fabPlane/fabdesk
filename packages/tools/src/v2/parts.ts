@@ -20,6 +20,23 @@ async function resolveOptionalProjectDir(
 const LIKELY_FOOTPRINT_LIBRARY_RE =
   /^(?:Audio_Module|Battery|Button_Switch_|Capacitor_|Connector_|Converter_|Crystal|Diode_|Display_|Fiducial|Filter|Fuse|Heatsink|Inductor_|Jumper|LED_|Module|MountingHole|OptoDevice|Oscillator|Package_|Potentiometer_|RF_|Relay_|Resistor_|Rotary_Encoder|Sensor_|Socket|Symbol|TerminalBlock|TestPoint|Transformer_|Valve|Varistor)/i;
 
+function classifyLibraryError(err: unknown): ToolError | null {
+  const msg = err instanceof Error ? err.message : String(err);
+  if (/ECONNREFUSED|Unable to connect|ConnectionRefused|bridge unreachable|bridge unavailable|timed out/i.test(msg)) {
+    return new ToolError(
+      `KiCad library query failed because the PCB bridge is unavailable (${msg}). Call fabplane_status to verify bridge readiness and retry.`,
+      "unavailable",
+    );
+  }
+  if (/no enabled (?:symbol|footprint) library/i.test(msg)) {
+    return new ToolError(
+      `KiCad library table does not have that library enabled yet (${msg}). Check fabplane_status for bundled library paths or initialize project libraries before retrying.`,
+      "precondition",
+    );
+  }
+  return null;
+}
+
 const READ_ONLY = {
   readOnlyHint: true,
   destructiveHint: false,
@@ -76,7 +93,10 @@ export const parts_search = defineTool({
         : [],
     );
 
-    if (!sections.length) throw (settled[0] as PromiseRejectedResult).reason;
+    if (!sections.length) {
+      const reason = (settled[0] as PromiseRejectedResult).reason;
+      throw classifyLibraryError(reason) ?? reason;
+    }
 
     return ok(
       [...sections.map((s) => s.text), ...failed.map((f) => `${f.kind} search failed: ${f.error}`)].join("\n\n"),
@@ -141,10 +161,18 @@ export const part_describe = defineTool({
         );
       }
       if (explicitKind) {
-        return { resolvedKind: explicitKind, part: await ctx.services.design.describePart(explicitKind, id, projectDir) };
+        try {
+          return { resolvedKind: explicitKind, part: await ctx.services.design.describePart(explicitKind, id, projectDir) };
+        } catch (err) {
+          throw classifyLibraryError(err) ?? err;
+        }
       }
       if (forceSymbol) {
-        return { resolvedKind: "symbol", part: await ctx.services.design.describePart("symbol", id, projectDir) };
+        try {
+          return { resolvedKind: "symbol", part: await ctx.services.design.describePart("symbol", id, projectDir) };
+        } catch (err) {
+          throw classifyLibraryError(err) ?? err;
+        }
       }
       const order: readonly ["symbol" | "footprint", "symbol" | "footprint"] = LIKELY_FOOTPRINT_LIBRARY_RE.test(id)
         ? ["footprint", "symbol"]
@@ -152,9 +180,15 @@ export const part_describe = defineTool({
       try {
         return { resolvedKind: order[0], part: await ctx.services.design.describePart(order[0], id, projectDir) };
       } catch (firstErr) {
+        const classified = classifyLibraryError(firstErr);
+        if (classified?.code === "unavailable") throw classified;
         try {
           return { resolvedKind: order[1], part: await ctx.services.design.describePart(order[1], id, projectDir) };
         } catch (secondErr) {
+          const secondClassified = classifyLibraryError(secondErr);
+          if (secondClassified?.code === "unavailable") throw secondClassified;
+          if (classified) throw classified;
+          if (secondClassified) throw secondClassified;
           const symErr = order[0] === "symbol" ? firstErr : secondErr;
           const fpErr = order[0] === "footprint" ? firstErr : secondErr;
           throw new Error(

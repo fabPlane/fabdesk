@@ -8,8 +8,8 @@ import {
   PcbSupervisor,
   resolvePcbBackend,
 } from "@fabdesk/kicad/pcb-supervisor";
-import { existsSync } from "node:fs";
-import { join, resolve } from "node:path";
+import { existsSync, readFileSync } from "node:fs";
+import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 declare const FABDESK_COMPILED: boolean | undefined;
@@ -152,18 +152,53 @@ export async function createServices(
     return res.cli;
   };
 
-  // Discover optional managed KiCad library pack when env vars are unset.
+  // Discover bundled PCB backend (from explicit env or sibling installed `resources/pcb/bundle.json`)
+  // and optional managed KiCad library pack when env vars are unset.
+  const compiledBinary = typeof FABDESK_COMPILED === "boolean" && FABDESK_COMPILED;
+  const siblingResourcesPath = compiledBinary ? resolve(dirname(process.execPath), "..") : null;
+  const siblingBundlePath =
+    siblingResourcesPath && existsSync(join(siblingResourcesPath, "pcb", "bundle.json"))
+      ? join(siblingResourcesPath, "pcb", "bundle.json")
+      : null;
+  const bundleManifestPath = process.env["FABDESK_FP_PCB_BUNDLE"] || siblingBundlePath;
+  let bundleFootprintDir: string | undefined;
+  let bundleSymbolDir: string | undefined;
+  if (bundleManifestPath && existsSync(bundleManifestPath)) {
+    try {
+      const parsed = JSON.parse(readFileSync(bundleManifestPath, "utf8")) as {
+        footprints?: string;
+        symbols?: string;
+      };
+      const bundleDir = dirname(resolve(bundleManifestPath));
+      if (parsed.footprints) {
+        const fp = resolve(bundleDir, parsed.footprints);
+        if (existsSync(fp)) bundleFootprintDir = fp;
+      }
+      if (parsed.symbols) {
+        const sym = resolve(bundleDir, parsed.symbols);
+        if (existsSync(sym)) bundleSymbolDir = sym;
+      }
+    } catch {
+      // Ignore malformed bundle manifest; resolvePcbBackend reports detailed errors on startup.
+    }
+  }
   const managedLibDir = resolveManagedEngineDir(deps.home, "kicad-libraries");
   const resolvedFootprintDir =
     process.env["KICAD_FOOTPRINT_DIR"] ||
+    bundleFootprintDir ||
     (managedLibDir && existsSync(join(managedLibDir, "footprints"))
       ? join(managedLibDir, "footprints")
       : undefined);
   const resolvedSymbolDir =
     process.env["KICAD_SYMBOL_DIR"] ||
+    bundleSymbolDir ||
     (managedLibDir && existsSync(join(managedLibDir, "symbols"))
       ? join(managedLibDir, "symbols")
       : undefined);
+  const catalogRoots: { footprints?: string | undefined; symbols?: string | undefined } = {
+    footprints: resolvedFootprintDir,
+    symbols: resolvedSymbolDir,
+  };
 
   const routers = createRouterRegistry({
     home: deps.home,
@@ -241,17 +276,24 @@ export async function createServices(
 
     lazyBridgePromise = (async () => {
       try {
-        const compiled = typeof FABDESK_COMPILED === "boolean" && FABDESK_COMPILED;
+        const compiled = compiledBinary;
         const coreMainPath = resolve(fileURLToPath(new URL("./main.ts", import.meta.url)));
         let cmd = null;
-        if (process.env["FABDESK_FP_PCB_BUNDLE"]) {
+        if (process.env["FABDESK_FP_PCB_BUNDLE"] || siblingBundlePath) {
           cmd = resolvePcbBackend({
             packaged: compiled,
-            resourcesPath: deps.home,
+            resourcesPath: siblingResourcesPath ?? deps.home,
             ...(compiled ? { coreExecutable: process.execPath } : {}),
             keepStdoutClean: true,
             supervisedBy: "core",
           });
+          // Allocate a dedicated loopback port for standalone sessions unless an explicit URL was set.
+          if (cmd && !cmd.fixedUrl) {
+            const port = await availableLoopbackPort();
+            cmd.url = `http://127.0.0.1:${port}`;
+            cmd.env.FP_PCB_PORT = String(port);
+            cmd.env.FABDESK_FP_PCB_BRIDGE_URL = cmd.url;
+          }
           // If the bundle lacked Freerouting, propagate a managed/installed Freerouting JAR + Java.
           if (cmd && currentFreerouting.jar && (!cmd.env.FREEROUTING_JAR || !existsSync(cmd.env.FREEROUTING_JAR))) {
             cmd.env.FREEROUTING_JAR = currentFreerouting.jar;
@@ -292,11 +334,13 @@ export async function createServices(
         const started = await supervisor.start({ timeoutMs: 30_000 });
         lazyBridgeUrl = started.FABDESK_FP_PCB_BRIDGE_URL ?? supervisor.url;
         lazyBridgeFreeroutingJar = currentFreerouting.jar;
-        if (started.KICAD_FOOTPRINT_DIR && !process.env["KICAD_FOOTPRINT_DIR"]) {
-          process.env["KICAD_FOOTPRINT_DIR"] = started.KICAD_FOOTPRINT_DIR;
+        if (started.KICAD_FOOTPRINT_DIR) {
+          if (!process.env["KICAD_FOOTPRINT_DIR"]) process.env["KICAD_FOOTPRINT_DIR"] = started.KICAD_FOOTPRINT_DIR;
+          if (!catalogRoots.footprints) catalogRoots.footprints = started.KICAD_FOOTPRINT_DIR;
         }
-        if (started.KICAD_SYMBOL_DIR && !process.env["KICAD_SYMBOL_DIR"]) {
-          process.env["KICAD_SYMBOL_DIR"] = started.KICAD_SYMBOL_DIR;
+        if (started.KICAD_SYMBOL_DIR) {
+          if (!process.env["KICAD_SYMBOL_DIR"]) process.env["KICAD_SYMBOL_DIR"] = started.KICAD_SYMBOL_DIR;
+          if (!catalogRoots.symbols) catalogRoots.symbols = started.KICAD_SYMBOL_DIR;
         }
       } catch (error) {
         logger.warn("standalone lazy PCB bridge startup failed", {
@@ -333,10 +377,7 @@ export async function createServices(
   const baseDesign = createFpPcbDesign({
     bridge: bridgeClient,
     sessions,
-    catalog: new KicadLibraryCatalog({
-      footprints: resolvedFootprintDir,
-      symbols: resolvedSymbolDir,
-    }),
+    catalog: new KicadLibraryCatalog(catalogRoots),
   });
   const design =
     deps.runtimeMode === "standalone"

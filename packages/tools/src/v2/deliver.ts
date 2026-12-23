@@ -129,10 +129,36 @@ export const render_view = defineTool({
         signal: ctx.signal,
       });
       const relPath = relative(project.dir, outPath);
-      const warnings = prepared?.warnings ?? [];
+      const warnings = [...(prepared?.warnings ?? [])];
+      const referencedModels = await readFile(board, "utf8")
+        .then((text) => readSavedBoardModels(text).flatMap((fp) => fp.models))
+        .catch(() => [] as string[]);
+      const modelEnvDirs = Object.entries(process.env)
+        .filter(([k, v]) => Boolean(v) && (k === "FABDESK_KICAD_MODELS" || /^KICAD\d+_3DMODEL_DIR$/.test(k)))
+        .map(([, v]) => v!);
+      let missingModelCount = 0;
+      if (referencedModels.length > 0) {
+        const hasAnyModelDir = (await Promise.all(modelEnvDirs.map((dir) => exists(dir)))).some(Boolean);
+        if (!hasAnyModelDir && !warnings.some((w) => /model|3dshape/i.test(w))) {
+          missingModelCount = referencedModels.length;
+          warnings.push(
+            `3D component bodies unavailable: ${referencedModels.length} footprint 3D model(s) are referenced, but no local KiCad 3D model directory (*.3dshapes) is installed; rendered bare PCB.`,
+          );
+        }
+      }
       return ok(
-        `Rendered 3D ${args.view} PNG (${args.maxWidth}x${height}) to ${relPath}.${warnings.length ? `\nModel warnings: ${warnings.slice(0, 5).join("; ")}` : ""}`,
-        { path: relPath, view: args.view, width: args.maxWidth, height, warnings },
+        `Rendered 3D ${args.view} PNG (${args.maxWidth}x${height}) to ${outPath}.${warnings.length ? `\nModel warnings: ${warnings.slice(0, 5).join("; ")}` : ""}`,
+        {
+          path: outPath,
+          pngPath: outPath,
+          relPath,
+          view: args.view,
+          width: args.maxWidth,
+          height,
+          modelsReferenced: referencedModels.length,
+          ...(missingModelCount > 0 ? { modelsAvailable: false, missingModelCount } : {}),
+          warnings,
+        },
         args.inlineImage ? { images: [{ path: outPath, mime: "image/png" }] } : {},
       );
     }
@@ -148,7 +174,7 @@ export const render_view = defineTool({
         signal: ctx.signal,
       });
       const outDir = await ensureDir(p(project, PROJECT_FILES.renders));
-      const sheets: Array<{ name: string; svgPath: string; pngPath: string; width: number; height: number }> = [];
+      const sheets: Array<{ name: string; svgPath: string; pngPath: string; relPngPath: string; width: number; height: number }> = [];
       const images: ToolImage[] = [];
       for (const [index, sheet] of exported.sheets.entries()) {
         const stem = index === 0 ? "schematic" : `schematic-${index + 1}`;
@@ -159,8 +185,9 @@ export const render_view = defineTool({
         await writeAtomic(pngPath, raster.png);
         sheets.push({
           name: sheet.name,
-          svgPath: relative(project.dir, svgPath),
-          pngPath: relative(project.dir, pngPath),
+          svgPath,
+          pngPath,
+          relPngPath: relative(project.dir, pngPath),
           width: raster.width,
           height: raster.height,
         });
