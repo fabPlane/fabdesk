@@ -10,7 +10,10 @@ with an existing KiCad design from the terminal.
 
 Start with the [MCP setup guide](docs/mcp-install.md). The **Linux x64 npm
 release candidate is unpublished**. You can use a local tarball or run the
-server from a development checkout. Saved board inspection, schematic
+server from a development checkout. The [full standalone package](scripts/mcp-launcher/README.md)
+includes KiCad, libraries, Java and Freerouting. Run `fabplane-mcp doctor`
+and `fabplane-mcp init ../my-board` to get an editable project's client configuration.
+Saved board inspection, schematic
 inspection and parts inventory work offline without Desktop, KiCad or a
 fabPlane account.
 

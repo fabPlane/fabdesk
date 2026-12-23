@@ -1,4 +1,5 @@
 // Build an unpublished Linux x64 candidate directly from this checkout.
+import { stageEngines } from "./engines.mjs";
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { chmodSync, copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
@@ -6,7 +7,8 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 
 if (process.platform !== "linux" || process.arch !== "x64") throw Error("Only Linux x64 has been exercised");
-const out = resolve(process.argv[2] ?? "dist/mcp");
+const lite = process.argv.includes("--lite");
+const out = resolve(process.argv.slice(2).find(arg => arg !== "--lite") ?? "dist/mcp");
 const stage = mkdtempSync(join(tmpdir(), "fabplane-npm-"));
 try {
   mkdirSync(out, { recursive: true });
@@ -25,21 +27,23 @@ try {
   copyFileSync("apps/core/test/fixtures/reference-offline-board.kicad_pcb", join(stage, "example.kicad_pcb"));
   chmodSync(join(stage, "launch.mjs"), 0o755);
   writeFileSync(join(stage, "runtime.sha256"), createHash("sha256").update(readFileSync(runtime)).digest("hex") + "\n");
-  const version = "0.0.0-rc." + revision;
+  if (!lite) stageEngines(stage, process.env.FABPLANE_PCB_DIR || "dist/pcb/linux-x64");
+  const version = "0.0.0-rc." + revision + (lite ? ".lite" : "");
   const mcpName = "io.github.fabPlane/fabplane";
   writeFileSync(join(stage, "package.json"), JSON.stringify({
     name: "@fabplane/mcp", version, mcpName, private: true,
     bin: { "fabplane-mcp": "launch.mjs" }, engines: { node: ">=22" },
-    os: ["linux"], cpu: ["x64"], files: ["example.kicad_pcb", "launch.mjs", "fabdesk-core", "runtime.sha256"],
+    os: ["linux"], cpu: ["x64"], files: ["example.kicad_pcb", "launch.mjs", "fabdesk-core", "runtime.sha256", ...(lite ? [] : ["engines"])],
   }, null, 2));
   // Staged separately. Namespace and publishing rights must be confirmed before submission.
   writeFileSync(join(out, "server.json"), JSON.stringify({
     $schema: "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
     name: mcpName, version,
-    description: "Inspect saved KiCad boards and extract a local parts inventory on Linux x64.",
+    description: lite ? "Inspect saved KiCad boards and extract a local parts inventory on Linux x64."
+      : "Inspect, edit, check and route KiCad boards locally on Linux x64.",
     packages: [{ registryType: "npm", identifier: "@fabplane/mcp", version, transport: { type: "stdio" } }],
   }, null, 2));
-  execFileSync("npm", ["pack", "--ignore-scripts", "--pack-destination", out], { cwd: stage, stdio: "inherit" });
+  execFileSync("npm", ["pack", "--silent", "--ignore-scripts", "--pack-destination", out], { cwd: stage, stdio: "inherit" });
 } finally {
   rmSync(stage, { recursive: true, force: true });
 }

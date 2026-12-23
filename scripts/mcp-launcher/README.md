@@ -1,60 +1,71 @@
 # fabPlane MCP for KiCad
 
-This unpublished Linux x64 candidate reads saved KiCad designs locally. The
-tested client uses Node 24 and npm 11. No Desktop, separate Bun installation,
-KiCad installation or account is required to inspect the example.
+The full Linux x64 package includes the MCP server, a compatible KiCad CLI,
+symbol and footprint libraries, Freerouting and Java. Desktop, Bun, an account
+and a network connection are optional for local design. The package is a
+private release candidate. Install the supplied tarball first.
 
-## Try the packed candidate
+## Start a project
 
-In an empty folder, install the supplied tarball with
-`npm install --offline --ignore-scripts /absolute/path/to/your-candidate.tgz`.
-Copy `node_modules/@fabplane/mcp/example.kicad_pcb` into a new folder outside
-the installation and use its absolute path in this stdio client configuration.
-Set the client's working directory to the installation folder.
+Use Node.js 22 or later (tested with Node 24 and npm 11). Run these commands
+from a new installation directory. Keep it separate from your projects.
+
+```bash
+npm install --offline --ignore-scripts --no-audit /absolute/path/to/fabplane-mcp-candidate.tgz
+./node_modules/.bin/fabplane-mcp doctor
+./node_modules/.bin/fabplane-mcp init ../my-board
+```
+
+Substitute the actual tarball name. The full package takes about 944 MiB
+installed, plus npm's cache. Routing requires at least 10 GiB free on the
+project filesystem. On minimal Debian 13 systems the tested OS prerequisites
+were `libwebkit2gtk-4.1-0 libopengl0 libgl1 libsecret-1-0 fonts-dejavu-core`.
+The launcher never runs a system package manager.
+
+`doctor` checks the selected KiCad CLI and native API support, library paths,
+and the Java/JAR combination. Fix or clear stale engine overrides before
+continuing. `init` creates a new directory with an empty schematic and PCB in
+the bundled KiCad development format. Older stock KiCad versions may not
+read these files. The command refuses existing directories and prints
+a ready-to-use MCP client configuration with absolute paths. Copy the
+`fabplane` entry into your client's `mcpServers` and reconnect.
+
+Ask the agent to call `fabplane_status` and confirm standalone edit access.
+Try `parts_search` for `Device:R`, then ask it to build and place a simple
+circuit. The PCB bridge starts on demand. Check `board_check` before
+and after routing and confirm the saved board has no unintended opens.
+Bundled Freerouting works offline. Other routers are optional.
+
+## Review an existing design
+
+Use an absolute path to a saved KiCad board or schematic. Review mode
+does not allow editing. Save GUI changes first.
 
 ```json
 {
   "mcpServers": {
     "fabplane": {
-      "command": "npx",
-      "args": ["-y", "@fabplane/mcp", "--standalone", "--mode", "review", "--project", "/absolute/path/to/example.kicad_pcb"]
+      "command": "/absolute/path/to/node_modules/.bin/fabplane-mcp",
+      "args": ["--standalone", "--mode", "review", "--project", "/absolute/path/to/design.kicad_pcb"]
     }
   }
 }
 ```
 
-For an offline client with a different working directory use the absolute
-path to `node_modules/.bin/fabplane-mcp` as the command and remove the first
-two arguments. Omit `--standalone` to allow attachment to a compatible Desktop
-daemon. Review mode restricts edits. Use a separate data folder from the design.
+Omit `--standalone` to allow connection to a compatible running Desktop
+daemon. If the client runs in the installation directory it can also launch
+`npx -y @fabplane/mcp` with the same arguments. The optional lite build
+supports offline file inspection and inventory without bundled engineering
+tools. It omits `init`. The included `example.kicad_pcb` has five parts
+and ten pads. Copy it outside the installation before opening it.
 
-Ask the agent to call `fabplane_status`, then `pcb_inspect` with kinds
-`components` and `pads`, then `bom_extract`. With the file reader expect
-D1, J1, R1, R2 and R3, ten pads and two copper layers. Four inventory lines
-cover five footprints, with R1 and R2 grouped. This board-only inventory
-does not establish assembly quantities or purchasing eligibility. For a
-saved schematic use `schematic_inspect` and check missing sheets, DNP and
-variant coverage before using the BOM. Save GUI changes before inspection.
+Keep the installation path stable. Generated project library tables can
+reference its library directories. To remove the server, stop it, remove its
+client entry and run `npm uninstall @fabplane/mcp` in the installation folder.
+Keep design files and profile data. Check the saved revision before retrying
+any interrupted write.
 
-## Optional checks and recovery
-
-Use `board_check` with `{"drc":true,"erc":false}` on a board supported by
-your KiCad version. Check `kicad-cli version`, set `KICAD_CLI` to the absolute
-executable path if needed, restart the client and recheck `fabplane_status`.
-Missing or incompatible software means the check is unavailable. Inspect
-the counts and skipped checks even when the command succeeds.
-
-Live bridge operations need the FabPlane-compatible KiCad 10.99+ build with
-`api-server`. Check `kicad-cli api-server --help`. Stock KiCad CLI support
-varies by operation and file format. Router support is separate. Freerouting
-2.4.1 needs Java 25 or newer, `FP_PCB_JAVA` and `FREEROUTING_JAR` can select
-installed executables and archives. In edit mode, an installed router can
-show `on_demand` until the bridge starts. Call `pcb_inspect` and then
-`fabplane_status` to verify the live engine. Linux x64 testing covered
-inspection, Freerouting and saving a placed KiCad 9 board through this
-launcher with the separate engine prerequisites installed.
-
-To disable a failed first release, remove its MCP entry, stop its process and
-run `npm uninstall @fabplane/mcp` in the installation directory. Keep project
-files and profile data. Reinstall a verified corrected package when available.
-Do not retry interrupted writes until project state has been checked.
+The full package includes KiCad source notices in `engines/kicad/licenses`,
+library licenses in `engines/libraries/{symbols,footprints}/LICENSE.md`,
+and Freerouting and Java notices in `engines/freerouting/licenses` and
+`engines/freerouting/jre/legal`.

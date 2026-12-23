@@ -24,6 +24,21 @@ directory cannot fetch this candidate from npm. If you already have the
 tarball, start in a new, empty installation directory. The tested setup
 used Node 24 and npm 11. Substitute your actual tarball path below.
 
+The full package includes KiCad, its libraries, Freerouting and Java.
+See the [standalone quickstart](../scripts/mcp-launcher/README.md) for
+Linux system libraries, disk space and troubleshooting. For an editable
+project, run the following commands and use the printed client configuration.
+
+```bash
+npm install --offline --ignore-scripts --no-audit /absolute/path/to/fabplane-mcp-candidate.tgz
+./node_modules/.bin/fabplane-mcp doctor
+./node_modules/.bin/fabplane-mcp init ../my-board
+```
+
+Use a new directory for each project. New files use the bundled KiCad
+development format. Plain external KiCad folders remain read-only.
+To try the saved example instead, use the following commands.
+
 ```bash
 npm install --offline --ignore-scripts /absolute/path/to/fabplane-mcp-candidate.tgz
 mkdir -p ../fabplane-example
@@ -213,8 +228,19 @@ does not replay a write. Independent runtimes do not transfer running jobs.
 
 ## Build and verify the npm candidate
 
-From a Linux x64 development checkout with dependencies installed, run
-the following commands at the repository root. The builder stages a
+From a Linux x64 checkout with dependencies installed, stage the matching
+PCB backend under `dist/pcb/linux-x64` as in the release workflow. Set
+`FABPLANE_PCB_DIR` to use an alternate extracted bundle. The default build
+takes the following inputs from the public release for the pinned submodule.
+
+```bash
+tag="backend-$(git -C vendor/fab_pcb rev-parse HEAD | cut -c1-10)"
+mkdir -p dist/pcb/linux-x64
+curl -fL "https://github.com/fabPlane/fab_pcb/releases/download/$tag/fp-pcb-backend-linux-x64.tar.gz" -o dist/pcb/backend.tar.gz
+tar -xzf dist/pcb/backend.tar.gz -C dist/pcb/linux-x64
+```
+
+Run the following commands at the repository root. The builder stages a
 private tarball and draft `server.json` under `dist/mcp`. It does not publish.
 
 ```bash
@@ -222,10 +248,14 @@ node scripts/mcp-launcher/pack.mjs
 node scripts/mcp-launcher/smoke.mjs "dist/mcp/fabplane-mcp-0.0.0-rc.$(git rev-parse --short=12 HEAD).tgz"
 ```
 
-The smoke test installs the local package in a temporary directory with an
-empty npm cache, disables KiCad, and uses the MCP SDK to check six offline
-review sessions. It verifies the example, missing DRC guidance and unchanged
-board bytes. This covers the local package and SDK transport. The following
+Choose a temporary filesystem with at least 10 GiB free after installation
+for the router. The smoke test installs offline with an empty npm cache,
+checks the generated client configuration, builds a two-resistor board,
+places and routes it, and checks DRC and ERC. It also disables KiCad for
+six read-only sessions to verify saved inspection and missing-engine guidance.
+For a file-reader-only candidate without a staged backend, pass `--lite`
+to both scripts and use the resulting `*.lite.tgz` with the smoke script.
+The following
 Desktop client configurations are examples for adapting an existing install.
 
 To recover from a broken first install, disable the server in your client,
