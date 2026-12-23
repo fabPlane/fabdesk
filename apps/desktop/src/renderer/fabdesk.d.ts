@@ -1,5 +1,5 @@
 /// <reference types="@mcp-b/webmcp-types" />
-import type { CadRuntimeBridge } from "@fabdesk/protocol";
+import type { CadRuntimeBridge, FabMillBridge, RemoteMillBridge } from "@fabdesk/protocol";
 import type { CoreInfo } from "../shared/core-info";
 import type { UpdateCheckResult, UpdateDownloadState } from "@fabdesk/protocol";
 import type { CoreClient, HostAdapter } from "@fabdesk/ui";
@@ -13,6 +13,10 @@ export interface PickFileOptions {
 /** Surface exposed by src/preload/index.ts via contextBridge. */
 export interface FabdeskBridge extends CadRuntimeBridge {
   getZoomFactor(): number;
+  /** Optional PCB milling add-on (fab_mill), installed on demand from GitHub Releases. */
+  fabMill: FabMillBridge;
+  /** fab_mill job server on another computer. */
+  remoteMill: RemoteMillBridge;
   nativeSpeech: NonNullable<HostAdapter["nativeSpeech"]>;
   platform: NodeJS.Platform | string;
   /** True when the main process started Sentry (DSN configured and the user has not opted out). */

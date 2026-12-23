@@ -6,7 +6,11 @@ import { fileURLToPath } from "node:url";
 import { isCoreReady, type CoreInfo } from "../shared/core-info";
 import { CoreSupervisor } from "./core-supervisor";
 import { applyDesktopIdentity, developmentIconFile, syncLinuxDevDesktopEntry } from "./dev-profile";
-import { registerIpc } from "./ipc";
+import { broadcastFabMillState, registerFabMillIpc, registerIpc } from "./ipc";
+import { FabMillAddon } from "./mill-runtime";
+import { FabMillSupervisor } from "./mill-supervisor";
+import { RemoteMill } from "./mill-remote";
+import { broadcastRemoteMillState, registerRemoteMillIpc } from "./mill-remote-ipc";
 import { installAppMenu } from "./app-menu";
 import { automationEnabled, startAppAutomation, type AppAutomation } from "./automation";
 import { localAuthEnabled } from "./local-mode";
@@ -156,6 +160,8 @@ if (!identity.devProfile) migrateLegacyUserData(app.getPath("userData"));
 const here = fileURLToPath(new URL(".", import.meta.url));
 let pcbSupervisor: PcbSupervisor | null = null;
 let cadSupervisor: CadSupervisor | null = null;
+let fabMill: FabMillAddon | null = null;
+let remoteMill: RemoteMill | null = null;
 let automation: AppAutomation | null = null;
 let quitting = false;
 
@@ -168,9 +174,10 @@ async function stopBackendsForQuit(): Promise<void> {
   if (quitting) return;
   quitting = true;
   void automation?.stop();
+  remoteMill?.stop();
   try {
     await supervisor?.stop({ shutdown: true }).catch(() => {});
-    await Promise.all([pcbSupervisor?.stop(), cadSupervisor?.stop()]);
+    await Promise.all([pcbSupervisor?.stop(), cadSupervisor?.stop(), fabMill?.shutdown()]);
     await flushSentry();
   } catch {
     // Quitting anyway.
@@ -391,6 +398,17 @@ if (!app.requestSingleInstanceLock()) {
     registerIpc(supervisor);
     ipcMain.handle("fabdesk:pending-open-shared-project", () => openSharedProject.take());
     ipcMain.handle("fabdesk:pending-open-catalog", () => openCatalog.take());
+    // Optional PCB milling add-on, installed on demand from the public fabPlane/fabmill GitHub Releases.
+    fabMill = new FabMillAddon({
+      root: join(app.getPath("userData"), "addons", "fab-mill"),
+      target: `${process.platform}-${process.arch}`,
+      process: new FabMillSupervisor(),
+      changed: broadcastFabMillState,
+    });
+    registerFabMillIpc(fabMill);
+    // A fab_mill job server on another computer, once the user has pasted its link.
+    remoteMill = new RemoteMill({ file: join(app.getPath("userData"), "addons", "fab-mill-remote.json"), changed: broadcastRemoteMillState });
+    registerRemoteMillIpc(remoteMill);
     const developmentCadReady = !app.isPackaged && Boolean(cadEnv["FABDESK_FAB_CAD_BRIDGE_URL"]);
     ipcMain.handle("fabdesk:cad-runtime-state", () =>
       developmentCadReady ? { status: "ready" } : cadRuntime.state(),
