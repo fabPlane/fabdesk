@@ -1,5 +1,5 @@
-/** View model for the remote mill card; pure so every state is unit-tested. */
-import type { RemoteMillJob, RemoteMillJobAction, RemoteMillServer, RemoteMillStatus } from "@fabdesk/protocol";
+/** View model for remote mills in Settings and on Home; pure so every state is unit-tested. */
+import type { RemoteMill, RemoteMillJob, RemoteMillJobAction, RemoteMillServer, RemoteMillsState, RemoteMillStatus } from "@fabdesk/protocol";
 
 type Tone = "success" | "warning" | "danger" | "neutral" | "accent";
 
@@ -7,8 +7,6 @@ export const ACTION_LABEL: Record<RemoteMillJobAction, string> = { pause: "Pause
 
 export function statusView(status: RemoteMillStatus): { label: string; tone: Tone } {
   switch (status) {
-    case "not_paired":
-      return { label: "Not connected", tone: "neutral" };
     case "connecting":
       return { label: "Connecting…", tone: "warning" };
     case "online":
@@ -68,4 +66,19 @@ export function jobView(job: RemoteMillJob, holdJobs: boolean): JobView {
     case "interrupted":
       return { ...base, label: "Interrupted", tone: "danger", detail: job.startedAt ? `at ${pct}` : "" };
   }
+}
+
+export interface ActiveJob {
+  mill: RemoteMill;
+  job: RemoteMillJob;
+  /** Jobs on the same mill that have yet to start. */
+  waiting: number;
+}
+
+/** What the mills are cutting now, for Home. A mill that stopped answering keeps its last known job. */
+export function activeJobs(state: RemoteMillsState): ActiveJob[] {
+  return state.mills.flatMap((mill) => {
+    const waiting = mill.jobs.filter((j) => j.state === "queued" || j.state === "held" || j.state === "preparing").length;
+    return mill.jobs.filter((j) => j.state === "running" || j.state === "paused").map((job) => ({ mill, job, waiting }));
+  });
 }
