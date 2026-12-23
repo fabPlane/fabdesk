@@ -1,6 +1,7 @@
 # fabPlane MCP for KiCad
 
-Use Node.js 22+ and system tar on Linux x64, Windows x64 or Apple Silicon.
+Use Node.js 22+ and system tar. Automated builds cover Linux x64 and Apple
+Silicon. Windows x64 requires a release that includes a tested Windows kit.
 Install the native tools before connecting a client so its startup timeout
 doesn't interrupt the first download.
 

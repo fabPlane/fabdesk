@@ -17,7 +17,10 @@ if ((!local && url.protocol !== "https:") || url.username || url.password || url
 if (!url.pathname.endsWith("/")) url.pathname += "/";
 const assets = {};
 let revision;
-for (const target of local ? [host] : supportedTargets) {
+// The automated workflow has no Windows runner. Manual three-platform
+// releases still require a tested Windows kit from the same revision.
+const targets = process.argv[5] === "--ci-kits" ? ["linux-x64", "darwin-arm64"] : supportedTargets;
+for (const target of local ? [host] : targets) {
   const dir = join(kits, target);
   const files = (await readdir(dir)).filter(f => f.endsWith(".tgz"));
   const match = /^fabplane-mcp-(0\.0\.0-rc\.([0-9a-f]{12})(?:\.([\w-]+))?)\.tgz$/.exec(files[0]);

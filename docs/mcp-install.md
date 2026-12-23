@@ -322,8 +322,8 @@ Loopback packages are private and only include their test host.
 
 ### Prepare an npm prerelease
 
-1. Run **Native MCP** manually on main. After all three jobs pass, host
-   the three artifact bundles’ inner `.tgz` files unchanged in a public
+1. Run **Native MCP** manually on main. After both jobs pass, host
+   the two artifact bundles’ inner `.tgz` files unchanged in a public
    HTTPS directory. Keep versioned URLs available for older installations.
 2. Run **Prepare or publish MCP next** on the same main commit with the
    Native MCP run ID and that directory URL. Leave publish unchecked.
@@ -338,8 +338,13 @@ Loopback packages are private and only include their test host.
 
 ## Build and verify the npm candidate
 
-Use the candidate matching your machine. The native test workflow targets Linux x64,
-Apple Silicon (`darwin-arm64`) and Windows x64 (`windows-x64`). It builds
+Use the candidate matching your machine. Native CI and the automated npm
+candidate cover Linux x64 and Apple Silicon. Windows x64 requires a manual
+build and test on Windows. To include it in a manual npm release, supply
+all three tested kits from the same revision to `pack-npm.mjs` without
+`--ci-kits`.
+
+The native test workflow builds
 the public Desktop core and exercises the Desktop supervisor and daemon
 without opening Electron. It runs the same two-net board test on the
 standalone package and verifies the generated agent instructions twice.
