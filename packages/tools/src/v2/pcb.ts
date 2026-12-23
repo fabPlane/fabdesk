@@ -971,7 +971,7 @@ export const v2PcbTools = [
   withMutationReceipt(pcb_place),
   withMutationReceipt(pcb_outline),
   withMutationReceipt(pcb_copper),
-  withMutationReceipt(board_eco, { isReadOnlyCall: (args) => args["apply"] === false }),
-  withMutationReceipt(board_silk, { isReadOnlyCall: (args) => args["action"] !== "place" || args["dryRun"] === true }),
+  withMutationReceipt(board_eco, { isReadOnlyCall: (args) => args["apply"] === false || args["adopt"] !== true }),
+  withMutationReceipt(board_silk, { isReadOnlyCall: (args) => args["action"] !== "place" || args["dryRun"] === true || args["adopt"] !== true }),
 ] as const;
 void dirname;

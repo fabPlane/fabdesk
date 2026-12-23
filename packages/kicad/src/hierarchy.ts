@@ -4,7 +4,7 @@ import { createHash } from "node:crypto";
 import { copyFile, mkdir, mkdtemp, readFile, readdir, rm, stat, writeFile, lstat, open, realpath } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { basename, dirname, extname, join, relative, resolve, sep } from "node:path";
-import { runKicadCli, type KicadCli } from "./cli";
+import { kicadVersionAtLeast, runKicadCli, type KicadCli } from "./cli";
 
 export type SchematicHierarchyIssue = {
   kind: "missing" | "unreadable" | "duplicate" | "cycle" | "parse" | "export";
@@ -78,7 +78,7 @@ type NativeSheetReference = { filename: string; name: string; identity: string }
 const unquote = (value: string) => value.replace(/\\([\\"])/g, "$1");
 
 /** Tolerant native S-expression traversal: only top-level `sheet` blocks are interpreted. */
-function parseNativeSchematic(text: string): { identity: string; sheets: NativeSheetReference[] } {
+export function parseNativeSchematic(text: string): { identity: string; sheets: NativeSheetReference[] } {
   if (!/^\s*\(kicad_sch\b/.test(text)) throw new Error("not a native kicad_sch document");
   const blocks: Array<{ text: string; identity: string }> = [];
   let depth = 0;
@@ -331,12 +331,39 @@ export async function exportOwnedNetlist(cli: KicadCli, opts: { projectDir: stri
 
 export type OwnedSchematicBom = { sourceRevision: string; sourceFiles: Array<{ path: string; sha256: string }>; csv: string };
 
-/** Native default-variant BOM, with explicit fields and Do-Not-Populate exclusion. */
-export async function exportOwnedSchematicBom(cli: KicadCli, opts: { projectDir: string; hierarchy: SchematicHierarchy; signal?: AbortSignal }): Promise<OwnedSchematicBom> {
+/** Native BOM export, with explicit fields, optional named variant, and configurable DNP inclusion. */
+export async function exportOwnedSchematicBom(
+  cli: KicadCli,
+  opts: { projectDir: string; hierarchy: SchematicHierarchy; variant?: string; includeDnp?: boolean; signal?: AbortSignal },
+): Promise<OwnedSchematicBom> {
   const captured = await withCapturedSchematic(opts, async (source, scratch) => {
     const output = join(scratch, "bom.csv");
-    const fields = "Reference,Value,Footprint,MPN,Manufacturer,LCSC,QUANTITY,DNP,EXCLUDE_FROM_BOM,EXCLUDE_FROM_BOARD";
-    await runKicadCli(cli, ["sch", "export", "bom", "--fields", fields, "--labels", fields, "--group-by", "", "--exclude-dnp", "--ref-range-delimiter", "", "-o", output, source], { ...(opts.signal ? { signal: opts.signal } : {}), cwd: dirname(source) });
+    // Use ${...} generated-field syntax so both KiCad 9 and KiCad 10+ populate QUANTITY/DNP/EXCLUDE_* columns.
+    const fields =
+      "Reference,Value,Footprint,MPN,Manufacturer,LCSC,${QUANTITY},${DNP},${EXCLUDE_FROM_BOM},${EXCLUDE_FROM_BOARD}";
+    const labels =
+      "Reference,Value,Footprint,MPN,Manufacturer,LCSC,QUANTITY,DNP,EXCLUDE_FROM_BOM,EXCLUDE_FROM_BOARD";
+    const includeExcludedFromBom = Boolean(opts.includeDnp && !kicadVersionAtLeast(cli.version, "10.0"));
+    const args = [
+      "sch",
+      "export",
+      "bom",
+      "--fields",
+      fields,
+      "--labels",
+      labels,
+      "--group-by",
+      "",
+      ...(opts.includeDnp ? [] : ["--exclude-dnp"]),
+      ...(includeExcludedFromBom ? ["--include-excluded-from-bom"] : []),
+      ...(opts.variant ? ["--variant", opts.variant] : []),
+      "--ref-range-delimiter",
+      "",
+      "-o",
+      output,
+      source,
+    ];
+    await runKicadCli(cli, args, { ...(opts.signal ? { signal: opts.signal } : {}), cwd: dirname(source) });
     const info = await stat(output);
     if (info.size > 10 * 1024 * 1024) throw new Error("The native BOM exceeds the supported 10 MB limit");
     return readFile(output, "utf8");

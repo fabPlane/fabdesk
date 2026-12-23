@@ -4,7 +4,7 @@ import remarkGfm from "remark-gfm";
 import { useProject } from "@fabdesk/client-core";
 import { useProjectBlobUrl } from "../hooks/queries";
 import { useUiStore } from "../stores/ui";
-import { basename, cn, isImagePath, projectRelativePath } from "../util";
+import { basename, cn, isImagePath, isWindowsDrivePath, localFilePath, projectRelativePath } from "../util";
 import { ProjectImage } from "./ProjectImage";
 import { useCore } from "@fabdesk/client-core";
 
@@ -58,10 +58,12 @@ export function CodeBlock({ code, lang }: { code: string; lang: string }) {
         <button
           className="rounded bg-panel px-1.5 py-0.5 text-[10px] text-fg hover:bg-panel-2/70"
           onClick={() => {
-            void navigator.clipboard.writeText(code).then(() => {
+            const bridge = (globalThis as { fabdesk?: { copyText?: (value: string) => Promise<void> } }).fabdesk;
+            const op = typeof bridge?.copyText === "function" ? bridge.copyText(code) : navigator.clipboard.writeText(code);
+            void op.then(() => {
               setCopied(true);
               setTimeout(() => setCopied(false), 1200);
-            });
+            }).catch(() => {});
           }}
         >
           {copied ? "copied" : "copy"}
@@ -129,7 +131,10 @@ function linkBareFileUrls(text: string): string {
 }
 
 function urlTransform(url: string): string {
-  return url.startsWith("file://") ? url : defaultUrlTransform(url);
+  // Recognize file:// and Windows drive paths (e.g. C:/...) before defaultUrlTransform,
+  // which treats a single drive letter as an unknown URL scheme and strips it to "".
+  if (url.startsWith("file://") || isWindowsDrivePath(url)) return url;
+  return defaultUrlTransform(url);
 }
 
 export const Markdown = memo(function Markdown({ text, className }: { text: string; className?: string }) {
@@ -165,13 +170,23 @@ export const Markdown = memo(function Markdown({ text, className }: { text: stri
       void _node;
       const projectPath = typeof href === "string" ? projectRelativePath(href, root) : null;
       if (projectId && projectPath && root) {
+        const sep = root.includes("\\") ? "\\" : "/";
+        const joined = `${root.replace(/[\\/]+$/, "")}${sep}${projectPath.replace(/\//g, sep)}`;
         return (
-          <ProjectFileLink {...rest} projectId={projectId} href={projectPath} absolutePath={`${root.replace(/\/+$/, "")}/${projectPath}`}>
+          <ProjectFileLink {...rest} projectId={projectId} href={projectPath} absolutePath={joined}>
             {children || basename(projectPath)}
           </ProjectFileLink>
         );
       }
-      return <a {...rest} href={href} target="_blank" rel="noreferrer" />;
+      // Preserve visible labels if a local/blocked/sanitized target cannot be opened.
+      if (!href || localFilePath(href)) {
+        return <span className="text-muted">{children || (href ? basename(href) : "")}</span>;
+      }
+      return (
+        <a {...rest} href={href} target="_blank" rel="noreferrer">
+          {children}
+        </a>
+      );
     },
     img(props: ImgProps) {
       const { node: _node, src, alt, className } = props;
@@ -186,6 +201,9 @@ export const Markdown = memo(function Markdown({ text, className }: { text: stri
             {...(className !== undefined ? { className } : {})}
           />
         );
+      }
+      if (!src || localFilePath(src)) {
+        return <span className="text-xs text-muted">{alt || "Image unavailable"}</span>;
       }
       return <img src={src} {...(alt !== undefined ? { alt } : {})} {...(className !== undefined ? { className } : {})} />;
     },

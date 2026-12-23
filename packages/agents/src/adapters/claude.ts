@@ -101,8 +101,9 @@ export function claudeEnv(session: AgentSession): Record<string, string> {
 export const claudeAdapter: AgentAdapter = {
   id: "claude",
   displayName: "Claude",
-  installHint:
-    "Install Claude Code: https://code.claude.com/docs/en/setup (curl -fsSL https://claude.ai/install.sh | bash), then run `claude` once to sign in.",
+  installHint: process.platform === "win32"
+    ? "Install Claude Code: https://code.claude.com/docs/en/setup, then run `claude` once to sign in."
+    : "Install Claude Code: https://code.claude.com/docs/en/setup (curl -fsSL https://claude.ai/install.sh | bash), then run `claude` once to sign in.",
   detect: async (binaryPath) => {
     const result = await detectBinary(CANDIDATES, binaryPath);
     const catalog = result.installed && result.path ? await readClaudeModelCatalog(result.path, result.version) : undefined;

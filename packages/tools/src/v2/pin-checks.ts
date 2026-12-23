@@ -4,14 +4,12 @@ import { z } from "zod/v4";
 const name = z.string().min(1).max(180);
 export const pinCheck = z.strictObject({
   pad: name.describe("Exact REF.PAD, e.g. U1.18."),
-  net: name.describe("Expected net name after traversing any named series resistors."),
+  net: name.describe("Expected net name."),
   through: z
     .array(name)
     .max(8)
     .optional()
-    .describe(
-      "Ordered two-terminal resistor references, starting at pad. Omit for direct net membership.",
-    ),
+    .describe("Series resistor refs from pad."),
   position: z
     .strictObject({
       x: z.number(),
@@ -21,7 +19,7 @@ export const pinCheck = z.strictObject({
     })
     .optional()
     .describe(
-      "Expected pad center in board mm and footprint side, from an independent mechanical specification.",
+      "Expected pad center (mm) and side.",
     ),
 });
 

@@ -45,12 +45,16 @@ test('candidate changed during saved-file recovery is refused',async()=>{
  await expect(adoptCandidate(s.ctx,{candidate:s.candidate,board:'board.kicad_pcb',reason:'race'})).rejects.toThrow('changed');
  expect(await readFile(join(s.project.dir,'board.kicad_pcb'),'utf8')).toBe(s.before);
 });
-test('the saved board changed while waiting stops the save; replaceNewer saves',async()=>{
+test('replaceNewer cannot approve an edit made while waiting for the save',async()=>{
  const s=await setup();let edits=0;s.services.design.withSavedFilesRecovery=async(_p,run)=>{await writeFile(join(s.project.dir,'board.kicad_pcb'),`(kicad_pcb user ${++edits})`);return run();};
  await expect(adoptCandidate(s.ctx,{candidate:s.candidate,board:'board.kicad_pcb',reason:'race'})).rejects.toThrow('board.kicad_pcb changed in the project while the save was waiting');
  expect(await readFile(join(s.project.dir,'board.kicad_pcb'),'utf8')).toBe('(kicad_pcb user 1)');
- const r=await adoptCandidate(s.ctx,{candidate:s.candidate,board:'board.kicad_pcb',reason:'race',replaceNewer:true});
- expect(r.text).toContain('Replaced newer work: board.kicad_pcb');expect(await readFile(join(s.project.dir,'board.kicad_pcb'),'utf8')).toBe(s.after);
+ await expect(adoptCandidate(s.ctx,{candidate:s.candidate,board:'board.kicad_pcb',reason:'race',replaceNewer:true})).rejects.toThrow('board.kicad_pcb changed');
+ expect(await readFile(join(s.project.dir,'board.kicad_pcb'),'utf8')).toBe('(kicad_pcb user 2)');
+ expect(await readFile(s.candidate,'utf8')).toBe(s.after);
+ s.services.design.withSavedFilesRecovery=async(_p,run)=>run();
+ await adoptCandidate(s.ctx,{candidate:s.candidate,board:'board.kicad_pcb',reason:'reviewed',replaceNewer:true});
+ expect(await readFile(join(s.project.dir,'board.kicad_pcb'),'utf8')).toBe(s.after);
 });
 test('failure after writing board and project restores every backed-up design file with a readback receipt',async()=>{
  const s=await setup();const pro=join(s.project.dir,'board.kicad_pro');await writeFile(pro,'{"original":true}');

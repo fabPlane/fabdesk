@@ -14,6 +14,7 @@ import {
 import { tmpdir } from "node:os";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { withoutAppImageRuntime } from "./appimage-env";
+import { assertNoExternalKicadLocks, withProjectWriterLock } from "@fabdesk/tools";
 
 const EXCLUDED_DIRECTORIES = new Set([
   ".fabdesk",
@@ -319,33 +320,47 @@ export async function inspectProjectRevision(project: string): Promise<{
 }
 
 async function withLock<T>(project: string, operation: () => Promise<T>): Promise<T> {
-  const lock = join(project, INTERNAL_ROOT, "mutation.lock");
-  await mkdir(dirname(lock), { recursive: true });
-  try {
-    await mkdir(lock);
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === "EEXIST")
-      throw new Error("another revision mutation is in progress");
-    throw error;
-  }
-  try {
-    return await operation();
-  } finally {
-    await rm(lock, { recursive: true, force: true });
-  }
+  return withProjectWriterLock(project, { operation: "project_revision" }, async () => {
+    await assertNoExternalKicadLocks(project, "project_revision");
+    const lock = join(project, INTERNAL_ROOT, "mutation.lock");
+    await mkdir(dirname(lock), { recursive: true });
+    try {
+      await mkdir(lock);
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === "EEXIST")
+        throw new Error("another revision mutation is in progress");
+      throw error;
+    }
+    try {
+      return await operation();
+    } finally {
+      await rm(lock, { recursive: true, force: true });
+    }
+  });
 }
 
 async function restore(
   project: string,
   manifest: RevisionManifest,
   recoveryDirectory: string,
+  baseline: RevisionManifest,
 ): Promise<void> {
-  const current = await manifestEntries(project);
+  const current = baseline.files;
+  const original = new Map(current.map(file => [file.path, file.sha256]));
+  const validate = async (path: string) => {
+    const actual = await fileEntry(project, path).catch((error: NodeJS.ErrnoException) => {
+      if (error.code !== "ENOENT") throw error;
+      return undefined;
+    });
+    if (actual?.sha256 !== original.get(path)) throw new Error(`File changed during discard: ${path}`);
+    await assertNoExternalKicadLocks(project, "project_revision:discard");
+  };
   const targetPaths = new Set(manifest.files.map((file) => file.path));
   for (const file of current) {
     if (targetPaths.has(file.path)) continue;
     const recovery = join(recoveryDirectory, file.path);
     await mkdir(dirname(recovery), { recursive: true });
+    await validate(file.path);
     await rename(join(project, file.path), recovery);
   }
   for (const file of manifest.files) {
@@ -354,7 +369,12 @@ async function restore(
     const temporary = `${target}.restore-${randomUUID()}`;
     await mkdir(dirname(target), { recursive: true });
     await copyFile(source, temporary);
-    await rename(temporary, target);
+    try {
+      await validate(file.path);
+      await rename(temporary, target);
+    } finally {
+      await rm(temporary, { force: true });
+    }
   }
   const restored = await manifestEntries(project);
   if (revisionOf(restored) !== manifest.revision)
@@ -431,16 +451,10 @@ export async function runProjectRevision(
           new Date().toISOString().replace(/[:.]/g, "-"),
         );
         try {
-          await restore(project, manifest, recoveryDirectory);
+          await restore(project, manifest, recoveryDirectory, recovery);
         } catch (error) {
-          const rollbackDirectory = join(
-            project,
-            INTERNAL_ROOT,
-            "recovery",
-            `failed-discard-${randomUUID()}`,
-          );
-          await restore(project, recovery, rollbackDirectory).catch(() => undefined);
-          throw error;
+          // An automatic rollback could overwrite the very edit that interrupted discard.
+          throw new Error(`${error instanceof Error ? error.message : String(error)}. Inspect recovery snapshot ${recovery.revision} before retrying.`);
         }
         out(
           `${JSON.stringify({ status: "discarded", project, restored: accepted.revision, recoveryRevision: recovery.revision, displacedFiles: relative(project, recoveryDirectory) }, null, 2)}\n`,

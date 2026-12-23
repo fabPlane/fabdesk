@@ -267,7 +267,7 @@ export const shopping_list_sync_bom = defineTool({
     withCloud(ctx, async (cloud) => {
       const project = ctx.requireProject();
       cloud.client();
-      const res = await cloud.syncBom(project, await readProjectBom(ctx), options);
+      const res = await cloud.syncBom(project, await readProjectBom(ctx, options.variant ? { variant: options.variant } : {}), options);
       const s = res.summary;
       const destinations = await cloud.destinations().catch(() => [] as Destination[]);
       return ok(

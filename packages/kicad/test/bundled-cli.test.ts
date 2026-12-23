@@ -37,6 +37,7 @@ function writeVersionStub(path: string, version: string): void {
     path,
     `#!/bin/bash
 if [ "$1" = "version" ]; then echo "${version}"; exit 0; fi
+if [ "$1" = "--help" ]; then echo "Usage: kicad-cli [pcb|sch|version]"; exit 0; fi
 echo "unexpected $*" >&2
 exit 1
 `,

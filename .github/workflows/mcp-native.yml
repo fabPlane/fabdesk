@@ -1,0 +1,103 @@
+name: Native MCP
+on:
+  pull_request:
+    paths:
+      - ".github/workflows/mcp-native.yml"
+      - "scripts/mcp-launcher/**"
+      - "apps/core/src/project-mcp.ts"
+      - "packages/agents/src/detect*.ts"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: native-mcp-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  smoke:
+    name: MCP design (${{ matrix.target }})
+    # Never execute code from a fork on either private runner.
+    if: github.event_name == 'workflow_dispatch' || github.event.pull_request.head.repo.full_name == github.repository
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: darwin-arm64
+            runner: [self-hosted, macOS, ARM64, mac-mini]
+          - target: linux-x64
+            runner: [self-hosted, Linux, X64, tf-nas-ephemeral, fabdesk]
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 35
+    defaults:
+      run:
+        shell: bash
+    env:
+      TARGET: ${{ matrix.target }}
+      FABDESK_TELEMETRY_ENABLED: "false"
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+          submodules: true
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 24
+          package-manager-cache: false
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.4.0
+          no-cache: true
+      - run: bun install --frozen-lockfile --ignore-scripts
+      - name: Install verified GitHub CLI on the NAS
+        if: runner.os == 'Linux'
+        run: bash scripts/ci/setup-linux-gh.sh
+      - name: Stage pinned native PCB backend
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          node --input-type=module -e 'import { host } from "./scripts/mcp-launcher/targets.mjs"; if (host !== process.env.TARGET) throw Error(host)'
+          commit="$(git -C vendor/fab_pcb rev-parse HEAD)"
+          asset="fp-pcb-backend-$TARGET.tar.gz"
+          mkdir -p "dist/pcb/$TARGET"
+          gh release download "backend-${commit:0:10}" --repo fabPlane/fab_pcb --pattern "$asset" --dir dist
+          tar --exclude='*/.git' --exclude='*/.git/*' -xzf "dist/$asset" -C "dist/pcb/$TARGET"
+          rm "dist/$asset"
+      - name: Provide KiCad host libraries on the NAS
+        if: runner.os == 'Linux'
+        run: bash scripts/ci/setup-mcp-linux.sh
+      - name: Compile native core for Desktop
+        run: bun run --cwd apps/core build --only "bun-$TARGET" --channel public
+      - name: Desktop supervisor and daemon design test
+        id: desktop
+        run: bun scripts/mcp-launcher/desktop-smoke.mjs
+      - name: Build native standalone archive and agent instructions
+        if: ${{ !cancelled() && (success() || steps.desktop.outcome == 'failure') }}
+        id: pack
+        run: node scripts/mcp-launcher/pack.mjs "dist/mcp/$TARGET"
+      - name: Exercise agent installation in a fresh home
+        if: ${{ !cancelled() && steps.pack.outcome == 'success' }}
+        run: node scripts/mcp-launcher/install-smoke.mjs "dist/mcp/$TARGET"
+      - name: Offline install, standalone design and read-only inspection
+        if: ${{ !cancelled() && steps.pack.outcome == 'success' }}
+        run: node scripts/mcp-launcher/smoke.mjs dist/mcp/"$TARGET"/*.tgz
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 22
+          package-manager-cache: false
+      - name: Exercise concurrent installation, upgrade failure and rollback
+        run: node scripts/mcp-launcher/cache-smoke.mjs
+      - name: Resolve the launcher through npx and route after removing the npm cache
+        run: node scripts/mcp-launcher/npm-smoke.mjs dist/mcp
+      - name: Keep tested unsigned candidates for internal testing
+        uses: actions/upload-artifact@v6
+        with:
+          name: mcp-${{ matrix.target }}
+          path: |
+            dist/mcp/${{ matrix.target }}/*.tgz
+            dist/mcp/${{ matrix.target }}/INSTALL.md
+            dist/mcp/${{ matrix.target }}/setup.cjs
+          if-no-files-found: error
+          retention-days: 7

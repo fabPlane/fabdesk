@@ -5,8 +5,9 @@
  * Output: apps/core/dist/<os>-<arch>/fabdesk-core[.exe]
  */
 import { fileURLToPath } from "node:url";
-import { cp, mkdir, rm } from "node:fs/promises";
+import { cp, mkdir, readFile, rm, stat } from "node:fs/promises";
 import { dirname, join, resolve } from "node:path";
+import { gzipSync } from "node:zlib";
 import { readText, worktreeDirty } from "../src/build-info";
 
 const TARGETS = ["bun-darwin-arm64", "bun-linux-x64", "bun-windows-x64"] as const;
@@ -74,7 +75,7 @@ for (const target of targets) {
     "build",
     "--compile",
     `--target=${target}`,
-    "--minify-syntax",
+    "--minify",
     "--define",
     `FABDESK_CHANNEL=${JSON.stringify(chan)}`,
     "--define",
@@ -110,5 +111,9 @@ for (const target of targets) {
   await cp(catalogAssets, join(outDir, "open-catalog"), { recursive: true });
   const smlibDriver = join(repoRoot, "packages/tools/src/cad-kernel/smlib-driver.py");
   await cp(smlibDriver, join(outDir, "smlib-driver.py"));
+  const rawBytes = (await stat(outfile)).size;
+  const gzBytes = gzipSync(await readFile(outfile), { level: 6 }).byteLength;
+  const mib = (n: number) => `${(n / (1024 * 1024)).toFixed(2)} MiB`;
+  process.stderr.write(`  size: raw ${mib(rawBytes)}, gzip ${mib(gzBytes)}\n`);
 }
 process.stderr.write("done\n");

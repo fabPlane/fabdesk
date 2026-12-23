@@ -20,7 +20,41 @@ import {
   type FpPcbCompileRequest,
   type FpPcbRouteRequest,
 } from "@fabdesk/protocol";
-import { JobTimeoutError, ToolError } from "@fabdesk/tools";
+import { JobTimeoutError, ToolError, type DesignStatus } from "@fabdesk/tools";
+
+/** Normalize bridge health once for sessions, doctor and CLI diagnostics. */
+export async function probePcbBridge(bridge: Pick<FpPcbBridgeClient, "url" | "health">): Promise<DesignStatus> {
+  try {
+    const h = await bridge.health();
+    const capacityRouter = h.capacityRouter ?? h.jsAutorouter;
+    return {
+      url: bridge.url,
+      ok: h.ok,
+      ...(h.kicadCliExists !== undefined ? { kicadCliExists: h.kicadCliExists } : {}),
+      ...(h.compile?.frontends ? { frontends: h.compile.frontends } : {}),
+      routers: {
+        ...(capacityRouter
+          ? {
+              fab_router: {
+                ok: capacityRouter.ok,
+                ...(capacityRouter.reason ? { reason: capacityRouter.reason } : {}),
+              },
+            }
+          : {}),
+        ...(h.freerouting
+          ? {
+              freerouting: {
+                ok: h.freerouting.ok,
+                ...(h.freerouting.reason ? { reason: h.freerouting.reason } : {}),
+              },
+            }
+          : {}),
+      },
+    };
+  } catch (e) {
+    return { url: bridge.url, ok: false, reason: e instanceof Error ? e.message : String(e) };
+  }
+}
 
 export type FpPcbBridgeClientOptions = {
   /** Origin, e.g. `http://127.0.0.1:4020`. */

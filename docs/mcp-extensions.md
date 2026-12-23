@@ -63,52 +63,32 @@ toolsets the session has loaded.
 - `on`: always listed. `fabdesk-core mcp --apps`, or `/mcp?apps=on` over HTTP.
 - `off`: `?profile=native` and `?profile=substrate` (fabPlane's own agent) and `toolsOnly` servers.
 
-The stdio proxy (`fabdesk-core mcp` while the app runs) reads the host's `initialize` and re-opens
-its daemon session with `?apps=on` when the host supports MCP Apps, so `auto` works through the
-proxy too.
+The stdio proxy forwards the client's initialization capabilities to the
+daemon, so the daemon can select views for the connected host.
 
 ## A board project from an external agent
 
-What Codex, Claude Code (with or without the plugin) and other MCP clients see for a project with a
-placed board (`board.kicad_pcb` with footprints), as fabPlane's own agent runs see it:
+Follow the [MCP setup guide](mcp-install.md) to select a board. A stdio
+client can pass `--project <absolute-path>`. A daemon HTTP client can set
+`?project=<URL-encoded-path>&mode=review`. Confirm the selected project
+and access mode with `fabplane_status` before making a tool call on a design.
 
-- **Start set.** `fabdesk mcp` started in the project folder (it holds `fabdesk.json`) or with
-  `--project <dir>` opens its daemon session with `/mcp?project=<dir>`. The daemon applies the same
-  decision as a desktop run (`projectStartToolsets` in `apps/core/src/mcp-sessions.ts`): with a placed
-  board and the board workflow registered, the session starts with `toolsets=board&start=board`, the
-  board start set (`board_check`, `board_route`, `board_edit`, `board_review`, `board_silk`,
-  `board_release`, `board_job` plus board reading, render and the core tools; `verify_drc` and the
-  schematic-authoring tools stay a `load_toolset` away). No `load_toolset` round trip, which also
-  matters because Codex ignores `tools/list_changed`. Without a placed board, the defaults (core,
-  circuit, verify, render). An HTTP client gets the same with `?project=<id|name|dir>`; a URL that
-  already names `toolsets`, `start` or `profile` (fabPlane's runs) is left as it is.
-- **Instructions.** The server instructions add a short board-workflow pointer: the stages and their
-  tools (read from the workflow text's stage table), A1-A9 as the definition of done, engines that
-  install on demand, long calls → `board_job`, and where the full text is.
-- **Full text.** Resource `fabdesk://docs/board-workflow` (Markdown) and prompt `board_workflow`
-  (`project`, `request` arguments; `/mcp__fabdesk__board_workflow` in Claude Code), both
-  `BOARD_WORKFLOW_MD` (= `docs/board-workflow.md`). Generated project AGENTS.md contains a short
-  start map pointing to that resource.
-- **Plugin.** `skills/fabplane/SKILL.md` carries the same stages and rules in short.
+The agent sees typed tools for its session. Views use a separate UI registry.
+For a saved board, start with `pcb_inspect` and `bom_extract`. Call
+`read_guide` with `{"topic":"routing"}` for routing prerequisites. Check
+`project_status` for the saved revision, active owner and locks before edits.
+Review sessions restrict writes even when the client can render an app.
 
-**Long calls and client timeouts.** Board tools run as durable jobs (`runDurable`): a call waits, then
-returns a job id while the job continues, and `board_job` waits for it, reports it or cancels it. The
-wait is chosen per session from its client (`durableWaitForClient`):
+When a long operation returns a job ID, use `job_control` with that
+`jobId` and action `status`, `wait` or `cancel`. Use `list` to find jobs
+on the owning core. Keep the original runtime available. Starting another
+standalone process cannot transfer the job. After a disconnect, check the
+job and saved revision before retrying a write.
 
-| Client | Wait before the job id |
-| --- | --- |
-| fabPlane's own Codex and Claude runs (it raises their tool timeout: Codex `tool_timeout_sec=1830`, Claude `timeout`) | 25 min |
-| fabPlane's own Cursor and Grok runs (no known tool-timeout key, so it is not raised) | 50 s |
-| Claude Code (`clientInfo.name` `claude-code`; its deadline resets on the progress heartbeat) | 25 min |
-| a declared timeout: `fabdesk mcp --tool-timeout <sec>` or `/mcp?toolTimeoutSec=<sec>` | just under it (max 25 min) |
-| anything else, external Codex included (60 s default as far as fabdesk can tell) | 50 s |
-
-The stdio proxy names the host it serves (its `initialize` clientInfo and `--tool-timeout`) in each
-`tools/call`'s `_meta["fabdesk/client"]`, since the daemon otherwise sees only the proxy. The plugin's
-Codex server entry sets `tool_timeout_sec = 1830` and `startup_timeout_sec = 30`, but it does not pass
-`--tool-timeout`, because fabdesk cannot confirm the host applied the setting. Board calls from external
-Codex therefore return a job id after 50 s, and `board_job` continues the job. A user who sets
-`tool_timeout_sec` in `~/.codex/config.toml` can add `"--tool-timeout", "1830"` to that server's `args`.
+If you raise the client's tool deadline, pass the same number of seconds
+through `--tool-timeout <seconds>` or `?toolTimeoutSec=<seconds>`. The
+server uses this to choose how long to wait before returning a job ID.
+The flag cannot extend the client's own deadline.
 
 ## OpenAI extensions used
 

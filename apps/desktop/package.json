@@ -26,6 +26,7 @@
   "dependencies": {},
   "devDependencies": {
     "@fabdesk/auth-client": "workspace:*",
+    "@fabdesk/kicad": "workspace:*",
     "@fabdesk/protocol": "workspace:*",
     "@fabdesk/ui": "workspace:*",
     "@fabdesk/updates": "workspace:*",

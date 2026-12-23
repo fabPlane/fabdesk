@@ -87,38 +87,75 @@ export function isVideoPath(path: string): boolean {
 }
 
 export function basename(path: string): string {
-  return path.split("/").pop() ?? path;
+  return path.split(/[\\/]/).pop() ?? path;
+}
+
+const WINDOWS_DRIVE_RE = /^[a-zA-Z]:[\\/]/;
+
+export function isWindowsDrivePath(value: string): boolean {
+  return WINDOWS_DRIVE_RE.test(value);
+}
+
+function normalizeFsPath(value: string): string {
+  let normalized = value.replace(/\\/g, "/");
+  // Normalize file:///C:/... pathname form ("/C:/...") to "C:/...".
+  if (/^\/[a-zA-Z]:\//.test(normalized)) normalized = normalized.slice(1);
+  // Collapse redundant slashes (preserving leading "/" for POSIX paths).
+  normalized = normalized.replace(/\/{2,}/g, "/");
+  return normalized;
+}
+
+function safeDecodeUri(value: string): string {
+  try {
+    return decodeURIComponent(value);
+  } catch {
+    return value;
+  }
 }
 
 export function localFilePath(value: string): string | null {
   if (value.startsWith("file://")) {
     try {
-      return decodeURIComponent(new URL(value).pathname);
+      return normalizeFsPath(decodeURIComponent(new URL(value).pathname));
     } catch {
       return null;
     }
+  }
+  if (isWindowsDrivePath(value)) {
+    return normalizeFsPath(safeDecodeUri(value));
   }
   if (/^https?:\/\//i.test(value)) {
     try {
       const url = new URL(value);
       if ((url.hostname === "localhost" || url.hostname === "127.0.0.1" || url.hostname === "::1") && url.pathname.startsWith("/Users/")) {
-        return decodeURIComponent(url.pathname);
+        return normalizeFsPath(decodeURIComponent(url.pathname));
       }
     } catch {
       return null;
     }
   }
-  return value.startsWith("/") ? value : null;
+  return value.startsWith("/") ? normalizeFsPath(safeDecodeUri(value)) : null;
+}
+
+function hasParentTraversal(relPath: string): boolean {
+  return relPath.split("/").some((segment) => segment === "..");
 }
 
 export function projectRelativePath(path: string, projectRoot?: string | null): string | null {
-  if (!/^[a-z][a-z0-9+.-]*:/i.test(path) && !path.startsWith("/") && !path.startsWith("#")) {
-    return path.replace(/^\.\/+/, "");
+  const trimmed = path.trim();
+  if (!trimmed) return null;
+  if (!isWindowsDrivePath(trimmed) && !/^[a-z][a-z0-9+.-]*:/i.test(trimmed) && !trimmed.startsWith("/") && !trimmed.startsWith("#")) {
+    const rel = safeDecodeUri(trimmed.replace(/\\/g, "/")).replace(/^\.\/+/, "");
+    return rel && !hasParentTraversal(rel) ? rel : null;
   }
-  const local = localFilePath(path);
+  const local = localFilePath(trimmed);
   if (!local || !projectRoot) return null;
-  const root = projectRoot.replace(/\/+$/, "");
-  if (local === root) return "";
-  if (!local.startsWith(`${root}/`)) return null;
-  return local.slice(root.length + 1);
+  const root = normalizeFsPath(projectRoot).replace(/\/+$/, "");
+  const isWin = isWindowsDrivePath(root) || isWindowsDrivePath(local);
+  const cmpLocal = isWin ? `${local[0]!.toLowerCase()}${local.slice(1)}` : local;
+  const cmpRoot = isWin ? `${root[0]!.toLowerCase()}${root.slice(1)}` : root;
+  if (cmpLocal === cmpRoot) return "";
+  if (!cmpLocal.startsWith(`${cmpRoot}/`)) return null;
+  const rel = local.slice(root.length + 1);
+  return hasParentTraversal(rel) ? null : rel;
 }

@@ -5,6 +5,8 @@ import { dirname, join } from "node:path";
 import { z } from "zod/v4";
 import { jailPath, projectRelative, writeJson } from "./fs";
 import { ToolError, type ProjectHandle } from "./registry";
+import { assertNoExternalKicadLocks } from "./kicad-locks";
+import { withProjectWriterLock } from "./mutation-kernel";
 import { kicadString } from "./kicad-string";
 
 type Node = string | Node[];
@@ -312,7 +314,11 @@ export async function restoreTaskCheckpoint(
   runtimeId: string | null,
   recover: <T>(replace: () => Promise<T>) => Promise<T>,
 ) {
-  return withCheckpointLock(project, async () => {
+  return withProjectWriterLock(
+    project.dir,
+    { operation: "board_revision:restore", projectId: project.id, runtimeId },
+    () =>
+      withCheckpointLock(project, async () => {
     const checkpoint = (await listTaskCheckpoints(project)).find(
       (value) => value.id === checkpointId,
     );
@@ -324,6 +330,7 @@ export async function restoreTaskCheckpoint(
         "precondition",
       );
     return recover(async () => {
+      await assertNoExternalKicadLocks(project.dir, "board_revision:restore");
       const current = await stableCapture(project);
       if (revision(identities(current)) !== expectedRevision)
         throw new ToolError(
@@ -383,6 +390,7 @@ export async function restoreTaskCheckpoint(
           });
           if ((before ? digest(before) : null) !== (currentByPath.get(path)?.sha256 ?? null))
             throw new ToolError(`native file changed during restore: ${path}`, "precondition");
+          await assertNoExternalKicadLocks(project.dir, "board_revision:restore");
           const temporary = staged.get(path);
           if (temporary) {
             await mkdir(dirname(target), { recursive: true });
@@ -429,7 +437,8 @@ export async function restoreTaskCheckpoint(
         });
       }
     });
-  });
+      }),
+  );
 }
 
 function parsePcb(text: string): Node[] {

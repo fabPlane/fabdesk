@@ -2,7 +2,7 @@ import { test, expect } from "bun:test";
 import { join } from "node:path";
 import { readFile, writeFile, copyFile } from "node:fs/promises";
 import { captureDesignRevision, snapshotFromKicadPcb } from "@fabdesk/board-diff";
-import { findKicadCli, inspectSchematicHierarchy } from "@fabdesk/kicad";
+import { findKicadCli, inspectSchematicHierarchy, runKicadCli } from "@fabdesk/kicad";
 import { firmwareReport } from "../src/v2/firmware";
 import { reconcileAssembly } from "../src/v2/assembly-review";
 import { verifyRequirements } from "../src/v2/requirements";
@@ -151,6 +151,11 @@ test("KiCad interchange exports include hashed audit", async () => {
     "not declared",
   );
   for (const target of ["ipc2581", "odb"]) {
+    const help = await runKicadCli(cli, ["pcb", "export", target, "--help"], { tolerateExit: true });
+    if (help.exitCode !== 0 || !(help.stdout + help.stderr).includes("--check-zones")) {
+      await expect(invoke("board_export", { target })).rejects.toThrow("Set KICAD_CLI");
+      continue;
+    }
     const r = await invoke("board_export", { target, dfmProfile: "jlcpcb-2layer-1oz" });
     const audit = JSON.parse(
       await readFile(join(project.dir, "exports", target, "audit.json"), "utf8"),

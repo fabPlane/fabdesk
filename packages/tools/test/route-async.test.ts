@@ -1,7 +1,7 @@
 import { NativeRevisionConflict } from "../src/registry";
 import { describe, expect, test } from "bun:test";
 import { createHash } from "node:crypto";
-import { readFile, writeFile } from "node:fs/promises";
+import { readFile, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { createRegistry, type CoreServices, type RouteSummary } from "../src";
 import { contextFactory, mockServices, tempProject } from "./mock-services";
@@ -210,6 +210,26 @@ describe("durable asynchronous routing", () => {
     expect(await hash(h.boardPath)).toBe(edited);
     expect(h.services.routeRuns.get(secondId)?.application.state).toBe("stale");
     expect(secondReady.candidate.available).toBe(true);
+  });
+
+  test("desktop routing retains a manual candidate across lock closure and refuses a late lock", async () => {
+    const h = await harness("async-gui-lock", 60);
+    const before = await hash(h.boardPath);
+    const lock = join(h.project.dir, "~board.kicad_pcb.lck");
+    await writeFile(lock, "{}");
+    await expect(h.call("project_write_file", { path: "board.kicad_pcb", content: "unsafe" })).rejects.toThrow(/KiCad lock/);
+    const response = await h.call("route_run", { timeoutMs: 5000, waitMs: 0 });
+    const runId = (response.json as { runId: string }).runId;
+    await rm(lock);
+    expect((await terminal(h.services, runId)).application.state).toBe("manual");
+    expect(await hash(h.boardPath)).toBe(before);
+    h.services.design.withSavedFilesRecovery = async (_dir, replace) => {
+      await writeFile(lock, "{}");
+      return replace();
+    };
+    await expect(h.call("route_apply", { runId, expectedPcbRevision: before })).rejects.toThrow(/KiCad lock/);
+    expect(await hash(h.boardPath)).toBe(before);
+    expect(await readFile(lock, "utf8")).toBe("{}");
   });
 
   test("auto apply leaves a ready candidate unapplied when canonical revision changes", async () => {
