@@ -1,3 +1,4 @@
+import { realpath } from "node:fs/promises";
 import assert from "node:assert/strict";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
@@ -21,7 +22,7 @@ export async function exerciseDesign({ runtime, config, cwd, env, cli, project }
     assert.equal(status.runtime, runtime);
     assert.equal(status.access, "edit");
     assert.equal(status.capabilities.kicadCli.path, cli);
-    assert.equal(status.project.dir, project);
+    assert.equal(await realpath(status.project.dir), await realpath(project));
     if (runtime === "standalone") assert.equal(status.capabilities.routers.freerouting.state, "on_demand");
     for (const [kind, query, id] of [
       ["symbol", "Device:R", "Device:R"],
