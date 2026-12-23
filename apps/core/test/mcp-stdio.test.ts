@@ -3,7 +3,7 @@ import { MCP_SESSION_CONTRACT } from "@fabdesk/protocol";
 import { VERSION } from "../src/config";
 import { probeLiveDaemon } from "../src/mcp-stdio";
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
-import { copyFile, mkdir, unlink, mkdtemp, readFile, readdir, writeFile } from "node:fs/promises";
+import { copyFile, mkdir, unlink, mkdtemp, readFile, readdir, realpath, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { ElicitRequestSchema } from "@modelcontextprotocol/sdk/types.js";
@@ -120,7 +120,7 @@ describe("stdio proxy: flat v2 surface for an external agent", () => {
   };
 
   test("one configuration reconnects offline, through Desktop and offline again", async () => {
-    const dir = await project("Reconnect board", null);
+    const dir = await realpath(await project("Reconnect board", null));
     const profile = await mkdtemp(join(tmpdir(), "mcp-discovery-"));
     const base = process.platform === "darwin" ? join(profile, "Library", "Application Support") : profile;
     const handshake = join(base, "fabPlane", "daemon.json");
@@ -378,7 +378,7 @@ describe("stdio standalone mode matches daemon v2 default and app toolset exclus
   }, 30_000);
 
   test("running Desktop allows explicit setup only on new folders and approved copies", async () => {
-    const dir = await mkdtemp(join(tmpdir(), "desktop-setup-"));
+    const dir = await realpath(await mkdtemp(join(tmpdir(), "desktop-setup-")));
     const args = ["--mode", "edit", "--project", dir];
     const empty = await connect(args, false);
     try {
