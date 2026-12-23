@@ -3,7 +3,7 @@ import { existsSync } from "node:fs";
 import { copyFile, mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { createServer, type Server } from "node:net";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
 import {
@@ -82,6 +82,8 @@ describe("PR 5: unified executable bridge role and shared non-Electron superviso
     const sockDir = cmd.env.KICAD_SOCKET_DIR!;
     expect(sockDir).toBeTruthy();
     expect(existsSync(sockDir)).toBe(true);
+    // Budget the generated directory plus both KiCad socket names under a 60-byte tmpdir.
+    expect(Buffer.byteLength(join("x".repeat(60), basename(sockDir), "api-0123456789ab-events.sock"))).toBeLessThan(104);
 
     // A second supervisor pointing at the same compatible runtime reuses the bridge and does NOT own it.
     const second = new PcbSupervisor({

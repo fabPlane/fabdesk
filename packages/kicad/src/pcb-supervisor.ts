@@ -7,7 +7,7 @@
  */
 import { spawn, type ChildProcess, type SpawnOptions } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { existsSync, mkdirSync, readFileSync, rmSync, statSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync } from "node:fs";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { dirname, isAbsolute, join, resolve, win32 } from "node:path";
@@ -572,11 +572,9 @@ export class PcbSupervisor {
 
       // Ensure a fresh unique per-runtime socket directory when none was explicitly provided.
       if (!command.env.KICAD_SOCKET_DIR) {
-        const tag = (command.env.FABDESK_RUNTIME_ID || randomUUID())
-          .replace(/[^a-zA-Z0-9_-]/g, "")
-          .slice(0, 16);
-        const sockDir = join(tmpdir(), `fabplane-kicad-${tag}-${process.pid}-${randomUUID().slice(0, 8)}`);
-        mkdirSync(sockDir, { recursive: true, mode: 0o700 });
+        // Unix socket paths have a small byte limit. Leave room for KiCad's
+        // api-<session>-events.sock even under a per-user temporary directory.
+        const sockDir = mkdtempSync(join(tmpdir(), "fp-"));
         command.env.KICAD_SOCKET_DIR = sockDir;
         this.ownedSocketDir = sockDir;
       } else if (this.ownedSocketDir && !existsSync(this.ownedSocketDir)) {
