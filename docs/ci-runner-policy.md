@@ -1,14 +1,11 @@
 # Owned runners and outage fallback
 
-Linux work prefers the repository's existing ephemeral tf-nas label set. Fork PR
-validation in workflows using this selector remains on isolated GitHub-hosted
-Ubuntu. There is no checkout in the selector itself.
-
-The reusable selector runs once on `ubuntu-latest`; it no longer launches paid
-Blacksmith settle/select jobs. This requires GitHub-hosted Actions allowance.
-If that allowance is exhausted, selection cannot run even when NAS is healthy.
-An always-available control runner or a reviewed alternative is needed to remove
-that dependency; this change does not create a new runner or credential.
+Use the NAS for trusted Linux work and the Mac mini for trusted Native MCP
+and desktop Apple Silicon builds. Windows, fresh-machine tests, fork checks
+and jobs requiring a full image use Blacksmith. These VMs can incur charges.
+The Linux selector runs on Blacksmith without a checkout so an unavailable
+NAS cannot block its own outage fallback. No workflow selects a GitHub-hosted
+runner. The selector test also checks workflow files for hosted labels.
 
 ## What is a fallback?
 
@@ -29,7 +26,7 @@ Blacksmith is selected for trusted (non-fork) work in two cases:
    holds a future Unix timestamp within 15 minutes of selection. Fresh idle
    evidence overrides this lease.
 
-Fork PRs stay on isolated GitHub-hosted Ubuntu in every case.
+Fork PRs stay on isolated Blacksmith Ubuntu in every case.
 
 Listing whether a self-hosted NAS runner is online needs Administration scope.
 `GITHUB_TOKEN` cannot read that API, and this workflow does not add a
@@ -42,13 +39,8 @@ detection.
 
 No override is set by preparing this change.
 
-## GitHub-hosted bootstrap
-
-The new repository sets `LINUX_RUNNER=github-hosted` while owned runners are
-being connected. This selects `ubuntu-latest` without requiring a NAS heartbeat
-or Blacksmith installation. `FORCE_BLACKSMITH_LINUX` still takes precedence; fork
-PRs always remain isolated on GitHub-hosted Ubuntu. Unset `LINUX_RUNNER` only
-after registering a matching NAS runner for this repository.
+The old `LINUX_RUNNER=github-hosted` value no longer selects GitHub
+infrastructure. It follows the same NAS preference as an unset variable.
 
 ## Durable Blacksmith override
 
@@ -136,12 +128,12 @@ never creates issues, releases, or workflow dispatches.
 The main CI workflow runs Linux selector regression tests and the shared Mac
 selector/job-hook tests at the beginning of `verify`, before private submodule
 checkout. They reuse its owned-first Linux allocation rather than starting
-separate GitHub-hosted or Blacksmith jobs. Node 22 is provided per job because
+separate Blacksmith jobs. Node 22 is provided per job because
 the minimal NAS image does not include Node. The reusable routing bootstrap
-stays on GitHub-hosted Ubuntu so NAS unavailability cannot prevent fallback,
-and fork PRs still select GitHub-hosted Ubuntu rather than an owned runner.
+stays on Blacksmith Ubuntu so NAS unavailability cannot prevent fallback,
+and fork PRs still select Blacksmith Ubuntu rather than an owned runner.
 
 The standalone TraceMaker scripts job continues to require CMake, a C compiler
-and `ar` on GitHub-hosted Ubuntu. These tools are absent on the minimal NAS
+and `ar` on Blacksmith Ubuntu. These tools are absent on the minimal NAS
 image; its optional TraceMaker check in `verify` does not replace that gate.
 Native macOS, Windows and ARM builds keep their existing selectors.

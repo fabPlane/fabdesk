@@ -11,7 +11,7 @@ The job-completed hook removes the completed checkout.
 - **fabdesk:** Apple Silicon desktop packaging and trusted Native MCP jobs
   queue directly on the shared Mac mini, even when its heartbeat is stale.
   They rely on the job-start lock described below and skip the capacity
-  selector and reservation. Fork MCP pull requests use isolated hosted macOS.
+  selector and reservation. Fork MCP pull requests use isolated Blacksmith macOS.
   TraceMaker/Metal builds and opt-in iOS simulator tests retain their own
   runner selection.
 - **fab_pcb:** only native macOS backend release jobs need macOS. Apple Silicon

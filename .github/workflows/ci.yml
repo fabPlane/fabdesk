@@ -16,11 +16,11 @@ jobs:
     secrets: inherit
 
   # Cheap, no-submodule job so a CMake parse error in the macOS-only shims
-  # fails PR CI before anyone dispatches the weekly macos-15 build
+  # fails PR CI before anyone dispatches the weekly macOS build
   # (run 38013328567: fabdesk_collect_targets _child without parentheses).
   tracemaker-scripts:
     name: TraceMaker scripts + CMake shims
-    runs-on: ubuntu-latest
+    runs-on: blacksmith-4vcpu-ubuntu-2404
     steps:
       - uses: actions/checkout@v5
         with:
@@ -42,7 +42,8 @@ jobs:
 
   secrets:
     name: Secret scan
-    runs-on: ubuntu-latest
+    needs: select-linux-runner
+    runs-on: ${{ fromJSON(needs.select-linux-runner.outputs.runner) }}
     permissions:
       contents: read
     steps:
@@ -64,7 +65,7 @@ jobs:
           submodules: false
 
       # Reuse the existing owned-first allocation for the short routing/control
-      # tests. Fork PRs keep the shared selector's GitHub-hosted isolation.
+      # tests. Fork PRs keep the shared selector's Blacksmith isolation.
       # Run these before public submodules so control regressions fail early.
       - name: Exercise Linux runner selector
         run: python3 scripts/test-runner-selection.py
