@@ -317,9 +317,10 @@ export const MIGRATIONS: Migration[] = [
 export function openDatabase(path: string): Database {
   if (path !== ":memory:") mkdirSync(dirname(path), { recursive: true });
   const db = new Database(path, { create: true, strict: true });
+  // Set busy_timeout before WAL/schema operations so concurrent CLI startups wait instead of failing.
+  db.run("PRAGMA busy_timeout = 5000");
   db.run("PRAGMA journal_mode = WAL");
   db.run("PRAGMA foreign_keys = ON");
-  db.run("PRAGMA busy_timeout = 5000");
   migrate(db);
   return db;
 }

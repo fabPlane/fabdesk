@@ -595,6 +595,16 @@ function addUnknownPoint(out: Point[], value: unknown): void {
 }
 
 function addPoint(out: Point[], x: unknown, y: unknown): void {
+  if (
+    x == null ||
+    y == null ||
+    typeof x === "boolean" ||
+    typeof y === "boolean" ||
+    (typeof x === "string" && x.trim() === "") ||
+    (typeof y === "string" && y.trim() === "")
+  ) {
+    return;
+  }
   const px = Number(x),
     py = Number(y);
   if (Number.isFinite(px) && Number.isFinite(py)) out.push({ x: px, y: py });
