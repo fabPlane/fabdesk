@@ -4,7 +4,7 @@ import assert from "node:assert/strict";
 import { execFile, execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { createReadStream } from "node:fs";
-import { mkdtemp, readFile, readdir, realpath, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, readdir, realpath, rm, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
@@ -89,8 +89,29 @@ try {
   await writeFile(receipt, digest);
   // A project must outlive the temporary npx installation.
   await rm(env.npm_config_cache, { recursive: true, force: true, maxRetries: 5 });
-  await exerciseDesign({ runtime: "standalone", config, cwd: home, env,
-    cli: join(root, "engines", platform(host).cli), project });
+  const empty = join(home, "empty board");
+  await mkdir(empty);
+  const entry = config.mcpServers.fabplane;
+  entry.args[entry.args.length - 1] = empty;
+  const cli = join(root, "engines", platform(host).cli);
+  await exerciseDesign({ runtime: "standalone", config, cwd: home, env, cli, project: empty,
+    setup: { name: "project_create", args: {} } });
+  const source = join(home, "ordinary KiCad");
+  const destination = join(home, "editable copy");
+  await mkdir(source);
+  const originals = new Map();
+  for (const ext of ["pcb", "sch", "pro"]) {
+    const data = await readFile(join(project, "board.kicad_" + ext));
+    const path = join(source, "indicator.kicad_" + ext);
+    originals.set(path, data);
+    await writeFile(path, data);
+  }
+  entry.args[entry.args.length - 1] = source;
+  entry.args.push("--approve-import-copy", destination);
+  await exerciseDesign({ runtime: "standalone", config, cwd: home, env, cli, project: destination,
+    setup: { name: "project_import_copy", args: {} } });
+  assert.equal((await readdir(source)).length, originals.size);
+  for (const [path, data] of originals) assert.deepEqual(await readFile(path), data);
   console.log({ host, version, launcherBytes: tarball.length, requests });
 } finally {
   server.close();

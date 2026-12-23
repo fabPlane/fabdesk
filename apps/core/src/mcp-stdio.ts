@@ -3,7 +3,7 @@
  * the activity; otherwise `--standalone` runs the registry in-process.
  */
 import { existsSync } from "node:fs";
-import { mkdir } from "node:fs/promises";
+import { mkdir, readdir, realpath } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
@@ -16,6 +16,7 @@ import { z } from "zod/v4";
 import { DaemonHandshake, MCP_SESSION_CONTRACT, Health } from "@fabdesk/protocol";
 import {
   attachToRegistry,
+  isToolAllowedInMode,
   clientSupportsApps,
   createUiToolRegistry,
   FABDESK_SERVER_ICONS,
@@ -44,10 +45,12 @@ import {
   type McpDomainId,
 } from "./mcp-sessions";
 import { MCP_MAX_TOOL_INPUT_ELEMENTS } from "./mcp-limits";
+import { registerStandaloneSetup } from "./standalone-setup";
 import { ProjectStore } from "./projects";
 import { pidAlive } from "./serve";
 export type McpStdioOptions = {
   standalone?: boolean;
+  approveImportCopy?: string;
   project?: string;
   dataDir?: string;
   handshakeFile?: string;
@@ -602,36 +605,69 @@ async function standalone(
         token: () => auth.token() ?? storedToken(),
         settings: () => store.settings.get(),
       });
-      const defaultProject = projectDir
+      // Only an explicit standalone edit request can enter setup. Unresolved,
+      // non-empty and missing targets still fail closed.
+      const allowSetup = opts.standalone && opts.mode === "edit" && requestedMode === "edit" && Boolean(opts.project);
+      const empty = allowSetup && projectDir && (await readdir(projectDir).catch(() => null))?.length === 0;
+      let defaultProject = projectDir && !empty
         ? await resolveSessionProject(projectDir, ref => projects.resolve(ref))
         : null;
-      const accessMode: AccessMode = defaultProject?.externalKicad ? "review" : requestedMode;
-      // Share exact v2 agent registry, isolated UI registry, apps, and headless selection with the HTTP daemon.
+      const native = defaultProject?.externalKicad;
+      const setup = allowSetup && projectDir && (empty || (native?.boardPcb && native.boardSch && native.boardPro))
+        ? defaultProject?.dir ?? await realpath(projectDir) : null;
+      let settingUp = Boolean(setup);
       const surface = await resolveMcpSessionSurface({
         uiRegistry: () => createUiToolRegistry(),
-        inProject: Boolean(defaultProject),
+        inProject: Boolean(defaultProject || setup),
         defaultApps: opts.apps ? "on" : "auto",
-        mode: accessMode,
+        mode: native && !setup ? "review" : requestedMode,
         domains: requestedDomains,
       });
-      const ctxFactory = createContextFactory({
+      const context = createContextFactory({
         services,
         projects,
         tokens: new TokenSet(config.token),
         defaultProject: async () => defaultProject,
         accessMode: surface.accessMode,
       });
+      const setupInstructions = setup
+        ? (native ? "The selected KiCad source is read-only. For edits use project_import_copy with user approval."
+          : "Start with project_create to initialize the selected empty directory.")
+          + " After setup refresh tools/list and verify fabplane_status before editing.\n"
+        : "";
       const server = new McpServer(
         { name: "fabdesk", title: "fabPlane", version: config.version, icons: FABDESK_SERVER_ICONS },
         {
-          instructions: surface.instructions,
+          instructions: setupInstructions + surface.instructions,
           maxToolInputElements: MCP_MAX_TOOL_INPUT_ELEMENTS,
         },
       );
-      attachToRegistry(server, surface.registry, ctxFactory, {
+      const attachment = attachToRegistry(server, surface.registry, req => {
+        if (!setup) return context(req);
+        if (req.projectRef && ![defaultProject?.dir, defaultProject?.id, defaultProject?.name].includes(req.projectRef))
+          throw new ToolError("Use the currently selected project. Check fabplane_status.", "precondition");
+        return context({ ...req, projectRef: undefined, accessMode: settingUp ? "review" : surface.accessMode });
+      }, {
         ...surface.attachOptions,
+        ...(setup ? {
+          toolsOnly: true,
+          initialTools: surface.registry.list().filter(def => native ? isToolAllowedInMode(def, "review") : def.name === "fabplane_status").map(def => def.name),
+        } : {}),
         durableWaitMs: (client) =>
           durableWaitForClient(client, { ...(opts.toolTimeoutSec ? { toolTimeoutSec: opts.toolTimeoutSec } : {}) }),
+      });
+      if (setup) registerStandaloneSetup(server, {
+        directory: setup,
+        source: defaultProject,
+        ...(opts.approveImportCopy ? { approved: opts.approveImportCopy } : {}),
+        cli: signal => services.kicad.resolveCli(signal),
+        activate: async dir => {
+          const project = await resolveSessionProject(dir, ref => projects.resolve(ref));
+          if (project.externalKicad) throw new ToolError("Could not open editable project.", "precondition");
+          defaultProject = project;
+          settingUp = false;
+          for (const tool of attachment.registered.values()) if (!tool.enabled) tool.enable();
+        },
       });
       await serveStdio(server);
     } finally {

@@ -3,9 +3,10 @@ import { MCP_SESSION_CONTRACT } from "@fabdesk/protocol";
 import { VERSION } from "../src/config";
 import { probeLiveDaemon } from "../src/mcp-stdio";
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
-import { mkdtemp, writeFile } from "node:fs/promises";
+import { mkdtemp, readFile, readdir, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { ElicitRequestSchema } from "@modelcontextprotocol/sdk/types.js";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
@@ -162,6 +163,7 @@ describe("stdio standalone mode matches daemon v2 default and app toolset exclus
   async function connectStandalone(
     extraEnv: Record<string, string | undefined> = {},
     extraArgs: string[] = [],
+    confirm?: () => boolean,
   ) {
     const standaloneHome = await mkdtemp(join(tmpdir(), "fabdesk-stdio-standalone-"));
     const env: Record<string, string> = { ...(process.env as Record<string, string>), FABDESK_LOG_LEVEL: "error" };
@@ -178,7 +180,9 @@ describe("stdio standalone mode matches daemon v2 default and app toolset exclus
       env,
       stderr: "ignore",
     });
-    const client = new Client({ name: "standalone-agent", version: "0" }, {});
+    const client = new Client({ name: "standalone-agent", version: "0" }, confirm ? { capabilities: { elicitation: { form: {} } } } : {});
+    if (confirm) client.setRequestHandler(ElicitRequestSchema, async () =>
+      confirm() ? { action: "accept", content: { confirm: true } } : { action: "decline" });
     await client.connect(transport);
     return client;
   }
@@ -295,6 +299,68 @@ describe("stdio standalone mode matches daemon v2 default and app toolset exclus
       ]);
     }
   }, 60_000);
+
+  test("standalone edit requires approval and switches to the editable copy only", async () => {
+    const source = await mkdtemp(join(tmpdir(), "ordinary KiCad "));
+    const copy = source + "-fabplane";
+    const files = {
+      "led.kicad_pro": "{}",
+      "led.kicad_pcb": "(kicad_pcb (version 20241229))",
+      "led.kicad_sch": '(kicad_sch (sheet (property "Sheetfile" "child.kicad_sch")))',
+      "child.kicad_sch": "(kicad_sch)",
+      "led.kicad_dru": "(version 1)",
+    };
+    for (const [name, content] of Object.entries(files)) await writeFile(join(source, name), content);
+    const args = ["--mode", "edit", "--project", source];
+    let approve = false;
+    const client = await connectStandalone({ FABDESK_NONINTERACTIVE: undefined }, args, () => approve);
+    const names = async () => (await client.listTools()).tools.map(t => t.name);
+    const call = (name: string, input = {}) => client.callTool({ name, arguments: input });
+    try {
+      expect(await names()).toContain("project_import_copy");
+      expect(await names()).not.toContain("circuit_build");
+      expect((await call("fabplane_status")).structuredContent).toMatchObject({ access: "review" });
+      expect((await call("project_import_copy")).isError).toBe(true);
+      expect(await Bun.file(join(copy, "fabdesk.json")).exists()).toBe(false);
+      approve = true;
+      for (const destination of [source, join(source, "nested")])
+        expect((await call("project_import_copy", { destination })).isError).toBe(true);
+      expect((await call("project_import_copy")).structuredContent).toMatchObject({ project: copy, access: "edit" });
+      expect(await names()).toContain("circuit_build");
+      expect(await names()).not.toContain("project_import_copy");
+      expect((await call("fabplane_status")).structuredContent).toMatchObject({ access: "edit", project: { dir: copy } });
+      expect((await call("project_status", { project: source })).isError).toBe(true);
+      expect((await readdir(source)).sort()).toEqual(Object.keys(files).sort());
+      for (const [name, content] of Object.entries(files)) {
+        expect(await readFile(join(source, name), "utf8")).toBe(content);
+        expect(await readFile(join(copy, name.replace(/^led[.]/, "board.")), "utf8")).toBe(content);
+      }
+    } finally { await client.close(); }
+    const approved = source + "-approved";
+    const preset = await connectStandalone({}, [...args, "--approve-import-copy", approved]);
+    try {
+      expect((await preset.callTool({ name: "project_import_copy", arguments: { destination: source + "-other" } })).isError).toBe(true);
+      expect((await preset.callTool({ name: "project_import_copy", arguments: {} })).structuredContent).toMatchObject({ project: approved });
+    } finally { await preset.close(); }
+    for (const policy of ["review", "edit"]) {
+      const other = await connectStandalone({ FABDESK_MCP_MODE: policy }, args);
+      try {
+        const listed = (await other.listTools()).tools.map(t => t.name);
+        if (policy === "review") expect(listed).not.toContain("project_import_copy");
+        expect((await other.callTool({ name: "project_import_copy", arguments: { destination: source + "-extra" } })).isError).toBe(true);
+      } finally { await other.close(); }
+    }
+  }, 30_000);
+
+  test("empty standalone target offers creation and stays empty on missing engine", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "empty board "));
+    const client = await connectStandalone({ FABDESK_DISABLE_KICAD_CLI: "1" }, ["--mode", "edit", "--project", dir]);
+    try {
+      expect((await client.listTools()).tools.map(t => t.name).sort()).toEqual(["fabplane_status", "project_create"]);
+      expect((await client.callTool({ name: "project_create", arguments: {} })).isError).toBe(true);
+      expect(await readdir(dir)).toEqual([]);
+    } finally { await client.close(); }
+  }, 15_000);
 
   test("review mode blocks hidden mutations and external KiCad projects enforce review across standalone and daemon", async () => {
     const extDir = await mkdtemp(join(tmpdir(), "fabdesk-ext-kicad-"));

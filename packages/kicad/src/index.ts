@@ -65,6 +65,7 @@ export {
 } from "./drc";
 export {
   inspectSchematicHierarchy,
+  parseNativeSchematic,
   exportOwnedSchematicSvg,
   exportOwnedSchematicPage,
   exportOwnedSchematicBom,
