@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, test } from "bun:test";
+import { afterEach, beforeEach, describe, expect, spyOn, test } from "bun:test";
 import {
   mkdtempSync,
   readFileSync,
@@ -421,6 +421,46 @@ describe("MCP isolation", () => {
         }),
       ),
     ).toThrow();
+  });
+
+  test("Codex start explains the reserved-name conflict without launching or editing config", () => {
+    const cli = join(dir, "conflicting-codex.exe");
+    const home = join(dir, "conflicting-codex-home");
+    const projectConfig = join(dir, ".codex", "config.toml");
+    const sourceConfig = '[mcp_servers.fabdesk]\ncommand="external-fixture"\n';
+    mkdirSync(home, { recursive: true });
+    mkdirSync(join(dir, ".codex"), { recursive: true });
+    writeFileSync(projectConfig, sourceConfig);
+    // Use Bun's native executable for the fixture output, not a POSIX shebang.
+    // Stub the CLI process boundary so the same adapter-start assertion runs on Windows.
+    writeFileSync(cli, "", { mode: 0o755 });
+    const inventory = JSON.stringify([{ name: "fabdesk", transport: { type: "stdio" } }]);
+    const result = Bun.spawnSync(
+      [process.execPath, "-e", `console.log(${JSON.stringify(inventory)})`],
+      { windowsHide: true, stdout: "pipe", stderr: "pipe" },
+    );
+    expect(result.exitCode).toBe(0);
+    const sync = spyOn(Bun, "spawnSync").mockReturnValue(result);
+    const spawn = spyOn(Bun, "spawn").mockImplementation(() => {
+      throw new Error("Unexpected process launch after conflicting inventory");
+    });
+    try {
+      expect(() =>
+        codexAdapter.run(session({ binaryPath: cli, env: { CODEX_HOME: home } })),
+      ).toThrow(
+        /reserved fabdesk server must use HTTP.*did not start Codex.*mcp_servers\.fabdesk.*different, unused/,
+      );
+      expect(sync).toHaveBeenCalledTimes(1);
+      expect(sync).toHaveBeenCalledWith(
+        expect.arrayContaining([cli, "mcp", "list", "--json"]),
+        expect.objectContaining({ cwd: dir, windowsHide: true }),
+      );
+      expect(spawn).not.toHaveBeenCalled();
+      expect(readFileSync(projectConfig, "utf8")).toBe(sourceConfig);
+    } finally {
+      sync.mockRestore();
+      spawn.mockRestore();
+    }
   });
 
   test("Codex isolates preferences, shares live auth, and keeps trust writes private", () => {
