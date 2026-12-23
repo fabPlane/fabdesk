@@ -11,29 +11,21 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  select-linux-runner:
-    uses: ./.github/workflows/select-linux-runner.yml
-    secrets: inherit
-
   # Cheap, no-submodule job so a CMake parse error in the macOS-only shims
   # fails PR CI before anyone dispatches the weekly macOS build
   # (run 38013328567: fabdesk_collect_targets _child without parentheses).
   tracemaker-scripts:
     name: TraceMaker scripts + CMake shims
-    runs-on: blacksmith-4vcpu-ubuntu-2404
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: [self-hosted, Linux, X64, tf-nas-ephemeral, fabdesk]
     steps:
       - uses: actions/checkout@v5
         with:
           persist-credentials: false
           submodules: false
 
-      - name: Install cmake
-        run: |
-          if ! command -v cmake >/dev/null; then
-            sudo apt-get update -qq
-            sudo apt-get install -y -qq cmake
-          fi
-          cmake --version
+      - name: Install job-local CMake, Ninja and Zig
+        run: bash scripts/ci/nas-cmake.sh
 
       - name: Run TraceMaker script tests
         env:
@@ -42,8 +34,8 @@ jobs:
 
   secrets:
     name: Secret scan
-    needs: select-linux-runner
-    runs-on: ${{ fromJSON(needs.select-linux-runner.outputs.runner) }}
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: [self-hosted, Linux, X64, tf-nas-ephemeral, fabdesk]
     permissions:
       contents: read
     steps:
@@ -57,17 +49,15 @@ jobs:
 
   verify:
     name: Core verification
-    needs: select-linux-runner
-    runs-on: ${{ fromJSON(needs.select-linux-runner.outputs.runner) }}
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: [self-hosted, Linux, X64, tf-nas-ephemeral, fabdesk]
     steps:
       - uses: actions/checkout@v5
         with:
           submodules: false
 
-      # Reuse the existing owned-first allocation for the short routing/control
-      # tests. Fork PRs keep the shared selector's Blacksmith isolation.
       # Run these before public submodules so control regressions fail early.
-      - name: Exercise Linux runner selector
+      - name: Check Linux runner policy
         run: python3 scripts/test-runner-selection.py
       - uses: actions/setup-node@v5
         with:

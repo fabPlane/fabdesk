@@ -25,13 +25,8 @@ permissions:
   issues: write
 
 jobs:
-  select-linux-runner:
-    uses: ./.github/workflows/select-linux-runner.yml
-    secrets: inherit
-
   scan:
-    needs: select-linux-runner
-    runs-on: ${{ fromJSON(needs.select-linux-runner.outputs.runner) }}
+    runs-on: [self-hosted, Linux, X64, tf-nas-ephemeral, fabdesk]
     steps:
       - uses: actions/checkout@v5
         with:

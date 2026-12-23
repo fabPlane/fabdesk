@@ -1,6 +1,6 @@
 name: Installer test
 
-# Fresh-machine install + launch test of the released installers, on fresh Blacksmith macOS / Ubuntu /
+# Fresh-machine install + launch test of the released installers, on ephemeral NAS Linux and Blacksmith macOS /
 # Windows runners (a clean VM per job). Runs after every successful Release (testing that tag),
 # weekly against what fabplane.com serves, and on demand. Uses the same guest scripts as the
 # local VM tests (scripts/vm/guest); see docs/installer-vms.md.
@@ -46,8 +46,7 @@ jobs:
     # Resolve a public Release run to its exact published tag; internal runs use artifacts. Manual/scheduled tests
     # can still select a published tag or the site's latest release.
     if: github.event_name != 'workflow_run' || github.event.workflow_run.conclusion == 'success'
-    # Metadata selection must not wait for a disposable NAS VM to rebuild.
-    runs-on: blacksmith-4vcpu-ubuntu-2404
+    runs-on: [self-hosted, Linux, X64, tf-nas-ephemeral, fabdesk]
     outputs:
       args: ${{ steps.pick.outputs.args }}
       label: ${{ steps.pick.outputs.label }}
@@ -55,7 +54,8 @@ jobs:
       upgrade_to: ${{ steps.upgrade.outputs.to }}
     steps:
       - uses: actions/checkout@v5
-        with: { sparse-checkout: scripts/vm, sparse-checkout-cone-mode: false }
+        with: { sparse-checkout: "scripts/vm\nscripts/ci", sparse-checkout-cone-mode: false }
+      - run: bash scripts/ci/setup-linux-gh.sh
       - name: Test exact-run installer selection
         run: python3 -m unittest discover -s scripts/vm/tests
       - id: pick
@@ -136,12 +136,13 @@ jobs:
       matrix:
         format: [AppImage, deb]
     # Installing desktop packages requires sudo and a fresh machine.
-    # Keep the previous Ubuntu 22.04 desktop baseline and package names.
-    runs-on: blacksmith-4vcpu-ubuntu-2204
+    # The ephemeral runner must support apt and FUSE for native launch checks.
+    runs-on: [self-hosted, Linux, X64, tf-nas-ephemeral, fabdesk]
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v5
-        with: { sparse-checkout: scripts/vm, sparse-checkout-cone-mode: false }
+        with: { sparse-checkout: "scripts/vm\nscripts/ci", sparse-checkout-cone-mode: false }
+      - run: bash scripts/ci/setup-linux-gh.sh
       - name: Desktop runtime deps (what a user's desktop already has)
         run: sudo apt-get update -q && sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -q libfuse2 xvfb imagemagick libgtk-3-0 libnss3 libxss1 libasound2 libgbm1 libatk-bridge2.0-0 libdrm2 xdg-utils >/dev/null
       - name: Install and launch
@@ -218,11 +219,12 @@ jobs:
   upgrade-linux:
     needs: select
     if: needs.select.outputs.upgrade_from != '' && (inputs.platform == '' || inputs.platform == 'all' || inputs.platform == 'linux')
-    runs-on: blacksmith-4vcpu-ubuntu-2204
+    runs-on: [self-hosted, Linux, X64, tf-nas-ephemeral, fabdesk]
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v5
-        with: { sparse-checkout: scripts/vm, sparse-checkout-cone-mode: false }
+        with: { sparse-checkout: "scripts/vm\nscripts/ci", sparse-checkout-cone-mode: false }
+      - run: bash scripts/ci/setup-linux-gh.sh
       - name: Desktop runtime deps (what a user's desktop already has)
         run: sudo apt-get update -q && sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -q libfuse2 xvfb imagemagick libgtk-3-0 libnss3 libxss1 libasound2 libgbm1 libatk-bridge2.0-0 libdrm2 xdg-utils >/dev/null
       - name: Update in place

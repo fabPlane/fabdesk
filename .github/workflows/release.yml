@@ -26,15 +26,10 @@ env:
   CHANNEL: ${{ inputs.channel || 'public' }}
 
 jobs:
-  select-version-runner:
-    uses: ./.github/workflows/select-linux-runner.yml
-    secrets: inherit
-
   version:
     # Keep the new repository's public release handoff off until cutover.
     if: inputs.channel == 'internal' || vars.RELEASE_PUBLISHING_ENABLED == 'true'
-    needs: select-version-runner
-    runs-on: ${{ fromJSON(needs.select-version-runner.outputs.runner) }}
+    runs-on: [self-hosted, Linux, X64, tf-nas-ephemeral, fabdesk]
     permissions:
       contents: write
     outputs:
@@ -120,13 +115,8 @@ jobs:
             --title "fabPlane ${{ steps.v.outputs.version }}" \
             --notes "Installer builds are in progress."
 
-  select-build-linux-runner:
-    needs: version
-    uses: ./.github/workflows/select-linux-runner.yml
-    secrets: inherit
-
   build:
-    needs: [version, select-build-linux-runner]
+    needs: version
     permissions:
       contents: write
     strategy:
@@ -137,7 +127,7 @@ jobs:
           - os: [self-hosted, macOS, ARM64, mac-mini]
             target: bun-darwin-arm64
             eb: "--mac --arm64"
-          - os: ${{ fromJSON(needs.select-build-linux-runner.outputs.runner) }}
+          - os: [self-hosted, Linux, X64, tf-nas-ephemeral, fabdesk]
             target: bun-linux-x64
             eb: "--linux"
           - { os: blacksmith-4vcpu-windows-2025, target: bun-windows-x64, eb: "--win" }
@@ -439,16 +429,10 @@ jobs:
           # Internal builds exist only as workflow artifacts; branch builds are short-lived.
           retention-days: ${{ env.CHANNEL == 'internal' && 7 || 1 }}
 
-  select-release-runner:
+  release:
     needs: [version, build]
     if: github.ref == 'refs/heads/main' && (inputs.channel == '' || inputs.channel == 'public')
-    uses: ./.github/workflows/select-linux-runner.yml
-    secrets: inherit
-
-  release:
-    needs: [version, build, select-release-runner]
-    if: github.ref == 'refs/heads/main' && (inputs.channel == '' || inputs.channel == 'public')
-    runs-on: ${{ fromJSON(needs.select-release-runner.outputs.runner) }}
+    runs-on: [self-hosted, Linux, X64, tf-nas-ephemeral, fabdesk]
     permissions:
       contents: write
     steps:
@@ -504,15 +488,10 @@ jobs:
             --title "fabPlane ${{ needs.version.outputs.version }}" \
             --notes-file artifacts/NOTES.md
 
-  select-website-runner:
-    needs: [version, release]
-    uses: ./.github/workflows/select-linux-runner.yml
-    secrets: inherit
-
   website:
     name: Hand off public release to fabplane.com
-    needs: [version, release, select-website-runner]
-    runs-on: ${{ fromJSON(needs.select-website-runner.outputs.runner) }}
+    needs: [version, release]
+    runs-on: [self-hosted, Linux, X64, tf-nas-ephemeral, fabdesk]
     timeout-minutes: 120
     permissions: {}
     steps:
@@ -599,14 +578,9 @@ jobs:
   # feeds the GitHub Release: EAS keeps the binaries, and the app carries no source maps (Sentry's
   # build phases write them outside the bundle and delete them after upload; there is no
   # `expo export --source-maps` anywhere).
-  select-mobile-runner:
-    needs: version
-    uses: ./.github/workflows/select-linux-runner.yml
-    secrets: inherit
-
   mobile:
-    needs: [version, select-mobile-runner]
-    runs-on: ${{ fromJSON(needs.select-mobile-runner.outputs.runner) }}
+    needs: version
+    runs-on: [self-hosted, Linux, X64, tf-nas-ephemeral, fabdesk]
     steps:
       - uses: actions/checkout@v5
         with:

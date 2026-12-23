@@ -23,7 +23,7 @@ permissions:
   contents: write
 jobs:
   select:
-    runs-on: blacksmith-4vcpu-ubuntu-2404
+    runs-on: [self-hosted, Linux, X64, tf-nas-ephemeral, fabdesk]
     outputs:
       runner: ${{ steps.pick.outputs.runner }}
       lease: ${{ steps.pick.outputs.lease }}
