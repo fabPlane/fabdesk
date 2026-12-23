@@ -32,6 +32,33 @@ Existing projects and global client settings are untouched. Keep the AppImage
 open when using its bundled server. For other clients or existing boards,
 use the manual instructions below.
 
+## Create or copy a project from a standalone agent
+
+In a build with standalone setup support, launch the MCP server with
+`--standalone --mode edit --project "<absolute folder>"`. For example on Windows:
+
+```powershell
+fabdesk-core.exe mcp --standalone --mode edit --project "C:\Boards\LED"
+```
+
+- **Empty folder** — Ask the agent to build your board. It calls
+  `project_create` with no arguments. This requires KiCad CLI.
+- **Saved KiCad folder** — Ask the agent to edit a copy. It calls
+  `project_import_copy` with no arguments and asks you to approve
+  `LED-fabplane` beside the original. The source stays read-only.
+
+The agent refreshes its tools, checks `fabplane_status` and continues
+in the same session. If the client caches tools, reconnect with
+`--project` set to the returned directory. Keep that path for future sessions.
+
+Import requires matching PCB, schematic and project files. It copies
+those files, adjacent referenced sheets and matching design rules. Keep
+external libraries available. Nested sheets and links aren't supported.
+An optional absolute `destination` selects a different new sibling folder.
+If the client cannot show approval prompts, the user can preapprove one
+destination at launch with `--approve-import-copy "C:\Boards\LED-fabplane"`.
+Review mode never enables either setup tool.
+
 ## Start in review mode
 
 Choose the entry point you have. Use one server entry per client.

@@ -18,7 +18,7 @@ Usage:
   fabdesk-core pair [--no-wait] [--invert] [--json]      # pairing QR + link for the running daemon; waits for the phone
   fabdesk-core devices list [--json]                     # paired phones on the running daemon
   fabdesk-core devices revoke <id|label>
-  fabdesk-core mcp [--standalone] [--apps] [--mode edit|review] [--domains <list>] [--project <dir>] [--tool-timeout <sec>]   # --mode review: strict read-only; --tool-timeout: host timeout
+  fabdesk-core mcp [--standalone] [--approve-import-copy <new-folder>] [--apps] [--mode edit|review] [--domains <list>] [--project <dir>] [--tool-timeout <sec>]   # --mode review: strict read-only; --tool-timeout: host timeout
   fabdesk-core bridge [--port <n>] [--host 127.0.0.1] [--socket-dir <dir>] [--parent-pid <pid>] [--runtime-id <id>]            # PCB bridge process role (logs to stderr)
   fabpcb python setup | [--board FILE] <python arguments...>  # isolated scientific Python and KiCad IPC
   fabpcb inspect [--board file.kicad_pcb] [--screen | --compare FILE | --geometry | --symbol ID | --footprint ID | --all | --net name | --ref J1 | --pad J1.1 | --request @query.json]
@@ -249,6 +249,7 @@ export async function main(argv: string[] = process.argv.slice(2)): Promise<numb
         domains = str(f, "domains") ? parseMcpDomains(str(f, "domains")) : undefined;
         await runMcpStdio({
           ...(str(f, "handshake-file") ? { handshakeFile: str(f, "handshake-file")! } : {}),
+          ...(str(f, "approve-import-copy") ? { approveImportCopy: str(f, "approve-import-copy")! } : {}),
           ...(flag(f, "standalone") ? { standalone: true } : {}),
           ...(flag(f, "apps") ? { apps: true } : {}),
           ...(mode ? { mode } : {}),

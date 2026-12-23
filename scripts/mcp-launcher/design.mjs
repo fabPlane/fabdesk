@@ -4,7 +4,7 @@ import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
 
 // Both modes start from the generated project entry and run the same two-net design.
-export async function exerciseDesign({ runtime, config, cwd, env, cli, project }) {
+export async function exerciseDesign({ runtime, config, cwd, env, cli, project, setup }) {
   const client = new Client({ name: runtime + "-design", version: "1" });
   const transport = new StdioClientTransport({
     ...config.mcpServers.fabplane,
@@ -18,6 +18,13 @@ export async function exerciseDesign({ runtime, config, cwd, env, cli, project }
   }
   try {
     await client.connect(transport);
+    if (setup) {
+      const names = async () => (await client.listTools()).tools.map(tool => tool.name);
+      assert((await names()).includes(setup.name));
+      assert(!(await names()).includes("circuit_build"));
+      await call(setup.name, setup.args);
+      assert((await names()).includes("circuit_build"));
+    }
     const status = await call("fabplane_status");
     assert.equal(status.runtime, runtime);
     assert.equal(status.access, "edit");
