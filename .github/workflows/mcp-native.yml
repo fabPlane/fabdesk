@@ -5,6 +5,7 @@ on:
       - ".github/workflows/mcp-native.yml"
       - "scripts/mcp-launcher/**"
       - "apps/core/src/project-mcp.ts"
+      - "packages/agents/src/detect*.ts"
   workflow_dispatch:
 
 permissions:
@@ -47,6 +48,18 @@ jobs:
         with:
           bun-version: 1.4.0
       - run: bun install --frozen-lockfile --ignore-scripts
+      - name: Check Windows agent discovery with a stale PATH
+        if: runner.os == 'Windows'
+        run: bun scripts/with-test-tmp.ts bun test ./packages/agents/src/detect-shim.test.ts
+      - name: Detect npm Codex without the npm prefix on PATH
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $env:APPDATA = Join-Path $env:RUNNER_TEMP "Agent profile"
+          $prefix = Join-Path $env:APPDATA "npm"
+          npm.cmd install --global --prefix "$prefix" --ignore-scripts --no-audit --no-fund @openai/codex@0.180.0
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          bun -e 'import { detectBinary } from "./packages/agents/src/detect.ts"; const r = await detectBinary(["codex"]); console.log(r); if (r.version !== "0.180.0" || !r.path?.startsWith(process.env.APPDATA) || !r.path.endsWith("codex.exe")) process.exit(1)'
       - name: Stage pinned native PCB backend
         env:
           GH_TOKEN: ${{ github.token }}

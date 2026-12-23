@@ -323,8 +323,9 @@ export function codexEnv(
 export const codexAdapter: AgentAdapter = {
   id: "codex",
   displayName: "Codex",
-  installHint:
-    "Install Codex: npm install -g @openai/codex (or brew install codex), then run `codex login`.",
+  installHint: process.platform === "win32"
+    ? "Install Codex CLI: npm install -g @openai/codex, then run `codex login`. If already installed, set the path to `codex.exe` or `codex.cmd` under Settings → Agents → Binary path."
+    : "Install Codex: npm install -g @openai/codex (or brew install codex), then run `codex login`.",
   detect: async (binaryPath) => {
     const detected = await detectBinary(CANDIDATES, binaryPath);
     const catalog = detected.installed && detected.path ? await readCodexModelCatalog(detected.path, detected.version) : undefined;
