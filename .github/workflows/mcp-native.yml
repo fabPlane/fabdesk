@@ -16,6 +16,7 @@ concurrency:
 
 jobs:
   smoke:
+    name: MCP design (${{ matrix.target }})
     strategy:
       fail-fast: false
       matrix:
@@ -31,6 +32,9 @@ jobs:
       TARGET: ${{ matrix.target }}
       FABDESK_TELEMETRY_ENABLED: "false"
     steps:
+      - name: Allow long library paths on Windows
+        if: runner.os == 'Windows'
+        run: git config --global core.longpaths true
       - uses: actions/checkout@v5
         with:
           persist-credentials: false
@@ -71,7 +75,7 @@ jobs:
         if: ${{ !cancelled() && steps.pack.outcome == 'success' }}
         run: node scripts/mcp-launcher/smoke.mjs dist/mcp/"$TARGET"/*.tgz
       - name: Keep tested unsigned candidates for internal testing
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v6
         with:
           name: mcp-${{ matrix.target }}
           path: |
