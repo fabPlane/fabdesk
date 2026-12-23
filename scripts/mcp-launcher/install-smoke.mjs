@@ -28,7 +28,14 @@ try {
   assert.equal(invoke("call", "fabplane_status").access, "edit");
   const file = join(home, "input arguments.json");
   writeFileSync(file, '\uFEFF{"showSchema":true}');
-  assert(invoke("call", "circuit_build", "@" + file).example.netlist);
+  const { example } = invoke("call", "circuit_build", "@" + file);
+  assert(example.netlist && example.board);
+  writeFileSync(file, JSON.stringify({ source: example }));
+  invoke("call", "circuit_build", "@" + file);
+  writeFileSync(file, JSON.stringify({ kinds: ["components", "pads"] }));
+  const pcb = invoke("call", "pcb_inspect", "@" + file);
+  assert.equal(pcb.results.components.total, 1);
+  assert.equal(pcb.results.pads.total, 2);
   const snapshot = () => ["fabdesk.json", ".mcp.json", ".codex/config.toml", "board.kicad_pcb"]
     .map(file => readFileSync(join(project, file), "utf8"));
   const before = snapshot();

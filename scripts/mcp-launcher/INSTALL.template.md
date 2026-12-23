@@ -17,12 +17,16 @@ global registration, Desktop or login required. Substitute the printed paths.
 node "<launcher>" tools "<project>"
 node "<launcher>" call "<project>" fabplane_status
 node "<launcher>" tools "<project>" circuit_build
-node "<launcher>" call "<project>" circuit_build @args.json
+node "<launcher>" call "<project>" circuit_build "@args.json"
 ```
 
 The last command illustrates passing a UTF-8 JSON object in a file.
-Use `{"showSchema":true}` to see a circuit example. Use `tools` with a tool
-name for its input schema, then `call` with that name and its own arguments.
+Before each unfamiliar call, run `tools` with the tool name for its input schema.
+For `circuit_build`, put `{"showSchema":true}` in args.json first. The returned
+`example` is the **value of source**. Edit it for your circuit, then write
+`{"source": ...}` with the entire edited example in place of the ellipsis.
+Keep both `netlist` and `board` inside `source`. Run the same command again.
+For `pcb_inspect` use `{}` or `{"kinds":["components","pads"]}` to inspect placement.
 Each command starts a new connection. Use synchronous operations, read
 saved revisions before edits, and run board_check with DRC, ERC and parity
 after routing. Use the MCP tools for all design edits.
