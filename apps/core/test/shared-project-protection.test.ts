@@ -248,7 +248,8 @@ describe("PR 7: Shared desktop and headless project protection", () => {
         startedAt: new Date().toISOString(),
       }));
       process.stdout.write("LOCKED\\n");
-      setInterval(() => {}, 10_000);
+      // Keep the connection reachable: once collected, its finalizer closes it and drops the lock.
+      setInterval(() => db.filename, 10_000);
     `,
     );
     const holder = Bun.spawn([process.execPath, holderScriptPath, lockDir, canonicalA], {
@@ -1418,7 +1419,8 @@ describe("PR 7: Shared desktop and headless project protection", () => {
           board: "board.kicad_pcb", operation: "board_route", startedAt: new Date().toISOString()
         }));
         process.stdout.write("LOCKED\\n");
-        setInterval(() => {}, 10_000);
+        // Keep the connection reachable: once collected, its finalizer closes it and drops the lock.
+        setInterval(() => db.filename, 10_000);
       `,
       );
       const otherTmp = await makeTempDir("fabdesk-pr7-http-tmp-");
