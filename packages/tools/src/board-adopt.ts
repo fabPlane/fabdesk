@@ -12,6 +12,7 @@ import { createHash } from "node:crypto";
 import { basename, dirname, join, relative, resolve, sep } from "node:path";
 import { jailPath, writeAtomic, writeJson } from "./fs";
 import { tmpdir } from "node:os";
+import { compatibleBoardBytes } from "./board-format";
 import { runLiveDrc } from "./tools/common";
 import type { KicadCli, DrcReport } from "./services";
 import { kicadReportLines } from "./kicad-report";
@@ -136,10 +137,10 @@ function itemDelta(a: string, b: string): BoardAdoptResult["delta"] {
  * possible and no KiCad session can be holding it). Read back: sha256 equal to the candidate's, and it parses as a
  * `kicad_pcb`. A kicad-cli load check is not possible: the selected kicad-cli has just refused this file format.
  */
-async function writeBoardFile(target: string, candidate: string, cli: { path: string }, verify: () => Promise<void>): Promise<BoardAdoptResult> {
+async function writeBoardFile(target: string, candidate: string, cli: KicadCli, verify: () => Promise<void>): Promise<BoardAdoptResult> {
   const t0 = performance.now();
   const was = await readFile(target, "utf8");
-  const text = await readFile(candidate, "utf8");
+  const text = (await compatibleBoardBytes(Buffer.from(was), await readFile(candidate), async () => cli)).toString();
   if (childLists(text, listSpanAt(text, text.indexOf("("))).some(span => /^\(zone\b/.test(text.slice(span.start, span.end))))
     throw new ToolError("This board has zones but no available KiCad can refill and save this format. Configure a compatible KiCad before adoption; the target was kept.", "precondition");
   await writeAtomic(target, text, verify);
@@ -618,7 +619,11 @@ export async function replaceBoardFile(ctx: ToolContext, input: { candidate: str
               await sha256File(target) !== originalHash)
             throw new ToolError("Board or candidate changed before replacement. Review both before retrying.", "precondition");
           await assertNoExternalKicadLocks(project.dir, "board_replace");
-          await writeAtomic(target, bytes);
+          const ready = await compatibleBoardBytes(await readFile(target), bytes, () => ctx.services.kicad.resolveCli(ctx.signal), ctx.signal);
+          await writeAtomic(target, ready, async () => {
+            if (await sha256File(target) !== originalHash) throw new ToolError("Board changed during replacement.", "precondition");
+            await assertNoExternalKicadLocks(project.dir, "board_replace");
+          });
         };
         const recovery = ctx.services.design.withSavedFilesRecovery;
         if (recovery) await recovery(project.dir, apply);

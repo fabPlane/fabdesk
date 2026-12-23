@@ -3357,10 +3357,12 @@ describe("registry", () => {
     const q = await call("pcb_inspect", { kinds: ["components"] });
     expect(q.text).toContain("R1");
     // Broken build
+    const priorBoard = await readFile(join(project.dir, "board.kicad_pcb"));
     await writeFile(join(project.dir, "circuit.netlist.json"), "BROKEN");
     const bad = await call("circuit_build");
     expect(bad.isError).toBe(true);
     expect(bad.text).toContain("BROKEN marker");
+    expect(await readFile(join(project.dir, "board.kicad_pcb"))).toEqual(priorBoard);
     await call("circuit_build").catch(() => {});
     await writeFile(join(project.dir, "board.kicad_pcb"), "(kicad_pcb)");
     const svg = await call("render_pcb_svg");

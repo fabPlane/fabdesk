@@ -20,7 +20,7 @@ import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
 import { KiCad, type Board } from "@fp-pcb/client";
 import { NngIpcTransport, NngWsTransport } from "@fp-pcb/client/transport";
-import { ToolError, writeAtomic, type BoardAdoptResult, type KicadCli } from "@fabdesk/tools";
+import { compatibleBoardBytes, ToolError, writeAtomic, type BoardAdoptResult, type KicadCli } from "@fabdesk/tools";
 
 type AnyItem = { id: string; typeName: string; toJson(): unknown };
 type Summary = BoardAdoptResult["delta"];
@@ -290,8 +290,10 @@ export async function adoptBoard(input: {
         throw new ToolError("Board changed during adoption. Review the candidate before retrying.", "precondition", { code: "stale_revision" });
       await input.beforePublish?.();
     };
-    if (await sha256(staged) !== before) await writeAtomic(input.target, await readFile(staged), verify);
-    else await verify();
+    if (await sha256(staged) !== before) {
+      const ready = await compatibleBoardBytes(await readFile(input.target), await readFile(staged), async () => input.cli, input.signal);
+      await writeAtomic(input.target, ready, verify);
+    } else await verify();
     return {
       delta: d.summary,
       residual,

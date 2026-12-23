@@ -94,6 +94,29 @@ interpreter, libraries and isolation support. `python_exec` requires
 It works on a snapshot. Apply any proposed changes through the ordinary
 editing tools in an authorized session.
 
+### Keeping the board readable in KiCad 9 and 10
+
+When a native edit saves a newer PCB format, the local MCP stages a
+compatible copy before publishing the change. The source board's file
+version selects KiCad 9.0 (`20241229`) or 10.0 (`20260206`). This covers
+managed PCB edits and route adoption. Raw external projects remain
+read-only. This protection applies to the PCB file only. It does not
+convert schematics, libraries or project settings.
+
+The selected engine must support `kicad-cli pcb downgrade --target` and
+`--report`. The save stops if KiCad refuses the export, reports lost or
+approximated data, returns the wrong format, or cannot reopen the result.
+An unsupported format change also stops the save. If you want to migrate,
+upgrade a separate copy in KiCad and open that copy as the working project.
+
+FabPlane checks the exported board by asking KiCad to generate a placement
+file in an isolated directory. It uses a matching `kicad-cli` on PATH
+when available, otherwise the exporting engine. To require a specific
+stock reader, set `FABDESK_KICAD_9_CLI` or `FABDESK_KICAD_10_CLI` to its
+absolute executable path. A mismatched pin blocks publication. Keep
+`KICAD_CLI` pointed at the engine providing the native API. Reopening
+checks readability only. Run `board_check` on the saved revision for DRC.
+
 ## Sessions and tools
 
 Desktop agents, attached stdio and standalone stdio use the shared core.

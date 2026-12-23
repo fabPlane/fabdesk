@@ -1,3 +1,4 @@
+export { compatibleBoardBytes } from "./board-format";
 export * from "./registry";
 export * from "./access-policy";
 export * from "./readiness";

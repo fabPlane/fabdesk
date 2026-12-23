@@ -38,6 +38,7 @@ import {
   isNativeDesignFile,
 } from "./kicad-locks";
 import { jailPath, readJsonIfPresent, writeAtomic } from "./fs";
+import { compatibleBoardBytes } from "./board-format";
 import { runDurable } from "./durable";
 import { z } from "zod/v4";
 import {
@@ -193,6 +194,8 @@ export type RunMutationOptions<TResult> = {
    * staged candidate is preserved separately.
    */
   stage?: (beforeRevision: DesignRevision, stagedProject: ProjectHandle) => Promise<TResult>;
+  /** Convert staged boards before computing receipt hashes and publishing any files. */
+  prepareBoard?: (source: Buffer, candidate: Buffer, result: TResult) => Promise<Buffer>;
   /**
    * Optional cleanup hook called before removing or moving `stagedProject.dir` on success,
    * failure, or conflict (e.g. `ctx.services.design.release(stageDir)` to stop temporary
@@ -913,7 +916,10 @@ export async function runMutationTransaction<TResult>(
             ...opts.project,
             dir: stageDir,
           };
+          let released = false;
           const releaseStage = async () => {
+            if (released) return;
+            released = true;
             if (opts.releaseStageSession) {
               await opts.releaseStageSession(stageDir).catch(() => {});
             }
@@ -922,6 +928,19 @@ export async function runMutationTransaction<TResult>(
           ownedStagingDirs.add(canonicalStageDir);
           try {
             result = await opts.stage(beforeRev, stagedProject);
+            await releaseStage();
+            // Finalize before hashing the postimages, checking for races or publishing any file.
+            if (opts.prepareBoard) {
+              for (const [rel, pre] of Object.entries(preimages)) {
+                if (!pre.backupPath || !rel.endsWith(".kicad_pcb")) continue;
+                const path = await jailPath(stageDir, rel);
+                if (!existsSync(path)) continue;
+                const bytes = await readFile(path);
+                if (sha256(bytes) === pre.sha256) continue;
+                const ready = await opts.prepareBoard(await readFile(pre.backupPath), bytes, result);
+                if (ready !== bytes) await writeAtomic(path, ready);
+              }
+            }
           } catch (err) {
             await releaseStage();
             await publishStageArtifacts(stageDir, canonicalProjectDir, true);
@@ -934,9 +953,6 @@ export async function runMutationTransaction<TResult>(
             ownedStagingDirs.delete(stageDir);
             ownedStagingDirs.delete(canonicalStageDir);
           }
-
-          // Release any temporary native session opened on stageDir before adopting or moving it.
-          await releaseStage();
 
           // Compute exact candidate changes generated in stageDir
           const stagedPost = await capturePostimages(stageDir, preimages);
@@ -1540,6 +1556,12 @@ export function withMutationReceipt<I extends z.ZodRawShape>(
           ...(def.name === "circuit_build" && typeof innerArgs["entrypoint"] === "string"
             ? { entrypoint: await netlistEntry(project.dir, innerArgs["entrypoint"]) }
             : {}),
+          prepareBoard: async (source, candidate, output) => {
+            // A failed compiler can truncate its scratch output. Preserve the last good
+            // board and return the compiler's diagnostic instead of a format error.
+            if (output.isError && !candidate.length) return source;
+            return compatibleBoardBytes(source, candidate, () => ctx.services.kicad.resolveCli(ctx.signal), ctx.signal);
+          },
           stage: async (_beforeRev, stagedProject) => {
             const stagedCtx = Object.create(ctx) as ToolContext;
             Object.defineProperty(stagedCtx, "project", { value: stagedProject, enumerable: true });
