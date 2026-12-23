@@ -48,6 +48,24 @@ are main-process policy. Types and channel names are in `packages/protocol/src/f
 - The process listens on `127.0.0.1` only and does not inherit `GITHUB_TOKEN` / `GH_TOKEN`.
 - It stops on **Stop**, before uninstall/update, and when the app quits (SIGTERM, then SIGKILL after 3 s).
 
+## Remote mill
+
+The **Remote mill** card in the same section connects to a fab_mill job server on another computer
+(`fab-mill service install`; see
+[docs/job-server.md](https://github.com/fabPlane/fabmill/blob/main/docs/job-server.md) there). It does not need the
+local add-on. Paste the link that `fab-mill link` prints; **Send job…** uploads a G-code file, a zip, or a board's Gerber and
+drill files.
+
+- `apps/desktop/src/main/mill-remote.ts` owns the connection. The link's token is kept in
+  `<userData>/addons/fab-mill-remote.json` (mode 0600) and never sent to the renderer. Files are picked in the main process, so
+  the renderer cannot name a path to upload.
+- It polls the server every second, and every five seconds while the server does not answer. The last known jobs stay
+  visible, marked as old, with their buttons disabled.
+- Jobs belong to the server: they carry on when fabPlane quits, sleeps or loses its network.
+- An upload is retried under the same `clientJobId`, so a lost reply cannot mill a board twice.
+- Whether jobs can be started or resumed from here is the server's decision (`holdJobs`), and it enforces it.
+- Traffic is plain HTTP: use a trusted network or a Tailscale address.
+
 ## Download paths
 
 1. **Primary: anonymous public download.** The manifest comes from
