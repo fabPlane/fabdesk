@@ -11,6 +11,7 @@ on:
       - "packages/client-core/**"
       - "packages/protocol/**"
       - ".github/workflows/mobile.yml"
+      - ".github/workflows/select-linux-runner.yml"
       - ".github/workflows/select-macos-runner.yml"
       - ".gitmodules"
       - "bun.lock"
@@ -22,6 +23,7 @@ on:
       - "packages/client-core/**"
       - "packages/protocol/**"
       - ".github/workflows/mobile.yml"
+      - ".github/workflows/select-linux-runner.yml"
       - ".github/workflows/select-macos-runner.yml"
       - ".gitmodules"
       - "bun.lock"
@@ -32,9 +34,13 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  select-linux-runner:
+    uses: ./.github/workflows/select-linux-runner.yml
+    secrets: inherit
+
   verify:
-    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
-    runs-on: [self-hosted, Linux, X64, tf-nas-ephemeral, fabdesk]
+    needs: select-linux-runner
+    runs-on: ${{ fromJSON(needs.select-linux-runner.outputs.runner) }}
     steps:
       - uses: actions/checkout@v5
         with:
@@ -132,9 +138,9 @@ jobs:
   # when the EXPO_TOKEN secret is absent (forks, or before `eas init` has been run). `--no-wait`
   # queues the build and returns; the result lands on expo.dev and in the EAS notification.
   eas-preview:
-    needs: verify
+    needs: [verify, select-linux-runner]
     if: github.event_name == 'workflow_dispatch'
-    runs-on: [self-hosted, Linux, X64, tf-nas-ephemeral, fabdesk]
+    runs-on: ${{ fromJSON(needs.select-linux-runner.outputs.runner) }}
     steps:
       - name: Check for EXPO_TOKEN
         id: gate

@@ -16,8 +16,13 @@ permissions:
   contents: read
 
 jobs:
+  select-linux-runner:
+    uses: ./.github/workflows/select-linux-runner.yml
+    secrets: inherit
+
   sync:
-    runs-on: [self-hosted, Linux, X64, tf-nas-ephemeral, fabdesk]
+    needs: select-linux-runner
+    runs-on: ${{ fromJSON(needs.select-linux-runner.outputs.runner) }}
     steps:
       - name: Require GitHub App credentials
         env:

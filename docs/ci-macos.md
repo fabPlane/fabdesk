@@ -8,18 +8,15 @@ The job-completed hook removes the completed checkout.
 
 ## Which jobs use macOS
 
-- **fabdesk:** Apple Silicon desktop packaging and trusted Native MCP jobs
-  queue directly on the shared Mac mini, even when its heartbeat is stale.
-  They rely on the job-start lock described below and skip the capacity
-  selector and reservation. Fork MCP pull requests use isolated Blacksmith macOS.
-  TraceMaker/Metal builds and opt-in iOS simulator tests retain their own
-  runner selection.
+- **fabdesk:** Apple Silicon desktop packaging, TraceMaker/Metal builds, and
+  opt-in iOS simulator tests prefer the shared Mac. Busy or unavailable
+  capacity falls back to `blacksmith-6vcpu-macos-15`.
 - **fab_pcb:** only native macOS backend release jobs need macOS. Apple Silicon
   packaging prefers the shared Mac; Intel runtime checks use Blacksmith with
   Rosetta. Ordinary CI remains on Linux.
 - **js_autorouter:** the audited default branch has no macOS Actions workflow.
   Its listener stays available, but no Linux/TypeScript task is moved to the Mac.
-- macOS installer checks use fresh Blacksmith VMs. The optional
+- Fresh-machine installer checks remain on fresh Blacksmith VMs. The optional
   large CAD runtime build keeps its dedicated hosted configuration.
 
 ## Capacity and concurrency
@@ -31,7 +28,7 @@ zero, stale, invalid, or future heartbeat values select Blacksmith. Published
 memory and iOS capability values also gate jobs with explicit requirements.
 A monitor failure makes the heartbeat stale and therefore fails over safely.
 
-`select-macos-runner.yml` runs on the NAS without checking out project
+`select-macos-runner.yml` runs on Blacksmith Linux without checking out project
 code. It also makes an atomic per-repository reservation using a
 fast-forward-only control ref, `ci-macos-lease`. Only one concurrent reservation
 can advance that ref. An always-run cleanup workflow releases the reservation;

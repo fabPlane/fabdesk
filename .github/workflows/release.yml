@@ -26,10 +26,15 @@ env:
   CHANNEL: ${{ inputs.channel || 'public' }}
 
 jobs:
+  select-version-runner:
+    uses: ./.github/workflows/select-linux-runner.yml
+    secrets: inherit
+
   version:
     # Keep the new repository's public release handoff off until cutover.
     if: inputs.channel == 'internal' || vars.RELEASE_PUBLISHING_ENABLED == 'true'
-    runs-on: [self-hosted, Linux, X64, tf-nas-ephemeral, fabdesk]
+    needs: select-version-runner
+    runs-on: ${{ fromJSON(needs.select-version-runner.outputs.runner) }}
     permissions:
       contents: write
     outputs:
@@ -115,22 +120,33 @@ jobs:
             --title "fabPlane ${{ steps.v.outputs.version }}" \
             --notes "Installer builds are in progress."
 
-  build:
+  select-build-linux-runner:
     needs: version
+    uses: ./.github/workflows/select-linux-runner.yml
+    secrets: inherit
+
+  select-build-macos-runner:
+    needs: version
+    permissions:
+      contents: write
+    uses: ./.github/workflows/select-macos-runner.yml
+
+  build:
+    needs: [version, select-build-linux-runner, select-build-macos-runner]
     permissions:
       contents: write
     strategy:
       fail-fast: false
       matrix:
         include:
-          # Queue on the shared Mac. Its job hook serializes work across repositories.
-          - os: [self-hosted, macOS, ARM64, mac-mini]
+          # The shared Mac handles one native Apple Silicon build; overflow uses GitHub-hosted macOS.
+          - os: ${{ fromJSON(needs.select-build-macos-runner.outputs.runner) }}
             target: bun-darwin-arm64
             eb: "--mac --arm64"
-          - os: [self-hosted, Linux, X64, tf-nas-ephemeral, fabdesk]
+          - os: ${{ fromJSON(needs.select-build-linux-runner.outputs.runner) }}
             target: bun-linux-x64
             eb: "--linux"
-          - { os: blacksmith-4vcpu-windows-2025, target: bun-windows-x64, eb: "--win" }
+          - { os: windows-2025, target: bun-windows-x64, eb: "--win" }
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v5
@@ -348,7 +364,7 @@ jobs:
       # electron-builder 26 Azure Trusted Signing (win.azureSignOptions) runs
       # Invoke-TrustedSigning from the TrustedSigning PowerShell module. It does not
       # need Azure.CodeSigning.Dlib, Azure PowerShell (Az), or an extra signtool install
-      # on Blacksmith Windows; the module is installed here so a PSGallery
+      # on windows-latest / windows-2025; the module is installed here so a PSGallery
       # failure is visible before packaging. PFX signing uses electron-builder's bundled
       # signtool. See scripts/windows-signing.cjs.
       - name: Prepare Windows Trusted Signing
@@ -429,10 +445,16 @@ jobs:
           # Internal builds exist only as workflow artifacts; branch builds are short-lived.
           retention-days: ${{ env.CHANNEL == 'internal' && 7 || 1 }}
 
-  release:
+  select-release-runner:
     needs: [version, build]
     if: github.ref == 'refs/heads/main' && (inputs.channel == '' || inputs.channel == 'public')
-    runs-on: [self-hosted, Linux, X64, tf-nas-ephemeral, fabdesk]
+    uses: ./.github/workflows/select-linux-runner.yml
+    secrets: inherit
+
+  release:
+    needs: [version, build, select-release-runner]
+    if: github.ref == 'refs/heads/main' && (inputs.channel == '' || inputs.channel == 'public')
+    runs-on: ${{ fromJSON(needs.select-release-runner.outputs.runner) }}
     permissions:
       contents: write
     steps:
@@ -488,10 +510,15 @@ jobs:
             --title "fabPlane ${{ needs.version.outputs.version }}" \
             --notes-file artifacts/NOTES.md
 
+  select-website-runner:
+    needs: [version, release]
+    uses: ./.github/workflows/select-linux-runner.yml
+    secrets: inherit
+
   website:
     name: Hand off public release to fabplane.com
-    needs: [version, release]
-    runs-on: [self-hosted, Linux, X64, tf-nas-ephemeral, fabdesk]
+    needs: [version, release, select-website-runner]
+    runs-on: ${{ fromJSON(needs.select-website-runner.outputs.runner) }}
     timeout-minutes: 120
     permissions: {}
     steps:
@@ -578,9 +605,14 @@ jobs:
   # feeds the GitHub Release: EAS keeps the binaries, and the app carries no source maps (Sentry's
   # build phases write them outside the bundle and delete them after upload; there is no
   # `expo export --source-maps` anywhere).
-  mobile:
+  select-mobile-runner:
     needs: version
-    runs-on: [self-hosted, Linux, X64, tf-nas-ephemeral, fabdesk]
+    uses: ./.github/workflows/select-linux-runner.yml
+    secrets: inherit
+
+  mobile:
+    needs: [version, select-mobile-runner]
+    runs-on: ${{ fromJSON(needs.select-mobile-runner.outputs.runner) }}
     steps:
       - uses: actions/checkout@v5
         with:
@@ -659,3 +691,12 @@ jobs:
           EAS_PROJECT_ID: ${{ vars.EAS_PROJECT_ID }}
         run: eas build --platform all --profile preview --non-interactive --no-wait
         working-directory: apps/mobile
+
+  release-build-macos-runner:
+    needs: [select-build-macos-runner, build]
+    if: always() && needs.select-build-macos-runner.outputs.lease != ''
+    permissions:
+      contents: write
+    uses: ./.github/workflows/release-macos-runner.yml
+    with:
+      lease: ${{ needs.select-build-macos-runner.outputs.lease }}

@@ -29,9 +29,15 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  select-linux-runner:
+    uses: ./.github/workflows/select-linux-runner.yml
+    with:
+      blacksmith-runner: blacksmith-4vcpu-ubuntu-2404
+    secrets: inherit
+
   real-board-pipeline:
-    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
-    runs-on: [self-hosted, Linux, X64, tf-nas-ephemeral, fabdesk]
+    needs: select-linux-runner
+    runs-on: ${{ fromJSON(needs.select-linux-runner.outputs.runner) }}
     timeout-minutes: 120
     steps:
       - uses: actions/checkout@v5

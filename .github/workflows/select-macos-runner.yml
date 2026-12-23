@@ -7,7 +7,7 @@ on:
         default: auto
       blacksmith-runner:
         type: string
-        default: blacksmith-6vcpu-macos-15
+        default: macos-15
       minimum-memory-mib:
         type: number
         default: 0
@@ -23,7 +23,7 @@ permissions:
   contents: write
 jobs:
   select:
-    runs-on: [self-hosted, Linux, X64, tf-nas-ephemeral, fabdesk]
+    runs-on: ubuntu-latest
     outputs:
       runner: ${{ steps.pick.outputs.runner }}
       lease: ${{ steps.pick.outputs.lease }}

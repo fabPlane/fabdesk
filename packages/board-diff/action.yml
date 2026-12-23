@@ -60,7 +60,6 @@ runs:
     - uses: oven-sh/setup-bun@v2
       with:
         bun-version: 1.4.0
-        no-cache: ${{ startsWith(runner.name, 'tf-nas-') }}
 
     - name: Install rsvg-convert
       if: ${{ runner.os == 'Linux' && inputs.image-format != 'svg' }}

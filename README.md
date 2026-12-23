@@ -127,8 +127,9 @@ DRC and rendering remain usable.
 
 ## CI Linux runners
 
-Linux jobs wait for an ephemeral NAS runner. There is no hosted fallback.
-Fork pull requests skip private Linux jobs.
+Trusted Linux workflows pick the repository NAS runner by default. Set the Actions
+variable `FORCE_BLACKSMITH_LINUX=true` (or `LINUX_RUNNER=blacksmith`) to pin Blacksmith
+until it is unset. A short `NAS_RUNNER_OUTAGE_UNTIL` lease still covers brief outages.
 See [docs/ci-runner-policy.md](docs/ci-runner-policy.md).
 
 ## Contributing and security

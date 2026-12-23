@@ -1,6 +1,6 @@
 name: Installer test
 
-# Fresh-machine install + launch test of the released installers, on ephemeral NAS Linux and Blacksmith macOS /
+# Fresh-machine install + launch test of the released installers, on fresh Blacksmith macOS / Ubuntu /
 # Windows runners (a clean VM per job). Runs after every successful Release (testing that tag),
 # weekly against what fabplane.com serves, and on demand. Uses the same guest scripts as the
 # local VM tests (scripts/vm/guest); see docs/installer-vms.md.
@@ -46,7 +46,8 @@ jobs:
     # Resolve a public Release run to its exact published tag; internal runs use artifacts. Manual/scheduled tests
     # can still select a published tag or the site's latest release.
     if: github.event_name != 'workflow_run' || github.event.workflow_run.conclusion == 'success'
-    runs-on: [self-hosted, Linux, X64, tf-nas-ephemeral, fabdesk]
+    # Metadata selection must not wait for a disposable NAS VM to rebuild.
+    runs-on: ubuntu-latest
     outputs:
       args: ${{ steps.pick.outputs.args }}
       label: ${{ steps.pick.outputs.label }}
@@ -54,8 +55,7 @@ jobs:
       upgrade_to: ${{ steps.upgrade.outputs.to }}
     steps:
       - uses: actions/checkout@v5
-        with: { sparse-checkout: "scripts/vm\nscripts/ci", sparse-checkout-cone-mode: false }
-      - run: bash scripts/ci/setup-linux-gh.sh
+        with: { sparse-checkout: scripts/vm, sparse-checkout-cone-mode: false }
       - name: Test exact-run installer selection
         run: python3 -m unittest discover -s scripts/vm/tests
       - id: pick
@@ -109,8 +109,8 @@ jobs:
       matrix:
         include:
           # Installer verification requires a fresh machine; keep it off the shared build VM.
-          - { arch: arm64, ext: dmg, os: blacksmith-6vcpu-macos-15 }
-          - { arch: arm64, ext: zip, os: blacksmith-6vcpu-macos-15 }
+          - { arch: arm64, ext: dmg, os: macos-15 }
+          - { arch: arm64, ext: zip, os: macos-15 }
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
     steps:
@@ -136,13 +136,12 @@ jobs:
       matrix:
         format: [AppImage, deb]
     # Installing desktop packages requires sudo and a fresh machine.
-    # The ephemeral runner must support apt and FUSE for native launch checks.
-    runs-on: [self-hosted, Linux, X64, tf-nas-ephemeral, fabdesk]
+    # Keep the previous Ubuntu 22.04 desktop baseline and package names.
+    runs-on: ubuntu-22.04
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v5
-        with: { sparse-checkout: "scripts/vm\nscripts/ci", sparse-checkout-cone-mode: false }
-      - run: bash scripts/ci/setup-linux-gh.sh
+        with: { sparse-checkout: scripts/vm, sparse-checkout-cone-mode: false }
       - name: Desktop runtime deps (what a user's desktop already has)
         run: sudo apt-get update -q && sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -q libfuse2 xvfb imagemagick libgtk-3-0 libnss3 libxss1 libasound2 libgbm1 libatk-bridge2.0-0 libdrm2 xdg-utils >/dev/null
       - name: Install and launch
@@ -160,7 +159,7 @@ jobs:
   windows:
     if: inputs.upgrade_from == '' && (inputs.platform == '' || inputs.platform == 'all' || inputs.platform == 'windows')
     needs: select
-    runs-on: blacksmith-4vcpu-windows-2025
+    runs-on: windows-2025
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v5
@@ -199,7 +198,7 @@ jobs:
   upgrade-macos:
     needs: select
     if: needs.select.outputs.upgrade_from != '' && (inputs.platform == '' || inputs.platform == 'all' || inputs.platform == 'macos')
-    runs-on: blacksmith-6vcpu-macos-15
+    runs-on: macos-15
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v5
@@ -219,12 +218,11 @@ jobs:
   upgrade-linux:
     needs: select
     if: needs.select.outputs.upgrade_from != '' && (inputs.platform == '' || inputs.platform == 'all' || inputs.platform == 'linux')
-    runs-on: [self-hosted, Linux, X64, tf-nas-ephemeral, fabdesk]
+    runs-on: ubuntu-22.04
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v5
-        with: { sparse-checkout: "scripts/vm\nscripts/ci", sparse-checkout-cone-mode: false }
-      - run: bash scripts/ci/setup-linux-gh.sh
+        with: { sparse-checkout: scripts/vm, sparse-checkout-cone-mode: false }
       - name: Desktop runtime deps (what a user's desktop already has)
         run: sudo apt-get update -q && sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -q libfuse2 xvfb imagemagick libgtk-3-0 libnss3 libxss1 libasound2 libgbm1 libatk-bridge2.0-0 libdrm2 xdg-utils >/dev/null
       - name: Update in place
@@ -242,7 +240,7 @@ jobs:
   upgrade-windows:
     needs: select
     if: needs.select.outputs.upgrade_from != '' && (inputs.platform == '' || inputs.platform == 'all' || inputs.platform == 'windows')
-    runs-on: blacksmith-4vcpu-windows-2025
+    runs-on: windows-2025
     timeout-minutes: 40
     steps:
       - uses: actions/checkout@v5

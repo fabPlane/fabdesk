@@ -29,12 +29,17 @@ permissions:
 jobs:
   smoke:
     name: smoke (${{ matrix.name }})
-    runs-on: ${{ fromJSON(matrix.name == 'linux-x64' && '["self-hosted","Linux","X64","tf-nas-ephemeral","fabdesk"]' || matrix.name == 'macos-arm64' && '"blacksmith-6vcpu-macos-15"' || '"blacksmith-4vcpu-windows-2025"') }}
+    runs-on: ${{ matrix.runner }}
     timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:
-        name: ${{ fromJSON(github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository && '["macos-arm64","windows-x64"]' || '["linux-x64","macos-arm64","windows-x64"]') }}
+        include:
+          # Fresh VMs (macOS and Windows on Blacksmith, as installer-test.yml): a clean machine per job, the way a user's machine
+          # first meets the KRT installer (no shared state from the self-hosted Mac).
+          - { name: linux-x64, runner: ubuntu-latest }
+          - { name: macos-arm64, runner: blacksmith-6vcpu-macos-15 }
+          - { name: windows-x64, runner: blacksmith-4vcpu-windows-2025 }
     defaults:
       run:
         shell: bash
@@ -56,7 +61,6 @@ jobs:
       - uses: oven-sh/setup-bun@v2
         with:
           bun-version: 1.4.0
-          no-cache: ${{ startsWith(runner.name, 'tf-nas-') }}
 
       # Install cold: actions/cache is not permitted by the repository Actions policy.
       # No lifecycle scripts: the smoke needs none, and they would fetch Electron and other desktop-only binaries.

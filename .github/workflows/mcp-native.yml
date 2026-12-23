@@ -18,15 +18,16 @@ concurrency:
 jobs:
   smoke:
     name: MCP design (${{ matrix.target }})
+    # Never execute code from a fork on either private runner.
+    if: github.event_name == 'workflow_dispatch' || github.event.pull_request.head.repo.full_name == github.repository
     strategy:
       fail-fast: false
       matrix:
         include:
-          # Queue trusted jobs on the shared Mac, even when it is busy.
-          # Fork code must never run on the private network.
           - target: darwin-arm64
-            runner: ${{ fromJSON((github.event_name == 'workflow_dispatch' || github.event.pull_request.head.repo.full_name == github.repository) && '["self-hosted","macOS","ARM64","mac-mini"]' || '"blacksmith-6vcpu-macos-15"') }}
-          - { runner: blacksmith-4vcpu-windows-2025, target: windows-x64 }
+            runner: [self-hosted, macOS, ARM64, mac-mini]
+          - target: linux-x64
+            runner: [self-hosted, Linux, X64, tf-nas-ephemeral, fabdesk]
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 35
     defaults:
@@ -36,9 +37,6 @@ jobs:
       TARGET: ${{ matrix.target }}
       FABDESK_TELEMETRY_ENABLED: "false"
     steps:
-      - name: Allow long library paths on Windows
-        if: runner.os == 'Windows'
-        run: git config --global core.longpaths true
       - uses: actions/checkout@v5
         with:
           persist-credentials: false
@@ -50,19 +48,11 @@ jobs:
       - uses: oven-sh/setup-bun@v2
         with:
           bun-version: 1.4.0
+          no-cache: true
       - run: bun install --frozen-lockfile --ignore-scripts
-      - name: Check Windows agent discovery with a stale PATH
-        if: runner.os == 'Windows'
-        run: bun scripts/with-test-tmp.ts bun test ./packages/agents/src/detect-shim.test.ts
-      - name: Detect npm Codex without the npm prefix on PATH
-        if: runner.os == 'Windows'
-        shell: pwsh
-        run: |
-          $env:APPDATA = Join-Path $env:RUNNER_TEMP "Agent profile"
-          $prefix = Join-Path $env:APPDATA "npm"
-          npm.cmd install --global --prefix "$prefix" --ignore-scripts --no-audit --no-fund @openai/codex@0.180.0
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          bun -e 'import { detectBinary } from "./packages/agents/src/detect.ts"; const r = await detectBinary(["codex"]); console.log(r); if (r.version !== "0.180.0" || !r.path?.startsWith(process.env.APPDATA) || !r.path.endsWith("codex.exe")) process.exit(1)'
+      - name: Install verified GitHub CLI on the NAS
+        if: runner.os == 'Linux'
+        run: bash scripts/ci/setup-linux-gh.sh
       - name: Stage pinned native PCB backend
         env:
           GH_TOKEN: ${{ github.token }}
@@ -83,7 +73,7 @@ jobs:
       - name: Build native standalone archive and agent instructions
         if: ${{ !cancelled() && (success() || steps.desktop.outcome == 'failure') }}
         id: pack
-        run: node scripts/mcp-launcher/pack.mjs
+        run: node scripts/mcp-launcher/pack.mjs "dist/mcp/$TARGET"
       - name: Exercise agent installation in a fresh home
         if: ${{ !cancelled() && steps.pack.outcome == 'success' }}
         run: node scripts/mcp-launcher/install-smoke.mjs "dist/mcp/$TARGET"

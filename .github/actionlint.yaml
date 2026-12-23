@@ -1,6 +1,6 @@
 self-hosted-runner:
   labels:
-    - mac-mini
+    - blacksmith-4vcpu-ubuntu-2204
     - blacksmith-4vcpu-windows-2025
     - blacksmith-6vcpu-macos-15
     - tf-nas-ephemeral
