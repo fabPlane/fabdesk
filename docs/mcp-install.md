@@ -41,6 +41,14 @@ fabdesk project, grouped by purchase destination) and the team inventory: `shopp
 also offers an MCP prompt, `shopping_list` (`/mcp__fabdesk__shopping_list` in Claude Code), and the
 fabPlane composer expands `/shopping-list <request>` into the same instructions.
 
+## Choosing a server
+
+For KiCad files, use the local server described here. For organization
+inventory and carts, see the [cloud CLI](fabplane-cli.md). If both are
+configured, give them different names and leave the CLI Desktop proxy off.
+See [client setup and distribution](mcp-distribution.md) for the candidate
+package, client-specific settings and release checklist.
+
 ## Locating the binary
 
 | Platform             | Path                                                                                              |
