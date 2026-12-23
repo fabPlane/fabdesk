@@ -572,8 +572,6 @@ export function values(row: DesignRow, keys: string[]): string[] {
 export function rowPoints(row: DesignRow): Point[] {
   const out: Point[] = [];
   addPoint(out, row["x"], row["y"]);
-  for (const key of ["start", "end", "from", "to", "position", "center", "mid"])
-    addUnknownPoint(out, row[key]);
   const points = row["points"];
   if (Array.isArray(points)) {
     if (points.every((value) => typeof value === "number")) {
@@ -581,7 +579,23 @@ export function rowPoints(row: DesignRow): Point[] {
         addPoint(out, points[index], points[index + 1]);
     } else for (const point of points) addUnknownPoint(out, point);
   }
+  // KiCad footprint polygon rows without a vertices array carry dummy (0, 0) start/end placeholders.
+  const isPlaceholderPolygon =
+    row["kind"] === "polygon" &&
+    out.length === 0 &&
+    isZeroPoint(row["start"]) &&
+    isZeroPoint(row["end"]);
+  if (!isPlaceholderPolygon) {
+    for (const key of ["start", "end", "from", "to", "position", "center", "mid"])
+      addUnknownPoint(out, row[key]);
+  }
   return out;
+}
+
+function isZeroPoint(value: unknown): boolean {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return false;
+  const pt = value as Record<string, unknown>;
+  return pt["x"] === 0 && pt["y"] === 0;
 }
 
 function addUnknownPoint(out: Point[], value: unknown): void {

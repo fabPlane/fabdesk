@@ -15,8 +15,9 @@ describe("islandsOfNet", () => {
 });
 
 describe("rowPoints", () => {
-  test("ignores null, empty-string, and boolean coordinates instead of coercing them to (0, 0)", () => {
+  test("ignores null, empty-string, boolean, and placeholder polygon (0, 0) coordinates", () => {
     expect(rowPoints({ x: null, y: null, start: { x: "", y: "" }, end: { x: false, y: true } })).toEqual([]);
+    expect(rowPoints({ kind: "polygon", layer: "F.Fab", start: { x: 0, y: 0 }, end: { x: 0, y: 0 } })).toEqual([]);
     expect(rowPoints({ x: 100, y: 80 })).toEqual([{ x: 100, y: 80 }]);
   });
 });
