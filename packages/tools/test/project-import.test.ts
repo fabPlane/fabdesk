@@ -56,3 +56,13 @@ test.skipIf(process.platform === "win32")("a destination sheet symlink cannot ov
   expect(await readFile(outside, "utf8")).toBe("external data");
   expect(await readFile(join(target.dir, "board.kicad_pcb"), "utf8")).toBe("saved target board");
 }));
+
+test("import preserves a save made during recovery before replacing any sheets", () => fixture(async (_source, target, call) => {
+  const base = mockServices([target]);
+  await expect(call({ design: { ...base.design, withSavedFilesRecovery: async (dir, replace) => {
+    await writeFile(join(dir, "board.kicad_pcb"), "external save");
+    return replace();
+  } } })).rejects.toThrow(/Revision conflict/);
+  expect(await readFile(join(target.dir, "board.kicad_pcb"), "utf8")).toBe("external save");
+  expect(await readFile(join(target.dir, "board.kicad_sch"), "utf8")).toBe("saved target schematic");
+}));

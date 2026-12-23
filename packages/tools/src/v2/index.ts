@@ -21,17 +21,56 @@ import { v2PartsTools } from "./parts";
 import { v2AuthorTools } from "./author";
 import { v2PcbTools } from "./pcb";
 import { v2RouteTools } from "./route";
+import { engine_setup } from "./engine-setup";
+import { v2PythonTools } from "./python";
 import { v2DeliverTools } from "./deliver";
 import { V2_CAD_TOOLS, V2_SIM_TOOLS } from "./domains";
 import { V2_COMMENTS_TOOLS, V2_CONNECTIONS_TOOLS, V2_SHOPPING_TOOLS } from "./workspace";
+import {
+  read_guide,
+  V2_INSTRUCTIONS,
+  REVIEW_INSTRUCTIONS,
+  GUIDE_TOPICS,
+  buildWorkflowGuide,
+  formatWorkflowGuide,
+  renderSharedAgentGuidance,
+  renderClientOnboarding,
+  CLIENT_ONBOARDING_TARGETS,
+} from "./guidance";
 
-export { V2_CAD_TOOLS, V2_SIM_TOOLS, V2_COMMENTS_TOOLS, V2_CONNECTIONS_TOOLS, V2_SHOPPING_TOOLS };
+export {
+  V2_CAD_TOOLS,
+  V2_SIM_TOOLS,
+  V2_COMMENTS_TOOLS,
+  V2_CONNECTIONS_TOOLS,
+  V2_SHOPPING_TOOLS,
+  V2_INSTRUCTIONS,
+  REVIEW_INSTRUCTIONS,
+  GUIDE_TOPICS,
+  read_guide,
+  buildWorkflowGuide,
+  formatWorkflowGuide,
+  renderSharedAgentGuidance,
+  renderClientOnboarding,
+  CLIENT_ONBOARDING_TARGETS,
+};
+export type {
+  GuideTopic,
+  GuideDomain,
+  GuideToolLink,
+  GuideProtectionState,
+  GuideRuntimeSnapshot,
+  WorkflowGuideResult,
+  ClientOnboardingTarget,
+} from "./guidance";
 export * from "./inspect";
 export * from "./check";
 export * from "./parts";
 export * from "./author";
 export * from "./pcb";
 export * from "./route";
+export * from "./engine-setup";
+export * from "./python";
 export * from "./deliver";
 export * from "./workspace";
 
@@ -40,29 +79,43 @@ function asV2Core(def: unknown): ToolDef {
 }
 
 export const V2_CORE_TOOLS: readonly ToolDef[] = [
-  // Inspect & Verify (4)
+  // Inspect, Guide & Verify
   ...v2InspectTools.map(asV2Core),
+  asV2Core(read_guide),
   ...v2CheckTools.map(asV2Core),
   // Parts & Authoring (5 — equal choice of schematic_edit & circuit_build)
   ...v2PartsTools.map(asV2Core),
   ...v2AuthorTools.map(asV2Core),
   // Direct PCB Layout, Copper, ECO & Silkscreen (5)
   ...v2PcbTools.map(asV2Core),
-  // Unified Routing & Durable Jobs (2)
+  // Unified Routing, Engine Setup, Engineering Python & Durable Jobs (5)
   ...v2RouteTools.map(asV2Core),
+  asV2Core(engine_setup),
+  ...v2PythonTools.map(asV2Core),
   // Render, Export & Revision History (3)
   ...v2DeliverTools.map(asV2Core),
 ];
 
 export const V2_CORE_TOOL_NAMES: readonly string[] = V2_CORE_TOOLS.map((t) => t.name);
 
-/** Concise, non-prescriptive MCP instructions (<240 chars so Codex never truncates them). */
-export const V2_INSTRUCTIONS =
-  "Use schematic_edit or circuit_build. Freedom by default: shell and Python are valid. project_status help accepts keywords, a tool name or tool.field. Before delivery, use board_check and disclose unchecked fabrication and electrical risks.";
-
 /** True: the flat direct-engine v2 MCP surface is the default agent surface (CP4). */
 export function isMcpV2Enabled(_env: NodeJS.ProcessEnv = process.env): boolean {
   return true;
+}
+
+function stripLongDesc(field: z.ZodType, name: string): z.ZodType {
+  if (/lock|approv/i.test(name)) return field;
+  let current: z.ZodType = field;
+  if (current instanceof z.ZodOptional) {
+    const inner = current.def.innerType as z.ZodType;
+    if (inner instanceof z.ZodType && (inner.description?.length ?? 0) > 32) {
+      current = z.optional(z.clone(inner, inner.def));
+    }
+  }
+  if ((current.description?.length ?? 0) > 32) {
+    current = z.clone(current, current.def);
+  }
+  return current;
 }
 
 // Keep the full definitions for project_status help. Both discovery modes expose
@@ -72,11 +125,7 @@ const discoveryTools = V2_CORE_TOOLS.map((def) => ({
   inputSchema: Object.fromEntries(
     Object.entries(def.inputSchema).map(([name, field]) => [
       name,
-      field instanceof z.ZodType &&
-      (field.description?.length ?? 0) > 32 &&
-      !/lock|approv/i.test(name)
-        ? z.clone(field, field.def)
-        : field,
+      field instanceof z.ZodType ? stripLongDesc(field, name) : field,
     ]),
   ),
 }));
@@ -107,7 +156,7 @@ export function createV2Registry(
   return new ToolRegistry(defs);
 }
 
-/** The MCP client already lists tools and typed inputs. Avoid sending a second catalog. */
-export function v2ToolsMarkdown(_registry?: ToolRegistry): string {
-  return "## Fabdesk v2 MCP tools";
+/** The MCP client already lists tools and typed inputs. Emit only the shared concise guidance. */
+export function v2ToolsMarkdown(_registry?: ToolRegistry, mcpServerName = "fabdesk"): string {
+  return `## Fabdesk v2 MCP tools\n${renderSharedAgentGuidance(mcpServerName)}`;
 }

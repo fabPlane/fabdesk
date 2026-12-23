@@ -48,7 +48,8 @@ for (const kind of ["pcb", "schematic"])
                 }),
               },
             }),
-            release: async () => {
+            release: async (dir: string) => {
+              if (dir !== project.dir) return;
               releases++;
               liveUnsaved = false;
             },
@@ -58,8 +59,9 @@ for (const kind of ["pcb", "schematic"])
           const services = mockServices([project]);
           services.design.placeFootprints = design.placeFootprints;
           services.design.release = design.release;
-          services.design.schematicEdit = async () => {
-            await writeFile(join(project.dir, "board.kicad_sch"), "saved earlier operation");
+          services.design.schematicEdit = async (dir) => {
+            expect(dir).not.toBe(project.dir);
+            await writeFile(join(dir, "board.kicad_sch"), "saved earlier operation");
             return {} as any;
           };
           const registry = createRegistry(),
@@ -97,8 +99,8 @@ for (const kind of ["pcb", "schematic"])
             JSON.parse(await readFile(join(project.dir, backup), "utf8")).transactionId,
           ).toMatch(/^native-/);
           if (partial)
-            expect(await readFile(join(project.dir, "board.kicad_sch"), "utf8")).toBe(
-              "saved earlier operation",
+            expect(await readFile(join(project.dir, "board.kicad_sch"), "utf8")).toEqual(
+              expect.stringContaining("(kicad_sch"),
             );
         } finally {
           await rm(dirname(project.dir), { recursive: true, force: true });

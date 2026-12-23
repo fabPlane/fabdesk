@@ -1,7 +1,9 @@
+export { compatibleBoardBytes } from "./board-format";
 export * from "./registry";
 export * from "./access-policy";
 export * from "./readiness";
 export * from "./mutation-kernel";
+export * from "./kicad-locks";
 export * from "./cam-reproducibility";
 export * from "./verification-evidence";
 export * from "./convergence-ledger";
@@ -25,6 +27,7 @@ export * from "./apps/dxf";
 
 export * from "./assembly";
 export * from "./project-bom";
+export * from "./saved-schematic";
 export { prepareProjectShare, inspectProjectStatus } from "./project-share";
 
 export { prepareEditableBoard } from "./board-contributions";
@@ -44,11 +47,35 @@ export {
   V2_CORE_TOOLS,
   V2_CAD_TOOLS,
   V2_SIM_TOOLS,
+  V2_COMMENTS_TOOLS,
+  V2_CONNECTIONS_TOOLS,
+  V2_SHOPPING_TOOLS,
   V2_CORE_TOOL_NAMES,
   V2_INSTRUCTIONS,
+  REVIEW_INSTRUCTIONS,
+  GUIDE_TOPICS,
+  read_guide,
+  engine_setup,
+  python_info,
+  python_exec,
+  ensureEngineReadyWithConsent,
+  buildWorkflowGuide,
+  formatWorkflowGuide,
+  renderSharedAgentGuidance,
+  renderClientOnboarding,
+  CLIENT_ONBOARDING_TARGETS,
   createV2Registry,
   isMcpV2Enabled,
   v2ToolsMarkdown,
+  type EngineContinuationGuard,
+  type EngineReadyReceipt,
+  type GuideTopic,
+  type GuideDomain,
+  type GuideToolLink,
+  type GuideProtectionState,
+  type GuideRuntimeSnapshot,
+  type WorkflowGuideResult,
+  type ClientOnboardingTarget,
 } from "./v2/index";
 export { loadIntent as loadBoardIntent } from "./v2/intent";
 export { inspectBoardFile } from "./v2/saved-board";

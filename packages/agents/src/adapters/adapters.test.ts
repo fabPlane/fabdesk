@@ -597,3 +597,16 @@ test("Codex history migration preserves rejection of a legacy private auth snaps
  mkdirSync(legacy,{recursive:true});writeFileSync(join(source,"auth.json"),"original auth");writeFileSync(join(legacy,"auth.json"),"possibly refreshed private auth");
  expect(()=>codexEnv(session({env:{CODEX_HOME:source}}))).toThrow("private snapshot");expect(readFileSync(join(legacy,"auth.json"),"utf8")).toBe("possibly refreshed private auth");
 });
+
+test("#184: readProjectCodexMcpServers detects project-local fabplane entry without touching config", async () => {
+  const { readProjectCodexMcpServers } = await import("./codex");
+  const proj = join(dir, "proj-with-fabplane");
+  mkdirSync(join(proj, ".codex"), { recursive: true });
+  writeFileSync(
+    join(proj, ".codex", "config.toml"),
+    '[mcp_servers.fabplane]\ncommand = "fabdesk-core"\nargs = ["mcp"]\n\n[mcp_servers.fabdesk]\nurl = "http://127.0.0.1:1/mcp"\n',
+  );
+  expect(readProjectCodexMcpServers(proj)).toEqual(["fabplane"]);
+  const args = codexArgs(session({ cwd: proj }), "codex", readProjectCodexMcpServers(proj));
+  expect(args).toContain('mcp_servers={"fabplane"={enabled=false}}');
+});

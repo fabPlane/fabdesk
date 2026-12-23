@@ -12,6 +12,14 @@
 import { createHash } from "node:crypto";
 import { readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { join, basename } from "node:path";
+import {
+  ENGINE_PACK_MANIFEST_SCHEMA,
+  EnginePackEntrySchema,
+  EnginePackManifestSchema,
+  signEnginePack,
+  type EnginePackEntry,
+  type EnginePackManifest,
+} from "../packages/kicad/src/engine-manifest";
 
 export type ReleasePlatform = "darwin" | "linux" | "win32";
 export type ReleaseArch = "arm64" | "x64";
@@ -110,17 +118,102 @@ export function buildManifest(opts: {
   };
 }
 
-if (import.meta.main) {
-  const { manifest, sums } = buildManifest({
-    dir: arg("dir"),
-    version: arg("version"),
-    tag: arg("tag"),
-    repo: arg("repo", process.env.GITHUB_REPOSITORY || "fabPlane/fabdesk"),
-    commit: arg("commit", "unknown"),
-    ...(process.argv.includes("--base-url") ? { baseUrl: arg("base-url") } : {}),
-    ...(process.argv.includes("--notes-file") ? { notes: readFileSync(arg("notes-file"), "utf8") } : {}),
+export interface EnginePackSpec extends Omit<EnginePackEntry, "artifact"> {
+  artifact: Omit<EnginePackEntry["artifact"], "bytes" | "sha256" | "url"> & {
+    /** Optional explicit URL; defaults to `${baseUrl}/${encodeURIComponent(filename)}`. */
+    url?: string;
+  };
+}
+
+/**
+ * Builds a validated versioned EnginePackManifest + SHA256SUMS from staged pack files
+ * (KiCad, libraries, routers) and their metadata specs.
+ */
+export function buildEnginePackManifest(opts: {
+  dir: string;
+  specs: EnginePackSpec[];
+  baseUrl: string;
+  releaseVersion?: string;
+  /** Optional Ed25519 private key (PEM) to sign each pack's provenance. */
+  signingKeyPem?: string;
+  signingKeyId?: string;
+}): { manifest: EnginePackManifest; sums: string } {
+  const baseUrl = opts.baseUrl.replace(/\/+$/, "");
+  const packs: EnginePackEntry[] = [];
+  const sums: string[] = [];
+
+  for (const spec of opts.specs) {
+    const filePath = join(opts.dir, spec.artifact.filename);
+    const sha256 = sha256File(filePath);
+    const bytes = statSync(filePath).size;
+    const url = spec.artifact.url ?? `${baseUrl}/${encodeURIComponent(spec.artifact.filename)}`;
+    // Normalize & validate through EnginePackEntrySchema BEFORE signing so defaults match verification.
+    const entry = EnginePackEntrySchema.parse({
+      ...spec,
+      artifact: {
+        ...spec.artifact,
+        url,
+        bytes,
+        sha256,
+      },
+    });
+    if (opts.signingKeyPem) {
+      entry.provenance = {
+        ...entry.provenance,
+        signature: signEnginePack(entry, opts.signingKeyPem),
+        ...(opts.signingKeyId ? { signingKeyId: opts.signingKeyId } : {}),
+      };
+    }
+    packs.push(entry);
+    sums.push(`${sha256}  ${spec.artifact.filename}`);
+  }
+
+  const manifest = EnginePackManifestSchema.parse({
+    schema: ENGINE_PACK_MANIFEST_SCHEMA,
+    generatedAt: new Date().toISOString(),
+    ...(opts.releaseVersion ? { releaseVersion: opts.releaseVersion } : {}),
+    packs,
   });
-  writeFileSync(arg("out"), `${JSON.stringify(manifest, null, 2)}\n`);
-  writeFileSync(arg("sums"), sums);
-  console.log(`${manifest.assets.length} assets → ${basename(arg("out"))}, ${basename(arg("sums"))}`);
+  return { manifest, sums: `${sums.join("\n")}\n` };
+}
+
+if (import.meta.main) {
+  if (process.argv.includes("--engine-packs")) {
+    const specs = JSON.parse(readFileSync(arg("engine-packs"), "utf8")) as EnginePackSpec[];
+    const repo = arg("repo", process.env.GITHUB_REPOSITORY || "fabPlane/fabdesk");
+    const tag = arg("tag");
+    const baseUrl = process.argv.includes("--base-url")
+      ? arg("base-url")
+      : `https://github.com/${repo}/releases/download/${tag}`;
+    const signingKeyPem = process.argv.includes("--signing-key")
+      ? readFileSync(arg("signing-key"), "utf8")
+      : process.env.FABDESK_ENGINE_SIGNING_KEY?.trim() || undefined;
+    const signingKeyId = process.argv.includes("--signing-key-id")
+      ? arg("signing-key-id")
+      : process.env.FABDESK_ENGINE_SIGNING_KEY_ID?.trim() || undefined;
+    const { manifest, sums } = buildEnginePackManifest({
+      dir: arg("dir"),
+      specs,
+      baseUrl,
+      ...(process.argv.includes("--version") ? { releaseVersion: arg("version") } : {}),
+      ...(signingKeyPem ? { signingKeyPem } : {}),
+      ...(signingKeyId ? { signingKeyId } : {}),
+    });
+    writeFileSync(arg("out"), `${JSON.stringify(manifest, null, 2)}\n`);
+    writeFileSync(arg("sums"), sums);
+    console.log(`${manifest.packs.length} engine packs → ${basename(arg("out"))}, ${basename(arg("sums"))}`);
+  } else {
+    const { manifest, sums } = buildManifest({
+      dir: arg("dir"),
+      version: arg("version"),
+      tag: arg("tag"),
+      repo: arg("repo", process.env.GITHUB_REPOSITORY || "fabPlane/fabdesk"),
+      commit: arg("commit", "unknown"),
+      ...(process.argv.includes("--base-url") ? { baseUrl: arg("base-url") } : {}),
+      ...(process.argv.includes("--notes-file") ? { notes: readFileSync(arg("notes-file"), "utf8") } : {}),
+    });
+    writeFileSync(arg("out"), `${JSON.stringify(manifest, null, 2)}\n`);
+    writeFileSync(arg("sums"), sums);
+    console.log(`${manifest.assets.length} assets → ${basename(arg("out"))}, ${basename(arg("sums"))}`);
+  }
 }

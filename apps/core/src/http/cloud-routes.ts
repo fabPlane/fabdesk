@@ -38,7 +38,7 @@ const IMAGE_TYPES = new Set(["image/png", "image/jpeg", "image/webp", "image/gif
 type Deps = {
   cloud: () => CloudService | undefined;
   projects: Pick<ProjectStore, "handle"> & Partial<Pick<ProjectStore, "create" | "delete" | "detail">>;
-  readBom: (project: ProjectHandle) => Promise<ProjectBomSnapshot>;
+  readBom: (project: ProjectHandle, variant?: string) => Promise<ProjectBomSnapshot>;
   canManageSharing?: (token: string | undefined) => boolean;
   rasterizeSharePreview: (svg: string, options: { maxWidth: number }) => Promise<{ png: Uint8Array }>;
 };
@@ -390,7 +390,7 @@ export function cloudRoutes<E extends object>(deps: Deps): Hono<{ Variables: E }
       try { body = raw ? JSON.parse(raw) : {}; } catch { throw new RouteError(400, "invalid_request", "Expected JSON BOM sync options."); }
       const options = BomSyncOptions.parse(body), handle = await project(param(c, "id"));
       const service = cloud(); service.client();
-      return c.json(await service.syncBom(handle, await deps.readBom(handle), options));
+      return c.json(await service.syncBom(handle, await deps.readBom(handle, options.variant), options));
     }),
   );
 

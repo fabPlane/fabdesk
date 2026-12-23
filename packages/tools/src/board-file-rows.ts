@@ -6,7 +6,136 @@
  * the text does not carry, so it has no rows here.
  */
 import { atoms, kid, kids, num, parseSexpr, type SNode } from "@fabdesk/board-workflow";
+import { ToolError } from "./registry";
 import type { DesignRow, DesignSelect } from "./services";
+
+/**
+ * Strict S-expression check for KiCad PCB files:
+ * - balanced parentheses and properly terminated double-quoted strings
+ * - exactly one top-level list (no trailing content or multiple root forms)
+ * - root atom is exact `kicad_pcb` (rejects `(kicad_pcb_invalid ...)`)
+ */
+export function assertValidKicadPcbSexpr(text: string, boardRel: string): void {
+  let i = 0;
+  const n = text.length;
+  const skipWsAndComments = () => {
+    while (i < n) {
+      const ch = text[i]!;
+      if (ch === " " || ch === "\t" || ch === "\r" || ch === "\n") {
+        i++;
+      } else if (ch === ";") {
+        while (i < n && text[i] !== "\n") i++;
+      } else {
+        break;
+      }
+    }
+  };
+  skipWsAndComments();
+  if (i >= n || text[i] !== "(") {
+    throw new ToolError(
+      `Invalid or unsupported KiCad PCB file "${boardRel}": expected a (kicad_pcb ...) S-expression.`,
+      "invalid_args",
+      { pcb: boardRel },
+    );
+  }
+  i++;
+  skipWsAndComments();
+  const atomStart = i;
+  while (i < n && !/[\s()";]/.test(text[i]!)) i++;
+  const rootAtom = text.slice(atomStart, i);
+  if (rootAtom !== "kicad_pcb") {
+    throw new ToolError(
+      `Invalid or unsupported KiCad PCB file "${boardRel}": expected root atom "kicad_pcb", found "${rootAtom || "<empty>"}".`,
+      "invalid_args",
+      { pcb: boardRel, rootAtom },
+    );
+  }
+  let depth = 1;
+  let inString = false;
+  while (i < n && depth > 0) {
+    const ch = text[i]!;
+    if (inString) {
+      if (ch === "\\") {
+        i += 2;
+        continue;
+      }
+      if (ch === '"') inString = false;
+      i++;
+      continue;
+    }
+    if (ch === '"') {
+      inString = true;
+    } else if (ch === ";") {
+      while (i < n && text[i] !== "\n") i++;
+      continue;
+    } else if (ch === "(") {
+      depth++;
+    } else if (ch === ")") {
+      depth--;
+    }
+    i++;
+  }
+  if (inString || depth !== 0) {
+    throw new ToolError(
+      `Invalid or truncated KiCad PCB file "${boardRel}": unbalanced S-expression.`,
+      "invalid_args",
+      { pcb: boardRel },
+    );
+  }
+  skipWsAndComments();
+  if (i < n) {
+    throw new ToolError(
+      `Invalid KiCad PCB file "${boardRel}": unexpected trailing content after root (kicad_pcb ...) form.`,
+      "invalid_args",
+      { pcb: boardRel },
+    );
+  }
+}
+
+export interface PcbInventoryFootprint {
+  ref: string;
+  value: string;
+  footprint: string;
+  dnp: boolean;
+  excludeFromBom: boolean;
+  fields: Record<string, string>;
+}
+
+/** Extract physical footprints and attribute flags from a saved `.kicad_pcb` for board-inventory reporting. */
+export function pcbInventoryFootprints(text: string, boardRel = "board.kicad_pcb"): PcbInventoryFootprint[] {
+  assertValidKicadPcbSexpr(text, boardRel);
+  const root = parseSexpr(text);
+  const out: PcbInventoryFootprint[] = [];
+  for (const fp of kids(root, "footprint")) {
+    const props: Record<string, string> = {};
+    for (const pr of kids(fp, "property")) props[String(pr[1])] = String(pr[2] ?? "");
+    for (const t of kids(fp, "fp_text")) {
+      if (t[1] === "reference" || t[1] === "value") {
+        props[t[1] === "reference" ? "Reference" : "Value"] ??= String(t[2] ?? "");
+      }
+    }
+    const ref = (props["Reference"] ?? "").trim();
+    if (!ref || ref.startsWith("#")) continue;
+    const attrWords = new Set(atoms(kid(fp, "attr")).map((w) => w.toLowerCase()));
+    const dnp = attrWords.has("dnp");
+    const excludeFromBom = attrWords.has("exclude_from_bom");
+    const fields: Record<string, string> = {};
+    for (const [k, v] of Object.entries(props)) {
+      if (k === "Reference" || k === "Value" || k === "Footprint") continue;
+      const trimmed = v.trim();
+      if (trimmed && trimmed !== "~") fields[k] = trimmed;
+    }
+    out.push({
+      ref,
+      value: (props["Value"] ?? "").trim(),
+      footprint: String(fp[1] ?? "").trim(),
+      dnp,
+      excludeFromBom,
+      fields,
+    });
+  }
+  return out;
+}
 
 export type FileRowKind = Exclude<DesignSelect, "outline">;
 

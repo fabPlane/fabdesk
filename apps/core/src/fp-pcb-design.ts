@@ -101,7 +101,6 @@ import {
   type DesignRow,
   type DesignSelect,
   type DesignService,
-  type DesignStatus,
   type FootprintHit,
   type NativeSchematicEdit,
   type NativeSchematicSnapshot,
@@ -115,7 +114,7 @@ import {
   type RouteProgress,
   type RouteSummary,
 } from "@fabdesk/tools";
-import type { FpPcbBridgeClient } from "./fp-pcb-bridge";
+import { probePcbBridge, type FpPcbBridgeClient } from "./fp-pcb-bridge";
 import { BOARD_PCB, BOARD_PRO, NativeRevisionConflict, type FpPcbSessions, type ProjectSession } from "./fp-pcb-session";
 import { describeSourceSymbol, type KicadLibraryCatalog } from "./kicad-library-catalog";
 import { partSearchTokens, rankPartSearch } from "./part-search-ranking";
@@ -3226,39 +3225,7 @@ export function createFpPcbDesign(deps: FpPcbDesignDeps): DesignService {
     return kicad;
   };
 
-  const status = async (): Promise<DesignStatus> => {
-    const bridge = deps.bridge();
-    try {
-      const h = await bridge.health();
-      const capacityRouter = h.capacityRouter ?? h.jsAutorouter;
-      return {
-        url: bridge.url,
-        ok: h.ok,
-        ...(h.kicadCliExists !== undefined ? { kicadCliExists: h.kicadCliExists } : {}),
-        ...(h.compile?.frontends ? { frontends: h.compile.frontends } : {}),
-        routers: {
-          ...(capacityRouter
-            ? {
-                fab_router: {
-                  ok: capacityRouter.ok,
-                  ...(capacityRouter.reason ? { reason: capacityRouter.reason } : {}),
-                },
-              }
-            : {}),
-          ...(h.freerouting
-            ? {
-                freerouting: {
-                  ok: h.freerouting.ok,
-                  ...(h.freerouting.reason ? { reason: h.freerouting.reason } : {}),
-                },
-              }
-            : {}),
-        },
-      };
-    } catch (e) {
-      return { url: bridge.url, ok: false, reason: e instanceof Error ? e.message : String(e) };
-    }
-  };
+  const status = () => probePcbBridge(deps.bridge());
 
   const nativeOperations = new Map<string, number>();
   const recovering = new Set<string>();
@@ -3289,6 +3256,12 @@ export function createFpPcbDesign(deps: FpPcbDesignDeps): DesignService {
         else nativeOperations.delete(dir);
       }
     };
+  const prepareSavedWrite = async (dir: string) => {
+    if (!deps.sessions.hasSession?.(dir)) return;
+    if (active.has(dir) || nativeOperations.has(dir) || recovering.has(dir))
+      throw new NativeRevisionConflict("A native operation is active. Wait for it to finish before writing.");
+    await deps.sessions.withSavedFilesRecovery(dir, async () => {});
+  };
   return {
     withSavedFilesRecovery: async <T>(dir: string, replace: () => Promise<T>): Promise<T> => {
       if (active.has(dir) || nativeOperations.has(dir) || recovering.has(dir))
@@ -3302,6 +3275,13 @@ export function createFpPcbDesign(deps: FpPcbDesignDeps): DesignService {
         recovering.delete(dir);
       }
     },
+    withBoardInspection: <T>(dir: string, inspect: () => Promise<T>) =>
+      deps.sessions.withBoardInspection(dir, inspect, () => prepareSavedWrite(dir)),
+    prepareSavedWrite,
+    unsavedDocuments: async (dir: string): Promise<string[]> =>
+      typeof deps.sessions.unsavedDocuments === "function"
+        ? deps.sessions.unsavedDocuments(dir)
+        : [],
     build: (opts: BuildOptions) => nativeOperation((_dir: string) => build(opts))(opts.projectDir),
     schematicInspect: nativeOperation(schematicInspect),
     schematicEdit: nativeOperation(schematicEdit),

@@ -596,18 +596,49 @@ export const board_check = defineTool({
         skipDrc: !args.drc,
         skipErc: !runErcFlag || !!ctx.board,
       });
-      const current = await captureDesignRevisionFromDirectory(
-        project.dir,
-        measuredXml ? { kicadXmlNetlist: measuredXml } : {},
-      );
+      const current = await captureDesignRevisionFromDirectory(project.dir, {
+        ...(measuredXml ? { kicadXmlNetlist: measuredXml } : {}),
+        ...(schematicPath ? { rootSchematic: relative(project.dir, schematicPath) } : {}),
+      });
       if (measuredXml && !alternate) {
         const parity = compareSchematicPcbParity(current);
+        const examples: Array<{ kind: string; ref?: string; file?: string; reason: string }> = [
+          ...parity.ambiguousMatches.slice(0, 5).map((a) => ({
+            kind: "ambiguity",
+            ...(a.ref ? { ref: a.ref } : {}),
+            ...(a.file ? { file: a.file } : {}),
+            reason: a.detail,
+          })),
+          ...parity.valueMismatches.slice(0, 3).map((v) => ({
+            kind: "value",
+            ref: v.ref,
+            reason: `schematic=${v.schematic ?? "(none)"} vs pcb=${v.pcb ?? "(none)"}`,
+          })),
+          ...parity.footprintMismatches.slice(0, 3).map((f) => ({
+            kind: "footprint",
+            ref: f.ref,
+            reason: `schematic=${f.schematic ?? "(none)"} vs pcb=${f.pcb ?? "(none)"}`,
+          })),
+        ].slice(0, 10);
         payload["structuralParity"] = {
           status: parity.status,
           schematicOnly: parity.schematicOnlyComponents.length,
           pcbOnly: parity.pcbOnlyComponents.length,
           mismatchedNets: parity.netMembershipMismatches.length,
+          valueMismatches: parity.valueMismatches.length,
+          footprintMismatches: parity.footprintMismatches.length,
+          ambiguousMatches: parity.ambiguousMatches.length,
+          ...(parity.reason ? { reason: parity.reason } : {}),
+          ...(examples.length ? { examples } : {}),
         };
+        if (parity.status !== "matched") {
+          lines.push(
+            `Structural parity note: ${parity.status} (schematicOnly=${parity.schematicOnlyComponents.length}, pcbOnly=${parity.pcbOnlyComponents.length}, nets=${parity.netMembershipMismatches.length}, values=${parity.valueMismatches.length}, footprints=${parity.footprintMismatches.length}, ambiguities=${parity.ambiguousMatches.length})` +
+              (examples.length
+                ? ` — e.g. ${examples.slice(0, 3).map((e) => `${e.ref ?? e.kind}${e.file ? `@${e.file}` : ""}: ${e.reason}`).join("; ")}`
+                : ""),
+          );
+        }
       }
       if (initial.revisionId !== current.revisionId && !args.upgradePre10)
         throw new ToolError("Project changed during checks. Repeat board_check.", "precondition");

@@ -42,3 +42,50 @@ for (const when of ["before", "during"] as const) test(`a changed referenced she
     expect(f.calls()).toBe(when === "before" ? 0 : 1);
   } finally { await rm(f.dir, { recursive: true, force: true }); }
 });
+
+test("owned BOM forwards --variant, uses ${...} generated fields, and adapts --include-excluded-from-bom by KiCad version", async () => {
+  const f = await ownedPreviewFixture();
+  const seenCommands: string[][] = [];
+  const makeCli = (version: string): KicadCli => ({
+    ...f.cli,
+    version,
+    trace: async (event) => {
+      if (!event.command.includes("bom")) return f.cli.trace!(event);
+      seenCommands.push([...event.command]);
+      await writeFile(
+        event.command[event.command.indexOf("-o") + 1]!,
+        '"Reference","Value","Footprint","MPN","Manufacturer","LCSC","QUANTITY","DNP","EXCLUDE_FROM_BOM","EXCLUDE_FROM_BOARD"\n"R1","1k","R_Axial","","","","1","","",""\n"R2","10k","R_Axial","","","","1","DNP","",""\n',
+      );
+      return { stdout: "", stderr: "", exitCode: 0 };
+    },
+  });
+  try {
+    const hierarchy = await f.inspect();
+    // KiCad 10.99: forwards --variant, omits --exclude-dnp and deprecated --include-excluded-from-bom.
+    const res10 = await exportOwnedSchematicBom(makeCli("10.99.0"), {
+      projectDir: f.dir,
+      hierarchy,
+      variant: "production",
+      includeDnp: true,
+    });
+    expect(res10.csv).toContain('"R2","10k"');
+    const cmd10 = seenCommands[0]!;
+    expect(cmd10[cmd10.indexOf("--fields") + 1]).toContain("${QUANTITY},${DNP},${EXCLUDE_FROM_BOM},${EXCLUDE_FROM_BOARD}");
+    expect(cmd10[cmd10.indexOf("--labels") + 1]).toContain("QUANTITY,DNP,EXCLUDE_FROM_BOM,EXCLUDE_FROM_BOARD");
+    expect(cmd10).not.toContain("--exclude-dnp");
+    expect(cmd10).not.toContain("--include-excluded-from-bom");
+    expect(cmd10[cmd10.indexOf("--variant") + 1]).toBe("production");
+
+    // KiCad 9.0.8: passes --include-excluded-from-bom when includeDnp is true.
+    await exportOwnedSchematicBom(makeCli("9.0.8"), {
+      projectDir: f.dir,
+      hierarchy,
+      includeDnp: true,
+    });
+    const cmd9 = seenCommands[1]!;
+    expect(cmd9).not.toContain("--exclude-dnp");
+    expect(cmd9).toContain("--include-excluded-from-bom");
+  } finally {
+    await rm(f.dir, { recursive: true, force: true });
+  }
+});

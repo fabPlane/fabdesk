@@ -457,6 +457,7 @@ export function mockServices(
 export function contextFactory(
   services: CoreServices,
   defaultProject: ProjectHandle | null = null,
+  principal: Parameters<typeof makeContext>[0]["principal"] = null,
 ): ContextFactory {
   return async (req) => {
     const project = req.projectRef
@@ -465,8 +466,10 @@ export function contextFactory(
     return makeContext({
       services,
       project,
+      principal,
       signal: req.signal,
       progress: req.progress,
+      ...(req.accessMode ? { accessMode: req.accessMode } : {}),
       ...(req.session ? { session: req.session } : {}),
     });
   };

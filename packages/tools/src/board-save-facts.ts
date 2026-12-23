@@ -1,5 +1,5 @@
 /** Reply-only readback: separate footprint poses from other footprint record changes. */
-import { edit, layout, release, parseSexpr, kids, kid } from '@fabdesk/board-workflow';
+import { edit, layout, nameBoardNets, release, parseSexpr, kids, kid } from '@fabdesk/board-workflow';
 
 type Via = ReturnType<typeof release.classifyVias>[number];
 /**
@@ -52,7 +52,10 @@ export function savedBoardFacts(before:string,candidate:string,saved:string) {
    }));
  };
  const name=(fp:ReturnType<typeof parseSexpr>)=>String(kids(fp,'property').find(p=>p[1]==='Reference')?.[2] ?? kid(fp,'uuid')?.[1] ?? 'unknown');
- const delta=edit.diffBoards(before,saved);
+ // Readback only. Resolve legacy numeric copper and zone nets without rewriting the saved file.
+ const namedBefore = nameBoardNets(before).text;
+ const namedSaved = nameBoardNets(saved).text;
+ const delta=edit.diffBoards(namedBefore,namedSaved);
  const a=fps(candidate),b=fps(saved),old=fps(before);
  const canon=(n:ReturnType<typeof parseSexpr>):unknown=> {
    if (n[0]==='uuid') return n;
@@ -85,8 +88,8 @@ export function savedBoardFacts(before:string,candidate:string,saved:string) {
  const normalized=[...b].filter(([id,fp])=>a.has(id)&&!changed(a.get(id)!,fp).length&&JSON.stringify(rawA.get(id))!==JSON.stringify(rawB.get(id))).map(([,fp])=>name(fp));
  const residual=[...b].flatMap(([id,fp])=>{const prev=a.get(id);if(!prev)return [];const fields=changed(prev,fp);return fields.length?[`${name(fp)} (${fields.join(', ')})`]:[];});
  const records=[...b].filter(([id,fp])=>old.has(id)&&changed(old.get(id)!,fp).length&&!delta.moved.includes(name(fp))).map(([,fp])=>name(fp));
- const locks=edit.boardLockFacts(layout.convertTransforms(before).text,layout.convertTransforms(saved).text);
- const vias=viaProcessFacts(before,saved);
+ const locks=edit.boardLockFacts(layout.convertTransforms(namedBefore).text,layout.convertTransforms(namedSaved).text);
+ const vias=viaProcessFacts(namedBefore,namedSaved);
  return {
    locks, lockLines:edit.boardLockLines(locks), vias, viaLines:vias.lines,
    changed:`Parts: ${[delta.moved.length?`moved ${delta.moved.join(', ')}`:'',delta.added.length?`added ${delta.added.join(', ')}`:'',delta.removed.length?`removed ${delta.removed.join(', ')}`:'',records.length?`other footprint records changed: ${records.length<=8?records.join(', '):records.length}`:''].filter(Boolean).join('; ') || 'none'}.`,

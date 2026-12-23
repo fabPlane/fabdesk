@@ -101,16 +101,27 @@ describe("router registry state machine", () => {
     expect(external.versionInstalled).toBeUndefined();
   });
 
-  test("fab_router is bundled; download routers start not_installed", async () => {
+  test("fab_router is not assumed bundled without FAB_ROUTER_MODULE; bundled when module exists", async () => {
     const home = await mkdtemp(join(tmpdir(), "fabdesk-reg-"));
     const { url } = await serveArtifact(fixture);
-    const registry = createRouterRegistry({ home, catalog: catalog(url) });
-    const list = registry.list();
-    expect(list.routers.map((row) => [row.id, row.state, row.ready])).toEqual([
+    const unbundled = createRouterRegistry({ home, env: {}, catalog: catalog(url) });
+    expect(unbundled.list().routers.map((row) => [row.id, row.state, row.ready])).toEqual([
+      ["fab_router", "not_installed", false],
+      ["tracemaker", "not_installed", false],
+    ]);
+    await expect(unbundled.uninstall("fab_router")).rejects.toThrow(/bundled/);
+
+    const modFile = join(home, "fab-router.js");
+    await writeFile(modFile, "export function routeDsn() { return { ok: true }; }\n");
+    const bundled = createRouterRegistry({
+      home,
+      env: { FAB_ROUTER_MODULE: modFile },
+      catalog: catalog(url),
+    });
+    expect(bundled.list().routers.map((row) => [row.id, row.state, row.ready])).toEqual([
       ["fab_router", "bundled", true],
       ["tracemaker", "not_installed", false],
     ]);
-    await expect(registry.uninstall("fab_router")).rejects.toThrow(/bundled/);
   });
 
   test("install verifies the checksum, then uninstall removes the artifact", async () => {

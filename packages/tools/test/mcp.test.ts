@@ -134,7 +134,7 @@ describe("mcp adapter", () => {
         arguments: { project: "does-not-exist" },
       });
       expect(bad.isError).toBe(true);
-      expect((bad.content as Array<{ text: string }>)[0]!.text).toContain("no project selected");
+      expect((bad.content as Array<{ text: string }>)[0]!.text).toContain("was not found");
     } finally {
       await client.close();
       await server.close();

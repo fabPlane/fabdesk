@@ -209,6 +209,7 @@ describe("v2 CP2: session recovery, headless dirty buffer, and native board mile
       const pcbPath = join(dir, BOARD_PCB);
       await writeFile(pcbPath, "(kicad_pcb v9)\n");
       let rev = 5n;
+      const closeRequests: boolean[] = [];
       let deleted = 0;
       const doc = {
         modified: async () => true,
@@ -232,6 +233,7 @@ describe("v2 CP2: session recovery, headless dirty buffer, and native board mile
         kicad: {
           currentBoard: async () => doc,
           currentSchematic: async () => null,
+          closeAllDocuments: async (force: boolean) => { closeRequests.push(force); },
         },
       };
       (sessions as any).open.set(dir, Promise.resolve(session));
@@ -242,6 +244,7 @@ describe("v2 CP2: session recovery, headless dirty buffer, and native board mile
       await expect(sessions.withSavedFilesRecovery(dir, async () => {})).rejects.toThrow("unsaved or unknown");
       expect(deleted).toBe(0);
 
+      expect(closeRequests).toEqual([]);
       // With unchanged revision 5n (only KiCad's load-time format upgrade, zero commits): succeeds!
       rev = 5n;
       let replaced = false;
@@ -250,6 +253,7 @@ describe("v2 CP2: session recovery, headless dirty buffer, and native board mile
       });
       expect(replaced).toBe(true);
       expect(deleted).toBe(1);
+      expect(closeRequests).toEqual([false]);
     } finally {
       await rm(dir, { recursive: true, force: true });
     }

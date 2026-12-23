@@ -1,11 +1,48 @@
 # fabPlane
 
-Desktop AI PCB generator for macOS, Linux and Windows. Sketch a board or describe it; a coding
-agent (Claude Code, Codex, Cursor, Grok) drives fabPlane's MCP tools to write a
-netlist (`circuit.netlist.json`), build it into a KiCad board on the FabPlane PCB design server, route it with live progress,
-and verify it locally (DRC, ERC, SPICE, renders).
+fabPlane is a desktop PCB design application for macOS, Linux and Windows.
+In Desktop, describe a circuit or start with a sketch. An agent can build a
+KiCad board, show routing progress and run local checks. The same core also
+serves coding agents over the Model Context Protocol (MCP), so you can work
+with an existing KiCad design from the terminal.
 
-fabPlane runs standalone or as an MCP server inside Claude Code / Codex / Cursor / Grok.
+## Start a PCB design
+
+**Desktop** users can open fabPlane and describe the board in chat. No MCP
+installation is needed.
+
+**Standalone** users with the candidate for their platform can point Claude Code or
+Codex at the supplied `INSTALL.md` next to the archive. For example,
+
+> Follow INSTALL.md to set up fabPlane MCP and start a new LED board.
+
+The agent installs and checks the local tools. Accept the client's usual
+trust prompt and reopen the new folder if the client needs to reload MCP.
+
+## Inspect a KiCad board with an agent
+
+Start with the [MCP setup guide](docs/mcp-install.md). The **native npm release candidates are unpublished**. You can use a local tarball or run the
+server from a development checkout. The [full standalone package](scripts/mcp-launcher/README.md)
+includes KiCad, libraries, Java and Freerouting. Run `fabplane-mcp doctor /path/to/my-board`
+to verify a standalone project and its edit access.
+Saved board inspection, schematic
+inspection and parts inventory work offline without Desktop, KiCad or a
+fabPlane account.
+
+After installing dependencies as described below, run this from the repository
+root to start a review-only stdio server on the example board.
+
+```bash
+bun run apps/core/src/main.ts mcp --standalone --mode review \
+  --project "$PWD/apps/core/test/fixtures/reference-offline-board.kicad_pcb"
+```
+
+An MCP client starts this process and communicates over stdin and stdout.
+Ask the agent to inspect the saved board and group its parts. Expect five
+footprints across four inventory lines. For design checks, call
+`fabplane_status` to see which operations your installed KiCad supports.
+[Live editing and routing](docs/mcp-install.md#installed-tools-and-checks)
+have additional prerequisites.
 
 ## Layout
 

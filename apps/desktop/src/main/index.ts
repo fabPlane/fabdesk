@@ -1,12 +1,16 @@
 import { app, ipcMain, dialog, BrowserWindow, nativeTheme, session, shell } from "electron";
 import { join, resolve } from "node:path";
-import { mkdir } from "node:fs/promises";
+import { mkdir, rename, symlink } from "node:fs/promises";
 import { randomUUID } from "node:crypto";
 import { fileURLToPath } from "node:url";
 import { isCoreReady, type CoreInfo } from "../shared/core-info";
 import { CoreSupervisor } from "./core-supervisor";
 import { applyDesktopIdentity, developmentIconFile, syncLinuxDevDesktopEntry } from "./dev-profile";
-import { registerIpc } from "./ipc";
+import { broadcastFabMillState, registerFabMillIpc, registerIpc } from "./ipc";
+import { FabMillAddon } from "./mill-runtime";
+import { FabMillSupervisor } from "./mill-supervisor";
+import { RemoteMill } from "./mill-remote";
+import { broadcastRemoteMillState, registerRemoteMillIpc } from "./mill-remote-ipc";
 import { installAppMenu } from "./app-menu";
 import { automationEnabled, startAppAutomation, type AppAutomation } from "./automation";
 import { localAuthEnabled } from "./local-mode";
@@ -156,6 +160,8 @@ if (!identity.devProfile) migrateLegacyUserData(app.getPath("userData"));
 const here = fileURLToPath(new URL(".", import.meta.url));
 let pcbSupervisor: PcbSupervisor | null = null;
 let cadSupervisor: CadSupervisor | null = null;
+let fabMill: FabMillAddon | null = null;
+let remoteMill: RemoteMill | null = null;
 let automation: AppAutomation | null = null;
 let quitting = false;
 
@@ -168,9 +174,10 @@ async function stopBackendsForQuit(): Promise<void> {
   if (quitting) return;
   quitting = true;
   void automation?.stop();
+  remoteMill?.stop();
   try {
     await supervisor?.stop({ shutdown: true }).catch(() => {});
-    await Promise.all([pcbSupervisor?.stop(), cadSupervisor?.stop()]);
+    await Promise.all([pcbSupervisor?.stop(), cadSupervisor?.stop(), fabMill?.shutdown()]);
     await flushSentry();
   } catch {
     // Quitting anyway.
@@ -287,8 +294,19 @@ if (!app.requestSingleInstanceLock()) {
     if (process.platform === "darwin" && icon) app.dock?.setIcon(icon);
     void runSentryTest();
     const home = process.env["FABDESK_HOME"];
+    const coreBin = join(
+      process.resourcesPath,
+      "core",
+      process.platform === "win32" ? "fabdesk-core.exe" : "fabdesk-core",
+    );
     pcbSupervisor = new PcbSupervisor(
-      resolvePcbBackend({ packaged: app.isPackaged, resourcesPath: process.resourcesPath, appPath: app.getAppPath() }),
+      resolvePcbBackend({
+        packaged: app.isPackaged,
+        resourcesPath: process.resourcesPath,
+        appPath: app.getAppPath(),
+        ...(app.isPackaged ? { coreExecutable: coreBin } : {}),
+        supervisedBy: "desktop",
+      }),
     );
     let pcbEnv: Record<string, string>;
     try {
@@ -310,7 +328,22 @@ if (!app.requestSingleInstanceLock()) {
     } catch (error) {
       console.error(`[cad] ${error instanceof Error ? error.message : String(error)}`);
     }
+    // AppImage mounts change on every launch. Keep previously generated project
+    // commands pointing at the current mount while Desktop is running.
+    let mcpExecutable = coreBin;
+    if (app.isPackaged && process.platform === "linux" && process.env["APPIMAGE"]) {
+      const link = join(app.getPath("userData"), "fabdesk-mcp-core");
+      const temporary = link + "." + randomUUID();
+      try {
+        await symlink(coreBin, temporary);
+        await rename(temporary, link);
+        mcpExecutable = link;
+      } catch (error) {
+        console.warn("Could not persist the AppImage MCP path", error);
+      }
+    }
     const coreExtraEnv = {
+      ...(app.isPackaged && !process.env["FABDESK_CORE_BIN"] ? { FABDESK_PROJECT_MCP_BIN: mcpExecutable } : {}),
       ...coreSentryEnv(),
       ...corePosthogEnv(),
       ...funnelHandoffToEnv(launchHandoff),
@@ -365,6 +398,17 @@ if (!app.requestSingleInstanceLock()) {
     registerIpc(supervisor);
     ipcMain.handle("fabdesk:pending-open-shared-project", () => openSharedProject.take());
     ipcMain.handle("fabdesk:pending-open-catalog", () => openCatalog.take());
+    // Optional PCB milling add-on, installed on demand from the public fabPlane/fabmill GitHub Releases.
+    fabMill = new FabMillAddon({
+      root: join(app.getPath("userData"), "addons", "fab-mill"),
+      target: `${process.platform}-${process.arch}`,
+      process: new FabMillSupervisor(),
+      changed: broadcastFabMillState,
+    });
+    registerFabMillIpc(fabMill);
+    // A fab_mill job server on another computer, once the user has pasted its link.
+    remoteMill = new RemoteMill({ file: join(app.getPath("userData"), "addons", "fab-mill-remote.json"), changed: broadcastRemoteMillState });
+    registerRemoteMillIpc(remoteMill);
     const developmentCadReady = !app.isPackaged && Boolean(cadEnv["FABDESK_FAB_CAD_BRIDGE_URL"]);
     ipcMain.handle("fabdesk:cad-runtime-state", () =>
       developmentCadReady ? { status: "ready" } : cadRuntime.state(),

@@ -349,6 +349,15 @@ describe("PR #127 code review regression fixes", () => {
     expect(out.skippedLocked.map((r) => r.id)).toEqual(["seg-locked"]);
   });
 
+  test("global and project status agree when bridge health omits router evidence", async () => {
+    const { services, invoke } = await makeFixture("v2-status-unknown");
+    services.design.status = async () => ({ url: "http://local", ok: true });
+    const global = (await invoke("fabplane_status")).json as { capabilities: { routers: unknown } };
+    const local = (await invoke("project_status")).json as { routers: unknown };
+    expect(local.routers).toEqual(global.capabilities.routers);
+    expect(local.routers).toMatchObject({ freerouting: { ready: false, state: "unknown" } });
+  });
+
   test("P2: project_status reports bridge routers unavailable when PCB bridge is down", async () => {
     const { services, invoke } = await makeFixture("v2-status-bridge-down");
     services.design.status = async () => ({ url: "http://127.0.0.1:4020", ok: false, reason: "bridge stopped" });

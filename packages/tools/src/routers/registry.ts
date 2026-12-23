@@ -1,3 +1,5 @@
+import { installFreeroutingJava } from "./java";
+import { routerRuntime } from "./runtime";
 import { spawnSync } from "node:child_process";
 import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { chmod, mkdir, rename, rm, writeFile } from "node:fs/promises";
@@ -8,6 +10,11 @@ import type {
   RouterList,
   RouterSnapshot,
 } from "@fabdesk/protocol";
+import {
+  readEnginePackState,
+  resolveManagedEngineExecutable,
+  type EnginePackId,
+} from "@fabdesk/kicad/engines";
 import { downloadAndVerify, offlineOrFetchError, verifyFileSha256 } from "./checksum";
 import {
   defaultRouterCatalog,
@@ -18,6 +25,12 @@ import { bundledHint, installHintFor } from "./hints";
 import { findBundledKrtDir, krtRootProblem, krtVersionAt, setupKrt, type KrtSetupDeps, type KrtSetupResult } from "./krt";
 import { parseTraceMakerVersion, resolveTraceMakerInstallArtifact } from "./tracemaker-release";
 import { extractZipArchive } from "./zip";
+import {
+  buildEngineInstallPlan,
+  sharedEngineConsentManager,
+  type EngineConsentManager,
+  type EngineInstallPlan,
+} from "./consent";
 
 export { extractZipArchive };
 
@@ -78,11 +91,30 @@ export type TraceMakerPlacerState = NonNullable<RouterSnapshot["placer"]>;
 export type PlacerEnsureResult = { path: string | null; why?: string; installed?: boolean };
 
 /** What `ensure` found or did: the path to run, or why there is none (already phrased for the agent). */
-export type EngineEnsureResult = { id: RouterCatalogId; path: string | null; why?: string; installed?: boolean };
+export type EngineEnsureResult = {
+  id: RouterCatalogId;
+  path: string | null;
+  why?: string;
+  installed?: boolean;
+  /** Structured failure code when installation was blocked by policy, consent, or offline mode. */
+  code?: string;
+  /** Structured installation plan when installation is needed. */
+  plan?: EngineInstallPlan;
+};
 
 export type EngineEnsureOptions = RouterInstallOptions & {
-  /** An explicit request (the `board_engines` tool, Settings): ignores `autoInstallEngines` and retries a failure. */
+  /** An explicit request (the `engine_setup` tool, Settings): ignores `autoInstallEngines` and retries a failure. */
   explicit?: boolean;
+  /** Why this engine is being requested (included in the structured installation plan). */
+  reason?: string;
+  /** Cancellation signal wired to `cancel(id)` while installing. */
+  signal?: AbortSignal;
+  /** Verified server-side single-use consent grant bound to `(sessionId, planDigest)`. */
+  consent?: {
+    sessionId: string;
+    planDigest: string;
+    manager?: EngineConsentManager;
+  };
 };
 
 export type RouterRegistryDeps = {
@@ -91,10 +123,16 @@ export type RouterRegistryDeps = {
   now?: () => number;
   fetch?: typeof fetch;
   catalog?: RouterCatalogEntry[];
+  javaAvailable?: () => boolean;
   bundled?: Partial<Record<RouterCatalogId, BundledRouter>>;
   env?: NodeJS.ProcessEnv;
   /** Live settings (re-read on each install). Env FABDESK_TRACEMAKER_MANIFEST_URL still wins. */
   settings?: () => RouterRegistrySettings;
+  /**
+   * When true, `ensure()` and `ensurePlacer()` never download or upgrade optional software
+   * without a verified single-use `(sessionId, planDigest)` consent grant.
+   */
+  requireConsent?: boolean;
   spawn?: (cmd: string, args: string[]) => Promise<number>;
   /** KRT's post-extract step (venv + packages); injectable so tests need no Python or network. */
   krtSetup?: (root: string, deps: KrtSetupDeps) => Promise<KrtSetupResult>;
@@ -126,15 +164,21 @@ export async function buildAtlc(srcDir: string, log: (line: string) => void, sig
 /** Bridge capabilities used by both connect choices and readiness text. */
 export type BridgeRouterStatus = {
   ok: boolean;
+  kicadCliExists?: boolean;
   routers?: Partial<Record<"fab_router" | "freerouting", {ok: boolean}>>;
 };
 export function bridgeRouterReady(bridge: BridgeRouterStatus | null | undefined, id: "fab_router" | "freerouting"): boolean {
-  return bridge?.ok === true && bridge.routers?.[id]?.ok === true;
+  return routerRuntime(id, undefined, bridge ?? undefined).ready;
 }
 
 export interface RouterRegistry {
   list(preferredRouter?: RouterCatalogId): RouterList;
   get(id: RouterCatalogId): RouterSnapshot;
+  /** Build a structured installation plan (with `planDigest` and grouped dependencies) without downloading or writing anything. */
+  planInstall?(
+    id: RouterCatalogId,
+    opts?: { reason?: string; hasActiveSessions?: boolean; javaAvailable?: boolean },
+  ): EngineInstallPlan;
   install(id: RouterCatalogId, opts?: RouterInstallOptions): Promise<RouterSnapshot>;
   /**
    * The engine's runnable path, installing it first when it is missing and installable (one shared install for
@@ -223,8 +267,11 @@ class FileRouterRegistry implements RouterRegistry {
     const jar = this.env["FREEROUTING_JAR"];
     const bundledKrt = findBundledKrtDir(this.env);
     const bundledKrtVersion = bundledKrt ? krtVersionAt(bundledKrt) : null;
+    const fabRouterModule = this.env["FAB_ROUTER_MODULE"]?.trim();
     this.bundled = {
-      fab_router: { version: "bundled" },
+      ...(fabRouterModule && isFile(fabRouterModule)
+        ? { fab_router: { version: "bundled", path: fabRouterModule } }
+        : {}),
       ...(version && jar && isFile(jar) ? { freerouting: { version, path: jar } } : {}),
       ...(bundledKrt
         ? { krt: { path: bundledKrt, ...(bundledKrtVersion ? { version: bundledKrtVersion } : {}) } }
@@ -244,6 +291,24 @@ class FileRouterRegistry implements RouterRegistry {
     return this.snapshot(entry);
   }
 
+  planInstall(
+    id: RouterCatalogId,
+    opts: { reason?: string; hasActiveSessions?: boolean; javaAvailable?: boolean } = {},
+  ): EngineInstallPlan {
+    const entry = this.entry(id);
+    const snap = this.snapshot(entry);
+    return buildEngineInstallPlan({
+      id,
+      entry,
+      snapshot: snap,
+      home: this.deps.home,
+      reason: opts.reason ?? `Install optional engineering engine "${entry.displayName}"`,
+      env: this.env,
+      ...(opts.hasActiveSessions !== undefined ? { hasActiveSessions: opts.hasActiveSessions } : {}),
+      ...((opts.javaAvailable !== undefined || this.deps.javaAvailable) ? { javaAvailable: opts.javaAvailable ?? this.deps.javaAvailable!() } : {}),
+    });
+  }
+
   executable(id: RouterCatalogId): string | null {
     const snap = this.get(id);
     return snap.ready && snap.path ? snap.path : null;
@@ -256,6 +321,8 @@ class FileRouterRegistry implements RouterRegistry {
   }
 
   startBackground(id: RouterCatalogId): Promise<EngineEnsureResult> | null {
+    // Background installs must never silently download optional software without trusted plan consent.
+    if (this.deps.requireConsent) return null;
     if (!this.catalog.some(entry => entry.id === id)) return null;
     if (this.backgroundStarted.has(id) || this.inflight.has(id) || this.get(id).ready || !this.canAutoInstall(id)) return null;
     this.backgroundStarted.add(id);
@@ -272,7 +339,7 @@ class FileRouterRegistry implements RouterRegistry {
       const id = entry.id;
       const name = id === "krt" ? "KRT" : entry.displayName;
       const snap = this.get(id);
-      if (id === "fab_router" || id === "freerouting") return bridgeRouterReady(bridge, id) ? `${name} ready (PCB bridge)` : `${name} unavailable (PCB bridge${bridge ? " reports unavailable" : " status not checked"})`;
+      if (id === "fab_router" || id === "freerouting") return routerRuntime(id, snap, bridge).ready ? `${name} ready (PCB bridge)` : `${name} unavailable (PCB bridge${bridge ? " reports unavailable" : " status not checked"})`;
       if (snap.ready) return `${name} ready`;
       const job = this.inflight.get(id);
       if (job && !job.done) return `${name} installing (${this.installSeconds(job)} s so far)`;
@@ -293,29 +360,93 @@ class FileRouterRegistry implements RouterRegistry {
   async ensure(id: RouterCatalogId, opts: EngineEnsureOptions = {}): Promise<EngineEnsureResult> {
     const entry = this.entry(id);
     const snap = this.snapshot(entry);
-    if (snap.ready && snap.path) return { id, path: snap.path };
+    const consentPlan = opts.consent ? this.planInstall(id, opts.reason ? { reason: opts.reason } : {}) : null;
+    const needsJava = consentPlan?.items.some(i => i.id === "java");
+    if (snap.ready && snap.path && !needsJava) return { id, path: snap.path };
     if (snap.ready && entry.install === "bundled") return { id, path: null, why: `${entry.displayName} is bundled; it has no separate path` };
     const problem = this.overrideProblem(id);
     if (problem) return { id, path: null, why: `${problem} Fix or clear it; an installed copy is not used while it is set.` };
     if (this.env["FABDESK_OFFLINE"] === "1") {
       const envName = this.overrideEnv(id);
       const hint = envName ? ` set ${envName} or` : "";
+      const plan = this.planInstall(id, { ...(opts.reason ? { reason: opts.reason } : {}) });
       return {
         id,
         path: null,
-        why: `Offline mode (FABDESK_OFFLINE=1): ${entry.displayName} is not installed locally;${hint} install when online.`,
+        code: "offline",
+        plan,
+        why: `Offline mode (FABDESK_OFFLINE=1): ${entry.displayName} is not installed locally;${hint} install when online (${plan.manualCommand}).`,
       };
     }
     if (!opts.explicit) {
-      if (this.deps.settings?.().autoInstallEngines === false)
-        return { id, path: null, why: `${entry.displayName} is not installed and automatic installs are off (Settings autoInstallEngines). Install it in Settings → Routers.` };
+      if (this.deps.settings?.().autoInstallEngines === false) {
+        const plan = this.planInstall(id, { ...(opts.reason ? { reason: opts.reason } : {}) });
+        return {
+          id,
+          path: null,
+          code: "auto_install_disabled",
+          plan,
+          why: `${entry.displayName} is not installed and automatic installs are off (Settings autoInstallEngines). Run \`${plan.manualCommand}\` or enable setup offers in Settings → Routers.`,
+        };
+      }
       const failed = this.autoFailed.get(id);
       if (failed) return { id, path: null, why: `${failed} (not retried automatically; install in Settings → Routers to retry)` };
+    }
+    if (this.deps.requireConsent || opts.consent) {
+      const plan = consentPlan ?? this.planInstall(id, { ...(opts.reason ? { reason: opts.reason } : {}) });
+      if (!opts.consent) {
+        return {
+          id,
+          path: null,
+          code: "consent_required",
+          plan,
+          why: `Trusted user approval is required before downloading ${entry.displayName} (${plan.planDigest}). Manual setup: ${plan.manualCommand}`,
+        };
+      }
+      if (opts.consent.planDigest !== plan.planDigest) {
+        return {
+          id,
+          path: null,
+          code: "plan_changed_reapproval_required",
+          plan,
+          why: `Installation plan for ${entry.displayName} changed (approved ${opts.consent.planDigest}, current ${plan.planDigest}). Fresh approval is required.`,
+        };
+      }
+      const manager = opts.consent.manager ?? sharedEngineConsentManager();
+      const consumed = manager.consumeGrant(opts.consent.sessionId, opts.consent.planDigest);
+      if (!consumed.ok) {
+        return {
+          id,
+          path: null,
+          code: consumed.code,
+          plan,
+          why: consumed.message,
+        };
+      }
+    }
+    if (needsJava) {
+      opts.onLine?.("Installing and verifying Temurin 25");
+      await installFreeroutingJava(this.deps.home, this.env, opts.signal, this.deps.fetch);
+      if (snap.ready && snap.path) return { id, path: snap.path, installed: true };
     }
     this.autoFailed.delete(id);
     const waiting = this.inflight.get(id);
     if (!waiting) opts.onLine?.(`${entry.displayName} is not installed: installing it now (0 s so far)`);
-    const done = await this.install(id, opts.onLine ? { onLine: opts.onLine } : {});
+    const onAbort = () => {
+      void this.cancel(id);
+    };
+    if (opts.signal) {
+      if (opts.signal.aborted) {
+        return { id, path: null, code: "cancelled", why: `${entry.displayName} installation cancelled.` };
+      }
+      opts.signal.addEventListener("abort", onAbort, { once: true });
+    }
+    let done: RouterSnapshot;
+    try {
+      done = await this.install(id, opts.onLine ? { onLine: opts.onLine } : {});
+    } finally {
+      opts.signal?.removeEventListener("abort", onAbort);
+    }
     if (done.ready && done.path) {
       opts.onLine?.(`${entry.displayName} ${done.versionInstalled ?? ""} installed at ${done.path}`.replace(/\s+/g, " "));
       return { id, path: done.path, installed: true };
@@ -360,6 +491,22 @@ class FileRouterRegistry implements RouterRegistry {
     }));
     if (resolved.origin !== "binary") return failed(`tracemaker-place is not beside ${tm.path}, and no TraceMaker binary release is reachable to reinstall from (${(resolved.warning ?? "source-only fallback").replace(/[.\s]*$/, "")}). Set ${TRACEMAKER_PLACE_ENV} to a tracemaker-place.`);
     if (!resolved.placer) return failed(`tracemaker-place is not beside ${tm.path}, and the published TraceMaker release has none yet (its archives predate it; the weekly TraceMaker binaries job adds it). Set ${TRACEMAKER_PLACE_ENV} to a tracemaker-place meanwhile.`);
+    if (this.deps.requireConsent || opts.consent) {
+      const plan = this.planInstall("tracemaker", {
+        reason: opts.reason ?? "Upgrade TraceMaker to include tracemaker-place",
+      });
+      if (!opts.consent) {
+        return {
+          path: null,
+          why: `Trusted user approval is required before upgrading TraceMaker for tracemaker-place (${plan.planDigest}). Manual setup: ${plan.manualCommand}`,
+        };
+      }
+      const manager = opts.consent.manager ?? sharedEngineConsentManager();
+      const consumed = manager.consumeGrant(opts.consent.sessionId, plan.planDigest);
+      if (!consumed.ok) {
+        return { path: null, why: consumed.message };
+      }
+    }
     opts.onLine?.(`TraceMaker at ${tm.path} has no tracemaker-place (an older archive): reinstalling it from the current release`);
     const done = await this.install("tracemaker", { replace: true, ...(opts.onLine ? { onLine: opts.onLine } : {}) });
     const after = placer();
@@ -505,7 +652,8 @@ class FileRouterRegistry implements RouterRegistry {
     const saved = this.persisted.routers[entry.id];
     const isExplicitOverride =
       override !== null &&
-      !(entry.id === "freerouting" && bundled?.path && override.value === bundled.path);
+      !(entry.id === "freerouting" && bundled?.path && override.value === bundled.path) &&
+      !(entry.id === "fab_router" && bundled?.path && override.value === bundled.path);
     if (isExplicitOverride && problem) {
       return {
         ...this.base(entry),
@@ -529,7 +677,7 @@ class FileRouterRegistry implements RouterRegistry {
         overriddenBy: envName,
       };
     }
-    if (bundled || entry.install === "bundled") {
+    if (bundled) {
       const path = bundled?.path ?? local;
       return {
         id: entry.id,
@@ -545,6 +693,15 @@ class FileRouterRegistry implements RouterRegistry {
         installHint: bundledHint(entry.id, path ?? undefined),
         versionInstalled: bundled?.version ?? entry.version,
         ...(path ? { path } : {}),
+      };
+    }
+    if (entry.install === "bundled") {
+      return {
+        ...this.base(entry),
+        state: "not_installed",
+        ready: false,
+        installHint: `${entry.displayName} is not bundled in this runtime. Use a PCB bridge with ${entry.displayName} loaded, set FAB_ROUTER_MODULE, or install freerouting / tracemaker / krt.`,
+        ...(problem ? { notice: problem } : {}),
       };
     }
     if (job && !job.done) {
@@ -570,6 +727,29 @@ class FileRouterRegistry implements RouterRegistry {
         path: local,
         overriddenBy: envName,
       };
+    }
+    const managedPackId =
+      entry.id === "freerouting" || entry.id === "tracemaker" || entry.id === "krt" || entry.id === "atlc"
+        ? (entry.id as EnginePackId)
+        : null;
+    if (managedPackId) {
+      const managedState = readEnginePackState(this.deps.home, managedPackId);
+      if (managedState.current?.dir && existsSync(managedState.current.dir)) {
+        const managedExec = resolveManagedEngineExecutable(this.deps.home, managedPackId);
+        const runnable = managedExec ?? this.resolveRunnable(entry, managedState.current.dir);
+        const ready = runnable !== null;
+        return {
+          ...this.base(entry),
+          state: "installed",
+          ready,
+          sourceOnly: !ready,
+          installHint: ready
+            ? `${entry.displayName} ${managedState.current.version} is installed in managed engine cache.`
+            : `${entry.displayName} ${managedState.current.version} at ${managedState.current.dir} is not runnable.`,
+          versionInstalled: managedState.current.version,
+          path: runnable ?? managedState.current.dir,
+        };
+      }
     }
     if (saved?.state === "installed" && saved.path && existsSync(saved.path)) {
       const runnable = this.resolveRunnable(entry, saved.path);
@@ -626,7 +806,17 @@ class FileRouterRegistry implements RouterRegistry {
   }
 
   private overrideEnv(id: RouterCatalogId): string {
-    return id === "tracemaker" ? "TRACEMAKER_BIN" : id === "freerouting" ? "FREEROUTING_JAR" : id === "krt" ? "FABDESK_KRT_DIR" : id === "atlc" ? "ATLC_BIN" : "";
+    return id === "tracemaker"
+      ? "TRACEMAKER_BIN"
+      : id === "freerouting"
+        ? "FREEROUTING_JAR"
+        : id === "krt"
+          ? "FABDESK_KRT_DIR"
+          : id === "atlc"
+            ? "ATLC_BIN"
+            : id === "fab_router"
+              ? "FAB_ROUTER_MODULE"
+              : "";
   }
 
   /** The override that is set, if any: Settings `krtDir` (KRT only), then the env var. */

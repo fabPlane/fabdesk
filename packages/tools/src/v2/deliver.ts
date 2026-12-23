@@ -13,14 +13,13 @@ import { mkdir, mkdtemp, readdir, readFile, rename, rm, stat, writeFile } from "
 import { tmpdir } from "node:os";
 import { basename, dirname, join, relative } from "node:path";
 import { z } from "zod/v4";
-import { isPcbFeature, projectBomCsv } from "@fabdesk/protocol";
+import { isPcbFeature } from "@fabdesk/protocol";
 import { readSavedBoardModels, runKicadCli } from "@fabdesk/kicad";
 import { locateProject, release } from "@fabdesk/board-workflow";
 import { adoptCandidate } from "../board-adopt";
 import { csvRows } from "../bom-csv";
 import { runDurable } from "../durable";
 import { PROJECT_FILES, ensureDir, exists, jailPath, writeAtomic, writeJson } from "../fs";
-import { readProjectBom, assertProjectBomInputs } from "../project-bom";
 import { isolateReview, assertEditAccess, projectOutputRoot } from "../access-policy";
 import { evaluateSavedReadiness } from "../readiness";
 import { defineTool, mutationInputObject, ToolError, type ToolImage } from "../registry";
@@ -37,7 +36,7 @@ import {
 } from "../task-checkpoints";
 import { board_revision_diff, isGitRepo } from "../tools/board-diff";
 import { inspectSavedHierarchy, ok, p, requireBoard, requireKicad, requireSchematic } from "../tools/common";
-import { export_zip, zipFiles } from "../tools/export";
+import { export_bom, export_zip, zipFiles } from "../tools/export";
 import { pcbOverlays } from "../tools/pcb-overlays";
 import { render_glb, render_view as v1_render_view } from "../tools/render";
 import { render_publish } from "../tools/render-publish";
@@ -130,10 +129,36 @@ export const render_view = defineTool({
         signal: ctx.signal,
       });
       const relPath = relative(project.dir, outPath);
-      const warnings = prepared?.warnings ?? [];
+      const warnings = [...(prepared?.warnings ?? [])];
+      const referencedModels = await readFile(board, "utf8")
+        .then((text) => readSavedBoardModels(text).flatMap((fp) => fp.models))
+        .catch(() => [] as string[]);
+      const modelEnvDirs = Object.entries(process.env)
+        .filter(([k, v]) => Boolean(v) && (k === "FABDESK_KICAD_MODELS" || /^KICAD\d+_3DMODEL_DIR$/.test(k)))
+        .map(([, v]) => v!);
+      let missingModelCount = 0;
+      if (referencedModels.length > 0) {
+        const hasAnyModelDir = (await Promise.all(modelEnvDirs.map((dir) => exists(dir)))).some(Boolean);
+        if (!hasAnyModelDir && !warnings.some((w) => /model|3dshape/i.test(w))) {
+          missingModelCount = referencedModels.length;
+          warnings.push(
+            `3D component bodies unavailable: ${referencedModels.length} footprint 3D model(s) are referenced, but no local KiCad 3D model directory (*.3dshapes) is installed; rendered bare PCB.`,
+          );
+        }
+      }
       return ok(
-        `Rendered 3D ${args.view} PNG (${args.maxWidth}x${height}) to ${relPath}.${warnings.length ? `\nModel warnings: ${warnings.slice(0, 5).join("; ")}` : ""}`,
-        { path: relPath, view: args.view, width: args.maxWidth, height, warnings },
+        `Rendered 3D ${args.view} PNG (${args.maxWidth}x${height}) to ${outPath}.${warnings.length ? `\nModel warnings: ${warnings.slice(0, 5).join("; ")}` : ""}`,
+        {
+          path: outPath,
+          pngPath: outPath,
+          relPath,
+          view: args.view,
+          width: args.maxWidth,
+          height,
+          modelsReferenced: referencedModels.length,
+          ...(missingModelCount > 0 ? { modelsAvailable: false, missingModelCount } : {}),
+          warnings,
+        },
         args.inlineImage ? { images: [{ path: outPath, mime: "image/png" }] } : {},
       );
     }
@@ -149,7 +174,7 @@ export const render_view = defineTool({
         signal: ctx.signal,
       });
       const outDir = await ensureDir(p(project, PROJECT_FILES.renders));
-      const sheets: Array<{ name: string; svgPath: string; pngPath: string; width: number; height: number }> = [];
+      const sheets: Array<{ name: string; svgPath: string; pngPath: string; relPngPath: string; width: number; height: number }> = [];
       const images: ToolImage[] = [];
       for (const [index, sheet] of exported.sheets.entries()) {
         const stem = index === 0 ? "schematic" : `schematic-${index + 1}`;
@@ -160,8 +185,9 @@ export const render_view = defineTool({
         await writeAtomic(pngPath, raster.png);
         sheets.push({
           name: sheet.name,
-          svgPath: relative(project.dir, svgPath),
-          pngPath: relative(project.dir, pngPath),
+          svgPath,
+          pngPath,
+          relPngPath: relative(project.dir, pngPath),
           width: raster.width,
           height: raster.height,
         });
@@ -244,12 +270,13 @@ export const board_export = defineTool({
     outDir: z.string().min(1).optional().describe("Project-relative output directory (for cam; default 'exports/cam')."),
     overwrite: z.boolean().default(true).describe("For cam: allow writing into an existing output directory."),
     pcb: z.string().min(1).optional().describe("Project-relative .kicad_pcb path; default board.kicad_pcb."),
-    variant: z.string().trim().min(1).max(100).optional().describe("Named KiCad variant for CAM assembly, ODB++ or IPC-2581."),
+    variant: z.string().trim().min(1).max(100).optional().describe("Named KiCad variant for BOM, CAM assembly, ODB++ or IPC-2581."),
     dfmProfile: release.drillProfile.optional().describe("Fab drill/ring/gap profile included in the audit."),
     gerberPreset: z.enum(["production", "all"]).default("production"),
     verifyReproducibility: z.boolean().default(false).describe("For cam: run KiCad twice and compare the full artifact inventory."),
     verifyGerbers: z.boolean().default(true).describe("For cam: verify exported Gerbers against KiCad's plot."),
     dpi: z.number().int().min(100).max(1200).default(400),
+    expectedBomRevision: z.string().regex(/^[a-f0-9]{64}$/).optional(),
     bomMode: z.enum(["physical_purchase", "engineering"]).default("physical_purchase"),
     allowPartial: z.boolean().default(false),
     boards: z.number().int().min(1).max(10000).default(5),
@@ -294,6 +321,21 @@ export const board_export = defineTool({
     runDurable(outerCtx, "board_export", async (ctx) => {
       const project = ctx.requireProject();
 
+      if (args.target === "bom") {
+        if (args.dfmProfile || args.pcb)
+          throw new ToolError("Project BOM uses declared sources. Omit pcb and dfmProfile.", "invalid_args");
+        const result = await export_bom.handler({
+          variant: args.variant,
+          expectedRevision: args.expectedBomRevision,
+          mode: args.bomMode,
+          allowPartial: args.allowPartial,
+        }, ctx);
+        return { ...result, json: {
+          ...(result.json as Record<string, unknown>),
+          path: "exports/bom.csv",
+          receiptPath: "exports/bom.coverage.json",
+        } };
+      }
       const variantArgs = args.variant ? ["--variant", args.variant] : [];
       if ((args.variant || args.dfmProfile) && !["cam", "odb", "ipc2581"].includes(args.target))
         throw new ToolError("Variant and DFM options require cam, odb or ipc2581.", "invalid_args");
@@ -315,6 +357,13 @@ export const board_export = defineTool({
       if (args.target === "odb" || args.target === "ipc2581") {
         const files = await locateProject(project.dir, args.pcb);
         const cli = await requireKicad(ctx);
+        const help = await runKicadCli(cli, ["pcb", "export", args.target, "--help"], { tolerateExit: true, signal: ctx.signal });
+        if (help.exitCode !== 0 || !/--check-zones\b/.test(help.stdout + help.stderr)) {
+          throw new ToolError(
+            `KiCad ${cli.version} cannot export ${args.target} with --check-zones. Set KICAD_CLI to a compatible executable, reconnect and check fabplane_status.`,
+            "precondition",
+          );
+        }
         const revision = (await captureDesignRevisionFromDirectory(project.dir)).revisionId;
         const out = args.outDir ?? "exports/" + args.target;
         const path = out + "/" + files.stem + (args.target === "odb" ? ".zip" : ".xml");
@@ -618,37 +667,6 @@ export const board_export = defineTool({
           separatedPthNpth: true,
           mapFormat: "svg",
           inventoryPath: relative(project.dir, inventoryPath),
-        });
-      }
-
-      if (args.target === "bom") {
-        const snapshot = await readProjectBom(ctx);
-        if (!snapshot.complete && !args.allowPartial) {
-          throw new ToolError(
-            "BOM source coverage is incomplete; pass allowPartial=true to export listed parts anyway.",
-            "precondition",
-          );
-        }
-        if (!snapshot.lines.length) {
-          throw new ToolError("No BOM parts found to export.", "precondition");
-        }
-        await assertProjectBomInputs(project.dir, snapshot);
-        const features = snapshot.lines.filter((line) => line.source === "pcb" && isPcbFeature(line.footprint ?? ""));
-        const lines = args.bomMode === "physical_purchase" ? snapshot.lines.filter((l) => !features.includes(l)) : snapshot.lines;
-        const csv = projectBomCsv(lines);
-        const outPath = await jailPath(project.dir, `${PROJECT_FILES.exports}/bom.csv`);
-        const receiptPath = await jailPath(project.dir, `${PROJECT_FILES.exports}/bom.coverage.json`);
-        await ensureDir(dirname(outPath));
-        await writeAtomic(outPath, csv);
-        await writeJson(receiptPath, {
-          ...snapshot,
-          export: { mode: args.bomMode, artifactSha256: createHash("sha256").update(csv).digest("hex") },
-        });
-        return ok(`Exported exports/bom.csv (${lines.length} lines, mode=${args.bomMode}).`, {
-          path: `${PROJECT_FILES.exports}/bom.csv`,
-          receiptPath: `${PROJECT_FILES.exports}/bom.coverage.json`,
-          lines: lines.length,
-          complete: snapshot.complete,
         });
       }
 

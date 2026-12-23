@@ -53,11 +53,35 @@ const MCP_APPROVAL_PROBE_CONFIG = [
   `mcp_servers.${MCP_APPROVAL_PROBE_SERVER}.default_tools_approval_mode="approve"`,
 ];
 
+/**
+ * Read project-local `.codex/config.toml` MCP server names (such as our own `fabplane` stdio
+ * entry written by `writeProjectMcp` for external Codex sessions). When Desktop launches
+ * embedded Codex with its HTTP `fabdesk` server, disabling project-local entries prevents
+ * duplicate `mcp__fabdesk__*` + `mcp__fabplane__*` tools without modifying `.codex/config.toml`.
+ */
+export function readProjectCodexMcpServers(cwd: string): string[] {
+  const raw = readFileIfExists(join(cwd, ".codex", "config.toml"));
+  if (!raw) return [];
+  try {
+    const parsed = Bun.TOML.parse(raw) as { mcp_servers?: unknown };
+    if (!parsed?.mcp_servers || typeof parsed.mcp_servers !== "object" || Array.isArray(parsed.mcp_servers)) {
+      return [];
+    }
+    return Object.keys(parsed.mcp_servers as Record<string, unknown>).filter(
+      (name) => name !== MCP_SERVER_NAME,
+    );
+  } catch {
+    return [];
+  }
+}
+
 function readCodexInventory(
   bin: string,
   cwd: string,
   env: Record<string, string>,
 ): { foreignServers: string[]; mcpApprovalMode: boolean } {
+  const projectServers = readProjectCodexMcpServers(cwd);
+  const mergeForeign = (discovered: string[]) => [...new Set([...discovered, ...projectServers])];
   const meta = binaryStamp(bin, env);
   const cached = meta ? mcpApprovalCapabilities.get(meta.path) : undefined;
   const knownApproval = cached && cached.stamp === meta?.stamp ? cached.supported : undefined;
@@ -77,7 +101,7 @@ function readCodexInventory(
     // Never fall back to an unisolated launch when the CLI cannot enumerate its config.
     if (inventory.exitCode !== 0) throw new Error("Codex MCP isolation: inventory command failed");
     return {
-      foreignServers: codexForeignServers(inventory.stdout.toString()),
+      foreignServers: mergeForeign(codexForeignServers(inventory.stdout.toString())),
       mcpApprovalMode: knownApproval,
     };
   }
@@ -86,8 +110,10 @@ function readCodexInventory(
   // Codex CLIs pay zero extra subprocess spawns while older CLIs fall back cleanly to guardian.
   const probed = spawnInventory(MCP_APPROVAL_PROBE_CONFIG);
   if (probed.exitCode === 0) {
-    const foreignServers = codexForeignServers(probed.stdout.toString()).filter(
-      (name) => name !== MCP_APPROVAL_PROBE_SERVER,
+    const foreignServers = mergeForeign(
+      codexForeignServers(probed.stdout.toString()).filter(
+        (name) => name !== MCP_APPROVAL_PROBE_SERVER,
+      ),
     );
     if (meta) mcpApprovalCapabilities.set(meta.path, { stamp: meta.stamp, supported: true });
     return { foreignServers, mcpApprovalMode: true };
@@ -95,7 +121,7 @@ function readCodexInventory(
 
   const fallback = spawnInventory();
   if (fallback.exitCode !== 0) throw new Error("Codex MCP isolation: inventory command failed");
-  const foreignServers = codexForeignServers(fallback.stdout.toString());
+  const foreignServers = mergeForeign(codexForeignServers(fallback.stdout.toString()));
   if (meta) mcpApprovalCapabilities.set(meta.path, { stamp: meta.stamp, supported: false });
   return { foreignServers, mcpApprovalMode: false };
 }
@@ -331,8 +357,9 @@ export function codexEnv(
 export const codexAdapter: AgentAdapter = {
   id: "codex",
   displayName: "Codex",
-  installHint:
-    "Install Codex: npm install -g @openai/codex (or brew install codex), then run `codex login`.",
+  installHint: process.platform === "win32"
+    ? "Install Codex CLI: npm install -g @openai/codex, then run `codex login`. If already installed, set the path to `codex.exe` or `codex.cmd` under Settings → Agents → Binary path."
+    : "Install Codex: npm install -g @openai/codex (or brew install codex), then run `codex login`.",
   detect: async (binaryPath) => {
     const detected = await detectBinary(CANDIDATES, binaryPath);
     const catalog = detected.installed && detected.path ? await readCodexModelCatalog(detected.path, detected.version) : undefined;

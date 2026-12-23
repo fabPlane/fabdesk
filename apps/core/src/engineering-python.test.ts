@@ -33,6 +33,8 @@ test.skipIf(process.platform === "win32")(
         cli,
         `#!/bin/sh
 if [ "$1" = version ] || [ "$1" = --version ]; then echo 10.99.0; exit; fi
+[ "$1" = --help ] && { echo "pcb sch api-server version"; exit 0; }
+[ "$2" = --help ] && { echo "drc erc render export api-server"; exit 0; }
 [ "$1" = api-server ] && [ "$3" = --socket ] && [ "$5" = --token ] && [ -f "$7" ] || exit 10
 echo "$6" > "$4"
 echo "KiCad API server listening at ipc://$4"

@@ -18,7 +18,8 @@ Usage:
   fabdesk-core pair [--no-wait] [--invert] [--json]      # pairing QR + link for the running daemon; waits for the phone
   fabdesk-core devices list [--json]                     # paired phones on the running daemon
   fabdesk-core devices revoke <id|label>
-  fabdesk-core mcp [--standalone] [--apps] [--mode edit|review] [--project <dir>] [--tool-timeout <sec>]   # --mode review: strict read-only; --tool-timeout: host timeout
+  fabdesk-core mcp [--standalone] [--approve-import-copy <new-folder>] [--apps] [--mode edit|review] [--domains <list>] [--project <dir>] [--tool-timeout <sec>]   # --mode review: strict read-only; --tool-timeout: host timeout
+  fabdesk-core bridge [--port <n>] [--host 127.0.0.1] [--socket-dir <dir>] [--parent-pid <pid>] [--runtime-id <id>]            # PCB bridge process role (logs to stderr)
   fabpcb python setup | [--board FILE] <python arguments...>  # isolated scientific Python and KiCad IPC
   fabpcb inspect [--board file.kicad_pcb] [--screen | --compare FILE | --geometry | --symbol ID | --footprint ID | --all | --net name | --ref J1 | --pad J1.1 | --request @query.json]
   fabpcb tool search <words> | describe <name> | call <name> [--request <json>] | batch --input @calls.jsonl
@@ -36,6 +37,7 @@ Usage:
   fabdesk-core login --email <email> --password <password>   # staging/local only
   fabdesk-core funnel [--json]                    # this-machine onboarding funnel snapshot
   fabdesk-core doctor [--json]
+  fabdesk-core engine list|plan|install|verify|rollback [pack] [--manifest <url|path>] [--force] [--json]  # manage optional engine packs
                            [--timeout-ms 120000] [--refs U701,U702,...] [--frame-interval-ms N] [--pours polygon|omit] [--copper obstacles|omit]
                            [--label <tag>] [--json <out.json>]
   fabdesk-core install-cli
@@ -119,6 +121,62 @@ export async function main(argv: string[] = process.argv.slice(2)): Promise<numb
       const { boardChildMain } = await import("./child-runner");
       return boardChildMain(String(f._[1] ?? ""), String(f._[2] ?? ""), String(f._[3] ?? ""));
     }
+    case "bridge": {
+      // Second process role of the single platform executable: runs the FabPlane PCB bridge
+      // with all logs directed to stderr so MCP stdio callers never see stdout pollution.
+      const { configFromEnv, startBridge } = await import("@fp-pcb/bridge");
+      const port = num(f, "port");
+      const host = str(f, "host");
+      const socketDir = str(f, "socket-dir");
+      const runtimeId = str(f, "runtime-id");
+      const parentPid = num(f, "parent-pid");
+      const config = configFromEnv(process.env, {
+        ...(port !== undefined && Number.isFinite(port) ? { port } : {}),
+        ...(host ? { hostname: host } : {}),
+        ...(socketDir ? { socketDir } : {}),
+        ...(runtimeId ? { runtimeId } : {}),
+        ...(parentPid !== undefined && Number.isFinite(parentPid) ? { ownerPid: parentPid } : {}),
+        log: (m) => {
+          process.stderr.write(`[bridge ${new Date().toISOString()}] ${m}\n`);
+        },
+      });
+      const bridge = await startBridge(config);
+      let stopping = false;
+      let parentTimer: ReturnType<typeof setInterval> | null = null;
+      await new Promise<void>((resolveDone) => {
+        const shutdown = async (reason: string) => {
+          if (stopping) return;
+          stopping = true;
+          if (parentTimer) {
+            clearInterval(parentTimer);
+            parentTimer = null;
+          }
+          config.log(`${reason}: shutting down`);
+          try {
+            await bridge.stop();
+          } finally {
+            resolveDone();
+          }
+        };
+        process.once("SIGINT", () => void shutdown("SIGINT"));
+        process.once("SIGTERM", () => void shutdown("SIGTERM"));
+        process.once("SIGHUP", () => void shutdown("SIGHUP"));
+        if (parentPid && parentPid > 1) {
+          parentTimer = setInterval(() => {
+            try {
+              process.kill(parentPid, 0);
+            } catch (error) {
+              const code = (error as NodeJS.ErrnoException).code;
+              if (code === "ESRCH") {
+                void shutdown(`parent pid ${parentPid} exited`);
+              }
+            }
+          }, 2_000);
+          parentTimer.unref();
+        }
+      });
+      return 0;
+    }
     case "version":
     case "--version":
     case "-v":
@@ -182,16 +240,31 @@ export async function main(argv: string[] = process.argv.slice(2)): Promise<numb
       }
       initSentry();
       const { runMcpStdio } = await import("./mcp-stdio");
-      const { parseAccessMode } = await import("@fabdesk/tools");
-      const mode = str(f, "mode") ? parseAccessMode(str(f, "mode")) : undefined;
-      await runMcpStdio({
-        ...(flag(f, "standalone") ? { standalone: true } : {}),
-        ...(flag(f, "apps") ? { apps: true } : {}),
-        ...(mode ? { mode } : {}),
-        ...(str(f, "project") ? { project: str(f, "project")! } : {}),
-        ...(str(f, "data-dir") ? { dataDir: str(f, "data-dir")! } : {}),
-        ...((num(f, "tool-timeout") ?? 0) > 0 ? { toolTimeoutSec: num(f, "tool-timeout")! } : {}),
-      });
+      const { parseMcpDomains } = await import("./mcp-sessions");
+      const { parseAccessMode, ToolError } = await import("@fabdesk/tools");
+      let mode: ReturnType<typeof parseAccessMode> | undefined;
+      let domains: string[] | undefined;
+      try {
+        mode = str(f, "mode") ? parseAccessMode(str(f, "mode")) : undefined;
+        domains = str(f, "domains") ? parseMcpDomains(str(f, "domains")) : undefined;
+        await runMcpStdio({
+          ...(str(f, "handshake-file") ? { handshakeFile: str(f, "handshake-file")! } : {}),
+          ...(str(f, "approve-import-copy") ? { approveImportCopy: str(f, "approve-import-copy")! } : {}),
+          ...(flag(f, "standalone") ? { standalone: true } : {}),
+          ...(flag(f, "apps") ? { apps: true } : {}),
+          ...(mode ? { mode } : {}),
+          ...(domains ? { domains } : {}),
+          ...(str(f, "project") ? { project: str(f, "project")! } : {}),
+          ...(str(f, "data-dir") ? { dataDir: str(f, "data-dir")! } : {}),
+          ...((num(f, "tool-timeout") ?? 0) > 0 ? { toolTimeoutSec: num(f, "tool-timeout")! } : {}),
+        });
+      } catch (e) {
+        if (e instanceof ToolError) {
+          process.stderr.write(`mcp: ${e.message}\n`);
+          return 2;
+        }
+        throw e;
+      }
       return 0;
     }
     case "python": {
@@ -439,6 +512,28 @@ export async function main(argv: string[] = process.argv.slice(2)): Promise<numb
         flag(f, "json") ? JSON.stringify(report, null, 2) + "\n" : formatDoctor(report) + "\n",
       );
       return 0;
+    }
+    case "engine": {
+      const config = resolveConfig({
+        ...(str(f, "data-dir") ? { dataDir: str(f, "data-dir")! } : {}),
+      });
+      const { Store } = await import("./db");
+      const { runEngineCommand } = await import("./engine-cli");
+      await mkdir(config.home, { recursive: true });
+      const store = Store.open(config.dbPath);
+      const settings = store.settings.get();
+      store.close();
+      return await runEngineCommand({
+        action: String(f._[1] ?? "list"),
+        ...(f._[2] !== undefined ? { packArg: String(f._[2]) } : {}),
+        ...(str(f, "manifest") ? { manifest: str(f, "manifest")! } : {}),
+        withJava: flag(f, "with-java"),
+        force: flag(f, "force"),
+        allowUnsigned: flag(f, "allow-unsigned"),
+        json: flag(f, "json"),
+        home: config.home,
+        settings,
+      });
     }
     case "install-cli": {
       const target = process.execPath;

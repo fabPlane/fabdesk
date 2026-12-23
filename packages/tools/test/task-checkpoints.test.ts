@@ -397,8 +397,8 @@ test("outer native transaction cannot overwrite an external file or discard live
   const { project, services, call } = await harness("native-conflict-preservation");
   await writeFile(join(project.dir, "board.kicad_pcb"), board(track("a", "A")));
   let releases = 0;
-  services.design.release = async () => {
-    releases++;
+  services.design.release = async (dir) => {
+    if (dir === project.dir) releases++;
   };
   services.design.editBoardGeometry = async () => {
     await writeFile(join(project.dir, "board.kicad_pcb"), "external restored bytes");
@@ -424,8 +424,9 @@ test("native transaction rollback respects the same unsaved-live recovery refusa
   const { project, services, call } = await harness("native-rollback-conflict");
   const original = board(track("a", "A"));
   await writeFile(join(project.dir, "board.kicad_pcb"), original);
-  services.design.editBoardGeometry = async () => {
-    await writeFile(join(project.dir, "board.kicad_pcb"), board(track("a", "A", 1)));
+  services.design.editBoardGeometry = async (dir) => {
+    expect(dir).not.toBe(project.dir);
+    await writeFile(join(dir, "board.kicad_pcb"), board(track("a", "A", 1)));
     return {
       created: { tracks: 1, vias: 0, zones: 0, texts: 0, graphics: 0 },
       deleted: 0,

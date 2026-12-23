@@ -73,3 +73,17 @@ NumPy, SciPy and Shapely share the wheel pins in the KRT lock. Regenerate the ad
 ```sh
 printf 'kicad-python==0.9.3\nsexpdata==1.0.2\n' | uv pip compile - --universal --generate-hashes --python-version 3.12 --only-binary :all: --no-header --no-annotate | python3 -c 'import sys,json; print(json.dumps(sys.stdin.read().splitlines(), indent=2))' > apps/core/src/engineering-lock.json
 ```
+
+### MCP calculation isolation
+
+`python_exec` requires Linux bubblewrap at `/usr/bin/bwrap`, user namespaces,
+libseccomp.so.2 and a Python installation available under /usr or the managed
+engineering environment. The runtime probes isolation before execution.
+If unavailable, direct typed engineering tools remain usable.
+
+The runner uses private namespaces, a 64 MiB scratch filesystem, read-only
+runtime and input mounts, and a single bounded result file. Seccomp denies
+new sockets, subprocesses and further program execution. The interpreter
+has a 2 GiB address-space limit. Libraries that need additional processes or
+threads may fail. Only the saved board snapshot is provided to a script.
+Use the typed tools to apply computed edits.

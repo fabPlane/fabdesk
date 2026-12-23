@@ -99,6 +99,7 @@ export { ProjectVideo } from "./chat/ProjectVideo";
 export { SketchPad } from "./sketch/SketchPad";
 export { CommandPalette } from "./palette/CommandPalette";
 export { SettingsDialog } from "./settings/SettingsDialog";
+export { AddonsSection, FabMillCard, desktopFabMillBridge } from "./settings/FabMillSection";
 export { LoginScreen } from "./auth/LoginScreen";
 
 export * from "@fabdesk/client-core";

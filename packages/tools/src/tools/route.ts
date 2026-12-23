@@ -4,6 +4,8 @@ import { lstat, mkdir, readFile, realpath, rm, stat } from "node:fs/promises";
 import { join, relative, sep } from "node:path";
 import { z } from "zod/v4";
 import type { CinemaShape, RouteResult } from "@fabdesk/protocol";
+import { assertNoExternalKicadLocks, inspectExternalKicadLocks } from "../kicad-locks";
+import { withProjectWriterLock } from "../mutation-kernel";
 import { PROJECT_FILES, writeAtomic, writeJson } from "../fs";
 import { DEFAULT_ROUTE_FRAME_MAX_BYTES, FrameSink } from "../frame-sink";
 import {
@@ -32,6 +34,7 @@ import {
   routingCopperLayers,
   type PairDefinition,
 } from "../routing-quality";
+import { ensureEngineReadyWithConsent } from "../v2/engine-setup";
 import { installHintFor, runTraceMaker } from "../routers";
 import { inspectOwnedProjectFile } from "../assembly";
 import { expectedPcbSource } from "../pcb-output";
@@ -341,7 +344,7 @@ function assertRouteSource(ctx: ToolContext, record: RouteRunRecord) {
   }
 }
 async function memberRouteInputsMatch(project: ProjectHandle, record: RouteRunRecord) {
-  if (!record.board) return true;
+  if (!record.sourceInputs && !record.board) return true;
   const current = await captureMemberRouteInputs(project).catch(() => null);
   return !!current && record.sourceInputs?.every(input => current.some(row => row.path === input.path && row.sha256 === input.sha256)) === true;
 }
@@ -472,134 +475,146 @@ async function applyCandidate(
       `quality warning requires allowQualityRegression: ${blocked.map((w) => w.text).join("; ")}`,
       "precondition",
     );
-  const boardPath = p(project, PROJECT_FILES.boardPcb);
-  const before = await readFile(boardPath);
-  const current = sha256(before);
-  if (current !== expectedRevision || current !== rec.startingPcbRevision || !await memberRouteInputsMatch(project, rec)) {
-    const next = {
+  return withProjectWriterLock(project.dir, {
+    operation: "route_apply", projectId: project.id, board: PROJECT_FILES.boardPcb,
+    sessionId: ctx.session?.id ?? null, runtimeId: ctx.services.runtimeId, runtimeMode: ctx.services.runtimeMode ?? null,
+  }, async () => {
+    const checkLocks = () => assertNoExternalKicadLocks(project.dir, "route_apply", { pcb: PROJECT_FILES.boardPcb });
+    await ctx.services.design.prepareSavedWrite?.(project.dir);
+    await checkLocks();
+    const boardPath = p(project, PROJECT_FILES.boardPcb);
+    const before = await readFile(boardPath);
+    const current = sha256(before);
+    if (current !== expectedRevision || current !== rec.startingPcbRevision || !await memberRouteInputsMatch(project, rec)) {
+      const next = {
+        ...rec,
+        currentPcbRevision: current,
+        canonicalMatchesStart: false,
+        application: {
+          ...rec.application,
+          state: "stale" as const,
+          reason: `stale PCB revision or routing rules: expected ${expectedRevision}, start ${rec.startingPcbRevision}, actual ${current}`,
+        },
+      };
+      await persistProgress(ctx, next, p(project, rec.artifacts.runDir));
+      throw new ToolError(next.application.reason!, "precondition");
+    }
+    const candidatePath = p(project, rec.candidate.path);
+    await assertMemberRoutingArtifacts(ctx, p(project, rec.artifacts.runDir));
+    const candidate = ctx.board ? Buffer.from((await inspectOwnedProjectFile(await realpath(project.dir), rec.candidate.path, 512 * 1024 * 1024, true)).text!) : await readFile(candidatePath);
+    if (sha256(candidate) !== rec.candidate.sha256)
+      throw new ToolError("candidate hash no longer matches its durable identity", "precondition");
+    let next: RouteRunRecord = {
       ...rec,
-      currentPcbRevision: current,
-      canonicalMatchesStart: false,
-      application: {
-        ...rec.application,
-        state: "stale" as const,
-        reason: `stale PCB revision or routing rules: expected ${expectedRevision}, start ${rec.startingPcbRevision}, actual ${current}`,
-      },
+      application: { ...rec.application, state: "applying", reason: null },
     };
     await persistProgress(ctx, next, p(project, rec.artifacts.runDir));
-    throw new ToolError(next.application.reason!, "precondition");
-  }
-  const candidatePath = p(project, rec.candidate.path);
-  await assertMemberRoutingArtifacts(ctx, p(project, rec.artifacts.runDir));
-  const candidate = ctx.board ? Buffer.from((await inspectOwnedProjectFile(await realpath(project.dir), rec.candidate.path, 512 * 1024 * 1024, true)).text!) : await readFile(candidatePath);
-  if (sha256(candidate) !== rec.candidate.sha256)
-    throw new ToolError("candidate hash no longer matches its durable identity", "precondition");
-  let next: RouteRunRecord = {
-    ...rec,
-    application: { ...rec.application, state: "applying", reason: null },
-  };
-  await persistProgress(ctx, next, p(project, rec.artifacts.runDir));
-  try {
-    const replaceBytes = async () => {
-      const check = sha256(await readFile(boardPath));
-      if (check !== current)
-        throw new NativeRevisionConflict(`PCB changed before atomic replace: ${check}`);
-      if (!await memberRouteInputsMatch(project, rec)) throw new NativeRevisionConflict("Saved routing inputs changed before applying the candidate.");
-      await writeAtomic(boardPath, candidate);
-    };
-    const replace = () => ctx.runInScope ? ctx.runInScope(replaceBytes) : replaceBytes();
-    if (ctx.services.design.withSavedFilesRecovery)
-      await ctx.services.design.withSavedFilesRecovery(project.dir, replace);
-    else {
-      await ctx.services.design.release(project.dir);
-      await replace();
-    }
-    await ctx.services.design.release(project.dir).catch(() => undefined);
-    await ctx.services.design.query(project.dir, "nets");
-    const resulting = sha256(await readFile(boardPath));
-    if (resulting !== rec.candidate.sha256)
-      throw new Error(
-        `reopened board hash ${resulting} differs from candidate ${rec.candidate.sha256}`,
-      );
-    if (rec.result?.quality) {
-      const facts = JSON.parse(
-        await readFile(p(project, rec.result.quality.detailPath), "utf8"),
-      ) as { nets: Array<{ net: string }> };
-      await consumeReference(
-        project.dir,
-        current,
-        resulting,
-        facts.nets.map((n) => n.net).filter((net) => !rec.result!.open.includes(net)),
-      );
-    }
-    let nativeConnectivity: NonNullable<RouteRunRecord["application"]["nativeConnectivity"]>;
     try {
-      const rows = await ctx.services.design.query(project.dir, "unrouted");
-      const stable = sha256(await readFile(boardPath)) === resulting;
-      nativeConnectivity = { status: stable ? "measured" : "stale", pcbSha256: resulting, open: stable ? rows.length : null };
-    } catch (error) {
-      nativeConnectivity = { status: "unavailable", pcbSha256: resulting, open: null, reason: error instanceof Error ? error.message : String(error) };
-    }
-    next = {
-      ...next,
-      currentPcbRevision: resulting,
-      canonicalMatchesStart: false,
-      application: {
-        ...next.application,
-        state: "applied",
-        resultingPcbRevision: resulting,
-        appliedAt: iso(),
-        nativeConnectivity,
-        reason: null,
-      },
-    };
-    const statsPath = p(project, PROJECT_FILES.reports, "stats.json");
-    await rm(statsPath, { force: true });
-    const cli = await ctx.services.kicad.resolveCli(ctx.signal);
-    if (cli)
-      await ctx.services.kicad
-        .boardStats(cli, { board: boardPath, scratchFile: statsPath })
-        .catch(() => undefined);
-  } catch (error) {
-    // Refusal is not a failed replacement: preserve live work and any external saved revision.
-    // In particular, do not run the generic release/rollback path after the recovery guard refuses.
-    if (error instanceof NativeRevisionConflict) {
+      const validate = async () => {
+        const check = sha256(await readFile(boardPath));
+        if (check !== current)
+          throw new NativeRevisionConflict(`PCB changed before atomic replace: ${check}`);
+        if (!await memberRouteInputsMatch(project, rec)) throw new NativeRevisionConflict("Saved routing inputs changed before applying the candidate.");
+        await checkLocks();
+      };
+      const replaceBytes = () => writeAtomic(boardPath, candidate, validate);
+      const replace = () => ctx.runInScope ? ctx.runInScope(replaceBytes) : replaceBytes();
+      if (ctx.services.design.withSavedFilesRecovery)
+        await ctx.services.design.withSavedFilesRecovery(project.dir, replace);
+      else {
+        await ctx.services.design.release(project.dir);
+        await replace();
+      }
+      await ctx.services.design.release(project.dir).catch(() => undefined);
+      await ctx.services.design.query(project.dir, "nets");
+      const resulting = sha256(await readFile(boardPath));
+      if (resulting !== rec.candidate.sha256)
+        throw new Error(
+          `reopened board hash ${resulting} differs from candidate ${rec.candidate.sha256}`,
+        );
+      if (rec.result?.quality) {
+        const facts = JSON.parse(
+          await readFile(p(project, rec.result.quality.detailPath), "utf8"),
+        ) as { nets: Array<{ net: string }> };
+        await consumeReference(
+          project.dir,
+          current,
+          resulting,
+          facts.nets.map((n) => n.net).filter((net) => !rec.result!.open.includes(net)),
+        );
+      }
+      let nativeConnectivity: NonNullable<RouteRunRecord["application"]["nativeConnectivity"]>;
+      try {
+        const rows = await ctx.services.design.query(project.dir, "unrouted");
+        const stable = sha256(await readFile(boardPath)) === resulting;
+        nativeConnectivity = { status: stable ? "measured" : "stale", pcbSha256: resulting, open: stable ? rows.length : null };
+      } catch (error) {
+        nativeConnectivity = { status: "unavailable", pcbSha256: resulting, open: null, reason: error instanceof Error ? error.message : String(error) };
+      }
       next = {
         ...next,
-        application: { ...next.application, state: "failed", reason: error.message },
+        currentPcbRevision: resulting,
+        canonicalMatchesStart: false,
+        application: {
+          ...next.application,
+          state: "applied",
+          resultingPcbRevision: resulting,
+          appliedAt: iso(),
+          nativeConnectivity,
+          reason: null,
+        },
+      };
+      const statsPath = p(project, PROJECT_FILES.reports, "stats.json");
+      await rm(statsPath, { force: true });
+      const cli = await ctx.services.kicad.resolveCli(ctx.signal);
+      if (cli)
+        await ctx.services.kicad
+          .boardStats(cli, { board: boardPath, scratchFile: statsPath })
+          .catch(() => undefined);
+    } catch (error) {
+      // Refusal is not a failed replacement: preserve live work and any external saved revision.
+      // In particular, do not run the generic release/rollback path after the recovery guard refuses.
+      if (error instanceof NativeRevisionConflict || (error instanceof ToolError && error.code === "precondition")) {
+        next = {
+          ...next,
+          application: { ...next.application, state: "failed", reason: error.message },
+        };
+        await persistProgress(ctx, next, p(project, rec.artifacts.runDir));
+        throw error;
+      }
+      await ctx.services.design.release(project.dir).catch(() => undefined);
+      const restore = async () => {
+        await writeAtomic(boardPath, before, async () => {
+          if (sha256(await readFile(boardPath)) !== rec.candidate.sha256)
+            throw new NativeRevisionConflict("Automatic restore refused because the saved board changed after candidate application.");
+          await checkLocks();
+        });
+      };
+      try { if (ctx.runInScope) await ctx.runInScope(restore); else await restore(); }
+      catch (restoreError) {
+        ctx.services.routeRuns.update(rec.id, { ...next, application: { ...next.application, state: "failed", reason: `Candidate validation failed; source ownership or saved bytes changed before restore. Inspect the saved source. ${restoreError instanceof Error ? restoreError.message : String(restoreError)}` } });
+        throw restoreError;
+      }
+      await ctx.services.design.release(project.dir).catch(() => undefined);
+      const restored = sha256(await readFile(boardPath));
+      const message = error instanceof Error ? error.message : String(error);
+      next = {
+        ...next,
+        currentPcbRevision: restored,
+        canonicalMatchesStart: restored === rec.startingPcbRevision,
+        application: {
+          ...next.application,
+          state: "failed",
+          reason: `${message}; prior board restored (${restored})`,
+        },
       };
       await persistProgress(ctx, next, p(project, rec.artifacts.runDir));
       throw error;
     }
-    await ctx.services.design.release(project.dir).catch(() => undefined);
-    const restore = async () => {
-      if (ctx.board && sha256(await readFile(boardPath)) !== rec.candidate.sha256) throw new NativeRevisionConflict("Automatic restore refused because the saved member changed after candidate application.");
-      await writeAtomic(boardPath, before);
-    };
-    try { if (ctx.runInScope) await ctx.runInScope(restore); else await restore(); }
-    catch (restoreError) {
-      ctx.services.routeRuns.update(rec.id, { ...next, application: { ...next.application, state: "failed", reason: `Candidate validation failed; source ownership or saved bytes changed before restore. Inspect the saved source. ${restoreError instanceof Error ? restoreError.message : String(restoreError)}` } });
-      throw restoreError;
-    }
-    await ctx.services.design.release(project.dir).catch(() => undefined);
-    const restored = sha256(await readFile(boardPath));
-    const message = error instanceof Error ? error.message : String(error);
-    next = {
-      ...next,
-      currentPcbRevision: restored,
-      canonicalMatchesStart: restored === rec.startingPcbRevision,
-      application: {
-        ...next.application,
-        state: "failed",
-        reason: `${message}; prior board restored (${restored})`,
-      },
-    };
     await persistProgress(ctx, next, p(project, rec.artifacts.runDir));
-    throw error;
-  }
-  await persistProgress(ctx, next, p(project, rec.artifacts.runDir));
-  ctx.services.bus.emit({ topic: "project.changed", ts: Date.now(), projectId: project.id, paths: [`${rec.sourceDirectory && rec.sourceDirectory !== "." ? `${rec.sourceDirectory}/` : ""}board.kicad_pcb`] });
-  return next;
+    ctx.services.bus.emit({ topic: "project.changed", ts: Date.now(), projectId: project.id, paths: [`${rec.sourceDirectory && rec.sourceDirectory !== "." ? `${rec.sourceDirectory}/` : ""}board.kicad_pcb`] });
+    return next;
+  });
 }
 
 async function executeRoute(
@@ -862,10 +877,10 @@ async function executeRoute(
         if (rec.router === "tracemaker") {
           let binary = ctx.services.routers?.executable("tracemaker");
           if (!binary && ctx.services.routers) {
-            // install on first use, as the board tools do (off with Settings autoInstallEngines)
-            const got = await ctx.services.routers.ensure("tracemaker", { onLine: (line) => ctx.progress(0, line) });
+            const got = await ensureEngineReadyWithConsent(ctx, "tracemaker", {
+              reason: "route_run requested TraceMaker",
+            });
             binary = got.path ?? undefined;
-            if (!binary && got.why) throw new ToolError(got.why, "unavailable");
           }
           if (!binary) {
             throw new ToolError(
@@ -1738,9 +1753,11 @@ export async function runRoute(args: RouteArgs, ctx: ToolContext): Promise<ToolO
   }
   const startingPcbRevision = sha256(boardBytes);
   if (args.expectedSourceSha256 && args.expectedSourceSha256 !== startingPcbRevision) throw new NativeRevisionConflict("Saved PCB changed before routing; inspect the selected source again.");
-  const sourceInputs = ctx.board ? await captureMemberRouteInputs(project) : undefined;
+  if (args.applyPolicy === "auto" && (await inspectExternalKicadLocks(project.dir, { pcb: PROJECT_FILES.boardPcb })).length)
+    args = { ...args, applyPolicy: "manual" };
+  const sourceInputs = await captureMemberRouteInputs(project);
   const capturedHashes = { "board.kicad_pcb": startingPcbRevision, "board.kicad_pro": savedProjectBytes ? sha256(savedProjectBytes) : null, "board.kicad_dru": customRules ? sha256(customRules) : null };
-  if (sourceInputs?.some(input => input.sha256 !== capturedHashes[input.path])) throw new NativeRevisionConflict("Saved PCB or routing rules changed during snapshot capture.");
+  if (sourceInputs.some(input => input.sha256 !== capturedHashes[input.path])) throw new NativeRevisionConflict("Saved PCB or routing rules changed during snapshot capture.");
   if (ctx.board) args = { ...args, sourceLayers: routingCopperLayers(boardBytes.toString()) };
   const runId = newRunId();
   const runRel = join(PROJECT_FILES.runs, runId);
@@ -1775,7 +1792,8 @@ export async function runRoute(args: RouteArgs, ctx: ToolContext): Promise<ToolO
   const record: RouteRunRecord = {
     id: runId,
     projectId: project.id,
-    ...(ctx.board ? { board: { ...ctx.board }, sourceDirectory: relative(ctx.boardRoot!.dir, project.dir).split(sep).join("/") || ".", sourceInputs: sourceInputs! } : {}),
+    ...(ctx.board ? { board: { ...ctx.board }, sourceDirectory: relative(ctx.boardRoot!.dir, project.dir).split(sep).join("/") || "." } : {}),
+    sourceInputs,
     router,
     fallbackReason,
     attempts: fallbackReason

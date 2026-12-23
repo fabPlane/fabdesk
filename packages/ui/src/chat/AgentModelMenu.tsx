@@ -117,7 +117,7 @@ export function AgentModelMenu({ open, anchorRef, onClose, agents, agentId, mode
             <span className="flex min-w-0 items-center gap-2"><span className="truncate">{agent.displayName}</span>
               {selected && <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-accent" aria-label="Selected agent" />}
             </span>
-            <span className="whitespace-nowrap text-[11px] font-normal text-muted">{!agent.installed && "Not installed"}</span>
+            <span className="whitespace-nowrap text-[11px] font-normal text-muted">{!agent.installed && "CLI not found"}</span>
             <Icon name={isOpen ? "chevronDown" : "chevronRight"} className="shrink-0 text-muted" width={15} height={15} />
           </button>
           {isOpen && <div id={`agent-models-${agent.id}`} role="group" aria-label={`${agent.displayName} models`} className="mb-1 ml-3 border-l border-border pl-2">

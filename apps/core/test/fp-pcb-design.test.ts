@@ -1,4 +1,4 @@
-import { describe, expect, test } from "bun:test";
+import { describe, expect, spyOn, test } from "bun:test";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -17,7 +17,8 @@ import {
   SheetPathSchema,
   SchematicSymbolInstanceSchema,
 } from "@fp-pcb/proto";
-import { Footprint, SchematicSymbol, createBoardGraphic, createTrack } from "@fp-pcb/client";
+import { WebSocketTransport } from "@fp-pcb/client/transport";
+import { KiCad, Footprint, SchematicSymbol, createBoardGraphic, createTrack } from "@fp-pcb/client";
 import {
   createFpPcbDesign,
   evaluatePartCompatibility,
@@ -25,6 +26,57 @@ import {
 } from "../src/fp-pcb-design";
 import type { FpPcbBridgeClient } from "../src/fp-pcb-bridge";
 import { FpPcbSessions, NativeRevisionConflict, type ProjectSession } from "../src/fp-pcb-session";
+
+test("PCB inspection releases only its own clean KiCad session", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "pcb-inspection-"));
+  const path = join(dir, "board.kicad_pcb");
+  const deleted: string[] = [];
+  let refuse = false;
+  let dirty = false;
+  let adopted = false;
+  const bridge = {
+    url: "http://127.0.0.1:4020",
+    sessions: async () => adopted ? [{ id: "desktop", path, state: "running" }] : [],
+    createSession: async () => ({ id: "inspection" }),
+    deleteSession: async (id: string) => { deleted.push(id); },
+  } as unknown as FpPcbBridgeClient;
+  const ws = spyOn(WebSocketTransport, "connect").mockResolvedValue({ close: async () => {} } as WebSocketTransport);
+  const api = spyOn(KiCad, "connect").mockResolvedValue({
+    currentBoard: async () => ({ modified: async () => dirty, revision: async () => 2n }),
+    currentSchematic: async () => null,
+    closeAllDocuments: async (force: boolean) => {
+      deleted.push(force === false ? "close" : "forced");
+      if (refuse) throw new Error("close refused");
+    },
+  } as unknown as KiCad);
+  try {
+    await writeFile(path, "(kicad_pcb)");
+    for (const mode of ["clean", "failed", "cached", "adopted", "dirty", "refused"]) {
+      deleted.length = 0;
+      refuse = mode === "refused";
+      dirty = false;
+      adopted = mode === "adopted";
+      const sessions = new FpPcbSessions(() => bridge);
+      const design = createFpPcbDesign({ bridge: () => bridge, sessions });
+      if (mode === "cached") await sessions.session(dir);
+      const result = design.withBoardInspection!(dir, async () => {
+        await sessions.session(dir);
+        dirty = mode === "dirty";
+        if (mode === "failed") throw new Error("query failed");
+        return 42;
+      });
+      if (mode === "failed") await expect(result).rejects.toThrow("query failed");
+      else expect(await result).toBe(42);
+      const released = mode === "clean" || mode === "failed";
+      expect(deleted).toEqual(released ? ["close", "inspection"] : refuse ? ["close"] : []);
+      expect(sessions.hasSession(dir)).toBe(!released);
+    }
+  } finally {
+    api.mockRestore();
+    ws.mockRestore();
+    await rm(dir, { recursive: true, force: true });
+  }
+});
 
 for (const crossSheet of [false, true])
   test(`schematic unit 1 matches a missing unit field; cross-sheet metadata=${crossSheet}`, async () => {

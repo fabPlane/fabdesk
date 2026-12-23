@@ -3,6 +3,8 @@ import { readdir, readFile, stat } from "node:fs/promises";
 import { basename, dirname, isAbsolute, join, resolve } from "node:path";
 import { z } from "zod/v4";
 import { PROJECT_FILES, jailPath, projectRelative, writeAtomic } from "../fs";
+import { captureDesignRevisionFromDirectory } from "@fabdesk/board-diff";
+import { runMutationTransaction, withProjectWriterLock, writeProjectFile } from "../mutation-kernel";
 import { ToolError, defineTool } from "../registry";
 import { VIAGRID_9055 } from "../templates/viagrid-9055";
 import { ok, p, trim } from "./common";
@@ -81,7 +83,7 @@ export const project_write_file = defineTool({
       );
     if (rel.startsWith(".fabdesk/"))
       throw new ToolError(".fabdesk/ is managed by fabdesk", "invalid_args");
-    await writeAtomic(abs, content);
+    await writeProjectFile(ctx, project, rel, content, "project_write_file", undefined, ctx.session?.id);
     return ok(`Wrote ${rel} (${Buffer.byteLength(content)} bytes).`, {
       path: rel,
       bytes: Buffer.byteLength(content),
@@ -266,6 +268,7 @@ export const project_import_kicad = defineTool({
       if (sibling === abs.replace(/\.kicad_pcb$/i, ".kicad_sch")) continue;
       add(sibling, basename(name));
     }
+    const expectedRevision = (await captureDesignRevisionFromDirectory(project.dir)).revisionId;
     const files: Array<{ destination: string; data: Buffer }> = [];
     for (const [destination, source] of plan) {
       const target = await jailPath(project.dir, destination);
@@ -277,9 +280,18 @@ export const project_import_kicad = defineTool({
     const recovery = ctx.services.design.withSavedFilesRecovery;
     if (!recovery) throw new ToolError("native saved-file recovery is unavailable in this runtime", "unavailable");
     ctx.progress(0.1, "copying");
-    await recovery(project.dir, async () => {
-      for (const file of files) await writeAtomic(await jailPath(project.dir, file.destination), file.data);
-    });
+    const operation = "project_import_kicad";
+    await withProjectWriterLock(project.dir, { operation, projectId: project.id }, () =>
+      recovery(project.dir, () => runMutationTransaction({
+        project, operation, expectedRevision, accessMode: ctx.accessMode,
+        ownerSessionId: ctx.session?.id ?? null, ownerRuntimeId: ctx.services.runtimeId,
+        board: PROJECT_FILES.boardPcb, normalizedArgs: { path },
+        stage: async (_, staged) => {
+          for (const file of files)
+            await writeAtomic(await jailPath(staged.dir, file.destination), file.data);
+          return { copied: files.length };
+        },
+      })));
     const copied = files.map(file => file.destination);
     const target = p(project, PROJECT_FILES.boardPcb);
     let layers: number | undefined;
