@@ -80,6 +80,14 @@ jobs:
       - name: Offline install, standalone design and read-only inspection
         if: ${{ !cancelled() && steps.pack.outcome == 'success' }}
         run: node scripts/mcp-launcher/smoke.mjs dist/mcp/"$TARGET"/*.tgz
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 22
+          package-manager-cache: false
+      - name: Exercise concurrent installation, upgrade failure and rollback
+        run: node scripts/mcp-launcher/cache-smoke.mjs
+      - name: Resolve the launcher through npx and route after removing the npm cache
+        run: node scripts/mcp-launcher/npm-smoke.mjs dist/mcp
       - name: Keep tested unsigned candidates for internal testing
         uses: actions/upload-artifact@v6
         with:
