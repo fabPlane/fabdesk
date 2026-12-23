@@ -469,14 +469,16 @@ export const render_view = defineTool({
     const autoPoints = [...boardGeometry, ...footprintGeometry, ...components, ...pads].flatMap(
       rowPoints,
     );
-    const fitted = region ?? boundsWithMargin(autoPoints, 2);
     let svg = await readFile(rawPath, "utf8");
-    if (fitted) {
-      const width = fitted.maxX - fitted.minX,
-        height = fitted.maxY - fitted.minY;
+    const svgViewBox = parseSvgViewBox(svg);
+    const fitted = region ?? svgViewBox ?? boundsWithMargin(autoPoints, 2);
+    if (region || (!svgViewBox && fitted)) {
+      const target = region ?? fitted!;
+      const width = target.maxX - target.minX,
+        height = target.maxY - target.minY;
       svg = svg
         .replace(/width="[^"]+"\s+height="[^"]+"/, `width="${width}mm" height="${height}mm"`)
-        .replace(/viewBox="[^"]+"/, `viewBox="${fitted.minX} ${fitted.minY} ${width} ${height}"`);
+        .replace(/viewBox="[^"]+"/, `viewBox="${target.minX} ${target.minY} ${width} ${height}"`);
     }
     const refs = new Set((highlightReferences ?? []).map((value) => value.toLowerCase()));
     const nets = new Set((highlightNets ?? []).map((value) => value.toLowerCase()));
@@ -547,6 +549,19 @@ export const render_view = defineTool({
     );
   },
 });
+
+function parseSvgViewBox(svg: string): z.infer<typeof ViewRegion> | undefined {
+  const match = /viewBox="\s*([-+]?\d*\.?\d+)\s+([-+]?\d*\.?\d+)\s+([-+]?\d*\.?\d+)\s+([-+]?\d*\.?\d+)\s*"/.exec(
+    svg,
+  );
+  if (!match) return undefined;
+  const minX = Number(match[1]),
+    minY = Number(match[2]),
+    width = Number(match[3]),
+    height = Number(match[4]);
+  if (![minX, minY, width, height].every(Number.isFinite) || width <= 0 || height <= 0) return undefined;
+  return { minX, minY, maxX: minX + width, maxY: minY + height };
+}
 
 function boundsWithMargin(
   points: Array<{ x: number; y: number }>,

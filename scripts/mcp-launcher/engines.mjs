@@ -4,7 +4,10 @@ import { host, platform } from "./targets.mjs";
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { cpSync, existsSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
-import { basename, join, resolve, sep } from "node:path";
+import { basename, dirname, join, resolve, sep } from "node:path";
+import { fileURLToPath } from "node:url";
+
+const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), "../..");
 
 export function stageEngines(stage, source, target) {
   const layout = platform(target);
@@ -34,7 +37,7 @@ export function stageEngines(stage, source, target) {
   const commit = readFileSync(join(out, "kicad/KICAD_COMMIT"), "utf8").trim();
   if (!/^[a-f0-9]{40}$/.test(commit)) throw Error("Missing KiCad build identity");
   if (!existsSync(join(out, "kicad/licenses/LICENSE"))) {
-    cpSync(resolve("third-party/kicad", commit), join(out, "kicad/licenses"), { recursive: true });
+    cpSync(join(repoRoot, "third-party/kicad", commit), join(out, "kicad/licenses"), { recursive: true });
   }
   for (const file of ["kicad/licenses/LICENSE", "libraries/footprints/LICENSE.md", "libraries/symbols/LICENSE.md",
     "libraries/footprints/Resistor_SMD.pretty/R_0603_1608Metric.kicad_mod", "libraries/symbols/Device.kicad_sym",
@@ -43,7 +46,7 @@ export function stageEngines(stage, source, target) {
   }
   // Cross builds generate blank documents with the same KiCad commit on the build host.
   const native = target === host;
-  const hostRoot = resolve("dist/pcb", host);
+  const hostRoot = join(repoRoot, "dist/pcb", host);
   if (!native && readFileSync(join(hostRoot, "kicad/KICAD_COMMIT"), "utf8").trim() !== commit)
     throw Error("Cross builds require the same KiCad commit on the host");
   const cli = native ? join(out, layout.cli) : join(hostRoot, platform(host).cli);
