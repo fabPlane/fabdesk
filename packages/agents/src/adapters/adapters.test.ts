@@ -423,6 +423,35 @@ describe("MCP isolation", () => {
     ).toThrow();
   });
 
+  test("Codex start explains the reserved-name conflict without launching or editing config", () => {
+    const cli = join(dir, "conflicting-codex");
+    const log = join(dir, "conflicting-codex.jsonl");
+    const home = join(dir, "conflicting-codex-home");
+    const projectConfig = join(dir, ".codex", "config.toml");
+    const sourceConfig = '[mcp_servers.fabdesk]\ncommand="external-fixture"\n';
+    mkdirSync(home, { recursive: true });
+    mkdirSync(join(dir, ".codex"), { recursive: true });
+    writeFileSync(projectConfig, sourceConfig);
+    writeFileSync(
+      cli,
+      `#!/usr/bin/env bun
+const fs = require("node:fs");
+const args = process.argv.slice(2);
+fs.appendFileSync(${JSON.stringify(log)}, JSON.stringify(args) + "\\n");
+if (args[0] !== "mcp") process.exit(99);
+console.log(JSON.stringify([{ name: "fabdesk", transport: { type: "stdio" } }]));
+`,
+      { mode: 0o755 },
+    );
+    expect(() =>
+      codexAdapter.run(session({ binaryPath: cli, env: { CODEX_HOME: home } })),
+    ).toThrow(/reserved fabdesk server must use HTTP.*did not start Codex.*mcp_servers\.fabdesk.*different, unused/);
+    const calls = readFileSync(log, "utf8").trim().split("\n").map((line) => JSON.parse(line) as string[]);
+    expect(calls).toHaveLength(1);
+    expect(calls[0]?.slice(0, 3)).toEqual(["mcp", "list", "--json"]);
+    expect(readFileSync(projectConfig, "utf8")).toBe(sourceConfig);
+  });
+
   test("Codex isolates preferences, shares live auth, and keeps trust writes private", () => {
     const source = join(dir, "global-codex");
     mkdirSync(source);
