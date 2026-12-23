@@ -1,0 +1,13 @@
+{
+  "name": "@fabdesk/cloud-client",
+  "private": true,
+  "type": "module",
+  "exports": "./src/index.ts",
+  "dependencies": {
+    "@fabdesk/protocol": "workspace:*"
+  },
+  "scripts": {
+    "typecheck": "tsc --noEmit",
+    "test": "bun test ./test"
+  }
+}

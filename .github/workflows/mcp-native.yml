@@ -5,6 +5,8 @@ on:
       - ".github/workflows/mcp-native.yml"
       - "scripts/mcp-launcher/**"
       - "apps/core/src/project-mcp.ts"
+      - "apps/core/src/mcp-stdio.ts"
+      - "apps/core/test/mcp-stdio.test.ts"
       - "packages/agents/src/detect*.ts"
   workflow_dispatch:
 
@@ -101,3 +103,38 @@ jobs:
             dist/mcp/${{ matrix.target }}/setup.cjs
           if-no-files-found: error
           retention-days: 7
+
+  discovery:
+    name: MCP clean profile and Desktop discovery (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-2025, blacksmith-6vcpu-macos-15]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    defaults:
+      run:
+        shell: bash
+    env:
+      FABDESK_TELEMETRY_ENABLED: "false"
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+          submodules: true
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 24
+          package-manager-cache: false
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.4.0
+          no-cache: true
+      - run: bun install --frozen-lockfile --ignore-scripts
+      - name: Verify reconnection, setup and import against the Desktop daemon
+        run: |
+          bun scripts/with-test-tmp.ts bun test ./apps/core/test/mcp-stdio.test.ts --test-name-pattern 'one configuration reconnects|running Desktop allows explicit setup|authentication alone'
+      - name: Install the offline launcher into a clean profile and inspect a saved board
+        run: |
+          node scripts/mcp-launcher/pack.mjs --lite dist/discovery
+          node scripts/mcp-launcher/smoke.mjs dist/discovery/*.tgz --lite

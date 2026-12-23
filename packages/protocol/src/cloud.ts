@@ -1,6 +1,6 @@
 /**
  * fabplane.com orgs, purchase destinations, carts (shopping lists) and inventory — the v1 API
- * contract shared with fabplane.com and `fabplane-cli`. Response shapes are plain types (the
+ * contract shared with fabplane.com and `@fabdesk/cloud-client`. Response shapes are plain types (the
  * server owns them); request bodies fabdesk-core accepts on its own routes are zod schemas.
  */
 import { z } from "zod/v4";

@@ -45,7 +45,7 @@ jobs:
       # bun install's frozen lockfile needs every workspace on disk. These three submodules are public; the private
       # vendor/fabplane is not needed (nothing the suite imports reaches it), so no deploy key.
       - name: Init the public submodules
-        run: git submodule update --init --depth 1 vendor/fab_cad vendor/fab_pcb vendor/fabplane-cli
+        run: git submodule update --init --depth 1 vendor/fab_cad vendor/fab_pcb
 
       - uses: oven-sh/setup-bun@v2
         with:

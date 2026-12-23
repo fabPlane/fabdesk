@@ -1,5 +1,5 @@
 /**
- * The slice of `fabplane-cli`'s `FabplaneClient` fabdesk uses. Method names, argument order and
+ * The slice of `@fabdesk/cloud-client`'s `FabplaneClient` fabdesk uses. Method names, argument order and
  * return envelopes match the client exactly (it returns the response body as the API contract
  * documents it; 204s resolve to undefined), so a `FabplaneClient` instance satisfies `CloudApi`.
  */
@@ -93,7 +93,7 @@ export interface CloudApi {
   ): Promise<{ image: InventoryImage }>;
 }
 
-/** How fabdesk-core builds a client: `(o) => new FabplaneClient(o)` once fabplane-cli is vendored. */
+/** How fabdesk-core builds a client: `(o) => new FabplaneClient(o)` using the private workspace. */
 export type CloudApiFactory = (o: { origin: string; token: string }) => CloudApi;
 
 /** `FabplaneApiError { status, code, message, body }`, matched structurally. */
@@ -108,7 +108,7 @@ export function isCloudApiError(e: unknown): e is CloudApiErrorLike {
 }
 
 export const CLOUD_SIGNED_OUT_MESSAGE =
-  "Not signed in to fabplane.com. Sign in to fabplane (Settings → Account in the fabPlane app) to use shopping lists and team inventory.";
+  "Not signed in to fabplane.com. Sign in to fabplane (Settings → Account in Desktop or run npx -y @fabplane/mcp login and reconnect) to use shopping lists and team inventory.";
 
 /** No fabplane token: the daemon runs signed out (or in local auth mode). */
 export class CloudSignedOutError extends ToolError {

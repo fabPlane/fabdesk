@@ -1,6 +1,6 @@
 /** First-party product analytics: hashed install/account ids, batched to fabplane.com. No PostHog SDK. */
 import { createHash, randomUUID } from "node:crypto";
-import { FabplaneClient, isFabplaneApiError, type TelemetryEvent } from "fabplane-cli";
+import { FabplaneClient, isFabplaneApiError, type TelemetryEvent } from "@fabdesk/cloud-client";
 import type { BuildKind } from "./build-info";
 import type { AuthMode } from "./config";
 import { logger } from "./log";

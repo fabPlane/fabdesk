@@ -495,14 +495,14 @@ export function buildWorkflowGuide(
       if (!hasShopping) {
         prerequisites.push("Optional `shopping` domain is not enabled; cloud shopping list and inventory tools require `--domains shopping`.");
       } else if (!signedIn) {
-        prerequisites.push("Cloud account is signed out; sign in via fabPlane Settings → Account to use `shopping_list` or `inventory_search`.");
+        prerequisites.push("Cloud account is signed out; sign in via fabPlane Settings → Account or run `npx -y @fabplane/mcp login` and reconnect to use `shopping_list` or `inventory_search`.");
       }
       nextSteps.push("Call `bom_extract` to get the source-aware BOM (with variant, repeat instances, DNP exclusions, and coverage status).");
       nextSteps.push("Use `parts_search` and `part_describe` to verify manufacturer part numbers, footprints, and stock metadata.");
       if (hasShopping && signedIn && !isReview) {
         nextSteps.push("Inspect existing stock with `inventory_search` and view the project cart with `shopping_list` (`action: \"get\"`) before any explicit `sync_bom` or cart update.");
       } else if (hasShopping && !signedIn) {
-        nextSteps.push("Local BOM extraction remains usable offline; sign in via fabPlane Settings → Account when ready to check inventory or shopping lists.");
+        nextSteps.push("Local BOM extraction remains usable offline; sign in via fabPlane Settings → Account or run `npx -y @fabplane/mcp login` and reconnect when ready to check inventory or shopping lists.");
       }
       expectedOutputs.push("Structured BOM with `bomKind`, coverage gaps, and optional cart/stock comparison.");
       verification.push("Confirm `purchasingReady: true` and `cartSyncAllowed: true`; never promote a PCB-only `board-inventory` to a purchasing BOM or cart sync.");
@@ -514,10 +514,10 @@ export function buildWorkflowGuide(
       if (!hasShopping) {
         prerequisites.push("Optional `shopping` domain is not enabled (`inventory_search` and `inventory_add` require `--domains shopping`).");
         nextSteps.push("Extract local part requirements offline with `bom_extract`.");
-        nextSteps.push("Restart the MCP session with `--domains shopping` (and sign in via fabPlane Settings → Account) to query organization inventory.");
+        nextSteps.push("Restart the MCP session with `--domains shopping` (and sign in via fabPlane Settings → Account or run `npx -y @fabplane/mcp login` and reconnect) to query organization inventory.");
       } else if (!signedIn) {
-        prerequisites.push("Cloud account is signed out. Inventory tools require signing in via fabPlane Settings → Account (never enter credentials in chat).");
-        nextSteps.push("Use `bom_extract` locally while signed out; sign in through fabPlane Settings → Account before calling `inventory_search`.");
+        prerequisites.push("Cloud account is signed out. Inventory tools require signing in via fabPlane Settings → Account or run `npx -y @fabplane/mcp login` and reconnect (never enter credentials in chat).");
+        nextSteps.push("Use `bom_extract` locally while signed out; sign in through fabPlane Settings → Account or run `npx -y @fabplane/mcp login` and reconnect before calling `inventory_search`.");
       } else if (isReview) {
         prerequisites.push("Review mode blocks inventory mutations (`inventory_add`) and cart writes.");
         nextSteps.push("Use `bom_extract` locally to review required parts; restart in edit mode with `--domains shopping` to update inventory.");
@@ -559,7 +559,7 @@ export function buildWorkflowGuide(
       if (!hasShopping) {
         prerequisites.push("Optional `shopping` domain is not enabled; enable `--domains shopping` when ready to manage carts or cloud orders.");
       } else if (!signedIn) {
-        prerequisites.push("Cloud account is signed out; sign in via fabPlane Settings → Account before accessing carts or cloud ordering.");
+        prerequisites.push("Cloud account is signed out; sign in via fabPlane Settings → Account or run `npx -y @fabplane/mcp login` and reconnect before accessing carts or cloud ordering.");
       }
       nextSteps.push("First complete local review (`board_check` and `bom_extract`) so the target revision and fitted BOM are verified.");
       if (!isReview && !isProtected) {
@@ -708,8 +708,8 @@ async function collectGuideRuntimeState(ctx: ToolContext): Promise<{
         },
       ]),
     ),
-    cloud: ctx.principal
-      ? { state: "ready", ...(ctx.principal.email ? { email: ctx.principal.email } : {}) }
+    cloud: (ctx.services.cloud?.signedIn() ?? Boolean(ctx.principal))
+      ? { state: "ready", ...(ctx.principal?.email ? { email: ctx.principal.email } : {}) }
       : { state: "signed_out" },
     protection,
   };

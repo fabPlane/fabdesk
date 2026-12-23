@@ -307,8 +307,12 @@ describe("shopping toolset", () => {
     await invoke("shopping_list_add", { items: [{ description: "x", quantity: 1 }] });
     expect([...api.carts.values()][0]!.orgId).toBe("org-team");
     const other = await setup({ orgSetting: "org-gone" });
-    await other.invoke("shopping_list_add", { items: [{ description: "x", quantity: 1 }] });
-    expect([...other.api.carts.values()][0]!.orgId).toBe("org-personal");
+    await expect(other.invoke("shopping_list_add", { items: [{ description: "x", quantity: 1 }] }))
+      .rejects.toMatchObject({ code: "precondition" });
+    expect(other.api.carts.size).toBe(0);
+    const status = await other.cloud.status();
+    expect(status.activeOrgId).toBeNull();
+    expect(status.orgs.length).toBeGreaterThan(0);
   });
 
   test("inventory add never asks for server AI and search finds it", async () => {

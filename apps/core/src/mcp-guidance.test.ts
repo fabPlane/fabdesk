@@ -184,6 +184,7 @@ async function startHttpMcp(opts: {
     } as unknown as NonNullable<typeof base.routers>,
     cloud: {
       ...base.cloud,
+      signedIn: () => opts.signedIn ?? false,
       shoppingList: async () => {
         networkCalls++;
         throw new Error("read_guide must never call cloud network");

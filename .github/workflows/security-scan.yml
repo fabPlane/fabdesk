@@ -37,8 +37,8 @@ jobs:
         with:
           submodules: false
 
-      - name: Initialize public CLI and CAD submodules
-        run: git submodule update --init --depth 1 vendor/fabplane-cli vendor/fab_cad
+      - name: Initialize public CAD submodule
+        run: git submodule update --init --depth 1 vendor/fab_cad
 
       - name: Resolve the fab_pcb pin
         id: fab-pcb

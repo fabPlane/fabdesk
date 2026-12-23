@@ -11,7 +11,7 @@ export async function checkProject(launcher, directory, action = "doctor", name,
   try {
     await client.connect(new StdioClientTransport({
       command: process.execPath,
-      args: [launcher, "--standalone", "--project", project],
+      args: [launcher, ...(action === "doctor" ? ["--standalone"] : []), "--project", project],
       env: process.env,
       stderr: "inherit",
     }));
@@ -19,12 +19,12 @@ export async function checkProject(launcher, directory, action = "doctor", name,
     const result = await client.callTool({ name: "fabplane_status", arguments: {} });
     const status = result.structuredContent;
     if (result.isError || !status) throw new Error("fabplane_status failed for " + project);
-    if (status.runtime !== "standalone" || status.access !== "edit")
+    if (action === "doctor" && (status.runtime !== "standalone" || status.access !== "edit"))
       throw new Error(`Expected standalone edit access, got ${status.runtime} ${status.access}`);
     const actual = status.project?.dir;
     if (!actual || realpathSync.native(actual) !== project)
       throw new Error(`Expected project ${project}, got ${actual ?? "no project"}`);
-    if (!tools.some(tool => tool.name === "circuit_build"))
+    if (action === "doctor" && !tools.some(tool => tool.name === "circuit_build"))
       throw new Error("circuit_build is unavailable for " + project);
     if (action === "doctor") {
       console.log("OK  MCP standalone edit — " + project);
