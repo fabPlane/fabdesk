@@ -18,6 +18,8 @@ export interface FabdeskBridge extends CadRuntimeBridge {
   /** fab_mill job server on another computer. */
   remoteMill: RemoteMillBridge;
   nativeSpeech: NonNullable<HostAdapter["nativeSpeech"]>;
+  refreshLanguages: () => Promise<string[]>;
+  preferredLanguages: string[];
   platform: NodeJS.Platform | string;
   /** True when the main process started Sentry (DSN configured and the user has not opted out). */
   errorReporting: boolean;

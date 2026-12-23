@@ -8,6 +8,7 @@ import { browserHost } from "../core/host";
 import type { CoreClient } from "@fabdesk/client-core";
 import { useAuthState } from "@fabdesk/client-core";
 import { useShortcuts } from "../hooks/useShortcuts";
+import { LanguageProvider } from "../i18n/LanguageProvider";
 import { useTheme } from "../hooks/useTheme";
 import { CloseProjectDialog } from "../layout/CloseProjectDialog";
 import { AppShell } from "../layout/AppShell";
@@ -34,8 +35,10 @@ export interface FabdeskAppProps {
 export function FabdeskApp({ client, host = browserHost, coreStatus, onRestartCore, children }: FabdeskAppProps) {
   return (
     <CoreProvider client={client} host={host}>
-      <AppInner coreStatus={coreStatus} onRestartCore={onRestartCore} />
-      {children}
+      <LanguageProvider preferred={host.preferredLanguages} refreshLanguages={host.refreshLanguages}>
+        <AppInner coreStatus={coreStatus} onRestartCore={onRestartCore} />
+        {children}
+      </LanguageProvider>
     </CoreProvider>
   );
 }

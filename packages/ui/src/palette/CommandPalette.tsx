@@ -1,3 +1,5 @@
+import { commandValues } from "./localized-commands";
+import { useLanguage } from "../i18n/LanguageProvider";
 import { Command } from "cmdk";
 import { useCallback, useDeferredValue, useState } from "react";
 import { useAppActions } from "../app/useAppActions";
@@ -11,6 +13,8 @@ import { stencilThicknessMm } from "../stores/stencil-thickness";
 import { useOpenWhatsNew } from "../whatsnew/WhatsNew";
 
 export function CommandPalette() {
+  const { t } = useLanguage();
+  const commands = commandValues(t);
   const thicknessMm = useUiStore((s) => stencilThicknessMm(s.activeProjectId ? s.stencilThicknessByProject?.[s.activeProjectId] : undefined));
   const { host, client } = useCore();
   const open = useUiStore((s) => s.paletteOpen);
@@ -36,7 +40,7 @@ export function CommandPalette() {
   const searchGroups = new Map<string, { title: string; hits: Array<{ id: string; snippet: string; thread: NonNullable<typeof search.data>["pages"][number]["titles"][number] }> }>();
   for (const hit of search.data?.pages.flatMap((page) => page.messages) ?? []) {
     if (projectId && hit.thread.projectId !== projectId) continue;
-    const group = searchGroups.get(hit.thread.id) ?? { title: hit.thread.title || "Untitled", hits: [] };
+    const group = searchGroups.get(hit.thread.id) ?? { title: hit.thread.title || t("palette.untitled"), hits: [] };
     group.hits.push({ id: hit.message.id, snippet: hit.snippet, thread: hit.thread });
     searchGroups.set(hit.thread.id, group);
   }
@@ -48,89 +52,99 @@ export function CommandPalette() {
   };
   return (
     <Dialog open={open} onClose={close} bare ariaLabel="Command palette" className="w-[560px] max-w-full">
-      <Command label="Command palette" className="flex max-h-[70vh] flex-col" {...(canvasMode ? { filter: (value: string, search: string) => search.trim().toLowerCase().split(/\s+/).every(term => value.toLowerCase().includes(term)) ? 1 : 0 } : {})}>
+      <Command label={t("palette.title")} className="flex max-h-[70vh] flex-col" {...(canvasMode ? { filter: (value: string, search: string) => search.trim().toLowerCase().split(/\s+/).every(term => value.toLowerCase().includes(term)) ? 1 : 0 } : {})}>
         <Command.Input
           // Dialog records the opener before focusing this input. React autoFocus
           // runs earlier and would make the removed input the restore target.
           value={query}
           onValueChange={setQuery}
-          placeholder={canvasMode ? "Find a tool, workspace or conversation…" : "Type a command or search chats..."}
+          placeholder={canvasMode ? t("palette.find") : t("palette.type")}
           className="h-12 shrink-0 w-full border-b border-border bg-transparent px-4 text-sm outline-none placeholder:text-muted"
         />
         <Command.List className="min-h-0 flex-1 overflow-auto p-1.5">
-          <Command.Empty>No results.</Command.Empty>
-          {projectId && <Command.Group heading="Project"><Command.Item value="close project return home open different project" onSelect={pick(() => useUiStore.getState().goHome(client.baseUrl))}>Home</Command.Item></Command.Group>}
-          {canvasMode && projectId && (Object.keys(WORKSPACE_AREAS) as WorkspaceArea[]).map(area => (
-            <Command.Group key={area} heading={area === "boards" && assembly ? "Boards" : WORKSPACE_AREAS[area].label}>
-              {workspaceViews(area).length === 0 && <Command.Item disabled={!projectId} value={area === "connections" ? "connections linked parts across boards cable relationships" : area === "history" ? "board history revisions timeline compare parts changes" : "project overview all boards assembly"} onSelect={pick(() => useUiStore.getState().setWorkspaceArea(area))}>{area === "overview" ? "Project overview" : WORKSPACE_AREAS[area].label}</Command.Item>}
+          <Command.Empty>{t("palette.empty")}</Command.Empty>
+          {projectId && <Command.Group heading={t("home.project")}><Command.Item value={commands.home} onSelect={pick(() => useUiStore.getState().goHome(client.baseUrl))}>{t("nav.home")}</Command.Item></Command.Group>}
+          {canvasMode && projectId && (Object.keys(WORKSPACE_AREAS) as WorkspaceArea[]).map(area => {
+            const heading = area === "boards" && assembly ? t("palette.boards") : t(`palette.area.${area}`);
+            const label = area === "overview" ? t("palette.overview") : heading;
+            const aliases = area === "connections" ? "linked parts across boards cable relationships"
+              : area === "history" ? "board revisions timeline compare parts changes"
+              : area === "overview" ? "project all boards assembly" : "";
+            return <Command.Group key={area} heading={heading}>
+              {workspaceViews(area).length === 0 && (
+                <Command.Item value={`${WORKSPACE_AREAS[area].label} ${aliases} ${label}`}
+                  onSelect={pick(() => useUiStore.getState().setWorkspaceArea(area))}>
+                  {label}
+                </Command.Item>
+              )}
               {workspaceViews(area).filter(view => !(assembly && area === "boards" && (view.tab === "cinema" || view.tab === "art"))).map(view => {
                 const index = BOARD_TABS.indexOf(view.tab);
 
-                return <Command.Item key={view.tab} disabled={!projectId} value={workspaceViewSearchTerms(area, view)} onSelect={pick(() => { const ui = useUiStore.getState(); ui.setWorkspaceArea(area); ui.setWorkspaceTab(view.tab); })}>
+                return <Command.Item key={view.tab} disabled={!projectId} value={`${workspaceViewSearchTerms(area, view)} ${heading}`} onSelect={pick(() => { const ui = useUiStore.getState(); ui.setWorkspaceArea(area); ui.setWorkspaceTab(view.tab); })}>
                   {view.label}{index >= 0 && index < 9 && workspaceAreaForView(view.tab) === area ? <span className="ml-auto"><Kbd>{mod} + {index + 1}</Kbd></span> : null}
                 </Command.Item>;
               })}
-            </Command.Group>
-          ))}
-          <Command.Group heading="Actions">
-            <Command.Item value="new chat conversation" onSelect={pick(actions.newChat)}>
-              {canvasMode ? "New conversation" : "New chat"} <span className="ml-auto"><Kbd>{mod} + Shift + O</Kbd></span>
+            </Command.Group>;
+          })}
+          <Command.Group heading={t("palette.actions")}>
+            <Command.Item value={commands.chat} onSelect={pick(actions.newChat)}>
+              {canvasMode ? t("chat.newConversation") : t("chat.new")} <span className="ml-auto"><Kbd>{mod} + Shift + O</Kbd></span>
             </Command.Item>
-            {!canvasMode && <><Command.Item value="finish it" onSelect={pick(() => void actions.finishIt())}>
-              Finish it
+            {!canvasMode && <><Command.Item value={commands.finish} onSelect={pick(() => void actions.finishIt())}>
+              {t("palette.finish")}
             </Command.Item>
-            <Command.Item value="route board" onSelect={pick(() => void actions.routeBoard())}>
-              Route board
+            <Command.Item value={commands.route} onSelect={pick(() => void actions.routeBoard())}>
+              {t("palette.route")}
             </Command.Item>
-            <Command.Item value="run drc" onSelect={pick(() => void actions.runDrc())}>
-              Run DRC
+            <Command.Item value={commands.drc} onSelect={pick(() => void actions.runDrc())}>
+              {t("palette.drc")}
             </Command.Item>
-            <Command.Item value="render board" onSelect={pick(() => void actions.renderBoard())}>
-              Render board
+            <Command.Item value={commands.render} onSelect={pick(() => void actions.renderBoard())}>
+              {t("palette.render")}
             </Command.Item>
-            <Command.Item value="export solder stencil" onSelect={pick(() => void actions.exportStencil())}>
-              Export solder stencil · {thicknessMm.toFixed(2)} mm
+            <Command.Item value={commands.stencil} onSelect={pick(() => void actions.exportStencil())}>
+              {t("palette.stencil")} · {thicknessMm.toFixed(2)} mm
             </Command.Item>
             <Command.Item
-              value="export laser cut stencil mylar lightburn"
+              value={commands.laser}
               onSelect={pick(() => void actions.exportLaserStencil())}
             >
-              Export laser-cut stencil (0.1 mm Mylar)
+              {t("palette.laser")}
             </Command.Item></>}
-            {canvasMode && <Command.Item value="ask fabplane assistant finish it" onSelect={pick(() => useUiStore.getState().focusComposer())}>Ask fabPlane</Command.Item>}
-            {(!canvasMode || threadId) && <><Command.Item value="pin unpin thread chat conversation" onSelect={pick(() => void actions.pinThread())}>
-              Pin / unpin chat <span className="ml-auto"><Kbd>{mod} + Shift + P</Kbd></span>
+            {canvasMode && <Command.Item value={commands.ask} onSelect={pick(() => useUiStore.getState().focusComposer())}>{t("palette.ask")}</Command.Item>}
+            {(!canvasMode || threadId) && <><Command.Item value={commands.pin} onSelect={pick(() => void actions.pinThread())}>
+              {t("palette.pin")} <span className="ml-auto"><Kbd>{mod} + Shift + P</Kbd></span>
             </Command.Item>
-            <Command.Item value="branch thread chat conversation" onSelect={pick(() => void actions.branchThread())}>
-              Branch chat <span className="ml-auto"><Kbd>{mod} + Shift + D</Kbd></span>
+            <Command.Item value={commands.branch} onSelect={pick(() => void actions.branchThread())}>
+              {t("palette.branch")} <span className="ml-auto"><Kbd>{mod} + Shift + D</Kbd></span>
             </Command.Item></>}
-            <Command.Item value="open sketch pad drawing" onSelect={pick(actions.openSketch)}>
-              Open sketch pad <span className="ml-auto"><Kbd>{mod} + Shift + S</Kbd></span>
+            <Command.Item value={commands.sketch} onSelect={pick(actions.openSketch)}>
+              {t("palette.sketch")} <span className="ml-auto"><Kbd>{mod} + Shift + S</Kbd></span>
             </Command.Item>
-            <Command.Item value="settings" onSelect={pick(actions.openSettings)}>
-              Settings <span className="ml-auto"><Kbd>{mod} + ,</Kbd></span>
+            <Command.Item value={commands.settings} onSelect={pick(actions.openSettings)}>
+              {t("settings.title")} <span className="ml-auto"><Kbd>{mod} + ,</Kbd></span>
             </Command.Item>
             {openWhatsNew && (
-              <Command.Item value="whats new release notes" onSelect={pick(openWhatsNew)}>
-                What’s new
+              <Command.Item value={commands.news} onSelect={pick(openWhatsNew)}>
+                {t("palette.news")}
               </Command.Item>
             )}
-            <Command.Item value="parts inventory" onSelect={pick(() => setInventoryOpen(true))}>
-              Parts Inventory
+            <Command.Item value={commands.inventory} onSelect={pick(() => setInventoryOpen(true))}>
+              {t("nav.inventory")}
             </Command.Item>
             {dashboardUrl && (
-              <Command.Item value="open fabplane dashboard" onSelect={pick(() => void host.openExternal(dashboardUrl))}>
-                Open fabPlane dashboard
+              <Command.Item value={commands.dashboard} onSelect={pick(() => void host.openExternal(dashboardUrl))}>
+                {t("palette.dashboard")}
               </Command.Item>
             )}
-            <Command.Item value="toggle sidebar browse projects & conversations" onSelect={pick(toggleSidebar)}>
-              {projectId ? "Project conversations" : canvasMode ? "Browse projects & conversations" : "Toggle sidebar"} <span className="ml-auto"><Kbd>{mod} + B</Kbd></span>
+            <Command.Item value={commands.sidebar} onSelect={pick(toggleSidebar)}>
+              {projectId ? t("nav.conversations") : canvasMode ? t("palette.browse") : t("palette.sidebar")} <span className="ml-auto"><Kbd>{mod} + B</Kbd></span>
             </Command.Item>
-            <Command.Item value="toggle board panel switch canvas / conversation" onSelect={pick(toggleBoard)}>
-              {canvasMode ? "Switch canvas / conversation" : "Toggle board panel"} <span className="ml-auto"><Kbd>{mod} + Shift + B</Kbd></span>
+            <Command.Item value={commands.panel} onSelect={pick(toggleBoard)}>
+              {canvasMode ? t("palette.switch") : t("palette.panel")} <span className="ml-auto"><Kbd>{mod} + Shift + B</Kbd></span>
             </Command.Item>
           </Command.Group>
-          {!canvasMode && <Command.Group heading="Board tabs">
+          {!canvasMode && <Command.Group heading={t("palette.tabs")}>
             {BOARD_TABS.map((tab, i) => (
               <Command.Item key={tab} value={`tab ${BOARD_TAB_LABELS[tab]}`} onSelect={pick(() => setBoardTab(tab))}>
                 {BOARD_TAB_LABELS[tab]}{i < 9 ? <span className="ml-auto"><Kbd>{mod} + {i + 1}</Kbd></span> : null}
@@ -138,7 +152,7 @@ export function CommandPalette() {
             ))}
           </Command.Group>}
           {(!projectId && (!canvasMode || query.trim().length >= 2)) && (projects.data?.length ?? 0) > 0 && (
-            <Command.Group heading="Projects">
+            <Command.Group heading={t("home.view.projects")}>
               {projects.data!.map((p) => (
                 <Command.Item key={p.id} value={`project ${p.name}`} onSelect={pick(() => setActiveProject(p.id))}>
                   {p.name}
@@ -147,28 +161,28 @@ export function CommandPalette() {
             </Command.Group>
           )}
           {!canvasMode && query.trim().length < 2 && (threads.data?.length ?? 0) > 0 && (
-            <Command.Group heading="Chats">
-              {threads.data!.filter(t => !projectId || t.projectId === projectId).map((t) => (
-                <Command.Item key={t.id} value={`thread ${t.title} ${t.id}`} onSelect={pick(() => { if (setActiveProject(t.projectId ?? null)) setActiveThread(t.id); })}>
-                  <span className="truncate">{t.title || "Untitled"}</span>
-                  {t.pinned && <span className="ml-auto text-[10px] text-muted">pinned</span>}
+            <Command.Group heading={t("palette.chats")}>
+              {threads.data!.filter(thread => !projectId || thread.projectId === projectId).map((thread) => (
+                <Command.Item key={thread.id} value={`thread ${thread.title} ${thread.id}`} onSelect={pick(() => { if (setActiveProject(thread.projectId ?? null)) setActiveThread(thread.id); })}>
+                  <span className="truncate">{thread.title || t("palette.untitled")}</span>
+                  {thread.pinned && <span className="ml-auto text-[10px] text-muted">{t("palette.pinned")}</span>}
                 </Command.Item>
               ))}
             </Command.Group>
           )}
           {query.trim().length >= 2 && search.data && <>
-            {search.data.pages[0]?.titles.length ? <Command.Group heading="Matching chat titles">
-              {search.data.pages[0].titles.filter(thread => !projectId || thread.projectId === projectId).map((thread) => <Command.Item key={`title-${thread.id}`} value={`${query} ${thread.title}`} onSelect={() => openChatSearchResult(thread)}>{thread.title || "Untitled"}{thread.archived && <span className="ml-auto text-xs text-muted">Archived</span>}</Command.Item>)}
+            {search.data.pages[0]?.titles.length ? <Command.Group heading={t("palette.matches")}>
+              {search.data.pages[0].titles.filter(thread => !projectId || thread.projectId === projectId).map((thread) => <Command.Item key={`title-${thread.id}`} value={`${query} ${thread.title}`} onSelect={() => openChatSearchResult(thread)}>{thread.title || t("palette.untitled")}{thread.archived && <span className="ml-auto text-xs text-muted">{t("common.archived")}</span>}</Command.Item>)}
             </Command.Group> : null}
-            {[...searchGroups.entries()].map(([threadId, group]) => <Command.Group key={threadId} heading={`Messages · ${group.title}`}>
+            {[...searchGroups.entries()].map(([threadId, group]) => <Command.Group key={threadId} heading={`${t("palette.messages")} · ${group.title}`}>
               {group.hits.map(({ id, snippet, thread }) => <Command.Item key={id} value={`${query} ${thread.title} ${id}`} onSelect={() => openChatSearchResult(thread, id)}>
                 <span className="block min-w-0 truncate text-xs text-muted">{snippet}</span>
               </Command.Item>)}
             </Command.Group>)}
-            {search.hasNextPage && <Command.Group heading="More results"><Command.Item value={`${query} load more messages`} onSelect={() => void search.fetchNextPage()}>{search.isFetchingNextPage ? "Loading…" : "Load more messages"}</Command.Item></Command.Group>}
+            {search.hasNextPage && <Command.Group heading={t("palette.more")}><Command.Item value={`${query} load more messages`} onSelect={() => void search.fetchNextPage()}>{search.isFetchingNextPage ? t("common.loading") : t("palette.loadMore")}</Command.Item></Command.Group>}
           </>}
-          {query.trim().length >= 2 && search.isPending && <Command.Group heading="Search"><Command.Item disabled value={`${query} loading`}>Searching messages…</Command.Item></Command.Group>}
-          {query.trim().length >= 2 && search.isError && <Command.Group heading="Search"><Command.Item value={`${query} retry search`} onSelect={() => void search.refetch()}>Search failed. Try again</Command.Item></Command.Group>}
+          {query.trim().length >= 2 && search.isPending && <Command.Group heading={t("palette.search")}><Command.Item disabled value={`${query} loading`}>{t("palette.searching")}</Command.Item></Command.Group>}
+          {query.trim().length >= 2 && search.isError && <Command.Group heading={t("palette.search")}><Command.Item value={`${query} retry search`} onSelect={() => void search.refetch()}>{t("palette.failed")}</Command.Item></Command.Group>}
         </Command.List>
       </Command>
     </Dialog>

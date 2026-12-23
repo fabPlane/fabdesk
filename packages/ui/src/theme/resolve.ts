@@ -9,12 +9,12 @@ export type ThemeId = "fabplane-dark" | "fabplane-light" | "plain-dark" | "plain
 
 export const THEME_IDS: readonly ThemeId[] = ["fabplane-dark", "fabplane-light", "plain-dark", "plain-light"];
 
-export const THEME_LABELS: Record<ThemeId, string> = {
+export const THEME_LABELS = {
   "fabplane-dark": "Dark (fabPlane)",
   "fabplane-light": "Light (fabPlane)",
   "plain-dark": "System Dark",
   "plain-light": "System Light",
-};
+} as const satisfies Record<ThemeId, string>;
 
 /** First-paint backgrounds; keep in sync with `styles.css` `--fd-bg`. */
 export const THEME_BACKGROUNDS: Record<ThemeId, string> = {

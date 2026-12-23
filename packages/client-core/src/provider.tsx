@@ -16,6 +16,8 @@ export interface FilePickOptions {
 /** What the surrounding shell (Electron preload, a web host, or the mobile app) provides to the UI. */
 export interface HostAdapter {
   platform: string;
+  refreshLanguages?: () => Promise<readonly string[]>;
+  preferredLanguages?: readonly string[];
   /** Optional offline system recognizer provided by the desktop host. */
   nativeSpeech?: {
     status: (language: string) => Promise<{ available: boolean; message: string; needsDownload?: boolean }>;

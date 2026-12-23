@@ -1,3 +1,4 @@
+import { useLanguage } from "../i18n/LanguageProvider";
 import { useShallow } from "zustand/react/shallow";
 import { captureAssistantContext, selectAssistantState } from "./assistant-context";
 import { DisclosureSummary } from "../components/DisclosureSummary";
@@ -71,6 +72,7 @@ const EMPTY: never[] = [];
 const carriedPasteErrors = new Map<string, unknown>();
 
 export function Composer({ thread, loadingThread = false, onCreateThread, startMode = false }: ComposerProps) {
+  const { t } = useLanguage();
   const agentButtonRef = useRef<HTMLButtonElement>(null);
   const { client, host } = useCore();
   const qc = useQueryClient();
@@ -484,17 +486,17 @@ export function Composer({ thread, loadingThread = false, onCreateThread, startM
   const suggestions = slashSuggestions(draft).filter(command => rootAutomation || !isFinishItCommand(`/${command.name}`));
   const mod = modKey(host.platform);
   const placeholder = ideaDraft
-    ? "Ask or describe the next step…" : thread
-    ? "Message the agent..."
-    : startMode ? "Describe your idea or ask a question…" : projectId
-      ? "Ask about this project or describe a change…"
-      : "Describe your idea or start with a sketch...";
+    ? t("chat.nextStepPlaceholder") : thread
+    ? t("chat.messagePlaceholder")
+    : startMode ? t("chat.ideaPlaceholder") : projectId
+      ? t("chat.projectPlaceholder")
+      : t("chat.sketchPlaceholder");
 
-  const finishAction = <Button variant="secondary" size="sm" aria-label="Finish it"
+  const finishAction = <Button variant="secondary" size="sm" aria-label={t("palette.finish")}
                 title={alreadyFinished ? "Board already finished. Make changes to enable Finish it again." : "Finish schematic, place, route and verify without step-by-step prompts"}
                 onClick={() => void beginFinishIt()} disabled={finishItBusy || alreadyFinished || agentMissing || loadingThread || !settings.data || savePreference.isPending} data-testid="finish-it">
                 <Icon name="play" width={14} height={14} />
-                <span className="fd-action-label">Finish it</span>
+                <span className="fd-action-label">{t("palette.finish")}</span>
               </Button>;
 
   if (compactQuestion) return <div className="fd-composer-dock bg-bg px-5 pb-3 pt-2">
@@ -687,11 +689,11 @@ export function Composer({ thread, loadingThread = false, onCreateThread, startM
                 size="sm"
                 className="fd-composer-primary"
                 style={{ width: 36, height: 36, padding: 0, borderRadius: "50%", flexShrink: 0 }}
-                aria-label={showStop ? "Stop current run; queued messages stay scheduled" : sending ? "Sending message" : run ? "Queue message" : "Send message"}
+                aria-label={showStop ? "Stop current run; queued messages stay scheduled" : sending ? t("chat.sending") : run ? t("chat.queue") : t("chat.send")}
                 aria-busy={showStop ? stopping : sending}
                 onClick={() => void (showStop ? stop() : send())}
                 disabled={showStop ? stopping : !draft.trim() || pastingImages > 0 || antigravitySetupRequired || sending || saveEffort.isPending || loadingThread || !settings.data || savePreference.isPending || (!thread && !projectId && !startMode)}
-                title={showStop ? "Stop current run. Queued messages stay scheduled." : pastingImages > 0 ? "Wait for the pasted image to finish attaching" : run ? "Queue message (Enter). Stop current run with " + mod + " + ." : "Send message (Enter)"}
+                title={showStop ? "Stop current run. Queued messages stay scheduled." : pastingImages > 0 ? "Wait for the pasted image to finish attaching" : run ? "Queue message (Enter). Stop current run with " + mod + " + ." : t("chat.send") + " (Enter)"}
               >
                 <Icon name={showStop ? "stop" : run ? "queue" : "arrowUp"} width={18} height={18} {...(showStop ? { fill: "currentColor" } : {})} />
               </Button>

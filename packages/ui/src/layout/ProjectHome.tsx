@@ -1,3 +1,5 @@
+import { savedOn } from "../i18n/locales";
+import { useLanguage } from "../i18n/LanguageProvider";
 import { TeamProjectsDialog } from "../board/TeamProjectsDialog";
 import { useState } from "react";
 import { draftConversation, draftWorkspaceTitle, projectSketchImagePaths, useCoreIdentity, useProject, jobIsActive, projectJobs, useCoreClient, useJobs, useProjects, useRunsStore, useThreads } from "@fabdesk/client-core";
@@ -11,6 +13,7 @@ import { ThreadView } from "../chat/ThreadView";
 
 /** Choose one project before entering its workspace. Recency belongs to this core. */
 export function ProjectHome({ onCreate, onImport, onBrowse, listing = false, onViewProjects }: { onCreate: () => void; onImport: () => void; onBrowse: () => void; listing?: boolean; onViewProjects: () => void }) {
+  const { t, locale } = useLanguage();
   const client = useCoreClient(), projects = useProjects(), jobs = useJobs(), threads = useThreads();
   const coreIdentity = useCoreIdentity();
   const recent = useUiStore(s => s.recentProjectsByEndpoint[coreIdentity.data ? `core:${coreIdentity.data}` : client.baseUrl]);
@@ -24,11 +27,11 @@ export function ProjectHome({ onCreate, onImport, onBrowse, listing = false, onV
   const matches = ordered.filter(project => `${draftWorkspaceTitle(project, threads.data ?? [])} ${project.name} ${project.path}`.toLocaleLowerCase().includes(query.trim().toLocaleLowerCase()));
   const shown = listing ? matches : ordered.slice(0, 3);
   return <div className={`fd-project-home ${listing ? "" : "fd-idea-home"}`}>
-    {listing ? <><header><div><h1>Your projects & ideas</h1><p>Resume a project or keep exploring a saved draft.</p></div><div className="fd-home-actions"><Button onClick={()=>setTeamProjects(true)}>Shared projects</Button><Button onClick={onImport}><Icon name="folderOpen" />Import</Button><Button variant="primary" onClick={onCreate}><Icon name="plus" />New project</Button></div></header>
-    <label className="fd-home-search"><Icon name="search" width={18} height={18} /><Input aria-label="Find a project or idea" placeholder="Find a project or idea…" value={query} onChange={event => setQuery(event.target.value)} /></label></> : <section className="fd-home-idea" aria-label="Start with an idea"><ThreadView presentation="start" /><p className="fd-home-draft-note">Your ideas are saved as drafts. Create a project when you’re ready to build.</p></section>}
+    {listing ? <><header><div><h1>{t("home.projectsTitle")}</h1><p>{t("home.projectsHint")}</p></div><div className="fd-home-actions"><Button onClick={()=>setTeamProjects(true)}>{t("project.shared")}</Button><Button onClick={onImport}><Icon name="folderOpen" />{t("project.import")}</Button><Button variant="primary" onClick={onCreate}><Icon name="plus" />{t("project.new")}</Button></div></header>
+    <label className="fd-home-search"><Icon name="search" width={18} height={18} /><Input aria-label={t("home.search")} placeholder={t("home.search") + "…"} value={query} onChange={event => setQuery(event.target.value)} /></label></> : <section className="fd-home-idea" aria-label="Start with an idea"><ThreadView presentation="start" /><p className="fd-home-draft-note">{t("home.draftHint")}</p></section>}
     <section className={listing ? undefined : "fd-home-resume"} aria-label="Saved projects and ideas">
-    <div className="fd-home-list-heading"><div><h2>{query && listing ? "Matching projects & ideas" : listing ? "Recent projects & ideas" : "Open a project or draft"}</h2>{!listing && <p className="fd-home-resume-description">Pick up where you left off.</p>}</div>{listing ? <span>{matches.length} saved workspaces · Opened recently first</span> : <Button variant="ghost" size="sm" onClick={onViewProjects}>View all projects<Icon name="chevronRight" width={16} height={16} /></Button>}</div>
-    {projects.isPending ? <p role="status"><Spinner />Loading projects…</p> : projects.isError ? <LoadError title="Could not load projects" onRetry={() => void projects.refetch()} /> : !shown.length ? <EmptyState title={query && listing ? "No matching projects" : listing ? "No saved projects or ideas yet" : "Your work will appear here"}>{query && listing ? "Try another name or path." : listing ? "Start an idea from Home, create a project, or import a repository." : "Start with the composer or a sketch above. Your saved ideas and projects will be kept here."}</EmptyState> : <ul className="fd-home-projects">{shown.map(project => {
+    <div className="fd-home-list-heading"><div><h2>{query && listing ? t("home.matches") : listing ? t("home.recent") : t("home.openDraft")}</h2>{!listing && <p className="fd-home-resume-description">{t("home.resume")}</p>}</div>{listing ? <span>{t("home.savedCount").replace("{count}", matches.length.toLocaleString(locale))}</span> : <Button variant="ghost" size="sm" onClick={onViewProjects}>{t("home.viewAll")}<Icon name="chevronRight" width={16} height={16} /></Button>}</div>
+    {projects.isPending ? <p role="status"><Spinner />{t("home.loading")}</p> : projects.isError ? <LoadError title={t("home.loadError")} onRetry={() => void projects.refetch()} /> : !shown.length ? <EmptyState title={query && listing ? t("home.noMatches") : listing ? t("home.noProjects") : t("home.emptyTitle")}>{query && listing ? t("home.tryAnother") : listing ? t("home.startHint") : t("home.emptyHint")}</EmptyState> : <ul className="fd-home-projects">{shown.map(project => {
       const title = draftWorkspaceTitle(project, threads.data ?? []);
       const active = projectJobs(project.id, jobs.data ?? [], live, client.baseUrl).filter(jobIsActive).length + (threads.data ?? []).filter(thread => thread.projectId === project.id && runs[thread.id]).length;
       return <SavedWorkspaceCard key={project.id} project={project} title={title} threads={threads.data ?? []} active={active} listing={listing} onRename={() => setAction({ id: project.id, name: title, action: "rename", isDraft: !!project.isDraft })} />;
@@ -42,6 +45,7 @@ export function ProjectHome({ onCreate, onImport, onBrowse, listing = false, onV
 }
 
 function SavedWorkspaceCard({ project, title, threads, active, listing, onRename }: { project: ProjectSummary; title: string; threads: Thread[]; active: number; listing: boolean; onRename: () => void }) {
+  const { t, locale } = useLanguage();
   const detail = useProject(project.isDraft ? project.id : null);
   const preview = projectSketchImagePaths(detail.data?.files ?? [])[0];
   const icon = <Icon name={project.isDraft ? "compose" : "folder"} width={25} height={25} />;
@@ -53,10 +57,10 @@ function SavedWorkspaceCard({ project, title, threads, active, listing, onRename
       if (project.isDraft) ui.setActiveThread(draftConversation(project.id, threads)?.id ?? null);
     }}>
       <span className="fd-home-workspace-preview" aria-hidden="true">{preview ? <ProjectImage projectId={project.id} path={preview} alt="" fallback={icon} /> : icon}</span>
-      <span className="fd-home-workspace-copy"><strong><span className="fd-home-workspace-title" title={title}>{title}</span>{project.isDraft && <em className="fd-idea-badge">Draft</em>}</strong><small title={project.path}>{listing ? project.path : `${project.isDraft ? "Idea draft" : "Project"} · Saved ${new Date(project.updatedAt).toLocaleDateString()}`}</small></span>
-      {active > 0 && <span className="fd-home-task-badge">{active} running</span>}
-      <span className="fd-home-open">Open<Icon name="chevronRight" width={16} height={16} /></span>
+      <span className="fd-home-workspace-copy"><strong><span className="fd-home-workspace-title" title={title}>{title}</span>{project.isDraft && <em className="fd-idea-badge">{t("project.draft")}</em>}</strong><small title={project.path}>{listing ? project.path : `${project.isDraft ? t("home.ideaDraft") : t("home.project")} · ${savedOn(t("home.savedOn"), new Date(project.updatedAt))}`}</small></span>
+      {active > 0 && <span className="fd-home-task-badge">{t("home.running").replace("{count}", active.toLocaleString(locale))}</span>}
+      <span className="fd-home-open">{t("home.open")}<Icon name="chevronRight" width={16} height={16} /></span>
     </button>
-    <button type="button" className="fd-home-workspace-rename" data-testid={`project-menu-${project.id}`} aria-label={`Rename ${project.isDraft ? "idea" : "project"}: ${title}`} title={project.isDraft ? "Rename idea" : "Rename project"} onClick={onRename}><Icon name="compose" width={16} height={16} /></button>
+    <button type="button" className="fd-home-workspace-rename" data-testid={`project-menu-${project.id}`} aria-label={t(project.isDraft ? "home.renameIdea" : "home.renameProject").replace("{title}", () => title)} title={project.isDraft ? t("project.renameIdea") : t("project.rename")} onClick={onRename}><Icon name="compose" width={16} height={16} /></button>
   </li>;
 }

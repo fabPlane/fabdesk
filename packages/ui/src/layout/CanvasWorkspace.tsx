@@ -1,3 +1,4 @@
+import { useLanguage } from "../i18n/LanguageProvider";
 import { connectionLabel,draftConversation as latestDraftConversation,projectSketchImagePaths,useAuthStore,useBoardSources,useCore,useCoreIdentity,useProject,useProjects,useRunsStore,useThreads,WORKSPACE_AREAS,type WorkspaceArea } from "@fabdesk/client-core";
 import type { ProjectDetail } from "@fabdesk/protocol";
 import { useEffect,useRef,useState } from "react";
@@ -35,16 +36,17 @@ import { WorkspaceMenu } from "./WorkspaceMenu";
 
 type HomeView = "all" | "projects" | "work";
 const HOME_VIEW_KEY = "fabdesk.home.view";
-const HOME_VIEWS: Array<{ id: HomeView; label: string; hint: string; icon: "library" | "folder" | "activity" }> = [
-  { id: "all", label: "Everything", hint: "Start an idea, recent projects and your team's work", icon: "library" },
-  { id: "projects", label: "Projects", hint: "Only your projects and ideas", icon: "folder" },
-  { id: "work", label: "Work", hint: "Only pull requests, issues and team activity from GitHub", icon: "activity" },
+const HOME_VIEWS: Array<{ id: HomeView; icon: "library" | "folder" | "activity" }> = [
+  { id: "all", icon: "library" },
+  { id: "projects", icon: "folder" },
+  { id: "work", icon: "activity" },
 ];
 function readHomeView(): HomeView {
   try { const saved = localStorage.getItem(HOME_VIEW_KEY); return saved === "projects" || saved === "work" ? saved : "all"; } catch { return "all"; }
 }
 
 export function CanvasWorkspace({ onNewChat, coreStatus, banner }: AppShellProps) {
+  const { t } = useLanguage();
   const { host, sseStatus, client } = useCore();
   const projectId = useUiStore((s) => s.activeProjectId);
   const project = useProject(projectId);
@@ -169,25 +171,25 @@ export function CanvasWorkspace({ onNewChat, coreStatus, banner }: AppShellProps
       <button className="fd-canvas-brand" title="Project overview" onClick={() => { if (projectId) openArea("overview"); else { ui().setActiveThread(null); setHomeView("all"); } }}>
         <FabPlaneLogo /><span>fabPlane</span>
       </button>
-      {projectId ? <><strong className="fd-project-identity" title={name}>{name}</strong><Button className="fd-header-home" size="sm" variant="ghost" onClick={() => ui().goHome(client.baseUrl)} title="Return to Home. Running work continues.">Home</Button></> : <span className="fd-home-header-label">Home</span>}
-      {isDraft && <span className="fd-idea-badge">Draft</span>}
+      {projectId ? <><strong className="fd-project-identity" title={name}>{name}</strong><Button className="fd-header-home" size="sm" variant="ghost" onClick={() => ui().goHome(client.baseUrl)} title="Return to Home. Running work continues.">{t("nav.home")}</Button></> : <span className="fd-home-header-label">{t("nav.home")}</span>}
+      {isDraft && <span className="fd-idea-badge">{t("project.draft")}</span>}
       {referenceStart && <span className="fd-canvas-breadcrumb"><span>/</span><strong>Start with sketch</strong></span>}
       <div className="fd-canvas-header-actions">
-        {home && homeView !== "projects" && <Button size="sm" onClick={() => setCreating("create")}><Icon name="plus" width={16} height={16} />New project</Button>}
-        {projectId && !boardOpen && !secondary && !isDraft && <Button size="sm" title="Return to the canvas workspace" onClick={() => { ui().setBoardOpen(true); setAssistantOpen(false); }}><Icon name="pcb" width={16} height={16} />Canvas</Button>}
+        {home && homeView !== "projects" && <Button size="sm" onClick={() => setCreating("create")}><Icon name="plus" width={16} height={16} />{t("project.new")}</Button>}
+        {projectId && !boardOpen && !secondary && !isDraft && <Button size="sm" title="Return to the canvas workspace" onClick={() => { ui().setBoardOpen(true); setAssistantOpen(false); }}><Icon name="pcb" width={16} height={16} />{t("nav.canvas")}</Button>}
         {projectId && <ProjectActivity key={`${client.baseUrl}/${projectId}`} projectId={projectId} />}
         <span className="fd-canvas-connection" title={connectionTitle}><i data-connected={connected} />{connection ?? <span className="sr-only">Connected</span>}</span>
         <span className="fd-canvas-update"><UpdateBadge /></span>
-        {projectId && !fresh && !isDraft && <Button size="sm" variant="secondary" title="Review source and output updates" aria-current={area === "review" && boardTab === "updates" ? "page" : undefined} onClick={() => ui().setBoardTab("updates")}>Review</Button>}
+        {projectId && !fresh && !isDraft && <Button size="sm" variant="secondary" title="Review source and output updates" aria-current={area === "review" && boardTab === "updates" ? "page" : undefined} onClick={() => ui().setBoardTab("updates")}>{t("nav.review")}</Button>}
         {projectId && !fresh && !isDraft && <HostedReviewTools key={projectId} projectId={projectId} shareButton />}
         <ProfileButton />
-        <WorkspaceMenu className="fd-workspace-overflow" label={<span aria-label="Workspace options"><Icon name="more" width={20} height={20} /></span>}>
-          {projectId && <><div className="fd-menu-caption">Current project</div><button onClick={() => setProjectAction({ id: projectId, name, action: "rename", isDraft })}><Icon name="compose" width={16} height={16} />{isDraft ? "Rename idea" : "Rename project"}</button><button onClick={() => ui().goHome(client.baseUrl)}><Icon name="close" width={16} height={16} />Home</button><button onClick={() => setNavigationOpen(true)}><Icon name="sidebar" width={16} height={16} />Project conversations</button><div className="fd-menu-divider" /></>}
-          <button onClick={() => ui().setPaletteOpen(true)}><Icon name="search" width={16} height={16} />Search commands</button>
-          <button onClick={() => ui().setSettingsOpen(true)}><Icon name="settings" width={16} height={16} />Settings</button>
-          <button onClick={() => ui().setInventoryOpen(true)}><Icon name="library" width={16} height={16} />Parts inventory</button>
-          {projectId && <button onClick={() => { ui().setBoardOpen(!boardOpen); setAssistantOpen(false); }}>{boardOpen ? "Focus conversation" : "Return to canvas"}</button>}
-          <button onClick={() => ui().setCanvasMode(false)}>Use classic layout</button>
+        <WorkspaceMenu className="fd-workspace-overflow" label={<span aria-label={t("nav.options")}><Icon name="more" width={20} height={20} /></span>}>
+          {projectId && <><div className="fd-menu-caption">{t("nav.currentProject")}</div><button onClick={() => setProjectAction({ id: projectId, name, action: "rename", isDraft })}><Icon name="compose" width={16} height={16} />{isDraft ? t("project.renameIdea") : t("project.rename")}</button><button onClick={() => ui().goHome(client.baseUrl)}><Icon name="close" width={16} height={16} />{t("nav.home")}</button><button onClick={() => setNavigationOpen(true)}><Icon name="sidebar" width={16} height={16} />{t("nav.conversations")}</button><div className="fd-menu-divider" /></>}
+          <button onClick={() => ui().setPaletteOpen(true)}><Icon name="search" width={16} height={16} />{t("nav.searchCommands")}</button>
+          <button onClick={() => ui().setSettingsOpen(true)}><Icon name="settings" width={16} height={16} />{t("settings.title")}</button>
+          <button onClick={() => ui().setInventoryOpen(true)}><Icon name="library" width={16} height={16} />{t("nav.inventory")}</button>
+          {projectId && <button onClick={() => { ui().setBoardOpen(!boardOpen); setAssistantOpen(false); }}>{boardOpen ? t("nav.focusConversation") : t("nav.returnToCanvas")}</button>}
+          <button onClick={() => ui().setCanvasMode(false)}>{t("nav.classicLayout")}</button>
           <div className="fd-menu-divider" /><div className="fd-workspace-update-actions"><WhatsNewLink /></div>
         </WorkspaceMenu>
       </div>
@@ -195,14 +197,14 @@ export function CanvasWorkspace({ onNewChat, coreStatus, banner }: AppShellProps
     {banner}
     {home ? <main className="fd-home-surface" data-home-view={homeView}>
       <div className="fd-home-view-bar"><div className="fd-home-view-switch" role="group" aria-label="What Home shows">
-        {HOME_VIEWS.map(view => <button key={view.id} type="button" aria-pressed={homeView === view.id} title={view.hint} onClick={() => setHomeView(view.id)}><Icon name={view.icon} width={15} height={15} />{view.label}</button>)}
+        {HOME_VIEWS.map(view => <button key={view.id} type="button" aria-pressed={homeView === view.id} title={t(`home.hint.${view.id}`)} onClick={() => setHomeView(view.id)}><Icon name={view.icon} width={15} height={15} />{t(`home.view.${view.id}`)}</button>)}
       </div></div>
       {homeView !== "work" && <ProjectHome listing={homeView === "projects"} onViewProjects={() => setHomeView("projects")} onCreate={() => setCreating("create")} onImport={() => setCreating("github")} onBrowse={() => { ui().setSidebarListTab("open_source"); setNavigationOpen(true); }} />}
       {homeView !== "projects" && <WorkHub compact={homeView === "all"} onShowAll={() => setHomeView("work")} onImportRepo={(url, purpose) => { setImportUrl(url); setImportPurpose(purpose); setCreating("github"); }} />}
     </main> : <main className="fd-canvas-main" data-draft-view={isDraft && !secondary ? conversationOnly ? "conversation" : "sketch" : undefined} data-task-toolbar={!!projectId && !secondary && (!conversationOnly || isDraft)} data-area={fresh ? "start" : area}>
       {!inlineBoardNavigation && destinations}
       {sketchReference && !isDraft && !fresh && !secondary && !conversationOnly && <span className="fd-reference-view-label">Project reference</span>}
-      {secondary && !order && <Button className="fd-canvas-back" size="sm" onClick={() => { ui().setActiveOpenSourceId(null); ui().setInventoryOpen(false); ui().setOrderFlowOpen(false); ui().setBoardOpen(true); }}>← Return to canvas</Button>}
+      {secondary && !order && <Button className="fd-canvas-back" size="sm" onClick={() => { ui().setActiveOpenSourceId(null); ui().setInventoryOpen(false); ui().setOrderFlowOpen(false); ui().setBoardOpen(true); }}>← {t("nav.returnToCanvas")}</Button>}
       <div className="fd-canvas-surface">
         {surface !== undefined ? surface : <BoardPanel canvas navigation={inlineBoardNavigation ? destinations : null} />}
       </div>
@@ -210,10 +212,10 @@ export function CanvasWorkspace({ onNewChat, coreStatus, banner }: AppShellProps
           if (!fresh && !conversationOnly && event.key === "Escape" && !(event.target as HTMLElement).closest("details[open]")) { event.stopPropagation(); closeAssistant(); }
         }}>
           {!fresh && !conversationOnly && <div className="fd-assistant-heading"><span><Icon name="sparkles" width={17} height={17} />Ask fabPlane</span><div>
-            <WorkspaceMenu label={<span aria-label="Project conversations"><Icon name="sidebar" width={16} height={16} /></span>}>
-              <div className="fd-menu-caption">Project conversations</div>
+            <WorkspaceMenu label={<span aria-label={t("nav.conversations")}><Icon name="sidebar" width={16} height={16} /></span>}>
+              <div className="fd-menu-caption">{t("nav.conversations")}</div>
               {(threads.data ?? []).filter((t) => t.projectId === projectId && !t.archived).map((t) => <button key={t.id} onClick={() => ui().setActiveThread(t.id)}>{t.title || "Untitled conversation"}</button>)}
-              <button onClick={onNewChat}><Icon name="plus" width={16} height={16} />New conversation</button>
+              <button onClick={onNewChat}><Icon name="plus" width={16} height={16} />{t("chat.newConversation")}</button>
             </WorkspaceMenu>
             <IconButton size="sm" title="Expand conversation to full size" onClick={focusConversation}><Icon name="expand" width={16} height={16} /></IconButton>
             <IconButton size="sm" title="Minimize assistant" onClick={closeAssistant}><Icon name="minus" width={17} height={17} /></IconButton>
@@ -223,8 +225,8 @@ export function CanvasWorkspace({ onNewChat, coreStatus, banner }: AppShellProps
         {showAssistant && !assistantOpen && <button className="fd-ask-fabdesk" aria-label="Ask fabPlane" data-assistant-launcher onClick={() => { setAssistantOpen(true); ui().focusComposer(); }}><Icon name="sparkles" width={19} height={19} /><span>Ask fabPlane</span><Icon name="mic" width={19} height={19} /></button>}
       {isDraft ? <div className="fd-draft-build-strip"><span><Icon name="compose" width={16} height={16} />Idea draft · No engineering files yet</span><Button variant="primary" disabled={draftRunning} onClick={() => { if (project.data) setSetupDraft(project.data); }}>{draftRunning ? "Reply in progress…" : "Create a project"}</Button></div> : fresh && <div className="fd-canvas-start-note">Your ideas and files stay with your project</div>}
     </main>}
-    <Dialog open={navigationOpen} onClose={() => setNavigationOpen(false)} bare ariaLabel={projectId ? "Project conversations" : "Projects and conversations"} className="fd-canvas-drawer">
-      <div className="fd-canvas-drawer-inner"><div className="fd-assistant-heading"><span>{projectId ? "Project conversations" : "Projects & conversations"}</span><IconButton size="sm" title="Close navigation" onClick={() => setNavigationOpen(false)}><Icon name="close" width={17} height={17} /></IconButton></div>
+    <Dialog open={navigationOpen} onClose={() => setNavigationOpen(false)} bare ariaLabel={projectId ? t("nav.conversations") : "Projects and conversations"} className="fd-canvas-drawer">
+      <div className="fd-canvas-drawer-inner"><div className="fd-assistant-heading"><span>{projectId ? t("nav.conversations") : "Projects & conversations"}</span><IconButton size="sm" title="Close navigation" onClick={() => setNavigationOpen(false)}><Icon name="close" width={17} height={17} /></IconButton></div>
       <ThreadSidebar projectOnly={!!projectId} onNewChat={onNewChat} onOpenProject={(id) => { ui().setActiveProject(id); ui().setBoardOpen(true); setNavigationOpen(false); }} /></div>
     </Dialog>
     {creating && <CreateProjectDialog key={`${importPurpose}:${importUrl}`} initialMode={creating} initialUrl={creating === "github" ? importUrl : ""} purpose={importUrl ? importPurpose : "import"} onClose={() => { setCreating(null); setImportUrl(""); }} onCreated={(id) => { ui().setActiveProject(id); ui().setBoardOpen(true); setCreating(null); setImportUrl(""); }} />}

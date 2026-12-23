@@ -1,3 +1,4 @@
+import { useLanguage } from "../i18n/LanguageProvider";
 import { ProfileButton } from "../auth/ProfileAccountDialog";
 import { Badge, Button, IconButton } from "../components/ui";
 import { Icon } from "../components/Icon";
@@ -10,6 +11,7 @@ import { cn, modKey } from "../util";
 import type { CoreStatusInfo } from "../app/types";
 
 export function TopBar({ coreStatus }: { coreStatus?: CoreStatusInfo | undefined }) {
+  const { t } = useLanguage();
   const { host, sseStatus, client } = useCore();
   const projectId = useUiStore((s) => s.activeProjectId);
   const sidebarOpen = useUiStore((s) => s.sidebarOpen);
@@ -68,8 +70,8 @@ export function TopBar({ coreStatus }: { coreStatus?: CoreStatusInfo | undefined
       )}
       {project && <span className="fd-topbar-project min-w-0 max-w-60 truncate border-l border-border pl-3 text-[12px] font-medium text-muted" title={project.name}>{project.name}</span>}
       <div data-topbar-actions className="fd-topbar-actions ml-auto flex min-w-0 items-center gap-2" style={{ WebkitAppRegion: "no-drag" } as React.CSSProperties}>
-        {projectId && <Button variant="ghost" size="sm" onClick={() => useUiStore.getState().goHome(client.baseUrl)}>Home</Button>}
-        <Button variant="ghost" size="sm" onClick={() => useUiStore.getState().setCanvasMode(true)} title="Return to the canvas workspace"><Icon name="pcb" width={16} height={16} />Canvas</Button>
+        {projectId && <Button variant="ghost" size="sm" onClick={() => useUiStore.getState().goHome(client.baseUrl)}>{t("nav.home")}</Button>}
+        <Button variant="ghost" size="sm" onClick={() => useUiStore.getState().setCanvasMode(true)} title="Return to the canvas workspace"><Icon name="pcb" width={16} height={16} />{t("nav.canvas")}</Button>
         <WhatsNewLink />
         <UpdateBadge />
         <Badge

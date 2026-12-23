@@ -33,7 +33,7 @@ import { CadRuntimeManager, CadRuntimeConsent } from "./cad-runtime";
 import { unpackCadMacApp, verifyCadMacApp } from "./cad-runtime-mac";
 import { release as osRelease } from "node:os";
 import { PcbSupervisor, resolvePcbBackend } from "./pcb-supervisor";
-import { systemLocaleEnv } from "./system-locales";
+import { preferredLanguages, systemLocaleEnv } from "./system-locales";
 import { resolveWindowTheme, titleBarOverlayFor } from "./window-theme";
 import { decideMediaPermission } from "./media-permission";
 import {
@@ -231,6 +231,7 @@ function createWindow(): BrowserWindow {
       // Tells the preload (and so the renderer) whether to start its Sentry client, and whether the
       // automation bridge is on (renderer installs window.__fabdeskApp; docs/app-automation.md).
       additionalArguments: [
+        `--fabdesk-languages=${preferredLanguages(app).join(",")}`,
         ...(sentryActive() ? ["--fabdesk-error-reporting"] : []),
         ...(sentryTestRequested() ? ["--fabdesk-sentry-test"] : []),
         ...(automationEnabled() ? ["--fabdesk-automation"] : []),
@@ -370,6 +371,7 @@ if (!app.requestSingleInstanceLock()) {
     });
     installAppMenu();
     registerIpc(supervisor);
+    ipcMain.handle("fabdesk:preferred-languages", () => preferredLanguages(app));
     ipcMain.handle("fabdesk:pending-open-shared-project", () => openSharedProject.take());
     ipcMain.handle("fabdesk:pending-open-catalog", () => openCatalog.take());
     // Optional PCB milling add-on, installed on demand from the public fabPlane/fabmill GitHub Releases.
