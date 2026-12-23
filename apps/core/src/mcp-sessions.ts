@@ -13,7 +13,10 @@ import {
   createUiToolRegistry,
   createV2Registry,
   FABDESK_SERVER_ICONS,
+  filterRegistryForAccessMode,
+  parseAccessMode,
   V2_INSTRUCTIONS,
+  type AccessMode,
   type ToolsetId,
   type ContextFactory,
   type McpAppsMode,
@@ -119,6 +122,7 @@ const PERMISSION_PROMPT_INPUT = {
 
 export type ResolvedMcpSessionSurface = {
   useV2: boolean;
+  accessMode: AccessMode;
   nonInteractive: boolean;
   canAsk: boolean;
   registry: ToolRegistry;
@@ -128,6 +132,9 @@ export type ResolvedMcpSessionSurface = {
     "apps" | "excludeToolsets" | "initialToolsets" | "initialTools" | "toolsOnly" | "uiRegistry"
   >;
 };
+
+export const REVIEW_INSTRUCTIONS =
+  "Review mode (read-only): only inspect, check, render, and parts search tools are available. Source files are not modified; reports and renders go to an external workspace. Never recommend edit tools in this session.";
 
 /**
  * Shared MCP surface selection for both the HTTP daemon (`McpSessionManager`) and `--standalone`
@@ -143,9 +150,11 @@ export async function resolveMcpSessionSurface(opts: {
   inProject?: boolean;
   canAsk?: boolean;
   defaultApps?: McpAppsMode;
+  mode?: AccessMode;
 } = {}): Promise<ResolvedMcpSessionSurface> {
   const env = opts.env ?? process.env;
   const query = new URLSearchParams(opts.query ?? undefined);
+  const accessMode = opts.mode ?? parseAccessMode(query.get("mode") ?? env["FABDESK_MCP_MODE"], "edit");
   const nonInteractive = env["FABDESK_NONINTERACTIVE"] === "1";
   const canAsk = !nonInteractive && opts.canAsk === true;
   const profile = query.get("profile");
@@ -160,31 +169,35 @@ export async function resolveMcpSessionSurface(opts: {
       .map((d) => d.trim().toLowerCase())
       .filter(Boolean),
   );
-  const includeApp = useV2 && env["FABDESK_MCP_ALLOW_APP_TOOLS"] === "1";
+  const includeApp = useV2 && accessMode === "edit" && env["FABDESK_MCP_ALLOW_APP_TOOLS"] === "1";
 
-  const registry = createV2Registry({
+  const rawRegistry = createV2Registry({
     compact: useV2,
-    workspace: isPlanning || !(opts.inProject || query.get("project")),
-    includeCad: useV2 && domains.has("cad"),
+    workspace: accessMode === "edit" && (isPlanning || !(opts.inProject || query.get("project"))),
+    includeCad: useV2 && accessMode === "edit" && domains.has("cad"),
     includeSim: useV2 && domains.has("sim"),
     includeComments: useV2 && domains.has("comments"),
     includeConnections: useV2 && domains.has("connections"),
     includeShopping: useV2 && domains.has("shopping"),
     includeApp,
   });
+  const registry = filterRegistryForAccessMode(rawRegistry, accessMode);
 
   const resolvedUiRegistry = (() => {
     const src = opts.uiRegistry ?? opts.baseRegistry;
-    if (!src) return createUiToolRegistry();
-    return typeof src === "function" ? src() : src;
+    const ui = !src ? createUiToolRegistry() : typeof src === "function" ? src() : src;
+    return filterRegistryForAccessMode(ui, accessMode);
   })();
 
-  const instructions = useV2
-    ? V2_INSTRUCTIONS + (canAsk ? USER_INPUT_INSTRUCTIONS : "")
-    : INSTRUCTIONS + (canAsk ? USER_INPUT_INSTRUCTIONS : "");
+  const instructions =
+    accessMode === "review"
+      ? REVIEW_INSTRUCTIONS
+      : useV2
+        ? V2_INSTRUCTIONS + (canAsk ? USER_INPUT_INSTRUCTIONS : "")
+        : INSTRUCTIONS + (canAsk ? USER_INPUT_INSTRUCTIONS : "");
 
   const initialToolsets: ToolsetId[] = includeApp ? ["core", "app"] : ["core"];
-  const initialTools = isPlanning
+  const initialTools = isPlanning && accessMode === "edit"
     ? ["request_project_creation"]
     : isSubstrate
       ? []
@@ -204,6 +217,7 @@ export async function resolveMcpSessionSurface(opts: {
 
   return {
     useV2,
+    accessMode,
     nonInteractive,
     canAsk,
     registry,
@@ -322,7 +336,9 @@ export class McpSessionManager {
     };
     const ownRun = this.opts.ownRun?.(opts.token ?? null) === true;
     const declaredTimeout = Number(query.get("toolTimeoutSec"));
-    attachToRegistry(server, surface.registry, this.opts.ctxFactory, {
+    const sessionCtxFactory: ContextFactory = (req) =>
+      this.opts.ctxFactory({ ...req, accessMode: surface.accessMode });
+    attachToRegistry(server, surface.registry, sessionCtxFactory, {
       ...surface.attachOptions,
       durableWaitMs: (client) =>
         durableWaitForClient(client, {

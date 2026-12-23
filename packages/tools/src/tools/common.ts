@@ -73,7 +73,7 @@ export async function requireKicad(ctx: ToolContext): Promise<KicadCli> {
 }
 
 export async function findBoard(project: ProjectHandle): Promise<string | null> {
-  const board = p(project, PROJECT_FILES.boardPcb);
+  const board = p(project, project.externalKicad?.boardPcb ?? PROJECT_FILES.boardPcb);
   return (await exists(board)) ? board : null;
 }
 
@@ -84,7 +84,7 @@ export async function requireBoard(project: ProjectHandle): Promise<string> {
 }
 
 export async function requireSchematic(project: ProjectHandle): Promise<string> {
-  const sch = p(project, PROJECT_FILES.boardSch);
+  const sch = p(project, project.externalKicad?.boardSch ?? PROJECT_FILES.boardSch);
   if (!(await exists(sch))) throw new ToolError("board.kicad_sch not found", "precondition");
   return sch;
 }

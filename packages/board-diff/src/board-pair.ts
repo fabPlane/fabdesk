@@ -77,7 +77,7 @@ export function boardPartBounds(component: ComponentSnapshot): BoardBox | null {
   return boxOf(corners) ?? { minX: component.x - half, minY: component.y - half, maxX: component.x + half, maxY: component.y + half };
 }
 
-export type BoardPadBox = { pin: string; net?: string; bounds: BoardBox };
+export type BoardPadBox = { drill?: number; pin: string; net?: string; bounds: BoardBox };
 
 /** Each numbered pad's placed bounds, for picking a pin instead of a whole part. */
 export function boardPadBoxes(component: ComponentSnapshot): BoardPadBox[] {
@@ -90,8 +90,35 @@ export function boardPadBoxes(component: ComponentSnapshot): BoardPadBox[] {
       x: center.x + x! * Math.cos(angle) + y! * Math.sin(angle),
       y: center.y - x! * Math.sin(angle) + y! * Math.cos(angle),
     })));
-    return bounds ? [{ pin: pad.pin, ...(pad.net ? { net: pad.net } : {}), bounds }] : [];
+    return bounds ? [{ pin: pad.pin, ...(pad.drill ? { drill: pad.drill } : {}), ...(pad.net ? { net: pad.net } : {}), bounds }] : [];
   });
+}
+
+function outlineSegments(snapshot: BoardSnapshot): Map<string, Point[][]> {
+  const paths = snapshot.outlinePaths ?? (snapshot.outline.length > 1 ? [[...snapshot.outline, snapshot.outline[0]!]] : []);
+  // Hundredths of a millimetre: far below anything a fab resolves, above arc-flattening noise.
+  const key = (p: Point) => `${Math.round(p.x * 100)},${Math.round(p.y * 100)}`;
+  const segments = new Map<string, Point[][]>();
+  for (const path of paths) {
+    for (let i = 1; i < path.length; i += 1) {
+      const a = key(path[i - 1]!), b = key(path[i]!);
+      if (a === b) continue;
+      const id = a < b ? `${a} ${b}` : `${b} ${a}`;
+      segments.set(id, [...(segments.get(id) ?? []), [path[i - 1]!, path[i]!]]);
+    }
+  }
+  return segments;
+}
+
+/**
+ * Edge.Cuts segments that exist on only one side, compared as geometry: drawing order, direction
+ * and the primitive used (a rectangle or four lines) do not matter, an internal cutout does.
+ */
+export function boardOutlineChange(comparison: Pick<BoardPairComparison, "from" | "to">): { added: Point[][]; removed: Point[][] } {
+  const before = outlineSegments(comparison.from), after = outlineSegments(comparison.to);
+  const only = (mine: Map<string, Point[][]>, other: Map<string, Point[][]>) =>
+    [...mine].flatMap(([id, segments]) => segments.slice(other.get(id)?.length ?? 0));
+  return { added: only(after, before), removed: only(before, after) };
 }
 
 /** Physical board size from Edge.Cuts; null when the board declares no outline. */
@@ -211,11 +238,18 @@ function unionBox(boxes: Array<BoardBox | null>): BoardBox {
   };
 }
 
+function changedOutline(segments: Point[][] | undefined, color: string): string {
+  return (segments ?? []).map((segment) => `<path data-board-outline-change="true" d="${segment.map((p, i) => `${i === 0 ? "M" : "L"}${p.x} ${p.y}`).join(" ")}" fill="none" stroke="${color}" stroke-width="0.35" stroke-linecap="round"/>`).join("");
+}
+
 export function boardDrawingSvg(snapshot: BoardSnapshot, opts: {
   box?: BoardBox;
   roles?: ReadonlyMap<string, BoardPartRole>;
   addedCopper?: ReadonlySet<string>;
   removedCopper?: ReadonlySet<string>;
+  /** Edge.Cuts segments to draw in the added / removed colour, over the outline. */
+  addedOutline?: Point[][];
+  removedOutline?: Point[][];
 } = {}): string {
   const box = opts.box ?? unionBox([collectBox(snapshot)]);
   const margin = Math.max(2, Math.max(box.maxX - box.minX, box.maxY - box.minY) * 0.04);
@@ -234,23 +268,60 @@ export function boardDrawingSvg(snapshot: BoardSnapshot, opts: {
   ${drawTracks(loud, "pcb", changedColor)}
   ${drawVias(snapshot.vias, MUTED_COPPER)}
   ${drawOutline(snapshot.outline, "#0f172a", snapshot.outlinePaths)}
+  ${changedOutline(opts.removedOutline, ROLE_COLORS.removed)}${changedOutline(opts.addedOutline, ROLE_COLORS.added)}
   ${parts}
 </svg>
 `;
 }
 
-/** Older board on the left, newer on the right, sharing one frame so positions read directly across. */
-export function boardPairDrawings(comparison: BoardPairComparison): { from: string; to: string } {
+/** Frame that holds both revisions, so the two drawings line up. */
+export function boardPairFrame(comparison: BoardPairComparison): BoardBox {
+  return unionBox([collectBox(comparison.from), collectBox(comparison.to)]);
+}
+
+/** Bounds of everything that differs between the two revisions; null when nothing with a position changed. */
+export function boardChangeRegion(comparison: BoardPairComparison): BoardBox | null {
   const { from, to, diff, changes } = comparison;
-  const box = unionBox([collectBox(from), collectBox(to)]);
+  const points: Point[] = [];
+  const addBox = (box: BoardBox | null) => {
+    if (box) points.push({ x: box.minX, y: box.minY }, { x: box.maxX, y: box.maxY });
+  };
+  for (const change of changes) {
+    const before = change.fromRef ? from.components.find((c) => c.ref === change.fromRef) : undefined;
+    const after = change.toRef ? to.components.find((c) => c.ref === change.toRef) : undefined;
+    if (before) addBox(boardPartBounds(before));
+    if (after) addBox(boardPartBounds(after));
+  }
+  for (const track of [...diff.tracks.added, ...diff.tracks.removed]) {
+    if (track.layer !== "schematic") points.push(...(track.points ?? [track.start, track.end]));
+  }
+  for (const via of [...diff.vias.added, ...diff.vias.removed, ...diff.vias.changed.flatMap((c) => [c.before, c.after])]) {
+    points.push({ x: via.x, y: via.y });
+  }
+  for (const zone of [...diff.zones.added, ...diff.zones.removed, ...diff.zones.changed.flatMap((c) => [c.before, c.after])]) {
+    points.push(...zone.points);
+  }
+  const outline = boardOutlineChange(comparison);
+  points.push(...outline.added.flat(), ...outline.removed.flat());
+  return boxOf(points);
+}
+
+/**
+ * Older board on the left, newer on the right, sharing one frame so positions read directly across.
+ * `box` crops both drawings to the same region.
+ */
+export function boardPairDrawings(comparison: BoardPairComparison, opts: { box?: BoardBox } = {}): { from: string; to: string } {
+  const { from, to, diff, changes } = comparison;
+  const box = opts.box ?? boardPairFrame(comparison);
   const fromRoles = new Map<string, BoardPartRole>(), toRoles = new Map<string, BoardPartRole>();
   for (const change of changes) {
     const role: BoardPartRole = change.kind === "renamed" ? "changed" : change.kind;
     if (change.fromRef) fromRoles.set(change.fromRef, role);
     if (change.toRef) toRoles.set(change.toRef, role);
   }
+  const outline = boardOutlineChange(comparison);
   return {
-    from: boardDrawingSvg(from, { box, roles: fromRoles, removedCopper: new Set(diff.tracks.removed.map((track) => track.id)) }),
-    to: boardDrawingSvg(to, { box, roles: toRoles, addedCopper: new Set(diff.tracks.added.map((track) => track.id)) }),
+    from: boardDrawingSvg(from, { box, roles: fromRoles, removedCopper: new Set(diff.tracks.removed.map((track) => track.id)), removedOutline: outline.removed }),
+    to: boardDrawingSvg(to, { box, roles: toRoles, addedCopper: new Set(diff.tracks.added.map((track) => track.id)), addedOutline: outline.added }),
   };
 }

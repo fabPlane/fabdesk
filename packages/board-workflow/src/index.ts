@@ -20,6 +20,7 @@ export * as layout from "./layout/index";
 export * as sysinfo from "./sysinfo";
 export * from "./rules";
 export * as power from "./power/index";
+export * as routing from "./routing/index";
 export * as bench from "./bench/index";
 export * from "./native-diff";
 export * from "./measurement";

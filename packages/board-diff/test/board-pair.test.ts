@@ -122,7 +122,7 @@ describe("drawings", () => {
     expect(from).toContain('data-ref="R1" data-role="moved"');
     expect(to).toContain('data-ref="R1" data-role="moved"');
     const viewBox = (svg: string) => /viewBox="([^"]+)"/.exec(svg)?.[1];
-    expect(viewBox(from)).toBe(viewBox(to));
+    expect(viewBox(from)).toBe(viewBox(to)!);
   });
 
   test("each pad has placed bounds and a tagged drawing for picking pins", () => {

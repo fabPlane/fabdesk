@@ -17,3 +17,4 @@ are git refs, not `.fabdesk/revisions/` snapshots. The worktree is a valid
 | Parse | `packages/board-diff` | Snapshots from `board.kicad_pcb`, schematic, and netlist. Copper geometry from the #239 parser lives in `kicad-pcb.ts`. |
 | Tool | `packages/tools/src/tools/board-diff.ts` | `board_diff` lists revisions and compares two refs. |
 | View | `packages/ui/src/board/DiffTab.tsx` | Picks revisions, runs the tool, and shows structured / overlay / side-by-side SVGs. |
+| CI | `packages/board-diff/action.yml` | GitHub Action that comments board diffs on pull requests; see `pcb-diff-action.md`. |

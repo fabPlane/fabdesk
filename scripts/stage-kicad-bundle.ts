@@ -317,11 +317,29 @@ async function extractArchive(
   await mkdir(stageDir, { recursive: true });
   const archive = join(stageDir, kind === "zip" ? "_bundle.zip" : "_bundle.tar.gz");
   await writeFile(archive, buf);
-  const extract =
-    kind === "zip"
+  // windows-2025 does not guarantee Info-ZIP on the native Bun PATH.
+  // Use .NET so both paths are literal, including bracketed directory names.
+  const windowsZip = kind === "zip" && process.platform === "win32";
+  const extract = windowsZip
+    ? [
+        "powershell.exe",
+        "-NoProfile",
+        "-NonInteractive",
+        "-Command",
+        "$ErrorActionPreference = 'Stop'; " +
+          "Add-Type -AssemblyName System.IO.Compression.FileSystem; " +
+          "[IO.Compression.ZipFile]::ExtractToDirectory($env:FABDESK_STAGE_ZIP, $env:FABDESK_STAGE_DEST)",
+      ]
+    : kind === "zip"
       ? ["unzip", "-q", archive, "-d", stageDir]
       : ["tar", "-xzf", archive, "-C", stageDir];
-  const proc = Bun.spawn(extract, { stdout: "inherit", stderr: "inherit" });
+  const proc = Bun.spawn(extract, {
+    stdout: "inherit",
+    stderr: "inherit",
+    ...(windowsZip
+      ? { env: { ...process.env, FABDESK_STAGE_ZIP: archive, FABDESK_STAGE_DEST: stageDir } }
+      : {}),
+  });
   if ((await proc.exited) !== 0) throw new Error(`extract failed for ${archive}`);
   await rm(archive, { force: true });
   await flattenIfNeeded(stageDir, os);

@@ -3,7 +3,7 @@ import { lstat } from "node:fs/promises";
 import { join } from "node:path";
 import { ASSEMBLY_MANIFEST_PATH, BoardSourceSelection } from "@fabdesk/protocol";
 import { resolveNativeBoardBinding, withNativeBoardBinding, withNativeRoutingSnapshot } from "./assembly-board-binding";
-import { ToolError, makeContext, type ContextFactory, type CoreServices, type ProjectHandle, type ToolTelemetry, type ToolDef } from "@fabdesk/tools";
+import { assertToolAllowedInMode, ToolError, makeContext, type AccessMode, type ContextFactory, type CoreServices, type ProjectHandle, type ToolTelemetry, type ToolDef } from "@fabdesk/tools";
 import type { TokenSet } from "./auth";
 import type { ProjectStore } from "./projects";
 
@@ -26,16 +26,26 @@ export type ContextDeps = {
   /** Fallback when neither args nor token name a project (e.g. `mcp --project <dir>`). */
   defaultProject?: () => Promise<ProjectHandle | null>;
   telemetry?: { forToolCall(runId: string): ToolTelemetry | undefined };
+  /** Session-wide access policy (`edit` default; `review` denies mutating tools and options). */
+  accessMode?: AccessMode;
 };
 
 export function createContextFactory(deps: ContextDeps): ContextFactory {
   return async (req) => {
+    const accessMode: AccessMode = req.accessMode ?? deps.accessMode ?? "edit";
+    assertToolAllowedInMode(req.def, accessMode);
     let project: ProjectHandle | null = null;
     const info = deps.tokens?.lookup(req.token) ?? null;
     const runProject = info?.kind === "run" && info.projectId ? await deps.projects.handle(info.projectId) : null;
     if (runProject?.manifest().ideaDraft && (req.def.name !== "request_project_creation" || req.projectRef && req.projectRef !== runProject.id))
       throw new ToolError("This is an idea draft. Use request_project_creation before generating or changing engineering files. Other project tools are unavailable during planning.", "precondition");
     if (req.projectRef) project = await deps.projects.resolve(req.projectRef);
+    if (!project && req.projectRef && deps.defaultProject) {
+      const fallback = await deps.defaultProject();
+      if (fallback && (req.projectRef === fallback.id || req.projectRef === fallback.name)) {
+        project = fallback;
+      }
+    }
     if (!project && !req.projectRef) {
       if (info?.projectId) project = await deps.projects.handle(info.projectId);
       if (!project && deps.defaultProject) project = await deps.defaultProject();
@@ -98,6 +108,7 @@ export function createContextFactory(deps: ContextDeps): ContextFactory {
       signal: req.signal,
       progress,
       principal: deps.services.principal(),
+      accessMode,
       ...(req.session ? { session: req.session } : {}),
       ...(telemetry ? { telemetry } : {}),
       ...(board ? { board } : {}),

@@ -1,3 +1,4 @@
+import { relativePlacement, planPlacement } from "./placement";
 import { parseCopperCandidate } from "./copper-candidate";
 /**
  * Fabdesk v2 PCB editing tools: `pcb_place`, `pcb_outline`, `pcb_copper`, `board_eco`, and `board_silk`.
@@ -13,6 +14,7 @@ import { edit, locateProject, parseBoard, silk } from "@fabdesk/board-workflow";
 import { adoptCandidate, designFileHashes, locksApprovalDescription } from "../board-adopt";
 import { runDurable } from "../durable";
 import { PROJECT_FILES, jailPath, writeJson } from "../fs";
+import { withMutationReceipt } from "../mutation-kernel";
 import { defineTool, mutationInputObject, ToolError, type ToolContext } from "../registry";
 import { copperChangeText, readCopper, recordRemoval } from "../routing-quality";
 import { boardMemGiB, governor } from "../resources";
@@ -318,6 +320,7 @@ export const pcb_place = defineTool({
   description:
     "Move, rotate, flip, lock/unlock, or reposition reference fields of PCB footprints at exact mm coordinates. Reports stale/shorted copper; pass staleCopper='remove' to strip stale fan-out in the same atomic transaction (recording removed copper widths). Pass geometry=true for post-save courtyard overlap and Edge.Cuts overshoot facts. Locked footprints require explicit lock=false.",
   inputSchema: {
+    relative: z.array(relativePlacement).min(1).max(500).optional().describe("Ordered near, grid, align, or decoupling operations instead of absolute placements."),
     placements: z
       .array(
         mutationInputObject({
@@ -334,7 +337,7 @@ export const pcb_place = defineTool({
         }),
       )
       .min(1)
-      .max(500),
+      .max(500).optional(),
     geometry: z
       .boolean()
       .default(false)
@@ -344,7 +347,7 @@ export const pcb_place = defineTool({
     staleCopper: z.enum(["keep", "remove"]).default("keep"),
   },
   annotations: { ...MUTATING, idempotentHint: true },
-  handler: async ({ placements, staleCopper, expectedSourceSha256, geometry, locksApproved }, ctx) => {
+  handler: async ({ placements, relative: plans, staleCopper, expectedSourceSha256, geometry, locksApproved }, ctx) => {
     if (ctx.board && !expectedSourceSha256) {
       throw new ToolError(
         "Assembly member placement requires expectedSourceSha256 from pcb_inspect.",
@@ -352,6 +355,14 @@ export const pcb_place = defineTool({
       );
     }
     const project = ctx.requireProject();
+    if (plans) {
+      if (placements) throw new ToolError("Choose relative or placements.", "invalid_args");
+      const text = await readFile(p(project, PROJECT_FILES.boardPcb), "utf8");
+      expectedSourceSha256 ??= createHash("sha256").update(text).digest("hex");
+      placements = planPlacement(text, plans);
+      geometry = true;
+    }
+    if (!placements) throw new ToolError("Provide placements or relative.", "invalid_args");
     const copperBefore = staleCopper === "remove" ? await readCopper(project.dir) : null;
     const result = await ctx.services.design.placeFootprints(project.dir, placements, {
       staleCopper,
@@ -956,5 +967,11 @@ export const board_silk = defineTool({
     }),
 });
 
-export const v2PcbTools = [pcb_place, pcb_outline, pcb_copper, board_eco, board_silk] as const;
+export const v2PcbTools = [
+  withMutationReceipt(pcb_place),
+  withMutationReceipt(pcb_outline),
+  withMutationReceipt(pcb_copper),
+  withMutationReceipt(board_eco, { isReadOnlyCall: (args) => args["apply"] === false }),
+  withMutationReceipt(board_silk, { isReadOnlyCall: (args) => args["action"] !== "place" || args["dryRun"] === true }),
+] as const;
 void dirname;

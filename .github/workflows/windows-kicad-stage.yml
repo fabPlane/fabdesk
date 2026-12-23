@@ -1,0 +1,30 @@
+name: Windows KiCad staging
+
+on:
+  pull_request:
+    paths:
+      - ".github/workflows/windows-kicad-stage.yml"
+      - "scripts/stage-kicad-bundle.ts"
+      - "scripts/test/stage-kicad-bundle.test.ts"
+  push:
+    branches: [main]
+    paths:
+      - ".github/workflows/windows-kicad-stage.yml"
+      - "scripts/stage-kicad-bundle.ts"
+      - "scripts/test/stage-kicad-bundle.test.ts"
+
+permissions:
+  contents: read
+
+jobs:
+  stage-zip:
+    runs-on: windows-2025
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.4.0
+      - run: bun test scripts/test/stage-kicad-bundle.test.ts --test-name-pattern "Windows KiCad ZIP through the URL path"
