@@ -27,6 +27,8 @@ const Status = z.object({
   total_layers: z.number().nullish(),
   temperatures: z.record(z.string(), z.unknown()).nullish(),
 });
+/** Bambuddy keeps a disconnected printer's last status for weeks. Trust it only this long after we saw the printer connected. */
+const LAST_STATUS_MS = 60 * 60_000;
 const MAX_PRINTERS = 100;
 const MAX_REPLY_CHARS = 8_000_000;
 
@@ -167,7 +169,9 @@ export class BambuddyServer {
         };
         const s = Status.safeParse(await this.request(`/printers/${p.id}/status`));
         if (!s.success) return { ...base, connection: "offline", activity: "other", message: "Bambuddy's status for this printer was not understood." };
-        const activity = activityOf(s.data.state);
+        const lastSeen = s.data.connected ? new Date().toISOString() : this.printers.find((o) => o.id === base.id)?.lastSeen;
+        const current = lastSeen !== undefined && Date.now() - Date.parse(lastSeen) < LAST_STATUS_MS;
+        const activity = current ? activityOf(s.data.state) : "other";
         const temperature = (key: string) => {
           const v = s.data.temperatures?.[key];
           return typeof v === "number" ? Math.round(v) : undefined;
@@ -178,12 +182,13 @@ export class BambuddyServer {
           ...base,
           connection: s.data.connected ? "online" : "offline",
           activity,
-          ...(s.data.connected ? { lastSeen: new Date().toISOString() } : { message: "Bambuddy is not connected to this printer." }),
+          ...(lastSeen ? { lastSeen } : {}),
+          ...(s.data.connected ? {} : { message: "Bambuddy is not connected to this printer." }),
           ...(isActive(activity) || activity === "finished" || activity === "failed"
             ? { job: jobOf({ name: s.data.subtask_name, file: s.data.gcode_file, percent: s.data.progress, remaining: s.data.remaining_time, layer: s.data.layer_num, layers: s.data.total_layers }) }
             : {}),
-          ...(nozzle !== undefined ? { nozzle } : {}),
-          ...(bed !== undefined ? { bed } : {}),
+          ...(current && nozzle !== undefined ? { nozzle } : {}),
+          ...(current && bed !== undefined ? { bed } : {}),
         };
       }),
     );

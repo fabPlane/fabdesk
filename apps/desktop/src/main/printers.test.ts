@@ -217,6 +217,19 @@ describe("Bambuddy", () => {
     await a.until((_p, x) => x.servers[0]!.connection === "unauthorized");
   });
 
+  test("an old status of a printer Bambuddy lost is not shown as a print", async () => {
+    const s = bambuddy();
+    s.status["connected"] = false;
+    const a = open();
+    const p = (await a.printers.addServer({ url: s.url, apiKey: KEY })).printers[0]!;
+    expect(p).toMatchObject({ connection: "offline", activity: "other", message: "Bambuddy is not connected to this printer." });
+    expect(p.job ?? p.nozzle ?? p.bed).toBeUndefined();
+    s.status["connected"] = true;
+    await a.until((x) => x.job?.name === "Gear" && x.connection === "online");
+    s.status["connected"] = false; // lost just now: the last progress is still useful
+    expect((await a.until((x) => x.connection === "offline")).job?.name).toBe("Gear");
+  });
+
   test("addresses", () => {
     expect(parseServerUrl("192.168.1.5:8000")).toBe("http://192.168.1.5:8000");
     expect(parseServerUrl("https://prints.example/bb/")).toBe("https://prints.example/bb");

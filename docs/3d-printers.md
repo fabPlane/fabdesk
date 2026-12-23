@@ -27,6 +27,8 @@ disconnects the printer from Bambu's cloud. Files must be sliced (`.gcode.3mf` o
 - `bambuddy.ts` reads `/api/v1/printers/` and each printer's status every three seconds.
 - `<userData>/addons/printers.json` (mode 0600) holds the access codes and API keys. The renderer never receives them.
 - When a printer stops answering, its last known state stays on screen, marked as such. Prints do not depend on this app.
+- Bambuddy keeps the last status of a printer it has lost, even for weeks. It is shown only for an hour after this app saw that
+  printer connected, so an old print does not appear on Home.
 - A command that the printer does not confirm is reported as such, never as done.
 
 ## Testing
