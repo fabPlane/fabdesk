@@ -22,8 +22,9 @@ synchronous operations. The manual `init` command below is also available.
 
 For native discovery in a future session, open Claude Code or Codex in the new folder. Accept the client's normal
 trust or MCP prompt if shown. Ask it to run `fabplane_status` and confirm the
-project name and edit access. With Desktop open, expect `daemon`. Projects
-created by standalone `init` use `standalone` even if Desktop is running.
+project name and edit access. Projects created with `init` discover Desktop on each connection. Expect
+`daemon` with a compatible Desktop running and `standalone` when offline
+without Desktop. Reconnect to change runtimes.
 
 New projects include local `.mcp.json` and `.codex/config.toml` entries for
 `fabplane`. Both are Git-ignored and contain absolute machine paths. Do not
@@ -283,9 +284,9 @@ does not replay a write. Independent runtimes do not transfer running jobs.
 
 ## Lightweight npm launcher
 
-The launcher is still unpublished. After a prerelease, use
-`npx -y @fabplane/mcp@next doctor` before connecting a client, then
-`npx -y @fabplane/mcp@next init ./my-board`. See the
+Once the launcher is published on the default npm tag, run
+`npx -y @fabplane/mcp doctor` before connecting a client, then
+`npx -y @fabplane/mcp init ./my-board`. See the
 [launcher README](../scripts/mcp-launcher/npm-README.md) for requirements.
 
 The launcher has no install script. First execution selects the full archive

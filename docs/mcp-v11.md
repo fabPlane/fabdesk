@@ -23,8 +23,10 @@ Shopping operations stop when a selected organization is unavailable.
    clean profile. Keep the website change in draft until this works.
 3. Verify bot creation, Desktop device login and denial of the retired
    client ID on staging. Production API deployment requires separate approval.
-4. After rollout, merge the CLI retirement change, verify npm ownership
-   and deprecate only `@fabplane/cli`. Remove dedicated sync credentials
+4. After rollout, merge the CLI retirement change, check `npm view @fabplane/cli` and
+   `npm view fabplane-cli` separately. Verify the owner and repository of
+   each published package before deprecating any release. Skip missing or
+   unrelated packages. Keep `@fabplane/mcp` active. Remove dedicated sync credentials
    after checking for shared consumers. Archive the repository read-only.
    Keep old tags, tarballs and pinned Git objects accessible.
 5. If any check fails, pause retirement and revert the affected change.

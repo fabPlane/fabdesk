@@ -6,8 +6,8 @@ Install the native tools before connecting a client so its startup timeout
 doesn't interrupt the first download.
 
 ```sh
-npx -y @fabplane/mcp@next doctor
-npx -y @fabplane/mcp@next init ./my-board
+npx -y @fabplane/mcp doctor
+npx -y @fabplane/mcp init ./my-board
 ```
 
 The first run downloads the matching full kit (hundreds of MB), verifies
@@ -18,7 +18,7 @@ libwebkit2gtk-4.1-0 libopengl0 libgl1 libsecret-1-0 fonts-dejavu-core.
 
 Open the new directory in Codex or Claude Code. Approve local MCP access
 and check fabplane_status for the selected project, runtime and edit access. Without restarting
-your agent, try `npx -y @fabplane/mcp@next call ./my-board fabplane_status`.
+your agent, try `npx -y @fabplane/mcp call ./my-board fabplane_status`.
 
 For saved files, run the server with
 `--standalone --mode review --project /absolute/path/to/board.kicad_pcb`.
