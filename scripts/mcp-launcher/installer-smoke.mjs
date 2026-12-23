@@ -25,11 +25,6 @@ async function runAsync(cmd, args, options = {}) {
   }
 }
 
-if (process.platform === "win32") {
-  console.log("Skipping POSIX install.sh loopback smoke on Windows");
-  process.exit(0);
-}
-
 const work = await realpath(await mkdtemp(join(tmpdir(), "fabplane-installer-smoke-")));
 const revision = "abcdef012345";
 const version = host === "linux-x64" ? `0.0.0-rc.${revision}` : `0.0.0-rc.${revision}.${host}`;
@@ -57,7 +52,7 @@ const server = createServer((req, res) => {
 
 await new Promise(resolve => server.listen(0, "127.0.0.1", resolve));
 
-try {
+async function smoke() {
   // 1. Build a minimal native-shaped kit tarball
   const pkg = join(work, "package");
   await mkdir(join(pkg, "engines"), { recursive: true });
@@ -112,6 +107,30 @@ try {
   const ps1Text = await readFile(installPs1, "utf8");
   assert(!/@[A-Z0-9_]+@/.test(shText), "unreplaced placeholder in install.sh");
   assert(!/@[A-Z0-9_]+@/.test(ps1Text), "unreplaced placeholder in install.ps1");
+
+  if (process.platform === "win32") {
+    const home = join(work, "home");
+    await mkdir(home);
+    // Stop at the size check after a valid digest, before writing the user's PATH.
+    const probe = ps1Text.replace(`$AssetBytesRaw = '${kitBytes.length}'`, "$AssetBytesRaw = '1'");
+    assert.notEqual(probe, ps1Text);
+    await writeFile(installPs1, probe);
+    for (const corrupt of [false, true]) {
+      mode = corrupt ? "corrupt" : "ok";
+      const command = [
+        "function Get-FileHash { throw 'Get-FileHash unavailable' }",
+        "iex ([IO.File]::ReadAllText($env:INSTALL_SCRIPT))",
+      ].join("; ");
+      const result = await runAsync("powershell.exe", ["-NoProfile", "-Command", command], {
+        env: { ...process.env, USERPROFILE: home, LOCALAPPDATA: home, INSTALL_SCRIPT: installPs1 },
+      });
+      assert.notEqual(result.status, 0);
+      assert.match(result.stderr, corrupt ? /archive SHA-256 mismatch/ : /archive size mismatch/);
+      assert.deepEqual(await readdir(join(home, ".local/share/fabplane/mcp")), []);
+    }
+    console.log("Windows installer checksum smoke tests passed");
+    return;
+  }
 
   // 3. Syntax-check install.sh with sh -n and bash -n
   await execFileAsync("sh", ["-n", installSh]);
@@ -215,6 +234,10 @@ try {
   assert.equal(requests, 2, "old node must fail fast before downloading");
 
   console.log("One-line installer smoke tests passed", { host, version, requests });
+}
+
+try {
+  await smoke();
 } finally {
   server.close();
   await rm(work, { recursive: true, force: true, maxRetries: 5 });

@@ -113,7 +113,19 @@ if (-not (Test-Path -LiteralPath $RootDir)) {
       }
     }
 
-    $ActualSha = (Get-FileHash -LiteralPath $ArchivePath -Algorithm SHA256).Hash.ToLowerInvariant()
+    # Windows PowerShell 5.1 can inherit a PSModulePath without Get-FileHash.
+    # Stream the kit using APIs shared by .NET Framework and modern .NET.
+    $Sha256 = [System.Security.Cryptography.SHA256]::Create()
+    try {
+      $ArchiveStream = [System.IO.File]::OpenRead($ArchivePath)
+      try {
+        $ActualSha = [BitConverter]::ToString($Sha256.ComputeHash($ArchiveStream)).Replace('-', '').ToLowerInvariant()
+      } finally {
+        $ArchiveStream.Dispose()
+      }
+    } finally {
+      $Sha256.Dispose()
+    }
     if ($ActualSha -ne $AssetSha256.ToLowerInvariant()) {
       Fail "archive SHA-256 mismatch (expected $AssetSha256, got $ActualSha)."
     }
