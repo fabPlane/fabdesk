@@ -39,6 +39,7 @@
     "@types/react": "^19.1.0",
     "@types/react-dom": "^19.1.0",
     "@vitejs/plugin-react": "^5.0.0",
+    "bonjour-service": "1.4.4",
     "electron": "44.9.1",
     "electron-builder": "^26.0.0",
     "electron-updater": "^6.8.11",

@@ -8,6 +8,7 @@ import type { ProjectSummary, Thread } from "@fabdesk/protocol";
 import { ProjectImage } from "../chat/ProjectImage";
 import { ProjectActionDialog, type ProjectAction } from "../sidebar/ProjectActionDialog";
 import { ThreadView } from "../chat/ThreadView";
+import { HomeMilling } from "./HomeMilling";
 
 /** Choose one project before entering its workspace. Recency belongs to this core. */
 export function ProjectHome({ onCreate, onImport, onBrowse, listing = false, onViewProjects }: { onCreate: () => void; onImport: () => void; onBrowse: () => void; listing?: boolean; onViewProjects: () => void }) {
@@ -26,6 +27,7 @@ export function ProjectHome({ onCreate, onImport, onBrowse, listing = false, onV
   return <div className={`fd-project-home ${listing ? "" : "fd-idea-home"}`}>
     {listing ? <><header><div><h1>Your projects & ideas</h1><p>Resume a project or keep exploring a saved draft.</p></div><div className="fd-home-actions"><Button onClick={()=>setTeamProjects(true)}>Shared projects</Button><Button onClick={onImport}><Icon name="folderOpen" />Import</Button><Button variant="primary" onClick={onCreate}><Icon name="plus" />New project</Button></div></header>
     <label className="fd-home-search"><Icon name="search" width={18} height={18} /><Input aria-label="Find a project or idea" placeholder="Find a project or idea…" value={query} onChange={event => setQuery(event.target.value)} /></label></> : <section className="fd-home-idea" aria-label="Start with an idea"><ThreadView presentation="start" /><p className="fd-home-draft-note">Your ideas are saved as drafts. Create a project when you’re ready to build.</p></section>}
+    <HomeMilling />
     <section className={listing ? undefined : "fd-home-resume"} aria-label="Saved projects and ideas">
     <div className="fd-home-list-heading"><div><h2>{query && listing ? "Matching projects & ideas" : listing ? "Recent projects & ideas" : "Open a project or draft"}</h2>{!listing && <p className="fd-home-resume-description">Pick up where you left off.</p>}</div>{listing ? <span>{matches.length} saved workspaces · Opened recently first</span> : <Button variant="ghost" size="sm" onClick={onViewProjects}>View all projects<Icon name="chevronRight" width={16} height={16} /></Button>}</div>
     {projects.isPending ? <p role="status"><Spinner />Loading projects…</p> : projects.isError ? <LoadError title="Could not load projects" onRetry={() => void projects.refetch()} /> : !shown.length ? <EmptyState title={query && listing ? "No matching projects" : listing ? "No saved projects or ideas yet" : "Your work will appear here"}>{query && listing ? "Try another name or path." : listing ? "Start an idea from Home, create a project, or import a repository." : "Start with the composer or a sketch above. Your saved ideas and projects will be kept here."}</EmptyState> : <ul className="fd-home-projects">{shown.map(project => {

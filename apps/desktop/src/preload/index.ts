@@ -1,7 +1,7 @@
 // Exposes `window.__SENTRY_IPC__` so renderer Sentry events reach the main process (docs/sentry.md).
 import "@sentry/electron/preload";
 import { contextBridge, ipcRenderer, webFrame } from "electron";
-import type { FabMillState, RemoteMillJobAction, RemoteMillState } from "@fabdesk/protocol";
+import type { FabMillState, RemoteMillJobAction, RemoteMillsState } from "@fabdesk/protocol";
 
 // Literal copies of FAB_MILL_CHANNELS: the sandboxed preload imports nothing at runtime but electron.
 const FAB_MILL = {
@@ -16,10 +16,14 @@ const FAB_MILL = {
 // Likewise REMOTE_MILL_CHANNELS.
 const REMOTE_MILL = {
   state: "fabdesk:remote-mill-state",
-  pair: "fabdesk:remote-mill-pair",
-  unpair: "fabdesk:remote-mill-unpair",
+  add: "fabdesk:remote-mill-add",
+  rename: "fabdesk:remote-mill-rename",
+  remove: "fabdesk:remote-mill-remove",
   sendJob: "fabdesk:remote-mill-send-job",
   jobAction: "fabdesk:remote-mill-job-action",
+  discovery: "fabdesk:remote-mill-discovery",
+  ask: "fabdesk:remote-mill-ask",
+  stopAsking: "fabdesk:remote-mill-stop-asking",
   changed: "fabdesk:remote-mill-changed",
 } as const;
 
@@ -60,17 +64,21 @@ const api = {
       return () => ipcRenderer.removeListener(FAB_MILL.changed, listener);
     },
   },
-  /** fab_mill job server on another computer. The token stays in main; files are picked there too. */
-  remoteMill: {
-    getState: (): Promise<RemoteMillState> => ipcRenderer.invoke(REMOTE_MILL.state),
-    pair: (link: string): Promise<RemoteMillState> => ipcRenderer.invoke(REMOTE_MILL.pair, link),
-    unpair: (): Promise<RemoteMillState> => ipcRenderer.invoke(REMOTE_MILL.unpair),
-    sendJob: (): Promise<RemoteMillState> => ipcRenderer.invoke(REMOTE_MILL.sendJob),
-    jobAction: (jobId: string, action: RemoteMillJobAction): Promise<RemoteMillState> =>
-      ipcRenderer.invoke(REMOTE_MILL.jobAction, jobId, action),
-    onState: (cb: (state: RemoteMillState) => void) => {
+  /** fab_mill job servers on other computers. Tokens stay in main; files are picked there too. */
+  remoteMills: {
+    getState: (): Promise<RemoteMillsState> => ipcRenderer.invoke(REMOTE_MILL.state),
+    add: (link: string): Promise<RemoteMillsState> => ipcRenderer.invoke(REMOTE_MILL.add, link),
+    rename: (id: string, name: string): Promise<RemoteMillsState> => ipcRenderer.invoke(REMOTE_MILL.rename, id, name),
+    remove: (id: string): Promise<RemoteMillsState> => ipcRenderer.invoke(REMOTE_MILL.remove, id),
+    sendJob: (id: string): Promise<RemoteMillsState> => ipcRenderer.invoke(REMOTE_MILL.sendJob, id),
+    jobAction: (id: string, jobId: string, action: RemoteMillJobAction): Promise<RemoteMillsState> =>
+      ipcRenderer.invoke(REMOTE_MILL.jobAction, id, jobId, action),
+    setDiscovery: (enabled: boolean): Promise<RemoteMillsState> => ipcRenderer.invoke(REMOTE_MILL.discovery, enabled),
+    ask: (foundId: string): Promise<RemoteMillsState> => ipcRenderer.invoke(REMOTE_MILL.ask, foundId),
+    stopAsking: (): Promise<RemoteMillsState> => ipcRenderer.invoke(REMOTE_MILL.stopAsking),
+    onState: (cb: (state: RemoteMillsState) => void) => {
       const listener = (_e: unknown, state: unknown) => {
-        if (state && typeof state === "object") cb(state as RemoteMillState);
+        if (state && typeof state === "object") cb(state as RemoteMillsState);
       };
       ipcRenderer.on(REMOTE_MILL.changed, listener);
       return () => ipcRenderer.removeListener(REMOTE_MILL.changed, listener);

@@ -46,6 +46,9 @@ mac:
   entitlementsInherit: build/entitlements.mac.plist
   extendInfo:
     NSSpeechRecognitionUsageDescription: Convert your voice into text using macOS speech recognition. On-device mode keeps the recording on this Mac.
+    NSLocalNetworkUsageDescription: Connect to fab_mill servers on your network, and look for them if you turn that on.
+    NSBonjourServices:
+      - _fabmill._tcp
     NSMicrophoneUsageDescription: Speak to the fabPlane agent instead of typing. Audio is used only while you are speaking and is not saved after the transcript is ready.
   # Sign the sidecar with the app so hardened runtime + notarization accept it.
   binaries:

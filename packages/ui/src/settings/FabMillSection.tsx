@@ -2,7 +2,7 @@ import type { FabMillBridge, FabMillState } from "@fabdesk/protocol";
 import { useEffect, useState } from "react";
 import { useCore } from "@fabdesk/client-core";
 import { Badge, Button } from "../components/ui";
-import { desktopRemoteMillBridge, RemoteMillCard } from "./RemoteMillCard";
+import { desktopRemoteMillsBridge, RemoteMillsCard } from "./RemoteMillsCard";
 import { actionLabel, fabMillView, shortSha, targetLabel, type FabMillAction } from "./fab-mill";
 
 /** Where the add-on comes from; the main process enforces the same repository. */
@@ -24,11 +24,11 @@ export function AddonsSection() {
         Add-ons run as local programs and are available in the fabPlane desktop app.
       </p>
     );
-  const remote = desktopRemoteMillBridge();
+  const remote = desktopRemoteMillsBridge();
   return (
     <div className="space-y-3">
       <FabMillCard bridge={bridge} openExternal={(url) => void host.openExternal(url)} />
-      {remote && <RemoteMillCard bridge={remote} />}
+      {remote && <RemoteMillsCard bridge={remote} />}
     </div>
   );
 }

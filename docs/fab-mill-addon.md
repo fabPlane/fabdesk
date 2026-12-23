@@ -48,15 +48,20 @@ are main-process policy. Types and channel names are in `packages/protocol/src/f
 - The process listens on `127.0.0.1` only and does not inherit `GITHUB_TOKEN` / `GH_TOKEN`.
 - It stops on **Stop**, before uninstall/update, and when the app quits (SIGTERM, then SIGKILL after 3 s).
 
-## Remote mill
+## Remote mills
 
-The **Remote mill** card in the same section connects to a fab_mill job server on another computer
+The **Remote mills** card in the same section connects to fab_mill job servers on other computers
 (`fab-mill service install`; see
 [docs/job-server.md](https://github.com/fabPlane/fabmill/blob/main/docs/job-server.md) there). It does not need the
-local add-on. Paste the link that `fab-mill link` prints; **Send job…** uploads a G-code file, a zip, or a board's Gerber and
-drill files.
+local add-on. Paste the link that `fab-mill link` prints to add a mill, and add as many as you like; **Send job…** uploads a
+G-code file, a zip, or a board's Gerber and drill files. While a mill is running or paused, Home shows the job under
+**Milling now**.
 
-- `apps/desktop/src/main/mill-remote.ts` owns the connection. The link's token is kept in
+**Find mills on this network** is off by default. Turned on, it lists servers started with `--discoverable` (mDNS,
+`_fabmill._tcp`). **Connect** shows a six-digit code; the mill is added once someone runs `fab-mill pair <code>` on its
+computer. macOS asks once whether the app may use the local network. Discovery does not cross routers or Tailscale; use a link there.
+
+- `apps/desktop/src/main/mill-remote.ts` owns the connections. Each link's token is kept in
   `<userData>/addons/fab-mill-remote.json` (mode 0600) and never sent to the renderer. Files are picked in the main process, so
   the renderer cannot name a path to upload.
 - It polls the server every second, and every five seconds while the server does not answer. The last known jobs stay
@@ -64,6 +69,9 @@ drill files.
 - Jobs belong to the server: they carry on when fabPlane quits, sleeps or loses its network.
 - An upload is retried under the same `clientJobId`, so a lost reply cannot mill a board twice.
 - Whether jobs can be started or resumed from here is the server's decision (`holdJobs`), and it enforces it.
+- `mill-discovery.ts` only listens while discovery is on. Announcements are not trusted: they supply a name and an address to
+  show, and nothing is contacted until the user presses Connect. A saved mill that turns up at another address is not
+  followed there by itself, because that would hand its token to whoever announced it.
 - Traffic is plain HTTP: use a trusted network or a Tailscale address.
 
 ## Download paths
