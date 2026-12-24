@@ -156,15 +156,16 @@ export async function createServices(
   const compiledBinary = typeof FABDESK_COMPILED === "boolean" && FABDESK_COMPILED;
   const bundle = bundledEngines(process.env);
   const siblingResourcesPath = bundle.resources;
-  const engineEnv = { ...process.env, ...bundle.defaults };
+  const bundledJar = bundle.defaults.FREEROUTING_JAR;
+  const bundledVersion = bundle.defaults.FABDESK_BUNDLED_FREEROUTING_VERSION;
   const managedLibDir = resolveManagedEngineDir(deps.home, "kicad-libraries");
   const resolvedFootprintDir =
-    engineEnv["KICAD_FOOTPRINT_DIR"] ||
+    process.env.KICAD_FOOTPRINT_DIR || bundle.defaults.KICAD_FOOTPRINT_DIR ||
     (managedLibDir && existsSync(join(managedLibDir, "footprints"))
       ? join(managedLibDir, "footprints")
       : undefined);
   const resolvedSymbolDir =
-    engineEnv["KICAD_SYMBOL_DIR"] ||
+    process.env.KICAD_SYMBOL_DIR || bundle.defaults.KICAD_SYMBOL_DIR ||
     (managedLibDir && existsSync(join(managedLibDir, "symbols"))
       ? join(managedLibDir, "symbols")
       : undefined);
@@ -174,7 +175,10 @@ export async function createServices(
   };
 
   const routers = createRouterRegistry({
-    env: engineEnv,
+    // Keep the registry on the live environment so later router overrides take effect.
+    ...(bundledJar && bundledVersion ? {
+      bundled: { freerouting: { path: bundledJar, version: bundledVersion } },
+    } : {}),
     home: deps.home,
     settings: () => deps.settings(),
     requireConsent: true,
@@ -192,8 +196,11 @@ export async function createServices(
     deps.settings().fpPcbBridgeUrl?.trim() || process.env["FABDESK_FP_PCB_BRIDGE_URL"]?.trim() || null;
 
   const resolveFreeroutingRuntime = (): { jar: string | null; java: string | null } => {
-    const jar = routers.executable("freerouting") ?? engineEnv["FREEROUTING_JAR"]?.trim() ?? null;
-    const java = freeroutingJava(deps.home, engineEnv);
+    const jar = routers.executable("freerouting") ?? process.env["FREEROUTING_JAR"]?.trim() ?? null;
+    const bundledJava = bundle.defaults.FABDESK_FREEROUTING_JAVA;
+    const java = freeroutingJava(deps.home, bundledJava && !process.env.FREEROUTING_JAVA
+      ? { FABDESK_FREEROUTING_JAVA: bundledJava, ...process.env }
+      : process.env);
     return { jar, java };
   };
 
