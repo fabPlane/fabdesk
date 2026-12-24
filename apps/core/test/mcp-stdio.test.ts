@@ -1,5 +1,7 @@
 import { createEngineeringPythonService } from "../src/engineering-python";
 import { MCP_SESSION_CONTRACT } from "@fabdesk/protocol";
+import { Store } from "../src/db";
+import { ProjectStore } from "../src/projects";
 import { VERSION } from "../src/config";
 import { probeLiveDaemon } from "../src/mcp-stdio";
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
@@ -165,7 +167,7 @@ describe("stdio standalone mode matches daemon v2 default and app toolset exclus
     extraArgs: string[] = [],
     confirm?: () => boolean,
   ) {
-    const standaloneHome = await mkdtemp(join(tmpdir(), "fabdesk-stdio-standalone-"));
+    const standaloneHome = extraEnv["FABDESK_HOME"] ?? await mkdtemp(join(tmpdir(), "fabdesk-stdio-standalone-"));
     const env: Record<string, string> = { ...(process.env as Record<string, string>), FABDESK_LOG_LEVEL: "error" };
     delete env["FABDESK_MCP_ALLOW_APP_TOOLS"];
     delete env["FABDESK_MCP_V2"];
@@ -186,6 +188,36 @@ describe("stdio standalone mode matches daemon v2 default and app toolset exclus
     await client.connect(transport);
     return client;
   }
+
+  test("two standalone processes initialize against the same registered project", async () => {
+    const profile = await mkdtemp(join(tmpdir(), "fabdesk-stdio-shared-"));
+    const root = join(profile, "projects");
+    const store = Store.open(join(profile, "fabdesk.db"));
+    const projects = new ProjectStore(store.projects, root, () => {}, { watch: false });
+    try {
+      await projects.init();
+      const project = await projects.create("Shared fixture");
+      const registered = store.projects.list();
+      expect(registered).toMatchObject([{ id: project.id, path: project.path }]);
+
+      const initialize = async () => {
+        const client = await connectStandalone(
+          { FABDESK_HOME: profile, FABDESK_PROJECTS_DIR: root, FABDESK_OFFLINE: "1" },
+          ["--project", project.path],
+        );
+        try {
+          expect(client.getServerVersion()?.name).toBe("fabdesk");
+        } finally {
+          await client.close();
+        }
+      };
+      await Promise.all([initialize(), initialize()]);
+      expect(store.projects.list()).toEqual(registered);
+    } finally {
+      projects.close();
+      store.close();
+    }
+  }, 30_000);
 
   test("excludes app toolset and v1 discovery tools by default; FABDESK_MCP_ALLOW_APP_TOOLS=1 re-enables app tools", async () => {
     const client = await connectStandalone();

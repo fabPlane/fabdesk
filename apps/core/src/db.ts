@@ -462,6 +462,7 @@ export class ProjectRepo {
   }
   /** Free unique paths and slugs together so even two swapped folders keep their IDs. */
   reconcilePaths(moved: ReadonlySet<string>, stale: string[], register: () => void): void {
+    // Reserve the writer before register reads so concurrent startups cannot upgrade stale WAL snapshots.
     this.db.transaction(() => {
       for (const id of stale) this.delete(id);
       for (const id of moved) {
@@ -469,7 +470,7 @@ export class ProjectRepo {
         this.db.run("UPDATE projects SET path = ?, slug = ? WHERE id = ?", [temporary, temporary, id]);
       }
       register();
-    })();
+    }).immediate();
   }
   touch(id: string): void {
     this.db.run("UPDATE projects SET updated_at = ? WHERE id = ?", [nowIso(), id]);
