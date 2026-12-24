@@ -38,3 +38,27 @@ test("only Desktop publishes installers", () => {
   expect(workflow).toContain("render.ts --local release-out");
   expect(workflow).toContain("artifacts/install.sh artifacts/install.ps1 --clobber");
 });
+
+test("installer upload retries reuse the verified package and surface a final failure", () => {
+  const uploads = jobs("release").build.steps.filter((step: { uses?: string }) =>
+    step.uses?.startsWith("actions/upload-artifact@"),
+  );
+  expect(uploads).toHaveLength(3);
+  const [first, retry, last] = uploads;
+  expect(first.if).toBe("env.CHANNEL == 'internal' || github.ref != 'refs/heads/main'");
+  expect(first.with).toMatchObject({
+    name: "installers-${{ matrix.target }}",
+    path: "release-out/*",
+    overwrite: true,
+    "if-no-files-found": "error",
+  });
+  for (const [previous, next] of [
+    [first, retry],
+    [retry, last],
+  ]) {
+    expect(previous["continue-on-error"]).toBe(true);
+    expect(next.if).toBe(`steps.${previous.id}.outcome == 'failure'`);
+    expect(next.with).toEqual(first.with);
+  }
+  expect(last["continue-on-error"]).toBeUndefined();
+});

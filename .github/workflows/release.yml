@@ -439,15 +439,42 @@ jobs:
         if: env.CHANNEL == 'internal' || github.ref != 'refs/heads/main'
         run: bun scripts/mcp-launcher/render.ts --local release-out ${{ matrix.target }} "${{ needs.version.outputs.tag }}"
 
+      # Keep the verified packages on this runner during transient artifact service
+      # failures. Each matrix job owns one name. Replace any partial upload on retry.
       - name: Upload internal or branch installers
+        id: upload_installers
         if: env.CHANNEL == 'internal' || github.ref != 'refs/heads/main'
+        continue-on-error: true
         uses: actions/upload-artifact@v6
-        with:
+        with: &installer-upload
           name: installers-${{ matrix.target }}
+          overwrite: true
           path: release-out/*
           if-no-files-found: error
           # Internal builds exist only as workflow artifacts; branch builds are short-lived.
           retention-days: ${{ env.CHANNEL == 'internal' && 7 || 1 }}
+
+      - name: Wait before retrying installer upload
+        if: steps.upload_installers.outcome == 'failure'
+        shell: bash
+        run: sleep 20
+
+      - name: Retry installer upload
+        id: retry_installers
+        if: steps.upload_installers.outcome == 'failure'
+        continue-on-error: true
+        uses: actions/upload-artifact@v6
+        with: *installer-upload
+
+      - name: Wait before final installer upload
+        if: steps.retry_installers.outcome == 'failure'
+        shell: bash
+        run: sleep 60
+
+      - name: Final installer upload
+        if: steps.retry_installers.outcome == 'failure'
+        uses: actions/upload-artifact@v6
+        with: *installer-upload
 
   select-release-runner:
     needs: [version, build]
