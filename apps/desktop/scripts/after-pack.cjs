@@ -1,8 +1,8 @@
 /**
  * electron-builder afterPack hook.
- * 1. Copy a staged FabPlane KiCad tree into Resources/kicad when present
+ * 1. Copy a staged FabPlane KiCad tree into Resources/pcb/kicad
  *    (`apps/desktop/kicad-bundle/<platform>-<arch>/`, produced by `scripts/stage-kicad-bundle.ts`).
- *    Refresh the Mac PCB backend's KiCad copy too, after checking its exact API source pin.
+ *    Keep one runtime for both Desktop and the PCB backend after checking the API source pin.
  * 2. When no signing identity is configured (public CI without certificates), macOS builds keep the
  *    Electron template's signature, which no longer matches the bundle and is refused on Apple Silicon.
  *    Re-sign ad hoc (identity "-") with our bundle id so the app launches; Gatekeeper still warns because
@@ -49,29 +49,36 @@ function stageRoot(context) {
   return join(__dirname, "..", "kicad-bundle", platformArch(context).dir);
 }
 
-function refreshMacPcbKicad(context, src, resources) {
-  if (context.electronPlatformName !== "darwin") return;
+function kicadDestination(context, src, resources) {
   const manifestPath = join(resources, "pcb", "bundle.json");
-  if (!existsSync(manifestPath)) return;
+  // Development packages without a PCB backend retain the standalone layout.
+  if (!existsSync(manifestPath)) return join(resources, "kicad");
   const manifest = JSON.parse(readFileSync(manifestPath, "utf8"));
+  const mac = context.electronPlatformName === "darwin";
   if (
     manifest.format !== 1 ||
     manifest.target !== platformArch(context).dir ||
-    manifest.kicadCli !== "kicad/kicad-cli" ||
-    manifest.stockData !== "kicad/KiCad.app/Contents/SharedSupport"
+    !manifest.kicadCli?.startsWith("kicad/") ||
+    !manifest.stockData?.startsWith("kicad/") ||
+    (mac && (manifest.kicadCli !== "kicad/kicad-cli" ||
+      manifest.stockData !== "kicad/KiCad.app/Contents/SharedSupport"))
   )
-    throw new Error("after-pack: unsupported Mac PCB KiCad layout or target");
+    throw new Error("after-pack: unsupported PCB KiCad layout or target");
   const backend = join(resources, "pcb", "kicad");
   const sourceCommit = readFileSync(join(src, "KICAD_COMMIT"), "utf8").trim();
   const apiCommit = readFileSync(join(backend, "KICAD_COMMIT"), "utf8").trim();
   if (!/^[a-f0-9]{40}$/.test(sourceCommit) || sourceCommit !== apiCommit)
     throw new Error(`after-pack: KiCad source ${sourceCommit} does not match PCB API ${apiCommit}`);
-  for (const loader of ["oce", "vrml", "idf"])
-    if (!existsSync(join(src, "KiCad.app/Contents/PlugIns/3d", `libs3d_plugin_${loader}.so`)))
-      throw new Error(`after-pack: staged KiCad is missing the ${loader} model loader`);
-  rmSync(backend, { recursive: true, force: true });
-  cpSync(src, backend, { recursive: true, verbatimSymlinks: true });
-  console.log(`after-pack: refreshed PCB KiCad at API source ${sourceCommit} → ${backend}`);
+  for (const path of [manifest.kicadCli, manifest.stockData]) {
+    if (path.includes("..") || !existsSync(join(src, path.slice("kicad/".length))))
+      throw new Error(`after-pack: staged KiCad is missing ${path}`);
+  }
+  if (mac) {
+    for (const loader of ["oce", "vrml", "idf"])
+      if (!existsSync(join(src, "KiCad.app/Contents/PlugIns/3d", `libs3d_plugin_${loader}.so`)))
+        throw new Error(`after-pack: staged KiCad is missing the ${loader} model loader`);
+  }
+  return backend;
 }
 
 function copyBundledKicad(context, src = stageRoot(context)) {
@@ -89,11 +96,11 @@ function copyBundledKicad(context, src = stageRoot(context)) {
     return null;
   }
   const { resources } = platformArch(context);
-  const dest = join(resources, "kicad");
+  const dest = kicadDestination(context, src, resources);
   mkdirSync(resources, { recursive: true });
   rmSync(dest, { recursive: true, force: true });
   cpSync(src, dest, { recursive: true, verbatimSymlinks: true });
-  refreshMacPcbKicad(context, src, resources);
+  if (dest !== join(resources, "kicad")) rmSync(join(resources, "kicad"), { recursive: true, force: true });
   console.log(`after-pack: bundled KiCad → ${dest}`);
   return dest;
 }

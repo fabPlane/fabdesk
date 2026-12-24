@@ -35,7 +35,7 @@ Expected layout after staging (nightly archive with top-level `kicad-cli/` flatt
 | Linux / macOS | `kicad-cli` |
 | Windows | `bin/kicad-cli.exe` |
 
-`after-pack` copies this tree into the installer as `Resources/kicad/`.
+`after-pack` copies this tree into the installer as `Resources/pcb/kicad/`.
 
 ## Component models
 

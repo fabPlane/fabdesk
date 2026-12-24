@@ -10,6 +10,8 @@ describe("bundledKicadRoots", () => {
       { FABDESK_BUNDLED_KICAD: "/bundle/kicad", FABDESK_RESOURCES: "/Resources" },
       "/Resources/core/fabdesk-core",
     );
+    expect(roots).toContain(join("/Resources", "pcb", "kicad"));
+    expect(bundledKicadRoots({}, "/app/core/fabdesk-core")).toContain(join("/app", "pcb", "kicad"));
     expect(roots[0]).toBe("/bundle/kicad");
     expect(roots).toContain(join("/Resources", "kicad"));
     expect(roots).toContain(join("/Resources/core", "..", "kicad"));

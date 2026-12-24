@@ -112,9 +112,10 @@ function checkCadBundle(resourcesDir: string, label: string): void {
   }
 }
 
-/** Soft-warn (or fail when FABDESK_REQUIRE_BUNDLED_KICAD=1) if Resources/kicad is missing. */
+/** Soft-warn (or fail when FABDESK_REQUIRE_BUNDLED_KICAD=1) if the packaged KiCad tree is missing. */
 function checkBundledKicad(resourcesDir: string, label: string): void {
-  const root = join(resourcesDir, "kicad");
+  const root = join(resourcesDir, "pcb", "kicad");
+  if (existsSync(join(resourcesDir, "kicad"))) return fail(`${label}: duplicate or legacy KiCad runtime outside pcb/`);
   const candidates =
     process.platform === "darwin"
       ? [
@@ -297,6 +298,8 @@ function verifyExe(file: string): void {
     const innerPath = existsSync(inner) ? inner : join(out, "app-32.7z");
     if (!x.ok || !existsSync(innerPath)) return fail(`${file}: could not extract ${payload}`);
     const il = run(["7z", "l", innerPath]).out;
+    if (il.replaceAll("\\", "/").includes("resources/kicad/"))
+      return fail(`${file}: duplicate KiCad runtime outside pcb/`);
     if (!/resources[\\/]core[\\/]fabdesk-core\.exe/.test(il))
       return fail(`${file}: bundled core missing from ${payload}`);
     const c = run(["7z", "e", "-y", `-o${out}`, innerPath, "resources/core/fabdesk-core.exe"]);

@@ -60,7 +60,7 @@ export interface RunOptions {
 
 /**
  * Roots that may contain a FabPlane-bundled KiCad tree.
- * Packaged layout: `<resources>/kicad/` next to `<resources>/core/fabdesk-core`.
+ * Packaged layout: `<resources>/pcb/kicad/` next to `<resources>/core/fabdesk-core`.
  * Override the resources dir with `FABDESK_RESOURCES`, or the kicad tree with `FABDESK_BUNDLED_KICAD`.
  */
 export function bundledKicadRoots(
@@ -73,9 +73,12 @@ export function bundledKicadRoots(
   };
   push(env["FABDESK_BUNDLED_KICAD"]);
   const resources = env["FABDESK_RESOURCES"];
-  if (resources) push(join(resources, "kicad"));
-  // Packaged core lives at <resources>/core/fabdesk-core[.exe] → sibling ../kicad
-  push(join(dirname(execPath), "..", "kicad"));
+  for (const root of [resources, join(dirname(execPath), "..")]) {
+    if (!root) continue;
+    // Older packages stage a separate Desktop runtime alongside the backend.
+    push(join(root, "kicad"));
+    push(join(root, "pcb", "kicad"));
+  }
   // Dev / stage-kicad-bundle output next to the core dist or cwd
   push(join(dirname(execPath), "kicad"));
   return roots;

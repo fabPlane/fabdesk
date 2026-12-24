@@ -9,7 +9,7 @@ function verify(withInvalidCad: boolean) {
   try {
     const resources = join(root, "payload/resources");
     for (const directory of [
-      "core", "kicad", "pcb/data", "pcb/footprints", "pcb/symbols",
+      "core", "pcb/kicad", "pcb/data", "pcb/footprints", "pcb/symbols",
       "pcb/freerouting/jre/bin",
     ])
       mkdirSync(join(resources, directory), { recursive: true });
@@ -17,7 +17,7 @@ function verify(withInvalidCad: boolean) {
     writeFileSync(core, "#!/bin/sh\necho 0.2.144\n");
     chmodSync(core, 0o755);
     for (const path of [
-      "kicad/kicad-cli", "pcb/bridge", "pcb/kicad-cli",
+      "pcb/kicad/kicad-cli", "pcb/bridge",
       "pcb/freerouting/freerouting-2.4.1.jar", "pcb/freerouting/jre/bin/java",
     ])
       writeFileSync(join(resources, path), "fixture");
@@ -27,7 +27,7 @@ function verify(withInvalidCad: boolean) {
         format: 1,
         target: "linux-x64",
         bridge: "bridge",
-        kicadCli: "kicad-cli",
+        kicadCli: "kicad/kicad-cli",
         stockData: "data",
         footprints: "footprints",
         symbols: "symbols",
