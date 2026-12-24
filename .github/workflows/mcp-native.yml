@@ -1,10 +1,10 @@
-name: Native MCP
+name: Desktop and MCP integration tests
 on:
   pull_request:
     paths:
       - ".github/workflows/mcp-native.yml"
       - "scripts/mcp-launcher/**"
-      - "apps/core/src/project-mcp.ts"
+      - "apps/core/src/*mcp*.ts"
       - "packages/agents/src/detect*.ts"
   workflow_dispatch:
 
@@ -71,35 +71,11 @@ jobs:
       - name: Compile native core for Desktop
         run: bun run --cwd apps/core build --only "bun-$TARGET" --channel public
       - name: Desktop supervisor and daemon design test
-        id: desktop
         run: bun scripts/mcp-launcher/desktop-smoke.mjs
-      - name: Build native standalone archive and agent instructions
-        if: ${{ !cancelled() && (success() || steps.desktop.outcome == 'failure') }}
-        id: pack
-        run: node scripts/mcp-launcher/pack.mjs "dist/mcp/$TARGET"
-      - name: Exercise agent installation in a fresh home
-        if: ${{ !cancelled() && steps.pack.outcome == 'success' }}
-        run: node scripts/mcp-launcher/install-smoke.mjs "dist/mcp/$TARGET"
-      - name: Offline install, standalone design and read-only inspection
-        if: ${{ !cancelled() && steps.pack.outcome == 'success' }}
-        run: node scripts/mcp-launcher/smoke.mjs dist/mcp/"$TARGET"/*.tgz
-      - uses: actions/setup-node@v5
-        with:
-          node-version: 22
-          package-manager-cache: false
-      - name: Exercise one-line installer and shared cache
-        run: node scripts/mcp-launcher/installer-smoke.mjs
-      - name: Exercise concurrent installation, upgrade failure and rollback
-        run: node scripts/mcp-launcher/cache-smoke.mjs
-      - name: Resolve the launcher through npx and route after removing the npm cache
-        run: node scripts/mcp-launcher/npm-smoke.mjs dist/mcp
-      - name: Keep tested unsigned candidates for internal testing
-        uses: actions/upload-artifact@v6
-        with:
-          name: mcp-${{ matrix.target }}
-          path: |
-            dist/mcp/${{ matrix.target }}/*.tgz
-            dist/mcp/${{ matrix.target }}/INSTALL.md
-            dist/mcp/${{ matrix.target }}/setup.cjs
-          if-no-files-found: error
-          retention-days: 7
+      - name: Test the same compiled core in standalone mode
+        run: |
+          mkdir -p dist/resources
+          cp -R "apps/core/dist/$TARGET" dist/resources/core
+          ln -s "../pcb/$TARGET" dist/resources/pcb
+          ln -s pcb/kicad dist/resources/kicad
+          node scripts/mcp-launcher/smoke.mjs dist/resources

@@ -9,6 +9,8 @@ import { logger, errMsg, setLogLevel } from "./log";
 import { initSentry } from "./sentry";
 import { scrubAppImageRuntimeEnv } from "./appimage-env";
 
+declare const FABDESK_COMPILED: boolean | undefined;
+
 const FULL_USAGE = `fabdesk-core ${VERSION}
 
 Usage:
@@ -41,6 +43,7 @@ Usage:
                            [--timeout-ms 120000] [--refs U701,U702,...] [--frame-interval-ms N] [--pours polygon|omit] [--copper obstacles|omit]
                            [--label <tag>] [--json <out.json>]
   fabdesk-core install-cli
+  fabdesk-core install-mcp   # register fabplane-mcp in ~/.local/bin on Unix
   fabdesk-core version
 
 Environment:
@@ -67,7 +70,7 @@ Environment:
 export function cliUsage(env: NodeJS.ProcessEnv = process.env): string {
   const mode = env["FABDESK_AGENT_INTERFACE"];
   if (mode !== "substrate" && mode !== "programmable") return FULL_USAGE;
-  let usage = FULL_USAGE.replace(/^  fabpcb (?:inspect|python|env inventory).*\n/gm, "").replace(/^  fabdesk-core mcp.*\n/m, "").replace(/^  fabpcb tool.*\n/m, "");
+  let usage = FULL_USAGE.replace(/^  fabpcb (?:inspect|python|env inventory).*\n/gm, "").replace(/^  fabdesk-core (?:mcp|install-mcp).*\n/gm, "").replace(/^  fabpcb tool.*\n/m, "");
   if (mode === "substrate") usage = usage.replace(/^  fabpcb ipc .*\n/gm, "");
   return usage;
 }
@@ -112,6 +115,16 @@ const num = (f: Flags, k: string): number | undefined =>
 const flag = (f: Flags, k: string): boolean => f[k] === true || f[k] === "true" || f[k] === "1";
 
 export async function main(argv: string[] = process.argv.slice(2)): Promise<number> {
+  if ((argv[0] === "mcp-cli" || argv[0] === "install-mcp") &&
+      (typeof FABDESK_COMPILED !== "boolean" || !FABDESK_COMPILED)) {
+    process.stderr.write("Use the compiled fabdesk-core for launcher commands.\n");
+    return 2;
+  }
+  if (argv[0] === "mcp-cli") {
+    if (constrainedAgentInterface()) return 2;
+    const { runMcpCli } = await import("./mcp-cli");
+    return runMcpCli(argv.slice(1), main);
+  }
   const f = parseArgs(argv);
   const cmd = f._[0] ?? "help";
   if (str(f, "log")) setLogLevel(str(f, "log") as never);
@@ -534,6 +547,12 @@ export async function main(argv: string[] = process.argv.slice(2)): Promise<numb
         home: config.home,
         settings,
       });
+    }
+    case "install-mcp": {
+      if (process.platform === "win32" || constrainedAgentInterface()) return 2;
+      const { installMcp } = await import("./install-mcp");
+      await installMcp(process.execPath);
+      return 0;
     }
     case "install-cli": {
       const target = process.execPath;

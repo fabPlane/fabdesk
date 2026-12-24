@@ -2,63 +2,48 @@
 
 fabPlane is a desktop PCB design application and local KiCad MCP server for macOS, Linux and Windows.
 
-## Quickstart (MCP)
+## Install fabPlane
 
-Paste this into your coding agent:
+Desktop and the MCP server share one compiled core, KiCad, libraries, Java and Freerouting.
+If you already installed a release with the native launcher, start Desktop once on
+macOS or Linux, or reopen your terminal after a per-user Windows installation.
+Run `fabplane-mcp doctor`. No Node.js, npm or account is required.
 
-> Find a tagged fabPlane/fabdesk GitHub Release with install.sh for macOS
-> (Apple Silicon) or Linux (x64), or install.ps1 for Windows (x64). Use the
-> installer for my platform. On Unix, prepend ~/.local/bin to PATH. Run
-> `fabplane-mcp init ./my-board` and `fabplane-mcp call ./my-board fabplane_status`
-> to confirm standalone edit access. If no matching installer is available,
-> show me the local setup options in docs/mcp-install.md.
-
-### Terminal setup
-
-Requires Node.js 22+. Choose a [release](https://github.com/fabPlane/fabdesk/releases)
-that lists the installer for your platform and replace `<tag>` with its tag.
-Desktop releases may omit MCP. If no matching installer is available, use
-the [local archive or development setup](docs/mcp-install.md).
+For a new install, choose a [release](https://github.com/fabPlane/fabdesk/releases)
+that includes the script below. Replace `<tag>` with its tag.
 
 ```sh
-# macOS (Apple Silicon) / Linux (x64)
+# Apple Silicon macOS or Linux x64 with dpkg-deb
 curl -fsSL "https://github.com/fabPlane/fabdesk/releases/download/<tag>/install.sh" | sh
 export PATH="$HOME/.local/bin:$PATH"
-fabplane-mcp init ./my-board && cd ./my-board
 ```
 
 ```powershell
-# Windows (x64 PowerShell)
+# Windows x64. Choose a per-user install and open a new terminal afterwards.
 irm "https://github.com/fabPlane/fabdesk/releases/download/<tag>/install.ps1" | iex
-fabplane-mcp init .\my-board; cd .\my-board
 ```
 
-On Unix, add the export to your shell profile for future sessions.
-Open Claude Code or Codex in the new folder and ask it to run
-`fabplane_status`, or run `fabplane-mcp call . fabplane_status` to verify
-standalone edit access.
-
-Bundles KiCad CLI, symbol/footprint libraries, Freerouting, and Java — works locally with no account or Desktop app required. See [docs/mcp-install.md](docs/mcp-install.md) for read-only review mode and offline/manual setup.
+For a headless machine, set `FABPLANE_NO_DESKTOP_APP=1` in the installer's
+environment. Windows headless extraction requires 7-Zip. Both modes download
+the same Desktop installer. See the [setup guide](docs/mcp-install.md) for
+system libraries, paths and upgrades.
 
 ## Start a PCB design
 
-**Desktop** users can open fabPlane and describe the board in chat. No MCP
-installation is needed.
+Create a project in Desktop or run these commands to work independently.
 
-**Standalone** users with the candidate for their platform can point Claude Code or
-Codex at the supplied `INSTALL.md` next to the archive. For example,
+```sh
+fabplane-mcp init ./my-board
+fabplane-mcp doctor ./my-board
+cd ./my-board
+```
 
-> Follow INSTALL.md to set up fabPlane MCP and start a new LED board.
-
-The agent installs and checks the local tools. Accept the client's usual
-trust prompt and reopen the new folder if the client needs to reload MCP.
+Open Claude Code or Codex in the new folder and ask it to run `fabplane_status`.
+Accept the client's normal trust prompt. To inspect an existing board, register
+`fabplane-mcp --mode review --project /absolute/path/to/board.kicad_pcb`.
 
 ## Inspect a KiCad board with an agent
 
-Start with the [MCP setup guide](docs/mcp-install.md). The **native npm release candidates are unpublished**. You can use a local tarball or run the
-server from a development checkout. The [full standalone package](scripts/mcp-launcher/README.md)
-includes KiCad, libraries, Java and Freerouting. Run `fabplane-mcp doctor /path/to/my-board`
-to verify a standalone project and its edit access.
 Saved board inspection, schematic
 inspection and parts inventory work offline without Desktop, KiCad or a
 fabPlane account.

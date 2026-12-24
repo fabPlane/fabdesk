@@ -498,13 +498,17 @@ jobs:
             --out artifacts/manifest.json \
             --sums artifacts/SHA256SUMS
           cat artifacts/manifest.json
+          bun scripts/mcp-launcher/render.ts artifacts/manifest.json artifacts/install.sh
+          bun scripts/mcp-launcher/render.ts artifacts/manifest.json artifacts/install.ps1
+          sh -n artifacts/install.sh
+          (cd artifacts && shasum -a 256 install.sh install.ps1 >> SHA256SUMS)
 
       - name: Publish verified GitHub release
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           gh release upload "${{ needs.version.outputs.tag }}" \
-            artifacts/manifest.json artifacts/SHA256SUMS --clobber
+            artifacts/manifest.json artifacts/SHA256SUMS artifacts/install.sh artifacts/install.ps1 --clobber
           gh release edit "${{ needs.version.outputs.tag }}" \
             --draft=false \
             --title "fabPlane ${{ needs.version.outputs.version }}" \

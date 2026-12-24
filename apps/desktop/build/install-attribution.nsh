@@ -1,6 +1,15 @@
 ; Only a manual per-user install. Read our own browser metadata without
 ; changing Mark of the Web. Never store a URL or pass it to a shell.
 !macro customInstall
+  ${If} $installMode == "CurrentUser"
+    Push $0
+    nsExec::ExecToLog '"$SYSDIR\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "$INSTDIR\resources\cli\mcp-path.ps1"'
+    Pop $0
+    ${If} $0 != 0
+      DetailPrint "fabPlane MCP PATH update failed ($0)"
+    ${EndIf}
+    Pop $0
+  ${EndIf}
   ${IfNot} ${Silent}
   ${AndIf} $installMode == "CurrentUser"
     Push $0
@@ -66,5 +75,17 @@
       Pop $2
       Pop $1
       Pop $0
+  ${EndIf}
+!macroend
+
+!macro customUnInstall
+  ${If} $installMode == "CurrentUser"
+    Push $0
+    nsExec::ExecToLog '"$SYSDIR\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "$INSTDIR\resources\cli\mcp-path.ps1" -Remove'
+    Pop $0
+    ${If} $0 != 0
+      DetailPrint "fabPlane MCP PATH update failed ($0)"
+    ${EndIf}
+    Pop $0
   ${EndIf}
 !macroend

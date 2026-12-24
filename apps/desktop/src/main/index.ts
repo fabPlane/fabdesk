@@ -4,6 +4,7 @@ import { mkdir, rename, symlink } from "node:fs/promises";
 import { randomUUID } from "node:crypto";
 import { fileURLToPath } from "node:url";
 import { isCoreReady, type CoreInfo } from "../shared/core-info";
+import { installMcp } from "../../../core/src/install-mcp";
 import { CoreSupervisor } from "./core-supervisor";
 import { applyDesktopIdentity, developmentIconFile, syncLinuxDevDesktopEntry } from "./dev-profile";
 import { broadcastFabMillState, registerFabMillIpc, registerIpc } from "./ipc";
@@ -342,6 +343,9 @@ if (!app.requestSingleInstanceLock()) {
       } catch (error) {
         console.warn("Could not persist the AppImage MCP path", error);
       }
+    }
+    if (app.isPackaged && process.platform !== "win32" && !process.env["FABDESK_CORE_BIN"]) {
+      await installMcp(mcpExecutable).catch(error => console.warn("Cannot link fabplane-mcp", error));
     }
     const coreExtraEnv = {
       ...(app.isPackaged && !process.env["FABDESK_CORE_BIN"] ? { FABDESK_PROJECT_MCP_BIN: mcpExecutable } : {}),
