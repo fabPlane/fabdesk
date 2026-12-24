@@ -4,6 +4,12 @@ fabPlane is a desktop PCB design application and local KiCad MCP server for macO
 
 ## Install fabPlane
 
+Paste this into your coding agent after the [agent installation guide](install.md) is on `main`:
+
+```text
+Follow https://raw.githubusercontent.com/fabPlane/fabdesk/main/install.md to install fabPlane locally, connect its MCP server to this agent and verify it with the GUI closed.
+```
+
 Install fabPlane once. Your agent can start `fabplane-mcp` with the GUI closed.
 Add `--standalone` to run independently even when Desktop is open. No Node.js,
 npm or account is required.
