@@ -236,8 +236,9 @@ and the intended organization. Local `bom_extract` requires neither.
 | Windows              | `C:\Users\<you>\AppData\Local\Programs\fabPlane\resources\core\fabdesk-core.exe`                  |
 | Development checkout | `bun run /path/to/fabdesk/apps/core/src/main.ts`                                                  |
 
-Run `fabdesk-core install-cli` once to get a `fabdesk` symlink in `~/.local/bin`; the snippets
-below use the full macOS path — substitute yours.
+The optional examples below use direct core paths. Skip them if the plugin
+or agent already registered a server. Most clients can use `fabplane-mcp`
+directly without the `mcp` argument.
 
 Run `fabdesk-core doctor` to confirm KiCad, ngspice, routers and agent CLIs are detected.
 
