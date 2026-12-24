@@ -272,7 +272,7 @@ jobs:
           echo "FABDESK_KICAD_RELEASE=$tag" >> "$GITHUB_ENV"
 
       # Stage the exact FabPlane KiCad fork release into apps/desktop/kicad-bundle/<os>-<arch>
-      # so afterPack copies it to Resources/kicad.
+      # so afterPack copies it to Resources/pcb/kicad.
       # Override with FABDESK_KICAD_BUNDLE_URL or FABDESK_KICAD_REPO; --require fails the build
       # when the release has no matching OS/arch asset.
       - name: Stage bundled KiCad

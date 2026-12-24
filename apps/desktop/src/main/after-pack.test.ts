@@ -2,6 +2,7 @@ import { describe, expect, test } from "bun:test";
 import { createRequire } from "node:module";
 import {
   chmodSync,
+  existsSync,
   statSync,
   mkdirSync,
   mkdtempSync,
@@ -55,6 +56,7 @@ function macEngineFixture() {
   };
   const manifestPath = join(resources, "pcb/bundle.json");
   const loaders = join(src, "KiCad.app/Contents/PlugIns/3d");
+  mkdirSync(join(src, "KiCad.app/Contents/SharedSupport"), { recursive: true });
   mkdirSync(loaders, { recursive: true });
   mkdirSync(backend, { recursive: true });
   for (const loader of ["oce", "vrml", "idf"])
@@ -96,7 +98,8 @@ describe("after-pack platform mapping", () => {
       try {
         writeFileSync(join(fixture.src, "lib.dylib"), "compiled-library");
         symlinkSync("lib.dylib", join(fixture.src, "alias.dylib"));
-        afterPack.copyBundledKicad(fixture.context, fixture.src);
+        expect(afterPack.copyBundledKicad(fixture.context, fixture.src)).toBe(fixture.backend);
+        expect(existsSync(join(fixture.backend, "../../kicad"))).toBe(false);
         expect(readFileSync(join(fixture.backend, "kicad-cli"), "utf8")).toBe("new-renderer");
         expect(readlinkSync(join(fixture.backend, "alias.dylib"))).toBe("lib.dylib");
         expect(JSON.parse(readFileSync(fixture.manifestPath, "utf8"))).toEqual(fixture.manifest);
@@ -209,4 +212,30 @@ describe("after-pack platform mapping", () => {
 
     expect(result.dir).toBe("darwin-x64");
   });
+});
+
+test.each(["linux", "win32"])("ships one pinned KiCad tree on %s", (platform) => {
+  const root = mkdtempSync(join(tmpdir(), "fabplane-package-"));
+  try {
+    const src = join(root, "staged");
+    const resources = join(root, "resources");
+    const backend = join(resources, "pcb/kicad");
+    const cli = platform === "linux" ? "bin/kicad-cli" : "bin/kicad-cli.exe";
+    for (const dir of [backend, join(src, "bin"), join(src, "share/kicad"), join(resources, "kicad")])
+      mkdirSync(dir, { recursive: true });
+    for (const dir of [src, backend]) writeFileSync(join(dir, "KICAD_COMMIT"), "a".repeat(40));
+    writeFileSync(join(src, cli), "pinned");
+    writeFileSync(join(src, "LICENSE"), "license");
+    writeFileSync(join(resources, "pcb/bundle.json"), JSON.stringify({
+      format: 1, target: platform === "linux" ? "linux-x64" : "windows-x64",
+      kicadCli: "kicad/" + cli, stockData: "kicad/share/kicad",
+    }));
+    const context = { electronPlatformName: platform, arch: Arch.x64, appOutDir: root };
+    expect(afterPack.copyBundledKicad(context, src)).toBe(backend);
+    expect(readFileSync(join(backend, cli), "utf8")).toBe("pinned");
+    expect(existsSync(join(backend, "LICENSE"))).toBe(true);
+    expect(existsSync(join(resources, "kicad"))).toBe(false);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
 });

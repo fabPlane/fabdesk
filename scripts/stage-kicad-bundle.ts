@@ -1,7 +1,7 @@
 #!/usr/bin/env bun
 /**
  * Stage the FabPlane KiCad fork next to the desktop packager so afterPack can copy it into
- * `Resources/kicad/`. Without a staged tree, installers ship without KiCad and doctor warns.
+ * `Resources/pcb/kicad/`. Without a staged tree, installers ship without KiCad and doctor warns.
  *
  * Sources (first match wins):
  *   1. `--from <dir>` or `$FABDESK_KICAD_BUNDLE` — local tree already laid out for the target
@@ -286,7 +286,7 @@ async function promoteContents(fromDir: string, stageDir: string): Promise<void>
 
 /**
  * Nightly archives ship as `kicad-cli/{kicad-cli,lib,...}`. Packaging and runtime expect
- * `Resources/kicad/kicad-cli` (a file). Promote that nesting — do not treat "cli found nested"
+ * `Resources/pcb/kicad/kicad-cli` (a file). Promote that nesting — do not treat "cli found nested"
  * as already flat.
  */
 export async function flattenIfNeeded(stageDir: string, os: string): Promise<void> {
