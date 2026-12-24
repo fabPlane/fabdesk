@@ -29,7 +29,7 @@ try {
     const client = new Client({ name: "packed-smoke", version: "1" });
     const transport = new StdioClientTransport({
       command: launcher, args: [
-        "--standalone", "--mode", "review", "--data-dir", join(cwd, "data"), "--project", board],
+        ...(i === 0 ? [] : ["--standalone"]), "--mode", "review", "--data-dir", join(cwd, "data"), "--project", board],
       cwd, env: { ...env, FABDESK_DISABLE_KICAD_CLI: "1", FABDESK_LAZY_BRIDGE: "0" }, stderr: "inherit",
     });
     const start = performance.now();
@@ -44,6 +44,7 @@ try {
         return r.structuredContent;
       }
       const status = await call("fabplane_status");
+      assert.equal(status.runtime, "standalone");
       assert.equal(status.capabilities.kicadCli.state, "missing");
       assert.match(status.capabilities.kicadCli.manualSetup.configure, /KICAD_CLI/);
       const pcb = await call("pcb_inspect", { kinds: ["components", "pads", "unrouted"] });

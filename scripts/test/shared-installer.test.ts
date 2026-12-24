@@ -14,8 +14,11 @@ test.skipIf(process.platform === "win32")(
     try {
       const core = join(home, "core");
       writeFileSync(core, '#!/bin/sh\nprintf "%s\\n" "$@"\n', { mode: 0o755 });
-      await installMcp(core, home);
+      await installMcp(core + "-portable", home, { portable: true });
       const shim = join(home, ".local/bin/fabplane-mcp");
+      expect(readFileSync(shim, "utf8")).toContain("core-portable");
+      await installMcp(core, home);
+      await installMcp(core + "-portable", home, { portable: true });
       expect(
         execFileSync(shim, ["--project", "a b"], { encoding: "utf8", env: { PATH: "" } }),
       ).toBe("mcp-cli\n--project\na b\n");

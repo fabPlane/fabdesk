@@ -21,11 +21,21 @@ Already have fabPlane? Register `fabplane-mcp` as the server command in your
 client. With Desktop closed, the agent starts the installed core directly.
 Use `--standalone` to always start an independent session.
 
-If the command is missing on macOS or Linux, run the installed core's
-`install-mcp` command once and put `~/.local/bin` on PATH. For example, on macOS:
+If you installed a release with the native launcher from a macOS disk image or
+Linux deb, you can register it without opening Desktop or downloading anything.
+Run the command for your platform once.
 
 ```sh
+# macOS
 /Applications/fabPlane.app/Contents/Resources/core/fabdesk-core install-mcp
+
+# Linux deb
+/opt/fabPlane/resources/core/fabdesk-core install-mcp
+```
+
+Then check the command in your shell.
+
+```sh
 export PATH="$HOME/.local/bin:$PATH"
 fabplane-mcp doctor
 ```
@@ -35,7 +45,9 @@ fabplane-mcp doctor
   `~/.local/share/fabplane/builds/<tag>`. Start the app via
   `~/Applications/fabPlane.app` or `~/.local/bin/fabplane`.
   Add `~/.local/bin` to your shell profile. A packaged app also registers
-  `fabplane-mcp` on launch. AppImage mounts only last while the app runs.
+  `fabplane-mcp` on launch. A portable AppImage leaves existing commands
+  alone. Its own launcher only works while the AppImage is mounted. Use the
+  deb or shell installer for independent sessions after closing the GUI.
 - On Unix, `FABPLANE_NO_DESKTOP_APP=1` skips the GUI link. The installed
   application stays intact. Rerun the same tagged script without the flag
   to add the link without downloading the app again. Linux needs
