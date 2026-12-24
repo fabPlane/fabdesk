@@ -76,8 +76,12 @@ jobs:
     if: inputs.installer_tag != ''
     permissions:
       contents: write
-    runs-on: ubuntu-latest
+    runs-on: [self-hosted, Linux, X64, tf-nas-ephemeral, fabdesk]
     steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - run: bash scripts/ci/setup-linux-gh.sh
       - uses: actions/download-artifact@v5
         with:
           name: npm-launcher
