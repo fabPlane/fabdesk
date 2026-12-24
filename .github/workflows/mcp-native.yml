@@ -25,7 +25,7 @@ jobs:
       matrix:
         include:
           - target: darwin-arm64
-            runner: [self-hosted, macOS, ARM64, mac-mini]
+            runner: macos-15
           - target: linux-x64
             runner: [self-hosted, Linux, X64, tf-nas-ephemeral, fabdesk]
     runs-on: ${{ matrix.runner }}
