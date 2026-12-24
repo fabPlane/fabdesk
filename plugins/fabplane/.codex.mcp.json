@@ -1,8 +1,8 @@
 {
   "mcpServers": {
     "fabdesk": {
-      "command": "fabdesk",
-      "args": ["mcp", "--apps"],
+      "command": "fabplane-mcp",
+      "args": ["--apps"],
       "startup_timeout_sec": 30,
       "tool_timeout_sec": 1830
     }

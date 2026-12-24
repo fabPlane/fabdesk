@@ -7,7 +7,8 @@ native MCP server. No sudo, npm, Node.js or separate engine downloads.
 
 Use only the client the user is talking to. Check its existing `fabplane` entry
 with `codex mcp get fabplane --json`, `claude mcp get fabplane` or the client's
-equivalent. If the right version is installed, skip the download and go straight
+equivalent. If the fabPlane plugin already provides the `fabdesk` server, verify
+that connection and skip adding a second server. If the right version is installed, skip the download and go straight
 to verification and registration. Never install another client just for setup.
 
 Detect the OS and CPU. Stop on unsupported targets. Reuse an installed native

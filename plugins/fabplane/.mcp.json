@@ -1,8 +1,8 @@
 {
   "mcpServers": {
     "fabdesk": {
-      "command": "fabdesk",
-      "args": ["mcp"]
+      "command": "fabplane-mcp",
+      "args": []
     }
   }
 }
