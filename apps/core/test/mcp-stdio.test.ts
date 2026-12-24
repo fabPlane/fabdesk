@@ -532,7 +532,7 @@ describe("stdio standalone mode matches daemon v2 default and app toolset exclus
     let health = identity;
     const server = Bun.serve({ port: 0, fetch: () => Response.json(health) });
     try {
-      const hs = { ...identity, port: server.port, startedAt: new Date().toISOString(), token: "fake-token-0123456789", authMode: "local" };
+      const hs = { ...identity, port: server.port, startedAt: new Date().toISOString(), token: crypto.randomUUID(), authMode: "local" };
       await writeFile(path, JSON.stringify(hs));
       expect((await probeLiveDaemon(path)).status).toBe("ready");
       for (const mismatch of [{ pid: 0 }, { channel: "internal" }, { mcpContract: 0 }]) {
@@ -584,7 +584,7 @@ describe("stdio standalone mode matches daemon v2 default and app toolset exclus
           host: "127.0.0.1",
           port: fakeServer.port,
           pid: process.pid,
-          token: "fake-token-0123456789abcdef",
+          token: crypto.randomUUID(),
           version: VERSION,
           startedAt: new Date().toISOString(),
           channel: "public",
@@ -639,7 +639,7 @@ describe("stdio standalone mode matches daemon v2 default and app toolset exclus
             host: "127.0.0.1",
             port: fakeServer.port,
             pid: process.pid,
-            token: "fake-token-0123456789abcdef",
+            token: crypto.randomUUID(),
             version: VERSION,
             startedAt: new Date().toISOString(),
             channel: "public",

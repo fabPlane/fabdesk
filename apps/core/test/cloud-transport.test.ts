@@ -12,7 +12,8 @@ let downstream: ReturnType<typeof Bun.serve>;
 let downstreamPort = 0;
 let reply = { status: 200, body: JSON.stringify({ visibility: "private" }) };
 let calls = 0;
-let token: string | null = "synthetic-cloud-token";
+const cloudToken = crypto.randomUUID();
+let token: string | null = cloudToken;
 let projectId: string;
 const savedEnv = { ...process.env };
 function startDownstream() {
@@ -23,7 +24,7 @@ function startDownstream() {
       calls++;
       expect(new URL(request.url).pathname).toBe(`/v1/private/project-shares/${projectId}`);
       expect(request.method).toBe("GET");
-      expect(request.headers.get("authorization")).toBe("Bearer synthetic-cloud-token");
+      expect(request.headers.get("authorization")).toBe(`Bearer ${cloudToken}`);
       return new Response(reply.body, {
         status: reply.status,
         headers: { "content-type": "application/json" },
@@ -104,7 +105,7 @@ test("GET share reports a refused cloud connection as unavailable, then recovers
       message: "Could not reach fabplane.com. Check your connection and try again.",
     });
     expect(body).not.toHaveProperty("visibility");
-    expect(JSON.stringify(body)).not.toContain("synthetic-cloud-token");
+    expect(JSON.stringify(body)).not.toContain(cloudToken);
   } finally {
     downstream = startDownstream();
   }
@@ -151,7 +152,7 @@ test("signed-out and missing local project still fail before contacting the clou
   try {
     expect((await share()).status).toBe(401);
   } finally {
-    token = "synthetic-cloud-token";
+    token = cloudToken;
   }
   expect((await request("/projects/missing/share")).status).toBe(404);
   expect(calls).toBe(before);
@@ -169,7 +170,7 @@ test("malformed cloud JSON remains an internal failure, not a connection failure
 });
 
 test("invalid request construction remains a TypeError outside the fetch failure boundary", async () => {
-  const api = cloudApiFactory({ origin: "http://[invalid", token: "synthetic-cloud-token" });
+  const api = cloudApiFactory({ origin: "http://[invalid", token: cloudToken });
   const error = await api.getProjectShare!("local").catch((error) => error);
   expect(error).toBeInstanceOf(TypeError);
   expect(error).not.toHaveProperty("status");
