@@ -11,8 +11,8 @@ import { z } from "zod/v4";
 type Files = Map<string, Buffer | string>;
 
 async function blankFiles(cli: KicadCli | null, signal: AbortSignal): Promise<Files> {
-  if (!cli) throw Error("Project creation needs KiCad CLI. Use the full standalone kit or configure KICAD_CLI.");
-  // As in the offline kit, ask the selected KiCad build for its native format.
+  if (!cli) throw Error("Project creation needs KiCad CLI. Install fabPlane or configure KICAD_CLI.");
+  // Ask the selected KiCad build for its native format.
   const temp = await mkdtemp(join(tmpdir(), "fabplane-blank-"));
   try {
     const files: Files = new Map([["board.kicad_pro", "{}\n"]]);

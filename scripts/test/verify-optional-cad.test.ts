@@ -14,7 +14,7 @@ function verify(withInvalidCad: boolean) {
     ])
       mkdirSync(join(resources, directory), { recursive: true });
     const core = join(resources, "core/fabdesk-core");
-    writeFileSync(core, "#!/bin/sh\necho 0.2.144\n");
+    writeFileSync(core, '#!/bin/sh\nif [ "$1" = mcp-cli ]; then echo "fabplane-mcp doctor"; else echo 0.2.144; fi\n');
     chmodSync(core, 0o755);
     for (const path of [
       "kicad/kicad-cli", "pcb/bridge", "pcb/kicad-cli",

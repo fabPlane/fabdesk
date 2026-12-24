@@ -4,6 +4,7 @@ import { mkdir, rename, symlink } from "node:fs/promises";
 import { randomUUID } from "node:crypto";
 import { fileURLToPath } from "node:url";
 import { isCoreReady, type CoreInfo } from "../shared/core-info";
+import { installMcp } from "../../../core/src/install-mcp";
 import { CoreSupervisor } from "./core-supervisor";
 import { applyDesktopIdentity, developmentIconFile, syncLinuxDevDesktopEntry } from "./dev-profile";
 import { broadcastFabMillState, registerFabMillIpc, registerIpc } from "./ipc";
@@ -332,7 +333,8 @@ if (!app.requestSingleInstanceLock()) {
     // AppImage mounts change on every launch. Keep previously generated project
     // commands pointing at the current mount while Desktop is running.
     let mcpExecutable = coreBin;
-    if (app.isPackaged && process.platform === "linux" && process.env["APPIMAGE"]) {
+    const portable = process.platform === "linux" && Boolean(process.env["APPIMAGE"]);
+    if (app.isPackaged && portable) {
       const link = join(app.getPath("userData"), "fabdesk-mcp-core");
       const temporary = link + "." + randomUUID();
       try {
@@ -342,6 +344,11 @@ if (!app.requestSingleInstanceLock()) {
       } catch (error) {
         console.warn("Could not persist the AppImage MCP path", error);
       }
+    }
+    if (app.isPackaged && process.platform !== "win32" && !process.env["FABDESK_CORE_BIN"]) {
+      await installMcp(mcpExecutable, undefined, { portable }).catch(error =>
+        console.warn("Cannot link fabplane-mcp", error),
+      );
     }
     const coreExtraEnv = {
       ...(app.isPackaged && !process.env["FABDESK_CORE_BIN"] ? { FABDESK_PROJECT_MCP_BIN: mcpExecutable } : {}),

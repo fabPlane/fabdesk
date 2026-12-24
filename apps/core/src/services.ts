@@ -292,6 +292,7 @@ export async function createServices(
             const port = await availableLoopbackPort();
             cmd.url = `http://127.0.0.1:${port}`;
             cmd.env.FP_PCB_PORT = String(port);
+            cmd.env.PORT = String(port);
             cmd.env.FABDESK_FP_PCB_BRIDGE_URL = cmd.url;
           }
           // If the bundle lacked Freerouting, propagate a managed/installed Freerouting JAR + Java.

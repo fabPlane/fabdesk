@@ -28,6 +28,11 @@ test.skipIf(!Bun.which("7z"))("a flat Windows installer requires the build's PCB
       expect(result.exitCode).toBe(1);
       expect(result.stderr.toString()).toContain("PCB console preload is missing or empty");
     }
+    writeFileSync(preload, "fixture");
+    expect(verify().stderr.toString()).toContain("missing Windows MCP launcher file");
+    mkdirSync(join(app, "cli"));
+    for (const name of ["fabplane-mcp.cmd", "mcp-path.ps1"])
+      writeFileSync(join(app, "cli", name), readFileSync(resolve(import.meta.dir, "../../apps/desktop/scripts", name)));
     writeFileSync(preload, "const tools = [");
     const broken = verify();
     expect(broken.exitCode).toBe(1);
