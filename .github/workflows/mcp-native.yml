@@ -16,7 +16,16 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  # Use Desktop's reservation and hosted fallback. Only the reservation jobs
+  # can write the lease ref. The jobs that check out and run code stay read-only.
+  select-macos:
+    if: github.event_name == 'workflow_dispatch' || github.event.pull_request.head.repo.full_name == github.repository
+    permissions:
+      contents: write
+    uses: ./.github/workflows/select-macos-runner.yml
+
   smoke:
+    needs: select-macos
     name: MCP design (${{ matrix.target }})
     # Never execute code from a fork on either private runner.
     if: github.event_name == 'workflow_dispatch' || github.event.pull_request.head.repo.full_name == github.repository
@@ -25,7 +34,7 @@ jobs:
       matrix:
         include:
           - target: darwin-arm64
-            runner: [self-hosted, macOS, ARM64, mac-mini]
+            runner: ${{ fromJSON(needs.select-macos.outputs.runner) }}
           - target: linux-x64
             runner: [self-hosted, Linux, X64, tf-nas-ephemeral, fabdesk]
     runs-on: ${{ matrix.runner }}
@@ -79,3 +88,12 @@ jobs:
           ln -s "../pcb/$TARGET" dist/resources/pcb
           ln -s pcb/kicad dist/resources/kicad
           node scripts/mcp-launcher/smoke.mjs dist/resources
+
+  release-macos:
+    needs: [select-macos, smoke]
+    if: always() && needs.select-macos.outputs.lease != ''
+    permissions:
+      contents: write
+    uses: ./.github/workflows/release-macos-runner.yml
+    with:
+      lease: ${{ needs.select-macos.outputs.lease }}

@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { installMcp } from "../../apps/core/src/install-mcp";
 import { buildManifest } from "../release-manifest";
-import { renderInstaller } from "../mcp-launcher/render";
+import { renderInstaller, writeLocalInstaller } from "../mcp-launcher/render";
 
 test.skipIf(process.platform === "win32")(
   "managed shim quotes paths, forwards arguments and protects other commands",
@@ -86,6 +86,19 @@ test.skipIf(process.platform !== "linux" || process.arch !== "x64" || !Bun.which
           },
           stdio: "pipe",
         });
+      const target = "bun-linux-x64";
+      const sums = join(home, `SHA256SUMS-${target}.txt`);
+      const hash = manifest.assets.find((asset) => asset.kind === "deb")!.sha256;
+      writeFileSync(sums, `${hash}  fabplane-linux-x64.deb\n`);
+      writeLocalInstaller(home, target, "v1");
+      const local = join(home, "install.sh");
+      const install = () =>
+        execFileSync("sh", [local], {
+          env: { HOME: home, PATH: home + ":/usr/bin:/bin", FABPLANE_NO_DESKTOP_APP: "1" },
+          stdio: "pipe",
+        });
+      execFileSync("sha256sum", ["-c", sums], { cwd: home });
+      install();
       run("1");
       const link = join(home, ".local/bin/fabplane");
       expect(existsSync(link)).toBe(false);
@@ -100,6 +113,8 @@ test.skipIf(process.platform !== "linux" || process.arch !== "x64" || !Bun.which
       expect(() => run("0", renderInstaller({ ...manifest, tag: "v2" }))).toThrow(
         "checksum mismatch",
       );
+      writeLocalInstaller(home, target, "v2");
+      expect(() => install()).toThrow("checksum mismatch");
       expect(readFileSync(join(home, "log"), "utf8")).toBe(log);
       run("1");
       expect(readFileSync(join(home, "log"), "utf8")).toEndWith(
@@ -110,3 +125,35 @@ test.skipIf(process.platform !== "linux" || process.arch !== "x64" || !Bun.which
     }
   },
 );
+
+test("internal artifacts select one local package and reject unsafe or ambiguous names", () => {
+  const dir = mkdtempSync(join(tmpdir(), "installer "));
+  try {
+    for (const [target, name, script] of [
+      ["bun-darwin-arm64", "fabplane-mac-arm64.zip", "install.sh"],
+      ["bun-windows-x64", "fabplane-win-x64.exe", "install.ps1"],
+    ] as const) {
+      const sums = join(dir, `SHA256SUMS-${target}.txt`);
+      const line = `${"a".repeat(64)}  ${name}\n`;
+      writeFileSync(sums, line);
+      writeLocalInstaller(dir, target, "v1");
+      const content = readFileSync(join(dir, script), "utf8");
+      expect(content).toContain(`'${name}'`);
+      expect(content).not.toMatch(/@\w+@/);
+      if (script === "install.sh" && process.platform === "linux" && process.arch === "x64") {
+        expect(() =>
+          execFileSync("sh", [join(dir, script)], {
+            env: { HOME: dir, PATH: process.env.PATH },
+            stdio: "pipe",
+          }),
+        ).toThrow("different platform");
+      }
+      writeFileSync(sums, line + line);
+      expect(() => writeLocalInstaller(dir, target, "v1")).toThrow("Invalid Desktop asset");
+      writeFileSync(sums, line.replace(name, "../" + name));
+      expect(() => writeLocalInstaller(dir, target, "v1")).toThrow("checksum entry");
+    }
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});

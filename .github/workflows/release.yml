@@ -435,6 +435,10 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: gh release upload "${{ needs.version.outputs.tag }}" release-out/* --clobber
 
+      - name: Include the shared installer with the verified local package
+        if: env.CHANNEL == 'internal' || github.ref != 'refs/heads/main'
+        run: bun scripts/mcp-launcher/render.ts --local release-out ${{ matrix.target }} "${{ needs.version.outputs.tag }}"
+
       - name: Upload internal or branch installers
         if: env.CHANNEL == 'internal' || github.ref != 'refs/heads/main'
         uses: actions/upload-artifact@v6

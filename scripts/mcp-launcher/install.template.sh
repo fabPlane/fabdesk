@@ -7,6 +7,7 @@ case "$(uname -s):$(uname -m)" in
   Darwin:arm64) os=mac; url='@mac_url@'; sha='@mac_sha@' ;;
   *) fail 'Requires Linux x64 or Apple Silicon macOS.' ;;
 esac
+[ -n "$url" ] || fail 'This artifact is for a different platform.'
 base="$HOME/.local/share/fabplane/builds"
 dest="$base/@tag@"
 bin="$HOME/.local/bin"
@@ -31,16 +32,20 @@ if [ "$headless" != 1 ]; then
     case "$(readlink "$link")" in "$base"/*) ;; *) fail "Unmanaged link: $link" ;; esac
   elif [ -e "$link" ]; then fail "Already exists: $link"; fi
 fi
+[ ! -L "$dest" ] || fail "Unexpected build link: $dest"
 if [ ! -d "$dest" ]; then
-  curl --proto '=https' --proto-redir '=https' -fsSL --retry 3 "$url" -o "$tmp/archive"
-  if [ "$os" = mac ]; then actual=$(shasum -a 256 "$tmp/archive"); else actual=$(sha256sum "$tmp/archive"); fi
+  case "$url" in
+    https://*) archive="$tmp/download"; curl --proto '=https' --proto-redir '=https' -fsSL --retry 3 "$url" -o "$archive" ;;
+    *) archive="$(dirname "$0")/$url" ;;
+  esac
+  if [ "$os" = mac ]; then actual=$(shasum -a 256 "$archive"); else actual=$(sha256sum "$archive"); fi
   [ "${actual%% *}" = "$sha" ] || fail 'Desktop download checksum mismatch.'
   mkdir "$tmp/build"
   if [ "$os" = mac ]; then
-    ditto -x -k "$tmp/archive" "$tmp/unpack"
+    ditto -x -k "$archive" "$tmp/unpack"
     src="$tmp/unpack/$app"
   else
-    dpkg-deb -x "$tmp/archive" "$tmp/unpack"
+    dpkg-deb -x "$archive" "$tmp/unpack"
     set -- "$tmp/unpack"/opt/*/resources/core/fabdesk-core
     [ "$#" = 1 ] && [ -x "$1" ] || fail 'Unexpected Desktop layout.'
     res=${1%/core/fabdesk-core}

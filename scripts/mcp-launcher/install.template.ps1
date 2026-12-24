@@ -3,9 +3,14 @@ $ErrorActionPreference = 'Stop'
 $work = Join-Path ([IO.Path]::GetTempPath()) ([guid]::NewGuid().ToString())
 New-Item -Type Directory -Path $work | Out-Null
 try {
-  $exe = Join-Path $work 'fabplane.exe'
-  Invoke-WebRequest -UseBasicParsing -Uri '@win_url@' -OutFile $exe
-  if ((Get-FileHash $exe -Algorithm SHA256).Hash -ne '@win_sha@') { throw 'Desktop download checksum mismatch.' }
+  $source = '@win_url@'
+  if ($source.StartsWith('https://')) {
+    $exe = Join-Path $work 'fabplane.exe'
+    Invoke-WebRequest -UseBasicParsing -Uri $source -OutFile $exe
+  } else {
+    $exe = Join-Path $PSScriptRoot $source
+  }
+  if ((Get-FileHash -LiteralPath $exe -Algorithm SHA256).Hash -ne '@win_sha@') { throw 'Desktop download checksum mismatch.' }
   $options = @{ FilePath = $exe; Wait = $true; PassThru = $true }
   if ($env:FABPLANE_NO_DESKTOP_APP -eq '1') {
     $options.ArgumentList = @('/S', '/currentuser')

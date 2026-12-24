@@ -1,69 +1,56 @@
 # Install fabPlane for this agent
 
-Install once for the current user, keep the GUI closed and register the bundled MCP server.
-Use the platform's native package. No sudo, npm, Node.js or separate engine downloads.
+Install once for the current user and keep the GUI closed. Use the bundled
+native MCP server. No sudo, npm, Node.js or separate engine downloads.
 
-## Choose the build
+## Choose one build
 
-Detect the OS and CPU. Support Linux x64, Apple Silicon macOS and Windows x64.
-Stop on other targets. Check for an existing installation first. Reuse a compatible
-native core, matching the exact version if the user requested one. Ask before
-replacing an installation or changing an unrelated MCP entry.
+Detect the OS and CPU. Stop on unsupported targets. Reuse an installed native
+core if it supports `mcp-cli` and matches the requested build. Check existing
+registrations first. Preserve unrelated commands, client settings and projects.
+Leave older system installations in place. Ask before replacing an existing app.
 
-For a normal install, use the latest [public release](https://github.com/fabPlane/fabdesk/releases/latest)
-with the native installer for this platform. Download `install.sh` or `install.ps1`
-and `SHA256SUMS` from the same tag. Verify the script's SHA-256 before running it.
-Set `FABPLANE_NO_DESKTOP_APP=1` for that invocation. Run the verified script with
-`sh` or PowerShell. It checks the Desktop download and installs the full app.
-
-For **PR #204 testing**, or when explicitly using this PR's guide before the first
-native public release, follow the preview steps below instead. Never silently
-substitute a preview for a requested public release.
-
-## Preview only · PR #204
-
-Use version **0.4.72** from [run 51529472843](https://github.com/fabPlane/fabdesk/actions/runs/51529472843),
-commit `55b639868f5e5b1ffce938bcb4d440ea45318c79`. Download only the matching
-artifact into a fresh temporary directory with authenticated GitHub access.
-
-```sh
-gh run download 51529472843 -R fabPlane/fabdesk -n <artifact-name> -D <temporary-directory>
-```
-
-| Platform | Artifact name | Installer inside |
+| Platform | Script | Internal artifact |
 | --- | --- | --- |
-| Linux x64 | `installers-bun-linux-x64` | `.deb` |
-| macOS Apple Silicon | `installers-bun-darwin-arm64` | application `.zip` |
-| Windows x64 | `installers-bun-windows-x64` | `.exe` |
+| Linux x64 with dpkg-deb | install.sh | installers-bun-linux-x64 |
+| Apple Silicon macOS | install.sh | installers-bun-darwin-arm64 |
+| Windows x64 | install.ps1 | installers-bun-windows-x64 |
 
-Compare the selected file's SHA-256 to its exact filename in the included
-`SHA256SUMS-*.txt`. Stop on missing or mismatched checksums. If the artifact
-has expired, request a fresh build. Keep OS security checks enabled.
+- **Public release** (default). Use the requested Desktop tag or the latest stable
+  [fabPlane release](https://github.com/fabPlane/fabdesk/releases/latest).
+  Require a Desktop tag like `v0.4.72` with `manifest.json`. Download the script
+  and `SHA256SUMS` from that same tag. Stop if the unified installer is unavailable.
+- **Internal build** (only when requested). For a PR, find its latest successful
+  internal Release workflow on the PR head commit. For a specified run, verify its
+  repository, Release workflow and commit. Download the matching artifact into
+  a fresh directory with authenticated GitHub access. Keep its files together.
+  Use the included `SHA256SUMS-bun-*.txt`. Stop if the artifact expired or the
+  script is missing. Never silently switch builds.
 
-On Unix, stage in a temporary sibling of `~/.local/share/fabplane/builds/v0.4.72`.
-Move the completed build into that version directory only if the destination is free.
+  ```sh
+  gh run download <run-id> -R fabPlane/fabdesk -n <artifact-name> -D <fresh-directory>
+  ```
 
-- **Linux** — Extract the deb with `dpkg-deb -x`. Keep the entire extracted
-  `opt/fabPlane` directory as `fabplane` inside the build. Leave `/opt/fabPlane`
-  untouched. The core is `fabplane/resources/core/fabdesk-core`.
-- **macOS** — Extract the app ZIP with `ditto -x -k` and keep the intact
-  `fabPlane.app` inside the build. The core is
-  `fabPlane.app/Contents/Resources/core/fabdesk-core`.
-- **Windows** — Run the verified installer with `/S /currentuser`, wait for it
-  to exit and check its exit code. Refresh the user PATH. Locate the installed
-  `resources\cli\fabplane-mcp.cmd` and sibling `resources\core\fabdesk-core.exe`.
+## Install and connect
 
-## Register and verify
+Verify the script's SHA-256 against its exact, unique filename in the checksum
+file before running it. Stop on any mismatch. Set `FABPLANE_NO_DESKTOP_APP=1`
+only for this invocation. Run the script from disk with `sh` or PowerShell
+`-File`. It verifies the Desktop package before installing. Keep OS security
+checks enabled. Report any missing host dependencies.
 
-1. On Unix, run the installed core with `install-mcp` if needed. Put
-   `~/.local/bin` on PATH for this session. Verify the selected core with
-   `version` and run `fabplane-mcp doctor`. Report any missing host libraries.
+1. On Unix, add `~/.local/bin` to this session's PATH. For an existing app
+   without a launcher, run its `resources/core/fabdesk-core install-mcp`
+   (on macOS use `Contents/Resources/core/fabdesk-core`). On Windows refresh
+   the user PATH and locate `resources\cli\fabplane-mcp.cmd` and the sibling
+   `resources\core\fabdesk-core.exe`. Check the selected core's `version`
+   and run `fabplane-mcp doctor`.
 2. Register one stdio server named `fabplane` in this agent's native settings.
-   Use the persistent absolute path to `fabplane-mcp` with no arguments.
-   For Windows clients that need an executable, use the installed
-   `fabdesk-core.exe` with the single argument `mcp-cli`. Preserve other settings.
-3. Test in a fresh writable folder outside the install and download directories.
-   Choose an unused project name and run:
+   Use the absolute launcher path with no arguments on Unix. On Windows use
+   the absolute core executable with one argument, `mcp-cli`. For example,
+   with Codex on Unix run `codex mcp add fabplane -- "$HOME/.local/bin/fabplane-mcp"`.
+   Read back the saved command. Leave an identical entry alone.
+3. In a fresh writable directory outside the installation, run the following.
 
    ```sh
    fabplane-mcp init my-test-board
@@ -74,5 +61,4 @@ Move the completed build into that version directory only if the destination is 
 
 4. Confirm standalone runtime, edit access and tool discovery. Report the version,
    paths, engine checks and registration status. If a client restart is needed,
-   say so and distinguish the command-line checks from a verified client connection.
-   Leave existing designs untouched.
+   say so and distinguish command-line checks from a verified client connection.
