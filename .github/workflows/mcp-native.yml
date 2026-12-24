@@ -87,6 +87,8 @@ jobs:
         with:
           node-version: 22
           package-manager-cache: false
+      - name: Exercise one-line installer and shared cache
+        run: node scripts/mcp-launcher/installer-smoke.mjs
       - name: Exercise concurrent installation, upgrade failure and rollback
         run: node scripts/mcp-launcher/cache-smoke.mjs
       - name: Resolve the launcher through npx and route after removing the npm cache

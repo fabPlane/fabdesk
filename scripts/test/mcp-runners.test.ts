@@ -21,6 +21,6 @@ test("native MCP runs on the NAS and Mac mini for trusted revisions only", () =>
 
 test("npm preparation and publishing use only the NAS", () => {
   const npm = jobs("mcp-npm");
-  expect(Object.keys(npm)).toEqual(["prepare", "publish"]);
+  expect(Object.keys(npm)).toEqual(["prepare", "upload-installer", "publish"]);
   for (const name of Object.keys(npm)) expect(npm[name]["runs-on"]).toEqual(nas);
 });

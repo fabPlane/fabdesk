@@ -1,10 +1,44 @@
 # fabPlane
 
-fabPlane is a desktop PCB design application for macOS, Linux and Windows.
-In Desktop, describe a circuit or start with a sketch. An agent can build a
-KiCad board, show routing progress and run local checks. The same core also
-serves coding agents over the Model Context Protocol (MCP), so you can work
-with an existing KiCad design from the terminal.
+fabPlane is a desktop PCB design application and local KiCad MCP server for macOS, Linux and Windows.
+
+## Quickstart (MCP)
+
+Paste this into your coding agent:
+
+> Find a tagged fabPlane/fabdesk GitHub Release with install.sh for macOS
+> (Apple Silicon) or Linux (x64), or install.ps1 for Windows (x64). Use the
+> installer for my platform. On Unix, prepend ~/.local/bin to PATH. Run
+> `fabplane-mcp init ./my-board` and `fabplane-mcp call ./my-board fabplane_status`
+> to confirm standalone edit access. If no matching installer is available,
+> show me the local setup options in docs/mcp-install.md.
+
+### Terminal setup
+
+Requires Node.js 22+. Choose a [release](https://github.com/fabPlane/fabdesk/releases)
+that lists the installer for your platform and replace `<tag>` with its tag.
+Desktop releases may omit MCP. If no matching installer is available, use
+the [local archive or development setup](docs/mcp-install.md).
+
+```sh
+# macOS (Apple Silicon) / Linux (x64)
+curl -fsSL "https://github.com/fabPlane/fabdesk/releases/download/<tag>/install.sh" | sh
+export PATH="$HOME/.local/bin:$PATH"
+fabplane-mcp init ./my-board && cd ./my-board
+```
+
+```powershell
+# Windows (x64 PowerShell)
+irm "https://github.com/fabPlane/fabdesk/releases/download/<tag>/install.ps1" | iex
+fabplane-mcp init .\my-board; cd .\my-board
+```
+
+On Unix, add the export to your shell profile for future sessions.
+Open Claude Code or Codex in the new folder and ask it to run
+`fabplane_status`, or run `fabplane-mcp call . fabplane_status` to verify
+standalone edit access.
+
+Bundles KiCad CLI, symbol/footprint libraries, Freerouting, and Java — works locally with no account or Desktop app required. See [docs/mcp-install.md](docs/mcp-install.md) for read-only review mode and offline/manual setup.
 
 ## Start a PCB design
 

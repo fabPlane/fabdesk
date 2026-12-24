@@ -2,7 +2,7 @@
 // Local smoke builds use a loopback server, one target and a private package.
 import { createHash } from "node:crypto";
 import { createReadStream } from "node:fs";
-import { chmod, copyFile, mkdir, mkdtemp, readdir, rm, stat, writeFile } from "node:fs/promises";
+import { chmod, copyFile, mkdir, mkdtemp, readFile, readdir, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { npm } from "./npm.mjs";
@@ -52,13 +52,47 @@ try {
   await copyFile("LICENSE", join(stage, "LICENSE"));
   await chmod(join(stage, "bootstrap.mjs"), 0o755);
   await writeFile(join(stage, "assets.json"), JSON.stringify(assets, null, 2));
+  const releaseVersion = "0.0.0-rc.g" + revision;
   await writeFile(join(stage, "package.json"), JSON.stringify({
-    name: "@fabplane/mcp", version: "0.0.0-rc.g" + revision, private: local,
+    name: "@fabplane/mcp", version: releaseVersion, private: local,
     license: "Apache-2.0", description: "Local fabPlane MCP server for KiCad design and review",
     mcpName: "io.github.fabPlane/fabplane", bin: { "fabplane-mcp": "bootstrap.mjs" },
     engines: { node: ">=22" }, publishConfig: { access: "public", tag: "next" },
   }, null, 2));
   npm(["pack", "--silent", "--ignore-scripts", "--pack-destination", out], { cwd: stage, stdio: "inherit" });
+  const render = (template, vars) =>
+    Object.entries(vars).reduce((text, [k, v]) => text.replaceAll(`@${k}@`, String(v ?? "")), template);
+  // A reused output directory must never retain an installer for an absent kit.
+  if (assets["linux-x64"] || assets["darwin-arm64"]) {
+    const shTemplate = await readFile(new URL("./install.template.sh", import.meta.url), "utf8");
+    const shOut = join(out, "install.sh");
+    await writeFile(shOut, render(shTemplate.replaceAll("\r\n", "\n"), {
+      RELEASE_VERSION: releaseVersion,
+      LINUX_X64_VERSION: assets["linux-x64"]?.version ?? "",
+      LINUX_X64_URL: assets["linux-x64"]?.url ?? "",
+      LINUX_X64_BYTES: assets["linux-x64"]?.bytes ?? "",
+      LINUX_X64_SHA256: assets["linux-x64"]?.sha256 ?? "",
+      DARWIN_ARM64_VERSION: assets["darwin-arm64"]?.version ?? "",
+      DARWIN_ARM64_URL: assets["darwin-arm64"]?.url ?? "",
+      DARWIN_ARM64_BYTES: assets["darwin-arm64"]?.bytes ?? "",
+      DARWIN_ARM64_SHA256: assets["darwin-arm64"]?.sha256 ?? "",
+    }));
+    await chmod(shOut, 0o755);
+  } else {
+    await rm(join(out, "install.sh"), { force: true });
+  }
+  if (assets["windows-x64"]) {
+    const ps1Template = await readFile(new URL("./install.template.ps1", import.meta.url), "utf8");
+    await writeFile(join(out, "install.ps1"), render(ps1Template, {
+      RELEASE_VERSION: releaseVersion,
+      WIN_VERSION: assets["windows-x64"]?.version ?? "",
+      WIN_URL: assets["windows-x64"]?.url ?? "",
+      WIN_BYTES: assets["windows-x64"]?.bytes ?? "",
+      WIN_SHA256: assets["windows-x64"]?.sha256 ?? "",
+    }));
+  } else {
+    await rm(join(out, "install.ps1"), { force: true });
+  }
 } finally {
   await rm(stage, { recursive: true, force: true });
 }

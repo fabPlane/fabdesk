@@ -10,6 +10,10 @@ on:
         description: Public HTTPS directory containing the two tested .tgz files
         type: string
         required: true
+      installer_tag:
+        description: Optional existing GitHub Release tag for uploading install.sh
+        type: string
+        required: false
       publish:
         description: Publish to the npm next tag using trusted publishing
         type: boolean
@@ -62,8 +66,36 @@ jobs:
       - uses: actions/upload-artifact@v6
         with:
           name: npm-launcher
-          path: dist/npm/*.tgz
+          path: |
+            dist/npm/*.tgz
+            dist/npm/install.sh
           if-no-files-found: error
+
+  upload-installer:
+    needs: prepare
+    if: inputs.installer_tag != ''
+    permissions:
+      contents: write
+    runs-on: [self-hosted, Linux, X64, tf-nas-ephemeral, fabdesk]
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - run: bash scripts/ci/setup-linux-gh.sh
+      - uses: actions/download-artifact@v5
+        with:
+          name: npm-launcher
+          path: dist/npm
+      - name: Attach installer to the release containing the verified kits
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ inputs.installer_tag }}
+          BASE: ${{ inputs.asset_base }}
+        run: |
+          set -euo pipefail
+          [[ "$TAG" =~ ^[a-zA-Z0-9][a-zA-Z0-9._-]*$ ]]
+          [[ "${BASE%/}" == "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/releases/download/$TAG" ]]
+          gh release upload "$TAG" dist/npm/install.sh --repo "$GITHUB_REPOSITORY"
 
   publish:
     needs: prepare

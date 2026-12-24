@@ -281,7 +281,43 @@ returned `candidatePath`. For an interrupted write, inspect `job_control` with `
 and reconcile saved files with the reported receipt or backup before retrying. Reconnection
 does not replay a write. Independent runtimes do not transfer running jobs.
 
-## Lightweight npm launcher
+## Lightweight npm launcher and one-line installers
+
+`pack-npm.mjs` generates the lightweight `@fabplane/mcp` npm launcher and
+standalone one-line installers for the included kits (`install.sh` for macOS Apple Silicon / Linux x64,
+`install.ps1` for Windows x64) pinned to the exact release URLs, byte sizes, and
+SHA-256 checksums.
+
+### One-line install (GitHub Release)
+
+Replace `<tag>` with a [release tag](https://github.com/fabPlane/fabdesk/releases)
+that includes the script for your platform. On Unix, add the PATH export
+to your shell profile for future sessions. Windows updates both the current
+session and user PATH by default. Set `$env:FABPLANE_MCP_SESSION_ONLY = '1'`
+before installation to skip the persistent PATH change.
+
+macOS (Apple Silicon) and Linux (x64):
+
+```sh
+curl -fsSL "https://github.com/fabPlane/fabdesk/releases/download/<tag>/install.sh" | sh
+export PATH="$HOME/.local/bin:$PATH"
+```
+
+Windows (x64 PowerShell):
+
+```powershell
+irm "https://github.com/fabPlane/fabdesk/releases/download/<tag>/install.ps1" | iex
+```
+
+Each installer checks Node.js 22+, platform support, and free disk space (~2 GiB
+plus the archive) before downloading, verifies the SHA-256 checksum, atomically
+stages the kit into `~/.local/share/fabplane/mcp/<version>` (shared with `npx`
+and `setup.cjs`), installs a `fabplane-mcp` shim (`~/.local/bin/fabplane-mcp`
+on Unix; `%LOCALAPPDATA%\fabplane\bin\fabplane-mcp.cmd` on Windows), runs
+`fabplane-mcp doctor`, and prints next steps. It never modifies global Claude
+Code or Codex configuration.
+
+### Lightweight npm launcher
 
 The launcher is still unpublished. After a prerelease, use
 `npx -y @fabplane/mcp@next doctor` before connecting a client, then
@@ -335,6 +371,23 @@ Loopback packages are private and only include their test host.
    trusted publishing for `mcp-npm.yml` and select publish on dispatch.
    The workflow never updates latest. Test the published next tag in a
    clean profile before promoting it.
+
+### Publish installers
+
+For Linux and macOS, upload the tested archives to a tagged GitHub Release.
+Set `asset_base` to `https://github.com/fabPlane/fabdesk/releases/download/<tag>`
+and `installer_tag` to the same tag in **Prepare or publish MCP next**.
+This attaches `install.sh` without replacing an existing asset. Leave
+`installer_tag` empty for a dry run. npm publishing is independent.
+
+For a three-platform release, upload all three tested archives from the same
+revision first. Run the following from that checkout with `TAG` set to the
+release tag and each archive under `dist/kits/<target>/`.
+
+```sh
+node scripts/mcp-launcher/pack-npm.mjs dist/kits "https://github.com/fabPlane/fabdesk/releases/download/$TAG" dist/npm
+gh release upload "$TAG" dist/npm/install.sh dist/npm/install.ps1
+```
 
 ## Build and verify the npm candidate
 
