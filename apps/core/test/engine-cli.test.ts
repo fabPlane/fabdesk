@@ -605,3 +605,30 @@ describe("fabplane_status truthfulness for broken overrides and missing engines"
     expect(data.capabilities.routers.fab_router.state).toBe("missing");
   });
 });
+
+test("engine verify and MCP share the bundle, preserving explicit overrides", async () => {
+  const { bundledEngines } = await import("../src/bundled-engines");
+  const home = await mkdtemp(join(tmpdir(), "engine paths "));
+  tempDirs.push(home);
+  const root = join(home, "pcb");
+  mkdirSync(join(root, "parts", "SMD.pretty"), { recursive: true });
+  writeFileSync(join(root, "router.jar"), "test");
+  writeFileSync(join(root, "java"), "test");
+  const manifest = join(root, "bundle.json");
+  writeFileSync(manifest, JSON.stringify({
+    footprints: "parts", symbols: "missing",
+    freerouting: { jar: "router.jar", java: "java", version: "2.4.1" },
+  }));
+  const env = { FABDESK_RESOURCES: home };
+  expect(bundledEngines(env).defaults).toEqual({
+    KICAD_FOOTPRINT_DIR: join(root, "parts"),
+    FREEROUTING_JAR: join(root, "router.jar"),
+    FABDESK_FREEROUTING_JAVA: join(root, "java"),
+    FABDESK_BUNDLED_FREEROUTING_VERSION: "2.4.1",
+  });
+  expect(bundledEngines({ FABDESK_FP_PCB_BUNDLE: manifest, KICAD_FOOTPRINT_DIR: "custom",
+    FREEROUTING_JAR: "custom", FP_PCB_JAVA: "custom" }).defaults).toEqual({});
+  expect(await runEngineCommand({ action: "verify", packArg: "kicad-libraries",
+    home, settings: Settings.parse({}), env, stdout: () => {} })).toBe(0);
+  expect(env).toEqual({ FABDESK_RESOURCES: home });
+});

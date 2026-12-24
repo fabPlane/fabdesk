@@ -1,3 +1,4 @@
+import { bundledEngines } from "./bundled-engines";
 /**
  * `fabdesk-core engine <list|plan|install|verify|rollback>` CLI commands.
  *
@@ -435,7 +436,8 @@ export async function runEngineCommand(opts: {
   stdout?: (text: string) => void;
   stderr?: (text: string) => void;
 }): Promise<number> {
-  const env = opts.env ?? process.env;
+  const source = opts.env ?? process.env;
+  const env = { ...source, ...bundledEngines(source).defaults };
   const writeOut = opts.stdout ?? ((s) => process.stdout.write(s));
   const writeErr = opts.stderr ?? ((s) => process.stderr.write(s));
   const routers = createRouterRegistry({

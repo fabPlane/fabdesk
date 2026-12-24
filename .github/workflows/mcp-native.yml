@@ -58,7 +58,16 @@ jobs:
         with:
           bun-version: 1.4.0
           no-cache: true
-      - run: bun install --frozen-lockfile --ignore-scripts
+      - name: Install locked dependencies
+        run: |
+          set -euo pipefail
+          log=$(mktemp "$RUNNER_TEMP/bun-install.XXXXXX")
+          if ! bun install --frozen-lockfile --ignore-scripts 2>&1 | tee "$log"; then
+            grep -Fq 'error: Fail extracting tarball' "$log" || exit 1
+            echo "::warning::Bun could not unpack a dependency. Retrying once with a fresh cache."
+            cache=$(mktemp -d "$RUNNER_TEMP/bun-cache.XXXXXX")
+            bun install --frozen-lockfile --ignore-scripts --cache-dir "$cache"
+          fi
       - name: Install verified GitHub CLI on the NAS
         if: runner.os == 'Linux'
         run: bash scripts/ci/setup-linux-gh.sh

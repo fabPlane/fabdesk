@@ -1,3 +1,4 @@
+import { bundledEngines } from "./bundled-engines";
 import {
   existsSync,
   mkdirSync,
@@ -100,20 +101,7 @@ export async function runMcpCli(
     );
     return 0;
   }
-  // The packaged backend also supplies Desktop's libraries and router.
-  const pcb = resolve(runtime, "../../pcb");
-  const manifest = join(pcb, "bundle.json");
-  if (existsSync(manifest)) {
-    const { footprints, symbols, freerouting } = JSON.parse(readFileSync(manifest, "utf8"));
-    if (footprints) env.KICAD_FOOTPRINT_DIR ||= join(pcb, footprints);
-    if (symbols) env.KICAD_SYMBOL_DIR ||= join(pcb, symbols);
-    if (!env.FREEROUTING_JAR && freerouting?.jar) {
-      env.FREEROUTING_JAR = join(pcb, freerouting.jar);
-      env.FABDESK_BUNDLED_FREEROUTING_VERSION = freerouting.version;
-    }
-    if (!env.FP_PCB_JAVA && !env.FREEROUTING_JAVA && freerouting?.java)
-      env.FABDESK_FREEROUTING_JAVA ||= join(pcb, freerouting.java);
-  }
+  Object.assign(env, bundledEngines(env).defaults);
   if (args[0] === "tools" || args[0] === "call") {
     const [action, directory, name, input] = args;
     if (!directory || (action === "tools" ? args.length > 3 : !name || args.length > 4)) {
