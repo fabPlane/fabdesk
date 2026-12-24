@@ -26,10 +26,6 @@ else
   resources="$app/resources"
   link="$bin/fabplane"
 fi
-if [ "$headless" = 1 ] && [ ! -d "$dest/$app" ]; then
-  dest="$dest-headless"
-  resources=resources
-fi
 if [ "$headless" != 1 ]; then
   if [ -L "$link" ]; then
     case "$(readlink "$link")" in "$base"/*) ;; *) fail "Unmanaged link: $link" ;; esac
@@ -43,7 +39,6 @@ if [ ! -d "$dest" ]; then
   if [ "$os" = mac ]; then
     ditto -x -k "$tmp/archive" "$tmp/unpack"
     src="$tmp/unpack/$app"
-    res="$src/Contents/Resources"
   else
     dpkg-deb -x "$tmp/archive" "$tmp/unpack"
     set -- "$tmp/unpack"/opt/*/resources/core/fabdesk-core
@@ -51,13 +46,8 @@ if [ ! -d "$dest" ]; then
     res=${1%/core/fabdesk-core}
     src=${res%/resources}
   fi
-  if [ "$headless" = 1 ]; then
-    mkdir "$tmp/build/resources"
-    for part in core pcb kicad; do mv "$res/$part" "$tmp/build/resources/"; done
-    if [ -d "$res/tools" ]; then mv "$res/tools" "$tmp/build/resources/"; fi
-  else
-    mv "$src" "$tmp/build/$app"
-  fi
+  # Keep the signed app intact. Headless installs only skip the GUI link.
+  mv "$src" "$tmp/build/$app"
   "$tmp/build/$resources/core/fabdesk-core" mcp-cli doctor
   printf '%s\n' "$sha" > "$tmp/build/.sha256"
   mv "$tmp/build" "$dest"

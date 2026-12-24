@@ -22,7 +22,8 @@ against one core build per platform. It publishes no artifacts. Before promoting
 a release, verify both modes of the [installer](mcp-install.md#installation-and-upgrades)
 in clean profiles, including Windows PATH registration and removal. Confirm
 `fabplane-mcp doctor`, project creation, review-only inspection and offline reuse.
-The headless option saves installed space but downloads the full Desktop asset.
+Both modes keep the full Desktop installation. Verify that enabling the GUI
+link after a headless Unix install reuses the same core without another download.
 
 ## Pipeline
 

@@ -4,10 +4,12 @@ fabPlane is a desktop PCB design application and local KiCad MCP server for macO
 
 ## Install fabPlane
 
-Desktop and the MCP server share one compiled core, KiCad, libraries, Java and Freerouting.
-If you already installed a release with the native launcher, start Desktop once on
-macOS or Linux, or reopen your terminal after a per-user Windows installation.
-Run `fabplane-mcp doctor`. No Node.js, npm or account is required.
+Install fabPlane once. Your agent can start `fabplane-mcp` with the GUI closed.
+Add `--standalone` to run independently even when Desktop is open. No Node.js,
+npm or account is required.
+
+Already installed a release with the native launcher? Run `fabplane-mcp doctor`.
+If the command is missing, see [registering an existing install](docs/mcp-install.md#installation-and-upgrades).
 
 For a new install, choose a [release](https://github.com/fabPlane/fabdesk/releases)
 that includes the script below. Replace `<tag>` with its tag.
@@ -23,10 +25,10 @@ export PATH="$HOME/.local/bin:$PATH"
 irm "https://github.com/fabPlane/fabdesk/releases/download/<tag>/install.ps1" | iex
 ```
 
-For a headless machine, set `FABPLANE_NO_DESKTOP_APP=1` in the installer's
-environment. Windows headless extraction requires 7-Zip. Both modes download
-the same Desktop installer. See the [setup guide](docs/mcp-install.md) for
-system libraries, paths and upgrades.
+The normal installation supports headless MCP. For unattended setup,
+`FABPLANE_NO_DESKTOP_APP=1` skips creating the GUI link on Unix or selects
+silent per-user setup on Windows. Both install the full app.
+See the [setup guide](docs/mcp-install.md) for system libraries, paths and upgrades.
 
 ## Start a PCB design
 

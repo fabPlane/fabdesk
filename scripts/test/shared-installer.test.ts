@@ -65,7 +65,10 @@ test.skipIf(process.platform !== "linux" || process.arch !== "x64" || !Bun.which
         repo: "fabPlane/fabdesk",
         commit: "test",
       });
-      expect(renderInstaller(manifest, true)).toContain("fabplane-win-x64.exe");
+      const windows = renderInstaller(manifest, true);
+      expect(windows).toContain("fabplane-win-x64.exe");
+      expect(windows).toContain("@('/S', '/currentuser')");
+      expect(windows).not.toContain("7z.exe");
       const script = renderInstaller(manifest);
       writeFileSync(join(home, "curl"), '#!/bin/sh\nfor last do :; done\ncp "$DEB" "$last"\n', {
         mode: 0o755,
@@ -84,12 +87,13 @@ test.skipIf(process.platform !== "linux" || process.arch !== "x64" || !Bun.which
       const link = join(home, ".local/bin/fabplane");
       expect(existsSync(link)).toBe(false);
       expect(readFileSync(join(home, "log"), "utf8")).toContain(
-        "v1-headless/resources/core/fabdesk-core install-mcp",
+        "v1/fabplane/resources/core/fabdesk-core install-mcp",
       );
+      // Make another download fail. Enabling the GUI must reuse this exact build.
+      writeFileSync(deb, "corrupt");
       run("0");
       expect(existsSync(link)).toBe(true);
       const log = readFileSync(join(home, "log"), "utf8");
-      writeFileSync(deb, "corrupt");
       expect(() => run("0", renderInstaller({ ...manifest, tag: "v2" }))).toThrow(
         "checksum mismatch",
       );

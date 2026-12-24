@@ -1,8 +1,8 @@
 # Use fabPlane MCP with KiCad
 
 The local server can read saved boards and schematics and extract a parts
-list without Desktop, a KiCad installation, a fabPlane account or network
-access. Save changes in KiCad first. The file reader cannot see unsaved edits.
+list offline with Desktop closed. No separate KiCad installation or fabPlane
+account is required. Save changes in KiCad first. The file reader cannot see unsaved edits.
 
 ## Start a new design
 
@@ -17,21 +17,33 @@ opens its own session, so use synchronous operations.
 
 ### Installation and upgrades
 
+Already have fabPlane? Register `fabplane-mcp` as the server command in your
+client. With Desktop closed, the agent starts the installed core directly.
+Use `--standalone` to always start an independent session.
+
+If the command is missing on macOS or Linux, run the installed core's
+`install-mcp` command once and put `~/.local/bin` on PATH. For example, on macOS:
+
+```sh
+/Applications/fabPlane.app/Contents/Resources/core/fabdesk-core install-mcp
+export PATH="$HOME/.local/bin:$PATH"
+fabplane-mcp doctor
+```
+
 - The release workflow pins each installer to the Desktop artifact's SHA-256.
   The shell script extracts the macOS ZIP or Linux deb under
   `~/.local/share/fabplane/builds/<tag>`. Start the app via
   `~/Applications/fabPlane.app` or `~/.local/bin/fabplane`.
   Add `~/.local/bin` to your shell profile. A packaged app also registers
   `fabplane-mcp` on launch. AppImage mounts only last while the app runs.
-- For a server, export `FABPLANE_NO_DESKTOP_APP=1` before running the script.
-  The download and temporary space still cover the full app. The final
-  headless directory keeps core and engineering resources. Linux needs
+- On Unix, `FABPLANE_NO_DESKTOP_APP=1` skips the GUI link. The installed
+  application stays intact. Rerun the same tagged script without the flag
+  to add the link without downloading the app again. Linux needs
   `dpkg-deb` and KiCad host libraries. On Debian/Ubuntu check
   `libwebkit2gtk-4.1-0 libopengl0 libgl1 libsecret-1-0 fonts-dejavu-core`.
-- Windows uses the same NSIS executable. Per-user setup adds
-  `resources\cli` to the user PATH. For headless setup set
-  `$env:FABPLANE_NO_DESKTOP_APP = '1'` first and put `7z.exe` on PATH.
-  Headless builds live in `%LOCALAPPDATA%\fabplane\builds`.
+- Windows per-user setup adds `resources\cli` to the user PATH. Open a new
+  terminal afterwards. Set `$env:FABPLANE_NO_DESKTOP_APP = '1'` before
+  running the script for silent per-user installation with the same installer.
 - Install a newer release to switch the command. Keep older version directories
   while projects still reference their absolute core paths. For legacy npm or
   ZIP installs, update manually registered clients to use `fabplane-mcp` and
