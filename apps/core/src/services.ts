@@ -1,3 +1,4 @@
+import { bundledEngines } from "./bundled-engines";
 /** Real CoreServices: wires the sibling packages and the FabPlane PCB and CAD bridges into the interface `@fabdesk/tools` expects. */
 import { createRunChild } from "./child-runner";
 import * as kicad from "@fabdesk/kicad";
@@ -8,8 +9,8 @@ import {
   PcbSupervisor,
   resolvePcbBackend,
 } from "@fabdesk/kicad/pcb-supervisor";
-import { existsSync, readFileSync } from "node:fs";
-import { dirname, join, resolve } from "node:path";
+import { existsSync } from "node:fs";
+import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 declare const FABDESK_COMPILED: boolean | undefined;
@@ -152,46 +153,18 @@ export async function createServices(
     return res.cli;
   };
 
-  // Discover bundled PCB backend (from explicit env or sibling installed `resources/pcb/bundle.json`)
-  // and optional managed KiCad library pack when env vars are unset.
   const compiledBinary = typeof FABDESK_COMPILED === "boolean" && FABDESK_COMPILED;
-  const siblingResourcesPath = compiledBinary ? resolve(dirname(process.execPath), "..") : null;
-  const siblingBundlePath =
-    siblingResourcesPath && existsSync(join(siblingResourcesPath, "pcb", "bundle.json"))
-      ? join(siblingResourcesPath, "pcb", "bundle.json")
-      : null;
-  const bundleManifestPath = process.env["FABDESK_FP_PCB_BUNDLE"] || siblingBundlePath;
-  let bundleFootprintDir: string | undefined;
-  let bundleSymbolDir: string | undefined;
-  if (bundleManifestPath && existsSync(bundleManifestPath)) {
-    try {
-      const parsed = JSON.parse(readFileSync(bundleManifestPath, "utf8")) as {
-        footprints?: string;
-        symbols?: string;
-      };
-      const bundleDir = dirname(resolve(bundleManifestPath));
-      if (parsed.footprints) {
-        const fp = resolve(bundleDir, parsed.footprints);
-        if (existsSync(fp)) bundleFootprintDir = fp;
-      }
-      if (parsed.symbols) {
-        const sym = resolve(bundleDir, parsed.symbols);
-        if (existsSync(sym)) bundleSymbolDir = sym;
-      }
-    } catch {
-      // Ignore malformed bundle manifest; resolvePcbBackend reports detailed errors on startup.
-    }
-  }
+  const bundle = bundledEngines(process.env);
+  const siblingResourcesPath = bundle.resources;
+  const engineEnv = { ...process.env, ...bundle.defaults };
   const managedLibDir = resolveManagedEngineDir(deps.home, "kicad-libraries");
   const resolvedFootprintDir =
-    process.env["KICAD_FOOTPRINT_DIR"] ||
-    bundleFootprintDir ||
+    engineEnv["KICAD_FOOTPRINT_DIR"] ||
     (managedLibDir && existsSync(join(managedLibDir, "footprints"))
       ? join(managedLibDir, "footprints")
       : undefined);
   const resolvedSymbolDir =
-    process.env["KICAD_SYMBOL_DIR"] ||
-    bundleSymbolDir ||
+    engineEnv["KICAD_SYMBOL_DIR"] ||
     (managedLibDir && existsSync(join(managedLibDir, "symbols"))
       ? join(managedLibDir, "symbols")
       : undefined);
@@ -201,6 +174,7 @@ export async function createServices(
   };
 
   const routers = createRouterRegistry({
+    env: engineEnv,
     home: deps.home,
     settings: () => deps.settings(),
     requireConsent: true,
@@ -218,8 +192,8 @@ export async function createServices(
     deps.settings().fpPcbBridgeUrl?.trim() || process.env["FABDESK_FP_PCB_BRIDGE_URL"]?.trim() || null;
 
   const resolveFreeroutingRuntime = (): { jar: string | null; java: string | null } => {
-    const jar = routers.executable("freerouting") ?? process.env["FREEROUTING_JAR"]?.trim() ?? null;
-    const java = freeroutingJava(deps.home, process.env);
+    const jar = routers.executable("freerouting") ?? engineEnv["FREEROUTING_JAR"]?.trim() ?? null;
+    const java = freeroutingJava(deps.home, engineEnv);
     return { jar, java };
   };
 
@@ -279,7 +253,7 @@ export async function createServices(
         const compiled = compiledBinary;
         const coreMainPath = resolve(fileURLToPath(new URL("./main.ts", import.meta.url)));
         let cmd = null;
-        if (process.env["FABDESK_FP_PCB_BUNDLE"] || siblingBundlePath) {
+        if (bundle.manifest && existsSync(bundle.manifest)) {
           cmd = resolvePcbBackend({
             packaged: compiled,
             resourcesPath: siblingResourcesPath ?? deps.home,
