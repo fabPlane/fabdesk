@@ -396,7 +396,7 @@ describe("stdio standalone mode matches daemon v2 default and app toolset exclus
     await writeFile(join(source, "led.kicad_sch"), "(kicad_sch)");
     await writeFile(join(source, "led.kicad_pcb"), board);
     let approvals = 0;
-    const client = await connectStandalone({ FABDESK_NONINTERACTIVE: undefined }, ["--project", source], () => { approvals++; return true; });
+    const client = await connectStandalone({ FABDESK_NONINTERACTIVE: undefined, FABDESK_DISABLE_KICAD_CLI: "1" }, ["--project", source], () => { approvals++; return true; });
     const call = (name: string, args = {}) => client.callTool({ name, arguments: args });
     try {
       expect((await call("fabplane_status")).structuredContent).toMatchObject({ access: "review" });
@@ -410,7 +410,7 @@ describe("stdio standalone mode matches daemon v2 default and app toolset exclus
       expect(JSON.stringify(inspection.structuredContent)).toContain("board.kicad_pcb");
       await writeFile(join(copy, "board.kicad_pcb"), board + "\n");
       const restore = await call("board_revision", { action: "restore", name: "imported-original" });
-      expect(restore.isError).not.toBe(true);
+      expect(restore.isError, JSON.stringify(restore.content)).not.toBe(true);
       expect(await readFile(join(copy, "board.kicad_pcb"), "utf8")).toBe(board);
       expect(await readFile(join(source, "led.kicad_pcb"), "utf8")).toBe(board);
     } finally { await client.close(); }
