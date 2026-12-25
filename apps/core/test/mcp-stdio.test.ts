@@ -5,7 +5,7 @@ import { ProjectStore } from "../src/projects";
 import { VERSION } from "../src/config";
 import { probeLiveDaemon } from "../src/mcp-stdio";
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
-import { mkdtemp, readFile, readdir, writeFile } from "node:fs/promises";
+import { mkdtemp, readFile, readdir, realpath, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { ElicitRequestSchema } from "@modelcontextprotocol/sdk/types.js";
@@ -22,6 +22,8 @@ let daemon: Daemon;
 
 beforeAll(async () => {
   home = await mkdtemp(join(tmpdir(), "fabdesk-stdio-"));
+  const projects = await mkdtemp(join(home, "projects-"));
+  await symlink(projects, join(home, "Fabdesk"), "junction");
   process.env["FABDESK_PROJECTS_DIR"] = join(home, "Fabdesk");
   process.env["FABDESK_TOKEN"] = "test-token-0123456789abcdef";
   daemon = await serve({
@@ -334,7 +336,8 @@ describe("stdio standalone mode matches daemon v2 default and app toolset exclus
 
   test("standalone edit requires approval and switches to the editable copy only", async () => {
     const source = await mkdtemp(join(tmpdir(), "ordinary KiCad "));
-    const copy = source + "-fabplane";
+    const canonicalSource = await realpath(source);
+    const copy = canonicalSource + "-fabplane";
     const files = {
       "led.kicad_pro": "{}",
       "led.kicad_pcb": "(kicad_pcb (version 20241229))",
@@ -374,7 +377,7 @@ describe("stdio standalone mode matches daemon v2 default and app toolset exclus
     const preset = await connectStandalone({}, [...args, "--approve-import-copy", approved]);
     try {
       expect((await preset.callTool({ name: "project_import_copy", arguments: { destination: source + "-other" } })).isError).toBe(true);
-      expect((await preset.callTool({ name: "project_import_copy", arguments: {} })).structuredContent).toMatchObject({ project: approved });
+      expect((await preset.callTool({ name: "project_import_copy", arguments: {} })).structuredContent).toMatchObject({ project: canonicalSource + "-approved" });
     } finally { await preset.close(); }
     for (const policy of ["review", "edit"]) {
       const other = await connectStandalone({ FABDESK_MCP_MODE: policy }, args);
