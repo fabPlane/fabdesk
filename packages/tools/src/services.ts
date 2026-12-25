@@ -773,7 +773,7 @@ export interface KicadService {
     opts: { board: string; output: string; partModels?: import("@fabdesk/kicad").PartVariants; modelProjectDir?: string; mechanical?: boolean; signal?: AbortSignal },
   ): Promise<{ fused: boolean; warnings: string[] }>;
   /** Reuse existing files; cache exact missing official models before dependency snapshots. */
-  prepareModels(cli: KicadCli, opts: { deferAlignment?:boolean; identities?: ReadonlyMap<string,{mpn:string;lcsc:string;adjustment?:{candidate?:string|undefined}|null}>; board: string; modelProjectDir?: string; signal?: AbortSignal; reportModel?: (ref:string,part?:string,source?:string,stage?:"Searching"|"Downloading"|"Aligning")=>void; accessories?: readonly {name:string;notes?:string|undefined;ref:string}[]; preview?: boolean; localOnly?: boolean; allowOffline?: boolean }): Promise<{ warnings: string[]; partModels?: import("@fabdesk/kicad").PartVariants; pendingModels?: number }>;
+  prepareModels(cli: KicadCli, opts: { deferAlignment?:boolean; identities?: ReadonlyMap<string,{mpn:string;lcsc:string;adjustment?:{candidate?:string|undefined}|null}>; board: string; modelProjectDir?: string; signal?: AbortSignal; reportModel?: (ref:string,part?:string,source?:string,stage?:"Searching"|"Downloading"|"Aligning")=>void; accessories?: readonly {name:string;notes?:string|undefined;ref:string}[]; preview?: boolean; localOnly?: boolean; allowOffline?: boolean }): Promise<{ warnings: string[]; missingModelRefs?: string[]; partModels?: import("@fabdesk/kicad").PartVariants; pendingModels?: number }>;
   /**
    * Per-footprint 3D model coverage and exact board-space bounds measured from the packaged
    * `kicad-cli pcb export glb`; `scratchDir` (temporary GLB only) must be jailed to the project.

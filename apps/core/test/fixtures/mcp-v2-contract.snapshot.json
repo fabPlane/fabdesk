@@ -1123,6 +1123,11 @@
               "minLength": 1,
               "type": "string"
             },
+            "label": {
+              "maxLength": 100,
+              "minLength": 1,
+              "type": "string"
+            },
             "name": {
               "maxLength": 100,
               "minLength": 1,
@@ -1487,6 +1492,9 @@
               "maxItems": 4,
               "minItems": 1,
               "type": "array"
+            },
+            "verbose": {
+              "type": "boolean"
             },
             "viaDiameterMm": {
               "exclusiveMinimum": 0,
@@ -6494,6 +6502,11 @@
               "minLength": 1,
               "type": "string"
             },
+            "label": {
+              "maxLength": 100,
+              "minLength": 1,
+              "type": "string"
+            },
             "name": {
               "maxLength": 100,
               "minLength": 1,
@@ -6858,6 +6871,9 @@
               "maxItems": 4,
               "minItems": 1,
               "type": "array"
+            },
+            "verbose": {
+              "type": "boolean"
             },
             "viaDiameterMm": {
               "exclusiveMinimum": 0,
@@ -11606,6 +11622,11 @@
               "minLength": 1,
               "type": "string"
             },
+            "label": {
+              "maxLength": 100,
+              "minLength": 1,
+              "type": "string"
+            },
             "name": {
               "maxLength": 100,
               "minLength": 1,
@@ -11970,6 +11991,9 @@
               "maxItems": 4,
               "minItems": 1,
               "type": "array"
+            },
+            "verbose": {
+              "type": "boolean"
             },
             "viaDiameterMm": {
               "exclusiveMinimum": 0,
@@ -16585,6 +16609,11 @@
               "minLength": 1,
               "type": "string"
             },
+            "label": {
+              "maxLength": 100,
+              "minLength": 1,
+              "type": "string"
+            },
             "name": {
               "maxLength": 100,
               "minLength": 1,
@@ -16949,6 +16978,9 @@
               "maxItems": 4,
               "minItems": 1,
               "type": "array"
+            },
+            "verbose": {
+              "type": "boolean"
             },
             "viaDiameterMm": {
               "exclusiveMinimum": 0,
@@ -21938,6 +21970,11 @@
               "minLength": 1,
               "type": "string"
             },
+            "label": {
+              "maxLength": 100,
+              "minLength": 1,
+              "type": "string"
+            },
             "name": {
               "maxLength": 100,
               "minLength": 1,
@@ -22302,6 +22339,9 @@
               "maxItems": 4,
               "minItems": 1,
               "type": "array"
+            },
+            "verbose": {
+              "type": "boolean"
             },
             "viaDiameterMm": {
               "exclusiveMinimum": 0,
@@ -28132,6 +28172,11 @@
             "minLength": 1,
             "type": "string"
           },
+          "label": {
+            "maxLength": 100,
+            "minLength": 1,
+            "type": "string"
+          },
           "name": {
             "maxLength": 100,
             "minLength": 1,
@@ -28496,6 +28541,9 @@
             "maxItems": 4,
             "minItems": 1,
             "type": "array"
+          },
+          "verbose": {
+            "type": "boolean"
           },
           "viaDiameterMm": {
             "exclusiveMinimum": 0,
@@ -33111,6 +33159,11 @@
             "minLength": 1,
             "type": "string"
           },
+          "label": {
+            "maxLength": 100,
+            "minLength": 1,
+            "type": "string"
+          },
           "name": {
             "maxLength": 100,
             "minLength": 1,
@@ -33475,6 +33528,9 @@
             "maxItems": 4,
             "minItems": 1,
             "type": "array"
+          },
+          "verbose": {
+            "type": "boolean"
           },
           "viaDiameterMm": {
             "exclusiveMinimum": 0,
@@ -38693,6 +38749,12 @@
             "minLength": 1,
             "type": "string"
           },
+          "label": {
+            "description": "Alias for name when saving a checkpoint.",
+            "maxLength": 100,
+            "minLength": 1,
+            "type": "string"
+          },
           "name": {
             "maxLength": 100,
             "minLength": 1,
@@ -39333,6 +39395,10 @@
             "maxItems": 4,
             "minItems": 1,
             "type": "array"
+          },
+          "verbose": {
+            "description": "Include all baseline DRC items inline instead of a report path.",
+            "type": "boolean"
           },
           "viaDiameterMm": {
             "exclusiveMinimum": 0,
@@ -47815,7 +47881,7 @@
             "type": "integer"
           },
           "overlays": {
-            "description": "2D PCB only. Add native courtyard layers, open KiCad DRC airwires, or reference labels at footprint origins.",
+            "description": "2D PCB only. Add native courtyard layers, open KiCad DRC airwires, or reference labels above pad bounds.",
             "items": {
               "enum": [
                 "courtyards",
