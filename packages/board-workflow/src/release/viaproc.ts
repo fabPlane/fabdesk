@@ -14,6 +14,8 @@ import { kid, kids, num, parseSexpr, topLevelSpans as sexprTopLevelSpans, type S
 interface SmdPad {
   ref: string;
   pad: string;
+  /** The physical pad: its footprint (uuid or tstamp, else reference), its label, and its place among same-label pads. */
+  id: string;
   net: string;
   x: number;
   y: number;
@@ -43,6 +45,8 @@ export interface ViaClass {
   native_capping: boolean;
   /** Offsets of the via's block in the file text (not part of the bindings file). */
   span_: [number, number];
+  /** The physical pads it sits in (`SmdPad.id`), sorted: pad labels such as "MP" or an unannotated "REF**" repeat (not part of the bindings file). */
+  pad_ids_: string[];
 }
 
 export interface ViaBindings {
@@ -50,12 +54,13 @@ export interface ViaBindings {
   board: string;
   rule: string;
   counts: { vias: number; through: number; micro: number; via_in_pad: number; require_fill_cap: number; missing_native_before: number; filled_not_required: number };
-  bindings: Array<Omit<ViaClass, "span_">>;
+  bindings: Array<Omit<ViaClass, "span_" | "pad_ids_">>;
 }
 
 function smdPads(root: SNode): SmdPad[] {
   const out: SmdPad[] = [];
   for (const fp of kids(root, "footprint")) {
+    const fpUuid = kid(fp, "uuid")?.[1] ?? kid(fp, "tstamp")?.[1];
     const tr = kid(fp, "transform");
     let x: number, y: number, rot: number;
     if (tr) {
@@ -69,8 +74,21 @@ function smdPads(root: SNode): SmdPad[] {
     const ref = kids(fp, "property").find((p) => p[1] === "Reference")?.[2];
     const c = Math.cos(rot * (Math.PI / 180));
     const s = Math.sin(rot * (Math.PI / 180));
+    // which of the pads sharing a label this one is, by its place in the footprint (left to right, then top to bottom):
+    // stable when KiCad saves the board (pads without a uuid get a new random one each time) and when a swap reorders them
+    const ordinal = new Map<SNode, number>();
+    const byLabel = new Map<string, Array<{ pad: SNode; x: number; y: number }>>();
+    for (const pad of kids(fp, "pad")) {
+      const at = kid(pad, "at");
+      const list = byLabel.get(String(pad[1])) ?? [];
+      list.push({ pad, x: num(at?.[1]), y: num(at?.[2]) });
+      byLabel.set(String(pad[1]), list);
+    }
+    for (const list of byLabel.values()) list.sort((a, b) => a.x - b.x || a.y - b.y).forEach((e, i) => ordinal.set(e.pad, i));
+    const owner = fpUuid ? `fp:${String(fpUuid)}` : `ref:${String(ref ?? "")}`;
     for (const pad of kids(fp, "pad")) {
       if (pad.length < 3 || pad[2] !== "smd") continue;
+      const id = `${owner}|${String(pad[1])}#${ordinal.get(pad) ?? 0}`;
       const at = kid(pad, "at");
       const px = num(at?.[1]);
       const py = num(at?.[2]);
@@ -85,7 +103,7 @@ function smdPads(root: SNode): SmdPad[] {
       const chamfered = num(kid(pad, "chamfer_ratio")?.[1]) > 0 && (kid(pad, "chamfer")?.length ?? 0) > 1;
       const layers = new Set((kid(pad, "layers") ?? []).slice(1).filter((l): l is string => typeof l === "string" && l.endsWith(".Cu")));
       const net = kid(pad, "net");
-      out.push({ ref: String(ref ?? ""), pad: String(pad[1]), net: net ? String(net[net.length - 1]) : "", x: x + px * c + py * s, y: y - px * s + py * c, ang: pang, w, h, shape, layers, ...(ratio ? { radiusRatio: num(ratio[1]) } : {}), ...(primitives ? { primitives: primitives.slice(1).filter(Array.isArray) as SNode[] } : {}), ...(anchor ? { anchor: String(anchor[1]) } : {}), ...(chamfered ? { chamfered: true } : {}) });
+      out.push({ ref: String(ref ?? ""), pad: String(pad[1]), id, net: net ? String(net[net.length - 1]) : "", x: x + px * c + py * s, y: y - px * s + py * c, ang: pang, w, h, shape, layers, ...(ratio ? { radiusRatio: num(ratio[1]) } : {}), ...(primitives ? { primitives: primitives.slice(1).filter(Array.isArray) as SNode[] } : {}), ...(anchor ? { anchor: String(anchor[1]) } : {}), ...(chamfered ? { chamfered: true } : {}) });
     }
   }
   return out;
@@ -229,6 +247,7 @@ export function classifyVias(text: string): ViaClass[] {
       native_filling: b.includes("(filling yes)"),
       native_capping: b.includes("(capping yes)"),
       span_: [s, e],
+      pad_ids_: hit.map((p) => p.id).sort(),
     });
   }
   return out;
@@ -254,7 +273,7 @@ export function viaBindings(boardPath: string, vias: ViaClass[]): { record: ViaB
         missing_native_before: missing.length,
         filled_not_required: extra.length,
       },
-      bindings: need.map(({ span_: _s, ...rest }) => rest),
+      bindings: need.map(({ span_: _s, pad_ids_: _p, ...rest }) => rest),
     },
   };
 }
@@ -271,4 +290,69 @@ export function applyViaBindings(text: string, missing: ViaClass[]): string {
     t = t.slice(0, s) + b + t.slice(e);
   }
   return t;
+}
+
+/** What `acceptance.board.intent.json viaInPad` decides: vias in solder pads only with `allow: true` and a basis. */
+export interface ViaInPadPolicy {
+  allowed: boolean;
+  /** The recorded basis, or what the default means when nothing is recorded. */
+  basis: string;
+}
+
+/** The policy from a `board.intent.json viaInPad` value (anything else, or nothing, means avoid via-in-pad). */
+export function viaInPadPolicy(value: unknown): ViaInPadPolicy {
+  const v = typeof value === "object" && value !== null ? (value as { allow?: unknown; basis?: unknown }) : {};
+  const basis = typeof v.basis === "string" ? v.basis.trim() : "";
+  return v.allow === true && basis
+    ? { allowed: true, basis }
+    : { allowed: false, basis: "default: avoid solder pads (board.intent.json viaInPad has no allow:true with a basis)" };
+}
+
+/**
+ * Vias of `after` in solder pads that `before` did not already have. A via in the same pads counts as
+ * the one that was already there: a reroute that rips and recreates it gives it a new uuid but adds nothing to the
+ * manufacturing process.
+ */
+export function newViasInPads(before: ViaClass[], after: ViaClass[]): ViaClass[] {
+  // Each via already in pads is one allowance, used at most once. A via keeps an allowance only in the same physical
+  // pads (footprint, label and place among same-label pads: stable across KiCad saves and footprint swaps), so a via
+  // moved to another pad, including another pad with the same label ("MP", or an unannotated "REF**" part), counts as
+  // new and cannot hide one added in the pad it left. The net is not part of it: a renamed net (or one named by number on
+  // one side) does not make a via new, and a via that changed nets inside the same pad is a short that DRC reports.
+  const ids = (v: ViaClass) => (v.pad_ids_?.length ? [...v.pad_ids_].sort() : [...v.in_component_lands].sort()).join(",");
+  const priors = before.filter((v) => v.in_component_lands.length).map((v) => ({ v, used: false }));
+  const take = (match: (prior: ViaClass) => boolean): boolean => {
+    const hit = priors.find((p) => !p.used && match(p.v));
+    if (hit) hit.used = true;
+    return !!hit;
+  };
+  const inPad = after.filter((v) => v.in_component_lands.length);
+  // the same via, unmoved, first; then any other via in the same pads (a reroute's new uuid)
+  const unmoved = inPad.filter((v) => !(v.uuid && take((p) => p.uuid === v.uuid && ids(p) === ids(v))));
+  return unmoved.filter((v) => !take((p) => ids(p) === ids(v)));
+}
+
+/** A router run's via-in-pad result: the policy, the new vias in pads, and one line for the agent. */
+export interface ViaInPadReport {
+  allowed: boolean;
+  basis: string;
+  vias: Array<{ net: string; x: number; y: number; lands: string[] }>;
+  text: string;
+}
+
+/** Classify both boards and report the vias the routed board adds in solder pads, against the policy. */
+export function viaInPadReport(beforeText: string, afterText: string, policy: ViaInPadPolicy): ViaInPadReport {
+  const fresh = newViasInPads(classifyVias(beforeText), classifyVias(afterText));
+  const vias = fresh.map((v) => ({ net: v.net, x: v.xy[0], y: v.xy[1], lands: v.in_component_lands }));
+  const list =
+    vias
+      .slice(0, 6)
+      .map((v) => `${v.net || "(no net)"} at (${v.x}, ${v.y}) in ${v.lands.join(", ")}`)
+      .join("; ") + (vias.length > 6 ? `; ... ${vias.length - 6} more` : "");
+  const text = !vias.length
+    ? "Via-in-pad: no new vias in solder pads."
+    : policy.allowed
+      ? `Via-in-pad: ${vias.length} new via(s) in solder pads, allowed by board.intent.json viaInPad (${policy.basis}); they need fill and cap: ${list}.`
+      : `Via-in-pad: ${vias.length} new via(s) in solder pads, not allowed (${policy.basis}): ${list}. Move them out of the pads, or record a justified board.intent.json viaInPad {allow:true,basis} first.`;
+  return { allowed: policy.allowed, basis: policy.basis, vias, text };
 }
