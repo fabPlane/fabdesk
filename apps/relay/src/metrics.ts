@@ -24,6 +24,7 @@ export class Metrics {
   authCacheMisses = 0;
   idleClosesTotal = 0;
   backpressureClosesTotal = 0;
+  backpressureProbeTimeoutsTotal = 0;
   private readonly frames = new Map<Direction, number>();
   private readonly bytes = new Map<Direction, number>();
   private readonly rejections = new Map<string, number>();
@@ -100,6 +101,12 @@ export class Metrics {
     sample("relay_idle_closes_total", this.idleClosesTotal);
     head("relay_backpressure_closes_total", "counter", "Phone sockets closed at the buffer cap.");
     sample("relay_backpressure_closes_total", this.backpressureClosesTotal);
+    head(
+      "relay_backpressure_probe_timeouts_total",
+      "counter",
+      "Daemon sockets disconnected for not acknowledging backpressure.",
+    );
+    sample("relay_backpressure_probe_timeouts_total", this.backpressureProbeTimeoutsTotal);
     return lines.join("\n") + "\n";
   }
 }

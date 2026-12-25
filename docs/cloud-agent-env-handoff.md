@@ -26,7 +26,7 @@ Evidence log: `/opt/cursor/artifacts/fabdesk-env-verify-evidence.log` on that ru
 
 ## 1. Background
 
-`fabdesk` is a Bun 1.4.x monorepo (`packageManager: bun@1.4.0`). Two of its
+`fabdesk` is a Bun 1.5.x monorepo (`packageManager: bun@1.5.0`). Two of its
 workspaces live in **private git submodules**:
 
 | Submodule path   | Repo                              | Provides                                   |

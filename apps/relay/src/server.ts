@@ -74,6 +74,8 @@ export interface RelayOptions {
   limits?: Partial<LimitConfig> | false;
   /** Backpressure thresholds on the daemon socket. */
   flow?: Partial<FlowConfig>;
+  /** Maximum time a daemon may remain busy awaiting a backpressure pong (default 30s). */
+  backpressureProbeTimeoutMs?: number;
   /** Ping / idle-close cadence; `false` leaves it to Bun's protocol-level timeout only. */
   idle?: Partial<IdleConfig> | false;
   /** How long a `/v1/auth/me` verdict is reused; 0 disables the cache. Default 5 minutes. */
@@ -100,6 +102,12 @@ type DaemonConn = {
   coreId: string;
   userId: string;
   connectedAt: number;
+  backpressureProbe: {
+    token: string;
+    sent: boolean;
+    dirty: boolean;
+    timer: ReturnType<typeof setTimeout>;
+  } | null;
   pending: Map<string, { resolve: (r: Response) => void; timer: ReturnType<typeof setTimeout> }>;
   clients: Map<string, ServerWebSocket<WsData>>;
 };
@@ -138,6 +146,7 @@ export function startRelay(opts: RelayOptions): RelayServer {
   const apiOrigin = opts.apiOrigin.replace(/\/+$/, "");
   const maxBody = opts.maxBodyBytes ?? MAX_BODY_BYTES;
   const requestTimeoutMs = opts.requestTimeoutMs ?? 60_000;
+  const backpressureProbeTimeoutMs = opts.backpressureProbeTimeoutMs ?? 30_000;
   const log = createLogger(opts.log ?? jsonStdoutSink);
   const trustedProxies = new Set((opts.trustedProxies ?? []).map(normalizeAddress));
   const limiter =
@@ -204,6 +213,43 @@ export function startRelay(opts: RelayOptions): RelayServer {
   };
   const sendFrame = (conn: DaemonConn, frame: RelayToDaemon) =>
     sendToDaemon(conn, JSON.stringify(frame));
+
+  // The socket buffer can empty into TCP before the daemon reads those bytes.
+  // One ordered ping proves the peer has caught up; an idle/unsolicited pong does not.
+  const sendBackpressureProbe = (conn: DaemonConn) => {
+    const probe = conn.backpressureProbe;
+    if (probe && !probe.sent && conn.ws.readyState === 1)
+      probe.sent = conn.ws.ping(probe.token) !== 0;
+  };
+
+  const clearBackpressureProbe = (conn: DaemonConn) => {
+    if (!conn.backpressureProbe) return;
+    clearTimeout(conn.backpressureProbe.timer);
+    conn.backpressureProbe = null;
+  };
+
+  const markDaemonBusy = (conn: DaemonConn) => {
+    if (daemons.get(conn.coreId) !== conn || conn.ws.readyState !== 1) return;
+    if (conn.backpressureProbe?.sent) {
+      // An overflow after the ping was queued needs a fresh acknowledgement.
+      conn.backpressureProbe.dirty = true;
+      return;
+    }
+    conn.backpressureProbe ??= {
+      token: crypto.randomUUID(),
+      sent: false,
+      dirty: false,
+      timer: setTimeout(() => {
+        if (daemons.get(conn.coreId) !== conn || conn.ws.readyState !== 1) return;
+        metrics.backpressureProbeTimeoutsTotal += 1;
+        log("warn", "daemon disconnected: backpressure probe timed out", { coreId: conn.coreId });
+        // Do not reopen HTTP to a peer that never caught up. A close frame may itself
+        // be stuck behind the backlog, so end the transport and let the daemon reconnect.
+        conn.ws.terminate();
+      }, backpressureProbeTimeoutMs),
+    };
+    sendBackpressureProbe(conn);
+  };
 
   /** Forwards what a phone queued while its daemon was under backpressure. */
   const flushHeld = (conn: DaemonConn, client: ServerWebSocket<WsData>) => {
@@ -294,7 +340,8 @@ export function startRelay(opts: RelayOptions): RelayServer {
 
     if (userLimiter && !userLimiter.take(daemon.userId))
       return reject(429, "rate_limited_user", "rate limited");
-    if (daemon.ws.getBufferedAmount() > flow.closeAt) return reject(503, "core_busy", "core busy");
+    if (daemon.backpressureProbe || daemon.ws.getBufferedAmount() > flow.closeAt)
+      return reject(503, "core_busy", "core busy");
     const declared = Number(req.headers.get("content-length") ?? 0);
     if (declared > maxBody) return reject(413, "body_too_large", "body too large");
     let body: Uint8Array | null = null;
@@ -392,6 +439,7 @@ export function startRelay(opts: RelayOptions): RelayServer {
             coreId: ws.data.coreId,
             userId: ws.data.userId,
             connectedAt: Date.now(),
+            backpressureProbe: null,
             pending: new Map(),
             clients: new Map(),
           };
@@ -401,6 +449,7 @@ export function startRelay(opts: RelayOptions): RelayServer {
           ledger.add(conn.userId, conn.coreId);
           metrics.daemonConnectionsTotal += 1;
           if (old) {
+            clearBackpressureProbe(old);
             log("info", "daemon replaced", { coreId: conn.coreId, userId: conn.userId });
             old.ws.close(CLOSE_REPLACED, "replaced by a newer connection");
           } else log("info", "daemon connected", { coreId: conn.coreId, userId: conn.userId });
@@ -435,6 +484,7 @@ export function startRelay(opts: RelayOptions): RelayServer {
             return;
           }
           if (!ws.data.held.push(frame, flow.closeAt)) {
+            markDaemonBusy(daemon);
             metrics.backpressureClosesTotal += 1;
             metrics.reject("backpressure");
             log("warn", "phone closed: daemon backpressure", { coreId: ws.data.coreId });
@@ -508,11 +558,26 @@ export function startRelay(opts: RelayOptions): RelayServer {
         // flush runs on the next tick instead.
         setTimeout(() => {
           if (daemons.get(conn.coreId) !== conn) return;
+          sendBackpressureProbe(conn);
           for (const [, client] of conn.clients) flushHeld(conn, client);
         }, 0);
       },
-      pong(ws) {
+      pong(ws, payload) {
         ws.data.lastSeen = Date.now();
+        if (ws.data.role !== "daemon" || !ws.data.conn) return;
+        const conn = ws.data.conn;
+        if (daemons.get(conn.coreId) !== conn) return;
+        const probe = conn.backpressureProbe;
+        if (!probe?.sent || payload.toString() !== probe.token) return;
+        if (!probe.dirty) {
+          clearBackpressureProbe(conn);
+          return;
+        }
+        // Keep the original deadline across overflows, including a dropped retry ping.
+        probe.token = crypto.randomUUID();
+        probe.sent = false;
+        probe.dirty = false;
+        sendBackpressureProbe(conn);
       },
       close(ws) {
         if (ws.data.role === "client") {
@@ -524,6 +589,7 @@ export function startRelay(opts: RelayOptions): RelayServer {
         }
         const conn = ws.data.conn;
         if (!conn) return;
+        clearBackpressureProbe(conn);
         dropDaemonClients(conn, 502, "core disconnected", CLOSE_CORE_OFFLINE, "core disconnected");
         if (daemons.get(conn.coreId) === conn) {
           daemons.delete(conn.coreId);
@@ -562,6 +628,7 @@ export function startRelay(opts: RelayOptions): RelayServer {
   const port = server.port ?? opts.port ?? 4040;
   const stop = () => {
     if (sweeper) clearInterval(sweeper);
+    for (const conn of daemons.values()) clearBackpressureProbe(conn);
     server.stop(true);
   };
   const shutdown = async ({ graceMs = 250 }: { graceMs?: number } = {}) => {
@@ -570,6 +637,7 @@ export function startRelay(opts: RelayOptions): RelayServer {
     if (sweeper) clearInterval(sweeper);
     log("info", "shutting down", { daemons: daemons.size, clients: clientCount() });
     for (const conn of [...daemons.values()]) {
+      clearBackpressureProbe(conn);
       dropDaemonClients(conn, 503, "relay restarting", CLOSE_RESTARTING, "relay restarting");
       conn.ws.close(CLOSE_RESTARTING, "relay restarting");
     }

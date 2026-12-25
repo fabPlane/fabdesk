@@ -1,4 +1,5 @@
 import { describe, expect, test } from "bun:test";
+import net from "node:net";
 import { AuthCache } from "../src/auth-cache";
 import { HeldQueue } from "../src/flow";
 import { shortHash } from "../src/hash";
@@ -31,6 +32,7 @@ type LogLine = { level: string; msg: string; data: Record<string, unknown> };
 const start = (extra: Partial<RelayOptions> = {}, lines?: LogLine[]) =>
   startRelay({
     port: 0,
+    hostname: "127.0.0.1",
     apiOrigin: API,
     fetch: fakeAuth,
     rateLimit: false,
@@ -370,29 +372,206 @@ describe("backpressure", () => {
     });
   }, 20_000);
 
-  test("a phone is closed with 1013 when its held bytes pass the cap", async () => {
-    await withRelay({ flow: { pauseAt: 64 * 1024, closeAt: 256 * 1024 } }, async (relay, lines) => {
-      const daemon = await RawWebSocket.connect(`${wsUrl(relay)}/d?coreId=${CORE}`, {
-        Authorization: "Bearer sess-maya",
+  test.each([256 * 1024, 4 * 1024 * 1024])(
+    "a phone is closed with 1013 when its held bytes pass a %i byte cap",
+    async (closeAt) => {
+      await withRelay({ flow: { pauseAt: 64 * 1024, closeAt } }, async (relay, lines) => {
+        const daemon = await RawWebSocket.connect(`${wsUrl(relay)}/d?coreId=${CORE}`, {
+          Authorization: "Bearer sess-maya",
+        });
+        await until(() => relay.daemons().length === 1);
+        daemon.pause();
+        const { ws: phone } = await openClient(relay);
+        const closed = waitForClosed(phone);
+        // The kernel accepts part of the first frame, so the daemon may be above pauseAt
+        // but below closeAt. A whole held frame (including the relay envelope) still exceeds
+        // either per-phone cap.
+        for (let i = 0; i < 3; i++) phone.send(chunk(`m${i}:`, 4 * 1024 * 1024));
+        expect(await closed).toBe(CLOSE_TRY_AGAIN_LATER);
+        expect(lines.some((l) => l.msg === "phone closed: daemon backpressure")).toBe(true);
+        expect(metricValue(await metricsText(relay), "relay_backpressure_closes_total")).toBe(1);
+        const url = `${relay.url}/c/${CORE}/x`;
+        const res = await fetch(url);
+        expect(res.status).toBe(503);
+        expect(await res.json()).toEqual({ error: "core busy" });
+        expect(metricValue(await metricsText(relay), "relay_http_pending")).toBe(0);
+
+        daemon.resume();
+        const probe = await daemon.frame(0x9);
+        expect(probe.payload.length).toBeGreaterThan(0);
+        // Even after TCP drains, a periodic keepalive cannot acknowledge the probe.
+        daemon.send(0xa, Buffer.alloc(0));
+        const stillBusy = await fetch(url);
+        expect(stillBusy.status).toBe(503);
+        await stillBusy.body?.cancel();
+        daemon.send(0xa, probe.payload);
+        let open: { t: string; sid: string } | undefined;
+        // The next request on this same connection is accepted once the probe is processed.
+        const recovered = (async () => {
+          for (let i = 0; i < 20; i++) {
+            const response = await fetch(url);
+            if (response.status !== 503) return response;
+            await response.body?.cancel();
+            await Bun.sleep(5);
+          }
+          throw new Error("relay remained busy after the matching pong");
+        })();
+        await until(() => {
+          for (const frame of daemon.frames) {
+            if (frame.opcode !== 0x1 || frame.payload.length > 1024) continue;
+            const msg = JSON.parse(frame.payload.toString());
+            if (msg.t === "open") {
+              open = msg;
+              return true;
+            }
+          }
+          return false;
+        });
+        daemon.send(
+          0x1,
+          Buffer.from(
+            JSON.stringify({
+              t: "resp",
+              sid: open!.sid,
+              status: 204,
+              headers: {},
+              body: "",
+              bodyEncoding: "utf8",
+            }),
+          ),
+        );
+        expect((await recovered).status).toBe(204);
+        daemon.destroy();
       });
-      await until(() => relay.daemons().length === 1);
-      daemon.pause();
-      const { ws: phone } = await openClient(relay);
-      const closed = waitForClosed(phone);
-      // The first message goes straight to the daemon socket and mostly sits there (the kernel
-      // takes a megabyte or so); the second cannot be held without passing the cap, so the
-      // phone is closed.
-      for (let i = 0; i < 3; i++) phone.send(chunk(`m${i}:`, 4 * 1024 * 1024));
-      expect(await closed).toBe(CLOSE_TRY_AGAIN_LATER);
-      expect(lines.some((l) => l.msg === "phone closed: daemon backpressure")).toBe(true);
-      expect(metricValue(await metricsText(relay), "relay_backpressure_closes_total")).toBe(1);
-      // HTTP is refused outright while the daemon is that far behind.
-      const res = await fetch(`${relay.url}/c/${CORE}/x`);
-      expect(res.status).toBe(503);
-      expect(await res.json()).toEqual({ error: "core busy" });
-      daemon.destroy();
-    });
-  });
+    },
+  );
+
+  async function overflowPhone(relay: RelayServer) {
+    const { ws: phone, ok } = await openClient(relay);
+    expect(ok).toBe(true);
+    const closed = waitForClosed(phone);
+    for (let i = 0; i < 3; i++) phone.send(chunk(`overflow${i}:`, 4 * 1024 * 1024));
+    expect(await closed).toBe(CLOSE_TRY_AGAIN_LATER);
+  }
+
+  async function requestAfterRecovery(relay: RelayServer, daemon: FakeDaemon) {
+    const deadline = Date.now() + 2000;
+    const waitForResponse = (async () => {
+      for (;;) {
+        const res = await fetch(`${relay.url}/c/${CORE}/x`);
+        if (res.status !== 503) return res;
+        await res.body?.cancel();
+        if (Date.now() >= deadline) throw new Error("relay never resumed HTTP");
+        await Bun.sleep(10);
+      }
+    })();
+    // The WebSocket handles control frames itself; the test only answers actual HTTP work.
+    const answer = (async () => {
+      await until(() => daemon.frames.some((frame) => frame.t === "open"), 2000);
+      const frame = daemon.frames.find((f) => f.t === "open")!;
+      daemon.send({
+        t: "resp",
+        sid: frame.sid,
+        status: 204,
+        headers: {},
+        body: "",
+        bodyEncoding: "utf8",
+      });
+    })();
+    const [response] = await Promise.all([waitForResponse, answer]);
+    expect(response.status).toBe(204);
+  }
+
+  test("a real Bun daemon automatically answers a backpressure probe after TCP resumes", async () => {
+    const backpressureProbeTimeoutMs = 1500;
+    await withRelay(
+      { flow: { pauseAt: 64 * 1024, closeAt: 256 * 1024 }, backpressureProbeTimeoutMs },
+      async (relay) => {
+        // Pause the relay-to-client TCP leg, not the daemon's WebSocket callbacks, so
+        // the actual Bun client handles the ping and pong without test-supplied frames.
+        let pair: { client: net.Socket; upstream: net.Socket } | undefined;
+        const proxy = net.createServer((client) => {
+          const upstream = net.createConnection(relay.port, "127.0.0.1");
+          pair = { client, upstream };
+          client.on("error", () => upstream.destroy());
+          upstream.on("error", () => client.destroy());
+          client.on("close", () => upstream.destroy());
+          upstream.on("close", () => client.destroy());
+          client.pipe(upstream);
+          upstream.pipe(client);
+        });
+        try {
+          await new Promise<void>((resolve, reject) => {
+            proxy.once("error", reject);
+            proxy.listen(0, "127.0.0.1", resolve);
+          });
+          const address = proxy.address() as net.AddressInfo;
+          const daemon = new FakeDaemon(
+            { ...relay, url: `http://127.0.0.1:${address.port}` },
+            "sess-maya",
+          );
+          expect((await daemon.connect()).ok).toBe(true);
+          const { client, upstream } = pair!;
+          upstream.unpipe(client);
+          upstream.pause();
+          await overflowPhone(relay);
+          const busy = await fetch(`${relay.url}/c/${CORE}/x`);
+          expect(busy.status).toBe(503);
+          expect(await busy.json()).toEqual({ error: "core busy" });
+          upstream.pipe(client);
+          await requestAfterRecovery(relay, daemon);
+          await Bun.sleep(backpressureProbeTimeoutMs);
+          expect(daemon.ws.readyState).toBe(WebSocket.OPEN);
+          expect(
+            metricValue(await metricsText(relay), "relay_backpressure_probe_timeouts_total"),
+          ).toBe(0);
+        } finally {
+          pair?.upstream.destroy();
+          pair?.client.destroy();
+          proxy.close();
+        }
+      },
+    );
+  }, 10_000);
+
+  test("a missing backpressure pong evicts the stalled daemon and reconnect restores HTTP", async () => {
+    await withRelay(
+      { flow: { pauseAt: 64 * 1024, closeAt: 256 * 1024 }, backpressureProbeTimeoutMs: 1000 },
+      async (relay, lines) => {
+        const daemon = await RawWebSocket.connect(`${wsUrl(relay)}/d?coreId=${CORE}`, {
+          Authorization: "Bearer sess-maya",
+        });
+        try {
+          expect(daemon.status).toBe(101);
+          daemon.pause();
+          await overflowPhone(relay);
+          daemon.resume();
+          const probe = await daemon.frame(0x9);
+          expect(probe.payload.length).toBeGreaterThan(0);
+          daemon.send(0xa, Buffer.alloc(0));
+          const busy = await fetch(`${relay.url}/c/${CORE}/x`);
+          expect(busy.status).toBe(503);
+          expect(await busy.json()).toEqual({ error: "core busy" });
+          await daemon.onClosed(3000);
+          await until(() => relay.daemons().length === 0);
+          const offline = await fetch(`${relay.url}/c/${CORE}/x`);
+          expect(offline.status).toBe(503);
+          expect(await offline.json()).toEqual({ error: "core offline" });
+          expect(
+            lines.some((l) => l.msg === "daemon disconnected: backpressure probe timed out"),
+          ).toBe(true);
+          expect(
+            metricValue(await metricsText(relay), "relay_backpressure_probe_timeouts_total"),
+          ).toBe(1);
+          const replacement = new FakeDaemon(relay, "sess-maya");
+          expect((await replacement.connect()).ok).toBe(true);
+          await requestAfterRecovery(relay, replacement);
+        } finally {
+          daemon.destroy();
+        }
+      },
+    );
+  }, 8000);
 
   test("a phone that stops reading is closed with 1013", async () => {
     await withRelay({ flow: { pauseAt: 64 * 1024, closeAt: 512 * 1024 } }, async (relay) => {

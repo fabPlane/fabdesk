@@ -8,6 +8,7 @@ let relay: RelayServer;
 beforeAll(() => {
   relay = startRelay({
     port: 0,
+    hostname: "127.0.0.1",
     apiOrigin: API,
     fetch: fakeAuth,
     rateLimit: false,
