@@ -429,25 +429,31 @@ export async function serve(opts: ServeOptions = {}): Promise<Daemon> {
     funnel.record("onboarding_first_project");
     return imported;
   };
-  const pendingFunnelTools = new Map<string, string>();
+  const pendingFunnelTools = new Map<string, Map<string, string>>();
   const unsubscribeProductAnalytics = bus.subscribe(
     ["agent.started", "agent.tool_use", "agent.tool_result", "agent.done"],
     (events) => {
       for (const ev of events) {
+        funnel.observeRun(ev.event);
         if (ev.event.topic === "agent.started") {
           productAnalytics.track("ai_run", { agentId: ev.event.agentId });
           funnel.record("onboarding_first_ai_run");
         } else if (ev.event.topic === "agent.tool_use") {
           const exportTool = ev.event.name.replace(/^mcp__.+?__/, "").replace(/^functions\./, "");
           if (exportTool.startsWith("export_")) productAnalytics.track("export", { exportTool });
-          pendingFunnelTools.set(ev.event.id, ev.event.name);
+          const pending = pendingFunnelTools.get(ev.event.runId) ?? new Map<string, string>();
+          pending.set(ev.event.id, ev.event.name);
+          pendingFunnelTools.set(ev.event.runId, pending);
         } else if (ev.event.topic === "agent.tool_result") {
-          const name = pendingFunnelTools.get(ev.event.id);
-          pendingFunnelTools.delete(ev.event.id);
+          const pending = pendingFunnelTools.get(ev.event.runId);
+          const name = pending?.get(ev.event.id);
+          pending?.delete(ev.event.id);
+          if (!pending?.size) pendingFunnelTools.delete(ev.event.runId);
           if (name && ev.event.isError !== true) funnel.noteTool(name);
           else if (name && ev.event.isError === true) funnel.noteError("tool", "tool_error", name);
-        } else if (ev.event.topic === "agent.done" && ev.event.status === "failed") {
-          funnel.noteError("ai_run", "failed");
+        } else if (ev.event.topic === "agent.done") {
+          pendingFunnelTools.delete(ev.event.runId);
+          if (ev.event.status === "failed") funnel.noteError("ai_run", "failed");
         }
       }
     },
@@ -752,6 +758,7 @@ export async function serve(opts: ServeOptions = {}): Promise<Daemon> {
     privacy: () => privacy,
     funnel,
     onSettingsChanged: () => {
+      if (!funnel.optedIn()) funnel.clearRunMetrics();
       void cloudSettings.push();
       const consent = hasArchiveConsent();
       if (consent && !lastArchiveConsent) {

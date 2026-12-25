@@ -11,6 +11,7 @@ import {
   FunnelSnapshot,
   isEmptyFunnelHandoff,
   mergeFunnelHandoff,
+  type CoreEvent,
   type FunnelEventName,
   type FunnelEventRecord,
 } from "@fabdesk/protocol";
@@ -115,7 +116,32 @@ export function trackBoardBuilds(design: Pick<DesignService, "build">, funnel: F
   };
 }
 
+function workflowStage(raw: string) {
+  switch (toolName(raw)) {
+    case "project_status": case "project_import_kicad": return "project";
+    case "parts_search": case "part_describe": return "parts";
+    case "circuit_build": case "schematic_edit": case "pcb_update_from_schematic": return "build";
+    case "pcb_place": case "pcb_outline": case "pcb_copper": return "layout";
+    case "board_route": case "route_run": return "route";
+    case "board_check": case "board_review": return "check";
+    case "pcb_inspect": case "schematic_inspect": case "board_viewer": case "render_view": return "inspect";
+    default: return toolName(raw).startsWith("export_") || toolName(raw) === "board_export" ? "export" : "other";
+  }
+}
+
+type Stage = ReturnType<typeof workflowStage>;
+type StageStats = { calls: number; errors: number; pending: number; longestMs: number };
+type AgentRun = {
+  owner: string;
+  start: number;
+  last: Stage | "none";
+  stages: Map<Stage, StageStats>;
+  pending: Map<string, { stats: StageStats; start: number }>;
+};
+
 export class Funnel {
+  private readonly runs = new Map<string, AgentRun>();
+  private metricsGeneration = 0;
   private readonly fetchImpl: typeof fetch;
   private readonly now: () => Date;
   private readonly env: NodeJS.ProcessEnv;
@@ -220,6 +246,7 @@ export class Funnel {
 
   /** Drop the signed-in subject and mint a new anon id. First-touch handoff stays install-level. */
   resetIdentity(): void {
+    this.clearRunMetrics();
     this.opts.store.settings.deleteRaw(SUBJECT_KEY);
     this.opts.store.settings.writeRaw(ANON_KEY, `anon_${randomUUID()}`);
   }
@@ -244,6 +271,68 @@ export class Funnel {
       }),
     );
     this.record("onboarding_signed_in");
+  }
+
+  clearRunMetrics(): void {
+    this.runs.clear();
+    this.metricsGeneration++;
+  }
+
+  // Repeated events bypass the first-milestone table. Keep only counters and
+  // in-flight call IDs in memory, never tool arguments, results or messages.
+  observeRun(event: CoreEvent): void {
+    try {
+      if (event.topic === "agent.started") {
+        if (!this.captureEnabled() || !this.optedIn()) return;
+        const owner = this.distinctId();
+        this.runs.set(event.runId, {
+          owner, start: event.ts, last: "none", stages: new Map(), pending: new Map(),
+        });
+        this.runCapture(owner, "fabdesk_run_started", {});
+        return;
+      }
+      if (!("runId" in event)) return;
+      const run = this.runs.get(event.runId);
+      if (!run) return;
+      if (event.topic === "agent.tool_use") {
+        if (run.pending.has(event.id)) return;
+        const stage = workflowStage(event.name);
+        run.last = stage;
+        const stats = run.stages.get(stage) ?? { calls: 0, errors: 0, pending: 0, longestMs: 0 };
+        stats.calls++;
+        stats.pending++;
+        run.stages.set(stage, stats);
+        run.pending.set(event.id, { stats, start: event.ts });
+      } else if (event.topic === "agent.tool_result") {
+        const call = run.pending.get(event.id);
+        if (!call) return;
+        run.pending.delete(event.id);
+        call.stats.pending--;
+        if (event.isError) call.stats.errors++;
+        call.stats.longestMs = Math.max(call.stats.longestMs, event.ts - call.start);
+      } else if (event.topic === "agent.done") {
+        this.runs.delete(event.runId);
+        if (!this.optedIn() || run.owner !== this.distinctId()) return;
+        this.runCapture(run.owner, "fabdesk_run_finished", {
+          status: event.status, last_stage: run.last, duration_ms: Math.max(0, event.ts - run.start),
+        });
+        for (const [stage, stats] of run.stages) {
+          this.runCapture(run.owner, "fabdesk_run_stage", {
+            stage, status: event.status, calls: stats.calls, errors: stats.errors,
+            pending: stats.pending, longest_result_ms: stats.longestMs,
+          });
+        }
+      }
+    } catch (error) {
+      logger.warn("run metrics failed", { error: errMsg(error) });
+    }
+  }
+
+  private runCapture(owner: string, event: string, properties: Record<string, string | number>): void {
+    const generation = this.metricsGeneration;
+    const timestamp = this.now().toISOString();
+    this.enqueue(() => this.capture({ event, distinct_id: owner, timestamp, properties },
+      () => generation === this.metricsGeneration && this.optedIn()));
   }
 
   noteTool(name: string): void {
