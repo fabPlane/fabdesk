@@ -43,7 +43,8 @@ test("projection skips only named cached fill under a top-level zone", () => {
   const projectedZone = kids(parseSexpr(board, { omitCachedZoneFill: true }), "zone")[0]!;
   expect(kid(projectedZone, "filled_polygon")).toBeUndefined();
   expect(kid(projectedZone, "fill_segments")).toBeUndefined();
-  expect(kid(projectedZone, "polygon")).toEqual(kid(fullZone, "polygon"));
+  expect(kid(fullZone, "polygon")).toBeDefined();
+  expect(kid(projectedZone, "polygon")!).toEqual(kid(fullZone, "polygon")!);
   expect(kid(projectedZone, "filled_polygon_extra")).toBeDefined();
   expect(quotedAtom(kid(projectedZone, "net_name")!, 1)).toBe(true);
   const nonZone = "(kicad_pcb (other (filled_polygon (pts (xy 1 2)))))";
