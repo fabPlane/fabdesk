@@ -152,6 +152,7 @@ describe("apply, proof and the candidate", () => {
     let repaired = false;
     const r = await runEdit({ projectDir: dir, mode: "full", plan: { id: "mask", swap: [{ ref: "R1", footprint: "Parts:Mask", height_mm: 1 }] }, runners: runners({ repair: async () => { repaired = true; return { note: "unexpected reroute" }; } }) });
     expect(r.applied?.swaps[0]?.copper_preserved).toBe(true);
+    expect(r.applied?.swaps[0]?.mask_paste_changes.added[0]?.layers).toContain("F.Mask");
     expect(repaired).toBe(false); expect(r.repair?.routeAgain).toEqual([]);
     expect(r.applied?.pad_cut).toBeUndefined(); expect(r.applied?.landing).toBeUndefined();
     expect(r.diff?.copper_changed_nets).toEqual({});
