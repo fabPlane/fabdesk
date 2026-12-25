@@ -781,19 +781,7 @@ export class CoreClient {
     form.append("file", input.audio, input.filename ?? "speech.webm");
     if (input.language) form.append("language", input.language);
     if (input.provider) form.append("provider", input.provider);
-    const res = await this.fetchImpl(`${this.baseUrl}/v1/speech/transcribe`, {
-      method: "POST",
-      headers: this.headers(),
-      body: form,
-    });
-    if (!res.ok) {
-      throw new CoreHttpError(
-        res.status,
-        "/v1/speech/transcribe",
-        await res.text().catch(() => res.statusText),
-      );
-    }
-    return (await res.json()) as SpeechTranscript;
+    return this.request<SpeechTranscript>("/v1/speech/transcribe", { method: "POST", body: form });
   }
   setSpeechCloud(input: { apiKey: string; baseUrl?: string | null }): Promise<SpeechStatus> {
     return this.request("/v1/speech/cloud", { method: "PUT", json: input });

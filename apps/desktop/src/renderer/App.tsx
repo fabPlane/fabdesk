@@ -29,6 +29,7 @@ import { disableRendererSentry, setRendererSentryUser, sentryEnabled, Sentry } f
 import { startWebMcp } from "./webmcp";
 
 function reportAction({ action, reason, repeat }: { action: string; reason: string; repeat: boolean }) {
+  if (!sentryEnabled) return;
   try {
     Sentry.captureEvent({
       // Sentry deduplicates consecutive messages even when their tags differ.

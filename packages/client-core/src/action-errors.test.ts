@@ -70,3 +70,33 @@ test("a saved opt-out silences both pending and subsequent desktop requests", as
   expect(disabled).toBe(1);
   expect(failures).toEqual([]);
 });
+
+test("explicit tool errors are reported even when the job completed", () => {
+  const failures: ActionFailure[] = [];
+  const observe = actionErrors(event => failures.push(event));
+  const result = { isError: true, text: "private" };
+  observe("/tools/route_run", "POST", { jobId: "private" });
+  observe("/jobs/private", "GET", { status: "done", result });
+  observe("/jobs/private", "GET", { status: "done", result });
+  observe("/tools/render_glb", "POST", { result });
+  observe("/tools/pcb_place", "POST", result);
+  observe("/tools/circuit_build", "POST", { result: { isError: false } });
+  expect(failures).toEqual([
+    { action: "route", reason: "job_failed", repeat: false },
+    { action: "render_3d", reason: "tool_failed", repeat: false },
+    { action: "placement", reason: "tool_failed", repeat: false },
+  ]);
+});
+
+test("speech transcription failures omit audio, filenames and error text", async () => {
+  const failures: ActionFailure[] = [];
+  const client = new CoreClient({
+    baseUrl: "", token: "",
+    onActionFailure: event => failures.push(event),
+    fetch: async () => new Response("private", { status: 503 }),
+  });
+  await expect(client.transcribeSpeech({
+    audio: new Blob(["private"]), filename: "private.webm",
+  })).rejects.toBeInstanceOf(CoreHttpError);
+  expect(failures).toEqual([{ action: "speech_transcribe", reason: "http_503", repeat: false }]);
+});

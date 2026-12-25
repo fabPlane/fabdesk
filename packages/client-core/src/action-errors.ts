@@ -38,6 +38,12 @@ const knownCodes = new Set([
 
 export type ActionFailure = { action: string; reason: string; repeat: boolean };
 
+type ToolResult = { ok?: unknown; isError?: unknown };
+
+function toolFailed(result: ToolResult | null | undefined): boolean {
+  return result?.ok === false || result?.isError === true;
+}
+
 export function actionErrors(send: (failure: ActionFailure) => void, now = Date.now) {
   const recent = new Map<string, { first: number; repeated: boolean }>();
   const jobs = new Map<string, string>();
@@ -47,7 +53,7 @@ export function actionErrors(send: (failure: ActionFailure) => void, now = Date.
     const action = job ? jobs.get(route) : method === "GET" || method === "HEAD" ? undefined
       : actions.find(([pattern]) => pattern.test(route))?.[1];
     if (!action) return;
-    const data = result as { jobId?: unknown; status?: unknown; ok?: unknown; result?: { ok?: unknown } } | null;
+    const data = result as (ToolResult & { jobId?: unknown; status?: unknown; result?: ToolResult }) | null;
     let reason: string;
     if (failure !== undefined) {
       if (code === "cancelled") return;
@@ -57,13 +63,13 @@ export function actionErrors(send: (failure: ActionFailure) => void, now = Date.
       if (data?.status !== "failed" && data?.status !== "done" && data?.status !== "cancelled") return;
       jobs.delete(route);
       if (data.status === "cancelled") return;
-      if (data.status !== "failed" && data.result?.ok !== false) return;
+      if (data.status !== "failed" && !toolFailed(data.result)) return;
       reason = "job_failed";
     } else if (route.startsWith("/tools/") && typeof data?.jobId === "string") {
       if (jobs.size >= 128) jobs.delete(jobs.keys().next().value!);
       jobs.set("/jobs/" + encodeURIComponent(data.jobId), action);
       return;
-    } else if (route.startsWith("/tools/") && (data?.ok === false || data?.result?.ok === false)) {
+    } else if (route.startsWith("/tools/") && (toolFailed(data) || toolFailed(data?.result))) {
       reason = "tool_failed";
     } else return;
 
