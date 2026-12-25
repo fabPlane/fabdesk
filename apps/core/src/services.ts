@@ -368,6 +368,8 @@ export async function createServices(
             const value = Reflect.get(target, prop, receiver);
             // Entering an inspection scope must not start a bridge for a file-only read.
             if (prop === "withBoardInspection") return value;
+            // Recovery checks live sessions itself and also works on saved files without a bridge.
+            if (prop === "withSavedFilesRecovery") return value;
             if (prop === "unsavedDocuments") {
               return async (dir: string) => {
                 // Inspect only already-open live sessions without ever spawning the engineering bridge.

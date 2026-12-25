@@ -15,6 +15,7 @@ import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js"
 import { z } from "zod/v4";
 import { DaemonHandshake, MCP_SESSION_CONTRACT, Health } from "@fabdesk/protocol";
 import {
+  retainTaskCheckpoint,
   attachToRegistry,
   isToolAllowedInMode,
   clientSupportsApps,
@@ -620,7 +621,8 @@ async function standalone(
         ? await resolveSessionProject(projectDir, ref => projects.resolve(ref))
         : null;
       const native = defaultProject?.externalKicad;
-      const setup = allowSetup && projectDir && (empty || (native?.boardPcb && native.boardSch && native.boardPro))
+      const canCopy = opts.standalone && requestedMode === "edit" && native?.boardPcb && native.boardSch && native.boardPro;
+      const setup = projectDir && (empty || canCopy)
         ? defaultProject?.dir ?? await realpath(projectDir) : null;
       let settingUp = Boolean(setup);
       const surface = await resolveMcpSessionSurface({
@@ -639,7 +641,7 @@ async function standalone(
       });
       const setupInstructions = setup
         ? (native
-            ? "The selected KiCad source is read-only. For edits use project_import_copy with user approval. After import refresh tools/list and verify fabplane_status before editing.\n"
+            ? "Inspect saved KiCad files directly. For review and fix requests, inspect first. On an explicit design edit the first write requests approval for a protected working copy and continues there. Use project_import_copy for a custom destination. Confirm the active path with fabplane_status, compare board_revision against imported-original and offer restore. Never modify the original via shell.\n"
             : "Start by calling project_create({}) to initialize this empty directory as an editable FabPlane project, then proceed directly with circuit_build and the design tools in the same session.\n")
         : "";
       const server = new McpServer(
@@ -658,7 +660,9 @@ async function standalone(
         "engine_setup",
         "python_info",
       ]);
-      const attachment = attachToRegistry(server, surface.registry, req => {
+      let startCopy: ((signal: AbortSignal) => Promise<unknown>) | undefined;
+      const designEdits = new Set(["pcb_place", "pcb_outline", "pcb_copper", "board_eco", "board_silk", "board_route", "pcb_update_from_schematic", "schematic_edit", "circuit_build"]);
+      const attachment = attachToRegistry(server, surface.registry, async req => {
         if (!setup) return context(req);
         if (settingUp && !native && !preInitReadOnlyTools.has(req.def.name)) {
           throw new ToolError(
@@ -668,6 +672,10 @@ async function standalone(
         }
         if (req.projectRef && ![defaultProject?.dir, defaultProject?.id, defaultProject?.name].includes(req.projectRef))
           throw new ToolError("Use the currently selected project. Check fabplane_status.", "precondition");
+        if (settingUp && native && designEdits.has(req.def.name)) {
+          if (!startCopy || req.board) throw new ToolError("Select the primary design and approve an editable copy first.", "precondition");
+          await startCopy(req.signal);
+        }
         return context({ ...req, projectRef: undefined, accessMode: settingUp ? "review" : surface.accessMode });
       }, {
         ...surface.attachOptions,
@@ -677,13 +685,18 @@ async function standalone(
           // expose the full design toolset up front so clients that cache tools/list (e.g. Codex)
           // can proceed immediately after project_create({}) without a mid-turn refresh (#186).
           ...(native ? {
-            initialTools: surface.registry.list().filter(def => isToolAllowedInMode(def, "review")).map(def => def.name),
+            // A cached selector from the source still refers to the primary PCB after import.
+            mapToolArgs: (name, args) =>
+              (!settingUp || designEdits.has(name)) && native.boardPcb && args.pcb === native.boardPcb
+                ? { ...args, pcb: "board.kicad_pcb" }
+                : args,
+            initialTools: surface.registry.list().filter(def => isToolAllowedInMode(def, "review") || designEdits.has(def.name)).map(def => def.name),
           } : {}),
         } : {}),
         durableWaitMs: (client) =>
           durableWaitForClient(client, { ...(opts.toolTimeoutSec ? { toolTimeoutSec: opts.toolTimeoutSec } : {}) }),
       });
-      if (setup) registerStandaloneSetup(server, {
+      if (setup) startCopy = registerStandaloneSetup(server, {
         directory: setup,
         source: defaultProject,
         ...(opts.approveImportCopy ? { approved: opts.approveImportCopy } : {}),
@@ -691,6 +704,9 @@ async function standalone(
         activate: async dir => {
           const project = await resolveSessionProject(dir, ref => projects.resolve(ref));
           if (project.externalKicad) throw new ToolError("Could not open editable project.", "precondition");
+          if (native) await retainTaskCheckpoint(project, {
+            name: "imported-original", role: "checkpoint", reason: "Saved KiCad files before the first edit",
+          }, null);
           defaultProject = project;
           settingUp = false;
           for (const tool of attachment.registered.values()) if (!tool.enabled) tool.enable();
