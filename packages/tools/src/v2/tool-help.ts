@@ -12,9 +12,9 @@ const cues: Record<string, string> = {
   bom_extract: "Read-only BOM or PCB inventory, repeats, DNP.",
   board_check: "DRC, parity, ERC, lint, intent, mating, rails, drills, camDir.",
   parts_search: "Search KiCad symbols, footprints and LCSC parts.",
-  part_describe: "Pins, PDF citations, LCSC stock; batch up to 25 IDs.",
+  part_describe: "Pins, PDF citations, LCSC stock; kind + libIds (max 25).",
   schematic_edit: "Edit symbols, sheets, buses, wiring, cleanup.",
-  circuit_build: "Compile netlist to schematic+PCB. showSchema/validateOnly.",
+  circuit_build: "Netlist to schematic+PCB. showSchema: toolInput {source, validateOnly}.",
   pcb_update_from_schematic: "Sync PCB; dryRun+preview for poses/collisions.",
   pcb_place: "Place/flip in mm, geometry check, clear fan-out.",
   pcb_outline: "Create Edge.Cuts or resize with edge IDs + hash.",
@@ -28,7 +28,7 @@ const cues: Record<string, string> = {
   job_control: "List, inspect, wait for or cancel project jobs.",
   render_view: "Render PCB, schematic, 3D or handoff views.",
   board_export: "CAM, BOM/CPL, ODB++, IPC-2581, variants, DFM.",
-  board_revision: "Save, compare, restore checkpoints or diff refs.",
+  board_revision: "Save (action=save, name), compare, restore checkpoints or diff refs.",
 };
 
 export function conciseTool(def: ToolDef): ToolDef {

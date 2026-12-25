@@ -14,7 +14,7 @@ import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
 
 // Exercise the actual stdio server without running commands from project files.
-async function checkProject(directory: string, action = "doctor", name?: string, input?: string) {
+async function checkProject(directory: string, action = "doctor", name?: string, input?: string, quiet = false) {
   // On Windows, JS realpath can retain an 8.3 alias such as RUNNER~1
   // while the native server reports the full path to the same directory.
   const project = realpathSync.native(directory);
@@ -31,7 +31,7 @@ async function checkProject(directory: string, action = "doctor", name?: string,
           project,
         ],
         env: { ...process.env } as Record<string, string>,
-        stderr: "inherit",
+        stderr: quiet ? "ignore" : "inherit",
       }),
     );
     if (action === "init") {
@@ -95,23 +95,26 @@ export async function runMcpCli(
         "fabplane-mcp [--standalone] [--mode review|edit] [--project <path>]",
         "fabplane-mcp doctor [project]         Check engines and optional standalone edit access",
         "fabplane-mcp tools <project> [name]  List tools or show a tool schema",
-        "fabplane-mcp call <project> <name> [JSON|@file]  Call a standalone MCP tool",
-        "fabplane-mcp init <new-directory>     Create an editable project",
+        "fabplane-mcp call [--quiet] <project> <name> [JSON|@file]  Call a standalone MCP tool",
+        "fabplane-mcp init <new-directory> [--client claude|codex|none]     Create an editable project",
       ].join("\n"),
     );
     return 0;
   }
   Object.assign(env, bundledEngines(env).defaults);
   if (args[0] === "tools" || args[0] === "call") {
+    const quiet = args[1] === "--quiet";
+    if (quiet) args = [args[0], ...args.slice(2)];
     const [action, directory, name, input] = args;
     if (!directory || (action === "tools" ? args.length > 3 : !name || args.length > 4)) {
       console.error("Expected tools <project> [name] or call <project> <name> [JSON|@file]");
       return 2;
     }
     try {
-      await checkProject(directory, action, name, input);
+      await checkProject(directory, action, name, input, quiet);
     } catch (error) {
-      console.error(String(error));
+      if (quiet) console.log(JSON.stringify({ error: error instanceof Error ? error.message : String(error) }));
+      else console.error(String(error));
       return 1;
     }
     return 0;
@@ -155,8 +158,9 @@ export async function runMcpCli(
     return ok ? 0 : 1;
   }
   if (args[0] === "init") {
-    if (args.length !== 2 || !args[1] || args[1].startsWith("-")) {
-      console.error("Usage: fabplane-mcp init <new-directory>");
+    const client = args.length === 2 ? "both" : args.length === 4 && args[2] === "--client" ? args[3] : undefined;
+    if (!["both", "claude", "codex", "none"].includes(client ?? "") || !args[1] || args[1].startsWith("-")) {
+      console.error("Usage: fabplane-mcp init <new-directory> [--client claude|codex|none]");
       return 2;
     }
     if (env.FABDESK_MCP_MODE && env.FABDESK_MCP_MODE !== "edit") {
@@ -182,7 +186,7 @@ export async function runMcpCli(
     writeFileSync(join(dir, ".gitignore"), ".fabdesk/\nrenders/\nexports/\n" + projectMcpIgnores, {
       flag: "wx",
     });
-    const config = writeProjectMcp(dir, runtime, ["mcp-cli", "--standalone", "--mode", "edit"]);
+    const config = writeProjectMcp(dir, runtime, ["mcp-cli", "--standalone", "--mode", "edit"], client);
     console.log(
       process.stdout.isTTY ? "Created fabPlane project in " + dir : JSON.stringify(config, null, 2),
     );

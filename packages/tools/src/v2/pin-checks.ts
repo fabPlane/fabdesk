@@ -74,7 +74,13 @@ export function inspectPins(text: string, checks: Check[]) {
     byRef.set(part.ref, part);
   }
   const board = readBoard(root);
-  const positions = new Map(board.pads.map((p) => [p.ref + "." + p.pad, p]));
+  const positions = new Map<string, typeof board.pads>();
+  for (const pad of board.pads) {
+    const key = pad.ref + "." + pad.pad;
+    const group = positions.get(key);
+    if (group) group.push(pad);
+    else positions.set(key, [pad]);
+  }
   const resistors = new Map<string, release.BomPart>();
   for (const part of parts) {
     if (
@@ -102,12 +108,21 @@ export function inspectPins(text: string, checks: Check[]) {
     if (split < 1 || !part || invalid.has(ref))
       return unknown("Missing or ambiguous footprint or unresolved net code");
     const pads = part.pads.filter((p) => p.n === check.pad.slice(split + 1));
-    const pad = positions.get(check.pad);
-    if (pads.length !== 1 || !pad || !usable(pad.net))
-      return unknown("Missing, unassigned or ambiguous pad");
+    const group = positions.get(check.pad);
+    if (!group?.length || pads.length !== group.length || group.some(p => !usable(p.net)))
+      return unknown("Missing or unassigned pad");
+    if (group.some(p => p.net !== group[0]!.net))
+      return unknown("Conflicting nets on physical pads sharing a pin number");
     if (part.flags.includes("dnp")) return unknown("Footprint marked DNP");
     if (check.position && missingGeometry.has(ref))
       return unknown("Incomplete placement coordinates or side");
+    const target = check.position;
+    const selected = target && group.length > 1
+      ? group.filter(p => Math.hypot(p.x - target.x, p.y - target.y) <= target.toleranceMm + 1e-9)
+      : group;
+    if (target && selected.length !== 1)
+      return unknown("Position does not identify a unique physical pad");
+    const pad = selected[0]!;
     let net = pad.net;
     const visited = new Set([net]);
     for (const id of check.through ?? []) {
@@ -130,9 +145,8 @@ export function inspectPins(text: string, checks: Check[]) {
       net = step.to;
       visited.add(net);
     }
-    const target = check.position;
     const offsetMm = target ? Math.hypot(pad.x - target.x, pad.y - target.y) : undefined;
-    const actual = missingGeometry.has(ref)
+    const actual = missingGeometry.has(ref) || selected.length !== 1
       ? undefined
       : { x: pad.x, y: pad.y, side: board.footprints.get(ref)!.layer };
     const reasons: string[] = [];

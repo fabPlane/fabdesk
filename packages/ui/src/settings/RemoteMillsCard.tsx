@@ -16,8 +16,8 @@ export function ipcErrorText(e: unknown): string {
 }
 
 /** Live state from the main process. `initial` seeds tests. */
-export function useRemoteMills(bridge: RemoteMillsBridge | undefined, initial?: RemoteMillsState) {
-  const [state, setState] = useState<RemoteMillsState | null>(initial ?? null);
+export function useBridgeState<S>(bridge: { getState(): Promise<S>; onState(cb: (state: S) => void): () => void } | undefined, initial?: S) {
+  const [state, setState] = useState<S | null>(initial ?? null);
   const [loadError, setLoadError] = useState<string | null>(null);
   useEffect(() => {
     if (!bridge) return;
@@ -36,10 +36,10 @@ export function useRemoteMills(bridge: RemoteMillsBridge | undefined, initial?: 
 }
 
 /** Runs one bridge call at a time and keeps its error next to the control that made it. */
-function useCall(setState: (s: RemoteMillsState) => void) {
+export function useCall<S>(setState: (s: S) => void) {
   const [busy, setBusy] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const run = async (what: string, call: () => Promise<RemoteMillsState>) => {
+  const run = async (what: string, call: () => Promise<S>) => {
     setBusy(what);
     setError(null);
     try {
@@ -56,7 +56,7 @@ function useCall(setState: (s: RemoteMillsState) => void) {
 }
 
 export function RemoteMillsCard({ bridge, initialState }: { bridge: RemoteMillsBridge; initialState?: RemoteMillsState }) {
-  const { state, setState, loadError } = useRemoteMills(bridge, initialState);
+  const { state, setState, loadError } = useBridgeState(bridge, initialState);
   const { busy, error, run } = useCall(setState);
   const [link, setLink] = useState("");
   const { discovery, asking } = state ?? {};
@@ -222,7 +222,7 @@ function MillPanel({ mill, bridge, setState }: { mill: RemoteMill; bridge: Remot
   );
 }
 
-export function JobProgress({ job }: { job: RemoteMillJob }) {
+export function JobProgress({ job }: { job: { name: string; progress: number } }) {
   const pct = Math.floor(job.progress * 100);
   return (
     <div role="progressbar" aria-label={`${job.name} progress`} aria-valuemin={0} aria-valuemax={100} aria-valuenow={pct} className="mt-1.5 h-1.5 w-full overflow-hidden rounded bg-panel-2">
