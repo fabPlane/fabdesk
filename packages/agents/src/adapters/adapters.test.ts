@@ -598,15 +598,25 @@ test("Codex history migration preserves rejection of a legacy private auth snaps
  expect(()=>codexEnv(session({env:{CODEX_HOME:source}}))).toThrow("private snapshot");expect(readFileSync(join(legacy,"auth.json"),"utf8")).toBe("possibly refreshed private auth");
 });
 
-test("#184: readProjectCodexMcpServers detects project-local fabplane entry without touching config", async () => {
-  const { readProjectCodexMcpServers } = await import("./codex");
-  const proj = join(dir, "proj-with-fabplane");
-  mkdirSync(join(proj, ".codex"), { recursive: true });
-  writeFileSync(
-    join(proj, ".codex", "config.toml"),
-    '[mcp_servers.fabplane]\ncommand = "fabdesk-core"\nargs = ["mcp"]\n\n[mcp_servers.fabdesk]\nurl = "http://127.0.0.1:1/mcp"\n',
-  );
-  expect(readProjectCodexMcpServers(proj)).toEqual(["fabplane"]);
-  const args = codexArgs(session({ cwd: proj }), "codex", readProjectCodexMcpServers(proj));
-  expect(args).toContain('mcp_servers={"fabplane"={enabled=false}}');
+test("#184/#218: project servers omitted from inventory stay disabled with valid transports", () => {
+  const config = join(dir, ".codex", "config.toml");
+  mkdirSync(join(dir, ".codex"));
+  const original = [
+    '[mcp_servers.fabplane]', 'command = "private-command"', 'args = ["mcp"]',
+    '[mcp_servers."remote.tools"]', 'url = "https://private.example/mcp"',
+    '[mcp_servers.known]', 'command = "existing"',
+    '[mcp_servers.fabdesk]', 'url = "http://127.0.0.1:1/mcp"',
+  ].join("\n");
+  writeFileSync(config, original);
+  for (const input of [session(), session({ resume: "old-thread" })]) {
+    const args = codexArgs(input, "codex", ["known"]);
+    const table = args.find(arg => arg.startsWith("mcp_servers={"))!;
+    expect(Bun.TOML.parse(table)).toEqual({ mcp_servers: {
+      fabplane: { enabled: false, command: "fabdesk-disabled" },
+      "remote.tools": { enabled: false, url: "http://127.0.0.1:1/mcp" },
+      known: { enabled: false },
+    } });
+    expect(args).toContain("mcp_servers.fabdesk.enabled=true");
+  }
+  expect(readFileSync(config, "utf8")).toBe(original);
 });
