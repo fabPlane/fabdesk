@@ -191,8 +191,8 @@ export async function withInstallLock<T>(path: string, run: () => Promise<T>, op
     if (await tryCreate(path, mine)) break;
     heldTokens.delete(mine.token);
     const holder = await readHolder(path);
+    const judged = await judgedIdentity(path, holder);
     if (await isStale(path, holder, opts)) {
-      const judged = await judgedIdentity(path, holder);
       if (judged) await takeOver(path, judged, now);
       // breaking is someone else's right now, or it is done: poll briefly before trying to create again
       await pause(Math.min(opts.pollMs ?? 500, 50), opts.signal);
