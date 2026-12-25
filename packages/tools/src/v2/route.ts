@@ -117,11 +117,11 @@ type ScoreSummary = {
 
 export function inlineScore<T extends Pick<ScoreSummary, "unconnectedItems" | "openNets" | "shortIds">>(score: T) {
   const { unconnectedItems, openNets, shortIds } = score;
-  if (unconnectedItems.length <= 4 && openNets.length <= 20 && (shortIds?.length ?? 0) <= 20)
+  if (unconnectedItems.length === 0 && openNets.length <= 20 && (shortIds?.length ?? 0) <= 20)
     return score;
   return {
     ...score,
-    unconnectedItems: unconnectedItems.slice(0, 4),
+    unconnectedItems: [] as DrcViolation[],
     openNets: openNets.slice(0, 20),
     ...(shortIds ? { shortIds: shortIds.slice(0, 20) } : {}),
     totals: { unconnectedItems: unconnectedItems.length, openNets: openNets.length, shortIds: shortIds?.length ?? 0 },
@@ -890,6 +890,7 @@ const routeTool = defineTool({
     ),
     layers: z.array(z.string().min(1)).min(1).max(32).optional(),
     freeroutingPasses: z.number().int().min(1).max(1000).default(100),
+    verbose: z.boolean().optional().describe("Include all baseline DRC items inline instead of a report path."),
     timeoutSeconds: z.number().int().min(1).default(300).describe("Router time budget in seconds (clamped to 5..1800)."),
     variants: z.array(RouteVariant).min(1).max(4).optional().describe("Compare DRC and route quality for up to 4 variants."),
     adopt: z
@@ -1096,7 +1097,7 @@ const routeTool = defineTool({
         const boardText = await readFile(files.pcb, "utf8");
         const padEscape = escapeScreen(boardText,args.widthMm,args.clearanceMm);
         const before = await scoreStageBoard(ctx, cli, files.pcb, join(runDir, "drc-before.json"));
-        const preview = inlineScore(before);
+        const preview = args.verbose ? before : inlineScore(before);
         const scoreFile = join(runDir, "score-before.json");
         const scoreReport =
           preview === before || args.action === "repair"

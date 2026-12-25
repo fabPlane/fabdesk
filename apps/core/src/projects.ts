@@ -144,11 +144,14 @@ export class ProjectStore implements ProjectResolver {
   }
 
   /** Scan the projects directory and reconcile with the DB (manifests on disk win). */
-  async init(): Promise<void> {
-    await mkdir(this.rootDir, { recursive: true });
+  async init(createRoot = true): Promise<void> {
+    if (createRoot) await mkdir(this.rootDir, { recursive: true });
     // Discover moves before pruning stale registrations. Deleting and re-inserting the
     // same ID would cascade to saved quotes and unlink its conversation threads.
-    const entries = await readdir(this.rootDir, { withFileTypes: true });
+    const entries = await readdir(this.rootDir, { withFileTypes: true }).catch(error => {
+      if (!createRoot && error.code === "ENOENT") return [];
+      throw error;
+    });
     const discovered = new Map<string, { dir: string; real: string; manifest: ProjectManifest }>();
     const byPath = new Map<string, string>();
     for (const e of entries) {
