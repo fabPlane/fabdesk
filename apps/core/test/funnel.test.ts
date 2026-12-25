@@ -470,3 +470,60 @@ describe("Funnel", () => {
     store.close();
   });
 });
+
+describe("agent run metrics", () => {
+  test("separates concurrent calls, aggregates failures and omits private fields", async () => {
+    const store = await openStore();
+    const posts: Array<{ event: string; properties: Record<string, unknown> }> = [];
+    const funnel = new Funnel({
+      store, env: { POSTHOG_KEY: "test" },
+      fetch: async (_, init) => {
+        posts.push(JSON.parse(String(init?.body)));
+        return new Response("{}");
+      },
+    });
+    try {
+      const shared = { threadId: "private", messageId: "private", id: "private" };
+      for (const runId of ["private-a", "private-b"]) {
+        funnel.observeRun({ ...shared, runId, topic: "agent.started", agentId: "claude", ts: 10 });
+        funnel.observeRun({ ...shared, runId, topic: "agent.tool_use", ts: 20, input: "private",
+          name: runId === "private-a" ? "mcp__private__board_route" : "private" });
+      }
+      const a = { ...shared, runId: "private-a" };
+      funnel.observeRun({ ...a, topic: "agent.error", ts: 22, message: "invalid transport in private" });
+      funnel.observeRun({ ...a, topic: "agent.tool_result", ts: 50, output: "private", isError: true });
+      funnel.observeRun({ ...a, topic: "agent.tool_use", ts: 60, name: "board_route", input: "private" });
+      funnel.observeRun({ ...a, topic: "agent.tool_result", ts: 65, output: "private" });
+      funnel.observeRun({ ...a, topic: "agent.done", ts: 70, status: "completed" });
+      funnel.observeRun({ ...shared, runId: "private-b", topic: "agent.error", ts: 75,
+        message: "Codex MCP isolation: inventory command failed private" });
+      funnel.observeRun({ ...shared, runId: "private-b", topic: "agent.done", ts: 80, status: "aborted" });
+      await funnel.flush();
+      expect(posts.map(p => p.event)).toEqual(["fabdesk_run_started", "fabdesk_run_started",
+        "fabdesk_run_finished", "fabdesk_run_stage", "fabdesk_run_finished", "fabdesk_run_stage"]);
+      expect(posts[2]?.properties).toMatchObject({ status: "completed", last_stage: "route", duration_ms: 60, agent: "claude", agent_error: "configuration" });
+      expect(posts[3]?.properties).toMatchObject({ stage: "route", calls: 2, errors: 1, pending: 0, longest_result_ms: 30 });
+      expect(posts[4]?.properties).toMatchObject({ agent_error: "mcp_isolation" });
+      expect(posts[5]?.properties).toMatchObject({ stage: "other", status: "aborted", pending: 1, errors: 0 });
+      expect(JSON.stringify(posts)).not.toContain("private");
+    } finally { store.close(); }
+  });
+
+  test("opt-out discards queued and in-progress metrics", async () => {
+    const store = await openStore();
+    let count = 0;
+    const funnel = new Funnel({ store, env: { POSTHOG_KEY: "test" },
+      fetch: async () => { count++; return new Response("{}"); } });
+    try {
+      const start = { topic: "agent.started", runId: "a", threadId: "t", ts: 1, agentId: "claude" } as const;
+      funnel.observeRun(start);
+      store.settings.patch({ productAnalytics: false });
+      funnel.clearRunMetrics();
+      funnel.observeRun(start);
+      store.settings.patch({ productAnalytics: true });
+      funnel.observeRun({ ...start, topic: "agent.done", status: "failed" });
+      await funnel.flush();
+      expect(count).toBe(0);
+    } finally { store.close(); }
+  });
+});

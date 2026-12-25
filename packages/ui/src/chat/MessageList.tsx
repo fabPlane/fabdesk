@@ -1,3 +1,5 @@
+import { useContext } from "react";
+import { ActionFeedback } from "../action-feedback";
 import { DisclosureSummary } from "../components/DisclosureSummary";
 import type { Message, MessagePart, Thread } from "@fabdesk/protocol";
 import { useQuery } from "@tanstack/react-query";
@@ -188,6 +190,7 @@ async function copyTextToClipboard(text: string): Promise<void> {
 }
 
 export function MessageActions({ message, latestReply = false }: { message: Message; latestReply?: boolean }) {
+  const report = useContext(ActionFeedback);
   const [feedback, setFeedback] = useState<"" | "copied" | "error">("");
   useEffect(() => {
     if (feedback !== "copied") return;
@@ -212,6 +215,7 @@ export function MessageActions({ message, latestReply = false }: { message: Mess
             setFeedback("copied");
           } catch {
             setFeedback("error");
+            report("message_copy");
           }
         }}
       ><Icon name={feedback === "copied" ? "check" : "copy"} width={16} height={16} /></button>}
