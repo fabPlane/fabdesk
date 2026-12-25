@@ -1,10 +1,18 @@
-import { CoreHttpError, type CoreClient } from "@fabdesk/client-core";
-import { newChatDraftKey, type UiState } from "../stores/ui";
+import { CoreHttpError, type CoreClient } from "./CoreClient";
+import { newChatDraftKey } from "./sketch-drafts";
+
+interface DraftState {
+  activeProjectId: string | null;
+  activeThreadId: string | null;
+  drafts: Record<string, string>;
+  setDraft(key: string, text: string): void;
+  startNewChatInProject(projectId: string): void;
+}
 
 /** Never retry a build automatically or send it into a different conversation. */
 export async function continueIdeaBuild(
   client: Pick<CoreClient, "getThread" | "sendMessage">,
-  getUi: () => UiState,
+  getUi: () => DraftState,
   projectId: string,
   threadId: string | null,
   requested: string,
@@ -33,7 +41,7 @@ export async function continueIdeaBuild(
   return "drafted";
 }
 
-function appendRequest(ui: UiState, key: string, requested: string) {
+function appendRequest(ui: DraftState, key: string, requested: string) {
   const existing = ui.drafts[key] ?? "";
   ui.setDraft(key, existing.trim() ? `${existing}\n\n${requested}` : requested);
 }

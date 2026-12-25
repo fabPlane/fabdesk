@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
 import { CoreClient, CoreHttpError } from "@fabdesk/client-core";
 import { createUiStore, newChatDraftKey } from "../stores/ui";
-import { continueIdeaBuild } from "./idea-continuation";
+import { continueIdeaBuild } from "@fabdesk/client-core";
 
 function fixture(threadId: string | null, status: number, owner: string | null = "p") {
   const store = createUiStore({ getItem: () => null, setItem() {}, removeItem() {} });

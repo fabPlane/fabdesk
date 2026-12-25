@@ -5,7 +5,7 @@ import type { ProjectDetail } from "@fabdesk/protocol";
 import { Button, Dialog, Input } from "../components/ui";
 import { Icon } from "../components/Icon";
 import { ErrorNotice } from "../components/ErrorNotice";
-import { continueIdeaBuild } from "./idea-continuation";
+import { continueIdeaBuild } from "@fabdesk/client-core";
 import { useUiStore } from "../stores/ui";
 
 /** Promotion preserves the same id, thread, relative attachments and original saved sketches. */
