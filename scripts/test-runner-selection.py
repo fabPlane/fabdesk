@@ -48,12 +48,26 @@ def main():
         ("fork stays isolated under bootstrap", "", "", True, "", "github-hosted", "ubuntu-latest"),
         ("fork stays isolated under force", "", str(NOW + 300), True, "true", "blacksmith", "ubuntu-latest"),
     ]
-    for name, heartbeat, lease, fork, force, linux_runner, expected in cases:
+    # Callers that opt in to the busy overflow (hosted-when-busy: true).
+    overflow = [
+        ("overflow: idle NAS still wins", str(NOW - 10), "", False, "", "", NAS),
+        ("overflow: busy NAS uses GitHub-hosted", str(NOW - 120), "", False, "", "", "ubuntu-latest"),
+        ("overflow: absent heartbeat uses GitHub-hosted", "", "", False, "", "", "ubuntu-latest"),
+        ("overflow: LINUX_RUNNER nas keeps the queue", str(NOW - 120), "", False, "", "nas", NAS),
+        ("overflow: confirmed outage keeps its fallback", str(NOW - 120), str(NOW + 300), False, "", "", FALLBACK),
+        ("overflow: durable force wins", str(NOW - 120), "", False, "true", "", FALLBACK),
+        ("overflow: fork stays isolated", str(NOW - 10), "", True, "", "", "ubuntu-latest"),
+    ]
+    for busy_overflow, (name, heartbeat, lease, fork, force, linux_runner, expected) in [
+        *((False, case) for case in cases),
+        *((True, case) for case in overflow),
+    ]:
         with tempfile.NamedTemporaryFile() as output:
             env = dict(
                 os.environ,
                 FORK_PR=str(fork).lower(),
                 BLACKSMITH_RUNNER=FALLBACK,
+                HOSTED_WHEN_BUSY=str(busy_overflow).lower(),
                 FORCE_BLACKSMITH_LINUX=force,
                 LINUX_RUNNER=linux_runner,
                 NAS_RUNNER_HEARTBEAT=heartbeat,
