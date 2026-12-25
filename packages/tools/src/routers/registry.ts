@@ -1,8 +1,8 @@
 import { installFreeroutingJava } from "./java";
 import { routerRuntime } from "./runtime";
 import { spawnSync } from "node:child_process";
-import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
-import { chmod, mkdir, rename, rm, writeFile } from "node:fs/promises";
+import { existsSync, readdirSync, readFileSync, renameSync, statSync, writeFileSync } from "node:fs";
+import { chmod, mkdir, rename, rm } from "node:fs/promises";
 import { basename, dirname, join } from "node:path";
 import type {
   RouterCatalogId,
@@ -24,6 +24,7 @@ import {
 import { bundledHint, installHintFor } from "./hints";
 import { findBundledKrtDir, krtRootProblem, krtVersionAt, setupKrt, type KrtSetupDeps, type KrtSetupResult } from "./krt";
 import { parseTraceMakerVersion, resolveTraceMakerInstallArtifact } from "./tracemaker-release";
+import { withInstallLock, type InstallLockOptions } from "./install-lock";
 import { extractZipArchive } from "./zip";
 import {
   buildEngineInstallPlan,
@@ -45,6 +46,8 @@ type PersistedRouter = {
   notice?: string;
   path?: string;
   sha256?: string;
+  /** When this process recorded it (ms; strictly increasing per process): across processes the newest entry wins. */
+  updatedAt?: number;
 };
 
 type InstallJob = {
@@ -138,6 +141,8 @@ export type RouterRegistryDeps = {
   krtSetup?: (root: string, deps: KrtSetupDeps) => Promise<KrtSetupResult>;
   /** atlc's post-extract build (configure + make); injectable so tests need no C compiler. */
   atlcBuild?: (srcDir: string, log: (line: string) => void, signal: AbortSignal) => Promise<void>;
+  /** Tests only: timings and the liveness check of the cross-process install lock. */
+  installLock?: Pick<InstallLockOptions, "staleMs" | "waitMs" | "pollMs" | "isAlive">;
 };
 
 /** The source tree inside atlc's install. */
@@ -279,6 +284,7 @@ class FileRouterRegistry implements RouterRegistry {
       ...deps.bundled,
     };
     this.persisted = this.readState();
+    this.observe(this.persisted);
   }
 
   list(preferredRouter?: RouterCatalogId): RouterList {
@@ -554,7 +560,7 @@ class FileRouterRegistry implements RouterRegistry {
         state: "failed",
         error: `${entry.displayName} has no downloadable artifact.`,
       };
-      await this.writeState();
+      await this.writeState(id);
       return this.snapshot(entry);
     }
     const abort = new AbortController();
@@ -584,13 +590,16 @@ class FileRouterRegistry implements RouterRegistry {
     job?.abort.abort();
     if (job) {
       await job.promise.catch(() => undefined);
+    } else {
+      // nothing installing here: another process may have installed it since this one last looked
+      this.refreshState(id);
     }
     const current = this.persisted.routers[id];
     if (current?.state === "failed" && current.error) {
       /* keep the cancel/error */
     } else if (!this.bundled[id] && current?.state !== "installed") {
       this.persisted.routers[id] = { state: "not_installed" };
-      await this.writeState();
+      await this.writeState(id);
     }
     await this.cleanPartials(id);
     return this.get(id);
@@ -602,9 +611,16 @@ class FileRouterRegistry implements RouterRegistry {
       throw new Error(`${entry.displayName} is bundled and cannot be uninstalled.`);
     }
     await this.cancel(id);
-    await rm(this.installDir(id), { recursive: true, force: true });
-    this.persisted.routers[id] = { state: "not_installed" };
-    await this.writeState();
+    // under the engine's install lock: never delete a tree another process is installing into
+    await withInstallLock(
+      join(this.root, `.lock-${id}`),
+      async () => {
+        await rm(this.installDir(id), { recursive: true, force: true });
+        this.persisted.routers[id] = { state: "not_installed" };
+        await this.writeState(id);
+      },
+      { ...this.deps.installLock },
+    );
     return this.snapshot(entry);
   }
 
@@ -908,7 +924,60 @@ class FileRouterRegistry implements RouterRegistry {
     return join(this.root, id);
   }
 
+  /**
+   * One install at a time per engine across processes (`inflight` only covers this one): wait for another
+   * process's install, then use what it installed instead of installing again.
+   */
   private async runInstall(
+    entry: RouterCatalogEntry,
+    artifact: RouterArtifact,
+    abort: AbortController,
+    job: InstallJob,
+  ): Promise<RouterSnapshot> {
+    const emit = (line: string) => {
+      for (const listener of job.listeners) {
+        try {
+          listener(line);
+        } catch {
+          /* a caller that went away */
+        }
+      }
+    };
+    try {
+      return await withInstallLock(
+        join(this.root, `.lock-${entry.id}`),
+        async () => {
+          this.refreshState(entry.id);
+          const saved = this.persisted.routers[entry.id];
+          if (!job.replace && saved?.state === "installed" && saved.path && existsSync(saved.path) && this.resolveRunnable(entry, saved.path) !== null) {
+            emit(`${entry.displayName}: installed by another fabdesk process`);
+            return this.finish(job, entry);
+          }
+          return this.runInstallLocked(entry, artifact, abort, job);
+        },
+        {
+          ...this.deps.installLock,
+          signal: abort.signal,
+          onWait: (holder) =>
+            emit(`${entry.displayName}: waiting for another fabdesk process${holder ? ` (pid ${holder.pid})` : ""} that is installing it`),
+        },
+      );
+    } catch (error) {
+      // Only the wait itself fails here (runInstallLocked records its own errors). The lock holder owns state.json,
+      // so this outcome stays in memory.
+      this.refreshState(entry.id);
+      if (this.persisted.routers[entry.id]?.state !== "installed") {
+        const aborted = abort.signal.aborted;
+        this.persisted.routers[entry.id] = {
+          state: aborted ? "not_installed" : "failed",
+          error: aborted ? "Installation cancelled." : error instanceof Error ? error.message : String(error),
+        };
+      }
+      return this.finish(job, entry);
+    }
+  }
+
+  private async runInstallLocked(
     entry: RouterCatalogEntry,
     artifact: RouterArtifact,
     abort: AbortController,
@@ -1015,7 +1084,7 @@ class FileRouterRegistry implements RouterRegistry {
         sha256: downloaded.sha256,
         ...(notice ? { notice } : {}),
       };
-      await this.writeState();
+      await this.writeState(entry.id);
       await rm(backup, { recursive: true, force: true });
       return this.finish(job, entry);
     } catch (error) {
@@ -1033,7 +1102,7 @@ class FileRouterRegistry implements RouterRegistry {
         prior?.state === "installed" && existsSync(final)
           ? { ...prior, ...(aborted ? {} : { error: message }) }
           : { state: aborted ? "not_installed" : "failed", error: message };
-      await this.writeState();
+      await this.writeState(entry.id);
       return this.finish(job, entry);
     } finally {
       await rm(work, { recursive: true, force: true });
@@ -1081,22 +1150,129 @@ class FileRouterRegistry implements RouterRegistry {
   }
 
   private readState(): PersistedState {
+    const r = this.readStateFile();
+    return r.kind === "ok" ? r.state : { routers: {} };
+  }
+
+  /**
+   * state.json as it is on disk: `missing` (none yet), `corrupt` (it parsed to nothing usable), `unreadable` (a read
+   * error, possibly transient) or the state.
+   */
+  private readStateFile(): { kind: "ok"; state: PersistedState } | { kind: "missing" | "unreadable" } | { kind: "corrupt"; text: string } {
+    let text: string;
     try {
-      const raw = JSON.parse(readFileSync(join(this.root, STATE_FILE), "utf8")) as PersistedState;
-      return raw?.routers ? raw : { routers: {} };
+      text = readFileSync(join(this.root, STATE_FILE), "utf8");
     } catch (error) {
-      if ((error as NodeJS.ErrnoException).code !== "ENOENT") {
-        /* corrupt state: start empty */
-      }
-      return { routers: {} };
+      return { kind: (error as NodeJS.ErrnoException).code === "ENOENT" ? "missing" : "unreadable" };
+    }
+    try {
+      const raw = JSON.parse(text) as PersistedState | null;
+      return raw && typeof raw === "object" && raw.routers && typeof raw.routers === "object" ? { kind: "ok", state: raw } : { kind: "corrupt", text };
+    } catch {
+      return { kind: "corrupt", text };
     }
   }
 
-  private async writeState(): Promise<void> {
-    await mkdir(this.root, { recursive: true, mode: 0o700 });
-    await writeFile(join(this.root, STATE_FILE), `${JSON.stringify(this.persisted, null, 2)}\n`, {
-      mode: 0o600,
-    });
+  /**
+   * state.json read until it gives a usable answer: an unreadable file, or a corrupt one that is still changing (a
+   * process writing it in place, as older versions do), is read again; a corrupt file only counts as corrupt when two
+   * reads in a row see the same text.
+   */
+  private async readStateSettled(): Promise<ReturnType<FileRouterRegistry["readStateFile"]>> {
+    let last = this.readStateFile();
+    for (let attempt = 0; attempt < 10; attempt++) {
+      if (last.kind === "ok" || last.kind === "missing") return last;
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      const next = this.readStateFile();
+      if (last.kind === "corrupt" && next.kind === "corrupt" && next.text === last.text) return next;
+      last = next;
+    }
+    return last.kind === "corrupt" ? { kind: "unreadable" } : last; // still changing: do not move it aside
+  }
+
+  /** Take this engine's entry from state.json: another process may have installed or removed it. */
+  private refreshState(id: RouterCatalogId): void {
+    const disk = this.readStateFile();
+    if (disk.kind === "unreadable" || disk.kind === "corrupt") return; // keep what is known
+    this.observe(disk.kind === "ok" ? disk.state : undefined);
+    const saved = disk.kind === "ok" ? disk.state.routers[id] : undefined;
+    if (this.pending.has(id)) {
+      // a pending entry stands only while it is the newest: another process may have recorded something since
+      if (!saved || (saved.updatedAt ?? 0) <= (this.pending.get(id)?.updatedAt ?? 0)) return;
+      this.pending.delete(id);
+    }
+    if (saved) this.persisted.routers[id] = saved;
+    else delete this.persisted.routers[id];
+  }
+
+  /** Keep the logical clock ahead of every stamp seen (a clock that steps back cannot lose a later write). */
+  private observe(state: PersistedState | undefined): void {
+    for (const entry of Object.values(state?.routers ?? {})) if (entry?.updatedAt && entry.updatedAt > this.lastStamp) this.lastStamp = entry.updatedAt;
+  }
+
+  /** Entries this process recorded but has not written yet (the exact stamped entry): retried with the next write. */
+  private readonly pending = new Map<RouterCatalogId, PersistedRouter>();
+  private lastStamp = 0;
+
+  /**
+   * Record this engine's entry, stamped `updatedAt`, together with any earlier entries that could not be written yet.
+   * Per engine the newest stamp wins, so an older pending entry never reverts what another process recorded since, and
+   * other engines' entries are taken from the file. The read-modify-replace runs under a cross-process lock
+   * (`.lock-state`) and the file is replaced by rename. A file that cannot be read now is never written over; a corrupt
+   * one (the same text on two reads) is kept aside as `state.json.corrupt-<time>` and replaced. Never throws: a finished
+   * install is never rolled back because its state could not be recorded; the entry stays pending for the next write.
+   */
+  private async writeState(id: RouterCatalogId): Promise<void> {
+    // a removed entry is written as a stamped not_installed, so it can win over an older one like any other
+    const current: PersistedRouter = this.persisted.routers[id] ?? { state: "not_installed" };
+    this.lastStamp = Math.max(Date.now(), this.lastStamp + 1);
+    const stamped: PersistedRouter = { ...current, updatedAt: this.lastStamp };
+    this.persisted.routers[id] = stamped;
+    this.pending.set(id, stamped);
+    try {
+      await mkdir(this.root, { recursive: true, mode: 0o700 });
+      await withInstallLock(
+        join(this.root, ".lock-state"),
+        async () => {
+          const disk = await this.readStateSettled();
+          if (disk.kind === "unreadable") return; // pending, for the next write
+          const file = join(this.root, STATE_FILE);
+          if (disk.kind === "corrupt") await renameRetrying(file, `${file}.corrupt-${Date.now()}`).catch(() => undefined);
+          if (disk.kind === "ok") this.observe(disk.state);
+          const merged: PersistedState = { routers: { ...(disk.kind === "ok" ? disk.state.routers : {}) } };
+          const batch = new Map(this.pending);
+          for (const [each, mine] of batch) {
+            const theirs = merged.routers[each];
+            if (theirs && (theirs.updatedAt ?? 0) > (mine.updatedAt ?? 0)) continue; // recorded more recently elsewhere
+            merged.routers[each] = mine;
+          }
+          const tmp = `${file}.${process.pid}.tmp`;
+          writeFileSync(tmp, `${JSON.stringify(merged, null, 2)}\n`, { mode: 0o600 });
+          await renameRetrying(tmp, file);
+          // written (or superseded): done, unless this process recorded something newer meanwhile
+          for (const [each, mine] of batch) if (this.pending.get(each) === mine) this.pending.delete(each);
+          for (const [each, entry] of Object.entries(merged.routers) as Array<[RouterCatalogId, PersistedRouter]>)
+            if (!this.pending.has(each)) this.persisted.routers[each] = entry;
+        },
+        { waitMs: 60_000, pollMs: 10 },
+      );
+    } catch {
+      /* pending: written with the next write */
+    }
+  }
+}
+
+/** rename, retried briefly on Windows, where another process reading the target makes it fail with EPERM/EACCES/EBUSY. */
+async function renameRetrying(from: string, to: string): Promise<void> {
+  for (let attempt = 0; ; attempt++) {
+    try {
+      renameSync(from, to);
+      return;
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException).code;
+      if (process.platform !== "win32" || attempt >= 20 || !(code === "EPERM" || code === "EACCES" || code === "EBUSY")) throw error;
+      await new Promise((resolve) => setTimeout(resolve, 25));
+    }
   }
 }
 
