@@ -119,6 +119,8 @@ export class ResourceGovernor {
       if (input.signal?.aborted)
         throw new ToolError(waited ? "cancelled while waiting for resources" : "cancelled", "cancelled");
       const host = await this.sample(input.paths);
+      if (input.signal?.aborted)
+        throw new ToolError(waited ? "cancelled while waiting for resources" : "cancelled", "cancelled");
       const lowDisk = host.disk.find(
         (d) => d.freeGiB < need.diskGiB || (input.cls !== "light" && d.freeGiB < 20 && d.freeShare < 0.1),
       );
@@ -180,6 +182,7 @@ export class ResourceGovernor {
         const w: Waiter = () => {
           this.waiters.delete(w);
           clearTimeout(t);
+          input.signal?.removeEventListener("abort", w);
           resolve();
         };
         const t = setTimeout(w, input.pollMs ?? 5000);
