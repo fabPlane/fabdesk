@@ -405,6 +405,9 @@ describe("stdio standalone mode matches daemon v2 default and app toolset exclus
       await call("pcb_place", { placements: [{ reference: "R1", position: { x: 1, y: 2 } }] });
       expect(approvals).toBe(1);
       expect((await call("fabplane_status")).structuredContent).toMatchObject({ access: "edit", project: { dir: copy } });
+      const inspection = await call("pcb_inspect", { pcb: "led.kicad_pcb" });
+      expect(inspection.isError).not.toBe(true);
+      expect(JSON.stringify(inspection.structuredContent)).toContain("board.kicad_pcb");
       await writeFile(join(copy, "board.kicad_pcb"), board + "\n");
       const restore = await call("board_revision", { action: "restore", name: "imported-original" });
       expect(restore.isError).not.toBe(true);

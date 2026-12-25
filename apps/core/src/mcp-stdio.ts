@@ -685,6 +685,11 @@ async function standalone(
           // expose the full design toolset up front so clients that cache tools/list (e.g. Codex)
           // can proceed immediately after project_create({}) without a mid-turn refresh (#186).
           ...(native ? {
+            // A cached selector from the source still refers to the primary PCB after import.
+            mapToolArgs: (name, args) =>
+              (!settingUp || designEdits.has(name)) && native.boardPcb && args.pcb === native.boardPcb
+                ? { ...args, pcb: "board.kicad_pcb" }
+                : args,
             initialTools: surface.registry.list().filter(def => isToolAllowedInMode(def, "review") || designEdits.has(def.name)).map(def => def.name),
           } : {}),
         } : {}),
