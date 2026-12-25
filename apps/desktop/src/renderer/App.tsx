@@ -1,4 +1,5 @@
 import {
+  ActionFeedback,
   applyThemeId,
   assemblySelectionState,
   browserHost,
@@ -24,8 +25,22 @@ import { OpenSharedProjectIntent, ProjectBoardSources, ReleaseNotes, type OpenLo
 import { useQueryClient } from "@tanstack/react-query";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { sentryUserFromAuth } from "../shared/sentry-user";
-import { disableRendererSentry, setRendererSentryUser } from "./sentry";
+import { disableRendererSentry, setRendererSentryUser, sentryEnabled, Sentry } from "./sentry";
 import { startWebMcp } from "./webmcp";
+
+function reportAction({ action, reason, repeat }: { action: string; reason: string; repeat: boolean }) {
+  if (!sentryEnabled) return;
+  try {
+    Sentry.captureEvent({
+      // Sentry deduplicates consecutive messages even when their tags differ.
+      // Keep the same fingerprint so the repeat still belongs to the same issue.
+      message: `Desktop action failed${repeat ? " again" : ""}: ${action} (${reason})`,
+      level: "warning",
+      fingerprint: ["desktop-action", action, reason],
+      tags: { desktop_action: action, failure_reason: reason, repeated: String(repeat) },
+    });
+  } catch { /* A reporting failure must not interrupt the UI. */ }
+}
 
 const bridge = window.fabdesk;
 
@@ -350,7 +365,27 @@ export function App() {
 
   const url = info?.url ?? null;
   const token = info?.token ?? null;
-  const client = useMemo(() => (url && token ? new CoreClient({ baseUrl: url, token }) : null), [url, token]);
+  const report = useMemo(() => {
+    const seen = new Map<string, number>();
+    return (action: string) => {
+      if (!sentryEnabled) return;
+      const time = Date.now();
+      const previous = seen.get(action);
+      if (previous !== undefined && time - previous < 60_000) return;
+      seen.set(action, time);
+      reportAction({ action, reason: "local", repeat: false });
+    };
+  }, []);
+  const client = useMemo(() => (url && token ? new CoreClient({
+    baseUrl: url, token,
+    ...(sentryEnabled ? {
+      onActionFailure: reportAction,
+      onErrorReportingDisabled: () => {
+        void bridge?.setErrorReporting(false);
+        void disableRendererSentry();
+      },
+    } : {}),
+  }) : null), [url, token]);
   // The automation API (dev / FABDESK_AUTOMATION=1) reads these; the token itself is never exposed.
   useEffect(() => {
     if (!bridge?.automationEnabled) return;
@@ -370,12 +405,14 @@ export function App() {
     );
   }
   return (
-    <FabdeskApp client={client} host={host} coreStatus={info?.status} onRestartCore={bridge ? () => void bridge.restartCore() : undefined}>
-      <ThemeSync />
-      <WebMcpBridge />
-      <ErrorReportingBridge />
-      <OpenCatalogBridge />
-      <OpenSharedProjectBridge />
-    </FabdeskApp>
+    <ActionFeedback.Provider value={report}>
+      <FabdeskApp client={client} host={host} coreStatus={info?.status} onRestartCore={bridge ? () => void bridge.restartCore() : undefined}>
+        <ThemeSync />
+        <WebMcpBridge />
+        <ErrorReportingBridge />
+        <OpenCatalogBridge />
+        <OpenSharedProjectBridge />
+      </FabdeskApp>
+    </ActionFeedback.Provider>
   );
 }

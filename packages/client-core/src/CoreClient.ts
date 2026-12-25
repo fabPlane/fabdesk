@@ -92,12 +92,16 @@ export interface LiveRunSummary {
 import { subscribeSse, type EventSourceFactory, type SseStatus, type SseSubscription } from "./sse";
 import { errorMessage, errorPayload } from "./error-help";
 
+import { actionErrors, type ActionFailure } from "./action-errors";
+
 export type FetchLike = (input: string, init?: RequestInit) => Promise<Response>;
 
 export interface CoreClientOptions {
   baseUrl: string;
   token: string;
   fetch?: FetchLike;
+  onErrorReportingDisabled?: () => void;
+  onActionFailure?: (failure: ActionFailure) => void;
   eventSourceFactory?: EventSourceFactory;
 }
 
@@ -181,12 +185,16 @@ export type {
 export class CoreClient {
   readonly baseUrl: string;
   readonly token: string;
+  private observe: ReturnType<typeof actionErrors> | undefined;
+  private readonly onErrorReportingDisabled: (() => void) | undefined;
   private readonly fetchImpl: FetchLike;
   private readonly esFactory: EventSourceFactory;
 
   constructor(options: CoreClientOptions) {
     this.baseUrl = options.baseUrl.replace(/\/$/, "");
     this.token = options.token;
+    this.onErrorReportingDisabled = options.onErrorReportingDisabled;
+    if (options.onActionFailure) this.observe = actionErrors(options.onActionFailure);
     const fetchImpl = options.fetch ?? ((input, init) => globalThis.fetch(input, init));
     this.fetchImpl = async (input, init) => {
       try { return await fetchImpl(input, init); }
@@ -208,6 +216,32 @@ export class CoreClient {
   }
 
   async request<T>(path: string, init?: RequestInit & { json?: unknown }): Promise<T> {
+    if (!this.observe) return this.sendRequest<T>(path, init);
+    const method = init?.method?.toUpperCase() ?? "GET";
+    let result: T;
+    try {
+      result = await this.sendRequest<T>(path, init);
+    } catch (error) {
+      if (!init?.signal?.aborted && !(error instanceof Error && error.name === "AbortError")) {
+        const cause = error instanceof Error ? error.cause : undefined;
+        const failure = error instanceof CoreHttpError ? error.status : error instanceof SyntaxError ? "decode"
+          : cause instanceof Error && cause.name === "TimeoutError" ? "timeout" : "network";
+        try { this.observe?.(path, method, null, failure, error instanceof CoreHttpError ? error.code : undefined); } catch { /* preserve the original error */ }
+      }
+      throw error;
+    }
+    // Direct settings writes can bypass the React Query cache. Stop immediately,
+    // including for requests already in flight. Re-enabling requires a restart.
+    if (path === "/settings" && (result as Partial<Settings> | null)?.errorReporting === false) {
+      this.observe = undefined;
+      try { this.onErrorReportingDisabled?.(); } catch { /* settings were saved */ }
+      return result;
+    }
+    try { this.observe?.(path, method, result); } catch { /* reporting is best effort */ }
+    return result;
+  }
+
+  private async sendRequest<T>(path: string, init?: RequestInit & { json?: unknown }): Promise<T> {
     const { json, ...rest } = init ?? {};
     const headers = this.headers(
       json !== undefined ? { "Content-Type": "application/json" } : undefined,
@@ -747,19 +781,7 @@ export class CoreClient {
     form.append("file", input.audio, input.filename ?? "speech.webm");
     if (input.language) form.append("language", input.language);
     if (input.provider) form.append("provider", input.provider);
-    const res = await this.fetchImpl(`${this.baseUrl}/v1/speech/transcribe`, {
-      method: "POST",
-      headers: this.headers(),
-      body: form,
-    });
-    if (!res.ok) {
-      throw new CoreHttpError(
-        res.status,
-        "/v1/speech/transcribe",
-        await res.text().catch(() => res.statusText),
-      );
-    }
-    return (await res.json()) as SpeechTranscript;
+    return this.request<SpeechTranscript>("/v1/speech/transcribe", { method: "POST", body: form });
   }
   setSpeechCloud(input: { apiKey: string; baseUrl?: string | null }): Promise<SpeechStatus> {
     return this.request("/v1/speech/cloud", { method: "PUT", json: input });
