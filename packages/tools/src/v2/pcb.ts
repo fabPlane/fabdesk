@@ -907,7 +907,7 @@ export const board_silk = defineTool({
         }
 
         const outDir = join(work, "candidate");
-        const origin = await designFileHashes(project.dir);
+        const origin = await designFileHashes(project.dir, { pcb: files.pcb });
         const placed = await silk.silkPlace({
           pcb: files.pcb,
           out: outDir,

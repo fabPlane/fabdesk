@@ -10,7 +10,7 @@ import { pathInputs, pathPairs } from "./saved-board";
  */
 import { routerRuntime } from "../routers/runtime";
 import { conflictingCopper, conflictIds, mergeConflictRepair } from "./conflicts";
-import { routing } from "@fabdesk/board-workflow";
+import { release, routing } from "@fabdesk/board-workflow";
 import { snapshotFromKicadPcb } from "@fabdesk/board-diff";
 import { priorConvergence, recordConvergenceAttempt } from "../convergence-ledger";
 import { createHash, randomUUID } from "node:crypto";
@@ -349,6 +349,7 @@ type VariantOutcome = {
   after?: ScoreSummary & { newErrors: number; newlyOpenNets: string[] };
   narrowedNets: string[];
   regressions?: string[];
+  viaInPad?: release.ViaInPadReport;
 };
 
 function solverReport(attempt: VariantOutcome) {
@@ -377,6 +378,9 @@ function solverReport(attempt: VariantOutcome) {
   return {
     label: attempt.label,
     engine,
+    routerMessage: attempt.message,
+    nativeVerification: measured ? { errors: measured.errors, opens: measured.unconnected } : null,
+    ...(attempt.viaInPad ? { viaInPad: attempt.viaInPad } : {}),
     plannedStages: routing.ENGINE_STAGE_MAP[engine],
     stages,
     result,
@@ -1105,6 +1109,12 @@ const routeTool = defineTool({
         if (scoreReport) await writeJson(scoreFile, before);
         const baseline = { before: preview, ...(scoreReport ? { scoreReport } : {}) };
         const intent = await loadIntent(project.dir, files.pcb);
+        const checkVias = (attempt: VariantOutcome, source: string, routed: string, regressions: string[]) => {
+          const report = release.viaInPadReport(source, routed, release.viaInPadPolicy(intent?.data.viaInPad));
+          attempt.viaInPad = report;
+          if (!report.allowed && report.vias.length) regressions.push(report.text);
+          attempt.regressions = regressions;
+        };
         if (args.action === "repair") {
           const reservations = new routing.ReversibleReservationSet();
           const released:string[] = [];
@@ -1224,7 +1234,7 @@ const routeTool = defineTool({
             const next = await readFile(attempt.boardPath, "utf8");
             const measured = repairMetrics(next, intent?.data);
             const regressions = regressionsSince(review, measured);
-            attempt.regressions = regressions;
+            checkVias(attempt, seed, next, regressions);
             diagnostics.push(solverReport(attempt));
             const after = attempt.after;
             // Keep measurable progress toward this pass's target, even across several passes.
@@ -1507,13 +1517,12 @@ const routeTool = defineTool({
           }
         }
 
-        if (intent) {
-          const initial = repairMetrics(boardText, intent.data);
-          for (const outcome of outcomes) {
-            if (!outcome.after) continue;
-            const measured = repairMetrics(await readFile(outcome.boardPath, "utf8"), intent.data);
-            outcome.regressions = regressionsSince(initial, measured);
-          }
+        const initial = intent && repairMetrics(boardText, intent.data);
+        for (const outcome of outcomes) {
+          if (!outcome.after) continue;
+          const routed = await readFile(outcome.boardPath, "utf8");
+          const regressions = initial && intent ? regressionsSince(initial, repairMetrics(routed, intent.data)) : [];
+          checkVias(outcome, boardText, routed, regressions);
         }
         if ((await loadIntent(project.dir, files.pcb))?.sha256 !== intent?.sha256)
           throw new ToolError("Board intent changed during routing. Recheck and retry.", "precondition");
@@ -1631,6 +1640,7 @@ const routeTool = defineTool({
                   row.narrowedNets.length ? ` | WARNING narrowed: ${row.narrowedNets.join(", ")}` : ""
                 }`,
           ),
+          ...outcomes.filter(o => o.viaInPad?.allowed && o.viaInPad.vias.length).map(o => o.label + ": " + o.viaInPad!.text),
           ...outcomes.filter(o => o.regressions?.length).map(o => o.label + " regresses " + o.regressions!.slice(0,5).join(", ")),
           ...shortsNote,
           ...(adoption

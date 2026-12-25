@@ -24,6 +24,7 @@ export const intentSchema = z
   .strictObject({
     source: z.string().trim().min(1).max(512),
     drillProfile: release.drillProfile.optional(),
+    viaInPad: z.strictObject({ allow: z.boolean(), basis: z.string().trim().min(1).max(512) }).optional(),
     railAmps: z.record(name, positive).optional(),
     minWidthMm: z.record(name, positive).optional(),
     pairs: z.array(pair).max(100).optional(),
