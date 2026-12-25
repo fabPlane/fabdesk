@@ -101,6 +101,7 @@ test("missing exact stock files download once, become resolvable, and stay separ
   const root = await fixture(), board = join(root, "board.kicad_pcb"), env = { FABDESK_HOME: root, KICAD9_3DMODEL_DIR: join(root, "absent") }; let requests = 0;
   await writeFile(board, `(kicad_pcb (footprint "R" (property "Reference" "R1") (model "${declaration}")) (footprint "R" (property "Reference" "R2") (model "${declaration}")) (footprint "USB" (property "Reference" "J1") (model "\${KIPRJMOD}/custom.step")))`);
   const result = await prepareBoardModels({ path: "unused", version: "10" }, { board, env, fetch: async () => { requests++; return new Response(step); } });
+  expect(result.missingModelRefs).toEqual(["J1"]);
   expect(requests).toBe(1); expect(result.warnings).toHaveLength(1); expect(result.warnings[0]).toContain("J1");
   expect(resolveModelPath(declaration, root, env)).toMatchObject({ status: "resolved", path: cachedStockModel(declaration, stockModelCacheRoot(env)) });
 });
@@ -137,7 +138,8 @@ test("a varied 1000-component board fetches 300 unique missing models with bound
   expect(requests).toBe(300); expect(peak).toBeLessThanOrEqual(3);
   expect((await readdir(join(stockModelCacheRoot(env), "objects"))).filter(name => name.endsWith(".step"))).toHaveLength(300);
   const other = join(root, "other-project.kicad_pcb"); await writeFile(other, source);
-  await prepareBoardModels({ path: "unused", version: "10" }, { board: other, env, fetch: async () => { throw Error("Already cached for another project"); } });
+  const cached = await prepareBoardModels({ path: "unused", version: "10" }, { board: other, env, fetch: async () => { throw Error("Already cached for another project"); } });
+  expect(cached.missingModelRefs).toEqual([]);
   expect(await readFile(board, "utf8")).toBe(source);
 });
 

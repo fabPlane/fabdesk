@@ -422,7 +422,7 @@ M02*`;
 
   test("board_revision saves, lists, and compares checkpoints cleanly; job_control lists jobs", async () => {
     const { invoke } = await makeV2Fixture("v2-rev");
-    const saved = await invoke("board_revision", { action: "save", name: "pre-route", reason: "before routing" });
+    const saved = await invoke("board_revision", { action: "save", label: "pre-route", reason: "before routing" });
     expect(saved.isError).not.toBe(true);
 
     const listed = await invoke("board_revision", { action: "list" });
@@ -2055,4 +2055,16 @@ test("repair remembers stalls across registries, changing budget or geometry per
   expect((await run({ ...args, timeoutSeconds: 50 })).json).toMatchObject({ stop: "no progress" });
   await writeFile(join(project.dir, "board.kicad_pcb"), SAMPLE_PCB.replace("(width 0.35)", "(width 0.34)"));
   expect((await run(args)).json).toMatchObject({ stop: "no progress" });
+});
+
+test("3D render reports resolved, partial and unknown model coverage without guessing from environment", async () => {
+  const { services, invoke, project } = await makeV2Fixture("render-cache");
+  await writeFile(join(project.dir, "board.kicad_pcb"), '(kicad_pcb (footprint "R" (property "Reference" "R1") (model "a.step")) (footprint "R" (property "Reference" "R2") (model "b.step")))');
+  const render = () => invoke("render_view", { kind: "3d", inlineImage: false });
+  services.kicad.prepareModels = async () => ({ warnings: [], missingModelRefs: [] });
+  expect((await render()).json).toMatchObject({ modelsAvailable: true, missingModelCount: 0, warnings: [] });
+  services.kicad.prepareModels = async () => ({ warnings: [], missingModelRefs: ["R2"] });
+  expect((await render()).json).toMatchObject({ modelsAvailable: false, missingModelCount: 1, missingModelRefs: ["R2"] });
+  services.kicad.prepareModels = async () => { throw Error("offline"); };
+  expect((await render()).json).toMatchObject({ modelsAvailable: null, missingModelCount: null });
 });
