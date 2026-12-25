@@ -53,26 +53,31 @@ const MCP_APPROVAL_PROBE_CONFIG = [
   `mcp_servers.${MCP_APPROVAL_PROBE_SERVER}.default_tools_approval_mode="approve"`,
 ];
 
-/**
- * Read project-local `.codex/config.toml` MCP server names (such as our own `fabplane` stdio
- * entry written by `writeProjectMcp` for external Codex sessions). When Desktop launches
- * embedded Codex with its HTTP `fabdesk` server, disabling project-local entries prevents
- * duplicate `mcp__fabdesk__*` + `mcp__fabplane__*` tools without modifying `.codex/config.toml`.
- */
-export function readProjectCodexMcpServers(cwd: string): string[] {
+/** Codex can omit untrusted project config from its inventory but load it later.
+ * Keep those servers disabled too (#184). Even disabled entries need a transport
+ * when the project layer is absent (#218). Match its kind without copying private
+ * URLs, command lines or credentials into process arguments. */
+function disabledMcpOverrides(cwd: string, foreignServers: string[]): string[] {
+  const overrides = new Map(foreignServers.map(name => [name, "enabled=false"]));
   const raw = readFileIfExists(join(cwd, ".codex", "config.toml"));
-  if (!raw) return [];
-  try {
-    const parsed = Bun.TOML.parse(raw) as { mcp_servers?: unknown };
-    if (!parsed?.mcp_servers || typeof parsed.mcp_servers !== "object" || Array.isArray(parsed.mcp_servers)) {
-      return [];
+  if (raw) {
+    let servers: unknown;
+    try {
+      servers = (Bun.TOML.parse(raw) as { mcp_servers?: unknown }).mcp_servers;
+    } catch {
+      // Leave malformed project config diagnostics to Codex.
     }
-    return Object.keys(parsed.mcp_servers as Record<string, unknown>).filter(
-      (name) => name !== MCP_SERVER_NAME,
-    );
-  } catch {
-    return [];
+    if (servers && typeof servers === "object" && !Array.isArray(servers)) {
+      for (const [name, config] of Object.entries(servers)) {
+        if (name === MCP_SERVER_NAME || overrides.has(name)) continue;
+        const transport = typeof config?.url === "string"
+          ? 'url="http://127.0.0.1:1/mcp"'
+          : 'command="fabdesk-disabled"';
+        overrides.set(name, `enabled=false,${transport}`);
+      }
+    }
   }
+  return Array.from(overrides, ([name, value]) => `${tomlString(name)}={${value}}`);
 }
 
 function readCodexInventory(
@@ -80,8 +85,6 @@ function readCodexInventory(
   cwd: string,
   env: Record<string, string>,
 ): { foreignServers: string[]; mcpApprovalMode: boolean } {
-  const projectServers = readProjectCodexMcpServers(cwd);
-  const mergeForeign = (discovered: string[]) => [...new Set([...discovered, ...projectServers])];
   const meta = binaryStamp(bin, env);
   const cached = meta ? mcpApprovalCapabilities.get(meta.path) : undefined;
   const knownApproval = cached && cached.stamp === meta?.stamp ? cached.supported : undefined;
@@ -101,7 +104,7 @@ function readCodexInventory(
     // Never fall back to an unisolated launch when the CLI cannot enumerate its config.
     if (inventory.exitCode !== 0) throw new Error("Codex MCP isolation: inventory command failed");
     return {
-      foreignServers: mergeForeign(codexForeignServers(inventory.stdout.toString())),
+      foreignServers: codexForeignServers(inventory.stdout.toString()),
       mcpApprovalMode: knownApproval,
     };
   }
@@ -110,10 +113,8 @@ function readCodexInventory(
   // Codex CLIs pay zero extra subprocess spawns while older CLIs fall back cleanly to guardian.
   const probed = spawnInventory(MCP_APPROVAL_PROBE_CONFIG);
   if (probed.exitCode === 0) {
-    const foreignServers = mergeForeign(
-      codexForeignServers(probed.stdout.toString()).filter(
-        (name) => name !== MCP_APPROVAL_PROBE_SERVER,
-      ),
+    const foreignServers = codexForeignServers(probed.stdout.toString()).filter(
+      (name) => name !== MCP_APPROVAL_PROBE_SERVER,
     );
     if (meta) mcpApprovalCapabilities.set(meta.path, { stamp: meta.stamp, supported: true });
     return { foreignServers, mcpApprovalMode: true };
@@ -121,7 +122,7 @@ function readCodexInventory(
 
   const fallback = spawnInventory();
   if (fallback.exitCode !== 0) throw new Error("Codex MCP isolation: inventory command failed");
-  const foreignServers = mergeForeign(codexForeignServers(fallback.stdout.toString()));
+  const foreignServers = codexForeignServers(fallback.stdout.toString());
   if (meta) mcpApprovalCapabilities.set(meta.path, { stamp: meta.stamp, supported: false });
   return { foreignServers, mcpApprovalMode: false };
 }
@@ -213,13 +214,8 @@ export function codexArgs(
   // A whole-table -c override merges with user config (0.160), so disable each
   // foreign entry explicitly. Keys must be inside the TOML value: Codex's dotted
   // override-path parser treats quote characters literally (0.160).
-  if (foreignServers.length)
-    args.push(
-      "-c",
-      `mcp_servers={${foreignServers
-        .map((name) => `${tomlString(name)}={enabled=false}`)
-        .join(",")}}`,
-    );
+  const disabled = disabledMcpOverrides(session.cwd, foreignServers);
+  if (disabled.length) args.push("-c", `mcp_servers={${disabled.join(",")}}`);
   if (session.planningOnly) {
     args.push("-c", 'sandbox_mode="read-only"', "-c", 'approval_policy="never"');
   } else if (session.permission === "bypass") {
