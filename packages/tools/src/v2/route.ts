@@ -1,3 +1,4 @@
+import { viaEscapes } from "./via-escape";
 import { type Intent, loadIntent, repairMetrics, regressionsSince } from "./intent";
 import { pathInputs, pathPairs } from "./saved-board";
 /**
@@ -476,6 +477,7 @@ async function runSingleVariant(
   ctx: ToolContext,
   cli: KicadCli,
   params: {
+    relocate: boolean;
     projectDir: string;
     seed?: string;
     sourceDir: string;
@@ -787,7 +789,30 @@ async function routeInStage(
 
     activeStage = "independent_drc_verify";
     stageStart = Date.now();
-    const score = await scoreStageBoard(ctx, cli, finalBoardPath, join(params.stageDir, "drc-after.json"));
+    const reportPath = join(params.stageDir, "drc-after.json");
+    let score = await scoreStageBoard(ctx, cli, finalBoardPath, reportPath);
+    if (params.relocate && !params.pairs?.length && !score.errors && !score.unconnected) {
+      const original = await readFile(finalBoardPath, "utf8");
+      const trialReport = join(params.stageDir, "drc-relocate.json");
+      let trials = 0;
+      for (const trial of viaEscapes(untouchedBoardText, original)) {
+        if (++trials > 4) break;
+        let accepted = false;
+        try {
+          await writeFile(finalBoardPath, trial);
+          const checked = await scoreStageBoard(ctx, cli, finalBoardPath, trialReport);
+          ctx.signal.throwIfAborted();
+          if (checked.errors || checked.unconnected || checked.warnings > score.warnings) continue;
+          await rename(trialReport, reportPath);
+          accepted = true;
+          score = checked;
+          message += " Relocated a via out of a pad and verified with KiCad DRC.";
+          break;
+        } finally {
+          if (!accepted) await writeFile(finalBoardPath, original);
+        }
+      }
+    }
     record("independent_drc_verify","executed","KiCad project severity with zone refill");
     activeStage = undefined;
     const priorOpens = new Set(params.before.openNets);
@@ -1109,6 +1134,7 @@ const routeTool = defineTool({
         if (scoreReport) await writeJson(scoreFile, before);
         const baseline = { before: preview, ...(scoreReport ? { scoreReport } : {}) };
         const intent = await loadIntent(project.dir, files.pcb);
+        const relocate = intent?.data.viaInPad?.relocate === true && !intent.data.viaInPad.allow && !intent.data.pairs?.length;
         const checkVias = (attempt: VariantOutcome, source: string, routed: string, regressions: string[]) => {
           const report = release.viaInPadReport(source, routed, release.viaInPadPolicy(intent?.data.viaInPad));
           attempt.viaInPad = report;
@@ -1199,6 +1225,7 @@ const routeTool = defineTool({
               break;
             }
             const attempt = await runSingleVariant(ctx, cli, {
+              relocate,
               projectDir: project.dir,
               sourceDir: boardDir,
               stem: files.stem,
@@ -1439,6 +1466,7 @@ const routeTool = defineTool({
               : perNet;
 
           const outcome = await runSingleVariant(ctx, cli, {
+            relocate,
             projectDir: project.dir,
             sourceDir: boardDir,
             stem: files.stem,
@@ -1487,6 +1515,7 @@ const routeTool = defineTool({
           if (fabRouterAvailable) {
             ctx.progress(0.75, "freerouting failed; trying fab_router fallback");
             const fallbackOutcome = await runSingleVariant(ctx, cli, {
+              relocate,
               projectDir: project.dir,
               sourceDir: boardDir,
               stem: files.stem,
