@@ -91,10 +91,12 @@ try {
   }
   console.log("PASS verified job-local Bun recovery archive and binary");
 
-  // Replay the same trusted archive offline for every release job using the alias.
+  // Simulate a rate-limited asset API and replay the trusted archive only on the direct download.
   rmSync(join(bin, "curl"));
-  writeFileSync(join(bin, "curl"), '#!/bin/bash\nwhile [ "$#" -gt 0 ]; do\n  if [ "$1" = -o ]; then /bin/cp "$CI_TEST_ARCHIVE" "$2"; exit; fi\n  shift\ndone\nexit 1\n', { mode: 0o755 });
+  writeFileSync(join(bin, "curl"), '#!/bin/bash\ncase "$*" in *https://api.github.com/*) exit 22 ;; *https://github.com/*/releases/download/*) ;; *) exit 1 ;; esac\nwhile [ "$#" -gt 0 ]; do\n  if [ "$1" = -o ]; then /bin/cp "$CI_TEST_ARCHIVE" "$2"; exit; fi\n  shift\ndone\nexit 1\n', { mode: 0o755 });
   const archive = join(scan.installed, "gh.tar.gz");
+  const fallbackBun = run(bunSetup, "bun-direct", { CI_TEST_ARCHIVE: join(recoveredBun.installed, "..", "bun.zip") });
+  assert.equal(fallbackBun.result.exitCode, 0, fallbackBun.result.stderr.toString());
   for (const job of ["version", "build", "release", "website"]) {
     const installed = run(setup(release.jobs[job]!), `release-${job}`, { CI_TEST_ARCHIVE: archive });
     assert.equal(installed.result.exitCode, 0, installed.result.stderr.toString());
