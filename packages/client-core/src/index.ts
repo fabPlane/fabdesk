@@ -224,3 +224,4 @@ export type { PreviewKind,PreviewScope } from "./live-previews";
 export { hitSelectionPart,partScopeKey,pcbSelectionParts,schematicSelectionParts,usePartSelection,type PartBox,type PartScope,type SelectablePart } from "./part-selection";
 export { inspectSelectionIndex,type SelectionIndex } from "./part-selection-source";
 export { latestRunNote, recentRunSteps, summarizeRunWork, type RunStep } from "./run-work-summary";
+export { continueIdeaBuild } from "./idea-continuation";
