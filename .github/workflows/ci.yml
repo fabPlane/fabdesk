@@ -13,6 +13,8 @@ concurrency:
 jobs:
   select-linux-runner:
     uses: ./.github/workflows/select-linux-runner.yml
+    with:
+      hosted-when-busy: true
     secrets: inherit
 
   # Cheap, no-submodule job so a CMake parse error in the macOS-only shims

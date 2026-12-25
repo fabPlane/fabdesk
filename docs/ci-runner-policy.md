@@ -15,7 +15,7 @@ that dependency; this change does not create a new runner or credential.
 `NAS_RUNNER_HEARTBEAT` is an idle heartbeat. A timestamp no more than 20 seconds
 old proves recent idle capacity. A busy worker stops publishing the heartbeat,
 so stale, missing, malformed or future timestamps do **not** prove an outage.
-Those states queue work on owned runners. Work already queued on NAS cannot
+Those states queue work on owned runners, unless the caller opts in to the busy overflow below. Work already queued on NAS cannot
 switch runners dynamically; cancel/re-run after setting an override if needed.
 
 Blacksmith is selected for trusted (non-fork) work in two cases:
@@ -41,6 +41,14 @@ monitor. It is a short recovery override, not reliable automatic outage
 detection.
 
 No override is set by preparing this change.
+
+## Busy overflow
+
+A caller that passes `hosted-when-busy: true` starts on GitHub-hosted `ubuntu-latest`
+when there is no fresh idle heartbeat, instead of queueing on the NAS. Only the CI
+workflow does: its `Core verification` already runs there for fork PRs and needs no
+private runner. A fresh idle heartbeat still picks the NAS, and both Blacksmith
+overrides still win. Set `LINUX_RUNNER=nas` to turn the overflow off.
 
 ## GitHub-hosted bootstrap
 

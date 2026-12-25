@@ -17,6 +17,10 @@
 # Used only when there is no fresh idle heartbeat. Fresh idle evidence still
 # wins over this lease.
 #
+# Busy overflow (callers that pass hosted-when-busy: true):
+#   no fresh idle heartbeat -> GitHub-hosted Ubuntu instead of the NAS queue.
+#   LINUX_RUNNER=nas turns it off.
+#
 # Live "is any NAS runner online?" probes are not used. Listing self-hosted
 # runners needs Administration scope; GITHUB_TOKEN cannot read that API.
 # This workflow does not add a credential. Use the durable override instead.
@@ -30,6 +34,11 @@ on:
         required: false
         type: string
         default: blacksmith-4vcpu-ubuntu-2204
+      hosted-when-busy:
+        description: Use GitHub-hosted Ubuntu instead of queueing when the NAS has not reported itself idle
+        required: false
+        type: boolean
+        default: false
     outputs:
       runner:
         description: JSON selector preferring NAS, with durable or bounded Blacksmith fallback
@@ -52,6 +61,7 @@ jobs:
         env:
           FORK_PR: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository }}
           BLACKSMITH_RUNNER: ${{ inputs.blacksmith-runner }}
+          HOSTED_WHEN_BUSY: ${{ inputs.hosted-when-busy }}
           FORCE_BLACKSMITH_LINUX: ${{ vars.FORCE_BLACKSMITH_LINUX }}
           LINUX_RUNNER: ${{ vars.LINUX_RUNNER }}
           NAS_RUNNER_HEARTBEAT: ${{ vars.NAS_RUNNER_HEARTBEAT }}
@@ -92,6 +102,11 @@ jobs:
             # An operator/health monitor confirms an outage with a bounded lease.
             # The lease expires in at most 15 minutes; fresh idle evidence wins.
             runner="$(jq -cn --arg label "$BLACKSMITH_RUNNER" '$label')"
+          elif [ "$idle" = false ] && [ "${HOSTED_WHEN_BUSY:-}" = true ] && [ "$linux_choice" != nas ]; then
+            # The NAS is busy or silent and this caller runs anywhere fork PRs do:
+            # start now on isolated Ubuntu, not behind the queue.
+            # LINUX_RUNNER=nas turns this off.
+            runner='"ubuntu-latest"'
           fi
           echo "runner=$runner" >> "$GITHUB_OUTPUT"
           echo "Selected runner: $runner"
