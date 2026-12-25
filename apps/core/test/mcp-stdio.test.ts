@@ -352,8 +352,9 @@ describe("stdio standalone mode matches daemon v2 default and app toolset exclus
     const call = (name: string, input = {}) => client.callTool({ name, arguments: input });
     try {
       expect(await names()).toContain("project_import_copy");
-      expect(await names()).not.toContain("circuit_build");
+      expect(await names()).toContain("circuit_build");
       expect((await call("fabplane_status")).structuredContent).toMatchObject({ access: "review" });
+      expect((await call("pcb_place", { placements: [{ reference: "R1", position: { x: 1, y: 2 } }] })).isError).toBe(true);
       expect((await call("project_import_copy")).isError).toBe(true);
       expect(await Bun.file(join(copy, "fabdesk.json")).exists()).toBe(false);
       approve = true;
@@ -362,6 +363,7 @@ describe("stdio standalone mode matches daemon v2 default and app toolset exclus
       expect((await call("project_import_copy")).structuredContent).toMatchObject({ project: copy, access: "edit" });
       expect(await names()).toContain("circuit_build");
       expect(await names()).not.toContain("project_import_copy");
+      expect(JSON.stringify(await call("board_revision", { action: "list" }))).toContain("imported-original");
       expect((await call("fabplane_status")).structuredContent).toMatchObject({ access: "edit", project: { dir: copy } });
       expect((await call("project_status", { project: source })).isError).toBe(true);
       expect((await readdir(source)).sort()).toEqual(Object.keys(files).sort());
@@ -384,6 +386,34 @@ describe("stdio standalone mode matches daemon v2 default and app toolset exclus
         expect((await other.callTool({ name: "project_import_copy", arguments: { destination: source + "-extra" } })).isError).toBe(true);
       } finally { await other.close(); }
     }
+  }, 30_000);
+
+  test("a design request after review sets up an approved copy with rollback in the same session", async () => {
+    const source = await mkdtemp(join(tmpdir(), "plain-kicad-"));
+    const copy = source + "-fabplane";
+    const board = "(kicad_pcb (version 20241229))";
+    await writeFile(join(source, "led.kicad_pro"), "{}");
+    await writeFile(join(source, "led.kicad_sch"), "(kicad_sch)");
+    await writeFile(join(source, "led.kicad_pcb"), board);
+    let approvals = 0;
+    const client = await connectStandalone({ FABDESK_NONINTERACTIVE: undefined, FABDESK_DISABLE_KICAD_CLI: "1" }, ["--project", source], () => { approvals++; return true; });
+    const call = (name: string, args = {}) => client.callTool({ name, arguments: args });
+    try {
+      expect((await call("fabplane_status")).structuredContent).toMatchObject({ access: "review" });
+      expect(approvals).toBe(0);
+      // Unknown R1 is deliberately refused by the editor after setup.
+      await call("pcb_place", { placements: [{ reference: "R1", position: { x: 1, y: 2 } }] });
+      expect(approvals).toBe(1);
+      expect((await call("fabplane_status")).structuredContent).toMatchObject({ access: "edit", project: { dir: copy } });
+      const inspection = await call("pcb_inspect", { pcb: "led.kicad_pcb" });
+      expect(inspection.isError).not.toBe(true);
+      expect(JSON.stringify(inspection.structuredContent)).toContain("board.kicad_pcb");
+      await writeFile(join(copy, "board.kicad_pcb"), board + "\n");
+      const restore = await call("board_revision", { action: "restore", name: "imported-original" });
+      expect(restore.isError, JSON.stringify(restore.content)).not.toBe(true);
+      expect(await readFile(join(copy, "board.kicad_pcb"), "utf8")).toBe(board);
+      expect(await readFile(join(source, "led.kicad_pcb"), "utf8")).toBe(board);
+    } finally { await client.close(); }
   }, 30_000);
 
   test("empty standalone target offers creation and stays empty on missing engine", async () => {
