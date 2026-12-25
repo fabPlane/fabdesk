@@ -147,12 +147,13 @@ describe("apply, proof and the candidate", () => {
     await mkdir(join(dir, "Parts.pretty"));
     const block = fpT("R1", 20, 10, [["1", "SIG", -0.5, 0], ["2", "SIG2", 0.5, 0]], { value: "10k" });
     const lib = block.replace(/\(transform[\s\S]*?\(scale 1 1\)\s*\)/, "").replace(/\s*\(net "[^"]*"\)/g, "").replace('(layers "F.Cu" "F.Paste")', '(layers "F.Cu" "F.Paste" "F.Mask")');
-    await writeFile(join(dir, "Parts.pretty/Mask.kicad_mod"), lib);
+    await writeFile(join(dir, "Parts.pretty/Mask.kicad_mod"), lib.replace("(pad ", "(solder_paste_ratio -0.1) (pad "));
     await writeFile(join(dir, "fp-lib-table"), `(fp_lib_table (lib (name "Parts") (type "KiCad") (uri "${dir}/Parts.pretty")))`);
     let repaired = false;
     const r = await runEdit({ projectDir: dir, mode: "full", plan: { id: "mask", swap: [{ ref: "R1", footprint: "Parts:Mask", height_mm: 1 }] }, runners: runners({ repair: async () => { repaired = true; return { note: "unexpected reroute" }; } }) });
     expect(r.applied?.swaps[0]?.copper_preserved).toBe(true);
     expect(r.applied?.swaps[0]?.mask_paste_changes.added[0]?.layers).toContain("F.Mask");
+    expect(r.applied?.swaps[0]?.mask_paste_changes.added[0]?.pasteRatio).toBe(-0.1);
     expect(repaired).toBe(false); expect(r.repair?.routeAgain).toEqual([]);
     expect(r.applied?.pad_cut).toBeUndefined(); expect(r.applied?.landing).toBeUndefined();
     expect(r.diff?.copper_changed_nets).toEqual({});

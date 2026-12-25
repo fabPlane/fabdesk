@@ -639,7 +639,7 @@ export function mountingHoleKeepout(
       "invalid_args",
     );
   const reach = Math.max(
-    ...pads.map((pad) => Math.hypot(pad.x - footprint.x, pad.y - footprint.y) + Math.max(pad.width, pad.height) / 2),
+    ...pads.map((pad) => Math.hypot(pad.x - footprint.x, pad.y - footprint.y) + Math.hypot(pad.width, pad.height) / 2),
   );
   const radius = (reach + hole.clearance) / Math.cos(Math.PI / hole.segments);
   const points = Array.from({ length: hole.segments }, (_, index) => {

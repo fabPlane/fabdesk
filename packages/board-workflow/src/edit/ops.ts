@@ -178,7 +178,7 @@ function maskPasteChanges(before: string, after: string) {
   const describe = (text: string) => {
     const fp = parseSexpr(text);
     const margins = (node: typeof fp) => ["solder_mask_margin", "solder_paste_margin", "solder_paste_margin_ratio"]
-      .map(key => kid(node, key)?.[1] ?? kid(fp, key)?.[1] ?? null)
+      .map(key => kid(node, key)?.[1] ?? kid(fp, key === "solder_paste_margin_ratio" ? "solder_paste_ratio" : key)?.[1] ?? null)
       .map(value => value === null ? null : Number(value));
     return kids(fp, "pad").map(pad => {
       const [maskMm, pasteMm, pasteRatio] = margins(pad);

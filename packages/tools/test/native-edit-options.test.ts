@@ -127,10 +127,11 @@ describe("mounting-hole keepout preset", () => {
       footprints: false,
     });
     expect(keepout?.points).toHaveLength(32);
-    // The polygon circumscribes the 1.6 mm pad radius + 0.5 mm clearance circle, H1 (not H10) sized.
+    // Include the corners even when the pad shape is unknown.
+    const reach = Math.hypot(1.6, 1.6) + 0.5;
     const radii = keepout!.points.map((point) => Math.hypot(point.x - 5, point.y - 5));
-    expect(Math.min(...radii)).toBeGreaterThanOrEqual(2.1);
-    expect(Math.max(...radii)).toBeLessThanOrEqual(2.1 / Math.cos(Math.PI / 32) + 1e-6);
+    expect(Math.min(...radii)).toBeGreaterThanOrEqual(reach);
+    expect(Math.max(...radii)).toBeLessThanOrEqual(reach / Math.cos(Math.PI / 32) + 1e-6);
     expect((result.json as any).plan.geometry.mountingHoleKeepouts).toHaveLength(1);
   });
 
@@ -141,7 +142,7 @@ describe("mounting-hole keepout preset", () => {
       [{ x: 0, y: 0, width: 6, height: 6 }],
     );
     expect(keepout).toMatchObject({ layers: ["F.Cu"], tracks: true, vias: false, copper: false, pads: false, footprints: false });
-    expect(Math.min(...keepout.points.map((p) => Math.hypot(p.x, p.y)))).toBeCloseTo(3 / Math.cos(Math.PI / 8), 5);
+    expect(Math.min(...keepout.points.map((p) => Math.hypot(p.x, p.y)))).toBeCloseTo(Math.hypot(3, 3) / Math.cos(Math.PI / 8), 5);
   });
 
   test("unknown references, padless footprints and same-transaction moves are refused", async () => {
