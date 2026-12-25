@@ -151,3 +151,29 @@ keys that look like prompts, file contents, paths or credentials, and reduces ab
 the value turns false; the desktop main process does the same, caches the value in
 `desktop-prefs.json` so the next launch never initializes the SDK, and the renderer stops its
 client. Turning reporting back on takes effect at the next launch.
+
+## Handled desktop failures
+
+In the desktop Sentry project, search for `has:desktop_action`. Group by
+`desktop_action` and `failure_reason`, then inspect affected users and releases.
+For example, `desktop_action:chat_send` finds requests that failed to submit a
+message. `desktop_action:route failure_reason:job_failed` finds failed routing
+jobs observed by the desktop client. A check that ran and found design
+violations is distinct from a request that failed to run the check.
+
+- Selected writes and tools report HTTP status and known error codes, network
+  failures, unreadable JSON, explicit tool failures and failed polled jobs.
+  Ordinary reads and intentional aborts are excluded.
+- Filter on `repeated:true` for the second occurrence of the same action and
+  reason within a minute on one client. Further occurrences are suppressed for
+  that window. Automatic retries and different projects can share a window.
+- Local failures include `message_copy` and image/video previews. The suffix
+  `_missing` means HTTP 404, `_load` means the fetch failed, and `_decode`
+  means the browser failed to display or play the file. These are capped at
+  one per category per minute per window. Decorative previews can also fail.
+- These warnings use the existing Error reporting switch and Sentry identity.
+  Action labels are fixed. No request paths, clipboard contents, error bodies
+  or job IDs are added, and breadcrumbs are removed for these events.
+
+Use affected-user counts to prioritize investigation. The limits above mean
+event counts cannot give an exact failure rate or prove abandonment.

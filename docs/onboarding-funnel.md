@@ -220,3 +220,11 @@ WHERE event = 'fabdesk_run_stage' AND timestamp > now() - INTERVAL 7 DAY
 GROUP BY stage
 ORDER BY repeated_errors DESC
 ```
+
+For failures after the app accepted a chat message, filter
+`fabdesk_run_finished` to `status = failed` and break down by `agent`,
+`last_stage` and `agent_error`. A configuration error with `last_stage = none`
+is a useful starting point for agent startup issues. The optional error
+category is a local heuristic over agent diagnostics. The first recognized
+category wins, and unrecognized diagnostics produce `other`. No diagnostic
+text is sent. A completed run can also have encountered a recoverable error.

@@ -131,7 +131,22 @@ function workflowStage(raw: string) {
 
 type Stage = ReturnType<typeof workflowStage>;
 type StageStats = { calls: number; errors: number; pending: number; longestMs: number };
+// Match known agent diagnostics locally. Never include message fragments in a capture.
+function agentFailure(message: string) {
+  if (/invalid transport|failed to (?:load|parse) config/i.test(message)) return "configuration";
+  if (/not logged in|unauthorized|authentication|invalid.api.key|oauth session expired/i.test(message)) return "authentication";
+  if (/quota|usage limit|rate.limit|insufficient credits/i.test(message)) return "usage_limit";
+  if (/context.length|prompt is too long/i.test(message)) return "context_limit";
+  if (/database is locked|sqlite_busy/i.test(message)) return "database_busy";
+  if (/ENOSPC|no space left/i.test(message)) return "disk_full";
+  if (/timed out|ETIMEDOUT|ECONNRESET|ECONNREFUSED/i.test(message)) return "connection";
+  if (/failed to start|ENOENT/i.test(message)) return "startup";
+  return "other";
+}
+
 type AgentRun = {
+  agent: string;
+  failure?: ReturnType<typeof agentFailure>;
   owner: string;
   start: number;
   last: Stage | "none";
@@ -286,7 +301,7 @@ export class Funnel {
         if (!this.captureEnabled() || !this.optedIn()) return;
         const owner = this.distinctId();
         this.runs.set(event.runId, {
-          owner, start: event.ts, last: "none", stages: new Map(), pending: new Map(),
+          owner, agent: event.agentId, start: event.ts, last: "none", stages: new Map(), pending: new Map(),
         });
         this.runCapture(owner, "fabdesk_run_started", {});
         return;
@@ -294,7 +309,9 @@ export class Funnel {
       if (!("runId" in event)) return;
       const run = this.runs.get(event.runId);
       if (!run) return;
-      if (event.topic === "agent.tool_use") {
+      if (event.topic === "agent.error") {
+        if (!run.failure || run.failure === "other") run.failure = agentFailure(event.message);
+      } else if (event.topic === "agent.tool_use") {
         if (run.pending.has(event.id)) return;
         const stage = workflowStage(event.name);
         run.last = stage;
@@ -314,6 +331,7 @@ export class Funnel {
         this.runs.delete(event.runId);
         if (!this.optedIn() || run.owner !== this.distinctId()) return;
         this.runCapture(run.owner, "fabdesk_run_finished", {
+          agent: run.agent, ...(run.failure ? { agent_error: run.failure } : {}),
           status: event.status, last_stage: run.last, duration_ms: Math.max(0, event.ts - run.start),
         });
         for (const [stage, stats] of run.stages) {

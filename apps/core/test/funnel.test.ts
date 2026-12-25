@@ -490,6 +490,7 @@ describe("agent run metrics", () => {
           name: runId === "private-a" ? "mcp__private__board_route" : "private" });
       }
       const a = { ...shared, runId: "private-a" };
+      funnel.observeRun({ ...a, topic: "agent.error", ts: 22, message: "invalid transport in private" });
       funnel.observeRun({ ...a, topic: "agent.tool_result", ts: 50, output: "private", isError: true });
       funnel.observeRun({ ...a, topic: "agent.tool_use", ts: 60, name: "board_route", input: "private" });
       funnel.observeRun({ ...a, topic: "agent.tool_result", ts: 65, output: "private" });
@@ -498,7 +499,7 @@ describe("agent run metrics", () => {
       await funnel.flush();
       expect(posts.map(p => p.event)).toEqual(["fabdesk_run_started", "fabdesk_run_started",
         "fabdesk_run_finished", "fabdesk_run_stage", "fabdesk_run_finished", "fabdesk_run_stage"]);
-      expect(posts[2]?.properties).toMatchObject({ status: "completed", last_stage: "route", duration_ms: 60 });
+      expect(posts[2]?.properties).toMatchObject({ status: "completed", last_stage: "route", duration_ms: 60, agent: "claude", agent_error: "configuration" });
       expect(posts[3]?.properties).toMatchObject({ stage: "route", calls: 2, errors: 1, pending: 0, longest_result_ms: 30 });
       expect(posts[5]?.properties).toMatchObject({ stage: "other", status: "aborted", pending: 1, errors: 0 });
       expect(JSON.stringify(posts)).not.toContain("private");

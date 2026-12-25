@@ -20,7 +20,10 @@ if (sentryEnabled) {
         sendDefaultPii: false,
         tracesSampleRate: 0,
         initialScope: { tags: { service: "desktop-renderer", process: "renderer" } },
-        beforeSend: (event) => scrubEvent(event),
+        beforeSend: (event) => {
+          if (event.tags?.["desktop_action"]) event.breadcrumbs = [];
+          return scrubEvent(event);
+        },
         beforeBreadcrumb: (breadcrumb) => scrubBreadcrumb(breadcrumb),
       },
       Sentry.init,

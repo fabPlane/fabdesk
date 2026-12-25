@@ -431,7 +431,7 @@ export async function serve(opts: ServeOptions = {}): Promise<Daemon> {
   };
   const pendingFunnelTools = new Map<string, Map<string, string>>();
   const unsubscribeProductAnalytics = bus.subscribe(
-    ["agent.started", "agent.tool_use", "agent.tool_result", "agent.done"],
+    ["agent.started", "agent.tool_use", "agent.tool_result", "agent.error", "agent.done"],
     (events) => {
       for (const ev of events) {
         funnel.observeRun(ev.event);
