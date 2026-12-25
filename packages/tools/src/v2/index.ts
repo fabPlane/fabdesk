@@ -106,11 +106,22 @@ export function isMcpV2Enabled(_env: NodeJS.ProcessEnv = process.env): boolean {
 function stripLongDesc(field: z.ZodType, name: string): z.ZodType {
   if (/lock|approv/i.test(name)) return field;
   let current: z.ZodType = field;
-  if (current instanceof z.ZodOptional) {
-    const inner = current.def.innerType as z.ZodType;
-    if (inner instanceof z.ZodType && (inner.description?.length ?? 0) > 32) {
-      current = z.optional(z.clone(inner, inner.def));
+  // Preserve the original checks and defaults when shortening nested array fields.
+  if (field instanceof z.ZodOptional || field instanceof z.ZodDefault) {
+    const innerType = stripLongDesc(field.def.innerType as z.ZodType, name);
+    if (innerType !== field.def.innerType) current = z.clone(field, { ...field.def, innerType });
+  } else if (field instanceof z.ZodArray) {
+    const element = stripLongDesc(field.element as z.ZodType, name);
+    if (element !== field.element) current = z.clone(field, { ...field.def, element });
+  } else if (field instanceof z.ZodObject) {
+    const shape = { ...field.shape };
+    let changed = false;
+    for (const key of Object.keys(shape)) {
+      const short = stripLongDesc(shape[key], key);
+      if (short !== shape[key]) changed = true;
+      shape[key] = short;
     }
+    if (changed) current = z.clone(field, { ...field.def, shape });
   }
   if ((current.description?.length ?? 0) > 32) {
     current = z.clone(current, current.def);
