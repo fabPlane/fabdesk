@@ -1,6 +1,6 @@
 {
   "name": "fabplane",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "Design, review and order PCBs with fabPlane: interactive board, CAD and shopping-list views plus the fabdesk PCB tools.",
   "author": {
     "name": "fabPlane"

@@ -3,6 +3,7 @@ import { afterAll, describe, expect, test } from "bun:test";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { Script } from "node:vm";
 import { gunzipSync } from "node:zlib";
 import { boardPageData, boardPageHtml, drcItems, pageLayers, svgBody } from "../src/review/page";
 
@@ -81,7 +82,7 @@ describe("board page (board_page.py)", () => {
     expect(html).toContain("<title>T &amp; U</title>");
     expect(html).not.toContain("</script>\"");
     const script = html.slice(html.indexOf("<script>") + 8, html.lastIndexOf("</script>"));
-    expect(() => new Function(script)).not.toThrow();
+    expect(() => new Script(script)).not.toThrow();
     expect(script).toContain("const BOARDS = [{");
     expect(script).toContain("`translate(${2 * x + w} 0) scale(-1 1)`");
   });

@@ -26,5 +26,7 @@ test("repository names are suggested from project names and inputs are validated
   expect(PublishProject.safeParse({ owner: "fabPlane", name: "a/b" }).success).toBe(false);
   expect(PublishProject.safeParse({ owner: "-bad", name: "ok" }).success).toBe(false);
   expect(UpdateWorkConnection.safeParse({ token: "ghp_short" }).success).toBe(false);
-  expect(UpdateWorkConnection.safeParse({ token: "ghp_abcdefghijklmnopqrstuvwxyz\nX-Injected: 1" }).success).toBe(false);
+  const token = "a".repeat(32);
+  expect(UpdateWorkConnection.safeParse({ token }).success).toBe(true);
+  expect(UpdateWorkConnection.safeParse({ token: `${token}\nX-Injected: 1` }).success).toBe(false);
 });

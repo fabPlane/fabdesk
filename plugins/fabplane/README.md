@@ -4,11 +4,13 @@ Open PCB, schematic, 3D and CAD views beside your conversation, and manage your 
 
 ## Before installing
 
-Install the fabPlane desktop app from https://fabplane.com. Open it and run
-`fabdesk-core install-cli` once to put `fabdesk` on your PATH. On Windows, add the app's
-`resources\core` folder to PATH instead. Restart your chat host after changing PATH.
+Install a [fabPlane release with the native launcher](https://github.com/fabPlane/fabdesk#install-fabplane).
+Run `fabplane-mcp doctor` and restart your chat host after changing PATH.
+The plugin registers its own server. Skip manual MCP registration in the same host.
+If you already configured fabPlane manually, use one connection to avoid duplicate tools.
 
-The plugin starts **your local** `fabdesk mcp --apps` process. Your board files stay on your
+The plugin uses the installed `fabplane-mcp` launcher. Codex requests views with
+`--apps` and Claude Code negotiates support at startup. Your board files stay on your
 computer. Shopping lists and inventory use fabplane.com and require signing in from the
 fabPlane desktop app's **Settings → Account**. Signing in to the website alone does not
 sign in the local server.

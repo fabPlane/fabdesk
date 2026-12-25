@@ -8,6 +8,23 @@ same version helper. Public releases continue to use `0.3.<workflow run number>`
 The next release includes the canvas workspace notes in `release-notes.json`.
 Changing this baseline or merging the PR does not itself publish a release.
 
+## Desktop and MCP distribution
+
+The public release job renders `install.sh` and `install.ps1` from the verified
+Desktop manifest. Each script pins the platform download URL and SHA-256.
+Keep the Linux x64 deb, Apple Silicon ZIP and Windows x64 NSIS executable
+on the same tag. A missing or ambiguous asset stops script generation.
+The scripts are included in SHA256SUMS. The Desktop updater still consumes
+only installer entries in the manifest.
+
+The native MCP workflow runs the Desktop daemon and standalone design tests
+against one core build per platform. It publishes no artifacts. Before promoting
+a release, verify both modes of the [installer](mcp-install.md#installation-and-upgrades)
+in clean profiles, including Windows PATH registration and removal. Confirm
+`fabplane-mcp doctor`, project creation, review-only inspection and offline reuse.
+Both modes keep the full Desktop installation. Verify that enabling the GUI
+link after a headless Unix install reuses the same core without another download.
+
 ## Pipeline
 
 1. **Nightly (20:00 UTC / 03:00 Asia/Bangkok) or manual public run** → `.github/workflows/release.yml` runs.

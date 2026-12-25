@@ -1,6 +1,7 @@
+import { bundledEngines } from "./bundled-engines";
 import { spawnSync } from "node:child_process";
-import { statSync, readFileSync } from "node:fs";
-import { delimiter, dirname, join, resolve } from "node:path";
+import { statSync } from "node:fs";
+import { delimiter, join, resolve } from "node:path";
 import { findKicadCli } from "@fabdesk/kicad";
 import {
   createRouterRegistry,
@@ -54,7 +55,7 @@ function directory(path: string | undefined) {
 }
 
 export async function engineeringInventory(home: string) {
-  const env = process.env;
+  const env = { ...process.env, ...bundledEngines(process.env).defaults };
   const managed = installedPython(home);
   const shimDirs = new Set([
     join(resolve(home), "agent-python-managed-v2"),
@@ -71,27 +72,16 @@ export async function engineeringInventory(home: string) {
       : null);
   const active = env.FABDESK_PYTHON || managed || host;
   const cli = await findKicadCli().catch(() => null);
-  const resources = env.FABDESK_RESOURCES || resolve(dirname(process.execPath), "..");
-  const pcb = join(resources, "pcb");
-  let bundledJar: string | undefined;
-  let bundledJava: string | undefined;
-  try {
-    const manifest = JSON.parse(readFileSync(join(pcb, "bundle.json"), "utf8"));
-    if (manifest.freerouting?.jar) bundledJar = join(pcb, manifest.freerouting.jar);
-    if (manifest.freerouting?.java) bundledJava = join(pcb, manifest.freerouting.java);
-  } catch {
-    /* Standalone core without desktop resources. */
-  }
-  const jar = file(env.FREEROUTING_JAR || bundledJar);
-  const java = freeroutingJava(home, env) || file(bundledJava ||
-    join(pcb, "freerouting", "jre", "bin", process.platform === "win32" ? "java.exe" : "java"));
+  const jar = file(env.FREEROUTING_JAR);
+  const java = freeroutingJava(home, env);
   const jarVersion =
     jar && (await sha256File(jar).catch(() => null)) === FREEROUTING_SHA256
       ? FREEROUTING_VERSION
       : null;
   const registry = createRouterRegistry({
     home,
-    ...(jar && jarVersion && !env.FREEROUTING_JAR
+    env,
+    ...(jar && jarVersion && !process.env.FREEROUTING_JAR
       ? { bundled: { freerouting: { path: jar, version: jarVersion } } }
       : {}),
   });
@@ -128,8 +118,8 @@ export async function engineeringInventory(home: string) {
         }
       : null,
     libraries: {
-      symbols: directory(env.KICAD_SYMBOL_DIR || join(pcb, "libraries", "symbols")),
-      footprints: directory(env.KICAD_FOOTPRINT_DIR || join(pcb, "libraries", "footprints")),
+      symbols: directory(env.KICAD_SYMBOL_DIR),
+      footprints: directory(env.KICAD_FOOTPRINT_DIR),
     },
     routers,
     java: java

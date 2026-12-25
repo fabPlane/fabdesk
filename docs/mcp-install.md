@@ -1,24 +1,65 @@
 # Use fabPlane MCP with KiCad
 
 The local server can read saved boards and schematics and extract a parts
-list without Desktop, a KiCad installation, a fabPlane account or network
-access. Save changes in KiCad first. The file reader cannot see unsaved edits.
+list offline with Desktop closed. No separate KiCad installation or fabPlane
+account is required. Save changes in KiCad first. The file reader cannot see unsaved edits.
 
 ## Start a new design
 
 In Desktop, create a PCB project and use the built-in chat. You can skip
 the rest of this guide.
 
-For standalone use, extract the download ZIP and keep `setup.cjs`,
-`INSTALL.md` and the matching archive together. Use Node.js 22+
-and system tar, and tell your agent, “Follow INSTALL.md to set up fabPlane MCP and
-start my PCB design.” It checks the archive, installs the tools under your
-home directory, creates a new project and tests standalone MCP edit access.
-If the current client cannot reload MCP servers, the instructions use the
-included MCP client immediately. It lists schemas and invokes tools over
-stdio, checking the target and edit access on every connection. No global
-configuration change is needed. Each command has its own session, so use
-synchronous operations. The manual `init` command below is also available.
+For standalone use, follow the [installation instructions](../README.md#install-fabplane).
+Run `fabplane-mcp init ./my-board` in a writable parent directory. The target must
+be new. Run `fabplane-mcp tools ./my-board` to list tools or
+`fabplane-mcp call ./my-board fabplane_status` to verify access. Each command
+opens its own session, so use synchronous operations.
+
+### Installation and upgrades
+
+Already have fabPlane? Register `fabplane-mcp` as the server command in your
+client. With Desktop closed, the agent starts the installed core directly.
+Use `--standalone` to always start an independent session.
+
+If you installed a release with the native launcher from a macOS disk image or
+Linux deb, you can register it without opening Desktop or downloading anything.
+Run the command for your platform once.
+
+```sh
+# macOS
+/Applications/fabPlane.app/Contents/Resources/core/fabdesk-core install-mcp
+
+# Linux deb
+/opt/fabPlane/resources/core/fabdesk-core install-mcp
+```
+
+Then check the command in your shell.
+
+```sh
+export PATH="$HOME/.local/bin:$PATH"
+fabplane-mcp doctor
+```
+
+- The release workflow pins each installer to the Desktop artifact's SHA-256.
+  The shell script extracts the macOS ZIP or Linux deb under
+  `~/.local/share/fabplane/builds/<tag>`. Start the app via
+  `~/Applications/fabPlane.app` or `~/.local/bin/fabplane`.
+  Add `~/.local/bin` to your shell profile. A packaged app also registers
+  `fabplane-mcp` on launch. A portable AppImage leaves existing commands
+  alone. Its own launcher only works while the AppImage is mounted. Use the
+  deb or shell installer for independent sessions after closing the GUI.
+- On Unix, `FABPLANE_NO_DESKTOP_APP=1` skips the GUI link. The installed
+  application stays intact. Rerun the same tagged script without the flag
+  to add the link without downloading the app again. Linux needs
+  `dpkg-deb` and KiCad host libraries. On Debian/Ubuntu check
+  `libwebkit2gtk-4.1-0 libopengl0 libgl1 libsecret-1-0 fonts-dejavu-core`.
+- Windows per-user setup adds `resources\cli` to the user PATH. Open a new
+  terminal afterwards. Set `$env:FABPLANE_NO_DESKTOP_APP = '1'` before
+  running the script for silent per-user installation with the same installer.
+- Install a newer release to switch the command. Keep older version directories
+  while projects still reference their absolute core paths. For legacy npm or
+  ZIP installs, update manually registered clients to use `fabplane-mcp` and
+  check old project configurations before removing the old runtime.
 
 For native discovery in a future session, open Claude Code or Codex in the new folder. Accept the client's normal
 trust or MCP prompt if shown. Ask it to run `fabplane_status` and confirm the
@@ -65,59 +106,12 @@ Choose the entry point you have. Use one server entry per client.
 
 | Entry point | How to launch |
 | --- | --- |
-| Native npm candidate | Install the tarball below. The launcher supplies the `mcp` subcommand. |
+| Installed command | `fabplane-mcp --mode review --project /absolute/path/to/board.kicad_pcb` |
 | Installed Desktop | Use [the core executable](#locating-the-binary) with `mcp --mode review --project /absolute/path/to/board.kicad_pcb`. |
 | Development checkout | Follow the [repository setup](../README.md), then use `bun run /absolute/path/to/fabdesk/apps/core/src/main.ts mcp --standalone --mode review --project /absolute/path/to/board.kicad_pcb`. |
 
 These are stdio servers. A client launches the process and reads protocol
 messages from stdout. An idle terminal waiting for input is expected.
-
-### Native candidates
-
-**The package is unpublished.** A bare `npx -y @fabplane/mcp` in a fresh
-directory cannot fetch this candidate from npm. If you already have the
-tarball, start in a new, empty installation directory. The tested setup
-used Node 24 and npm 11. Substitute your actual tarball path below.
-
-The full package includes KiCad, its libraries, Freerouting and Java.
-See the [standalone quickstart](../scripts/mcp-launcher/README.md) for
-Linux system libraries, disk space and troubleshooting. For an editable
-project, run the following commands and open the new folder in your agent.
-
-```bash
-npm install --offline --ignore-scripts --no-audit /absolute/path/to/fabplane-mcp-candidate.tgz
-./node_modules/.bin/fabplane-mcp doctor
-./node_modules/.bin/fabplane-mcp init ../my-board
-```
-
-Use a new directory for each project. New files use the bundled KiCad
-development format. Plain external KiCad folders remain read-only.
-To try the saved example instead, use the following commands.
-
-```bash
-npm install --offline --ignore-scripts /absolute/path/to/fabplane-mcp-candidate.tgz
-mkdir -p ../fabplane-example
-cp node_modules/@fabplane/mcp/example.kicad_pcb ../fabplane-example/
-realpath node_modules/.bin/fabplane-mcp ../fabplane-example/example.kicad_pcb
-```
-
-Use the two absolute paths printed by
-`realpath` in a client that accepts an `mcpServers` configuration.
-
-```json
-{
-  "mcpServers": {
-    "fabplane": {
-      "command": "/absolute/path/to/node_modules/.bin/fabplane-mcp",
-      "args": ["--standalone", "--mode", "review", "--project", "/absolute/path/to/fabplane-example/example.kicad_pcb"]
-    }
-  }
-}
-```
-
-If the client starts in the installation directory, you can also use the
-[locally installed npx configuration](../scripts/mcp-launcher/README.md).
-Keep installation, application data and design files in separate directories.
 
 ### Check the first result
 
@@ -129,7 +123,7 @@ Ask the agent to do the following.
 > bom_extract and show quantities, grouped references and coverage.
 > Do not change the design.
 
-For the packaged example, the saved file contains **D1, J1, R1, R2 and R3**,
+For the [repository example](../apps/core/test/fixtures/reference-offline-board.kicad_pcb), the saved file contains **D1, J1, R1, R2 and R3**,
 ten pads and two copper layers (`F.Cu`, `B.Cu`). The four inventory lines
 have quantities 1, 1, 2 and 1. R1 and R2 share a line. A PCB-only result
 has `bomKind: "board-inventory"` and `cartSyncAllowed: false`. For an
@@ -154,7 +148,7 @@ An unavailable check provides no evidence that a board passed.
 
 The Linux x64 candidate ran DRC on [a compatible two-layer board](../packages/kicad/test/fixtures/mini-two-layer.kicad_pcb)
 with stock KiCad 10.0.6 and FabPlane KiCad 10.99.0. Both reported zero
-errors, five warnings and two unconnected items. The packaged inspection
+errors, five warnings and two unconnected items. The repository inspection
 example uses a newer file format and may exceed your CLI's capabilities.
 
 ### Routing from an agent
@@ -242,8 +236,9 @@ and the intended organization. Local `bom_extract` requires neither.
 | Windows              | `C:\Users\<you>\AppData\Local\Programs\fabPlane\resources\core\fabdesk-core.exe`                  |
 | Development checkout | `bun run /path/to/fabdesk/apps/core/src/main.ts`                                                  |
 
-Run `fabdesk-core install-cli` once to get a `fabdesk` symlink in `~/.local/bin`; the snippets
-below use the full macOS path — substitute yours.
+The optional examples below use direct core paths. Skip them if the plugin
+or agent already registered a server. Most clients can use `fabplane-mcp`
+directly without the `mcp` argument.
 
 Run `fabdesk-core doctor` to confirm KiCad, ngspice, routers and agent CLIs are detected.
 
@@ -280,122 +275,6 @@ applies a held candidate. For a reviewed route, use `board_route` with `action: 
 returned `candidatePath`. For an interrupted write, inspect `job_control` with `action: "list"`
 and reconcile saved files with the reported receipt or backup before retrying. Reconnection
 does not replay a write. Independent runtimes do not transfer running jobs.
-
-## Lightweight npm launcher
-
-The launcher is still unpublished. After a prerelease, use
-`npx -y @fabplane/mcp@next doctor` before connecting a client, then
-`npx -y @fabplane/mcp@next init ./my-board`. See the
-[launcher README](../scripts/mcp-launcher/npm-README.md) for requirements.
-
-The launcher has no install script. First execution selects the full archive
-for the Node host, checks available space, streams the download and verifies
-its size and SHA-256 against metadata shipped inside the npm package. It
-extracts into a temporary directory before committing the version under
-`~/.local/share/fabplane/mcp`. The offline setup script shares the same
-cache and checksum receipt. Rerun after a failed download to start over.
-Concurrent first calls can download twice but only one copy is committed.
-`FABDESK_OFFLINE=1` prevents a missing kit from being downloaded.
-
-Generated project settings use the installed version directly. Switching
-npm versions leaves these settings and design files alone. Run the previous
-exact npm version to roll back. Keep the old directory while any client
-settings or library tables reference it.
-
-### Test without npm credentials
-
-From the repository root with the native backend staged as described below,
-use a fresh output directory containing one full archive per target. Choose
-a temporary filesystem with at least 10 GiB free after installation.
-
-```sh
-node scripts/mcp-launcher/pack.mjs dist/kits/linux-x64
-node scripts/mcp-launcher/cache-smoke.mjs
-node scripts/mcp-launcher/npm-smoke.mjs dist/kits
-```
-
-Substitute `windows-x64` or `darwin-arm64` on those hosts. The test runs
-a loopback npm registry and download endpoint with an isolated home and
-empty npm cache. It rejects broken downloads, installs through npx,
-initializes a project and removes the npm cache before routing offline.
-Loopback packages are private and only include their test host.
-
-### Prepare an npm prerelease
-
-1. Run **Native MCP** manually on main. After both jobs pass, host
-   the two artifact bundles’ inner `.tgz` files unchanged in a public
-   HTTPS directory. Keep versioned URLs available for older installations.
-2. Run **Prepare or publish MCP next** on the same main commit with the
-   Native MCP run ID and that directory URL. Leave publish unchecked.
-   The workflow compares each public download with the tested artifact,
-   runs an npm publish dry run and saves the lightweight launcher artifact.
-3. After release approval and npm namespace setup, publish the reviewed
-   artifact with `npm publish --access public --tag next <launcher.tgz>`
-   from an authorized account. For subsequent releases configure npm
-   trusted publishing for `mcp-npm.yml` and select publish on dispatch.
-   The workflow never updates latest. Test the published next tag in a
-   clean profile before promoting it.
-
-## Build and verify the npm candidate
-
-Use the candidate matching your machine. Native CI and the automated npm
-candidate cover Linux x64 and Apple Silicon. Windows x64 requires a manual
-build and test on Windows. To include it in a manual npm release, supply
-all three tested kits from the same revision to `pack-npm.mjs` without
-`--ci-kits`.
-
-The native test workflow builds
-the public Desktop core and exercises the Desktop supervisor and daemon
-without opening Electron. It runs the same two-net board test on the
-standalone package and verifies the generated agent instructions twice.
-The archives are unsigned test builds. Installer signing, notarization and
-interactive client approval are separate release checks.
-
-From a Linux x64 checkout with dependencies installed, stage the matching
-PCB backend under `dist/pcb/linux-x64` as in the release workflow. Set
-`FABPLANE_PCB_DIR` to use an alternate extracted bundle. The default build
-takes the following inputs from the public release for the pinned submodule.
-
-```bash
-tag="backend-$(git -C vendor/fab_pcb rev-parse HEAD | cut -c1-10)"
-mkdir -p dist/pcb/linux-x64
-curl -fL "https://github.com/fabPlane/fab_pcb/releases/download/$tag/fp-pcb-backend-linux-x64.tar.gz" -o dist/pcb/backend.tar.gz
-tar -xzf dist/pcb/backend.tar.gz -C dist/pcb/linux-x64
-```
-
-Run the following commands at the repository root. The builder stages a
-private tarball, agent instructions and draft `server.json` under `dist/mcp`.
-Distribute the full tarball with its matching `INSTALL.md`, which pins the
-filename and SHA-256 digest. The lite build omits agent setup. Packing does
-not publish.
-
-```bash
-node scripts/mcp-launcher/pack.mjs
-node scripts/mcp-launcher/smoke.mjs "dist/mcp/fabplane-mcp-0.0.0-rc.$(git rev-parse --short=12 HEAD).tgz"
-```
-
-For native macOS or Windows builds, substitute the target above for
-`linux-x64` in the backend download. The builder detects the host and
-writes to `dist/mcp/<target>`. Run `node scripts/mcp-launcher/install-smoke.mjs dist/mcp/<target>`
-only on your own build output, followed by the smoke script with that
-folder's tarball. To cross-build on Linux, set `FABPLANE_MCP_TARGET` and
-stage both backends at the same KiCad commit. Cross-builds use host KiCad
-to generate blank documents and still require native execution tests.
-
-Choose a temporary filesystem with at least 10 GiB free after installation
-for the router. The smoke test installs offline with an empty npm cache,
-checks the generated client configuration, builds a two-resistor board,
-places and routes it, and checks DRC and ERC. It also disables KiCad for
-six read-only sessions to verify saved inspection and missing-engine guidance.
-For a file-reader-only candidate without a staged backend, pass `--lite`
-to both scripts and use the resulting `*.lite.tgz` with the smoke script.
-The following
-Desktop client configurations are examples for adapting an existing install.
-
-To recover from a broken first install, disable the server in your client,
-stop the process and run `npm uninstall @fabplane/mcp` from the installation
-directory. Keep the design and profile intact. Install a verified replacement
-when available and check the last saved revision before retrying any write.
 
 ## Claude Code
 

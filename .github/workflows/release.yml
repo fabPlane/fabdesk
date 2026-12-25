@@ -272,7 +272,7 @@ jobs:
           echo "FABDESK_KICAD_RELEASE=$tag" >> "$GITHUB_ENV"
 
       # Stage the exact FabPlane KiCad fork release into apps/desktop/kicad-bundle/<os>-<arch>
-      # so afterPack copies it to Resources/kicad.
+      # so afterPack copies it to Resources/pcb/kicad.
       # Override with FABDESK_KICAD_BUNDLE_URL or FABDESK_KICAD_REPO; --require fails the build
       # when the release has no matching OS/arch asset.
       - name: Stage bundled KiCad
@@ -435,15 +435,46 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: gh release upload "${{ needs.version.outputs.tag }}" release-out/* --clobber
 
-      - name: Upload internal or branch installers
+      - name: Include the shared installer with the verified local package
         if: env.CHANNEL == 'internal' || github.ref != 'refs/heads/main'
+        run: bun scripts/mcp-launcher/render.ts --local release-out ${{ matrix.target }} "${{ needs.version.outputs.tag }}"
+
+      # Keep the verified packages on this runner during transient artifact service
+      # failures. Each matrix job owns one name. Replace any partial upload on retry.
+      - name: Upload internal or branch installers
+        id: upload_installers
+        if: env.CHANNEL == 'internal' || github.ref != 'refs/heads/main'
+        continue-on-error: true
         uses: actions/upload-artifact@v6
-        with:
+        with: &installer-upload
           name: installers-${{ matrix.target }}
+          overwrite: true
           path: release-out/*
           if-no-files-found: error
           # Internal builds exist only as workflow artifacts; branch builds are short-lived.
           retention-days: ${{ env.CHANNEL == 'internal' && 7 || 1 }}
+
+      - name: Wait before retrying installer upload
+        if: steps.upload_installers.outcome == 'failure'
+        shell: bash
+        run: sleep 20
+
+      - name: Retry installer upload
+        id: retry_installers
+        if: steps.upload_installers.outcome == 'failure'
+        continue-on-error: true
+        uses: actions/upload-artifact@v6
+        with: *installer-upload
+
+      - name: Wait before final installer upload
+        if: steps.retry_installers.outcome == 'failure'
+        shell: bash
+        run: sleep 60
+
+      - name: Final installer upload
+        if: steps.retry_installers.outcome == 'failure'
+        uses: actions/upload-artifact@v6
+        with: *installer-upload
 
   select-release-runner:
     needs: [version, build]
@@ -498,13 +529,17 @@ jobs:
             --out artifacts/manifest.json \
             --sums artifacts/SHA256SUMS
           cat artifacts/manifest.json
+          bun scripts/mcp-launcher/render.ts artifacts/manifest.json artifacts/install.sh
+          bun scripts/mcp-launcher/render.ts artifacts/manifest.json artifacts/install.ps1
+          sh -n artifacts/install.sh
+          (cd artifacts && shasum -a 256 install.sh install.ps1 >> SHA256SUMS)
 
       - name: Publish verified GitHub release
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           gh release upload "${{ needs.version.outputs.tag }}" \
-            artifacts/manifest.json artifacts/SHA256SUMS --clobber
+            artifacts/manifest.json artifacts/SHA256SUMS artifacts/install.sh artifacts/install.ps1 --clobber
           gh release edit "${{ needs.version.outputs.tag }}" \
             --draft=false \
             --title "fabPlane ${{ needs.version.outputs.version }}" \

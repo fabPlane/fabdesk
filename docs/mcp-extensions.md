@@ -120,28 +120,29 @@ Not used yet: structured settings (`openai/settings`) and extended form elicitat
 
 ## Installing the plugin
 
-The desktop app must be installed and `fabdesk` on `PATH` (`fabdesk-core install-cli`); see
-[mcp-install.md](mcp-install.md).
+Check that `fabplane-mcp doctor` succeeds on the host PATH. See the
+[installation guide](mcp-install.md). The plugin registers its own server.
+Skip manual registration when using the plugin.
 
 **Codex** (the repo is a Codex marketplace: `.agents/plugins/marketplace.json`):
 
 ```bash
-codex plugin marketplace add TensorFleet/fabdesk --sparse .agents/plugins --sparse plugins
+codex plugin marketplace add fabPlane/fabdesk --sparse .agents/plugins --sparse plugins
 # or from a checkout
 codex plugin marketplace add /path/to/fabdesk
 ```
 
-Then install **fabPlane** from the plugin directory. Its server runs `fabdesk mcp --apps`; the
+Then install **fabPlane** from the plugin directory. Its server runs `fabplane-mcp --apps`; the
 onboarding skill checks the setup and opens fabPlane Boards.
 
 **Claude Code** (`.claude-plugin/marketplace.json`):
 
 ```text
-/plugin marketplace add TensorFleet/fabdesk
+/plugin marketplace add fabPlane/fabdesk
 /plugin install fabplane@fabplane
 ```
 
-**ChatGPT, Claude Desktop and other MCP Apps hosts** without the plugin: add `fabdesk mcp` as a
+**ChatGPT, Claude Desktop and other MCP Apps hosts** without the plugin: add `fabplane-mcp` as a
 local MCP server (or the HTTP endpoint from `daemon.json`); the views appear automatically for
 hosts that advertise MCP Apps. Add `--apps` if a host renders views but does not advertise the
 extension.

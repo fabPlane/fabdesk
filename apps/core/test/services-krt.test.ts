@@ -39,6 +39,8 @@ describe("createServices bundled KRT discovery", () => {
     const settingsOverride = fakeKrtRoot(join(dir, "settings-krt"), "0.25.0");
 
     const saved = {
+      FABDESK_FP_PCB_BUNDLE: process.env.FABDESK_FP_PCB_BUNDLE,
+      FREEROUTING_JAR: process.env.FREEROUTING_JAR,
       FABDESK_BUNDLED_KRT_DIR: process.env["FABDESK_BUNDLED_KRT_DIR"],
       FABDESK_KRT_DIR: process.env["FABDESK_KRT_DIR"],
       FABDESK_OFFLINE: process.env["FABDESK_OFFLINE"],
@@ -50,6 +52,13 @@ describe("createServices bundled KRT discovery", () => {
       }
     });
 
+    // Discovering a packaged router must not freeze the registry's environment.
+    const manifest = join(dir, "pcb", "bundle.json");
+    const jar = join(dir, "pcb", "router.jar");
+    touch(jar);
+    touch(manifest, JSON.stringify({ freerouting: { jar: "router.jar", version: "2.4.1" } }));
+    process.env.FABDESK_FP_PCB_BUNDLE = manifest;
+    delete process.env.FREEROUTING_JAR;
     process.env["FABDESK_BUNDLED_KRT_DIR"] = bundle;
     delete process.env["FABDESK_KRT_DIR"];
     process.env["FABDESK_OFFLINE"] = "1";
@@ -69,6 +78,9 @@ describe("createServices bundled KRT discovery", () => {
       home: join(dir, "home"),
     });
     cleanups.push(() => services.dispose());
+
+    expect(services.routers.get("freerouting")).toMatchObject({ state: "bundled", path: jar });
+    expect(process.env.FREEROUTING_JAR).toBeUndefined();
 
     // Without explicit overrides, bundled KRT is discovered and offline ensure returns its path.
     expect(services.routers.get("krt")).toMatchObject({

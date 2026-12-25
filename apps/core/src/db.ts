@@ -314,20 +314,43 @@ export const MIGRATIONS: Migration[] = [
   },
 ];
 
+function withSqliteBusyRetry<T>(fn: () => T, attempts = 25, delayMs = 40): T {
+  for (let i = 0; ; i++) {
+    try {
+      return fn();
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      if (i >= attempts - 1 || !/database is locked|SQLITE_BUSY/i.test(msg)) throw err;
+      Bun.sleepSync(delayMs);
+    }
+  }
+}
+
 export function openDatabase(path: string): Database {
   if (path !== ":memory:") mkdirSync(dirname(path), { recursive: true });
   const db = new Database(path, { create: true, strict: true });
-  db.run("PRAGMA journal_mode = WAL");
-  db.run("PRAGMA foreign_keys = ON");
+  // Set busy_timeout before WAL/schema operations so concurrent CLI startups wait instead of failing.
   db.run("PRAGMA busy_timeout = 5000");
-  migrate(db);
+  withSqliteBusyRetry(() => {
+    const mode = db.query<{ journal_mode: string }, []>("PRAGMA journal_mode").get()?.journal_mode;
+    if (mode?.toLowerCase() !== "wal") db.run("PRAGMA journal_mode = WAL");
+  });
+  db.run("PRAGMA foreign_keys = ON");
+  withSqliteBusyRetry(() => migrate(db));
   return db;
 }
 
 export function migrate(db: Database): number {
-  db.run(
-    "CREATE TABLE IF NOT EXISTS schema_migrations (version INTEGER PRIMARY KEY, applied_at TEXT NOT NULL)",
+  const hasMigrations = Boolean(
+    db
+      .query("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'schema_migrations'")
+      .get(),
   );
+  if (!hasMigrations) {
+    db.run(
+      "CREATE TABLE IF NOT EXISTS schema_migrations (version INTEGER PRIMARY KEY, applied_at TEXT NOT NULL)",
+    );
+  }
   const applied = new Set(
     db
       .query<{ version: number }, []>("SELECT version FROM schema_migrations")
@@ -439,6 +462,7 @@ export class ProjectRepo {
   }
   /** Free unique paths and slugs together so even two swapped folders keep their IDs. */
   reconcilePaths(moved: ReadonlySet<string>, stale: string[], register: () => void): void {
+    // Reserve the writer before register reads so concurrent startups cannot upgrade stale WAL snapshots.
     this.db.transaction(() => {
       for (const id of stale) this.delete(id);
       for (const id of moved) {
@@ -446,7 +470,7 @@ export class ProjectRepo {
         this.db.run("UPDATE projects SET path = ?, slug = ? WHERE id = ?", [temporary, temporary, id]);
       }
       register();
-    })();
+    }).immediate();
   }
   touch(id: string): void {
     this.db.run("UPDATE projects SET updated_at = ? WHERE id = ?", [nowIso(), id]);

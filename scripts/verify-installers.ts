@@ -59,6 +59,9 @@ function checkCore(bin: string, label: string): void {
     else console.log(`${label}: core is ${targetArch} (not executed on a ${hostArch} host)`);
     return;
   }
+  const help = run([bin, "mcp-cli", "--help"]);
+  if (!help.ok || !help.out.includes("fabplane-mcp doctor"))
+    fail(`${label}: native MCP entry point missing`);
   const r = run([bin, "version"]);
   if (!r.ok || !/\d+\.\d+\.\d+/.test(r.out))
     fail(`${label}: fabdesk-core version failed: ${r.out.trim().slice(0, 200)}`);
@@ -112,9 +115,10 @@ function checkCadBundle(resourcesDir: string, label: string): void {
   }
 }
 
-/** Soft-warn (or fail when FABDESK_REQUIRE_BUNDLED_KICAD=1) if Resources/kicad is missing. */
+/** Soft-warn (or fail when FABDESK_REQUIRE_BUNDLED_KICAD=1) if the packaged KiCad tree is missing. */
 function checkBundledKicad(resourcesDir: string, label: string): void {
-  const root = join(resourcesDir, "kicad");
+  const root = join(resourcesDir, "pcb", "kicad");
+  if (existsSync(join(resourcesDir, "kicad"))) return fail(`${label}: duplicate or legacy KiCad runtime outside pcb/`);
   const candidates =
     process.platform === "darwin"
       ? [
@@ -263,7 +267,7 @@ function windowsPreloadError(contents: string): string | null {
 
 /** Flat installers can wrap resources in another directory. Require the preload beside that app's core. */
 function flatWindowsPayloadError(archive: string): string | null {
-  const listing = run(["7z", "l", "-slt", "-ba", archive, "-ir!fabdesk-core.exe", "-ir!fabdesk-hide-pcb-console.cjs"]);
+  const listing = run(["7z", "l", "-slt", "-ba", archive, "-ir!fabdesk-core.exe", "-ir!fabdesk-hide-pcb-console.cjs", "-ir!fabplane-mcp.cmd", "-ir!mcp-path.ps1"]);
   if (!listing.ok) return "could not list the Windows payload";
   const files = new Map<string, string>();
   for (const entry of listing.out.split(/\r?\n\r?\n/)) {
@@ -274,6 +278,10 @@ function flatWindowsPayloadError(archive: string): string | null {
   if (!core) return "bundled core missing from installer";
   const preload = files.get(core.replace(/core\/fabdesk-core\.exe$/, "pcb/fabdesk-hide-pcb-console.cjs"));
   if (!preload) return "bundled Windows PCB console preload is missing or empty";
+  for (const name of ["fabplane-mcp.cmd", "mcp-path.ps1"]) {
+    if (!files.has(core.replace(/core\/fabdesk-core\.exe$/, "cli/" + name)))
+      return "missing Windows MCP launcher file: " + name;
+  }
   const extracted = run(["7z", "x", "-so", "--", archive, preload]);
   return extracted.ok ? windowsPreloadError(extracted.out) : "could not extract the bundled Windows PCB console preload";
 }
@@ -297,8 +305,14 @@ function verifyExe(file: string): void {
     const innerPath = existsSync(inner) ? inner : join(out, "app-32.7z");
     if (!x.ok || !existsSync(innerPath)) return fail(`${file}: could not extract ${payload}`);
     const il = run(["7z", "l", innerPath]).out;
+    if (il.replaceAll("\\", "/").includes("resources/kicad/"))
+      return fail(`${file}: duplicate KiCad runtime outside pcb/`);
     if (!/resources[\\/]core[\\/]fabdesk-core\.exe/.test(il))
       return fail(`${file}: bundled core missing from ${payload}`);
+    for (const name of ["fabplane-mcp.cmd", "mcp-path.ps1"]) {
+      if (!il.replaceAll("\\", "/").includes("resources/cli/" + name))
+        return fail(`${file}: missing Windows MCP launcher file: ${name}`);
+    }
     const c = run(["7z", "e", "-y", `-o${out}`, innerPath, "resources/core/fabdesk-core.exe"]);
     if (!c.ok) return fail(`${file}: could not extract the bundled core`);
     if (process.platform === "win32") checkCore(join(out, "fabdesk-core.exe"), file);

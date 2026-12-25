@@ -14,6 +14,25 @@ import {
   schemaVersion,
 } from "../src/db";
 
+test("project reconciliation reserves the writer before reading registrations", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "fabdesk-reconcile-"));
+  const path = join(dir, "fabdesk.db");
+  const store = Store.open(path);
+  const other = new Database(path);
+  try {
+    other.run("PRAGMA busy_timeout = 0");
+    store.projects.reconcilePaths(new Set(), [], () => {
+      store.projects.list();
+      expect(() => other.run("BEGIN IMMEDIATE")).toThrow("database is locked");
+    });
+    other.run("BEGIN IMMEDIATE");
+    other.run("ROLLBACK");
+  } finally {
+    other.close();
+    store.close();
+  }
+});
+
 function routeRecord(id: string, state: RouteRunRecord["state"] = "running"): RouteRunRecord {
   const at = "2026-09-17T00:00:00.000Z";
   const runDir = `.fabdesk/runs/${id}`;

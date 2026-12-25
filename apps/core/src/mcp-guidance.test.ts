@@ -530,7 +530,7 @@ describe("PR 10: Single source across Fabdesk agent docs, standalone stdio, and 
     for (const target of CLIENT_ONBOARDING_TARGETS) {
       const text = renderClientOnboarding(target);
       expect(Buffer.byteLength(text)).toBeLessThan(900);
-      expect(text).toContain("npx -y @fabplane/mcp");
+      expect(text).toContain("fabplane-mcp");
       expect(text).toContain("No plugin is required");
       expect(text).toContain("read_guide");
       expect(text).toContain("fabplane_status");

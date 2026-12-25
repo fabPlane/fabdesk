@@ -111,6 +111,10 @@ win:
       filter: ["fabdesk-core*", "open-catalog/**"]
     - from: ../../dist/pcb/windows-${arch}/
       to: pcb
+    - from: scripts/mcp-path.ps1
+      to: cli/mcp-path.ps1
+    - from: scripts/fabplane-mcp.cmd
+      to: cli/fabplane-mcp.cmd
     - from: scripts/fabdesk-hide-pcb-console.cjs
       to: pcb/fabdesk-hide-pcb-console.cjs
 nsis:

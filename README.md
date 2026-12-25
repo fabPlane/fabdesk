@@ -1,30 +1,57 @@
 # fabPlane
 
-fabPlane is a desktop PCB design application for macOS, Linux and Windows.
-In Desktop, describe a circuit or start with a sketch. An agent can build a
-KiCad board, show routing progress and run local checks. The same core also
-serves coding agents over the Model Context Protocol (MCP), so you can work
-with an existing KiCad design from the terminal.
+fabPlane is a desktop PCB design application and local KiCad MCP server for macOS, Linux and Windows.
+
+## Install fabPlane
+
+Paste this [setup prompt](install.md) into Codex, Claude Code or another MCP client with shell access. The agent checks for an existing app, installs it if needed and connects the server. Restart the client if prompted.
+
+```text
+Install fabPlane MCP for this agent using https://raw.githubusercontent.com/fabPlane/fabdesk/main/install.md
+```
+
+Install fabPlane once. Your agent can start `fabplane-mcp` with the GUI closed.
+Add `--standalone` to run independently even when Desktop is open. No Node.js,
+npm or account is required.
+
+Already installed a release with the native launcher? Run `fabplane-mcp doctor`.
+If the command is missing, see [registering an existing install](docs/mcp-install.md#installation-and-upgrades).
+
+For a new install, choose a [release](https://github.com/fabPlane/fabdesk/releases)
+that includes the script below. Replace `<tag>` with its tag.
+
+```sh
+# Apple Silicon macOS or Linux x64 with dpkg-deb
+curl -fsSL "https://github.com/fabPlane/fabdesk/releases/download/<tag>/install.sh" | sh
+export PATH="$HOME/.local/bin:$PATH"
+```
+
+```powershell
+# Windows x64. Choose a per-user install and open a new terminal afterwards.
+irm "https://github.com/fabPlane/fabdesk/releases/download/<tag>/install.ps1" | iex
+```
+
+The normal installation supports headless MCP. For unattended setup,
+`FABPLANE_NO_DESKTOP_APP=1` skips creating the GUI link on Unix or selects
+silent per-user setup on Windows. Both install the full app.
+See the [setup guide](docs/mcp-install.md) for system libraries, paths and upgrades.
 
 ## Start a PCB design
 
-**Desktop** users can open fabPlane and describe the board in chat. No MCP
-installation is needed.
+Create a project in Desktop or run these commands to work independently.
 
-**Standalone** users with the candidate for their platform can point Claude Code or
-Codex at the supplied `INSTALL.md` next to the archive. For example,
+```sh
+fabplane-mcp init ./my-board
+fabplane-mcp doctor ./my-board
+cd ./my-board
+```
 
-> Follow INSTALL.md to set up fabPlane MCP and start a new LED board.
-
-The agent installs and checks the local tools. Accept the client's usual
-trust prompt and reopen the new folder if the client needs to reload MCP.
+Open Claude Code or Codex in the new folder and ask it to run `fabplane_status`.
+Accept the client's normal trust prompt. To inspect an existing board, register
+`fabplane-mcp --mode review --project /absolute/path/to/board.kicad_pcb`.
 
 ## Inspect a KiCad board with an agent
 
-Start with the [MCP setup guide](docs/mcp-install.md). The **native npm release candidates are unpublished**. You can use a local tarball or run the
-server from a development checkout. The [full standalone package](scripts/mcp-launcher/README.md)
-includes KiCad, libraries, Java and Freerouting. Run `fabplane-mcp doctor /path/to/my-board`
-to verify a standalone project and its edit access.
 Saved board inspection, schematic
 inspection and parts inventory work offline without Desktop, KiCad or a
 fabPlane account.

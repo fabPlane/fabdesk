@@ -767,15 +767,15 @@ export type ClientOnboardingTarget = (typeof CLIENT_ONBOARDING_TARGETS)[number];
 const CLIENT_LABELS: Record<ClientOnboardingTarget, { name: string; configHint: string }> = {
   "claude-code": {
     name: "Claude Code",
-    configHint: "Register `npx -y @fabplane/mcp` as an MCP server (e.g. `claude mcp add fabplane -- npx -y @fabplane/mcp`). No plugin is required.",
+    configHint: "Register `fabplane-mcp` as an MCP server (e.g. `claude mcp add fabplane -- fabplane-mcp`). No plugin is required.",
   },
   codex: {
     name: "Codex",
-    configHint: "Register `npx -y @fabplane/mcp` under `[mcp_servers.fabplane]` in `~/.codex/config.toml`. No plugin is required.",
+    configHint: "Register `fabplane-mcp` under `[mcp_servers.fabplane]` in `~/.codex/config.toml`. No plugin is required.",
   },
   cursor: {
     name: "Cursor",
-    configHint: "Register `npx -y @fabplane/mcp` in `.cursor/mcp.json` or Cursor MCP settings. No plugin is required.",
+    configHint: "Register `fabplane-mcp` in `.cursor/mcp.json` or Cursor MCP settings. No plugin is required.",
   },
 };
 
