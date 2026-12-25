@@ -1,3 +1,4 @@
+import { usePreviewFailure } from "../action-feedback";
 import { useRef, useState } from "react";
 import { useProjectBlobUrl } from "../hooks/queries";
 import { Button } from "../components/ui";
@@ -26,6 +27,8 @@ export function ProjectVideo({
   const { url, scope, isLoading, isError, isFetching, data, refetch } = useProjectBlobUrl(projectId, path);
   const currentScope = useRef(scope); currentScope.current = scope;
   const playbackError = !!url && failedUrl === url, retrying = retryingScope === scope;
+  usePreviewFailure("video", scope, !projectId || retrying || isLoading || isFetching ? null
+    : isError ? "load" : data === null ? "missing" : playbackError ? "decode" : null);
   const retry = async () => {
     retryRequested.current = true;
     setRetryingScope(scope);

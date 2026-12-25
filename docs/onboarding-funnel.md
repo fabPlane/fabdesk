@@ -181,3 +181,50 @@ and Edge and Chrome on Windows. Install normally into a clean test profile. Conf
 matching token on the website click and first launch, then no token on a second launch
 or after signing out. Repeat with analytics disabled and with missing metadata. Verify
 launch still succeeds. Count only one-to-one matches within seven days.
+
+## Where in-app AI runs stall
+
+With Product analytics enabled and a PostHog key configured, the core sends
+repeatable events alongside the first-use milestones. These events are absent
+from the local first-use table. They cover the in-app agent bus only. Standalone
+MCP clients and manual edits are outside this measurement.
+
+- Compare daily totals of `fabdesk_run_started` and `fabdesk_run_finished`.
+  Runs that cross midnight, daemon exits, identity changes, opt-outs and lost
+  captures can all create gaps. There is no run ID to join these events.
+- Break down `fabdesk_run_finished` by `status` and `last_stage`, and compare
+  median and p90 `duration_ms` by version. The last tool requested can be
+  unrelated to the cause of a failure. `none` means no tool was requested.
+  Keep user aborts separate from failures.
+- Each finished run emits one `fabdesk_run_stage` per tool category it used.
+  Unknown tools share `other`. Only explicit tool errors count. A completed
+  run with errors may indicate recovery. Repeated calls may be intentional.
+  Pending calls had no result at run end. Longest result time excludes them.
+
+Use this PostHog SQL query to rank stages by runs with repeated errors.
+Check the denominator and affected people before prioritizing a stage.
+
+```sql
+SELECT
+  properties.stage AS stage,
+  count() AS runs_using_stage,
+  uniq(person_id) AS people,
+  countIf(toInt64(properties.errors) >= 2) AS repeated_errors,
+  uniqIf(person_id, toInt64(properties.errors) >= 2) AS people_with_repeated_errors,
+  countIf(toInt64(properties.errors) > 0 AND properties.status = 'completed') AS completed_with_errors,
+  countIf(toInt64(properties.pending) > 0) AS missing_results,
+  quantileIf(0.9)(toInt64(properties.longest_result_ms),
+    toInt64(properties.calls) > toInt64(properties.pending)) AS p90_longest_ms
+FROM events
+WHERE event = 'fabdesk_run_stage' AND timestamp > now() - INTERVAL 7 DAY
+GROUP BY stage
+ORDER BY repeated_errors DESC
+```
+
+For failures after the app accepted a chat message, filter
+`fabdesk_run_finished` to `status = failed` and break down by `agent`,
+`last_stage` and `agent_error`. A configuration error with `last_stage = none`
+is a useful starting point for agent startup issues. The optional error
+category is a local heuristic over agent diagnostics. The first recognized
+category wins, and unrecognized diagnostics produce `other`. No diagnostic
+text is sent. A completed run can also have encountered a recoverable error.
