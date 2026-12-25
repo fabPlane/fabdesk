@@ -15,7 +15,7 @@
  *   Locked footprints stay in place; explicit destination overlaps are reported.
  * - A differential pair that loses any copper loses all of it so it is routed again as a pair.
  */
-import { copperGap, itemPadGap, itemGap, moveRoutedItems, padShapes, sharedLayers, type LandingPad } from "./move-geometry";
+import { copperGap, itemPadGap, itemPadMayReach, itemGap, itemMayReach, moveRoutedItems, padShapes, RoutedItemIndex, sharedLayers, type LandingPad } from "./move-geometry";
 import { readBoard } from "../board";
 import { keepoutBlocks, kid, kids, num, parseSexpr, removeSpans, type SNode } from "../sexpr";
 import {
@@ -350,11 +350,26 @@ export function planMoves(
   const em = displace?.edge ?? 0.4;
   // routed copper index for landing cost: a pose whose pads would sit on other nets' copper costs a cut (and churn)
   const allItems = moveRoutedItems(text);
+  const itemIndex = new RoutedItemIndex(allItems);
+  const itemNets = [...new Set(allItems.map((it) => it.net))];
+  // the widest clearance any routed net asks of a pad on this net: how far the index has to look
+  const reachOf = new Map<string, number>();
+  const reach = (net: string): number => {
+    let r = reachOf.get(net);
+    if (r === undefined) reachOf.set(net, (r = itemNets.reduce((m, n) => Math.max(m, copperClearance(n, net)), -Infinity)));
+    return r;
+  };
   const landingHits = (ref: string, p: Pose): number => {
     let n = 0;
-    for (const pad of padShapes(raw.get(ref)!, ref, ...p))
-      for (const it of allItems)
-        if (!pad.nativeClearance && it.net !== pad.net && sharedLayers(it.layers, pad.layers) && itemPadGap(it, pad) < copperClearance(it.net, pad.net) - 1e-9) n++;
+    for (const pad of padShapes(raw.get(ref)!, ref, ...p)) {
+      if (pad.nativeClearance) continue;
+      // the search tests thousands of poses: only items near the pad get the exact gap, not every item on the board
+      for (const it of itemIndex.near(pad, reach(pad.net))) {
+        if (it.net === pad.net || !sharedLayers(it.layers, pad.layers)) continue;
+        const clearance = copperClearance(it.net, pad.net);
+        if (itemPadMayReach(it, pad, clearance) && itemPadGap(it, pad) < clearance - 1e-9) n++;
+      }
+    }
     return n;
   };
   for (let k = 0; k < reseat.length; k++) {
@@ -574,7 +589,9 @@ export function planMoves(
   const itemName = (it: RoutedItem) => `${it.kind} on ${[...it.layers].join(",")} at [${it.pts[0]!.map(v => round(v, 4)).join(", ")}] (board text offset ${it.start})`;
   const padConflict = (it: RoutedItem, pad: LandingPad) => {
     if (pad.nativeClearance || pad.net === it.net || !sharedLayers(it.layers, pad.layers)) return false;
-    const gap = itemPadGap(it, pad), clearance = copperClearance(it.net, pad.net);
+    const clearance = copperClearance(it.net, pad.net);
+    if (!itemPadMayReach(it, pad, clearance)) return false;
+    const gap = itemPadGap(it, pad);
     if (gap >= clearance - 1e-9) return false;
     cutReasons.push(`${it.net}: cut ${itemName(it)}; conflicts with pad ${pad.ref}.${pad.name} (${pad.net || "no net"}); edge gap ${round(gap, 6)} mm, clearance ${clearance} mm.`);
     return true;
@@ -598,7 +615,7 @@ export function planMoves(
       movedSpans.set(key(s, e), groupFx.get(an)![1]);
       continue;
     }
-    const oldPad = oldPads.find(p => p.net === net && p.shape && sharedLayers(it.layers, p.layers) && itemPadGap(it, p) <= 0.02 &&
+    const oldPad = oldPads.find(p => p.net === net && p.shape && sharedLayers(it.layers, p.layers) && itemPadMayReach(it, p, 0.02) && itemPadGap(it, p) <= 0.02 &&
       (kind === "via" || [pts[0]!, pts[pts.length - 1]!].some(point => copperGap({ points: [point], radius: 0, error: 0 }, p.shape!) <= 0.02)));
     if (oldPad) {
       addRm(s, e);
@@ -640,7 +657,9 @@ export function planMoves(
     for (const carried of carriedGeo) {
       if (rmKeys.has(key(carried.start, carried.end))) continue;
       if (carried.net === it.net || !sharedLayers(it.layers, carried.layers)) continue;
-      const gap = itemGap(it, carried), clearance = copperClearance(it.net, carried.net);
+      const clearance = copperClearance(it.net, carried.net);
+      if (!itemMayReach(it, carried, clearance)) continue;
+      const gap = itemGap(it, carried);
       if (gap < clearance - 1e-9) {
         addRm(it.start, it.end); cut.add(it.net); landed.add(it.net);
         cutReasons.push(`${it.net}: cut ${itemName(it)}; conflicts with carried ${carried.net} ${itemName(carried)}; edge gap ${round(gap, 6)} mm, clearance ${clearance} mm.`);

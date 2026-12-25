@@ -176,6 +176,93 @@ export function itemGap(a: RoutedItem, b: RoutedItem) {
   return gap;
 }
 
+type Extent = [minX: number, minY: number, maxX: number, maxY: number];
+/** The box around every shape grown by its radius, so it contains the copper. */
+function extentOf(shapes: CopperShape[]): Extent {
+  const e: Extent = [Infinity, Infinity, -Infinity, -Infinity];
+  for (const s of shapes)
+    for (const [x, y] of s.points) {
+      e[0] = Math.min(e[0], x - s.radius);
+      e[1] = Math.min(e[1], y - s.radius);
+      e[2] = Math.max(e[2], x + s.radius);
+      e[3] = Math.max(e[3], y + s.radius);
+    }
+  return e;
+}
+// Keyed by object: items and pads are never edited in place, and the entries go when the plan does.
+const itemExtents = new WeakMap<RoutedItem, Extent>();
+const padExtents = new WeakMap<LandingPad, Extent | null>();
+function itemExtent(it: RoutedItem): Extent {
+  let e = itemExtents.get(it);
+  if (!e) itemExtents.set(it, (e = extentOf(itemShapes(it))));
+  return e;
+}
+function padExtent(pad: LandingPad): Extent | null {
+  let e = padExtents.get(pad);
+  if (e === undefined) padExtents.set(pad, (e = pad.shape ? extentOf([pad.shape]) : null));
+  return e;
+}
+/**
+ * True when the boxes alone prove the copper is more than `limit` apart. Boxes contain the copper, so the distance
+ * between them never exceeds the real gap. Boxes that touch prove nothing: the exact gap still decides, and a box is
+ * never evidence for a cut.
+ */
+function provablyApart(a: Extent, b: Extent, limit: number): boolean {
+  const d = Math.hypot(Math.max(a[0] - b[2], b[0] - a[2], 0), Math.max(a[1] - b[3], b[1] - a[3], 0));
+  return d > 0 && d - 1e-6 > limit; // 1e-6 mm: rounding slack, on the side of running the exact check
+}
+/** False only when `itemPadGap(it, pad)` is certainly above `limit`. Run the exact gap when it is true. */
+export function itemPadMayReach(it: RoutedItem, pad: LandingPad, limit: number): boolean {
+  const p = padExtent(pad);
+  return p !== null && !provablyApart(itemExtent(it), p, limit);
+}
+/** False only when `itemGap(a, b)` is certainly above `limit`. */
+export function itemMayReach(a: RoutedItem, b: RoutedItem, limit: number): boolean {
+  return !provablyApart(itemExtent(a), itemExtent(b), limit);
+}
+
+const CELL_MM = 2;
+const MAX_CELLS = 4096;
+/**
+ * Routed items by where they are, for a search that tests thousands of poses against one board. `near` returns every
+ * item whose box comes within `reach` of the pad's box (and some that do not); callers still run the exact gap.
+ */
+export class RoutedItemIndex {
+  private readonly cells = new Map<string, RoutedItem[]>();
+  /** Items too long for the grid, or without finite coordinates: returned by every query. */
+  private readonly always: RoutedItem[] = [];
+  constructor(private readonly items: readonly RoutedItem[]) {
+    for (const it of items) {
+      const span = this.span(itemExtent(it), 0);
+      if (!span) this.always.push(it);
+      else
+        for (let x = span[0]; x <= span[2]; x++)
+          for (let y = span[1]; y <= span[3]; y++) {
+            const k = `${x},${y}`;
+            const cell = this.cells.get(k);
+            if (cell) cell.push(it);
+            else this.cells.set(k, [it]);
+          }
+    }
+  }
+  /** Cells a box grown by `reach` covers, or null when it cannot use the grid. */
+  private span(e: Extent, reach: number): Extent | null {
+    const c = [e[0] - reach, e[1] - reach, e[2] + reach, e[3] + reach].map((v) => Math.floor(v / CELL_MM)) as Extent;
+    if (!c.every(Number.isFinite) || (c[2] - c[0] + 1) * (c[3] - c[1] + 1) > MAX_CELLS) return null;
+    return c;
+  }
+  near(pad: LandingPad, reach: number): Iterable<RoutedItem> {
+    const e = padExtent(pad);
+    if (!e) return []; // no shape: its gap is Infinity
+    const span = this.span(e, Math.max(0, reach) + 1e-6);
+    if (!span) return this.items;
+    const found = new Set(this.always);
+    for (let x = span[0]; x <= span[2]; x++)
+      for (let y = span[1]; y <= span[3]; y++) for (const it of this.cells.get(`${x},${y}`) ?? []) found.add(it);
+    return found;
+  }
+}
+
 /** Via copper spans its declared layer range, including intervening inner copper layers. */
 export function moveRoutedItems(text: string): RoutedItem[] {
   const root = parseSexpr(text);
