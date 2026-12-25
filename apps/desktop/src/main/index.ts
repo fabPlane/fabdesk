@@ -1,3 +1,4 @@
+import { externalWebLink, sameRendererPage } from "./window-navigation";
 import { app, ipcMain, dialog, BrowserWindow, nativeTheme, session, shell } from "electron";
 import { join, resolve } from "node:path";
 import { mkdir, rename, symlink } from "node:fs/promises";
@@ -258,12 +259,14 @@ function createWindow(): BrowserWindow {
   }
   win.once("ready-to-show", () => win.show());
   win.webContents.setWindowOpenHandler(({ url }) => {
-    if (/^(https?|file):\/\//i.test(url)) void shell.openExternal(url);
+    if (externalWebLink(url)) void shell.openExternal(url);
     return { action: "deny" };
   });
-  win.webContents.on("will-navigate", (e, url) => {
-    if (!url.startsWith("file://") && !url.startsWith(process.env["ELECTRON_RENDERER_URL"] ?? "\0"))
-      e.preventDefault();
+  win.webContents.on("will-navigate", (event) => {
+    if (!sameRendererPage(win.webContents.getURL(), event.url)) event.preventDefault();
+  });
+  win.webContents.on("will-redirect", (event) => {
+    if (event.isMainFrame && !sameRendererPage(win.webContents.getURL(), event.url)) event.preventDefault();
   });
   const devUrl = process.env["ELECTRON_RENDERER_URL"];
   if (!app.isPackaged && devUrl) void win.loadURL(devUrl);

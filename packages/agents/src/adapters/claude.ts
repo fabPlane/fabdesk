@@ -1,3 +1,5 @@
+import { lstatSync } from "node:fs";
+import { join } from "node:path";
 import { detectBinary, resolveFirst } from "../detect";
 import { MessagesStreamParser } from "../parsers/messages";
 import { runAgentProcess } from "../process";
@@ -54,6 +56,7 @@ export function claudeMcpConfig(url: string): string {
  * commands it deems read-only (`echo`, `ls`, …) in that mode without ever asking.
  */
 export function claudeArgs(session: AgentSession, bin: string): string[] {
+  const notes = join(session.cwd, "CLAUDE.md");
   const supervised = session.runtimeMode === "supervised";
   const args = [
     bin,
@@ -66,6 +69,9 @@ export function claudeArgs(session: AgentSession, bin: string): string[] {
     "--mcp-config",
     claudeMcpConfig(session.mcp.url),
     "--strict-mcp-config",
+    "--setting-sources",
+    "user",
+    ...(lstatSync(notes, { throwIfNoEntry: false })?.isFile() ? ["--append-system-prompt-file", notes] : []),
     "--permission-mode",
     session.planningOnly ? "default" : supervised ? "manual" : permissionMode(session.permission),
   ];
