@@ -91,7 +91,11 @@ jobs:
           tar -xzf "$archive" --strip-components=2 -C "$install_dir" "gh_${version}_linux_amd64/bin/gh"
           echo "$install_dir" >> "$GITHUB_PATH"
 
-      - run: bun install --frozen-lockfile
+      - name: Install source dependencies for release metadata and typecheck
+        # Declarations and release notes need the Electron package, not its runtime.
+        env:
+          FABDESK_SKIP_ELECTRON_INSTALL: "1"
+        run: bun install --frozen-lockfile
       - run: bun run typecheck
 
       - id: v
@@ -683,6 +687,11 @@ jobs:
           persist-credentials: false
 
       - name: Install (root)
+        # The Expo client imports workspace sources, not the Electron executable.
+        # Retain all other install hooks (e.g. esbuild), but do not fetch a desktop
+        # runtime merely to typecheck, test and bundle a mobile client.
+        env:
+          FABDESK_SKIP_ELECTRON_INSTALL: "1"
         run: bun install --frozen-lockfile
 
       - name: Install (app)
