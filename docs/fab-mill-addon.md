@@ -55,7 +55,7 @@ The **Remote mills** card in the same section connects to fab_mill job servers o
 [docs/job-server.md](https://github.com/fabPlane/fabmill/blob/main/docs/job-server.md) there). It does not need the
 local add-on. Paste the link that `fab-mill link` prints to add a mill, and add as many as you like; **Send job…** uploads a
 G-code file, a zip, or a board's Gerber and drill files. While a mill is running or paused, Home shows the job under
-**Milling now**.
+**Running now**.
 
 **Find mills on this network** is off by default. Turned on, it lists servers started with `--discoverable` (mDNS,
 `_fabmill._tcp`). **Connect** shows a six-digit code; the mill is added once someone runs `fab-mill pair <code>` on its
