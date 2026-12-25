@@ -64,7 +64,9 @@ jobs:
 
       # Install cold: actions/cache is not permitted by the repository Actions policy.
       # No lifecycle scripts: the smoke needs none, and they would fetch Electron and other desktop-only binaries.
-      - run: bun install --frozen-lockfile --ignore-scripts
+      # Only the workspaces the smoke imports (and their dependencies). Unpacking all of them took 49 s on Windows.
+      # A new import from another workspace needs its --filter here.
+      - run: bun install --frozen-lockfile --ignore-scripts --filter @fabdesk/tools --filter @fabdesk/board-workflow
 
       - name: Platform unit tests (sysinfo, resources)
         run: bun test ./packages/board-workflow/test/sysinfo.test.ts ./packages/tools/test/resources-platform.test.ts
