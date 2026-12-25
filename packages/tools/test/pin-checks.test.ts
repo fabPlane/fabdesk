@@ -34,7 +34,7 @@ test("unfitted, duplicate, missing and cyclic paths do not silently pass", () =>
     pin + r + r,
     pin + r.replace("(at 10", "(dnp yes) (at 10"),
     pin + r.replace("(at 10", "(attr smd dnp) (at 10"),
-    fp("U1", pad("3", "1").repeat(2)) + r,
+    fp("U1", pad("3", "1") + pad("3", '"VCC"')) + r,
     pin.replace("(net 1)", "(net 999)") + r,
   ]) {
     expect(inspectPins(board(parts), [pull])[0]?.status).toBe("unknown");
@@ -61,4 +61,13 @@ test("mechanical expectations check rotation, side, offset and saved back-side c
     inspectPins(board(back), [{ ...check, position: { ...position, side: "B.Cu" } }])[0]?.status,
   ).toBe("match");
   expect(inspectPins(board(pin.replace("(at 10 20 90)", "")), [check])[0]?.status).toBe("unknown");
+});
+
+test("shared pins require consistent nets and a unique position when requested", () => {
+  const pcb = board(fp("U1", pad("3", "1") + pad("3", "1").replace("2 1", "4 1")) + r);
+  const check = { ...direct, net: "SDA" };
+  const position = { x: 11, y: 18, side: "F.Cu" as const, toleranceMm: 0.01 };
+  expect(inspectPins(pcb, [check, direct, pull, { ...check, position },
+    { ...check, position: { ...position, toleranceMm: 3 } }]).map(x => x.status))
+    .toEqual(["match", "mismatch", "match", "match", "unknown"]);
 });

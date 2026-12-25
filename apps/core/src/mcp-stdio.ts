@@ -547,7 +547,7 @@ async function standalone(
     const projects = new ProjectStore(store.projects, config.projectsDir, (e) => bus.emit(e), {
       watch: false,
     });
-    await projects.init();
+    await projects.init(false);
     // Standalone: persist route frames under FABDESK_HOME/cinema too so the GUI can replay them later.
     bus.subscribe(["route.*"], (events) => {
       for (const ev of events) {

@@ -105,3 +105,8 @@ describe("resource governor", () => {
     other.release();
   });
 });
+
+test("router explains the percentage gate and the smaller amount needed to clear it", async () => {
+  const g = new ResourceGovernor(async () => host(25, 17.64));
+  await expect(g.admit({ cls: "router", label: "r", paths: ["/"] })).rejects.toThrow(/20 GiB.*10%.*2.36 GiB/);
+});
