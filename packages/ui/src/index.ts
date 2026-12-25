@@ -146,3 +146,5 @@ export { SharedProjectDialog } from "./board/SharedProjectDialog";
 export { TeamProjectsDialog } from "./board/TeamProjectsDialog";
 
 export { CreateProjectDialog } from "./sidebar/CreateProjectDialog";
+
+export { ActionFeedback } from "./action-feedback";
