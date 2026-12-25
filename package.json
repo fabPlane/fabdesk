@@ -59,6 +59,8 @@
     "typecheck": "bun run fp-pcb:types && bun run fab-cad:types && bun run --filter './apps/core' --filter './apps/desktop' --filter './apps/relay' --filter './packages/*' typecheck",
     "test": "bun scripts/with-test-tmp.ts bun run test:all",
     "test:all": "bun run --filter './apps/core' --filter './apps/desktop' --filter './apps/relay' --filter './packages/*' test && bun test ./scripts/test",
+    "test:ci": "bun scripts/with-test-tmp.ts bun run test:ci:all",
+    "test:ci:all": "bun run --filter './apps/desktop' --filter './apps/relay' --filter './packages/*' test && bun run --cwd apps/core test --parallel=4 && bun test ./scripts/test",
     "build:core": "bun run --cwd apps/core build",
     "build:desktop": "bun run --cwd apps/desktop build",
     "package": "bun run build:core && bun run --cwd apps/desktop package",
