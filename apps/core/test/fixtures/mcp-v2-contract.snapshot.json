@@ -199,7 +199,6 @@
                       "additionalProperties": false,
                       "properties": {
                         "axisDeg": {
-                          "description": "Long copper axis in board degrees, 0 horizontal, 90 vertical, modulo 180. Omit for center only.",
                           "type": "number"
                         },
                         "pad": {
@@ -287,7 +286,6 @@
                   },
                   "position": {
                     "additionalProperties": false,
-                    "description": "Expected pad center (mm) and side.",
                     "properties": {
                       "side": {
                         "enum": [
@@ -395,7 +393,6 @@
                     "type": "number"
                   },
                   "like": {
-                    "description": "Existing placed part reference to clone sheet/layout defaults from.",
                     "minLength": 1,
                     "type": "string"
                   },
@@ -2263,7 +2260,6 @@
                             "type": "array"
                           },
                           "powerDriven": {
-                            "description": "Add a schematic-only power:PWR_FLAG to this net at compile time.",
                             "type": "boolean"
                           }
                         },
@@ -2704,8 +2700,7 @@
                         "minLength": 3,
                         "type": "string"
                       }
-                    ],
-                    "description": "KiCad layer (F.Cu, B.Cu, Edge.Cuts) or ID"
+                    ]
                   },
                   "mid": {
                     "additionalProperties": false,
@@ -2842,8 +2837,7 @@
                           "minLength": 3,
                           "type": "string"
                         }
-                      ],
-                      "description": "KiCad layer (F.Cu, B.Cu, Edge.Cuts) or ID"
+                      ]
                     },
                     "minItems": 1,
                     "type": "array"
@@ -2896,6 +2890,66 @@
               "minLength": 1,
               "type": "string"
             },
+            "mountingHoleKeepouts": {
+              "items": {
+                "additionalProperties": false,
+                "properties": {
+                  "clearance": {
+                    "minimum": 0,
+                    "type": "number"
+                  },
+                  "copper": {
+                    "default": true,
+                    "type": "boolean"
+                  },
+                  "layers": {
+                    "items": {
+                      "anyOf": [
+                        {
+                          "maximum": 9007199254740991,
+                          "minimum": -9007199254740991,
+                          "type": "integer"
+                        },
+                        {
+                          "minLength": 3,
+                          "type": "string"
+                        }
+                      ]
+                    },
+                    "minItems": 1,
+                    "type": "array"
+                  },
+                  "name": {
+                    "type": "string"
+                  },
+                  "reference": {
+                    "minLength": 1,
+                    "type": "string"
+                  },
+                  "segments": {
+                    "default": 32,
+                    "maximum": 128,
+                    "minimum": 8,
+                    "type": "integer"
+                  },
+                  "tracks": {
+                    "default": true,
+                    "type": "boolean"
+                  },
+                  "vias": {
+                    "default": true,
+                    "type": "boolean"
+                  }
+                },
+                "required": [
+                  "reference",
+                  "clearance"
+                ],
+                "type": "object"
+              },
+              "maxItems": 100,
+              "type": "array"
+            },
             "project": {
               "minLength": 1,
               "type": "string"
@@ -2912,6 +2966,14 @@
               "items": {
                 "additionalProperties": false,
                 "properties": {
+                  "align": {
+                    "enum": [
+                      "left",
+                      "center",
+                      "right"
+                    ],
+                    "type": "string"
+                  },
                   "angle": {
                     "type": "number"
                   },
@@ -2929,8 +2991,7 @@
                         "minLength": 3,
                         "type": "string"
                       }
-                    ],
-                    "description": "KiCad layer (F.Cu, B.Cu, Edge.Cuts) or ID"
+                    ]
                   },
                   "position": {
                     "additionalProperties": false,
@@ -3030,8 +3091,7 @@
                         ],
                         "type": "object"
                       }
-                    ],
-                    "description": "Exact millimetre point or a footprint pad resolved to its exact saved-board position"
+                    ]
                   },
                   "layer": {
                     "anyOf": [
@@ -3044,8 +3104,7 @@
                         "minLength": 3,
                         "type": "string"
                       }
-                    ],
-                    "description": "KiCad layer (F.Cu, B.Cu, Edge.Cuts) or ID"
+                    ]
                   },
                   "net": {
                     "minLength": 1,
@@ -3087,8 +3146,7 @@
                         ],
                         "type": "object"
                       }
-                    ],
-                    "description": "Exact millimetre point or a footprint pad resolved to its exact saved-board position"
+                    ]
                   },
                   "width": {
                     "exclusiveMinimum": 0,
@@ -3130,8 +3188,7 @@
                           "minLength": 3,
                           "type": "string"
                         }
-                      ],
-                      "description": "KiCad layer (F.Cu, B.Cu, Edge.Cuts) or ID"
+                      ]
                     },
                     "minItems": 2,
                     "type": "array"
@@ -3213,8 +3270,7 @@
                           "minLength": 3,
                           "type": "string"
                         }
-                      ],
-                      "description": "KiCad layer (F.Cu, B.Cu, Edge.Cuts) or ID"
+                      ]
                     },
                     "minItems": 1,
                     "type": "array"
@@ -3913,12 +3969,10 @@
                 "additionalProperties": false,
                 "properties": {
                   "libraryFile": {
-                    "description": "Project-relative .kicad_mod matching the schematic footprint.",
                     "minLength": 1,
                     "type": "string"
                   },
                   "pinChecks": {
-                    "description": "Check target pad positions and nets against the proposed pose using independent mating specifications.",
                     "items": {
                       "additionalProperties": false,
                       "properties": {
@@ -3936,7 +3990,6 @@
                         },
                         "position": {
                           "additionalProperties": false,
-                          "description": "Expected pad center (mm) and side.",
                           "properties": {
                             "side": {
                               "enum": [
@@ -4311,11 +4364,9 @@
                     "additionalProperties": false,
                     "properties": {
                       "x": {
-                        "description": "Schematic X coordinate in millimetres",
                         "type": "number"
                       },
                       "y": {
-                        "description": "Schematic Y coordinate in millimetres",
                         "type": "number"
                       }
                     },
@@ -4329,11 +4380,9 @@
                     "additionalProperties": false,
                     "properties": {
                       "x": {
-                        "description": "Schematic X coordinate in millimetres",
                         "type": "number"
                       },
                       "y": {
-                        "description": "Schematic Y coordinate in millimetres",
                         "type": "number"
                       }
                     },
@@ -4361,11 +4410,9 @@
                     "additionalProperties": false,
                     "properties": {
                       "x": {
-                        "description": "Schematic X coordinate in millimetres",
                         "type": "number"
                       },
                       "y": {
-                        "description": "Schematic Y coordinate in millimetres",
                         "type": "number"
                       }
                     },
@@ -4379,11 +4426,9 @@
                     "additionalProperties": false,
                     "properties": {
                       "x": {
-                        "description": "Schematic X coordinate in millimetres",
                         "type": "number"
                       },
                       "y": {
-                        "description": "Schematic Y coordinate in millimetres",
                         "type": "number"
                       }
                     },
@@ -4479,11 +4524,9 @@
                     "additionalProperties": false,
                     "properties": {
                       "x": {
-                        "description": "Schematic X coordinate in millimetres",
                         "type": "number"
                       },
                       "y": {
-                        "description": "Schematic Y coordinate in millimetres",
                         "type": "number"
                       }
                     },
@@ -4515,11 +4558,9 @@
                     "additionalProperties": false,
                     "properties": {
                       "x": {
-                        "description": "Schematic X coordinate in millimetres",
                         "type": "number"
                       },
                       "y": {
-                        "description": "Schematic Y coordinate in millimetres",
                         "type": "number"
                       }
                     },
@@ -4554,11 +4595,9 @@
                 "additionalProperties": false,
                 "properties": {
                   "x": {
-                    "description": "Schematic X coordinate in millimetres",
                     "type": "number"
                   },
                   "y": {
-                    "description": "Schematic Y coordinate in millimetres",
                     "type": "number"
                   }
                 },
@@ -4580,11 +4619,9 @@
                     "additionalProperties": false,
                     "properties": {
                       "x": {
-                        "description": "Schematic X coordinate in millimetres",
                         "type": "number"
                       },
                       "y": {
-                        "description": "Schematic Y coordinate in millimetres",
                         "type": "number"
                       }
                     },
@@ -4617,11 +4654,9 @@
                 "additionalProperties": false,
                 "properties": {
                   "x": {
-                    "description": "Schematic X coordinate in millimetres",
                     "type": "number"
                   },
                   "y": {
-                    "description": "Schematic Y coordinate in millimetres",
                     "type": "number"
                   }
                 },
@@ -4655,7 +4690,6 @@
                     "type": "string"
                   },
                   "path": {
-                    "description": "Project-relative .kicad_sym file or .pretty directory",
                     "minLength": 1,
                     "type": "string"
                   }
@@ -4694,11 +4728,9 @@
                     "additionalProperties": false,
                     "properties": {
                       "x": {
-                        "description": "Schematic X coordinate in millimetres",
                         "type": "number"
                       },
                       "y": {
-                        "description": "Schematic Y coordinate in millimetres",
                         "type": "number"
                       }
                     },
@@ -4778,11 +4810,9 @@
                     "additionalProperties": false,
                     "properties": {
                       "x": {
-                        "description": "Schematic X coordinate in millimetres",
                         "type": "number"
                       },
                       "y": {
-                        "description": "Schematic Y coordinate in millimetres",
                         "type": "number"
                       }
                     },
@@ -4865,7 +4895,6 @@
                     ]
                   },
                   "libId": {
-                    "description": "Exact KiCad symbol ID, e.g. Device:R",
                     "minLength": 3,
                     "type": "string"
                   },
@@ -4881,11 +4910,9 @@
                     "additionalProperties": false,
                     "properties": {
                       "x": {
-                        "description": "Schematic X coordinate in millimetres",
                         "type": "number"
                       },
                       "y": {
-                        "description": "Schematic Y coordinate in millimetres",
                         "type": "number"
                       }
                     },
@@ -4949,11 +4976,9 @@
                     "additionalProperties": false,
                     "properties": {
                       "x": {
-                        "description": "Schematic X coordinate in millimetres",
                         "type": "number"
                       },
                       "y": {
-                        "description": "Schematic Y coordinate in millimetres",
                         "type": "number"
                       }
                     },
@@ -4986,11 +5011,9 @@
                     "additionalProperties": false,
                     "properties": {
                       "x": {
-                        "description": "Schematic X coordinate in millimetres",
                         "type": "number"
                       },
                       "y": {
-                        "description": "Schematic Y coordinate in millimetres",
                         "type": "number"
                       }
                     },
@@ -5004,11 +5027,9 @@
                     "additionalProperties": false,
                     "properties": {
                       "x": {
-                        "description": "Schematic X coordinate in millimetres",
                         "type": "number"
                       },
                       "y": {
-                        "description": "Schematic Y coordinate in millimetres",
                         "type": "number"
                       }
                     },
@@ -5172,13 +5193,11 @@
                     "type": "integer"
                   },
                   "pin": {
-                    "description": "Source REF.PIN on the saved schematic",
                     "maxLength": 180,
                     "minLength": 3,
                     "type": "string"
                   },
                   "targetNet": {
-                    "description": "Exact destination net including any sheet prefix",
                     "maxLength": 180,
                     "minLength": 1,
                     "type": "string"
@@ -5400,7 +5419,6 @@
                       "additionalProperties": false,
                       "properties": {
                         "axisDeg": {
-                          "description": "Long copper axis in board degrees, 0 horizontal, 90 vertical, modulo 180. Omit for center only.",
                           "type": "number"
                         },
                         "pad": {
@@ -5488,7 +5506,6 @@
                   },
                   "position": {
                     "additionalProperties": false,
-                    "description": "Expected pad center (mm) and side.",
                     "properties": {
                       "side": {
                         "enum": [
@@ -5755,7 +5772,6 @@
                     "type": "number"
                   },
                   "like": {
-                    "description": "Existing placed part reference to clone sheet/layout defaults from.",
                     "minLength": 1,
                     "type": "string"
                   },
@@ -7390,7 +7406,6 @@
                             "type": "array"
                           },
                           "powerDriven": {
-                            "description": "Add a schematic-only power:PWR_FLAG to this net at compile time.",
                             "type": "boolean"
                           }
                         },
@@ -7831,8 +7846,7 @@
                         "minLength": 3,
                         "type": "string"
                       }
-                    ],
-                    "description": "KiCad layer (F.Cu, B.Cu, Edge.Cuts) or ID"
+                    ]
                   },
                   "mid": {
                     "additionalProperties": false,
@@ -7969,8 +7983,7 @@
                           "minLength": 3,
                           "type": "string"
                         }
-                      ],
-                      "description": "KiCad layer (F.Cu, B.Cu, Edge.Cuts) or ID"
+                      ]
                     },
                     "minItems": 1,
                     "type": "array"
@@ -8023,6 +8036,66 @@
               "minLength": 1,
               "type": "string"
             },
+            "mountingHoleKeepouts": {
+              "items": {
+                "additionalProperties": false,
+                "properties": {
+                  "clearance": {
+                    "minimum": 0,
+                    "type": "number"
+                  },
+                  "copper": {
+                    "default": true,
+                    "type": "boolean"
+                  },
+                  "layers": {
+                    "items": {
+                      "anyOf": [
+                        {
+                          "maximum": 9007199254740991,
+                          "minimum": -9007199254740991,
+                          "type": "integer"
+                        },
+                        {
+                          "minLength": 3,
+                          "type": "string"
+                        }
+                      ]
+                    },
+                    "minItems": 1,
+                    "type": "array"
+                  },
+                  "name": {
+                    "type": "string"
+                  },
+                  "reference": {
+                    "minLength": 1,
+                    "type": "string"
+                  },
+                  "segments": {
+                    "default": 32,
+                    "maximum": 128,
+                    "minimum": 8,
+                    "type": "integer"
+                  },
+                  "tracks": {
+                    "default": true,
+                    "type": "boolean"
+                  },
+                  "vias": {
+                    "default": true,
+                    "type": "boolean"
+                  }
+                },
+                "required": [
+                  "reference",
+                  "clearance"
+                ],
+                "type": "object"
+              },
+              "maxItems": 100,
+              "type": "array"
+            },
             "project": {
               "minLength": 1,
               "type": "string"
@@ -8039,6 +8112,14 @@
               "items": {
                 "additionalProperties": false,
                 "properties": {
+                  "align": {
+                    "enum": [
+                      "left",
+                      "center",
+                      "right"
+                    ],
+                    "type": "string"
+                  },
                   "angle": {
                     "type": "number"
                   },
@@ -8056,8 +8137,7 @@
                         "minLength": 3,
                         "type": "string"
                       }
-                    ],
-                    "description": "KiCad layer (F.Cu, B.Cu, Edge.Cuts) or ID"
+                    ]
                   },
                   "position": {
                     "additionalProperties": false,
@@ -8157,8 +8237,7 @@
                         ],
                         "type": "object"
                       }
-                    ],
-                    "description": "Exact millimetre point or a footprint pad resolved to its exact saved-board position"
+                    ]
                   },
                   "layer": {
                     "anyOf": [
@@ -8171,8 +8250,7 @@
                         "minLength": 3,
                         "type": "string"
                       }
-                    ],
-                    "description": "KiCad layer (F.Cu, B.Cu, Edge.Cuts) or ID"
+                    ]
                   },
                   "net": {
                     "minLength": 1,
@@ -8214,8 +8292,7 @@
                         ],
                         "type": "object"
                       }
-                    ],
-                    "description": "Exact millimetre point or a footprint pad resolved to its exact saved-board position"
+                    ]
                   },
                   "width": {
                     "exclusiveMinimum": 0,
@@ -8257,8 +8334,7 @@
                           "minLength": 3,
                           "type": "string"
                         }
-                      ],
-                      "description": "KiCad layer (F.Cu, B.Cu, Edge.Cuts) or ID"
+                      ]
                     },
                     "minItems": 2,
                     "type": "array"
@@ -8340,8 +8416,7 @@
                           "minLength": 3,
                           "type": "string"
                         }
-                      ],
-                      "description": "KiCad layer (F.Cu, B.Cu, Edge.Cuts) or ID"
+                      ]
                     },
                     "minItems": 1,
                     "type": "array"
@@ -9040,12 +9115,10 @@
                 "additionalProperties": false,
                 "properties": {
                   "libraryFile": {
-                    "description": "Project-relative .kicad_mod matching the schematic footprint.",
                     "minLength": 1,
                     "type": "string"
                   },
                   "pinChecks": {
-                    "description": "Check target pad positions and nets against the proposed pose using independent mating specifications.",
                     "items": {
                       "additionalProperties": false,
                       "properties": {
@@ -9063,7 +9136,6 @@
                         },
                         "position": {
                           "additionalProperties": false,
-                          "description": "Expected pad center (mm) and side.",
                           "properties": {
                             "side": {
                               "enum": [
@@ -9438,11 +9510,9 @@
                     "additionalProperties": false,
                     "properties": {
                       "x": {
-                        "description": "Schematic X coordinate in millimetres",
                         "type": "number"
                       },
                       "y": {
-                        "description": "Schematic Y coordinate in millimetres",
                         "type": "number"
                       }
                     },
@@ -9456,11 +9526,9 @@
                     "additionalProperties": false,
                     "properties": {
                       "x": {
-                        "description": "Schematic X coordinate in millimetres",
                         "type": "number"
                       },
                       "y": {
-                        "description": "Schematic Y coordinate in millimetres",
                         "type": "number"
                       }
                     },
@@ -9488,11 +9556,9 @@
                     "additionalProperties": false,
                     "properties": {
                       "x": {
-                        "description": "Schematic X coordinate in millimetres",
                         "type": "number"
                       },
                       "y": {
-                        "description": "Schematic Y coordinate in millimetres",
                         "type": "number"
                       }
                     },
@@ -9506,11 +9572,9 @@
                     "additionalProperties": false,
                     "properties": {
                       "x": {
-                        "description": "Schematic X coordinate in millimetres",
                         "type": "number"
                       },
                       "y": {
-                        "description": "Schematic Y coordinate in millimetres",
                         "type": "number"
                       }
                     },
@@ -9606,11 +9670,9 @@
                     "additionalProperties": false,
                     "properties": {
                       "x": {
-                        "description": "Schematic X coordinate in millimetres",
                         "type": "number"
                       },
                       "y": {
-                        "description": "Schematic Y coordinate in millimetres",
                         "type": "number"
                       }
                     },
@@ -9642,11 +9704,9 @@
                     "additionalProperties": false,
                     "properties": {
                       "x": {
-                        "description": "Schematic X coordinate in millimetres",
                         "type": "number"
                       },
                       "y": {
-                        "description": "Schematic Y coordinate in millimetres",
                         "type": "number"
                       }
                     },
@@ -9681,11 +9741,9 @@
                 "additionalProperties": false,
                 "properties": {
                   "x": {
-                    "description": "Schematic X coordinate in millimetres",
                     "type": "number"
                   },
                   "y": {
-                    "description": "Schematic Y coordinate in millimetres",
                     "type": "number"
                   }
                 },
@@ -9707,11 +9765,9 @@
                     "additionalProperties": false,
                     "properties": {
                       "x": {
-                        "description": "Schematic X coordinate in millimetres",
                         "type": "number"
                       },
                       "y": {
-                        "description": "Schematic Y coordinate in millimetres",
                         "type": "number"
                       }
                     },
@@ -9744,11 +9800,9 @@
                 "additionalProperties": false,
                 "properties": {
                   "x": {
-                    "description": "Schematic X coordinate in millimetres",
                     "type": "number"
                   },
                   "y": {
-                    "description": "Schematic Y coordinate in millimetres",
                     "type": "number"
                   }
                 },
@@ -9782,7 +9836,6 @@
                     "type": "string"
                   },
                   "path": {
-                    "description": "Project-relative .kicad_sym file or .pretty directory",
                     "minLength": 1,
                     "type": "string"
                   }
@@ -9821,11 +9874,9 @@
                     "additionalProperties": false,
                     "properties": {
                       "x": {
-                        "description": "Schematic X coordinate in millimetres",
                         "type": "number"
                       },
                       "y": {
-                        "description": "Schematic Y coordinate in millimetres",
                         "type": "number"
                       }
                     },
@@ -9905,11 +9956,9 @@
                     "additionalProperties": false,
                     "properties": {
                       "x": {
-                        "description": "Schematic X coordinate in millimetres",
                         "type": "number"
                       },
                       "y": {
-                        "description": "Schematic Y coordinate in millimetres",
                         "type": "number"
                       }
                     },
@@ -9992,7 +10041,6 @@
                     ]
                   },
                   "libId": {
-                    "description": "Exact KiCad symbol ID, e.g. Device:R",
                     "minLength": 3,
                     "type": "string"
                   },
@@ -10008,11 +10056,9 @@
                     "additionalProperties": false,
                     "properties": {
                       "x": {
-                        "description": "Schematic X coordinate in millimetres",
                         "type": "number"
                       },
                       "y": {
-                        "description": "Schematic Y coordinate in millimetres",
                         "type": "number"
                       }
                     },
@@ -10076,11 +10122,9 @@
                     "additionalProperties": false,
                     "properties": {
                       "x": {
-                        "description": "Schematic X coordinate in millimetres",
                         "type": "number"
                       },
                       "y": {
-                        "description": "Schematic Y coordinate in millimetres",
                         "type": "number"
                       }
                     },
@@ -10113,11 +10157,9 @@
                     "additionalProperties": false,
                     "properties": {
                       "x": {
-                        "description": "Schematic X coordinate in millimetres",
                         "type": "number"
                       },
                       "y": {
-                        "description": "Schematic Y coordinate in millimetres",
                         "type": "number"
                       }
                     },
@@ -10131,11 +10173,9 @@
                     "additionalProperties": false,
                     "properties": {
                       "x": {
-                        "description": "Schematic X coordinate in millimetres",
                         "type": "number"
                       },
                       "y": {
-                        "description": "Schematic Y coordinate in millimetres",
                         "type": "number"
                       }
                     },
@@ -10299,13 +10339,11 @@
                     "type": "integer"
                   },
                   "pin": {
-                    "description": "Source REF.PIN on the saved schematic",
                     "maxLength": 180,
                     "minLength": 3,
                     "type": "string"
                   },
                   "targetNet": {
-                    "description": "Exact destination net including any sheet prefix",
                     "maxLength": 180,
                     "minLength": 1,
                     "type": "string"
@@ -10527,7 +10565,6 @@
                       "additionalProperties": false,
                       "properties": {
                         "axisDeg": {
-                          "description": "Long copper axis in board degrees, 0 horizontal, 90 vertical, modulo 180. Omit for center only.",
                           "type": "number"
                         },
                         "pad": {
@@ -10615,7 +10652,6 @@
                   },
                   "position": {
                     "additionalProperties": false,
-                    "description": "Expected pad center (mm) and side.",
                     "properties": {
                       "side": {
                         "enum": [
@@ -10856,7 +10892,6 @@
                     "type": "number"
                   },
                   "like": {
-                    "description": "Existing placed part reference to clone sheet/layout defaults from.",
                     "minLength": 1,
                     "type": "string"
                   },
@@ -12491,7 +12526,6 @@
                             "type": "array"
                           },
                           "powerDriven": {
-                            "description": "Add a schematic-only power:PWR_FLAG to this net at compile time.",
                             "type": "boolean"
                           }
                         },
@@ -12932,8 +12966,7 @@
                         "minLength": 3,
                         "type": "string"
                       }
-                    ],
-                    "description": "KiCad layer (F.Cu, B.Cu, Edge.Cuts) or ID"
+                    ]
                   },
                   "mid": {
                     "additionalProperties": false,
@@ -13070,8 +13103,7 @@
                           "minLength": 3,
                           "type": "string"
                         }
-                      ],
-                      "description": "KiCad layer (F.Cu, B.Cu, Edge.Cuts) or ID"
+                      ]
                     },
                     "minItems": 1,
                     "type": "array"
@@ -13124,6 +13156,66 @@
               "minLength": 1,
               "type": "string"
             },
+            "mountingHoleKeepouts": {
+              "items": {
+                "additionalProperties": false,
+                "properties": {
+                  "clearance": {
+                    "minimum": 0,
+                    "type": "number"
+                  },
+                  "copper": {
+                    "default": true,
+                    "type": "boolean"
+                  },
+                  "layers": {
+                    "items": {
+                      "anyOf": [
+                        {
+                          "maximum": 9007199254740991,
+                          "minimum": -9007199254740991,
+                          "type": "integer"
+                        },
+                        {
+                          "minLength": 3,
+                          "type": "string"
+                        }
+                      ]
+                    },
+                    "minItems": 1,
+                    "type": "array"
+                  },
+                  "name": {
+                    "type": "string"
+                  },
+                  "reference": {
+                    "minLength": 1,
+                    "type": "string"
+                  },
+                  "segments": {
+                    "default": 32,
+                    "maximum": 128,
+                    "minimum": 8,
+                    "type": "integer"
+                  },
+                  "tracks": {
+                    "default": true,
+                    "type": "boolean"
+                  },
+                  "vias": {
+                    "default": true,
+                    "type": "boolean"
+                  }
+                },
+                "required": [
+                  "reference",
+                  "clearance"
+                ],
+                "type": "object"
+              },
+              "maxItems": 100,
+              "type": "array"
+            },
             "project": {
               "minLength": 1,
               "type": "string"
@@ -13140,6 +13232,14 @@
               "items": {
                 "additionalProperties": false,
                 "properties": {
+                  "align": {
+                    "enum": [
+                      "left",
+                      "center",
+                      "right"
+                    ],
+                    "type": "string"
+                  },
                   "angle": {
                     "type": "number"
                   },
@@ -13157,8 +13257,7 @@
                         "minLength": 3,
                         "type": "string"
                       }
-                    ],
-                    "description": "KiCad layer (F.Cu, B.Cu, Edge.Cuts) or ID"
+                    ]
                   },
                   "position": {
                     "additionalProperties": false,
@@ -13258,8 +13357,7 @@
                         ],
                         "type": "object"
                       }
-                    ],
-                    "description": "Exact millimetre point or a footprint pad resolved to its exact saved-board position"
+                    ]
                   },
                   "layer": {
                     "anyOf": [
@@ -13272,8 +13370,7 @@
                         "minLength": 3,
                         "type": "string"
                       }
-                    ],
-                    "description": "KiCad layer (F.Cu, B.Cu, Edge.Cuts) or ID"
+                    ]
                   },
                   "net": {
                     "minLength": 1,
@@ -13315,8 +13412,7 @@
                         ],
                         "type": "object"
                       }
-                    ],
-                    "description": "Exact millimetre point or a footprint pad resolved to its exact saved-board position"
+                    ]
                   },
                   "width": {
                     "exclusiveMinimum": 0,
@@ -13358,8 +13454,7 @@
                           "minLength": 3,
                           "type": "string"
                         }
-                      ],
-                      "description": "KiCad layer (F.Cu, B.Cu, Edge.Cuts) or ID"
+                      ]
                     },
                     "minItems": 2,
                     "type": "array"
@@ -13441,8 +13536,7 @@
                           "minLength": 3,
                           "type": "string"
                         }
-                      ],
-                      "description": "KiCad layer (F.Cu, B.Cu, Edge.Cuts) or ID"
+                      ]
                     },
                     "minItems": 1,
                     "type": "array"
@@ -14141,12 +14235,10 @@
                 "additionalProperties": false,
                 "properties": {
                   "libraryFile": {
-                    "description": "Project-relative .kicad_mod matching the schematic footprint.",
                     "minLength": 1,
                     "type": "string"
                   },
                   "pinChecks": {
-                    "description": "Check target pad positions and nets against the proposed pose using independent mating specifications.",
                     "items": {
                       "additionalProperties": false,
                       "properties": {
@@ -14164,7 +14256,6 @@
                         },
                         "position": {
                           "additionalProperties": false,
-                          "description": "Expected pad center (mm) and side.",
                           "properties": {
                             "side": {
                               "enum": [
@@ -14539,11 +14630,9 @@
                     "additionalProperties": false,
                     "properties": {
                       "x": {
-                        "description": "Schematic X coordinate in millimetres",
                         "type": "number"
                       },
                       "y": {
-                        "description": "Schematic Y coordinate in millimetres",
                         "type": "number"
                       }
                     },
@@ -14557,11 +14646,9 @@
                     "additionalProperties": false,
                     "properties": {
                       "x": {
-                        "description": "Schematic X coordinate in millimetres",
                         "type": "number"
                       },
                       "y": {
-                        "description": "Schematic Y coordinate in millimetres",
                         "type": "number"
                       }
                     },
@@ -14589,11 +14676,9 @@
                     "additionalProperties": false,
                     "properties": {
                       "x": {
-                        "description": "Schematic X coordinate in millimetres",
                         "type": "number"
                       },
                       "y": {
-                        "description": "Schematic Y coordinate in millimetres",
                         "type": "number"
                       }
                     },
@@ -14607,11 +14692,9 @@
                     "additionalProperties": false,
                     "properties": {
                       "x": {
-                        "description": "Schematic X coordinate in millimetres",
                         "type": "number"
                       },
                       "y": {
-                        "description": "Schematic Y coordinate in millimetres",
                         "type": "number"
                       }
                     },
@@ -14707,11 +14790,9 @@
                     "additionalProperties": false,
                     "properties": {
                       "x": {
-                        "description": "Schematic X coordinate in millimetres",
                         "type": "number"
                       },
                       "y": {
-                        "description": "Schematic Y coordinate in millimetres",
                         "type": "number"
                       }
                     },
@@ -14743,11 +14824,9 @@
                     "additionalProperties": false,
                     "properties": {
                       "x": {
-                        "description": "Schematic X coordinate in millimetres",
                         "type": "number"
                       },
                       "y": {
-                        "description": "Schematic Y coordinate in millimetres",
                         "type": "number"
                       }
                     },
@@ -14782,11 +14861,9 @@
                 "additionalProperties": false,
                 "properties": {
                   "x": {
-                    "description": "Schematic X coordinate in millimetres",
                     "type": "number"
                   },
                   "y": {
-                    "description": "Schematic Y coordinate in millimetres",
                     "type": "number"
                   }
                 },
@@ -14808,11 +14885,9 @@
                     "additionalProperties": false,
                     "properties": {
                       "x": {
-                        "description": "Schematic X coordinate in millimetres",
                         "type": "number"
                       },
                       "y": {
-                        "description": "Schematic Y coordinate in millimetres",
                         "type": "number"
                       }
                     },
@@ -14845,11 +14920,9 @@
                 "additionalProperties": false,
                 "properties": {
                   "x": {
-                    "description": "Schematic X coordinate in millimetres",
                     "type": "number"
                   },
                   "y": {
-                    "description": "Schematic Y coordinate in millimetres",
                     "type": "number"
                   }
                 },
@@ -14883,7 +14956,6 @@
                     "type": "string"
                   },
                   "path": {
-                    "description": "Project-relative .kicad_sym file or .pretty directory",
                     "minLength": 1,
                     "type": "string"
                   }
@@ -14922,11 +14994,9 @@
                     "additionalProperties": false,
                     "properties": {
                       "x": {
-                        "description": "Schematic X coordinate in millimetres",
                         "type": "number"
                       },
                       "y": {
-                        "description": "Schematic Y coordinate in millimetres",
                         "type": "number"
                       }
                     },
@@ -15006,11 +15076,9 @@
                     "additionalProperties": false,
                     "properties": {
                       "x": {
-                        "description": "Schematic X coordinate in millimetres",
                         "type": "number"
                       },
                       "y": {
-                        "description": "Schematic Y coordinate in millimetres",
                         "type": "number"
                       }
                     },
@@ -15093,7 +15161,6 @@
                     ]
                   },
                   "libId": {
-                    "description": "Exact KiCad symbol ID, e.g. Device:R",
                     "minLength": 3,
                     "type": "string"
                   },
@@ -15109,11 +15176,9 @@
                     "additionalProperties": false,
                     "properties": {
                       "x": {
-                        "description": "Schematic X coordinate in millimetres",
                         "type": "number"
                       },
                       "y": {
-                        "description": "Schematic Y coordinate in millimetres",
                         "type": "number"
                       }
                     },
@@ -15177,11 +15242,9 @@
                     "additionalProperties": false,
                     "properties": {
                       "x": {
-                        "description": "Schematic X coordinate in millimetres",
                         "type": "number"
                       },
                       "y": {
-                        "description": "Schematic Y coordinate in millimetres",
                         "type": "number"
                       }
                     },
@@ -15214,11 +15277,9 @@
                     "additionalProperties": false,
                     "properties": {
                       "x": {
-                        "description": "Schematic X coordinate in millimetres",
                         "type": "number"
                       },
                       "y": {
-                        "description": "Schematic Y coordinate in millimetres",
                         "type": "number"
                       }
                     },
@@ -15232,11 +15293,9 @@
                     "additionalProperties": false,
                     "properties": {
                       "x": {
-                        "description": "Schematic X coordinate in millimetres",
                         "type": "number"
                       },
                       "y": {
-                        "description": "Schematic Y coordinate in millimetres",
                         "type": "number"
                       }
                     },
@@ -15400,13 +15459,11 @@
                     "type": "integer"
                   },
                   "pin": {
-                    "description": "Source REF.PIN on the saved schematic",
                     "maxLength": 180,
                     "minLength": 3,
                     "type": "string"
                   },
                   "targetNet": {
-                    "description": "Exact destination net including any sheet prefix",
                     "maxLength": 180,
                     "minLength": 1,
                     "type": "string"
@@ -15628,7 +15685,6 @@
                       "additionalProperties": false,
                       "properties": {
                         "axisDeg": {
-                          "description": "Long copper axis in board degrees, 0 horizontal, 90 vertical, modulo 180. Omit for center only.",
                           "type": "number"
                         },
                         "pad": {
@@ -15716,7 +15772,6 @@
                   },
                   "position": {
                     "additionalProperties": false,
-                    "description": "Expected pad center (mm) and side.",
                     "properties": {
                       "side": {
                         "enum": [
@@ -15824,7 +15879,6 @@
                     "type": "number"
                   },
                   "like": {
-                    "description": "Existing placed part reference to clone sheet/layout defaults from.",
                     "minLength": 1,
                     "type": "string"
                   },
@@ -17459,7 +17513,6 @@
                             "type": "array"
                           },
                           "powerDriven": {
-                            "description": "Add a schematic-only power:PWR_FLAG to this net at compile time.",
                             "type": "boolean"
                           }
                         },
@@ -18031,8 +18084,7 @@
                         "minLength": 3,
                         "type": "string"
                       }
-                    ],
-                    "description": "KiCad layer (F.Cu, B.Cu, Edge.Cuts) or ID"
+                    ]
                   },
                   "mid": {
                     "additionalProperties": false,
@@ -18169,8 +18221,7 @@
                           "minLength": 3,
                           "type": "string"
                         }
-                      ],
-                      "description": "KiCad layer (F.Cu, B.Cu, Edge.Cuts) or ID"
+                      ]
                     },
                     "minItems": 1,
                     "type": "array"
@@ -18223,6 +18274,66 @@
               "minLength": 1,
               "type": "string"
             },
+            "mountingHoleKeepouts": {
+              "items": {
+                "additionalProperties": false,
+                "properties": {
+                  "clearance": {
+                    "minimum": 0,
+                    "type": "number"
+                  },
+                  "copper": {
+                    "default": true,
+                    "type": "boolean"
+                  },
+                  "layers": {
+                    "items": {
+                      "anyOf": [
+                        {
+                          "maximum": 9007199254740991,
+                          "minimum": -9007199254740991,
+                          "type": "integer"
+                        },
+                        {
+                          "minLength": 3,
+                          "type": "string"
+                        }
+                      ]
+                    },
+                    "minItems": 1,
+                    "type": "array"
+                  },
+                  "name": {
+                    "type": "string"
+                  },
+                  "reference": {
+                    "minLength": 1,
+                    "type": "string"
+                  },
+                  "segments": {
+                    "default": 32,
+                    "maximum": 128,
+                    "minimum": 8,
+                    "type": "integer"
+                  },
+                  "tracks": {
+                    "default": true,
+                    "type": "boolean"
+                  },
+                  "vias": {
+                    "default": true,
+                    "type": "boolean"
+                  }
+                },
+                "required": [
+                  "reference",
+                  "clearance"
+                ],
+                "type": "object"
+              },
+              "maxItems": 100,
+              "type": "array"
+            },
             "project": {
               "minLength": 1,
               "type": "string"
@@ -18239,6 +18350,14 @@
               "items": {
                 "additionalProperties": false,
                 "properties": {
+                  "align": {
+                    "enum": [
+                      "left",
+                      "center",
+                      "right"
+                    ],
+                    "type": "string"
+                  },
                   "angle": {
                     "type": "number"
                   },
@@ -18256,8 +18375,7 @@
                         "minLength": 3,
                         "type": "string"
                       }
-                    ],
-                    "description": "KiCad layer (F.Cu, B.Cu, Edge.Cuts) or ID"
+                    ]
                   },
                   "position": {
                     "additionalProperties": false,
@@ -18357,8 +18475,7 @@
                         ],
                         "type": "object"
                       }
-                    ],
-                    "description": "Exact millimetre point or a footprint pad resolved to its exact saved-board position"
+                    ]
                   },
                   "layer": {
                     "anyOf": [
@@ -18371,8 +18488,7 @@
                         "minLength": 3,
                         "type": "string"
                       }
-                    ],
-                    "description": "KiCad layer (F.Cu, B.Cu, Edge.Cuts) or ID"
+                    ]
                   },
                   "net": {
                     "minLength": 1,
@@ -18414,8 +18530,7 @@
                         ],
                         "type": "object"
                       }
-                    ],
-                    "description": "Exact millimetre point or a footprint pad resolved to its exact saved-board position"
+                    ]
                   },
                   "width": {
                     "exclusiveMinimum": 0,
@@ -18457,8 +18572,7 @@
                           "minLength": 3,
                           "type": "string"
                         }
-                      ],
-                      "description": "KiCad layer (F.Cu, B.Cu, Edge.Cuts) or ID"
+                      ]
                     },
                     "minItems": 2,
                     "type": "array"
@@ -18540,8 +18654,7 @@
                           "minLength": 3,
                           "type": "string"
                         }
-                      ],
-                      "description": "KiCad layer (F.Cu, B.Cu, Edge.Cuts) or ID"
+                      ]
                     },
                     "minItems": 1,
                     "type": "array"
@@ -19240,12 +19353,10 @@
                 "additionalProperties": false,
                 "properties": {
                   "libraryFile": {
-                    "description": "Project-relative .kicad_mod matching the schematic footprint.",
                     "minLength": 1,
                     "type": "string"
                   },
                   "pinChecks": {
-                    "description": "Check target pad positions and nets against the proposed pose using independent mating specifications.",
                     "items": {
                       "additionalProperties": false,
                       "properties": {
@@ -19263,7 +19374,6 @@
                         },
                         "position": {
                           "additionalProperties": false,
-                          "description": "Expected pad center (mm) and side.",
                           "properties": {
                             "side": {
                               "enum": [
@@ -19638,11 +19748,9 @@
                     "additionalProperties": false,
                     "properties": {
                       "x": {
-                        "description": "Schematic X coordinate in millimetres",
                         "type": "number"
                       },
                       "y": {
-                        "description": "Schematic Y coordinate in millimetres",
                         "type": "number"
                       }
                     },
@@ -19656,11 +19764,9 @@
                     "additionalProperties": false,
                     "properties": {
                       "x": {
-                        "description": "Schematic X coordinate in millimetres",
                         "type": "number"
                       },
                       "y": {
-                        "description": "Schematic Y coordinate in millimetres",
                         "type": "number"
                       }
                     },
@@ -19688,11 +19794,9 @@
                     "additionalProperties": false,
                     "properties": {
                       "x": {
-                        "description": "Schematic X coordinate in millimetres",
                         "type": "number"
                       },
                       "y": {
-                        "description": "Schematic Y coordinate in millimetres",
                         "type": "number"
                       }
                     },
@@ -19706,11 +19810,9 @@
                     "additionalProperties": false,
                     "properties": {
                       "x": {
-                        "description": "Schematic X coordinate in millimetres",
                         "type": "number"
                       },
                       "y": {
-                        "description": "Schematic Y coordinate in millimetres",
                         "type": "number"
                       }
                     },
@@ -19806,11 +19908,9 @@
                     "additionalProperties": false,
                     "properties": {
                       "x": {
-                        "description": "Schematic X coordinate in millimetres",
                         "type": "number"
                       },
                       "y": {
-                        "description": "Schematic Y coordinate in millimetres",
                         "type": "number"
                       }
                     },
@@ -19842,11 +19942,9 @@
                     "additionalProperties": false,
                     "properties": {
                       "x": {
-                        "description": "Schematic X coordinate in millimetres",
                         "type": "number"
                       },
                       "y": {
-                        "description": "Schematic Y coordinate in millimetres",
                         "type": "number"
                       }
                     },
@@ -19881,11 +19979,9 @@
                 "additionalProperties": false,
                 "properties": {
                   "x": {
-                    "description": "Schematic X coordinate in millimetres",
                     "type": "number"
                   },
                   "y": {
-                    "description": "Schematic Y coordinate in millimetres",
                     "type": "number"
                   }
                 },
@@ -19907,11 +20003,9 @@
                     "additionalProperties": false,
                     "properties": {
                       "x": {
-                        "description": "Schematic X coordinate in millimetres",
                         "type": "number"
                       },
                       "y": {
-                        "description": "Schematic Y coordinate in millimetres",
                         "type": "number"
                       }
                     },
@@ -19944,11 +20038,9 @@
                 "additionalProperties": false,
                 "properties": {
                   "x": {
-                    "description": "Schematic X coordinate in millimetres",
                     "type": "number"
                   },
                   "y": {
-                    "description": "Schematic Y coordinate in millimetres",
                     "type": "number"
                   }
                 },
@@ -19982,7 +20074,6 @@
                     "type": "string"
                   },
                   "path": {
-                    "description": "Project-relative .kicad_sym file or .pretty directory",
                     "minLength": 1,
                     "type": "string"
                   }
@@ -20021,11 +20112,9 @@
                     "additionalProperties": false,
                     "properties": {
                       "x": {
-                        "description": "Schematic X coordinate in millimetres",
                         "type": "number"
                       },
                       "y": {
-                        "description": "Schematic Y coordinate in millimetres",
                         "type": "number"
                       }
                     },
@@ -20105,11 +20194,9 @@
                     "additionalProperties": false,
                     "properties": {
                       "x": {
-                        "description": "Schematic X coordinate in millimetres",
                         "type": "number"
                       },
                       "y": {
-                        "description": "Schematic Y coordinate in millimetres",
                         "type": "number"
                       }
                     },
@@ -20192,7 +20279,6 @@
                     ]
                   },
                   "libId": {
-                    "description": "Exact KiCad symbol ID, e.g. Device:R",
                     "minLength": 3,
                     "type": "string"
                   },
@@ -20208,11 +20294,9 @@
                     "additionalProperties": false,
                     "properties": {
                       "x": {
-                        "description": "Schematic X coordinate in millimetres",
                         "type": "number"
                       },
                       "y": {
-                        "description": "Schematic Y coordinate in millimetres",
                         "type": "number"
                       }
                     },
@@ -20276,11 +20360,9 @@
                     "additionalProperties": false,
                     "properties": {
                       "x": {
-                        "description": "Schematic X coordinate in millimetres",
                         "type": "number"
                       },
                       "y": {
-                        "description": "Schematic Y coordinate in millimetres",
                         "type": "number"
                       }
                     },
@@ -20313,11 +20395,9 @@
                     "additionalProperties": false,
                     "properties": {
                       "x": {
-                        "description": "Schematic X coordinate in millimetres",
                         "type": "number"
                       },
                       "y": {
-                        "description": "Schematic Y coordinate in millimetres",
                         "type": "number"
                       }
                     },
@@ -20331,11 +20411,9 @@
                     "additionalProperties": false,
                     "properties": {
                       "x": {
-                        "description": "Schematic X coordinate in millimetres",
                         "type": "number"
                       },
                       "y": {
-                        "description": "Schematic Y coordinate in millimetres",
                         "type": "number"
                       }
                     },
@@ -20499,13 +20577,11 @@
                     "type": "integer"
                   },
                   "pin": {
-                    "description": "Source REF.PIN on the saved schematic",
                     "maxLength": 180,
                     "minLength": 3,
                     "type": "string"
                   },
                   "targetNet": {
-                    "description": "Exact destination net including any sheet prefix",
                     "maxLength": 180,
                     "minLength": 1,
                     "type": "string"
@@ -20970,7 +21046,6 @@
                       "additionalProperties": false,
                       "properties": {
                         "axisDeg": {
-                          "description": "Long copper axis in board degrees, 0 horizontal, 90 vertical, modulo 180. Omit for center only.",
                           "type": "number"
                         },
                         "pad": {
@@ -21058,7 +21133,6 @@
                   },
                   "position": {
                     "additionalProperties": false,
-                    "description": "Expected pad center (mm) and side.",
                     "properties": {
                       "side": {
                         "enum": [
@@ -21166,7 +21240,6 @@
                     "type": "number"
                   },
                   "like": {
-                    "description": "Existing placed part reference to clone sheet/layout defaults from.",
                     "minLength": 1,
                     "type": "string"
                   },
@@ -22801,7 +22874,6 @@
                             "type": "array"
                           },
                           "powerDriven": {
-                            "description": "Add a schematic-only power:PWR_FLAG to this net at compile time.",
                             "type": "boolean"
                           }
                         },
@@ -23242,8 +23314,7 @@
                         "minLength": 3,
                         "type": "string"
                       }
-                    ],
-                    "description": "KiCad layer (F.Cu, B.Cu, Edge.Cuts) or ID"
+                    ]
                   },
                   "mid": {
                     "additionalProperties": false,
@@ -23380,8 +23451,7 @@
                           "minLength": 3,
                           "type": "string"
                         }
-                      ],
-                      "description": "KiCad layer (F.Cu, B.Cu, Edge.Cuts) or ID"
+                      ]
                     },
                     "minItems": 1,
                     "type": "array"
@@ -23434,6 +23504,66 @@
               "minLength": 1,
               "type": "string"
             },
+            "mountingHoleKeepouts": {
+              "items": {
+                "additionalProperties": false,
+                "properties": {
+                  "clearance": {
+                    "minimum": 0,
+                    "type": "number"
+                  },
+                  "copper": {
+                    "default": true,
+                    "type": "boolean"
+                  },
+                  "layers": {
+                    "items": {
+                      "anyOf": [
+                        {
+                          "maximum": 9007199254740991,
+                          "minimum": -9007199254740991,
+                          "type": "integer"
+                        },
+                        {
+                          "minLength": 3,
+                          "type": "string"
+                        }
+                      ]
+                    },
+                    "minItems": 1,
+                    "type": "array"
+                  },
+                  "name": {
+                    "type": "string"
+                  },
+                  "reference": {
+                    "minLength": 1,
+                    "type": "string"
+                  },
+                  "segments": {
+                    "default": 32,
+                    "maximum": 128,
+                    "minimum": 8,
+                    "type": "integer"
+                  },
+                  "tracks": {
+                    "default": true,
+                    "type": "boolean"
+                  },
+                  "vias": {
+                    "default": true,
+                    "type": "boolean"
+                  }
+                },
+                "required": [
+                  "reference",
+                  "clearance"
+                ],
+                "type": "object"
+              },
+              "maxItems": 100,
+              "type": "array"
+            },
             "project": {
               "minLength": 1,
               "type": "string"
@@ -23450,6 +23580,14 @@
               "items": {
                 "additionalProperties": false,
                 "properties": {
+                  "align": {
+                    "enum": [
+                      "left",
+                      "center",
+                      "right"
+                    ],
+                    "type": "string"
+                  },
                   "angle": {
                     "type": "number"
                   },
@@ -23467,8 +23605,7 @@
                         "minLength": 3,
                         "type": "string"
                       }
-                    ],
-                    "description": "KiCad layer (F.Cu, B.Cu, Edge.Cuts) or ID"
+                    ]
                   },
                   "position": {
                     "additionalProperties": false,
@@ -23568,8 +23705,7 @@
                         ],
                         "type": "object"
                       }
-                    ],
-                    "description": "Exact millimetre point or a footprint pad resolved to its exact saved-board position"
+                    ]
                   },
                   "layer": {
                     "anyOf": [
@@ -23582,8 +23718,7 @@
                         "minLength": 3,
                         "type": "string"
                       }
-                    ],
-                    "description": "KiCad layer (F.Cu, B.Cu, Edge.Cuts) or ID"
+                    ]
                   },
                   "net": {
                     "minLength": 1,
@@ -23625,8 +23760,7 @@
                         ],
                         "type": "object"
                       }
-                    ],
-                    "description": "Exact millimetre point or a footprint pad resolved to its exact saved-board position"
+                    ]
                   },
                   "width": {
                     "exclusiveMinimum": 0,
@@ -23668,8 +23802,7 @@
                           "minLength": 3,
                           "type": "string"
                         }
-                      ],
-                      "description": "KiCad layer (F.Cu, B.Cu, Edge.Cuts) or ID"
+                      ]
                     },
                     "minItems": 2,
                     "type": "array"
@@ -23751,8 +23884,7 @@
                           "minLength": 3,
                           "type": "string"
                         }
-                      ],
-                      "description": "KiCad layer (F.Cu, B.Cu, Edge.Cuts) or ID"
+                      ]
                     },
                     "minItems": 1,
                     "type": "array"
@@ -24451,12 +24583,10 @@
                 "additionalProperties": false,
                 "properties": {
                   "libraryFile": {
-                    "description": "Project-relative .kicad_mod matching the schematic footprint.",
                     "minLength": 1,
                     "type": "string"
                   },
                   "pinChecks": {
-                    "description": "Check target pad positions and nets against the proposed pose using independent mating specifications.",
                     "items": {
                       "additionalProperties": false,
                       "properties": {
@@ -24474,7 +24604,6 @@
                         },
                         "position": {
                           "additionalProperties": false,
-                          "description": "Expected pad center (mm) and side.",
                           "properties": {
                             "side": {
                               "enum": [
@@ -24849,11 +24978,9 @@
                     "additionalProperties": false,
                     "properties": {
                       "x": {
-                        "description": "Schematic X coordinate in millimetres",
                         "type": "number"
                       },
                       "y": {
-                        "description": "Schematic Y coordinate in millimetres",
                         "type": "number"
                       }
                     },
@@ -24867,11 +24994,9 @@
                     "additionalProperties": false,
                     "properties": {
                       "x": {
-                        "description": "Schematic X coordinate in millimetres",
                         "type": "number"
                       },
                       "y": {
-                        "description": "Schematic Y coordinate in millimetres",
                         "type": "number"
                       }
                     },
@@ -24899,11 +25024,9 @@
                     "additionalProperties": false,
                     "properties": {
                       "x": {
-                        "description": "Schematic X coordinate in millimetres",
                         "type": "number"
                       },
                       "y": {
-                        "description": "Schematic Y coordinate in millimetres",
                         "type": "number"
                       }
                     },
@@ -24917,11 +25040,9 @@
                     "additionalProperties": false,
                     "properties": {
                       "x": {
-                        "description": "Schematic X coordinate in millimetres",
                         "type": "number"
                       },
                       "y": {
-                        "description": "Schematic Y coordinate in millimetres",
                         "type": "number"
                       }
                     },
@@ -25017,11 +25138,9 @@
                     "additionalProperties": false,
                     "properties": {
                       "x": {
-                        "description": "Schematic X coordinate in millimetres",
                         "type": "number"
                       },
                       "y": {
-                        "description": "Schematic Y coordinate in millimetres",
                         "type": "number"
                       }
                     },
@@ -25053,11 +25172,9 @@
                     "additionalProperties": false,
                     "properties": {
                       "x": {
-                        "description": "Schematic X coordinate in millimetres",
                         "type": "number"
                       },
                       "y": {
-                        "description": "Schematic Y coordinate in millimetres",
                         "type": "number"
                       }
                     },
@@ -25092,11 +25209,9 @@
                 "additionalProperties": false,
                 "properties": {
                   "x": {
-                    "description": "Schematic X coordinate in millimetres",
                     "type": "number"
                   },
                   "y": {
-                    "description": "Schematic Y coordinate in millimetres",
                     "type": "number"
                   }
                 },
@@ -25118,11 +25233,9 @@
                     "additionalProperties": false,
                     "properties": {
                       "x": {
-                        "description": "Schematic X coordinate in millimetres",
                         "type": "number"
                       },
                       "y": {
-                        "description": "Schematic Y coordinate in millimetres",
                         "type": "number"
                       }
                     },
@@ -25155,11 +25268,9 @@
                 "additionalProperties": false,
                 "properties": {
                   "x": {
-                    "description": "Schematic X coordinate in millimetres",
                     "type": "number"
                   },
                   "y": {
-                    "description": "Schematic Y coordinate in millimetres",
                     "type": "number"
                   }
                 },
@@ -25193,7 +25304,6 @@
                     "type": "string"
                   },
                   "path": {
-                    "description": "Project-relative .kicad_sym file or .pretty directory",
                     "minLength": 1,
                     "type": "string"
                   }
@@ -25232,11 +25342,9 @@
                     "additionalProperties": false,
                     "properties": {
                       "x": {
-                        "description": "Schematic X coordinate in millimetres",
                         "type": "number"
                       },
                       "y": {
-                        "description": "Schematic Y coordinate in millimetres",
                         "type": "number"
                       }
                     },
@@ -25316,11 +25424,9 @@
                     "additionalProperties": false,
                     "properties": {
                       "x": {
-                        "description": "Schematic X coordinate in millimetres",
                         "type": "number"
                       },
                       "y": {
-                        "description": "Schematic Y coordinate in millimetres",
                         "type": "number"
                       }
                     },
@@ -25403,7 +25509,6 @@
                     ]
                   },
                   "libId": {
-                    "description": "Exact KiCad symbol ID, e.g. Device:R",
                     "minLength": 3,
                     "type": "string"
                   },
@@ -25419,11 +25524,9 @@
                     "additionalProperties": false,
                     "properties": {
                       "x": {
-                        "description": "Schematic X coordinate in millimetres",
                         "type": "number"
                       },
                       "y": {
-                        "description": "Schematic Y coordinate in millimetres",
                         "type": "number"
                       }
                     },
@@ -25487,11 +25590,9 @@
                     "additionalProperties": false,
                     "properties": {
                       "x": {
-                        "description": "Schematic X coordinate in millimetres",
                         "type": "number"
                       },
                       "y": {
-                        "description": "Schematic Y coordinate in millimetres",
                         "type": "number"
                       }
                     },
@@ -25524,11 +25625,9 @@
                     "additionalProperties": false,
                     "properties": {
                       "x": {
-                        "description": "Schematic X coordinate in millimetres",
                         "type": "number"
                       },
                       "y": {
-                        "description": "Schematic Y coordinate in millimetres",
                         "type": "number"
                       }
                     },
@@ -25542,11 +25641,9 @@
                     "additionalProperties": false,
                     "properties": {
                       "x": {
-                        "description": "Schematic X coordinate in millimetres",
                         "type": "number"
                       },
                       "y": {
-                        "description": "Schematic Y coordinate in millimetres",
                         "type": "number"
                       }
                     },
@@ -25710,13 +25807,11 @@
                     "type": "integer"
                   },
                   "pin": {
-                    "description": "Source REF.PIN on the saved schematic",
                     "maxLength": 180,
                     "minLength": 3,
                     "type": "string"
                   },
                   "targetNet": {
-                    "description": "Exact destination net including any sheet prefix",
                     "maxLength": 180,
                     "minLength": 1,
                     "type": "string"
@@ -26010,7 +26105,6 @@
                     "additionalProperties": false,
                     "properties": {
                       "axisDeg": {
-                        "description": "Long copper axis in board degrees, 0 horizontal, 90 vertical, modulo 180. Omit for center only.",
                         "type": "number"
                       },
                       "pad": {
@@ -26098,7 +26192,6 @@
                 },
                 "position": {
                   "additionalProperties": false,
-                  "description": "Expected pad center (mm) and side.",
                   "properties": {
                     "side": {
                       "enum": [
@@ -26929,13 +27022,11 @@
                   "type": "integer"
                 },
                 "pin": {
-                  "description": "Source REF.PIN on the saved schematic",
                   "maxLength": 180,
                   "minLength": 3,
                   "type": "string"
                 },
                 "targetNet": {
-                  "description": "Exact destination net including any sheet prefix",
                   "maxLength": 180,
                   "minLength": 1,
                   "type": "string"
@@ -27157,7 +27248,6 @@
                     "additionalProperties": false,
                     "properties": {
                       "axisDeg": {
-                        "description": "Long copper axis in board degrees, 0 horizontal, 90 vertical, modulo 180. Omit for center only.",
                         "type": "number"
                       },
                       "pad": {
@@ -27245,7 +27335,6 @@
                 },
                 "position": {
                   "additionalProperties": false,
-                  "description": "Expected pad center (mm) and side.",
                   "properties": {
                     "side": {
                       "enum": [
@@ -27353,7 +27442,6 @@
                   "type": "number"
                 },
                 "like": {
-                  "description": "Existing placed part reference to clone sheet/layout defaults from.",
                   "minLength": 1,
                   "type": "string"
                 },
@@ -28988,7 +29076,6 @@
                           "type": "array"
                         },
                         "powerDriven": {
-                          "description": "Add a schematic-only power:PWR_FLAG to this net at compile time.",
                           "type": "boolean"
                         }
                       },
@@ -29429,8 +29516,7 @@
                       "minLength": 3,
                       "type": "string"
                     }
-                  ],
-                  "description": "KiCad layer (F.Cu, B.Cu, Edge.Cuts) or ID"
+                  ]
                 },
                 "mid": {
                   "additionalProperties": false,
@@ -29567,8 +29653,7 @@
                         "minLength": 3,
                         "type": "string"
                       }
-                    ],
-                    "description": "KiCad layer (F.Cu, B.Cu, Edge.Cuts) or ID"
+                    ]
                   },
                   "minItems": 1,
                   "type": "array"
@@ -29621,6 +29706,66 @@
             "minLength": 1,
             "type": "string"
           },
+          "mountingHoleKeepouts": {
+            "items": {
+              "additionalProperties": false,
+              "properties": {
+                "clearance": {
+                  "minimum": 0,
+                  "type": "number"
+                },
+                "copper": {
+                  "default": true,
+                  "type": "boolean"
+                },
+                "layers": {
+                  "items": {
+                    "anyOf": [
+                      {
+                        "maximum": 9007199254740991,
+                        "minimum": -9007199254740991,
+                        "type": "integer"
+                      },
+                      {
+                        "minLength": 3,
+                        "type": "string"
+                      }
+                    ]
+                  },
+                  "minItems": 1,
+                  "type": "array"
+                },
+                "name": {
+                  "type": "string"
+                },
+                "reference": {
+                  "minLength": 1,
+                  "type": "string"
+                },
+                "segments": {
+                  "default": 32,
+                  "maximum": 128,
+                  "minimum": 8,
+                  "type": "integer"
+                },
+                "tracks": {
+                  "default": true,
+                  "type": "boolean"
+                },
+                "vias": {
+                  "default": true,
+                  "type": "boolean"
+                }
+              },
+              "required": [
+                "reference",
+                "clearance"
+              ],
+              "type": "object"
+            },
+            "maxItems": 100,
+            "type": "array"
+          },
           "project": {
             "minLength": 1,
             "type": "string"
@@ -29637,6 +29782,14 @@
             "items": {
               "additionalProperties": false,
               "properties": {
+                "align": {
+                  "enum": [
+                    "left",
+                    "center",
+                    "right"
+                  ],
+                  "type": "string"
+                },
                 "angle": {
                   "type": "number"
                 },
@@ -29654,8 +29807,7 @@
                       "minLength": 3,
                       "type": "string"
                     }
-                  ],
-                  "description": "KiCad layer (F.Cu, B.Cu, Edge.Cuts) or ID"
+                  ]
                 },
                 "position": {
                   "additionalProperties": false,
@@ -29755,8 +29907,7 @@
                       ],
                       "type": "object"
                     }
-                  ],
-                  "description": "Exact millimetre point or a footprint pad resolved to its exact saved-board position"
+                  ]
                 },
                 "layer": {
                   "anyOf": [
@@ -29769,8 +29920,7 @@
                       "minLength": 3,
                       "type": "string"
                     }
-                  ],
-                  "description": "KiCad layer (F.Cu, B.Cu, Edge.Cuts) or ID"
+                  ]
                 },
                 "net": {
                   "minLength": 1,
@@ -29812,8 +29962,7 @@
                       ],
                       "type": "object"
                     }
-                  ],
-                  "description": "Exact millimetre point or a footprint pad resolved to its exact saved-board position"
+                  ]
                 },
                 "width": {
                   "exclusiveMinimum": 0,
@@ -29855,8 +30004,7 @@
                         "minLength": 3,
                         "type": "string"
                       }
-                    ],
-                    "description": "KiCad layer (F.Cu, B.Cu, Edge.Cuts) or ID"
+                    ]
                   },
                   "minItems": 2,
                   "type": "array"
@@ -29938,8 +30086,7 @@
                         "minLength": 3,
                         "type": "string"
                       }
-                    ],
-                    "description": "KiCad layer (F.Cu, B.Cu, Edge.Cuts) or ID"
+                    ]
                   },
                   "minItems": 1,
                   "type": "array"
@@ -30638,12 +30785,10 @@
               "additionalProperties": false,
               "properties": {
                 "libraryFile": {
-                  "description": "Project-relative .kicad_mod matching the schematic footprint.",
                   "minLength": 1,
                   "type": "string"
                 },
                 "pinChecks": {
-                  "description": "Check target pad positions and nets against the proposed pose using independent mating specifications.",
                   "items": {
                     "additionalProperties": false,
                     "properties": {
@@ -30661,7 +30806,6 @@
                       },
                       "position": {
                         "additionalProperties": false,
-                        "description": "Expected pad center (mm) and side.",
                         "properties": {
                           "side": {
                             "enum": [
@@ -31036,11 +31180,9 @@
                   "additionalProperties": false,
                   "properties": {
                     "x": {
-                      "description": "Schematic X coordinate in millimetres",
                       "type": "number"
                     },
                     "y": {
-                      "description": "Schematic Y coordinate in millimetres",
                       "type": "number"
                     }
                   },
@@ -31054,11 +31196,9 @@
                   "additionalProperties": false,
                   "properties": {
                     "x": {
-                      "description": "Schematic X coordinate in millimetres",
                       "type": "number"
                     },
                     "y": {
-                      "description": "Schematic Y coordinate in millimetres",
                       "type": "number"
                     }
                   },
@@ -31086,11 +31226,9 @@
                   "additionalProperties": false,
                   "properties": {
                     "x": {
-                      "description": "Schematic X coordinate in millimetres",
                       "type": "number"
                     },
                     "y": {
-                      "description": "Schematic Y coordinate in millimetres",
                       "type": "number"
                     }
                   },
@@ -31104,11 +31242,9 @@
                   "additionalProperties": false,
                   "properties": {
                     "x": {
-                      "description": "Schematic X coordinate in millimetres",
                       "type": "number"
                     },
                     "y": {
-                      "description": "Schematic Y coordinate in millimetres",
                       "type": "number"
                     }
                   },
@@ -31204,11 +31340,9 @@
                   "additionalProperties": false,
                   "properties": {
                     "x": {
-                      "description": "Schematic X coordinate in millimetres",
                       "type": "number"
                     },
                     "y": {
-                      "description": "Schematic Y coordinate in millimetres",
                       "type": "number"
                     }
                   },
@@ -31240,11 +31374,9 @@
                   "additionalProperties": false,
                   "properties": {
                     "x": {
-                      "description": "Schematic X coordinate in millimetres",
                       "type": "number"
                     },
                     "y": {
-                      "description": "Schematic Y coordinate in millimetres",
                       "type": "number"
                     }
                   },
@@ -31279,11 +31411,9 @@
               "additionalProperties": false,
               "properties": {
                 "x": {
-                  "description": "Schematic X coordinate in millimetres",
                   "type": "number"
                 },
                 "y": {
-                  "description": "Schematic Y coordinate in millimetres",
                   "type": "number"
                 }
               },
@@ -31305,11 +31435,9 @@
                   "additionalProperties": false,
                   "properties": {
                     "x": {
-                      "description": "Schematic X coordinate in millimetres",
                       "type": "number"
                     },
                     "y": {
-                      "description": "Schematic Y coordinate in millimetres",
                       "type": "number"
                     }
                   },
@@ -31342,11 +31470,9 @@
               "additionalProperties": false,
               "properties": {
                 "x": {
-                  "description": "Schematic X coordinate in millimetres",
                   "type": "number"
                 },
                 "y": {
-                  "description": "Schematic Y coordinate in millimetres",
                   "type": "number"
                 }
               },
@@ -31380,7 +31506,6 @@
                   "type": "string"
                 },
                 "path": {
-                  "description": "Project-relative .kicad_sym file or .pretty directory",
                   "minLength": 1,
                   "type": "string"
                 }
@@ -31419,11 +31544,9 @@
                   "additionalProperties": false,
                   "properties": {
                     "x": {
-                      "description": "Schematic X coordinate in millimetres",
                       "type": "number"
                     },
                     "y": {
-                      "description": "Schematic Y coordinate in millimetres",
                       "type": "number"
                     }
                   },
@@ -31503,11 +31626,9 @@
                   "additionalProperties": false,
                   "properties": {
                     "x": {
-                      "description": "Schematic X coordinate in millimetres",
                       "type": "number"
                     },
                     "y": {
-                      "description": "Schematic Y coordinate in millimetres",
                       "type": "number"
                     }
                   },
@@ -31590,7 +31711,6 @@
                   ]
                 },
                 "libId": {
-                  "description": "Exact KiCad symbol ID, e.g. Device:R",
                   "minLength": 3,
                   "type": "string"
                 },
@@ -31606,11 +31726,9 @@
                   "additionalProperties": false,
                   "properties": {
                     "x": {
-                      "description": "Schematic X coordinate in millimetres",
                       "type": "number"
                     },
                     "y": {
-                      "description": "Schematic Y coordinate in millimetres",
                       "type": "number"
                     }
                   },
@@ -31674,11 +31792,9 @@
                   "additionalProperties": false,
                   "properties": {
                     "x": {
-                      "description": "Schematic X coordinate in millimetres",
                       "type": "number"
                     },
                     "y": {
-                      "description": "Schematic Y coordinate in millimetres",
                       "type": "number"
                     }
                   },
@@ -31711,11 +31827,9 @@
                   "additionalProperties": false,
                   "properties": {
                     "x": {
-                      "description": "Schematic X coordinate in millimetres",
                       "type": "number"
                     },
                     "y": {
-                      "description": "Schematic Y coordinate in millimetres",
                       "type": "number"
                     }
                   },
@@ -31729,11 +31843,9 @@
                   "additionalProperties": false,
                   "properties": {
                     "x": {
-                      "description": "Schematic X coordinate in millimetres",
                       "type": "number"
                     },
                     "y": {
-                      "description": "Schematic Y coordinate in millimetres",
                       "type": "number"
                     }
                   },
@@ -31897,13 +32009,11 @@
                   "type": "integer"
                 },
                 "pin": {
-                  "description": "Source REF.PIN on the saved schematic",
                   "maxLength": 180,
                   "minLength": 3,
                   "type": "string"
                 },
                 "targetNet": {
-                  "description": "Exact destination net including any sheet prefix",
                   "maxLength": 180,
                   "minLength": 1,
                   "type": "string"
@@ -32125,7 +32235,6 @@
                     "additionalProperties": false,
                     "properties": {
                       "axisDeg": {
-                        "description": "Long copper axis in board degrees, 0 horizontal, 90 vertical, modulo 180. Omit for center only.",
                         "type": "number"
                       },
                       "pad": {
@@ -32213,7 +32322,6 @@
                 },
                 "position": {
                   "additionalProperties": false,
-                  "description": "Expected pad center (mm) and side.",
                   "properties": {
                     "side": {
                       "enum": [
@@ -32321,7 +32429,6 @@
                   "type": "number"
                 },
                 "like": {
-                  "description": "Existing placed part reference to clone sheet/layout defaults from.",
                   "minLength": 1,
                   "type": "string"
                 },
@@ -33956,7 +34063,6 @@
                           "type": "array"
                         },
                         "powerDriven": {
-                          "description": "Add a schematic-only power:PWR_FLAG to this net at compile time.",
                           "type": "boolean"
                         }
                       },
@@ -34397,8 +34503,7 @@
                       "minLength": 3,
                       "type": "string"
                     }
-                  ],
-                  "description": "KiCad layer (F.Cu, B.Cu, Edge.Cuts) or ID"
+                  ]
                 },
                 "mid": {
                   "additionalProperties": false,
@@ -34535,8 +34640,7 @@
                         "minLength": 3,
                         "type": "string"
                       }
-                    ],
-                    "description": "KiCad layer (F.Cu, B.Cu, Edge.Cuts) or ID"
+                    ]
                   },
                   "minItems": 1,
                   "type": "array"
@@ -34589,6 +34693,66 @@
             "minLength": 1,
             "type": "string"
           },
+          "mountingHoleKeepouts": {
+            "items": {
+              "additionalProperties": false,
+              "properties": {
+                "clearance": {
+                  "minimum": 0,
+                  "type": "number"
+                },
+                "copper": {
+                  "default": true,
+                  "type": "boolean"
+                },
+                "layers": {
+                  "items": {
+                    "anyOf": [
+                      {
+                        "maximum": 9007199254740991,
+                        "minimum": -9007199254740991,
+                        "type": "integer"
+                      },
+                      {
+                        "minLength": 3,
+                        "type": "string"
+                      }
+                    ]
+                  },
+                  "minItems": 1,
+                  "type": "array"
+                },
+                "name": {
+                  "type": "string"
+                },
+                "reference": {
+                  "minLength": 1,
+                  "type": "string"
+                },
+                "segments": {
+                  "default": 32,
+                  "maximum": 128,
+                  "minimum": 8,
+                  "type": "integer"
+                },
+                "tracks": {
+                  "default": true,
+                  "type": "boolean"
+                },
+                "vias": {
+                  "default": true,
+                  "type": "boolean"
+                }
+              },
+              "required": [
+                "reference",
+                "clearance"
+              ],
+              "type": "object"
+            },
+            "maxItems": 100,
+            "type": "array"
+          },
           "project": {
             "minLength": 1,
             "type": "string"
@@ -34605,6 +34769,14 @@
             "items": {
               "additionalProperties": false,
               "properties": {
+                "align": {
+                  "enum": [
+                    "left",
+                    "center",
+                    "right"
+                  ],
+                  "type": "string"
+                },
                 "angle": {
                   "type": "number"
                 },
@@ -34622,8 +34794,7 @@
                       "minLength": 3,
                       "type": "string"
                     }
-                  ],
-                  "description": "KiCad layer (F.Cu, B.Cu, Edge.Cuts) or ID"
+                  ]
                 },
                 "position": {
                   "additionalProperties": false,
@@ -34723,8 +34894,7 @@
                       ],
                       "type": "object"
                     }
-                  ],
-                  "description": "Exact millimetre point or a footprint pad resolved to its exact saved-board position"
+                  ]
                 },
                 "layer": {
                   "anyOf": [
@@ -34737,8 +34907,7 @@
                       "minLength": 3,
                       "type": "string"
                     }
-                  ],
-                  "description": "KiCad layer (F.Cu, B.Cu, Edge.Cuts) or ID"
+                  ]
                 },
                 "net": {
                   "minLength": 1,
@@ -34780,8 +34949,7 @@
                       ],
                       "type": "object"
                     }
-                  ],
-                  "description": "Exact millimetre point or a footprint pad resolved to its exact saved-board position"
+                  ]
                 },
                 "width": {
                   "exclusiveMinimum": 0,
@@ -34823,8 +34991,7 @@
                         "minLength": 3,
                         "type": "string"
                       }
-                    ],
-                    "description": "KiCad layer (F.Cu, B.Cu, Edge.Cuts) or ID"
+                    ]
                   },
                   "minItems": 2,
                   "type": "array"
@@ -34906,8 +35073,7 @@
                         "minLength": 3,
                         "type": "string"
                       }
-                    ],
-                    "description": "KiCad layer (F.Cu, B.Cu, Edge.Cuts) or ID"
+                    ]
                   },
                   "minItems": 1,
                   "type": "array"
@@ -35606,12 +35772,10 @@
               "additionalProperties": false,
               "properties": {
                 "libraryFile": {
-                  "description": "Project-relative .kicad_mod matching the schematic footprint.",
                   "minLength": 1,
                   "type": "string"
                 },
                 "pinChecks": {
-                  "description": "Check target pad positions and nets against the proposed pose using independent mating specifications.",
                   "items": {
                     "additionalProperties": false,
                     "properties": {
@@ -35629,7 +35793,6 @@
                       },
                       "position": {
                         "additionalProperties": false,
-                        "description": "Expected pad center (mm) and side.",
                         "properties": {
                           "side": {
                             "enum": [
@@ -36034,11 +36197,9 @@
                   "additionalProperties": false,
                   "properties": {
                     "x": {
-                      "description": "Schematic X coordinate in millimetres",
                       "type": "number"
                     },
                     "y": {
-                      "description": "Schematic Y coordinate in millimetres",
                       "type": "number"
                     }
                   },
@@ -36052,11 +36213,9 @@
                   "additionalProperties": false,
                   "properties": {
                     "x": {
-                      "description": "Schematic X coordinate in millimetres",
                       "type": "number"
                     },
                     "y": {
-                      "description": "Schematic Y coordinate in millimetres",
                       "type": "number"
                     }
                   },
@@ -36084,11 +36243,9 @@
                   "additionalProperties": false,
                   "properties": {
                     "x": {
-                      "description": "Schematic X coordinate in millimetres",
                       "type": "number"
                     },
                     "y": {
-                      "description": "Schematic Y coordinate in millimetres",
                       "type": "number"
                     }
                   },
@@ -36102,11 +36259,9 @@
                   "additionalProperties": false,
                   "properties": {
                     "x": {
-                      "description": "Schematic X coordinate in millimetres",
                       "type": "number"
                     },
                     "y": {
-                      "description": "Schematic Y coordinate in millimetres",
                       "type": "number"
                     }
                   },
@@ -36202,11 +36357,9 @@
                   "additionalProperties": false,
                   "properties": {
                     "x": {
-                      "description": "Schematic X coordinate in millimetres",
                       "type": "number"
                     },
                     "y": {
-                      "description": "Schematic Y coordinate in millimetres",
                       "type": "number"
                     }
                   },
@@ -36238,11 +36391,9 @@
                   "additionalProperties": false,
                   "properties": {
                     "x": {
-                      "description": "Schematic X coordinate in millimetres",
                       "type": "number"
                     },
                     "y": {
-                      "description": "Schematic Y coordinate in millimetres",
                       "type": "number"
                     }
                   },
@@ -36277,11 +36428,9 @@
               "additionalProperties": false,
               "properties": {
                 "x": {
-                  "description": "Schematic X coordinate in millimetres",
                   "type": "number"
                 },
                 "y": {
-                  "description": "Schematic Y coordinate in millimetres",
                   "type": "number"
                 }
               },
@@ -36303,11 +36452,9 @@
                   "additionalProperties": false,
                   "properties": {
                     "x": {
-                      "description": "Schematic X coordinate in millimetres",
                       "type": "number"
                     },
                     "y": {
-                      "description": "Schematic Y coordinate in millimetres",
                       "type": "number"
                     }
                   },
@@ -36340,11 +36487,9 @@
               "additionalProperties": false,
               "properties": {
                 "x": {
-                  "description": "Schematic X coordinate in millimetres",
                   "type": "number"
                 },
                 "y": {
-                  "description": "Schematic Y coordinate in millimetres",
                   "type": "number"
                 }
               },
@@ -36378,7 +36523,6 @@
                   "type": "string"
                 },
                 "path": {
-                  "description": "Project-relative .kicad_sym file or .pretty directory",
                   "minLength": 1,
                   "type": "string"
                 }
@@ -36417,11 +36561,9 @@
                   "additionalProperties": false,
                   "properties": {
                     "x": {
-                      "description": "Schematic X coordinate in millimetres",
                       "type": "number"
                     },
                     "y": {
-                      "description": "Schematic Y coordinate in millimetres",
                       "type": "number"
                     }
                   },
@@ -36501,11 +36643,9 @@
                   "additionalProperties": false,
                   "properties": {
                     "x": {
-                      "description": "Schematic X coordinate in millimetres",
                       "type": "number"
                     },
                     "y": {
-                      "description": "Schematic Y coordinate in millimetres",
                       "type": "number"
                     }
                   },
@@ -36588,7 +36728,6 @@
                   ]
                 },
                 "libId": {
-                  "description": "Exact KiCad symbol ID, e.g. Device:R",
                   "minLength": 3,
                   "type": "string"
                 },
@@ -36604,11 +36743,9 @@
                   "additionalProperties": false,
                   "properties": {
                     "x": {
-                      "description": "Schematic X coordinate in millimetres",
                       "type": "number"
                     },
                     "y": {
-                      "description": "Schematic Y coordinate in millimetres",
                       "type": "number"
                     }
                   },
@@ -36672,11 +36809,9 @@
                   "additionalProperties": false,
                   "properties": {
                     "x": {
-                      "description": "Schematic X coordinate in millimetres",
                       "type": "number"
                     },
                     "y": {
-                      "description": "Schematic Y coordinate in millimetres",
                       "type": "number"
                     }
                   },
@@ -36709,11 +36844,9 @@
                   "additionalProperties": false,
                   "properties": {
                     "x": {
-                      "description": "Schematic X coordinate in millimetres",
                       "type": "number"
                     },
                     "y": {
-                      "description": "Schematic Y coordinate in millimetres",
                       "type": "number"
                     }
                   },
@@ -36727,11 +36860,9 @@
                   "additionalProperties": false,
                   "properties": {
                     "x": {
-                      "description": "Schematic X coordinate in millimetres",
                       "type": "number"
                     },
                     "y": {
-                      "description": "Schematic Y coordinate in millimetres",
                       "type": "number"
                     }
                   },
@@ -36895,13 +37026,11 @@
                   "type": "integer"
                 },
                 "pin": {
-                  "description": "Source REF.PIN on the saved schematic",
                   "maxLength": 180,
                   "minLength": 3,
                   "type": "string"
                 },
                 "targetNet": {
-                  "description": "Exact destination net including any sheet prefix",
                   "maxLength": 180,
                   "minLength": 1,
                   "type": "string"
@@ -43288,10 +43417,85 @@
                 "maxItems": 200,
                 "type": "array"
               },
+              "mountingHoleKeepouts": {
+                "description": "Preset keepout for a mounting hole: a circle around the footprint (its own pads plus clearance) blocking tracks, vias and copper pours, but never its own pads or footprint, so the hole's NPTH pad does not violate its own keepout",
+                "items": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "clearance": {
+                      "description": "Millimetres of keepout beyond the outermost edge of the footprint's own pads",
+                      "minimum": 0,
+                      "type": "number"
+                    },
+                    "copper": {
+                      "default": true,
+                      "description": "Block copper pours; set false for a plated hole that must join a pour",
+                      "type": "boolean"
+                    },
+                    "layers": {
+                      "description": "Defaults to the copper layers of the footprint's pads (F.Cu and B.Cu when unknown)",
+                      "items": {
+                        "anyOf": [
+                          {
+                            "maximum": 9007199254740991,
+                            "minimum": -9007199254740991,
+                            "type": "integer"
+                          },
+                          {
+                            "minLength": 3,
+                            "type": "string"
+                          }
+                        ],
+                        "description": "KiCad layer (F.Cu, B.Cu, Edge.Cuts) or ID"
+                      },
+                      "minItems": 1,
+                      "type": "array"
+                    },
+                    "name": {
+                      "type": "string"
+                    },
+                    "reference": {
+                      "description": "Mounting-hole footprint reference, e.g. H1",
+                      "minLength": 1,
+                      "type": "string"
+                    },
+                    "segments": {
+                      "default": 32,
+                      "maximum": 128,
+                      "minimum": 8,
+                      "type": "integer"
+                    },
+                    "tracks": {
+                      "default": true,
+                      "type": "boolean"
+                    },
+                    "vias": {
+                      "default": true,
+                      "type": "boolean"
+                    }
+                  },
+                  "required": [
+                    "reference",
+                    "clearance"
+                  ],
+                  "type": "object"
+                },
+                "maxItems": 100,
+                "type": "array"
+              },
               "texts": {
                 "items": {
                   "additionalProperties": false,
                   "properties": {
+                    "align": {
+                      "description": "Horizontal justification: position is the left end, centre (default) or right end of each line; lines are stacked vertically centred on position",
+                      "enum": [
+                        "left",
+                        "center",
+                        "right"
+                      ],
+                      "type": "string"
+                    },
                     "angle": {
                       "type": "number"
                     },
@@ -43353,6 +43557,7 @@
                       ]
                     },
                     "text": {
+                      "description": "Board note text. A newline character (or the two characters \\n) starts a new line",
                       "type": "string"
                     },
                     "thickness": {
@@ -44744,6 +44949,72 @@
             "minLength": 1,
             "type": "string"
           },
+          "mountingHoleKeepouts": {
+            "description": "Preset keepout for a mounting hole: a circle around the footprint (its own pads plus clearance) blocking tracks, vias and copper pours, but never its own pads or footprint, so the hole's NPTH pad does not violate its own keepout",
+            "items": {
+              "additionalProperties": false,
+              "properties": {
+                "clearance": {
+                  "description": "Millimetres of keepout beyond the outermost edge of the footprint's own pads",
+                  "minimum": 0,
+                  "type": "number"
+                },
+                "copper": {
+                  "default": true,
+                  "description": "Block copper pours; set false for a plated hole that must join a pour",
+                  "type": "boolean"
+                },
+                "layers": {
+                  "description": "Defaults to the copper layers of the footprint's pads (F.Cu and B.Cu when unknown)",
+                  "items": {
+                    "anyOf": [
+                      {
+                        "maximum": 9007199254740991,
+                        "minimum": -9007199254740991,
+                        "type": "integer"
+                      },
+                      {
+                        "minLength": 3,
+                        "type": "string"
+                      }
+                    ],
+                    "description": "KiCad layer (F.Cu, B.Cu, Edge.Cuts) or ID"
+                  },
+                  "minItems": 1,
+                  "type": "array"
+                },
+                "name": {
+                  "type": "string"
+                },
+                "reference": {
+                  "description": "Mounting-hole footprint reference, e.g. H1",
+                  "minLength": 1,
+                  "type": "string"
+                },
+                "segments": {
+                  "default": 32,
+                  "maximum": 128,
+                  "minimum": 8,
+                  "type": "integer"
+                },
+                "tracks": {
+                  "default": true,
+                  "type": "boolean"
+                },
+                "vias": {
+                  "default": true,
+                  "type": "boolean"
+                }
+              },
+              "required": [
+                "reference",
+                "clearance"
+              ],
+              "type": "object"
+            },
+            "maxItems": 100,
+            "type": "array"
+          },
           "project": {
             "minLength": 1,
             "type": "string"
@@ -44760,6 +45031,15 @@
             "items": {
               "additionalProperties": false,
               "properties": {
+                "align": {
+                  "description": "Horizontal justification: position is the left end, centre (default) or right end of each line; lines are stacked vertically centred on position",
+                  "enum": [
+                    "left",
+                    "center",
+                    "right"
+                  ],
+                  "type": "string"
+                },
                 "angle": {
                   "type": "number"
                 },
@@ -44821,6 +45101,7 @@
                   ]
                 },
                 "text": {
+                  "description": "Board note text. A newline character (or the two characters \\n) starts a new line",
                   "type": "string"
                 },
                 "thickness": {
@@ -45214,7 +45495,7 @@
           },
           "checkDrc": {
             "default": false,
-            "description": "After applying, run a saved-board PCB-only DRC and return its actual counts; errors leave the requested edit saved for repair.",
+            "description": "After applying, run a saved-board PCB-only DRC at the project's own rule severities (owner-excluded items dropped) and report errors, warnings and unconnected items separately. Findings do not undo the saved edit or mark the tool call as failed.",
             "type": "boolean"
           },
           "commitRemovalOnly": {
@@ -45738,6 +46019,72 @@
             ],
             "type": "string"
           },
+          "mountingHoleKeepouts": {
+            "description": "Preset keepout for a mounting hole: a circle around the footprint (its own pads plus clearance) blocking tracks, vias and copper pours, but never its own pads or footprint, so the hole's NPTH pad does not violate its own keepout",
+            "items": {
+              "additionalProperties": false,
+              "properties": {
+                "clearance": {
+                  "description": "Millimetres of keepout beyond the outermost edge of the footprint's own pads",
+                  "minimum": 0,
+                  "type": "number"
+                },
+                "copper": {
+                  "default": true,
+                  "description": "Block copper pours; set false for a plated hole that must join a pour",
+                  "type": "boolean"
+                },
+                "layers": {
+                  "description": "Defaults to the copper layers of the footprint's pads (F.Cu and B.Cu when unknown)",
+                  "items": {
+                    "anyOf": [
+                      {
+                        "maximum": 9007199254740991,
+                        "minimum": -9007199254740991,
+                        "type": "integer"
+                      },
+                      {
+                        "minLength": 3,
+                        "type": "string"
+                      }
+                    ],
+                    "description": "KiCad layer (F.Cu, B.Cu, Edge.Cuts) or ID"
+                  },
+                  "minItems": 1,
+                  "type": "array"
+                },
+                "name": {
+                  "type": "string"
+                },
+                "reference": {
+                  "description": "Mounting-hole footprint reference, e.g. H1",
+                  "minLength": 1,
+                  "type": "string"
+                },
+                "segments": {
+                  "default": 32,
+                  "maximum": 128,
+                  "minimum": 8,
+                  "type": "integer"
+                },
+                "tracks": {
+                  "default": true,
+                  "type": "boolean"
+                },
+                "vias": {
+                  "default": true,
+                  "type": "boolean"
+                }
+              },
+              "required": [
+                "reference",
+                "clearance"
+              ],
+              "type": "object"
+            },
+            "maxItems": 100,
+            "type": "array"
+          },
           "outline": {
             "additionalProperties": false,
             "properties": {
@@ -45780,6 +46127,15 @@
             "items": {
               "additionalProperties": false,
               "properties": {
+                "align": {
+                  "description": "Horizontal justification: position is the left end, centre (default) or right end of each line; lines are stacked vertically centred on position",
+                  "enum": [
+                    "left",
+                    "center",
+                    "right"
+                  ],
+                  "type": "string"
+                },
                 "angle": {
                   "type": "number"
                 },
@@ -45841,6 +46197,7 @@
                   ]
                 },
                 "text": {
+                  "description": "Board note text. A newline character (or the two characters \\n) starts a new line",
                   "type": "string"
                 },
                 "thickness": {
