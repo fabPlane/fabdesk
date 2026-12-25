@@ -146,7 +146,7 @@ async function runPreparedLastmile(a: LastmileArgs, ctx: ToolContext, wsPath: st
     try {
       if (a.action === "new") {
         const files = await locateProject(project.dir, a.pcb);
-        const origin = await designFileHashes(project.dir);
+        const origin = await designFileHashes(project.dir, { pcb: files.pcb });
         const own = (await locateProject(project.dir)).pcb;
         const from = a.pcb && resolve(files.pcb) !== resolve(own) ? files.pcb : undefined;
         const { bench, line } = await L.Bench.create(ws, project.dir, basename(own), mk(), { project: project.dir, originFiles: origin, ...(from ? { from: relative(project.dir, from).split("\\").join("/") } : {}) }, from);
@@ -282,7 +282,7 @@ async function runPreparedLastmile(a: LastmileArgs, ctx: ToolContext, wsPath: st
         case "revalidate": {
           const original = bench.state.meta?.["originFiles"] as Record<string, string> | undefined;
           if (!original) throw new ToolError("Workspace has no source receipt; start a new workspace", "precondition");
-          const current = await designFileHashes(project.dir);
+          const current = await designFileHashes(project.dir, { pcb: (await locateProject(project.dir, a.pcb)).pcb });
           const requirements = (path: string) => path.replaceAll("\\", "/").startsWith(".fabdesk/board/requirements/");
           for (const path of new Set([...Object.keys(original), ...Object.keys(current)]))
             if (!requirements(path) && original[path] !== current[path]) throw new ToolError(`Revalidation refused: native design input changed: ${path}. Start a new workspace.`, "precondition");
