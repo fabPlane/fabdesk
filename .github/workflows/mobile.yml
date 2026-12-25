@@ -108,6 +108,11 @@ jobs:
           persist-credentials: false
 
       - name: Install (root)
+        # The Expo client imports workspace sources, not the Electron executable.
+        # Retain all other install hooks (e.g. esbuild), but do not fetch a desktop
+        # runtime merely to typecheck, test and bundle a mobile client.
+        env:
+          FABDESK_SKIP_ELECTRON_INSTALL: "1"
         run: bun install --frozen-lockfile
         working-directory: source
 
