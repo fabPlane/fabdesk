@@ -60,6 +60,7 @@ import { downloadOrigin } from "./download-origin";
 import { ProductAnalytics, analyticsBuild, telemetryEnabled } from "./product-analytics";
 import { Funnel, trackBoardBuilds } from "./funnel";
 import { RunTelemetry } from "./run-telemetry";
+import { UsageTime } from "./usage-time";
 import { buildInfo } from "./build-info";
 import { ArchiveConsentRevokedError, UsageArchive } from "./usage-archive";
 import { UsageApiArchiveWriter } from "./usage-api";
@@ -410,6 +411,11 @@ export async function serve(opts: ServeOptions = {}): Promise<Daemon> {
       };
     },
   });
+  const usageTime = new UsageTime({
+    allowed: () =>
+      funnel.captureEnabled() && funnel.optedIn() && telemetryEnabled(opts.funnelEnv ?? process.env),
+    send: (usage) => funnel.recordUsage(usage),
+  });
   const createProject = projects.create.bind(projects);
   projects.create = async (name, parentDirectory, draft = false) => {
     const created = await createProject(name, parentDirectory, draft);
@@ -435,6 +441,7 @@ export async function serve(opts: ServeOptions = {}): Promise<Daemon> {
     (events) => {
       for (const ev of events) {
         if (ev.event.topic === "agent.started") {
+          usageTime.runStarted(ev.event.runId);
           productAnalytics.track("ai_run", { agentId: ev.event.agentId });
           funnel.record("onboarding_first_ai_run");
         } else if (ev.event.topic === "agent.tool_use") {
@@ -446,8 +453,9 @@ export async function serve(opts: ServeOptions = {}): Promise<Daemon> {
           pendingFunnelTools.delete(ev.event.id);
           if (name && ev.event.isError !== true) funnel.noteTool(name);
           else if (name && ev.event.isError === true) funnel.noteError("tool", "tool_error", name);
-        } else if (ev.event.topic === "agent.done" && ev.event.status === "failed") {
-          funnel.noteError("ai_run", "failed");
+        } else if (ev.event.topic === "agent.done") {
+          usageTime.runEnded(ev.event.runId);
+          if (ev.event.status === "failed") funnel.noteError("ai_run", "failed");
         }
       }
     },
@@ -474,8 +482,14 @@ export async function serve(opts: ServeOptions = {}): Promise<Daemon> {
       if (ev.event.topic === "auth.state") {
         setSentryUser(sentryUserFromAuth(ev.event.state));
         const subject = ev.event.state.principal?.subject?.trim();
-        if (ev.event.state.status === "signed_in" && subject) funnel.identify(subject);
-        else if (ev.event.state.status === "signed_out") funnel.resetIdentity();
+        // Time so far belongs to whoever was using the app until now.
+        if (ev.event.state.status === "signed_in" && subject) {
+          if (subject !== funnel.identifiedSubject()) usageTime.flush(true);
+          funnel.identify(subject);
+        } else if (ev.event.state.status === "signed_out") {
+          usageTime.flush(true);
+          funnel.resetIdentity();
+        }
       }
   });
   const cloudSettings = new CloudSettingsSync({
@@ -751,7 +765,12 @@ export async function serve(opts: ServeOptions = {}): Promise<Daemon> {
     startedAt,
     privacy: () => privacy,
     funnel,
+    onUsage: (usage: { activeSeconds: number; openSeconds: number }) => {
+      usageTime.add(usage);
+      if (usage.activeSeconds > 0) productAnalytics.markUsed();
+    },
     onSettingsChanged: () => {
+      if (!funnel.optedIn()) usageTime.clear();
       void cloudSettings.push();
       const consent = hasArchiveConsent();
       if (consent && !lastArchiveConsent) {
@@ -998,6 +1017,7 @@ export async function serve(opts: ServeOptions = {}): Promise<Daemon> {
       unsubscribeAuthRelay();
       unsubscribeCloud();
       unsubscribeProductAnalytics();
+      usageTime.close();
       relay.stop();
       notifier.stop();
       runs.abortAll();

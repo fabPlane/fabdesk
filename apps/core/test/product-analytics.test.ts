@@ -157,6 +157,22 @@ describe("ProductAnalytics", () => {
     expect(posts[3]!.events.map((e) => e.event)).toEqual(["app_open", "app.active"]);
   });
 
+  test("use of a long-running app sends app.active once per UTC day", async () => {
+    const posts: { url: string; events: PostedEvent[] }[] = [];
+    let now = Date.parse("2026-01-15T23:50:00.000Z");
+    const pa = analytics({ fetchImpl: capturingFetch(posts), now: () => now });
+    pa.start();
+    pa.markUsed();
+    await pa.flush();
+    now += 20 * 60_000;
+    pa.markUsed();
+    pa.markUsed();
+    await pa.flush();
+    pa.markUsed();
+    await pa.flush();
+    expect(posts.map((p) => p.events.map((e) => e.event))).toEqual([["app_open", "app.active"], ["app.active"]]);
+  });
+
   test("opt-out and kill switch send nothing", async () => {
     const optedOut: { url: string; events: PostedEvent[] }[] = [];
     const opted = analytics({ allowed: () => false, fetchImpl: capturingFetch(optedOut) });

@@ -144,6 +144,8 @@ export type AppDeps = {
   privacy?: () => PrivacyStatus;
   /** Speak-to-the-agent transcription. Tests inject a fake provider. */
   speech?: SpeechService;
+  /** Seconds of hands-on use and open windows since the desktop's last report. */
+  onUsage?: (usage: { activeSeconds: number; openSeconds: number }) => void;
   /** Onboarding funnel snapshot + website handoff. */
   funnel?: Funnel;
   /** GitHub work hub. Tests inject one with a fake fetch; otherwise built on the data folder. */
@@ -1244,6 +1246,16 @@ export function createApp(deps: AppDeps): Hono<Env> {
     const record = typeof raw === "object" && raw !== null ? (raw as Record<string, unknown>) : {};
     deps.funnel.adopt(funnelHandoffFromRecord(record));
     return c.json(deps.funnel.snapshot());
+  });
+  app.post("/usage", async (c) => {
+    if (deps.listener === "remote" || !deps.onUsage) return c.json({ error: "not found" }, 404);
+    const seconds = z.number().min(0).max(86_400);
+    const parsed = z
+      .object({ activeSeconds: seconds, openSeconds: seconds })
+      .safeParse(await c.req.json().catch(() => null));
+    if (!parsed.success) return c.json({ error: "invalid body" }, 400);
+    deps.onUsage(parsed.data);
+    return c.json({ ok: true });
   });
   app.post("/funnel/events", async (c) => {
     if (!deps.funnel) return c.json({ error: "not found" }, 404);

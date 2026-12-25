@@ -120,6 +120,38 @@ users use the same account subject in Sentry and the onboarding funnel. Sentry
 is not duplicated as PostHog exception capture, and this does not guarantee
 reporting a crash that occurs before the funnel can initialize.
 
+## Usage time
+
+`fabdesk_usage` reports how long the desktop app is really used, on the same person as the
+funnel. Unlike the onboarding events it repeats. Each event carries the seconds since the last one:
+
+| Property | Meaning |
+| --- | --- |
+| `active_seconds` | A fabPlane window had focus and the computer had keyboard or mouse input in the last 60 seconds |
+| `open_seconds` | A fabPlane window existed, used or not |
+| `agent_seconds` | At least one in-app agent run was in progress (overlapping runs count once; time waiting for an approval is included) |
+
+The Electron main process samples focus and system idle time every 15 seconds
+(`apps/desktop/src/main/usage-sampler.ts`) and posts totals to the core's `POST /usage` once a
+minute. The core (`apps/core/src/usage-time.ts`) adds agent time and sends an event every 5 minutes
+with use, hourly for an app that is only open, and on sign-in, sign-out and quit. Time asleep is
+not counted. No keys, pointer positions, window titles or project details are read.
+
+It respects `productAnalytics` and needs `POSTHOG_KEY`, like the funnel, and is also off with
+`FABDESK_TELEMETRY_ENABLED=false` or under CI. Mobile clients and external MCP clients (Claude Code,
+Codex) are not measured. Reading a board without input for over a minute counts as idle.
+
+```sql
+SELECT toDate(timestamp) AS day, person_id,
+       round(sum(toFloat(properties.active_seconds)) / 60) AS active_minutes,
+       round(sum(toFloat(properties.agent_seconds)) / 60) AS agent_minutes,
+       round(sum(toFloat(properties.open_seconds)) / 60) AS open_minutes
+FROM events
+WHERE event = 'fabdesk_usage' AND timestamp > now() - INTERVAL 30 DAY
+GROUP BY day, person_id
+ORDER BY day DESC, active_minutes DESC
+```
+
 ## Env vars
 
 | Variable | Role |
