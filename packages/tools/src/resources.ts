@@ -122,12 +122,17 @@ export class ResourceGovernor {
       const lowDisk = host.disk.find(
         (d) => d.freeGiB < need.diskGiB || (input.cls !== "light" && d.freeGiB < 20 && d.freeShare < 0.1),
       );
-      if (lowDisk)
+      if (lowDisk) {
+        const minimum = Math.max(need.diskGiB, input.cls === "light" ? 0 : Math.min(20, lowDisk.totalGiB * 0.1));
+        const additional = Math.ceil((minimum - lowDisk.freeGiB) * 100 - 1e-8) / 100;
         throw new ToolError(
           `disk: ${lowDisk.freeGiB} GiB free (${Math.round(lowDisk.freeShare * 100)} %) on ${lowDisk.path}; a ${input.cls} job needs at least ${need.diskGiB} GiB free. ` +
+            (input.cls === "light" ? "" : "Below 20 GiB free, at least 10% of the volume must also be free. ") +
+            `Free about ${additional.toFixed(2)} GiB more. ` +
             "Free reproducible copies first (old seeds, tries, candidates, or run logs).",
           "precondition",
         );
+      }
       // only the job's own board-based estimate can refuse it; class defaults are conservative constants, not this board
       const own = input.hardGiB ?? input.memGiB ?? 0;
       if (host.memTotalGiB > 0 && own > host.memTotalGiB)

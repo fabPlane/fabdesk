@@ -682,6 +682,8 @@ export const board_check = defineTool({
       if (project.reviewSource) payload["reviewWorkspace"] = project.dir;
       payload["readiness"] = readiness;
       lines.push(readiness.summary);
+      for (const gap of readiness.missingOrStaleChecks)
+        if (gap.check === "dependencies") lines.push(gap.reason);
       ctx.progress(1, "done");
       return { ...ok(lines.join("\n"), payload), isError: false };
     }),
@@ -701,7 +703,7 @@ function inspectDrills(bytes: Buffer, profile?: z.infer<typeof release.drillProf
 function drillSummary(screen: ReturnType<typeof inspectDrills>): string[] {
   if ("reason" in screen) return [`Drill screen unavailable: ${screen.reason}.`];
   const lines = [`Drill screen: ${screen.status} (${screen.holes} holes, ${screen.skippedCount} skipped items). ${screen.scope}`];
-  if (!screen.profile) lines.push("Supply drillProfile with confirmed manufacturing limits to evaluate minima.");
+  if (!screen.profile) lines.push("Set drillProfile to jlcpcb-2layer-1oz or jlcpcb-multilayer-1oz for the matching stackup, or supply confirmed manufacturing limits.");
   if (screen.status === "profile_mismatch") lines.push(`Profile incompatible with ${screen.layers} copper layers. Check stackup and profile.`);
   for (const m of screen.results) {
     if (m.rule.endsWith("DrillMm") && m.limitMm === null) {

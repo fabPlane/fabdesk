@@ -786,7 +786,11 @@ export function placementGeometry(text: string) {
     const pose = footprintPlacement(fp);
     const ref = footprintRef(fp);
     if (!pose || !ref) return [];
+    const label = children(fp, "property").find(row => row[1] === "Reference")
+      ?? children(fp, "fp_text").find(row => row[1] === "reference");
+    const hidden = label && (label.includes("hide") || child(label, "hide")?.[1] === "yes" || child(label, "effects")?.includes("hide"));
     return [{
+      referenceLayer: label && !hidden ? layerOf(label) : null,
       ref, x: pose.x, y: pose.y, layer: layerOf(fp),
       courtyardBbox: placementBox(courtyardBounds(fp, pose, pose.rotationDeg)),
       padBbox: placementBox(padBounds(fp, pose, pose.rotationDeg)),
