@@ -11,18 +11,7 @@ export function viaProcessFacts(before: string, saved: string): { inPad: string[
   const previous = release.classifyVias(before), now = release.classifyVias(saved);
   const identity = (v: Via) => v.uuid ?? `${v.net}@${v.xy.join(',')}`;
   const old = new Map(previous.map((v) => [identity(v), v]));
-  const landsKey = (v: Via) => `${v.net}|${v.in_component_lands.join(',')}`;
-  const left = new Map<string, number>();
-  for (const v of previous) if (v.in_component_lands.length) left.set(landsKey(v), (left.get(landsKey(v)) ?? 0) + 1);
-  const inPad = now.filter((v) => v.in_component_lands.length);
-  const kept = new Set(inPad.filter((v) => old.get(identity(v))?.in_component_lands.length));
-  for (const v of kept) left.set(landsKey(v), Math.max(0, (left.get(landsKey(v)) ?? 0) - 1));
-  const added = inPad.filter((v) => {
-    if (kept.has(v)) return false;
-    const n = left.get(landsKey(v)) ?? 0;
-    if (n > 0) { left.set(landsKey(v), n - 1); return false; }
-    return true;
-  });
+  const added = release.newViasInPads(previous, now);
   const newFillCap = now.filter((v) => (v.native_filling && !old.get(identity(v))?.native_filling) || (v.native_capping && !old.get(identity(v))?.native_capping)).length;
   const where = added.map((v) => `${v.in_component_lands.join('+')} (${v.net || 'no net'}) at ${v.xy.join(', ')}`);
   const lines = [
