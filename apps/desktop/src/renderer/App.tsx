@@ -31,7 +31,9 @@ import { startWebMcp } from "./webmcp";
 function reportAction({ action, reason, repeat }: { action: string; reason: string; repeat: boolean }) {
   try {
     Sentry.captureEvent({
-      message: `Desktop action failed: ${action} (${reason})`,
+      // Sentry deduplicates consecutive messages even when their tags differ.
+      // Keep the same fingerprint so the repeat still belongs to the same issue.
+      message: `Desktop action failed${repeat ? " again" : ""}: ${action} (${reason})`,
       level: "warning",
       fingerprint: ["desktop-action", action, reason],
       tags: { desktop_action: action, failure_reason: reason, repeated: String(repeat) },
@@ -374,7 +376,14 @@ export function App() {
     };
   }, []);
   const client = useMemo(() => (url && token ? new CoreClient({
-    baseUrl: url, token, ...(sentryEnabled ? { onActionFailure: reportAction } : {}),
+    baseUrl: url, token,
+    ...(sentryEnabled ? {
+      onActionFailure: reportAction,
+      onErrorReportingDisabled: () => {
+        void bridge?.setErrorReporting(false);
+        void disableRendererSentry();
+      },
+    } : {}),
   }) : null), [url, token]);
   // The automation API (dev / FABDESK_AUTOMATION=1) reads these; the token itself is never exposed.
   useEffect(() => {

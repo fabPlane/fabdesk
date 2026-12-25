@@ -50,3 +50,23 @@ test("aborts are silent and broken observers cannot replace errors", async () =>
   await expect(client.login()).rejects.toMatchObject({ rawMessage: "offline" });
   expect(calls).toBe(1);
 });
+
+test("a saved opt-out silences both pending and subsequent desktop requests", async () => {
+  const failures: ActionFailure[] = [];
+  let disabled = 0;
+  let finish!: (response: Response) => void;
+  const pending = new Promise<Response>(resolve => { finish = resolve; });
+  const client = new CoreClient({
+    token: "", baseUrl: "",
+    onActionFailure: event => failures.push(event),
+    onErrorReportingDisabled: () => { disabled++; },
+    fetch: async url => url === "/settings" ? Response.json({ errorReporting: false }) : pending,
+  });
+  const active = client.createProject("test");
+  await client.patchSettings({ errorReporting: false });
+  finish(new Response("failure", { status: 400 }));
+  await expect(active).rejects.toBeInstanceOf(CoreHttpError);
+  await expect(client.login()).rejects.toBeInstanceOf(CoreHttpError);
+  expect(disabled).toBe(1);
+  expect(failures).toEqual([]);
+});

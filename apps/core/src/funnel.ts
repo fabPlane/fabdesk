@@ -133,6 +133,7 @@ type Stage = ReturnType<typeof workflowStage>;
 type StageStats = { calls: number; errors: number; pending: number; longestMs: number };
 // Match known agent diagnostics locally. Never include message fragments in a capture.
 function agentFailure(message: string) {
+  if (/Codex MCP isolation:/i.test(message)) return "mcp_isolation";
   if (/invalid transport|failed to (?:load|parse) config/i.test(message)) return "configuration";
   if (/not logged in|unauthorized|authentication|invalid.api.key|oauth session expired/i.test(message)) return "authentication";
   if (/quota|usage limit|rate.limit|insufficient credits/i.test(message)) return "usage_limit";

@@ -100,6 +100,7 @@ export interface CoreClientOptions {
   baseUrl: string;
   token: string;
   fetch?: FetchLike;
+  onErrorReportingDisabled?: () => void;
   onActionFailure?: (failure: ActionFailure) => void;
   eventSourceFactory?: EventSourceFactory;
 }
@@ -184,13 +185,15 @@ export type {
 export class CoreClient {
   readonly baseUrl: string;
   readonly token: string;
-  private readonly observe?: ReturnType<typeof actionErrors>;
+  private observe: ReturnType<typeof actionErrors> | undefined;
+  private readonly onErrorReportingDisabled: (() => void) | undefined;
   private readonly fetchImpl: FetchLike;
   private readonly esFactory: EventSourceFactory;
 
   constructor(options: CoreClientOptions) {
     this.baseUrl = options.baseUrl.replace(/\/$/, "");
     this.token = options.token;
+    this.onErrorReportingDisabled = options.onErrorReportingDisabled;
     if (options.onActionFailure) this.observe = actionErrors(options.onActionFailure);
     const fetchImpl = options.fetch ?? ((input, init) => globalThis.fetch(input, init));
     this.fetchImpl = async (input, init) => {
@@ -223,11 +226,18 @@ export class CoreClient {
         const cause = error instanceof Error ? error.cause : undefined;
         const failure = error instanceof CoreHttpError ? error.status : error instanceof SyntaxError ? "decode"
           : cause instanceof Error && cause.name === "TimeoutError" ? "timeout" : "network";
-        try { this.observe(path, method, null, failure, error instanceof CoreHttpError ? error.code : undefined); } catch { /* preserve the original error */ }
+        try { this.observe?.(path, method, null, failure, error instanceof CoreHttpError ? error.code : undefined); } catch { /* preserve the original error */ }
       }
       throw error;
     }
-    try { this.observe(path, method, result); } catch { /* reporting is best effort */ }
+    // Direct settings writes can bypass the React Query cache. Stop immediately,
+    // including for requests already in flight. Re-enabling requires a restart.
+    if (path === "/settings" && (result as Partial<Settings> | null)?.errorReporting === false) {
+      this.observe = undefined;
+      try { this.onErrorReportingDisabled?.(); } catch { /* settings were saved */ }
+      return result;
+    }
+    try { this.observe?.(path, method, result); } catch { /* reporting is best effort */ }
     return result;
   }
 

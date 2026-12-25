@@ -495,12 +495,15 @@ describe("agent run metrics", () => {
       funnel.observeRun({ ...a, topic: "agent.tool_use", ts: 60, name: "board_route", input: "private" });
       funnel.observeRun({ ...a, topic: "agent.tool_result", ts: 65, output: "private" });
       funnel.observeRun({ ...a, topic: "agent.done", ts: 70, status: "completed" });
+      funnel.observeRun({ ...shared, runId: "private-b", topic: "agent.error", ts: 75,
+        message: "Codex MCP isolation: inventory command failed private" });
       funnel.observeRun({ ...shared, runId: "private-b", topic: "agent.done", ts: 80, status: "aborted" });
       await funnel.flush();
       expect(posts.map(p => p.event)).toEqual(["fabdesk_run_started", "fabdesk_run_started",
         "fabdesk_run_finished", "fabdesk_run_stage", "fabdesk_run_finished", "fabdesk_run_stage"]);
       expect(posts[2]?.properties).toMatchObject({ status: "completed", last_stage: "route", duration_ms: 60, agent: "claude", agent_error: "configuration" });
       expect(posts[3]?.properties).toMatchObject({ stage: "route", calls: 2, errors: 1, pending: 0, longest_result_ms: 30 });
+      expect(posts[4]?.properties).toMatchObject({ agent_error: "mcp_isolation" });
       expect(posts[5]?.properties).toMatchObject({ stage: "other", status: "aborted", pending: 1, errors: 0 });
       expect(JSON.stringify(posts)).not.toContain("private");
     } finally { store.close(); }
