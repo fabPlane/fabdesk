@@ -20,7 +20,7 @@ import { CHECK_KEYS } from "../accept";
 import { parseSexpr } from "../sexpr";
 import { confineToProject } from "../files";
 import { boardPinNames, readCplJlc, type BomResult } from "./bomcheck";
-import { assembled, boardParts } from "./parts";
+import { assembled, boardParts, placedPart } from "./parts";
 import { exportCam, requiredLayers, reproducible, sha256, type Reproducibility } from "./cam";
 import { parseCsv, toCsv } from "./csv";
 import { gerbCheck, type GerbCheckResult } from "./gerbcheck";
@@ -30,7 +30,7 @@ import type { FetchRecord } from "./lookup";
 import { classifyVias, viaBindings } from "./viaproc";
 import { zipFiles } from "./zip";
 
-export type ReviewGateInfo = { state: "none" | "stale" | "open" | "errors" | "pass"; open?: number; mustFix?: number; at?: string };
+export type ReviewGateInfo = { informational?: import("../review/review").InfoItem[]; state: "none" | "stale" | "open" | "errors" | "pass"; open?: number; mustFix?: number; at?: string };
 
 export class ReleaseStop extends Error {
   constructor(
@@ -345,7 +345,7 @@ export async function releaseFab(inp: FabInput): Promise<FabResult> {
       const j = await jlcFiles(work, inp.bomDir, inp.stem, g);
       const placedRefs = new Set(parseCsv(await readFile(join(work, `${inp.stem}-jlc-cpl.csv`), "utf8")).map(row => row["Designator"]));
       const copperOnly = new Set(bomDecisions.records.filter(record => record.copper_only).flatMap(record => record.refs));
-      const missingPlacements = boardParts(parseSexpr(pcbText)).filter(assembled).filter(part => !part.flags.includes("exclude_from_pos_files") && !copperOnly.has(part.ref) && !placedRefs.has(part.ref));
+      const missingPlacements = boardParts(parseSexpr(pcbText)).filter(part => placedPart(part, copperOnly.has(part.ref)) && !placedRefs.has(part.ref));
       if (j.no_lcsc_code.length || missingPlacements.length) throw new ReleaseStop("bom", `STOP JLC handoff omits fitted parts: ${[...new Set([...j.no_lcsc_code, ...missingPlacements.map(part => part.ref)])].join(", ")}`);
       if (inp.cpl) {
         const rows = parseCsv(await readFile(inp.cpl, "utf8"));
@@ -375,7 +375,7 @@ export async function releaseFab(inp: FabInput): Promise<FabResult> {
       reproducible: rep,
       gerbcheck: { gerbers: join(final, "gerbers"), pcb: gc.pcb, dpi: gc.dpi, drill: gc.drill, pass: gc.pass },
       sources: { pcb: sha256(await readFile(inp.pcb)), ...(inp.schematic ? { schematic_root: sha256(await readFile(inp.schematic)) } : {}) },
-      review: { gate: rg.state, open: rg.open ?? 0, mustFix: rg.mustFix ?? 0, ...(rg.at ? { at: rg.at } : {}) },
+      review: { gate: rg.state, ...(rg.informational?.length ? { informational: rg.informational } : {}), open: rg.open ?? 0, mustFix: rg.mustFix ?? 0, ...(rg.at ? { at: rg.at } : {}) },
       files: {} as Record<string, string>,
     };
     for (const f of (await walk(work)).sort()) man.files[relative(work, f)] = sha256(await readFile(f));
@@ -383,7 +383,7 @@ export async function releaseFab(inp: FabInput): Promise<FabResult> {
     await rename(work, final).catch((e: unknown) => {
       throw new ReleaseStop("output", `${final} could not be written (${e instanceof Error ? e.message : String(e)})`);
     });
-    return { out: final, manifest: man, gates: [ic.text, "review gate passes", `acceptance ${failing.length ? `with ${failing.length} accepted exception(s)` : "KiCad: 0 errors, 0 unconnected, no new parity items"}`, `vias: ${viaRec.counts.require_fill_cap} bound`] };
+    return { out: final, manifest: man, gates: [ic.text, "review gate passes", ...(rg.informational ?? []).map(item => item.id + " " + item.claim), `acceptance ${failing.length ? `with ${failing.length} accepted exception(s)` : "KiCad: 0 errors, 0 unconnected, no new parity items"}`, `vias: ${viaRec.counts.require_fill_cap} bound`] };
   } catch (e) {
     // a refusal leaves nothing behind: no half-package, no uploadable zip
     await rm(work, { recursive: true, force: true }).catch(() => {});
