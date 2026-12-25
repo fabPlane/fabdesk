@@ -111,7 +111,7 @@ export function evaluateReadiness(input: ReadinessInput): ReadinessVerdict {
     missingOrStaleChecks.push({
       check: "dependencies",
       status: "missing",
-      reason: `Unresolved project dependencies (${currentRevision.unresolvedDependencies.length}).`,
+      reason: `Unresolved project dependencies (${currentRevision.unresolvedDependencies.length}). Check these paths or library references: ${currentRevision.unresolvedDependencies.slice(0, 10).join(", ")}${currentRevision.unresolvedDependencies.length > 10 ? " …" : ""}.`,
     });
   }
 

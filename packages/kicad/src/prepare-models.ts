@@ -143,6 +143,8 @@ async function prepare(cli: KicadCli, options: PreparationOptions) {
     if (resolved.status !== "resolved" && !resolved.substitutionCandidates.length) queued.push([declared, refs]);
     if (++inspected % 32 === 0) await new Promise<void>(resolve => setImmediate(resolve));
   }
+  // Track each placement even when several footprints share one download.
+  const missing = new Map(queued);
   let next = 0, pendingModels = 0;
   const root = stockModelCacheRoot(env);
   let networkUnavailable = false;
@@ -170,11 +172,13 @@ async function prepare(cli: KicadCli, options: PreparationOptions) {
         warnings.push(`${refs.join(", ")}: could not fetch ${declared}. ${error instanceof Error ? error.message : "Try again when online."}`);
         continue;
       } finally { options.reportModel?.(refs.join(", ")); }
-      if (!path) warnings.push(`${refs.join(", ")}: exact stock model unavailable (${declared}); no substitute was used.`);
+      if (path) missing.delete(declared);
+      else warnings.push(`${refs.join(", ")}: exact stock model unavailable (${declared}); no substitute was used.`);
     }
   });
   try { await Promise.all(workers); } catch (error) { cancellation.abort(error); await Promise.allSettled(workers); throw error; }
   options.signal?.throwIfAborted();
-  return { warnings: [...warnings,...(catalog?.warnings ?? [])].sort(), pendingModels:pendingModels+(catalog?.pending ?? 0),
+  const missingModelRefs = [...missing.values()].flat().sort();
+  return { missingModelRefs, warnings: [...warnings,...(catalog?.warnings ?? [])].sort(), pendingModels:pendingModels+(catalog?.pending ?? 0),
     ...(catalog?.variants.size ? {partModels:catalog.variants} : {}) };
 }
