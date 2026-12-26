@@ -1,0 +1,22 @@
+{
+  "name": "@fabdesk/kicad-web",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Builds the vendored FabPlane PCB browser app outside vendor/, serves it with precompressed brotli/gzip, and benchmarks board loading in headless Chromium",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "scripts": {
+    "typecheck": "tsc --noEmit",
+    "test": "bun test",
+    "build:app": "bun scripts/build-app.ts",
+    "serve": "bun scripts/serve.ts",
+    "boards": "bun bench/fetch-boards.ts",
+    "bench": "bun bench/run.ts"
+  },
+  "devDependencies": {
+    "typescript": "5.9.2",
+    "@types/bun": "1.2.21"
+  }
+}
