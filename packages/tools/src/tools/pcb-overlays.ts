@@ -8,12 +8,14 @@ export const pcbOverlays = z
   .max(3)
   .optional()
   .describe(
-    "2D PCB only. Add native courtyard layers, open KiCad DRC airwires, or reference labels at footprint origins.",
+    "2D PCB only. Add native courtyard layers, open KiCad DRC airwires, or reference labels above pad bounds.",
   );
 
 /** Vector glyphs avoid host font dependencies in the WASM rasterizer. */
-export function referenceLabels(board: string) {
-  const labels = placementGeometry(board).footprints.map(({ ref, x, y }) => {
+export function referenceLabels(board: string, layers: string[] = ["F.SilkS", "B.SilkS"]) {
+  const labels = placementGeometry(board).footprints
+    .filter(fp => !fp.referenceLayer || !layers.includes(fp.referenceLayer))
+    .map(({ ref, x, y, padBbox }) => {
     const pixels: string[] = [];
     Array.from(ref).forEach((ch, i) => {
       glyphBits(ch).forEach((row, j) => {
@@ -21,7 +23,7 @@ export function referenceLabels(board: string) {
       });
     });
     const w = Array.from(ref).length * 6 - 1;
-    return `<g transform="translate(${x} ${y}) scale(0.16) translate(${-w / 2} -3.5)">
+    return `<g transform="translate(${x} ${padBbox ? padBbox.minY - 1 : y}) scale(0.16) translate(${-w / 2} -3.5)">
       <rect x="-1.5" y="-1.5" width="${w + 3}" height="10" rx="1" fill="#101625" opacity=".88"/>
       <path fill="#ffffff" d="${pixels.join("")}"/></g>`;
   });

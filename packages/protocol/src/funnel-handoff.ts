@@ -237,6 +237,7 @@ export const FUNNEL_EVENTS = [
   "onboarding_app_launched",
   "onboarding_sign_in_started",
   "onboarding_signed_in",
+  "onboarding_sign_in_skipped",
   "onboarding_first_project",
   "onboarding_first_ai_run",
   "onboarding_first_review_viewed",
@@ -252,6 +253,7 @@ export type FunnelEventName = (typeof FUNNEL_EVENTS)[number];
 
 /** Client-reported activation events (`POST /funnel/events`). */
 export const CLIENT_FUNNEL_EVENTS = [
+  "onboarding_sign_in_skipped",
   "onboarding_first_review_viewed",
   "onboarding_first_board_viewed",
 ] as const satisfies ReadonlyArray<FunnelEventName>;

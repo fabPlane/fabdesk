@@ -1,7 +1,7 @@
 // Exposes `window.__SENTRY_IPC__` so renderer Sentry events reach the main process (docs/sentry.md).
 import "@sentry/electron/preload";
 import { contextBridge, ipcRenderer, webFrame } from "electron";
-import type { FabMillState, RemoteMillJobAction, RemoteMillsState } from "@fabdesk/protocol";
+import type { FabMillState, RemoteMillJobAction, AddPrinter, AddPrintServer, PrinterAction, PrintersState, SentFile, RemoteMillsState } from "@fabdesk/protocol";
 
 // Literal copies of FAB_MILL_CHANNELS: the sandboxed preload imports nothing at runtime but electron.
 const FAB_MILL = {
@@ -14,6 +14,17 @@ const FAB_MILL = {
 } as const;
 
 // Likewise REMOTE_MILL_CHANNELS.
+const PRINTERS = {
+  state: "fabdesk:printers-state",
+  add: "fabdesk:printers-add",
+  addServer: "fabdesk:printers-add-server",
+  rename: "fabdesk:printers-rename",
+  remove: "fabdesk:printers-remove",
+  act: "fabdesk:printers-act",
+  sendFile: "fabdesk:printers-send-file",
+  changed: "fabdesk:printers-changed",
+} as const;
+
 const REMOTE_MILL = {
   state: "fabdesk:remote-mill-state",
   add: "fabdesk:remote-mill-add",
@@ -62,6 +73,21 @@ const api = {
       };
       ipcRenderer.on(FAB_MILL.changed, listener);
       return () => ipcRenderer.removeListener(FAB_MILL.changed, listener);
+    },
+  },
+  /** 3D printers, directly or through Bambuddy. Access codes and API keys go to main and never come back. */
+  printers: {
+    getState: (): Promise<PrintersState> => ipcRenderer.invoke(PRINTERS.state),
+    add: (printer: AddPrinter): Promise<PrintersState> => ipcRenderer.invoke(PRINTERS.add, printer),
+    addServer: (server: AddPrintServer): Promise<PrintersState> => ipcRenderer.invoke(PRINTERS.addServer, server),
+    rename: (id: string, name: string): Promise<PrintersState> => ipcRenderer.invoke(PRINTERS.rename, id, name),
+    remove: (id: string): Promise<PrintersState> => ipcRenderer.invoke(PRINTERS.remove, id),
+    act: (id: string, action: PrinterAction): Promise<PrintersState> => ipcRenderer.invoke(PRINTERS.act, id, action),
+    sendFile: (id: string): Promise<SentFile> => ipcRenderer.invoke(PRINTERS.sendFile, id),
+    onState: (cb: (state: PrintersState) => void): (() => void) => {
+      const listener = (_e: unknown, state: PrintersState) => cb(state);
+      ipcRenderer.on(PRINTERS.changed, listener);
+      return () => ipcRenderer.removeListener(PRINTERS.changed, listener);
     },
   },
   /** fab_mill job servers on other computers. Tokens stay in main; files are picked there too. */

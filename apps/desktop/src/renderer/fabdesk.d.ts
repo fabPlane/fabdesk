@@ -1,5 +1,5 @@
 /// <reference types="@mcp-b/webmcp-types" />
-import type { CadRuntimeBridge, FabMillBridge, RemoteMillsBridge } from "@fabdesk/protocol";
+import type { CadRuntimeBridge, FabMillBridge, PrintersBridge, RemoteMillsBridge } from "@fabdesk/protocol";
 import type { CoreInfo } from "../shared/core-info";
 import type { UpdateCheckResult, UpdateDownloadState } from "@fabdesk/protocol";
 import type { CoreClient, HostAdapter } from "@fabdesk/ui";
@@ -17,6 +17,8 @@ export interface FabdeskBridge extends CadRuntimeBridge {
   fabMill: FabMillBridge;
   /** fab_mill job servers on other computers. */
   remoteMills: RemoteMillsBridge;
+  /** 3D printers, directly or through Bambuddy. */
+  printers: PrintersBridge;
   nativeSpeech: NonNullable<HostAdapter["nativeSpeech"]>;
   platform: NodeJS.Platform | string;
   /** True when the main process started Sentry (DSN configured and the user has not opted out). */

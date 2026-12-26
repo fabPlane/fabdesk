@@ -3,6 +3,7 @@ import { useEffect, useState } from "react";
 import { useCore } from "@fabdesk/client-core";
 import { Badge, Button } from "../components/ui";
 import { desktopRemoteMillsBridge, RemoteMillsCard } from "./RemoteMillsCard";
+import { desktopPrintersBridge, PrintersCard } from "./PrintersCard";
 import { actionLabel, fabMillView, shortSha, targetLabel, type FabMillAction } from "./fab-mill";
 
 /** Where the add-on comes from; the main process enforces the same repository. */
@@ -25,10 +26,12 @@ export function AddonsSection() {
       </p>
     );
   const remote = desktopRemoteMillsBridge();
+  const printers = desktopPrintersBridge();
   return (
     <div className="space-y-3">
       <FabMillCard bridge={bridge} openExternal={(url) => void host.openExternal(url)} />
       {remote && <RemoteMillsCard bridge={remote} />}
+      {printers && <PrintersCard bridge={printers} />}
     </div>
   );
 }

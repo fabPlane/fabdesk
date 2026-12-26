@@ -18,6 +18,7 @@ export * from "./work-hub";
 export * from "./cad-runtime";
 export * from "./fab-mill";
 export * from "./fab-mill-remote";
+export * from "./printers";
 export * from "./comments";
 export * from "./board-workspace";
 export * from "./finish-it";

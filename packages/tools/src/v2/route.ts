@@ -1,3 +1,4 @@
+import { viaEscapes } from "./via-escape";
 import { type Intent, loadIntent, repairMetrics, regressionsSince } from "./intent";
 import { pathInputs, pathPairs } from "./saved-board";
 /**
@@ -10,7 +11,7 @@ import { pathInputs, pathPairs } from "./saved-board";
  */
 import { routerRuntime } from "../routers/runtime";
 import { conflictingCopper, conflictIds, mergeConflictRepair } from "./conflicts";
-import { routing } from "@fabdesk/board-workflow";
+import { release, routing } from "@fabdesk/board-workflow";
 import { snapshotFromKicadPcb } from "@fabdesk/board-diff";
 import { priorConvergence, recordConvergenceAttempt } from "../convergence-ledger";
 import { createHash, randomUUID } from "node:crypto";
@@ -117,11 +118,11 @@ type ScoreSummary = {
 
 export function inlineScore<T extends Pick<ScoreSummary, "unconnectedItems" | "openNets" | "shortIds">>(score: T) {
   const { unconnectedItems, openNets, shortIds } = score;
-  if (unconnectedItems.length <= 4 && openNets.length <= 20 && (shortIds?.length ?? 0) <= 20)
+  if (unconnectedItems.length === 0 && openNets.length <= 20 && (shortIds?.length ?? 0) <= 20)
     return score;
   return {
     ...score,
-    unconnectedItems: unconnectedItems.slice(0, 4),
+    unconnectedItems: [] as DrcViolation[],
     openNets: openNets.slice(0, 20),
     ...(shortIds ? { shortIds: shortIds.slice(0, 20) } : {}),
     totals: { unconnectedItems: unconnectedItems.length, openNets: openNets.length, shortIds: shortIds?.length ?? 0 },
@@ -349,6 +350,7 @@ type VariantOutcome = {
   after?: ScoreSummary & { newErrors: number; newlyOpenNets: string[] };
   narrowedNets: string[];
   regressions?: string[];
+  viaInPad?: release.ViaInPadReport;
 };
 
 function solverReport(attempt: VariantOutcome) {
@@ -377,6 +379,9 @@ function solverReport(attempt: VariantOutcome) {
   return {
     label: attempt.label,
     engine,
+    routerMessage: attempt.message,
+    nativeVerification: measured ? { errors: measured.errors, opens: measured.unconnected } : null,
+    ...(attempt.viaInPad ? { viaInPad: attempt.viaInPad } : {}),
     plannedStages: routing.ENGINE_STAGE_MAP[engine],
     stages,
     result,
@@ -472,6 +477,7 @@ async function runSingleVariant(
   ctx: ToolContext,
   cli: KicadCli,
   params: {
+    relocate: boolean;
     projectDir: string;
     seed?: string;
     sourceDir: string;
@@ -783,7 +789,30 @@ async function routeInStage(
 
     activeStage = "independent_drc_verify";
     stageStart = Date.now();
-    const score = await scoreStageBoard(ctx, cli, finalBoardPath, join(params.stageDir, "drc-after.json"));
+    const reportPath = join(params.stageDir, "drc-after.json");
+    let score = await scoreStageBoard(ctx, cli, finalBoardPath, reportPath);
+    if (params.relocate && !params.pairs?.length && !score.errors && !score.unconnected) {
+      const original = await readFile(finalBoardPath, "utf8");
+      const trialReport = join(params.stageDir, "drc-relocate.json");
+      let trials = 0;
+      for (const trial of viaEscapes(untouchedBoardText, original)) {
+        if (++trials > 4) break;
+        let accepted = false;
+        try {
+          await writeFile(finalBoardPath, trial);
+          const checked = await scoreStageBoard(ctx, cli, finalBoardPath, trialReport);
+          ctx.signal.throwIfAborted();
+          if (checked.errors || checked.unconnected || checked.warnings > score.warnings) continue;
+          await rename(trialReport, reportPath);
+          accepted = true;
+          score = checked;
+          message += " Relocated a via out of a pad and verified with KiCad DRC.";
+          break;
+        } finally {
+          if (!accepted) await writeFile(finalBoardPath, original);
+        }
+      }
+    }
     record("independent_drc_verify","executed","KiCad project severity with zone refill");
     activeStage = undefined;
     const priorOpens = new Set(params.before.openNets);
@@ -890,6 +919,7 @@ const routeTool = defineTool({
     ),
     layers: z.array(z.string().min(1)).min(1).max(32).optional(),
     freeroutingPasses: z.number().int().min(1).max(1000).default(100),
+    verbose: z.boolean().optional().describe("Include all baseline DRC items inline instead of a report path."),
     timeoutSeconds: z.number().int().min(1).default(300).describe("Router time budget in seconds (clamped to 5..1800)."),
     variants: z.array(RouteVariant).min(1).max(4).optional().describe("Compare DRC and route quality for up to 4 variants."),
     adopt: z
@@ -1096,7 +1126,7 @@ const routeTool = defineTool({
         const boardText = await readFile(files.pcb, "utf8");
         const padEscape = escapeScreen(boardText,args.widthMm,args.clearanceMm);
         const before = await scoreStageBoard(ctx, cli, files.pcb, join(runDir, "drc-before.json"));
-        const preview = inlineScore(before);
+        const preview = args.verbose ? before : inlineScore(before);
         const scoreFile = join(runDir, "score-before.json");
         const scoreReport =
           preview === before || args.action === "repair"
@@ -1105,6 +1135,13 @@ const routeTool = defineTool({
         if (scoreReport) await writeJson(scoreFile, before);
         const baseline = { before: preview, ...(scoreReport ? { scoreReport } : {}) };
         const intent = await loadIntent(project.dir, files.pcb);
+        const relocate = intent?.data.viaInPad?.relocate === true && !intent.data.viaInPad.allow && !intent.data.pairs?.length;
+        const checkVias = (attempt: VariantOutcome, source: string, routed: string, regressions: string[]) => {
+          const report = release.viaInPadReport(source, routed, release.viaInPadPolicy(intent?.data.viaInPad));
+          attempt.viaInPad = report;
+          if (!report.allowed && report.vias.length) regressions.push(report.text);
+          attempt.regressions = regressions;
+        };
         if (args.action === "repair") {
           const reservations = new routing.ReversibleReservationSet();
           const released:string[] = [];
@@ -1189,6 +1226,7 @@ const routeTool = defineTool({
               break;
             }
             const attempt = await runSingleVariant(ctx, cli, {
+              relocate,
               projectDir: project.dir,
               sourceDir: boardDir,
               stem: files.stem,
@@ -1224,7 +1262,7 @@ const routeTool = defineTool({
             const next = await readFile(attempt.boardPath, "utf8");
             const measured = repairMetrics(next, intent?.data);
             const regressions = regressionsSince(review, measured);
-            attempt.regressions = regressions;
+            checkVias(attempt, seed, next, regressions);
             diagnostics.push(solverReport(attempt));
             const after = attempt.after;
             // Keep measurable progress toward this pass's target, even across several passes.
@@ -1429,6 +1467,7 @@ const routeTool = defineTool({
               : perNet;
 
           const outcome = await runSingleVariant(ctx, cli, {
+            relocate,
             projectDir: project.dir,
             sourceDir: boardDir,
             stem: files.stem,
@@ -1477,6 +1516,7 @@ const routeTool = defineTool({
           if (fabRouterAvailable) {
             ctx.progress(0.75, "freerouting failed; trying fab_router fallback");
             const fallbackOutcome = await runSingleVariant(ctx, cli, {
+              relocate,
               projectDir: project.dir,
               sourceDir: boardDir,
               stem: files.stem,
@@ -1507,13 +1547,12 @@ const routeTool = defineTool({
           }
         }
 
-        if (intent) {
-          const initial = repairMetrics(boardText, intent.data);
-          for (const outcome of outcomes) {
-            if (!outcome.after) continue;
-            const measured = repairMetrics(await readFile(outcome.boardPath, "utf8"), intent.data);
-            outcome.regressions = regressionsSince(initial, measured);
-          }
+        const initial = intent && repairMetrics(boardText, intent.data);
+        for (const outcome of outcomes) {
+          if (!outcome.after) continue;
+          const routed = await readFile(outcome.boardPath, "utf8");
+          const regressions = initial && intent ? regressionsSince(initial, repairMetrics(routed, intent.data)) : [];
+          checkVias(outcome, boardText, routed, regressions);
         }
         if ((await loadIntent(project.dir, files.pcb))?.sha256 !== intent?.sha256)
           throw new ToolError("Board intent changed during routing. Recheck and retry.", "precondition");
@@ -1631,6 +1670,7 @@ const routeTool = defineTool({
                   row.narrowedNets.length ? ` | WARNING narrowed: ${row.narrowedNets.join(", ")}` : ""
                 }`,
           ),
+          ...outcomes.filter(o => o.viaInPad?.allowed && o.viaInPad.vias.length).map(o => o.label + ": " + o.viaInPad!.text),
           ...outcomes.filter(o => o.regressions?.length).map(o => o.label + " regresses " + o.regressions!.slice(0,5).join(", ")),
           ...shortsNote,
           ...(adoption

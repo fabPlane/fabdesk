@@ -429,40 +429,48 @@ export async function serve(opts: ServeOptions = {}): Promise<Daemon> {
     funnel.record("onboarding_first_project");
     return imported;
   };
-  const pendingFunnelTools = new Map<string, string>();
+  const pendingFunnelTools = new Map<string, Map<string, string>>();
   const unsubscribeProductAnalytics = bus.subscribe(
-    ["agent.started", "agent.tool_use", "agent.tool_result", "agent.done"],
+    ["agent.started", "agent.tool_use", "agent.tool_result", "agent.error", "agent.done"],
     (events) => {
       for (const ev of events) {
+        funnel.observeRun(ev.event);
         if (ev.event.topic === "agent.started") {
           productAnalytics.track("ai_run", { agentId: ev.event.agentId });
           funnel.record("onboarding_first_ai_run");
         } else if (ev.event.topic === "agent.tool_use") {
           const exportTool = ev.event.name.replace(/^mcp__.+?__/, "").replace(/^functions\./, "");
           if (exportTool.startsWith("export_")) productAnalytics.track("export", { exportTool });
-          pendingFunnelTools.set(ev.event.id, ev.event.name);
+          const pending = pendingFunnelTools.get(ev.event.runId) ?? new Map<string, string>();
+          pending.set(ev.event.id, ev.event.name);
+          pendingFunnelTools.set(ev.event.runId, pending);
         } else if (ev.event.topic === "agent.tool_result") {
-          const name = pendingFunnelTools.get(ev.event.id);
-          pendingFunnelTools.delete(ev.event.id);
+          const pending = pendingFunnelTools.get(ev.event.runId);
+          const name = pending?.get(ev.event.id);
+          pending?.delete(ev.event.id);
+          if (!pending?.size) pendingFunnelTools.delete(ev.event.runId);
           if (name && ev.event.isError !== true) funnel.noteTool(name);
           else if (name && ev.event.isError === true) funnel.noteError("tool", "tool_error", name);
-        } else if (ev.event.topic === "agent.done" && ev.event.status === "failed") {
-          funnel.noteError("ai_run", "failed");
+        } else if (ev.event.topic === "agent.done") {
+          pendingFunnelTools.delete(ev.event.runId);
+          if (ev.event.status === "failed") funnel.noteError("ai_run", "failed");
         }
       }
     },
   );
   const signedIn = auth.state();
+  // Local mode is "signed in" as one shared principal; identifying it would merge every local user into one person.
+  const accountSubject = signedIn.mode === "fabplane" && signedIn.status === "signed_in"
+    ? signedIn.principal?.subject?.trim()
+    : undefined;
   const priorSubject = funnel.identifiedSubject();
   if (priorSubject && (signedIn.status === "signed_out" ||
-      (signedIn.status === "signed_in" && signedIn.principal?.subject?.trim() !== priorSubject))) {
+      (signedIn.status === "signed_in" && accountSubject !== priorSubject))) {
     funnel.resetIdentity();
   }
   funnel.recordLaunch(reportsProductEvents && telemetryEnabled() ? downloadOrigin : undefined);
   if (adopted.phId) funnel.record("onboarding_landing");
-  if (signedIn.status === "signed_in" && signedIn.principal?.subject) {
-    funnel.identify(signedIn.principal.subject);
-  }
+  if (accountSubject) funnel.identify(accountSubject);
   // In the background: a large history over a slow link must not hold the daemon's startup.
   if (hasArchiveConsent()) void startArchiveBackfill();
   productAnalytics.start();
@@ -474,7 +482,7 @@ export async function serve(opts: ServeOptions = {}): Promise<Daemon> {
       if (ev.event.topic === "auth.state") {
         setSentryUser(sentryUserFromAuth(ev.event.state));
         const subject = ev.event.state.principal?.subject?.trim();
-        if (ev.event.state.status === "signed_in" && subject) funnel.identify(subject);
+        if (ev.event.state.mode === "fabplane" && ev.event.state.status === "signed_in" && subject) funnel.identify(subject);
         else if (ev.event.state.status === "signed_out") funnel.resetIdentity();
       }
   });
@@ -752,6 +760,7 @@ export async function serve(opts: ServeOptions = {}): Promise<Daemon> {
     privacy: () => privacy,
     funnel,
     onSettingsChanged: () => {
+      if (!funnel.optedIn()) funnel.clearRunMetrics();
       void cloudSettings.push();
       const consent = hasArchiveConsent();
       if (consent && !lastArchiveConsent) {

@@ -103,7 +103,9 @@ export function registerStandaloneSetup(server: McpServer, opts: {
       : "Initialize this selected empty directory as an editable FabPlane board and select it for this session. Then use circuit_build.",
     inputSchema: (source ? { destination: z.string().min(1).optional().describe("New sibling folder. Default is " + suggested) } : {}) as ZodRawShapeCompat,
     annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
-  }, async (args, extra) => {
+  }, async (args, extra) => initialize(args["destination"], extra.signal));
+
+  async function initialize(destination: unknown, signal: AbortSignal) {
     if (busy) throw new ToolError("Project setup already started.", "precondition");
     busy = true;
     let dir = opts.directory;
@@ -111,14 +113,14 @@ export function registerStandaloneSetup(server: McpServer, opts: {
     const written: string[] = [];
     try {
       if (source) {
-        const dest = String(args["destination"] ?? suggested);
+        const dest = String(destination ?? suggested);
         if (!isAbsolute(dest) || await realpath(dirname(resolve(dest))) !== dirname(source.dir))
           throw Error("Choose an absolute path to a new folder beside the source.");
         dir = join(dirname(source.dir), basename(resolve(dest)));
         await approve(server, source, dir, opts.approved);
       }
-      const files = source ? await nativeFiles(source) : await blankFiles(await opts.cli(extra.signal), extra.signal);
-      extra.signal.throwIfAborted();
+      const files = source ? await nativeFiles(source) : await blankFiles(await opts.cli(signal), signal);
+      signal.throwIfAborted();
       if (source) {
         await mkdir(dir, { mode: 0o700 });
         created = true;
@@ -137,12 +139,13 @@ export function registerStandaloneSetup(server: McpServer, opts: {
       await opts.activate(dir);
       tool.disable();
       const result = { project: dir, access: "edit", files: [...files.keys()] };
-      return { structuredContent: result, content: [{ type: "text", text: JSON.stringify(result) + "\nRefresh tools/list and verify fabplane_status. Reconnect with --project pointing to this directory if needed." }] };
+      return { structuredContent: result, content: [{ type: "text" as const, text: JSON.stringify(result) + "\nRefresh tools/list and verify fabplane_status. Reconnect with --project pointing to this directory if needed." }] };
     } catch (error) {
       for (const path of written) await unlink(path).catch(() => {});
       if (created) await rmdir(dir).catch(() => {});
       busy = false;
       throw error;
     }
-  });
+  }
+  return (signal: AbortSignal) => initialize(undefined, signal);
 }

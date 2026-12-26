@@ -11,7 +11,7 @@ import * as Sentry from "@sentry/react";
 import { scrubBreadcrumb, scrubEvent } from "../shared/sentry-scrub";
 import type { SentryUser } from "../shared/sentry-user";
 
-export const sentryEnabled = window.fabdesk?.errorReporting === true;
+export let sentryEnabled = window.fabdesk?.errorReporting === true;
 
 if (sentryEnabled) {
   try {
@@ -20,7 +20,10 @@ if (sentryEnabled) {
         sendDefaultPii: false,
         tracesSampleRate: 0,
         initialScope: { tags: { service: "desktop-renderer", process: "renderer" } },
-        beforeSend: (event) => scrubEvent(event),
+        beforeSend: (event) => {
+          if (event.tags?.["desktop_action"]) event.breadcrumbs = [];
+          return scrubEvent(event);
+        },
         beforeBreadcrumb: (breadcrumb) => scrubBreadcrumb(breadcrumb),
       },
       Sentry.init,
@@ -45,6 +48,7 @@ export function setRendererSentryUser(user: SentryUser | null): void {
 
 /** Opt-out at runtime: flush and stop the renderer client (re-enabling applies at the next launch). */
 export async function disableRendererSentry(): Promise<void> {
+  sentryEnabled = false;
   if (!Sentry.getClient()) return;
   await Sentry.close(1000).catch(() => {});
 }

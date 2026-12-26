@@ -12,6 +12,8 @@ import { FabMillAddon } from "./mill-runtime";
 import { FabMillSupervisor } from "./mill-supervisor";
 import { RemoteMills } from "./mill-remote";
 import { findMillsOnNetwork } from "./mill-discovery";
+import { Printers } from "./printers";
+import { broadcastPrintersState, registerPrintersIpc } from "./printers-ipc";
 import { broadcastRemoteMillState, registerRemoteMillIpc } from "./mill-remote-ipc";
 import { installAppMenu } from "./app-menu";
 import { automationEnabled, startAppAutomation, type AppAutomation } from "./automation";
@@ -164,6 +166,7 @@ let pcbSupervisor: PcbSupervisor | null = null;
 let cadSupervisor: CadSupervisor | null = null;
 let fabMill: FabMillAddon | null = null;
 let remoteMills: RemoteMills | null = null;
+let printers: Printers | null = null;
 let automation: AppAutomation | null = null;
 let quitting = false;
 
@@ -177,6 +180,7 @@ async function stopBackendsForQuit(): Promise<void> {
   quitting = true;
   void automation?.stop();
   remoteMills?.stop();
+  printers?.stop();
   try {
     await supervisor?.stop({ shutdown: true }).catch(() => {});
     await Promise.all([pcbSupervisor?.stop(), cadSupervisor?.stop(), fabMill?.shutdown()]);
@@ -417,6 +421,9 @@ if (!app.requestSingleInstanceLock()) {
     // fab_mill job servers on other computers, once the user has added one.
     remoteMills = new RemoteMills({ file: join(app.getPath("userData"), "addons", "fab-mill-remote.json"), changed: broadcastRemoteMillState, find: findMillsOnNetwork });
     registerRemoteMillIpc(remoteMills);
+    // 3D printers the user added, directly or through Bambuddy.
+    printers = new Printers({ file: join(app.getPath("userData"), "addons", "printers.json"), changed: broadcastPrintersState });
+    registerPrintersIpc(printers);
     const developmentCadReady = !app.isPackaged && Boolean(cadEnv["FABDESK_FAB_CAD_BRIDGE_URL"]);
     ipcMain.handle("fabdesk:cad-runtime-state", () =>
       developmentCadReady ? { status: "ready" } : cadRuntime.state(),

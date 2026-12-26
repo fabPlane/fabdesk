@@ -321,6 +321,7 @@ export const circuit_build = defineTool({
       return ok(formatCompilerSourceHelp(COMPILER_SOURCE_GUIDE), {
         schema: z.toJSONSchema(NetlistFile, { io: "input", unrepresentable: "any" }),
         example,
+        toolInput: { source: example, validateOnly: true },
       });
     }
 

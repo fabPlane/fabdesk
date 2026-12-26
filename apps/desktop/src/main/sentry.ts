@@ -89,7 +89,10 @@ export function initSentry(): boolean {
       attachScreenshot: false,
       integrations: (defaults) => defaults.filter((i) => !DISABLED_INTEGRATIONS.has(i.name)),
       initialScope: { tags: { service: "desktop-main", process: "main", channel: cfg.channel } },
-      beforeSend: (event) => scrubEvent(event),
+      beforeSend: (event) => {
+        if (event.tags?.["desktop_action"]) event.breadcrumbs = [];
+        return scrubEvent(event);
+      },
       beforeBreadcrumb: (breadcrumb) => scrubBreadcrumb(breadcrumb),
     });
     initialized = true;

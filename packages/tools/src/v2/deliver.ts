@@ -117,7 +117,7 @@ export const render_view = defineTool({
           allowOffline: true,
           localOnly: process.env["FABDESK_OFFLINE"] === "1",
         })
-        .catch(() => ({ warnings: [] as string[], partModels: undefined }));
+        .catch(() => ({ warnings: ["Model availability could not be determined."], partModels: undefined, missingModelRefs: undefined }));
       const height = Math.round((args.maxWidth * 3) / 4);
       await ctx.services.kicad.renderPng(cli, {
         board,
@@ -133,20 +133,11 @@ export const render_view = defineTool({
       const relPath = relative(project.dir, outPath);
       const warnings = [...(prepared?.warnings ?? [])];
       const referencedModels = await readFile(board, "utf8")
-        .then((text) => readSavedBoardModels(text).flatMap((fp) => fp.models))
+        .then((text) => readSavedBoardModels(text).flatMap((fp) => fp.dnp ? [] : fp.models.filter(model => !model.hidden)))
         .catch(() => [] as string[]);
-      const modelEnvDirs = Object.entries(process.env)
-        .filter(([k, v]) => Boolean(v) && (k === "FABDESK_KICAD_MODELS" || /^KICAD\d+_3DMODEL_DIR$/.test(k)))
-        .map(([, v]) => v!);
-      let missingModelCount = 0;
-      if (referencedModels.length > 0) {
-        const hasAnyModelDir = (await Promise.all(modelEnvDirs.map((dir) => exists(dir)))).some(Boolean);
-        if (!hasAnyModelDir && !warnings.some((w) => /model|3dshape/i.test(w))) {
-          missingModelCount = referencedModels.length;
-          warnings.push(
-            `3D component bodies unavailable: ${referencedModels.length} footprint 3D model(s) are referenced, but no local KiCad 3D model directory (*.3dshapes) is installed; rendered bare PCB.`,
-          );
-        }
+      const missing = prepared.missingModelRefs;
+      if (missing?.length) {
+        warnings.unshift(`Missing ${missing.length} model reference(s) for ${[...new Set(missing)].slice(0, 12).join(", ")}. Install the KiCad 3D libraries and point FABDESK_KICAD_MODELS at the folder containing *.3dshapes, or restore the referenced custom files.`);
       }
       return ok(
         `Rendered 3D ${args.view} PNG (${args.maxWidth}x${height}) to ${outPath}.${warnings.length ? `\nModel warnings: ${warnings.slice(0, 5).join("; ")}` : ""}`,
@@ -158,7 +149,9 @@ export const render_view = defineTool({
           width: args.maxWidth,
           height,
           modelsReferenced: referencedModels.length,
-          ...(missingModelCount > 0 ? { modelsAvailable: false, missingModelCount } : {}),
+          modelsAvailable: missing && referencedModels.length ? missing.length === 0 : null,
+          missingModelCount: missing?.length ?? null,
+          missingModelRefs: missing ?? null,
           warnings,
         },
         args.inlineImage ? { images: [{ path: outPath, mime: "image/png" }] } : {},
@@ -1001,6 +994,7 @@ export const board_revision = defineTool({
   inputSchema: {
     action: z.enum(["save", "list", "compare", "restore", "diff"]),
     name: z.string().min(1).max(100).optional(),
+    label: z.string().trim().min(1).max(100).optional().describe("Alias for name when saving a checkpoint."),
     reason: z.string().min(1).max(1000).optional(),
     role: z.enum(["checkpoint", "baseline"]).default("checkpoint"),
     scope: z
@@ -1073,7 +1067,7 @@ export const board_revision = defineTool({
     }
 
     if (args.action === "save") {
-      const name = args.name ?? `checkpoint-${Date.now().toString(36)}`;
+      const name = args.name ?? args.label ?? `checkpoint-${Date.now().toString(36)}`;
       const reason = args.reason ?? "saved checkpoint";
       const checkpoint = await retainTaskCheckpoint(
         project,
