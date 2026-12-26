@@ -527,6 +527,7 @@ export const pcb_copper = defineTool({
     vias: PcbGeometry.shape.vias,
     zones: PcbGeometry.shape.zones,
     keepouts: PcbGeometry.shape.keepouts,
+    mountingHoleKeepouts: PcbGeometry.shape.mountingHoleKeepouts,
     texts: PcbGeometry.shape.texts,
     graphics: PcbGeometry.shape.graphics,
     locksApproved: z.string().trim().min(1).optional().describe(locksApprovalDescription),
@@ -559,6 +560,7 @@ export const pcb_copper = defineTool({
       vias,
       zones,
       keepouts,
+      mountingHoleKeepouts,
       texts,
       graphics,
       deleteItemIds,
@@ -614,6 +616,7 @@ export const pcb_copper = defineTool({
         fileVias?.length ||
         zones?.length ||
         keepouts?.length ||
+        mountingHoleKeepouts?.length ||
         texts?.length ||
         graphics?.length ||
         deleteItemIds?.length,
@@ -637,6 +640,7 @@ export const pcb_copper = defineTool({
                       ...(fileVias ? { vias: fileVias } : {}),
                       ...(zones ? { zones } : {}),
                       ...(keepouts ? { keepouts } : {}),
+                      ...(mountingHoleKeepouts ? { mountingHoleKeepouts } : {}),
                       ...(texts ? { texts } : {}),
                       ...(graphics ? { graphics } : {}),
                       ...(deleteItemIds ? { deleteItemIds } : {}),
@@ -907,7 +911,7 @@ export const board_silk = defineTool({
         }
 
         const outDir = join(work, "candidate");
-        const origin = await designFileHashes(project.dir);
+        const origin = await designFileHashes(project.dir, { pcb: files.pcb });
         const placed = await silk.silkPlace({
           pcb: files.pcb,
           out: outDir,

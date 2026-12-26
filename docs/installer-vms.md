@@ -21,7 +21,7 @@ no update test.
 release to the site's latest, on the same fresh runners (macOS arm64 zip, Linux AppImage, Windows NSIS; `platform`
 narrows it). Each job installs that older release, launches it with the automation bridge and the
 update check on. `scripts/vm/guest/upgrade-drive.py` then makes the calls the update badge makes
-(a fresh profile is at the sign-in screen, where the badge is not drawn): it starts the download,
+(a fresh profile is at the sign-in screen, which draws the badge only in newer releases): it starts the download,
 follows the download state, asks the app to restart into the update, and requires the app to come
 back on the version `fabplane.com/desktop/latest.json` serves. It fails when the update reports an
 error, when the app falls back to the installer file, or when the app does not

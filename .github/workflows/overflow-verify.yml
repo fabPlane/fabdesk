@@ -1,0 +1,262 @@
+name: Trusted isolated Linux overflow verification
+
+# This workflow must be called at its protected main ref. The organization
+# runner group additionally allows only this workflow and this repository.
+on:
+  workflow_call:
+    inputs:
+      kind:
+        description: Core or mobile verification only
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  authorize:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Refuse untrusted caller or unsupported workload
+        env:
+          CALLER_REPO: ${{ github.repository }}
+          EVENT_NAME: ${{ github.event_name }}
+          HEAD_REPO: ${{ github.event.pull_request.head.repo.full_name }}
+          REF: ${{ github.ref }}
+          KIND: ${{ inputs.kind }}
+        run: |
+          set -euo pipefail
+          [[ "$CALLER_REPO" == "fabPlane/fabdesk" ]] || exit 1
+          case "$EVENT_NAME" in
+            pull_request) [[ "$HEAD_REPO" == "$CALLER_REPO" ]] || exit 1 ;;
+            push) [[ "$REF" == "refs/heads/main" ]] || exit 1 ;;
+            *) exit 1 ;;
+          esac
+          [[ "$KIND" == core || "$KIND" == mobile ]] || exit 1
+
+  core:
+    needs: authorize
+    if: inputs.kind == 'core'
+    runs-on:
+      group: fpci-fabdesk-overflow
+      labels: [self-hosted, Linux, X64, hyper-ms-lin-ephemeral, fabdesk-overflow]
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          submodules: false
+          persist-credentials: false
+
+      # Reuse the existing owned-first allocation for the short routing/control
+      # tests. Fork PRs keep the shared selector's GitHub-hosted isolation.
+      # Run these before public submodules so control regressions fail early.
+      - name: Exercise Linux runner selector
+        run: python3 scripts/test-runner-selection.py
+      - uses: actions/setup-node@v5
+        with:
+          package-manager-cache: false
+          node-version: 22
+      - name: Test shared Mac runner selection
+        run: node scripts/ci/macos/tests/selection.test.cjs
+      - name: Test shared Mac runner job hooks
+        run: PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -s scripts/ci/macos/tests -p 'test_*.py'
+
+      # All source dependencies are public; contributor CI needs no deploy key.
+      - name: Initialize public CLI and CAD submodules
+        run: git submodule update --init --depth 1 vendor/fabplane-cli vendor/fab_cad
+
+      - name: Resolve the fab_pcb pin
+        id: fab-pcb
+        run: echo "commit=$(git ls-tree HEAD vendor/fab_pcb | awk '{print $3}')" >> "$GITHUB_OUTPUT"
+
+      - name: Check out the pinned fab_pcb workspace
+        uses: actions/checkout@v5
+        with:
+          repository: fabPlane/fab_pcb
+          ref: ${{ steps.fab-pcb.outputs.commit }}
+          path: vendor/fab_pcb
+          token: ${{ github.token }}
+          persist-credentials: false
+
+      - uses: oven-sh/setup-bun@v2
+        id: setup-bun
+        continue-on-error: true
+        with:
+          bun-version: 1.4.0
+          no-cache: ${{ startsWith(runner.name, 'tf-nas-') }}
+
+      # GitHub's release download edge can return 504 while the asset API works.
+      # Keep the same official archive and verify it before adding it to PATH.
+      - name: Recover Bun installation through the release API
+        if: steps.setup-bun.outcome == 'failure'
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [ "$RUNNER_ARCH" != X64 ]; then
+            echo 'This pinned Bun fallback supports Linux X64 only' >&2
+            exit 1
+          fi
+          install_dir=$(mktemp -d "$RUNNER_TEMP/bun-1.4.0.XXXXXX")
+          curl --fail --show-error --location --retry 3 --connect-timeout 15 --max-time 120 \
+            -H 'Accept: application/octet-stream' \
+            https://api.github.com/repos/oven-sh/bun/releases/assets/521567984 \
+            -o "$install_dir/bun.zip" ||
+            curl -fsSL --retry 3 --connect-timeout 15 --max-time 120 \
+              https://github.com/oven-sh/bun/releases/download/bun-v1.4.0/bun-linux-x64.zip -o "$install_dir/bun.zip"
+          echo "2d03fb5fb83ac8b567aca0a281b2ce1a1a19d488f56c2968d88c3f25e92fe452  $install_dir/bun.zip" | sha256sum -c -
+          unzip -q "$install_dir/bun.zip" -d "$install_dir"
+          test -x "$install_dir/bun-linux-x64/bun"
+          ln -s bun "$install_dir/bun-linux-x64/bunx"
+          echo "$install_dir/bun-linux-x64" >> "$GITHUB_PATH"
+
+      - name: Validate workflow tool setup without preinstalled Node or gh
+        run: bun run scripts/test-ci-tools.ts
+
+      - name: Verify unprivileged Debian packaging tools
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          bash scripts/setup-linux-packaging.sh
+          # GITHUB_PATH is applied in the next step; use its final entry here.
+          tools_path=$(tail -n 1 "$GITHUB_PATH")
+          if [ -x "$tools_path/ar" ]; then export PATH="$tools_path:$PATH"; fi
+          if [ -x "$tools_path/bzip2" ]; then export PATH="$tools_path:$PATH"; fi
+          fixture=$(mktemp -d "$RUNNER_TEMP/ar-smoke.XXXXXX")
+          printf 'packaging smoke\n' > "$fixture/member"
+          ar rcs "$fixture/test.a" "$fixture/member"
+          test "$(ar p "$fixture/test.a" member)" = 'packaging smoke'
+          tar -cjf "$fixture/test.tar.bz2" -C "$fixture" member
+          test "$(tar -xOf "$fixture/test.tar.bz2" member)" = 'packaging smoke'
+
+      - run: bun install --frozen-lockfile
+
+      # No sudo. If cmake/cc/ar are missing, check-cmake.sh prints a notice and
+      # exits 0 unless TM_REQUIRE_CMAKE=1 (the hosted job above). When the tools
+      # are present the harness still fails the step on a real error.
+      - name: TraceMaker script tests
+        run: bash scripts/tracemaker/test-scripts.sh
+
+      - run: bun run typecheck
+      - run: bun run test
+
+      - name: Build core (public channel)
+        run: bun run --cwd apps/core build --only bun-linux-x64 --channel public
+
+      - name: Smoke core daemon
+        run: |
+          FABDESK_HOME=/tmp/fabdesk-home ./apps/core/dist/linux-x64/fabdesk-core serve --port 0 --handshake-file /tmp/daemon.json &
+          for _ in $(seq 1 30); do
+            if test -f /tmp/daemon.json; then break; fi
+            sleep 1
+          done
+          test -f /tmp/daemon.json
+          port=$(jq -r .port /tmp/daemon.json); token=$(jq -r .token /tmp/daemon.json)
+          curl -fsS -H "Authorization: Bearer $token" "http://127.0.0.1:$port/health"
+          kill %1
+
+  mobile:
+    needs: authorize
+    if: inputs.kind == 'mobile'
+    runs-on:
+      group: fpci-fabdesk-overflow
+      labels: [self-hosted, Linux, X64, hyper-ms-lin-ephemeral, fabdesk-overflow]
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          submodules: false
+          persist-credentials: false
+          # This persistent runner may retain submodule worktrees that checkout cannot remove.
+          # Use a fresh child directory so stale root contents cannot corrupt the mobile job.
+          path: source
+
+      - uses: oven-sh/setup-bun@v2
+        id: setup-bun
+        continue-on-error: true
+        with:
+          bun-version: 1.4.0
+          no-cache: ${{ startsWith(runner.name, 'tf-nas-') }}
+
+      - name: Recover Bun installation through the release API
+        if: steps.setup-bun.outcome == 'failure'
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [ "$RUNNER_ARCH" != X64 ]; then
+            echo 'This pinned Bun fallback supports Linux X64 only' >&2
+            exit 1
+          fi
+          install_dir=$(mktemp -d "$RUNNER_TEMP/bun-1.4.0.XXXXXX")
+          curl --fail --show-error --location --retry 3 --connect-timeout 15 --max-time 120 \
+            -H 'Accept: application/octet-stream' \
+            https://api.github.com/repos/oven-sh/bun/releases/assets/521567984 \
+            -o "$install_dir/bun.zip" ||
+            curl -fsSL --retry 3 --connect-timeout 15 --max-time 120 \
+              https://github.com/oven-sh/bun/releases/download/bun-v1.4.0/bun-linux-x64.zip -o "$install_dir/bun.zip"
+          echo "2d03fb5fb83ac8b567aca0a281b2ce1a1a19d488f56c2968d88c3f25e92fe452  $install_dir/bun.zip" | sha256sum -c -
+          unzip -q "$install_dir/bun.zip" -d "$install_dir"
+          test -x "$install_dir/bun-linux-x64/bun"
+          ln -s bun "$install_dir/bun-linux-x64/bunx"
+          echo "$install_dir/bun-linux-x64" >> "$GITHUB_PATH"
+
+      # Metro and the Expo CLI are Node programs; Bun is only the package manager here.
+      - uses: actions/setup-node@v5
+        with:
+          package-manager-cache: false
+          node-version: 22
+
+      # The app aliases @fabdesk/client-core and @fabdesk/protocol to their source, and tsc and
+      # Bun resolve *their* imports (zod, react-query, the protocol workspace link) from the root
+      # node_modules — so the root install is needed too, and that needs the submodule
+      # public workspaces present, exactly like ci.yml. (Not tsconfig `paths`: Expo hands those to
+      # Metro, and a path to @types/react breaks the bundle.)
+      - name: Initialize public CLI and CAD submodules
+        run: git submodule update --init --depth 1 vendor/fabplane-cli vendor/fab_cad
+        working-directory: source
+
+      - name: Resolve the fab_pcb pin
+        id: fab-pcb
+        run: echo "commit=$(git ls-tree HEAD vendor/fab_pcb | awk '{print $3}')" >> "$GITHUB_OUTPUT"
+        working-directory: source
+
+      - name: Check out the pinned fab_pcb workspace
+        uses: actions/checkout@v5
+        with:
+          repository: fabPlane/fab_pcb
+          ref: ${{ steps.fab-pcb.outputs.commit }}
+          path: source/vendor/fab_pcb
+          token: ${{ github.token }}
+          persist-credentials: false
+
+      - name: Install (root)
+        # The Expo client imports workspace sources, not the Electron executable.
+        # Retain all other install hooks (e.g. esbuild), but do not fetch a desktop
+        # runtime merely to typecheck, test and bundle a mobile client.
+        env:
+          FABDESK_SKIP_ELECTRON_INSTALL: "1"
+        run: bun install --frozen-lockfile
+        working-directory: source
+
+      - name: Install (app)
+        run: bun install --frozen-lockfile
+        working-directory: source/apps/mobile
+
+      # The standalone app lockfile is excluded from the root dependency audit.
+      - name: Audit mobile dependencies
+        run: bun run audit
+        working-directory: source/apps/mobile
+
+      - name: Typecheck
+        run: bun run typecheck
+        working-directory: source/apps/mobile
+
+      - name: Test
+        run: bun run test
+        working-directory: source/apps/mobile
+
+      # The real check that @fabdesk/client-core and @fabdesk/protocol still resolve from source
+      # through Metro's aliases, which a typecheck alone would not catch.
+      - name: Bundle
+        run: bunx expo export --platform android --output-dir "$RUNNER_TEMP/mobile-export"
+        working-directory: source/apps/mobile
+

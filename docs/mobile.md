@@ -171,7 +171,8 @@ bun run mobile:install    # apps/mobile keeps its own lockfile
 bun run mobile            # expo start — scan with Expo Go or a dev client
 ```
 
-`bun run mobile:typecheck` and `bun run mobile:test` run the checks CI runs (`.github/workflows/mobile.yml`).
+`bun run mobile:typecheck` and `bun run mobile:test` run the checks CI runs
+(`.github/workflows/mobile.yml`, started by hand while mobile work is paused).
 `apps/mobile/e2e/run.sh` runs the Maestro pairing-and-chat flow against a simulator, and
 `scripts/mobile-screenshots.sh` captures the main screens ([mobile-release.md](mobile-release.md)).
 
@@ -189,8 +190,8 @@ so `metro.config.js` aliases them to their source and watches those directories 
 `packages/` hot-reload here. `tsconfig.json` mirrors the same two paths for `tsc`.
 
 `scripts/set-version.ts` stamps `app.json` (version and both native build numbers) alongside the
-package.json files, and `release.yml` has a `mobile` job that checks the app and, given an
-`EXPO_TOKEN`, queues an EAS preview build. Details in [mobile-release.md](mobile-release.md).
+package.json files. Releases do not build the app: `mobile.yml`, started by hand, checks it and,
+given an `EXPO_TOKEN`, queues an EAS preview build. Details in [mobile-release.md](mobile-release.md).
 
 ## What it shares with the desktop
 

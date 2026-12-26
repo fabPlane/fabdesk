@@ -132,6 +132,7 @@ export { useAppActions } from "./app/useAppActions";
 export type { AppActions } from "./app/useAppActions";
 export type { CoreState, CoreStatusInfo, CoreInfo } from "./app/types";
 export { UpdateBadge } from "./components/UpdateBadge";
+export { UpdateNotice } from "./components/UpdateNotice";
 
 // Hosted web pairing (docs/mobile.md, "Pairing a browser"): the /pair route and the saved computers.
 export { BrowserApp } from "./app/BrowserApp";
@@ -146,3 +147,5 @@ export { SharedProjectDialog } from "./board/SharedProjectDialog";
 export { TeamProjectsDialog } from "./board/TeamProjectsDialog";
 
 export { CreateProjectDialog } from "./sidebar/CreateProjectDialog";
+
+export { ActionFeedback } from "./action-feedback";

@@ -30,7 +30,15 @@ on:
         required: false
         type: string
         default: blacksmith-4vcpu-ubuntu-2204
+      allow-overflow:
+        description: Allow trusted ordinary verification to use the restricted overflow pool
+        required: false
+        type: boolean
+        default: false
     outputs:
+      overflow:
+        description: Use the protected overflow verification workflow
+        value: ${{ jobs.select.outputs.overflow }}
       runner:
         description: JSON selector preferring NAS, with durable or bounded Blacksmith fallback
         value: ${{ jobs.select.outputs.runner }}
@@ -45,6 +53,7 @@ jobs:
     runs-on: ubuntu-latest
     outputs:
       runner: ${{ steps.pick.outputs.runner }}
+      overflow: ${{ steps.pick.outputs.overflow }}
     steps:
       # No checkout: fork code must never run on a private LAN runner.
       - name: Prefer NAS unless a durable or bounded Blacksmith override is active
@@ -56,11 +65,21 @@ jobs:
           LINUX_RUNNER: ${{ vars.LINUX_RUNNER }}
           NAS_RUNNER_HEARTBEAT: ${{ vars.NAS_RUNNER_HEARTBEAT }}
           NAS_RUNNER_OUTAGE_UNTIL: ${{ vars.NAS_RUNNER_OUTAGE_UNTIL }}
+          ALLOW_OVERFLOW: ${{ inputs.allow-overflow }}
+          ELIGIBLE_EVENT: ${{ github.event_name == 'pull_request' || (github.event_name == 'push' && github.ref == 'refs/heads/main') }}
+          HYPER_MS_LIN_IDLE_HEARTBEAT: ${{ vars.HYPER_MS_LIN_IDLE_HEARTBEAT }}
         run: |
           set -euo pipefail
           runner='["self-hosted","Linux","X64","tf-nas-ephemeral","fabdesk"]'
           now="$(date +%s)"
           idle=false
+          overflow=false
+          overflow_idle=false
+          if [[ "${HYPER_MS_LIN_IDLE_HEARTBEAT:-}" =~ ^[1-9][0-9]{0,9}$ ]] &&
+             [ "$HYPER_MS_LIN_IDLE_HEARTBEAT" -le "$now" ] &&
+             [ $((now - HYPER_MS_LIN_IDLE_HEARTBEAT)) -le 20 ]; then
+            overflow_idle=true
+          fi
           # This heartbeat proves idle capacity only. A stale heartbeat does not
           # prove an outage: a busy runner stops publishing it too.
           if [[ "${NAS_RUNNER_HEARTBEAT:-}" =~ ^[1-9][0-9]{0,9}$ ]] &&
@@ -85,6 +104,11 @@ jobs:
           elif [ "$linux_choice" = github-hosted ]; then
             # Bootstrap a new repository without a private runner registration.
             runner='"ubuntu-latest"'
+          elif [ "$idle" = false ] && [ "$overflow_idle" = true ] &&
+               [ "${ALLOW_OVERFLOW:-false}" = true ] && [ "${ELIGIBLE_EVENT:-false}" = true ]; then
+            # The caller uses only the immutable, group-allowlisted workflow.
+            # Keep the normal runner output for every other workload.
+            overflow=true
           elif [ "$idle" = false ] &&
                [[ "${NAS_RUNNER_OUTAGE_UNTIL:-}" =~ ^[1-9][0-9]{0,9}$ ]] &&
                [ "$NAS_RUNNER_OUTAGE_UNTIL" -gt "$now" ] &&
@@ -94,4 +118,5 @@ jobs:
             runner="$(jq -cn --arg label "$BLACKSMITH_RUNNER" '$label')"
           fi
           echo "runner=$runner" >> "$GITHUB_OUTPUT"
+          echo "overflow=$overflow" >> "$GITHUB_OUTPUT"
           echo "Selected runner: $runner"

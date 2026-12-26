@@ -31,8 +31,7 @@ export function registerIpc(supervisor: CoreSupervisor): void {
     if (win) popupAppMenu(win, { x: typeof p.x === "number" ? p.x : 0, y: typeof p.y === "number" ? p.y : 0 });
   });
   ipcMain.handle("fabdesk:local-auth-allowed", () => localAuthAllowed());
-  // No build check here: the sign-in screen's Cmd+L / Ctrl+L reveal may turn local mode on in a
-  // packaged build, and `setLocalAuth` writes the `.fabdesk-dev` marker the core requires.
+  // No build check here: the sign-in screen offers local use in packaged builds too, and `setLocalAuth` writes the `.fabdesk-dev` marker the core requires.
   ipcMain.handle("fabdesk:set-local-auth", async (_e, enabled: unknown) => {
     const on = enabled === true;
     setLocalAuth(on);

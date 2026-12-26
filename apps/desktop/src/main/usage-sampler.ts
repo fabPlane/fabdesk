@@ -7,13 +7,15 @@ export const SAMPLE_MS = 15_000;
 export const REPORT_MS = 60_000;
 export const IDLE_AFTER_SECONDS = 60;
 
-export type UsageReport = { activeSeconds: number; openSeconds: number };
+/** `since` (epoch ms) lets the core drop time from before a sign-in, sign-out or consent change. */
+export type UsageReport = { since: number; activeSeconds: number; openSeconds: number };
 
 export class UsageSampler {
   private activeMs = 0;
   private openMs = 0;
   private lastSample: number;
   private lastReport: number;
+  private since: number;
   private timer: ReturnType<typeof setInterval> | null = null;
   private readonly now: () => number;
 
@@ -28,7 +30,7 @@ export class UsageSampler {
     },
   ) {
     this.now = opts.now ?? Date.now;
-    this.lastSample = this.lastReport = this.now();
+    this.lastSample = this.lastReport = this.since = this.now();
   }
 
   start(): void {
@@ -59,14 +61,17 @@ export class UsageSampler {
 
   async report(): Promise<void> {
     this.lastReport = this.now();
-    const { activeMs, openMs } = this;
+    const { activeMs, openMs, since } = this;
+    // The next report's first sample measures from the last one, not from now.
+    this.since = this.lastSample;
     if (openMs === 0) return;
     this.activeMs = 0;
     this.openMs = 0;
     const sent = await this.opts
-      .report({ activeSeconds: activeMs / 1_000, openSeconds: openMs / 1_000 })
+      .report({ since, activeSeconds: activeMs / 1_000, openSeconds: openMs / 1_000 })
       .catch(() => false);
     if (sent) return;
+    this.since = since;
     this.activeMs += activeMs;
     this.openMs += openMs;
   }

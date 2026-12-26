@@ -84,9 +84,12 @@ fabdesk-core.exe mcp --standalone --mode edit --project "C:\Boards\LED"
 
 - **Empty folder** — Ask the agent to build your board. It calls
   `project_create` with no arguments. This requires KiCad CLI.
-- **Saved KiCad folder** — Ask the agent to edit a copy. It calls
-  `project_import_copy` with no arguments and asks you to approve
-  `LED-fabplane` beside the original. The source stays read-only.
+- **Saved KiCad folder** — Ask for a review, an edit, or both. Standalone
+  review reads the saved files. The first design edit requests approval to
+  work in a sibling folder such as `LED-fabplane`. The original stays read-only.
+  The copy has an `imported-original` checkpoint for `board_revision` compare
+  and restore. Explicit `--mode review` disables editing and copy setup.
+  Use `project_import_copy` to choose a different destination.
 
 The agent refreshes its tools, checks `fabplane_status` and continues
 in the same session. If the client caches tools, reconnect with

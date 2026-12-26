@@ -1,4 +1,6 @@
+import type { HostAdapter } from "@fabdesk/client-core";
 import { Button, Spinner } from "../components/ui";
+import { UpdateNotice } from "../components/UpdateNotice";
 import type { CoreStatusInfo } from "./types";
 
 /** Shown while the core daemon is starting, restarting or has crashed (no client available yet). */
@@ -6,10 +8,13 @@ export function CoreStatusScreen({
   status,
   onRestart,
   onOpenLogs,
+  host,
 }: {
   status: CoreStatusInfo | null;
   onRestart?: (() => void) | undefined;
   onOpenLogs?: (() => void) | undefined;
+  /** Lets a crashed core be fixed by updating the app; there is no CoreProvider here to read it from. */
+  host?: HostAdapter | undefined;
 }) {
   const state = status?.state ?? "starting";
   const crashed = state === "crashed" || state === "stopped";
@@ -29,6 +34,7 @@ export function CoreStatusScreen({
               )}
               {onOpenLogs && <Button onClick={onOpenLogs}>Open logs</Button>}
             </div>
+            {host && <UpdateNotice host={host} />}
           </>
         ) : (
           <>

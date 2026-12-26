@@ -129,7 +129,8 @@ describe("funnel HTTP", () => {
   });
 
   test("POST /usage sends the time to the person who used it", async () => {
-    const post = (body: unknown) => api("/usage", { method: "POST", body: JSON.stringify(body) });
+    const post = (body: object) =>
+      api("/usage", { method: "POST", body: JSON.stringify({ since: Date.now(), ...body }) });
     expect((await post({ activeSeconds: -1, openSeconds: 5 })).status).toBe(400);
     expect((await post({ activeSeconds: 30, openSeconds: 60 })).status).toBe(200);
     expect((await post({ activeSeconds: 15, openSeconds: 60 })).status).toBe(200);

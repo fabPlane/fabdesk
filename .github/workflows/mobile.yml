@@ -1,45 +1,39 @@
 # apps/mobile is deliberately not a root workspace: an Expo dependency tree in the root lockfile
 # would install on every CI job, all four release runners and the daily `bun audit`. It therefore
-# needs its own job, which only runs when the app or the packages it aliases actually change.
+# needs its own workflow.
+#
+# Manual only while mobile work is paused: nothing here runs on a push, a pull request or a
+# release. After changing apps/mobile (or packages/client-core / packages/protocol in a way the
+# app depends on), run it by hand: Actions → Mobile → Run workflow, on the branch to check.
 name: Mobile
 
 on:
-  push:
-    branches: [main]
-    paths:
-      - "apps/mobile/**"
-      - "packages/client-core/**"
-      - "packages/protocol/**"
-      - ".github/workflows/mobile.yml"
-      - ".github/workflows/select-linux-runner.yml"
-      - ".github/workflows/select-macos-runner.yml"
-      - ".gitmodules"
-      - "bun.lock"
-      - "package.json"
   workflow_dispatch:
-  pull_request:
-    paths:
-      - "apps/mobile/**"
-      - "packages/client-core/**"
-      - "packages/protocol/**"
-      - ".github/workflows/mobile.yml"
-      - ".github/workflows/select-linux-runner.yml"
-      - ".github/workflows/select-macos-runner.yml"
-      - ".gitmodules"
-      - "bun.lock"
-      - "package.json"
+    inputs:
+      eas-build:
+        description: "Also queue an EAS preview build (iOS + Android); off runs the checks only"
+        type: boolean
+        default: true
+      version:
+        description: "Version to stamp into the EAS build, e.g. 0.4.78 (blank: latest release tag)"
+        type: string
+        default: ""
 
 concurrency:
-  group: mobile-${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  group: mobile-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
   select-linux-runner:
     uses: ./.github/workflows/select-linux-runner.yml
     secrets: inherit
+    with:
+      allow-overflow: true
 
-  verify:
+  verify-default:
+    name: Mobile verification (default runner)
     needs: select-linux-runner
+    if: needs.select-linux-runner.outputs.overflow == 'false'
     runs-on: ${{ fromJSON(needs.select-linux-runner.outputs.runner) }}
     steps:
       - uses: actions/checkout@v5
@@ -69,7 +63,9 @@ jobs:
           curl --fail --show-error --location --retry 3 --connect-timeout 15 --max-time 120 \
             -H 'Accept: application/octet-stream' \
             https://api.github.com/repos/oven-sh/bun/releases/assets/521567984 \
-            -o "$install_dir/bun.zip"
+            -o "$install_dir/bun.zip" ||
+            curl -fsSL --retry 3 --connect-timeout 15 --max-time 120 \
+              https://github.com/oven-sh/bun/releases/download/bun-v1.4.0/bun-linux-x64.zip -o "$install_dir/bun.zip"
           echo "2d03fb5fb83ac8b567aca0a281b2ce1a1a19d488f56c2968d88c3f25e92fe452  $install_dir/bun.zip" | sha256sum -c -
           unzip -q "$install_dir/bun.zip" -d "$install_dir"
           test -x "$install_dir/bun-linux-x64/bun"
@@ -106,6 +102,11 @@ jobs:
           persist-credentials: false
 
       - name: Install (root)
+        # The Expo client imports workspace sources, not the Electron executable.
+        # Retain all other install hooks (e.g. esbuild), but do not fetch a desktop
+        # runtime merely to typecheck, test and bundle a mobile client.
+        env:
+          FABDESK_SKIP_ELECTRON_INSTALL: "1"
         run: bun install --frozen-lockfile
         working-directory: source
 
@@ -132,14 +133,46 @@ jobs:
         run: bunx expo export --platform android --output-dir "$RUNNER_TEMP/mobile-export"
         working-directory: source/apps/mobile
 
-  # Internal-distribution build on EAS (docs/mobile-release.md). Cloud builds cost credits, so a
-  # merge to main never queues one: the nightly `release.yml` run builds once a day, and this job
-  # exists for a build on demand (Actions → Mobile → Run workflow). It skips itself with a notice
+  verify-overflow:
+    needs: select-linux-runner
+    if: needs.select-linux-runner.outputs.overflow == 'true'
+    permissions:
+      contents: read
+    uses: fabPlane/fabdesk/.github/workflows/overflow-verify.yml@5339e0db501bfc31ae11505f88a74e35c817d3fb
+    with:
+      kind: mobile
+
+  verify:
+    name: verify
+    needs: [select-linux-runner, verify-default, verify-overflow]
+    if: ${{ always() }}
+    runs-on: ubuntu-latest
+    permissions: {}
+    steps:
+      - name: Require exactly the selected verification path
+        env:
+          SELECTION: ${{ needs.select-linux-runner.result }}
+          OVERFLOW: ${{ needs.select-linux-runner.outputs.overflow }}
+          DEFAULT_RESULT: ${{ needs.verify-default.result }}
+          OVERFLOW_RESULT: ${{ needs.verify-overflow.result }}
+        run: |
+          set -euo pipefail
+          [[ "$SELECTION" == success ]] || exit 1
+          case "$OVERFLOW" in
+            true) [[ "$DEFAULT_RESULT" == skipped && "$OVERFLOW_RESULT" == success ]] ;;
+            false) [[ "$DEFAULT_RESULT" == success && "$OVERFLOW_RESULT" == skipped ]] ;;
+            *) exit 1 ;;
+          esac
+
+  # Internal-distribution build on EAS (docs/mobile-release.md). Cloud builds cost credits, so
+  # untick `eas-build` when only the checks are wanted. It skips itself with a notice
   # when the EXPO_TOKEN secret is absent (forks, or before `eas init` has been run). `--no-wait`
   # queues the build and returns; the result lands on expo.dev and in the EAS notification.
   eas-preview:
     needs: [verify, select-linux-runner]
-    if: github.event_name == 'workflow_dispatch'
+    # One verification path is always skipped, and a skip anywhere up the chain skips this job too
+    # unless its condition has a status function. The iOS jobs below need the same.
+    if: ${{ !cancelled() && needs.verify.result == 'success' && inputs.eas-build }}
     runs-on: ${{ fromJSON(needs.select-linux-runner.outputs.runner) }}
     steps:
       - name: Check for EXPO_TOKEN
@@ -182,6 +215,19 @@ jobs:
         run: bun install --frozen-lockfile
         working-directory: apps/mobile
 
+      # The committed app.json keeps a placeholder version; the stamped one is uncommitted, which
+      # EAS includes (eas.json has no requireCommit).
+      - if: steps.gate.outputs.run == 'true'
+        name: Stamp version
+        env:
+          VERSION: ${{ inputs.version }}
+        run: |
+          set -euo pipefail
+          if [ -z "$VERSION" ]; then
+            VERSION=$(git ls-remote --tags --refs origin 'v*' | sed 's|.*refs/tags/v||' | grep -E '^[0-9]+\.[0-9]+\.[0-9]+$' | sort -V | tail -1)
+          fi
+          bun run scripts/set-version.ts "$VERSION"
+
       # EAS_PROJECT_ID is read by app.config.ts so the id need not be committed before `eas init`
       # has been run on a workstation; once app.json carries it the variable is redundant.
       - if: steps.gate.outputs.run == 'true'
@@ -199,14 +245,14 @@ jobs:
     permissions:
       contents: write
     uses: ./.github/workflows/select-macos-runner.yml
-    if: vars.MOBILE_E2E == '1'
+    if: ${{ !cancelled() && needs.verify.result == 'success' && vars.MOBILE_E2E == '1' }}
     with:
       require-ios: true
       minimum-memory-mib: 8192
 
   e2e-ios:
     needs: [verify, select-ios-runner]
-    if: ${{ vars.MOBILE_E2E == '1' }}
+    if: ${{ !cancelled() && needs.select-ios-runner.result == 'success' && vars.MOBILE_E2E == '1' }}
     # The shared Mac image has Xcode and iOS simulators; overflow uses Blacksmith.
     runs-on: ${{ fromJSON(needs.select-ios-runner.outputs.runner) }}
     timeout-minutes: 60

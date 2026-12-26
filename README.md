@@ -46,6 +46,10 @@ fabplane-mcp doctor ./my-board
 cd ./my-board
 ```
 
+By default, init writes both client configurations. Use `fabplane-mcp init ./my-board --client claude`
+or `--client codex` for one client, or `--client none` if you already registered the server globally.
+For scripts, `fabplane-mcp call --quiet ./my-board project_status` suppresses bridge logs and returns JSON even on tool errors (exit code 1).
+
 Open Claude Code or Codex in the new folder and ask it to run `fabplane_status`.
 Accept the client's normal trust prompt. To inspect an existing board, register
 `fabplane-mcp --mode review --project /absolute/path/to/board.kicad_pcb`.

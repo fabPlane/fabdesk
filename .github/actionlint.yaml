@@ -5,3 +5,5 @@ self-hosted-runner:
     - blacksmith-6vcpu-macos-15
     - tf-nas-ephemeral
     - fabdesk
+    - hyper-ms-lin-ephemeral
+    - fabdesk-overflow

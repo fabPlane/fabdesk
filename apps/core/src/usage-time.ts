@@ -9,7 +9,12 @@ const IDLE_REPORT_MS = 60 * 60_000;
 
 export type UsageSeconds = { active_seconds: number; open_seconds: number; agent_seconds: number };
 
+/** A desktop report: seconds sampled from `since` (epoch ms, same computer) until now. */
+export type UsageReport = { since: number; activeSeconds: number; openSeconds: number };
+
 export class UsageTime {
+  /** Reports that began before this mix two people, or opted-out time, and are dropped. */
+  private boundary = 0;
   private activeMs = 0;
   private openMs = 0;
   private agentMs = 0;
@@ -31,8 +36,8 @@ export class UsageTime {
     this.flushTimer.unref?.();
   }
 
-  add(usage: { activeSeconds: number; openSeconds: number }): void {
-    if (!this.opts.allowed()) return;
+  add(usage: UsageReport): void {
+    if (!this.opts.allowed() || usage.since < this.boundary) return;
     this.activeMs += usage.activeSeconds * 1_000;
     this.openMs += usage.openSeconds * 1_000;
   }
@@ -70,8 +75,19 @@ export class UsageTime {
     if (usage.active_seconds + usage.open_seconds + usage.agent_seconds > 0) this.opts.send(usage);
   }
 
-  /** Forget unsent time (opt-out). */
-  clear(): void {
+  /** The person changes: send what the core has as theirs; the desktop's unsent part is dropped. */
+  cut(): void {
+    this.flush(true);
+    this.boundary = this.now();
+  }
+
+  /** Consent changes: forget unsent time here and in the desktop. */
+  reset(): void {
+    this.clear();
+    this.boundary = this.now();
+  }
+
+  private clear(): void {
     this.activeMs = 0;
     this.openMs = 0;
     this.agentMs = 0;

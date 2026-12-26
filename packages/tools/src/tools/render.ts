@@ -507,7 +507,7 @@ export const render_view = defineTool({
         });
         additions.push(airwires(report.unconnected));
       }
-      if (overlays.includes("refdes")) additions.push(referenceLabels(await readFile(board, "utf8")));
+      if (overlays.includes("refdes")) additions.push(referenceLabels(await readFile(board, "utf8"), plotted));
       svg = svg.replace("</svg>", () => additions.join("\n") + "</svg>");
     }
     const svgPath = p(project, PROJECT_FILES.renders, "pcb-view.svg");

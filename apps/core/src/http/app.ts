@@ -70,6 +70,7 @@ import { DEFAULT_QUOTE_ARCHIVE, fabQuoteArchivePaths, inspectFabQuoteRevision } 
 import type { CoreConfig } from "../config";
 import type { Store } from "../db";
 import type { Funnel } from "../funnel";
+import type { UsageReport } from "../usage-time";
 import type { JobRunner } from "../jobs";
 import type { McpSessionManager } from "../mcp-sessions";
 import { InvalidParentDirectory, type ProjectStore } from "../projects";
@@ -145,7 +146,7 @@ export type AppDeps = {
   /** Speak-to-the-agent transcription. Tests inject a fake provider. */
   speech?: SpeechService;
   /** Seconds of hands-on use and open windows since the desktop's last report. */
-  onUsage?: (usage: { activeSeconds: number; openSeconds: number }) => void;
+  onUsage?: (usage: UsageReport) => void;
   /** Onboarding funnel snapshot + website handoff. */
   funnel?: Funnel;
   /** GitHub work hub. Tests inject one with a fake fetch; otherwise built on the data folder. */
@@ -1251,7 +1252,7 @@ export function createApp(deps: AppDeps): Hono<Env> {
     if (deps.listener === "remote" || !deps.onUsage) return c.json({ error: "not found" }, 404);
     const seconds = z.number().min(0).max(86_400);
     const parsed = z
-      .object({ activeSeconds: seconds, openSeconds: seconds })
+      .object({ since: z.number().min(0), activeSeconds: seconds, openSeconds: seconds })
       .safeParse(await c.req.json().catch(() => null));
     if (!parsed.success) return c.json({ error: "invalid body" }, 400);
     deps.onUsage(parsed.data);

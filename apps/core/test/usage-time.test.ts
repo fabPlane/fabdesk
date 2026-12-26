@@ -29,26 +29,40 @@ test("overlapping agent runs count once and sleep is not counted", () => {
 
 test("open-only time waits for an hour or for close", () => {
   const { sent, usage } = setup();
-  usage.add({ activeSeconds: 0, openSeconds: 1_800 });
+  usage.add({ since: 1_000_000, activeSeconds: 0, openSeconds: 1_800 });
   usage.flush();
   expect(sent).toEqual([]);
-  usage.add({ activeSeconds: 0, openSeconds: 1_800 });
+  usage.add({ since: 1_000_000, activeSeconds: 0, openSeconds: 1_800 });
   usage.flush();
-  usage.add({ activeSeconds: 0, openSeconds: 60 });
+  usage.add({ since: 1_000_000, activeSeconds: 0, openSeconds: 60 });
   usage.close();
   expect(sent.map((u) => u.open_seconds)).toEqual([3_600, 60]);
 });
 
 test("time while opted out is never sent, even after opting back in", () => {
   const { sent, state, usage } = setup();
-  usage.add({ activeSeconds: 30, openSeconds: 30 });
+  usage.add({ since: 1_000_000, activeSeconds: 30, openSeconds: 30 });
   state.allowed = false;
-  usage.clear();
+  usage.reset();
   usage.runStarted("a");
-  usage.add({ activeSeconds: 30, openSeconds: 30 });
+  usage.add({ since: 1_000_000, activeSeconds: 30, openSeconds: 30 });
   state.now += 10_000;
   usage.runEnded("a");
   state.allowed = true;
+  usage.reset();
+  // The desktop's report still spans the opted-out time.
+  usage.add({ since: 1_000_000, activeSeconds: 40, openSeconds: 40 });
   usage.close();
   expect(sent).toEqual([]);
+});
+
+test("a report spanning a change of person is dropped, later ones count", () => {
+  const { sent, state, usage } = setup();
+  usage.add({ since: state.now, activeSeconds: 20, openSeconds: 20 });
+  state.now += 30_000;
+  usage.cut();
+  usage.add({ since: state.now - 10_000, activeSeconds: 50, openSeconds: 50 });
+  usage.add({ since: state.now, activeSeconds: 5, openSeconds: 5 });
+  usage.close();
+  expect(sent.map((u) => u.active_seconds)).toEqual([20, 5]);
 });

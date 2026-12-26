@@ -67,13 +67,18 @@ try {
   console.log("PASS verified job-local GitHub CLI archive and binary");
 
   const ci = workflow("ci");
-  const bunSetup = ci.jobs.verify!.steps!.find((step) => step.name === "Recover Bun installation through the release API")?.run;
-  assert(bunSetup, "Bun recovery setup is missing");
-  assert.equal(
-    workflow("mobile").jobs.verify!.steps!.find((step) => step.name === "Recover Bun installation through the release API")?.run,
-    bunSetup,
-    "Mobile verification must use the same verified Bun recovery",
-  );
+  const recovery = (job: { steps?: Step[] } | undefined) =>
+    job?.steps?.find((step) => step.name === "Recover Bun installation through the release API")?.run;
+  const bunSetup = recovery(ci.jobs["verify-default"]);
+  assert(bunSetup, "Bun recovery setup is missing from the default Core verification");
+  const overflow = workflow("overflow-verify");
+  for (const [label, job] of [
+    ["default Mobile", workflow("mobile").jobs["verify-default"]],
+    ["protected overflow Core", overflow.jobs.core],
+    ["protected overflow Mobile", overflow.jobs.mobile],
+  ] as const) {
+    assert.equal(recovery(job), bunSetup, `${label} must use the same verified Bun recovery`);
+  }
   const recoveredBun = run(bunSetup, "bun-recovery");
   assert.equal(recoveredBun.result.exitCode, 0, recoveredBun.result.stderr.toString());
   const bunExecutable = join(recoveredBun.installed, "bun");
@@ -91,10 +96,12 @@ try {
   }
   console.log("PASS verified job-local Bun recovery archive and binary");
 
-  // Replay the same trusted archive offline for every release job using the alias.
+  // Simulate a rate-limited asset API and replay the trusted archive only on the direct download.
   rmSync(join(bin, "curl"));
-  writeFileSync(join(bin, "curl"), '#!/bin/bash\nwhile [ "$#" -gt 0 ]; do\n  if [ "$1" = -o ]; then /bin/cp "$CI_TEST_ARCHIVE" "$2"; exit; fi\n  shift\ndone\nexit 1\n', { mode: 0o755 });
+  writeFileSync(join(bin, "curl"), '#!/bin/bash\ncase "$*" in *https://api.github.com/*) exit 22 ;; *https://github.com/*/releases/download/*) ;; *) exit 1 ;; esac\nwhile [ "$#" -gt 0 ]; do\n  if [ "$1" = -o ]; then /bin/cp "$CI_TEST_ARCHIVE" "$2"; exit; fi\n  shift\ndone\nexit 1\n', { mode: 0o755 });
   const archive = join(scan.installed, "gh.tar.gz");
+  const fallbackBun = run(bunSetup, "bun-direct", { CI_TEST_ARCHIVE: join(recoveredBun.installed, "..", "bun.zip") });
+  assert.equal(fallbackBun.result.exitCode, 0, fallbackBun.result.stderr.toString());
   for (const job of ["version", "build", "release", "website"]) {
     const installed = run(setup(release.jobs[job]!), `release-${job}`, { CI_TEST_ARCHIVE: archive });
     assert.equal(installed.result.exitCode, 0, installed.result.stderr.toString());

@@ -80,6 +80,7 @@ export type AttachOptions = {
   initialToolsets?: ToolsetId[];
   /** Exact initial registry tools. Used by clients that snapshot the list at turn start. */
   initialTools?: string[];
+  mapToolArgs?: (name: string, args: Record<string, unknown>) => Record<string, unknown>;
   /** Toolsets excluded from MCP registration. */
   excludeToolsets?: readonly ToolsetId[];
   /** Skip resources (e.g. lightweight test servers). */
@@ -252,7 +253,7 @@ export function attachToRegistry(
             ? setInterval(() => send(last.pr, last.note), heartbeatMs())
             : null;
         try {
-          const output = await registry.invoke(def.name, args, (projectRef, _def, board) =>
+          const output = await registry.invoke(def.name, opts.mapToolArgs?.(def.name, args) ?? args, (projectRef, _def, board) =>
             ctxFactory({
               def,
               projectRef,

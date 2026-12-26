@@ -3,7 +3,7 @@ import { footprintCopperSignature } from "./footprint-copper";
 import { randomUUID } from "node:crypto";
 import { existsSync, readFileSync, readdirSync } from "node:fs";
 import { join } from "node:path";
-import { childLists, listSpanAt, type Span } from "../sexpr";
+import { kid, kids, parseSexpr, childLists, listSpanAt, type Span } from "../sexpr";
 import { fpAttrFlags, stop } from "./sch";
 import { footprintSpans, pose, sideOf, appendRaw } from "./text";
 import { g, f4, mod } from "./fmt";
@@ -170,6 +170,33 @@ export interface SwapLog {
   pads_without_place: string[];
   sym_flags: { in_bom: string; dnp: string };
   copper_preserved: boolean;
+  mask_paste_changes: ReturnType<typeof maskPasteChanges>;
+}
+
+/** Report manufacturing layer changes per physical pad, retaining duplicate pad numbers. */
+function maskPasteChanges(before: string, after: string) {
+  const describe = (text: string) => {
+    const fp = parseSexpr(text);
+    const margins = (node: typeof fp) => ["solder_mask_margin", "solder_paste_margin", "solder_paste_margin_ratio"]
+      .map(key => kid(node, key)?.[1] ?? kid(fp, key === "solder_paste_margin_ratio" ? "solder_paste_ratio" : key)?.[1] ?? null)
+      .map(value => value === null ? null : Number(value));
+    return kids(fp, "pad").map(pad => {
+      const [maskMm, pasteMm, pasteRatio] = margins(pad);
+      const layers = (kid(pad, "layers") ?? []).slice(1).filter(layer => /\.(Mask|Paste)$/.test(String(layer))).sort();
+      return { pad: pad[1], at: kid(pad, "at")?.slice(1, 3).map(Number), layers, maskMm, pasteMm, pasteRatio };
+    });
+  };
+  const old = describe(before), next = describe(after);
+  const difference = (left: typeof old, right: typeof old) => {
+    const available = right.map(row => JSON.stringify(row));
+    return left.filter(row => {
+      const i = available.indexOf(JSON.stringify(row));
+      if (i < 0) return true;
+      available.splice(i, 1);
+      return false;
+    });
+  };
+  return { removed: difference(old, next), added: difference(next, old) };
 }
 
 /** Rebuild footprint `ref` from `libId`, keeping pose, pad-number -> net map and sheet path. `side` flips it. */
@@ -188,7 +215,7 @@ export function swapFootprint(text: string, projectDir: string, ref: string, lib
   const preserved = footprintCopperSignature(text, ref) === footprintCopperSignature(next, ref);
   return {
     text: next,
-    log: { ref, from: info.lib, to: libId, library_file: lib.src, pads_without_place: missing, sym_flags: fpAttrFlags(fresh), copper_preserved: preserved },
+    log: { ref, from: info.lib, to: libId, library_file: lib.src, pads_without_place: missing, sym_flags: fpAttrFlags(fresh), copper_preserved: preserved, mask_paste_changes: maskPasteChanges(text.slice(info.span.start, info.span.end), fresh) },
   };
 }
 

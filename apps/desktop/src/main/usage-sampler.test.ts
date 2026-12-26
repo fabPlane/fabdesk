@@ -32,7 +32,7 @@ test("only focused time with recent input is active", async () => {
   state.open = false;
   step();
   await sampler.report();
-  expect(reports).toEqual([{ activeSeconds: 15, openSeconds: 45 }]);
+  expect(reports).toEqual([{ since: 0, activeSeconds: 15, openSeconds: 45 }]);
 });
 
 test("sleep is not counted and nothing open sends nothing", async () => {
@@ -42,7 +42,7 @@ test("sleep is not counted and nothing open sends nothing", async () => {
   state.open = false;
   step();
   await sampler.report();
-  expect(reports).toEqual([{ activeSeconds: 30, openSeconds: 30 }]);
+  expect(reports).toEqual([{ since: 0, activeSeconds: 30, openSeconds: 30 }]);
 });
 
 test("time the core did not take is kept for the next report", async () => {
@@ -53,5 +53,15 @@ test("time the core did not take is kept for the next report", async () => {
   state.accept = true;
   step();
   await sampler.report();
-  expect(reports).toEqual([{ activeSeconds: 30, openSeconds: 30 }]);
+  expect(reports).toEqual([{ since: 0, activeSeconds: 30, openSeconds: 30 }]);
+});
+
+test("each report starts where the last one's samples ended", async () => {
+  const { reports, state, sampler, step } = setup();
+  step();
+  state.now += 5_000;
+  await sampler.report();
+  step(10_000);
+  await sampler.report();
+  expect(reports.map((r) => [r.since, r.openSeconds])).toEqual([[0, 15], [SAMPLE_MS, 15]]);
 });

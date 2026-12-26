@@ -35,7 +35,7 @@ describe("showDevSignInOptions", () => {
     expect(showDevSignInOptions({ devBuild: true, revealed: false })).toBe(true);
   });
 
-  test("the reveal also works in a packaged build, so local mode stays reachable there", () => {
+  test("the reveal also works in a packaged build", () => {
     expect(showDevSignInOptions({ devBuild: false, revealed: true })).toBe(true);
     expect(showDevSignInOptions({ devBuild: undefined, revealed: true })).toBe(true);
   });

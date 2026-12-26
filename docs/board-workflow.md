@@ -161,3 +161,19 @@ Explicit review inputs live in `.fabdesk/board/review/intent.json` as `review_in
 Routing attempts are cheap; vary router settings with connect.variants and compare the measured results.
 
 On an existing `board_edit` candidate, `mode:"proof"` reads the plan id from the candidate ledger; an optional supplied id must match. KRT connect failures quote the router reason and offer a ready `connect.variants` call, including half the current grid spacing and KRT’s `escalation:"fab"`. Replies list KiCad findings once, compare counts with the board before the edit, and mark changes since the previous measurement. Saving keeps the router results and pair measurements; routing choices after saving create a new candidate from the saved board. Pads outside the outline are reported and left to KiCad DRC of the finished board.
+
+### Mounting holes, board notes and library swaps
+
+Use `pcb_copper` with `mountingHoleKeepouts: [{reference: "H1", clearance: 0.5}]`
+for a keepout extending 0.5 mm beyond the mounting pads. It blocks tracks,
+vias and pours while allowing the hole's own pad. Set `copper: false` on
+the preset when a plated hole must connect to a pour.
+
+For board notes, `texts[].align` accepts `left`, `center` or `right`. The
+position anchors each line horizontally and the whole block vertically.
+Use a newline or literal `\n` between lines. Estimated bounds outside the
+outline box produce warnings. Check the rendered result on irregular boards.
+
+For a library update, stage a `board_eco` footprint swap without adoption.
+Review the old and new library identifiers, `mask_paste_changes` and
+`copper_preserved` in the swap log before adopting. Check DRC and parity.

@@ -19,6 +19,18 @@ apt_options=(
   -o "Debug::NoLocking=1"
   -o "APT::Sandbox::User=$(id -un)"
 )
+# Both tools are in Ubuntu's `main`. Reading only its package list is about 9 MB
+# instead of 55 MB, most of which is `universe`. Same mirrors, signatures and keys.
+ubuntu_sources=/etc/apt/sources.list.d/ubuntu.sources
+if [ -f "$ubuntu_sources" ] && grep -Eq '^Components:.*\bmain\b' "$ubuntu_sources"; then
+  mkdir -p "$tools/sources"
+  sed -E 's/^Components:.*/Components: main/' "$ubuntu_sources" > "$tools/sources/ubuntu.sources"
+  apt_options+=(
+    -o "Dir::Etc::sourcelist=/dev/null"
+    -o "Dir::Etc::sourceparts=$tools/sources"
+    -o "Acquire::Languages=none"
+  )
+fi
 # During mirror publication a signed Release file can briefly refer to a
 # different index size. Refresh metadata again, never trust a partial update.
 for delay in 10 30 0; do
