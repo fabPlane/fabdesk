@@ -33,3 +33,9 @@ test("a dev build offers both local use and the staging password form", () => {
 test("a host that cannot switch the core to local mode does not offer it", () => {
   expect(render({ devBuild: false })).not.toContain("Skip and run local mode");
 });
+
+test("the sign-in screen offers updates where the host can check for them", () => {
+  const checks = { updateStatus: async () => null, checkForUpdates: async () => { throw new Error("unused"); } };
+  expect(render(checks)).toContain("Check for updates");
+  expect(render({})).not.toContain("Check for updates");
+});

@@ -80,7 +80,10 @@ link after a headless Unix install reuses the same core without another download
    `id` to `release-notes.json`; it applies to the next release only.
 4. **In-app update check**: `@fabdesk/updates` fetches `https://fabplane.com/desktop/latest.json`
    at startup and every 6 hours (`FABDESK_UPDATE_URL` overrides), compares semver with the running
-   version and shows the update badge. Nothing downloads until the user clicks it.
+   version and shows the update badge. Nothing downloads until the user clicks it. The sign-in
+   screen and the core-failure screens carry the same badge, plus the running version and **Check
+   for updates** (`packages/ui/src/components/UpdateNotice.tsx`), so a build whose sign-in or core
+   is broken can still be replaced. That path uses only the Electron main process, never the core.
 5. **In-place update** (`apps/desktop/src/main/update-install.ts`): clicking the badge downloads
    the update with electron-updater, checks it against the manifest's SHA-256, and the badge
    becomes **Restart to update**. That click stops the core and the bridges, replaces the app and
