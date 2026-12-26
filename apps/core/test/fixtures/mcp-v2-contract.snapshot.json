@@ -5170,6 +5170,27 @@
               "minLength": 1,
               "type": "string"
             },
+            "sheetInterface": {
+              "additionalProperties": false,
+              "properties": {
+                "expectedChildSha256": {
+                  "pattern": "^[a-f0-9]{64}$",
+                  "type": "string"
+                },
+                "expectedRevision": {
+                  "pattern": "^[a-f0-9]{64}$",
+                  "type": "string"
+                },
+                "symbolInstancePath": {
+                  "maxLength": 2400,
+                  "type": "string"
+                }
+              },
+              "required": [
+                "symbolInstancePath"
+              ],
+              "type": "object"
+            },
             "sheetLimit": {
               "default": 25,
               "maximum": 9007199254740991,
@@ -10316,6 +10337,27 @@
               "minLength": 1,
               "type": "string"
             },
+            "sheetInterface": {
+              "additionalProperties": false,
+              "properties": {
+                "expectedChildSha256": {
+                  "pattern": "^[a-f0-9]{64}$",
+                  "type": "string"
+                },
+                "expectedRevision": {
+                  "pattern": "^[a-f0-9]{64}$",
+                  "type": "string"
+                },
+                "symbolInstancePath": {
+                  "maxLength": 2400,
+                  "type": "string"
+                }
+              },
+              "required": [
+                "symbolInstancePath"
+              ],
+              "type": "object"
+            },
             "sheetLimit": {
               "default": 25,
               "maximum": 9007199254740991,
@@ -15436,6 +15478,27 @@
               "minLength": 1,
               "type": "string"
             },
+            "sheetInterface": {
+              "additionalProperties": false,
+              "properties": {
+                "expectedChildSha256": {
+                  "pattern": "^[a-f0-9]{64}$",
+                  "type": "string"
+                },
+                "expectedRevision": {
+                  "pattern": "^[a-f0-9]{64}$",
+                  "type": "string"
+                },
+                "symbolInstancePath": {
+                  "maxLength": 2400,
+                  "type": "string"
+                }
+              },
+              "required": [
+                "symbolInstancePath"
+              ],
+              "type": "object"
+            },
             "sheetLimit": {
               "default": 25,
               "maximum": 9007199254740991,
@@ -20553,6 +20616,27 @@
             "sheet": {
               "minLength": 1,
               "type": "string"
+            },
+            "sheetInterface": {
+              "additionalProperties": false,
+              "properties": {
+                "expectedChildSha256": {
+                  "pattern": "^[a-f0-9]{64}$",
+                  "type": "string"
+                },
+                "expectedRevision": {
+                  "pattern": "^[a-f0-9]{64}$",
+                  "type": "string"
+                },
+                "symbolInstancePath": {
+                  "maxLength": 2400,
+                  "type": "string"
+                }
+              },
+              "required": [
+                "symbolInstancePath"
+              ],
+              "type": "object"
             },
             "sheetLimit": {
               "default": 25,
@@ -25784,6 +25868,27 @@
               "minLength": 1,
               "type": "string"
             },
+            "sheetInterface": {
+              "additionalProperties": false,
+              "properties": {
+                "expectedChildSha256": {
+                  "pattern": "^[a-f0-9]{64}$",
+                  "type": "string"
+                },
+                "expectedRevision": {
+                  "pattern": "^[a-f0-9]{64}$",
+                  "type": "string"
+                },
+                "symbolInstancePath": {
+                  "maxLength": 2400,
+                  "type": "string"
+                }
+              },
+              "required": [
+                "symbolInstancePath"
+              ],
+              "type": "object"
+            },
             "sheetLimit": {
               "default": 25,
               "maximum": 9007199254740991,
@@ -26998,6 +27103,27 @@
           "sheet": {
             "minLength": 1,
             "type": "string"
+          },
+          "sheetInterface": {
+            "additionalProperties": false,
+            "properties": {
+              "expectedChildSha256": {
+                "pattern": "^[a-f0-9]{64}$",
+                "type": "string"
+              },
+              "expectedRevision": {
+                "pattern": "^[a-f0-9]{64}$",
+                "type": "string"
+              },
+              "symbolInstancePath": {
+                "maxLength": 2400,
+                "type": "string"
+              }
+            },
+            "required": [
+              "symbolInstancePath"
+            ],
+            "type": "object"
           },
           "sheetLimit": {
             "default": 25,
@@ -31985,6 +32111,27 @@
           "sheet": {
             "minLength": 1,
             "type": "string"
+          },
+          "sheetInterface": {
+            "additionalProperties": false,
+            "properties": {
+              "expectedChildSha256": {
+                "pattern": "^[a-f0-9]{64}$",
+                "type": "string"
+              },
+              "expectedRevision": {
+                "pattern": "^[a-f0-9]{64}$",
+                "type": "string"
+              },
+              "symbolInstancePath": {
+                "maxLength": 2400,
+                "type": "string"
+              }
+            },
+            "required": [
+              "symbolInstancePath"
+            ],
+            "type": "object"
           },
           "sheetLimit": {
             "default": 25,
@@ -37002,6 +37149,27 @@
           "sheet": {
             "minLength": 1,
             "type": "string"
+          },
+          "sheetInterface": {
+            "additionalProperties": false,
+            "properties": {
+              "expectedChildSha256": {
+                "pattern": "^[a-f0-9]{64}$",
+                "type": "string"
+              },
+              "expectedRevision": {
+                "pattern": "^[a-f0-9]{64}$",
+                "type": "string"
+              },
+              "symbolInstancePath": {
+                "maxLength": 2400,
+                "type": "string"
+              }
+            },
+            "required": [
+              "symbolInstancePath"
+            ],
+            "type": "object"
           },
           "sheetLimit": {
             "default": 25,
