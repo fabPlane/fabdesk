@@ -3,7 +3,8 @@ import { snapshotProjectDependencies, visiblePublishedFile } from "@fabdesk/tool
 /** Hono application: auth + origin guard, control API, tools/jobs, MCP, events. */
 import { readFile, stat, mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { threadTitleFrom } from "../thread-title";
-import { MCP_SESSION_CONTRACT } from "@fabdesk/protocol";
+import { benchReport } from "../bench";
+import { BenchChange, MCP_SESSION_CONTRACT } from "@fabdesk/protocol";
 import { withRouterRuntime } from "./router-runtime";
 import { basename, extname, isAbsolute, join } from "node:path";
 import { Hono, type Context } from "hono";
@@ -382,6 +383,16 @@ export function createApp(deps: AppDeps): Hono<Env> {
   app.get("/projects/:id", async (c) => {
     const d = await deps.projects.detail(c.req.param("id"));
     return d ? c.json(d) : c.json({ error: "not found" }, 404);
+  });
+  app.on(["GET", "POST"], "/projects/:id/bench", async (c) => {
+    if (deps.listener !== "local" || deps.tokens.lookup(c.get("token"))?.kind !== "daemon")
+      return c.json({ error: "Manual readings require the local desktop." }, 403);
+    const project = await deps.projects.handle(c.req.param("id"));
+    if (!project) return c.json({ error: "not found" }, 404);
+    const change = c.req.method === "POST" ? BenchChange.parse(await c.req.json().catch(() => null)) : undefined;
+    if (change) await deps.projects.assertNoWorktreeConflict(project, { explicitAbsoluteRef: false, cwd: process.cwd() });
+    c.header("Cache-Control", "no-store");
+    return c.json(await benchReport(deps.config.home, project, change));
   });
   app.get("/projects/:id/board-sources", async (c) => {
     const project = await deps.projects.handle(c.req.param("id"));
