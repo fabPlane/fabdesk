@@ -1,0 +1,149 @@
+name: Fast macOS iteration artifact
+
+# Developer-only snapshot: no distribution certificate, Apple notarization,
+# GitHub Release, updater feed, or production handoff. The regular Release
+# workflow remains responsible for signed/notarized distribution packages.
+on:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - ".github/workflows/fast-macos-iteration.yml"
+      - "scripts/test-fast-macos-iteration.ts"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: mac-iteration-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    if: github.event_name == 'workflow_dispatch' || github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: macos-15
+    timeout-minutes: 20
+    env:
+      FABDESK_CHANNEL: internal
+      FABDESK_REQUIRE_KICAD_BUNDLE: "true"
+      FABDESK_REQUIRE_BUNDLED_KICAD: "1"
+      CSC_IDENTITY_AUTO_DISCOVERY: "false"
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          submodules: false
+          persist-credentials: false
+      - name: Initialize public CLI and CAD submodules
+        run: git submodule update --init --depth 1 vendor/fabplane-cli vendor/fab_cad
+      - name: Resolve the fab_pcb pin
+        id: fab-pcb
+        run: echo "commit=$(git ls-tree HEAD vendor/fab_pcb | awk '{print $3}')" >> "$GITHUB_OUTPUT"
+      - name: Check out the pinned fab_pcb workspace
+        uses: actions/checkout@v5
+        with:
+          repository: fabPlane/fab_pcb
+          ref: ${{ steps.fab-pcb.outputs.commit }}
+          path: vendor/fab_pcb
+          token: ${{ github.token }}
+          persist-credentials: false
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.4.0
+      - name: Validate developer-only workflow scope
+        run: bun run scripts/test-fast-macos-iteration.ts
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 22
+          package-manager-cache: false
+      - run: bun install --frozen-lockfile
+      - name: Build internal core
+        run: bun run --cwd apps/core build --only bun-darwin-arm64 --channel internal
+      - name: Resolve exact bundled KiCad release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          commit="$(tr -d '[:space:]' < vendor/fab_pcb/packages/proto/KICAD_COMMIT)"
+          sha10="${commit:0:10}"
+          releases="$(curl -fsSL -H "Authorization: Bearer $GH_TOKEN" \
+            -H "X-GitHub-Api-Version: 2022-11-28" \
+            "https://api.github.com/repos/fabPlane/kicad/releases?per_page=100")"
+          tag="$(printf '%s' "$releases" | jq -r --arg s "$sha10" \
+            '.[] | .tag_name | select(startswith("nightly-") and endswith("-" + $s))' | head -1)"
+          if [ -z "$tag" ]; then
+            echo "::error title=no exact KiCad nightly::No nightly release matches FabPCB KICAD_COMMIT $commit"
+            exit 1
+          fi
+          echo "FABDESK_KICAD_RELEASE=$tag" >> "$GITHUB_ENV"
+      - name: Stage bundled KiCad
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          FABDESK_KICAD_REPO: fabPlane/kicad
+        run: bun run scripts/stage-kicad-bundle.ts --target bun-darwin-arm64 --require
+      - name: Stage FabPlane PCB backend
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          commit="$(git -C vendor/fab_pcb rev-parse HEAD)"
+          target="bun-darwin-arm64"
+          target="${target/bun-/}"
+          tag="backend-${commit:0:10}"
+          asset="fp-pcb-backend-${target}.tar.gz"
+          mkdir -p "dist/pcb/$target" "$RUNNER_TEMP/fp-pcb"
+          if [ -z "${GH_TOKEN:-}" ]; then
+            echo "::error::Missing workflow token for public fabPlane/fab_pcb release reads"
+            exit 1
+          fi
+          if ! gh release download "$tag" --repo fabPlane/fab_pcb --pattern "$asset" --dir "$RUNNER_TEMP/fp-pcb"; then
+            echo "::error title=missing FabPCB backend release::fabPlane/fab_pcb has no GitHub Release $tag for vendor/fab_pcb pin $commit. Publish that tag with fp-pcb-backend-<target>.tar.gz for linux-x64, darwin-arm64, and windows-x64, or pin vendor/fab_pcb to a commit that already has a matching backend-<sha10> release. Download uses the workflow token for this public release."
+            exit 1
+          fi
+          archive="$RUNNER_TEMP/fp-pcb/$asset"
+          # Library snapshots may retain clone metadata. It is not runtime data, bloats the
+          # installer, and macOS codesign cannot rewrite read-only Git pack indexes.
+          tar --exclude='*/.git' --exclude='*/.git/*' -xzf "$archive" -C "dist/pcb/$target"
+          test -f "dist/pcb/$target/bundle.json"
+          # shellcheck disable=SC2016
+          bun -e 'const m=await Bun.file(process.argv[1]).json(); if(m.target!==process.argv[2]) throw new Error(`bundle target ${m.target} != ${process.argv[2]}`)' "dist/pcb/$target/bundle.json" "$target"
+          # shellcheck disable=SC2016
+          bun -e 'const m=await Bun.file(process.argv[1]).json(); if(!m.fabRouter) throw new Error("backend does not contain fab_router")' "dist/pcb/$target/bundle.json"
+          # shellcheck disable=SC2016
+          bun -e 'const {dirname,join}=await import("node:path"); const path=process.argv[1]; const m=await Bun.file(path).json(); if(!m.freerouting?.jar || !m.freerouting?.java) throw new Error("backend does not contain Freerouting"); for(const p of [m.freerouting.jar,m.freerouting.java]) if(!await Bun.file(join(dirname(path),p)).exists()) throw new Error(`backend Freerouting file missing: ${p}`)' "dist/pcb/$target/bundle.json"
+      - name: Build renderer/main
+        run: bun run --cwd apps/desktop build
+      - name: Create ad-hoc signed app (no distribution signing)
+        shell: bash
+        env:
+          # electron-builder normally skips code signing on all PRs. This
+          # same-repo hosted test has no distribution credentials; explicitly
+          # allow only its ad-hoc identity so the native signature can be checked.
+          CSC_FOR_PULL_REQUEST: "true"
+        run: |
+          set -euo pipefail
+          ulimit -Sn 65536
+          cd apps/desktop
+          bunx electron-builder --config electron-builder.config.cjs --config.mac.identity=- --config.mac.notarize=false --mac --arm64 --dir --publish never
+      - name: Archive developer snapshot
+        shell: bash
+        run: |
+          set -euo pipefail
+          app="apps/desktop/release/mac-arm64/fabPlane.app"
+          test -d "$app"
+          codesign --verify --deep --strict "$app"
+          # Confirm developer artifact is ad-hoc rather than accidentally
+          # distribution-signed. This is not a public installer.
+          codesign -dv --verbose=4 "$app" 2>&1 | grep -q 'Signature=adhoc'
+          mkdir -p iteration-out
+          ditto -c -k --sequesterRsrc --keepParent --zlibCompressionLevel 1 "$app" "iteration-out/fabplane-iteration-mac-arm64.zip"
+      - name: Verify packaged app
+        run: bun run scripts/verify-installers.ts iteration-out --target bun-darwin-arm64
+      - name: Upload developer snapshot (not a release)
+        uses: actions/upload-artifact@v6
+        with:
+          name: fabplane-dev-mac-arm64-${{ github.sha }}
+          path: iteration-out/
+          compression-level: 0
+          if-no-files-found: error
+          retention-days: 3

@@ -8,6 +8,24 @@ same version helper. Public releases continue to use `0.3.<workflow run number>`
 The next release includes the canvas workspace notes in `release-notes.json`.
 Changing this baseline or merging the PR does not itself publish a release.
 
+## Fast macOS developer iterations
+
+Run **Fast macOS iteration artifact** from Actions to build a Mac arm64 app
+from a selected branch without reserving a public release. It resolves the
+same exact KiCad and FabPCB runtime pins as Release, builds the internal core
+and renderer, uses ad-hoc (not Developer ID) signing on a disposable GitHub
+hosted Mac, verifies the signed bundle and packaged native runtime, and uploads
+one clearly labelled developer ZIP for three days. It does not use signing,
+notarization, analytics, or publishing secrets and does not create a release,
+update the website, or modify the installed updater feed.
+
+This is for developer/native smoke testing only, not a distribution installer,
+a Gatekeeper/notarization acceptance test, or a substitute for normal Release.
+Use Release to qualify signed public installers and updater delivery. The
+workflow automatically tests changes to its own definition on same-repository
+PRs; other iterations are manually dispatched.
+
+
 ## Desktop and MCP distribution
 
 The public release job renders `install.sh` and `install.ps1` from the verified
