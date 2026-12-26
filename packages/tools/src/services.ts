@@ -983,9 +983,10 @@ export interface SimService {
     analysis: SimAnalysis;
     engine?: "spicey" | "ngspice";
     ngspicePath?: string;
+    strictOp?: boolean;
     signal?: AbortSignal;
   }): Promise<SimResult>;
-  findNgspice(explicit?: string | null): Promise<string | null>;
+  findNgspice(explicit?: string | null, signal?: AbortSignal): Promise<string | null>;
 }
 
 export type RouteRunState =
