@@ -5,15 +5,17 @@ in [mobile.md](mobile.md); this is the pipeline around it. Everything below runs
 root unless it says `apps/mobile`.
 
 ```
- release.yml  version ─┬─ build (desktop × 4)  ─ release ─ website          nightly 03:00 Bangkok / dispatch
-                       └─ mobile: stamp app.json → typecheck/test → eas build --profile preview (EXPO_TOKEN)
- mobile.yml   verify (typecheck, test, expo export) ─┬─ eas-preview   dispatch only, EXPO_TOKEN
-                                                     └─ e2e-ios       vars.MOBILE_E2E == '1'
+ release.yml  version ─── build (desktop × 4)  ─ release ─ website          nightly 03:00 Bangkok / dispatch
+ mobile.yml   verify (typecheck, test, expo export) ─┬─ eas-preview   `eas-build` input, EXPO_TOKEN
+ (by hand)                                           └─ e2e-ios       vars.MOBILE_E2E == '1'
 ```
 
-Cloud builds are deliberate, not per-merge: the nightly `release.yml` run queues one preview
-build a day, and `mobile.yml`'s `eas-preview` runs only when someone presses **Run workflow**.
-Merging to `main` verifies the app (typecheck, tests, a Metro bundle) and nothing more.
+Mobile work is paused, so all mobile CI is manual: pushes, pull requests and releases do not
+check or build the app. When something changes for mobile, open Actions → **Mobile** → **Run
+workflow** and pick the branch. It verifies the app (typecheck, tests, a Metro bundle), then
+queues an EAS preview build; untick `eas-build` to run the checks only. Changes to
+`packages/client-core` or `packages/protocol` can break the app without any check failing, so
+expect to fix that drift on the first run after a pause.
 
 ## One-time setup (a human, once)
 
@@ -26,7 +28,7 @@ credentials, and a Sentry project. In order:
    so; change `owner` to match. Until the id is committed, CI can pass it as the `EAS_PROJECT_ID`
    repository variable (read by `app.config.ts`).
 2. **`EXPO_TOKEN` secret.** An Expo access token for the team (expo.dev → Account settings →
-   Access tokens) as a repository secret. Both workflows skip their EAS steps with a notice while
+   Access tokens) as a repository secret. `mobile.yml` skips its EAS steps with a notice while
    it is absent, so adding it is what turns cloud builds on.
 3. **Apple.** The first `eas build --platform ios --profile preview` run interactively on a
    workstation creates the distribution certificate and an ad-hoc provisioning profile under the
@@ -100,7 +102,8 @@ Info.plist carries camera, photo library (attachments) and local-network strings
 
 ## Versions and build numbers
 
-`scripts/set-version.ts <version>` (run by `release.yml`) stamps `expo.version` in
+`scripts/set-version.ts <version>` (run by `mobile.yml`'s EAS job, with its `version` input or
+the latest release tag) stamps `expo.version` in
 `apps/mobile/app.json` and derives one integer for both stores — `0.3.512` → `300512`
 (`major·10⁸ + minor·10⁵ + patch`) — written to `ios.buildNumber` and `android.versionCode`.
 Derived rather than counted so it needs no state and is monotonic in the release order
