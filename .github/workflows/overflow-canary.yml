@@ -1,0 +1,16 @@
+name: Isolated overflow verification canary
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/overflow-canary.yml'
+permissions:
+  contents: read
+jobs:
+  core:
+    uses: fabPlane/fabdesk/.github/workflows/overflow-verify.yml@5339e0db501bfc31ae11505f88a74e35c817d3fb
+    with:
+      kind: core
+  mobile:
+    uses: fabPlane/fabdesk/.github/workflows/overflow-verify.yml@5339e0db501bfc31ae11505f88a74e35c817d3fb
+    with:
+      kind: mobile
