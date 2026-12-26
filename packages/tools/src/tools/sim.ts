@@ -1,6 +1,7 @@
 /** Sim toolset: SPICE netlist and simulation. */
 import { readFile } from "node:fs/promises";
 import { z } from "zod/v4";
+import { cornerSchema, runCorners } from "./sim-corners";
 import { PROJECT_FILES, ensureDir } from "../fs";
 import { defineTool, ToolError } from "../registry";
 import type { SimAnalysis } from "../services";
@@ -44,10 +45,11 @@ export const sim_run = defineTool({
   toolset: "sim",
   title: "Run SPICE simulation",
   description:
-    "Export the saved native schematic to SPICE and simulate it: op, tran, or ac. Engine spicey is bundled; ngspice requires an available binary. Writes reports/spice.json and returns node voltages or branch currents.",
+    "Export the saved native schematic to SPICE and simulate it: op, tran, or ac. Engine spicey is bundled; ngspice requires an available binary. With corners, checks bounded resistor/DC voltage cases in scratch (op, ngspice only). Otherwise writes reports/spice.json and returns node voltages or branch currents.",
   inputSchema: {
     analysis: z.enum(["op", "tran", "ac"]).default("op"),
-    engine: z.enum(["spicey", "ngspice"]).default("spicey"),
+    engine: z.enum(["spicey", "ngspice"]).optional(),
+    corners: cornerSchema.optional(),
     stopS: z.number().positive().optional().describe("tran: stop time in seconds"),
     stepS: z.number().positive().optional().describe("tran: step in seconds"),
     startHz: z.number().positive().optional().describe("ac: start frequency"),
@@ -62,7 +64,8 @@ export const sim_run = defineTool({
     idempotentHint: true,
   },
   longRunning: true,
-  handler: async ({ analysis, engine, stopS, stepS, startHz, stopHz, points, limit }, ctx) => {
+  handler: async ({ analysis, corners, engine = corners ? "ngspice" : "spicey", stopS, stepS, startHz, stopHz, points, limit }, ctx) => {
+    if (corners) return runCorners(ctx, corners, analysis, engine);
     const project = ctx.requireProject();
     const cli = await requireKicad(ctx);
     const schematic = await requireSchematic(project);

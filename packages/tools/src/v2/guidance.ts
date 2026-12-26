@@ -482,7 +482,7 @@ export function buildWorkflowGuide(
         nextSteps.push("Use `schematic_inspect` and `board_check` (`drc: false, erc: true`) to review the circuit without modifying files.");
       } else {
         prerequisites.push("The `sim` domain is enabled (`sim_run` is available).");
-        nextSteps.push("Inspect target nodes with `schematic_inspect`, then run `sim_run` with the requested analysis (operating point, transient, AC, or DC sweep).");
+        nextSteps.push("Inspect target nodes with `schematic_inspect`, then run `sim_run` for op, tran or ac. For explicit resistor/DC source cases, use op with corners and ngspice.");
       }
       expectedOutputs.push("Measured node voltages, currents, transfer curves, or schematic connectivity findings.");
       verification.push("Cross-check simulated operating limits against component ratings from `part_describe` and `board.intent.json`.");
