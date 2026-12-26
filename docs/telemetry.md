@@ -8,6 +8,9 @@ The onboarding drop-off funnel is a separate lightweight HTTP `/capture/` from `
 (also no SDK). It is documented in [onboarding-funnel.md](onboarding-funnel.md) and is off unless
 `POSTHOG_KEY` is set. That path is not gated by usage-archive consent.
 
+Usage time (`fabdesk_usage`) also takes that path; see
+[onboarding-funnel.md](onboarding-funnel.md#usage-time).
+
 This is not the consented usage archive of conversations and run dumps. That path is documented
 in [usage-data-backup.md](usage-data-backup.md). Product analytics never includes design files.
 
@@ -50,7 +53,7 @@ blocking startup.
 | Name | When |
 | --- | --- |
 | `app_open` | Core start, every launch |
-| `app.active` | Core start, at most once per 24 hours counted from the last heartbeat the API accepted (DAU/WAU/MAU heartbeat) |
+| `app.active` | DAU/WAU/MAU heartbeat. Core start, if the API accepted none in the last 24 hours; and hands-on use of the desktop, once per UTC day, so an app left running counts on each day it is used |
 | `project_created` | A project is created (`draft: true` for an idea draft) |
 | `ai_run` | An in-app agent run starts (`agentId`, e.g. `claude`) |
 | `export` | An agent tool named `export_*` is used (`exportTool`, e.g. `export_gerbers`) |

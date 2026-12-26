@@ -19,6 +19,7 @@ import { VERSION } from "./config";
 import type { Store } from "./db";
 import type { DesignService } from "@fabdesk/tools";
 import { logger, errMsg } from "./log";
+import type { UsageSeconds } from "./usage-time";
 
 declare const FABDESK_POSTHOG_KEY: string | undefined;
 declare const FABDESK_POSTHOG_HOST: string | undefined;
@@ -240,6 +241,18 @@ export class Funnel {
     }
     this.enqueue(() => this.capture({ event, distinct_id: distinctId, properties, timestamp }));
     return true;
+  }
+
+  /** Usage time repeats, so unlike `record` it is neither stored locally nor limited to once. */
+  recordUsage(usage: UsageSeconds): void {
+    if (!this.optedIn()) return;
+    const body: FunnelCapture = {
+      event: "fabdesk_usage",
+      distinct_id: this.distinctId(),
+      properties: { ...this.eventProperties(), ...usage },
+      timestamp: this.now().toISOString(),
+    };
+    this.enqueue(() => this.capture(body, () => this.optedIn()));
   }
 
   /** Snapshot the owner when the action happens, never when its batch finishes. */

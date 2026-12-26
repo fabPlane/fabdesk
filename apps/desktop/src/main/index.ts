@@ -1,4 +1,4 @@
-import { app, ipcMain, dialog, BrowserWindow, nativeTheme, session, shell } from "electron";
+import { app, ipcMain, dialog, BrowserWindow, nativeTheme, powerMonitor, session, shell } from "electron";
 import { join, resolve } from "node:path";
 import { mkdir, rename, symlink } from "node:fs/promises";
 import { randomUUID } from "node:crypto";
@@ -50,6 +50,7 @@ import {
 } from "@fabdesk/protocol";
 import { OpenSharedProjectQueue } from "./open-shared-project";
 import { OpenCatalogQueue } from "./open-catalog";
+import { UsageSampler, type UsageReport } from "./usage-sampler";
 
 const openSharedProject = new OpenSharedProjectQueue();
 openSharedProject.offer(process.argv);
@@ -58,6 +59,7 @@ openCatalog.offer(process.argv);
 
 let launchHandoff: FunnelHandoff = collectFunnelHandoff({ argv: process.argv, env: process.env });
 let supervisor: CoreSupervisor | null = null;
+let usageSampler: UsageSampler | null = null;
 
 function corePosthogEnv(): Record<string, string> {
   const out: Record<string, string> = {};
@@ -84,6 +86,18 @@ function postFunnelHandoff(handoff: FunnelHandoff, info: CoreInfo | null = super
     },
     body: JSON.stringify(handoff),
   }).catch(() => {});
+}
+
+async function postUsage(usage: UsageReport): Promise<boolean> {
+  const info = supervisor?.info() ?? null;
+  if (!isCoreReady(info)) return false;
+  const res = await fetch(`${info.url}/usage`, {
+    method: "POST",
+    headers: { authorization: `Bearer ${info.token}`, "content-type": "application/json" },
+    body: JSON.stringify(usage),
+    signal: AbortSignal.timeout(1_000),
+  });
+  return res.ok;
 }
 
 function deliverFunnelHandoff(next: FunnelHandoff): void {
@@ -182,6 +196,7 @@ async function stopBackendsForQuit(): Promise<void> {
   remoteMills?.stop();
   printers?.stop();
   try {
+    await usageSampler?.stop();
     await supervisor?.stop({ shutdown: true }).catch(() => {});
     await Promise.all([pcbSupervisor?.stop(), cadSupervisor?.stop(), fabMill?.shutdown()]);
     await flushSentry();
@@ -494,6 +509,13 @@ if (!app.requestSingleInstanceLock()) {
     updates.start();
     coreStartup = supervisor.start();
     createWindow();
+    usageSampler = new UsageSampler({
+      windowOpen: () => BrowserWindow.getAllWindows().length > 0,
+      windowFocused: () => BrowserWindow.getFocusedWindow() !== null,
+      idleSeconds: () => powerMonitor.getSystemIdleTime(),
+      report: postUsage,
+    });
+    usageSampler.start();
     // Startup deep links stay queued for take() after the renderer mounts.
     // Sending here is always lost because webContents has not loaded yet.
     // CI / smoke runs: quit on their own after N ms (FABDESK_SMOKE_MS).

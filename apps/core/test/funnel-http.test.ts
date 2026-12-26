@@ -128,6 +128,24 @@ describe("funnel HTTP", () => {
     expect((pcb?.properties as { source?: string } | undefined)?.source).toBe("pcb");
   });
 
+  test("POST /usage sends the time to the person who used it", async () => {
+    const post = (body: object) =>
+      api("/usage", { method: "POST", body: JSON.stringify({ since: Date.now(), ...body }) });
+    expect((await post({ activeSeconds: -1, openSeconds: 5 })).status).toBe(400);
+    expect((await post({ activeSeconds: 30, openSeconds: 60 })).status).toBe(200);
+    expect((await post({ activeSeconds: 15, openSeconds: 60 })).status).toBe(200);
+    const person = daemon.funnel.distinctId();
+    daemon.bus.emit({ ts: Date.now(), topic: "auth.state", state: { mode: "fabplane", status: "signed_out" } });
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    await daemon.funnel.flush();
+    const usage = captures.filter((b) => b.event === "fabdesk_usage");
+    expect(usage).toHaveLength(1);
+    expect(usage[0]!.properties).toMatchObject({
+      distinct_id: person, active_seconds: 45, open_seconds: 120, agent_seconds: 0, utm_source: "newsletter",
+    });
+    expect(daemon.funnel.distinctId()).not.toBe(person);
+  });
+
   test("board activation requires a real successful build, including external calls", async () => {
     const wait = () => new Promise((resolve) => setTimeout(resolve, 50));
     daemon.bus.emit({
