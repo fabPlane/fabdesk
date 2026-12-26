@@ -7,7 +7,6 @@ import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { mkdtemp } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { LOCAL_PRINCIPAL } from "@fabdesk/auth-client";
 import { FUNNEL_EVENTS, type FunnelSnapshot } from "@fabdesk/protocol";
 import type { CoreServices } from "@fabdesk/tools";
 import { Store } from "../src/db";
@@ -15,6 +14,7 @@ import { serve, type Daemon } from "../src/serve";
 import { mockServices } from "../../../packages/tools/test/mock-services";
 
 const PRE_ANON = "anon_pre_try_install";
+const ACCOUNT = { subject: "account-e2e-proof", handle: "tester" };
 const PH_ID = "ph_try_reddit_e2e";
 const OPEN_URL = "fabplane://open?ph_id=ph_try_reddit_e2e&utm_source=reddit&utm_campaign=test";
 
@@ -131,7 +131,31 @@ afterAll(async () => {
 });
 
 describe("funnel e2e PostHog /capture/ proof", () => {
+  test("local mode stays anonymous and never counts as signed in", async () => {
+    expect(named("$identify")).toHaveLength(0);
+    const snap = await snapshot();
+    expect(snap.identifiedSubject).toBeNull();
+    expect(snap.distinctId).toBe(PH_ID);
+    expect(snap.events.some((e) => e.event === "onboarding_signed_in")).toBe(false);
+  });
+
+  test("skipping sign-in is captured once, on the same person as the launch", async () => {
+    const skip = () => api("/funnel/events", { method: "POST", body: JSON.stringify({ event: "onboarding_sign_in_skipped" }) });
+    expect(await (await skip()).json()).toEqual({ recorded: true });
+    expect(await (await skip()).json()).toEqual({ recorded: false });
+    await daemon.funnel.flush();
+    expect(named("onboarding_sign_in_skipped")).toHaveLength(1);
+    expect(props(named("onboarding_sign_in_skipped")[0])["distinct_id"]).toBe(PH_ID);
+  });
+
   test("fabplane://open first-touch aliases, identifies with $set_once, and captures launch", async () => {
+    daemon.bus.emit({
+      ts: Date.now(),
+      topic: "auth.state",
+      state: { mode: "fabplane", status: "signed_in", principal: ACCOUNT },
+    });
+    await wait();
+    await daemon.funnel.flush();
     expect(capturePaths.every((p) => p === "/capture/" || p === "/capture")).toBe(true);
     expect(captures.every((b) => b.api_key === "phc_e2e_proof")).toBe(true);
     const alias = named("$create_alias")[0];
@@ -140,7 +164,7 @@ describe("funnel e2e PostHog /capture/ proof", () => {
     expect(props(alias)["alias"]).toBe(PH_ID);
     const identify = named("$identify")[0];
     expect(identify).toBeDefined();
-    expect(props(identify)["distinct_id"]).toBe(LOCAL_PRINCIPAL.subject);
+    expect(props(identify)["distinct_id"]).toBe(ACCOUNT.subject);
     expect(props(identify)["$anon_distinct_id"]).toBe(PH_ID);
     expect(props(identify)["$set_once"]).toEqual({
       utm_source: "reddit",
@@ -154,7 +178,7 @@ describe("funnel e2e PostHog /capture/ proof", () => {
       utmSource: "reddit",
       utmCampaign: "test",
     });
-    expect(snap.identifiedSubject).toBe(LOCAL_PRINCIPAL.subject);
+    expect(snap.identifiedSubject).toBe(ACCOUNT.subject);
     expect(snap.events.some((e) => e.event === "onboarding_app_launched")).toBe(true);
     expect(snap.events.some((e) => e.event === "onboarding_landing")).toBe(true);
     expect(snap.events.some((e) => e.event === "onboarding_signed_in")).toBe(true);
@@ -218,7 +242,7 @@ describe("funnel e2e PostHog /capture/ proof", () => {
 
   test("sign-out resets identity; opt-out silences further /capture/ posts", async () => {
     const before = await snapshot();
-    expect(before.identifiedSubject).toBe(LOCAL_PRINCIPAL.subject);
+    expect(before.identifiedSubject).toBe(ACCOUNT.subject);
     daemon.bus.emit({
       ts: Date.now(),
       topic: "auth.state",
@@ -230,7 +254,7 @@ describe("funnel e2e PostHog /capture/ proof", () => {
     expect(signedOut.distinctId.startsWith("anon_")).toBe(true);
     expect(signedOut.distinctId).not.toBe(PRE_ANON);
     expect(signedOut.distinctId).not.toBe(PH_ID);
-    expect(signedOut.distinctId).not.toBe(LOCAL_PRINCIPAL.subject);
+    expect(signedOut.distinctId).not.toBe(ACCOUNT.subject);
     expect(signedOut.handoff.phId).toBe(PH_ID);
     const patched = await api("/settings", {
       method: "PATCH",

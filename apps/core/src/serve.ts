@@ -459,16 +459,18 @@ export async function serve(opts: ServeOptions = {}): Promise<Daemon> {
     },
   );
   const signedIn = auth.state();
+  // Local mode is "signed in" as one shared principal; identifying it would merge every local user into one person.
+  const accountSubject = signedIn.mode === "fabplane" && signedIn.status === "signed_in"
+    ? signedIn.principal?.subject?.trim()
+    : undefined;
   const priorSubject = funnel.identifiedSubject();
   if (priorSubject && (signedIn.status === "signed_out" ||
-      (signedIn.status === "signed_in" && signedIn.principal?.subject?.trim() !== priorSubject))) {
+      (signedIn.status === "signed_in" && accountSubject !== priorSubject))) {
     funnel.resetIdentity();
   }
   funnel.recordLaunch(reportsProductEvents && telemetryEnabled() ? downloadOrigin : undefined);
   if (adopted.phId) funnel.record("onboarding_landing");
-  if (signedIn.status === "signed_in" && signedIn.principal?.subject) {
-    funnel.identify(signedIn.principal.subject);
-  }
+  if (accountSubject) funnel.identify(accountSubject);
   // In the background: a large history over a slow link must not hold the daemon's startup.
   if (hasArchiveConsent()) void startArchiveBackfill();
   productAnalytics.start();
@@ -480,7 +482,7 @@ export async function serve(opts: ServeOptions = {}): Promise<Daemon> {
       if (ev.event.topic === "auth.state") {
         setSentryUser(sentryUserFromAuth(ev.event.state));
         const subject = ev.event.state.principal?.subject?.trim();
-        if (ev.event.state.status === "signed_in" && subject) funnel.identify(subject);
+        if (ev.event.state.mode === "fabplane" && ev.event.state.status === "signed_in" && subject) funnel.identify(subject);
         else if (ev.event.state.status === "signed_out") funnel.resetIdentity();
       }
   });

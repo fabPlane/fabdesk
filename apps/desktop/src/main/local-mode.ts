@@ -3,9 +3,9 @@
  *
  * The core only honours `--local-auth` on the public channel when a `.fabdesk-dev` marker exists in
  * its home directory (FABDESK_HOME or the per-platform config dir; see @fabdesk/auth-client/home).
- * `localAuthAllowed()` reports whether local mode is offered without a reveal: dev builds, or a
- * packaged build that already carries the marker. Switching local mode on writes the marker in any
- * build, so the undocumented Cmd+L / Ctrl+L reveal on the sign-in screen works in packaged builds too.
+ * The sign-in screen offers local use in every build, and switching it on writes the marker.
+ * `localAuthAllowed()` only decides whether the account dialog shows its development options: dev
+ * builds, or a packaged build that already carries the marker.
  */
 import { app } from "electron";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
