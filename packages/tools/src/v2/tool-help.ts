@@ -8,7 +8,7 @@ const cues: Record<string, string> = {
   read_guide: "Workflow guide by topic (offline, no project).",
   project_status: "Project files, tools and DRC diff. help= for examples.",
   pcb_inspect: "Board geometry, pads, rules, nets, lengths, vias.",
-  schematic_inspect: "Sheets, firmwareMcu straps, wiring, traces.",
+  schematic_inspect: "Sheets, detail=readability, firmwareMcu straps, wiring, traces.",
   bom_extract: "Read-only BOM or PCB inventory, repeats, DNP.",
   board_check: "DRC, parity, ERC, lint, intent, mating, rails, drills, camDir.",
   parts_search: "Search KiCad symbols, footprints and LCSC parts.",

@@ -25,6 +25,7 @@ import { routerCapabilities } from "../routers/runtime";
 import { readProjectBom } from "../project-bom";
 import { defineTool, ToolError, type ToolContext, type ToolHandler } from "../registry";
 import { copperBoard, quality, qualityText, referenceFacts } from "../routing-quality";
+import { inspectReadability } from "../schematic-readability";
 import { inspectSavedSchematicOffline } from "../saved-schematic";
 import type { DesignRow, DesignSelect, DesignStatus, DrcReport } from "../services";
 import { compactTaskComparison, compareTaskCheckpoint, taskCheckpointText } from "../task-checkpoints";
@@ -961,11 +962,11 @@ export const schematic_inspect = defineTool({
   toolset: "core",
   title: "Inspect native schematic",
   description:
-    "Inspect the saved KiCad schematic hierarchy (detail=summary) or bounded live sheet objects (detail=authoring|full, or filtered by references/netNames/objectIds). Use traces to follow a pin to a supply or signal through series R/L/FB components. Pin coordinates are absolute sheet millimetres.",
+    "Inspect the saved KiCad schematic hierarchy (detail=summary) or bounded live sheet objects (detail=authoring|full, or filtered by references/netNames/objectIds). Use detail=readability for advisory label/text overlaps on one saved sheet (sheet is a project-relative .kicad_sch path, default root). Use traces to follow a pin to a supply or signal through series R/L/FB components. Pin coordinates are absolute sheet millimetres.",
   inputSchema: {
     firmwareMcu: z.string().min(1).optional().describe("MCU reference for saved XML pinmap and BME280 strap conflicts."),
     traces: z.array(traceQuery).min(1).max(16).optional(),
-    detail: z.enum(["summary", "authoring", "full"]).default("summary"),
+    detail: z.enum(["summary", "authoring", "full", "readability"]).default("summary"),
     sheet: z.string().min(1).optional(),
     references: z.array(z.string().min(1)).max(200).default([]),
     netNames: z.array(z.string().min(1)).max(200).default([]),
@@ -974,7 +975,7 @@ export const schematic_inspect = defineTool({
       .array(z.enum(["symbols", "pins", "wires", "labels", "junctions", "noConnects", "texts"]))
       .default(["symbols", "pins", "wires", "labels", "junctions", "noConnects", "texts"]),
     expand: z.enum(["none", "nets"]).default("none"),
-    limit: z.number().int().min(1).optional().describe("Max returned objects (clamped to 2000)."),
+    limit: z.number().int().min(1).optional().describe("Max returned objects (clamped to 2000). Readability returns up to 100 pairs and 100 unknown items (default 25 each)."),
     sheetOffset: z.number().int().nonnegative().default(0),
     sheetLimit: z.number().int().min(1).default(25).describe("Max sheets in hierarchy summary (clamped to 50)."),
   },
@@ -990,6 +991,30 @@ export const schematic_inspect = defineTool({
       throw new ToolError(
         "Assembly member schematic inspection supports detail=summary only.",
         "precondition",
+      );
+    }
+
+    if (detail === "readability") {
+      if (targeted || firmwareMcu || traces || expand !== "none") {
+        throw new ToolError("Readability scans a whole saved sheet. Use sheet and limit only.", "invalid_args");
+      }
+      const root = project.externalKicad?.boardSch ?? PROJECT_FILES.boardSch;
+      const report = await inspectReadability(
+        project.dir,
+        sheet ?? root,
+        project.externalKicad?.boardPro ?? root.replace(/\.kicad_sch$/, ".kicad_pro"),
+        Math.min(limit ?? 25, 100),
+      );
+      const cite = ({ ref, x, y }: { ref: string; x: number | null; y: number | null }) =>
+        `${ref} (${x ?? "?"}, ${y ?? "?"} mm)`;
+      return ok(
+        [
+          `${report.sheet} — advisory only. Showing ${report.overlaps.length} possible text overlap(s), ${report.unknownCount} unknown of ${report.scanned} items.${report.truncated ? " Partial results." : ""}`,
+          report.method,
+          ...report.overlaps.map(({ a, b }) => `Possible overlap of ${cite(a)} and ${cite(b)}`),
+          ...report.unknown.map(item => `Unknown geometry for ${cite(item)} — ${item.reason}`),
+        ].join("\n"),
+        report,
       );
     }
 
