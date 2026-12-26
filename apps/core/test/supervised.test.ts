@@ -187,6 +187,37 @@ async function pairPhone(label: string): Promise<string> {
 }
 
 describe("runtime mode", () => {
+  test("desktop and paired phone can patch mode, but an active run cannot disable supervision", async () => {
+    const t = await newThread();
+    const patch = (base: string, token: string, runtimeMode: Thread["runtimeMode"]) =>
+      fetch(`${base}/threads/${t.id}`, {
+        method: "PATCH",
+        headers: { "content-type": "application/json", authorization: `Bearer ${token}` },
+        body: JSON.stringify({ runtimeMode }),
+      });
+    const phone = await pairPhone("mode phone");
+    expect((await patch(remoteUrl, phone, "full")).status).toBe(200);
+    expect((await detail(t.id)).runtimeMode).toBe("full");
+    expect((await patch(daemon.url, daemon.token, "supervised")).status).toBe(200);
+    expect((await patch(daemon.url, "invalid", "full")).status).toBe(401);
+    expect((await detail(t.id)).runtimeMode).toBe("supervised");
+
+    const index = sessions.length;
+    try {
+      expect((await send(t.id, "hold:mode")).status).toBe(202);
+      await waitFor(() => gates.has("mode"));
+      const session = sessions[index]!;
+      expect(session.runtimeMode).toBe("supervised");
+      const res = await patch(daemon.url, session.mcp.token, "full");
+      expect({ status: res.status, mode: (await detail(t.id)).runtimeMode }).toEqual({
+        status: 403,
+        mode: "supervised",
+      });
+    } finally {
+      release("mode");
+    }
+  });
+
   test("threads carry it; the setting is the default for new ones", async () => {
     const plain = await json<Thread>(
       local("/threads", { method: "POST", body: JSON.stringify({ agentId: "claude" }) }),
@@ -242,6 +273,40 @@ describe("runtime mode", () => {
     expect(switched.status).toBe(400);
     expect((await detail(t.id)).agentId).toBe("claude");
   });
+});
+
+describe("supervised resolution authority", () => {
+  for (const [kind, prompt, topic, payload] of [
+    ["approvals", "approve:echo hello", "agent.approval_requested", { decision: "approve" }],
+    ["inputs", "ask", "agent.input_requested", { answer: "Buck" }],
+  ] as const) {
+    test(`the run cannot settle its own ${kind}, but the desktop can`, async () => {
+      const t = await newThread();
+      const bus = listen("agent.*");
+      try {
+        await bus.ready;
+        const index = sessions.length;
+        expect((await send(t.id, prompt)).status).toBe(202);
+        const requested = () => ofTopic(bus.events, topic).find((e) => e.threadId === t.id);
+        await waitFor(() => !!requested());
+        const { requestId } = requested()!;
+        const path = `/threads/${t.id}/${kind}/${requestId}`;
+        const headers = { authorization: `Bearer ${sessions[index]!.mcp.token}` };
+        const post = { method: "POST", body: JSON.stringify(payload) };
+
+        expect((await fetch(daemon.url + path, post)).status).toBe(401);
+        expect((await local(path, { ...post, headers })).status).toBe(403);
+        expect((await local(path, { ...post, headers, body: "{" })).status).toBe(403);
+        expect((await detail(t.id)).pending[kind].map((r) => r.requestId)).toEqual([requestId]);
+
+        expect((await local(path, post)).status).toBe(200);
+        await waitFor(() => ofTopic(bus.events, "agent.done").some((e) => e.threadId === t.id));
+        expect((await detail(t.id)).pending[kind]).toEqual([]);
+      } finally {
+        bus.close();
+      }
+    });
+  }
 });
 
 describe("approvals", () => {
