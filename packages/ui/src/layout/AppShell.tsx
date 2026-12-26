@@ -1,4 +1,4 @@
-import { useCoreClient } from "@fabdesk/client-core";
+import { isNotFoundError,projectIsGone,useCoreClient,useProject } from "@fabdesk/client-core";
 import { useEffect,useRef,useState } from "react";
 import { Panel,PanelGroup,PanelResizeHandle } from "react-resizable-panels";
 import type { CoreStatusInfo } from "../app/types";
@@ -62,6 +62,15 @@ function usePaneWidth(initialWidth: number) {
 export function AppShell(props: AppShellProps) {
   const client = useCoreClient();
   useEffect(() => { useUiStore.getState().setNavigationEndpoint(client.baseUrl); }, [client.baseUrl]);
+  // The saved window state can name a project that was deleted since. Go Home instead of showing its failed loads.
+  const projectId = useUiStore(s => s.activeProjectId), project = useProject(projectId);
+  const missing = !!projectId && !project.isFetching && isNotFoundError(project.error);
+  useEffect(() => {
+    if (!projectId || !missing) return;
+    let active = true;
+    void projectIsGone(client, projectId).then(gone => { if (active && gone) useUiStore.getState().leaveMissingProject(projectId); }).catch(() => {});
+    return () => { active = false; };
+  }, [client, projectId, missing]);
   const canvasMode = useUiStore((s) => s.canvasMode);
   const home = useUiStore(s => !s.activeProjectId && !s.activeThreadId);
   return <><AutomaticProjectPreviews />{canvasMode || home ? <CanvasWorkspace {...props} /> : <ClassicAppShell {...props} />}</>;
