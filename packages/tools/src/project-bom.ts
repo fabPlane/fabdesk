@@ -2,13 +2,14 @@ import { createHash } from "node:crypto";
 import { realpath } from "node:fs/promises";
 import { join, relative, sep } from "node:path";
 import { kicadVersionAtLeast } from "@fabdesk/kicad";
-import { ASSEMBLY_MANIFEST_PATH, NetlistFile, ProjectPartsFile, projectBomLines, type NetlistComponent, type ProjectBomSnapshot, type BomSourceCoverage } from "@fabdesk/protocol";
+import { ASSEMBLY_MANIFEST_PATH, bomExclusionIssue, bomExclusionReason, NetlistFile, ProjectPartsFile, projectBomLines, type NetlistComponent, type ProjectBomSnapshot, type BomSourceCoverage } from "@fabdesk/protocol";
 import { inspectOwnedProjectFile, inspectProjectBoardSources } from "./assembly";
 import { pcbInventoryFootprints } from "./board-file-rows";
 import { jailPath } from "./fs";
 import { ToolError, type ToolContext } from "./registry";
 import { inspectSavedSchematicOffline } from "./saved-schematic";
 import { componentFile,enrichBom } from "./component-identity";
+import { auditBom, type ApprovedParts } from "./bom-audit";
 import { parseNativeBomCsv } from "./bom-csv";
 
 export interface ExtractedBomExcludedItem {
@@ -28,6 +29,11 @@ export interface ProjectBomExtractResult extends ProjectBomSnapshot {
   excluded: {
     count: number;
     items?: ExtractedBomExcludedItem[];
+  };
+  audit?: {
+    scope: "caller-supplied-list";
+    exclusionCoverage: "reported" | "unknown";
+    results: ReturnType<typeof auditBom>;
   };
   issues: string[];
   unavailable?: Record<string, string>;
@@ -79,7 +85,7 @@ function validateDeclaredVariant(proText: string | null, variant: string): void 
  */
 export async function readProjectBom(
   ctx: ToolContext,
-  opts: { includeDnp?: boolean; variant?: string; pcb?: string } = {},
+  opts: { includeDnp?: boolean; variant?: string; pcb?: string; approvedParts?: ApprovedParts } = {},
 ): Promise<ProjectBomExtractResult> {
   if (ctx.board) {
     throw new ToolError(
@@ -129,6 +135,7 @@ export async function readProjectBom(
 
   const components: NetlistComponent[] = [];
   const excludedItems: ExtractedBomExcludedItem[] = [];
+  const exclusionIssues = new Map<string, "exclusion-conflict" | "exclusion-unknown">();
   const coverage: BomSourceCoverage[] = [];
   const issues: string[] = [];
   const unavailable: Record<string, string> = {};
@@ -419,6 +426,21 @@ export async function readProjectBom(
       }
 
       const includedRefs = new Set(projectBomLines(sourceComponents, []).flatMap((line) => line.refs));
+      if (opts.approvedParts) {
+        // Netlist flags and custom fields can filter rows after native exclusions.
+        for (const component of sourceComponents) {
+          const fitted = includedRefs.has(component.ref);
+          const issue = bomExclusionIssue(component, fitted);
+          if (issue) {
+            if (assembly) {
+              for (const instance of instanceIds) exclusionIssues.set(`${instance}:${component.ref}`, issue);
+            } else exclusionIssues.set(component.ref, issue);
+          }
+          if (fitted) continue;
+          const reason = bomExclusionReason(component);
+          if (reason && reason !== "virtual") pushExcluded({ ...component, reasons: [reason] });
+        }
+      }
       entry.componentCount = includedRefs.size;
       const included = (sourceComponents ?? []).filter((component) => includedRefs.has(component.ref));
       if (assembly) {
@@ -498,8 +520,15 @@ export async function readProjectBom(
     reader,
     excluded: {
       count: excludedItems.length,
-      ...(opts.includeDnp ? { items: excludedItems } : {}),
+      ...(opts.includeDnp || opts.approvedParts ? { items: excludedItems } : {}),
     },
+    ...(opts.approvedParts ? {
+      audit: {
+        scope: "caller-supplied-list",
+        exclusionCoverage: complete && !exclusionIssues.size && !unavailable["excluded_from_bom_list"] ? "reported" : "unknown",
+        results: auditBom(opts.approvedParts, components, lines, exclusionIssues),
+      },
+    } : {}),
     issues,
     ...(Object.keys(unavailable).length ? { unavailable } : {}),
   };
