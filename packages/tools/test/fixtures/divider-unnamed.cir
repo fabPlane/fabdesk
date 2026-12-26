@@ -1,5 +1,5 @@
 .title KiCad schematic
 R1 VIN Net-_R1--_ 1k
-V1 VIN 0 DC 5 
+V1 VIN 0 DC 5
 R2 Net-_R1--_ 0 3k
 .end
