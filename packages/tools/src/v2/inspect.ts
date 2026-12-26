@@ -5,6 +5,7 @@ import { loadIntent } from "./intent";
  * Fabdesk v2 inspection tools: `project_status`, `pcb_inspect`, and `schematic_inspect`.
  * Direct-engine, bounded outputs, flat typed schemas, zero v1 workflow ceremony.
  */
+import { inspectProbeAccess, probeTargets } from "./probe-access";
 import { toolHelp } from "./tool-help";
 import { traceQuery, traceLines, traceNets, savedXml } from "./schematic-paths";
 import { placementGeometry } from "@fabdesk/kicad";
@@ -547,6 +548,7 @@ function scopedBoardInspection<I extends z.ZodRawShape>(inspect: ToolHandler<I>)
   return (args, ctx) => {
     const design = ctx.services.design;
     const read = () => inspect(args, ctx);
+    if ("probeAccess" in args && args.probeAccess) return read();
     return design.withBoardInspection?.(ctx.requireProject().dir, read) ?? read();
   };
 }
@@ -557,8 +559,9 @@ export const pcb_inspect = defineTool({
   toolset: "core",
   title: "Inspect PCB geometry, nets, outline, rules, and routing quality",
   description:
-    "Inspect bounded facts from the saved PCB by kind, reference, net, layer, region, or point/radius. Components include padBbox and courtyardBbox in board mm when available from the saved board or live bridge. Supports outline (exact bounds + edgeIds for pcb_outline), routing_quality (per-net widths, lengths, vias, diff pairs), islandsOfNet (copper connectivity islands), includeRules (.kicad_pro design rules & netclasses), and mechanical (3D model bounds/coverage).",
+    "Inspect bounded facts from the saved PCB by kind, reference, net, layer, region, or point/radius. Components include padBbox and courtyardBbox in board mm when available from the saved board or live bridge. Supports outline (exact bounds + edgeIds for pcb_outline), routing_quality (per-net widths, lengths, vias, diff pairs), islandsOfNet (copper connectivity islands), includeRules (.kicad_pro design rules & netclasses), and mechanical (3D model bounds/coverage). Use probeAccess alone for a saved-pad nominal mask opening screen.",
   inputSchema: {
+    probeAccess: probeTargets.optional(),
     kinds: z.array(PcbInspectKind).min(1).max(13).optional(),
     references: z.array(z.string().min(1)).max(100).optional(),
     nets: z.array(z.string().min(1)).max(100).optional(),
@@ -592,7 +595,7 @@ export const pcb_inspect = defineTool({
   },
   annotations: READ_ONLY,
   handler: scopedBoardInspection(async (
-    { kinds, references, nets, layers, region, near, islandsOfNet, includeRules, mechanical, pcb, limitPerKind },
+    { probeAccess, kinds, references, nets, layers, region, near, islandsOfNet, includeRules, mechanical, pcb, limitPerKind },
     ctx,
   ) => {
     const project = ctx.requireProject();
@@ -611,6 +614,11 @@ export const pcb_inspect = defineTool({
     const rootBoardPath = p(project, PROJECT_FILES.boardPcb);
     const boardPath = pcb ? await jailPath(project.dir, pcb) : rootBoardPath;
     const boardRel = relative(project.dir, boardPath).split(sep).join("/") || PROJECT_FILES.boardPcb;
+    if (probeAccess) {
+      if (kinds || references || nets || layers || region || near || islandsOfNet || includeRules || mechanical)
+        throw new ToolError("Use probeAccess separately from other inspection queries.", "invalid_args");
+      return inspectProbeAccess(project.dir, boardRel, probeAccess);
+    }
     const isNonRootBoard = boardPath !== rootBoardPath;
     let boardBytes: Buffer | null = null;
     let revision: string | null = null;
