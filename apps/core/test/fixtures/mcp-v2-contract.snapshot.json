@@ -25853,8 +25853,49 @@
               ],
               "type": "string"
             },
+            "corners": {
+              "additionalProperties": false,
+              "properties": {
+                "cases": {
+                  "description": "Explicit overrides per case, e.g. [{R1:1000,V1:5}]",
+                  "items": {
+                    "additionalProperties": {
+                      "type": "number"
+                    },
+                    "propertyNames": {
+                      "pattern": "^[RV][1-9][0-9]{0,5}$",
+                      "type": "string"
+                    },
+                    "type": "object"
+                  },
+                  "maxItems": 16,
+                  "minItems": 1,
+                  "type": "array"
+                },
+                "maxV": {
+                  "maximum": 1000,
+                  "minimum": -1000,
+                  "type": "number"
+                },
+                "minV": {
+                  "maximum": 1000,
+                  "minimum": -1000,
+                  "type": "number"
+                },
+                "targetNode": {
+                  "pattern": "^(?:[A-Za-z][A-Za-z0-9_]{0,31}|[1-9][0-9]{0,8})$",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "targetNode",
+                "minV",
+                "maxV",
+                "cases"
+              ],
+              "type": "object"
+            },
             "engine": {
-              "default": "spicey",
               "enum": [
                 "spicey",
                 "ngspice"
@@ -49697,8 +49738,49 @@
             ],
             "type": "string"
           },
+          "corners": {
+            "additionalProperties": false,
+            "properties": {
+              "cases": {
+                "description": "Explicit overrides per case, e.g. [{R1:1000,V1:5}]",
+                "items": {
+                  "additionalProperties": {
+                    "type": "number"
+                  },
+                  "propertyNames": {
+                    "pattern": "^[RV][1-9][0-9]{0,5}$",
+                    "type": "string"
+                  },
+                  "type": "object"
+                },
+                "maxItems": 16,
+                "minItems": 1,
+                "type": "array"
+              },
+              "maxV": {
+                "maximum": 1000,
+                "minimum": -1000,
+                "type": "number"
+              },
+              "minV": {
+                "maximum": 1000,
+                "minimum": -1000,
+                "type": "number"
+              },
+              "targetNode": {
+                "pattern": "^(?:[A-Za-z][A-Za-z0-9_]{0,31}|[1-9][0-9]{0,8})$",
+                "type": "string"
+              }
+            },
+            "required": [
+              "targetNode",
+              "minV",
+              "maxV",
+              "cases"
+            ],
+            "type": "object"
+          },
           "engine": {
-            "default": "spicey",
             "enum": [
               "spicey",
               "ngspice"
