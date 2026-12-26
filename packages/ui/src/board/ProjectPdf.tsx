@@ -1,3 +1,4 @@
+import type { DatasheetLink } from "@fabdesk/protocol";
 import { useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { getDocument, GlobalWorkerOptions, type PDFDocumentLoadingTask, type PDFDocumentProxy, type RenderTask } from "pdfjs-dist";
@@ -9,22 +10,24 @@ import { Icon } from "../components/Icon";
 // Shipped with the app, never a CDN or an unauthenticated project URL.
 GlobalWorkerOptions.workerSrc = pdfWorkerUrl;
 
-export default function ProjectPdf({ projectId, path, toolbarHost }: { projectId: string; path: string; toolbarHost: HTMLElement | null }) {
-  const file = useProjectBlobUrl(projectId, path);
+export type DatasheetTarget = { citation: DatasheetLink; attempt: number };
+
+export default function ProjectPdf({ projectId, path, toolbarHost, link }: { link?: DatasheetTarget | undefined; projectId: string; path: string; toolbarHost: HTMLElement | null }) {
+  const file = useProjectBlobUrl(projectId, path, link);
   const [attempt, setAttempt] = useState(0);
   const retry = () => { setAttempt(value => value + 1); void file.refetch(); };
   if (file.isError || file.data === null) return <PdfUnavailable message={file.isError ? "Could not load this PDF." : "This PDF is no longer available."} busy={file.isFetching} onRetry={retry} />;
   if (!file.url || !file.data) return <div className="fd-pdf-loading" role="status"><Spinner />Loading PDF…</div>;
-  return <PdfDocument key={`${file.scope}:${file.url}:${attempt}`} blob={file.data} url={file.url} path={path} onRetry={retry} toolbarHost={toolbarHost} />;
+  return <PdfDocument initialPage={link?.citation.page ?? 1} key={`${file.scope}:${file.url}:${attempt}`} blob={file.data} url={file.url} path={path} onRetry={retry} toolbarHost={toolbarHost} />;
 }
 
 function PdfUnavailable({ message, busy = false, onRetry, url, path }: { message: string; busy?: boolean; onRetry: () => void; url?: string; path?: string }) {
   return <div className="fd-pdf-unavailable" role="alert"><Icon name="warning" width={30} height={30} /><h3>PDF preview unavailable</h3><p>{message}</p><p>The saved file is unchanged. You can download it and open it in another PDF reader.</p><div><Button size="sm" disabled={busy} onClick={onRetry}>Retry preview</Button>{url && <a className="fd-pdf-download" href={url} download={path?.split("/").pop()}>Download PDF</a>}</div></div>;
 }
 
-function PdfDocument({ blob, url, path, onRetry, toolbarHost }: { blob: Blob; url: string; path: string; onRetry: () => void; toolbarHost: HTMLElement | null }) {
+function PdfDocument({ initialPage, blob, url, path, onRetry, toolbarHost }: { initialPage: number; blob: Blob; url: string; path: string; onRetry: () => void; toolbarHost: HTMLElement | null }) {
   const [pdf, setPdf] = useState<PDFDocumentProxy | null>(null), [error, setError] = useState<string | null>(null);
-  const [page, setPage] = useState(1), [pageInput, setPageInput] = useState("1");
+  const [page, setPage] = useState(initialPage), [pageInput, setPageInput] = useState(String(initialPage));
   const [zoom, setZoom] = useState<number | null>(null), [renderedScale, setRenderedScale] = useState(1);
   const [fitMode, setFitMode] = useState<"page" | "width">("page");
   const [bounds, setBounds] = useState({ width: 0, height: 0 });

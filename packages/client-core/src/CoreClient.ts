@@ -1,4 +1,4 @@
-import type { GitHubBoardRevision, OpenGitHubBoardIntent } from "@fabdesk/protocol";
+import type { DatasheetLink, DatasheetList, GitHubBoardRevision, OpenGitHubBoardIntent } from "@fabdesk/protocol";
 /** Typed fetch wrapper over the fabdesk-core control API plus SSE subscription. */
 import { BoardChecks, TeamProjects, ContributionBoards, ProjectShareState, ProjectShareSnapshot, SharedProject, SharedProjectStatus, BoardSourceSelection } from "@fabdesk/protocol";
 import type {
@@ -326,6 +326,22 @@ export class CoreClient {
 
   inspectBoardSources(id: string): Promise<ProjectBoardSources> {
     return this.request(`/projects/${encodeURIComponent(id)}/board-sources`);
+  }
+  listDatasheets(id: string): Promise<DatasheetList> {
+    return this.request(`/projects/${encodeURIComponent(id)}/datasheets`);
+  }
+  attachDatasheet(projectId: string, link: DatasheetLink, expectedRevision: string): Promise<DatasheetList> {
+    return this.request(`/projects/${encodeURIComponent(projectId)}/datasheets`, {
+      method: "POST", json: { projectId, link, expectedRevision },
+    });
+  }
+  async openDatasheet(id: string, link: DatasheetLink): Promise<Blob> {
+    const path = `/projects/${encodeURIComponent(id)}/datasheets/open`;
+    const res = await this.fetchImpl(this.baseUrl + path, {
+      method: "POST", headers: this.headers({ "Content-Type": "application/json" }), body: JSON.stringify(link),
+    });
+    if (!res.ok) throw new CoreHttpError(res.status, path, res.statusText);
+    return res.blob();
   }
   fileUrl(projectId: string, path: string): string {
     const clean = path.replace(/^\/+/, "").split("/").map(encodeURIComponent).join("/");

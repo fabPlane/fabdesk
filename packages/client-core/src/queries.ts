@@ -87,6 +87,16 @@ export function useBoardChecks(projectId: string | null) {
   });
 }
 
+export function useDatasheets(projectId: string, enabled = true) {
+  const client = useCoreClient();
+  return useQuery({
+    queryKey: ["project", projectId, "datasheets", client.baseUrl],
+    queryFn: () => client.listDatasheets(projectId),
+    enabled,
+    retry: false,
+  });
+}
+
 export function useProject(projectId: string | null) {
   const client = useCoreClient();
   return useQuery({

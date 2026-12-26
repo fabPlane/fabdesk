@@ -1,3 +1,4 @@
+import { datasheetRoutes } from "./datasheets";
 import { tmpdir } from "node:os";
 import { snapshotProjectDependencies, visiblePublishedFile } from "@fabdesk/tools";
 /** Hono application: auth + origin guard, control API, tools/jobs, MCP, events. */
@@ -468,6 +469,7 @@ export function createApp(deps: AppDeps): Hono<Env> {
     }
   });
 
+  datasheetRoutes(app, deps);
   commentRoutes(app, deps);
   outputTrashRoutes(app, deps);
   const workHub = deps.workHub ?? new WorkHub({ home: deps.config.home });
