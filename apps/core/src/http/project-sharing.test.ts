@@ -258,3 +258,28 @@ test("delegated callers cannot change public visibility", async () => {
   expect((await app.request("/projects/local/share", { method: "PUT" })).status).toBe(403);
   expect((await app.request("/projects/local/share", { method: "DELETE" })).status).toBe(403);
 });
+
+test("only an explicitly enabled v1 server gets evidence in preview and publish", async () => {
+  const original = process.env.FABDESK_SHARE_CHECKS_V1_ORIGIN;
+  try {
+    let payload: unknown;
+    const { app } = await fixture({ publishProjectShare: async (_, snapshot) => {
+      payload = snapshot;
+      return published;
+    } });
+    for (const origin of [undefined, "https://old.example", "https://api.fabplane.com"]) {
+      if (origin) process.env.FABDESK_SHARE_CHECKS_V1_ORIGIN = origin;
+      else delete process.env.FABDESK_SHARE_CHECKS_V1_ORIGIN;
+      const checks = origin === "https://api.fabplane.com"
+        ? { state: "unverified", findingCount: null, evidence: { version: 1, drc: { state: "missing" }, erc: { state: "missing" } } }
+        : { state: "no-report", findingCount: null };
+      const preview = await (await app.request("/projects/local/share/preview", { method: "POST" })).json();
+      expect(preview.boards[0].checks).toEqual(checks);
+      expect((await app.request("/projects/local/share?checkEvidenceVersion=1", { method: "PUT" })).status).toBe(200);
+      expect(payload).toEqual({ ...preview, capturedAt: expect.any(String) });
+    }
+  } finally {
+    if (original === undefined) delete process.env.FABDESK_SHARE_CHECKS_V1_ORIGIN;
+    else process.env.FABDESK_SHARE_CHECKS_V1_ORIGIN = original;
+  }
+});

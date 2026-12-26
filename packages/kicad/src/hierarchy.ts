@@ -417,15 +417,15 @@ async function exportRoot(
   }
 }
 
-/**
- * Builds the one saved native-project hierarchy used by every truth/status tool. Native KiCad
- * project/schematic references define membership; packaged KiCad's netlist export defines the
- * complete component/net facts. Live IPC counts are deliberately not used here.
- */
-export async function inspectSchematicHierarchy(
-  cli: KicadCli,
-  opts: { projectDir: string; rootSchematic: string; projectFile?: string; signal?: AbortSignal; ownedFilesOnly?: boolean },
-): Promise<SchematicHierarchy> {
+type HierarchyOptions = {
+  projectDir: string;
+  rootSchematic: string;
+  projectFile?: string;
+  signal?: AbortSignal;
+  ownedFilesOnly?: boolean;
+};
+
+async function readNativeHierarchy(opts: HierarchyOptions, bounded = false) {
   const projectDir = resolve(opts.projectDir);
   const rootAbsolute = resolve(opts.rootSchematic);
   const rootFile = slash(relative(projectDir, rootAbsolute));
@@ -437,12 +437,16 @@ export async function inspectSchematicHierarchy(
     ? slash(relative(projectDir, projectAbsolute))
     : null;
   const issues: SchematicHierarchyIssue[] = [];
+  let totalBytes = 0;
   const ownedFiles = new Map<string, Buffer>();
   const readNative = async (path: string) => {
     if (!opts.ownedFilesOnly) return readFile(path);
     const key = slash(relative(projectDir, path)), captured = ownedFiles.get(key);
     if (captured) return captured; // Repeated sheet instances must export the same captured file bytes.
-    const bytes = await readOwnedFile(projectDir, path); ownedFiles.set(key, bytes); return bytes;
+    const bytes = await readOwnedFile(projectDir, path);
+    if (bounded && (totalBytes += bytes.length) > 128 * 1024 * 1024) throw new Error("Hierarchy too large");
+    ownedFiles.set(key, bytes);
+    return bytes;
   };
   let top: TopLevelSheet[] = [];
   if (projectFile) {
@@ -505,6 +509,7 @@ export async function inspectSchematicHierarchy(
   const referencedFiles = new Set<string>();
   const identities = new Map<string, string>();
   while (pending.length) {
+    if (bounded && pending.length + identities.size > 256) throw new Error("Too many sheets");
     const item = pending.shift()!;
     const nativePath = slash(relative(projectDir, item.absolute));
     if (nativePath === ".." || nativePath.startsWith("../")) {
@@ -585,6 +590,39 @@ export async function inspectSchematicHierarchy(
     }
   }
 
+  return { projectDir, rootFile, projectFile, projectAbsolute, top, ownedFiles, issues, partial, referencedFiles };
+}
+
+function sheetRevision(sheets: Pick<SchematicHierarchySheet, "hierarchyPath" | "nativePath" | "identity" | "sha256">[], project?: string) {
+  const rows = sheets.map(sheet => `${sheet.hierarchyPath}\0${sheet.nativePath}\0${sheet.identity}\0${sheet.sha256}`);
+  if (project) rows.push(project);
+  return hash(rows.sort().join("\n"));
+}
+
+/** Rebuild root verify_erc / parity input identity without launching KiCad. Project
+ * metadata is covered separately by those tools' project dependency snapshot. */
+export async function savedHierarchyRevision(projectDir: string) {
+  const { partial, issues, referencedFiles } = await readNativeHierarchy({
+    projectDir, rootSchematic: join(projectDir, "board.kicad_sch"), ownedFilesOnly: true,
+  }, true);
+  if (issues.length || !partial.length) return null;
+  return {
+    revision: sheetRevision(partial),
+    sheets: partial.map(({ hierarchyPath, nativePath, identity }) => ({ hierarchyPath, nativePath, identity })),
+    referencedFiles: [...referencedFiles].sort(),
+  };
+}
+
+/**
+ * Builds the one saved native-project hierarchy used by every truth/status tool. Native KiCad
+ * project/schematic references define membership; packaged KiCad's netlist export defines the
+ * complete component/net facts. Live IPC counts are deliberately not used here.
+ */
+export async function inspectSchematicHierarchy(
+  cli: KicadCli,
+  opts: HierarchyOptions,
+): Promise<SchematicHierarchy> {
+  const { projectDir, rootFile, projectFile, projectAbsolute, top, ownedFiles, issues, partial, referencedFiles } = await readNativeHierarchy(opts);
   const allFiles = await schematicFiles(projectDir);
   const orphanFiles = allFiles.filter((path) => !referencedFiles.has(path));
   let counts = { components: 0, nets: 0, sheets: partial.length };
@@ -640,14 +678,8 @@ export async function inspectSchematicHierarchy(
         (partial.length === 1 ? netsBySheet.get("/") : undefined)
       )?.size ?? 0,
   }));
-  const aggregateRevision = hash(
-    [...sheets.map(
-        (sheet) =>
-          `${sheet.hierarchyPath}\0${sheet.nativePath}\0${sheet.identity}\0${sheet.sha256}`,
-      ), ...(opts.ownedFilesOnly && projectFile && ownedFiles.has(projectFile) ? [`project\0${projectFile}\0${hash(ownedFiles.get(projectFile)!)}`] : [])]
-      .sort()
-      .join("\n"),
-  );
+  const aggregateRevision = sheetRevision(sheets, opts.ownedFilesOnly && projectFile && ownedFiles.has(projectFile)
+    ? `project\0${projectFile}\0${hash(ownedFiles.get(projectFile)!)}` : undefined);
   const complete = issues.length === 0 && counts.sheets === sheets.length;
   return {
     rootFile,

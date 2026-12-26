@@ -70,7 +70,7 @@ export function SharedProjectContent({ snapshot }: { snapshot: ProjectShareSnaps
           )}
           <p>{sharedCheckLabel(board.checks)} · {sharedModelLabel(board)}</p>
           <p className="fd-share-muted">
-            {board.preview ? "Saved preview · image freshness is unverified. " : ""}PCB checks do
+            {board.preview ? "Saved preview · image freshness is unverified. " : ""}Saved checks do
             not establish manufacturing approval.
           </p>
         </>
@@ -84,7 +84,7 @@ export function SharedProjectContent({ snapshot }: { snapshot: ProjectShareSnaps
               <span>
                 <strong>{item.name}</strong>
                 <small>{sharedSourceLabel(item)}</small>
-                <small>Saved PCB checks · {sharedCheckLabel(item.checks)}</small>
+                <small>{!item.checks.evidence && "Saved PCB checks · "}{sharedCheckLabel(item.checks)}</small>
                 <small>Saved 3D · {sharedModelLabel(item)}</small>
               </span>
               <Icon name="chevronRight" width={18} height={18} />
