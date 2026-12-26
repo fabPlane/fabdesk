@@ -1,3 +1,4 @@
+import { captureShareChecks } from "./share-checks";
 import { realpath } from "node:fs/promises";
 import {
   AssemblyPcbCheckReceipt,
@@ -40,13 +41,14 @@ function findingCount(raw: unknown): number | null {
 export async function prepareProjectShare(
   project: { id: string; name: string; dir: string },
   rasterize: (svg: string, options: { maxWidth: number }) => Promise<{ png: Uint8Array }>,
-  options: { includeAssets?: boolean } = {},
+  options: { includeAssets?: boolean; checkEvidenceVersion?: 1 } = {},
 ) {
   const includeAssets = options.includeAssets !== false;
   const scope = await inspectProjectBoardSources(project),
     root = await realpath(project.dir);
   const boards: SharedBoard[] = [];
   const captured: Array<{ path: string; hash: string }> = [];
+  const recheck: Array<() => Promise<boolean>> = [];
   let total = 0;
   for (const row of scope.sources) {
     const board: SharedBoard = {
@@ -69,49 +71,54 @@ export async function prepareProjectShare(
         else board.sourceState = "unavailable";
       }
     }
+    const prefix = row.source.location === "project" && row.source.directory !== "." ? `${row.source.directory}/` : "";
+    const read = async (path: string, limit: number) => {
+      try {
+        const file = await inspectOwnedProjectFile(root, path, limit, true);
+        captured.push({ path, hash: file.sha256 });
+        return file.text!;
+      } catch (error) {
+        if (isMissing(error)) {
+          captured.push({ path, hash: "missing" });
+          return null;
+        }
+        throw error;
+      }
+    };
+    if (options.checkEvidenceVersion === 1) {
+      await captureShareChecks(root, scope, row, board, (path, limit) => read(prefix + path, limit), recheck);
+    }
     if (row.source.location === "project" && row.status === "available" && row.pcbSha256) {
-      const prefix = row.source.directory === "." ? "" : `${row.source.directory}/`;
-      const read = async (path: string, limit: number) => {
-        try {
-          const file = await inspectOwnedProjectFile(root, path, limit, true);
-          captured.push({ path, hash: file.sha256 });
-          return file.text!;
-        } catch (error) {
-          if (isMissing(error)) {
-            captured.push({ path, hash: "missing" });
-            return null;
+      if (!board.checks.evidence) {
+        const reportText = await read(prefix + "reports/drc.json", REPORT_LIMIT);
+        board.checks.state = "no-report";
+        if (reportText !== null) {
+          let raw: unknown;
+          try {
+            raw = JSON.parse(reportText);
+          } catch {
+            raw = null;
           }
-          throw error;
+          const receipt = PcbCheckSourceReceipt.safeParse(raw);
+          const memberReceipt = AssemblyPcbCheckReceipt.safeParse(raw);
+          const count = findingCount(raw);
+          const owned =
+            receipt.success &&
+            (scope.mode === "single" ||
+              (memberReceipt.success &&
+                memberReceipt.data.boardSource.projectId === project.id &&
+                memberReceipt.data.boardSource.sourceId === row.source.id &&
+                memberReceipt.data.boardSource.manifestSha256 === scope.manifestSha256));
+          board.checks = {
+            state:
+              !owned || count === null
+                ? "unverified"
+                : receipt.success && receipt.data.pcbRevision.sha256 === row.pcbSha256
+                  ? "source-unchanged"
+                  : "source-changed",
+            findingCount: owned ? count : null,
+          };
         }
-      };
-      const reportText = await read(prefix + "reports/drc.json", REPORT_LIMIT);
-      board.checks.state = "no-report";
-      if (reportText !== null) {
-        let raw: unknown;
-        try {
-          raw = JSON.parse(reportText);
-        } catch {
-          raw = null;
-        }
-        const receipt = PcbCheckSourceReceipt.safeParse(raw);
-        const memberReceipt = AssemblyPcbCheckReceipt.safeParse(raw);
-        const count = findingCount(raw);
-        const owned =
-          receipt.success &&
-          (scope.mode === "single" ||
-            (memberReceipt.success &&
-              memberReceipt.data.boardSource.projectId === project.id &&
-              memberReceipt.data.boardSource.sourceId === row.source.id &&
-              memberReceipt.data.boardSource.manifestSha256 === scope.manifestSha256));
-        board.checks = {
-          state:
-            !owned || count === null
-              ? "unverified"
-              : receipt.success && receipt.data.pcbRevision.sha256 === row.pcbSha256
-                ? "source-unchanged"
-                : "source-changed",
-          findingCount: owned ? count : null,
-        };
       }
       const modelPath = prefix + "renders/board.glb";
       try {
@@ -173,6 +180,10 @@ export async function prepareProjectShare(
       }
     }
     boards.push(board);
+  }
+  for (const verify of recheck) {
+    if (!await verify().catch(() => false))
+      throw new Error("Check inputs changed while preparing the shared page. Try again.");
   }
   if (fingerprint(await inspectProjectBoardSources(project)) !== fingerprint(scope))
     throw new Error("Board sources changed while preparing the shared page. Try again.");

@@ -16,6 +16,23 @@ export const ProjectShareState = z.discriminatedUnion("visibility", [
 ]);
 export type ProjectShareState = z.infer<typeof ProjectShareState>;
 
+const SavedCheck = z.discriminatedUnion("state", [
+  z.strictObject({
+    state: z.literal("current"),
+    findingCount: z.number().int().nonnegative(),
+  }),
+  z.strictObject({
+    state: z.enum(["missing", "stale", "unavailable", "unverified"]),
+  }),
+]);
+
+// Keep the legacy fallback neutral even when a reader drops the extension.
+const CheckEvidence = z.strictObject({
+  version: z.literal(1),
+  drc: SavedCheck,
+  erc: SavedCheck,
+});
+
 export const SharedBoard = z
   .object({
     id: z.string().min(1).max(80),
@@ -33,6 +50,7 @@ export const SharedBoard = z
           "unavailable",
         ]),
         findingCount: z.number().int().nonnegative().nullable(),
+        evidence: CheckEvidence.optional(),
       })
       .strict(),
     model: z
@@ -63,7 +81,15 @@ export const SharedBoard = z
       .strict()
       .nullable(),
   })
-  .strict();
+  .strict()
+  .refine(({ checks, sourceAvailable, sourceState }) => {
+    if (!checks.evidence) return true;
+    if (checks.state !== "unverified" || checks.findingCount !== null) return false;
+    const { drc, erc } = checks.evidence;
+    const pcb = sourceAvailable && sourceState === "pcb";
+    return (drc.state !== "current" || pcb) &&
+      (erc.state !== "current" || pcb || (!sourceAvailable && sourceState === "schematic-only"));
+  }, "Check evidence must match the available sources and use a neutral fallback");
 export type SharedBoard = z.infer<typeof SharedBoard>;
 
 /** Public allowlist: no local paths, source files, raw reports, notes or credentials. */
@@ -127,7 +153,19 @@ export function parseSharedProjectHref(raw: string): { shareId: string } | null 
     return null;
   }
 }
+function savedCheckLabel(check: z.infer<typeof SavedCheck>): string {
+  if (check.state !== "current") return check.state;
+  const count = check.findingCount;
+  return count
+    ? `current at capture · ${count} listed ${count === 1 ? "finding" : "findings"}`
+    : "current at capture · no listed findings in saved report";
+}
+
 export function sharedCheckLabel(checks: SharedBoard["checks"]): string {
+  if (checks.evidence) {
+    const { drc, erc } = checks.evidence;
+    return `DRC · ${savedCheckLabel(drc)}\nERC · ${savedCheckLabel(erc)}`;
+  }
   if (checks.state === "no-report") return "No saved PCB check";
   if (checks.state === "unavailable") return "Check source unavailable";
   if (checks.state === "unverified") return "Saved report · revision unverified";

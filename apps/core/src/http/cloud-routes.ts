@@ -127,18 +127,23 @@ export function cloudRoutes<E extends object>(deps: Deps): Hono<{ Variables: E }
     if (!api.getProjectShare) throw unsupported();
     return c.json(shareState(await sharingCall(() => api.getProjectShare!(handle.id))));
   }));
+  // Set only for an API origin confirmed to accept check evidence v1. Never
+  // infer support from visibility, the local client version or request data.
+  const shareOptions = (service: CloudService | undefined) =>
+    service?.apiOrigin && process.env.FABDESK_SHARE_CHECKS_V1_ORIGIN === service.apiOrigin
+      ? { checkEvidenceVersion: 1 as const } : {};
   app.post("/projects/:id/share/preview", run(async c => {
-    return c.json(await prepareProjectShare(await project(param(c, "id")), deps.rasterizeSharePreview));
+    return c.json(await prepareProjectShare(await project(param(c, "id")), deps.rasterizeSharePreview, shareOptions(deps.cloud())));
   }));
   app.put("/projects/:id/share", run(async c => {
     if (deps.canManageSharing && !deps.canManageSharing(extractToken(c.req.raw) ?? undefined)) throw new RouteError(403, "sharing_requires_desktop", "Publish shared pages from the desktop Share dialog.");
-    const handle = await project(param(c, "id")), api = cloud().client();
+    const handle = await project(param(c, "id")), service = cloud(), api = service.client();
     if (!api.publishProjectShare) throw unsupported();
     const visibility = z.enum(["restricted", "unlisted"]).optional().parse(c.req.query("visibility"));
     const updateOnly = z.literal("true").optional().parse(c.req.query("updateOnly")) === "true";
     if (updateOnly && visibility) throw new RouteError(400, "invalid_request", "Snapshot updates cannot change project visibility.");
     return withSharingLock(handle.id, async () => {
-      const snapshot = await prepareProjectShare(handle, deps.rasterizeSharePreview);
+      const snapshot = await prepareProjectShare(handle, deps.rasterizeSharePreview, shareOptions(service));
       const result = shareState(await sharingCall(() => api.publishProjectShare!(handle.id, snapshot, visibility, { updateOnly })));
       if (result.visibility === "private" || (visibility && result.visibility !== visibility)) throw new RouteError(502, "invalid_share_response", "The server did not confirm the requested publication access. Reload sharing settings before trying again.");
       return c.json(result);
