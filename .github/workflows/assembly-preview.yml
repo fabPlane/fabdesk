@@ -53,7 +53,9 @@ jobs:
 
       # Install cold: actions/cache is not permitted by the repository Actions policy.
       # No lifecycle scripts: the suite needs none, and they would fetch Electron and other desktop-only binaries.
-      - run: bun install --frozen-lockfile --ignore-scripts
+      # Only the workspaces the suite imports (and their dependencies). Unpacking all of them took 49 s on Windows.
+      # A new import from another workspace needs its --filter here.
+      - run: bun install --frozen-lockfile --ignore-scripts --filter @fabdesk/kicad --filter @fabdesk/client-core --filter @fabdesk/ui
 
       - name: Check model geometry, interaction, fit and caching
         run: >-
