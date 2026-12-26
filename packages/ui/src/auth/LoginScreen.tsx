@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import { useQueryClient } from "@tanstack/react-query";
+import { FabPlaneLogo } from "../components/FabPlaneLogo";
 import { Button, Input, Spinner } from "../components/ui";
 import { acceptAuthSnapshot, deviceLoginUrl, useCore } from "@fabdesk/client-core";
 import { useAuthStore } from "@fabdesk/client-core";
@@ -113,7 +114,10 @@ export function LoginScreen() {
   return (
     <div className="flex h-full items-center justify-center overflow-y-auto bg-bg p-6" style={{ alignItems: "safe center" }}>
       <div className="w-full max-w-sm rounded-2xl border border-border bg-panel p-6 shadow-xl">
-        <div className="mb-1 text-lg font-semibold">fabPlane</div>
+        <div className="mb-2 flex items-center gap-2 text-lg font-semibold">
+          <FabPlaneLogo />
+          fabPlane
+        </div>
         <div className="mb-5 text-xs text-muted">
           {host.setLocalAuth
             ? "Sign in with your fabPlane account, or use fabPlane on this computer without one."
