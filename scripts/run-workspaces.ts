@@ -121,7 +121,12 @@ if (import.meta.main) {
     console.error("usage: bun scripts/run-workspaces.ts test|typecheck");
     process.exit(2);
   }
-  const limit = Number(process.env["FABDESK_JOBS"]) || Math.min(availableParallelism(), 4);
+  const limit = Number(process.env["FABDESK_JOBS"] || Math.min(availableParallelism(), 4));
+  // Zero workers would run nothing and still pass.
+  if (!Number.isInteger(limit) || limit < 1) {
+    console.error("FABDESK_JOBS must be a whole number, 1 or more");
+    process.exit(2);
+  }
   for (const sig of ["SIGINT", "SIGTERM"] as const)
     process.on(sig, () => {
       for (const child of running) child.kill(sig);

@@ -60,3 +60,13 @@ test("a failing job is reported with its failures, and the others still run", as
     write.mockRestore();
   }
 });
+
+test("a process count that would run nothing is refused", () => {
+  for (const jobs of ["-1", "0", "0.5", "many"]) {
+    const { exitCode } = Bun.spawnSync(
+      [process.execPath, join(root, "scripts/run-workspaces.ts"), "typecheck"],
+      { env: { ...process.env, FABDESK_JOBS: jobs }, stdout: "ignore", stderr: "ignore" },
+    );
+    expect({ jobs, exitCode }).toEqual({ jobs, exitCode: 2 });
+  }
+});
