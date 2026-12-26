@@ -78,9 +78,13 @@ test("uncertain native evidence never yields exposure", async () => {
     ['(1 "F.Mask" user)', ""],
     ["(version 20241229)", ""],
     ['"J2"', '"J1"'],
-    ["(at 10 20)", "(at 10 20 30)"],
-    ["(at 0 0)", "(at 0 0 45)"],
+    ["(at 10 20)", "(at 10 20 bad)"],
+    ["(at 0 0)", "(at 0 0 45 90)"],
     ["(size 1 0.5)", "(size 0 1)"],
+    ["(setup", "(setup (solder_mask_min_width -1)"],
+    ["(setup", "(setup (allow_soldermask_bridges_in_footprints maybe)"],
+    ["(at 10 20)", "(at 10 20) (solder_mask_min_width 0)"],
+    ["smd rect", "smd circle"],
     ["(size 1 0.5)", "(size 1 1) (size 1 2)"],
     ['"F.Cu" "F.Mask"', '"F.Cu" "B.Mask"'],
     ["(pad_to_mask_clearance 0.025)", ""],
@@ -112,4 +116,111 @@ test("probe scan respects file limits and explicit pad precedence over footprint
   ]);
   await writeFile(file, board + " ".repeat(4 * 1024 * 1024));
   await expect(inspect([front("1")])).rejects.toThrow("file limit");
+});
+
+test("a lone legacy reference resolves exactly, conflicting labels reserve every alias", async () => {
+  const { file, inspect } = await setup();
+  const modern = '(property "Reference" "J1")';
+  const legacy = '(fp_text reference "J1" (at 0 0) (layer "F.SilkS"))';
+  await writeFile(file, board.replace(modern, legacy).replace("(at 10 20)", "(at 10 20 -30)"));
+  expect((await inspect([front("1")])).probeAccess[0]).toMatchObject({
+    status: "POSSIBLY_EXPOSED",
+  });
+  for (const labels of [
+    legacy + legacy,
+    modern + legacy,
+    modern + legacy.replace("J1", "J2"),
+    legacy + legacy.replace("J1", "J2"),
+  ]) {
+    await writeFile(file, board.replace(modern, labels));
+    const targets = [front("1")];
+    if (labels.includes("J2")) targets.push({ ref: "J2", pad: "A1", side: "B" });
+    expect((await inspect(targets)).probeAccess).toMatchObject(
+      targets.map(() => ({ status: "UNKNOWN", reason: "ambiguous_reference" })),
+    );
+  }
+});
+
+test("rotated roundrect opening stays in pad axes, malformed and complex shapes stay unknown", async () => {
+  const { file, inspect } = await setup();
+  const rounded = board
+    .replace("(at 10 20)", "(transform (translate 10 20) (rotate -45) (scale 1 1))")
+    .replace("rect (at 0 0)", "roundrect (at 0 0 90) (roundrect_rratio 0.25)");
+  // KiCad 10.0.4 F.Mask scratch flashes had corner centres at ±0.375, ±0.125
+  // in local axes and radii 0.150 and 0.075 respectively.
+  for (const [margin, opening] of [
+    ["0.025", [1.05, 0.55]],
+    ["-0.05", [0.9, 0.4]],
+  ] as const) {
+    await writeFile(file, rounded.replace("0.025", margin));
+    expect((await inspect([front("1")])).probeAccess[0]).toMatchObject({
+      shape: "roundrect",
+      nominalOpeningMm: opening,
+    });
+  }
+  for (const [from, to] of [
+    ["0.25)", "0.5001)"],
+    ["0.25)", "-0.1)"],
+    ["0.25)", "bad)"],
+    ["(roundrect_rratio 0.25)", ""],
+    ["0.25)", "0.25) (roundrect_rratio 0.25)"],
+    ["0.25)", "0.25) (chamfer top_left)"],
+    ["roundrect ", "custom "],
+    ["roundrect ", "rect "],
+    ["(scale 1 1)", "(scale 1 2)"],
+    ["(rotate -45)", "(rotate NaN)"],
+    ["(rotate -45)", "(rotate 45) (rotate 45)"],
+    ["(at 0 0 90)", "(at 0 0 NaN)"],
+    ["(at 0 0 90)", "(at 0 0 90) (overrides (mask 1))"],
+  ] as const) {
+    await writeFile(file, rounded.replace(from, to));
+    expect((await inspect([front("1")])).probeAccess[0]).toMatchObject({ status: "UNKNOWN" });
+  }
+});
+
+test("only native project settings with matching setup clearance support a nominal opening", async () => {
+  const { file, dir, inspect } = await setup();
+  const pro = join(dir, "board.kicad_pro");
+  const project = (clearance: unknown, width: unknown = 0, bridge: unknown = "error") =>
+    JSON.stringify({
+      board: {
+        design_settings: {
+          rules: {
+            solder_mask_clearance: clearance,
+            solder_mask_min_width: width,
+            solder_mask_to_copper_clearance: 0.1,
+          },
+          rule_severities: { solder_mask_bridge: bridge },
+        },
+      },
+    });
+  for (const margin of [0, 0.025, -0.05]) {
+    await writeFile(file, board.replace("0.025", String(margin)));
+    await writeFile(pro, project(margin));
+    expect((await inspect([front("1"), front("4")])).probeAccess).toMatchObject([
+      { status: "POSSIBLY_EXPOSED", marginSource: "setup", marginMm: margin },
+      { status: "POSSIBLY_EXPOSED", marginSource: "pad", marginMm: -0.1 },
+    ]);
+  }
+  await writeFile(file, board);
+  for (const raw of [
+    project(0),
+    project("0.025"),
+    project(null),
+    '{"board":{"design_settings":{"rules":false}}}',
+    project(0.025, -1),
+    project(0.025, 0, true),
+    '{"solder_mask_clearance":0.025}',
+    project(0.025).replace("0.1", "false"),
+    "{",
+  ]) {
+    await writeFile(pro, raw);
+    expect((await inspect([front("1")])).probeAccess[0]).toMatchObject({
+      status: "UNKNOWN",
+      reason: "unsupported_project_settings",
+    });
+  }
+  await writeFile(file, board.replace("(pad_to_mask_clearance 0.025)", ""));
+  await writeFile(pro, project(0.025));
+  expect((await inspect([front("1")])).probeAccess[0]).toMatchObject({ status: "UNKNOWN" });
 });

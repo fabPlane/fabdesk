@@ -28,7 +28,7 @@ export const probeTargets = z
 type Target = z.infer<typeof probeTargets>[number];
 
 const scope =
-  "Saved SMD pad only, dimensions in pad axes. Other openings or graphics may expose copper even without a dedicated opening. No plotted coverage, manufacturing, physical probe reach or electrical conclusions.";
+  "Saved SMD pad's own nominal mask opening only, dimensions in pad axes. Other openings or graphics may expose copper even without a dedicated opening. No plotted coverage, manufacturing, physical probe reach or electrical conclusions.";
 const unknown = (reason: string) => ({ status: "UNKNOWN", reason });
 
 async function boundedRead(path: string, limit: number) {
@@ -45,17 +45,43 @@ async function boundedRead(path: string, limit: number) {
   }
 }
 
-// Project mask settings outside the board setup are deliberately not resolved.
-async function projectUncertain(dir: string, pcb: string) {
+// KiCad 10.0.4 scratch plots used setup even with a conflicting project
+// clearance. Require agreement anyway, and never synthesize a missing setup.
+function supportedProject(value: unknown, setupMargin: number, path: string[] = []): boolean {
+  if (!value || typeof value !== "object") return false;
+  const design = path[0] === "board" && path[1] === "design_settings";
+  const settings = path.length === 3 && design;
+  if (path.length > 64) return false;
+  return Object.entries(value).every(([key, item]) => {
+    const section =
+      (path.length === 0 && key === "board") ||
+      (path.length === 1 && path[0] === "board" && key === "design_settings") ||
+      (path.length === 2 && design && (key === "rules" || key === "rule_severities"));
+    if (section && (!item || typeof item !== "object" || Array.isArray(item))) return false;
+    if (!/mask/i.test(key)) {
+      if (item && typeof item === "object") return supportedProject(item, setupMargin, [...path, key]);
+      return true;
+    }
+    if (!settings) return false;
+    if (path[2] === "rule_severities")
+      return key === "solder_mask_bridge" && ["error", "warning", "ignore"].includes(item);
+    if (path[2] !== "rules" || typeof item !== "number") return false;
+    const length = nm(String(item));
+    if (key === "solder_mask_clearance") return length === setupMargin;
+    // Web merging and copper clearance do not define the pad's own opening.
+    return (key === "solder_mask_min_width" || key === "solder_mask_to_copper_clearance") && length >= 0;
+  });
+}
+
+async function projectUncertain(dir: string, pcb: string, board: SNode) {
+  const setup = single(board, "setup");
+  const margin = setup && single(setup, "pad_to_mask_clearance");
+  const setupMargin = nm(margin?.[1]);
   for (const rel of new Set([pcb.replace(/\.kicad_pcb$/i, ".kicad_pro"), PROJECT_FILES.boardPro])) {
     try {
       const bytes = await boundedRead(await jailPath(dir, rel), 512 * 1024);
-      const project = JSON.parse(bytes.toString("utf8"), (key, value) => {
-        if (/mask/i.test(key) && !["solder_mask_bridge", "solder_mask_to_copper_clearance"].includes(key))
-          throw new Error("unsupported mask setting");
-        return value;
-      });
-      if (!project || typeof project !== "object" || Array.isArray(project)) return true;
+      const project: unknown = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(bytes));
+      if (Array.isArray(project) || !supportedProject(project, setupMargin)) return true;
     } catch (e) {
       if ((e as NodeJS.ErrnoException).code !== "ENOENT") return true;
     }
@@ -75,17 +101,22 @@ function nm(value: unknown) {
     : NaN;
 }
 
-function unrotated(at?: SNode) {
+// Rotations leave lengths in local axes unchanged. Scaling is unsupported.
+function angle(value: unknown) {
+  return Math.abs(nm(value)) <= 360e6;
+}
+
+function position(at: SNode | undefined, allowAngle = true) {
   return (
     at &&
-    (at.length === 3 || (at.length === 4 && nm(at[3]) === 0)) &&
+    (at.length === 3 || (allowAngle && at.length === 4 && angle(at[3]))) &&
     Number.isFinite(nm(at[1])) &&
     Number.isFinite(nm(at[2]))
   );
 }
 
 function simplePose(fp: SNode) {
-  if (!kids(fp, "transform").length) return unrotated(single(fp, "at"));
+  if (!kids(fp, "transform").length) return position(single(fp, "at"));
   const t = single(fp, "transform");
   if (!t || t.length !== 4 || kids(fp, "at").length) return false;
   const scale = single(t, "scale"),
@@ -95,14 +126,28 @@ function simplePose(fp: SNode) {
     nm(scale[1]) === 1e6 &&
     nm(scale[2]) === 1e6 &&
     rotate?.length === 2 &&
-    nm(rotate[1]) === 0 &&
-    unrotated(single(t, "translate"))
+    angle(rotate[1]) &&
+    position(single(t, "translate"), false)
+  );
+}
+
+function simpleShape(pad: SNode) {
+  const ratio = single(pad, "roundrect_rratio");
+  if (pad[3] !== "roundrect")
+    return (pad[3] === "rect" || pad[3] === "circle") && !kids(pad, "roundrect_rratio").length;
+  // Libraries use dimensionless ratios with more precision than mm lengths.
+  return (
+    ratio?.length === 2 &&
+    typeof ratio[1] === "string" &&
+    /^(?:0|0?\.\d{1,12})$/.test(ratio[1]) &&
+    Number(ratio[1]) <= 0.5
   );
 }
 
 const padFields = new Set([
   "at",
   "size",
+  "roundrect_rratio",
   "layers",
   "solder_mask_margin",
   "solder_paste_margin",
@@ -125,7 +170,7 @@ function screen(board: SNode, fp: SNode, target: Target) {
   const pad = pads[0]!;
   if (
     pad[2] !== "smd" ||
-    (pad[3] !== "rect" && pad[3] !== "circle") ||
+    !simpleShape(pad) ||
     pad.slice(4).some((field) => !Array.isArray(field) || typeof field[0] !== "string" || !padFields.has(field[0]))
   )
     return unknown("unsupported_pad");
@@ -137,7 +182,7 @@ function screen(board: SNode, fp: SNode, target: Target) {
     !(w > 0 && h > 0) ||
     (pad[3] === "circle" && w !== h) ||
     !simplePose(fp) ||
-    !unrotated(single(pad, "at"))
+    !position(single(pad, "at"))
   )
     return unknown("unsupported_geometry");
 
@@ -161,6 +206,7 @@ function screen(board: SNode, fp: SNode, target: Target) {
   if (
     kids(fp, "padstack").length ||
     kids(fp, "overrides").length ||
+    kids(fp, "pad_overrides").length ||
     kids(fp, "scale").length ||
     kids(fp, "rotate").length ||
     kids(fp, "mirror").length ||
@@ -169,6 +215,14 @@ function screen(board: SNode, fp: SNode, target: Target) {
     return unknown("unsupported_footprint");
   const setup = single(board, "setup");
   if (!setup) return unknown("missing_or_ambiguous_setup");
+  const minWidth = single(setup, "solder_mask_min_width");
+  const bridges = single(setup, "allow_soldermask_bridges_in_footprints");
+  if (
+    (kids(setup, "solder_mask_min_width").length && (minWidth?.length !== 2 || !(nm(minWidth[1]) >= 0))) ||
+    (kids(setup, "allow_soldermask_bridges_in_footprints").length &&
+      (bridges?.length !== 2 || (bridges[1] !== "yes" && bridges[1] !== "no")))
+  )
+    return unknown("unsupported_mask_setting");
   let margin: number | undefined;
   let source = "";
   for (const [node, name, key] of [
@@ -183,7 +237,7 @@ function screen(board: SNode, fp: SNode, target: Target) {
           typeof f[0] === "string" &&
           /mask/i.test(f[0]) &&
           f[0] !== key &&
-          !["solder_mask_min_width", "allow_soldermask_bridges_in_footprints"].includes(f[0]),
+          (node !== setup || !["solder_mask_min_width", "allow_soldermask_bridges_in_footprints"].includes(f[0])),
       )
     )
       return unknown("unsupported_mask_setting");
@@ -197,7 +251,12 @@ function screen(board: SNode, fp: SNode, target: Target) {
     source = name;
   }
   if (margin === undefined) return unknown("missing_margin");
-  const facts = { shape: pad[3], sizeMm: [w / 1e6, h / 1e6], marginMm: margin / 1e6, marginSource: source };
+  const facts = {
+    shape: pad[3],
+    sizeMm: [w / 1e6, h / 1e6],
+    marginMm: margin / 1e6,
+    marginSource: source,
+  };
   if (!layers.includes(mask)) return { ...facts, status: "NO_DEDICATED_OPENING", reason: "mask_layer_omitted" };
   const width = w + 2 * margin,
     height = h + 2 * margin;
@@ -229,10 +288,10 @@ export async function inspectProbeAccess(dir: string, pcb: string, targets: Targ
     const legacy = kids(fp, "fp_text").filter((t) => t[1] === "reference");
     for (const label of [...labels, ...legacy]) {
       const ref = label[2];
-      if (typeof ref === "string") refs.set(ref, refs.has(ref) || labels.length !== 1 || legacy.length ? null : fp);
+      if (typeof ref === "string") refs.set(ref, refs.has(ref) || labels.length + legacy.length !== 1 ? null : fp);
     }
   }
-  const uncertain = await projectUncertain(dir, pcb);
+  const uncertain = await projectUncertain(dir, pcb, board);
   const version = single(board, "version");
   const native =
     version?.length === 2 &&
