@@ -3454,6 +3454,41 @@
               "minLength": 1,
               "type": "string"
             },
+            "probeAccess": {
+              "items": {
+                "additionalProperties": false,
+                "properties": {
+                  "pad": {
+                    "maxLength": 64,
+                    "minLength": 1,
+                    "pattern": "^[^\\s\\x00-\\x1f]+$",
+                    "type": "string"
+                  },
+                  "ref": {
+                    "maxLength": 64,
+                    "minLength": 1,
+                    "pattern": "^[^\\s\\x00-\\x1f]+$",
+                    "type": "string"
+                  },
+                  "side": {
+                    "enum": [
+                      "F",
+                      "B"
+                    ],
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "ref",
+                  "pad",
+                  "side"
+                ],
+                "type": "object"
+              },
+              "maxItems": 32,
+              "minItems": 1,
+              "type": "array"
+            },
             "project": {
               "minLength": 1,
               "type": "string"
@@ -8600,6 +8635,41 @@
               "minLength": 1,
               "type": "string"
             },
+            "probeAccess": {
+              "items": {
+                "additionalProperties": false,
+                "properties": {
+                  "pad": {
+                    "maxLength": 64,
+                    "minLength": 1,
+                    "pattern": "^[^\\s\\x00-\\x1f]+$",
+                    "type": "string"
+                  },
+                  "ref": {
+                    "maxLength": 64,
+                    "minLength": 1,
+                    "pattern": "^[^\\s\\x00-\\x1f]+$",
+                    "type": "string"
+                  },
+                  "side": {
+                    "enum": [
+                      "F",
+                      "B"
+                    ],
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "ref",
+                  "pad",
+                  "side"
+                ],
+                "type": "object"
+              },
+              "maxItems": 32,
+              "minItems": 1,
+              "type": "array"
+            },
             "project": {
               "minLength": 1,
               "type": "string"
@@ -13720,6 +13790,41 @@
               "minLength": 1,
               "type": "string"
             },
+            "probeAccess": {
+              "items": {
+                "additionalProperties": false,
+                "properties": {
+                  "pad": {
+                    "maxLength": 64,
+                    "minLength": 1,
+                    "pattern": "^[^\\s\\x00-\\x1f]+$",
+                    "type": "string"
+                  },
+                  "ref": {
+                    "maxLength": 64,
+                    "minLength": 1,
+                    "pattern": "^[^\\s\\x00-\\x1f]+$",
+                    "type": "string"
+                  },
+                  "side": {
+                    "enum": [
+                      "F",
+                      "B"
+                    ],
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "ref",
+                  "pad",
+                  "side"
+                ],
+                "type": "object"
+              },
+              "maxItems": 32,
+              "minItems": 1,
+              "type": "array"
+            },
             "project": {
               "minLength": 1,
               "type": "string"
@@ -18837,6 +18942,41 @@
             "pcb": {
               "minLength": 1,
               "type": "string"
+            },
+            "probeAccess": {
+              "items": {
+                "additionalProperties": false,
+                "properties": {
+                  "pad": {
+                    "maxLength": 64,
+                    "minLength": 1,
+                    "pattern": "^[^\\s\\x00-\\x1f]+$",
+                    "type": "string"
+                  },
+                  "ref": {
+                    "maxLength": 64,
+                    "minLength": 1,
+                    "pattern": "^[^\\s\\x00-\\x1f]+$",
+                    "type": "string"
+                  },
+                  "side": {
+                    "enum": [
+                      "F",
+                      "B"
+                    ],
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "ref",
+                  "pad",
+                  "side"
+                ],
+                "type": "object"
+              },
+              "maxItems": 32,
+              "minItems": 1,
+              "type": "array"
             },
             "project": {
               "minLength": 1,
@@ -24068,6 +24208,41 @@
               "minLength": 1,
               "type": "string"
             },
+            "probeAccess": {
+              "items": {
+                "additionalProperties": false,
+                "properties": {
+                  "pad": {
+                    "maxLength": 64,
+                    "minLength": 1,
+                    "pattern": "^[^\\s\\x00-\\x1f]+$",
+                    "type": "string"
+                  },
+                  "ref": {
+                    "maxLength": 64,
+                    "minLength": 1,
+                    "pattern": "^[^\\s\\x00-\\x1f]+$",
+                    "type": "string"
+                  },
+                  "side": {
+                    "enum": [
+                      "F",
+                      "B"
+                    ],
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "ref",
+                  "pad",
+                  "side"
+                ],
+                "type": "object"
+              },
+              "maxItems": 32,
+              "minItems": 1,
+              "type": "array"
+            },
             "project": {
               "minLength": 1,
               "type": "string"
@@ -26579,6 +26754,41 @@
           "pcb": {
             "minLength": 1,
             "type": "string"
+          },
+          "probeAccess": {
+            "items": {
+              "additionalProperties": false,
+              "properties": {
+                "pad": {
+                  "maxLength": 64,
+                  "minLength": 1,
+                  "pattern": "^[^\\s\\x00-\\x1f]+$",
+                  "type": "string"
+                },
+                "ref": {
+                  "maxLength": 64,
+                  "minLength": 1,
+                  "pattern": "^[^\\s\\x00-\\x1f]+$",
+                  "type": "string"
+                },
+                "side": {
+                  "enum": [
+                    "F",
+                    "B"
+                  ],
+                  "type": "string"
+                }
+              },
+              "required": [
+                "ref",
+                "pad",
+                "side"
+              ],
+              "type": "object"
+            },
+            "maxItems": 32,
+            "minItems": 1,
+            "type": "array"
           },
           "project": {
             "minLength": 1,
@@ -30269,6 +30479,41 @@
           "pcb": {
             "minLength": 1,
             "type": "string"
+          },
+          "probeAccess": {
+            "items": {
+              "additionalProperties": false,
+              "properties": {
+                "pad": {
+                  "maxLength": 64,
+                  "minLength": 1,
+                  "pattern": "^[^\\s\\x00-\\x1f]+$",
+                  "type": "string"
+                },
+                "ref": {
+                  "maxLength": 64,
+                  "minLength": 1,
+                  "pattern": "^[^\\s\\x00-\\x1f]+$",
+                  "type": "string"
+                },
+                "side": {
+                  "enum": [
+                    "F",
+                    "B"
+                  ],
+                  "type": "string"
+                }
+              },
+              "required": [
+                "ref",
+                "pad",
+                "side"
+              ],
+              "type": "object"
+            },
+            "maxItems": 32,
+            "minItems": 1,
+            "type": "array"
           },
           "project": {
             "minLength": 1,
@@ -35256,6 +35501,41 @@
           "pcb": {
             "minLength": 1,
             "type": "string"
+          },
+          "probeAccess": {
+            "items": {
+              "additionalProperties": false,
+              "properties": {
+                "pad": {
+                  "maxLength": 64,
+                  "minLength": 1,
+                  "pattern": "^[^\\s\\x00-\\x1f]+$",
+                  "type": "string"
+                },
+                "ref": {
+                  "maxLength": 64,
+                  "minLength": 1,
+                  "pattern": "^[^\\s\\x00-\\x1f]+$",
+                  "type": "string"
+                },
+                "side": {
+                  "enum": [
+                    "F",
+                    "B"
+                  ],
+                  "type": "string"
+                }
+              },
+              "required": [
+                "ref",
+                "pad",
+                "side"
+              ],
+              "type": "object"
+            },
+            "maxItems": 32,
+            "minItems": 1,
+            "type": "array"
           },
           "project": {
             "minLength": 1,
