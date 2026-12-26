@@ -93,6 +93,9 @@ test("local manual checklist binds observed values to the selected saved revisio
       expect((await get()).revision).toBeNull();
       expect((await request(edit())).status).toBe(412);
       await writeFile(manifestPath, manifest);
+      // Saving identical bytes preserves the revision and the recorded result.
+      await writeFile(file, pcb);
+      expect(await get()).toEqual(report);
       await writeFile(file, pcb + "\n");
       const changed = await get();
       expect(changed.entries[0]).toMatchObject({ revision, status: "stale" });

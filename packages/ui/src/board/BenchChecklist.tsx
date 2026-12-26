@@ -60,7 +60,7 @@ function Readings({ projectId, verified }: Props) {
       <div className="flex flex-wrap items-center gap-2">
         <span title={revision ?? undefined}>
           {revision
-            ? "Saved board.kicad_pcb · " + revision.slice(0, 12)
+            ? "board.kicad_pcb · Current saved revision " + revision.slice(0, 12)
             : query.isFetching
               ? "Checking saved revision…"
               : "Saved revision unavailable · Unknown"}
@@ -80,21 +80,29 @@ function Readings({ projectId, verified }: Props) {
       </div>
       {query.isError && <p role="alert">Could not load local readings.</p>}
       {error && <p role="alert">{error}</p>}
+      {revision && report?.entries.some((entry) => entry.status === "stale") && (
+        <p>
+          Stale readings remain saved with their original revision. “Stale” does not imply a
+          previous failure. These readings cannot validate the current revision. Use{" "}
+          <strong>Add reading</strong> to record a new measurement for the current revision.
+        </p>
+      )}
       {report?.entries.map((entry) => {
         const { label, min, max, unit, actual, source } = entry.reading;
         return (
-          <div
+          <article
             key={entry.id}
             className="flex flex-wrap items-center gap-2 border-t border-border pt-2"
           >
             <div className="min-w-0 flex-1 break-words">
               <strong>{label}</strong> · {revision ? entry.status : "unknown"} ·{" "}
+              {revision && entry.status === "stale" ? "Earlier revision " : "Revision "}
               <span title={entry.revision}>{entry.revision.slice(0, 12)}</span>
               <p>
                 Expected {min} to {max} {unit} · Observed{" "}
                 {actual === undefined ? "—" : actual + " " + unit}
               </p>
-              <p>{source || "No source recorded"}</p>
+              <p>{source ? "Source · " + source : "No source recorded"}</p>
             </div>
             {revision && !draft && (
               <>
@@ -125,7 +133,7 @@ function Readings({ projectId, verified }: Props) {
                 </Button>
               </>
             )}
-          </div>
+          </article>
         );
       })}
       {draft && (

@@ -27,7 +27,14 @@ test("Checks opens manual readings on demand and never submits a draft for a cha
     defaultOptions: { queries: { retry: false, staleTime: Infinity } },
   });
   const projectId = "fixture";
-  let revision = "a".repeat(64),
+  const originalRevision = "a".repeat(64);
+  const version = crypto.randomUUID();
+  const saved = {
+    id: crypto.randomUUID(),
+    revision: originalRevision,
+    reading: { label: "Rail", unit: "V", min: -1, max: 0, actual: 0, source: "DMM" },
+  };
+  let revision = originalRevision,
     loads = 0;
   const posts: unknown[] = [];
   const client = new CoreClient({
@@ -37,7 +44,14 @@ test("Checks opens manual readings on demand and never submits a draft for a cha
       if (url.endsWith("/bench")) {
         loads++;
         if (init?.method === "POST") posts.push(JSON.parse(String(init.body)));
-        return Response.json({ projectId, revision, version: null, entries: [] });
+        return Response.json({
+          projectId,
+          revision,
+          version: posts.length ? version : null,
+          entries: posts.length
+            ? [{ ...saved, status: revision === originalRevision ? "pass" : "stale" }]
+            : [],
+        });
       }
       return Response.json(null, { status: 404 });
     },
@@ -85,7 +99,7 @@ test("Checks opens manual readings on demand and never submits a draft for a cha
         revision,
         version: null,
         action: "add",
-        reading: { label: "Rail", unit: "V", min: -1, max: 0, actual: 0, source: "DMM" },
+        reading: saved.reading,
       },
     ]);
     await click("Add reading");
@@ -93,6 +107,34 @@ test("Checks opens manual readings on demand and never submits a draft for a cha
     await click("Refresh");
     expect(document.body.textContent).toContain("Board or checklist changed");
     expect(document.querySelector<HTMLButtonElement>('button[type="submit"]')?.disabled).toBe(true);
+    await click("Cancel");
+    const row = document.querySelector("article")!;
+    expect(row.textContent).toContain("Rail · stale");
+    expect(row.textContent).toContain("Observed 0 V");
+    expect(row.textContent).toContain("DMM");
+    expect(row.textContent).toContain(originalRevision.slice(0, 12));
+    expect(row.querySelector<HTMLElement>("[title]")?.title).toBe(originalRevision);
+    expect(row.textContent).not.toContain("Edit");
+    expect(row.textContent).toContain("Delete");
+    expect(document.body.textContent).toContain("new measurement for the current revision");
+
+    await click("Add reading");
+    expect(document.querySelector<HTMLInputElement>('input[name="actual"]')?.value).toBe("");
+    fill("label", "Rail");
+    fill("unit", "V");
+    fill("min", "-1");
+    fill("max", "0");
+    fill("actual", "-0.5");
+    fill("source", "DMM 2");
+    await click("Save reading");
+    expect(posts).toHaveLength(2);
+    expect(posts[1]).toEqual({
+      projectId,
+      revision,
+      version,
+      action: "add",
+      reading: { ...saved.reading, actual: -0.5, source: "DMM 2" },
+    });
   } finally {
     await act(async () => root.unmount());
     cache.clear();
