@@ -53,7 +53,7 @@ let deviceToken: string;
 /** The daemon's fabplane session; null plays a sign-out. */
 let session: string | null = SESSION;
 const relayEvents: Extract<CoreEvent, { topic: "remote.relay" }>[] = [];
-const REMOTE: Settings["remote"] = { enabled: true, host: "127.0.0.1", port: 47822 };
+const REMOTE: Settings["remote"] = { enabled: true, host: "127.0.0.1", port: 47824 };
 
 const until = async (cond: () => boolean, ms = 3000) => {
   const deadline = Date.now() + ms;
