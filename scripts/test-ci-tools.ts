@@ -67,13 +67,18 @@ try {
   console.log("PASS verified job-local GitHub CLI archive and binary");
 
   const ci = workflow("ci");
-  const bunSetup = ci.jobs.verify!.steps!.find((step) => step.name === "Recover Bun installation through the release API")?.run;
-  assert(bunSetup, "Bun recovery setup is missing");
-  assert.equal(
-    workflow("mobile").jobs.verify!.steps!.find((step) => step.name === "Recover Bun installation through the release API")?.run,
-    bunSetup,
-    "Mobile verification must use the same verified Bun recovery",
-  );
+  const recovery = (job: { steps?: Step[] } | undefined) =>
+    job?.steps?.find((step) => step.name === "Recover Bun installation through the release API")?.run;
+  const bunSetup = recovery(ci.jobs["verify-default"]);
+  assert(bunSetup, "Bun recovery setup is missing from the default Core verification");
+  const overflow = workflow("overflow-verify");
+  for (const [label, job] of [
+    ["default Mobile", workflow("mobile").jobs["verify-default"]],
+    ["protected overflow Core", overflow.jobs.core],
+    ["protected overflow Mobile", overflow.jobs.mobile],
+  ] as const) {
+    assert.equal(recovery(job), bunSetup, `${label} must use the same verified Bun recovery`);
+  }
   const recoveredBun = run(bunSetup, "bun-recovery");
   assert.equal(recoveredBun.result.exitCode, 0, recoveredBun.result.stderr.toString());
   const bunExecutable = join(recoveredBun.installed, "bun");
