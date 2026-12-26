@@ -193,7 +193,7 @@ export function LoginScreen() {
               disabled={busy}
               onClick={() => void useLocally()}
             >
-              Use locally without signing in
+              Skip and run local mode
             </Button>
             <div className="mt-2 text-center text-[11px] text-muted">You can sign in later from the account menu.</div>
           </div>

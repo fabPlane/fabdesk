@@ -20,16 +20,16 @@ const setLocalAuth = async () => {};
 test("a packaged desktop build offers local use up front, without the staging password form", () => {
   const html = render({ devBuild: false, setLocalAuth });
   expect(html).toContain("Sign in with fabPlane");
-  expect(html).toContain("Use locally without signing in");
+  expect(html).toContain("Skip and run local mode");
   expect(html).not.toContain("Sign in with password");
 });
 
 test("a dev build offers both local use and the staging password form", () => {
   const html = render({ devBuild: true, setLocalAuth });
-  expect(html).toContain("Use locally without signing in");
+  expect(html).toContain("Skip and run local mode");
   expect(html).toContain("Sign in with password");
 });
 
 test("a host that cannot switch the core to local mode does not offer it", () => {
-  expect(render({ devBuild: false })).not.toContain("Use locally without signing in");
+  expect(render({ devBuild: false })).not.toContain("Skip and run local mode");
 });

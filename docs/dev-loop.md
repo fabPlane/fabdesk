@@ -6,7 +6,7 @@ A fresh **fabPlane Dev** profile offers **Sign in with fabPlane** by default. Yo
 the same account in Dev and the installed app at the same time. Approve each browser
 sign-in separately. Keep their default home directories separate so each stores its own session.
 
-To work without an account, choose **Use locally without signing in**. To switch back, open the
+To work without an account, choose **Skip and run local mode**. To switch back, open the
 account menu and choose **Development options → Leave local mode**. An explicit choice
 persists across restarts and takes priority over the Dev default `FABDESK_AUTH_MODE=local`.
 
