@@ -1,10 +1,12 @@
 /** Small RFC 4180 reader/writer for the BOM, CPL and position files. */
 
-export function parseCsv(text: string): Array<Record<string, string>> {
+export function parseCsv(text: string, requiredHeaders?: readonly string[]): Array<Record<string, string>> {
   const rows: string[][] = [];
   let row: string[] = [];
   let cell = "";
   let q = false;
+  // Opt in for external evidence. Generated release files retain the permissive reader.
+  let closed = false;
   const t = text.replace(/^﻿/, "");
   for (let i = 0; i < t.length; i++) {
     const c = t[i]!;
@@ -13,25 +15,44 @@ export function parseCsv(text: string): Array<Record<string, string>> {
         if (t[i + 1] === '"') {
           cell += '"';
           i++;
-        } else q = false;
+        } else {
+          q = false;
+          closed = true;
+        }
       } else cell += c;
-    } else if (c === '"') q = true;
-    else if (c === ",") {
+    } else if (requiredHeaders && closed && !",\r\n".includes(c)) {
+      throw new Error("Invalid CSV after closing quote");
+    } else if (c === '"') {
+      if (requiredHeaders && cell) throw new Error("Invalid CSV quote in unquoted field");
+      q = true;
+    } else if (c === ",") {
+      closed = false;
       row.push(cell);
       cell = "";
     } else if (c === "\n" || c === "\r") {
       if (c === "\r" && t[i + 1] === "\n") i++;
       row.push(cell);
       cell = "";
-      if (row.length > 1 || row[0] !== "") rows.push(row);
+      if (row.length > 1 || row[0] !== "" || (requiredHeaders && closed)) rows.push(row);
+      closed = false;
       row = [];
     } else cell += c;
   }
-  if (cell !== "" || row.length) {
+  if (cell !== "" || row.length || (requiredHeaders && closed)) {
     row.push(cell);
     rows.push(row);
   }
   const head = rows.shift() ?? [];
+  if (requiredHeaders) {
+    if (q) throw new Error("Unclosed CSV quote");
+    if (head.some(h => !h.trim() || h !== h.trim()) || new Set(head).size !== head.length)
+      throw new Error("Invalid or duplicate CSV header");
+    for (const name of requiredHeaders)
+      if (!head.includes(name)) throw new Error(`Missing CSV header ${name}`);
+    rows.forEach((r, i) => {
+      if (r.length !== head.length) throw new Error(`Invalid CSV field count at record ${i + 2}`);
+    });
+  }
   return rows.map((r) => Object.fromEntries(head.map((h, i) => [h, r[i] ?? ""])));
 }
 
