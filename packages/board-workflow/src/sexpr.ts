@@ -30,8 +30,53 @@ function unescapeQuoted(raw: string): string {
   return out;
 }
 
-/** Parse the first top-level list of `text`. Throws on an unbalanced file. */
-export function parseSexpr(text: string): SNode {
+/**
+ * Advance through a balanced list without allocating its atoms or nodes.
+ * Cached zone fill can contain millions of point lists. Quoted strings (including
+ * escaped quotes and parentheses) must not affect the depth.
+ */
+function skipBalancedList(text: string, open: number): number {
+  // Match parseSexpr's token boundaries even for unusual unquoted atoms.
+  let depth = 0;
+  let i = open;
+  const n = text.length;
+  const space = (c: number) => c === 32 || (c >= 9 && c <= 13);
+  while (i < n) {
+    const ch = text.charCodeAt(i);
+    if (ch === 34) { // quote
+      i++;
+      while (i < n && text.charCodeAt(i) !== 34) i += text.charCodeAt(i) === 92 ? 2 : 1;
+      i++;
+    } else if (ch === 40) { // (
+      depth++;
+      i++;
+    } else if (ch === 41) { // )
+      if (--depth === 0) return i + 1;
+      i++;
+    } else if (space(ch)) i++;
+    else {
+      do { i++; } while (i < n && !space(text.charCodeAt(i)) && text.charCodeAt(i) !== 40 && text.charCodeAt(i) !== 41);
+    }
+  }
+  throw new Error("unbalanced '(' in s-expression");
+}
+
+function isCachedFill(text: string, open: number): boolean {
+  let start = open + 1;
+  while (start < text.length && WS.has(text[start]!)) start++;
+  for (const tag of ["filled_polygon", "fill_segments"]) {
+    if (!text.startsWith(tag, start)) continue;
+    const next = text[start + tag.length];
+    if (next && (WS.has(next) || next === ")" || next === "(")) return true;
+  }
+  return false;
+}
+
+/** Parse the first top-level list of `text`. Throws on an unbalanced file.
+ * The optional board-model projection is only for consumers that do not read
+ * zone fill geometry. The default parser preserves every list.
+ */
+export function parseSexpr(text: string, options?: { omitCachedZoneFill?: boolean }): SNode {
   const stack: SNode[] = [];
   let root: SNode | null = null;
   const n = text.length;
@@ -42,6 +87,11 @@ export function parseSexpr(text: string): SNode {
     if (WS.has(c)) {
       i++;
     } else if (c === "(") {
+      if (options?.omitCachedZoneFill && stack.length === 2 && stack[0]![0] === "kicad_pcb" &&
+        stack[1]![0] === "zone" && isCachedFill(text, i)) {
+        i = skipBalancedList(text, i);
+        continue;
+      }
       const node: SNode = [];
       if (stack.length) stack[stack.length - 1]!.push(node);
       else if (!root) root = node;
