@@ -1,6 +1,7 @@
 import { useState } from "react";
 import { CoreHttpError, useCore, useDatasheets } from "@fabdesk/client-core";
 import { DatasheetLink } from "@fabdesk/protocol";
+import { DisclosureSummary } from "../components/DisclosureSummary";
 import { Button, Input } from "../components/ui";
 import type { DatasheetTarget } from "./ProjectPdf";
 
@@ -11,7 +12,8 @@ export function DatasheetPanel({ projectId, files, selected, onOpen }: {
   onOpen(path: string, target: DatasheetTarget): void;
 }) {
   const { client, sseStatus } = useCore();
-  const list = useDatasheets(projectId);
+  const [open, setOpen] = useState(false);
+  const list = useDatasheets(projectId, open);
   const [ref, setRef] = useState("");
   const [page, setPage] = useState("1");
   const [busy, setBusy] = useState(false);
@@ -35,8 +37,8 @@ export function DatasheetPanel({ projectId, files, selected, onOpen }: {
     }
   }
 
-  return <section className="max-h-[50%] overflow-auto border-t border-border p-3 text-xs" aria-label="Datasheet links">
-    <h3 className="mb-2 font-medium">Datasheets</h3>
+  return <details open={open} onToggle={event => setOpen(event.currentTarget.open)} className="max-h-[50%] overflow-auto border-t border-border p-3 text-xs" aria-label="Datasheet links">
+    <DisclosureSummary icon="fileLayers" label="Datasheets" variant="compact" />
     {offline || list.isError ? <p role="alert">{offline ? "Offline" : "Links unavailable"} <Button size="sm" onClick={() => void list.refetch()}>Retry</Button></p>
       : selected ? <form className="grid gap-1" onSubmit={e => { e.preventDefault(); void attach(); }}>
         <span className="truncate" title={selected}>{selected}</span>
@@ -60,5 +62,5 @@ export function DatasheetPanel({ projectId, files, selected, onOpen }: {
         }}>Copy citation</Button>
       </div>;
     })}
-  </section>;
+  </details>;
 }

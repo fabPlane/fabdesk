@@ -5,7 +5,6 @@ import { join } from "node:path";
 import { DatasheetLink, Datasheets, ProjectManifest } from "@fabdesk/protocol";
 import { jailPath, visiblePublishedFile, withProjectWriterLock, writeAtomic, type ProjectHandle } from "@fabdesk/tools";
 import type { Hono } from "hono";
-import { PDFDocument } from "pdf-lib";
 import { z } from "zod/v4";
 import type { AppDeps, Env } from "./app";
 
@@ -59,6 +58,7 @@ function sameLink(a: DatasheetLink, b: DatasheetLink) {
 async function documentBytes(h: ProjectHandle, link: DatasheetLink) {
   const bytes = await readLocal(h.dir, link.path, 64 * 1024 * 1024);
   if (!bytes || bytes.toString("latin1", 0, 5) !== "%PDF-" || await visiblePublishedFile(h.dir, link.path) !== undefined) return null;
+  const { PDFDocument } = await import("pdf-lib");
   const pdf = await PDFDocument.load(bytes, { updateMetadata: false });
   return link.page <= pdf.getPageCount() ? bytes : null;
 }

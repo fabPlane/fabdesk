@@ -5,7 +5,7 @@ import { CoreClient, CoreProvider } from "@fabdesk/client-core";
 import { JSDOM } from "jsdom";
 import { DatasheetPanel } from "./DatasheetPanel";
 
-test("Files opens the cited page, copies a relative citation and marks missing PDFs", async () => {
+test("Files requests datasheets only after expansion, opens the cited page, copies a relative citation and marks missing PDFs", async () => {
   const w = new JSDOM("<div id='mount'></div>", { url: "http://test.invalid" }).window;
   let copied = "";
   const globals = { window: w, document: w.document, HTMLElement: w.HTMLElement, IS_REACT_ACT_ENVIRONMENT: true,
@@ -17,8 +17,12 @@ test("Files opens the cited page, copies a relative citation and marks missing P
     const mount: HTMLElement = w.document.getElementById("mount");
     const root = createRoot(mount);
     const link = { ref: "R1", page: 3, path: "docs/resistor.pdf" };
+    let requests = 0;
     const client = new CoreClient({ baseUrl: "http://test.invalid", token: "test",
-      fetch: async () => Response.json({ projectId: "test", version: 1, revision: "rev", links: [link, { ...link, path: "lost.pdf" }] }) });
+      fetch: async () => {
+        requests++;
+        return Response.json({ projectId: "test", version: 1, revision: "rev", links: [link, { ...link, path: "lost.pdf" }] });
+      } });
     let disconnect = () => {};
     const opened: (typeof link)[] = [];
     try {
@@ -29,8 +33,12 @@ test("Files opens the cited page, copies a relative citation and marks missing P
         <DatasheetPanel projectId="test" selected={link.path} files={[{ path: link.path }]}
           onOpen={(path, target) => { opened.push({ ...target.citation, path }); }} />
       </CoreProvider>));
+      expect(mount.querySelector("details")!.open).toBe(false);
+      expect(requests).toBe(0);
+      await act(async () => mount.querySelector("summary")!.click());
       for (let i = 0; i < 20 && !mount.textContent?.includes("Missing from Files"); i++)
         await act(async () => { await Bun.sleep(5); });
+      expect(requests).toBe(1);
       expect(mount.textContent).toContain("Missing from Files");
       expect(mount.textContent).toContain("Link PDF page");
       const buttons = [...mount.querySelectorAll("button")];
