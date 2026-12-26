@@ -238,7 +238,7 @@ export async function responsiveness(page: Page, from: number, to: number): Prom
 }
 
 /** Wait until no long task has started or ended for `quietMs`, up to `capMs`. Returns the page clock. */
-export async function settle(page: Page, quietMs = 2000, capMs = 60_000): Promise<number> {
+export async function settle(page: Page, quietMs = 5000, capMs = 120_000): Promise<number> {
   return page.evaluate(
     async ({ quietMs, capMs }: { quietMs: number; capMs: number }) => {
       const B = (window as any).__bench;

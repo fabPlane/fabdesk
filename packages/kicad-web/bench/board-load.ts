@@ -9,7 +9,7 @@
  *             loaded is its `kicanvas:load` event + two animation frames. Its time includes
  *             fetching the board over loopback; ours includes reading the picked file.
  *
- * After "loaded" the page is left to settle (no long task for 2 s, capped at 60 s); freezes, CPU
+ * After "loaded" the page is left to settle (no long task for 5 s, capped at 120 s); freezes, CPU
  * and memory are measured over t0 → settled.
  */
 import { join } from "node:path";
@@ -45,7 +45,7 @@ export interface BoardRun {
   sessionOpenMs: number | null;
   /** t0 → board drawn. */
   loadMs: number | null;
-  /** t0 → no long task for 2 s (or the 60 s cap). */
+  /** t0 → end of the last long task once none has run for 5 s (or the 120 s cap). */
   settledMs: number | null;
   items: number | null;
   responsiveness: Responsiveness | null;

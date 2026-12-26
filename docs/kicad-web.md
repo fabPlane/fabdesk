@@ -61,7 +61,7 @@ moving it); it pays off as soon as there is a real link (see the numbers in the 
   runs from that input's `change` event until the board is in the canvas plus two animation frames.
   KiCanvas runs on a bare harness page: `<kicanvas-embed src=…>` is appended at t0 and the clock
   stops at `kicanvas:load` plus two frames (its time includes fetching the board over loopback).
-  After that the page settles (no long task for 2 s, capped at 60 s). Over t0 → settled:
+  After that the page settles (no long task for 5 s, capped at 120 s). Over t0 → settled:
   - longest freeze: the longest `longtask` entry (PerformanceObserver), and the longest gap in a
     requestAnimationFrame heartbeat; long animation frames and Total Blocking Time are in the JSON;
   - peak memory: `ps` RSS of the browser process and all its children, sampled every 200 ms (the
