@@ -13,6 +13,9 @@ BOM fields include Comment or Value (reported as value), Footprint, Manufacturer
 MPN, vendor code and DNP. Conflicting aliases are errors. Only fields known on
 both sides contribute to changed.fields. Check before.unknown and after.unknown
 for refs with blank or absent fields. Text comparisons trim surrounding spaces.
+Rotations compare exactly modulo 360 (max 1024 trimmed characters and 324
+decimal places after applying exponents and removing trailing zeros). Numeric
+JSON values may round, even for distinct rotations.
 Manifest file keys are relative to each manifest. PCB files are only hashed.
 Exit 0 for comparison (including changes or unknowns), 1 for evidence conflicts,
 2 for invalid inputs. No manufacturing approval.`;
@@ -50,17 +53,37 @@ function part(row: Row) {
   };
 }
 
+function decimal(row: Row, key: string) {
+  const value = row[key]!.trim();
+  if (!/^[+-]?(?:\d+\.?\d*|\.\d+)(?:e[+-]?\d+)?$/i.test(value) || !Number.isFinite(Number(value)))
+    throw new Error(`Invalid ${key}`);
+  return value;
+}
+
+// Fixed-point degrees keep equality exact through the smallest binary64 decimal exponent.
+const rotationPlaces = 324;
+const turn = 360n * 10n ** BigInt(rotationPlaces);
+
+function normalizeRotation(value: string) {
+  if (value.length > 1024) throw new Error("Invalid Rotation");
+  const [mantissa, exponent = "0"] = value.split(/e/i);
+  const [whole, fraction = ""] = mantissa!.split(".");
+  const digits = whole!.replace(/^[+-]/, "") + fraction;
+  const significant = digits.replace(/0+$/, "");
+  if (!significant) return 0n;
+
+  const shift = rotationPlaces + Number(exponent) - fraction.length + (digits.length - significant.length);
+  // Bound the power before allocating it, including for exponents that underflow Number.
+  if (shift < 0 || shift > rotationPlaces + 308) throw new Error("Invalid Rotation");
+  const remainder = (BigInt(significant) * 10n ** BigInt(shift)) % turn;
+  return value.startsWith("-") && remainder !== 0n ? turn - remainder : remainder;
+}
+
 function placement(row: Row) {
-  function numeric(key: string) {
-    const value = row[key]!.trim();
-    if (!/^[+-]?(?:\d+\.?\d*|\.\d+)(?:e[+-]?\d+)?$/i.test(value) || !Number.isFinite(Number(value)))
-      throw new Error(`Invalid ${key}`);
-    return Number(value);
-  }
   const side = row.Layer!.trim().toLowerCase();
   if (side !== "top" && side !== "bottom") throw new Error("Invalid Layer");
-  const rotation = numeric("Rotation") % 360;
-  return { side, x: numeric("Mid X"), y: numeric("Mid Y"), rotation: rotation < 0 ? rotation + 360 : rotation };
+  const rotation = normalizeRotation(decimal(row, "Rotation"));
+  return { side, x: Number(decimal(row, "Mid X")), y: Number(decimal(row, "Mid Y")), rotation };
 }
 
 function indexRows<T>(bytes: Buffer, kind: "bom" | "cpl", convert: (row: Row) => T) {
@@ -196,7 +219,7 @@ function main() {
     manifestSourceClaims: check(a.expected, b.expected).status,
     before: before.report, after: after.report,
     bom: compare(before.bom, after.bom), cpl: compare(before.cpl, after.cpl),
-  }, null, 2));
+  }, (key, value) => key === "rotation" ? Number(`${value}e-${rotationPlaces}`) : value, 2));
   if (before.conflict || after.conflict) process.exitCode = 1;
 }
 

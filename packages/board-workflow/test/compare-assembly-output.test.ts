@@ -56,6 +56,43 @@ test("identical, reordered, and wrapped rotations have no deltas", () => {
   }
 });
 
+test("fractional turns compare exactly across signs, exponents and trailing zeros", () => {
+  const data = run({
+    "before-cpl": header + "R1,1,2,Top,0.1\nR2,2,2,Top,-720.1000",
+    "after-cpl": header + "R1,1,2,Top,360.1\nR2,2,2,Top,+3.59900E+2",
+  });
+  expect(data.cpl.changed).toEqual([]);
+  const moved = run({
+    "before-cpl": header + "R1,1,2,Top,-359900e-3\nR2,2,2,Top,720.10",
+    "after-cpl": header + "R1,1.000000000000001,2,Top,.10\nR2,2,2.000000000000001,Bottom,1e-1",
+  });
+  expect(moved.cpl.changed.map((change: { fields: string[] }) => change.fields)).toEqual([["x"], ["side", "y"]]);
+  expect(moved.cpl.changed[0].before.rotation).toBe(0.1);
+  expect(moved.cpl.changed[1].before.rotation).toBe(0.1);
+});
+
+test("distinct decimals survive comparison even when numeric output rounds them together", () => {
+  const data = run({
+    "before-cpl": header + "R1,1,2,Top,0.1\nR2,2,2,Top,359.99999999999999999",
+    "after-cpl": header + "R1,1,2,Top,360.100000000000000001\nR2,2,2,Top,360",
+  });
+  expect(data.cpl.changed.map((change: { fields: string[] }) => change.fields)).toEqual([["rotation"], ["rotation"]]);
+  expect(data.cpl.changed[0].after.rotation).toBe(0.1);
+  const tiny = run({ "after-cpl": header + "R1,1,2,Top,1e-20\nR2,2,2,Top,-1e-20" });
+  expect(tiny.cpl.changed.map((change: { ref: string }) => change.ref)).toEqual(["R1", "R2"]);
+});
+
+test("reject malformed, nonfinite and out-of-bounds decimal rotations", () => {
+  const boundary = run({
+    "before-cpl": header + "R1,1,2,Top,50e-325\nR2,2,2,Top,1e308",
+    "after-cpl": header + "R1,1,2,Top,5e-324\nR2,2,2,Top,280",
+  });
+  expect(boundary.cpl.changed).toEqual([]);
+  for (const angle of ["1e", "0x10", "1e309", "1e-1000000000", "1e-325", "1".repeat(1025) + "e-1024"]) {
+    expect(run({ "after-cpl": cpl.replace("Top,0", "Top," + angle) }, 2).error).toContain("Invalid Rotation");
+  }
+});
+
 test("same refs and vendor reveal value, footprint and manufacturer deltas independently of placement", () => {
   const data = run({
     "before-bom": 'Comment,Designator,Footprint,JLCPCB Part #,Manufacturer\n"10k, 1%","R1,R2",0603,C1,Example',
