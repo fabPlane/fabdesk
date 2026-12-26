@@ -10,9 +10,10 @@ const STAGING_PASSWORD_HINT =
   "Staging/local only. Password login is not available in production.";
 
 /**
- * Browser device-code sign-in (production). The staging password form and local mode are shown up
- * front in dev builds; every other build keeps them behind the undocumented Cmd+L / Ctrl+L reveal,
- * which also works in packaged builds (see `showDevSignInOptions`).
+ * Browser device-code sign-in, or local use without an account wherever the host can switch the core
+ * to local mode (the desktop app, packaged or not). Only the staging password form is a dev option:
+ * shown up front in dev builds, behind the undocumented Cmd+L / Ctrl+L reveal in every other build
+ * (see `showDevSignInOptions`).
  */
 export function LoginScreen() {
   const { client, host } = useCore();
@@ -82,6 +83,18 @@ export function LoginScreen() {
     }
   };
 
+  const useLocally = async () => {
+    setBusy(true);
+    setError(null);
+    try {
+      await host.setLocalAuth?.(true);
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e));
+    } finally {
+      setBusy(false);
+    }
+  };
+
   const pending = state?.status === "pending" ? state.pending : undefined;
   const cancelSignIn = async () => {
     setBusy(true);
@@ -101,7 +114,11 @@ export function LoginScreen() {
     <div className="flex h-full items-center justify-center overflow-y-auto bg-bg p-6" style={{ alignItems: "safe center" }}>
       <div className="w-full max-w-sm rounded-2xl border border-border bg-panel p-6 shadow-xl">
         <div className="mb-1 text-lg font-semibold">fabPlane</div>
-        <div className="mb-5 text-xs text-muted">Sign in with your fabPlane account to start designing boards.</div>
+        <div className="mb-5 text-xs text-muted">
+          {host.setLocalAuth
+            ? "Sign in with your fabPlane account, or use fabPlane on this computer without one."
+            : "Sign in with your fabPlane account to start designing boards."}
+        </div>
         {pending ? (
           <div className="space-y-3">
             <div className="text-xs text-muted">Approve this code in the browser at {pending.verificationUri}:</div>
@@ -152,12 +169,17 @@ export function LoginScreen() {
                 <Button className="w-full" type="submit" disabled={busy || !state || !email.trim() || !password}>
                   {busy ? "Signing in..." : "Sign in with password"}
                 </Button>
+                {!host.devBuild && (
+                  <div className="text-center text-[11px] text-muted">
+                    {isMac(host.platform) ? "\u2318L" : "Ctrl+L"} hides these options again.
+                  </div>
+                )}
               </form>
             )}
           </div>
         )}
         {(error || state?.error) && <div className="mt-3 text-xs text-danger">{error ?? state?.error}</div>}
-        {devOptions && host.setLocalAuth && (
+        {host.setLocalAuth && (
           <div className="mt-5">
             <div className="mb-4 flex items-center gap-3 text-[11px] uppercase tracking-wider text-muted">
               <span className="h-px flex-1 bg-border" />
@@ -168,15 +190,12 @@ export function LoginScreen() {
               className="w-full shadow-sm"
               // Inline, because `cn` does not resolve conflicts with the Button's own size classes.
               style={{ height: 44, fontSize: 14, fontWeight: 600, borderRadius: 8 }}
-              onClick={() => void host.setLocalAuth?.(true)}
+              disabled={busy}
+              onClick={() => void useLocally()}
             >
-              Continue in local mode
+              Use locally without signing in
             </Button>
-          </div>
-        )}
-        {devOptions && !host.devBuild && (
-          <div className="mt-3 text-center text-[11px] text-muted">
-            {isMac(host.platform) ? "\u2318L" : "Ctrl+L"} hides these options again.
+            <div className="mt-2 text-center text-[11px] text-muted">You can sign in later from the account menu.</div>
           </div>
         )}
       </div>
