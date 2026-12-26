@@ -66,6 +66,12 @@ fabdesk then:
 6. `onboarding_first_ai_run`
 7. `onboarding_first_review_viewed`
 
+The sign-in screen branches after launch: `onboarding_sign_in_started` then `onboarding_signed_in`
+for an account, or `onboarding_sign_in_skipped` for **Skip and run local mode**. Local mode keeps the
+install's anonymous id; it never identifies a person or records `onboarding_signed_in`. Releases
+before this event recorded local mode as `onboarding_signed_in` under the shared id `local:dev`, so
+exclude that distinct_id from older sign-in counts.
+
 Extra activation: `onboarding_sign_in_started`, `onboarding_first_kicad_import`,
 `onboarding_first_board_built`, `onboarding_first_route`, `onboarding_first_board_viewed`. Each
 `(distinct_id, event)` pair is stored once.

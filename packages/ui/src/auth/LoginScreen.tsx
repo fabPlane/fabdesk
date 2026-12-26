@@ -88,6 +88,11 @@ export function LoginScreen() {
     setBusy(true);
     setError(null);
     try {
+      // Before the switch, because it restarts the core. Analytics must never block or fail it.
+      await Promise.race([
+        client.trackFunnelEvent("onboarding_sign_in_skipped").catch(() => {}),
+        new Promise((resolve) => setTimeout(resolve, 1000)),
+      ]);
       await host.setLocalAuth?.(true);
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));
