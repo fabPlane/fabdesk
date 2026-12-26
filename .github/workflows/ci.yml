@@ -159,7 +159,9 @@ jobs:
         run: bash scripts/tracemaker/test-scripts.sh
 
       - run: bun run typecheck
-      - run: bun run test
+      # Core is the long tail after workspace tests; Bun 1.4 runs its test files
+      # in isolated workers. Keep one invocation per file and the same tmp wrapper.
+      - run: bun run test:ci
 
       - name: Build core (public channel)
         run: bun run --cwd apps/core build --only bun-linux-x64 --channel public

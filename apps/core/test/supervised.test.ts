@@ -19,7 +19,7 @@ import { mockServices } from "../../../packages/tools/test/mock-services";
 
 let daemon: Daemon;
 let home: string;
-const REMOTE = { enabled: true, host: "127.0.0.1", port: 47822 };
+const REMOTE = { enabled: true, host: "127.0.0.1", port: 47825 };
 const remoteUrl = `http://${REMOTE.host}:${REMOTE.port}`;
 const APPROVAL_TIMEOUT_MS = 250;
 
