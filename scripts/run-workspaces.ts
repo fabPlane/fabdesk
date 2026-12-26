@@ -67,8 +67,9 @@ export function jobsFor(mode: Mode, root = ROOT): Job[] {
         cmd: ["bun", "run", mode, `--shard=${i + 1}/${shards}`],
       }));
     });
+  // Not a workspace. It takes longer than most suites, so it goes in with the slow ones, not last.
   if (mode === "test")
-    jobs.push({ name: "scripts/test", cwd: root, cmd: ["bun", "test", "./scripts/test"] });
+    jobs.unshift({ name: "scripts/test", cwd: root, cmd: ["bun", "test", "./scripts/test"] });
   return jobs;
 }
 
