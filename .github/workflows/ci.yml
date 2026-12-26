@@ -14,6 +14,8 @@ jobs:
   select-linux-runner:
     uses: ./.github/workflows/select-linux-runner.yml
     secrets: inherit
+    with:
+      allow-overflow: true
 
   # Cheap, no-submodule job so a CMake parse error in the macOS-only shims
   # fails PR CI before anyone dispatches the weekly macos-15 build
@@ -26,6 +28,9 @@ jobs:
         with:
           persist-credentials: false
           submodules: false
+
+      - name: Test trusted overflow authorization
+        run: python3 scripts/test-overflow-workflow.py
 
       - name: Install cmake
         run: |
@@ -54,9 +59,10 @@ jobs:
       - name: Scan Git history with redacted output
         run: bash scripts/ci/scan-git-secrets.sh
 
-  verify:
-    name: Core verification
+  verify-default:
+    name: Core verification (default runner)
     needs: select-linux-runner
+    if: needs.select-linux-runner.outputs.overflow == 'false'
     runs-on: ${{ fromJSON(needs.select-linux-runner.outputs.runner) }}
     steps:
       - uses: actions/checkout@v5
@@ -168,3 +174,34 @@ jobs:
           port=$(jq -r .port /tmp/daemon.json); token=$(jq -r .token /tmp/daemon.json)
           curl -fsS -H "Authorization: Bearer $token" "http://127.0.0.1:$port/health"
           kill %1
+
+  verify-overflow:
+    needs: select-linux-runner
+    if: needs.select-linux-runner.outputs.overflow == 'true'
+    permissions:
+      contents: read
+    uses: fabPlane/fabdesk/.github/workflows/overflow-verify.yml@5339e0db501bfc31ae11505f88a74e35c817d3fb
+    with:
+      kind: core
+
+  verify:
+    name: Core verification
+    needs: [select-linux-runner, verify-default, verify-overflow]
+    if: ${{ always() }}
+    runs-on: ubuntu-latest
+    permissions: {}
+    steps:
+      - name: Require exactly the selected verification path
+        env:
+          SELECTION: ${{ needs.select-linux-runner.result }}
+          OVERFLOW: ${{ needs.select-linux-runner.outputs.overflow }}
+          DEFAULT_RESULT: ${{ needs.verify-default.result }}
+          OVERFLOW_RESULT: ${{ needs.verify-overflow.result }}
+        run: |
+          set -euo pipefail
+          [[ "$SELECTION" == success ]] || exit 1
+          case "$OVERFLOW" in
+            true) [[ "$DEFAULT_RESULT" == skipped && "$OVERFLOW_RESULT" == success ]] ;;
+            false) [[ "$DEFAULT_RESULT" == success && "$OVERFLOW_RESULT" == skipped ]] ;;
+            *) exit 1 ;;
+          esac

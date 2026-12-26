@@ -48,7 +48,22 @@ def main():
         ("fork stays isolated under bootstrap", "", "", True, "", "github-hosted", "ubuntu-latest"),
         ("fork stays isolated under force", "", str(NOW + 300), True, "true", "blacksmith", "ubuntu-latest"),
     ]
-    for name, heartbeat, lease, fork, force, linux_runner, expected in cases:
+    cases = [(*c, '', False, False, False) for c in cases]
+    cases += [
+        ('overflow available', '', '', False, '', '', NAS, str(NOW - 5), True, True, True),
+        ('NAS idle wins', str(NOW - 10), '', False, '', '', NAS, str(NOW - 5), True, True, False),
+        ('overflow opt-in required', '', '', False, '', '', NAS, str(NOW - 5), False, True, False),
+        ('overflow event required', '', '', False, '', '', NAS, str(NOW - 5), True, False, False),
+        ('fork denied', '', '', True, '', '', 'ubuntu-latest', str(NOW - 5), True, True, False),
+        ('force Blacksmith wins', '', '', False, 'true', '', FALLBACK, str(NOW - 5), True, True, False),
+        ('GitHub-hosted wins', '', '', False, '', 'github-hosted', 'ubuntu-latest', str(NOW - 5), True, True, False),
+        ('overflow before outage lease', '', str(NOW + 300), False, '', '', NAS, str(NOW - 5), True, True, True),
+        ('stale overflow', '', '', False, '', '', NAS, str(NOW - 21), True, True, False),
+        ('future overflow', '', '', False, '', '', NAS, str(NOW + 1), True, True, False),
+        ('invalid overflow', '', '', False, '', '', NAS, 'junk', True, True, False),
+        ('zero overflow', '', '', False, '', '', NAS, '0', True, True, False),
+    ]
+    for name, heartbeat, lease, fork, force, linux_runner, expected, overflow_heartbeat, allow, eligible, want_overflow in cases:
         with tempfile.NamedTemporaryFile() as output:
             env = dict(
                 os.environ,
@@ -59,6 +74,9 @@ def main():
                 NAS_RUNNER_HEARTBEAT=heartbeat,
                 NAS_RUNNER_OUTAGE_UNTIL=lease,
                 GITHUB_OUTPUT=output.name,
+                HYPER_MS_LIN_IDLE_HEARTBEAT=overflow_heartbeat,
+                ALLOW_OVERFLOW=str(allow).lower(),
+                ELIGIBLE_EVENT=str(eligible).lower(),
             )
             subprocess.run(
                 ["bash", "-c", f"date() {{ echo {NOW}; }}\n" + shell],
@@ -68,10 +86,10 @@ def main():
                 check=True,
             )
             lines = Path(output.name).read_text().splitlines()
-            assert len(lines) == 1, (name, lines)
-            key, value = lines[0].split("=", 1)
-            assert key == "runner", (name, key)
-            assert json.loads(value) == expected, (name, value, expected)
+            assert len(lines) == 2, (name, lines)
+            values = dict(line.split('=', 1) for line in lines)
+            assert json.loads(values['runner']) == expected, (name, values, expected)
+            assert values['overflow'] == str(want_overflow).lower(), (name, values, want_overflow)
         print(f"PASS: {name}")
 
 
