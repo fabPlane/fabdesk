@@ -6,7 +6,8 @@ import { z } from "zod/v4";
 import type { ToolContext } from "../registry";
 import { ok, requireSchematic, throwIfAborted } from "./common";
 
-const node = /^(?:[A-Za-z][A-Za-z0-9_]{0,31}|[1-9][0-9]{0,8})$/;
+// Native names are opaque lookup keys. Only interned IDs enter the simulator.
+const node = /^(?:[A-Za-z][A-Za-z0-9_]{0,31}|[1-9][0-9]{0,8}|(?:\/[A-Za-z][A-Za-z0-9_]{0,31}){1,4}|Net-_[RV][1-9][0-9]{0,5}-(?:-|[A-Za-z][A-Za-z0-9_]{0,31})_)$/;
 const reference = /^[RV][1-9][0-9]{0,5}$/;
 const voltage = z.number().min(-1000).max(1000);
 const resistance = z.number().min(0.001).max(1e9);
@@ -21,7 +22,9 @@ const overrides = z.record(z.string().regex(reference), z.number()).refine((valu
 
 export const cornerSchema = z
   .strictObject({
-    targetNode: z.string().regex(node),
+    targetNode: z.string().regex(node).describe(
+      "Exact case-sensitive KiCad SPICE node, e.g. OUT, /OUT, /Sheet/OUT or Net-_R1--_. No aliases.",
+    ),
     minV: voltage,
     maxV: voltage,
     cases: z.array(overrides).min(1).max(16).describe("Explicit overrides per case, e.g. [{R1:1000,V1:5}]"),
@@ -69,7 +72,7 @@ function verify(text: string, corners: Corners) {
   function intern(name: string) {
     if (!nodes.has(name)) {
       check(
-        node.test(name) && !folded.has(name.toLowerCase()) && !/^gnd$/i.test(name),
+        node.test(name) && !folded.has(name.toLowerCase()) && !/(?:^|\/)gnd$/i.test(name),
         "Unsupported or ambiguous node",
       );
       folded.add(name.toLowerCase());

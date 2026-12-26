@@ -8,7 +8,8 @@ import { findNgspice, runNgspice } from "@fabdesk/sim";
 import { createV2Registry } from "../src/v2";
 import { contextFactory, mockServices, tempProject } from "./mock-services";
 
-const fixture = (suffix: string) => Bun.file(join(import.meta.dir, "fixtures/divider." + suffix)).text();
+const fixture = (suffix: string, name = "divider") =>
+  Bun.file(join(import.meta.dir, "fixtures", name + "." + suffix)).text();
 const deck = await fixture("cir");
 const ngspice = await findNgspice();
 const cli = Bun.which("kicad-cli") ?? "/Applications/KiCad/KiCad.app/Contents/MacOS/kicad-cli";
@@ -19,17 +20,17 @@ const corners = {
   cases: [{ V1: 5 }, { R1: 3000 }, { V1: -4, R2: 1000 }],
 };
 
-async function setup() {
+async function setup(name = "divider") {
   const project = await tempProject();
   const services = mockServices([project]);
   const files = new Map([
-    ["board.kicad_sch", await fixture("kicad_sch")],
+    ["board.kicad_sch", await fixture("kicad_sch", name)],
     ["exports/circuit.cir", "keep export"],
     ["reports/spice.json", "keep report"],
   ]);
   for (const [file, data] of files) await Bun.write(join(project.dir, file), data);
   const scratch: string[] = [];
-  const source = { deck };
+  const source = { deck: await fixture("cir", name) };
   services.kicad.exportNetlist = async (_, { output }) => {
     scratch.push(dirname(output));
     await Bun.write(output, source.deck);
@@ -56,29 +57,88 @@ async function setup() {
   return { run, services, source, unchanged, controller };
 }
 
-for (const native of [false, true]) {
-  test.skipIf(!ngspice || (native && !existsSync(cli)))(
-    `sim_run divider with real ngspice and ${native ? "native KiCad" : "export fixture"}`,
-    async () => {
-      const { run, services, unchanged } = await setup();
-      if (native) {
-        services.kicad.resolveCli = async () => ({ path: cli, version: "10.0.4" });
-        services.kicad.exportNetlist = exportNetlist;
-      }
-      const result = await run();
-      expect(result.status).toBe("FAIL");
-      expect(result.results.map((r) => r.status)).toEqual(["PASS", "PASS", "FAIL"]);
-      expect(result.results.map((r) => r.voltageV)).toEqual([(5 * 3) / 4, (5 * 3) / 6, -4 / 2]);
-      expect(result).toMatchObject({
-        schematicSha256: expect.stringMatching(/^[a-f0-9]{64}$/),
-        netlistSha256: expect.any(String),
-      });
-      expect((await run({ corners: { ...corners, cases: [{ R2: 3000 }] } })).status).toBe("PASS");
-      await unchanged();
-    },
-    20000,
-  );
+for (const [name, targetNode] of [
+  ["divider", "OUT"],
+  ["divider-local", "/OUT"],
+  ["divider-unnamed", "Net-_R1--_"],
+] as const) {
+  for (const native of [false, true]) {
+    test.skipIf(!ngspice || (native && !existsSync(cli)))(
+      `sim_run ${targetNode} with real ngspice and ${native ? "native KiCad" : "export fixture"}`,
+      async () => {
+        const { run, services, unchanged } = await setup(name);
+        const request = { ...corners, targetNode };
+        const simulation = spyOn(services.sim, "runSpiceSimulation");
+        if (native) {
+          services.kicad.resolveCli = async () => ({ path: cli, version: "10.0.4" });
+          services.kicad.exportNetlist = exportNetlist;
+        }
+        const result = await run({ corners: request });
+        expect(simulation.mock.calls[0]?.[0].netlist).toBe(
+          "* DC corner\nR1 n1 n2 1000\nV1 n1 0 5\nR2 n2 0 3000\n.end",
+        );
+        expect(result.status).toBe("FAIL");
+        expect(result.results.map((r) => r.status)).toEqual(["PASS", "PASS", "FAIL"]);
+        expect(result.results.map((r) => r.voltageV)).toEqual([(5 * 3) / 4, (5 * 3) / 6, -4 / 2]);
+        expect(result).toMatchObject({
+          schematicSha256: expect.stringMatching(/^[a-f0-9]{64}$/),
+          netlistSha256: expect.any(String),
+        });
+        expect((await run({ corners: { ...request, cases: [{ R2: 3000 }] } })).status).toBe("PASS");
+        await unchanged();
+      },
+      20000,
+    );
+  }
 }
+
+test("qualified names are exact keys and never enter the simulator", async () => {
+  const { services, source, run, unchanged } = await setup();
+  const targetNode = "/Sheet_1/Bias/OUT";
+  source.deck = deck.replaceAll("OUT", targetNode);
+  services.sim.findNgspice = async () => "ngspice";
+  const decks: string[] = [];
+  services.sim.runSpiceSimulation = async ({ netlist }) => {
+    decks.push(netlist);
+    return { engine: "ngspice", analysis: "op", columns: ["v(n2)"], rows: [[3.75]], durationMs: 0 };
+  };
+  expect((await run({ corners: { ...corners, targetNode, cases: [{ V1: 5 }] } })).status).toBe("PASS");
+  expect(decks).toEqual(["* DC corner\nR1 n1 n2 1000\nV1 n1 0 5\nR2 n2 0 3000\n.end"]);
+  await unchanged();
+});
+
+test("unsafe, ambiguous and inexact native names fail before simulator discovery", async () => {
+  const { services, source, run, unchanged } = await setup();
+  const discovery = spyOn(services.sim, "findNgspice").mockResolvedValue(null);
+  for (const targetNode of [
+    "0", "/", "//OUT", "/A//OUT", "/OUT/", "A/OUT", "/../OUT", "/.control", "/OUT;quit",
+    "/OUT\n.end", "/a/b/c/d/e", "/" + "a".repeat(33), "/Ω", "/0", "Net-", "Net-_R01--_",
+    "Net-_R1--_)", "Net-_R1-{x}_", "net-_R1--_", "Net-_R1--_\n.include",
+  ]) {
+    await expect(run({ corners: { ...corners, targetNode } })).rejects.toThrow("invalid arguments");
+    source.deck = deck.replace(".end", `R3 ${targetNode} 0 1\n.end`);
+    expect((await run()).status).toBe("UNKNOWN");
+  }
+  for (const extra of [
+    "R3 GND 0 1",
+    "R3 /gNd 0 1",
+    "R3 /Sheet/GND 0 1",
+    "R3 /OUT 0 1\nR4 /out 0 1",
+    "R3 Net-_R1-Bias_ 0 1\nR4 Net-_R1-bias_ 0 1",
+  ]) {
+    source.deck = deck.replace(".end", extra + "\n.end");
+    expect((await run()).status).toBe("UNKNOWN");
+  }
+  for (const [name, targetNode] of [
+    ["/OUT", "OUT"], ["/OUT", "/out"], ["OUT", "/OUT"], ["/Sheet/OUT", "/OUT"],
+    ["Net-_R1--_", "Net-_R2--_"],
+  ] as const) {
+    source.deck = deck.replaceAll("OUT", name);
+    expect((await run({ corners: { ...corners, targetNode } })).status).toBe("UNKNOWN");
+  }
+  expect(discovery).not.toHaveBeenCalled();
+  await unchanged();
+});
 
 test("invalid decks and missing refs never reach the engine", async () => {
   const { services, source, run, unchanged } = await setup();

@@ -25883,7 +25883,8 @@
                   "type": "number"
                 },
                 "targetNode": {
-                  "pattern": "^(?:[A-Za-z][A-Za-z0-9_]{0,31}|[1-9][0-9]{0,8})$",
+                  "description": "Exact case-sensitive KiCad SPICE node, e.g. OUT, /OUT, /Sheet/OUT or Net-_R1--_. No aliases.",
+                  "pattern": "^(?:[A-Za-z][A-Za-z0-9_]{0,31}|[1-9][0-9]{0,8}|(?:\\/[A-Za-z][A-Za-z0-9_]{0,31}){1,4}|Net-_[RV][1-9][0-9]{0,5}-(?:-|[A-Za-z][A-Za-z0-9_]{0,31})_)$",
                   "type": "string"
                 }
               },
@@ -49768,7 +49769,8 @@
                 "type": "number"
               },
               "targetNode": {
-                "pattern": "^(?:[A-Za-z][A-Za-z0-9_]{0,31}|[1-9][0-9]{0,8})$",
+                "description": "Exact case-sensitive KiCad SPICE node, e.g. OUT, /OUT, /Sheet/OUT or Net-_R1--_. No aliases.",
+                "pattern": "^(?:[A-Za-z][A-Za-z0-9_]{0,31}|[1-9][0-9]{0,8}|(?:\\/[A-Za-z][A-Za-z0-9_]{0,31}){1,4}|Net-_[RV][1-9][0-9]{0,5}-(?:-|[A-Za-z][A-Za-z0-9_]{0,31})_)$",
                 "type": "string"
               }
             },
