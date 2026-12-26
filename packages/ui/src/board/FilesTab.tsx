@@ -27,6 +27,9 @@ import {
   type LaserStencilFormState,
 } from "./LaserStencilPresetPanel";
 
+import { DatasheetPanel } from "./DatasheetPanel";
+import type { DatasheetTarget } from "./ProjectPdf";
+
 const ProjectPdf = lazy(() => import("./ProjectPdf"));
 const ModelCanvas = lazy(() => import("./ModelCanvas"));
 
@@ -46,6 +49,7 @@ function ProjectFiles({ projectId, exportFocus }: { projectId: string; exportFoc
   const thicknessMm = useUiStore((s) => stencilThicknessMm(s.stencilThicknessByProject?.[projectId]));
   const setThickness = useUiStore((s) => s.setStencilThickness);
   const [selected, setSelected] = useState<string | null>(() => useUiStore.getState().selectedFileByProject[projectId] ?? null);
+  const [link, setLink] = useState<DatasheetTarget>();
   const [modelPreviewPath, setModelPreviewPath] = useState<string | null>(null);
   const [query, setQuery] = useState("");
   const [fileListOpen, setFileListOpen] = useState(true);
@@ -61,6 +65,7 @@ function ProjectFiles({ projectId, exportFocus }: { projectId: string; exportFoc
     if (fileToReveal?.projectId !== projectId) return;
     if (!exportFocus) revealFocus.current = { intent: fileToReveal, previous: document.activeElement };
     const path = fileToReveal.path;
+    setLink(undefined);
     setSelected(path);
     setFileListOpen(true);
     setQuery("");
@@ -178,7 +183,7 @@ function ProjectFiles({ projectId, exportFocus }: { projectId: string; exportFoc
           style={{ paddingLeft: 10 + depth * 16 }} title={node.file ? `${node.file.path} · ${formatFileSize(node.file.size)}` : node.path}
           aria-label={node.file ? `Open ${node.file.path}` : `${open ? "Collapse" : "Expand"} folder ${node.path}`}
           {...(node.file ? { "aria-pressed": selected === node.file.path } : { "aria-expanded": open })}
-          onClick={() => node.file ? setSelected(node.file.path) : toggleFolder(node.path)}>
+          onClick={() => { if (node.file) { setLink(undefined); setSelected(node.file.path); } else toggleFolder(node.path); }}>
           {node.file ? <span className="w-3 shrink-0" /> : <Icon name={open ? "chevronDown" : "chevronRight"} width={12} height={12} className="shrink-0 text-muted" />}
           {info ? <FileGlyph kind={info.kind} /> : <Icon name={open ? "folderOpen" : "folder"} width={17} height={17} className="shrink-0 text-warning" />}
           <span className="min-w-0 flex-1 truncate">{node.name}</span>
@@ -239,6 +244,9 @@ function ProjectFiles({ projectId, exportFocus }: { projectId: string; exportFoc
           <div className="min-h-0 flex-1 overflow-auto py-1">
             {tree.length ? renderNodes(tree) : <p className="px-3 py-6 text-xs text-muted">{query ? "No matching files." : "This project has no files yet."}</p>}
           </div>
+          {!project.data?.isDraft && <DatasheetPanel projectId={projectId} files={files}
+            selected={appearance?.preview === "pdf" ? file?.path : undefined}
+            onOpen={(path, target) => { setSelected(path); setLink(target); }} />}
         </nav>
         <section aria-label="File preview" className="flex min-h-0 min-w-0 flex-1 flex-col">
           {!file && <EmptyState title="Select a file" icon={<Icon name="folderOpen" width={32} height={32} />}>
@@ -283,7 +291,7 @@ function ProjectFiles({ projectId, exportFocus }: { projectId: string; exportFoc
                   <ModelCanvas key={`${projectId}:${file.path}:${file.mtime}:${file.size}`} projectId={projectId} path={file.path} />
                 </Suspense>
               </>}
-              {appearance.preview === "pdf" && <Suspense fallback={<div className="fd-pdf-loading" role="status"><Spinner />Loading PDF reader…</div>}><ProjectPdf key={file.path} projectId={projectId} path={file.path} toolbarHost={pdfToolbarHost} /></Suspense>}
+              {appearance.preview === "pdf" && <Suspense fallback={<div className="fd-pdf-loading" role="status"><Spinner />Loading PDF reader…</div>}><ProjectPdf link={link} key={file.path} projectId={projectId} path={file.path} toolbarHost={pdfToolbarHost} /></Suspense>}
               {appearance.preview === "image" && <ProjectImage retryable projectId={projectId} path={file.path} className="fd-file-image max-h-none max-w-full" />}
               {appearance.preview === "video" && <ProjectVideo projectId={projectId} path={file.path} className="fd-file-video max-w-full" />}
               {appearance.preview === "none" && !inlineModel && <EmptyState title={`${appearance.label} file`} icon={<FileGlyph kind={appearance.kind} className="!h-10 !w-10" />} {...(canPreviewModel ? { action: <Button onClick={() => setModelPreviewPath(file.path)}><Icon name="cube" width={16} height={16} />Preview model</Button> } : {})}>
