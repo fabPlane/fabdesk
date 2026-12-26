@@ -14,3 +14,7 @@ jobs:
     uses: fabPlane/fabdesk/.github/workflows/overflow-verify.yml@5339e0db501bfc31ae11505f88a74e35c817d3fb
     with:
       kind: mobile
+  mobile-recycle:
+    uses: fabPlane/fabdesk/.github/workflows/overflow-verify.yml@5339e0db501bfc31ae11505f88a74e35c817d3fb
+    with:
+      kind: mobile

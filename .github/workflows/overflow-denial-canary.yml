@@ -1,0 +1,17 @@
+name: Test-only direct overflow refusal
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/overflow-denial-canary.yml'
+permissions: {}
+jobs:
+  forbidden-direct-request:
+    runs-on:
+      group: fpci-fabdesk-overflow
+      labels: [self-hosted, Linux, X64, hyper-ms-lin-ephemeral, fabdesk-overflow]
+    timeout-minutes: 1
+    steps:
+      - name: No source checkout or credential access
+        run: |
+          echo 'Unexpected direct group assignment; test failed.'
+          exit 1
