@@ -25,6 +25,11 @@ function mergeComponent(base: ComponentSnapshot | undefined, next: ComponentSnap
   const schX = pickDefined(next.schX, base?.schX);
   const schY = pickDefined(next.schY, base?.schY);
   const schRotation = pickDefined(next.schRotation, base?.schRotation);
+  const manufacturer = pickDefined(next.manufacturer, base?.manufacturer);
+  const mpn = pickDefined(next.mpn, base?.mpn);
+  const sku = pickDefined(next.sku, base?.sku);
+  const dnp = pickDefined(next.dnp, base?.dnp);
+  const excludeFromBom = pickDefined(next.excludeFromBom, base?.excludeFromBom);
   const pads = pickDefined(next.pads, base?.pads);
   return {
     ref: next.ref,
@@ -40,6 +45,14 @@ function mergeComponent(base: ComponentSnapshot | undefined, next: ComponentSnap
     ...(schX !== undefined ? { schX } : {}),
     ...(schY !== undefined ? { schY } : {}),
     ...(schRotation !== undefined ? { schRotation } : {}),
+    ...(base?.procurementBySource || next.procurementBySource
+      ? { procurementBySource: { ...base?.procurementBySource, ...next.procurementBySource } }
+      : {}),
+    ...(manufacturer !== undefined ? { manufacturer } : {}),
+    ...(mpn !== undefined ? { mpn } : {}),
+    ...(sku !== undefined ? { sku } : {}),
+    ...(dnp !== undefined ? { dnp } : {}),
+    ...(excludeFromBom !== undefined ? { excludeFromBom } : {}),
     ...(pads !== undefined ? { pads } : {}),
   };
 }

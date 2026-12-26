@@ -2,6 +2,7 @@
  * Two boards drawn at one physical scale with parts tagged by what changed. Revision comparison and
  * cross-board inspection share this. Footprints are drawn from pads, not silkscreen or courtyards.
  */
+import { procurementChanges } from "./procurement";
 import { diffBoards } from "./diff";
 import { drawOutline, drawTracks, drawVias, drawZones } from "./svg";
 import type { BoardDiff, BoardSnapshot, ComponentSnapshot, DiffOptions, Point } from "./types";
@@ -165,7 +166,7 @@ export function compareBoardPair(fromRaw: BoardSnapshot, toRaw: BoardSnapshot, o
       continue;
     }
     const next = added.splice(index, 1)[0]!;
-    changes.push({ kind: "renamed", fromRef: old.ref, toRef: next.ref, ...details(next), reasons: ["reference"], ...delta(old, next) });
+    changes.push({ kind: "renamed", fromRef: old.ref, toRef: next.ref, ...details(next), reasons: ["reference", ...procurementChanges(old, next)], ...delta(old, next) });
   }
   for (const next of added) changes.push({ kind: "added", toRef: next.ref, ...details(next), reasons: [] });
   for (const change of diff.components.changed) {

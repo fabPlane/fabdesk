@@ -1,3 +1,4 @@
+import { procurementFields } from "./procurement";
 import {
   closeOf,
   childBlocks,
@@ -359,6 +360,7 @@ export function snapshotFromKicadPcb(text: string): BoardSnapshot {
     const symbolPath = footprintIdentity(block.body, "path");
     const component: ComponentSnapshot = {
       ref,
+      ...procurementFields(block.body, "pcb"),
       ...(uuid ? { uuid } : {}),
       ...(symbolPath ? { symbolPath } : {}),
       ...(value ? { value } : {}),
