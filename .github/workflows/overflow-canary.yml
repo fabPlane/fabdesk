@@ -1,4 +1,5 @@
 name: Isolated overflow verification canary
+# Final two-job test after adapting the bootstrap regression to the renamed default job.
 on:
   pull_request:
     paths:
@@ -11,10 +12,6 @@ jobs:
     with:
       kind: core
   mobile:
-    uses: fabPlane/fabdesk/.github/workflows/overflow-verify.yml@5339e0db501bfc31ae11505f88a74e35c817d3fb
-    with:
-      kind: mobile
-  mobile-recycle:
     uses: fabPlane/fabdesk/.github/workflows/overflow-verify.yml@5339e0db501bfc31ae11505f88a74e35c817d3fb
     with:
       kind: mobile
