@@ -8,6 +8,7 @@ import { resolve } from "node:path";
 import { tmpdir } from "node:os";
 import type { Plugin } from "vite";
 import { generateReleaseNotes } from "../../scripts/release-notes";
+import { absentWsAddonsPlugin } from "./scripts/absent-ws-addons";
 import { themeBootInlineCss, themeBootInlineScript } from "../../packages/ui/src/theme/boot-inline";
 
 /** Short git sha for the Sentry release: CI has GITHUB_SHA, local builds ask git, else `dev`. */
@@ -127,7 +128,7 @@ export default defineConfig(({ mode }) => {
   return {
     main: {
       // Workspace packages (and their zod) are bundled into main; everything else stays external.
-      plugins: [nativeSpeechPlugin(), externalizeDepsPlugin({ exclude: ["@fabdesk/auth-client", "@fabdesk/updates", "@fabdesk/protocol", "zod"] })],
+      plugins: [nativeSpeechPlugin(), absentWsAddonsPlugin(), externalizeDepsPlugin({ exclude: ["@fabdesk/auth-client", "@fabdesk/updates", "@fabdesk/protocol", "zod"] })],
       define: sentryDefine,
       build: {
         rollupOptions: { input: resolve(__dirname, "src/main/index.ts") },
