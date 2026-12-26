@@ -400,6 +400,7 @@ export function App() {
           status={info?.status ?? null}
           onRestart={bridge ? () => void bridge.restartCore() : undefined}
           onOpenLogs={bridge ? () => void bridge.openLogs() : undefined}
+          host={host}
         />
       </>
     );

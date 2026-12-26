@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, type ReactNode } from "react";
 import { ProfileAccountDialog } from "../auth/ProfileAccountDialog";
 import { LoginScreen } from "../auth/LoginScreen";
 import { Button, Spinner } from "../components/ui";
+import { UpdateNotice } from "../components/UpdateNotice";
 import { useCore, usePrivacy, useSettings, type HostAdapter } from "@fabdesk/client-core";
 import { CoreProvider } from "../core/CoreProvider";
 import { browserHost } from "../core/host";
@@ -123,6 +124,7 @@ function AppInner({ coreStatus, onRestartCore }: { coreStatus?: CoreStatusInfo |
             <Button className="mt-3" onClick={() => { void auth.refetch(); void settings.refetch(); }}>
               Retry
             </Button>
+            <UpdateNotice host={host} />
           </div>
         ) : (
           "Connecting to core..."

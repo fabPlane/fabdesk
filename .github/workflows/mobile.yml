@@ -1,36 +1,26 @@
 # apps/mobile is deliberately not a root workspace: an Expo dependency tree in the root lockfile
 # would install on every CI job, all four release runners and the daily `bun audit`. It therefore
-# needs its own job, which only runs when the app or the packages it aliases actually change.
+# needs its own workflow.
+#
+# Manual only while mobile work is paused: nothing here runs on a push, a pull request or a
+# release. After changing apps/mobile (or packages/client-core / packages/protocol in a way the
+# app depends on), run it by hand: Actions → Mobile → Run workflow, on the branch to check.
 name: Mobile
 
 on:
-  push:
-    branches: [main]
-    paths:
-      - "apps/mobile/**"
-      - "packages/client-core/**"
-      - "packages/protocol/**"
-      - ".github/workflows/mobile.yml"
-      - ".github/workflows/select-linux-runner.yml"
-      - ".github/workflows/select-macos-runner.yml"
-      - ".gitmodules"
-      - "bun.lock"
-      - "package.json"
   workflow_dispatch:
-  pull_request:
-    paths:
-      - "apps/mobile/**"
-      - "packages/client-core/**"
-      - "packages/protocol/**"
-      - ".github/workflows/mobile.yml"
-      - ".github/workflows/select-linux-runner.yml"
-      - ".github/workflows/select-macos-runner.yml"
-      - ".gitmodules"
-      - "bun.lock"
-      - "package.json"
+    inputs:
+      eas-build:
+        description: "Also queue an EAS preview build (iOS + Android); off runs the checks only"
+        type: boolean
+        default: true
+      version:
+        description: "Version to stamp into the EAS build, e.g. 0.4.78 (blank: latest release tag)"
+        type: string
+        default: ""
 
 concurrency:
-  group: mobile-${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  group: mobile-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
@@ -174,14 +164,13 @@ jobs:
             *) exit 1 ;;
           esac
 
-  # Internal-distribution build on EAS (docs/mobile-release.md). Cloud builds cost credits, so a
-  # merge to main never queues one: the nightly `release.yml` run builds once a day, and this job
-  # exists for a build on demand (Actions → Mobile → Run workflow). It skips itself with a notice
+  # Internal-distribution build on EAS (docs/mobile-release.md). Cloud builds cost credits, so
+  # untick `eas-build` when only the checks are wanted. It skips itself with a notice
   # when the EXPO_TOKEN secret is absent (forks, or before `eas init` has been run). `--no-wait`
   # queues the build and returns; the result lands on expo.dev and in the EAS notification.
   eas-preview:
     needs: [verify, select-linux-runner]
-    if: github.event_name == 'workflow_dispatch'
+    if: inputs.eas-build
     runs-on: ${{ fromJSON(needs.select-linux-runner.outputs.runner) }}
     steps:
       - name: Check for EXPO_TOKEN
@@ -223,6 +212,19 @@ jobs:
         name: Install
         run: bun install --frozen-lockfile
         working-directory: apps/mobile
+
+      # The committed app.json keeps a placeholder version; the stamped one is uncommitted, which
+      # EAS includes (eas.json has no requireCommit).
+      - if: steps.gate.outputs.run == 'true'
+        name: Stamp version
+        env:
+          VERSION: ${{ inputs.version }}
+        run: |
+          set -euo pipefail
+          if [ -z "$VERSION" ]; then
+            VERSION=$(git ls-remote --tags --refs origin 'v*' | sed 's|.*refs/tags/v||' | grep -E '^[0-9]+\.[0-9]+\.[0-9]+$' | sort -V | tail -1)
+          fi
+          bun run scripts/set-version.ts "$VERSION"
 
       # EAS_PROJECT_ID is read by app.config.ts so the id need not be committed before `eas init`
       # has been run on a workstation; once app.json carries it the variable is redundant.

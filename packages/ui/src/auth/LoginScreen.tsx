@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import { FabPlaneLogo } from "../components/FabPlaneLogo";
 import { Button, Input, Spinner } from "../components/ui";
+import { UpdateNotice } from "../components/UpdateNotice";
 import { acceptAuthSnapshot, deviceLoginUrl, useCore } from "@fabdesk/client-core";
 import { useAuthStore } from "@fabdesk/client-core";
 import { isMac } from "../util";
@@ -207,6 +208,7 @@ export function LoginScreen() {
             <div className="mt-2 text-center text-[11px] text-muted">You can sign in later from the account menu.</div>
           </div>
         )}
+        <UpdateNotice host={host} />
       </div>
     </div>
   );

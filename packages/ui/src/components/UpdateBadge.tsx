@@ -1,20 +1,19 @@
 import type { UpdateCheckResult, UpdateDownloadState } from "@fabdesk/protocol";
 import { useEffect, useState } from "react";
-import { useCore } from "@fabdesk/client-core";
+import { useCore, type HostAdapter } from "@fabdesk/client-core";
 import { cn } from "../util";
 
 function mb(bytes: number): string {
   return `${(bytes / 1048576).toFixed(bytes < 10 * 1048576 ? 1 : 0)} MB`;
 }
 
-/**
- * "Update X" pill in the top bar. On Electron a click downloads the update in-app and the pill
- * turns into a progress bar. Then "Restart to update" replaces the app and relaunches it, or,
- * where the app cannot replace itself, "Install X" opens the installer file. Elsewhere it opens
- * the URL.
- */
-export function UpdateBadge() {
-  const { host } = useCore();
+export interface UpdateState {
+  result: UpdateCheckResult | null;
+  dl: UpdateDownloadState;
+}
+
+/** The host's last update check and download, kept current. */
+export function useUpdateState(host: HostAdapter): UpdateState {
   const [result, setResult] = useState<UpdateCheckResult | null>(null);
   const [dl, setDl] = useState<UpdateDownloadState>({ state: "idle" });
 
@@ -38,6 +37,21 @@ export function UpdateBadge() {
     };
   }, [host]);
 
+  return { result, dl };
+}
+
+/**
+ * "Update X" pill in the top bar. On Electron a click downloads the update in-app and the pill
+ * turns into a progress bar. Then "Restart to update" replaces the app and relaunches it, or,
+ * where the app cannot replace itself, "Install X" opens the installer file. Elsewhere it opens
+ * the URL.
+ */
+export function UpdateBadge() {
+  const { host } = useCore();
+  return <UpdateBadgeView host={host} {...useUpdateState(host)} />;
+}
+
+export function UpdateBadgeView({ host, result, dl }: UpdateState & { host: HostAdapter }) {
   if (!result?.updateAvailable || !result.latest) return null;
   const version = result.latest.version;
   const asset = result.asset;
