@@ -170,7 +170,9 @@ jobs:
   # queues the build and returns; the result lands on expo.dev and in the EAS notification.
   eas-preview:
     needs: [verify, select-linux-runner]
-    if: inputs.eas-build
+    # One verification path is always skipped, and a skip anywhere up the chain skips this job too
+    # unless its condition has a status function. The iOS jobs below need the same.
+    if: ${{ !cancelled() && needs.verify.result == 'success' && inputs.eas-build }}
     runs-on: ${{ fromJSON(needs.select-linux-runner.outputs.runner) }}
     steps:
       - name: Check for EXPO_TOKEN
@@ -243,14 +245,14 @@ jobs:
     permissions:
       contents: write
     uses: ./.github/workflows/select-macos-runner.yml
-    if: vars.MOBILE_E2E == '1'
+    if: ${{ !cancelled() && needs.verify.result == 'success' && vars.MOBILE_E2E == '1' }}
     with:
       require-ios: true
       minimum-memory-mib: 8192
 
   e2e-ios:
     needs: [verify, select-ios-runner]
-    if: ${{ vars.MOBILE_E2E == '1' }}
+    if: ${{ !cancelled() && needs.select-ios-runner.result == 'success' && vars.MOBILE_E2E == '1' }}
     # The shared Mac image has Xcode and iOS simulators; overflow uses Blacksmith.
     runs-on: ${{ fromJSON(needs.select-ios-runner.outputs.runner) }}
     timeout-minutes: 60
