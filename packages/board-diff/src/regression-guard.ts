@@ -130,7 +130,99 @@ function netResolver(pcb: ReturnType<typeof fields>) {
   };
 }
 
-// The native parser supplies logical pins and intentionally skips anonymous holes.
+function nativeGroup(body: string, name: string, allowed: string) {
+  const group = fields(body);
+  check(group.head === name && group.blocks.length, "Invalid " + name);
+  group.supported(allowed);
+  return group;
+}
+
+function padMetadata(pad: ReturnType<typeof fields>) {
+  const drops = pad.one("teardrops", false);
+  if (drops) {
+    const flags = ["curved_edges", "enabled", "allow_two_segments", "prefer_zone_connections"];
+    const group = nativeGroup(
+      drops,
+      "teardrops",
+      "best_length_ratio max_length best_width_ratio max_width filter_ratio " + flags.join(" "),
+    );
+    for (const { name } of group.blocks) {
+      if (flags.includes(name))
+        check(/^\(\w+\s+(yes|no)\)$/.test(group.one(name)), "Invalid " + name);
+      else check(group.numbers(name, 1)[0]! >= 0, "Invalid " + name);
+    }
+  }
+  validateSides(pad, "tenting");
+}
+
+function validateSides(item: ReturnType<typeof fields>, key: string, isVia = false) {
+  const raw = item.one(key, false);
+  if (!raw) return;
+  // Legacy vias list only the tented sides, without nested yes/no values.
+  if (
+    isVia &&
+    key === "tenting" &&
+    /^\(tenting\s+(front(?:\s+back)?|back(?:\s+front)?)\s*\)$/.test(raw)
+  )
+    return;
+  const sides = nativeGroup(raw, key, "front back");
+  if (isVia) check(sides.blocks.length === 2, "Incomplete " + key);
+  for (const { name } of sides.blocks)
+    check(/^\((front|back)\s+(none|yes|no)\)$/.test(sides.one(name)), "Invalid " + key);
+}
+
+function viaMetadata(item: ReturnType<typeof fields>) {
+  for (const key of ["capping", "filling"]) {
+    const raw = item.one(key, false);
+    if (raw) check(/^\((capping|filling)\s+(none|yes|no)\)$/.test(raw), "Invalid " + key);
+  }
+  for (const key of ["covering", "plugging", "tenting"]) validateSides(item, key, true);
+  const connections = item.one("zone_layer_connections", false);
+  if (connections) {
+    const layers = connections.slice(1, -1).trim().split(/\s+/).slice(1);
+    check(
+      layers.length && layers.every((l) => /^"(F|B|In([1-9]|[12]\d|30))\.Cu"$/.test(l)),
+      "Invalid via zone layers",
+    );
+    unique(layers, "via zone layer");
+  }
+}
+
+function customGeometry(pad: ReturnType<typeof fields>) {
+  const options = nativeGroup(pad.one("options"), "options", "clearance anchor");
+  check(
+    /^\(clearance\s+outline\)$/.test(options.one("clearance")) &&
+      /^\(anchor\s+(rect|circle)\)$/.test(options.one("anchor")),
+    "Invalid custom pad options",
+  );
+  const shapes = nativeGroup(
+    pad.one("primitives"),
+    "primitives",
+    "gr_poly gr_circle gr_rect gr_arc",
+  );
+  for (const { name, body } of shapes.blocks) {
+    const coords =
+      name === "gr_circle"
+        ? "center end"
+        : name === "gr_arc"
+          ? "start mid end"
+          : name === "gr_rect"
+            ? "start end"
+            : "pts";
+    const shape = nativeGroup(body, name, coords + (name === "gr_arc" ? " width" : " width fill"));
+    check(shape.numbers("width", 1)[0]! >= 0, "Invalid primitive width");
+    if (name !== "gr_arc") check(/^\(fill\s+(yes|no)\)$/.test(shape.one("fill")), "Invalid fill");
+    if (coords === "pts") {
+      const points = nativeGroup(shape.one("pts"), "pts", "xy");
+      check(points.blocks.length >= 3, "Invalid custom polygon");
+      for (const point of points.blocks) points.numbers("xy", 2, false, point.body);
+    } else {
+      for (const key of coords.split(" ")) shape.numbers(key);
+    }
+  }
+}
+
+// parsePad skips every empty pin, including plated and surface-mount pads.
 // Walk physical pads in file order, advancing the native index only for numbered pads.
 function padGeometry(
   part: ReturnType<typeof fields>,
@@ -143,21 +235,45 @@ function padGeometry(
   let index = 0;
   const geometry = rawPads.map(({ body }) => {
     const pad = fields(body);
+    const custom = /\scustom$/.test(pad.head);
+    if (custom) check(/\s(smd|connect)\s+custom$/.test(pad.head), "Invalid custom pad type");
     pad.supported(
-      "at size drill layers net uuid tstamp pinfunction pintype roundrect_rratio solder_mask_margin solder_paste_margin solder_paste_margin_ratio clearance zone_connect thermal_bridge_angle thermal_bridge_width thermal_gap remove_unused_layers keep_end_layers",
+      "at size drill layers net uuid tstamp pinfunction pintype roundrect_rratio solder_mask_margin solder_paste_margin solder_paste_margin_ratio clearance zone_connect thermal_bridge_angle thermal_bridge_width thermal_gap remove_unused_layers keep_end_layers teardrops tenting" +
+        (custom ? " options primitives" : ""),
     );
     unique(
       pad.blocks.map((b) => b.name),
       "pad field",
     );
+    padMetadata(pad);
+    if (custom) {
+      check(!pad.all("drill").length, "Drilled custom surface pad");
+      customGeometry(pad);
+    }
     const hole = /^pad\s+""\s+(?:npth|np_thru_hole)\s+(circle|oval)$/.test(pad.head);
     const net = netOf(pad, true);
-    if (hole) {
-      check(!pad.all("net").length, "Anonymous hole with net on " + c.ref);
+    if (
+      hole ||
+      /^pad\s+""\s+(thru_hole\s+circle|smd\s+(circle|rect|roundrect|custom))$/.test(pad.head)
+    ) {
+      check(net === undefined, "Anonymous pad with net on " + c.ref);
+      if (!hole) {
+        pad.one("at");
+        if (/\sroundrect$/.test(pad.head)) {
+          const ratio = pad.numbers("roundrect_rratio", 1)[0]!;
+          check(ratio >= 0 && ratio <= 0.5, "Invalid corner ratio");
+        }
+        check(
+          !pad.all("pinfunction").length && !pad.all("pintype").length,
+          "Anonymous logical pin",
+        );
+        check(!/\ssmd\s/.test(pad.head) || !pad.all("drill").length, "Drilled SMD pad");
+        check(/^\(layers(?:\s+"[^"\\\s]+")+\)$/.test(pad.one("layers")), "Invalid pad layers");
+      }
     } else {
       const logical = capturedPads[index++];
       check(
-        /^pad\s+"[^"\\\s]+"\s+(smd|thru_hole|connect)\s+(rect|circle|oval|roundrect|trapezoid)$/.test(
+        /^pad\s+"[^"\\\s]+"\s+(smd|thru_hole|connect)\s+(rect|circle|oval|roundrect|trapezoid|custom)$/.test(
           pad.head,
         ) &&
           logical &&
@@ -175,9 +291,14 @@ function padGeometry(
     if (pad.one("at", false)) pad.numbers("at");
     pad.numbers("size", 2, true);
     const drill = pad.one("drill", hole || /\sthru_hole\s/.test(pad.head));
-    if (/^\(drill\s+oval\s/.test(drill))
-      pad.numbers("drill", 2, true, drill.replace(/\s+oval\s+/, " "));
-    else if (drill) pad.numbers("drill", 1, true);
+    if (drill) {
+      const bore = fields(drill);
+      bore.supported("offset");
+      const oval = /^drill\s+oval\s/.test(bore.head);
+      const dimensions = oval ? bore.head.replace(/\s+oval\s+/, " ") : bore.head;
+      bore.numbers("drill", oval ? 2 : 1, true, "(" + dimensions + ")");
+      if (bore.one("offset", false)) bore.numbers("offset");
+    }
     return [pad.head, ...pad.blocks.filter((b) => b.name !== "net").map((b) => b.body)];
   });
   check(index === capturedPads.length, "Incomplete pad capture on " + c.ref);
@@ -220,7 +341,7 @@ async function inspect(dir: string, rev: DesignRevision) {
 
   const pcb = await source(dir, boards[0]!, "kicad_pcb");
   pcb.supported(
-    "version generator generator_version general paper title_block layers setup property net footprint segment arc via zone gr_line gr_arc gr_circle gr_rect gr_poly gr_curve gr_text gr_text_box dimension group image embedded_fonts embedded_files",
+    "version generator generator_version general paper title_block layers setup property net footprint segment arc via zone gr_line gr_arc gr_circle gr_rect gr_poly gr_curve gr_text gr_text_box dimension group image generated constraint embedded_fonts embedded_files",
   );
   const netOf = netResolver(pcb);
 
@@ -327,16 +448,36 @@ function copperRecords(
       const net = captured.net ?? "";
       if (kind === "via") {
         item.supported(
-          "at size drill layers net uuid tstamp locked remove_unused_layers keep_end_layers free tenting",
+          "at size drill layers net uuid tstamp locked remove_unused_layers keep_end_layers free tenting capping filling covering plugging zone_layer_connections",
         );
+        viaMetadata(item);
         item.numbers("at");
         item.numbers("size", 1, true);
         item.numbers("drill", 1, true);
         check(quoted(item.one("layers")), "Missing via layers");
       } else if (kind === "zone") {
         item.supported(
-          "net net_name layer layers uuid tstamp name hatch priority connect_pads min_thickness filled_areas_thickness fill polygon filled_polygon locked keepout",
+          "net net_name layer layers uuid tstamp name hatch priority connect_pads min_thickness filled_areas_thickness fill polygon filled_polygon locked keepout placement attr",
         );
+        const attr = item.one("attr", false);
+        if (attr) {
+          const group = nativeGroup(attr, "attr", "teardrop");
+          const drop = nativeGroup(group.one("teardrop"), "teardrop", "type");
+          check(net && /^\(type\s+padvia\s*\)$/.test(drop.one("type")), "Invalid zone teardrop");
+        }
+        const placement = item.one("placement", false);
+        if (placement) {
+          const rule = nativeGroup(placement, "placement", "enabled sheetname component_class");
+          check(
+            !net &&
+              rule.blocks.length === 2 &&
+              /^\(enabled\s+(yes|no)\)$/.test(rule.one("enabled")) &&
+              /^\((sheetname|component_class)\s+"[^"\\]*"\)$/.test(
+                rule.one("sheetname", false) || rule.one("component_class"),
+              ),
+            "Invalid zone placement",
+          );
+        }
         check(quoted(item.one("layer", false) || item.one("layers")), "Missing zone layer");
         const polygon = fields(fields(item.one("polygon")).one("pts"));
         const points = polygon.all("xy");

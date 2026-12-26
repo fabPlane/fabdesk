@@ -31,6 +31,11 @@ and contents collected by `captureDesignRevisionFromDirectory`. Its normal
 exclusions apply, including symlinks, hidden directories, exports, backups and
 unrecognized file types. Use regular files in self-contained directories.
 
+This opt-in CLI runs outside normal app usage. Set runtime and memory limits
+for your environment. Repeated source captures can be expensive. In one demo
+sweep, a roughly 70 MB board took 87 seconds and peaked at 2.3 GiB of memory.
+An 84.8 MB board timed out at 90 seconds. The CLI imposes no file-size cap.
+
 | Exit | Status | Meaning |
 | --- | --- | --- |
 | 0 | pass | All observed changes fit the supported scope, or the captured inputs are identical and valid for this preview. |
@@ -60,10 +65,17 @@ physical geometry separately.
 - Numbered nets require a consistent declaration and connected pad code/name.
   KiCad 10 named nets such as `(net "/GND")` work without a numeric table.
   Explicit net-zero copper is unassigned. Changing it always yields unverified.
+- Via capping, filling, covering, plugging, tenting and zone layer connections
+  remain part of the exact copper record and require the owning net.
 - Physical pads may share a pin when their assignments agree. Conflicting
   assignments, including a mix of connected and unconnected, are unverified.
   Removing one of several identical logical pins still counts as a pad edit.
-  Anonymous NPTH holes contribute geometry only. Padless footprints are allowed.
+  Anonymous NPTH holes, circular plated holes and supported anonymous SMD pads
+  contribute geometry only and must omit the net. Pad records retain teardrops,
+  tenting, supported custom primitives and exact round or oval drills with
+  optional offsets. Padless footprints are allowed.
+- Unassigned zone placement edits and changes to opaque top-level `generated`
+  or `constraint` records remain unverified even alongside an allowed edit.
 - Placement supports direct `at` and unit-scale `transform` with translation and
   optional rotation. Missing coordinates stay absent when the parser reports
   no placement. A footprint without placement whose child coordinates are

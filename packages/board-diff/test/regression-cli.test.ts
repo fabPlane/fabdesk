@@ -270,3 +270,220 @@ test("omitted coordinates require an unambiguous native capture", async () => {
   await board(PCB_FROM.replace("(at 10 20 0)", ""));
   expect((await cli(2)).unverified[0]).toContain("Unresolved placement");
 });
+
+const native = PCB_FROM.replace(
+  '(pad "1" smd rect (at -0.8 0) (size 0.9 0.95) (layers "F.Cu") (net 2 "VCC"))',
+  `
+    (pad "" thru_hole circle (at 4 1) (size 2 2) (drill 1.2) (layers "*.Cu")
+      (tenting (front none) (back none)))
+    (pad "1" smd custom (at -1 0) (size 1 1) (layers "F.Cu") (net 2 "VCC")
+      (options (clearance outline) (anchor rect))
+      (primitives (gr_poly (pts (xy 0 0) (xy 2 0) (xy 1 1)) (width 0) (fill yes)))
+      (teardrops (enabled yes) (max_length 0.7)))
+    (pad "" smd rect (at 3 0) (size 1 2) (layers "F.Paste"))`,
+).replace(
+  "(gr_rect",
+  `
+  (zone (net 0) (net_name "") (layer "F.Cu") (keepout (tracks not_allowed))
+    (placement (enabled yes) (sheetname "/sensor/"))
+    (polygon (pts (xy 1 1) (xy 2 1) (xy 1 3))))
+  (constraint (type arc_angle) (value 45))
+  (generated (type tuning_pattern) (name "pair"))
+  (gr_rect`,
+);
+
+async function identical(text: string) {
+  await writeFile(join(before, pcb), text);
+  await board(text);
+  const revision = await captureDesignRevisionFromDirectory(before);
+  baseline = revision.revisionId;
+  return revision;
+}
+
+test("empty pins skip logical capture but physical edits still require the owning ref", async () => {
+  const revision = await identical(native);
+  expect(
+    revision.pcbAssignments.components.find((c) => c.ref === "R2")?.pads?.map((p) => p.pin),
+  ).toEqual(["1", "2"]);
+  await cli(0);
+  const edited = native.replace("10k", "20k");
+  await board(edited);
+  await cli(0, ref);
+  for (const [from, to] of [
+    ["drill 1.2", "drill 1.3"],
+    ["size 1 2", "size 1 3"],
+    ["xy 2 0", "xy 3 0"],
+    ["front none", "front yes"],
+    ["max_length 0.7", "max_length 0.8"],
+  ] as const) {
+    await board(edited.replace(from, to));
+    expect((await cli(1, ref)).violations).toContain("PCB R2 pads");
+    await cli(0, [...ref, "--allow-ref", "R2"]);
+  }
+  await board(edited.replace("width 0.25", "width 0.3"));
+  expect((await cli(1, ref)).violations).toContain("Copper on VCC");
+});
+
+test("allowed edits cannot mask opaque records or unassigned placement", async () => {
+  await identical(native);
+  const edited = native.replace("10k", "20k");
+  for (const change of [edited.replace("value 45", "value 60"), edited.replace("pair", "bus")]) {
+    await board(change);
+    expect((await cli(2, both)).unverified).toContain(
+      "Unsupported board or footprint fields changed",
+    );
+  }
+  await board(edited.replace("/sensor/", "/power/"));
+  expect((await cli(2, both)).unverified).toContain("Unassigned copper or keepout changed");
+});
+
+test("identical inputs still require unambiguous native records", async () => {
+  for (const invalid of [
+    native.replace("R2", "R1"),
+    native.replace('(pad "2"', '(pad "1"'),
+    native.replace("(drill 1.2)", '(drill 1.2) (net 1 "GND")'),
+    native.replace("(size 1 2)", '(size 1 2) (net 2 "VCC")'),
+    native.replace("(drill 1.2)", ""),
+    native.replace("(at 3 0)", ""),
+    native.replace("(at 3 0)", "(at 3 0) (drill 0.5)"),
+    native.replace("size 1 2", "size 1 bad"),
+    native.replace("gr_poly", "unknown"),
+    native.replace("front none", "front bad"),
+    native.replace("max_length", "unexpected"),
+    native.replace("sheetname", "unknown"),
+    native.replace("generated", "unknown"),
+  ]) {
+    await identical(invalid);
+    await cli(2, both);
+  }
+});
+
+const via = (metadata: string) =>
+  native.replace(
+    "(gr_rect",
+    `(via (at 5 6) (size 1) (drill 0.5) (layers "F.Cu" "B.Cu") (net 1) ${metadata})
+  (gr_rect`,
+  );
+
+test("legacy flat via tenting retains the complete copper record", async () => {
+  for (const flags of ["front", "back", "back front", "front back"]) {
+    await identical(via(`(tenting ${flags})`));
+    await cli(0);
+  }
+  await board(via("(tenting back front)").replace("10k", "20k"));
+  expect((await cli(1, [...ref, "--allow-net", "VCC"])).violations).toContain("Copper on GND");
+  await cli(0, [...ref, "--allow-net", "GND"]);
+});
+
+test("generated padvia zone changes require the assigned named net", async () => {
+  const attr = "(attr (teardrop (type padvia)))";
+  const text = PCB_FROM.replace(/^  \(net .*$/gm, "")
+    .replaceAll('(net 1 "GND")', '(net "GND")')
+    .replaceAll('(net 2 "VCC")', '(net "VCC")')
+    .replace("(net 2)", '(net "VCC")')
+    .replace(
+      "(gr_rect",
+      `(zone (net "GND") (layer "F.Cu") ${attr}
+    (polygon (pts (xy 0 0) (xy 1 0) (xy 0 1))))
+  (gr_rect`,
+    );
+  await identical(text);
+  await cli(0);
+  for (const change of [text.replace(attr, ""), text.replace("xy 1 0", "xy 1.01 0")]) {
+    await board(change);
+    expect((await cli(1, ["--allow-net", "VCC"])).violations).toContain("Copper on GND");
+    await cli(0, ["--allow-net", "GND"]);
+  }
+  for (const invalid of [
+    "(attr)",
+    "(attr (unknown (type padvia)))",
+    "(attr (teardrop))",
+    "(attr (teardrop (type track)))",
+    "(attr (teardrop (type padvia extra)))",
+    "(attr (teardrop (type padvia) (type padvia)))",
+    "(attr (teardrop (type padvia) (unknown yes)))",
+    attr + attr,
+  ]) {
+    await board(text.replace(attr, invalid));
+    await cli(2, both);
+  }
+});
+
+test("via processing and zone connections stay scoped to the exact copper record", async () => {
+  const text = via(`(capping none) (filling yes) (covering (front no) (back none))
+    (plugging (front yes) (back no)) (tenting (front none) (back yes))
+    (zone_layer_connections "F.Cu" "In1.Cu" "B.Cu")`);
+  await identical(text);
+  await cli(0);
+  for (const [from, to] of [
+    ["capping none", "capping no"],
+    ["filling yes", "filling none"],
+    ["covering (front no", "covering (front yes"],
+    ["plugging (front yes", "plugging (front none"],
+    ["back yes", "back no"],
+    ["In1.Cu", "In2.Cu"],
+  ] as const) {
+    await board(text.replace("10k", "20k").replace(from, to));
+    expect((await cli(1, [...ref, "--allow-net", "VCC"])).violations).toContain("Copper on GND");
+    await cli(0, [...ref, "--allow-net", "GND"]);
+  }
+});
+
+test("round and oval drill offsets retain exact pad geometry", async () => {
+  for (const size of ["1.2", "oval 1.2 1.5"]) {
+    const text = native.replace("drill 1.2", `drill ${size} (offset -0.1 0)`);
+    await identical(text);
+    await cli(0);
+    for (const offset of ["-0.100001", "-0.10"]) {
+      await board(text.replace("10k", "20k").replace("offset -0.1", "offset " + offset));
+      expect((await cli(1, both)).violations).toContain("PCB R2 pads");
+      await cli(0, [...ref, "--allow-ref", "R2"]);
+    }
+  }
+});
+
+test("malformed via metadata and drill offsets fail even inside scope", async () => {
+  for (const metadata of [
+    "(capping true)",
+    "(filling yes no)",
+    "(capping yes) (capping no)",
+    "(covering yes)",
+    "(covering front back)",
+    "(plugging front)",
+    "(tenting)",
+    "(tenting front front)",
+    "(tenting back back)",
+    "(tenting front back front)",
+    "(tenting front other)",
+    "(tenting front (back yes))",
+    "(tenting (front yes) back)",
+    "(plugging (front yes) (front no))",
+    "(tenting (front none) (back bad))",
+    "(tenting (front no) (other yes))",
+    "(zone_layer_connections)",
+    "(zone_layer_connections F.Cu)",
+    '(zone_layer_connections "F.Mask")',
+    '(zone_layer_connections "In31.Cu")',
+    '(zone_layer_connections "B.Cu" "B.Cu")',
+    '(zone_layer_connections "F.Cu") (zone_layer_connections "B.Cu")',
+  ]) {
+    await identical(via(metadata));
+    await cli(2, both);
+  }
+  for (const drill of [
+    "0",
+    "oval 1 -1",
+    "oval 1",
+    "1 2",
+    "NaN",
+    "1 (offset 0)",
+    "1 (offset 0 1 2)",
+    "1 (offset NaN 0)",
+    "1 (offset 0 0) (offset 1 1)",
+    "oval 1 2 (other 0 0)",
+    `1 (offset 0 ${"9".repeat(400)})`,
+  ]) {
+    await identical(native.replace("drill 1.2", "drill " + drill));
+    await cli(2, [...both, "--allow-ref", "R2"]);
+  }
+});
