@@ -540,7 +540,7 @@ export interface OfflineSchematicInspection {
   };
 }
 
-async function readOwnedSchematicFile(projectDir: string, path: string): Promise<Buffer> {
+export async function readOwnedSchematicFile(projectDir: string, path: string): Promise<Buffer> {
   const rel = relative(projectDir, path);
   if (
     rel === ".." ||
