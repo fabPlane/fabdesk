@@ -5090,7 +5090,8 @@
               "enum": [
                 "summary",
                 "authoring",
-                "full"
+                "full",
+                "readability"
               ],
               "type": "string"
             },
@@ -10236,7 +10237,8 @@
               "enum": [
                 "summary",
                 "authoring",
-                "full"
+                "full",
+                "readability"
               ],
               "type": "string"
             },
@@ -15356,7 +15358,8 @@
               "enum": [
                 "summary",
                 "authoring",
-                "full"
+                "full",
+                "readability"
               ],
               "type": "string"
             },
@@ -20474,7 +20477,8 @@
               "enum": [
                 "summary",
                 "authoring",
-                "full"
+                "full",
+                "readability"
               ],
               "type": "string"
             },
@@ -25704,7 +25708,8 @@
               "enum": [
                 "summary",
                 "authoring",
-                "full"
+                "full",
+                "readability"
               ],
               "type": "string"
             },
@@ -26919,7 +26924,8 @@
             "enum": [
               "summary",
               "authoring",
-              "full"
+              "full",
+              "readability"
             ],
             "type": "string"
           },
@@ -31906,7 +31912,8 @@
             "enum": [
               "summary",
               "authoring",
-              "full"
+              "full",
+              "readability"
             ],
             "type": "string"
           },
@@ -36923,7 +36930,8 @@
             "enum": [
               "summary",
               "authoring",
-              "full"
+              "full",
+              "readability"
             ],
             "type": "string"
           },
