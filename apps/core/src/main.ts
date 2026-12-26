@@ -23,6 +23,7 @@ Usage:
   fabdesk-core mcp [--standalone] [--approve-import-copy <new-folder>] [--apps] [--mode edit|review] [--domains <list>] [--project <dir>] [--tool-timeout <sec>]   # --mode review: strict read-only; --tool-timeout: host timeout
   fabdesk-core bridge [--port <n>] [--host 127.0.0.1] [--socket-dir <dir>] [--parent-pid <pid>] [--runtime-id <id>]            # PCB bridge process role (logs to stderr)
   fabpcb python setup | [--board FILE] <python arguments...>  # isolated scientific Python and KiCad IPC
+  fabpcb inspect --photo PHOTO.png --calibration SPEC.json
   fabpcb inspect [--board file.kicad_pcb] [--screen | --compare FILE | --geometry | --symbol ID | --footprint ID | --all | --net name | --ref J1 | --pad J1.1 | --request @query.json]
   fabpcb tool search <words> | describe <name> | call <name> [--request <json>] | batch --input @calls.jsonl
   fabpcb env inventory                                  # runtime paths, Python imports, KiCad, routers and versions
