@@ -26,15 +26,12 @@ env:
   CHANNEL: ${{ inputs.channel || 'public' }}
 
 jobs:
-  select-version-runner:
-    uses: ./.github/workflows/select-linux-runner.yml
-    secrets: inherit
-
   version:
     # Keep the new repository's public release handoff off until cutover.
     if: inputs.channel == 'internal' || vars.RELEASE_PUBLISHING_ENABLED == 'true'
-    needs: select-version-runner
-    runs-on: ${{ fromJSON(needs.select-version-runner.outputs.runner) }}
+    # Metadata and typecheck only: keep the sole NAS build slot free for Linux packaging.
+    # The source pin stays exact; a hosted control job does not need private LAN access.
+    runs-on: ubuntu-latest
     permissions:
       contents: write
     outputs:
@@ -121,6 +118,15 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
+          # GitHub's job token cannot create a release targeting a commit
+          # whose workflow tree differs from the current default branch.
+          # Fail explicitly rather than tag a different, untested commit or
+          # request a more privileged token.
+          git fetch --no-tags origin refs/heads/main
+          if ! git diff --quiet "$GITHUB_SHA" FETCH_HEAD -- .github/workflows/; then
+            echo "::error::Main's workflow files changed after this release was queued. Start a new Release run from current main."
+            exit 1
+          fi
           gh release create "${{ steps.v.outputs.tag }}" \
             --draft --target "$GITHUB_SHA" \
             --title "fabPlane ${{ steps.v.outputs.version }}" \
@@ -482,16 +488,11 @@ jobs:
         uses: actions/upload-artifact@v6
         with: *installer-upload
 
-  select-release-runner:
+  release:
     needs: [version, build]
     if: github.ref == 'refs/heads/main' && (inputs.channel == '' || inputs.channel == 'public')
-    uses: ./.github/workflows/select-linux-runner.yml
-    secrets: inherit
-
-  release:
-    needs: [version, build, select-release-runner]
-    if: github.ref == 'refs/heads/main' && (inputs.channel == '' || inputs.channel == 'public')
-    runs-on: ${{ fromJSON(needs.select-release-runner.outputs.runner) }}
+    # Public release staging and checksum aggregation require GitHub, not the NAS.
+    runs-on: ubuntu-latest
     permissions:
       contents: write
     steps:
@@ -551,15 +552,12 @@ jobs:
             --title "fabPlane ${{ needs.version.outputs.version }}" \
             --notes-file artifacts/NOTES.md
 
-  select-website-runner:
-    needs: [version, release]
-    uses: ./.github/workflows/select-linux-runner.yml
-    secrets: inherit
-
   website:
     name: Hand off public release to fabplane.com
-    needs: [version, release, select-website-runner]
-    runs-on: ${{ fromJSON(needs.select-website-runner.outputs.runner) }}
+    needs: [version, release]
+    # The handoff only calls GitHub and polls the public feed. Don't hold a
+    # scarce build VM idle while the downstream website workflow completes.
+    runs-on: ubuntu-latest
     timeout-minutes: 120
     permissions: {}
     steps:
