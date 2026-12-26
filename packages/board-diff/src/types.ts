@@ -20,7 +20,16 @@ export type PadSnapshot = {
   angle?: number;
 };
 
-export type ComponentSnapshot = {
+type ProcurementFields = {
+  manufacturer?: string;
+  mpn?: string;
+  sku?: string;
+  /** Omitted flags are unknown, distinct from explicit false. */
+  dnp?: boolean;
+  excludeFromBom?: boolean;
+};
+
+export type ComponentSnapshot = ProcurementFields & {
   ref: string;
   /** Native footprint identities. A matching identity shows a reference rename rather than remove/add. */
   uuid?: string;
@@ -28,6 +37,8 @@ export type ComponentSnapshot = {
   value?: string;
   footprint?: string;
   libId?: string;
+  /** Explicit native fields before overlay. An empty entry means the source had no known fields. */
+  procurementBySource?: { pcb?: ProcurementFields; schematic?: ProcurementFields };
   x?: number;
   y?: number;
   rotation?: number;
@@ -89,6 +100,11 @@ export type ComponentChangeReason =
   | "value"
   | "footprint"
   | "pads"
+  | "manufacturer"
+  | "mpn"
+  | "sku"
+  | "dnp"
+  | "exclude-from-bom"
   | "schematic-moved"
   | "schematic-rotated";
 

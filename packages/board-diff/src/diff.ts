@@ -1,3 +1,4 @@
+import { procurementChanges } from "./procurement";
 import {
   nodeKey,
   type BoardDiff,
@@ -216,6 +217,7 @@ export function diffBoards(from: BoardSnapshot, to: BoardSnapshot, opts: DiffOpt
       reasons.push("footprint");
     }
     if (padsGeometryChanged(before.pads, after.pads)) reasons.push("pads");
+    reasons.push(...procurementChanges(before, after));
     if (reasons.length === 0) unchanged.push(ref);
     else {
       changed.push({

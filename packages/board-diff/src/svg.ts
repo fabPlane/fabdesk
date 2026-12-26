@@ -1,3 +1,4 @@
+import { procurementReasons } from "./procurement";
 import type {
   BoardDiff,
   BoardSnapshot,
@@ -22,8 +23,8 @@ export type VisualKind = "pcb" | "schematic";
 export type ComponentRole = "added" | "removed" | "changed" | "unchanged";
 
 const SURFACE_REASONS: Record<VisualKind, ReadonlySet<ComponentChangeReason>> = {
-  pcb: new Set(["moved", "rotated", "layer", "value", "footprint", "pads"]),
-  schematic: new Set(["schematic-moved", "schematic-rotated", "value", "footprint"]),
+  pcb: new Set([...Object.values(procurementReasons), "moved", "rotated", "layer", "value", "footprint", "pads"]),
+  schematic: new Set([...Object.values(procurementReasons), "schematic-moved", "schematic-rotated", "value", "footprint"]),
 };
 
 /** With `kind`, a part only counts as changed when a reason applies to that surface. */
