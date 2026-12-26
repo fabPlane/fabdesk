@@ -1,3 +1,4 @@
+import { realpath } from "node:fs/promises";
 import { loadNetlist, parseXml } from "@fabdesk/board-workflow";
 import { exportOwnedNetlist, type SchematicHierarchy } from "@fabdesk/kicad";
 import { z } from "zod/v4";
@@ -17,7 +18,7 @@ export async function savedXml(ctx: ToolContext, hierarchy: SchematicHierarchy) 
   const cli = await requireKicad(ctx);
   return (
     await exportOwnedNetlist(cli, {
-      projectDir: ctx.requireProject().dir,
+      projectDir: await realpath(ctx.requireProject().dir),
       hierarchy,
       ...(ctx.signal ? { signal: ctx.signal } : {}),
     })

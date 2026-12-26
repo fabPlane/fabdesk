@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { createHash } from "node:crypto";
 import { existsSync } from "node:fs";
-import { copyFile, mkdtemp, readFile, writeFile } from "node:fs/promises";
+import { copyFile, mkdtemp, readFile, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
@@ -193,7 +193,9 @@ describe("offline diagnostics and saved-board inspection over stdio MCP (PR 3)",
   }, 30_000);
 
   test("offline schematic_inspect and bom_extract work over stdio MCP with no KiCad, bridge, or account (PR 4)", async () => {
-    const dir = await mkdtemp(join(tmpdir(), "fabdesk-offline-sch-"));
+    const root = await mkdtemp(join(tmpdir(), "fabdesk-offline-sch-"));
+    const dir = join(root, "linked");
+    await symlink(await mkdtemp(join(root, "board-")), dir, "junction");
     const rootSch = `(kicad_sch
   (version 20250114)
   (generator "eeschema")

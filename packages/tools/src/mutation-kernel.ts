@@ -1395,8 +1395,9 @@ export async function reconcilePendingMutations(
   projectDir: string,
   workspaceDir?: string,
 ): Promise<ReconcileAction[]> {
-  return withProjectLock(projectDir, async () => {
-    const root = mutationsRoot(projectDir, workspaceDir);
+  const canonical = await realpath(projectDir).catch(() => projectDir);
+  return withProjectLock(canonical, async () => {
+    const root = mutationsRoot(canonical, workspaceDir);
     const journalDir = join(root, "journal");
     const entries = await readdir(journalDir).catch(() => []);
     const actions: ReconcileAction[] = [];
@@ -1410,7 +1411,7 @@ export async function reconcilePendingMutations(
         await writeAtomic(path, JSON.stringify({ ...rec, state: "committed" }));
         continue;
       }
-      actions.push(await reconcileSingleJournal(projectDir, root, rec, path));
+      actions.push(await reconcileSingleJournal(canonical, root, rec, path));
     }
     return actions;
   });
