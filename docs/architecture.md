@@ -60,10 +60,10 @@ toolset is unavailable. See [fab-cad.md](fab-cad.md).
 The core signs in to fabplane.com with the OAuth device-authorization grant and keeps the opaque
 `fpd_…` token in `${FABDESK_HOME}/credentials.json` (0600). `FABDESK_AUTH_MODE=local` substitutes
 a local principal; it is honored only in non-public channels or when `.fabdesk-dev` exists.
-The desktop hides the staging password form and local mode on the sign-in screen unless the build is
-an unpackaged dev build or the user presses the undocumented ⌘L / Ctrl+L reveal; switching local mode
-on writes `.fabdesk-dev`, so the reveal works in packaged builds too. It is deliberately not listed in
-Settings › Shortcuts.
+The desktop sign-in screen offers **Skip and run local mode** in every build, packaged ones
+included; choosing it writes `.fabdesk-dev` and restarts the core in local mode. Only the staging
+password form stays hidden unless the build is an unpackaged dev build or the user presses the
+undocumented ⌘L / Ctrl+L reveal, which is deliberately not listed in Settings › Shortcuts.
 
 Once signed in, portable settings (theme, default agent, runtime mode, error reporting,
 notification prefs) last-write-wins to `GET`/`PUT /v1/private/settings` on the account. Binary
