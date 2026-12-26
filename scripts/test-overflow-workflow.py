@@ -40,6 +40,31 @@ class OverflowGateTest(unittest.TestCase):
             with self.subTest(kwargs=kwargs):
                 self.assertNotEqual(self.run_gate(**kwargs), 0)
 
+    def test_selected_verification_cannot_be_skipped(self):
+        workflows = WORKFLOW.parent
+        for name in ("ci.yml", "mobile.yml"):
+            source = (workflows / name).read_text()
+            step = source.split("      - name: Require exactly the selected verification path", 1)[1]
+            body = textwrap.dedent(step.split("        run: |\n", 1)[1].split("\n\n  #", 1)[0])
+            for selection, overflow, normal, owned, want in (
+                ("success", "true", "skipped", "success", True),
+                ("success", "false", "success", "skipped", True),
+                ("success", "true", "skipped", "skipped", False),
+                ("success", "false", "skipped", "skipped", False),
+                ("success", "true", "success", "success", False),
+                ("success", "false", "success", "failure", False),
+                ("success", "true", "skipped", "failure", False),
+                ("success", "false", "failure", "skipped", False),
+                ("failure", "false", "success", "skipped", False),
+                ("success", "", "success", "skipped", False),
+                ("cancelled", "true", "skipped", "success", False),
+            ):
+                with self.subTest(workflow=name, selection=selection, overflow=overflow, normal=normal, owned=owned):
+                    result = subprocess.run(["bash", "-c", body], env=dict(os.environ,
+                        SELECTION=selection, OVERFLOW=overflow, DEFAULT_RESULT=normal,
+                        OVERFLOW_RESULT=owned), capture_output=True)
+                    self.assertEqual(result.returncode == 0, want)
+
     def test_only_group_scoped_jobs_can_run(self):
         for kind in ("core", "mobile"):
             job = SOURCE.split(f"\n  {kind}:\n", 1)[1].split("\n    steps:", 1)[0]
