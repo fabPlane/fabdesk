@@ -14,7 +14,7 @@ import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js"
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 import { MCP_APPS_EXTENSION, MCP_APP_MIME, REVIEW_CAPABLE_TOOLS, V2_CORE_TOOL_NAMES, V2_INSTRUCTIONS, type CoreServices } from "@fabdesk/tools";
 import { serve, type Daemon } from "./serve-fixture";
-import { canonicalizeJson } from "./mcp-contract.test";
+import { canonicalizeJson } from "./canonicalize-json";
 import { mockServices } from "../../../packages/tools/test/mock-services";
 
 let home: string;
