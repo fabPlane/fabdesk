@@ -137,8 +137,10 @@ preflight goes through that guard too).
 
 ### Security
 
-- **A device token can do everything the desktop can.** There is no reduced scope. Revoke one from
-  Settings › Remote access; it stops working immediately.
+- **Pair only devices you trust to administer the host.** A device can change settings, including
+  program paths and permission modes, and approve requests. The daemon blocks direct calls to
+  local-only tools such as `cad_python` and `app_eval` from device tokens. Revoke a device in
+  Settings › Remote access to invalidate its token immediately.
 - **The listener itself has no TLS.** The intended deployment is a Tailscale tailnet, which
   already encrypts. Do not port-forward `47820` to the internet. With **Tailscale HTTPS** set up,
   `tailscale serve` terminates TLS on 443 with a certificate the tailnet issues for the MagicDNS

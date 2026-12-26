@@ -8,6 +8,7 @@ import {
   existsSync,
   lstatSync,
   renameSync,
+  symlinkSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -94,6 +95,17 @@ describe("shared", () => {
 });
 
 describe("claude adapter", () => {
+  test("uses user settings and explicitly retains regular project notes", () => {
+    const notes = join(dir, "CLAUDE.md");
+    expect(claudeArgs(session(), "claude")).not.toContain("--append-system-prompt-file");
+    writeFileSync(notes, "Project guidance");
+    for (const options of [{}, { runtimeMode: "supervised" as const }, { planningOnly: true }]) {
+      const args = claudeArgs(session(options), "claude");
+      expect(args[args.indexOf("--setting-sources") + 1]).toBe("user");
+      expect(args[args.indexOf("--append-system-prompt-file") + 1]).toBe(notes);
+    }
+  });
+
   test("builds the documented command line without leaking the token", () => {
     const args = claudeArgs(
       session({ resume: "sess-1", model: "opus", extraAllowedTools: ["Bash(git *)"] }),
@@ -292,7 +304,7 @@ console.log(JSON.stringify({ type: "turn.completed", usage: { input_tokens: 1, o
 });
 
 describe("grok adapter", () => {
-  test("writes .grok/config.toml with an env-referencing header and keeps user content", () => {
+  test("writes .grok/config.toml with an env-referencing header and refuses foreign settings", () => {
     const path = grokConfigPath(dir);
     expect(path).toBe(join(dir, ".grok", "config.toml"));
     writeGrokConfig(dir, "http://127.0.0.1:4321/mcp");
@@ -302,10 +314,13 @@ describe("grok adapter", () => {
     expect(first).toContain('Authorization = "Bearer ${FABDESK_TOKEN}"');
     expect(first).not.toContain(TOKEN);
 
-    writeFileSync(path, `[ui]\nscreen_mode = "minimal"\n\n${first}`);
+    const foreign = `[ui]\nscreen_mode = "minimal"\n\n${first}`;
+    writeFileSync(path, foreign);
+    expect(() => writeGrokConfig(dir, "http://127.0.0.1:9999/mcp")).toThrow("Cannot automatically trust");
+    expect(readFileSync(path, "utf8")).toBe(foreign);
+    writeFileSync(path, first);
     writeGrokConfig(dir, "http://127.0.0.1:9999/mcp");
     const second = readFileSync(path, "utf8");
-    expect(second.startsWith('[ui]\nscreen_mode = "minimal"\n')).toBe(true);
     expect(second).toContain('url = "http://127.0.0.1:9999/mcp"');
     expect(second).not.toContain("4321");
     expect(second.match(/\[mcp_servers\.fabdesk\]/g)).toHaveLength(1);
@@ -342,7 +357,7 @@ describe("grok adapter", () => {
 });
 
 describe("cursor adapter", () => {
-  test("merges fabdesk into .cursor/mcp.json and uses ${env:FABDESK_TOKEN}", () => {
+  test("only refreshes managed .cursor/mcp.json and uses ${env:FABDESK_TOKEN}", () => {
     const path = cursorMcpPath(dir);
     expect(path).toBe(join(dir, ".cursor", "mcp.json"));
     writeCursorMcp(dir, "http://127.0.0.1:4321/mcp");
@@ -352,22 +367,12 @@ describe("cursor adapter", () => {
       headers: { Authorization: "Bearer ${env:FABDESK_TOKEN}" },
     });
 
-    writeFileSync(
-      path,
-      JSON.stringify({
-        mcpServers: { other: { command: "x" }, fabdesk: { url: "old" } },
-        extra: 1,
-      }),
-    );
-    writeCursorMcp(dir, "http://127.0.0.1:5555/mcp");
-    const second = JSON.parse(readFileSync(path, "utf8")) as {
-      mcpServers: Record<string, Record<string, unknown>>;
-      extra: number;
-    };
-    expect(second.extra).toBe(1);
-    expect(second.mcpServers["other"]).toEqual({ command: "x" });
-    expect(second.mcpServers["fabdesk"]?.["url"]).toBe("http://127.0.0.1:5555/mcp");
-    expect(readFileSync(path, "utf8")).not.toContain(TOKEN);
+    writeCursorMcp(dir, "http://127.0.0.1:5555/mcp?profile=v2");
+    expect(readFileSync(path, "utf8")).toContain("5555");
+    const foreign = JSON.stringify({ mcpServers: { other: { command: "x" } } });
+    writeFileSync(path, foreign);
+    expect(() => writeCursorMcp(dir, "http://127.0.0.1:5555/mcp")).toThrow("Cannot automatically trust");
+    expect(readFileSync(path, "utf8")).toBe(foreign);
   });
 
   test("command line has print + stream-json + force and the prompt last", () => {
@@ -620,3 +625,17 @@ test("#184/#218: project servers omitted from inventory stay disabled with valid
   }
   expect(readFileSync(config, "utf8")).toBe(original);
 });
+
+for (const [folder, write] of [[".cursor", writeCursorMcp], [".grok", writeGrokConfig]] as const) {
+  test(`${folder} rejects additional files and linked configuration directories`, () => {
+    const path = join(dir, folder);
+    mkdirSync(path);
+    writeFileSync(join(path, "hooks.json"), "{}");
+    expect(() => write(dir, "http://127.0.0.1:4321/mcp")).toThrow("Cannot automatically trust");
+    const target = join(dir, "other");
+    renameSync(path, target);
+    rmSync(join(target, "hooks.json"));
+    symlinkSync(target, path, "junction");
+    expect(() => write(dir, "http://127.0.0.1:4321/mcp")).toThrow("Cannot automatically trust");
+  });
+}

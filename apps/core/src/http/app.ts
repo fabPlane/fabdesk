@@ -294,6 +294,9 @@ export function createApp(deps: AppDeps): Hono<Env> {
     if (!info) return c.json({ error: "unauthorized" }, 401);
     if (info.kind === "run" && info.projectId && (await deps.projects.handle(info.projectId))?.manifest().ideaDraft && c.req.path !== "/mcp" && c.req.method !== "GET")
       return c.json({ error: "Idea drafts cannot change engineering files or create projects through an agent. Use project setup in fabPlane.", code: "draft_project_required" }, 403);
+    if (info.kind === "run" && c.req.method !== "GET" && c.req.path !== "/mcp" &&
+        !(c.req.method === "POST" && /^\/tools\/[^/]+$/.test(c.req.path)))
+      return c.json({ error: "Agent runs can only write through fabPlane tools.", code: "forbidden" }, 403);
     // The relay link stamps its requests; the listeners strip the header from theirs (serve.ts),
     // so it is the daemon's own knowledge of the path, never the phone's claim.
     if (info.kind === "device" && info.deviceId)
