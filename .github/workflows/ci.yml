@@ -64,6 +64,7 @@ jobs:
     needs: select-linux-runner
     if: needs.select-linux-runner.outputs.overflow == 'false'
     runs-on: ${{ fromJSON(needs.select-linux-runner.outputs.runner) }}
+    timeout-minutes: 25
     steps:
       - uses: actions/checkout@v5
         with:
@@ -159,9 +160,9 @@ jobs:
         run: bash scripts/tracemaker/test-scripts.sh
 
       - run: bun run typecheck
-      # Core is the long tail after workspace tests; Bun 1.4 runs its test files
-      # in isolated workers. Keep one invocation per file and the same tmp wrapper.
-      - run: bun run test:ci
+      # Same command as the protected overflow workflow, so both runners get the
+      # parallel suites from scripts/run-workspaces.ts.
+      - run: bun run test
 
       - name: Build core (public channel)
         run: bun run --cwd apps/core build --only bun-linux-x64 --channel public
