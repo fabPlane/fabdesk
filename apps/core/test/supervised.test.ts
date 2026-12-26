@@ -244,6 +244,40 @@ describe("runtime mode", () => {
   });
 });
 
+describe("supervised resolution authority", () => {
+  for (const [kind, prompt, topic, payload] of [
+    ["approvals", "approve:echo hello", "agent.approval_requested", { decision: "approve" }],
+    ["inputs", "ask", "agent.input_requested", { answer: "Buck" }],
+  ] as const) {
+    test(`the run cannot settle its own ${kind}, but the desktop can`, async () => {
+      const t = await newThread();
+      const bus = listen("agent.*");
+      try {
+        await bus.ready;
+        const index = sessions.length;
+        expect((await send(t.id, prompt)).status).toBe(202);
+        const requested = () => ofTopic(bus.events, topic).find((e) => e.threadId === t.id);
+        await waitFor(() => !!requested());
+        const { requestId } = requested()!;
+        const path = `/threads/${t.id}/${kind}/${requestId}`;
+        const headers = { authorization: `Bearer ${sessions[index]!.mcp.token}` };
+        const post = { method: "POST", body: JSON.stringify(payload) };
+
+        expect((await fetch(daemon.url + path, post)).status).toBe(401);
+        expect((await local(path, { ...post, headers })).status).toBe(403);
+        expect((await local(path, { ...post, headers, body: "{" })).status).toBe(403);
+        expect((await detail(t.id)).pending[kind].map((r) => r.requestId)).toEqual([requestId]);
+
+        expect((await local(path, post)).status).toBe(200);
+        await waitFor(() => ofTopic(bus.events, "agent.done").some((e) => e.threadId === t.id));
+        expect((await detail(t.id)).pending[kind]).toEqual([]);
+      } finally {
+        bus.close();
+      }
+    });
+  }
+});
+
 describe("approvals", () => {
   test("request event, pending, message part; approve resumes the run", async () => {
     const t = await newThread();
