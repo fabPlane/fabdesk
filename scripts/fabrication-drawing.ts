@@ -1,3 +1,4 @@
+// Repository script only, not an installed app feature.
 // bun scripts/fabrication-drawing.ts --board FILE [--revision LABEL] > drawing.svg
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
@@ -63,16 +64,57 @@ function bounds() {
   };
 }
 
+// numeric() admits only whole nanometres. Keep the circumcenter numerators
+// exact even for shallow arcs far from the origin. Endpoints remain untouched.
+function arcGeometry(a: Point, m: Point, b: Point) {
+  const nm = (x: number) => BigInt(Math.round(x * 1e6));
+  const ux = nm(m[0]) - nm(a[0]),
+    uy = nm(m[1]) - nm(a[1]);
+  const vx = nm(b[0]) - nm(a[0]),
+    vy = nm(b[1]) - nm(a[1]);
+  const det = ux * vy - uy * vx;
+  if (!det) return; // Collinear or repeated points.
+  const u2 = ux * ux + uy * uy,
+    v2 = vx * vx + vy * vy;
+  const den = 2n * det;
+  const x = u2 * vy - v2 * uy,
+    y = v2 * ux - u2 * vx;
+  const mm = (n: bigint) => Number(n) / Number(den) / 1e6;
+  const cx = a[0] + mm(x),
+    cy = a[1] + mm(y);
+  const r = Math.sqrt(Number(x * x + y * y) / Number(den * den)) / 1e6;
+  if (!Number.isFinite(r) || r <= 0 || r > 1e6) return;
+
+  // Positive orientation is clockwise in KiCad and SVG. An acute angle
+  // at m lies on the major arc, an obtuse angle on the minor arc.
+  const sweep = det > 0n ? 1 : 0;
+  const large = u2 > ux * vx + uy * vy ? 1 : 0;
+  // Cross(start radius, cardinal) and cross(cardinal, end radius)
+  // in sweep order. The signed denominator already accounts for direction.
+  const ex = vx * den - x,
+    ey = vy * den - y;
+  const inside = (from: bigint, to: bigint) =>
+    large ? from >= 0n || to >= 0n : from >= 0n && to >= 0n;
+  const extrema: Point[] = [];
+  if (inside(y, ey)) extrema.push([cx + r, cy]);
+  if (inside(-x, -ex)) extrema.push([cx, cy + r]);
+  if (inside(-y, -ey)) extrema.push([cx - r, cy]);
+  if (inside(x, ex)) extrema.push([cx, cy - r]);
+  return { r, large, sweep, extrema };
+}
+
 function outline(root: SNode, view: ReturnType<typeof bounds>) {
   const extent = bounds();
   const shapes: string[] = [];
   const neighbors = new Map<string, Set<string>>();
   let incomplete = false;
   let circular = false;
-  function connect(a: Point, b: Point) {
+  const issues = new Set<string>();
+  function connect(a: Point, b: Point, kind = "line") {
     const adjacent = neighbors.get(String(a)) ?? new Set<string>();
-    if (adjacent.has(String(b))) incomplete = true;
-    adjacent.add(String(b));
+    const key = `${b}:${kind}`;
+    if (adjacent.has(key)) incomplete = true;
+    adjacent.add(key);
     neighbors.set(String(a), adjacent);
   }
   function include(p: Point, r = 0) {
@@ -92,7 +134,13 @@ function outline(root: SNode, view: ReturnType<typeof bounds>) {
   ]);
   function draw(g: SNode): boolean {
     const fields =
-      g[0] === "gr_poly" ? ["pts"] : g[0] === "gr_circle" ? ["center", "end"] : ["start", "end"];
+      g[0] === "gr_arc"
+        ? ["start", "mid", "end"]
+        : g[0] === "gr_poly"
+          ? ["pts"]
+          : g[0] === "gr_circle"
+            ? ["center", "end"]
+            : ["start", "end"];
     for (const field of g.slice(1)) {
       if (field === "locked") continue;
       if (
@@ -110,6 +158,20 @@ function outline(root: SNode, view: ReturnType<typeof bounds>) {
       shapes.push(`<line x1="${a[0]}" y1="${a[1]}" x2="${b[0]}" y2="${b[1]}"/>`);
       include(a);
       include(b);
+    } else if (g[0] === "gr_arc" && a && b) {
+      const mid = point(one(g, "mid"));
+      const arc = mid && arcGeometry(a, mid, b);
+      if (!arc) return false;
+      const { r, large, sweep, extrema } = arc;
+      circular = true;
+      // Distinguish a chord and complementary arcs sharing both endpoints.
+      connect(a, b, `arc:${r}:${large}:${sweep}`);
+      connect(b, a, `arc:${r}:${large}:${1 - sweep}`);
+      shapes.push(`<path d="M${a} A${r} ${r} 0 ${large} ${sweep} ${b}"/>`);
+      include(a);
+      include(mid);
+      include(b);
+      for (const p of extrema) include(p);
     } else if (g[0] === "gr_rect" && a && b && a[0] !== b[0] && a[1] !== b[1]) {
       shapes.push(
         `<rect x="${Math.min(a[0], b[0])}" y="${Math.min(a[1], b[1])}" width="${Math.abs(a[0] - b[0])}" height="${Math.abs(a[1] - b[1])}"/>`,
@@ -146,13 +208,18 @@ function outline(root: SNode, view: ReturnType<typeof bounds>) {
     for (const g of n) {
       if (!Array.isArray(g)) continue;
       if (kids(g, "layer").some((l) => l[1] === "Edge.Cuts")) {
-        if (n !== root || one(g, "layer")?.length !== 2 || !draw(g)) incomplete = true;
+        if (n !== root || one(g, "layer")?.length !== 2 || !draw(g)) {
+          incomplete = true;
+          if (n !== root) issues.add("Unsupported nested Edge.Cuts");
+          else if (g[0] === "gr_arc") issues.add("Invalid or unsupported gr_arc");
+          else if (g[0] === "gr_curve") issues.add("Unsupported gr_curve");
+        }
       }
       visit(g);
     }
   }
   visit(root);
-  // Each connected component of a finite simple degree-two graph is a cycle.
+  // Each connected component of a finite degree-two graph is a cycle.
   for (const adjacent of neighbors.values()) if (adjacent.size !== 2) incomplete = true;
   const box = extent.box;
   const dimensions =
@@ -164,7 +231,7 @@ function outline(root: SNode, view: ReturnType<typeof bounds>) {
           h: +box.height.toFixed(6),
         }
       : undefined;
-  return { shapes, dimensions };
+  return { shapes, dimensions, issues };
 }
 
 // Fit all geometry, including outlying holes. Leaders measure only Edge.Cuts.
@@ -356,6 +423,8 @@ function drawing(bytes: Buffer, revision?: string) {
   );
   row(`SHA-256   ${hash}`);
   row(`Edge.Cuts bounding box   ${size}`);
+  for (const issue of edge.issues) row(issue, "#ad4800");
+  row("Edge.Cuts centerline excludes stroke · ≈ indicates approximate dimensions");
   row("Bounding dimensions only · Topology and manufacturability unchecked");
   row(`Copper layers   ${copperLayers.join(" · ") || "unknown"}`);
   const stack = one(one(root, "setup"), "stackup");
@@ -408,7 +477,7 @@ try {
       revision: { type: "string" },
     },
   });
-  if (values.help) console.log(usage);
+  if (values.help) console.log(usage + "\nRepository script only, not an installed app feature.");
   else {
     if (!values.board) throw new Error(usage);
     process.stdout.write(drawing(readFileSync(values.board), values.revision));

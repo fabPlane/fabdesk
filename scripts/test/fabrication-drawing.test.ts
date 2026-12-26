@@ -209,3 +209,90 @@ test("--help prints usage without requiring a board", () => {
     "Usage: bun scripts/fabrication-drawing.ts --board FILE [--revision LABEL] > drawing.svg",
   );
 });
+
+function arc(start: string, mid: string, end: string) {
+  return `(gr_arc (start ${start}) (mid ${mid}) (end ${end}) (stroke (width 1)) (layer "Edge.Cuts"))`;
+}
+const quarter = arc("3 -4", "4 -3", "4 3");
+const chord = '(gr_line (start 4 3) (end 3 -4) (layer "Edge.Cuts"))';
+
+test("rotated quarter and major arcs select swept extrema and SVG flags in both directions", () => {
+  // Radius 5 at (0,0). Only the quarter sweeps (5,0), distinct from mid.
+  for (const [mid, flags, size] of [
+    ["4 -3", "0 1", "2 × 7"],
+    ["-5 0", "1 0", "9 × 10"],
+  ] as const) {
+    for (const reverse of [false, true]) {
+      const [a, b] = reverse ? (["4 3", "3 -4"] as const) : (["3 -4", "4 3"] as const);
+      const svg = draw(arc(a, mid, b) + chord);
+      const expected = reverse ? (flags === "0 1" ? "0 0" : "1 1") : flags;
+      expect(svg).toContain(
+        `<path d="M${a.replace(" ", ",")} A5 5 0 ${expected} ${b.replace(" ", ",")}"/>`,
+      );
+      expect(svg).toContain(`bounding box   ≈ ${size} mm`);
+      expect(svg).toContain("centerline excludes stroke");
+      expect(svg).toContain('id="dimensions"');
+    }
+  }
+});
+
+test("complementary arcs close, repeated arcs and gaps remain unknown", () => {
+  const full = draw(quarter + arc("4 3", "-5 0", "3 -4"));
+  expect(full).toContain("≈ 10 × 10 mm");
+  expect(full.match(/>≈ 10 mm</g)).toHaveLength(2);
+  for (const body of [
+    quarter,
+    quarter + arc("4 3", "4 -3", "3 -4"),
+    quarter + chord.replace("4 3", "4 3.000001"),
+  ]) {
+    const svg = draw(body);
+    expect(svg).toContain("M3,-4 A5 5 0 0 1 4,3");
+    expect(svg).toContain("bounding box   unknown");
+    expect(svg).not.toContain('id="dimensions"');
+  }
+});
+
+test("invalid three-point arcs are reported and omitted even beside a closed outline", () => {
+  for (const bad of [
+    quarter.replace("(mid 4 -3)", ""),
+    quarter.replace("(mid 4 -3)", "(angle 90)"),
+    quarter.replace("(mid 4 -3)", "(mid 4 -3) (mid 4 -3)"),
+    arc("0 0", "1 1", "2 2"),
+    arc("0 0", "1 1", "0 0"),
+    arc("0 0", "0 0", "1 1"),
+    arc("0 0", "1", "2 1"),
+    arc("0 0", "NaN 1", "2 1"),
+    arc("0 0", "1 Infinity", "2 1"),
+    arc("0 0", "10 0.000001", "20 0"),
+  ]) {
+    const svg = draw(rect + bad);
+    expect(svg).toContain("Invalid or unsupported gr_arc");
+    expect(svg).toContain("bounding box   unknown");
+    expect(svg).not.toMatch(/id="dimensions"|<path d="M/);
+  }
+});
+
+test("unsupported curves and nested edges invalidate otherwise closed arc dimensions", () => {
+  const svg = draw(
+    quarter +
+      chord +
+      `
+    (gr_curve (pts (xy 0 0) (xy 1 1) (xy 2 1) (xy 3 0)) (layer "Edge.Cuts"))
+    (footprint "X" (fp_arc (start 0 1) (mid 1 0) (end 2 1) (layer "Edge.Cuts")))`,
+  );
+  expect(svg).toContain("Unsupported gr_curve");
+  expect(svg).toContain("Unsupported nested Edge.Cuts");
+  expect(svg).toContain("bounding box   unknown");
+});
+
+test("translated semicircle includes the unsampled top and closes through two lines", () => {
+  const svg = draw(
+    arc("899995 900000", "899997 899996", "900005 900000") +
+      `
+    (gr_line (start 900005 900000) (end 900000 900002) (layer "Edge.Cuts"))
+    (gr_line (start 900000 900002) (end 899995 900000) (layer "Edge.Cuts"))`,
+  );
+  expect(svg).toContain("M899995,900000 A5 5 0 0 1 900005,900000");
+  expect(svg).toContain("bounding box   ≈ 10 × 7 mm");
+  expect(svg).toContain("translate(-899995 -899995)");
+});
