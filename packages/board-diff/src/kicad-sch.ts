@@ -1,3 +1,4 @@
+import { procurementFields } from "./procurement";
 import { childNamed, parseAt, propertyValue, quoted, topLevelBlocks } from "./sexpr";
 import { emptySnapshot, type BoardSnapshot, type ComponentSnapshot, type Point } from "./types";
 
@@ -23,6 +24,7 @@ export function snapshotFromKicadSch(text: string): BoardSnapshot {
     const libId = lib ? quoted(lib.body) : undefined;
     const component: ComponentSnapshot = {
       ref,
+      ...procurementFields(block.body, "schematic"),
       ...(value ? { value } : {}),
       ...(libId ? { libId } : {}),
       ...(place ? { schX: place.x, schY: place.y, schRotation: place.rotation } : {}),
