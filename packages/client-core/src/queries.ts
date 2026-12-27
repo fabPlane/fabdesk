@@ -1293,3 +1293,15 @@ export function useWorkMutations() {
     }),
   };
 }
+
+export function useBenchReport(projectId: string) {
+  const client = useCoreClient();
+  return useQuery({
+    queryKey: ["bench", projectId],
+    queryFn: () => client.benchReport(projectId),
+    refetchOnMount: "always",
+    refetchOnWindowFocus: "always",
+    gcTime: 0,
+    retry: false,
+  });
+}
