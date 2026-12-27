@@ -131,10 +131,23 @@ export class ProductAnalytics {
    */
   start(): void {
     this.track("app_open");
+    if (this.now() - this.lastActiveMs() >= DAY_MS) this.trackActive();
+  }
+
+  /** Someone is using the app: `app.active` once per UTC day, so an app left running still counts. */
+  markUsed(): void {
+    const day = (ms: number) => Math.floor(ms / DAY_MS);
+    if (day(this.now()) > day(this.lastActiveMs())) this.trackActive();
+  }
+
+  private trackActive(): void {
+    if (this.track("app.active")) this.activeQueuedAt = this.now();
+  }
+
+  private lastActiveMs(): number {
     const stored = this.opts.store.readRaw(LAST_ACTIVE_KEY);
     const storedMs = typeof stored === "string" ? Date.parse(stored) : Number.NaN;
-    const lastMs = Math.max(Number.isFinite(storedMs) ? storedMs : -Infinity, this.activeQueuedAt ?? -Infinity);
-    if (this.now() - lastMs >= DAY_MS && this.track("app.active")) this.activeQueuedAt = this.now();
+    return Math.max(Number.isFinite(storedMs) ? storedMs : -Infinity, this.activeQueuedAt ?? -Infinity);
   }
 
   track(event: ProductEventName, props: ProductEventProps = {}): boolean {
