@@ -1,9 +1,9 @@
 import { expect, test } from "bun:test";
 import { createHash } from "node:crypto";
-import { mkdir, readFile, rm, symlink, writeFile } from "node:fs/promises";
+import { mkdir, readdir, readFile, rm, symlink, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { createRegistry, makeContext, type ToolContext } from "../src";
-import { readProjectBom } from "../src/project-bom";
+import { readProjectBom, type ProjectBomExtractResult } from "../src/project-bom";
 import { DEMO_NETLIST, mockServices, tempProject } from "./mock-services";
 const header = "Reference,Value,Footprint,MPN,Manufacturer,QUANTITY,DNP,EXCLUDE_FROM_BOM,EXCLUDE_FROM_BOARD\n";
 const digest = (text: string) => createHash("sha256").update(text).digest("hex");
@@ -96,4 +96,147 @@ test("a schematic-only source alias is refused without using its saved netlist",
   expect(result.lines).toEqual([]);
   expect(result.coverage[0]?.status).toBe("failed");
   expect(result.inputs.some(input => input.path === "boards/io/circuit.netlist.json")).toBe(false);
+});
+
+test("bom_read audits fitted identities only, preserving grouped lines, revision and files", async () => {
+  const { project, services, invoke } = await fixture();
+  const schematic = join(project.dir, "board.kicad_sch");
+  await writeFile(schematic, "native");
+  services.kicad.resolveCli = async () => ({ path: "/mock/kicad-cli", version: "9.0.0" });
+  services.kicad.exportOwnedSchematicBom = async () => ({
+    sourceRevision: digest("native"),
+    sourceFiles: [{ path: "board.kicad_sch", sha256: digest("native") }],
+    csv: header + [
+      "R1,1k,R,ABC,Maker,1,,,",
+      "R2,2k,R,abc,Maker,1,,,",
+      "R3,3k,R,ABC,maker,1,,,",
+      "R4,4k,R,ABC,,1,,,",
+      "R5,5k,R,ABC,Maker,1,,,",
+      "R6,5k,R,abc,Maker,1,,,",
+      "R7,7k,R,ALT,Maker,1,,,",
+      "R8,8k,R,ABC,Maker,1,yes,,",
+      "R9,9k,R,ABC,Maker,1,,yes,",
+    ].join("\n"),
+  });
+  const files = async () => Promise.all((await readdir(project.dir)).sort().map(async name =>
+    [name, await readFile(join(project.dir, name), "utf8")]));
+  const before = await files();
+  const plain = (await invoke("bom_read")).json as ProjectBomExtractResult;
+  expect(plain).not.toHaveProperty("audit");
+  expect(plain.excluded).toEqual({ count: 2 });
+  expect(plain.lines[4]?.refs).toEqual(["R5", "R6"]);
+  const primary = { manufacturer: " Maker ", mpn: " ABC ", source: " AVL 4 " };
+  const alternate = { manufacturer: "Maker", mpn: "ALT", source: "ECO 7" };
+  const run = async (approvedParts: unknown[]) => (await invoke("bom_read", { approvedParts })).json as ProjectBomExtractResult;
+  expect((await run([])).audit?.results[0]?.status).toBe("unapproved");
+  const result = await run([primary]);
+  expect(result.revision).toBe(plain.revision);
+  expect(result.coverage).toEqual(plain.coverage);
+  expect(result.lines).toEqual(plain.lines);
+  expect(result.excluded.items?.map(item => [item.ref, item.reasons])).toEqual([
+    ["R8", ["dnp"]], ["R9", ["exclude_from_bom"]],
+  ]);
+  expect(result.audit).toEqual({
+    scope: "caller-supplied-list",
+    exclusionCoverage: "reported",
+    results: [
+      { lineIndex: 0, status: "approved", sources: ["AVL 4"] },
+      { lineIndex: 1, status: "unapproved" },
+      { lineIndex: 2, status: "unapproved" },
+      { lineIndex: 3, status: "unknown", reason: "missing-identity" },
+      { lineIndex: 4, status: "unknown", reason: "ambiguous-identity" },
+      { lineIndex: 5, status: "unapproved" },
+    ],
+  });
+  const explicit = await run([{ ...primary, alternates: [{ ...alternate, approved: true }] }]);
+  expect(explicit.audit?.results[5]).toEqual({ lineIndex: 5, status: "approved", sources: ["ECO 7"] });
+  await expect(run([{ ...primary, source: " " }])).rejects.toThrow("invalid arguments");
+  for (const entry of [alternate, { ...alternate, approved: false }]) {
+    await expect(run([{ ...primary, alternates: [entry] }])).rejects.toThrow("invalid arguments");
+  }
+  expect(await files()).toEqual(before);
+});
+
+test("bom_read keeps netlist coverage partial and conflicting identity fields unknown", async () => {
+  const { project, invoke } = await fixture();
+  const component = DEMO_NETLIST.netlist.components[0]!;
+  await writeFile(join(project.dir, "circuit.netlist.json"), JSON.stringify({
+    ...DEMO_NETLIST,
+    netlist: { ...DEMO_NETLIST.netlist, components: [
+      { ...component, ref: "R2", fields: { DNP: "yes" } },
+      { ...component, fields: { Manufacturer: "Maker", MPN: "ABC", "Part Number": "XYZ" } },
+    ] },
+  }));
+  const result = (await invoke("bom_read", {
+    approvedParts: [{ manufacturer: "Maker", mpn: "ABC", source: "AVL" }],
+  })).json as ProjectBomExtractResult;
+  expect(result.complete).toBe(false);
+  expect(result.coverage[0]?.status).toBe("saved-netlist");
+  expect(result.excluded.items).toEqual([expect.objectContaining({ ref: "R2", reasons: ["dnp"] })]);
+  expect(result.audit).toEqual({
+    scope: "caller-supplied-list",
+    exclusionCoverage: "unknown",
+    results: [{ lineIndex: 0, status: "unknown", reason: "ambiguous-identity" }],
+  });
+});
+
+test("bom_read checks every saved exclusion flag before matching a grouped line", async () => {
+  const { project, invoke } = await fixture();
+  const row = (ref: string, value: string, flags: Record<string, string>) => ({
+    ...DEMO_NETLIST.netlist.components[0]!, ref, value,
+    fields: { Manufacturer: "Maker", MPN: "ABC", ...flags },
+  });
+  await writeFile(join(project.dir, "circuit.netlist.json"), JSON.stringify({
+    ...DEMO_NETLIST,
+    netlist: { ...DEMO_NETLIST.netlist, components: [
+      row("R1", "1k", {}),
+      row("R2", "1k", { DNP: "no", exclude_from_bom: "yes" }),
+      row("R3", "2k", { "Exclude From BOM": "false", DNP: "true" }),
+      row("R4", "3k", { DNP: "no", exclude_from_bom: "maybe" }),
+      row("R5", "4k", { in_bom: "unclear" }),
+      row("R6", "5k", { DNP: "no", exclude_from_bom: "0", in_bom: "yes" }),
+      row("R7", "6k", { exclude_from_bom: "yes", DNP: "no" }),
+      row("R8", "7k", { exclude_from_board: "yes" }),
+      row("R9", "8k", { in_bom: "dnp" }),
+    ] },
+  }));
+  const plain = (await invoke("bom_read")).json as ProjectBomExtractResult;
+  expect(plain.lines.map(line => line.refs)).toEqual([["R1", "R2"], ["R3"], ["R4"], ["R5"], ["R6"], ["R8"], ["R9"]]);
+  expect(plain).not.toHaveProperty("audit");
+  const output = await invoke("bom_read", {
+    approvedParts: [{ manufacturer: "Maker", mpn: "ABC", source: "AVL" }],
+  });
+  expect(output.text).toContain("caller-supplied list");
+  const result = output.json as ProjectBomExtractResult;
+  expect(result.revision).toBe(plain.revision);
+  expect(result.lines).toEqual(plain.lines);
+  expect(result.excluded.items?.map(item => item.ref)).toEqual(["R7"]);
+  expect(result.audit).toEqual({
+    scope: "caller-supplied-list",
+    exclusionCoverage: "unknown",
+    results: [
+      { lineIndex: 0, status: "unknown", reason: "exclusion-conflict" },
+      { lineIndex: 1, status: "unknown", reason: "exclusion-conflict" },
+      { lineIndex: 2, status: "unknown", reason: "exclusion-unknown" },
+      { lineIndex: 3, status: "unknown", reason: "exclusion-unknown" },
+      { lineIndex: 4, status: "approved", sources: ["AVL"] },
+      { lineIndex: 5, status: "unknown", reason: "exclusion-conflict" },
+      { lineIndex: 6, status: "unknown", reason: "exclusion-unknown" },
+    ],
+  });
+});
+
+test("bom_read distinguishes native source coverage from uncertain exclusion coverage", async () => {
+  const { project, services, invoke } = await fixture();
+  await writeFile(join(project.dir, "board.kicad_sch"), "native");
+  services.kicad.resolveCli = async () => ({ path: "/mock/kicad-cli", version: "9.0.0" });
+  services.kicad.exportOwnedSchematicBom = async () => ({
+    sourceRevision: digest("native"),
+    sourceFiles: [{ path: "board.kicad_sch", sha256: digest("native") }],
+    csv: header.trimEnd() + ",in_bom\nR1,1k,R,ABC,Maker,1,,,,maybe\n",
+  });
+  const result = (await invoke("bom_read", { approvedParts: [] })).json as ProjectBomExtractResult;
+  expect(result.complete).toBe(true);
+  expect(result.audit?.exclusionCoverage).toBe("unknown");
+  expect(result.audit?.results[0]).toEqual({ lineIndex: 0, status: "unknown", reason: "exclusion-unknown" });
 });
