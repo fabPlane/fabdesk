@@ -1,3 +1,4 @@
+import { inspectSheetInterface, sheetInterfaceSelector } from "../sheet-interface";
 import { firmwareReport } from "./firmware";
 import {captureDesignRevisionFromDirectory} from "@fabdesk/board-diff";
 import { loadIntent } from "./intent";
@@ -961,8 +962,9 @@ export const schematic_inspect = defineTool({
   toolset: "core",
   title: "Inspect native schematic",
   description:
-    "Inspect the saved KiCad schematic hierarchy (detail=summary) or bounded live sheet objects (detail=authoring|full, or filtered by references/netNames/objectIds). Use traces to follow a pin to a supply or signal through series R/L/FB components. Pin coordinates are absolute sheet millimetres.",
+    "Inspect the saved KiCad schematic hierarchy (detail=summary) or bounded live sheet objects (detail=authoring|full, or filtered by references/netNames/objectIds). Use traces to follow a pin to a supply or signal through series R/L/FB components. In managed edit mode only, use sheetInterface alone with a saved symbolInstancePath for a revision-bound sheet pin and hierarchical label manifest. Pin coordinates are absolute sheet millimetres.",
   inputSchema: {
+    sheetInterface: sheetInterfaceSelector.optional(),
     firmwareMcu: z.string().min(1).optional().describe("MCU reference for saved XML pinmap and BME280 strap conflicts."),
     traces: z.array(traceQuery).min(1).max(16).optional(),
     detail: z.enum(["summary", "authoring", "full"]).default("summary"),
@@ -980,7 +982,7 @@ export const schematic_inspect = defineTool({
   },
   annotations: READ_ONLY,
   handler: async (
-    { firmwareMcu, traces, detail, sheet, references, netNames, objectIds, kinds, expand, limit, sheetOffset, sheetLimit },
+    { sheetInterface, firmwareMcu, traces, detail, sheet, references, netNames, objectIds, kinds, expand, limit, sheetOffset, sheetLimit },
     ctx,
   ) => {
     const project = ctx.requireProject();
@@ -990,6 +992,28 @@ export const schematic_inspect = defineTool({
       throw new ToolError(
         "Assembly member schematic inspection supports detail=summary only.",
         "precondition",
+      );
+    }
+
+    if (sheetInterface) {
+      if (ctx.accessMode !== "edit" || project.externalKicad || project.reviewSource) {
+        throw new ToolError(
+          "sheetInterface requires a managed project in edit mode. Review copies cannot prove original file ownership.",
+          "precondition",
+        );
+      }
+      if (ctx.board || sheet || targeted || detail !== "summary" || firmwareMcu || traces || expand !== "none" || limit || sheetOffset) {
+        throw new ToolError("Use sheetInterface alone on a standalone saved schematic.", "invalid_args");
+      }
+      const manifest = await inspectSheetInterface(project.dir, await requireSchematic(project), sheetInterface);
+      const lines = manifest.entries.map(({ parentPin, childLabel, status, childPins }) => {
+        const pins = childPins?.map(p => p.reference + "." + p.number).join(", ") ?? "unknown";
+        return `${parentPin?.name ?? childLabel?.name} (${parentPin?.direction ?? "unknown"}) — ${status}, pins ${pins}`;
+      });
+      return ok(
+        `Saved sheet interface ${manifest.symbolInstancePath} at ${manifest.revisionId}. Child pin evidence is partial.\n` +
+          lines.join("\n"),
+        manifest,
       );
     }
 
