@@ -267,23 +267,75 @@ const MANUFACTURER_KEYS = ["manufacturer", "mfr", "manufacturer name"];
 const TRUTHY = new Set(["1", "true", "yes", "y", "x", "dnp"]);
 const FALSY = new Set(["0", "false", "no", "n"]);
 
-function fieldValue(fields: Record<string, string> | undefined, ...keys: string[]): string | undefined {
+function fieldEntry(fields: Record<string, string> | undefined, keys: string[]) {
   if (!fields) return undefined;
   const wanted = new Set(keys.map((k) => k.toLowerCase()));
   for (const [k, v] of Object.entries(fields)) {
     if (!wanted.has(k.trim().toLowerCase())) continue;
     const t = v.trim();
-    if (t && t !== "~") return t;
+    if (t && t !== "~") return { key: norm(k), value: t };
   }
   return undefined;
 }
 
-function excludedFromBom(c: NetlistComponent): boolean {
-  if (c.ref.startsWith("#")) return true;
-  const dnp = fieldValue(c.fields, "dnp", "exclude_from_bom", "exclude from bom");
-  if (dnp !== undefined && TRUTHY.has(dnp.toLowerCase())) return true;
+function fieldValue(fields: Record<string, string> | undefined, ...keys: string[]): string | undefined {
+  return fieldEntry(fields, keys)?.value;
+}
+
+const EXCLUSION_KEYS = ["dnp", "exclude_from_bom", "exclude from bom"];
+
+/** Inspect every explicit flag without changing legacy first-field grouping. */
+export function bomExclusionIssue(component: NetlistComponent, fitted: boolean) {
+  let unknown = false;
+  for (const [key, raw] of Object.entries(component.fields ?? {})) {
+    const name = norm(key);
+    if (name !== "in_bom" && name !== "exclude_from_board" && !EXCLUSION_KEYS.includes(name)) continue;
+    const value = norm(raw);
+    if ((!TRUTHY.has(value) && !FALSY.has(value)) || (name === "in_bom" && value === "dnp")) {
+      unknown = true;
+      continue;
+    }
+    if (fitted && (name === "in_bom" ? FALSY.has(value) : TRUTHY.has(value))) {
+      return "exclusion-conflict";
+    }
+  }
+  return unknown ? "exclusion-unknown" : null;
+}
+
+/** Keep the existing first-field precedence for saved netlist exclusion flags. */
+export function bomExclusionReason(c: NetlistComponent) {
+  if (c.ref.startsWith("#")) return "virtual";
+  const flag = fieldEntry(c.fields, EXCLUSION_KEYS);
+  if (flag && TRUTHY.has(flag.value.toLowerCase())) {
+    return flag.key === "dnp" ? "dnp" : "exclude_from_bom";
+  }
   const inBom = fieldValue(c.fields, "in_bom");
-  return inBom !== undefined && FALSY.has(inBom.toLowerCase());
+  return inBom !== undefined && FALSY.has(inBom.toLowerCase()) ? "exclude_from_bom" : null;
+}
+
+/** A grouped line retains only the first spelling. Check every fitted row and
+ * recognized alias before using that spelling for an exact identity decision. */
+export function ambiguousBomRefs(components: readonly NetlistComponent[], lines: readonly ProjectBomLine[]): Set<string> {
+  const byRef = new Map<string, ProjectBomLine>();
+  for (const line of lines) {
+    if (line.source === "pcb") for (const ref of line.refs) byRef.set(ref, line);
+  }
+  const ambiguous = new Set<string>();
+  const seen = new Set<string>();
+  for (const { ref, fields } of components) {
+    const line = byRef.get(ref);
+    if (!line) continue;
+    if (seen.has(ref)) ambiguous.add(ref);
+    seen.add(ref);
+    for (const [key, raw] of Object.entries(fields ?? {})) {
+      const value = raw.trim();
+      if (!value || value === "~") continue;
+      const name = norm(key);
+      if ((MPN_KEYS.includes(name) && value !== line.mpn) ||
+          (MANUFACTURER_KEYS.includes(name) && value !== line.manufacturer)) ambiguous.add(ref);
+    }
+  }
+  return ambiguous;
 }
 
 /** Grouped electrical lines plus each off-board line. PCB first by reference, then off-board in saved insertion order. */
@@ -293,7 +345,7 @@ export function projectBomLines(
 ): ProjectBomLine[] {
   const groups = new Map<string, { c: NetlistComponent; refs: string[] }>();
   for (const c of components ?? []) {
-    if (excludedFromBom(c)) continue;
+    if (bomExclusionReason(c)) continue;
     const mpn = fieldValue(c.fields, ...MPN_KEYS);
     const manufacturer = fieldValue(c.fields, ...MANUFACTURER_KEYS);
     const key = [norm(c.value), norm(c.footprint), norm(mpn), norm(manufacturer), norm(fieldValue(c.fields, "lcsc", "lcsc part", "lcsc part #", "lcsc#"))].join("\u0000");

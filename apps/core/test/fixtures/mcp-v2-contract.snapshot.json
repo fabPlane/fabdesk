@@ -39681,6 +39681,72 @@
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "additionalProperties": false,
         "properties": {
+          "approvedParts": {
+            "description": "Caller-approved identities with source labels. Alternates require their own source and explicit approval. Both fields match exactly after trimming, including case.",
+            "items": {
+              "additionalProperties": false,
+              "properties": {
+                "alternates": {
+                  "items": {
+                    "additionalProperties": false,
+                    "properties": {
+                      "approved": {
+                        "const": true,
+                        "type": "boolean"
+                      },
+                      "manufacturer": {
+                        "maxLength": 256,
+                        "minLength": 1,
+                        "type": "string"
+                      },
+                      "mpn": {
+                        "maxLength": 256,
+                        "minLength": 1,
+                        "type": "string"
+                      },
+                      "source": {
+                        "maxLength": 256,
+                        "minLength": 1,
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "manufacturer",
+                      "mpn",
+                      "source",
+                      "approved"
+                    ],
+                    "type": "object"
+                  },
+                  "maxItems": 20,
+                  "type": "array"
+                },
+                "manufacturer": {
+                  "maxLength": 256,
+                  "minLength": 1,
+                  "type": "string"
+                },
+                "mpn": {
+                  "maxLength": 256,
+                  "minLength": 1,
+                  "type": "string"
+                },
+                "source": {
+                  "maxLength": 256,
+                  "minLength": 1,
+                  "type": "string"
+                }
+              },
+              "required": [
+                "manufacturer",
+                "mpn",
+                "source"
+              ],
+              "type": "object"
+            },
+            "maxItems": 5000,
+            "type": "array"
+          },
           "project": {
             "minLength": 1,
             "type": "string"
