@@ -86,3 +86,19 @@ transition or when readiness cannot be established. The protected caller uses
 a dedicated label present only on the workflow-restricted runner group. Neither the selector nor this
 migration changes signing, notarization, artifact verification, or release
 publication gates.
+
+### Nightly selection timing
+
+For the release workflow, the protected Mac selector starts alongside the
+version selector (with the same release-publishing gate), rather than waiting
+for version metadata/typechecking. GitHub repository variables can reflect the
+run-start snapshot: in run 52187547166 the heartbeat was seven seconds old at
+creation, sixteen seconds old when the first selector started, and 144 seconds
+old when the Mac selector finally evaluated it. Running selection early avoids
+that deterministic dependency delay without extending the 45-second limit.
+The package matrix still waits for the version and both selection jobs.
+The existing always-run cleanup releases a reservation even if version fails
+and the package matrix is skipped; cancelled runs remain reclaimable by the
+existing completed-run check. If the early hosted selector itself is delayed
+beyond 45 seconds, hosted fallback remains intentional. This does not guarantee
+a protected Mac assignment or change any group or signing permissions.

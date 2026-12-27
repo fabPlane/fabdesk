@@ -31,6 +31,39 @@ function core() {return {outputs:{},setOutput(k,v){this.outputs[k]=v;},info(){},
 const inputs={mode:'auto',fallback:'blacksmith-6vcpu-macos-15',memory:0,ios:false};
 function healthy() {process.env.MAC_RUNNER_HEARTBEAT=String(Math.floor(Date.now()/1000)); process.env.MAC_RUNNER_MEMORY_MIB='10240';process.env.MAC_RUNNER_IOS_READY='1';process.env.GITHUB_RUN_ATTEMPT='1';process.env.GITHUB_WORKFLOW_REF='fabPlane/fabdesk/.github/workflows/release.yml@refs/heads/main';}
 (async()=>{
+  // The nightly's pre-version snapshot was fresh at dispatch but stale after
+  // the metadata job. Check the real selector with both recorded clocks.
+  const releaseWorkflow = fs.readFileSync(path.join(root, '.github/workflows/release.yml'), 'utf8');
+  const job = id => {
+    const found = releaseWorkflow.match(new RegExp(`^  ${id}:\\n([\\s\\S]*?)(?=^  [\\w-]+:|$(?![\\s\\S]))`, 'm'));
+    assert(found, `missing release job ${id}`);
+    return found[1];
+  };
+  const earlySelector = job('select-build-macos-runner');
+  const gate = /    if: inputs\.channel == 'internal' \|\| vars\.RELEASE_PUBLISHING_ENABLED == 'true'/;
+  assert.match(job('version'), gate);
+  assert.match(earlySelector, gate);
+  assert.doesNotMatch(earlySelector, /^    needs:/m);
+  assert.match(job('build'), /^    needs: \[version, select-build-linux-runner, select-build-macos-runner\]/m);
+  const cleanup = job('release-build-macos-runner');
+  assert.match(cleanup, /^    needs: \[select-build-macos-runner, build\]/m);
+  assert.match(cleanup, /if: always\(\) && needs\.select-build-macos-runner\.outputs\.lease != ''/);
+  const originalNow = Date.now;
+  try {
+    healthy();
+    process.env.MAC_RUNNER_HEARTBEAT='1798413754';
+    const early = mock(), earlyOut = core();
+    Date.now = () => 1798413770 * 1000;
+    await select(inputs, earlyOut, context, early);
+    assert.equal(early.state().state,'reserved');
+    const late = mock(), lateOut = core();
+    Date.now = () => 1798413898 * 1000;
+    await select(inputs, lateOut, context, late);
+    assert.equal(JSON.parse(lateOut.outputs.runner),inputs.fallback);
+    assert.equal(late.state(),null);
+  } finally {
+    Date.now = originalNow;
+  }
   for(const value of ['0','bad',String(Math.floor(Date.now()/1000)-46),String(Math.floor(Date.now()/1000)+60)]) {
     healthy();process.env.MAC_RUNNER_HEARTBEAT=value;const api=mock(),out=core();await select(inputs,out,context,api);assert.equal(JSON.parse(out.outputs.runner),inputs.fallback);assert.equal(api.state(),null);
   }
