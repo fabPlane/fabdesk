@@ -40,6 +40,7 @@ import { inspectOwnedProjectFile } from "../assembly";
 import { expectedPcbSource } from "../pcb-output";
 import { preferCandidate, type CandidateScore } from "../routing-choice";
 import { newRoutingDrcErrors } from "../routing-drc";
+import { governor, routerFootprintFor } from "../resources";
 
 /** Default and upper bound for how long one route_run request waits for its run to finish. */
 export const ROUTE_RUN_DEFAULT_WAIT_MS = 20_000;
@@ -627,7 +628,7 @@ async function executeRoute(
   const project = ctx.requireProject();
   const runDir = p(project, initial.artifacts.runDir);
   const framesPath = p(project, initial.artifacts.frames);
-  const started = Date.now();
+  let started = Date.now();
   let rec: RouteRunRecord = {
     ...initial,
     state: "running",
@@ -651,32 +652,77 @@ async function executeRoute(
       () => null,
       (error: unknown) => (error instanceof Error ? error.message : String(error)),
     );
-  const frames = new RouteProgressFrames(rec.id, started, sink);
   let cancelPromise: Promise<void> | null = null;
+  let releaseResource: (() => void) | undefined;
   let preflightQuality: RouteResult["quality"];
-  signal.addEventListener(
-    "abort",
-    () => {
+  const cancelActive = () => {
+    const at = iso();
+    rec = {
+      ...rec,
+      state: "cancelling",
+      status: "cancelling",
+      progress: {
+        ...rec.progress,
+        phase: "cancelling",
+        elapsedMs: Date.now() - started,
+        measuredAt: at,
+        heartbeatAt: at,
+      },
+    };
+    ctx.services.routeRuns.update(rec.id, rec);
+    cancelPromise = ctx.services.design.cancelRoute(snapshotDir).catch(() => undefined);
+  };
+  try {
+    throwIfAborted(signal);
+    // The route-task coordinator only serializes within a project. Legacy
+    // TraceMaker runs must share the same process-wide exclusive reservation
+    // as board_route, including runs on different projects. Reserve before
+    // opening a native session and retain it through candidate cleanup.
+    if (rec.router === "tracemaker") {
+      const boardFile = join(snapshotDir, PROJECT_FILES.boardPcb);
+      const footprint = await routerFootprintFor([boardFile]);
+      const reservation = await governor().admit({
+        cls: "tracemaker",
+        label: "route_run tracemaker",
+        paths: [boardFile],
+        signal,
+        memGiB: footprint.memGiB,
+        hardGiB: footprint.gridGiB,
+        onWait: (reason) => {
+          const waiting = reason.startsWith("waiting");
+          const at = iso();
+          rec = {
+            ...rec,
+            ...(waiting ? { state: "queued", status: "queued" } as const : {}),
+            updatedAt: at,
+            progress: {
+              ...rec.progress,
+              phase: waiting ? "waiting_resources" : rec.progress.phase,
+              measuredAt: at,
+              heartbeatAt: at,
+              diagnostics: [...rec.progress.diagnostics, reason].slice(-20),
+            },
+          };
+          void persistProgress(ctx, rec, runDir);
+        },
+      });
+      releaseResource = reservation.release;
+      throwIfAborted(signal);
+      started = Date.now(); // resource wait is separate from engine computation
       const at = iso();
       rec = {
         ...rec,
-        state: "cancelling",
-        status: "cancelling",
-        progress: {
-          ...rec.progress,
-          phase: "cancelling",
-          elapsedMs: Date.now() - started,
-          measuredAt: at,
-          heartbeatAt: at,
-        },
+        state: "running",
+        status: "running",
+        startedAt: at,
+        updatedAt: at,
+        progress: { ...rec.progress, phase: "preflight", elapsedMs: 0, measuredAt: at, heartbeatAt: at },
       };
-      ctx.services.routeRuns.update(rec.id, rec);
-      cancelPromise = ctx.services.design.cancelRoute(snapshotDir).catch(() => undefined);
-    },
-    { once: true },
-  );
-  try {
+      await persistProgress(ctx, rec, runDir);
+    }
     throwIfAborted(signal);
+    signal.addEventListener("abort", cancelActive, { once: true });
+    const frames = new RouteProgressFrames(rec.id, started, sink);
     const beforeInventory = await boardInventory(ctx, snapshotDir);
     const startingCopper = await readCopper(snapshotDir);
     const drcCli = await ctx.services.kicad.resolveCli(ctx.signal);
@@ -1576,8 +1622,13 @@ async function executeRoute(
     };
     await persistProgress(ctx, rec, runDir);
   } finally {
-    await ctx.services.design.release(snapshotDir).catch(() => undefined);
-    await rm(snapshotDir, { recursive: true, force: true });
+    signal.removeEventListener("abort", cancelActive);
+    try {
+      await ctx.services.design.release(snapshotDir).catch(() => undefined);
+      await rm(snapshotDir, { recursive: true, force: true });
+    } finally {
+      releaseResource?.();
+    }
   }
 }
 

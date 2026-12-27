@@ -1,4 +1,4 @@
-import { describe, expect, test } from "bun:test";
+import { describe, expect, spyOn, test } from "bun:test";
 import { mkdtemp, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -60,6 +60,42 @@ describe("resource governor", () => {
     const b = await second;
     expect(b.label).toBe("b");
     b.release();
+  });
+
+  test("abort during an in-flight host sample never reserves a job", async () => {
+    let finishSample!: () => void;
+    const pendingSample = new Promise<void>(resolve => { finishSample = resolve; });
+    const g = new ResourceGovernor(async () => { await pendingSample; return host(25); });
+    const ac = new AbortController();
+    const pending = g.admit({ cls: "tracemaker", label: "cancel in sample", paths: ["/"], signal: ac.signal });
+    ac.abort();
+    finishSample();
+    await expect(pending).rejects.toThrow(/^cancelled$/);
+    expect(g.running.size).toBe(0);
+  });
+
+  test("polled waiters remove their abort listener after every wake", async () => {
+    const g = new ResourceGovernor(async () => host(25));
+    const first = await g.admit({ cls: "tracemaker", label: "first", paths: ["/"] });
+    const ac = new AbortController();
+    const add = spyOn(ac.signal, "addEventListener");
+    const remove = spyOn(ac.signal, "removeEventListener");
+    const pending = g.admit({ cls: "tracemaker", label: "second", paths: ["/"], signal: ac.signal, pollMs: 5 });
+    try {
+      for (let i = 0; i < 100 && add.mock.calls.length < 3; i++) await Bun.sleep(5);
+      expect(add.mock.calls.length).toBeGreaterThanOrEqual(3);
+      expect(add.mock.calls.length - remove.mock.calls.length).toBeLessThanOrEqual(1);
+      ac.abort();
+      await expect(pending).rejects.toThrow(/cancelled while waiting/);
+      expect(add.mock.calls.length).toBe(remove.mock.calls.length);
+    } finally {
+      ac.abort();
+      await pending.catch(() => undefined);
+      first.release();
+      add.mockRestore();
+      remove.mockRestore();
+    }
+    expect(g.running.size).toBe(0);
   });
 
   test("memory admission counts what admitted jobs have not claimed yet", async () => {
