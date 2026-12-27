@@ -8,6 +8,16 @@ later push.
 It reads the board files straight from git with a small TypeScript parser and renderer. It needs no
 KiCad install and no build step, and a typical run takes a few seconds.
 
+## Procurement fields in revision comparisons
+
+`compareRevisions` retains PCB and schematic fields separately in `procurementBySource`.
+The flat fields prefer the PCB when present. A change in either source produces one reason
+per field, even when both change. Missing flags remain unknown.
+
+Each source records **one SKU** per component. The first nonempty alias in the parser’s
+priority order wins (generic SKU and supplier/vendor fields, then LCSC, DigiKey, Mouser).
+Changes to lower-priority supplier fields are invisible while a higher-priority SKU is present.
+
 ## What the comment looks like
 
 The action keeps a single comment per pull request, headed **PCB diff** (or your `title`):
