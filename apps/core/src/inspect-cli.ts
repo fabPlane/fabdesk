@@ -1,9 +1,13 @@
 import { readFile } from "node:fs/promises";
 import { parseArgs } from "node:util";
 import { KicadLibraryCatalog } from "./kicad-library-catalog";
-import { boardGeometry, boardExperiment, inspectBoardFile } from "@fabdesk/tools";
+import { boardGeometry, boardExperiment, inspectBoardFile, readPhotoReference } from "@fabdesk/tools";
 
-const usage = `Read a saved PCB as JSON. No daemon, credentials, report writes or DRC.
+const usage = `Read a saved PCB or photo reference as JSON. No daemon, credentials, report writes or DRC.
+fabpcb inspect --photo PHOTO.png --calibration SPEC.json
+Map measured landmarks and queries only. Specify side, mirrorX, toleranceMm and at least two
+landmarks with imagePx and boardMm pairs. Two points cannot validate precision or distortion.
+Use these two options alone. See packages/board-art/PHOTO-REFERENCE.md.
 fabpcb inspect [--board board.kicad_pcb] [--all] [--net NAME] [--ref REF] [--pad REF.PAD]
 fabpcb inspect --from J1.1 --to U1.2 [--via-mm 1.6]
 Measure a single routed path between pad centers. Branches are separate. Via length defaults to zero.
@@ -39,6 +43,8 @@ export async function inspectCli(args: string[]) {
     const { values } = parseArgs({
       args,
       options: {
+        photo: { type: "string", multiple: true },
+        calibration: { type: "string", multiple: true },
         all: { type: "boolean" },
         geometry: { type: "boolean" },
         compare: { type: "string", multiple: true },
@@ -57,6 +63,15 @@ export async function inspectCli(args: string[]) {
         pad: { type: "string", multiple: true },
       },
     });
+    if (values.photo || values.calibration) {
+      const { photo, calibration } = values;
+      if (photo?.length !== 1 || !photo[0] || calibration?.length !== 1 || !calibration[0])
+        throw Error("Provide exactly one --photo PHOTO.png and one --calibration SPEC.json");
+      if (Object.keys(values).some((key) => key !== "photo" && key !== "calibration"))
+        throw Error("Use --photo and --calibration without other inspect options");
+      await output(JSON.stringify(readPhotoReference(photo[0], calibration[0])) + "\n");
+      return 0;
+    }
     if (values.help) {
       await output(usage);
       return 0;

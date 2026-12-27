@@ -1,3 +1,4 @@
+export { readPhotoReference } from "@fabdesk/board-art/photo-reference-cli";
 export { compatibleBoardBytes } from "./board-format";
 export * from "./registry";
 export * from "./access-policy";
