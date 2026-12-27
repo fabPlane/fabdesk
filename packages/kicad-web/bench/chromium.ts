@@ -4,6 +4,7 @@
  * instrumentation (long tasks, long animation frames, a requestAnimationFrame heartbeat).
  */
 import { existsSync, readdirSync } from "node:fs";
+import { arch, cpus, release, totalmem, type as osType } from "node:os";
 import { join } from "node:path";
 import { cacheDir } from "../src/paths";
 
@@ -140,7 +141,7 @@ export class ProcessSampler {
     private readonly intervalMs = 200,
   ) {}
 
-  private sample(): void {
+  protected sample(): void {
     const procs = tree(psTable(), this.root);
     let sum = 0;
     for (const p of procs) {
@@ -160,8 +161,14 @@ export class ProcessSampler {
     this.timer = setInterval(() => this.sample(), this.intervalMs);
   }
 
-  stop(): SamplerResult {
+  /** Stop the timer without a result. Safe to call at any point, including after `stop()`. */
+  cancel(): void {
     if (this.timer) clearInterval(this.timer);
+    this.timer = null;
+  }
+
+  stop(): SamplerResult {
+    this.cancel();
     this.sample();
     let cpu = 0;
     for (const [pid, last] of this.cpuLast) cpu += last - (this.cpuStart.get(pid) ?? 0);
@@ -307,14 +314,40 @@ export async function uaMemory(page: Page): Promise<{ bytes: number; breakdown: 
   });
 }
 
-export function hardware(): { model: string; chip: string; cores: string; memoryGiB: number; os: string } {
-  const sh = (cmd: string[]) => Bun.spawnSync(cmd, { stdout: "pipe" }).stdout.toString().trim();
+export interface Hardware {
+  model: string;
+  chip: string;
+  cores: string;
+  memoryGiB: number;
+  os: string;
+}
+
+/** The machine, for the report. `sysctl` and `sw_vers` add detail on macOS; elsewhere `node:os` is enough. */
+export function hardware(platform: NodeJS.Platform = process.platform): Hardware {
+  const generic: Hardware = {
+    model: arch(),
+    chip: cpus()[0]?.model.trim() || "unknown",
+    cores: String(cpus().length),
+    memoryGiB: Math.round(totalmem() / 2 ** 30),
+    os: `${osType()} ${release()}`,
+  };
+  if (platform !== "darwin") return generic;
+  const sh = (cmd: string[]) => {
+    try {
+      return Bun.spawnSync(cmd, { stdout: "pipe", stderr: "ignore" }).stdout.toString().trim();
+    } catch {
+      return "";
+    }
+  };
+  const perf = sh(["sysctl", "-n", "hw.perflevel0.physicalcpu"]);
+  const eff = sh(["sysctl", "-n", "hw.perflevel1.physicalcpu"]);
+  const version = sh(["sw_vers", "-productVersion"]);
   return {
-    model: sh(["sysctl", "-n", "hw.model"]),
-    chip: sh(["sysctl", "-n", "machdep.cpu.brand_string"]),
-    cores: `${sh(["sysctl", "-n", "hw.perflevel0.physicalcpu"])}P+${sh(["sysctl", "-n", "hw.perflevel1.physicalcpu"])}E`,
-    memoryGiB: Math.round(Number(sh(["sysctl", "-n", "hw.memsize"])) / 2 ** 30),
-    os: `${sh(["sw_vers", "-productName"])} ${sh(["sw_vers", "-productVersion"])} (${sh(["sw_vers", "-buildVersion"])})`,
+    ...generic,
+    model: sh(["sysctl", "-n", "hw.model"]) || generic.model,
+    chip: sh(["sysctl", "-n", "machdep.cpu.brand_string"]) || generic.chip,
+    cores: perf && eff ? `${perf}P+${eff}E` : generic.cores,
+    os: version ? `${sh(["sw_vers", "-productName"])} ${version} (${sh(["sw_vers", "-buildVersion"])})` : generic.os,
   };
 }
 

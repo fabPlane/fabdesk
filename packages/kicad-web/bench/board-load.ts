@@ -168,6 +168,7 @@ export async function boardLoad(opts: {
     webgl: null,
   };
   const consoleErrors: string[] = [];
+  let sampler: ProcessSampler | null = null;
   try {
     const page = await chrome.browser.newPage({ viewport: { width: 1440, height: 900 } });
     page.setDefaultTimeout(opts.timeoutMs + 120_000);
@@ -202,7 +203,7 @@ export async function boardLoad(opts: {
     // Let start-up work finish so the window below is the board load only.
     await page.waitForTimeout(1500);
 
-    const sampler = new ProcessSampler(chrome.pid);
+    sampler = new ProcessSampler(chrome.pid);
     const cpu0 = await processCpu(bcdp);
     const m0: CdpMetrics = await cdpMetrics(cdp);
     sampler.start();
@@ -225,7 +226,6 @@ export async function boardLoad(opts: {
       const lines = await page
         .evaluate(() => ((window as any).__fpPcb?.stores.log.getState().lines ?? []).slice(-8).map((l: { text: string }) => l.text))
         .catch(() => []);
-      sampler.stop();
       throw new Error(`${wait.error ?? "no t0"}${lines.length ? ` | app log: ${lines.join(" / ")}` : ""}${consoleErrors.length ? ` | console: ${consoleErrors.slice(-3).join(" / ")}` : ""}`);
     }
     const settledAt = await settle(page);
@@ -254,6 +254,8 @@ export async function boardLoad(opts: {
   } catch (e) {
     result.error = e instanceof Error ? e.message : String(e);
   } finally {
+    // Any exit, including a renderer crash mid-load, must stop the `ps` timer or the run never ends.
+    sampler?.cancel();
     await chrome.close();
     await server.stop();
   }
