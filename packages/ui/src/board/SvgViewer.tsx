@@ -4,7 +4,7 @@ import { DrawingViewportMemory, type DrawingViewport } from "@fabdesk/client-cor
 import { Button, Spinner } from "../components/ui";
 import { Icon } from "../components/Icon";
 import { cn } from "../util";
-import { clientPointToSvg, parseSvgViewBox, resolveSvgBox, visibleSvgCenter, type SvgBox, type SvgPoint } from "./svg-coords";
+import { clientPointToSvg, parseSvgViewBox, visibleSvgCenter, type SvgBox, type SvgPoint } from "./svg-coords";
 import { svgImageCache } from "./svg-image-cache";
 import { SvgCanvas } from "./SvgCanvas";
 import { useSvgNavigation } from "./useSvgNavigation";
@@ -81,14 +81,12 @@ export function SvgViewer({ svg, viewKey, viewportKey, toolbar, overlay, comment
     restoredView.current = true;
   }, [zoom, fitSize.width, fitSize.height, loaded]);
   const viewBox = useMemo(() => parseSvgViewBox(svg), [svg]);
-  const [fallback, setFallback] = useState<{ svg: string; box: SvgBox } | null>(null);
-  const box = viewBox ?? (fallback?.svg === svg ? fallback.box : null);
   const current = source?.svg === svg ? source : null;
   // Keep the canvas dimensions while a presentation-only update loads, so the
   // browser does not collapse the scroll area and lose the comparison position.
-  const size = viewBox
-    ? current && loaded?.url === current.url ? loaded : viewKey ? loaded : null
-    : box;
+  const size = current && loaded?.url === current.url ? loaded : viewKey ? loaded : null;
+  // A drawing without a viewBox uses the image viewport's pixel coordinates.
+  const box = viewBox ?? (size ? { x: 0, y: 0, width: size.width, height: size.height } : null);
   const failed = current && failedUrl === current.url;
   // With a stable view, the last drawing stays up until the next can paint, so stepping does not flash.
   const [painted, setPainted] = useState<{ svg: string; viewKey: string } | null>(null);
@@ -96,27 +94,11 @@ export function SvgViewer({ svg, viewKey, viewportKey, toolbar, overlay, comment
   const canvasSvg = showingCurrent ? svg : viewKey && painted?.viewKey === viewKey ? painted.svg : null;
 
   useEffect(() => {
-    if (!viewBox) return;
-    // KiCad renders can contain tens of thousands of paths. An image keeps those
-    // nodes out of React's document and avoids synchronous SVG layout on mount.
+    // Always decode untrusted drawings as images. Never insert their markup into the renderer.
     const image = svgImageCache.acquire(svg);
     setSource({ svg, url: image.url });
     return image.release;
-  }, [svg, viewBox]);
-
-  useLayoutEffect(() => {
-    if (viewBox) return;
-    // Legacy SVGs without a viewBox need their actual geometry bounds. Keep
-    // this fallback for comment pins; normal board renders stay image-based.
-    const element = drawing.current?.querySelector("svg");
-    const resolved = resolveSvgBox(svg, element);
-    if (!element || !resolved) return;
-    element.setAttribute("viewBox", `${resolved.x} ${resolved.y} ${resolved.width} ${resolved.height}`);
-    element.setAttribute("preserveAspectRatio", "xMidYMid meet");
-    element.style.width = "100%";
-    element.style.height = "100%";
-    setFallback({ svg, box: resolved });
-  }, [svg, viewBox]);
+  }, [svg]);
 
   useEffect(() => {
     initialPosition.current = false;
@@ -235,7 +217,7 @@ export function SvgViewer({ svg, viewKey, viewportKey, toolbar, overlay, comment
     onRegionFocused?.();
   }, [focusRegion?.key, box?.width, box?.height, current?.url, loaded?.url, size, fitSize.width, fitSize.height, zoom, focusActive, focusMotionEnabled]);
   const handleClick = (event: MouseEvent<HTMLDivElement>) => {
-    if (!onDrawingClick || (viewBox && !showingCurrent) || (event.target as HTMLElement | null)?.closest("[data-comment-pin], [data-canvas-tools]")) return;
+    if (!onDrawingClick || !showingCurrent || (event.target as HTMLElement | null)?.closest("[data-comment-pin], [data-canvas-tools]")) return;
     const host = drawing.current;
     if (!host || !box) return;
     const point = clientPointToSvg(box, host.getBoundingClientRect(), event.clientX, event.clientY);
@@ -282,11 +264,11 @@ export function SvgViewer({ svg, viewKey, viewportKey, toolbar, overlay, comment
           ref={drawing}
           onClick={handleClick}
           role={onDrawingClick ? "group" : undefined}
-          aria-busy={!!viewBox && !showingCurrent}
+          aria-busy={!showingCurrent}
           tabIndex={onDrawingClick ? 0 : undefined}
           aria-label={onDrawingClick ? "Drawing canvas. Click a location, or press Enter to select the visible center." : undefined}
           onKeyDown={(event) => {
-            if (event.target !== event.currentTarget || !box || !onDrawingClick || (viewBox && !showingCurrent)) return;
+            if (event.target !== event.currentTarget || !box || !onDrawingClick || !showingCurrent) return;
             if (event.key === "Enter" || event.key === " ") {
               event.preventDefault();
               const frame = viewport.current;
@@ -295,9 +277,9 @@ export function SvgViewer({ svg, viewKey, viewportKey, toolbar, overlay, comment
             }
           }}
           className={cn("fd-svg-host relative mx-auto origin-top-left bg-panel", schematic && "fd-schematic-paper", dragging ? "cursor-grabbing" : commentMode && "cursor-crosshair")}
-          style={{ width: fitSize.width * zoom, height: fitSize.height * zoom, display: size || !viewBox ? "block" : "none" }}
+          style={{ width: fitSize.width * zoom, height: fitSize.height * zoom, display: size ? "block" : "none" }}
         >
-          {viewBox && current && <img
+          {current && <img
             ref={image}
             src={current.url}
             alt=""
@@ -314,13 +296,12 @@ export function SvgViewer({ svg, viewKey, viewportKey, toolbar, overlay, comment
             }}
             onError={() => setFailedUrl(current.url)}
           />}
-          {viewBox && canvasSvg && image.current && fitSize.width > 1 && (
+          {canvasSvg && image.current && fitSize.width > 1 && (
             <SvgCanvas svg={canvasSvg} image={image.current} width={fitSize.width * zoom} height={fitSize.height * zoom} />
           )}
-          {!viewBox && <div className="fd-svg-document h-full w-full" dangerouslySetInnerHTML={{ __html: svg }} />}
           {/* A retained bitmap belongs to the previous SVG until the new image
               loads. Never put new-source markers or hit targets on that bitmap. */}
-          {(!viewBox || showingCurrent) && (typeof overlay === "function" ? overlay(box) : overlay)}
+          {showingCurrent && (typeof overlay === "function" ? overlay(box) : overlay)}
         </div>
         </div>
       </div>

@@ -13,3 +13,9 @@ or establish which design the current task concerns. Root board paths describe t
 This prevents future overwrites. It does not restore previously lost instructions or remove old
 generated guidance from existing instruction files. Board selection, native source binding,
 repository file browsing and preview behavior are unchanged.
+
+Claude chats load user settings only. Fabdesk passes a regular root `CLAUDE.md` explicitly.
+Project Claude settings, including hooks, environment variables and permissions, do not apply.
+Cursor and Grok require workspace trust for local MCP. Startup stops if the corresponding
+`.cursor` or `.grok` directory contains anything beyond the generated configuration, or if
+Cursor finds legacy `.cursorrules`. Review and move those settings aside to use that adapter.

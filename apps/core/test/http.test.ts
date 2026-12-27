@@ -822,6 +822,17 @@ describe("http daemon", () => {
       projectId: created.id,
       threadId: "t",
     });
+    for (const [method, path] of [
+      ["PATCH", "/settings"], ["PATCH", "/threads/t"], ["POST", "/threads"],
+      ["POST", "/threads/t/approvals/request"], ["POST", "/threads/t/inputs/request"],
+      ["DELETE", "/jobs/example"],
+    ] as const) {
+      const denied = await fetch(daemon.url + path, {
+        method, headers: { authorization: `Bearer ${runToken}`, "content-type": "application/json" }, body: "{}",
+      });
+      expect(denied.status).toBe(403);
+      expect(await denied.json()).toMatchObject({ code: "forbidden" });
+    }
     const c = await connect(runToken);
     const projectTools = (await c.client.listTools()).tools.map(tool => tool.name);
     expect([...projectTools].sort()).toEqual([...V2_CORE_TOOL_NAMES].sort());

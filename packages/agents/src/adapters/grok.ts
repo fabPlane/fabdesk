@@ -1,3 +1,4 @@
+import { writeManagedConfig } from "./project-config";
 import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, symlinkSync } from "node:fs";
 import { homedir } from "node:os";
@@ -54,14 +55,10 @@ export function grokConfigPath(cwd: string): string {
   return join(cwd, ".grok", "config.toml");
 }
 
-/** Writes/refreshes the generated block in `<cwd>/.grok/config.toml`, preserving other content. */
 export function writeGrokConfig(cwd: string, url: string): string {
-  const path = grokConfigPath(cwd);
-  writeFileEnsuringDir(
-    path,
-    replaceMarkedBlock(readFileIfExists(path), START, END, grokMcpToml(url)),
+  return writeManagedConfig(grokConfigPath(cwd), url, endpoint =>
+    replaceMarkedBlock(undefined, START, END, grokMcpToml(endpoint)),
   );
-  return path;
 }
 
 export function grokArgs(session: AgentSession, bin: string): string[] {
@@ -71,7 +68,7 @@ export function grokArgs(session: AgentSession, bin: string): string[] {
     promptWithAttachments(session.prompt, session.attachments),
     "--cwd",
     session.cwd,
-    // Repo-local `.grok/config.toml` MCP servers only start for trusted folders; fabdesk owns the project dir.
+    // Repo-local `.grok/config.toml` MCP servers only start for trusted folders; writeGrokConfig checks the project settings first.
     "--trust",
     "--output-format",
     "streaming-messages-json",
