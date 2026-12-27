@@ -96,5 +96,5 @@ jobs:
               throw race;
             }
             core.setOutput('lease', lease.sha);
-            core.setOutput('runner', JSON.stringify({group: 'fpci-fabdesk-macos-release', labels: ['self-hosted', 'macOS', 'ARM64', 'mac-mini', 'fabdesk-protected']}));
+            core.setOutput('runner', JSON.stringify(['self-hosted', 'macOS', 'ARM64', 'mac-mini', 'fabdesk-protected']));
             core.info('Reserved the shared Apple Silicon Mac.');

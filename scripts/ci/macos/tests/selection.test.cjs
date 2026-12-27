@@ -52,7 +52,7 @@ function healthy() {process.env.MAC_RUNNER_HEARTBEAT=String(Math.floor(Date.now(
     healthy();process.env.GITHUB_WORKFLOW_REF=workflowRef;const api=mock(),out=core();await select(inputs,out,{...context,eventName,ref},api);assert.equal(JSON.parse(out.outputs.runner),inputs.fallback);assert.equal(api.state(),null);
   }
   healthy();process.env.GITHUB_WORKFLOW_REF='fabPlane/fabdesk/.github/workflows/macos-runner-smoke.yml@refs/heads/main';{const api=mock(),out=core();await select(inputs,out,{...context,eventName:'workflow_dispatch'},api);assert.equal(api.state().state,'reserved');}
-  healthy();const api=mock(),out=core();await select(inputs,out,context,api);assert.equal(api.state().state,'reserved');assert.deepEqual(JSON.parse(out.outputs.runner),{group:'fpci-fabdesk-macos-release',labels:['self-hosted','macOS','ARM64','mac-mini','fabdesk-protected']});
+  healthy();const api=mock(),out=core();await select(inputs,out,context,api);assert.equal(api.state().state,'reserved');assert.deepEqual(JSON.parse(out.outputs.runner),['self-hosted','macOS','ARM64','mac-mini','fabdesk-protected']);
   process.env.LEASE=out.outputs.lease;await release(core(),context,api);assert.equal(api.state().state,'free');
   healthy();{const api=mock({kind:'mac-capacity-v1',state:'reserved',run:1,attempt:1});const out=core();await select(inputs,out,context,api);assert.equal(JSON.parse(out.outputs.runner),inputs.fallback);api.ownerStatus='completed';await select(inputs,out,context,api);assert.equal(api.state().run,42);}
   healthy();{const api=mock({kind:'mac-capacity-v1',state:'free'}),a=core(),b=core();await Promise.all([select(inputs,a,context,api),select(inputs,b,context,api)]);assert.equal([a,b].filter(x=>x.outputs.lease).length,1);}

@@ -83,6 +83,6 @@ runner while it is idle and available. The 16 GiB Mac host cannot guarantee
 concurrent 10 GiB guests; time-share the separate protected and old shared VM
 without stopping an active worker. Keep the heartbeat at zero during a mode
 transition or when readiness cannot be established. The protected caller uses
-an explicit runner group and dedicated label. Neither the selector nor this
+a dedicated label present only on the workflow-restricted runner group. Neither the selector nor this
 migration changes signing, notarization, artifact verification, or release
 publication gates.
