@@ -34,17 +34,26 @@ function isFile(path: string): boolean {
  * Locates an `ngspice` binary: explicit, `$NGSPICE`, the KiCad-bundled location (KiCad on macOS
  * and Linux ships only libngspice, so this usually misses), `PATH`, then Homebrew/system paths.
  */
-export async function findNgspice(explicit?: string): Promise<string | null> {
+export async function findNgspice(explicit?: string, signal?: AbortSignal): Promise<string | null> {
   const candidates = [explicit, process.env.NGSPICE, ...kicadBundledCandidates(), Bun.which("ngspice"), ...OTHER_CANDIDATES].filter(
     (c): c is string => typeof c === "string" && c.length > 0,
   );
   for (const path of new Set(candidates)) {
+    signal?.throwIfAborted();
     if (!isFile(path)) continue;
     try {
-      const proc = Bun.spawn([path, "-v"], { windowsHide: true, stdout: "pipe", stderr: "pipe" });
-      const [out, code] = await Promise.all([new Response(proc.stdout).text(), proc.exited]);
-      if (code === 0 && /ngspice/i.test(out)) return path;
+      const proc = Bun.spawn([path, "-v"], { windowsHide: true, stdout: "pipe", stderr: "ignore" });
+      const abort = () => proc.kill("SIGKILL");
+      signal?.addEventListener("abort", abort, { once: true });
+      try {
+        const [out, code] = await Promise.all([new Response(proc.stdout).text(), proc.exited]);
+        signal?.throwIfAborted();
+        if (code === 0 && /ngspice/i.test(out)) return path;
+      } finally {
+        signal?.removeEventListener("abort", abort);
+      }
     } catch {
+      signal?.throwIfAborted();
       // Try the next candidate.
     }
   }
@@ -109,7 +118,7 @@ function controlCommand(analysis: SimAnalysis): string {
 }
 
 /** Runs `ngspice -b` on the netlist and converts the ASCII rawfile into a SimResult. */
-export async function runNgspice(ngspicePath: string, netlist: string, analysis: SimAnalysis, signal?: AbortSignal): Promise<SimResult> {
+export async function runNgspice(ngspicePath: string, netlist: string, analysis: SimAnalysis, signal?: AbortSignal, strictOp = false): Promise<SimResult> {
   signal?.throwIfAborted();
   const dir = await mkdtemp(join(tmpdir(), "fabdesk-ngspice-"));
   try {
@@ -117,10 +126,11 @@ export async function runNgspice(ngspicePath: string, netlist: string, analysis:
     const cirPath = join(dir, "sim.cir");
     let body = netlistBody(netlist);
     if (analysis.kind === "ac") body = ensureAcStimulus(body);
-    const deck = `${body}\n.control\nset filetype=ascii\n${controlCommand(analysis)}\nwrite ${rawPath}\n.endc\n.end\n`;
+    const deck = `${body}\n.control\nset filetype=ascii\n${controlCommand(analysis)}\nwrite ${strictOp ? "out.raw\nquit 0" : rawPath}\n.endc\n.end\n`;
     await Bun.write(cirPath, deck);
-    const proc = Bun.spawn([ngspicePath, "-b", cirPath], { windowsHide: true, stdout: "pipe", stderr: "pipe", cwd: dir });
-    const onAbort = () => proc.kill();
+    signal?.throwIfAborted();
+    const proc = Bun.spawn([ngspicePath, ...(strictOp ? ["-n"] : []), "-b", cirPath], { windowsHide: true, stdout: "pipe", stderr: "pipe", cwd: dir });
+    const onAbort = () => proc.kill("SIGKILL");
     signal?.addEventListener("abort", onAbort, { once: true });
     let stdout = "";
     let stderr = "";
@@ -134,7 +144,11 @@ export async function runNgspice(ngspicePath: string, netlist: string, analysis:
     const log = `${stdout}\n${stderr}`.trim();
     const rawFile = Bun.file(rawPath);
     if (!(await rawFile.exists())) throw new Error(`ngspice exited ${exitCode} without writing results:\n${log.split("\n").slice(-12).join("\n")}`);
+    if (strictOp && (exitCode !== 0 || rawFile.size > 65536 || /warning|error|singular|failed|fatal/i.test(log)))
+      throw new Error("Unreliable ngspice operating point");
     const raw = parseAsciiRaw(await rawFile.text());
+    if (strictOp && (raw.plotname !== "Operating Point" || raw.complex))
+      throw new Error("Expected a real operating point");
     const names = raw.variables.map((v) => v.toLowerCase());
     let columns: string[];
     let rows: number[][];

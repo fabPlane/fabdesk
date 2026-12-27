@@ -609,7 +609,7 @@ async function runKicadCliUntraced(
     env: componentModelEnvironment(process.env, cli.path),
     ...(opts.cwd ? { cwd: opts.cwd } : {}),
   });
-  const onAbort = () => proc.kill();
+  const onAbort = () => proc.kill(opts.signal?.reason?.name === "TimeoutError" ? "SIGKILL" : "SIGTERM");
   opts.signal?.addEventListener("abort", onAbort, { once: true });
   try {
     const [stdout, rawStderr, exitCode] = await Promise.all([

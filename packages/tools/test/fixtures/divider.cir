@@ -1,0 +1,5 @@
+.title KiCad schematic
+R1 VIN OUT 1k
+V1 VIN 0 DC 5
+R2 OUT 0 3k
+.end

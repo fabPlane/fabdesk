@@ -87,7 +87,7 @@ function simService(settings: () => Settings): SimService {
       const engine = o.engine ?? "spicey";
       const r =
         engine === "ngspice"
-          ? await sim.runNgspice(o.ngspicePath ?? "ngspice", o.netlist, analysis, o.signal)
+          ? await sim.runNgspice(o.ngspicePath ?? "ngspice", o.netlist, analysis, o.signal, o.strictOp)
           : sim.runSpicey(o.netlist, analysis);
       return {
         engine: r.engine,
@@ -98,7 +98,7 @@ function simService(settings: () => Settings): SimService {
         durationMs: Date.now() - t0,
       };
     },
-    findNgspice: (explicit) => sim.findNgspice(explicit ?? settings().ngspicePath ?? undefined),
+    findNgspice: (explicit, signal) => sim.findNgspice(explicit ?? settings().ngspicePath ?? undefined, signal),
   };
 }
 
