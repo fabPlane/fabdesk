@@ -58,3 +58,4 @@ export * from "./board-layers";
 export * from "./component-studio";
 
 export * from "./assembly-body";
+export * from "./bench";

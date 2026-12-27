@@ -82,3 +82,4 @@ export { inspectBoardFile } from "./v2/saved-board";
 export { boardExperiment } from "./v2/experiment";
 export { boardGeometry } from "@fabdesk/board-workflow";
 export { retainTaskCheckpoint } from "./task-checkpoints";
+export { savedBenchRevision } from "./bench";

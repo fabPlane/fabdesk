@@ -1,3 +1,4 @@
+import { BenchChecklist } from "./BenchChecklist";
 import { ErrorNotice } from "../components/ErrorNotice";
 import { useAssistantSurface } from "../chat/useAssistantSurface";
 import { CheckFindingDetails, CheckFindingItem } from "./CheckFindingDetails";
@@ -105,6 +106,7 @@ function SingleBoardChecks({ projectId, scopeVerified, contextual, onNavigate }:
       {toolbar}
       <div className="fd-checks-body" data-detail-open={!!sel}>
       <CheckReportStatus projectId={projectId} drc={drc.data} erc={erc.data} hasPcb={hasPcb} hasSchematic={hasSchematic} sourceReady={sourceReady} loading={loading} drcError={!!drc.isError || !!drc.parseError} ercError={!!erc.isError || !!erc.parseError} runningCheck={busy ? runningCheck : null} pcbAction={pcbAction} schematicAction={schematicAction} onOpenPcb={() => openSource("pcb")} onOpenSchematic={() => openSource("schematic")} />
+      <BenchChecklist projectId={projectId} verified={scopeVerified} />
       <div className="fd-checks-findings-heading"><h3>Saved findings</h3><p>{changes && !failed && !loading ? <>Since the previous PCB check · {changes.indexes.size} new · {changes.retained} repeated · {changes.removed} no longer reported</> : "Findings belong to the saved reports above. Re-run a check when its source changes."}</p></div>
       <div className="fd-single-checks-filters">
       {!loading && !failed && rows.length > 0 && <div className="fd-single-checks-filter"><label>Findings<Select aria-label="Filter saved check findings" value={activeFilter} onChange={event => { setFilter(event.target.value as typeof filter); filterFindings("", "all"); }}><option value="all">All checks</option><option value="drc">PCB · DRC</option>{!!changes?.indexes.size && <option value="new">New PCB findings ({changes.indexes.size})</option>}<option value="erc">Schematic · ERC</option></Select></label></div>}

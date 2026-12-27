@@ -1,3 +1,4 @@
+import type { BenchChange, BenchReport } from "@fabdesk/protocol";
 import type { GitHubBoardRevision, OpenGitHubBoardIntent } from "@fabdesk/protocol";
 /** Typed fetch wrapper over the fabdesk-core control API plus SSE subscription. */
 import { BoardChecks, TeamProjects, ContributionBoards, ProjectShareState, ProjectShareSnapshot, SharedProject, SharedProjectStatus, BoardSourceSelection } from "@fabdesk/protocol";
@@ -322,6 +323,10 @@ export class CoreClient {
   }
   inspectOutputDependencies(id: string, directory = "."): Promise<{ revision: string }> {
     return this.request(`/projects/${encodeURIComponent(id)}/output-dependencies?directory=${encodeURIComponent(directory)}`);
+  }
+
+  benchReport(id: string, change?: BenchChange): Promise<BenchReport> {
+    return this.request(`/projects/${encodeURIComponent(id)}/bench`, change ? { method: "POST", json: change } : {});
   }
 
   inspectBoardSources(id: string): Promise<ProjectBoardSources> {
