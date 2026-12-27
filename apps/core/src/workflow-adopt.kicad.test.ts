@@ -2,7 +2,7 @@ import { expect, test } from "bun:test";
 import { copyFile, mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { findKicadCli, runDrc } from "@fabdesk/kicad";
+import { findKicadCli, runDrc, runKicadCli } from "@fabdesk/kicad";
 import { adoptBoard } from "./workflow-adopt";
 
 // This fixture uses the pilot's KiCad 10.99 format. Explicitly select a compatible CLI;
@@ -18,6 +18,8 @@ test.skipIf(!path)("adoption persists new zone fills and checks clean without a 
     await copyFile(join(fixtures, "before.kicad_pcb"), target);
     await copyFile(join(fixtures, "candidate.kicad_pcb"), candidate);
     await copyFile(join(fixtures, "board.kicad_pro"), join(dir, "board.kicad_pro"));
+    // Upgrade only the throwaway copies. Adoption must never silently migrate an older board.
+    for (const file of [target, candidate]) await runKicadCli(cli, ["pcb", "upgrade", file]);
     // The candidate itself contains old fill; it only scored clean with an in-memory refill.
     const stale = await runDrc(cli, { board: candidate, outFile: join(dir, "stale.json"), severity: "project", refillZones: false });
     expect(stale.counts.errors).toBeGreaterThan(0);

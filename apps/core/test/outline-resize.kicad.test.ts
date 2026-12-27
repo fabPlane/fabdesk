@@ -22,6 +22,8 @@ describe.skipIf(!haveKicad())("native imported rectangle resize", () => {
         const rows = await design.query(dir, kind);
         // Reopening this fixture renumbers internal net codes; names and every pad/copper
         // association remain the persistent connectivity identities checked here.
+        // KiCad 11 can enumerate traces in a different order after reopening.
+        if (kind === "tracks") rows.sort((a, b) => String(a.id).localeCompare(String(b.id)));
         result[kind] = kind === "nets" ? rows.map(row => { const named = { ...row }; delete named.code; return named; }) : rows;
       }
       return result;
