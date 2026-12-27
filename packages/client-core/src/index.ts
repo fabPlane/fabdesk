@@ -225,3 +225,4 @@ export { hitSelectionPart,partScopeKey,pcbSelectionParts,schematicSelectionParts
 export { inspectSelectionIndex,type SelectionIndex } from "./part-selection-source";
 export { latestRunNote, recentRunSteps, summarizeRunWork, type RunStep } from "./run-work-summary";
 export { continueIdeaBuild } from "./idea-continuation";
+export { useBenchReport } from "./queries";
