@@ -225,7 +225,7 @@ function ShareProjectForAccount({ projectId, onClose, onDownload, account }: Pro
           </section>
         )}
         <p className="fd-share-scope">
-          The shared page shows saved previews, 3D models and PCB checks.
+          The shared page can show saved previews, 3D models and summaries of PCB and schematic checks. Raw reports stay local.
           {selected !== "private" && (
             <span>Local edits aren’t shared automatically.</span>
           )}
