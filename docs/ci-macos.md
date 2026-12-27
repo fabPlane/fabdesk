@@ -65,3 +65,24 @@ it does not publish a release.
 
 The capacity timer sets `AccuracySec=1s`; systemd's default one-minute timer
 coalescing is longer than the heartbeat lease and must not be used here.
+
+## Protected FabDesk release pool (public repository)
+
+The active public FabDesk repository must not use the old repository-scoped
+shared Mac registration. Its dedicated Apple Silicon VM is registered in the
+organization runner group `fpci-fabdesk-macos-release`, with repository access
+limited to FabDesk and workflow access limited to the protected `main` refs of
+`release.yml` and `macos-runner-smoke.yml`. The selector checks the caller's
+workflow ref, event and branch before reserving capacity; other consumers
+(including same-repository PRs, TraceMaker, native MCP and mobile workflows)
+continue to use the existing hosted fallback. No fork is routed to the private
+Mac.
+
+The operator-managed capacity publisher must only advertise the dedicated
+runner while it is idle and available. The 16 GiB Mac host cannot guarantee
+concurrent 10 GiB guests; time-share the separate protected and old shared VM
+without stopping an active worker. Keep the heartbeat at zero during a mode
+transition or when readiness cannot be established. The protected caller uses
+a dedicated label present only on the workflow-restricted runner group. Neither the selector nor this
+migration changes signing, notarization, artifact verification, or release
+publication gates.

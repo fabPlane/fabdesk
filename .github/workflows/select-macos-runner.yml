@@ -40,6 +40,20 @@ jobs:
             const fallback = JSON.stringify(inputs.fallback);
             core.setOutput('runner', fallback);
             core.setOutput('lease', '');
+            // The Mac is a protected runner group for this public repository.
+            // Only trusted main-branch release and smoke jobs may reserve it.
+            // Do not strand PRs, mobile, native MCP or TraceMaker jobs on a group
+            // which GitHub explicitly does not let those workflows access.
+            const allowed = new Set([
+              'fabplane/fabdesk/.github/workflows/release.yml@refs/heads/main',
+              'fabplane/fabdesk/.github/workflows/macos-runner-smoke.yml@refs/heads/main',
+            ]);
+            const workflowRef = (process.env.GITHUB_WORKFLOW_REF || '').toLowerCase();
+            const trustedEvent = context.eventName === 'schedule' || context.eventName === 'workflow_dispatch';
+            if (!trustedEvent || context.ref !== 'refs/heads/main' || !allowed.has(workflowRef)) {
+              core.info('Using hosted fallback: this workflow is not authorized for the protected release Mac.');
+              return;
+            }
             const now = Math.floor(Date.now() / 1000);
             const heartbeat = Number(process.env.MAC_RUNNER_HEARTBEAT || 0);
             const fork = context.eventName === 'pull_request' && context.payload.pull_request?.head.repo.full_name !== `${context.repo.owner}/${context.repo.repo}`;
@@ -82,5 +96,5 @@ jobs:
               throw race;
             }
             core.setOutput('lease', lease.sha);
-            core.setOutput('runner', JSON.stringify(['self-hosted', 'macOS', 'ARM64', 'mac-mini']));
+            core.setOutput('runner', JSON.stringify(['self-hosted', 'macOS', 'ARM64', 'mac-mini', 'fabdesk-protected']));
             core.info('Reserved the shared Apple Silicon Mac.');
