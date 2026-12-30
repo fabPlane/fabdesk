@@ -192,6 +192,8 @@ export const CamSanity = z.object({
   ok: z.boolean(),
   insideStock: z.boolean(),
   noGouge: z.boolean(),
+  /** No rapid (G0) move passes below the stock surface still standing at that point. */
+  rapidsClear: z.boolean().default(true),
   issues: z.array(z.string()),
   sampled: z.number().int().nonnegative(),
 });

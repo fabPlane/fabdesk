@@ -119,25 +119,23 @@ function facePath(
   const zBot = solid.topZ;
   const depths = stepped(zTop, zBot, op.speeds.docMm);
   push(segs, "rapid", x0, y0, zTop + safe, origin);
-  let flip = false;
+  // Rapid only to just above the surface the previous pass left, then feed down into the new layer.
+  let prev = zTop;
   for (const z of depths) {
-    let y = y0;
-    while (y <= y1 + 1e-6) {
-      const ya = Math.min(y, y1);
-      if (flip) {
-        push(segs, "rapid", x1, ya, z + 0.4, origin);
-        push(segs, "plunge", x1, ya, z, origin, op.speeds.plungeMmMin);
-        push(segs, "feed", x0, ya, z, origin, op.speeds.feedMmMin);
-      } else {
-        push(segs, "rapid", x0, ya, z + 0.4, origin);
-        push(segs, "plunge", x0, ya, z, origin, op.speeds.plungeMmMin);
-        push(segs, "feed", x1, ya, z, origin, op.speeds.feedMmMin);
-      }
-      flip = !flip;
-      y += step;
+    push(segs, "rapid", x0, y0, prev + 0.4, origin);
+    push(segs, "plunge", x0, y0, z, origin, op.speeds.plungeMmMin);
+    let atX = x0;
+    for (const [i, ya] of rows(y0, y1, step).entries()) {
+      if (i > 0) push(segs, "feed", atX, ya, z, origin, op.speeds.feedMmMin);
+      atX = atX === x0 ? x1 : x0;
+      push(segs, "feed", atX, ya, z, origin, op.speeds.feedMmMin);
     }
+    // Straight up out of the cleared layer before moving back to the start.
+    push(segs, "rapid", atX, y1, zTop + 1, origin);
+    push(segs, "rapid", x0, y0, zTop + 1, origin);
+    prev = z;
   }
-  push(segs, "rapid", x1, y1, zTop + safe, origin);
+  push(segs, "rapid", x0, y0, zTop + safe, origin);
   return segs;
 }
 
@@ -159,19 +157,19 @@ function pocketPath(
   const floor = pocket.zTop - pocket.depthMm;
   const depths = stepped(pocket.zTop, floor, op.speeds.docMm);
   push(segs, "rapid", x0, y0, pocket.zTop + safe, origin);
+  // Rapid only to just above the floor the previous pass left, then feed down into the new layer.
+  let prev = pocket.zTop;
   for (const z of depths) {
-    let y = y0;
-    let flip = false;
-    push(segs, "rapid", x0, y0, z + 0.3, origin);
+    push(segs, "rapid", x0, y0, prev + 0.3, origin);
     push(segs, "plunge", x0, y0, z, origin, op.speeds.plungeMmMin);
-    while (y <= y1 + 1e-6) {
-      const ya = Math.min(y, y1);
-      if (flip) push(segs, "feed", x0, ya, z, origin, op.speeds.feedMmMin);
-      else push(segs, "feed", x1, ya, z, origin, op.speeds.feedMmMin);
-      y += step;
-      if (y <= y1 + 1e-6) push(segs, "feed", flip ? x0 : x1, Math.min(y, y1), z, origin, op.speeds.feedMmMin);
-      flip = !flip;
+    prev = z;
+    let atX = x0;
+    for (const [i, ya] of rows(y0, y1, step).entries()) {
+      if (i > 0) push(segs, "feed", atX, ya, z, origin, op.speeds.feedMmMin);
+      atX = atX === x0 ? x1 : x0;
+      push(segs, "feed", atX, ya, z, origin, op.speeds.feedMmMin);
     }
+    push(segs, "rapid", atX, y1, pocket.zTop + 0.5, origin);
     push(segs, "rapid", x0, y0, pocket.zTop + 0.5, origin);
   }
   push(segs, "rapid", x0, y0, pocket.zTop + safe, origin);
@@ -185,22 +183,68 @@ function slotPath(
   origin: { x: number; y: number; z: number },
   safe: number,
 ): CamSeg[] {
-  const pocket = slotAsPocket(slot);
-  if (tool.diameterMm <= slot.widthMm - 0.15) {
-    const segs: CamSeg[] = [];
-    const floor = slot.zTop - slot.depthMm;
-    const depths = stepped(slot.zTop, floor, op.speeds.docMm);
-    push(segs, "rapid", slot.x0, slot.y0, slot.zTop + safe, origin);
-    for (const z of depths) {
-      push(segs, "rapid", slot.x0, slot.y0, z + 0.3, origin);
-      push(segs, "plunge", slot.x0, slot.y0, z, origin, op.speeds.plungeMmMin);
-      push(segs, "feed", slot.x1, slot.y1, z, origin, op.speeds.feedMmMin);
-      push(segs, "feed", slot.x0, slot.y0, z, origin, op.speeds.feedMmMin);
+  if (tool.diameterMm > slot.widthMm - 0.15) return pocketPath(slotAsPocket(slot), tool, op, origin, safe);
+  const segs: CamSeg[] = [];
+  const floor = slot.zTop - slot.depthMm;
+  const depths = stepped(slot.zTop, floor, op.speeds.docMm);
+  const rings = slotRings(slot.widthMm, tool.diameterMm, op.speeds.wocMm);
+  const feed = op.speeds.feedMmMin;
+  push(segs, "rapid", slot.x0, slot.y0, slot.zTop + safe, origin);
+  let prev = slot.zTop;
+  for (const z of depths) {
+    push(segs, "rapid", slot.x0, slot.y0, prev + 0.3, origin);
+    push(segs, "plunge", slot.x0, slot.y0, z, origin, op.speeds.plungeMmMin);
+    push(segs, "feed", slot.x1, slot.y1, z, origin, feed);
+    push(segs, "feed", slot.x0, slot.y0, z, origin, feed);
+    // Widen to the full slot: loops around the centreline, the last one on the finished wall.
+    let last: [number, number] = [slot.x0, slot.y0];
+    for (const rho of rings) {
+      const loop = stadiumLoop(slot, rho);
+      for (const [x, y] of loop) push(segs, "feed", x, y, z, origin, feed);
+      last = loop[loop.length - 1]!;
     }
-    push(segs, "rapid", slot.x0, slot.y0, slot.zTop + safe, origin);
-    return segs;
+    push(segs, "rapid", last[0], last[1], slot.zTop + 0.5, origin);
+    push(segs, "rapid", slot.x0, slot.y0, slot.zTop + 0.5, origin);
+    prev = z;
   }
-  return pocketPath(pocket, tool, op, origin, safe);
+  push(segs, "rapid", slot.x0, slot.y0, slot.zTop + safe, origin);
+  return segs;
+}
+
+/** Offsets of the tool centre from the slot centreline, ending on the wall (half width minus tool radius). */
+export function slotRings(widthMm: number, toolMm: number, wocMm: number): number[] {
+  const wall = widthMm / 2 - toolMm / 2;
+  if (wall <= 1e-4) return [];
+  const step = Math.min(Math.max(0.3, wocMm), toolMm * 0.9);
+  const n = Math.ceil(wall / step - 1e-9);
+  return Array.from({ length: n }, (_, i) => round4((wall * (i + 1)) / n));
+}
+
+/**
+ * Closed loop at distance rho around the centreline A→B (two straight sides and two half circles),
+ * starting and ending at A + rho·normal.
+ */
+function stadiumLoop(slot: { x0: number; y0: number; x1: number; y1: number }, rho: number): Array<[number, number]> {
+  const dx = slot.x1 - slot.x0;
+  const dy = slot.y1 - slot.y0;
+  const len = Math.hypot(dx, dy);
+  const ux = len > 1e-9 ? dx / len : 1;
+  const uy = len > 1e-9 ? dy / len : 0;
+  const nx = -uy;
+  const ny = ux;
+  const out: Array<[number, number]> = [[slot.x0 + nx * rho, slot.y0 + ny * rho]];
+  const arc = (cx: number, cy: number, a0: number) => {
+    for (let i = 1; i <= 16; i++) {
+      const a = a0 - (Math.PI * i) / 16;
+      out.push([cx + rho * Math.cos(a), cy + rho * Math.sin(a)]);
+    }
+  };
+  const base = Math.atan2(ny, nx);
+  out.push([slot.x1 + nx * rho, slot.y1 + ny * rho]);
+  arc(slot.x1, slot.y1, base); // round the far end, from +normal to -normal
+  out.push([slot.x0 - nx * rho, slot.y0 - ny * rho]);
+  arc(slot.x0, slot.y0, base + Math.PI); // round the near end, back to +normal
+  return out;
 }
 
 function drillPath(
@@ -276,9 +320,11 @@ function contourPath(
   const tabZ = floor + (tabs.enabled ? tabs.thicknessMm : 0);
   const start = pts[0]!;
   push(segs, "rapid", start[0], start[1], zTop + safe, origin);
+  let prev = zTop;
   for (const z of depths) {
     const cuttingZ = tabs.enabled && z < tabZ - 1e-6 ? tabZ : z;
-    push(segs, "rapid", start[0], start[1], cuttingZ + 0.4, origin);
+    // Rapid only to just above where the previous lap cut at the start point.
+    push(segs, "rapid", start[0], start[1], prev + 0.4, origin);
     push(segs, "plunge", start[0], start[1], cuttingZ, origin, op.speeds.plungeMmMin);
     const loop = [...pts, pts[0]!];
     if (tabs.enabled && z < tabZ - 1e-6) {
@@ -287,6 +333,7 @@ function contourPath(
       for (const p of loop.slice(1)) push(segs, "feed", p[0], p[1], cuttingZ, origin, op.speeds.feedMmMin);
     }
     push(segs, "rapid", start[0], start[1], zTop + 1, origin);
+    prev = cuttingZ;
   }
   push(segs, "rapid", start[0], start[1], stock.zmax + safe, origin);
   return segs;
@@ -370,6 +417,12 @@ function area(points: Array<[number, number]>): number {
     a += p[0] * q[1] - q[0] * p[1];
   }
   return a / 2;
+}
+
+/** Evenly spaced zigzag rows from y0 to y1 inclusive, no further apart than step. */
+function rows(y0: number, y1: number, step: number): number[] {
+  const n = Math.max(1, Math.ceil((y1 - y0) / step - 1e-9));
+  return Array.from({ length: n + 1 }, (_, i) => round4(y0 + ((y1 - y0) * i) / n));
 }
 
 function stepped(from: number, to: number, doc: number): number[] {

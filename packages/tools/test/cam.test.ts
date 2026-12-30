@@ -35,7 +35,8 @@ import {
   type ProjectHandle,
   type ToolContext,
 } from "../src";
-import { buildToolpaths } from "../src/cam/path";
+import { buildToolpaths, slotRings } from "../src/cam/path";
+import { rapidsIntoStock } from "../src/cam/sanity";
 import { mockServices, tempProject } from "./mock-services";
 
 const PLATE_PLAN_KINDS = ["face", "pocket", "slot", "drill", "contour"] as const;
@@ -173,6 +174,97 @@ describe("G-code posts and sanity", () => {
       expect(cycleMinutes(paths, 3000)).toBeGreaterThan(0);
     });
   }
+
+  test("rapids stay above the surface the previous pass left; the stock simulation agrees", () => {
+    const { plate, profile, plan, paths } = program("grbl");
+    const sanity = checkSanity(plate, plan.stock, profile, paths);
+    expect(sanity.rapidsClear).toBe(true);
+    // Deep multi-pass ops: no rapid goes below the deepest cut made so far in the same op (the old
+    // code rapided to the new depth + 0.3 mm, inside the layer about to be cut).
+    const checked: string[] = [];
+    for (const kind of ["pocket", "slot", "face", "contour"] as const) {
+      const op = plan.operations.find((o) => o.kind === kind);
+      if (!op) continue;
+      const segs = paths.find((p) => p.operationId === op.id)!.segs;
+      if (new Set(segs.filter((s) => s.motion !== "rapid").map((s) => s.z)).size > 1) checked.push(kind);
+      let deepest = Number.POSITIVE_INFINITY;
+      for (const s of segs) {
+        if (s.motion === "rapid") { if (deepest < Number.POSITIVE_INFINITY) expect(s.z).toBeGreaterThanOrEqual(deepest - 1e-6); }
+        else deepest = Math.min(deepest, s.z);
+      }
+    }
+    expect(checked).toEqual(expect.arrayContaining(["pocket", "slot", "contour"]));
+  });
+
+  test("the stock simulation flags a rapid into a layer no pass has cleared yet", () => {
+    const stock = { xmin: 0, xmax: 40, ymin: 0, ymax: 20, zmin: 0, zmax: 10, material: "6061" as const };
+    const origin = { x: 0, y: 0, z: 10 };
+    const pass = (rapidZ: number) => [
+      {
+        operationId: "P",
+        toolNumber: 1,
+        toolDiameterMm: 6,
+        segs: [
+          { motion: "rapid" as const, x: 10, y: 10, z: 5 },
+          { motion: "rapid" as const, x: 10, y: 10, z: 0.3 },
+          { motion: "plunge" as const, x: 10, y: 10, z: -2, feedMmMin: 100 },
+          { motion: "feed" as const, x: 30, y: 10, z: -2, feedMmMin: 500 },
+          { motion: "rapid" as const, x: 30, y: 10, z: 1 },
+          { motion: "rapid" as const, x: 10, y: 10, z: 1 },
+          // Second pass: the old code rapided to the new depth + 0.3 mm.
+          { motion: "rapid" as const, x: 10, y: 10, z: rapidZ },
+          { motion: "plunge" as const, x: 10, y: 10, z: -4, feedMmMin: 100 },
+        ],
+      },
+    ];
+    const bad = rapidsIntoStock(stock, origin, pass(-3.7));
+    expect(bad).toHaveLength(1);
+    expect(bad[0]).toContain("rapid into uncut stock");
+    expect(rapidsIntoStock(stock, origin, pass(-1.7))).toEqual([]);
+    // A rapid sideways through the uncut stock top is caught as well.
+    const across = pass(-1.7);
+    across[0]!.segs.push({ motion: "rapid", x: 30, y: 18, z: -1 });
+    expect(rapidsIntoStock(stock, origin, across)).toHaveLength(1);
+  });
+
+  test("a slot wider than the cutter is cleared to its full width", () => {
+    const { plate, plan, paths } = program("grbl");
+    const slot = plate.slots[0]!;
+    const op = plan.operations.find((o) => o.kind === "slot")!;
+    const path = paths.find((p) => p.operationId === op.id)!;
+    const r = path.toolDiameterMm / 2;
+    expect(path.toolDiameterMm).toBeLessThan(slot.widthMm);
+    const origin = { x: plan.stock.xmin, y: plan.stock.ymin, z: plan.stock.zmax };
+    const floorZ = slot.zTop - slot.depthMm - origin.z;
+    const floorSegs = path.segs.filter((s) => s.motion !== "rapid" && Math.abs(s.z - floorZ) < 1e-6);
+    const pts = floorSegs.map((s) => [s.x + origin.x, s.y + origin.y] as const);
+    // Tool centres never leave the slot: at most half width minus the tool radius off the centreline.
+    const off = (x: number, y: number) => {
+      const t = Math.max(0, Math.min(1, (x - slot.x0) / (slot.x1 - slot.x0)));
+      return Math.hypot(x - (slot.x0 + t * (slot.x1 - slot.x0)), y - slot.y0);
+    };
+    for (const [x, y] of pts) expect(off(x, y)).toBeLessThanOrEqual(slot.widthMm / 2 - r + 1e-3);
+    // Every point across the width (sampled along the slot) is within the cutter of some floor move.
+    const distToPath = (x: number, y: number) => {
+      let best = Number.POSITIVE_INFINITY;
+      for (let i = 1; i < pts.length; i++) {
+        const [ax, ay] = pts[i - 1]!;
+        const [bx, by] = pts[i]!;
+        const l2 = (bx - ax) ** 2 + (by - ay) ** 2 || 1;
+        const t = Math.max(0, Math.min(1, ((x - ax) * (bx - ax) + (y - ay) * (by - ay)) / l2));
+        best = Math.min(best, Math.hypot(x - (ax + t * (bx - ax)), y - (ay + t * (by - ay))));
+      }
+      return best;
+    };
+    for (let u = 0; u <= 1; u += 0.1) {
+      for (let v = -slot.widthMm / 2 + 0.05; v <= slot.widthMm / 2 - 0.05; v += 0.25) {
+        expect(distToPath(slot.x0 + u * (slot.x1 - slot.x0), slot.y0 + v)).toBeLessThanOrEqual(r + 1e-3);
+      }
+    }
+    expect(slotRings(6, 3, 1.2)).toEqual([0.75, 1.5]);
+    expect(slotRings(3.1, 3, 1)).toEqual([0.05]);
+    expect(slotRings(3, 3, 1)).toEqual([]);
+  });
 
   test("Fanuc uses TxxM6 + G43; LinuxCNC G43; GRBL comments the tool change", () => {
     expect(program("fanuc").nc).toMatch(/T0\d0\d M6/);

@@ -1,6 +1,7 @@
 /**
- * Stock-remaining / gouge check: sampled toolpath stays inside the stock and
- * the cutter does not enter the interior of the finished part solid.
+ * Stock-remaining / gouge check: sampled toolpath stays inside the stock, the cutter does not
+ * enter the interior of the finished part solid, and no rapid move runs into stock that earlier
+ * cuts have not removed yet (a height map of the stock is cut down as the program runs).
  */
 import { heightAt } from "./features";
 import { workOrigin } from "./path";
@@ -45,7 +46,82 @@ export function checkSanity(
       pz = seg.z;
     }
   }
-  return { ok: insideStock && noGouge, insideStock, noGouge, issues, sampled };
+  const rapid = rapidsIntoStock(stock, origin, paths);
+  issues.push(...rapid.slice(0, Math.max(0, 8 - issues.length)));
+  const rapidsClear = rapid.length === 0;
+  return { ok: insideStock && noGouge && rapidsClear, insideStock, noGouge, rapidsClear, issues, sampled };
+}
+
+/** Allowance before a rapid counts as entering stock (tool touching a just-cut surface is fine). */
+const RAPID_ALLOW_MM = 0.05;
+
+/**
+ * Simulates material removal on a height map of the stock, in program order. Feed and plunge
+ * moves lower every cell under the cutter to the tool tip (a flat-bottomed cutter, so pointed
+ * drills count as removing a little more than they do). A rapid sample whose cutter footprint
+ * covers a cell still standing above the tip is reported.
+ */
+export function rapidsIntoStock(
+  stock: CamStock,
+  origin: { x: number; y: number; z: number },
+  paths: CamToolpath[],
+): string[] {
+  const spanX = stock.xmax - stock.xmin;
+  const spanY = stock.ymax - stock.ymin;
+  const cell = Math.max(0.25, Math.sqrt((spanX * spanY) / 400_000));
+  const nx = Math.max(1, Math.ceil(spanX / cell));
+  const ny = Math.max(1, Math.ceil(spanY / cell));
+  const height = new Float64Array(nx * ny).fill(stock.zmax);
+  const issues: string[] = [];
+  const cellsUnder = (x: number, y: number, r: number, visit: (i: number) => boolean | void): void => {
+    const ix0 = Math.max(0, Math.floor((x - r - stock.xmin) / cell));
+    const ix1 = Math.min(nx - 1, Math.floor((x + r - stock.xmin) / cell));
+    const iy0 = Math.max(0, Math.floor((y - r - stock.ymin) / cell));
+    const iy1 = Math.min(ny - 1, Math.floor((y + r - stock.ymin) / cell));
+    for (let iy = iy0; iy <= iy1; iy++) {
+      const cy = stock.ymin + (iy + 0.5) * cell;
+      for (let ix = ix0; ix <= ix1; ix++) {
+        const cx = stock.xmin + (ix + 0.5) * cell;
+        if (Math.hypot(cx - x, cy - y) <= r && visit(iy * nx + ix) === true) return;
+      }
+    }
+  };
+  for (const path of paths) {
+    const r = path.toolDiameterMm / 2;
+    // Rapids are checked over the footprint less one cell, so cells the cutter only grazed are not flagged.
+    const checkR = Math.max(cell * 0.5, r - cell);
+    const step = Math.max(0.05, Math.min(cell, r));
+    let reported = false;
+    let prev: { x: number; y: number; z: number } | undefined;
+    for (const seg of path.segs) {
+      const to = { x: seg.x + origin.x, y: seg.y + origin.y, z: seg.z + origin.z };
+      const from = prev ?? to;
+      const dist = Math.hypot(to.x - from.x, to.y - from.y, to.z - from.z);
+      const n = Math.max(1, Math.min(20_000, Math.ceil(dist / step)));
+      for (let k = prev ? 1 : 0; k <= n; k++) {
+        const t = k / n;
+        const x = from.x + (to.x - from.x) * t;
+        const y = from.y + (to.y - from.y) * t;
+        const z = from.z + (to.z - from.z) * t;
+        if (seg.motion === "rapid") {
+          if (reported) continue;
+          cellsUnder(x, y, checkR, (i) => {
+            if (height[i]! > z + RAPID_ALLOW_MM) {
+              reported = true;
+              issues.push(`rapid into uncut stock at ${fmt(x)},${fmt(y)},${fmt(z)} (T${path.toolNumber}, ${fmt(height[i]! - z)} mm below the surface)`);
+              return true;
+            }
+          });
+        } else {
+          cellsUnder(x, y, r, (i) => {
+            if (height[i]! > z) height[i] = z;
+          });
+        }
+      }
+      prev = to;
+    }
+  }
+  return issues;
 }
 
 function inStock(stock: CamStock, x: number, y: number, z: number, r: number): boolean {

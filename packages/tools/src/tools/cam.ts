@@ -169,7 +169,7 @@ export const cam_generate = defineTool({
           ? `Wrote ${job.gcodeRel} (${nc.length} chars) for ${job.partName} — ${job.controller}, ${plan.operations.length} ops, ~${job.cycleMin} min.`
           : `Wrote ${job.gcodeRel} with sanity issues: ${job.sanity.issues.join("; ") || "see job.json"}.`,
         `Preview: ${job.previewSvgRel}, ${job.previewPngRel}. Setup: ${job.setupMdRel}.`,
-        `Sanity: stock ${job.sanity.insideStock ? "ok" : "FAIL"}, gouge ${job.sanity.noGouge ? "ok" : "FAIL"} (${job.sanity.sampled} samples).`,
+        `Sanity: stock ${job.sanity.insideStock ? "ok" : "FAIL"}, gouge ${job.sanity.noGouge ? "ok" : "FAIL"}, rapids ${job.sanity.rapidsClear ? "ok" : "FAIL"} (${job.sanity.sampled} samples).`,
         CAM_SAFETY_BANNER,
       ];
       return ok(lines.join("\n"), {
