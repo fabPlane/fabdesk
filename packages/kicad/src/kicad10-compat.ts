@@ -308,6 +308,7 @@ const KICAD10_HEADS = new Set([
   "model",
   "rotate",
   "translate",
+  "xyz",
   "3d",
   "opacity",
   "offset",

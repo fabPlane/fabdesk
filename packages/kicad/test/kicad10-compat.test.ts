@@ -59,6 +59,29 @@ describe("KiCad 10 compatibility report", () => {
     expect(nightly).toContain("(transform");
   });
 
+  test("a newer board with a standard 3D model stays exportable", async () => {
+    const pcb = `(kicad_pcb (version 20260831) (generator "pcbnew")
+(footprint "R:0402" (layer "F.Cu") (at 5 5 0)
+  (model "\${KICAD10_3DMODEL_DIR}/R.wrl"
+    (offset (xyz 0 0 0))
+    (scale (xyz 1 1 1))
+    (rotate (xyz 0 0 0))
+  )
+  (pad "1" smd rect (at 0 0) (size 0.5 0.6) (layers "F.Cu"))
+)
+)
+`;
+    const { report, converted } = await analyzeKicad10Compat(
+      files({ path: "board.kicad_pcb", text: pcb }),
+    );
+    expect(report.canExport).toBe(true);
+    expect(report.findings.some((item) => item.kind.startsWith("unknown:"))).toBe(
+      false,
+    );
+    expect(converted[0]?.text).toContain("(xyz 0 0 0)");
+    expect(converted[0]?.text).toContain("(xyz 1 1 1)");
+  });
+
   test("an unknown structural token on a newer file blocks export", async () => {
     const { report } = await analyzeKicad10Compat(
       files({
