@@ -226,3 +226,4 @@ export { inspectSelectionIndex,type SelectionIndex } from "./part-selection-sour
 export { latestRunNote, recentRunSteps, summarizeRunWork, type RunStep } from "./run-work-summary";
 export { continueIdeaBuild } from "./idea-continuation";
 export { useBenchReport } from "./queries";
+export * from "./pcb-mill";

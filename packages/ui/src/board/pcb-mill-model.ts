@@ -1,24 +1,20 @@
 /**
- * The PCB milling preview model written by `cam_pcb_mill` (`cam/pcb/<board>/toolpaths.json`), and the
- * pure helpers the desktop view uses to draw it. Mirrors `packages/tools/src/cam/pcb/preview.ts`.
+ * Drawing helpers for the PCB milling preview. The job data (preview model, saved settings, the
+ * settings form) is DOM-independent and lives in `@fabdesk/client-core` (`pcb-mill.ts`); it is
+ * re-exported here so the desktop keeps one import site.
  */
-export type XY = [number, number];
-export type PcbOpKind = "registration" | "isolation" | "drill" | "hole_mill" | "cutout";
-export type PcbPreviewHole = { x: number; y: number; d: number; kind: "via" | "component" | "mounting" | "registration"; rivet: boolean };
-export type PcbPreviewOp = { id: string; kind: PcbOpKind; title: string; toolNumber: number; cuts: XY[][]; holes: PcbPreviewHole[]; tabs?: XY[][] };
-export type PcbPreviewModel = {
-  schema: 1;
-  kind: "pcb_mill";
-  name: string;
-  machine: { id: string; label: string; workAreaMm: { x: number; y: number; z: number } };
-  stock: { w: number; h: number; thicknessMm: number };
-  flip: { axis: "x" | "y"; at: number };
-  board: XY[][];
-  sides: Array<{ side: "top" | "bottom"; copper: XY[][]; ops: PcbPreviewOp[] }>;
-  files: Array<{ name: string; title: string; side: "top" | "bottom"; opIds: string[] }>;
-  tools: Array<{ number: number; name: string }>;
-  warnings: string[];
-};
+import type { PcbPreviewModel, PcbXY as XY } from "@fabdesk/client-core";
+
+export {
+  DEFAULT_PCB_MILL_FORM,
+  formCutWidth,
+  formFromSettings,
+  parsePcbMillJob,
+  parsePcbMillModel,
+  pcbJobPrefix,
+  settingsFromForm,
+} from "@fabdesk/client-core";
+export type { PcbMillForm, PcbOpKind, PcbPreviewHole, PcbPreviewModel, PcbPreviewOp, PcbXY } from "@fabdesk/client-core";
 
 /** Layer toggles in the view. Rivet holes are drill holes flagged `rivet`, shown as their own layer. */
 export type PcbLayer = "isolation" | "drill" | "rivet" | "registration" | "cutout";
@@ -30,26 +26,6 @@ export const PCB_LAYERS: ReadonlyArray<{ id: PcbLayer; label: string; color: str
   { id: "cutout", label: "Cutout", color: "#c084fc" },
 ];
 const LAYER_COLOR = Object.fromEntries(PCB_LAYERS.map((l) => [l.id, l.color])) as Record<PcbLayer, string>;
-
-export function pcbJobPrefix(files: ReadonlyArray<{ path: string }>): string | null {
-  const job = files
-    .map((f) => f.path)
-    .filter((p) => /^cam\/pcb\/[^/]+\/toolpaths\.json$/.test(p))
-    .sort()[0];
-  return job ? job.slice(0, job.length - "toolpaths.json".length) : null;
-}
-
-export function parsePcbMillModel(raw: string | null | undefined): PcbPreviewModel | null {
-  if (!raw) return null;
-  try {
-    const json = JSON.parse(raw) as { model?: PcbPreviewModel };
-    const m = json.model;
-    if (!m || m.kind !== "pcb_mill" || !Array.isArray(m.sides)) return null;
-    return m;
-  } catch {
-    return null;
-  }
-}
 
 export type PcbDrawing = {
   width: number;
@@ -124,54 +100,4 @@ export function drawPcbSide(model: PcbPreviewModel, side: "top" | "bottom", laye
 
 export function layerColor(layer: PcbLayer): string {
   return LAYER_COLOR[layer];
-}
-
-/** Settings the panel edits; sent to `cam_pcb_mill` as `settings`. */
-export type PcbMillForm = {
-  toolKind: "vbit" | "endmill";
-  vbitAngleDeg: number;
-  vbitTipMm: number;
-  endmillMm: number;
-  depthMm: number;
-  passes: number;
-  overlapPct: number;
-  rivetOdMm: number;
-  flipAxis: "x" | "y";
-  autoLevel: "off" | "controller" | "in_file";
-  tabs: number;
-};
-
-export const DEFAULT_PCB_MILL_FORM: PcbMillForm = {
-  toolKind: "vbit",
-  vbitAngleDeg: 30,
-  vbitTipMm: 0.1,
-  endmillMm: 0.4,
-  depthMm: 0.1,
-  passes: 2,
-  overlapPct: 40,
-  rivetOdMm: 1.0,
-  flipAxis: "x",
-  autoLevel: "controller",
-  tabs: 4,
-};
-
-export function settingsFromForm(f: PcbMillForm): Record<string, unknown> {
-  return {
-    isolation: {
-      tool: f.toolKind === "vbit" ? { kind: "vbit", angleDeg: f.vbitAngleDeg, tipMm: f.vbitTipMm } : { kind: "endmill", diameterMm: f.endmillMm },
-      depthMm: f.depthMm,
-      passes: f.passes,
-      overlap: f.overlapPct / 100,
-    },
-    rivets: { outerDiameterMm: f.rivetOdMm },
-    flipAxis: f.flipAxis,
-    autoLevel: { mode: f.autoLevel },
-    cutout: { tabs: { count: f.tabs } },
-  };
-}
-
-/** V-bit cut width at depth (matches the tool side) so the form can show it live. */
-export function formCutWidth(f: PcbMillForm): number {
-  if (f.toolKind === "endmill") return f.endmillMm;
-  return f.vbitTipMm + 2 * f.depthMm * Math.tan(((f.vbitAngleDeg / 2) * Math.PI) / 180);
 }

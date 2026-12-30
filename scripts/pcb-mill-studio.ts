@@ -19,7 +19,7 @@ import { Scanner } from "@tailwindcss/oxide";
 import { CAM_MACHINES, CARVERA_AIR } from "../packages/protocol/src/index";
 import { PcbMillSettings, findPcbInputs, writePcbMillJob } from "../packages/tools/src/cam/index";
 import { PcbMillView } from "../packages/ui/src/board/PcbMillPanel";
-import { DEFAULT_PCB_MILL_FORM, settingsFromForm } from "../packages/ui/src/board/pcb-mill-model";
+import { DEFAULT_PCB_MILL_FORM, settingsFromForm } from "../packages/client-core/src/pcb-mill";
 
 const ROOT = resolve(import.meta.dir, "..");
 const OUT = resolve(process.argv[2] ?? join(tmpdir(), "pcb-mill-studio"));

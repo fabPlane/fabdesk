@@ -1,4 +1,4 @@
-import { useMemo, useState, type ReactNode } from "react";
+import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { CAM_MACHINES, camMachine, type CamMachineProfile } from "@fabdesk/protocol";
 import { useCoreClient, useProject, useProjectText } from "@fabdesk/client-core";
 import { Button, Spinner } from "../components/ui";
@@ -7,7 +7,9 @@ import {
   PCB_LAYERS,
   drawPcbSide,
   formCutWidth,
+  formFromSettings,
   layerColor,
+  parsePcbMillJob,
   parsePcbMillModel,
   pcbJobPrefix,
   settingsFromForm,
@@ -23,10 +25,23 @@ export function PcbMillPanel({ projectId }: { projectId: string | null }) {
   const prefix = pcbJobPrefix(project.data?.files ?? []);
   const toolpaths = useProjectText(projectId, prefix ? `${prefix}toolpaths.json` : null);
   const model = useMemo(() => parsePcbMillModel(toolpaths.data), [toolpaths.data]);
+  const jobText = useProjectText(projectId, prefix ? `${prefix}job.json` : null);
   const [machineId, setMachineId] = useState<string>(CAM_MACHINES[0]!.id);
-  const [form, setForm] = useState<PcbMillForm>(DEFAULT_PCB_MILL_FORM);
+  const [form, setFormState] = useState<PcbMillForm>(DEFAULT_PCB_MILL_FORM);
   const [running, setRunning] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  // Start from the saved job's values until the person edits the form.
+  const edited = useRef(false);
+  useEffect(() => {
+    const saved = parsePcbMillJob(jobText.data);
+    if (!saved || edited.current) return;
+    setFormState(formFromSettings(saved.settings));
+    if (saved.machine && camMachine(saved.machine)) setMachineId(saved.machine);
+  }, [jobText.data]);
+  const setForm = (f: PcbMillForm) => {
+    edited.current = true;
+    setFormState(f);
+  };
   if (!projectId) return null;
   const generate = async () => {
     setRunning(true);
@@ -35,6 +50,7 @@ export function PcbMillPanel({ projectId }: { projectId: string | null }) {
       await client.callTool("cam_pcb_mill", { projectId, machine: machineId, settings: settingsFromForm(form) });
       await project.refetch();
       await toolpaths.refetch();
+      await jobText.refetch();
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));
     } finally {
