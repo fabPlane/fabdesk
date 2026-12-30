@@ -72,6 +72,9 @@ export { NotesTab } from "./board/NotesTab";
 export { parseSvgViewBox, clientPointToSvg, svgPointToPercent } from "./board/svg-coords";
 export { ArtTab } from "./board/ArtTab";
 export { ThreeDTab } from "./board/ThreeDTab";
+export { ToolpathPreview, projectToolpath, segsFor } from "./board/ToolpathPreview";
+export type { ToolpathPreviewModel } from "./board/ToolpathPreview";
+export { CamPanel, camJobPrefix, parsePreviewModel } from "./board/CamPanel";
 export { useRunTool, resolveToolName, TOOL_PATTERNS } from "@fabdesk/client-core";
 
 export { AppShell } from "./layout/AppShell";

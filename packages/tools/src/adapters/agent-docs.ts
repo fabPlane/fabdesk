@@ -15,6 +15,7 @@ const TOOLSET_BLURB: Record<string, string> = {
   shopping: "fabplane.com shopping list (BOM cart) and team inventory",
   board: "placed board to release: board_check (A1-A9), board_route (layout and last mile), board_edit (ECO), board_review, board_silk, board_release, board_job (long jobs), board_engines (engines; they install on first use)",
   cad: "mechanical model (OpenCascade / FreeCAD, experimental SMLib): objects, per-part kernels, board-synced enclosure, STEP assembly",
+  cam: "3-axis milling from a project part: feature recognition, cutters and speeds/feeds, G-code (verify before running), toolpath preview, setup sheet",
 };
 
 export function toolsMarkdown(registry: ToolRegistry, opts: { serverName?: string } = {}): string {

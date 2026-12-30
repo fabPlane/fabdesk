@@ -8,6 +8,7 @@ import { AssemblyModels } from "./AssemblyBoardModel";
 import { AutomaticPreviewStatus, PreviewError } from "./AutomaticPreviewStatus";
 import { BoardModelStatus } from "./BoardModelStatus";
 import { MemberOutputStudio } from "./MemberOutputStudio";
+import { CamPanel } from "./CamPanel";
 import {
 ProductVideoPanel,
 type ProductVideoForm,
@@ -121,7 +122,9 @@ function SingleBoardThreeDTab({ scopeReady, checkingSources, compact, active }: 
   </div>;
 
   return (
-    <ProductVideoPanel
+    <div className="flex h-full min-h-0 flex-col overflow-auto">
+      <CamPanel projectId={projectId} />
+      <ProductVideoPanel
       projectId={projectId}
       canGenerate={canGenerate}
       checkingSources={checkingSources || project.isFetching}
@@ -160,5 +163,6 @@ function SingleBoardThreeDTab({ scopeReady, checkingSources, compact, active }: 
         })
       }
     />
+    </div>
   );
 }

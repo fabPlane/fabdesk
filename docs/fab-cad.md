@@ -51,6 +51,9 @@ file on disk always matches the session.
 | `cad_combine_parts`  | one project model via STEP (`cad/assembly.step`)                                              |
 | `cad_enclosure`      | printable two-piece case from the KiCad outline, holes and edge connectors. v2: outline offset + clearance, vent patterns, snap-fit clips, SVG preview, STL/STEP. Alignment check. FreeCAD optional. |
 
+3-axis milling from a project part is the `cam` toolset (`docs/fab-cam.md`): `cam_plan`,
+`cam_generate`, `cam_preview`, `cam_setup_sheet`.
+
 Values use the FreeCAD API's JSON form: numbers in base units (mm, deg), strings with units
 (`"25 mm"`), tagged objects (`{"$type":"Placement", …}`), see `PROTOCOL.md` in the fork.
 

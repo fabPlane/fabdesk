@@ -8,6 +8,7 @@ export * from "./cam-reproducibility";
 export * from "./verification-evidence";
 export * from "./convergence-ledger";
 export * from "./cad-kernel";
+export * from "./cam";
 export * from "./services";
 export * from "./fs";
 export * from "./comments";

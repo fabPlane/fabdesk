@@ -110,6 +110,7 @@ export function durableWaitForClient(
 export const KNOWN_MCP_DOMAINS = [
   "core",
   "cad",
+  "cam",
   "sim",
   "comments",
   "connections",
@@ -251,6 +252,7 @@ export async function resolveMcpSessionSurface(opts: {
     compact: useV2,
     workspace: accessMode === "edit" && (isPlanning || !(opts.inProject || query.get("project"))),
     includeCad: useV2 && accessMode === "edit" && domains.has("cad"),
+    includeCam: useV2 && accessMode === "edit" && domains.has("cam"),
     includeSim: useV2 && domains.has("sim"),
     includeComments: useV2 && domains.has("comments"),
     includeConnections: useV2 && domains.has("connections"),

@@ -15,6 +15,7 @@ import { boardDiffTools } from "./board-diff";
 import { boardWorkspaceTools } from "./board-workspace";
 import { bom_read } from "./bom";
 import { cadTools } from "./cad";
+import { camTools } from "./cam";
 import { commentTools } from "./comments";
 import { coreTools } from "./core";
 import { exportTools } from "./export";
@@ -53,6 +54,7 @@ const uiBaseTools: ReadonlyArray<ToolDef> = [
   ...appTools,
   ...shoppingTools,
   ...cadTools,
+  ...camTools,
 ] as unknown as ReadonlyArray<ToolDef>;
 
 const uiBaseNames = new Set(uiBaseTools.map((tool) => tool.name));
@@ -129,5 +131,6 @@ export * from "./sim";
 export * from "./app";
 export * from "./shopping";
 export * from "./cad";
+export * from "./cam";
 export * from "./spatial";
 export * from "./render-publish";

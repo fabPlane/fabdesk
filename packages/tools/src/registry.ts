@@ -29,6 +29,7 @@ export const TOOLSETS = [
   "shopping",
   "cad",
   "board",
+  "cam",
 ] as const;
 export type ToolsetId = (typeof TOOLSETS)[number];
 export const ToolsetId = z.enum(TOOLSETS);
@@ -42,6 +43,7 @@ export const TOOLSET_ALIASES = {
   verification: "verify",
   rendering: "render",
   simulation: "sim",
+  milling: "cam",
 } as const satisfies Record<string, ToolsetId>;
 
 /** A toolset id or one of its aliases, normalised to the canonical id. */
