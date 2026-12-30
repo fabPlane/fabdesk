@@ -75,6 +75,9 @@ export { ThreeDTab } from "./board/ThreeDTab";
 export { ToolpathPreview, projectToolpath, segsFor } from "./board/ToolpathPreview";
 export type { ToolpathPreviewModel } from "./board/ToolpathPreview";
 export { CamPanel, camJobPrefix, parsePreviewModel } from "./board/CamPanel";
+export { PcbMillPanel, PcbMillSection, PcbMillView, PcbMillPreview } from "./board/PcbMillPanel";
+export { drawPcbSide, parsePcbMillModel, pcbJobPrefix, settingsFromForm, DEFAULT_PCB_MILL_FORM } from "./board/pcb-mill-model";
+export type { PcbPreviewModel, PcbMillForm, PcbLayer } from "./board/pcb-mill-model";
 export { useRunTool, resolveToolName, TOOL_PATTERNS } from "@fabdesk/client-core";
 
 export { AppShell } from "./layout/AppShell";
