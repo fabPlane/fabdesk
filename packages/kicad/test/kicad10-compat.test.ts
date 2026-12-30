@@ -1,4 +1,6 @@
 import { describe, expect, test } from "bun:test";
+import { readFile } from "node:fs/promises";
+import { join } from "node:path";
 import {
   analyzeKicad10Compat,
   fingerprintKicadFiles,
@@ -57,6 +59,38 @@ describe("KiCad 10 compatibility report", () => {
     expect(text).not.toContain("(transform");
     expect(text).not.toContain("custom_property");
     expect(nightly).toContain("(transform");
+  });
+
+  test("a newer board that only bumps format keeps existing KiCad constructs", async () => {
+    const pcb = `(kicad_pcb (version 20260831) (generator "pcbnew")
+(setup (pad_to_mask_clearance 0) (allow_soldermask_bridges_in_footprints no) (duplicate_pad_numbers_are_jumpers no))
+(net 1 "GND")
+(pcbplotparams (pdf_metadata yes) (pdf_single_document no) (dxfusepcbnewfont yes) (sketchpadsonfab no) (sketchdnponfab no) (hidednponfab no) (crossoutdnponfab no) (plot_black_and_white no) (covering none) (plugging none) (capping none) (filling solid) (parentheses no) (pngantialias yes) (pngdpi 600))
+(zone (net 1) (net_name "GND") (layer "F.Cu") (hatch edge 0.5) (polygon (pts (xy 0 0) (xy 10 0) (xy 10 10) (xy 0 10))))
+)
+`;
+    const { report } = await analyzeKicad10Compat(
+      files({ path: "board.kicad_pcb", text: pcb }),
+    );
+    expect(report.canExport).toBe(true);
+    expect(report.findings.some((item) => item.kind.startsWith("unknown:"))).toBe(
+      false,
+    );
+  });
+
+  test("a bumped-version mini-two-layer board stays exportable", async () => {
+    const original = await readFile(
+      join(import.meta.dir, "fixtures/mini-two-layer.kicad_pcb"),
+      "utf8",
+    );
+    const bumped = original.replace(/\(version\s+\d+\)/, "(version 20260831)");
+    const { report } = await analyzeKicad10Compat(
+      files({ path: "board.kicad_pcb", text: bumped }),
+    );
+    expect(report.canExport).toBe(true);
+    expect(report.findings.some((item) => item.kind.startsWith("unknown:"))).toBe(
+      false,
+    );
   });
 
   test("a newer board with a standard 3D model stays exportable", async () => {
