@@ -115,6 +115,53 @@ export const PcbMillSettings = z.object({
 export type PcbMillSettings = z.infer<typeof PcbMillSettings>;
 export type PcbMillSettingsInput = z.input<typeof PcbMillSettings>;
 
+type DeepPartial<T> = T extends readonly unknown[]
+  ? T
+  : T extends { kind: string }
+    ? T
+    : T extends object
+      ? { [K in keyof T]?: DeepPartial<T[K]> }
+      : T;
+/** A partial settings update: every field optional at every level, and no defaults filled in. */
+export type PcbMillSettingsPatch = DeepPartial<PcbMillSettingsInput>;
+
+/** Strips defaults and makes every object field optional, so a parse keeps only what was sent. */
+function patchSchema(schema: z.ZodType): z.ZodType {
+  let s = schema;
+  while (s instanceof z.ZodDefault || s instanceof z.ZodPrefault) s = s.unwrap() as z.ZodType;
+  if (s instanceof z.ZodObject) {
+    const shape = s.shape as Record<string, z.ZodType>;
+    return z.object(Object.fromEntries(Object.entries(shape).map(([k, v]) => [k, patchSchema(v).optional()])));
+  }
+  return s;
+}
+
+/**
+ * Same fields and bounds as {@link PcbMillSettings}, but nothing is defaulted. Used for tool input so a
+ * partial update (for example from the desktop form) merges over a job's saved settings instead of
+ * resetting the fields it did not send. The isolation tool and arrays (drill bits) replace whole.
+ */
+export const PcbMillSettingsPatch = patchSchema(PcbMillSettings) as z.ZodType<PcbMillSettingsPatch>;
+
+function isPlainObject(v: unknown): v is Record<string, unknown> {
+  return typeof v === "object" && v !== null && !Array.isArray(v);
+}
+
+/** Deep-merges `patch` over `base`. Arrays and objects with a `kind` (the isolation tool) are replaced whole. */
+export function mergePcbSettings(base: unknown, patch: unknown): unknown {
+  if (patch === undefined) return base;
+  if (!isPlainObject(patch) || !isPlainObject(base) || "kind" in patch) return patch;
+  const out: Record<string, unknown> = { ...base };
+  for (const [k, v] of Object.entries(patch)) if (v !== undefined) out[k] = mergePcbSettings(base[k], v);
+  return out;
+}
+
+/** Saved settings (if any) with a partial update applied, then defaults for whatever is still missing. */
+export function resolvePcbSettings(saved: unknown, patch: PcbMillSettingsPatch | undefined): PcbMillSettings {
+  const base = PcbMillSettings.safeParse(saved ?? {});
+  return PcbMillSettings.parse(mergePcbSettings(base.success ? base.data : {}, patch ?? {}));
+}
+
 export type XY = [number, number];
 
 export type PcbHoleKind = "via" | "component" | "mounting" | "registration";

@@ -7097,13 +7097,11 @@
               "type": "string"
             },
             "settings": {
-              "description": "Isolation tool/depth/passes/overlap, drill bits, cutout tool and tabs, rivet sizes, registration pins, flip axis, blank thickness and margin, auto-level mode. Omitted fields use safe defaults, or the job's previous settings.",
+              "description": "Isolation tool/depth/passes/overlap, drill bits, cutout tool and tabs, rivet sizes, registration pins, flip axis, blank thickness and margin, auto-level mode. A partial update: fields you send are merged over the job's saved settings; anything never set uses safe defaults.",
               "properties": {
                 "autoLevel": {
-                  "default": {},
                   "properties": {
                     "mode": {
-                      "default": "controller",
                       "enum": [
                         "off",
                         "controller",
@@ -7112,13 +7110,11 @@
                       "type": "string"
                     },
                     "probeHeightMm": {
-                      "default": 2,
                       "maximum": 20,
                       "minimum": 0.5,
                       "type": "number"
                     },
                     "spacingMm": {
-                      "default": 15,
                       "maximum": 100,
                       "minimum": 5,
                       "type": "number"
@@ -7127,52 +7123,42 @@
                   "type": "object"
                 },
                 "cutout": {
-                  "default": {},
                   "properties": {
                     "breakthroughMm": {
-                      "default": 0.2,
                       "maximum": 1.5,
                       "minimum": 0,
                       "type": "number"
                     },
                     "feedMmMin": {
-                      "default": 250,
                       "exclusiveMinimum": 0,
                       "type": "number"
                     },
                     "plungeMmMin": {
-                      "default": 60,
                       "exclusiveMinimum": 0,
                       "type": "number"
                     },
                     "rpm": {
-                      "default": 12000,
                       "exclusiveMinimum": 0,
                       "type": "number"
                     },
                     "stepdownMm": {
-                      "default": 0.5,
                       "maximum": 2,
                       "minimum": 0.05,
                       "type": "number"
                     },
                     "tabs": {
-                      "default": {},
                       "properties": {
                         "count": {
-                          "default": 4,
                           "maximum": 16,
                           "minimum": 0,
                           "type": "integer"
                         },
                         "heightMm": {
-                          "default": 0.6,
                           "maximum": 3,
                           "minimum": 0.1,
                           "type": "number"
                         },
                         "widthMm": {
-                          "default": 2,
                           "maximum": 10,
                           "minimum": 0.5,
                           "type": "number"
@@ -7181,7 +7167,6 @@
                       "type": "object"
                     },
                     "toolDiameterMm": {
-                      "default": 1.5,
                       "maximum": 3.175,
                       "minimum": 0.5,
                       "type": "number"
@@ -7190,19 +7175,8 @@
                   "type": "object"
                 },
                 "drill": {
-                  "default": {},
                   "properties": {
                     "bitsMm": {
-                      "default": [
-                        0.6,
-                        0.8,
-                        1,
-                        1.1,
-                        1.2,
-                        1.5,
-                        2,
-                        3
-                      ],
                       "items": {
                         "exclusiveMinimum": 0,
                         "maximum": 3.175,
@@ -7212,24 +7186,20 @@
                       "type": "array"
                     },
                     "breakthroughMm": {
-                      "default": 0.3,
                       "maximum": 1.5,
                       "minimum": 0,
                       "type": "number"
                     },
                     "oversizeToleranceMm": {
-                      "default": 0.15,
                       "maximum": 0.5,
                       "minimum": 0,
                       "type": "number"
                     },
                     "plungeMmMin": {
-                      "default": 60,
                       "exclusiveMinimum": 0,
                       "type": "number"
                     },
                     "rpm": {
-                      "default": 10000,
                       "exclusiveMinimum": 0,
                       "type": "number"
                     }
@@ -7237,7 +7207,6 @@
                   "type": "object"
                 },
                 "flipAxis": {
-                  "default": "x",
                   "enum": [
                     "x",
                     "y"
@@ -7245,16 +7214,13 @@
                   "type": "string"
                 },
                 "isolation": {
-                  "default": {},
                   "properties": {
                     "depthMm": {
-                      "default": 0.1,
                       "maximum": 0.5,
                       "minimum": 0.02,
                       "type": "number"
                     },
                     "direction": {
-                      "default": "climb",
                       "enum": [
                         "climb",
                         "conventional"
@@ -7262,38 +7228,28 @@
                       "type": "string"
                     },
                     "feedMmMin": {
-                      "default": 300,
                       "exclusiveMinimum": 0,
                       "type": "number"
                     },
                     "overlap": {
-                      "default": 0.4,
                       "maximum": 0.9,
                       "minimum": 0,
                       "type": "number"
                     },
                     "passes": {
-                      "default": 2,
                       "maximum": 10,
                       "minimum": 1,
                       "type": "integer"
                     },
                     "plungeMmMin": {
-                      "default": 100,
                       "exclusiveMinimum": 0,
                       "type": "number"
                     },
                     "rpm": {
-                      "default": 12000,
                       "exclusiveMinimum": 0,
                       "type": "number"
                     },
                     "tool": {
-                      "default": {
-                        "angleDeg": 30,
-                        "kind": "vbit",
-                        "tipMm": 0.1
-                      },
                       "oneOf": [
                         {
                           "properties": {
@@ -7343,10 +7299,8 @@
                   "type": "object"
                 },
                 "registration": {
-                  "default": {},
                   "properties": {
                     "enabled": {
-                      "default": "auto",
                       "enum": [
                         "auto",
                         "on",
@@ -7355,13 +7309,11 @@
                       "type": "string"
                     },
                     "pinDiameterMm": {
-                      "default": 3,
                       "maximum": 3.175,
                       "minimum": 1,
                       "type": "number"
                     },
                     "spoilboardDepthMm": {
-                      "default": 4,
                       "maximum": 10,
                       "minimum": 1,
                       "type": "number"
@@ -7370,36 +7322,29 @@
                   "type": "object"
                 },
                 "rivets": {
-                  "default": {},
                   "properties": {
                     "clearanceMm": {
-                      "default": 0.1,
                       "maximum": 0.5,
                       "minimum": 0,
                       "type": "number"
                     },
                     "enabled": {
-                      "default": true,
                       "type": "boolean"
                     },
                     "flangeDiameterMm": {
-                      "default": 1.8,
                       "maximum": 5,
                       "minimum": 0.4,
                       "type": "number"
                     },
                     "includeComponentHoles": {
-                      "default": false,
                       "type": "boolean"
                     },
                     "outerDiameterMm": {
-                      "default": 1,
                       "maximum": 3,
                       "minimum": 0.3,
                       "type": "number"
                     },
                     "viaMaxDrillMm": {
-                      "default": 0.6,
                       "maximum": 2,
                       "minimum": 0.1,
                       "type": "number"
@@ -7408,22 +7353,18 @@
                   "type": "object"
                 },
                 "safeZMm": {
-                  "default": 2,
                   "maximum": 20,
                   "minimum": 0.5,
                   "type": "number"
                 },
                 "stock": {
-                  "default": {},
                   "properties": {
                     "marginMm": {
-                      "default": 10,
                       "maximum": 50,
                       "minimum": 4,
                       "type": "number"
                     },
                     "thicknessMm": {
-                      "default": 1.6,
                       "maximum": 6,
                       "minimum": 0.2,
                       "type": "number"
@@ -47334,13 +47275,11 @@
             "type": "string"
           },
           "settings": {
-            "description": "Isolation tool/depth/passes/overlap, drill bits, cutout tool and tabs, rivet sizes, registration pins, flip axis, blank thickness and margin, auto-level mode. Omitted fields use safe defaults, or the job's previous settings.",
+            "description": "Isolation tool/depth/passes/overlap, drill bits, cutout tool and tabs, rivet sizes, registration pins, flip axis, blank thickness and margin, auto-level mode. A partial update: fields you send are merged over the job's saved settings; anything never set uses safe defaults.",
             "properties": {
               "autoLevel": {
-                "default": {},
                 "properties": {
                   "mode": {
-                    "default": "controller",
                     "enum": [
                       "off",
                       "controller",
@@ -47349,13 +47288,11 @@
                     "type": "string"
                   },
                   "probeHeightMm": {
-                    "default": 2,
                     "maximum": 20,
                     "minimum": 0.5,
                     "type": "number"
                   },
                   "spacingMm": {
-                    "default": 15,
                     "maximum": 100,
                     "minimum": 5,
                     "type": "number"
@@ -47364,52 +47301,42 @@
                 "type": "object"
               },
               "cutout": {
-                "default": {},
                 "properties": {
                   "breakthroughMm": {
-                    "default": 0.2,
                     "maximum": 1.5,
                     "minimum": 0,
                     "type": "number"
                   },
                   "feedMmMin": {
-                    "default": 250,
                     "exclusiveMinimum": 0,
                     "type": "number"
                   },
                   "plungeMmMin": {
-                    "default": 60,
                     "exclusiveMinimum": 0,
                     "type": "number"
                   },
                   "rpm": {
-                    "default": 12000,
                     "exclusiveMinimum": 0,
                     "type": "number"
                   },
                   "stepdownMm": {
-                    "default": 0.5,
                     "maximum": 2,
                     "minimum": 0.05,
                     "type": "number"
                   },
                   "tabs": {
-                    "default": {},
                     "properties": {
                       "count": {
-                        "default": 4,
                         "maximum": 16,
                         "minimum": 0,
                         "type": "integer"
                       },
                       "heightMm": {
-                        "default": 0.6,
                         "maximum": 3,
                         "minimum": 0.1,
                         "type": "number"
                       },
                       "widthMm": {
-                        "default": 2,
                         "maximum": 10,
                         "minimum": 0.5,
                         "type": "number"
@@ -47418,7 +47345,6 @@
                     "type": "object"
                   },
                   "toolDiameterMm": {
-                    "default": 1.5,
                     "maximum": 3.175,
                     "minimum": 0.5,
                     "type": "number"
@@ -47427,19 +47353,8 @@
                 "type": "object"
               },
               "drill": {
-                "default": {},
                 "properties": {
                   "bitsMm": {
-                    "default": [
-                      0.6,
-                      0.8,
-                      1,
-                      1.1,
-                      1.2,
-                      1.5,
-                      2,
-                      3
-                    ],
                     "items": {
                       "exclusiveMinimum": 0,
                       "maximum": 3.175,
@@ -47449,24 +47364,20 @@
                     "type": "array"
                   },
                   "breakthroughMm": {
-                    "default": 0.3,
                     "maximum": 1.5,
                     "minimum": 0,
                     "type": "number"
                   },
                   "oversizeToleranceMm": {
-                    "default": 0.15,
                     "maximum": 0.5,
                     "minimum": 0,
                     "type": "number"
                   },
                   "plungeMmMin": {
-                    "default": 60,
                     "exclusiveMinimum": 0,
                     "type": "number"
                   },
                   "rpm": {
-                    "default": 10000,
                     "exclusiveMinimum": 0,
                     "type": "number"
                   }
@@ -47474,7 +47385,6 @@
                 "type": "object"
               },
               "flipAxis": {
-                "default": "x",
                 "enum": [
                   "x",
                   "y"
@@ -47482,16 +47392,13 @@
                 "type": "string"
               },
               "isolation": {
-                "default": {},
                 "properties": {
                   "depthMm": {
-                    "default": 0.1,
                     "maximum": 0.5,
                     "minimum": 0.02,
                     "type": "number"
                   },
                   "direction": {
-                    "default": "climb",
                     "enum": [
                       "climb",
                       "conventional"
@@ -47499,38 +47406,28 @@
                     "type": "string"
                   },
                   "feedMmMin": {
-                    "default": 300,
                     "exclusiveMinimum": 0,
                     "type": "number"
                   },
                   "overlap": {
-                    "default": 0.4,
                     "maximum": 0.9,
                     "minimum": 0,
                     "type": "number"
                   },
                   "passes": {
-                    "default": 2,
                     "maximum": 10,
                     "minimum": 1,
                     "type": "integer"
                   },
                   "plungeMmMin": {
-                    "default": 100,
                     "exclusiveMinimum": 0,
                     "type": "number"
                   },
                   "rpm": {
-                    "default": 12000,
                     "exclusiveMinimum": 0,
                     "type": "number"
                   },
                   "tool": {
-                    "default": {
-                      "angleDeg": 30,
-                      "kind": "vbit",
-                      "tipMm": 0.1
-                    },
                     "oneOf": [
                       {
                         "properties": {
@@ -47580,10 +47477,8 @@
                 "type": "object"
               },
               "registration": {
-                "default": {},
                 "properties": {
                   "enabled": {
-                    "default": "auto",
                     "enum": [
                       "auto",
                       "on",
@@ -47592,13 +47487,11 @@
                     "type": "string"
                   },
                   "pinDiameterMm": {
-                    "default": 3,
                     "maximum": 3.175,
                     "minimum": 1,
                     "type": "number"
                   },
                   "spoilboardDepthMm": {
-                    "default": 4,
                     "maximum": 10,
                     "minimum": 1,
                     "type": "number"
@@ -47607,36 +47500,29 @@
                 "type": "object"
               },
               "rivets": {
-                "default": {},
                 "properties": {
                   "clearanceMm": {
-                    "default": 0.1,
                     "maximum": 0.5,
                     "minimum": 0,
                     "type": "number"
                   },
                   "enabled": {
-                    "default": true,
                     "type": "boolean"
                   },
                   "flangeDiameterMm": {
-                    "default": 1.8,
                     "maximum": 5,
                     "minimum": 0.4,
                     "type": "number"
                   },
                   "includeComponentHoles": {
-                    "default": false,
                     "type": "boolean"
                   },
                   "outerDiameterMm": {
-                    "default": 1,
                     "maximum": 3,
                     "minimum": 0.3,
                     "type": "number"
                   },
                   "viaMaxDrillMm": {
-                    "default": 0.6,
                     "maximum": 2,
                     "minimum": 0.1,
                     "type": "number"
@@ -47645,22 +47531,18 @@
                 "type": "object"
               },
               "safeZMm": {
-                "default": 2,
                 "maximum": 20,
                 "minimum": 0.5,
                 "type": "number"
               },
               "stock": {
-                "default": {},
                 "properties": {
                   "marginMm": {
-                    "default": 10,
                     "maximum": 50,
                     "minimum": 4,
                     "type": "number"
                   },
                   "thicknessMm": {
-                    "default": 1.6,
                     "maximum": 6,
                     "minimum": 0.2,
                     "type": "number"

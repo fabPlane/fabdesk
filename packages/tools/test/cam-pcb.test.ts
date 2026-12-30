@@ -423,6 +423,39 @@ describe("KiCad 2-layer board (usb-timer fixture)", () => {
     const md = await readFile(join(project.dir, "cam/pcb/usb-timer/setup.md"), "utf8");
     expect(md).toContain("front-to-back");
   });
+
+  test("a partial settings update merges over the saved settings instead of resetting them", async () => {
+    const project = await tempProject("cam-pcb-merge");
+    await cp(FIX, join(project.dir, "exports", "cam", "gerbers"), { recursive: true });
+    const services = mockServices([project]);
+    const registry = createRegistry();
+    const ctx = (ref?: string): ToolContext => makeContext({ services, project: ref ? project : null });
+    type Out = { json?: { job?: { settings: PcbMillSettings } } };
+    const invoke = async (args: Record<string, unknown>) =>
+      ((await registry.invoke("cam_pcb_mill", { project: project.id, inputDir: "exports/cam/gerbers", name: "m", ...args }, (ref) => ctx(ref))) as Out).json!.job!.settings;
+    await invoke({
+      settings: {
+        stock: { thicknessMm: 0.8 },
+        drill: { bitsMm: [0.7, 1.1], rpm: 9000 },
+        cutout: { toolDiameterMm: 2, feedMmMin: 180 },
+        isolation: { tool: { kind: "endmill", diameterMm: 0.2 }, feedMmMin: 220 },
+      },
+    });
+    // What the desktop form sends: only the fields it shows.
+    const s = await invoke({ settings: { isolation: { depthMm: 0.08, passes: 3 }, flipAxis: "y" } });
+    expect(s.isolation).toMatchObject({ depthMm: 0.08, passes: 3, feedMmMin: 220, tool: { kind: "endmill", diameterMm: 0.2 } });
+    expect(s.flipAxis).toBe("y");
+    expect(s.stock).toEqual({ thicknessMm: 0.8, marginMm: 10 });
+    expect(s.drill.bitsMm).toEqual([0.7, 1.1]);
+    expect(s.drill.rpm).toBe(9000);
+    expect(s.cutout).toMatchObject({ toolDiameterMm: 2, feedMmMin: 180, tabs: { count: 4 } });
+    // A new tool kind replaces the old tool whole; its own defaults fill in.
+    const v = await invoke({ settings: { isolation: { tool: { kind: "vbit" } } } });
+    expect(v.isolation.tool).toEqual({ kind: "vbit", angleDeg: 30, tipMm: 0.1 });
+    expect(v.stock.thicknessMm).toBe(0.8);
+    // Bounds still apply to a partial update.
+    await expect(invoke({ settings: { stock: { thicknessMm: 99 } } })).rejects.toThrow();
+  });
 });
 
 describe("3-axis CAM with the Carvera Air profile", () => {

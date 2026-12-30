@@ -22,7 +22,7 @@ import {
 import { basename } from "node:path";
 import { rm } from "node:fs/promises";
 import { CAM_MACHINES, camMachine } from "@fabdesk/protocol";
-import { findPcbInputs, PCB_JOBS_DIR, PcbMillSettings, safeId, writePcbMillJob } from "../cam";
+import { findPcbInputs, PCB_JOBS_DIR, PcbMillSettingsPatch, resolvePcbSettings, safeId, writePcbMillJob } from "../cam";
 import { jailPath } from "../fs";
 import { defineTool, ToolError } from "../registry";
 import { ok, p, requireBoard, requireKicad, table } from "./common";
@@ -294,8 +294,8 @@ export const cam_pcb_mill = defineTool({
     inputDir: z.string().min(1).optional().describe("Project folder holding the Gerber and drill files (for example exports/cam/gerbers). Omit to export from the board."),
     pcb: z.string().min(1).optional().describe("Board file to export from when inputDir is omitted. Default: the project's board."),
     name: z.string().min(1).max(64).optional().describe("Job name (folder under cam/pcb/). Default: the board's file name."),
-    settings: PcbMillSettings.optional().describe(
-      "Isolation tool/depth/passes/overlap, drill bits, cutout tool and tabs, rivet sizes, registration pins, flip axis, blank thickness and margin, auto-level mode. Omitted fields use safe defaults, or the job's previous settings.",
+    settings: PcbMillSettingsPatch.optional().describe(
+      "Isolation tool/depth/passes/overlap, drill bits, cutout tool and tabs, rivet sizes, registration pins, flip axis, blank thickness and margin, auto-level mode. A partial update: fields you send are merged over the job's saved settings; anything never set uses safe defaults.",
     ),
   },
   annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: false, idempotentHint: true },
@@ -319,8 +319,8 @@ export const cam_pcb_mill = defineTool({
         await ctx.services.kicad.exportDrill(cli, { board, outDir: inputAbs, signal: ctx.signal });
       }
       const previous = await readText(project.dir, `${PCB_JOBS_DIR}/${safeId(name)}/job.json`);
-      const prevSettings = previous ? PcbMillSettings.safeParse((JSON.parse(previous) as { settings?: unknown }).settings) : null;
-      const settings = args.settings ?? (prevSettings?.success ? prevSettings.data : PcbMillSettings.parse({}));
+      const saved = previous ? (JSON.parse(previous) as { settings?: unknown }).settings : undefined;
+      const settings = resolvePcbSettings(saved, args.settings);
       const { files, names } = await findPcbInputs(inputAbs);
       const { job, plan } = await writePcbMillJob(project.dir, files, names, settings, machine, name);
       const rows = job.files.map((f) => ({ file: f.name, side: f.side, tools: f.tools.map((t) => `T${t}`).join(" "), min: f.cycleMin, step: f.title }));
