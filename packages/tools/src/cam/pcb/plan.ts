@@ -163,10 +163,24 @@ export function orderByNearest<T extends { x: number; y: number }>(items: readon
   return out;
 }
 
-export function drillSegs(holes: readonly PcbHole[], depth: number, safeZ: number, plunge: number): PcbSeg[] {
+/**
+ * Drill each hole with one plunge, or, with `peck`, in steps that retract to `safeZ` to clear chips and
+ * rapid back to 0.2 mm above the last depth (the usual G83 pattern, written out as G0/G1).
+ */
+export function drillSegs(holes: readonly PcbHole[], depth: number, safeZ: number, plunge: number, peck?: number): PcbSeg[] {
   const segs: PcbSeg[] = [];
   for (const h of orderByNearest(holes)) {
     segs.push({ motion: "rapid", x: h.x, y: h.y, z: safeZ });
+    if (peck && depth > peck) {
+      for (let d = peck; ; d += peck) {
+        const z = -Math.min(depth, d);
+        segs.push({ motion: "plunge", x: h.x, y: h.y, z: r3(z), f: plunge });
+        segs.push({ motion: "rapid", x: h.x, y: h.y, z: safeZ });
+        if (d >= depth) break;
+        segs.push({ motion: "rapid", x: h.x, y: h.y, z: r3(z + 0.2) });
+      }
+      continue;
+    }
     segs.push({ motion: "plunge", x: h.x, y: h.y, z: -depth, f: plunge });
     segs.push({ motion: "rapid", x: h.x, y: h.y, z: safeZ });
   }
@@ -467,7 +481,7 @@ export async function planPcbJob(inputs: PcbInputs, settings: PcbMillSettings, m
             side,
             toolNumber: t.number,
             rpm: drl.rpm,
-            segs: drillSegs(hs, depth, s.safeZMm, drl.plunge),
+            segs: drillSegs(hs, depth, s.safeZMm, drl.plunge, prefix === "reg" ? 1.5 : undefined),
             holes: hs,
           });
         } else {
@@ -489,7 +503,7 @@ export async function planPcbJob(inputs: PcbInputs, settings: PcbMillSettings, m
     const tight = designHoles.filter((h) => h.rivet && h.designMm >= s.rivets.outerDiameterMm);
     if (tight.length)
       warnings.push(`${tight.length} riveted hole(s) are already ${s.rivets.outerDiameterMm} mm or wider in the design; they are drilled at design size, so use a larger rivet for them.`);
-    holeOps(registration, regGroups, "reg", regDepth, drillSide, "registration");
+    holeOps(registration, regGroups, "reg", regDepth, drillSide, "registration pin holes");
     for (const side of sides) {
       ops.push({
         id: `iso-${side}`,

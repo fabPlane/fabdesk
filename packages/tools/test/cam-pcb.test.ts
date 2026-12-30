@@ -273,6 +273,15 @@ describe("cutout tabs", () => {
     expect(atTab).toBeCloseTo(4 * 3.5, 1);
   });
 
+  test("registration holes are pecked; board holes are one plunge", async () => {
+    const plan = await planPcbJob({ name: "t", top: TOP, bottom: BOTTOM, outline: OUTLINE, drills: [DRILL] }, defaults(), CARVERA_AIR);
+    const reg = plan.ops.find((o) => o.kind === "registration")!;
+    const firstHole = reg.segs.slice(0, reg.segs.findIndex((x, i) => i > 0 && (x.x !== reg.segs[0]!.x || x.y !== reg.segs[0]!.y)));
+    expect(firstHole.filter((x) => x.motion === "plunge").map((x) => x.z)).toEqual([-1.5, -3, -4.5, -5.6]);
+    const drill = plan.ops.find((o) => o.id === "drill-0.8")!;
+    expect(drill.segs.filter((x) => x.motion === "plunge")).toHaveLength(2);
+  });
+
   test("contours start at the vertex nearest the previous ring", () => {
     const segs = contourSegs([[[10, 10], [11, 10], [11, 11]], [[0, 0], [1, 0], [1, 1]]], 0.1, 2, 300, 100);
     expect(segs[0]).toMatchObject({ motion: "rapid", x: 0, y: 0 });

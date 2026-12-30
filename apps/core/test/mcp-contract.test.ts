@@ -12,6 +12,7 @@ import {
   V2_CONNECTIONS_TOOLS,
   V2_CORE_TOOL_NAMES,
   V2_SHOPPING_TOOLS,
+  V2_CAM_TOOLS,
   V2_SIM_TOOLS,
   type ToolDef,
   type ToolRegistry,
@@ -126,6 +127,7 @@ describe("MCP v2 registry baseline and drift guard (PR 1)", () => {
       { domain: "comments", expected: V2_COMMENTS_TOOLS.map((t) => t.name) },
       { domain: "connections", expected: V2_CONNECTIONS_TOOLS.map((t) => t.name) },
       { domain: "shopping", expected: V2_SHOPPING_TOOLS.map((t) => t.name) },
+      { domain: "cam", expected: V2_CAM_TOOLS.map((t) => t.name) },
     ] as const;
 
     for (const { domain, expected } of domainCases) {
@@ -152,7 +154,7 @@ describe("MCP v2 registry baseline and drift guard (PR 1)", () => {
   });
 
   test("canonical contract snapshot guards against unintended tool or schema drift", async () => {
-    const [noProjectEdit, managedEdit, externalReview, cad, sim, comments, connections, shopping] =
+    const [noProjectEdit, managedEdit, externalReview, cad, sim, comments, connections, shopping, cam] =
       await Promise.all([
         resolveMcpSessionSurface({ inProject: false, mode: "edit", env: {} }),
         resolveMcpSessionSurface({ inProject: true, mode: "edit", env: {} }),
@@ -162,6 +164,7 @@ describe("MCP v2 registry baseline and drift guard (PR 1)", () => {
         resolveMcpSessionSurface({ inProject: true, mode: "edit", domains: ["comments"], env: {} }),
         resolveMcpSessionSurface({ inProject: true, mode: "edit", domains: ["connections"], env: {} }),
         resolveMcpSessionSurface({ inProject: true, mode: "edit", domains: ["shopping"], env: {} }),
+        resolveMcpSessionSurface({ inProject: true, mode: "edit", domains: ["cam"], env: {} }),
       ]);
 
     const current = canonicalizeJson({
@@ -174,6 +177,7 @@ describe("MCP v2 registry baseline and drift guard (PR 1)", () => {
         comments: summarizeRegistry(comments.registry),
         connections: summarizeRegistry(connections.registry),
         shopping: summarizeRegistry(shopping.registry),
+        cam: summarizeRegistry(cam.registry),
       },
       uiOnly: summarizeRegistry(createUiToolRegistry()),
     });

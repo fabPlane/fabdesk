@@ -47,6 +47,7 @@ export { snapshotProjectDependencies } from "./project-dependencies";
 export {
   V2_CORE_TOOLS,
   V2_CAD_TOOLS,
+  V2_CAM_TOOLS,
   V2_SIM_TOOLS,
   V2_COMMENTS_TOOLS,
   V2_CONNECTIONS_TOOLS,
