@@ -26,7 +26,7 @@ export function missingFromProfile(profile: CamProfile): CamMissing[] {
 export function questionsFor(missing: CamMissing[]): string[] {
   const q: string[] = [];
   if (missing.includes("controller"))
-    q.push("Which controller should I post for? (grbl, linuxcnc, or fanuc)");
+    q.push("Which machine or controller should I post for? (machine carvera_air, or controller grbl, linuxcnc, fanuc)");
   if (missing.includes("stock"))
     q.push("What is the stock (material and block size in mm)? Example: 6061, 82 × 62 × 10 mm.");
   if (missing.includes("workholding"))

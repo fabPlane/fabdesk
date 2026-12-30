@@ -19,8 +19,13 @@ import {
   setupPdf,
   writeBytes,
 } from "../cam";
+import { basename } from "node:path";
+import { rm } from "node:fs/promises";
+import { CAM_MACHINES, camMachine } from "@fabdesk/protocol";
+import { findPcbInputs, PCB_JOBS_DIR, PcbMillSettings, safeId, writePcbMillJob } from "../cam";
+import { jailPath } from "../fs";
 import { defineTool, ToolError } from "../registry";
-import { ok, p, table } from "./common";
+import { ok, p, requireBoard, requireKicad, table } from "./common";
 
 const PartArg = z
   .string()
@@ -31,7 +36,7 @@ const PartArg = z
   );
 
 const ControllerArg = z
-  .enum(["grbl", "linuxcnc", "fanuc"])
+  .enum(["grbl", "linuxcnc", "fanuc", "makera"])
   .optional()
   .describe("Target controller / post-processor. Stored on the project machine profile.");
 
@@ -59,6 +64,10 @@ const inputPatch = {
   workholdingNote: z.string().optional(),
   tabs: z.boolean().optional().describe("Leave tabs on the final profile. Default true."),
   machineName: z.string().optional(),
+  machine: z
+    .enum(CAM_MACHINES.map((m) => m.id) as [string, ...string[]])
+    .optional()
+    .describe("Machine profile (carvera_air): Makera post, spindle range and work-area check. Stored on the profile."),
 };
 
 function asToolError(e: unknown): never {
@@ -69,7 +78,8 @@ function asToolError(e: unknown): never {
 
 function planInput(args: {
   part?: string | undefined;
-  controller?: "grbl" | "linuxcnc" | "fanuc" | undefined;
+  controller?: "grbl" | "linuxcnc" | "fanuc" | "makera" | undefined;
+  machine?: string | undefined;
   material?: string | undefined;
   stockMm?: { length: number; width: number; height: number } | undefined;
   viseWidthMm?: number | undefined;
@@ -88,6 +98,7 @@ function planInput(args: {
     ...(args.workholdingNote ? { workholdingNote: args.workholdingNote } : {}),
     ...(args.tabs !== undefined ? { tabs: args.tabs } : {}),
     ...(args.machineName ? { machineName: args.machineName } : {}),
+    ...(args.machine ? { machine: args.machine } : {}),
   };
 }
 
@@ -267,4 +278,69 @@ function formatList(profile: Awaited<ReturnType<typeof loadProfile>>): string {
   return `${profile.controller ?? "no controller"}, ${profile.stock?.material ?? "no stock"}`;
 }
 
-export const camTools = [cam_plan, cam_generate, cam_preview, cam_setup_sheet];
+const MachineArg = z
+  .enum(CAM_MACHINES.map((m) => m.id) as [string, ...string[]])
+  .default("carvera_air")
+  .describe("Machine profile: carvera_air (Makera Carvera Air, 300 × 200 mm, manual tool change).");
+
+export const cam_pcb_mill = defineTool({
+  name: "cam_pcb_mill",
+  toolset: "cam",
+  title: "Mill a 2-layer PCB on a desktop CNC",
+  description:
+    "Turn the board's Gerber and Excellon files into Makera Carvera Air G-code for a 2-layer PCB: isolation routing of top and bottom copper (V-bit or end mill, depth, passes, overlap), drilling grouped by size with a tool table and manual tool-change pauses, via holes enlarged for copper rivets, registration pin holes on the flip axis with the bottom side mirrored, a tabbed board cutout, and optional auto-level probing. Writes one .nc per step, a top/bottom preview, and a setup sheet with the flip procedure under cam/pcb/<board>/. Uses inputDir when given, else exports Gerbers and drills from the project's board with KiCad. Every file starts with a verify-before-running banner; nothing is streamed to a machine.",
+  inputSchema: {
+    machine: MachineArg,
+    inputDir: z.string().min(1).optional().describe("Project folder holding the Gerber and drill files (for example exports/cam/gerbers). Omit to export from the board."),
+    pcb: z.string().min(1).optional().describe("Board file to export from when inputDir is omitted. Default: the project's board."),
+    name: z.string().min(1).max(64).optional().describe("Job name (folder under cam/pcb/). Default: the board's file name."),
+    settings: PcbMillSettings.optional().describe(
+      "Isolation tool/depth/passes/overlap, drill bits, cutout tool and tabs, rivet sizes, registration pins, flip axis, blank thickness and margin, auto-level mode. Omitted fields use safe defaults, or the job's previous settings.",
+    ),
+  },
+  annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: false, idempotentHint: true },
+  handler: async (args, ctx) => {
+    const project = ctx.requireProject();
+    const machine = camMachine(args.machine);
+    if (!machine) throw new ToolError(`Unknown machine "${args.machine}".`, "invalid_args");
+    try {
+      let inputAbs: string;
+      let name = args.name;
+      if (args.inputDir) {
+        inputAbs = await jailPath(project.dir, args.inputDir);
+        name ??= basename(inputAbs);
+      } else {
+        const board = args.pcb ? await jailPath(project.dir, args.pcb) : await requireBoard(project);
+        name ??= basename(board).replace(/\.kicad_pcb$/, "");
+        const cli = await requireKicad(ctx);
+        inputAbs = p(project, PCB_JOBS_DIR, safeId(name), "inputs");
+        await rm(inputAbs, { recursive: true, force: true });
+        await ctx.services.kicad.exportGerbers(cli, { board, outDir: inputAbs, preset: "production", signal: ctx.signal });
+        await ctx.services.kicad.exportDrill(cli, { board, outDir: inputAbs, signal: ctx.signal });
+      }
+      const previous = await readText(project.dir, `${PCB_JOBS_DIR}/${safeId(name)}/job.json`);
+      const prevSettings = previous ? PcbMillSettings.safeParse((JSON.parse(previous) as { settings?: unknown }).settings) : null;
+      const settings = args.settings ?? (prevSettings?.success ? prevSettings.data : PcbMillSettings.parse({}));
+      const { files, names } = await findPcbInputs(inputAbs);
+      const { job, plan } = await writePcbMillJob(project.dir, files, names, settings, machine, name);
+      const rows = job.files.map((f) => ({ file: f.name, side: f.side, tools: f.tools.map((t) => `T${t}`).join(" "), min: f.cycleMin, step: f.title }));
+      return ok(
+        [
+          `${machine.label}: ${plan.doubleSided ? "2-layer" : "1-layer"} board ${plan.board.widthMm} × ${plan.board.heightMm} mm on a ${plan.placement.stockW} × ${plan.placement.stockH} mm blank. Wrote ${job.files.length} G-code file(s) to ${job.dir}/:`,
+          table(rows),
+          `Tools: ${plan.tools.map((t) => `T${t.number} ${t.name}`).join("; ")}.`,
+          `Holes: ${plan.holes.filter((h) => h.rivet).length} via rivet hole(s), ${plan.holes.filter((h) => h.kind === "component").length} component, ${plan.holes.filter((h) => h.kind === "mounting").length} mounting, ${plan.registration.length} registration.`,
+          `Setup sheet with the flip procedure: ${job.setupMdRel}. Preview: ${Object.values(job.previewRel).join(", ")}.`,
+          job.sanity.ok ? "Sanity: all moves inside the blank; dialect checks pass." : `Sanity issues: ${job.sanity.issues.join("; ")}`,
+          ...(plan.warnings.length ? ["Check before cutting:", ...plan.warnings.map((w) => `- ${w}`)] : []),
+          CAM_SAFETY_BANNER,
+        ].join("\n"),
+        { job, machine, safety: CAM_SAFETY_BANNER },
+      );
+    } catch (e) {
+      asToolError(e);
+    }
+  },
+});
+
+export const camTools = [cam_plan, cam_generate, cam_preview, cam_setup_sheet, cam_pcb_mill];

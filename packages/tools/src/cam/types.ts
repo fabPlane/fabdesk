@@ -8,7 +8,7 @@ export const CAM_SCHEMA = 1 as const;
 export const CAM_SAFETY_BANNER =
   "VERIFY THIS PROGRAM ON THE MACHINE BEFORE RUNNING. fabPlane does not stream G-code to a controller.";
 
-export const CamController = z.enum(["grbl", "linuxcnc", "fanuc"]);
+export const CamController = z.enum(["grbl", "linuxcnc", "fanuc", "makera"]);
 export type CamController = z.infer<typeof CamController>;
 
 export const CamMaterialId = z.enum(["6061", "mild_steel", "acrylic", "wood", "pom"]);
@@ -128,6 +128,8 @@ export type CamTabs = z.infer<typeof CamTabs>;
 export const CamProfile = z.object({
   schema: z.literal(CAM_SCHEMA),
   machineName: z.string().min(1).optional(),
+  /** Machine profile id from `CAM_MACHINES` (`@fabdesk/protocol`), e.g. `carvera_air`. */
+  machineId: z.string().min(1).optional(),
   controller: CamController.optional(),
   stock: CamStock.optional(),
   workholding: CamWorkholding.optional(),

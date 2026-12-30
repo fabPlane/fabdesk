@@ -128,7 +128,7 @@ describe("speeds and feeds", () => {
 });
 
 describe("G-code posts and sanity", () => {
-  function program(controller: "grbl" | "linuxcnc" | "fanuc") {
+  function program(controller: CamController) {
     const plate = fixturePlate();
     const profile = {
       schema: 1 as const,
@@ -161,7 +161,8 @@ describe("G-code posts and sanity", () => {
       expect(gcodeHasSafetyBanner(nc)).toBe(true);
       expect(nc).toMatch(/G21/);
       expect(nc).toMatch(/G90/);
-      expect(nc).toMatch(/M30/);
+      // Carvera firmware ignores M30, so the Makera post ends with M2.
+      expect(nc).toMatch(controller === "makera" ? /^M2$/m : /M30/);
       const moves = parseGcodeMoves(nc);
       expect(moves.length).toBeGreaterThan(20);
       const sanity = checkSanity(plate, plan.stock, profile, paths);
@@ -250,6 +251,7 @@ describe("cam MCP tools", () => {
       "cam_generate",
       "cam_preview",
       "cam_setup_sheet",
+      "cam_pcb_mill",
     ]);
     const md = toolsMarkdown(registry);
     expect(md).toContain("### cam — 3-axis milling");

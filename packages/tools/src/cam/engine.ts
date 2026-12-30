@@ -2,6 +2,7 @@
  * Plan and generate a 3-axis CAM job for a project part.
  * Built-in engine always; FreeCAD Path is used for feature extract when available.
  */
+import { CAM_MACHINES, camMachine } from "@fabdesk/protocol";
 import { createHash } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
@@ -55,6 +56,8 @@ export type CamPlanInput = {
   workholdingNote?: string;
   tabs?: boolean;
   machineName?: string;
+  /** Machine profile id (`carvera_air`): sets the post-processor and spindle limits. */
+  machine?: string;
   workZero?: CamProfileT["workZero"];
 };
 
@@ -112,6 +115,13 @@ export function applyPlanPatch(profile: CamProfileT, input: CamPlanInput): CamPr
   const patch: Partial<CamProfileT> = {};
   if (input.controller) patch.controller = input.controller;
   if (input.machineName) patch.machineName = input.machineName;
+  if (input.machine) {
+    const m = camMachine(input.machine);
+    if (!m) throw new Error(`Unknown machine "${input.machine}". Known: ${CAM_MACHINES.map((x) => x.id).join(", ")}.`);
+    patch.machineId = m.id;
+    patch.machineName = input.machineName ?? m.label;
+    if (!input.controller) patch.controller = m.controller;
+  }
   if (input.workZero) patch.workZero = input.workZero;
   if (input.tabs !== undefined) patch.tabs = { ...profile.tabs, enabled: input.tabs };
   if (input.material || input.stockMm) {
@@ -175,7 +185,7 @@ export async function generateJob(
 ): Promise<{ job: CamJob; plan: CamPlanResult; nc: string }> {
   const { plan, profile, solid } = await planJob(projectDir, input, cad);
   if (!profile.controller) {
-    throw new Error("controller is required before generating G-code (grbl, linuxcnc, or fanuc).");
+    throw new Error("controller is required before generating G-code (grbl, linuxcnc, fanuc, or makera; or pass machine: carvera_air).");
   }
   const controller = CamController.parse(profile.controller);
   const tools = await loadTools(projectDir);
@@ -186,7 +196,24 @@ export async function generateJob(
     const share = paths.filter((p) => p.operationId === op.id);
     op.estimatedMin = cycleMinutes(share, profile.rapidFeedMmMin);
   }
+  const machine = camMachine(profile.machineId);
+  if (machine) {
+    for (const op of plan.operations) {
+      const rpm = Math.min(machine.spindleRpm.max, Math.max(machine.spindleRpm.min, op.speeds.rpm));
+      if (rpm !== op.speeds.rpm) {
+        op.notes.push(`Spindle clamped from ${op.speeds.rpm} to ${rpm} rpm for the ${machine.label}.`);
+        op.speeds = { ...op.speeds, rpm };
+      }
+    }
+  }
   const sanity = checkSanity(solid, stock, profile, paths);
+  if (machine) {
+    const size = { x: stock.xmax - stock.xmin, y: stock.ymax - stock.ymin, z: stock.zmax - stock.zmin };
+    if (size.x > machine.workAreaMm.x || size.y > machine.workAreaMm.y || size.z > machine.workAreaMm.z) {
+      sanity.ok = false;
+      sanity.issues.push(`Stock ${size.x} × ${size.y} × ${size.z} mm exceeds the ${machine.label} work area ${machine.workAreaMm.x} × ${machine.workAreaMm.y} × ${machine.workAreaMm.z} mm.`);
+    }
+  }
   const nc = postGcode({
     controller,
     partName: solid.name,

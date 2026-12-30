@@ -13,3 +13,4 @@ export * from "./setup-sheet";
 export * from "./store";
 export * from "./freecad-path";
 export * from "./engine";
+export * from "./pcb/index";

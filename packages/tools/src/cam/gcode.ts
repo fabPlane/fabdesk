@@ -29,6 +29,7 @@ export function postGcode(opts: {
     if (!op) continue;
     lines.push(`(op ${op.id} ${op.title})`);
     if (path.toolNumber !== lastTool) {
+      if (opts.controller === "makera" && lastTool !== 0) lines.push("M5", `G0 Z${fmt(opts.safeZMm)}`);
       lines.push(...toolChange(opts.controller, path.toolNumber, op.speeds.rpm));
       lastTool = path.toolNumber;
     }
@@ -43,7 +44,7 @@ export function postGcode(opts: {
 
 function preamble(controller: CamController, safeZ: number): string[] {
   const common = ["G21", "G90", "G94", "G17"];
-  if (controller === "grbl") return ["G21", "G90", "G94", "G17", `G0 Z${fmt(safeZ)}`];
+  if (controller === "grbl" || controller === "makera") return ["G21", "G90", "G94", "G17", `G0 Z${fmt(safeZ)}`];
   if (controller === "linuxcnc")
     return [...common, "G40", "G49", "G64 P0.02", `G0 Z${fmt(safeZ)}`];
   return [...common, "G40", "G49", "G80", `G0 Z${fmt(safeZ)}`];
@@ -53,6 +54,10 @@ function toolChange(controller: CamController, tool: number, rpm: number): strin
   const spin = `S${Math.round(rpm)}`;
   if (controller === "grbl") {
     return [`(tool change T${tool} — confirm cutter and length)`, `T${tool}`, "M6", `${spin} M3`];
+  }
+  if (controller === "makera") {
+    // Carvera: M6 T<n>; the Air has no changer, so it pauses for a manual change and measures the tool. No G43.
+    return [`(tool change T${tool} - manual on Carvera Air, the machine pauses and measures the tool)`, `M6 T${tool}`, `M3 ${spin}`];
   }
   if (controller === "linuxcnc") {
     return [`T${tool} M6`, `G43 H${tool}`, `${spin} M3`];
@@ -76,6 +81,7 @@ function motion(
 
 function epilogue(controller: CamController, safeZ: number): string[] {
   const end = [`G0 Z${fmt(safeZ)}`, "M5", "M30"];
+  if (controller === "makera") return [`G0 Z${fmt(safeZ)}`, "M5", "M2"]; // M30 is a no-op on Carvera
   if (controller === "fanuc") return ["G80", "G49", ...end];
   if (controller === "linuxcnc") return ["G49", ...end];
   return end;
