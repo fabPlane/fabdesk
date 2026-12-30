@@ -34,7 +34,17 @@ const SOURCE_EXT = [
   ".kicad_dru",
 ];
 
+/** Project-local 3D models (text). Copied as `kind: "other"`; not rewritten. */
+const MODEL_EXT = [".step", ".stp", ".wrl"];
+
 const SOURCE_NAMES = new Set(["fp-lib-table", "sym-lib-table"]);
+
+function shouldCollect(name: string): boolean {
+  if (SOURCE_NAMES.has(name)) return true;
+  if (SOURCE_EXT.some((ext) => name.endsWith(ext))) return true;
+  const lower = name.toLowerCase();
+  return MODEL_EXT.some((ext) => lower.endsWith(ext));
+}
 
 export type StoredKicad10Report = {
   id: string;
@@ -165,7 +175,7 @@ async function walk(root: string, dir: string, out: KicadSourceFile[]): Promise<
       continue;
     }
     if (!info.isFile()) continue;
-    if (!SOURCE_NAMES.has(name) && !SOURCE_EXT.some((ext) => name.endsWith(ext))) continue;
+    if (!shouldCollect(name)) continue;
     const rel = relative(root, abs).split(sep).join("/");
     out.push({ path: rel, text: await readFile(abs, "utf8") });
   }
