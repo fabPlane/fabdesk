@@ -120,6 +120,7 @@ export const cam_plan = defineTool({
             `Need ${plan.missing.join(", ")} before G-code.`,
             ...plan.questions,
             `Part: ${solid.name} (${solid.holes.length} holes, ${solid.pockets.length} pockets, ${solid.slots.length} slots).`,
+            ...(solid.notes?.length ? [`Not recognized (left uncut): ${solid.notes.join("; ")}.`] : []),
             "Answers are stored in cam/profile.json and reused next time.",
           ].join("\n"),
           { plan, profile, missing: plan.missing, questions: plan.questions, safety: CAM_SAFETY_BANNER },

@@ -94,6 +94,68 @@ describe("feature recognition", () => {
   });
 });
 
+describe("STEP hole recognition", () => {
+  const STEP_DIR = join(import.meta.dir, "fixtures", "cam-step");
+
+  test("pairs each hole's radius with its own centre; rounded corners and slot ends are not holes", async () => {
+    // 40 x 30 x 8 plate made with FreeCAD (plate-holes.FCMacro.py): R2 rounded outer corners, a Ø4
+    // and a Ø6 through hole, a Ø3 blind hole 4 mm deep, and a 3 mm deep slot with R2.5 round ends.
+    const solid = recognizeFromStep("plate", "Plate", await readFile(join(STEP_DIR, "plate-holes.step"), "utf8"))!;
+    expect(solid.envelope.xmax).toBe(40);
+    expect(solid.holes.map(({ x, y, diameterMm, depthMm, through }) => ({ x, y, diameterMm, depthMm, through }))).toEqual([
+      { x: 10, y: 10, diameterMm: 4, depthMm: 8, through: true },
+      { x: 30, y: 8, diameterMm: 3, depthMm: 4, through: false },
+      { x: 30, y: 20, diameterMm: 6, depthMm: 8, through: true },
+    ]);
+    expect(solid.notes).toEqual([
+      "concave cylinder r 2.5 mm at 8, 22.5: only 180° round (slot end or fillet), not a hole",
+      "concave cylinder r 2.5 mm at 18, 22.5: only 180° round (slot end or fillet), not a hole",
+    ]);
+  });
+
+  test("a hole split into two half faces counts once; a tilted cylinder is reported, not drilled", () => {
+    let n = 100;
+    const lines: string[] = [];
+    const add = (body: string) => {
+      lines.push(`#${++n}=${body};`);
+      return n;
+    };
+    const pt = (x: number, y: number, z: number) => add(`CARTESIAN_POINT('',(${x},${y},${z}))`);
+    const dir = (x: number, y: number, z: number) => add(`DIRECTION('',(${x},${y},${z}))`);
+    const place = (x: number, y: number, z: number, axis = dir(0, 0, 1)) => add(`AXIS2_PLACEMENT_3D('',#${pt(x, y, z)},#${axis},#${dir(1, 0, 0)})`);
+    for (const [x, y, z] of [[0, 0, 0], [20, 0, 0], [20, 20, 0], [0, 20, 0], [0, 0, 5], [20, 0, 5], [20, 20, 5], [0, 20, 5]] as const) pt(x, y, z);
+    const vtx = (x: number, y: number, z: number) => add(`VERTEX_POINT('',#${pt(x, y, z)})`);
+    // Ø3 hole at (6, 6), as two half-cylinder faces; each half is bounded by a top and a bottom semicircle.
+    const v = { e0: vtx(7.5, 6, 0), w0: vtx(4.5, 6, 0), e5: vtx(7.5, 6, 5), w5: vtx(4.5, 6, 5) };
+    const circ = (z: number) => add(`CIRCLE('',#${place(6, 6, z)},1.5)`);
+    const c0 = circ(0);
+    const c5 = circ(5);
+    const surf = add(`CYLINDRICAL_SURFACE('',#${place(6, 6, 0)},1.5)`);
+    const half = (from: "e" | "w") => {
+      const a = from === "e" ? v.e0 : v.w0;
+      const b = from === "e" ? v.w0 : v.e0;
+      const a5 = from === "e" ? v.e5 : v.w5;
+      const b5 = from === "e" ? v.w5 : v.e5;
+      const bottom = add(`EDGE_CURVE('',#${a},#${b},#${c0},.T.)`);
+      // The top arc written the other way round (end to start, against the curve) covers the same half.
+      const top = add(`EDGE_CURVE('',#${b5},#${a5},#${c5},.F.)`);
+      const loop = add(`EDGE_LOOP('',(#${add(`ORIENTED_EDGE('',*,*,#${bottom},.T.)`)},#${add(`ORIENTED_EDGE('',*,*,#${top},.T.)`)}))`);
+      add(`ADVANCED_FACE('',(#${add(`FACE_BOUND('',#${loop},.T.)`)}),#${surf},.F.)`);
+    };
+    half("e");
+    half("w");
+    // A horizontal cylinder (cross hole along X): not something a 3-axis drill op can make.
+    add(`ADVANCED_FACE('',(),#${add(`CYLINDRICAL_SURFACE('',#${place(0, 14, 2.5, dir(1, 0, 0))},1)`)},.F.)`);
+    const step = ["ISO-10303-21;", "HEADER;", "ENDSEC;", "DATA;", ...lines, "ENDSEC;", "END-ISO-10303-21;"].join("\n");
+    const solid = recognizeFromStep("split", "Split", step)!;
+    expect(solid.holes).toEqual([{ id: "H1", x: 6, y: 6, zTop: 5, diameterMm: 3, depthMm: 5, through: true }]);
+    expect(solid.notes).toEqual(["cylinder r 1 mm at 0, 14, 2.5: axis not vertical"]);
+    // Only one of the two halves: half a hole is not a hole.
+    const oneHalf = step.replace(/^.*ADVANCED_FACE.*\n?/m, "");
+    expect(recognizeFromStep("half", "Half", oneHalf)!.holes).toEqual([]);
+  });
+});
+
 describe("operation plan snapshot", () => {
   test("fixture plate plans face, pocket, slot, drill, contour", () => {
     const plate = fixturePlate();

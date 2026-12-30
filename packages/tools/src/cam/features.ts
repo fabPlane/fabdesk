@@ -4,6 +4,7 @@
  */
 import { createHash } from "node:crypto";
 import { fixtureById } from "./fixtures";
+import { findStepHoles } from "./step-holes";
 import { CamSolid, type CamBox, type CamHole, type CamPocket, type CamSlot, type CamSolid as CamSolidT } from "./types";
 import type { CadFeature } from "../cad-kernel/types";
 
@@ -132,10 +133,12 @@ export function recognizeEnclosureLid(spec: EnclosureLike, part: "lid" | "base" 
 }
 
 const POINT_RE = /CARTESIAN_POINT\s*\(\s*'[^']*'\s*,\s*\(\s*([-\d.eE]+)\s*,\s*([-\d.eE]+)\s*,\s*([-\d.eE]+)\s*\)/gi;
-const CIRCLE_RE = /CIRCLE\s*\(\s*'[^']*'\s*,\s*#[\d]+\s*,\s*([-\d.eE]+)\s*\)/gi;
-const CYL_RE = /CYLINDRICAL_SURFACE\s*\(\s*'[^']*'\s*,\s*#[\d]+\s*,\s*([-\d.eE]+)\s*\)/gi;
 
-/** Bounding box + cylindrical holes from ISO-10303-21 text. Returns null without usable points. */
+/**
+ * Bounding box + vertical cylindrical holes from ISO-10303-21 text. Returns null without usable
+ * points. Each hole's diameter, centre and depth come from its own cylinder and edges
+ * ({@link findStepHoles}); cylinders that are not clearly holes are left out and listed in `notes`.
+ */
 export function recognizeFromStep(id: string, name: string, step: string): CamSolidT | null {
   const xs: number[] = [];
   const ys: number[] = [];
@@ -153,26 +156,25 @@ export function recognizeFromStep(id: string, name: string, step: string): CamSo
   const zmin = Math.min(...zs);
   const zmax = Math.max(...zs);
   if (!(xmax > xmin) || !(ymax > ymin) || !(zmax > zmin)) return null;
-  const radii = new Set<number>();
-  for (const m of step.matchAll(CIRCLE_RE)) radii.add(round3(Number(m[1])));
-  for (const m of step.matchAll(CYL_RE)) radii.add(round3(Number(m[1])));
+  const scan = findStepHoles(step, zmin, zmax);
   const holes: CamHole[] = [];
+  const notes = [...scan.skipped];
   let hi = 1;
-  // Pair each distinct cylinder radius with XY points that sit on a rounded grid (hole centres).
-  const centres = uniqueCentres(xs, ys, 0.05);
-  for (const r of [...radii].filter((v) => v > 0.4 && v < Math.min(xmax - xmin, ymax - ymin) / 4)) {
-    for (const c of centres) {
-      if (nearBoundary(c.x, c.y, xmin, xmax, ymin, ymax, r + 0.2)) continue;
-      holes.push({
-        id: `H${hi++}`,
-        x: c.x,
-        y: c.y,
-        zTop: zmax,
-        diameterMm: r * 2,
-        depthMm: zmax - zmin,
-        through: true,
-      });
+  for (const h of scan.holes) {
+    if (nearBoundary(h.x, h.y, xmin, xmax, ymin, ymax, h.radius + 0.2)) {
+      notes.push(`hole r ${h.radius} mm at ${h.x}, ${h.y}: breaks out of the part's side, left out`);
+      continue;
     }
+    const through = h.zBottom <= zmin + 0.01;
+    holes.push({
+      id: `H${hi++}`,
+      x: h.x,
+      y: h.y,
+      zTop: h.zTop,
+      diameterMm: round3(h.radius * 2),
+      depthMm: round3(h.zTop - h.zBottom),
+      through,
+    });
   }
   return {
     id,
@@ -192,6 +194,7 @@ export function recognizeFromStep(id: string, name: string, step: string): CamSo
         [xmin, ymax],
       ],
     },
+    ...(notes.length ? { notes } : {}),
   };
 }
 
@@ -218,17 +221,6 @@ export function slotAsPocket(slot: CamSlot): CamPocket {
     zTop: slot.zTop,
     depthMm: slot.depthMm,
   };
-}
-
-function uniqueCentres(xs: number[], ys: number[], tol: number): Array<{ x: number; y: number }> {
-  const out: Array<{ x: number; y: number }> = [];
-  for (let i = 0; i < xs.length; i++) {
-    const x = round3(xs[i]!);
-    const y = round3(ys[i]!);
-    if (out.some((c) => Math.hypot(c.x - x, c.y - y) < tol)) continue;
-    out.push({ x, y });
-  }
-  return out;
 }
 
 function nearBoundary(

@@ -95,6 +95,8 @@ export const CamSolid = z.object({
   pockets: z.array(CamPocket),
   slots: z.array(CamSlot),
   outerProfile: CamPolyline,
+  /** What recognition left out and why (for example a cylinder that is not clearly a hole). */
+  notes: z.array(z.string()).optional(),
 });
 export type CamSolid = z.infer<typeof CamSolid>;
 
