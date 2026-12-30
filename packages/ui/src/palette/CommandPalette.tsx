@@ -97,6 +97,13 @@ export function CommandPalette() {
             >
               Export laser-cut stencil (0.1 mm Mylar)
             </Command.Item></>}
+            <Command.Item
+              disabled={!projectId}
+              value="export kicad 10 copy compatibility"
+              onSelect={pick(() => actions.exportKicad10Copy())}
+            >
+              Export KiCad 10 copy…
+            </Command.Item>
             {canvasMode && <Command.Item value="ask fabplane assistant finish it" onSelect={pick(() => useUiStore.getState().focusComposer())}>Ask fabPlane</Command.Item>}
             {(!canvasMode || threadId) && <><Command.Item value="pin unpin thread chat conversation" onSelect={pick(() => void actions.pinThread())}>
               Pin / unpin chat <span className="ml-auto"><Kbd>{mod} + Shift + P</Kbd></span>

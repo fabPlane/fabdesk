@@ -27,6 +27,8 @@ function template(): MenuItemConstructorOptions[] {
         { label: "New chat", accelerator: "CmdOrCtrl+Shift+O", click: () => send("new-chat") },
         { label: "Command palette…", accelerator: "CmdOrCtrl+K", click: () => send("palette") },
         { type: "separator" },
+        { label: "Export KiCad 10 copy…", click: () => send("export-kicad10") },
+        { type: "separator" },
         { label: "Settings…", accelerator: "CmdOrCtrl+,", click: () => send("settings") },
         { type: "separator" },
         mac ? { role: "close" } : { role: "quit" },

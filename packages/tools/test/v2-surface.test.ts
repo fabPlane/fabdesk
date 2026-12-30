@@ -42,7 +42,7 @@ describe("Fabdesk v2 tool surface contract", () => {
       Bun.file(join(import.meta.dir, "../../../plugins/fabplane/skills", skill, "SKILL.md")).text()));
     // Inline tool examples can include a JSON argument object after the name.
     const references = guides.map(guide =>
-      new Set(Array.from(guide.matchAll(/`([a-z]+_[a-z_]+)(?: |`)/g), match => match[1]!)));
+      new Set(Array.from(guide.matchAll(/`([a-z][a-z0-9]*_[a-z0-9_]+)(?: |`)/g), match => match[1]!)));
     for (const name of V2_CORE_TOOL_NAMES) expect(references[0]!.has(name)).toBe(true);
     const values = new Set(["sync_bom", "bom_jlc", "laser_stencil"]);
     for (const refs of references) {
@@ -50,11 +50,13 @@ describe("Fabdesk v2 tool surface contract", () => {
     }
   });
 
-  test("exposes exact flat 25 core tools with zero dynamic discovery or app_* UI tools", () => {
+  test("exposes exact flat 27 core tools with zero dynamic discovery or app_* UI tools", () => {
     const reg = createV2Registry();
     const names = reg.list().map((t) => t.name);
     expect(names).toEqual([...V2_CORE_TOOL_NAMES]);
-    expect(names.length).toBe(25);
+    expect(names.length).toBe(27);
+    expect(names).toContain("kicad10_compat_report");
+    expect(names).toContain("kicad10_compat_export");
     expect(names).toContain("read_guide");
     expect(names).toContain("engine_setup");
     expect(names).toContain("python_info");

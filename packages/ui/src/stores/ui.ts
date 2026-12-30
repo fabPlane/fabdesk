@@ -149,6 +149,9 @@ export interface UiState {
   setNotesDraft: (key: string, draft: { base: string; content: string } | null) => void;
   attachments: Record<string, PendingAttachment[]>;
   paletteOpen: boolean;
+  /** One-shot KiCad 10 compatibility export dialog; session-only, never persisted. */
+  kicad10ExportOpen: boolean;
+  setKicad10ExportOpen: (open: boolean) => void;
   profileOpen: boolean;
   profileReason: "invitation" | "sharing" | "expired" | null;
   /** `signIn` starts signing in as soon as the dialog is up, for buttons that say "Sign in". */
@@ -481,6 +484,7 @@ export function createUiStore(storage?: StateStorage) {
   }),
   attachments: {},
   paletteOpen: false,
+  kicad10ExportOpen: false,
   profileOpen: false,
   profileReason: null,
   profileSignInRequested: false,
@@ -548,6 +552,7 @@ export function createUiStore(storage?: StateStorage) {
     })),
   clearAttachments: (key) => set((s) => ({ attachments: { ...s.attachments, [key]: [] } })),
   setPaletteOpen: (paletteOpen) => set({ paletteOpen }),
+  setKicad10ExportOpen: (kicad10ExportOpen) => set({ kicad10ExportOpen }),
   setSettingsOpen: (settingsOpen, section) => set(settingsOpen && section === "auth"
     ? { profileOpen: true, profileReason: null }
     : { settingsOpen, settingsSection: settingsOpen ? (section ?? null) : null }),

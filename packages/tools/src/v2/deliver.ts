@@ -1,7 +1,8 @@
 import {reconcileAssembly} from "./assembly-review";
 import { assemblySourcingHints } from "@fabdesk/kicad";
 /**
- * Fabdesk v2 delivery tools: `render_view`, `board_export`, and `board_revision`.
+ * Fabdesk v2 delivery tools: `render_view`, `board_export`, `board_revision`,
+ * and KiCad 10 compatibility report/export.
  * Direct-engine rendering (bounded PNGs, never raw SVG dumps), flat typed fabrication exports
  * (fresh zone-refilled Gerbers, zero review-gate bureaucracy), and unified checkpoint/diff history.
  */
@@ -37,6 +38,7 @@ import {
 import { board_revision_diff, isGitRepo } from "../tools/board-diff";
 import { inspectSavedHierarchy, ok, p, requireBoard, requireKicad, requireSchematic } from "../tools/common";
 import { export_bom, export_zip, zipFiles } from "../tools/export";
+import { kicad10_compat_export, kicad10_compat_report } from "../tools/kicad10-compat";
 import { pcbOverlays } from "../tools/pcb-overlays";
 import { render_glb, render_view as v1_render_view } from "../tools/render";
 import { render_publish } from "../tools/render-publish";
@@ -1145,5 +1147,11 @@ export const board_revision = defineTool({
   },
 });
 
-export const v2DeliverTools = [render_view, board_export, board_revision] as const;
+export const v2DeliverTools = [
+  render_view,
+  board_export,
+  board_revision,
+  kicad10_compat_report,
+  kicad10_compat_export,
+] as const;
 void stat;

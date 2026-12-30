@@ -640,6 +640,20 @@ test("closing a project clears Back history, while a blocked close retains it", 
 });
 
 
+test("KiCad 10 export dialog flag is session-only and is not persisted", () => {
+  const memory = new Map<string, string>();
+  const storage = {
+    getItem: (key: string) => memory.get(key) ?? null,
+    setItem: (key: string, value: string) => { memory.set(key, value); },
+    removeItem: (key: string) => { memory.delete(key); },
+  };
+  const store = createUiStore(storage);
+  expect(store.getState().kicad10ExportOpen).toBe(false);
+  store.getState().setKicad10ExportOpen(true);
+  expect(store.getState().kicad10ExportOpen).toBe(true);
+  expect(createUiStore(storage).getState().kicad10ExportOpen).toBe(false);
+});
+
 test("Account opens the shared profile window without navigating or losing settings and project drafts", () => {
   const store = createUiStore({ getItem: () => null, setItem() {}, removeItem() {} });
   store.getState().setActiveProject("project-profile");
