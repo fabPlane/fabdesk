@@ -42,6 +42,17 @@ helical bore, outer contour with tabs. When FreeCAD is available, `cad_python` /
 extract holes and the bounding box from the live model (`packages/tools/src/cam/freecad-path.ts`).
 FreeCAD's Path workbench is optional; missing FreeCAD does not fail planning.
 
+- Multi-pass ops (face, pocket, slot, contour) rapid only to just above the surface the previous pass
+  left (0.3–0.4 mm), then feed down into the new layer.
+- A slot wider than the cutter is cut along its centreline, then widened with loops around it out to
+  the finished wall (`slotRings`, stepover at most 90% of the cutter).
+- STEP parts (`step-holes.ts`): a hole is a vertical cylinder whose faces are all concave, go all the
+  way round, and open at the top face. Its diameter, centre and depth come from that cylinder's own
+  placement and edges. Rounded outer corners, half-round slot ends, tilted cylinders and holes reached
+  only from below are left uncut and listed in the solid's `notes` (shown by `cam_plan`).
+- `checkSanity` also cuts a height map of the stock down as the program runs and fails the job
+  (`rapidsClear: false`) when any rapid passes below stock that is still standing.
+
 ## Tests without FreeCAD
 
 ```sh
@@ -97,7 +108,7 @@ cam/pcb/<board>/
   preview-top.svg / preview-bottom.svg
   setup.md / setup.pdf      tools, holes, run order, flip procedure, rivets, warnings
   toolpaths.json            preview model for the desktop
-  job.json                  inputs, settings (reused next run), sanity, dialect check results
+  job.json                  inputs, settings (a later partial update merges over them), sanity, dialect check results
 ```
 
 A one-sided board gets only the isolation, drill and cutout files. Inputs come from `inputDir` (any folder with the
@@ -156,7 +167,10 @@ open-source firmware and controller (read for interoperability notes, not copied
 The board's 3D tab has a **PCB milling (Makera Carvera Air)** section: machine profile and its limits, isolation
 tool, depth, passes, overlap, rivet size, tabs, flip axis and auto-level mode, a Generate button that runs
 `cam_pcb_mill`, and a top / bottom (flipped) toolpath preview with layer toggles for isolation, drills, via rivets,
-registration and cutout.
+registration and cutout. The form opens with the saved job's values and sends only the fields it shows; the
+tool merges them over the saved settings, so values the form does not show (blank thickness, drill bits, feeds,
+cutout tool) are kept. The job data and form helpers are in `packages/client-core/src/pcb-mill.ts`; the drawing
+helpers are in `packages/ui/src/board/pcb-mill-model.ts`.
 
 | Profile and top side | Bottom side, as cut after the flip |
 | --- | --- |
