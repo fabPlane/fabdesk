@@ -55,8 +55,6 @@ images are not loaded from the core.
 
 ## PDFs with darkline
 
-> The compile fixes and the picture for this section are not on the branch yet. Until they are, the app does not build.
-
 Blood's own `pdf` package reads PDFs but does not draw pages.
 [darkline](https://github.com/anomalyco/darkline) does. It is Anomaly's PDF reader, written in Rust (MIT or
 Apache-2.0), and its `reader-ffi` crate has a C interface that Blood can call through `native/src/pdf.c`.
