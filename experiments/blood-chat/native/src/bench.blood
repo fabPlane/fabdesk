@@ -1,4 +1,5 @@
-/// `fabchat.bench.main`: how long a streamed reply takes to parse, lay out and emit without a GPU.
+/// `fabchat.bench.main`: how long one full redraw takes as the thread grows, then how long a
+/// streamed reply takes to parse, lay out and emit. No GPU, and fixed-advance text, not real fonts.
 namespace fabchat.bench
 
 pub fn main() -> u8 { provide { std.sys.Host, ui.WindowHost } { run() } }
@@ -6,6 +7,7 @@ pub fn main() -> u8 { provide { std.sys.Host, ui.WindowHost } { run() } }
 fn run() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, ui.WindowHost } {
     let path = std.sys.Env.var("FABCHAT_THREAD") ?? "../fixtures/thread.json"
     let messages = try { fabchat.decode_thread(std.sys.Fs.read_text(path)?)? } catch { _ => return 1 }
+    for n in [1u64, 10u64, 50u64] { if !thread_length(path, n) { return 1 } }
     let s = fabchat.State.new(move messages)
     let scene = ui.Scene.open<fabchat.Msg>(512, 1100.0, 860.0)
     let sh = ui.Window.headless(.Dark)
@@ -26,4 +28,30 @@ fn run() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, ui.WindowHost } {
     let line = "steps=${n} p50_us=${times[n / 2] / 1000} p95_us=${times[n * 95 / 100] / 1000} max_us=${times[n - 1] / 1000}\n"
     try { std.sys.Stdio.write_out(line)? } catch { _ => return 1 }
     0
+}
+
+/// Times a full draw and layout of the thread repeated `copies` times, parsing excluded.
+fn thread_length(path: str, copies: u64) -> bool needs { std.sys.Fs, std.sys.Stdio, ui.WindowHost } {
+    let all: Vec<fabchat.Message> = []
+    for _ in 0..copies {
+        let one = try { fabchat.decode_thread(std.sys.Fs.read_text(path)?)? } catch { _ => return false }
+        for m in move one { all.push(move m) }
+    }
+    let count = all.len()
+    let s = fabchat.State.new(move all)
+    let scene = ui.Scene.open<fabchat.Msg>(512, 1100.0, 860.0)
+    let sh = ui.Window.headless(.Dark)
+    let text = ui.OutlineText {}
+    let times: Vec<u64> = []
+    for i in 0..23u64 {
+        scene.invalidate()
+        let t0 = std.perf.now_ns()
+        let _ = scene.step_with(s, mut sh, text, fabchat.draw)
+        // The first steps grow buffers.
+        if i >= 3 { times.push(std.perf.now_ns() - t0) }
+    }
+    times.sort()
+    let line = "thread copies=${copies} messages=${count} full_step p50_us=${times[times.len() / 2] / 1000} max_us=${times[times.len() - 1] / 1000}\n"
+    try { std.sys.Stdio.write_out(line)? } catch { _ => return false }
+    true
 }

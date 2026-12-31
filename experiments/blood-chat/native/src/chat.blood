@@ -20,7 +20,10 @@ pub struct State {
     pub picked: Option<u64> = .None
     pub draft: str = ""
     pub status: str = ""
-    /// Streaming replay of the last text part: its full text and how much has arrived.
+    /// Streaming replay of one text part: where it is, its full text and how much has arrived.
+    /// It keeps its own place because a message can be sent while it runs.
+    pub live_m: u64 = 0
+    pub live_p: u64 = 0
     pub full: str = ""
     pub arrived: u64 = 0
 }
@@ -318,8 +321,8 @@ pub fn draw(s: State, mut v: ui.View<Msg>) {
 
 /// Appends the next slice of the replayed reply and parses the reply again, as a live delta would.
 pub fn stream_step(mut s: State, bytes: u64) -> bool {
-    let m = s.messages.len() - 1
-    let p = s.messages[m].parts.len() - 1
+    let m = s.live_m
+    let p = s.live_p
     let end = std.text.floor_char_boundary(s.full, std.num.min(s.arrived + bytes, s.full.len()))
     s.arrived = end
     let text = s.full[0..end].clone()
@@ -328,13 +331,19 @@ pub fn stream_step(mut s: State, bytes: u64) -> bool {
     end < s.full.len()
 }
 
+pub fn replaying(s: State) -> bool { s.arrived < s.full.len() }
+
+/// Replays the last message, or restarts the replay that is running.
 pub fn start_replay(mut s: State) -> bool {
+    if replaying(s) { s.arrived = 0; return true }
     if s.messages.len() == 0 { return false }
     let m = s.messages.len() - 1
     let n = s.messages[m].parts.len()
     if n == 0 { return false }
     let text = match s.messages[m].parts[n - 1] { .Text { text } => text.clone(), _ => return false }
-    if s.arrived == 0 { s.full = move text }
+    s.live_m = m
+    s.live_p = n - 1
+    s.full = move text
     s.arrived = 0
     true
 }
@@ -385,7 +394,11 @@ pub fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> 
         }
         // The real app would hand this to the OS. The prototype only shows what was clicked.
         .Link { url } => s.status = "Link: ${url}"
-        .Replay => if start_replay(mut s) { cmds.send(.Step) }
+        .Replay => {
+            // A running replay already has its next step queued.
+            let running = replaying(s)
+            if start_replay(mut s) && !running { cmds.send(.Step) }
+        }
         .Step => if stream_step(mut s, 24) { cmds.after(std.time.millis(16), .Step) }
     }
     move cmds

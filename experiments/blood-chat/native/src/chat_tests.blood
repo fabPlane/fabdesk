@@ -58,3 +58,135 @@ test "bad json is an error, not a crash" {
     let failed = try { let _ = decode_thread("[{")?; false } catch { std.json.Bad { .. } => true }
     assert failed
 }
+
+// The tests below press the drawn controls by id, so they cover the view's wiring as well as `on`.
+
+priv const REPLY: str = "Sure: **0.15 mm** 日本語 👩‍🔧\n\n- one\n- two\n\n```ts\nconst a = 1\n```\n"
+
+priv struct Rig { s: State, scene: ui.Scene<Msg>, sh: ui.Window, now: u64 = 1000000000 }
+
+priv fn Rig.new(move parts: Vec<Part>) -> Rig {
+    let s = State.new([Message { id: "m", role: .Assistant, parts: move parts }])
+    let r = Rig { s: move s, scene: ui.Scene.open<Msg>(512, 1100.0, 860.0), sh: ui.Window.headless(.Dark) }
+    r.scene.prefer(.Instant)
+    r.input(.Tick { now_ns: r.now })
+    r
+}
+
+priv fn Rig.input(mut r: Rig, ev: ui.Input) {
+    let _ = r.scene.step_with(r.s, mut r.sh, ui.OutlineText {}, draw)
+    r.scene.input_with(mut r.s, ev, draw, on)
+    let _ = r.scene.step_with(r.s, mut r.sh, ui.OutlineText {}, draw)
+}
+
+/// Presses a control that must be on screen.
+priv fn Rig.press(mut r: Rig, id: ui.Id) {
+    assert r.scene.rect_of(id) is .Some(_)
+    r.input(.Activate { id })
+}
+
+/// Runs the clock until a replay has nothing left to send.
+priv fn Rig.settle(mut r: Rig) {
+    for _ in 0..200 {
+        r.now += 20000000
+        r.input(.Tick { now_ns: r.now })
+    }
+}
+
+priv fn main_id() -> ui.Id { ui.key("root").child("main") }
+priv fn part_id(m: u64, p: u64) -> ui.Id { main_id().child("thread").index(m).child("line").child("bubble").index(p) }
+priv fn replay_id() -> ui.Id { ui.key("root").child("side").child("replay") }
+
+priv fn pending() -> Part {
+    .Approval { id: "a", tool: "pcb_copper", input: "{}", summary: "reroute", decision: "pending" }
+}
+priv fn decision(s: State) -> str { match s.messages[0].parts[0] { .Approval { decision, .. } => decision.clone(), _ => "" } }
+
+test "Approve and Deny settle a pending approval once" {
+    let yes = Rig.new([pending()])
+    let head = part_id(0, 0).child("approval").child("head")
+    yes.press(head.child("ok"))
+    assert decision(yes.s) == "approve"
+    assert yes.scene.rect_of(head.child("ok")) is .None
+    ui.dispatch_with(mut yes.scene, mut yes.s, .Decide { id: "a", approve: false }, draw, on)
+    assert decision(yes.s) == "approve"
+
+    let no = Rig.new([pending()])
+    no.press(head.child("deny"))
+    assert decision(no.s) == "deny"
+}
+
+priv fn asked() -> Part { .Question { id: "q", question: "Which?", options: ["ENIG", "HASL"], answer: .None } }
+priv fn answer_of(s: State) -> str { match s.messages[0].parts[0] { .Question { answer: .Some(a), .. } => a.clone(), _ => "" } }
+
+test "a question needs a pick before Submit records it" {
+    let r = Rig.new([asked()])
+    let card = part_id(0, 0).child("question")
+    r.press(card.child("send"))
+    assert answer_of(r.s) == ""
+    ui.dispatch_with(mut r.scene, mut r.s, .Answer { id: "q" }, draw, on)
+    assert answer_of(r.s) == ""
+    r.press(card.index(1))
+    assert answer_of(r.s) == ""
+    r.press(card.child("send"))
+    assert answer_of(r.s) == "HASL"
+    assert r.scene.rect_of(card.child("send")) is .None
+}
+
+test "a tool row opens and closes" {
+    let r = Rig.new([.ToolUse { id: "t", name: "bash", input: "ls" }])
+    let row = part_id(0, 0).child("tool")
+    assert r.scene.rect_of(row.child("body")) is .None
+    r.press(row.child("head"))
+    assert r.scene.rect_of(row.child("body")) is .Some(_)
+    r.press(row.child("head"))
+    assert r.scene.rect_of(row.child("body")) is .None
+}
+
+test "typing a draft and Send adds a user message" {
+    let r = Rig.new([.Text { text: "hi" }])
+    let bar = main_id().child("composer")
+    r.press(bar.child("send"))
+    assert r.s.messages.len() == 1
+    r.input(.Focus { id: bar.child("draft") })
+    r.input(.Commit { text: "check **J1**" })
+    assert r.s.draft == "check **J1**"
+    r.press(bar.child("send"))
+    assert r.s.draft == "" && r.s.messages.len() == 2 && r.s.docs.len() == 2
+    assert r.s.messages[1].role == .User && text_at(r.s, 1) == "check **J1**"
+    assert r.scene.rect_of(part_id(1, 0)) is .Some(_)
+}
+
+priv fn text_at(s: State, m: u64) -> str { match s.messages[m].parts[0] { .Text { text } => text.clone(), _ => "" } }
+
+test "a replay ends with exactly the original text" {
+    let r = Rig.new([.Text { text: REPLY }])
+    r.press(replay_id())
+    assert text_at(r.s, 0).len() < REPLY.len()
+    r.settle()
+    assert text_at(r.s, 0) == REPLY
+}
+
+test "a message sent during or after a replay is not overwritten" {
+    let r = Rig.new([.Text { text: REPLY }])
+    r.press(replay_id())
+    r.s.draft = "mine"
+    ui.dispatch_with(mut r.scene, mut r.s, .Send, draw, on)
+    r.settle()
+    assert text_at(r.s, 0) == REPLY && text_at(r.s, 1) == "mine"
+    r.press(replay_id())
+    r.settle()
+    assert text_at(r.s, 0) == REPLY && text_at(r.s, 1) == "mine"
+}
+
+test "pressing Replay twice restarts one stream" {
+    let r = Rig.new([.Text { text: REPLY }])
+    r.press(replay_id())
+    r.press(replay_id())
+    let before = r.s.arrived
+    r.now += 20000000
+    r.input(.Tick { now_ns: r.now })
+    assert r.s.arrived - before <= 24
+    r.settle()
+    assert text_at(r.s, 0) == REPLY
+}
