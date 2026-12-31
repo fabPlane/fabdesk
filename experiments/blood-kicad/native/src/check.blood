@@ -1,0 +1,162 @@
+/// `fabkicad.check.main`: drives the whole editor, through its window's own event queue and with a real
+/// KiCad behind it, on pic_programmer. `check.ts` starts it and reads the saved file afterwards.
+namespace fabkicad.check
+
+struct Rig { e: fabkicad.Editor, passed: u64 = 0, failed: u64 = 0, shots: str }
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, ui.WindowHost } {
+        let l = fabkicad.Link.open(std.sys.Env.var("FABKICAD_SOCKET") ?? "") catch { e => { std.sys.Stdio.eprintln(e.words()); return 1 } }
+        defer fabkicad.Link.close(move l)
+        let b = fabkicad.Board.load(mut l) catch { e => { std.sys.Stdio.eprintln(e.words()); return 1 } }
+        let mode = if std.sys.Env.var("FABKICAD_VISIBLE") is .Some(_) { ui.SurfaceMode.Standard {} } else { ui.SurfaceMode.Headless {} }
+        let r = Rig { e: fabkicad.Editor.open(move b, mode), shots: std.sys.Env.var("FABKICAD_SHOTS") ?? "" }
+        defer r.e.sh.close()
+        r.settle(mut l)
+        run(mut r, mut l)
+        std.sys.Stdio.eprintln("${r.passed} passed, ${r.failed} failed")
+        if r.failed == 0 { 0 } else { 1 }
+    }
+}
+
+fn Rig.say(mut r: Rig, what: str, ok: bool) needs { std.sys.Stdio } {
+    if ok { r.passed += 1 } else { r.failed += 1 }
+    std.sys.Stdio.eprintln("${if ok { "ok  " } else { "FAIL" }} ${what}  [${r.e.state.note}]")
+}
+/// Enough turns for posted events to arrive, KiCad to answer and the frame to be drawn.
+fn Rig.settle(mut r: Rig, mut l: fabkicad.Link) needs { std.sys.Net, ui.WindowHost } { for _ in 0..4u64 { let _ = r.e.turn(mut l, 12) } }
+fn Rig.post(mut r: Rig, mut l: fabkicad.Link, kind: u32, mods: u32, a: i32, b: i32) needs { std.sys.Net, ui.WindowHost } {
+    let _ = r.e.sh.post_event(kind, mods, a, b)
+    r.settle(mut l)
+}
+fn Rig.mouse(mut r: Rig, mut l: fabkicad.Link, kind: u32, p: fabkicad.V2) needs { std.sys.Net, ui.WindowHost } {
+    r.post(mut l, kind, 0, (p.x * 16.0).round().to_i32(), (p.y * 16.0).round().to_i32())
+}
+fn Rig.click(mut r: Rig, mut l: fabkicad.Link, p: fabkicad.V2) needs { std.sys.Net, ui.WindowHost } {
+    r.mouse(mut l, ui.engine.EV_MOVE, p)
+    r.mouse(mut l, ui.engine.EV_DOWN, p)
+    r.mouse(mut l, ui.engine.EV_UP, p)
+}
+fn Rig.key(mut r: Rig, mut l: fabkicad.Link, code: i32, mods: u32) needs { std.sys.Net, ui.WindowHost } { r.post(mut l, ui.engine.EV_KEY, mods, code, 0) }
+/// Where a board point is in the window.
+fn Rig.at(r: Rig, p: fabkicad.V2) -> fabkicad.V2 {
+    let s = r.e.state.cam.to_screen(p)
+    if r.e.scene.rect_of(fabkicad.canvas_id()) is .Some(c) { fabkicad.V2.at(c.x + s.x, c.y + s.y) } else { s }
+}
+fn Rig.press(mut r: Rig, mut l: fabkicad.Link, id: ui.Id) -> bool needs { std.sys.Net, ui.WindowHost } {
+    let .Some(c) = r.e.scene.rect_of(id) else { return false }
+    r.click(mut l, fabkicad.V2.at(c.x + c.w / 2.0, c.y + c.h / 2.0))
+    true
+}
+fn Rig.shot(mut r: Rig, name: str) needs { ui.WindowHost } { if !r.shots.is_empty() { let _ = r.e.sh.screenshot("${r.shots}/${name}.png") } }
+
+fn Rig.named(r: Rig, name: str) -> u64 {
+    for i in 0..r.e.state.board.items.len() { if r.e.state.board.items[i].kind is .Footprint && r.e.state.board.items[i].name == name { return i } }
+    0
+}
+fn Rig.place(r: Rig, name: str) -> fabkicad.V2 { fabkicad.anchor(r.e.state.board.items[r.named(name)]) ?? fabkicad.V2.at(0.0, 0.0) }
+/// The bounds of the footprint's copper: proof that the pads went along, not just the anchor.
+fn Rig.pads(r: Rig, name: str) -> fabkicad.Bounds {
+    let b = fabkicad.Bounds {}
+    for p in r.e.state.board.items[r.named(name)].parts { if fabkicad.is_copper(p.layer) { b.join(p.box) } }
+    b
+}
+fn near(a: fabkicad.V2, b: fabkicad.V2) -> bool { a.sub(b).len() < 0.001 }
+fn same(a: fabkicad.Bounds, b: fabkicad.Bounds) -> bool { near(fabkicad.V2.at(a.x0, a.y0), fabkicad.V2.at(b.x0, b.y0)) && near(fabkicad.V2.at(a.x1, a.y1), fabkicad.V2.at(b.x1, b.y1)) }
+fn middle(b: fabkicad.Bounds) -> fabkicad.V2 { fabkicad.V2.at((b.x0 + b.x1) / 2.0, (b.y0 + b.y1) / 2.0) }
+
+const CMD: u32 = 1
+const SHIFT: u32 = 2
+
+fn run(mut r: Rig, mut l: fabkicad.Link) needs { std.sys.Net, std.sys.Stdio, ui.WindowHost } {
+    let n = r.e.state.board.items.len()
+    r.say("the board loads: ${n} items, ${r.e.state.board.nets.len()} nets", n > 400 && r.e.state.board.nets.len() == 111)
+    let (o, pads) = (r.place("R10"), r.pads("R10"))
+
+    r.click(mut l, r.at(middle(pads)))
+    r.say("a click selects R10", r.e.state.look.picked == .Some(r.named("R10")))
+    r.shot("select")
+
+    let from = r.at(middle(pads))
+    r.mouse(mut l, ui.engine.EV_DOWN, from)
+    r.mouse(mut l, ui.engine.EV_MOVE, fabkicad.V2.at(from.x + 30.0, from.y - 40.0))
+    r.shot("drag")
+    r.say("dragging previews and leaves the board alone", r.e.state.look.drag.len() > 1.0 && near(r.place("R10"), o))
+    let to = r.e.state.look.drag
+    r.mouse(mut l, ui.engine.EV_UP, fabkicad.V2.at(from.x + 30.0, from.y - 40.0))
+    let moved = r.place("R10")
+    r.say("dropping moves it in KiCad, pads too", near(moved, o.add(to)) && same(r.pads("R10"), pads.moved(to)))
+    r.say("it stays selected", r.e.state.look.picked == .Some(r.named("R10")))
+    r.say("KiCad counts the broken connections: ${r.e.state.board.unrouted}", r.e.state.board.unrouted > 0 && !r.e.state.board.rats.is_empty())
+    r.shot("moved")
+
+    r.key(mut l, 'z', CMD)
+    r.say("undo puts it back", near(r.place("R10"), o) && same(r.pads("R10"), pads) && r.e.state.board.unrouted == 0)
+    r.key(mut l, 'z', CMD | SHIFT)
+    r.say("redo moves it again", near(r.place("R10"), moved))
+    r.key(mut l, 'r', 0)
+    let turned = r.pads("R10")
+    r.say("rotate turns the pads about the anchor", near(r.place("R10"), moved) && ((turned.y1 - turned.y0) - (pads.x1 - pads.x0)).abs() < 0.001)
+    let kept = r.pads("R10")
+
+    // A track with nothing over it: the longest one on the back.
+    r.key(mut l, 27, 0)
+    let (best, len): (u64, f32) = (0, 0.0)
+    for i in 0..r.e.state.board.items.len() {
+        let it = r.e.state.board.items[i]
+        if !(it.kind is .Track) { continue }
+        let c = it.parts[0].caps[0]
+        if c.b.sub(c.a).len() > len && fabkicad.pick(r.e.state.board, r.e.state.look, middle(it.box), 0.0) == .Some(i) { len = c.b.sub(c.a).len(); best = i }
+    }
+    let id = r.e.state.board.items[best].id.clone()
+    let was = r.e.state.board.unrouted
+    r.click(mut l, r.at(middle(r.e.state.board.items[best].box)))
+    r.say("a click selects a track", r.e.state.look.picked == .Some(best))
+    r.key(mut l, ui.engine.HOST_KEY_DELETE, 0)
+    r.say("delete removes it: ${was} then ${r.e.state.board.unrouted} unrouted", r.e.state.board.find(id) is .None && r.e.state.board.unrouted > was)
+    r.key(mut l, 'z', CMD)
+    r.say("undo brings it back", r.e.state.board.find(id) is .Some(_) && r.e.state.board.unrouted == was)
+
+    let count = r.e.state.board.items.len()
+    r.key(mut l, 'x', 0)
+    r.click(mut l, r.at(fabkicad.V2.at(100.33, 140.97)))
+    r.click(mut l, r.at(fabkicad.V2.at(120.65, 140.97)))
+    r.key(mut l, 27, 0)
+    r.key(mut l, 27, 0)
+    r.say("two clicks draw a track", r.e.state.board.items.len() == count + 1 && r.e.state.tool is .Select)
+
+    r.key(mut l, 's', CMD)
+    r.say("save", !r.e.state.dirty)
+    std.sys.Stdio.eprintln("saved R10 ${fabkicad.fixed(moved.x, 4)} ${fabkicad.fixed(moved.y, 4)}")
+    r.say("nothing moved on saving", same(r.pads("R10"), kept))
+
+    let root = ui.key("root").child("middle")
+    let nets = root.child("appearance").child("net-list")
+    let pressed = r.press(mut l, nets.child("net-8"))
+    let (lit, name): (u64, str) = (0, "")
+    if r.e.state.look.net is .Some(net) {
+        name = r.e.state.board.net_name(net)
+        for it in r.e.state.board.items { for p in it.parts { if p.net == net { lit += 1 } } }
+    }
+    r.say("pressing net ${name} lights its ${lit} parts", pressed && name == "GND" && lit > 20)
+    r.shot("net")
+    r.key(mut l, 27, 0)
+    let layers = root.child("appearance").child("layer-list")
+    r.say("a layer can be made active", r.press(mut l, layers.child("layer-34").child("name")) && r.e.state.look.active == fabkicad.B_CU)
+    r.say("a layer can be hidden", r.press(mut l, layers.child("layer-40").child("show")) && r.e.state.look.hidden[40])
+    r.shot("back")
+    let _ = r.press(mut l, layers.child("layer-40").child("show"))
+
+    let before = r.e.state.cam
+    let spot = fabkicad.V2.at(600.0, 400.0)
+    r.mouse(mut l, ui.engine.EV_MOVE, spot)
+    let under = r.e.state.cursor
+    r.post(mut l, ui.engine.EV_SCROLL, 0, 0, 120 * 16)
+    r.say("the wheel zooms about the pointer", r.e.state.cam.k > before.k * 1.5 && near(r.e.state.cursor, under))
+    r.say("zoom to fit", r.press(mut l, ui.key("root").child("tools").child("fit")) && r.e.state.cam.k < before.k * 1.2)
+
+    r.say("design rules run", r.press(mut l, ui.key("root").child("tools").child("drc")) && r.e.state.findings is .Some(_))
+    let first = root.child("facts").child("findings").child("f0")
+    r.say("a finding can be pressed and is brought to the middle", r.press(mut l, first) && r.e.state.cam.k >= 40.0)
+    r.shot("drc")
+}

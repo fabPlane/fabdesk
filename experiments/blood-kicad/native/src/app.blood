@@ -67,9 +67,7 @@ pub struct State {
 }
 
 pub fn State.new(move b: Board) -> State {
-    let s = State { board: move b }
-    for l in [37u32, 38, 41, 42] { s.look.hidden[l.to_u64()] = false }
-    s
+    State { board: move b }
 }
 
 fn State.picked_id(s: State) -> Option<str> { if s.look.picked is .Some(i) { .Some(s.board.items[i].id.clone()) } else { .None } }
@@ -318,7 +316,6 @@ priv fn draw_facts(mut v: ui.View<Msg>, s: State) {
     }
 }
 
-/// A row that is one press target, with whatever is drawn in it.
 priv fn draw_appearance(mut v: ui.View<Msg>, s: State) {
     v.col("appearance", ui.Box { w: .Fixed { pt: RIGHT_W }, h: .Fill }) { mut v =>
         head(mut v, "layers", "LAYERS")

@@ -86,7 +86,20 @@ pub fn Painter.board(mut p: Painter, b: Board, look: Look, cam: Camera) {
 
 pub fn Painter.set_ink(mut p: Painter, c: ui.Color) { p.ink = ui.engine.tri_solid(0.0, 0.0, 0.0, 0.0, 0.0, 0.0, c, 1.0, ui.engine.NO_CLIP, 0) }
 
-priv fn tri_meets(t: Tri, d: V2, v: Bounds) -> bool { let b = Bounds {}; b.add(t.a.add(d), 0.0); b.add(t.b.add(d), 0.0); b.add(t.c.add(d), 0.0); b.meets(v) }
+/// Whether they truly overlap: a sliver's own box can span the view without touching it.
+priv fn tri_meets(t: Tri, d: V2, v: Bounds) -> bool {
+    let (a, b, c) = (t.a.add(d), t.b.add(d), t.c.add(d))
+    let box = Bounds {}
+    box.add(a, 0.0); box.add(b, 0.0); box.add(c, 0.0)
+    box.meets(v) && !beyond(a, b, c, v) && !beyond(b, c, a, v) && !beyond(c, a, b, v)
+}
+/// All of `v` lies on the other side of the line a-b than `c`.
+priv fn beyond(a: V2, b: V2, c: V2, v: Bounds) -> bool {
+    let (nx, ny) = (a.y - b.y, b.x - a.x)
+    let side = nx * (c.x - a.x) + ny * (c.y - a.y)
+    let (x, y) = (if (nx > 0.0) == (side > 0.0) { v.x1 } else { v.x0 }, if (ny > 0.0) == (side > 0.0) { v.y1 } else { v.y0 })
+    (nx * (x - a.x) + ny * (y - a.y)) * (if side > 0.0 { 1.0f32 } else { -1.0 }) < 0.0
+}
 priv fn cap_meets(c: Cap, v: Bounds) -> bool { let b = Bounds {}; b.add(c.a, c.r); b.add(c.b, c.r); b.meets(v) }
 
 /// `sharp` as in `Tri`; the renderer has the same three flags, three bits up.
@@ -127,21 +140,17 @@ pub fn Painter.cap(mut p: Painter, a: V2, b: V2, r: f32) {
             }
         }
     }
-    p.convex()
+    p.convex(0, p.ring.len() - 1, 0)
 }
 
-/// Fills `ring` by zigzagging across it, so no triangle is a sliver.
-priv fn Painter.convex(mut p: Painter) {
-    let (i, j): (u64, u64) = (0, p.ring.len() - 1)
-    let first = true
-    while j > i + 1 {
-        p.tri(p.ring[i], p.ring[i + 1], p.ring[j], (if j == i + 2 { 0u32 } else { 2 }) | (if first { 0u32 } else { 4 }))
-        first = false
-        i += 1
-        if j == i + 1 { break }
-        p.tri(p.ring[i], p.ring[j - 1], p.ring[j], (if j == i + 2 { 0u32 } else { 1 }) | 4)
-        j -= 1
-    }
+/// Fills the ring from point `i` to point `j` by halving it, so that pieces shrink with their number: the
+/// renderer shades a triangle's whole bounding box, and strips across a disc would each cost half the disc.
+priv fn Painter.convex(mut p: Painter, i: u64, j: u64, closing: u32) {
+    if j < i + 2 { return }
+    let m = (i + j) / 2
+    p.tri(p.ring[i], p.ring[m], p.ring[j], (if m == i + 1 { 0u32 } else { 1 }) | (if j == m + 1 { 0u32 } else { 2 }) | closing)
+    p.convex(i, m, 4)
+    p.convex(m, j, 4)
 }
 
 priv fn Painter.rats(mut p: Painter, b: Board, look: Look) {

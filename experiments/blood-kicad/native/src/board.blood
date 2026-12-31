@@ -17,12 +17,15 @@ pub struct Board {
     file: str = ""
     layers: Vec<u32> = []
     nets: Vec<NetRow> = []
+    net_ids: std.Map<str, i32> = std.Map.new()
     items: Vec<Item> = []
     /// For each layer, what is on it, zones first so that tracks lie over them.
     by_layer: Vec<Vec<Slot>> = []
     rats: Vec<Rat> = []
     box: Bounds = Bounds {}
     revision: u64 = 0
+    /// KiCad's first revision is 0, so the number alone cannot say that nothing was read yet.
+    loaded: bool = false
     unrouted: u32 = 0
     /// Kinds of item KiCad sent that this prototype does not draw, with how many.
     skipped: Vec<(str, u64)> = []
@@ -39,7 +42,12 @@ pub fn nm(x: f32) -> i64 { (x.to_f64() * 1000000.0).round().to_i64() }
 pub fn pos(v: Option<kiapi.common.types.Vector2>) -> V2 { if v is .Some(p) { V2.at(mm(p.x_nm), mm(p.y_nm)) } else { V2.at(0.0, 0.0) } }
 priv fn dist(d: Option<kiapi.common.types.Distance>) -> f32 { if d is .Some(x) { mm(x.value_nm) } else { 0.0 } }
 pub fn kiid(k: Option<kiapi.common.types.KIID>) -> str { if k is .Some(x) { x.value.clone() } else { "" } }
-priv fn net_code(n: Option<kiapi.board.types.Net>) -> i32 { if n is .Some(x) && x.code is .Some(c) { c.value } else { -1 } }
+/// A small number for the net, ours alone: KiCad now tells nets apart by name only.
+priv fn Board.net_no(mut b: Board, n: Option<kiapi.board.types.Net>) -> i32 {
+    let .Some(x) = n else { return -1 }
+    if x.name.is_empty() { return -1 }
+    b.net_ids.get(x.name) catch { _ => { let no = b.net_ids.len().to_i32(); b.net_ids.insert(x.name.clone(), no); no } }
+}
 priv fn layer_no(l: kiapi.board.types.BoardLayer) -> u32 { kiapi.board.types.BoardLayer.to_i32(l).to_u32() }
 pub fn is_type(any: google.protobuf.Any, name: str) -> bool { std.text.ends_with(any.type_url, name) }
 
@@ -82,12 +90,13 @@ pub fn Board.sync(mut b: Board, mut l: Link) needs { std.sys.Net } fails { LinkE
     let ask = kiapi.common.commands.GetItems {
         header: b.header()
         types: [.KotPcbFootprint, .KotPcbTrace, .KotPcbArc, .KotPcbVia, .KotPcbZone, .KotPcbShape, .KotPcbText, .KotPcbTextbox, .KotPcbDimension, .KotPcbTable, .KotPcbBarcode, .KotPcbReferenceImage]
-        since_revision: if b.revision == 0 { .None } else { .Some(b.revision) }
+        since_revision: if b.loaded { .Some(b.revision) } else { .None }
     }
     let bytes = l.call("common.commands.GetItems", kiapi.common.commands.GetItems.encode(ask))?
     let t0 = std.perf.now_ns()
     let got = kiapi.common.commands.GetItemsResponse.decode(bytes, wire_options()) catch { e => fail unread("items", e) }
     b.revision = got.revision
+    b.loaded = true
     for gone in got.deleted_ids { b.items.retain { it => it.id != gone.value } }
     let want = Wanted {}
     let kiapi.common.commands.GetItemsResponse { items: sent, .. } = move got
@@ -150,17 +159,17 @@ fn build(mut b: Board, mut it: Item, any: google.protobuf.Any, at: u64, mut want
     let opt = wire_options()
     if is_type(any, ".Track") {
         let t = kiapi.board.types.Track.decode(any.value, opt)?
-        it.kind = .Track; it.net = net_code(t.net); it.layer = layer_no(t.r#layer); it.name = "Track"
+        it.kind = .Track; it.net = b.net_no(t.net); it.layer = layer_no(t.r#layer); it.name = "Track"
         it.parts.push(Part { layer: it.layer, net: it.net, caps: [Cap { a: pos(t.start), b: pos(t.end), r: dist(t.width) / 2.0 }] })
     } else if is_type(any, ".Arc") {
         let t = kiapi.board.types.Arc.decode(any.value, opt)?
-        it.kind = .Arc; it.net = net_code(t.net); it.layer = layer_no(t.r#layer); it.name = "Track arc"
+        it.kind = .Arc; it.net = b.net_no(t.net); it.layer = layer_no(t.r#layer); it.name = "Track arc"
         let p = Part { layer: it.layer, net: it.net }
         stroke(arc_points(pos(t.start), pos(t.mid), pos(t.end), TOL), dist(t.width) / 2.0, false, mut p.caps)
         it.parts.push(move p)
     } else if is_type(any, ".Via") {
         let t = kiapi.board.types.Via.decode(any.value, opt)?
-        it.kind = .Via; it.net = net_code(t.net); it.layer = F_CU; it.name = "Via"
+        it.kind = .Via; it.net = b.net_no(t.net); it.layer = F_CU; it.name = "Via"
         add_via(mut it, t, b.layers)
     } else if is_type(any, ".FootprintInstance") {
         let t = kiapi.board.types.FootprintInstance.decode(any.value, opt)?
@@ -170,11 +179,11 @@ fn build(mut b: Board, mut it: Item, any: google.protobuf.Any, at: u64, mut want
     } else if is_type(any, ".Zone") {
         let t = kiapi.board.types.Zone.decode(any.value, opt)?
         it.kind = .Zone; it.name = if t.name.is_empty() { "Zone" } else { t.name.clone() }
-        if t.settings is .Some(.CopperSettings(c)) { it.net = net_code(c.net) }
+        if t.settings is .Some(.CopperSettings(c)) { it.net = b.net_no(c.net) }
         add_zone(mut it, t)
     } else if is_type(any, ".BoardGraphicShape") {
         let t = kiapi.board.types.BoardGraphicShape.decode(any.value, opt)?
-        it.kind = .Shape; it.net = net_code(t.net); it.layer = layer_no(t.r#layer); it.name = "Shape"
+        it.kind = .Shape; it.net = b.net_no(t.net); it.layer = layer_no(t.r#layer); it.name = "Shape"
         if t.shape is .Some(s) { it.parts.push(shape_part(s, it.layer, it.net)) }
     } else if is_type(any, ".BoardText") {
         let t = kiapi.board.types.BoardText.decode(any.value, opt)?
@@ -258,11 +267,11 @@ fn add_footprint(mut b: Board, mut it: Item, t: kiapi.board.types.FootprintInsta
     let .Some(def) = t.definition else { return }
     for any in def.items {
         let opt = wire_options()
-        if is_type(any, ".Pad") { add_pad(mut it, kiapi.board.types.Pad.decode(any.value, opt)?, at, b.layers, mut want) }
+        if is_type(any, ".Pad") { add_pad(mut b, mut it, kiapi.board.types.Pad.decode(any.value, opt)?, at, mut want) }
         else if is_type(any, ".BoardGraphicShape") {
             let s = kiapi.board.types.BoardGraphicShape.decode(any.value, opt)?
             if s.shape is .Some(g) {
-                let i = part_on(mut it, layer_no(s.r#layer), net_code(s.net))
+                let i = part_on(mut it, layer_no(s.r#layer), b.net_no(s.net))
                 add_shape(mut it.parts[i], g)
             }
         } else if is_type(any, ".Field") {
@@ -274,14 +283,14 @@ fn add_footprint(mut b: Board, mut it: Item, t: kiapi.board.types.FootprintInsta
     }
 }
 
-priv fn add_pad(mut it: Item, p: kiapi.board.types.Pad, at: u64, layers: Vec<u32>, mut want: Wanted) {
+priv fn add_pad(mut b: Board, mut it: Item, p: kiapi.board.types.Pad, at: u64, mut want: Wanted) {
     let .Some(ps) = p.pad_stack else { return }
-    let net = net_code(p.net)
+    let net = b.net_no(p.net)
     let angle = if ps.angle is .Some(a) { a.value_degrees.to_f32() } else { 0.0 }
     let o = pos(p.position)
     for raw in ps.layers {
         let l = layer_no(raw)
-        if !layers.contains(l) || ps.copper_layers.is_empty() { continue }
+        if !b.layers.contains(l) || ps.copper_layers.is_empty() { continue }
         let e = copper_entry(ps, if is_copper(l) { l } else if l == F_MASK || l == 38 || l == 36 { F_CU } else { B_CU })
         if e.shape is .PssCircle | .PssOval {
             let i = part_on(mut it, l, net)
@@ -469,13 +478,13 @@ fn Board.fetch_nets(mut b: Board, mut l: Link) needs { std.sys.Net } fails { Lin
     let nets_bytes = l.call("board.commands.GetNets", kiapi.board.commands.GetNets.encode(kiapi.board.commands.GetNets { board: .Some(b.doc.clone()) }))?
     let nets = kiapi.board.commands.NetsResponse.decode(nets_bytes, wire_options()) catch { e => fail unread("nets", e) }
     b.nets.clear()
-    for n in nets.nets { if !n.name.is_empty() { b.nets.push(NetRow { name: n.name.clone(), code: net_code(.Some(n.clone())) }) } }
+    for n in nets.nets { if !n.name.is_empty() { b.nets.push(NetRow { name: n.name.clone(), code: b.net_no(.Some(n.clone())) }) } }
     b.nets.sort_by_key { n => n.name.clone() }
     let rats_bytes = l.call("board.commands.GetRatsnest", kiapi.board.commands.GetRatsnest.encode(kiapi.board.commands.GetRatsnest { board: .Some(b.doc.clone()) }))?
     let rats = kiapi.board.commands.RatsnestResponse.decode(rats_bytes, wire_options()) catch { e => fail unread("ratsnest", e) }
     b.unrouted = rats.unrouted_count
     b.rats.clear()
-    for e in rats.edges { b.rats.push(Rat { a: pos(e.source_position), b: pos(e.target_position), net: net_code(e.net) }) }
+    for e in rats.edges { b.rats.push(Rat { a: pos(e.source_position), b: pos(e.target_position), net: b.net_no(e.net) }) }
 }
 
 priv fn Board.index(mut b: Board) {

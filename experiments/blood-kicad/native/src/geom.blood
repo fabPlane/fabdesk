@@ -132,6 +132,23 @@ priv fn cleaned(p: [V2], ccw: bool) -> Vec<V2> {
     out
 }
 
+/// KiCad joins a zone's holes to its outline by level cuts of no width, there and back. Smoothing both
+/// sides of one would leave a faint seam, so they are not real edges either.
+priv fn uncut(ring: [V2], mut outer: Vec<bool>) {
+    let level: Vec<u64> = []
+    let n = ring.len
+    for i in 0..ring.len { if ring[i].y == ring[(i + 1) % n].y { level.push(i) } }
+    level.sort_by { i, j => if ring[i].y < ring[j].y { .Less } else if ring[i].y > ring[j].y { .Greater } else { .Equal } }
+    for k in 0..level.len() {
+        let i = level[k]
+        for m in k + 1..level.len() {
+            let j = level[m]
+            if ring[j].y != ring[i].y { break }
+            if ring[i].x == ring[(j + 1) % n].x && ring[(i + 1) % n].x == ring[j].x { outer[i] = false; outer[j] = false }
+        }
+    }
+}
+
 /// Cuts a polygon with holes into triangles by clipping ears. Holes are first joined to the outline
 /// by a bridge, so what is clipped is always one ring.
 pub fn triangulate(outline: [V2], holes: [Vec<V2>], mut into: Vec<Tri>) {
@@ -140,6 +157,7 @@ pub fn triangulate(outline: [V2], holes: [Vec<V2>], mut into: Vec<Tri>) {
     let ring: Vec<V2> = move edge
     // `outer[i]`: the side from point i to the next is a real edge of the polygon, not a cut.
     let outer: Vec<bool> = Vec.filled(ring.len(), true)
+    uncut(ring, mut outer)
     let inner: Vec<Vec<V2>> = []
     for h in holes { let c = cleaned(h, false); if c.len() >= 3 { inner.push(move c) } }
     inner.sort_by { a, b => if rightmost(a) > rightmost(b) { .Less } else { .Greater } }
@@ -212,7 +230,7 @@ priv fn clip_ears(move pts: Vec<V2>, move outer: Vec<bool>, mut into: Vec<Tri>) 
         let forced = missed > left
         let ear = turn > 0.0 && (forced || !blocked(pts, prev, next, mut reflex, p, at, q))
         if ear || turn == 0.0 || missed > 2 * left {
-            if turn != 0.0 { into.push(Tri { a: pts[p], b: pts[at], c: pts[q], sharp: sharp_sides(outer[p], outer[at], false) }) }
+            if turn != 0.0 { split_sliver(Tri { a: pts[p], b: pts[at], c: pts[q], sharp: sharp_sides(outer[p], outer[at], false) }, mut into) }
             // The new side p-q is a cut, unless the corner was flat and both halves were real edges.
             outer[p] = turn == 0.0 && outer[p] && outer[at]
             next[p] = q
@@ -225,7 +243,7 @@ priv fn clip_ears(move pts: Vec<V2>, move outer: Vec<bool>, mut into: Vec<Tri>) 
         } else { at = q; missed += 1 }
     }
     let (p, q) = (prev[at], next[at])
-    if cross(pts[p], pts[at], pts[q]) != 0.0 { into.push(Tri { a: pts[p], b: pts[at], c: pts[q], sharp: sharp_sides(outer[p], outer[at], outer[q]) }) }
+    if cross(pts[p], pts[at], pts[q]) != 0.0 { split_sliver(Tri { a: pts[p], b: pts[at], c: pts[q], sharp: sharp_sides(outer[p], outer[at], outer[q]) }, mut into) }
 }
 
 priv fn sharp_sides(ab: bool, bc: bool, ca: bool) -> u32 { (if ab { 0u32 } else { 1 }) | (if bc { 0u32 } else { 2 }) | (if ca { 0u32 } else { 4 }) }
@@ -245,4 +263,20 @@ priv fn blocked(pts: Vec<V2>, prev: Vec<u64>, next: Vec<u64>, mut reflex: Vec<u6
         if cross(pts[prev[r]], v, pts[next[r]]) < 0.0 { return true }
     }
     false
+}
+
+/// The renderer shades a triangle's whole bounding box, so a long slanted sliver costs far more than it
+/// covers. Halves its longest side until the pieces fit their boxes well enough.
+pub fn split_sliver(t: Tri, mut into: Vec<Tri>) {
+    let (w, h) = (std.f32.max(t.a.x, std.f32.max(t.b.x, t.c.x)) - std.f32.min(t.a.x, std.f32.min(t.b.x, t.c.x)), std.f32.max(t.a.y, std.f32.max(t.b.y, t.c.y)) - std.f32.min(t.a.y, std.f32.min(t.b.y, t.c.y)))
+    let area = ((t.b.x - t.a.x) * (t.c.y - t.a.y) - (t.b.y - t.a.y) * (t.c.x - t.a.x)).abs() / 2.0
+    if w * h < 4.0 || w * h < area * 8.0 { into.push(t); return }
+    let (ab, bc, ca) = (t.b.sub(t.a).len(), t.c.sub(t.b).len(), t.a.sub(t.c).len())
+    // Turn it so that a-b is the longest side; the flags go round with the sides.
+    let u = if ab >= bc && ab >= ca { t }
+        else if bc >= ca { Tri { a: t.b, b: t.c, c: t.a, sharp: (t.sharp >> 1) | ((t.sharp & 1) << 2) } }
+        else { Tri { a: t.c, b: t.a, c: t.b, sharp: (t.sharp >> 2) | ((t.sharp & 3) << 1) } }
+    let m = V2.at((u.a.x + u.b.x) / 2.0, (u.a.y + u.b.y) / 2.0)
+    split_sliver(Tri { a: u.a, b: m, c: u.c, sharp: (u.sharp & 5) | 2 }, mut into)
+    split_sliver(Tri { a: m, b: u.b, c: u.c, sharp: (u.sharp & 3) | 4 }, mut into)
 }

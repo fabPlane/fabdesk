@@ -78,3 +78,39 @@ test "hit testing a track and a triangle" {
     assert c.hit(V2.at(5.0, 0.4), 0.0) && !c.hit(V2.at(5.0, 0.6), 0.0) && c.hit(V2.at(5.0, 0.6), 0.2)
     assert c.hit(V2.at(10.3, 0.3), 0.0) && !c.hit(V2.at(10.5, 0.5), 0.0)
 }
+
+test "splitting a sliver keeps its area and which sides are real" {
+    let t = Tri { a: V2.at(0.0, 0.0), b: V2.at(40.0, 40.0), c: V2.at(40.0, 41.0), sharp: 4 }
+    let ts: Vec<Tri> = []
+    split_sliver(t, mut ts)
+    assert ts.len() > 4
+    assert (covered(ts) - covered([t])).abs() < 0.001
+    let boxes: f32 = 0.0
+    // The real sides A-B and B-C, 56.6 and 1 long; C-A was shared and stays so.
+    let real: f32 = 0.0
+    for s in ts {
+        let b = Bounds {}
+        b.add(s.a, 0.0); b.add(s.b, 0.0); b.add(s.c, 0.0)
+        boxes += (b.x1 - b.x0) * (b.y1 - b.y0)
+        if s.sharp & 1 == 0 { real += s.b.sub(s.a).len() }
+        if s.sharp & 2 == 0 { real += s.c.sub(s.b).len() }
+        if s.sharp & 4 == 0 { real += s.a.sub(s.c).len() }
+    }
+    assert boxes < 40.0 * 41.0 / 4.0
+    assert (real - 40.0 * 2.0f32.sqrt() - 1.0).abs() < 0.01
+}
+
+test "a cut to a hole is not a real edge" {
+    // A square with a square hole, joined by a cut at y = 4 as KiCad's fills are.
+    let p: Vec<V2> = [V2.at(0.0, 0.0), V2.at(10.0, 0.0), V2.at(10.0, 10.0), V2.at(0.0, 10.0), V2.at(0.0, 4.0), V2.at(4.0, 4.0), V2.at(4.0, 6.0), V2.at(6.0, 6.0), V2.at(6.0, 4.0), V2.at(4.0, 4.0), V2.at(0.0, 4.0)]
+    let ts: Vec<Tri> = []
+    triangulate(p, [], mut ts)
+    assert (covered(ts) - 96.0).abs() < 0.001
+    for t in ts {
+        let sides: [(V2, V2); 3] = [(t.a, t.b), (t.b, t.c), (t.c, t.a)]
+        for i in 0..3u64 {
+            let (a, b) = sides[i]
+            if a.y == 4.0 && b.y == 4.0 && std.f32.max(a.x, b.x) <= 4.0 { assert t.sharp & (1u32 << i.to_u32()) != 0 }
+        }
+    }
+}

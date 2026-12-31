@@ -16,10 +16,10 @@ pub fn main() -> u8 {
         defer e.sh.close()
         if !e.sh.is_open() { std.sys.Stdio.eprintln("no window"); return 2 }
         if !shot.is_empty() {
-            for _ in 0..3u64 { let _ = e.turn(mut l) }
+            for _ in 0..3u64 { let _ = e.turn(mut l, 100) }
             return if e.sh.screenshot(shot) { 0 } else { 3 }
         }
-        while e.turn(mut l) {}
+        while e.turn(mut l, 100) {}
         0
     }
 }
@@ -37,9 +37,10 @@ pub fn Editor.open(move b: Board, mode: ui.SurfaceMode) -> Editor needs { ui.Win
 pub fn canvas_id() -> ui.Id { ui.key("root").child("middle").child("canvas") }
 
 /// One turn of the window loop: input, KiCad's work, then a frame if anything changed.
-pub fn Editor.turn(mut e: Editor, mut l: Link) -> bool needs { std.sys.Net, ui.WindowHost } {
+/// Waits up to `wait` ms for input, then answers it.
+pub fn Editor.turn(mut e: Editor, mut l: Link, wait: u64) -> bool needs { std.sys.Net, ui.WindowHost } {
     let into: [ui.engine.HostEvent] = std.buf.slice_mut<ui.engine.HostEvent>(mut e.events, 0, 64)
-    if !e.sh.poll_inputs_with(12, mut into, mut e.scene, mut e.state, ui.OutlineText { advance: 8.5 }, draw, on) { return false }
+    if !e.sh.poll_inputs_with(wait, mut into, mut e.scene, mut e.state, ui.OutlineText { advance: 8.5 }, draw, on) { return false }
     if run_jobs(mut l, mut e.state) { e.scene.invalidate() }
     e.frame()
     true
