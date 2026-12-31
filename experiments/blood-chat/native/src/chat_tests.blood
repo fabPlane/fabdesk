@@ -5,7 +5,7 @@ priv const MIXED: str = "# Title\n\nHello **bold** and `code` with [a link](http
 test "markdown becomes the blocks the view draws" {
     let b = parse_markdown(MIXED)
     let kinds = [x.kind for x in b]
-    assert kinds.len() == 8
+    assert kinds.len() == 9
     assert b[0].kind == .Heading && b[0].level == 1
     assert b[1].runs.any { r => r.bold && r.text == "bold" }
     assert b[1].runs.any { r => r.code && r.text == "code" }
@@ -17,6 +17,7 @@ test "markdown becomes the blocks the view draws" {
     assert b[6].kind == .Code && b[6].lang == "ts"
     assert b[7].kind == .Table && b[7].cols == 2 && b[7].cells.len() == 4
     assert b[7].cells[3][0].text == "x|y"
+    assert b[8].kind == .Rule
 }
 
 test "script links and raw html stay inert text" {

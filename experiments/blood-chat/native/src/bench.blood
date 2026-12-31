@@ -23,6 +23,7 @@ fn run() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, ui.WindowHost } {
     }
     times.sort()
     let n = times.len()
-    std.sys.Stdio.println("steps=${n} p50_us=${times[n / 2] / 1000} p95_us=${times[n * 95 / 100] / 1000} max_us=${times[n - 1] / 1000}")
+    let line = "steps=${n} p50_us=${times[n / 2] / 1000} p95_us=${times[n * 95 / 100] / 1000} max_us=${times[n - 1] / 1000}\n"
+    try { std.sys.Stdio.write_out(line)? } catch { _ => return 1 }
     0
 }

@@ -36,13 +36,16 @@ pub fn break_lines(runs: [Run], width: f32, measure: |u64, str| -> f32) -> Vec<V
             }
             let end = advance(at, text)
             let piece = text[at..end].clone()
-            let w = measure(r, piece.trim_end())
+            let word = piece.trim_end()
+            let w = measure(r, word)
             if x > 0.0 && x + w > width {
                 lines.push(std.mem.replace(mut line, []))
                 x = 0.0
             }
             if w <= width {
-                x += measure(r, piece)
+                // Word and space apart: the host's width cache is small, and " " is one shared entry.
+                let space = piece[word.len()..piece.len()].clone()
+                x += w + measure(r, space)
                 put(mut line, r, piece)
                 at = end
                 continue
