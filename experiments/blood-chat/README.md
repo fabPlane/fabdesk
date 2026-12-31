@@ -18,12 +18,13 @@ More: [projects, all native](screenshots/app-home-projects.png), [parts, all nat
 
 | Drawn by | Views | Why |
 |---|---|---|
-| Blood | Projects, open source list, overview, parts, checks, file list and text files, notes, chat, five settings switches, PDFs with darkline (below) | Text, lists, tables and pictures |
+| Blood | Home, projects, open source list, overview, parts, checks, file list and text files, notes, chat, five settings switches, PDFs with darkline (below) | Text, lists, tables and pictures |
 | Web view, needed | 2D, 3D, layers, schematic, routing, placement, artwork, connections, history, mechanical, output library, models and video, changes, sketch, model files | three.js, Excalidraw, video and interactive SVG canvases. Blood has an `svg` package, but it does not draw text and was not tried |
-| Web view, for now | Pictures, export files, updates, comments, work, parts inventory, full settings | Pictures, forms and lists that Blood could likely draw; not ported |
+| Web view, for now | The New project and Import dialogs, pictures, export files, updates, comments, work, parts inventory, full settings | Pictures, forms and lists that Blood could likely draw; not ported |
 
 The native screens are simpler than the app's. They mostly read: notes cannot be edited, checks cannot be run,
-sending a chat message is off (it would start a real agent), and Approve or an answer changes only this window.
+sending a chat message is off (it would start a real agent), so the home screen's text box and
+sketch, image and artwork buttons do nothing yet, and Approve or an answer changes only this window.
 
 ## How the web view fits
 
@@ -43,8 +44,6 @@ the current app, not a replacement for it. It is macOS only.
 |---|---|
 | 3D canvas on screen after launch | 1.0–1.4 s |
 | Idle CPU | about 2% of one core |
-| Release program, stripped | 3.8 MB |
-| Built web page | 23.9 MB, 455 files |
 | Memory with WebKit's helpers | about 280 MB (93 MB on Projects) |
 
 No matching measurement of the Electron app was taken, and the core is not included.
@@ -58,6 +57,17 @@ right after typing were sometimes lost, New project's Create button among them; 
 
 Known limits: requests to the core block the window, a text file shows its first 20 KB, and chat
 images are not loaded from the core.
+
+## Size
+
+Against fabPlane 0.4.86 for Apple silicon, which is 1,326 MB installed:
+
+| | Electron app | Blood prototype |
+|---|---:|---:|
+| App frame and interface | 337 MB | about 73 MB: program 3.8, web views 23.9, darkline 45 |
+| Core, KiCad and its libraries, routers | about 980 MB | the same |
+
+So a full Blood app would be about 1.05 GB installed, roughly 20% smaller. macOS supplies WebKit.
 
 ## PDFs with darkline
 
