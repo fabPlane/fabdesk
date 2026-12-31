@@ -1,0 +1,59 @@
+namespace fabchat
+
+const WIN_W: f32 = 1100.0
+const WIN_H: f32 = 860.0
+
+/// `FABCHAT_THREAD` names the JSON file (a `Message[]` as the core returns it). `FABCHAT_FROM`
+/// skips that many messages, which is how a still picture can show the lower part of a thread.
+pub fn main() -> u8 {
+    provide { std.sys.Host, ui.WindowHost } { start() }
+}
+
+priv fn load(path: str) -> State needs { std.sys.Fs } fails { std.sys.IoError, std.json.Bad } {
+    State.new(decode_thread(std.sys.Fs.read_text(path)?)?)
+}
+
+priv fn load_picture(mut sh: ui.Window, path: str, file: str) -> Option<Picture> needs { std.sys.Fs, ui.WindowHost } {
+    let pixels = try { image.decode(std.sys.Fs.read_bytes(file)?, image.Caps {})? } catch { _ => return .None }
+    let id = sh.upload_image(pixels.pixels.view_of(), pixels.w.to_u64(), pixels.h.to_u64())
+    if id.is_none() { return .None }
+    .Some(Picture { path: path.clone(), id, w: pixels.w.to_f32(), h: pixels.h.to_f32() })
+}
+
+fn start() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, ui.WindowHost } {
+    let path = std.sys.Env.var("FABCHAT_THREAD") ?? "../fixtures/thread.json"
+    let from = std.num.parse_u64(std.sys.Env.var("FABCHAT_FROM") ?? "0") ?? 0u64
+    let state = try { load(path)? } catch {
+        std.sys.IoError { .. } => { std.sys.Stdio.eprintln("cannot read ${path}"); return 1 }
+        std.json.Bad { .. } => { std.sys.Stdio.eprintln("not a thread: ${path}"); return 1 }
+    }
+    for _ in 0..std.num.min(from, state.messages.len()) { let _ = state.messages.remove(0); let _ = state.docs.remove(0) }
+
+    let sh = ui.Window.open(WIN_W, WIN_H, "fabPlane (Blood prototype)", .Dark, ui.SurfaceMode.Standard {})
+    if !sh.is_open() { return 2 }
+    defer sh.close()
+    let dir = match std.text.rsplit_once(path, "/") catch { NotFound { .. } => std.text.Pair { a: ".", b: "" } } { p => p.a }
+    let pictures: Vec<Picture> = []
+    for m in state.messages {
+        for p in m.parts {
+            if p is .Image { path: rel } {
+                if load_picture(mut sh, rel, "${dir}/${rel}") is .Some(pic) { pictures.push(pic) }
+            }
+        }
+    }
+    state.pictures = move pictures
+
+    let scene = ui.Scene.open<Msg>(512, WIN_W, WIN_H)
+    let ev: buf<ui.engine.HostEvent> = std.buf.filled<ui.engine.HostEvent>(16, ui.engine.HostEvent { kind: 0u32, mods: 0u32, a: 0, b: 0, t_ns: 0u64 })
+    let text = ui.OutlineText { advance: 8.5 }
+    let open = true
+    while open {
+        let kind = scene.step_with(state, mut sh, text, draw)
+        if !(kind is ui.engine.FrameKind.Idle) { let _ = sh.present(mut scene, kind, scene.wants_frame()) }
+        open = {
+            let into = std.buf.slice_mut<ui.engine.HostEvent>(mut ev, 0u64, 16u64)
+            sh.poll_inputs_with(12u64, mut into, mut scene, mut state, text, draw, on)
+        }
+    }
+    0
+}

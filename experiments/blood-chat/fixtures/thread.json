@@ -1,0 +1,114 @@
+[
+ {
+  "id": "m1",
+  "role": "user",
+  "contentMd": "Can you check the USB-C sensor board and fix the DRC errors?",
+  "parts": []
+ },
+ {
+  "id": "m2",
+  "role": "assistant",
+  "contentMd": "",
+  "parts": [
+   {
+    "type": "thinking",
+    "text": "The board has 3 clearance errors near J1.\nCheck the net classes first."
+   },
+   {
+    "type": "tool_use",
+    "id": "t1",
+    "name": "mcp__fabdesk__board_check",
+    "input": {
+     "projectId": "demo",
+     "checks": [
+      "drc",
+      "erc"
+     ],
+     "severity": "project"
+    }
+   },
+   {
+    "type": "tool_result",
+    "id": "t1",
+    "output": {
+     "content": [
+      {
+       "type": "text",
+       "text": "DRC: 3 errors, 1 warning\nERC: clean"
+      }
+     ]
+    }
+   },
+   {
+    "type": "text",
+    "text": "## DRC results\n\nI found **3 clearance errors** near `J1`, all on the *USB* pair. The rule wants ~~0.1 mm~~ **0.15 mm**, see [the design rules](https://fabplane.com/rules).\n\n| Net | Gap | Rule | Status |\n|---|---|---|---|\n| `USB_DP` | 0.11 mm | 0.15 mm | **fails** |\n| `USB_DN` | 0.12 mm | 0.15 mm | **fails** |\n| `VBUS` | 0.20 mm | 0.15 mm | ok |\n\n1. Widen the pair spacing\n2. Move `R4` out of the way\n   - keep the 5.1 kΩ pull-down close to J1\n3. Re-run the check\n\n> Pads under 0.4 mm pitch may still need a waiver.\n\n```ts\n// widen the pair\nconst rules = await board.netClass(\"USB\");\nrules.set({ clearance: 0.15, width: 0.2 });\n```\n"
+   },
+   {
+    "type": "approval",
+    "requestId": "a1",
+    "tool": "pcb_copper",
+    "input": {
+     "net": "USB_DP",
+     "action": "reroute",
+     "clearance": 0.15
+    },
+    "summary": "pcb_copper reroute USB_DP",
+    "decision": "pending"
+   }
+  ]
+ },
+ {
+  "id": "m3",
+  "role": "assistant",
+  "contentMd": "",
+  "parts": [
+   {
+    "type": "image",
+    "path": "board.png",
+    "mime": "image/png"
+   },
+   {
+    "type": "question",
+    "requestId": "q1",
+    "question": "Which finish should I export for?",
+    "options": [
+     "ENIG, better for the 0.4 mm pitch part",
+     "HASL, cheaper"
+    ],
+    "answer": null
+   },
+   {
+    "type": "hologram",
+    "payload": {
+     "from": "a newer core",
+     "n": 1
+    }
+   },
+   {
+    "type": "tool_use",
+    "id": "t2",
+    "name": "bash",
+    "input": {
+     "command": "kicad-cli pcb drc board.kicad_pcb"
+    }
+   },
+   {
+    "type": "tool_result",
+    "id": "t2",
+    "output": "error: board.kicad_pcb: no such file",
+    "isError": true
+   }
+  ]
+ },
+ {
+  "id": "m4",
+  "role": "assistant",
+  "contentMd": "",
+  "parts": [
+   {
+    "type": "text",
+    "text": "### Things a model can send\n\nRaw HTML: <b onclick=\"alert(1)\">bold?</b> and a [script link](javascript:alert(1)).\n\n<script>alert('hi')</script>\n\nMixed scripts: 日本語の文章がここに入ります、改行できますか。 مرحبا بالعالم and emoji 👩‍🔧🇯🇵.\n\nOne long token: https://fabplane.com/reports/a1b2c3d4a1b2c3d4a1b2c3d4a1b2c3d4a1b2c3d4a1b2c3d4a1b2c3d4a1b2c3d4a1b2c3d4a1b2c3d4a1b2c3d4a1b2c3d4a1b2c3d4a1b2c3d4a1b2c3d4a1b2c3d4a1b2c3d4a1b2c3d4a1b2c3d4a1b2c3d4\n\nMath stays text: $V = I \\cdot R$\n\n```mermaid\nflowchart LR\n  A[Schematic] --> B[PCB] --> C[Gerbers]\n```\n\n```json\n{\"unclosed\": [1, 2,\n```\n\n- [x] parsed\n- [ ] drawn\n  - nested\n    - deeper\n\nAn unfinished fence:\n\n```py\nnet[0] = route(from: \"U1.0\", to: \"J1.0\")  # 0\nnet[1] = route(from: \"U1.1\", to: \"J1.1\")  # 1\nnet[2] = route(from: \"U1.2\", to: \"J1.2\")  # 2\nnet[3] = route(from: \"U1.3\", to: \"J1.3\")  # 3\nnet[4] = route(from: \"U1.4\", to: \"J1.4\")  # 4\nnet[5] = route(from: \"U1.5\", to: \"J1.5\")  # 5\nnet[6] = route(from: \"U1.6\", to: \"J1.6\")  # 6\nnet[7] = route(from: \"U1.7\", to: \"J1.7\")  # 7\nnet[8] = route(from: \"U1.8\", to: \"J1.8\")  # 8\nnet[9] = route(from: \"U1.9\", to: \"J1.9\")  # 9\nnet[10] = route(from: \"U1.10\", to: \"J1.10\")  # 10\nnet[11] = route(from: \"U1.11\", to: \"J1.11\")  # 11\nnet[12] = route(from: \"U1.12\", to: \"J1.12\")  # 12\nnet[13] = route(from: \"U1.13\", to: \"J1.13\")  # 13\nnet[14] = route(from: \"U1.14\", to: \"J1.14\")  # 14\nnet[15] = route(from: \"U1.15\", to: \"J1.15\")  # 15\nnet[16] = route(from: \"U1.16\", to: \"J1.16\")  # 16\nnet[17] = route(from: \"U1.17\", to: \"J1.17\")  # 17\nnet[18] = route(from: \"U1.18\", to: \"J1.18\")  # 18\nnet[19] = route(from: \"U1.19\", to: \"J1.19\")  # 19\nnet[20] = route(from: \"U1.20\", to: \"J1.20\")  # 20\nnet[21] = route(from: \"U1.21\", to: \"J1.21\")  # 21\nnet[22] = route(from: \"U1.22\", to: \"J1.22\")  # 22\nnet[23] = route(from: \"U1.23\", to: \"J1.23\")  # 23\nnet[24] = route(from: \"U1.24\", to: \"J1.24\")  # 24\nnet[25] = route(from: \"U1.25\", to: \"J1.25\")  # 25\nnet[26] = route(from: \"U1.26\", to: \"J1.26\")  # 26\nnet[27] = route(from: \"U1.27\", to: \"J1.27\")  # 27\nnet[28] = route(from: \"U1.28\", to: \"J1.28\")  # 28\nnet[29] = route(from: \"U1.29\", to: \"J1.29\")  # 29\nnet[30] = route(from: \"U1.30\", to: \"J1.30\")  # 30\nnet[31] = route(from: \"U1.31\", to: \"J1.31\")  # 31\nnet[32] = route(from: \"U1.32\", to: \"J1.32\")  # 32\nnet[33] = route(from: \"U1.33\", to: \"J1.33\")  # 33\nnet[34] = route(from: \"U1.34\", to: \"J1.34\")  # 34\nnet[35] = route(from: \"U1.35\", to: \"J1.35\")  # 35\nnet[36] = route(from: \"U1.36\", to: \"J1.36\")  # 36\nnet[37] = route(from: \"U1.37\", to: \"J1.37\")  # 37\nnet[38] = route(from: \"U1.38\", to: \"J1.38\")  # 38\nnet[39] = route(from: \"U1.39\", to: \"J1.39\")  # 39\nnet[40] = route(from: \"U1.40\", to: \"J1.40\")  # 40\nnet[41] = route(from: \"U1.41\", to: \"J1.41\")  # 41\nnet[42] = route(from: \"U1.42\", to: \"J1.42\")  # 42\nnet[43] = route(from: \"U1.43\", to: \"J1.43\")  # 43\nnet[44] = route(from: \"U1.44\", to: \"J1.44\")  # 44\nnet[45] = route(from: \"U1.45\", to: \"J1.45\")  # 45\nnet[46] = route(from: \"U1.46\", to: \"J1.46\")  # 46\nnet[47] = route(from: \"U1.47\", to: \"J1.47\")  # 47\nnet[48] = route(from: \"U1.48\", to: \"J1.48\")  # 48\nnet[49] = route(from: \"U1.49\", to: \"J1.49\")  # 49\nnet[50] = route(from: \"U1.50\", to: \"J1.50\")  # 50\nnet[51] = route(from: \"U1.51\", to: \"J1.51\")  # 51\nnet[52] = route(from: \"U1.52\", to: \"J1.52\")  # 52\nnet[53] = route(from: \"U1.53\", to: \"J1.53\")  # 53\nnet[54] = route(from: \"U1.54\", to: \"J1.54\")  # 54\nnet[55] = route(from: \"U1.55\", to: \"J1.55\")  # 55\nnet[56] = route(from: \"U1.56\", to: \"J1.56\")  # 56\nnet[57] = route(from: \"U1.57\", to: \"J1.57\")  # 57\nnet[58] = route(from: \"U1.58\", to: \"J1.58\")  # 58\nnet[59] = route(from: \"U1.59\", to: \"J1.59\")  # 59\nnet[60] = route(from: \"U1.60\", to: \"J1.60\")  # 60\nnet[61] = route(from: \"U1.61\", to: \"J1.61\")  # 61\nnet[62] = route(from: \"U1.62\", to: \"J1.62\")  # 62\nnet[63] = route(from: \"U1.63\", to: \"J1.63\")  # 63\nnet[64] = route(from: \"U1.64\", to: \"J1.64\")  # 64\nnet[65] = route(from: \"U1.65\", to: \"J1.65\")  # 65\nnet[66] = route(from: \"U1.66\", to: \"J1.66\")  # 66\nnet[67] = route(from: \"U1.67\", to: \"J1.67\")  # 67\nnet[68] = route(from: \"U1.68\", to: \"J1.68\")  # 68\nnet[69] = route(from: \"U1.69\", to: \"J1.69\")  # 69\nnet[70] = route(from: \"U1.70\", to: \"J1.70\")  # 70\nnet[71] = route(from: \"U1.71\", to: \"J1.71\")  # 71\nnet[72] = route(from: \"U1.72\", to: \"J1.72\")  # 72\nnet[73] = route(from: \"U1.73\", to: \"J1.73\")  # 73\nnet[74] = route(from: \"U1.74\", to: \"J1.74\")  # 74\nnet[75] = route(from: \"U1.75\", to: \"J1.75\")  # 75\nnet[76] = route(from: \"U1.76\", to: \"J1.76\")  # 76\nnet[77] = route(from: \"U1.77\", to: \"J1.77\")  # 77\nnet[78] = route(from: \"U1.78\", to: \"J1.78\")  # 78\nnet[79] = route(from: \"U1.79\", to: \"J1.79\")  # 79\nnet[80] = route(from: \"U1.80\", to: \"J1.80\")  # 80\nnet[81] = route(from: \"U1.81\", to: \"J1.81\")  # 81\nnet[82] = route(from: \"U1.82\", to: \"J1.82\")  # 82\nnet[83] = route(from: \"U1.83\", to: \"J1.83\")  # 83\nnet[84] = route(from: \"U1.84\", to: \"J1.84\")  # 84\nnet[85] = route(from: \"U1.85\", to: \"J1.85\")  # 85\nnet[86] = route(from: \"U1.86\", to: \"J1.86\")  # 86\nnet[87] = route(from: \"U1.87\", to: \"J1.87\")  # 87\nnet[88] = route(from: \"U1.88\", to: \"J1.88\")  # 88\nnet[89] = route(from: \"U1.89\", to: \"J1.89\")  # 89\nnet[90] = route(from: \"U1.90\", to: \"J1.90\")  # 90\nnet[91] = route(from: \"U1.91\", to: \"J1.91\")  # 91\nnet[92] = route(from: \"U1.92\", to: \"J1.92\")  # 92\nnet[93] = route(from: \"U1.93\", to: \"J1.93\")  # 93\nnet[94] = route(from: \"U1.94\", to: \"J1.94\")  # 94\nnet[95] = route(from: \"U1.95\", to: \"J1.95\")  # 95\nnet[96] = route(from: \"U1.96\", to: \"J1.96\")  # 96\nnet[97] = route(from: \"U1.97\", to: \"J1.97\")  # 97\nnet[98] = route(from: \"U1.98\", to: \"J1.98\")  # 98\nnet[99] = route(from: \"U1.99\", to: \"J1.99\")  # 99\nnet[100] = route(from: \"U1.100\", to: \"J1.100\")  # 100\nnet[101] = route(from: \"U1.101\", to: \"J1.101\")  # 101\nnet[102] = route(from: \"U1.102\", to: \"J1.102\")  # 102\nnet[103] = route(from: \"U1.103\", to: \"J1.103\")  # 103\nnet[104] = route(from: \"U1.104\", to: \"J1.104\")  # 104\nnet[105] = route(from: \"U1.105\", to: \"J1.105\")  # 105\nnet[106] = route(from: \"U1.106\", to: \"J1.106\")  # 106\nnet[107] = route(from: \"U1.107\", to: \"J1.107\")  # 107\nnet[108] = route(from: \"U1.108\", to: \"J1.108\")  # 108\nnet[109] = route(from: \"U1.109\", to: \"J1.109\")  # 109\nnet[110] = route(from: \"U1.110\", to: \"J1.110\")  # 110\nnet[111] = route(from: \"U1.111\", to: \"J1.111\")  # 111\nnet[112] = route(from: \"U1.112\", to: \"J1.112\")  # 112\nnet[113] = route(from: \"U1.113\", to: \"J1.113\")  # 113\nnet[114] = route(from: \"U1.114\", to: \"J1.114\")  # 114\nnet[115] = route(from: \"U1.115\", to: \"J1.115\")  # 115\nnet[116] = route(from: \"U1.116\", to: \"J1.116\")  # 116\nnet[117] = route(from: \"U1.117\", to: \"J1.117\")  # 117\nnet[118] = route(from: \"U1.118\", to: \"J1.118\")  # 118\nnet[119] = route(from: \"U1.119\", to: \"J1.119\")  # 119\nnet[120] = route(from: \"U1.120\", to: \"J1.120\")  # 120\nnet[121] = route(from: \"U1.121\", to: \"J1.121\")  # 121\nnet[122] = route(from: \"U1.122\", to: \"J1.122\")  # 122\nnet[123] = route(from: \"U1.123\", to: \"J1.123\")  # 123\nnet[124] = route(from: \"U1.124\", to: \"J1.124\")  # 124\nnet[125] = route(from: \"U1.125\", to: \"J1.125\")  # 125\nnet[126] = route(from: \"U1.126\", to: \"J1.126\")  # 126\nnet[127] = route(from: \"U1.127\", to: \"J1.127\")  # 127\nnet[128] = route(from: \"U1.128\", to: \"J1.128\")  # 128\nnet[129] = route(from: \"U1.129\", to: \"J1.129\")  # 129\nnet[130] = route(from: \"U1.130\", to: \"J1.130\")  # 130\nnet[131] = route(from: \"U1.131\", to: \"J1.131\")  # 131\nnet[132] = route(from: \"U1.132\", to: \"J1.132\")  # 132\nnet[133] = route(from: \"U1.133\", to: \"J1.133\")  # 133\nnet[134] = route(from: \"U1.134\", to: \"J1.134\")  # 134\nnet[135] = route(from: \"U1.135\", to: \"J1.135\")  # 135\nnet[136] = route(from: \"U1.136\", to: \"J1.136\")  # 136\nnet[137] = route(from: \"U1.137\", to: \"J1.137\")  # 137\nnet[138] = route(from: \"U1.138\", to: \"J1.138\")  # 138\nnet[139] = route(from: \"U1.139\", to: \"J1.139\")  # 139\nnet[140] = route(from: \"U1.140\", to: \"J1.140\")  # 140\nnet[141] = route(from: \"U1.141\", to: \"J1.141\")  # 141\nnet[142] = route(from: \"U1.142\", to: \"J1.142\")  # 142\nnet[143] = route(from: \"U1.143\", to: \"J1.143\")  # 143\nnet[144] = route(from: \"U1.144\", to: \"J1.144\")  # 144\nnet[145] = route(from: \"U1.145\", to: \"J1.145\")  # 145\nnet[146] = route(from: \"U1.146\", to: \"J1.146\")  # 146\nnet[147] = route(from: \"U1.147\", to: \"J1.147\")  # 147\nnet[148] = route(from: \"U1.148\", to: \"J1.148\")  # 148\nnet[149] = route(from: \"U1.149\", to: \"J1.149\")  # 149\nnet[150] = route(from: \"U1.150\", to: \"J1.150\")  # 150\nnet[151] = route(from: \"U1.151\", to: \"J1.151\")  # 151\nnet[152] = route(from: \"U1.152\", to: \"J1.152\")  # 152\nnet[153] = route(from: \"U1.153\", to: \"J1.153\")  # 153\nnet[154] = route(from: \"U1.154\", to: \"J1.154\")  # 154\nnet[155] = route(from: \"U1.155\", to: \"J1.155\")  # 155\nnet[156] = route(from: \"U1.156\", to: \"J1.156\")  # 156\nnet[157] = route(from: \"U1.157\", to: \"J1.157\")  # 157\nnet[158] = route(from: \"U1.158\", to: \"J1.158\")  # 158\nnet[159] = route(from: \"U1.159\", to: \"J1.159\")  # 159\nnet[160] = route(from: \"U1.160\", to: \"J1.160\")  # 160\nnet[161] = route(from: \"U1.161\", to: \"J1.161\")  # 161\nnet[162] = route(from: \"U1.162\", to: \"J1.162\")  # 162\nnet[163] = route(from: \"U1.163\", to: \"J1.163\")  # 163\nnet[164] = route(from: \"U1.164\", to: \"J1.164\")  # 164\nnet[165] = route(from: \"U1.165\", to: \"J1.165\")  # 165\nnet[166] = route(from: \"U1.166\", to: \"J1.166\")  # 166\nnet[167] = route(from: \"U1.167\", to: \"J1.167\")  # 167\nnet[168] = route(from: \"U1.168\", to: \"J1.168\")  # 168\nnet[169] = route(from: \"U1.169\", to: \"J1.169\")  # 169\nnet[170] = route(from: \"U1.170\", to: \"J1.170\")  # 170\nnet[171] = route(from: \"U1.171\", to: \"J1.171\")  # 171\nnet[172] = route(from: \"U1.172\", to: \"J1.172\")  # 172\nnet[173] = route(from: \"U1.173\", to: \"J1.173\")  # 173\nnet[174] = route(from: \"U1.174\", to: \"J1.174\")  # 174\nnet[175] = route(from: \"U1.175\", to: \"J1.175\")  # 175\nnet[176] = route(from: \"U1.176\", to: \"J1.176\")  # 176\nnet[177] = route(from: \"U1.177\", to: \"J1.177\")  # 177\nnet[178] = route(from: \"U1.178\", to: \"J1.178\")  # 178\nnet[179] = route(from: \"U1.179\", to: \"J1.179\")  # 179\nnet[180] = route(from: \"U1.180\", to: \"J1.180\")  # 180\nnet[181] = route(from: \"U1.181\", to: \"J1.181\")  # 181\nnet[182] = route(from: \"U1.182\", to: \"J1.182\")  # 182\nnet[183] = route(from: \"U1.183\", to: \"J1.183\")  # 183\nnet[184] = route(from: \"U1.184\", to: \"J1.184\")  # 184\nnet[185] = route(from: \"U1.185\", to: \"J1.185\")  # 185\nnet[186] = route(from: \"U1.186\", to: \"J1.186\")  # 186\nnet[187] = route(from: \"U1.187\", to: \"J1.187\")  # 187\nnet[188] = route(from: \"U1.188\", to: \"J1.188\")  # 188\nnet[189] = route(from: \"U1.189\", to: \"J1.189\")  # 189\nnet[190] = route(from: \"U1.190\", to: \"J1.190\")  # 190\nnet[191] = route(from: \"U1.191\", to: \"J1.191\")  # 191\nnet[192] = route(from: \"U1.192\", to: \"J1.192\")  # 192\nnet[193] = route(from: \"U1.193\", to: \"J1.193\")  # 193\nnet[194] = route(from: \"U1.194\", to: \"J1.194\")  # 194\nnet[195] = route(from: \"U1.195\", to: \"J1.195\")  # 195\nnet[196] = route(from: \"U1.196\", to: \"J1.196\")  # 196\nnet[197] = route(from: \"U1.197\", to: \"J1.197\")  # 197\nnet[198] = route(from: \"U1.198\", to: \"J1.198\")  # 198\nnet[199] = route(from: \"U1.199\", to: \"J1.199\")  # 199\nnet[200] = route(from: \"U1.200\", to: \"J1.200\")  # 200\nnet[201] = route(from: \"U1.201\", to: \"J1.201\")  # 201\nnet[202] = route(from: \"U1.202\", to: \"J1.202\")  # 202\nnet[203] = route(from: \"U1.203\", to: \"J1.203\")  # 203\nnet[204] = route(from: \"U1.204\", to: \"J1.204\")  # 204\nnet[205] = route(from: \"U1.205\", to: \"J1.205\")  # 205\nnet[206] = route(from: \"U1.206\", to: \"J1.206\")  # 206\nnet[207] = route(from: \"U1.207\", to: \"J1.207\")  # 207\nnet[208] = route(from: \"U1.208\", to: \"J1.208\")  # 208\nnet[209] = route(from: \"U1.209\", to: \"J1.209\")  # 209\nnet[210] = route(from: \"U1.210\", to: \"J1.210\")  # 210\nnet[211] = route(from: \"U1.211\", to: \"J1.211\")  # 211\nnet[212] = route(from: \"U1.212\", to: \"J1.212\")  # 212\nnet[213] = route(from: \"U1.213\", to: \"J1.213\")  # 213\nnet[214] = route(from: \"U1.214\", to: \"J1.214\")  # 214\nnet[215] = route(from: \"U1.215\", to: \"J1.215\")  # 215\nnet[216] = route(from: \"U1.216\", to: \"J1.216\")  # 216\nnet[217] = route(from: \"U1.217\", to: \"J1.217\")  # 217\nnet[218] = route(from: \"U1.218\", to: \"J1.218\")  # 218\nnet[219] = route(from: \"U1.219\", to: \"J1.219\")  # 219\nnet[220] = route(from: \"U1.220\", to: \"J1.220\")  # 220\nnet[221] = route(from: \"U1.221\", to: \"J1.221\")  # 221\nnet[222] = route(from: \"U1.222\", to: \"J1.222\")  # 222\nnet[223] = route(from: \"U1.223\", to: \"J1.223\")  # 223\nnet[224] = route(from: \"U1.224\", to: \"J1.224\")  # 224\nnet[225] = route(from: \"U1.225\", to: \"J1.225\")  # 225\nnet[226] = route(from: \"U1.226\", to: \"J1.226\")  # 226\nnet[227] = route(from: \"U1.227\", to: \"J1.227\")  # 227\nnet[228] = route(from: \"U1.228\", to: \"J1.228\")  # 228\nnet[229] = route(from: \"U1.229\", to: \"J1.229\")  # 229\nnet[230] = route(from: \"U1.230\", to: \"J1.230\")  # 230\nnet[231] = route(from: \"U1.231\", to: \"J1.231\")  # 231\nnet[232] = route(from: \"U1.232\", to: \"J1.232\")  # 232\nnet[233] = route(from: \"U1.233\", to: \"J1.233\")  # 233\nnet[234] = route(from: \"U1.234\", to: \"J1.234\")  # 234\nnet[235] = route(from: \"U1.235\", to: \"J1.235\")  # 235\nnet[236] = route(from: \"U1.236\", to: \"J1.236\")  # 236\nnet[237] = route(from: \"U1.237\", to: \"J1.237\")  # 237\nnet[238] = route(from: \"U1.238\", to: \"J1.238\")  # 238\nnet[239] = route(from: \"U1.239\", to: \"J1.239\")  # 239\n"
+   }
+  ]
+ }
+]

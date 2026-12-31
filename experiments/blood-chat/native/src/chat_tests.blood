@@ -1,0 +1,59 @@
+namespace fabchat
+
+priv const MIXED: str = "# Title\n\nHello **bold** and `code` with [a link](https://fabplane.com) and ~~gone~~.\n\n- one\n- [x] two\n  1. nested\n\n> quoted\n\n```ts\nconst a = 1\n```\n\n| A | B |\n|---|---|\n| 1 | x\\|y |\n\n---\n"
+
+test "markdown becomes the blocks the view draws" {
+    let b = parse_markdown(MIXED)
+    let kinds = [x.kind for x in b]
+    assert kinds.len() == 8
+    assert b[0].kind == .Heading && b[0].level == 1
+    assert b[1].runs.any { r => r.bold && r.text == "bold" }
+    assert b[1].runs.any { r => r.code && r.text == "code" }
+    assert b[1].runs.any { r => r.link == "https://fabplane.com" }
+    assert b[2].depth == 1 && b[2].marker == "•"
+    assert b[3].marker == "☑"
+    assert b[4].depth == 2 && b[4].marker == "1."
+    assert b[5].quote == 1
+    assert b[6].kind == .Code && b[6].lang == "ts"
+    assert b[7].kind == .Table && b[7].cols == 2 && b[7].cells.len() == 4
+    assert b[7].cells[3][0].text == "x|y"
+}
+
+test "script links and raw html stay inert text" {
+    let b = parse_markdown("[x](javascript:alert(1)) <b>hi</b>\n\n<script>alert(1)</script>\n")
+    assert !b[0].runs.any { r => r.link.len() > 0 }
+    assert b[1].kind == .Html
+}
+
+test "every split of a streamed reply parses" {
+    // A reply arrives in arbitrary slices, so every prefix must be drawable.
+    for n in 0..MIXED.len() {
+        if MIXED.is_char_boundary(n) { let _ = parse_markdown(MIXED[0..n]) }
+    }
+}
+
+test "lines fit and lose no text" (seed: u64, mut tape: std.Tape) {
+    let words = ["net", "GND", "a-very-long-reference-designator", "日本語の文章", "🙂", "R12"]
+    let text = ""
+    for _ in 0..tape.pick(30) { text.push(words[tape.pick(6)]); text.push(" ") }
+    let runs = [Run { text: text.clone() }]
+    let width = 40.0 + tape.pick(200).to_f32()
+    let lines = break_lines(runs, width) { _, s => std.text.char_count(s).to_f32() * 7.0 }
+    let back = ""
+    for line in lines {
+        let joined = ""
+        for seg in line { back.push(seg.text); joined.push(seg.text) }
+        assert std.text.char_count(joined.trim_end()).to_f32() * 7.0 <= width
+    }
+    assert back == text
+}
+
+test "an unknown part is kept, not dropped" {
+    let t = decode_thread(r#"[{"id":"m","role":"assistant","contentMd":"","parts":[{"type":"hologram","x":1}]}]"#)?
+    assert t[0].parts[0] is .Unknown { kind, .. } && kind == "hologram"
+}
+
+test "bad json is an error, not a crash" {
+    let failed = try { let _ = decode_thread("[{")?; false } catch { std.json.Bad { .. } => true }
+    assert failed
+}
