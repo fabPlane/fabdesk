@@ -1,0 +1,85 @@
+/// Every place the app can show, and whether Blood draws it or the web view does.
+/// The areas and tabs mirror `WORKSPACE_AREAS` in `packages/client-core/src/workspace-navigation.ts`.
+namespace fabchat
+
+@derive(Copy, Eq, Show) pub enum Screen { Home, Catalog, Chat, Settings, Work, Inventory, AllSettings, Project }
+
+/// Who draws a tab. `Web` needs a browser (3D, canvases, PDF). `WebForNow` is lists and forms that
+/// Blood could draw, but this prototype did not port.
+@derive(Copy, Eq, Show) pub enum Drawn { Native, Web, WebForNow }
+
+pub struct Tab { pub id: str, pub label: str, pub by: Drawn }
+pub struct Area { pub id: str, pub label: str, pub tabs: Vec<Tab> }
+
+priv fn tab(id: str, label: str, by: Drawn) -> Tab { Tab { id: id.clone(), label: label.clone(), by } }
+priv fn area(id: str, label: str, move tabs: Vec<Tab>) -> Area { Area { id: id.clone(), label: label.clone(), tabs: move tabs } }
+
+pub fn areas() -> Vec<Area> {
+    [
+        area("overview", "Overview", [tab("", "Overview", .Native)]),
+        area("boards", "Board", [
+            tab("pcb", "2D", .Web), tab("3d", "3D", .Web), tab("layers", "Layers", .Web), tab("schematic", "Schematic", .Web)
+            tab("cinema", "Routing", .Web), tab("placement", "Placement", .Web), tab("art", "Artwork", .Web)
+        ]),
+        area("connections", "Connections", [tab("", "Connections", .Web)]),
+        area("history", "History", [tab("", "History", .Web)]),
+        area("mechanical", "Mechanical", [tab("cad", "Enclosure & CAD", .Web)]),
+        area("parts", "Parts", [tab("bom", "Parts", .Native)]),
+        area("outputs", "Outputs", [tab("renders", "Library", .Web), tab("3d", "Models & video", .Web), tab("files", "Export files", .WebForNow)]),
+        area("review", "Review", [tab("drc", "Checks", .Native), tab("updates", "Updates", .WebForNow), tab("diff", "Changes", .Web), tab("comments", "Comments", .WebForNow)]),
+        area("files", "Files", [tab("files", "Files", .Native), tab("notes", "Notes", .Native)]),
+        area("sketch", "Sketch", [tab("", "Sketch", .Web)]),
+    ]
+}
+
+/// The position of a tab, or of its area's first tab when the web page names one we do not list.
+pub fn find_tab(all: Vec<Area>, area_id: str, tab_id: str) -> Option<(u64, u64)> {
+    for a in 0..all.len() {
+        if all[a].id != area_id { continue }
+        for t in 0..all[a].tabs.len() { if all[a].tabs[t].id == tab_id { return .Some((a, t)) } }
+        return .Some((a, 0))
+    }
+    .None
+}
+
+/// What the web view should show. `file` opens one project file.
+@derive(Eq) pub struct Target { pub project: str, pub area: str, pub tab: str, pub file: str }
+
+priv fn target(project: str, area_id: str, tab_id: str, file: str) -> Option<Target> {
+    .Some(Target { project: project.clone(), area: area_id.clone(), tab: tab_id.clone(), file: file.clone() })
+}
+
+/// The web view's target for the current place, or `.None` when Blood draws it.
+pub fn web_target(s: Shell) -> Option<Target> {
+    match s.screen {
+        .Work => target("", "work", "", "")
+        .Inventory => target("", "inventory", "", "")
+        .AllSettings => target("", "settings", "", "")
+        .Project => {
+            let .Some(p) = s.project else { return .None }
+            let a = s.areas[s.area]
+            let t = a.tabs[s.tab]
+            if !(t.by is .Native) { return target(s.projects[p].id, a.id, t.id, "") }
+            // Pictures, PDFs and models are files Blood lists but does not open.
+            if t.id == "files" && s.file is .Some(f) && !is_text(s.files[f].path) { return target(s.projects[p].id, "files", "files", s.files[f].path) }
+            .None
+        }
+        .Home | .Catalog | .Chat | .Settings => .None
+    }
+}
+
+pub fn is_text(path: str) -> bool {
+    for end in [".md", ".txt", ".json", ".csv", ".ts", ".py", ".yaml", ".yml", ".net", ".kicad_pro", ".kicad_sch", ".kicad_pcb", ".kicad_prl", ".kicad_dru"] {
+        if path.ends_with(end) { return true }
+    }
+    false
+}
+
+/// A JavaScript call that moves the page to `t`. Values go through the JSON encoder, since a file
+/// name may hold quotes.
+pub fn show_script(t: Target) -> str {
+    let quoted = { s: str => std.json.Value.Str { value: s.clone() }.encode() }
+    let project = if t.project.is_empty() { "null" } else { quoted(t.project) }
+    let file = if t.file.is_empty() { "null" } else { quoted(t.file) }
+    "window.fabEmbed.show({projectId:${project},area:${quoted(t.area)},tab:${quoted(t.tab)},file:${file}})"
+}

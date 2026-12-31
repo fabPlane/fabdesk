@@ -1,0 +1,111 @@
+namespace fabchat
+
+priv struct AppRig { s: State, scene: ui.Scene<Msg>, sh: ui.Window }
+
+priv fn AppRig.new() -> AppRig {
+    let s = State.new([])
+    s.shell = Shell {
+        live: true, screen: .Home, areas: areas()
+        projects: [ProjectRow { id: "p1", name: "One", path: "/p/one", updated: "" }, ProjectRow { id: "p2", name: "Two", path: "/p/two", updated: "" }]
+        threads: [ThreadRow { id: "t1", title: "Route it", project: "p2", agent: "claude" }]
+    }
+    let r = AppRig { s: move s, scene: ui.Scene.open<Msg>(1024, 1280.0, 860.0), sh: ui.Window.headless(.Dark) }
+    r.scene.prefer(.Instant)
+    r.frame()
+    r
+}
+priv fn AppRig.frame(mut r: AppRig) { r.scene.invalidate(); let _ = r.scene.step_with(r.s, mut r.sh, ui.OutlineText {}, draw) }
+priv fn AppRig.press(mut r: AppRig, id: ui.Id) {
+    assert r.scene.rect_of(id) is .Some(_)
+    r.scene.input_with(mut r.s, .Activate { id }, draw, on)
+    r.frame()
+}
+priv fn nav_id(name: str) -> ui.Id { ui.key("root").child("side").child("nav").child(name) }
+
+test "the web slot is there for web tabs and for no native tab" {
+    let r = AppRig.new()
+    r.press(nav_id("home"))
+    assert r.scene.surface(WEB_SLOT) is .None
+    go(mut r.s.shell, .Project { ix: 1 })
+    for a in 0..r.s.shell.areas.len() {
+        go(mut r.s.shell, .Area { ix: a })
+        for t in 0..r.s.shell.areas[a].tabs.len() {
+            go(mut r.s.shell, .Tab { ix: t })
+            r.frame()
+            let web = !(r.s.shell.areas[a].tabs[t].by is .Native)
+            assert (web_target(r.s.shell) is .Some(_)) == web
+            if r.scene.surface(WEB_SLOT) is .Some(at) {
+                assert web && at.visible && at.rect.x >= SIDEBAR_W && at.rect.w > 900.0 && at.rect.h > 600.0
+            } else { assert !web }
+        }
+    }
+    for screen in [Screen.Work, .Inventory, .AllSettings] {
+        go(mut r.s.shell, .Screen { to: screen })
+        r.frame()
+        assert r.scene.surface(WEB_SLOT) is .Some(_)
+    }
+}
+
+test "the sidebar opens areas and chats, and a chat hides the web view" {
+    let r = AppRig.new()
+    go(mut r.s.shell, .Project { ix: 1 })
+    r.frame()
+    r.press(nav_id("area-1"))
+    assert r.scene.surface(WEB_SLOT) is .Some(_)
+    r.press(nav_id("thread-0"))
+    assert r.s.shell.screen is .Chat
+    assert r.scene.surface(WEB_SLOT) is .None
+    assert r.s.shell.jobs.any { j => j == .Messages { thread: "t1" } }
+}
+
+test "the page is told once per place, and its own moves are not sent back" {
+    let s = Shell { live: true, areas: areas(), projects: [ProjectRow { id: "p\"1", name: "One", path: "", updated: "" }] }
+    let w = Web {}
+    go(mut s, .Project { ix: 0 })
+    go(mut s, .Area { ix: 1 })
+    assert next_script(mut w, s) is .None
+    let _ = hear(mut w, mut s, decode_page_message("{\"type\":\"ready\"}"))
+    let .Some(js) = next_script(mut w, s) else { assert false; return }
+    assert js == "window.fabEmbed.show({projectId:\"p\\\"1\",area:\"boards\",tab:\"pcb\",file:null})"
+    assert next_script(mut w, s) is .None
+    assert hear(mut w, mut s, decode_page_message("{\"type\":\"nav\",\"area\":\"boards\",\"tab\":\"cinema\"}"))
+    assert s.areas[s.area].tabs[s.tab].id == "cinema"
+    assert next_script(mut w, s) is .None
+    // A button in the page can also lead to a native tab.
+    assert hear(mut w, mut s, decode_page_message("{\"type\":\"nav\",\"area\":\"review\",\"tab\":\"drc\"}"))
+    assert web_target(s) is .None
+    // After a reload the page has forgotten its place.
+    go(mut s, .Area { ix: 1 })
+    let _ = next_script(mut w, s)
+    let _ = hear(mut w, mut s, decode_page_message("{\"type\":\"ready\"}"))
+    assert next_script(mut w, s) is .Some(_)
+    assert decode_page_message("not json") is .Other
+}
+
+test "a picture opens in the web view and a text file does not" {
+    let s = Shell { areas: areas(), projects: [ProjectRow { id: "p", name: "", path: "", updated: "" }] }
+    go(mut s, .Project { ix: 0 })
+    let .Some(at) = find_tab(s.areas, "files", "files") else { assert false; return }
+    go(mut s, .Area { ix: at.0 })
+    s.files = [FileRow { path: "a/b.pdf", size: 1 }, FileRow { path: "NOTES.md", size: 1 }]
+    go(mut s, .File { ix: 0 })
+    let .Some(t) = web_target(s) else { assert false; return }
+    assert t.file == "a/b.pdf"
+    go(mut s, .File { ix: 1 })
+    assert web_target(s) is .None
+}
+
+test "core answers decode" {
+    let found = decode_findings("{\"violations\":[{\"type\":\"clearance\",\"severity\":\"error\",\"description\":\"Too close\",\"items\":[{\"description\":\"Pad 1\"}]}],\"unconnected_items\":[{\"description\":\"GND\"}],\"sheets\":[{\"violations\":[{\"rule\":\"pin\",\"severity\":\"warning\",\"description\":\"x\"}]}]}", "PCB")?
+    assert found.len() == 3
+    assert found[0].rule == "clearance" && found[0].items[0] == "Pad 1"
+    assert found[1].rule == "unconnected" && found[1].severity == "error"
+    assert found[2].severity == "warning"
+
+    assert decode_bom_job("{\"status\":\"running\"}")? is .Waiting
+    let .Ready { lines } = decode_bom_job("{\"status\":\"done\",\"result\":{\"json\":{\"lines\":[{\"refs\":[\"R1\",\"R2\"],\"name\":\"10k\",\"kind\":\"r\",\"qty\":2}]}}}")? else { assert false; return }
+    assert lines[0].refs == "R1, R2" && lines[0].qty == "2" && lines[0].part == ""
+
+    assert file_url("p", "a b/ü.md") == "/projects/p/files/a%20b%2F%C3%BC.md"
+    assert decode_projects("{") is .Err(_)
+}

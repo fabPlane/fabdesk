@@ -1,0 +1,337 @@
+/// The app around the chat: navigation, the screens Blood draws, and the slot for the web view.
+namespace fabchat
+
+/// Marks where the web view goes. `web.blood` puts it there after every frame.
+pub const WEB_SLOT: u32 = 1
+
+/// Work for the window loop, which is the only place that may use the network.
+@derive(Eq) pub enum Job {
+    Home
+    OpenProject { id: str }
+    Bom { project: str }
+    BomResult { project: str, job: str }
+    Checks { project: str }
+    Notes { project: str }
+    Text { project: str, path: str }
+    Messages { thread: str }
+    Catalog
+    Settings
+    Save { key: str, on: bool }
+}
+
+pub struct Shell {
+    /// False when the prototype only shows a chat fixture, without a core.
+    pub live: bool = false
+    pub screen: Screen = .Chat
+    pub areas: Vec<Area> = []
+    pub area: u64 = 0
+    pub tab: u64 = 0
+    pub projects: Vec<ProjectRow> = []
+    pub threads: Vec<ThreadRow> = []
+    pub project: Option<u64> = .None
+    pub thread: Option<u64> = .None
+    pub files: Vec<FileRow> = []
+    pub file: Option<u64> = .None
+    pub text: str = ""
+    pub order: Option<Order> = .None
+    pub bom: Option<Vec<BomRow>> = .None
+    pub findings: Option<Vec<Finding>> = .None
+    pub notes: Option<Vec<Block>> = .None
+    pub designs: Vec<Design> = []
+    pub toggles: Vec<Toggle> = []
+    pub jobs: Vec<Job> = []
+    pub error: str = ""
+    pub web_error: str = ""
+}
+
+@derive(Copy, Eq) pub enum Nav {
+    Screen { to: Screen }
+    Project { ix: u64 }
+    Area { ix: u64 }
+    Tab { ix: u64 }
+    Thread { ix: u64 }
+    File { ix: u64 }
+    Flip { ix: u64 }
+}
+
+/// Queues what the current place needs and does not have yet.
+fn load_place(mut s: Shell) {
+    match s.screen {
+        .Home => s.jobs.push(.Home)
+        .Catalog => if s.designs.is_empty() { s.jobs.push(.Catalog) }
+        .Settings => s.jobs.push(.Settings)
+        .Project => {
+            let .Some(p) = s.project else { return }
+            let id = s.projects[p].id.clone()
+            let tab = s.areas[s.area].tabs[s.tab].id.clone()
+            let area = s.areas[s.area].id.clone()
+            if area == "parts" { s.bom = .None; s.jobs.push(.Bom { project: move id }) }
+            else if tab == "drc" { s.findings = .None; s.jobs.push(.Checks { project: move id }) }
+            else if tab == "notes" { s.notes = .None; s.jobs.push(.Notes { project: move id }) }
+            else if area == "overview" || area == "files" { s.jobs.push(.OpenProject { id: move id }) }
+        }
+        .Chat | .Work | .Inventory | .AllSettings => ()
+    }
+}
+
+pub fn go(mut s: Shell, nav: Nav) {
+    s.error = ""
+    match nav {
+        .Screen { to } => { s.screen = to; if !(to is .Chat) { s.thread = .None } }
+        .Project { ix } => {
+            if ix >= s.projects.len() { return }
+            s.project = .Some(ix)
+            s.thread = .None
+            s.files = []; s.file = .None; s.text = ""; s.order = .None
+            s.screen = .Project; s.area = 0; s.tab = 0
+        }
+        .Area { ix } => { if s.project is .None || ix >= s.areas.len() { return }; s.screen = .Project; s.thread = .None; s.area = ix; s.tab = 0; s.file = .None }
+        .Tab { ix } => { if ix >= s.areas[s.area].tabs.len() { return }; s.tab = ix; s.file = .None }
+        .Thread { ix } => {
+            if ix >= s.threads.len() { return }
+            s.screen = .Chat; s.thread = .Some(ix)
+            s.jobs.push(.Messages { thread: s.threads[ix].id.clone() })
+            return
+        }
+        .File { ix } => {
+            let .Some(p) = s.project else { return }
+            if ix >= s.files.len() { return }
+            s.file = .Some(ix); s.text = ""
+            if is_text(s.files[ix].path) { s.jobs.push(.Text { project: s.projects[p].id.clone(), path: s.files[ix].path.clone() }) }
+            return
+        }
+        .Flip { ix } => {
+            if ix >= s.toggles.len() { return }
+            s.jobs.push(.Save { key: s.toggles[ix].key.clone(), on: !s.toggles[ix].on })
+            return
+        }
+    }
+    load_place(mut s)
+}
+
+/// Follows a move the web page made, such as its Routing button. It never sends the page back.
+pub fn follow(mut s: Shell, area: str, tab: str) {
+    if !(s.screen is .Project) { return }
+    if find_tab(s.areas, area, tab) is .Some(at) {
+        if at.0 == s.area && at.1 == s.tab { return }
+        s.area = at.0; s.tab = at.1; s.file = .None
+        load_place(mut s)
+    }
+}
+
+priv fn nav_row(mut v: ui.View<Msg>, key: str, label: str, on: bool, indent: f32, to: Nav) {
+    let st = v.style(ui.Style {
+        radius: 6.0, bg: if on { .Some(accent().with_alpha(0.16)) } else { .Some(ui.Color.clear()) }, hover_bg: .Some(ink().with_alpha(0.06))
+        color: .Some(if on { ink() } else { muted() }), font: ui.Font.sized(13.0, if on { ui.FACE_SEMIBOLD } else { ui.FACE_REGULAR })
+        pad: ui.Insets { left: 10.0 + indent, top: 5.0, right: 8.0, bottom: 5.0 }
+    })
+    v.button_box(key, label, .Fill, .Fixed { pt: 28.0 }, st, .Nav { to })
+}
+
+priv fn caption(mut v: ui.View<Msg>, key: str, label: str) {
+    v.text(key, label, v.style(ui.Style { font: ui.Font.sized(11.0, ui.FACE_MEDIUM), color: .Some(muted()), pad: ui.Insets { left: 10.0, top: 12.0, right: 0.0, bottom: 4.0 } }))
+}
+
+pub fn draw_nav(mut v: ui.View<Msg>, s: Shell) {
+    v.scroll("nav", ui.Box { h: .Fill, gap: 1.0 }) { mut v =>
+        nav_row(mut v, "home", "Projects", s.screen is .Home, 0.0, .Screen { to: .Home })
+        nav_row(mut v, "catalog", "Open source", s.screen is .Catalog, 0.0, .Screen { to: .Catalog })
+        nav_row(mut v, "work", "Work", s.screen is .Work, 0.0, .Screen { to: .Work })
+        nav_row(mut v, "inventory", "Parts inventory", s.screen is .Inventory, 0.0, .Screen { to: .Inventory })
+        nav_row(mut v, "settings", "Settings", s.screen is .Settings || s.screen is .AllSettings, 0.0, .Screen { to: .Settings })
+        if s.project is .Some(p) {
+            caption(mut v, "project", s.projects[p].name)
+            for a in 0..s.areas.len() {
+                nav_row(mut v, "area-${a}", s.areas[a].label, s.screen is .Project && s.area == a, 0.0, .Area { ix: a })
+            }
+            caption(mut v, "chats", "Conversations")
+            let any = false
+            for t in 0..s.threads.len() {
+                if s.threads[t].project != s.projects[p].id { continue }
+                any = true
+                let on = s.screen is .Chat && s.thread is .Some(open) && open == t
+                nav_row(mut v, "thread-${t}", if s.threads[t].title.is_empty() { "Untitled conversation" } else { s.threads[t].title }, on, 0.0, .Thread { ix: t })
+            }
+            if !any { caption(mut v, "no-chats", "None yet") }
+        }
+    }
+}
+
+priv fn line(mut v: ui.View<Msg>, key: str, text: str, size: f32, face: u8, color: ui.Color) {
+    v.text_box(key, text, .Fill, .Hug, v.style(plain(size, face, color)))
+}
+
+/// A cell that keeps its column's width whatever it holds.
+priv fn cell(mut v: ui.View<Msg>, key: str, text: str, w: ui.Sizing, face: u8, color: ui.Color) {
+    v.text_box(key, text, w, .Hug, v.style(plain(13.0, face, color)))
+}
+
+priv fn boxed(mut v: ui.View<Msg>) -> ui.StyleId {
+    v.style(ui.Style { bg: .Some(panel_low()), radius: 10.0, border_w: 1.0, border: .Some(line_color()), pad: ui.Insets.xy(16.0, 12.0) })
+}
+
+priv fn draw_home(mut v: ui.View<Msg>, s: Shell) {
+    line(mut v, "title", "Projects", 24.0, ui.FACE_SEMIBOLD, ink())
+    if s.projects.is_empty() { line(mut v, "none", "No projects yet.", 13.0, ui.FACE_REGULAR, muted()) }
+    for p in 0..s.projects.len() {
+        let st = boxed(mut v)
+        v.col_ix(p, ui.Box { style: st, gap: 3.0 }) { mut v =>
+            v.on_click(.Nav { to: .Project { ix: p } })
+            line(mut v, "name", s.projects[p].name, 15.0, ui.FACE_SEMIBOLD, ink())
+            line(mut v, "path", s.projects[p].path, 12.0, ui.FACE_REGULAR, muted())
+        }
+    }
+}
+
+priv fn draw_catalog(mut v: ui.View<Msg>, s: Shell) {
+    line(mut v, "title", "Open source hardware", 24.0, ui.FACE_SEMIBOLD, ink())
+    for d in 0..s.designs.len() {
+        let it = s.designs[d]
+        let st = boxed(mut v)
+        v.col_ix(d, ui.Box { style: st, gap: 4.0 }) { mut v =>
+            v.row("head", ui.Box { gap: 8.0, align: .Center }) { mut v =>
+                line(mut v, "name", it.name, 15.0, ui.FACE_SEMIBOLD, ink())
+                if !it.license.is_empty() { ui.kit.badge(mut v, "license", it.license, .Neutral, .Dark) }
+            }
+            line(mut v, "text", it.text, 13.0, ui.FACE_REGULAR, muted())
+            line(mut v, "owner", it.owner, 12.0, ui.FACE_REGULAR, link_ink())
+        }
+    }
+}
+
+priv fn draw_settings(mut v: ui.View<Msg>, s: Shell) {
+    line(mut v, "title", "Settings", 24.0, ui.FACE_SEMIBOLD, ink())
+    for t in 0..s.toggles.len() {
+        let st = boxed(mut v)
+        v.col_ix(t, ui.Box { style: st, gap: 3.0 }) { mut v =>
+            ui.kit.switch(mut v, "on", s.toggles[t].label, s.toggles[t].on, .Nav { to: .Flip { ix: t } }, .Dark)
+            line(mut v, "hint", s.toggles[t].hint, 12.0, ui.FACE_REGULAR, muted())
+        }
+    }
+    ui.kit.button(mut v, "all", "All settings", ui.kit.ButtonStyle {}, .Dark, .Nav { to: .Screen { to: .AllSettings } })
+}
+
+priv fn draw_overview(mut v: ui.View<Msg>, s: Shell, p: u64) {
+    line(mut v, "title", s.projects[p].name, 24.0, ui.FACE_SEMIBOLD, ink())
+    line(mut v, "path", s.projects[p].path, 12.0, ui.FACE_REGULAR, muted())
+    let st = boxed(mut v)
+    v.row("stats", ui.Box { style: st, gap: 24.0 }) { mut v =>
+        line(mut v, "files", "${s.files.len()} project files", 13.0, ui.FACE_REGULAR, ink())
+        if s.order is .Some(o) {
+            line(mut v, "drc", "PCB check: ${o.drc}", 13.0, ui.FACE_REGULAR, ink())
+            line(mut v, "erc", "Schematic check: ${o.erc}", 13.0, ui.FACE_REGULAR, ink())
+        }
+    }
+    if s.order is .Some(o) && !o.reasons.is_empty() {
+        line(mut v, "before", "Before ordering", 15.0, ui.FACE_SEMIBOLD, ink())
+        for r in 0..o.reasons.len() { v.text_box("reason-${r}", "•  ${o.reasons[r]}", .Fill, .Hug, v.style(plain(13.0, ui.FACE_REGULAR, muted()))) }
+    }
+}
+
+priv fn draw_parts(mut v: ui.View<Msg>, s: Shell) {
+    line(mut v, "title", "Parts", 24.0, ui.FACE_SEMIBOLD, ink())
+    let .Some(lines) = s.bom else { line(mut v, "wait", "Reading the parts list…", 13.0, ui.FACE_REGULAR, muted()); return }
+    if lines.is_empty() { line(mut v, "none", "No parts found in this project.", 13.0, ui.FACE_REGULAR, muted()); return }
+    let st = v.style(ui.Style { radius: 10.0, border_w: 1.0, border: .Some(line_color()), clip_children: true })
+    v.col("table", ui.Box { style: st }) { mut v =>
+        let head = v.style(ui.Style { bg: .Some(panel()), pad: ui.Insets.xy(14.0, 8.0) })
+        v.row("head", ui.Box { style: head, gap: 12.0 }) { mut v =>
+            cell(mut v, "ref", "Ref", .Fixed { pt: 150.0 }, ui.FACE_MEDIUM, muted())
+            cell(mut v, "name", "Part", .Fill, ui.FACE_MEDIUM, muted())
+            cell(mut v, "part", "Part number", .Fixed { pt: 180.0 }, ui.FACE_MEDIUM, muted())
+            cell(mut v, "qty", "Qty", .Fixed { pt: 44.0 }, ui.FACE_MEDIUM, muted())
+        }
+        for i in 0..lines.len() {
+            let row = v.style(ui.Style { bg: .Some(if i % 2 == 0 { bg() } else { panel_low() }), pad: ui.Insets.xy(14.0, 8.0) })
+            v.row_ix(i, ui.Box { style: row, gap: 12.0 }) { mut v =>
+                cell(mut v, "ref", lines[i].refs, .Fixed { pt: 150.0 }, ui.FACE_MONO, ink())
+                cell(mut v, "name", lines[i].name, .Fill, ui.FACE_REGULAR, ink())
+                cell(mut v, "part", if lines[i].part.is_empty() { "–" } else { lines[i].part }, .Fixed { pt: 180.0 }, ui.FACE_REGULAR, muted())
+                cell(mut v, "qty", lines[i].qty, .Fixed { pt: 44.0 }, ui.FACE_REGULAR, ink())
+            }
+        }
+    }
+}
+
+priv fn draw_checks(mut v: ui.View<Msg>, s: Shell) {
+    line(mut v, "title", "Design checks", 24.0, ui.FACE_SEMIBOLD, ink())
+    let .Some(found) = s.findings else { line(mut v, "wait", "No saved check report. Run checks from the board view.", 13.0, ui.FACE_REGULAR, muted()); return }
+    line(mut v, "count", "${found.len()} findings in the saved reports", 13.0, ui.FACE_REGULAR, muted())
+    for i in 0..found.len() {
+        let f = found[i]
+        let st = boxed(mut v)
+        v.col_ix(i, ui.Box { style: st, gap: 5.0 }) { mut v =>
+            v.row("head", ui.Box { gap: 8.0, align: .Center }) { mut v =>
+                ui.kit.badge(mut v, "severity", f.severity, if f.severity == "error" { .Danger } else if f.severity == "warning" { .Warn } else { .Neutral }, .Dark)
+                ui.kit.badge(mut v, "source", f.source, .Neutral, .Dark)
+                line(mut v, "rule", f.rule, 12.0, ui.FACE_MONO, muted())
+            }
+            line(mut v, "text", f.text, 13.5, ui.FACE_REGULAR, ink())
+            for n in 0..f.items.len() { v.text_box("item-${n}", f.items[n], .Fill, .Hug, v.style(plain(12.0, ui.FACE_REGULAR, muted()))) }
+        }
+    }
+}
+
+priv fn size_label(n: u64) -> str {
+    if n < 1024 { "${n} B" } else if n < 1024 * 1024 { "${n / 1024} KB" } else { "${n / (1024 * 1024)} MB" }
+}
+
+/// Files on the left, the open one on the right. The right side is the web view's slot for a file
+/// Blood cannot show.
+priv fn draw_files(mut v: ui.View<Msg>, s: Shell, web: bool) {
+    v.row("files", ui.Box { h: .Fill }) { mut v =>
+        v.scroll("list", ui.Box { w: .Fixed { pt: 270.0 }, h: .Fill, gap: 1.0, style: v.style(ui.Style { pad: ui.Insets.all(12.0) }) }) { mut v =>
+            for f in 0..s.files.len() {
+                nav_row(mut v, "file-${f}", s.files[f].path, s.file is .Some(open) && open == f, 0.0, .File { ix: f })
+            }
+        }
+        if web { draw_web(mut v, s) }
+        else { v.scroll("text", ui.Box { h: .Fill, gap: 10.0, style: v.style(ui.Style { pad: ui.Insets.all(16.0) }) }) { mut v =>
+            if s.file is .Some(f) {
+                line(mut v, "name", "${s.files[f].path}  ·  ${size_label(s.files[f].size)}", 12.0, ui.FACE_REGULAR, muted())
+                draw_code(mut v, "body", s.text, if s.files[f].path.ends_with(".json") || s.files[f].path.ends_with(".kicad_pro") { "json" } else { "" }, std.num.max(v.vp().w - SIDEBAR_W - 270.0 - 34.0, 200.0))
+            } else { line(mut v, "pick", "Choose a file to read it.", 13.0, ui.FACE_REGULAR, muted()) }
+        } }
+    }
+}
+
+/// Reserves the space. What shows here before the page loads, or if it cannot, is the text below it.
+priv fn draw_web(mut v: ui.View<Msg>, s: Shell) {
+    v.stack("web", ui.Box { h: .Fill }) { mut v =>
+        v.text_box("wait", if s.web_error.is_empty() { "Opening…" } else { s.web_error }, .Fill, .Hug, v.style(ui.Style { font: ui.Font.sized(13.0, ui.FACE_REGULAR), color: .Some(muted()), pad: ui.Insets.all(24.0) }))
+        v.surface("slot", WEB_SLOT, .Fill, .Fill)
+    }
+}
+
+/// Everything right of the sidebar, except the chat.
+pub fn draw_place(mut v: ui.View<Msg>, s: Shell, width: f32) {
+    let web = web_target(s) is .Some(_)
+    if s.screen is .Project && s.areas[s.area].tabs.len() > 1 {
+        let st = v.style(ui.Style { bg: .Some(panel_low()), pad: ui.Insets { left: 16.0, top: 10.0, right: 16.0, bottom: 10.0 } })
+        v.row("tabs", ui.Box { style: st }) { mut v =>
+            let labels: Vec<str> = [t.label.clone() for t in s.areas[s.area].tabs]
+            ui.kit.tabs(mut v, "strip", labels.view_of(), s.tab, .Pill, .Dark) { ix => .Nav { to: .Tab { ix } } }
+        }
+    }
+    if !s.error.is_empty() { v.text_box("error", s.error, .Fill, .Hug, v.style(ui.Style { font: ui.Font.sized(12.5, ui.FACE_REGULAR), color: .Some(danger()), pad: ui.Insets.xy(20.0, 8.0) })) }
+    if s.screen is .Project && s.areas[s.area].tabs[s.tab].id == "files" && s.areas[s.area].id == "files" { draw_files(mut v, s, web); return }
+    if web { draw_web(mut v, s); return }
+    v.scroll("page", ui.Box { h: .Fill, gap: 10.0, style: v.style(ui.Style { pad: ui.Insets.xy(28.0, 24.0) }) }) { mut v =>
+        match s.screen {
+            .Home => draw_home(mut v, s)
+            .Catalog => draw_catalog(mut v, s)
+            .Settings => draw_settings(mut v, s)
+            .Project => if s.project is .Some(p) {
+                let at = s.areas[s.area].id
+                if at == "overview" { draw_overview(mut v, s, p) }
+                else if at == "parts" { draw_parts(mut v, s) }
+                else if at == "review" { draw_checks(mut v, s) }
+                else if s.notes is .Some(doc) {
+                    if doc.is_empty() { line(mut v, "none", "This project has no notes yet.", 13.0, ui.FACE_REGULAR, muted()) }
+                    draw_doc(mut v, "notes", doc, std.num.min(width, COLUMN_W))
+                }
+            }
+            .Chat | .Work | .Inventory | .AllSettings => ()
+        }
+    }
+}

@@ -1,0 +1,15 @@
+@import "@fabdesk/ui/styles.css";
+@source "../../../packages/ui/src";
+@source "./";
+
+/* The native window already draws the view tabs, so the web copies of them are hidden. */
+.fd-embed .fd-board-view-tabs,
+.fd-embed .fd-canvas-destinations,
+.fd-embed[data-embed-area="outputs"] .fd-canvas-controls > [role="tablist"],
+.fd-embed[data-embed-area="review"] .fd-canvas-controls > [role="tablist"],
+.fd-embed[data-embed-area="files"] .fd-canvas-controls > [role="tablist"] { display: none; }
+.fd-embed { height: 100vh; }
+
+/* Sketch and settings are dialogs in the app. Here they are the whole view. */
+.fd-embed ~ .fixed.inset-0,
+.fd-embed .fixed.inset-0:has([role="dialog"]) { padding: 0; }

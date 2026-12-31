@@ -1,5 +1,5 @@
-/// The chat thread: state, drawing and updates. Colors are fabdesk's dark palette
-/// (`packages/ui/src/styles.css`).
+/// The chat thread: state, drawing and updates. Colors are fabdesk's dark workspace
+/// palette (`packages/ui/src/layout/canvas-v6.css`), so native and web views meet without a seam.
 namespace fabchat
 
 pub const SIDEBAR_W: f32 = 220.0
@@ -26,6 +26,7 @@ pub struct State {
     pub live_p: u64 = 0
     pub full: str = ""
     pub arrived: u64 = 0
+    pub shell: Shell = Shell {}
 }
 
 @derive(Eq) pub enum Msg {
@@ -38,6 +39,7 @@ pub struct State {
     Link { url: str }
     Replay
     Step
+    Nav { to: Nav }
 }
 
 priv fn doc_of(part: Part) -> Vec<Block> {
@@ -50,20 +52,21 @@ pub fn State.new(move messages: Vec<Message>) -> State {
 }
 
 priv fn rgb(hex: u32) -> ui.Color { ui.Color.from_rgb(hex, 1.0) }
-priv fn bg() -> ui.Color { rgb(0x191d1au32) }
-priv fn side() -> ui.Color { rgb(0x131714u32) }
-priv fn panel() -> ui.Color { rgb(0x2b332cu32) }
-priv fn line_color() -> ui.Color { rgb(0x343d35u32) }
-priv fn ink() -> ui.Color { rgb(0xeef3e9u32) }
-priv fn muted() -> ui.Color { rgb(0xaab8a6u32) }
-priv fn accent() -> ui.Color { rgb(0xaddb75u32) }
-priv fn danger() -> ui.Color { rgb(0xf0715fu32) }
-priv fn warning() -> ui.Color { rgb(0xe0b24au32) }
-priv fn code_bg() -> ui.Color { rgb(0x0d120du32) }
+fn bg() -> ui.Color { rgb(0x151b1bu32) }
+priv fn side() -> ui.Color { rgb(0x111616u32) }
+fn panel() -> ui.Color { rgb(0x263232u32) }
+fn panel_low() -> ui.Color { rgb(0x1d2626u32) }
+fn line_color() -> ui.Color { rgb(0x2f3c3bu32) }
+fn ink() -> ui.Color { rgb(0xe3eee9u32) }
+fn muted() -> ui.Color { rgb(0x9aaea6u32) }
+fn accent() -> ui.Color { rgb(0x85d5b3u32) }
+fn danger() -> ui.Color { rgb(0xf0715fu32) }
+fn warning() -> ui.Color { rgb(0xe0b24au32) }
+priv fn code_bg() -> ui.Color { rgb(0x0e1313u32) }
 priv fn code_ink() -> ui.Color { rgb(0x98c777u32) }
-priv fn link_ink() -> ui.Color { rgb(0x60a5fau32) }
+fn link_ink() -> ui.Color { rgb(0x60a5fau32) }
 
-priv fn plain(size: f32, face: u8, color: ui.Color) -> ui.Style {
+fn plain(size: f32, face: u8, color: ui.Color) -> ui.Style {
     ui.Style { font: ui.Font.sized(size, face), color: .Some(color) }
 }
 
@@ -124,7 +127,7 @@ priv fn code_rows(mut v: ui.View<Msg>, runs: Vec<Run>, width: f32, font: ui.Font
 /// Highlighted, fixed-pitch text. Lines wider than the box wrap: `ui` has no horizontal scroll
 /// container, which the React app's `<pre>` gets for free, and a row that is too narrow shortens
 /// its tokens to "…", which could hide part of a command someone is asked to approve.
-priv fn draw_code(mut v: ui.View<Msg>, key: str, text: str, lang: str, width: f32) {
+fn draw_code(mut v: ui.View<Msg>, key: str, text: str, lang: str, width: f32) {
     let st = v.style(ui.Style { bg: .Some(code_bg()), radius: 8.0, border_w: 1.0, border: .Some(line_color()), pad: ui.Insets.xy(12.0, 10.0), clip_children: true })
     let lines = std.text.lines(text)
     v.col(key, ui.Box { w: .Fixed { pt: width }, style: st, gap: 2.0 }) { mut v =>
@@ -195,7 +198,7 @@ priv fn draw_block(mut v: ui.View<Msg>, ix: u64, b: Block, full: f32) {
     }
 }
 
-priv fn draw_doc(mut v: ui.View<Msg>, key: str, doc: Vec<Block>, width: f32) {
+fn draw_doc(mut v: ui.View<Msg>, key: str, doc: Vec<Block>, width: f32) {
     v.col(key, ui.Box { w: .Fixed { pt: width }, gap: 10.0 }) { mut v =>
         for i in 0..doc.len() { draw_block(mut v, i, doc[i], width) }
     }
@@ -304,13 +307,17 @@ pub fn draw(s: State, mut v: ui.View<Msg>) {
         v.col("side", ui.Box { w: .Fixed { pt: SIDEBAR_W }, h: .Fill, gap: 12.0, style: v.style(ui.Style { bg: .Some(side()), pad: ui.Insets { left: 16.0, top: 40.0, right: 16.0, bottom: 16.0 } }) }) { mut v =>
             v.text("name", "fabPlane", v.style(plain(16.0, ui.FACE_SEMIBOLD, ink())))
             v.text("what", "Blood prototype", v.style(plain(12.0, ui.FACE_REGULAR, muted())))
-            ui.kit.button(mut v, "replay", "Replay last reply", ui.kit.ButtonStyle { size: .Sm }, .Dark, .Replay)
+            if s.shell.live { draw_nav(mut v, s.shell) }
+            else { ui.kit.button(mut v, "replay", "Replay last reply", ui.kit.ButtonStyle { size: .Sm }, .Dark, .Replay) }
             if s.status.len() > 0 { v.text("status", s.status, v.style(plain(12.0, ui.FACE_REGULAR, muted()))) }
         }
-        v.col("main", ui.Box { h: .Fill, align: .Center }) { mut v =>
+        v.col("main", ui.Box { h: .Fill, align: if s.shell.screen is .Chat { .Center } else { .Start } }) { mut v =>
+            if !(s.shell.screen is .Chat) { draw_place(mut v, s.shell, column); return }
             v.scroll("thread", ui.Box { h: .Fill, gap: 22.0, align: .Center, style: v.style(ui.Style { pad: ui.Insets.xy(0.0, 24.0) }) }) { mut v =>
                 for m in 0..s.messages.len() { draw_message(mut v, s, m, column) }
             }
+            // A message to the core starts a real agent, so with a core the prototype only reads.
+            if s.shell.live { v.text("read-only", "Sending is off in this prototype.", v.style(ui.Style { font: ui.Font.sized(12.0, ui.FACE_REGULAR), color: .Some(muted()), pad: ui.Insets.all(12.0) })); return }
             v.row("composer", ui.Box { w: .Fixed { pt: column }, gap: 8.0, align: .Center, style: v.style(ui.Style { pad: ui.Insets.xy(0.0, 14.0) }) }) { mut v =>
                 v.field("draft", "Message", s.draft, ui.FieldSpec {}) { move text => Msg.Draft { text: move text } }
                 ui.kit.button(mut v, "send", "Send", ui.kit.ButtonStyle { kind: .Secondary, disabled: s.draft.is_empty() }, .Dark, .Send)
@@ -399,6 +406,7 @@ pub fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> 
             let running = replaying(s)
             if start_replay(mut s) && !running { cmds.send(.Step) }
         }
+        .Nav { to } => go(mut s.shell, to)
         .Step => if stream_step(mut s, 24) { cmds.after(std.time.millis(16), .Step) }
     }
     move cmds

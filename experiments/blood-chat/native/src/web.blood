@@ -1,0 +1,67 @@
+/// The web view inside the window: which page it shows, and what the page reports back.
+namespace fabchat
+
+extern service WebHost {
+    fn open(page: [u8], boot: [u8]) -> u32 = "fabweb_open"
+    fn place(x: f32, y: f32, w: f32, h: f32, visible: u32) = "fabweb_place"
+    fn eval(js: [u8]) = "fabweb_eval"
+    fn poll(mut out: [u8]) -> u64 = "fabweb_poll"
+    fn close() = "fabweb_close"
+    fn capture(base: [u8], out: [u8]) = "fabweb_capture"
+    fn captured() -> u32 = "fabweb_captured"
+}
+
+pub struct Web {
+    pub opened: bool = false
+    pub ready: bool = false
+    /// The last target sent, so a redraw never reloads the page.
+    pub sent: Option<Target> = .None
+    /// The target the page says it is showing.
+    pub shown: bool = false
+}
+
+pub enum FromPage { Ready, Shown, Moved { area: str, tab: str }, Closed, Failed { why: str }, Other }
+
+pub fn decode_page_message(src: str) -> FromPage {
+    let v = try { std.json.Value.parse(src)? } catch { std.json.Bad { .. } => return .Other }
+    let kind = text_of(v, "type")
+    if kind == "ready" { return .Ready }
+    if kind == "shown" { return .Shown }
+    if kind == "closed" { return .Closed }
+    if kind == "nav" { return .Moved { area: text_of(v, "area"), tab: text_of(v, "tab") } }
+    if kind == "error" { return .Failed { why: text_of(v, "message") } }
+    .Other
+}
+
+/// Applies one message. Returns true when the window must redraw.
+pub fn hear(mut w: Web, mut s: Shell, move m: FromPage) -> bool {
+    match move m {
+        // A page that reloads says `ready` again and has forgotten what it showed.
+        .Ready => { w.ready = true; w.sent = .None; s.web_error = ""; false }
+        .Shown => { w.shown = true; false }
+        .Moved { area, tab } => {
+            follow(mut s, area, tab)
+            // The page is already there.
+            if web_target(s) is .Some(t) { w.sent = .Some(move t) }
+            true
+        }
+        .Closed => {
+            if s.screen is .AllSettings { go(mut s, .Screen { to: .Settings }) }
+            else if s.project is .Some(_) { go(mut s, .Area { ix: 0 }) }
+            true
+        }
+        .Failed { why } => { s.web_error = "This view could not open: ${why}"; true }
+        .Other => false
+    }
+}
+
+/// Sends the page to the current place when that changed. Leaving a view keeps the page as it was.
+pub fn next_script(mut w: Web, s: Shell) -> Option<str> {
+    if !w.ready { return .None }
+    let .Some(t) = web_target(s) else { return .None }
+    if w.sent is .Some(old) && old == t { return .None }
+    let js = show_script(t)
+    w.sent = .Some(move t)
+    w.shown = false
+    .Some(move js)
+}

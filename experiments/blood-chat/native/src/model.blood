@@ -18,7 +18,7 @@ pub enum Part {
 
 pub struct Message { pub id: str, pub role: Role, pub parts: Vec<Part> }
 
-priv fn text_of(v: std.json.Value, key: str) -> str {
+fn text_of(v: std.json.Value, key: str) -> str {
     let .Some(found) = v.get_view(key) else { return "" }
     found.as_str() ?? ""
 }

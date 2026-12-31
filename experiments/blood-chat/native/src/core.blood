@@ -1,0 +1,236 @@
+/// The core daemon's data the native screens show, and the requests that load it. This is the same
+/// local HTTP API the Electron app uses (`packages/client-core/src/CoreClient.ts`).
+namespace fabchat
+
+pub struct ProjectRow { pub id: str, pub name: str, pub path: str, pub updated: str }
+pub struct ThreadRow { pub id: str, pub title: str, pub project: str, pub agent: str }
+pub struct FileRow { pub path: str, pub size: u64 }
+pub struct BomRow { pub refs: str, pub name: str, pub kind: str, pub qty: str, pub part: str }
+pub struct Finding { pub source: str, pub severity: str, pub rule: str, pub text: str, pub items: Vec<str> }
+pub struct Design { pub name: str, pub owner: str, pub text: str, pub license: str, pub url: str }
+pub struct Order { pub reasons: Vec<str>, pub drc: str, pub erc: str }
+pub struct Toggle { pub key: str, pub label: str, pub hint: str, pub on: bool }
+
+pub struct Core { pub base: str, pub token: str }
+
+pub enum Reply { Ok { body: str }, Missing, Failed { why: str } }
+
+/// One request. It blocks the window while the core answers, which is fine for a prototype on
+/// the same machine and nothing else.
+pub fn Core.call(c: Core, method: http.Method, path: str, body: str) -> Reply needs { http.Client } {
+    try {
+        let req = http.ClientRequest.new(method, "${c.base}${path}")
+            .with_bearer(c.token)?
+            .with_timeout(http.ClientTimeout { total_ms: 10_000 })
+            .with_max_response_bytes(16 * 1024 * 1024)
+        let full = if body.is_empty() { move req } else { req.with_json_body(body) }
+        let resp = http.Client.execute(full)?
+        if resp.status == 404 { return .Missing }
+        if resp.status >= 400 { return .Failed { why: "The core answered ${resp.status} for ${path}" } }
+        .Ok { body: resp.text()? }
+    } catch { _ => .Failed { why: "Could not reach the core for ${path}" } }
+}
+
+priv fn rows<T>(v: std.json.Value, read: |std.json.Value| -> T) -> Vec<T> {
+    let out: Vec<T> = []
+    for i in 0..v.len() { if v.at_view(i) is .Some(item) { out.push(read(item)) } }
+    out
+}
+
+priv fn child_rows<T>(v: std.json.Value, key: str, read: |std.json.Value| -> T) -> Vec<T> {
+    let .Some(list) = v.get_view(key) else { return [] }
+    if list.is_array() { rows(list, read) } else { [] }
+}
+
+priv fn number_text(v: std.json.Value, key: str) -> str {
+    let .Some(n) = v.get_view(key) else { return "" }
+    n.encode()
+}
+
+pub fn decode_projects(src: str) -> Vec<ProjectRow> fails { std.json.Bad } {
+    let v = std.json.Value.parse(src)?
+    rows(v) { p => ProjectRow { id: text_of(p, "id"), name: text_of(p, "name"), path: text_of(p, "path"), updated: text_of(p, "updatedAt") } }
+}
+
+pub fn decode_threads(src: str) -> Vec<ThreadRow> fails { std.json.Bad } {
+    let v = std.json.Value.parse(src)?
+    rows(v) { t => ThreadRow { id: text_of(t, "id"), title: text_of(t, "title"), project: text_of(t, "projectId"), agent: text_of(t, "agentId") } }
+}
+
+pub fn decode_files(src: str) -> Vec<FileRow> fails { std.json.Bad } {
+    let v = std.json.Value.parse(src)?
+    child_rows(v, "files") { f => FileRow { path: text_of(f, "path"), size: if f.get_view("size") is .Some(n) { n.as_u64() ?? 0 } else { 0 } } }
+}
+
+pub fn decode_order(src: str) -> Order fails { std.json.Bad } {
+    let v = std.json.Value.parse(src)?
+    let reasons = child_rows(v, "reasons") { r => r.as_str() ?? "" }
+    let checks = { key: str => if v.get_view("checks") is .Some(c) { text_of(c, key) } else { "" } }
+    Order { reasons: move reasons, drc: checks("drc"), erc: checks("erc") }
+}
+
+pub fn decode_catalog(src: str) -> Vec<Design> fails { std.json.Bad } {
+    let v = std.json.Value.parse(src)?
+    child_rows(v, "projects") { p => Design {
+        name: text_of(p, "name"), owner: text_of(p, "ownerSlug"), text: text_of(p, "description"), url: text_of(p, "homepageUrl")
+        license: if p.get_view("source") is .Some(from) { text_of(from, "license") } else { "" }
+    } }
+}
+
+/// The settings that are a plain switch. The rest of the settings page is still the web one.
+pub fn decode_toggles(src: str) -> Vec<Toggle> fails { std.json.Bad } {
+    let v = std.json.Value.parse(src)?
+    let names = [
+        ("autoInstallEngines", "Install routing engines when needed", "Downloads a router the first time a board needs it."),
+        ("keepCoreRunning", "Keep the core running", "Work continues after the window closes."),
+        ("webmcpWriteTools", "Allow WebMCP write tools", "Lets browser agents change projects."),
+        ("errorReporting", "Send error reports", "Sends crashes and failed actions."),
+        ("productAnalytics", "Send usage statistics", "Sends which features are used."),
+    ]
+    [Toggle { key: n.0.clone(), label: n.1.clone(), hint: n.2.clone(), on: if v.get_view(n.0) is .Some(b) { b.as_bool() ?? false } else { false } } for n in names]
+}
+
+/// `/tools/bom_read` answers with a job. This is the id to ask for.
+pub fn decode_job_id(src: str) -> str fails { std.json.Bad } { text_of(std.json.Value.parse(src)?, "jobId") }
+
+pub enum BomState { Waiting, Ready { lines: Vec<BomRow> }, Failed { why: str } }
+
+pub fn decode_bom_job(src: str) -> BomState fails { std.json.Bad } {
+    let v = std.json.Value.parse(src)?
+    let status = text_of(v, "status")
+    if status == "queued" || status == "running" { return .Waiting }
+    if status != "done" { return .Failed { why: text_of(v, "error") } }
+    let .Some(result) = v.get_view("result") else { return .Failed { why: "The parts list came back empty." } }
+    let .Some(bom) = result.get_view("json") else { return .Failed { why: "The parts list came back empty." } }
+    .Ready { lines: child_rows(bom, "lines") { l => BomRow {
+        refs: std.text.join(child_rows(l, "refs") { r => r.as_str() ?? "" }, ", ")
+        name: text_of(l, "name"), kind: text_of(l, "kind"), qty: number_text(l, "qty"), part: text_of(l, "mpn")
+    } } }
+}
+
+priv fn finding(v: std.json.Value, source: str, open: bool) -> Finding {
+    let rule = text_of(v, "rule")
+    if rule.is_empty() { rule = text_of(v, "type") }
+    if rule.is_empty() { rule = if open { "unconnected" } else { "unknown" } }
+    let severity = text_of(v, "severity")
+    Finding {
+        source: source.clone(), severity: if severity.is_empty() { "error" } else { move severity }, rule: move rule
+        text: text_of(v, "description"), items: child_rows(v, "items") { i => text_of(i, "description") }
+    }
+}
+
+/// Mirrors `normalizeReport` in `packages/client-core/src/check-findings.ts`: saved reports use
+/// camelCase, raw KiCad ones snake_case, and a schematic report nests findings under its sheets.
+priv fn add_findings(v: std.json.Value, source: str, mut out: Vec<Finding>) {
+    for names in [("violations", "violations"), ("unconnected", "unconnected_items"), ("schematicParity", "schematic_parity")] {
+        let key = if v.get_view(names.0) is .Some(_) { names.0 } else { names.1 }
+        for f in child_rows(v, key) { x => finding(x, source, names.0 == "unconnected") } { out.push(f) }
+    }
+    if v.get_view("sheets") is .Some(sheets) {
+        for i in 0..sheets.len() { if sheets.at_view(i) is .Some(sheet) { add_findings(sheet, source, mut out) } }
+    }
+}
+
+pub fn decode_findings(src: str, source: str) -> Vec<Finding> fails { std.json.Bad } {
+    let v = std.json.Value.parse(src)?
+    let out: Vec<Finding> = []
+    add_findings(v, source, mut out)
+    out
+}
+
+pub fn file_url(project: str, path: str) -> str {
+    let url = "/projects/"
+    std.url.encode_component(mut url, project)
+    url.push("/files/")
+    // The core decodes the whole rest of the address, so slashes may be encoded too.
+    std.url.encode_component(mut url, path)
+    url
+}
+
+priv fn body_of(mut s: Shell, move r: Reply) -> Option<str> {
+    match move r {
+        .Ok { body } => .Some(move body)
+        .Missing => .None
+        .Failed { why } => { s.error = move why; .None }
+    }
+}
+
+/// Runs every queued request. Returns true when the window must redraw. An answer for a project
+/// that is no longer open is dropped.
+pub fn run_jobs(c: Core, mut state: State) -> bool needs { http.Client, std.sys.Clock } {
+    if state.shell.jobs.is_empty() { return false }
+    let jobs = std.mem.replace(mut state.shell.jobs, [])
+    for job in jobs {
+        try { run_job(c, mut state, job)? } catch { std.json.Bad { .. } => { state.shell.error = "The core sent something this prototype cannot read." } }
+    }
+    true
+}
+
+priv fn is_open(s: Shell, id: str) -> bool { if s.project is .Some(p) { s.projects[p].id == id } else { false } }
+
+priv fn run_job(c: Core, mut state: State, job: Job) needs { http.Client, std.sys.Clock } fails { std.json.Bad } {
+    match job {
+        .Home => {
+            // Reloading must not move the open project or chat to another row.
+            let open = if state.shell.project is .Some(p) { state.shell.projects[p].id.clone() } else { "" }
+            if body_of(mut state.shell, c.call(.Get, "/projects", "")) is .Some(b) {
+                state.shell.projects = decode_projects(b)?
+                state.shell.project = .None
+                for p in 0..state.shell.projects.len() { if state.shell.projects[p].id == open { state.shell.project = .Some(p) } }
+            }
+            if body_of(mut state.shell, c.call(.Get, "/threads", "")) is .Some(b) { state.shell.thread = .None; state.shell.threads = decode_threads(b)? }
+        }
+        .OpenProject { id } => {
+            if !is_open(state.shell, id) { return }
+            if body_of(mut state.shell, c.call(.Get, "/projects/${id}", "")) is .Some(b) { state.shell.files = decode_files(b)?; state.shell.file = .None }
+            if body_of(mut state.shell, c.call(.Get, "/projects/${id}/order", "")) is .Some(b) { state.shell.order = .Some(decode_order(b)?) }
+        }
+        .Bom { project } => {
+            let ask = std.json.Value.Object { fields: [("args", .Object { fields: [] }), ("project", .Str { value: project.clone() })] }
+            if body_of(mut state.shell, c.call(.Post, "/tools/bom_read", ask.encode())) is .Some(b) {
+                state.shell.jobs.push(.BomResult { project: project.clone(), job: decode_job_id(b)? })
+            }
+        }
+        .BomResult { project, job: id } => {
+            if !is_open(state.shell, project) { return }
+            let .Some(b) = body_of(mut state.shell, c.call(.Get, "/jobs/${id}", "")) else { return }
+            match decode_bom_job(b)? {
+                .Waiting => state.shell.jobs.push(.BomResult { project: project.clone(), job: id.clone() })
+                .Ready { lines } => { state.shell.bom = .Some(move lines) }
+                .Failed { why } => { state.shell.bom = .Some([]); state.shell.error = move why }
+            }
+        }
+        .Checks { project } => {
+            let all: Vec<Finding> = []
+            let any = false
+            for report in [("reports/drc.json", "PCB"), ("reports/erc.json", "Schematic")] {
+                if body_of(mut state.shell, c.call(.Get, file_url(project, report.0), "")) is .Some(b) {
+                    any = true
+                    for f in decode_findings(b, report.1)? { all.push(f.clone()) }
+                }
+            }
+            if any && is_open(state.shell, project) { state.shell.findings = .Some(move all) }
+        }
+        .Notes { project } => {
+            let text = body_of(mut state.shell, c.call(.Get, file_url(project, "NOTES.md"), "")) ?? ""
+            if is_open(state.shell, project) { state.shell.notes = .Some(parse_markdown(text)) }
+        }
+        .Text { project, path } => {
+            if body_of(mut state.shell, c.call(.Get, file_url(project, path), "")) is .Some(b) {
+                // Every line is drawn, so a whole board file would stall the window.
+                state.shell.text = if b.len() > 20_000 { "${std.text.take_bytes(b, 20_000)}\n… (first 20 KB)" } else { move b }
+            }
+        }
+        .Messages { thread } => if body_of(mut state.shell, c.call(.Get, "/threads/${thread}/messages", "")) is .Some(b) {
+            let next = State.new(decode_thread(b)?)
+            state.messages = std.mem.replace(mut next.messages, [])
+            state.docs = std.mem.replace(mut next.docs, [])
+        }
+        .Catalog => if body_of(mut state.shell, c.call(.Get, "/opensource", "")) is .Some(b) { state.shell.designs = decode_catalog(b)? }
+        .Settings => if body_of(mut state.shell, c.call(.Get, "/settings", "")) is .Some(b) { state.shell.toggles = decode_toggles(b)? }
+        .Save { key, on } => {
+            let change = std.json.Value.Object { fields: [(key.clone(), .Bool { value: on })] }
+            if body_of(mut state.shell, c.call(.Patch, "/settings", change.encode())) is .Some(b) { state.shell.toggles = decode_toggles(b)? }
+        }
+    }
+}
