@@ -37,6 +37,7 @@ pub struct State {
     Pick { index: u64 }
     Answer { id: str }
     Draft { text: str }
+    Find { text: str }
     Send
     Link { url: str }
     Replay
@@ -304,6 +305,7 @@ priv fn draw_message(mut v: ui.View<Msg>, s: State, m: u64, column: f32) {
 }
 
 pub fn draw(s: State, mut v: ui.View<Msg>) {
+    if at_home(s.shell.screen) { draw_front(mut v, s); return }
     let column = std.num.max(std.num.min(v.vp().w - SIDEBAR_W - 64.0, COLUMN_W), 240.0)
     v.row("root", ui.Box { h: .Fill, style: v.style(ui.Style { bg: .Some(bg()) }) }) { mut v =>
         v.col("side", ui.Box { w: .Fixed { pt: SIDEBAR_W }, h: .Fill, gap: 12.0, style: v.style(ui.Style { bg: .Some(side()), pad: ui.Insets { left: 16.0, top: 40.0, right: 16.0, bottom: 16.0 } }) }) { mut v =>
@@ -396,6 +398,7 @@ pub fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> 
         .Pick { index } => s.picked = .Some(index)
         .Answer { id } => answer_with(mut s, id)
         .Draft { text } => s.draft = move text
+        .Find { text } => s.shell.find = move text
         .Send => {
             let text = std.mem.replace(mut s.draft, "")
             s.docs.push([parse_markdown(text)])

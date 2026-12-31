@@ -20,3 +20,6 @@
    on top of it, such as "Unsaved changes", stays a dialog. */
 .fd-embed > [role="presentation"]:not([role="presentation"] ~ *) { padding: 0; background: var(--fd-bg); }
 .fd-embed > [role="presentation"]:not([role="presentation"] ~ *) > [role="dialog"] { width: 100%; max-width: none; height: 100%; border: 0; border-radius: 0; }
+
+/* Making or importing a project is a dialog on its own here, so nothing is dimmed behind it. */
+.fd-embed:is([data-embed-area="create"], [data-embed-area="import"]) [role="presentation"] { background: var(--fd-bg); }

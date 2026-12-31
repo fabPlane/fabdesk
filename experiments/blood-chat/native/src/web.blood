@@ -20,7 +20,7 @@ pub struct Web {
     pub shown: bool = false
 }
 
-pub enum FromPage { Ready, Shown, Moved { area: str, tab: str }, Closed, Failed { why: str }, Other }
+pub enum FromPage { Ready, Shown, Moved { area: str, tab: str }, Closed, Created { id: str }, Failed { why: str }, Other }
 
 pub fn decode_page_message(src: str) -> FromPage {
     let v = try { std.json.Value.parse(src)? } catch { std.json.Bad { .. } => return .Other }
@@ -28,6 +28,7 @@ pub fn decode_page_message(src: str) -> FromPage {
     if kind == "ready" { return .Ready }
     if kind == "shown" { return .Shown }
     if kind == "closed" { return .Closed }
+    if kind == "created" { return .Created { id: text_of(v, "id") } }
     if kind == "nav" { return .Moved { area: text_of(v, "area"), tab: text_of(v, "tab") } }
     if kind == "error" { return .Failed { why: text_of(v, "message") } }
     .Other
@@ -47,9 +48,11 @@ pub fn hear(mut w: Web, mut s: Shell, move m: FromPage) -> bool {
         }
         .Closed => {
             if s.screen is .AllSettings { go(mut s, .Screen { to: .Settings }) }
+            else if s.screen is .NewProject || s.screen is .Import { go(mut s, .Screen { to: .Home }) }
             else if s.project is .Some(_) { go(mut s, .Area { ix: 0 }) }
             true
         }
+        .Created { id } => { go(mut s, .Screen { to: .Home }); s.open_project = move id; true }
         .Failed { why } => { s.web_error = "This view could not open: ${why}"; true }
         .Other => false
     }

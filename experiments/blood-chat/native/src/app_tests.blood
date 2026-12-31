@@ -24,7 +24,6 @@ priv fn nav_id(name: str) -> ui.Id { ui.key("root").child("side").child("nav").c
 
 test "the web slot is there for web tabs and for no native tab" {
     let r = AppRig.new()
-    r.press(nav_id("home"))
     assert r.scene.surface(WEB_SLOT) is .None
     go(mut r.s.shell, .Project { ix: 1 })
     for a in 0..r.s.shell.areas.len() {
@@ -39,10 +38,12 @@ test "the web slot is there for web tabs and for no native tab" {
             } else { assert !web }
         }
     }
-    for screen in [Screen.Work, .Inventory, .AllSettings] {
+    for screen in [Screen.Work, .NewProject, .Import, .Inventory, .AllSettings] {
         go(mut r.s.shell, .Screen { to: screen })
         r.frame()
-        assert r.scene.surface(WEB_SLOT) is .Some(_)
+        let .Some(at) = r.scene.surface(WEB_SLOT) else { assert false; return }
+        assert at.visible && at.rect.h > 600.0
+        assert at.rect.x == if at_home(screen) { 0.0 } else { SIDEBAR_W }
     }
 }
 
@@ -56,6 +57,58 @@ test "the sidebar opens areas and chats, and a chat hides the web view" {
     assert r.s.shell.screen is .Chat
     assert r.scene.surface(WEB_SLOT) is .None
     assert r.s.shell.jobs.any { j => j == .Messages { thread: "t1" } }
+}
+
+priv fn front_id(names: [str]) -> ui.Id {
+    let id = ui.key("front")
+    for n in names { id = id.child(n) }
+    id
+}
+
+test "home opens its views, a project and the menu" {
+    let r = AppRig.new()
+    assert r.scene.rect_of(nav_id("home")) is .None
+    r.press(front_id(["page", "everything", "views", "line", "switch", "projects"]))
+    assert r.s.shell.screen is .Projects
+    r.s.shell.find = "TWO"
+    assert found_projects(r.s.shell) == [1u64]
+    r.press(front_id(["page", "projects", "views", "line", "switch", "work"]))
+    assert r.scene.surface(WEB_SLOT) is .Some(_)
+    // The menu cannot lie over the web view, so the web view goes while it is open.
+    r.press(front_id(["page", "header", "more"]))
+    assert r.scene.surface(WEB_SLOT) is .None
+    r.press(front_id(["menu", "place", "panel", "settings"]))
+    assert r.s.shell.screen is .Settings && !r.s.shell.menu
+    r.press(nav_id("home"))
+    assert r.s.shell.screen is .Home
+}
+
+test "home fits, and everything to click is below the title bar" {
+    let r = AppRig.new()
+    for name in ["new", "profile", "more"] {
+        let .Some(at) = r.scene.rect_of(front_id(["page", "header", name])) else { assert false; return }
+        assert at.y >= TITLE_H && at.y + at.h < HEAD_H && at.x + at.w <= 1280.0
+    }
+    let .Some(box) = r.scene.rect_of(front_id(["page", "everything", "body", "ask", "box"])) else { assert false; return }
+    assert box.w == 768.0 && (box.x + box.w / 2.0 - 640.0).abs() < 1.0
+    let .Some(recent) = r.scene.rect_of(front_id(["page", "everything", "body", "recent"])) else { assert false; return }
+    assert recent.w == 1056.0 && recent.y + recent.h < 860.0
+    assert short_date("2026-12-05T01:02:03Z") == "12/5/2026" && short_date("soon") == ""
+    assert cut("日本語", 4) == "日…"
+}
+
+test "nothing on home sends, and a project the page made opens" {
+    let r = AppRig.new()
+    r.s.draft = "a lamp"
+    r.s.shell.jobs = []
+    r.press(front_id(["page", "everything", "body", "ask", "box", "tools", "send"]))
+    assert r.s.shell.hint && r.s.draft == "a lamp" && r.s.shell.jobs.is_empty() && r.s.messages.is_empty()
+    go(mut r.s.shell, .Screen { to: .NewProject })
+    let w = Web {}
+    assert hear(mut w, mut r.s.shell, decode_page_message("{\"type\":\"created\",\"id\":\"p2\"}"))
+    assert r.s.shell.screen is .Home && r.s.shell.open_project == "p2" && r.s.shell.jobs[0] == .Home
+    assert decode_login("{\"connected\":true,\"viewer\":{\"login\":\"ada\"}}")? == .Some("ada")
+    assert decode_login("{\"connected\":false}")? is .None
 }
 
 test "the page is told once per place, and its own moves are not sent back" {

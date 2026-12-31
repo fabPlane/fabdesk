@@ -15,12 +15,13 @@ import { InventoryView } from "../../../packages/ui/src/inventory/InventoryView"
 import { OrderFlow } from "../../../packages/ui/src/order/OrderFlow";
 import { ProjectOverview } from "../../../packages/ui/src/layout/ProjectOverview";
 import { ProjectStatus } from "../../../packages/ui/src/layout/ProjectStatus";
+import { CreateProjectDialog } from "../../../packages/ui/src/sidebar/CreateProjectDialog";
 import { WorkHub } from "../../../packages/ui/src/work/WorkHub";
 import "../../../packages/ui/src/layout/canvas-styles.css";
 
 interface Boot { core: string; token: string }
 interface Target { projectId: string | null; area: string; tab: string; file?: string | null }
-type Reply = { type: "ready" } | { type: "shown"; area: string; tab: string } | { type: "nav"; area: string; tab: string } | { type: "closed" } | { type: "error"; message: string };
+type Reply = { type: "ready" } | { type: "shown"; area: string; tab: string } | { type: "nav"; area: string; tab: string } | { type: "closed" } | { type: "created"; id: string } | { type: "error"; message: string };
 
 declare global {
   interface Window {
@@ -63,6 +64,7 @@ function apply({ projectId, area, tab, file }: Target) {
 function Surface({ target }: { target: Target }) {
   const { projectId, area, tab } = target;
   if (area === "work") return <main className="fd-home-surface" data-home-view="work"><WorkHub compact={false} onShowAll={() => {}} onImportRepo={() => {}} /></main>;
+  if (area === "create" || area === "import") return <CreateProjectDialog key={area} initialMode={area === "import" ? "github" : "create"} onClose={() => post({ type: "closed" })} onCreated={(id) => post({ type: "created", id })} />;
   if (area === "inventory") return <InventoryView />;
   if (!projectId || area === "sketch" || area === "settings") return null;
   if (area === "connections") return <ConnectionsWorkspace key={projectId} projectId={projectId} />;

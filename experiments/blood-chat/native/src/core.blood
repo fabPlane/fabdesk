@@ -52,6 +52,14 @@ pub fn decode_projects(src: str) -> Vec<ProjectRow> fails { std.json.Bad } {
     rows(v) { p => ProjectRow { id: text_of(p, "id"), name: text_of(p, "name"), path: text_of(p, "path"), updated: text_of(p, "updatedAt") } }
 }
 
+/// The login of a connected GitHub account.
+pub fn decode_login(src: str) -> Option<str> fails { std.json.Bad } {
+    let v = std.json.Value.parse(src)?
+    let .Some(viewer) = v.get_view("viewer") else { return .None }
+    let login = text_of(viewer, "login")
+    if login.is_empty() { .None } else { .Some(move login) }
+}
+
 pub fn decode_threads(src: str) -> Vec<ThreadRow> fails { std.json.Bad } {
     let v = std.json.Value.parse(src)?
     rows(v) { t => ThreadRow { id: text_of(t, "id"), title: text_of(t, "title"), project: text_of(t, "projectId"), agent: text_of(t, "agentId") } }
@@ -180,6 +188,12 @@ priv fn run_job(c: Core, mut state: State, job: Job) needs { http.Client, std.sy
                 for p in 0..state.shell.projects.len() { if state.shell.projects[p].id == open { state.shell.project = .Some(p) } }
             }
             if body_of(mut state.shell, c.call(.Get, "/threads", "")) is .Some(b) { state.shell.thread = .None; state.shell.threads = decode_threads(b)? }
+            let wanted = std.mem.replace(mut state.shell.open_project, "")
+            for p in 0..state.shell.projects.len() { if state.shell.projects[p].id == wanted { go(mut state.shell, .Project { ix: p }) } }
+        }
+        // The home screen works without this, so a failure only leaves the card as it was.
+        .GitHub => if c.call(.Get, "/work/connection", "") is .Ok { resp } {
+            state.shell.github = decode_login(try { resp.text()? } catch { _ => "{}" })?
         }
         .OpenProject { id } => {
             if !project_is_open(state.shell, id) { return }

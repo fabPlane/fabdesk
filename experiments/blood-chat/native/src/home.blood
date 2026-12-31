@@ -1,0 +1,294 @@
+/// The home screen, laid out like the app's own (`packages/ui/src/layout/CanvasWorkspace.tsx`,
+/// `ProjectHome.tsx` and the `.fd-home-*` rules in `canvas-v6.css`). Symbols are the system's.
+namespace fabchat
+
+/// The app's header is 56 tall. The window's title bar takes the clicks in the top 32 points here,
+/// so everything that can be clicked sits below that.
+pub const HEAD_H: f32 = 70.0
+const HOME_W: f32 = 1056.0
+const COMPOSER_W: f32 = 768.0
+/// How many projects the first view lists.
+const RECENT: u64 = 3
+
+/// The screens that have the home header instead of the sidebar.
+pub fn at_home(s: Screen) -> bool {
+    match s { .Home | .Projects | .Work | .NewProject | .Import => true, _ => false }
+}
+
+priv fn edge() -> ui.Color { ui.Color.from_rgb(0x354341u32, 1.0) }
+
+/// `2026-12-31T20:01:02Z` as `12/31/2026`.
+pub fn short_date(iso: str) -> str {
+    if iso.len() < 10 || !iso.is_char_boundary(10) { return "" }
+    let parts = std.text.split(iso[0..10], "-")
+    if parts.len() != 3 { return "" }
+    let month = std.num.parse_u64(parts[1]) ?? 0u64
+    let day = std.num.parse_u64(parts[2]) ?? 0u64
+    if month == 0 || day == 0 { return "" }
+    "${month}/${day}/${parts[0]}"
+}
+
+/// `ui` wraps text but does not cut it off, so long names are cut here.
+pub fn cut(text: str, most: u64) -> str {
+    if text.len() <= most { return text.clone() }
+    "${text[0..std.text.floor_char_boundary(text, most)]}…"
+}
+
+/// The rows of the Projects view that match the search, as positions in `s.projects`.
+pub fn found_projects(s: Shell) -> Vec<u64> {
+    let want = std.text.lower(s.find)
+    let out: Vec<u64> = []
+    for p in 0..s.projects.len() {
+        if want.is_empty() || std.text.lower(s.projects[p].name).contains(want) || std.text.lower(s.projects[p].path).contains(want) { out.push(p) }
+    }
+    out
+}
+
+priv fn words(mut v: ui.View<Msg>, key: str, text: str, size: f32, face: u8, color: ui.Color) {
+    v.text(key, text, v.style(plain(size, face, color)))
+}
+
+priv fn symbol(mut v: ui.View<Msg>, key: str, name: str, box: f32, pt: f32, color: ui.Color) {
+    v.system_symbol(key, name, box, pt, ui.FACE_REGULAR, .Color { color })
+}
+
+/// A bordered button with a symbol before its label. An empty label makes it square.
+priv fn action(mut v: ui.View<Msg>, key: str, name: str, label: str, say: str, h: f32, size: f32, radius: f32, to: Nav) {
+    let side = if label.is_empty() { 0.0 } else { h * 0.4 }
+    let st = v.style(ui.Style { radius, border_w: 1.0, border: .Some(edge()), bg: .Some(panel_low()), hover_bg: .Some(panel()), pad: ui.Insets.xy(side, 0.0) })
+    let w: ui.Sizing = if label.is_empty() { .Fixed { pt: h + 4.0 } } else { .Hug }
+    v.row(key, ui.Box { w, h: .Fixed { pt: h }, gap: size * 0.7, align: .Center, justify: .Center, style: st }) { mut v =>
+        v.on_click(.Nav { to })
+        v.describe_click_label(say)
+        symbol(mut v, "icon", name, size + 5.0, size + 1.0, ink())
+        if !label.is_empty() { words(mut v, "label", label, size, ui.FACE_MEDIUM, ink()) }
+    }
+}
+
+priv fn draw_header(mut v: ui.View<Msg>, s: Shell) {
+    // The left space keeps clear of the window's own buttons.
+    let st = v.style(ui.Style { bg: .Some(panel_low()), pad: ui.Insets { left: 84.0, top: 28.0, right: 24.0, bottom: 0.0 } })
+    v.row("header", ui.Box { h: .Fixed { pt: HEAD_H - 1.0 }, gap: 10.0, align: .Center, style: st }) { mut v =>
+        if !s.logo.is_none() { v.image("logo", ui.Size { w: 28.0, h: 28.0 }, s.logo) }
+        words(mut v, "name", "fabPlane", 20.0, ui.FACE_SEMIBOLD, ink())
+        v.spacer("gap", .Fixed { pt: 4.0 }, .Fixed { pt: 1.0 })
+        words(mut v, "where", "Home", 14.0, ui.FACE_REGULAR, muted())
+        v.spacer("push", .Fill, .Fixed { pt: 1.0 })
+        action(mut v, "new", "plus", "New project", "New project", 32.0, 12.5, 8.0, .Screen { to: .NewProject })
+        v.spacer("gap2", .Fixed { pt: 2.0 }, .Fixed { pt: 1.0 })
+        v.rect("dot", ui.Box { w: .Fixed { pt: 7.0 }, h: .Fixed { pt: 7.0 }, style: v.style(ui.Style { corners: .Capsule, bg: .Some(if s.error.is_empty() { accent() } else { warning() }) }) })
+        words(mut v, "core", "Local", 12.0, ui.FACE_REGULAR, muted())
+        v.spacer("gap3", .Fixed { pt: 2.0 }, .Fixed { pt: 1.0 })
+        action(mut v, "profile", "person", "", "Settings", 32.0, 14.0, 8.0, .Screen { to: .Settings })
+        action(mut v, "more", "ellipsis", "", "More", 32.0, 14.0, 8.0, .Menu)
+    }
+    v.rect("header-line", ui.Box { h: .Fixed { pt: 1.0 }, style: v.style(ui.Style { bg: .Some(edge()) }) })
+}
+
+priv fn draw_switch(mut v: ui.View<Msg>, s: Shell, width: f32) {
+    v.row("views", ui.Box { justify: .Center, style: v.style(ui.Style { pad: ui.Insets { left: 0.0, top: 16.0, right: 0.0, bottom: 12.0 } }) }) { mut v => v.row("line", ui.Box { w: .Fixed { pt: width }, justify: .End }) { mut v =>
+        let st = v.style(ui.Style { radius: 10.0, border_w: 1.0, border: .Some(edge()), bg: .Some(panel_low()), pad: ui.Insets.all(3.0) })
+        v.row("switch", ui.Box { w: .Hug, h: .Fixed { pt: 39.0 }, align: .Center, style: st }) { mut v =>
+            for view in [("everything", "square.grid.2x2", "Everything", Screen.Home), ("projects", "folder", "Projects", .Projects), ("work", "waveform.path.ecg", "Work", .Work)] {
+                let on = s.screen == view.3
+                let one = v.style(ui.Style { radius: 7.0, bg: .Some(if on { panel() } else { ui.Color.clear() }), hover_bg: .Some(panel()), pad: ui.Insets.xy(14.0, 0.0) })
+                let color = if on { ink() } else { muted() }
+                v.row(view.0, ui.Box { w: .Hug, h: .Fixed { pt: 31.0 }, gap: 7.0, align: .Center, style: one }) { mut v =>
+                    v.on_click(.Nav { to: .Screen { to: view.3 } })
+                    v.describe_click_label(view.2)
+                    symbol(mut v, "icon", view.1, 16.0, 13.0, color)
+                    words(mut v, "label", view.2, 12.5, if on { ui.FACE_SEMIBOLD } else { ui.FACE_REGULAR }, color)
+                }
+            }
+        }
+    } }
+}
+
+/// The text box. Its text stays here: sending would start a real agent.
+priv fn draw_composer(mut v: ui.View<Msg>, s: State, width: f32) {
+    v.col("ask", ui.Box { w: .Fixed { pt: width }, gap: 9.0 }) { mut v =>
+        v.row("what", ui.Box { gap: 7.0, align: .Center, style: v.style(ui.Style { pad: ui.Insets.xy(4.0, 0.0) }) }) { mut v =>
+            symbol(mut v, "icon", "sparkles", 13.0, 11.0, muted())
+            words(mut v, "label", "New idea", 11.0, ui.FACE_REGULAR, muted())
+        }
+        let st = v.style(ui.Style { radius: 20.0, border_w: 1.0, border: .Some(edge()), bg: .Some(panel_low()), shadow_blur: 18.0, shadow_dy: 6.0, shadow_alpha: 0.18, pad: ui.Insets { left: 10.0, top: 11.0, right: 12.0, bottom: 10.0 } })
+        v.col("box", ui.Box { h: .Fixed { pt: 110.0 }, justify: .SpaceBetween, style: st }) { mut v =>
+            let field = v.style(ui.Style { bg: .Some(ui.Color.clear()), color: .Some(ink()), font: ui.Font.sized(14.0, ui.FACE_REGULAR), pad: ui.Insets.xy(8.0, 0.0) })
+            v.field("idea", "Describe your idea or ask a question…", s.draft, ui.FieldSpec { h: .Fixed { pt: 34.0 }, style: field }) { move text => Msg.Draft { text: move text } }
+            v.row("tools", ui.Box { gap: 6.0, align: .Center }) { mut v =>
+                let flat = v.style(ui.Style { radius: 8.0, bg: .Some(ui.Color.clear()), hover_bg: .Some(panel()) })
+                for tool in [("attach", "paperclip", "Attach a file"), ("talk", "mic", "Dictate")] {
+                    v.row(tool.0, ui.Box { w: .Fixed { pt: 36.0 }, h: .Fixed { pt: 36.0 }, align: .Center, justify: .Center, style: flat }) { mut v =>
+                        v.on_click(.Nav { to: .Off })
+                        v.describe_click_label(tool.2)
+                        symbol(mut v, "icon", tool.1, 18.0, 15.0, ink())
+                    }
+                }
+                v.spacer("push", .Fill, .Fixed { pt: 1.0 })
+                let ready = !s.draft.is_empty()
+                let send = v.style(ui.Style { corners: .Capsule, bg: .Some(if ready { accent() } else { ui.Color.over_srgb(panel_low(), accent(), 0.4) }) })
+                v.row("send", ui.Box { w: .Fixed { pt: 36.0 }, h: .Fixed { pt: 36.0 }, align: .Center, justify: .Center, style: send }) { mut v =>
+                    v.on_click(.Nav { to: .Off })
+                    v.describe_click_label("Send")
+                    symbol(mut v, "icon", "arrow.up", 18.0, 15.0, bg())
+                }
+            }
+        }
+    }
+}
+
+priv fn draw_card(mut v: ui.View<Msg>, s: Shell, p: u64, width: f32, tall: bool) {
+    let st = v.style(ui.Style { radius: if tall { 12.0 } else { 10.0 }, border_w: 1.0, border: .Some(edge()), bg: .Some(panel_low()), hover_bg: .Some(panel()), clip_children: true, pad: if tall { ui.Insets.all(20.0) } else { ui.Insets.xy(8.0, 6.0) } })
+    v.row_ix(p, ui.Box { w: .Fixed { pt: width }, h: .Fixed { pt: if tall { 90.0 } else { 52.0 } }, gap: if tall { 16.0 } else { 10.0 }, align: .Center, style: st }) { mut v =>
+        v.on_click(.Nav { to: .Project { ix: p } })
+        v.describe_click_label(s.projects[p].name)
+        let side: f32 = if tall { 48.0 } else { 32.0 }
+        v.row("tile", ui.Box { w: .Fixed { pt: side }, h: .Fixed { pt: side }, align: .Center, justify: .Center, style: v.style(ui.Style { radius: 6.0, bg: .Some(panel()) }) }) { mut v =>
+            symbol(mut v, "icon", "folder", if tall { 28.0 } else { 20.0 }, if tall { 21.0 } else { 15.0 }, accent())
+        }
+        v.col("words", ui.Box { gap: 3.0 }) { mut v =>
+            // About 7 points a letter.
+            let most = std.num.max(width - side - 60.0, 70.0).to_u64() / 7
+            words(mut v, "name", cut(s.projects[p].name, most), if tall { 14.0 } else { 13.0 }, ui.FACE_SEMIBOLD, ink())
+            words(mut v, "note", if tall { cut(s.projects[p].path, most) } else { "Project · Saved ${short_date(s.projects[p].updated)}" }, 11.0, ui.FACE_REGULAR, muted())
+        }
+    }
+}
+
+priv fn draw_recent(mut v: ui.View<Msg>, s: Shell, width: f32) {
+    let st = v.style(ui.Style { radius: 14.0, border_w: 1.0, border: .Some(ui.Color.over_srgb(edge(), accent(), 0.3)), bg: .Some(ui.Color.over_srgb(panel_low(), accent(), 0.05)), pad: ui.Insets { left: 14.0, top: 10.0, right: 14.0, bottom: 12.0 } })
+    v.col("recent", ui.Box { w: .Fixed { pt: width }, gap: 8.0, style: st }) { mut v =>
+        v.row("head", ui.Box { h: .Fixed { pt: 28.0 }, align: .Center }) { mut v =>
+            words(mut v, "title", "Open a project or draft", 13.0, ui.FACE_SEMIBOLD, ink())
+            v.spacer("push", .Fill, .Fixed { pt: 1.0 })
+            let flat = v.style(ui.Style { radius: 7.0, bg: .Some(ui.Color.clear()), hover_bg: .Some(panel()), pad: ui.Insets.xy(12.0, 0.0) })
+            v.row("all", ui.Box { w: .Hug, h: .Fixed { pt: 28.0 }, gap: 8.0, align: .Center, style: flat }) { mut v =>
+                v.on_click(.Nav { to: .Screen { to: .Projects } })
+                v.describe_click_label("View all projects")
+                words(mut v, "label", "View all projects", 12.0, ui.FACE_MEDIUM, ink())
+                symbol(mut v, "icon", "chevron.right", 13.0, 11.0, ink())
+            }
+        }
+        if s.projects.is_empty() { words(mut v, "none", "Your saved projects will be kept here.", 12.5, ui.FACE_REGULAR, muted()); return }
+        v.row("cards", ui.Box { gap: 10.0 }) { mut v =>
+            for p in 0..std.num.min(s.projects.len(), RECENT) { draw_card(mut v, s, p, (width - 28.0 - 20.0) / 3.0, false) }
+        }
+    }
+}
+
+/// The app's Work section starts with this card. The rest of it is the Work view, on the web side.
+priv fn draw_work_card(mut v: ui.View<Msg>, s: Shell, width: f32) {
+    v.col("work", ui.Box { w: .Fixed { pt: width }, gap: 8.0, style: v.style(ui.Style { pad: ui.Insets { left: 0.0, top: 32.0, right: 0.0, bottom: 48.0 } }) }) { mut v =>
+        v.rect("rule", ui.Box { h: .Fixed { pt: 1.0 }, style: v.style(ui.Style { bg: .Some(edge()) }) })
+        v.spacer("air", .Fill, .Fixed { pt: 20.0 })
+        words(mut v, "title", "Work", 20.0, ui.FACE_SEMIBOLD, ink())
+        words(mut v, "text", "Everything going on across your team’s repositories, in one place.", 13.0, ui.FACE_REGULAR, muted())
+        v.spacer("air2", .Fill, .Fixed { pt: 6.0 })
+        let st = v.style(ui.Style { radius: 14.0, border_w: 1.0, border: .Some(edge()), bg: .Some(panel_low()), pad: ui.Insets.xy(22.0, 20.0) })
+        v.col("card", ui.Box { w: .Fixed { pt: std.num.min(width, 560.0) }, gap: 14.0, style: st }) { mut v =>
+            v.row("lead", ui.Box { gap: 20.0, align: .Center }) { mut v =>
+                v.col("words", ui.Box { gap: 5.0 }) { mut v =>
+                    words(mut v, "title", if s.github is .Some(login) { "Connected as ${login}" } else { "Connect GitHub" }, 16.0, ui.FACE_SEMIBOLD, ink())
+                    words(mut v, "text", "See what needs you and what your team is doing.", 13.0, ui.FACE_REGULAR, muted())
+                }
+                let go_st = v.style(ui.Style { radius: 7.0, bg: .Some(accent()), hover_bg: .Some(ui.Color.over_srgb(accent(), ink(), 0.25)), color: .Some(bg()), font: ui.Font.sized(13.0, ui.FACE_SEMIBOLD), pad: ui.Insets.xy(15.0, 9.0) })
+                v.button_styled("open", if s.github is .Some(_) { "Show work" } else { "Connect GitHub" }, go_st, .Nav { to: .Screen { to: .Work } })
+            }
+            if s.github is .None {
+                let quiet = v.style(ui.Style { color: .Some(muted()), bg: .Some(ui.Color.clear()), hover_bg: .Some(panel()), radius: 5.0, font: ui.Font.sized(12.0, ui.FACE_REGULAR) })
+                v.button_styled("token", "Use a token instead", quiet, .Nav { to: .Screen { to: .Work } })
+            }
+        }
+    }
+}
+
+priv fn draw_everything(mut v: ui.View<Msg>, s: State, width: f32) {
+    v.spacer("air", .Fill, .Fixed { pt: 26.0 })
+    words(mut v, "title", "What would you like to make?", 38.0, ui.FACE_SEMIBOLD, ink())
+    v.spacer("air2", .Fill, .Fixed { pt: 11.0 })
+    words(mut v, "text", "Start with an idea, a sketch, or an existing design.", 17.0, ui.FACE_REGULAR, muted())
+    v.spacer("air3", .Fill, .Fixed { pt: 34.0 })
+    draw_composer(mut v, s, std.num.min(width, COMPOSER_W))
+    v.spacer("air4", .Fill, .Fixed { pt: 26.0 })
+    v.row("starts", ui.Box { w: .Hug, gap: 10.0 }) { mut v =>
+        for start in [("sketch", "square.and.pencil", "Draw a sketch", Nav.Off), ("image", "photo", "Upload an image", .Off), ("art", "photo.artframe", "Start with artwork", .Off), ("import", "folder", "Import", .Screen { to: .Import })] {
+            action(mut v, start.0, start.1, start.2, start.2, 52.0, 13.5, 12.0, start.3)
+        }
+    }
+    v.spacer("air5", .Fill, .Fixed { pt: 22.0 })
+    if s.shell.hint { words(mut v, "note", "Starting an idea is off in this prototype. New project and Import work.", 12.0, ui.FACE_REGULAR, warning()) }
+    else { words(mut v, "note", "Your ideas are saved as drafts. Create a project when you’re ready to build.", 12.0, ui.FACE_REGULAR, muted()) }
+    v.spacer("air6", .Fill, .Fixed { pt: 26.0 })
+    draw_recent(mut v, s.shell, width)
+    draw_work_card(mut v, s.shell, width)
+}
+
+priv fn draw_projects(mut v: ui.View<Msg>, s: Shell, width: f32) {
+    v.col("list", ui.Box { w: .Fixed { pt: width }, gap: 14.0 }) { mut v =>
+        v.row("head", ui.Box { gap: 10.0, align: .Center }) { mut v =>
+            v.col("words", ui.Box { gap: 6.0 }) { mut v =>
+                words(mut v, "title", "Your projects & ideas", 28.0, ui.FACE_SEMIBOLD, ink())
+                words(mut v, "text", "Resume a project or keep exploring a saved draft.", 13.0, ui.FACE_REGULAR, muted())
+            }
+            action(mut v, "import", "folder", "Import", "Import", 36.0, 13.0, 8.0, .Screen { to: .Import })
+            action(mut v, "new", "plus", "New project", "New project", 36.0, 13.0, 8.0, .Screen { to: .NewProject })
+        }
+        let field = v.style(ui.Style { radius: 8.0, border_w: 1.0, border: .Some(edge()), bg: .Some(panel_low()), color: .Some(ink()), font: ui.Font.sized(13.0, ui.FACE_REGULAR), pad: ui.Insets.xy(12.0, 0.0) })
+        v.field("find", "Find a project or idea…", s.find, ui.FieldSpec { h: .Fixed { pt: 38.0 }, style: field }) { move text => Msg.Find { text: move text } }
+        let found = found_projects(s)
+        words(mut v, "count", if found.len() == 1 { "1 saved workspace" } else { "${found.len()} saved workspaces" }, 12.0, ui.FACE_REGULAR, muted())
+        v.col("rows", ui.Box { gap: 10.0 }) { mut v =>
+            for p in found { draw_card(mut v, s, p, width, true) }
+        }
+        let quiet = v.style(ui.Style { color: .Some(ink()), bg: .Some(ui.Color.clear()), hover_bg: .Some(panel()), radius: 7.0, font: ui.Font.sized(13.0, ui.FACE_MEDIUM), pad: ui.Insets.xy(10.0, 7.0) })
+        v.button_styled("browse", "Browse open-source designs", quiet, .Nav { to: .Screen { to: .Catalog } })
+    }
+}
+
+/// The "⋯" menu. It covers the window, so a click anywhere else closes it.
+priv fn draw_menu(mut v: ui.View<Msg>) {
+    v.stack("menu", ui.Box { h: .Fill, style: v.style(ui.Style { overlay: true, blocks_input: true }) }) { mut v =>
+        v.rect("away", ui.Box { h: .Fill, style: v.style(ui.Style { bg: .Some(ui.Color.clear()) }) })
+        v.on_click(.Nav { to: .Menu })
+        v.decorative()
+        v.key(.Escape, ui.Mods {}, .Nav { to: .Menu })
+        v.row("place", ui.Box { justify: .End, style: v.style(ui.Style { pad: ui.Insets { left: 0.0, top: HEAD_H - 2.0, right: 24.0, bottom: 0.0 } }) }) { mut v =>
+            let st = v.style(ui.Style { overlay: true, radius: 10.0, border_w: 1.0, border: .Some(edge()), bg: .Some(panel_low()), shadow_blur: 24.0, shadow_dy: 8.0, shadow_alpha: 0.35, pad: ui.Insets.all(6.0) })
+            v.col("panel", ui.Box { w: .Fixed { pt: 210.0 }, gap: 1.0, style: st }) { mut v =>
+                for item in [("settings", "gearshape", "Settings", Screen.Settings), ("inventory", "shippingbox", "Parts inventory", .Inventory), ("catalog", "books.vertical", "Open source", .Catalog)] {
+                    let one = v.style(ui.Style { radius: 7.0, bg: .Some(ui.Color.clear()), hover_bg: .Some(panel()), pad: ui.Insets.xy(10.0, 0.0) })
+                    v.row(item.0, ui.Box { h: .Fixed { pt: 34.0 }, gap: 10.0, align: .Center, style: one }) { mut v =>
+                        v.on_click(.Nav { to: .Screen { to: item.3 } })
+                        v.describe_click_label(item.2)
+                        symbol(mut v, "icon", item.1, 17.0, 14.0, muted())
+                        words(mut v, "label", item.2, 13.0, ui.FACE_REGULAR, ink())
+                    }
+                }
+            }
+        }
+    }
+}
+
+pub fn draw_front(mut v: ui.View<Msg>, s: State) {
+    let width = std.num.max(std.num.min(v.vp().w - 48.0, HOME_W), 320.0)
+    v.stack("front", ui.Box { h: .Fill, style: v.style(ui.Style { bg: .Some(bg()) }) }) { mut v =>
+        v.col("page", ui.Box { h: .Fill }) { mut v =>
+            draw_header(mut v, s.shell)
+            if !s.shell.error.is_empty() { v.text_box("error", s.shell.error, .Fill, .Hug, v.style(ui.Style { font: ui.Font.sized(12.5, ui.FACE_REGULAR), color: .Some(danger()), pad: ui.Insets.xy(24.0, 8.0) })) }
+            if web_target(s.shell) is .Some(_) {
+                if s.shell.screen is .Work { draw_switch(mut v, s.shell, width) }
+                // The web view lies over everything Blood draws, so it steps aside for the menu.
+                if !s.shell.menu { draw_web(mut v, s.shell) }
+                return
+            }
+            v.scroll(if s.shell.screen is .Projects { "projects" } else { "everything" }, ui.Box { h: .Fill }) { mut v =>
+                draw_switch(mut v, s.shell, width)
+                // A scroll column does not center its children, so a full-width column does it.
+                v.col("body", ui.Box { align: .Center }) { mut v =>
+                    if s.shell.screen is .Projects { draw_projects(mut v, s.shell, width) } else { draw_everything(mut v, s, width) }
+                }
+            }
+        }
+        if s.shell.menu { draw_menu(mut v) }
+    }
+}

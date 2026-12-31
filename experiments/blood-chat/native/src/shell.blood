@@ -7,6 +7,7 @@ pub const WEB_SLOT: u32 = 1
 /// Work for the window loop, which is the only place that may use the network.
 @derive(Eq) pub enum Job {
     Home
+    GitHub
     OpenProject { id: str }
     Bom { project: str }
     BomResult { project: str, job: str }
@@ -44,6 +45,17 @@ pub struct Shell {
     pub toggles: Vec<Toggle> = []
     pub jobs: Vec<Job> = []
     pub error: str = ""
+    /// The "⋯" menu on the home screen.
+    pub menu: bool = false
+    /// Set by a home button this prototype does not connect, so the screen can say so.
+    pub hint: bool = false
+    /// The search on the Projects view.
+    pub find: str = ""
+    /// The GitHub login the core uses, when it has one.
+    pub github: Option<str> = .None
+    pub logo: ui.ImageId = ui.ImageId.none()
+    /// A project to open once the list has loaded, such as one the page just made.
+    pub open_project: str = ""
     pub web_error: str = ""
     /// Whether darkline is loaded, so that Blood can show PDFs.
     pub can_pdf: bool = false
@@ -61,12 +73,15 @@ pub struct Shell {
     File { ix: u64 }
     Flip { ix: u64 }
     Pdf { to: PdfMove }
+    Menu
+    Off
 }
 
 /// Queues what the current place needs and does not have yet.
 fn load_place(mut s: Shell) {
     match s.screen {
-        .Home => s.jobs.push(.Home)
+        .Home => { s.jobs.push(.Home); s.jobs.push(.GitHub) }
+        .Projects => s.jobs.push(.Home)
         .Catalog => if s.designs.is_empty() { s.jobs.push(.Catalog) }
         .Settings => s.jobs.push(.Settings)
         .Project => {
@@ -79,7 +94,7 @@ fn load_place(mut s: Shell) {
             else if tab == "notes" { s.notes = .None; s.jobs.push(.Notes { project: move id }) }
             else if area == "overview" || area == "files" { s.jobs.push(.OpenProject { id: move id }) }
         }
-        .Chat | .Work | .Inventory | .AllSettings => ()
+        .Chat | .Work | .NewProject | .Import | .Inventory | .AllSettings => ()
     }
 }
 
@@ -92,6 +107,9 @@ pub fn go(mut s: Shell, nav: Nav) {
         }
         return
     }
+    if nav is .Menu { s.menu = !s.menu; return }
+    if nav is .Off { s.hint = true; return }
+    s.menu = false; s.hint = false
     s.error = ""
     if !(nav is .Flip { .. }) { s.pdf = .None }
     match nav {
@@ -124,7 +142,7 @@ pub fn go(mut s: Shell, nav: Nav) {
             s.jobs.push(.Save { key: s.toggles[ix].key.clone(), on: !s.toggles[ix].on })
             return
         }
-        .Pdf { .. } => return
+        .Pdf { .. } | .Menu | .Off => return
     }
     load_place(mut s)
 }
@@ -154,9 +172,8 @@ priv fn caption(mut v: ui.View<Msg>, key: str, label: str) {
 
 pub fn draw_nav(mut v: ui.View<Msg>, s: Shell) {
     v.scroll("nav", ui.Box { h: .Fill, gap: 1.0 }) { mut v =>
-        nav_row(mut v, "home", "Projects", s.screen is .Home, 0.0, .Screen { to: .Home })
+        nav_row(mut v, "home", "Home", at_home(s.screen), 0.0, .Screen { to: .Home })
         nav_row(mut v, "catalog", "Open source", s.screen is .Catalog, 0.0, .Screen { to: .Catalog })
-        nav_row(mut v, "work", "Work", s.screen is .Work, 0.0, .Screen { to: .Work })
         nav_row(mut v, "inventory", "Parts inventory", s.screen is .Inventory, 0.0, .Screen { to: .Inventory })
         nav_row(mut v, "settings", "Settings", s.screen is .Settings || s.screen is .AllSettings, 0.0, .Screen { to: .Settings })
         if s.project is .Some(p) {
@@ -218,19 +235,6 @@ priv fn toggle(mut v: ui.View<Msg>, t: Toggle, ix: u64) {
         let track = v.style(ui.Style { corners: .Capsule, bg: .Some(if t.on { accent() } else { line_color() }), pad: ui.Insets.all(3.0) })
         v.row("track", ui.Box { w: .Fixed { pt: 40.0 }, h: .Fixed { pt: 22.0 }, style: track, justify: if t.on { .End } else { .Start } }) { mut v =>
             v.rect("knob", ui.Box { w: .Fixed { pt: 16.0 }, h: .Fixed { pt: 16.0 }, style: v.style(ui.Style { corners: .Capsule, bg: .Some(if t.on { bg() } else { ink() }) }) })
-        }
-    }
-}
-
-priv fn draw_home(mut v: ui.View<Msg>, s: Shell) {
-    line(mut v, "title", "Projects", 24.0, ui.FACE_SEMIBOLD, ink())
-    if s.projects.is_empty() { line(mut v, "none", "No projects yet.", 13.0, ui.FACE_REGULAR, muted()) }
-    for p in 0..s.projects.len() {
-        let st = boxed(mut v)
-        v.col_ix(p, ui.Box { style: st, gap: 3.0 }) { mut v =>
-            v.on_click(.Nav { to: .Project { ix: p } })
-            line(mut v, "name", s.projects[p].name, 15.0, ui.FACE_SEMIBOLD, ink())
-            line(mut v, "path", s.projects[p].path, 12.0, ui.FACE_REGULAR, muted())
         }
     }
 }
@@ -343,7 +347,7 @@ priv fn draw_files(mut v: ui.View<Msg>, s: Shell, web: bool) {
 }
 
 /// Reserves the space. What shows here before the page loads, or if it cannot, is the text below it.
-priv fn draw_web(mut v: ui.View<Msg>, s: Shell) {
+fn draw_web(mut v: ui.View<Msg>, s: Shell) {
     v.stack("web", ui.Box { h: .Fill }) { mut v =>
         v.text_box("wait", if s.web_error.is_empty() { "Opening…" } else { s.web_error }, .Fill, .Hug, v.style(ui.Style { font: ui.Font.sized(13.0, ui.FACE_REGULAR), color: .Some(muted()), pad: ui.Insets.all(24.0) }))
         v.surface("slot", WEB_SLOT, .Fill, .Fill)
@@ -365,7 +369,6 @@ pub fn draw_place(mut v: ui.View<Msg>, s: Shell, width: f32) {
     if web { draw_web(mut v, s); return }
     v.scroll("page", ui.Box { h: .Fill, gap: 10.0, style: v.style(ui.Style { pad: ui.Insets { left: 28.0, top: 8.0, right: 28.0, bottom: 24.0 } }) }) { mut v =>
         match s.screen {
-            .Home => draw_home(mut v, s)
             .Catalog => draw_catalog(mut v, s)
             .Settings => draw_settings(mut v, s)
             .Project => if s.project is .Some(p) {
@@ -378,7 +381,7 @@ pub fn draw_place(mut v: ui.View<Msg>, s: Shell, width: f32) {
                     draw_doc(mut v, "notes", doc, std.num.min(width, COLUMN_W))
                 }
             }
-            .Chat | .Work | .Inventory | .AllSettings => ()
+            .Home | .Projects | .NewProject | .Import | .Chat | .Work | .Inventory | .AllSettings => ()
         }
     }
 }

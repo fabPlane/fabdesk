@@ -84,7 +84,7 @@ async function run(): Promise<number> {
   messages.forEach((m, i) => db.run("INSERT INTO messages (id, thread_id, role, content_md, parts_json, created_at) VALUES (?, ?, ?, ?, ?, ?)", [m.id, thread.id, m.role, m.contentMd, JSON.stringify(m.parts), new Date(Date.now() + i).toISOString()]));
   db.close();
 
-  const env = { FABCHAT_CORE: base, FABCHAT_TOKEN: token, FABCHAT_PAGE: `http://127.0.0.1:${page.port}/` };
+  const env = { FABCHAT_CORE: base, FABCHAT_TOKEN: token, FABCHAT_PAGE: `http://127.0.0.1:${page.port}/`, FABCHAT_LOGO: join(repo, "packages/ui/src/assets/fabplane-icon.png") };
   if (!values.app) {
     console.log(Object.entries(env).map(([k, v]) => `export ${k}=${v}`).join("\n") + `\n# project ${id}`);
     return core.exited;
