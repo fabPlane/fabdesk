@@ -85,7 +85,11 @@ fn load_place(mut s: Shell) {
 
 pub fn go(mut s: Shell, nav: Nav) {
     if nav is .Pdf { to } {
-        if s.pdf is .Some(mut p) { pdf_move(mut p, to) }
+        let taken = std.mem.replace(mut s.pdf, .None)
+        match move taken {
+            .Some(open) => { let p = move open; pdf_move(mut p, to); s.pdf = .Some(move p) }
+            .None => {}
+        }
         return
     }
     s.error = ""

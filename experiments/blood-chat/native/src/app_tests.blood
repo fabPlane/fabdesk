@@ -146,3 +146,15 @@ test "a PDF fits, zooms around the middle and stops at its edges" {
     pdf_move(mut p, .Next)
     assert p.page == 1
 }
+
+test "the wheel moves the PDF with the content" {
+    let r = AppRig.new()
+    go(mut r.s.shell, .Project { ix: 0 })
+    let .Some(at) = find_tab(r.s.shell.areas, "files", "files") else { assert false; return }
+    go(mut r.s.shell, .Area { ix: at.0 })
+    r.s.shell.pdf = .Some(Pdf { sizes: [ui.Size { w: 800.0, h: 600.0 }], room: ui.Size { w: 700.0, h: 700.0 }, zoom: 4.0, fit: .Free })
+    r.frame()
+    r.scene.input_with(mut r.s, .Wheel { x: 800.0, y: 500.0, dx: 10.0, dy: 40.0 }, draw, on)
+    let .Some(p) = r.s.shell.pdf else { assert false; return }
+    assert p.x == 10.0 && p.y == 40.0
+}

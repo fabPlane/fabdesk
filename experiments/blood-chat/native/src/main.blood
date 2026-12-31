@@ -143,6 +143,8 @@ fn show_first(mut s: Shell, place: str) {
     // `files:<path>` opens one file.
     if place.starts_with("files:") {
         let .Some(at) = find_tab(s.areas, "files", "files") else { return }
+        // Opening the project queued this load already. A second one would close the file again.
+        s.jobs = []
         go(mut s, .Area { ix: at.0 })
         s.open_next = place[6..place.len()].clone()
         return
