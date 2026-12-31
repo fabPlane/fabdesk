@@ -1,18 +1,65 @@
-# Blood prototype: the chat thread
+# Blood prototype: the fabdesk app
 
 **Research only. Nothing here is wired into the app.** It asks what fabdesk would look like rewritten in
-[Blood](https://github.com/anomalyco/blood), Anomaly's pre-alpha language with a native GPU UI, by
-porting one slice: the chat thread, which looked like the hardest part to render because an agent can
-send anything.
+[Blood](https://github.com/anomalyco/blood), Anomaly's pre-alpha language with a native GPU UI. Blood
+draws the window, navigation, lists, chat and tables. Where Blood cannot draw a view, the window embeds
+fabdesk's existing React view in a `WKWebView`.
 
-![Tool rows, mixed text, a table, code and an approval card](screenshots/from-0.png)
+![The 3D board: Blood draws the sidebar and tabs, the web view draws the rest](screenshots/app-boards-3d.png)
 
-More: [question card, unknown part, hostile message](screenshots/from-2.png) and
+More: [parts, all native](screenshots/app-parts-bom.png), [chat, all native](screenshots/app-chat.png),
+[schematic](screenshots/app-boards-schematic.png) and [mechanical](screenshots/app-mechanical-cad.png) in the web view.
+
+## Who draws what
+
+| Drawn by | Views | Why |
+|---|---|---|
+| Blood | Projects, open source list, overview, parts, checks, file list and text files, notes, chat, five settings switches | Text, lists and tables |
+| Web view, needed | 2D, 3D, layers, schematic, routing, placement, artwork, connections, history, mechanical, output library, models and video, changes, sketch, PDFs, pictures and model files | three.js, pdf.js, Excalidraw, video and large SVG canvases, which Blood's UI has no equivalent for |
+| Web view, for now | Export files, updates, comments, work, parts inventory, full settings | Forms and lists that Blood could likely draw; not ported |
+
+The native screens are simpler than the app's. They mostly read: notes cannot be edited, checks cannot be run,
+sending a chat message is off (it would start a real agent), and Approve or an answer changes only this window.
+
+## How the web view fits
+
+- One web view, opened once and moved between places, so switching views does not reload the page.
+- Blood owns navigation. It calls `window.fabEmbed.show(...)`; a button inside the page that opens another
+  view reports back, and the native tabs follow.
+- `v.surface` reserves the space and `native/src/web_mac.m` (170 lines of Objective-C) puts the view there.
+  Blood 0.0.28 ships no web view of its own, and `Window.run_with` has no hook between frames, so
+  `main.blood` runs the event loop itself.
+- The core's token is passed by script, never in an address. The page cannot navigate away; web links open
+  in the browser.
+
+The cost: the web views still need React, the core and WebKit, so this is a native frame around part of
+the current app, not a replacement for it. It is macOS only.
+
+| 3D view, M2 Max, previews already made | |
+|---|---|
+| 3D canvas on screen after launch | 1.0–1.4 s |
+| Idle CPU | about 2% of one core |
+| Memory with WebKit's helpers | about 280 MB (93 MB on Projects) |
+
+No matching measurement of the Electron app was taken, and the core is not included.
+
+**Checked:** 18 of 18 tests; every web view except Comments looked at in the window; switching between native
+and web tabs, typing into the page and back, and three window sizes, using events sent inside the app.
+Work and inventory showed only their sign-in screens.
+**Not checked:** a physical mouse or keyboard, orbiting or scrolling the 3D view, dragging the window edge, saving a
+setting, opening a PDF or picture from Files, and Checks with real findings. One click was lost when press and
+release came at the same instant right after typing in the page.
+
+Known limits: requests to the core block the window, a text file shows its first 20 KB, and chat
+images are not loaded from the core.
+
+## The chat thread
+
+Chat was ported first, because it looked like the hardest part to render: an agent can send anything.
+[Tool rows, mixed text and a table](screenshots/from-0.png),
+[question card, unknown part, hostile message](screenshots/from-2.png),
 [mixed scripts, long URL, unfinished code](screenshots/from-3.png).
 
-## What is ported
-
-About 850 lines of Blood (plus 190 of tests) in [`native/src`](native/src):
 
 - `model.blood`: the core's `Message[]` JSON and its parts (text, thinking, tool use and result, image,
   approval, question). `workspace_context` and any newer type become a labelled JSON row.
@@ -20,11 +67,10 @@ About 850 lines of Blood (plus 190 of tests) in [`native/src`](native/src):
 - `flow.blood`: line breaking for mixed-style paragraphs.
 - `chat.blood`: drawing, approve/deny, answering a question, sending, and replaying a streamed reply.
 
-The input is a fixture file. There is no core connection, sidebar thread list, attachments, voice, model
-menu, find, copy button or project file links. Tool calls are not grouped, and images inside tool results
+There are no attachments, voice, model menu, find, copy button or project file links. Tool calls are not grouped, and images inside tool results
 are not shown.
 
-## Was the AI content the hard part?
+### Was the AI content the hard part?
 
 Less than expected, because it is bounded. The current app renders Markdown without raw HTML
 (`packages/ui/src/chat/Markdown.tsx`), and a message is built from eight typed parts. `md` and `syntax`
@@ -39,14 +85,13 @@ cover parsing and highlighting. What Blood's UI lacks is rich text layout:
 | Many different words | The text width cache holds 1,024 entries; past that, lines wrap raggedly |
 | Math and Mermaid | Left as text, as in the current app |
 
-## Measured
+### Measured, chat only
 
 Blood 0.0.28, Apple M2 Max, macOS 27.2.1. Layout times have no window, so they leave out real font
 measurement and the GPU; on-screen cost is higher.
 
 | | |
 |---|---|
-| Tests | 13 of 13 pass |
 | Release app binary | 3.1 MB |
 | Release build | 7.8 s |
 | Peak memory, live window | 132 MB |
@@ -63,33 +108,34 @@ Non-test TypeScript today is about 243,000 lines. The chat folder is 4,200 of th
 | Area | Lines | Outlook |
 |---|---:|---|
 | Chat | 4,200 | Feasible, as shown here |
-| Settings, sidebar and other forms | part of `packages/ui` | Likely feasible with `ui.kit`; not tried |
-| Board workspace (`packages/ui/src/board`) | 29,700 | **The hard part.** three.js scenes, pdf.js, SVG canvases, and the CAD viewer, which is a web page in an iframe. Excalidraw (`sketch/`) and the fab_mill view are web too |
+| Settings, sidebar and other forms | part of `packages/ui` | Lists, navigation and switches work here; larger forms not tried |
+| Board workspace (`packages/ui/src/board`) | 29,700 | **The hard part**, so it stays in the web view here. three.js scenes, pdf.js, SVG canvases, and the CAD viewer, which is a web page in an iframe. Excalidraw (`sketch/`) and the fab_mill view are web too |
 | Core, tools, board workflow, KiCad | 138,000 | Mostly logic, so portable in principle, but it carries the board checks and needs parity tests |
 | Mobile | 15,800 | Expo app; separate decision |
 
-Blood's UI has a slot for a native subview such as a web view (`v.surface`). It was not tried. Without it, the CAD
-viewer, fab_mill, Excalidraw and the KiCad web app would each need a native replacement.
+The web view removes the need to replace the CAD viewer, Excalidraw and the board canvases first. The fab_mill view and
+the KiCad web app were not tried in it.
 
 Blood promises no compatibility before 1.0, its TLS is unaudited, and Linux has no screen reader support.
 
-**Recommendation:** do not rewrite the app now. Keep using Blood for small native workers, as in fabmill
-PRs [9](https://github.com/fabPlane/fabmill/pull/9), [11](https://github.com/fabPlane/fabmill/pull/11) and
-[12](https://github.com/fabPlane/fabmill/pull/12) (those pin 0.0.23). If the native UI stays interesting,
-the next test is one 3D board view and one embedded web view, since those decide it.
+**Recommendation:** do not rewrite the app now. The mix works, but the parts that make fabdesk heavy are the ones
+that stay on the web. Keep using Blood for small native workers, as in fabmill PRs
+[9](https://github.com/fabPlane/fabmill/pull/9), [11](https://github.com/fabPlane/fabmill/pull/11) and
+[12](https://github.com/fabPlane/fabmill/pull/12) (those pin 0.0.23).
 
 ## Run it
 
 Needs Blood 0.0.28, macOS 15+ on Apple silicon and Xcode Command Line Tools 16.3+.
 
 ```sh
-cd experiments/blood-chat/native
-blood test src
-blood build --release fabchat.main -o /tmp/fabchat
-blood build --release fabchat.bench.main -o /tmp/fabchat-bench
-FABCHAT_THREAD=../fixtures/thread.json /tmp/fabchat
-FABCHAT_THREAD=../fixtures/thread.json /tmp/fabchat-bench
+git submodule update --init && bun install
+(cd experiments/blood-chat/native && blood test src && blood build --release fabchat.main -o /tmp/fabchat)
+bun experiments/blood-chat/demo.ts --app /tmp/fabchat
 ```
 
-`FABCHAT_FROM=2` skips the first two messages. A built binary also takes
-`--headless-render out.png --frames 5`.
+`demo.ts` starts a core with a throwaway profile and a KiCad sample board, builds the page, opens the app, and
+deletes it all when the window closes. `--board <folder>` uses a copy of another KiCad project. `FABCHAT_SHOW=boards/3d`
+picks the first view.
+
+Chat alone, without a core: `FABCHAT_THREAD=../fixtures/thread.json /tmp/fabchat` from `native`; `FABCHAT_FROM=2`
+skips the first two messages. `fabchat.bench.main` builds the chat timing run.
