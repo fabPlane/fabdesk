@@ -86,7 +86,7 @@ test "home opens its views, a project and the menu" {
 test "home fits, and everything to click is below the title bar" {
     let r = AppRig.new()
     for name in ["new", "profile", "more"] {
-        let .Some(at) = r.scene.rect_of(front_id(["page", "header", name])) else { assert false; return }
+        let .Some(at) = r.scene.rect_of(front_id(["page", "header", name.clone()])) else { assert false; return }
         assert at.y >= TITLE_H && at.y + at.h < HEAD_H && at.x + at.w <= 1280.0
     }
     let .Some(box) = r.scene.rect_of(front_id(["page", "everything", "body", "ask", "box"])) else { assert false; return }

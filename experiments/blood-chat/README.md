@@ -7,7 +7,11 @@ fabdesk's existing React view in a `WKWebView`.
 
 ![The 3D board: Blood draws the sidebar and tabs, the web view draws the rest](screenshots/app-boards-3d.png)
 
-More: [parts, all native](screenshots/app-parts-bom.png), [chat, all native](screenshots/app-chat.png),
+The home screen follows [the current app's](screenshots/electron-home.png):
+
+![Home, drawn by Blood](screenshots/app-home.png)
+
+More: [projects, all native](screenshots/app-home-projects.png), [parts, all native](screenshots/app-parts-bom.png), [chat, all native](screenshots/app-chat.png),
 [schematic](screenshots/app-boards-schematic.png) and [mechanical](screenshots/app-mechanical-cad.png) in the web view.
 
 ## Who draws what
@@ -39,16 +43,18 @@ the current app, not a replacement for it. It is macOS only.
 |---|---|
 | 3D canvas on screen after launch | 1.0–1.4 s |
 | Idle CPU | about 2% of one core |
+| Release program, stripped | 3.8 MB |
+| Built web page | 23.9 MB, 455 files |
 | Memory with WebKit's helpers | about 280 MB (93 MB on Projects) |
 
 No matching measurement of the Electron app was taken, and the core is not included.
 
-**Checked:** 21 of 21 tests; every web view except Comments looked at in the window; switching between native
+**Checked:** 24 of 24 tests; every web view except Comments looked at in the window; switching between native
 and web tabs, typing into the page and back, and three window sizes, using events sent inside the app.
 Work and inventory showed only their sign-in screens.
 **Not checked:** a physical mouse or keyboard, orbiting or scrolling the 3D view, dragging the window edge, saving a
-setting, opening a picture from Files, and Checks with real findings. One click was lost when press and
-release came at the same instant right after typing in the page.
+setting, opening a picture from Files, and Checks with real findings. Scripted clicks in the page
+right after typing were sometimes lost, New project's Create button among them; the cause was not found.
 
 Known limits: requests to the core block the window, a text file shows its first 20 KB, and chat
 images are not loaded from the core.

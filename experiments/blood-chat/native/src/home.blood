@@ -20,12 +20,13 @@ priv fn edge() -> ui.Color { ui.Color.from_rgb(0x354341u32, 1.0) }
 /// `2026-12-31T20:01:02Z` as `12/31/2026`.
 pub fn short_date(iso: str) -> str {
     if iso.len() < 10 || !iso.is_char_boundary(10) { return "" }
-    let parts = std.text.split(iso[0..10], "-")
+    let day = iso[0..10].clone()
+    let parts = std.text.split(day, "-")
     if parts.len() != 3 { return "" }
-    let month = std.num.parse_u64(parts[1]) ?? 0u64
-    let day = std.num.parse_u64(parts[2]) ?? 0u64
-    if month == 0 || day == 0 { return "" }
-    "${month}/${day}/${parts[0]}"
+    let m = std.num.parse_u64(parts[1]) ?? 0u64
+    let d = std.num.parse_u64(parts[2]) ?? 0u64
+    if m == 0 || d == 0 { return "" }
+    "${m}/${d}/${parts[0]}"
 }
 
 /// `ui` wraps text but does not cut it off, so long names are cut here.
@@ -44,6 +45,9 @@ pub fn found_projects(s: Shell) -> Vec<u64> {
     out
 }
 
+/// `ui` draws a placeholder in the field's own text color.
+priv fn typed(text: str) -> ui.Color { if text.is_empty() { muted() } else { ink() } }
+
 priv fn words(mut v: ui.View<Msg>, key: str, text: str, size: f32, face: u8, color: ui.Color) {
     v.text(key, text, v.style(plain(size, face, color)))
 }
@@ -52,15 +56,15 @@ priv fn symbol(mut v: ui.View<Msg>, key: str, name: str, box: f32, pt: f32, colo
     v.system_symbol(key, name, box, pt, ui.FACE_REGULAR, .Color { color })
 }
 
-/// A bordered button with a symbol before its label. An empty label makes it square.
+/// A bordered button with a symbol before its label. An empty label makes it nearly square.
 priv fn action(mut v: ui.View<Msg>, key: str, name: str, label: str, say: str, h: f32, size: f32, radius: f32, to: Nav) {
-    let side = if label.is_empty() { 0.0 } else { h * 0.4 }
+    let side = if label.is_empty() { 0.0 } else { h * 0.37 }
     let st = v.style(ui.Style { radius, border_w: 1.0, border: .Some(edge()), bg: .Some(panel_low()), hover_bg: .Some(panel()), pad: ui.Insets.xy(side, 0.0) })
     let w: ui.Sizing = if label.is_empty() { .Fixed { pt: h + 4.0 } } else { .Hug }
-    v.row(key, ui.Box { w, h: .Fixed { pt: h }, gap: size * 0.7, align: .Center, justify: .Center, style: st }) { mut v =>
+    v.row(key, ui.Box { w, h: .Fixed { pt: h }, gap: size * 0.5, align: .Center, justify: .Center, style: st }) { mut v =>
         v.on_click(.Nav { to })
         v.describe_click_label(say)
-        symbol(mut v, "icon", name, size + 5.0, size + 1.0, ink())
+        symbol(mut v, "icon", name, size + 6.0, size + 2.0, ink())
         if !label.is_empty() { words(mut v, "label", label, size, ui.FACE_MEDIUM, ink()) }
     }
 }
@@ -75,10 +79,8 @@ priv fn draw_header(mut v: ui.View<Msg>, s: Shell) {
         words(mut v, "where", "Home", 14.0, ui.FACE_REGULAR, muted())
         v.spacer("push", .Fill, .Fixed { pt: 1.0 })
         action(mut v, "new", "plus", "New project", "New project", 32.0, 12.5, 8.0, .Screen { to: .NewProject })
-        v.spacer("gap2", .Fixed { pt: 2.0 }, .Fixed { pt: 1.0 })
         v.rect("dot", ui.Box { w: .Fixed { pt: 7.0 }, h: .Fixed { pt: 7.0 }, style: v.style(ui.Style { corners: .Capsule, bg: .Some(if s.error.is_empty() { accent() } else { warning() }) }) })
         words(mut v, "core", "Local", 12.0, ui.FACE_REGULAR, muted())
-        v.spacer("gap3", .Fixed { pt: 2.0 }, .Fixed { pt: 1.0 })
         action(mut v, "profile", "person", "", "Settings", 32.0, 14.0, 8.0, .Screen { to: .Settings })
         action(mut v, "more", "ellipsis", "", "More", 32.0, 14.0, 8.0, .Menu)
     }
@@ -108,12 +110,12 @@ priv fn draw_switch(mut v: ui.View<Msg>, s: Shell, width: f32) {
 priv fn draw_composer(mut v: ui.View<Msg>, s: State, width: f32) {
     v.col("ask", ui.Box { w: .Fixed { pt: width }, gap: 9.0 }) { mut v =>
         v.row("what", ui.Box { gap: 7.0, align: .Center, style: v.style(ui.Style { pad: ui.Insets.xy(4.0, 0.0) }) }) { mut v =>
-            symbol(mut v, "icon", "sparkles", 13.0, 11.0, muted())
+            symbol(mut v, "icon", "sparkle", 14.0, 12.0, muted())
             words(mut v, "label", "New idea", 11.0, ui.FACE_REGULAR, muted())
         }
         let st = v.style(ui.Style { radius: 20.0, border_w: 1.0, border: .Some(edge()), bg: .Some(panel_low()), shadow_blur: 18.0, shadow_dy: 6.0, shadow_alpha: 0.18, pad: ui.Insets { left: 10.0, top: 11.0, right: 12.0, bottom: 10.0 } })
         v.col("box", ui.Box { h: .Fixed { pt: 110.0 }, justify: .SpaceBetween, style: st }) { mut v =>
-            let field = v.style(ui.Style { bg: .Some(ui.Color.clear()), color: .Some(ink()), font: ui.Font.sized(14.0, ui.FACE_REGULAR), pad: ui.Insets.xy(8.0, 0.0) })
+            let field = v.style(ui.Style { bg: .Some(ui.Color.clear()), color: .Some(typed(s.draft)), font: ui.Font.sized(14.0, ui.FACE_REGULAR), pad: ui.Insets.xy(8.0, 0.0) })
             v.field("idea", "Describe your idea or ask a question…", s.draft, ui.FieldSpec { h: .Fixed { pt: 34.0 }, style: field }) { move text => Msg.Draft { text: move text } }
             v.row("tools", ui.Box { gap: 6.0, align: .Center }) { mut v =>
                 let flat = v.style(ui.Style { radius: 8.0, bg: .Some(ui.Color.clear()), hover_bg: .Some(panel()) })
@@ -121,7 +123,7 @@ priv fn draw_composer(mut v: ui.View<Msg>, s: State, width: f32) {
                     v.row(tool.0, ui.Box { w: .Fixed { pt: 36.0 }, h: .Fixed { pt: 36.0 }, align: .Center, justify: .Center, style: flat }) { mut v =>
                         v.on_click(.Nav { to: .Off })
                         v.describe_click_label(tool.2)
-                        symbol(mut v, "icon", tool.1, 18.0, 15.0, ink())
+                        symbol(mut v, "icon", tool.1, 20.0, 17.0, ink())
                     }
                 }
                 v.spacer("push", .Fill, .Fixed { pt: 1.0 })
@@ -146,7 +148,7 @@ priv fn draw_card(mut v: ui.View<Msg>, s: Shell, p: u64, width: f32, tall: bool)
         v.row("tile", ui.Box { w: .Fixed { pt: side }, h: .Fixed { pt: side }, align: .Center, justify: .Center, style: v.style(ui.Style { radius: 6.0, bg: .Some(panel()) }) }) { mut v =>
             symbol(mut v, "icon", "folder", if tall { 28.0 } else { 20.0 }, if tall { 21.0 } else { 15.0 }, accent())
         }
-        v.col("words", ui.Box { gap: 3.0 }) { mut v =>
+        v.col("words", ui.Box { gap: 5.0 }) { mut v =>
             // About 7 points a letter.
             let most = std.num.max(width - side - 60.0, 70.0).to_u64() / 7
             words(mut v, "name", cut(s.projects[p].name, most), if tall { 14.0 } else { 13.0 }, ui.FACE_SEMIBOLD, ink())
@@ -178,9 +180,9 @@ priv fn draw_recent(mut v: ui.View<Msg>, s: Shell, width: f32) {
 
 /// The app's Work section starts with this card. The rest of it is the Work view, on the web side.
 priv fn draw_work_card(mut v: ui.View<Msg>, s: Shell, width: f32) {
-    v.col("work", ui.Box { w: .Fixed { pt: width }, gap: 8.0, style: v.style(ui.Style { pad: ui.Insets { left: 0.0, top: 32.0, right: 0.0, bottom: 48.0 } }) }) { mut v =>
+    v.col("work", ui.Box { w: .Fixed { pt: width }, gap: 10.0, style: v.style(ui.Style { pad: ui.Insets { left: 0.0, top: 44.0, right: 0.0, bottom: 48.0 } }) }) { mut v =>
         v.rect("rule", ui.Box { h: .Fixed { pt: 1.0 }, style: v.style(ui.Style { bg: .Some(edge()) }) })
-        v.spacer("air", .Fill, .Fixed { pt: 20.0 })
+        v.spacer("air", .Fill, .Fixed { pt: 15.0 })
         words(mut v, "title", "Work", 20.0, ui.FACE_SEMIBOLD, ink())
         words(mut v, "text", "Everything going on across your team’s repositories, in one place.", 13.0, ui.FACE_REGULAR, muted())
         v.spacer("air2", .Fill, .Fixed { pt: 6.0 })
@@ -206,8 +208,8 @@ priv fn draw_everything(mut v: ui.View<Msg>, s: State, width: f32) {
     v.spacer("air", .Fill, .Fixed { pt: 26.0 })
     words(mut v, "title", "What would you like to make?", 38.0, ui.FACE_SEMIBOLD, ink())
     v.spacer("air2", .Fill, .Fixed { pt: 11.0 })
-    words(mut v, "text", "Start with an idea, a sketch, or an existing design.", 17.0, ui.FACE_REGULAR, muted())
-    v.spacer("air3", .Fill, .Fixed { pt: 34.0 })
+    words(mut v, "text", "Start with an idea, a sketch, or an existing design.", 18.0, ui.FACE_REGULAR, muted())
+    v.spacer("air3", .Fill, .Fixed { pt: 32.0 })
     draw_composer(mut v, s, std.num.min(width, COMPOSER_W))
     v.spacer("air4", .Fill, .Fixed { pt: 26.0 })
     v.row("starts", ui.Box { w: .Hug, gap: 10.0 }) { mut v =>
@@ -224,19 +226,25 @@ priv fn draw_everything(mut v: ui.View<Msg>, s: State, width: f32) {
 }
 
 priv fn draw_projects(mut v: ui.View<Msg>, s: Shell, width: f32) {
+    v.spacer("air", .Fill, .Fixed { pt: 28.0 })
     v.col("list", ui.Box { w: .Fixed { pt: width }, gap: 14.0 }) { mut v =>
         v.row("head", ui.Box { gap: 10.0, align: .Center }) { mut v =>
             v.col("words", ui.Box { gap: 6.0 }) { mut v =>
-                words(mut v, "title", "Your projects & ideas", 28.0, ui.FACE_SEMIBOLD, ink())
+                words(mut v, "title", "Your projects & ideas", 30.0, ui.FACE_SEMIBOLD, ink())
                 words(mut v, "text", "Resume a project or keep exploring a saved draft.", 13.0, ui.FACE_REGULAR, muted())
             }
             action(mut v, "import", "folder", "Import", "Import", 36.0, 13.0, 8.0, .Screen { to: .Import })
             action(mut v, "new", "plus", "New project", "New project", 36.0, 13.0, 8.0, .Screen { to: .NewProject })
         }
-        let field = v.style(ui.Style { radius: 8.0, border_w: 1.0, border: .Some(edge()), bg: .Some(panel_low()), color: .Some(ink()), font: ui.Font.sized(13.0, ui.FACE_REGULAR), pad: ui.Insets.xy(12.0, 0.0) })
-        v.field("find", "Find a project or idea…", s.find, ui.FieldSpec { h: .Fixed { pt: 38.0 }, style: field }) { move text => Msg.Find { text: move text } }
+        let field = v.style(ui.Style { radius: 10.0, border_w: 1.0, border: .Some(edge()), bg: .Some(panel_low()), color: .Some(typed(s.find)), font: ui.Font.sized(13.0, ui.FACE_REGULAR), pad: ui.Insets.xy(12.0, 0.0) })
+        v.spacer("air", .Fill, .Fixed { pt: 6.0 })
+        v.field("find", "Find a project or idea…", s.find, ui.FieldSpec { h: .Fixed { pt: 42.0 }, style: field }) { move text => Msg.Find { text: move text } }
         let found = found_projects(s)
-        words(mut v, "count", if found.len() == 1 { "1 saved workspace" } else { "${found.len()} saved workspaces" }, 12.0, ui.FACE_REGULAR, muted())
+        v.row("heading", ui.Box { align: .Center, style: v.style(ui.Style { pad: ui.Insets { left: 0.0, top: 12.0, right: 0.0, bottom: 0.0 } }) }) { mut v =>
+            words(mut v, "title", if s.find.is_empty() { "Recent projects & ideas" } else { "Matching projects & ideas" }, 15.0, ui.FACE_SEMIBOLD, ink())
+            v.spacer("push", .Fill, .Fixed { pt: 1.0 })
+            words(mut v, "count", if found.len() == 1 { "1 saved workspace" } else { "${found.len()} saved workspaces" }, 11.0, ui.FACE_REGULAR, muted())
+        }
         v.col("rows", ui.Box { gap: 10.0 }) { mut v =>
             for p in found { draw_card(mut v, s, p, width, true) }
         }
