@@ -35,7 +35,7 @@ test "the web slot is there for web tabs and for no native tab" {
             let web = !(r.s.shell.areas[a].tabs[t].by is .Native)
             assert (web_target(r.s.shell) is .Some(_)) == web
             if r.scene.surface(WEB_SLOT) is .Some(at) {
-                assert web && at.visible && at.rect.x >= SIDEBAR_W && at.rect.w > 900.0 && at.rect.h > 600.0
+                assert web && at.visible && at.rect.x >= SIDEBAR_W && at.rect.y >= TITLE_H && at.rect.w > 900.0 && at.rect.h > 600.0
             } else { assert !web }
         }
     }
@@ -107,5 +107,6 @@ test "core answers decode" {
     assert lines[0].refs == "R1, R2" && lines[0].qty == "2" && lines[0].part == ""
 
     assert file_url("p", "a b/ü.md") == "/projects/p/files/a%20b%2F%C3%BC.md"
-    assert decode_projects("{") is .Err(_)
+    let refused = try { let _ = decode_projects("{")?; false } catch { std.json.Bad { .. } => true }
+    assert refused
 }

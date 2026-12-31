@@ -78,18 +78,26 @@ function Embed() {
   const [target, setTarget] = useState<Target>({ projectId: null, area: "", tab: "" });
   useEffect(() => {
     let current: Target = { projectId: null, area: "", tab: "" };
+    // Opening an area first lands on its remembered tab. That step is not a move the native side should follow.
+    let applying = false;
     window.fabEmbed = {
       show: (next) => {
         current = next;
-        apply(next);
+        applying = true;
+        try { apply(next); } finally { applying = false; }
         setTarget(next);
-        requestAnimationFrame(() => post({ type: "shown", area: next.area, tab: next.tab }));
+        // A covered window gets no animation frames, so a timer answers there.
+        let told = false;
+        const tell = () => { if (!told) { told = true; post({ type: "shown", area: next.area, tab: next.tab }); } };
+        requestAnimationFrame(tell);
+        setTimeout(tell, 300);
       },
     };
     const stop = useUiStore.subscribe((state, before) => {
       // These two are dialogs with their own close button, so closing one leaves nothing to show.
       if (current.area === "sketch" && before.sketchOpen && !state.sketchOpen) post({ type: "closed" });
       if (current.area === "settings" && before.settingsOpen && !state.settingsOpen) post({ type: "closed" });
+      if (applying) return;
       if (state.workspaceArea === before.workspaceArea && state.boardTab === before.boardTab) return;
       if (state.workspaceArea === current.area && state.boardTab === current.tab) return;
       current = { ...current, area: state.workspaceArea, tab: state.boardTab };

@@ -170,6 +170,38 @@ priv fn boxed(mut v: ui.View<Msg>) -> ui.StyleId {
     v.style(ui.Style { bg: .Some(panel_low()), radius: 10.0, border_w: 1.0, border: .Some(line_color()), pad: ui.Insets.xy(16.0, 12.0) })
 }
 
+/// `ui.kit.tabs` and `ui.kit.switch` always use the kit's red, so these two are drawn here.
+priv fn tab_strip(mut v: ui.View<Msg>, s: Shell) {
+    v.row("strip", ui.Box { w: .Hug, h: .Hug, gap: 4.0 }) { mut v =>
+        for t in 0..s.areas[s.area].tabs.len() {
+            let on = t == s.tab
+            let st = v.style(ui.Style {
+                radius: 6.0, pad: ui.Insets.xy(12.0, 6.0), bg: .Some(if on { accent().with_alpha(0.16) } else { ui.Color.clear() }), hover_bg: .Some(ink().with_alpha(0.06))
+                color: .Some(if on { ink() } else { muted() }), font: ui.Font.sized(13.0, if on { ui.FACE_SEMIBOLD } else { ui.FACE_REGULAR })
+            })
+            v.button_styled("tab-${t}", s.areas[s.area].tabs[t].label, st, .Nav { to: .Tab { ix: t } })
+            v.describe(if on { ui.SELECTABLE | ui.SELECTED } else { ui.SELECTABLE }, "")
+        }
+    }
+}
+
+priv fn toggle(mut v: ui.View<Msg>, t: Toggle, ix: u64) {
+    let st = boxed(mut v)
+    v.row_ix(ix, ui.Box { style: st, gap: 16.0, align: .Center }) { mut v =>
+        v.on_click(.Nav { to: .Flip { ix } })
+        v.describe_click_label(t.label)
+        v.describe_switch(t.on)
+        v.col("words", ui.Box { gap: 3.0 }) { mut v =>
+            line(mut v, "label", t.label, 14.0, ui.FACE_REGULAR, ink())
+            line(mut v, "hint", t.hint, 12.0, ui.FACE_REGULAR, muted())
+        }
+        let track = v.style(ui.Style { corners: .Capsule, bg: .Some(if t.on { accent() } else { line_color() }), pad: ui.Insets.all(3.0) })
+        v.row("track", ui.Box { w: .Fixed { pt: 40.0 }, h: .Fixed { pt: 22.0 }, style: track, justify: if t.on { .End } else { .Start } }) { mut v =>
+            v.rect("knob", ui.Box { w: .Fixed { pt: 16.0 }, h: .Fixed { pt: 16.0 }, style: v.style(ui.Style { corners: .Capsule, bg: .Some(if t.on { bg() } else { ink() }) }) })
+        }
+    }
+}
+
 priv fn draw_home(mut v: ui.View<Msg>, s: Shell) {
     line(mut v, "title", "Projects", 24.0, ui.FACE_SEMIBOLD, ink())
     if s.projects.is_empty() { line(mut v, "none", "No projects yet.", 13.0, ui.FACE_REGULAR, muted()) }
@@ -201,13 +233,7 @@ priv fn draw_catalog(mut v: ui.View<Msg>, s: Shell) {
 
 priv fn draw_settings(mut v: ui.View<Msg>, s: Shell) {
     line(mut v, "title", "Settings", 24.0, ui.FACE_SEMIBOLD, ink())
-    for t in 0..s.toggles.len() {
-        let st = boxed(mut v)
-        v.col_ix(t, ui.Box { style: st, gap: 3.0 }) { mut v =>
-            ui.kit.switch(mut v, "on", s.toggles[t].label, s.toggles[t].on, .Nav { to: .Flip { ix: t } }, .Dark)
-            line(mut v, "hint", s.toggles[t].hint, 12.0, ui.FACE_REGULAR, muted())
-        }
-    }
+    for t in 0..s.toggles.len() { toggle(mut v, s.toggles[t], t) }
     ui.kit.button(mut v, "all", "All settings", ui.kit.ButtonStyle {}, .Dark, .Nav { to: .Screen { to: .AllSettings } })
 }
 
@@ -307,16 +333,16 @@ priv fn draw_web(mut v: ui.View<Msg>, s: Shell) {
 pub fn draw_place(mut v: ui.View<Msg>, s: Shell, width: f32) {
     let web = web_target(s) is .Some(_)
     if s.screen is .Project && s.areas[s.area].tabs.len() > 1 {
-        let st = v.style(ui.Style { bg: .Some(panel_low()), pad: ui.Insets { left: 16.0, top: 10.0, right: 16.0, bottom: 10.0 } })
-        v.row("tabs", ui.Box { style: st }) { mut v =>
-            let labels: Vec<str> = [t.label.clone() for t in s.areas[s.area].tabs]
-            ui.kit.tabs(mut v, "strip", labels.view_of(), s.tab, .Pill, .Dark) { ix => .Nav { to: .Tab { ix } } }
+        let st = v.style(ui.Style { bg: .Some(panel_low()), pad: ui.Insets.xy(16.0, 0.0) })
+        // A whole number of points, so the web view below it stays on the pixel grid.
+        v.row("tabs", ui.Box { h: .Fixed { pt: 44.0 }, align: .Center, style: st }) { mut v =>
+            tab_strip(mut v, s)
         }
     }
     if !s.error.is_empty() { v.text_box("error", s.error, .Fill, .Hug, v.style(ui.Style { font: ui.Font.sized(12.5, ui.FACE_REGULAR), color: .Some(danger()), pad: ui.Insets.xy(20.0, 8.0) })) }
     if s.screen is .Project && s.areas[s.area].tabs[s.tab].id == "files" && s.areas[s.area].id == "files" { draw_files(mut v, s, web); return }
     if web { draw_web(mut v, s); return }
-    v.scroll("page", ui.Box { h: .Fill, gap: 10.0, style: v.style(ui.Style { pad: ui.Insets.xy(28.0, 24.0) }) }) { mut v =>
+    v.scroll("page", ui.Box { h: .Fill, gap: 10.0, style: v.style(ui.Style { pad: ui.Insets { left: 28.0, top: 8.0, right: 28.0, bottom: 24.0 } }) }) { mut v =>
         match s.screen {
             .Home => draw_home(mut v, s)
             .Catalog => draw_catalog(mut v, s)

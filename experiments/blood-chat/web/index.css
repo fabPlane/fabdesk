@@ -9,7 +9,14 @@
 .fd-embed[data-embed-area="review"] .fd-canvas-controls > [role="tablist"],
 .fd-embed[data-embed-area="files"] .fd-canvas-controls > [role="tablist"] { display: none; }
 .fd-embed { height: 100vh; }
+/* The app leaves room for its view tabs here. */
+.fd-embed .fd-canvas-controls { padding-left: var(--fd-canvas-gutter); }
+/* Outputs has nothing but its view tabs there, so its strip would be empty. */
+.fd-embed[data-embed-area="outputs"] .fd-canvas-controls { display: none; }
+/* The drawing tools sit on the bottom edge, which in the app is not the window's edge. */
+.fd-embed[data-embed-area="boards"] .fd-canvas-surface { padding-bottom: 12px; }
 
-/* Sketch and settings are dialogs in the app. Here they are the whole view. */
-.fd-embed ~ .fixed.inset-0,
-.fd-embed .fixed.inset-0:has([role="dialog"]) { padding: 0; }
+/* Sketch and settings are dialogs in the app. Here the first one is the whole view; a question
+   on top of it, such as "Unsaved changes", stays a dialog. */
+.fd-embed > [role="presentation"]:not([role="presentation"] ~ *) { padding: 0; background: var(--fd-bg); }
+.fd-embed > [role="presentation"]:not([role="presentation"] ~ *) > [role="dialog"] { width: 100%; max-width: none; height: 100%; border: 0; border-radius: 0; }

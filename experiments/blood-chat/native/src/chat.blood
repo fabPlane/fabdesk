@@ -4,6 +4,8 @@ namespace fabchat
 
 pub const SIDEBAR_W: f32 = 220.0
 pub const COLUMN_W: f32 = 768.0
+/// The window's title bar is see-through and lies over the content, but it takes the clicks there.
+pub const TITLE_H: f32 = 32.0
 const BODY_PT: f32 = 14.0
 const CODE_PT: f32 = 12.5
 /// A code block draws one row per line, so very long ones stop here and say so.
@@ -311,7 +313,7 @@ pub fn draw(s: State, mut v: ui.View<Msg>) {
             else { ui.kit.button(mut v, "replay", "Replay last reply", ui.kit.ButtonStyle { size: .Sm }, .Dark, .Replay) }
             if s.status.len() > 0 { v.text("status", s.status, v.style(plain(12.0, ui.FACE_REGULAR, muted()))) }
         }
-        v.col("main", ui.Box { h: .Fill, align: if s.shell.screen is .Chat { .Center } else { .Start } }) { mut v =>
+        v.col("main", ui.Box { h: .Fill, align: if s.shell.screen is .Chat { .Center } else { .Start }, style: v.style(ui.Style { pad: ui.Insets { left: 0.0, top: TITLE_H, right: 0.0, bottom: 0.0 } }) }) { mut v =>
             if !(s.shell.screen is .Chat) { draw_place(mut v, s.shell, column); return }
             v.scroll("thread", ui.Box { h: .Fill, gap: 22.0, align: .Center, style: v.style(ui.Style { pad: ui.Insets.xy(0.0, 24.0) }) }) { mut v =>
                 for m in 0..s.messages.len() { draw_message(mut v, s, m, column) }

@@ -65,8 +65,8 @@ pub fn decode_files(src: str) -> Vec<FileRow> fails { std.json.Bad } {
 pub fn decode_order(src: str) -> Order fails { std.json.Bad } {
     let v = std.json.Value.parse(src)?
     let reasons = child_rows(v, "reasons") { r => r.as_str() ?? "" }
-    let checks = { key: str => if v.get_view("checks") is .Some(c) { text_of(c, key) } else { "" } }
-    Order { reasons: move reasons, drc: checks("drc"), erc: checks("erc") }
+    let .Some(checks) = v.get_view("checks") else { return Order { reasons: move reasons, drc: "", erc: "" } }
+    Order { reasons: move reasons, drc: text_of(checks, "drc"), erc: text_of(checks, "erc") }
 }
 
 pub fn decode_catalog(src: str) -> Vec<Design> fails { std.json.Bad } {
@@ -124,7 +124,8 @@ priv fn finding(v: std.json.Value, source: str, open: bool) -> Finding {
 priv fn add_findings(v: std.json.Value, source: str, mut out: Vec<Finding>) {
     for names in [("violations", "violations"), ("unconnected", "unconnected_items"), ("schematicParity", "schematic_parity")] {
         let key = if v.get_view(names.0) is .Some(_) { names.0 } else { names.1 }
-        for f in child_rows(v, key) { x => finding(x, source, names.0 == "unconnected") } { out.push(f) }
+        let found = child_rows(v, key) { x => finding(x, source, names.0 == "unconnected") }
+        for f in move found { out.push(move f) }
     }
     if v.get_view("sheets") is .Some(sheets) {
         for i in 0..sheets.len() { if sheets.at_view(i) is .Some(sheet) { add_findings(sheet, source, mut out) } }
@@ -166,7 +167,7 @@ pub fn run_jobs(c: Core, mut state: State) -> bool needs { http.Client, std.sys.
     true
 }
 
-priv fn is_open(s: Shell, id: str) -> bool { if s.project is .Some(p) { s.projects[p].id == id } else { false } }
+priv fn project_is_open(s: Shell, id: str) -> bool { if s.project is .Some(p) { s.projects[p].id == id } else { false } }
 
 priv fn run_job(c: Core, mut state: State, job: Job) needs { http.Client, std.sys.Clock } fails { std.json.Bad } {
     match job {
@@ -181,18 +182,17 @@ priv fn run_job(c: Core, mut state: State, job: Job) needs { http.Client, std.sy
             if body_of(mut state.shell, c.call(.Get, "/threads", "")) is .Some(b) { state.shell.thread = .None; state.shell.threads = decode_threads(b)? }
         }
         .OpenProject { id } => {
-            if !is_open(state.shell, id) { return }
+            if !project_is_open(state.shell, id) { return }
             if body_of(mut state.shell, c.call(.Get, "/projects/${id}", "")) is .Some(b) { state.shell.files = decode_files(b)?; state.shell.file = .None }
             if body_of(mut state.shell, c.call(.Get, "/projects/${id}/order", "")) is .Some(b) { state.shell.order = .Some(decode_order(b)?) }
         }
         .Bom { project } => {
-            let ask = std.json.Value.Object { fields: [("args", .Object { fields: [] }), ("project", .Str { value: project.clone() })] }
-            if body_of(mut state.shell, c.call(.Post, "/tools/bom_read", ask.encode())) is .Some(b) {
+            if body_of(mut state.shell, c.call(.Post, "/tools/bom_read", "{\"args\":{},\"project\":${quoted(project)}}")) is .Some(b) {
                 state.shell.jobs.push(.BomResult { project: project.clone(), job: decode_job_id(b)? })
             }
         }
         .BomResult { project, job: id } => {
-            if !is_open(state.shell, project) { return }
+            if !project_is_open(state.shell, project) { return }
             let .Some(b) = body_of(mut state.shell, c.call(.Get, "/jobs/${id}", "")) else { return }
             match decode_bom_job(b)? {
                 .Waiting => state.shell.jobs.push(.BomResult { project: project.clone(), job: id.clone() })
@@ -209,16 +209,16 @@ priv fn run_job(c: Core, mut state: State, job: Job) needs { http.Client, std.sy
                     for f in decode_findings(b, report.1)? { all.push(f.clone()) }
                 }
             }
-            if any && is_open(state.shell, project) { state.shell.findings = .Some(move all) }
+            if any && project_is_open(state.shell, project) { state.shell.findings = .Some(move all) }
         }
         .Notes { project } => {
             let text = body_of(mut state.shell, c.call(.Get, file_url(project, "NOTES.md"), "")) ?? ""
-            if is_open(state.shell, project) { state.shell.notes = .Some(parse_markdown(text)) }
+            if project_is_open(state.shell, project) { state.shell.notes = .Some(parse_markdown(text)) }
         }
         .Text { project, path } => {
             if body_of(mut state.shell, c.call(.Get, file_url(project, path), "")) is .Some(b) {
                 // Every line is drawn, so a whole board file would stall the window.
-                state.shell.text = if b.len() > 20_000 { "${std.text.take_bytes(b, 20_000)}\n… (first 20 KB)" } else { move b }
+                state.shell.text = if b.len() > 20_000 { "${b[0..std.text.floor_char_boundary(b, 20_000)]}\n… (first 20 KB)" } else { move b }
             }
         }
         .Messages { thread } => if body_of(mut state.shell, c.call(.Get, "/threads/${thread}/messages", "")) is .Some(b) {
@@ -229,8 +229,7 @@ priv fn run_job(c: Core, mut state: State, job: Job) needs { http.Client, std.sy
         .Catalog => if body_of(mut state.shell, c.call(.Get, "/opensource", "")) is .Some(b) { state.shell.designs = decode_catalog(b)? }
         .Settings => if body_of(mut state.shell, c.call(.Get, "/settings", "")) is .Some(b) { state.shell.toggles = decode_toggles(b)? }
         .Save { key, on } => {
-            let change = std.json.Value.Object { fields: [(key.clone(), .Bool { value: on })] }
-            if body_of(mut state.shell, c.call(.Patch, "/settings", change.encode())) is .Some(b) { state.shell.toggles = decode_toggles(b)? }
+            if body_of(mut state.shell, c.call(.Patch, "/settings", "{${quoted(key)}:${on}}")) is .Some(b) { state.shell.toggles = decode_toggles(b)? }
         }
     }
 }

@@ -75,10 +75,12 @@ pub fn is_text(path: str) -> bool {
     false
 }
 
+/// `s` as a JSON string, quotes included.
+pub fn quoted(s: str) -> str { std.json.Value.Str { value: s.clone() }.encode() }
+
 /// A JavaScript call that moves the page to `t`. Values go through the JSON encoder, since a file
 /// name may hold quotes.
 pub fn show_script(t: Target) -> str {
-    let quoted = { s: str => std.json.Value.Str { value: s.clone() }.encode() }
     let project = if t.project.is_empty() { "null" } else { quoted(t.project) }
     let file = if t.file.is_empty() { "null" } else { quoted(t.file) }
     "window.fabEmbed.show({projectId:${project},area:${quoted(t.area)},tab:${quoted(t.tab)},file:${file}})"
