@@ -1,0 +1,53 @@
+namespace fabkicad
+
+pub const WIN_W: f32 = 1500.0
+pub const WIN_H: f32 = 920.0
+
+/// Opens the board served at `FABKICAD_SOCKET`, by `kicad-cli api-server`; `demo.ts` starts both.
+/// `FABKICAD_SHOT` saves one picture there and quits, without showing a window.
+pub fn main() -> u8 {
+    provide { std.sys.Host, ui.WindowHost } {
+        let l = Link.open(std.sys.Env.var("FABKICAD_SOCKET") ?? "") catch { e => { std.sys.Stdio.eprintln(e.words()); return 1 } }
+        defer Link.close(move l)
+        let b = Board.load(mut l) catch { e => { std.sys.Stdio.eprintln(e.words()); return 1 } }
+        let shot = std.sys.Env.var("FABKICAD_SHOT") ?? ""
+        let mode = if shot.is_empty() { ui.SurfaceMode.Standard {} } else { ui.SurfaceMode.Headless {} }
+        let e = Editor.open(move b, mode)
+        defer e.sh.close()
+        if !e.sh.is_open() { std.sys.Stdio.eprintln("no window"); return 2 }
+        if !shot.is_empty() {
+            for _ in 0..3u64 { let _ = e.turn(mut l) }
+            return if e.sh.screenshot(shot) { 0 } else { 3 }
+        }
+        while e.turn(mut l) {}
+        0
+    }
+}
+
+pub struct Editor { state: State, sh: ui.Window, scene: ui.Scene<Msg>, events: buf<ui.engine.HostEvent> }
+
+pub fn Editor.open(move b: Board, mode: ui.SurfaceMode) -> Editor needs { ui.WindowHost } {
+    let title = "${b.file} (Blood prototype)"
+    Editor {
+        state: State.new(move b), sh: ui.Window.open(WIN_W, WIN_H, title, .Dark, mode), scene: ui.Scene.open<Msg>(2048, WIN_W, WIN_H)
+        events: std.buf.filled<ui.engine.HostEvent>(64, ui.engine.HostEvent { kind: 0u32, mods: 0u32, a: 0, b: 0, t_ns: 0u64 })
+    }
+}
+
+pub fn canvas_id() -> ui.Id { ui.key("root").child("middle").child("canvas") }
+
+/// One turn of the window loop: input, KiCad's work, then a frame if anything changed.
+pub fn Editor.turn(mut e: Editor, mut l: Link) -> bool needs { std.sys.Net, ui.WindowHost } {
+    let into: [ui.engine.HostEvent] = std.buf.slice_mut<ui.engine.HostEvent>(mut e.events, 0, 64)
+    if !e.sh.poll_inputs_with(12, mut into, mut e.scene, mut e.state, ui.OutlineText { advance: 8.5 }, draw, on) { return false }
+    if run_jobs(mut l, mut e.state) { e.scene.invalidate() }
+    e.frame()
+    true
+}
+
+pub fn Editor.frame(mut e: Editor) needs { ui.WindowHost } {
+    if e.scene.rect_of(canvas_id()) is .Some(r) { e.state.set_size(r.w, r.h) }
+    if e.state.stale { e.state.repaint(); e.scene.invalidate() }
+    let kind = e.scene.step_host_with(e.state, mut e.sh, draw)
+    if !(kind is .Idle) || e.sh.has_pending_submit() { let _ = e.sh.present(mut e.scene, kind, e.scene.wants_frame()) }
+}

@@ -1,0 +1,12 @@
+/// `fabkicad`: a prototype of KiCad's board editor as a native Blood window over KiCad's own engine.
+/// Not wired into the app. `gen/` is made by `../../gen.ts` and is not committed.
+Package {
+    name: "fabkicad"
+    src: "."
+    entry: "fabkicad.main"
+    caps: [.Clock, .Env, .Fs, .Net, .Stdio]
+    deps: [
+        Dep { name: "ui", source: .Blood, allow_ffi: true, allow_callbacks: ["blood_ui_live_relayout_cb"] },
+        Dep { name: "proto", source: .Blood },
+    ]
+}

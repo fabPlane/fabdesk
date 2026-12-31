@@ -1,0 +1,15 @@
+namespace fabkicad
+
+test "a request frame: type 1, length, id with its top bit, body" {
+    let f = frame(7, [0xaa, 0xbb])
+    let want: Vec<u8> = [1, 0, 0, 0, 0, 0, 0, 0, 6, 0x80, 0, 0, 7, 0xaa, 0xbb]
+    assert f.view_of() == want.view_of()
+    assert frame_len(f.view_of()) is .Some(n) && n == 6
+}
+
+test "a bad frame header is refused" {
+    assert frame_len([2, 0, 0, 0, 0, 0, 0, 0, 6]) is .None
+    assert frame_len([1, 0, 0, 0, 0, 0, 0, 0, 3]) is .None
+    assert frame_len([1, 0xff, 0, 0, 0, 0, 0, 0, 6]) is .None
+    assert frame_len([1, 0, 0]) is .None
+}
