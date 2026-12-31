@@ -13,6 +13,7 @@ pub const WEB_SLOT: u32 = 1
     Checks { project: str }
     Notes { project: str }
     Text { project: str, path: str }
+    OpenPdf { project: str, path: str }
     Messages { thread: str }
     Catalog
     Settings
@@ -32,6 +33,8 @@ pub struct Shell {
     pub thread: Option<u64> = .None
     pub files: Vec<FileRow> = []
     pub file: Option<u64> = .None
+    /// A file to open once the list has loaded.
+    pub open_next: str = ""
     pub text: str = ""
     pub order: Option<Order> = .None
     pub bom: Option<Vec<BomRow>> = .None
@@ -42,6 +45,11 @@ pub struct Shell {
     pub jobs: Vec<Job> = []
     pub error: str = ""
     pub web_error: str = ""
+    /// Whether darkline is loaded, so that Blood can show PDFs.
+    pub can_pdf: bool = false
+    pub pdf: Option<Pdf> = .None
+    /// One texture, reused for every page and file.
+    pub pdf_image: ui.ImageId = ui.ImageId.none()
 }
 
 @derive(Copy, Eq) pub enum Nav {
@@ -52,6 +60,7 @@ pub struct Shell {
     Thread { ix: u64 }
     File { ix: u64 }
     Flip { ix: u64 }
+    Pdf { to: PdfMove }
 }
 
 /// Queues what the current place needs and does not have yet.
@@ -75,7 +84,12 @@ fn load_place(mut s: Shell) {
 }
 
 pub fn go(mut s: Shell, nav: Nav) {
+    if nav is .Pdf { to } {
+        if s.pdf is .Some(mut p) { pdf_move(mut p, to) }
+        return
+    }
     s.error = ""
+    if !(nav is .Flip { .. }) { s.pdf = .None }
     match nav {
         .Screen { to } => { s.screen = to; if !(to is .Chat) { s.thread = .None } }
         .Project { ix } => {
@@ -98,6 +112,7 @@ pub fn go(mut s: Shell, nav: Nav) {
             if ix >= s.files.len() { return }
             s.file = .Some(ix); s.text = ""
             if is_text(s.files[ix].path) { s.jobs.push(.Text { project: s.projects[p].id.clone(), path: s.files[ix].path.clone() }) }
+            else if s.can_pdf && is_pdf(s.files[ix].path) { s.jobs.push(.OpenPdf { project: s.projects[p].id.clone(), path: s.files[ix].path.clone() }) }
             return
         }
         .Flip { ix } => {
@@ -105,6 +120,7 @@ pub fn go(mut s: Shell, nav: Nav) {
             s.jobs.push(.Save { key: s.toggles[ix].key.clone(), on: !s.toggles[ix].on })
             return
         }
+        .Pdf { .. } => return
     }
     load_place(mut s)
 }
@@ -114,7 +130,7 @@ pub fn follow(mut s: Shell, area: str, tab: str) {
     if !(s.screen is .Project) { return }
     if find_tab(s.areas, area, tab) is .Some(at) {
         if at.0 == s.area && at.1 == s.tab { return }
-        s.area = at.0; s.tab = at.1; s.file = .None
+        s.area = at.0; s.tab = at.1; s.file = .None; s.pdf = .None
         load_place(mut s)
     }
 }
@@ -311,13 +327,14 @@ priv fn draw_files(mut v: ui.View<Msg>, s: Shell, web: bool) {
                 nav_row(mut v, "file-${f}", s.files[f].path, s.file is .Some(open) && open == f, 0.0, .File { ix: f })
             }
         }
-        if web { draw_web(mut v, s) }
-        else { v.scroll("text", ui.Box { h: .Fill, gap: 10.0, style: v.style(ui.Style { pad: ui.Insets.all(16.0) }) }) { mut v =>
+        if web { draw_web(mut v, s); return }
+        if s.pdf is .Some(p) { draw_pdf(mut v, s, p); return }
+        v.scroll("text", ui.Box { h: .Fill, gap: 10.0, style: v.style(ui.Style { pad: ui.Insets.all(16.0) }) }) { mut v =>
             if s.file is .Some(f) {
                 line(mut v, "name", "${s.files[f].path}  ·  ${size_label(s.files[f].size)}", 12.0, ui.FACE_REGULAR, muted())
                 draw_code(mut v, "body", s.text, if s.files[f].path.ends_with(".json") || s.files[f].path.ends_with(".kicad_pro") { "json" } else { "" }, std.num.max(v.vp().w - SIDEBAR_W - 270.0 - 34.0, 200.0))
             } else { line(mut v, "pick", "Choose a file to read it.", 13.0, ui.FACE_REGULAR, muted()) }
-        } }
+        }
     }
 }
 

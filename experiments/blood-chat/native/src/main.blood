@@ -6,12 +6,13 @@ const WIN_H: f32 = 860.0
 /// With `FABCHAT_CORE` (the core's address) and `FABCHAT_TOKEN` this is the whole app. `FABCHAT_PAGE`
 /// is the built `web/` page; `demo.ts` sets all three. `FABCHAT_SHOW` picks the first place, such as
 /// `boards/3d`, and `FABCHAT_SHOT` saves a picture of it and quits.
+/// `FABCHAT_DARKLINE` is darkline's built library, which makes PDFs native.
 ///
 /// Without a core it shows one chat from `FABCHAT_THREAD`, a JSON file (a `Message[]` as the core
 /// returns it). `FABCHAT_FROM` skips that many messages.
 pub fn main() -> u8 {
     provide {
-        std.sys.Host, ui.WindowHost, WebHost, http.DnsLookup, tls.Disabled // The core is on this machine and speaks plain HTTP.
+        std.sys.Host, ui.WindowHost, WebHost, PdfHost, http.DnsLookup, tls.Disabled // The core is on this machine and speaks plain HTTP.
         http.ClientFetch(http.ClientFetchConfig { allow_http: true, allow_private_ips: true })
     } {
         if std.sys.Env.var("FABCHAT_CORE") is .Some(base) { start_app(base) } else { start_fixture() }
@@ -70,12 +71,17 @@ priv fn place_web(scene: ui.Scene<Msg>) needs { WebHost } {
 
 /// `run_with` has no hook between frames, so the app runs `ui`'s own loop by hand: input, then
 /// requests and messages from the page, then the frame, then the web view over its slot.
-fn start_app(base: str) -> u8 needs { WebHost, std.sys.Env, std.sys.Stdio, std.sys.Clock, http.Client, ui.WindowHost } {
+fn start_app(base: str) -> u8 needs { WebHost, PdfHost, std.sys.Env, std.sys.Stdio, std.sys.Clock, http.Client, ui.WindowHost } {
     let core = Core { base: base.clone(), token: std.sys.Env.var("FABCHAT_TOKEN") ?? "" }
     let page = std.sys.Env.var("FABCHAT_PAGE") ?? ""
     let shot = std.sys.Env.var("FABCHAT_SHOT") ?? ""
     let state = State.new([])
     state.shell = Shell { live: true, areas: areas(), screen: .Home, jobs: [.Home] }
+    if std.sys.Env.var("FABCHAT_DARKLINE") is .Some(library) {
+        state.shell.can_pdf = PdfHost.load(std.bytes.of_str(library)) == 1u32
+        if !state.shell.can_pdf { std.sys.Stdio.eprintln("PDFs open in the web view: ${pdf_error()}") }
+    }
+    defer PdfHost.close()
     run_jobs(core, mut state)
     if std.sys.Env.var("FABCHAT_SHOW") is .Some(place) { show_first(mut state.shell, place) }
 
@@ -109,6 +115,7 @@ fn start_app(base: str) -> u8 needs { WebHost, std.sys.Env, std.sys.Stdio, std.s
         let kind = scene.step_host_with(state, mut sh, draw)
         if !(kind is .Idle) || sh.has_pending_submit() { let _ = sh.present(mut scene, kind, scene.wants_frame()) }
         place_web(scene)
+        if paint_pdf(mut sh, scene, mut state.shell) { scene.invalidate() }
 
         if shot.is_empty() { continue }
         // Give the page time to load its data, then take one picture.
@@ -133,6 +140,13 @@ fn show_first(mut s: Shell, place: str) {
     go(mut s, .Project { ix: 0 })
     if place == "chat" { go(mut s, .Thread { ix: 0 }); return }
     let parts = std.text.split(place, "/")
+    // `files:<path>` opens one file.
+    if place.starts_with("files:") {
+        let .Some(at) = find_tab(s.areas, "files", "files") else { return }
+        go(mut s, .Area { ix: at.0 })
+        s.open_next = place[6..place.len()].clone()
+        return
+    }
     let tab = if parts.len() > 1 { parts[1].clone() } else { "" }
     if find_tab(s.areas, parts[0], tab) is .Some(at) {
         go(mut s, .Area { ix: at.0 })

@@ -60,8 +60,8 @@ pub fn web_target(s: Shell) -> Option<Target> {
             let a = s.areas[s.area]
             let t = a.tabs[s.tab]
             if !(t.by is .Native) { return target(s.projects[p].id, a.id, t.id, "") }
-            // Pictures, PDFs and models are files Blood lists but does not open.
-            if t.id == "files" && s.file is .Some(f) && !is_text(s.files[f].path) { return target(s.projects[p].id, "files", "files", s.files[f].path) }
+            // Pictures and models are files Blood lists but does not open. So are PDFs without darkline.
+            if t.id == "files" && s.file is .Some(f) && !is_text(s.files[f].path) && !(s.can_pdf && is_pdf(s.files[f].path)) { return target(s.projects[p].id, "files", "files", s.files[f].path) }
             .None
         }
         .Home | .Catalog | .Chat | .Settings => .None

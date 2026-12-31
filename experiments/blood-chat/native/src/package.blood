@@ -13,7 +13,8 @@ Package {
         Dep { name: "http", source: .Blood, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] },
     ]
     ffi: Ffi {
-        symbols: ["fabweb_*"]
+        symbols: ["fabweb_*", "fabpdf_*"]
+        common: Link { c_sources: ["pdf.c"] }
         macos: Link { c_sources: ["web_mac.m"], c_flags: ["-fobjc-arc"], frameworks: ["AppKit", "WebKit"] }
     }
 }

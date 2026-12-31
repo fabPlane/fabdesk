@@ -13,7 +13,7 @@ pub struct Toggle { pub key: str, pub label: str, pub hint: str, pub on: bool }
 
 pub struct Core { pub base: str, pub token: str }
 
-pub enum Reply { Ok { body: str }, Missing, Failed { why: str } }
+pub enum Reply { Ok { resp: http.ClientResponse }, Missing, Failed { why: str } }
 
 /// One request. It blocks the window while the core answers, which is fine for a prototype on
 /// the same machine and nothing else.
@@ -22,12 +22,12 @@ pub fn Core.call(c: Core, method: http.Method, path: str, body: str) -> Reply ne
         let req = http.ClientRequest.new(method, "${c.base}${path}")
             .with_bearer(c.token)?
             .with_timeout(http.ClientTimeout { total_ms: 10_000 })
-            .with_max_response_bytes(16 * 1024 * 1024)
+            .with_max_response_bytes(64 * 1024 * 1024)
         let full = if body.is_empty() { move req } else { req.with_json_body(body) }
         let resp = http.Client.execute(full)?
         if resp.status == 404 { return .Missing }
         if resp.status >= 400 { return .Failed { why: "The core answered ${resp.status} for ${path}" } }
-        .Ok { body: resp.text()? }
+        .Ok { resp: move resp }
     } catch { _ => .Failed { why: "Could not reach the core for ${path}" } }
 }
 
@@ -150,7 +150,7 @@ pub fn file_url(project: str, path: str) -> str {
 
 priv fn body_of(mut s: Shell, move r: Reply) -> Option<str> {
     match move r {
-        .Ok { body } => .Some(move body)
+        .Ok { resp } => try { .Some(resp.text()?) } catch { _ => { s.error = "The core sent text this prototype cannot read."; .None } }
         .Missing => .None
         .Failed { why } => { s.error = move why; .None }
     }
@@ -158,7 +158,7 @@ priv fn body_of(mut s: Shell, move r: Reply) -> Option<str> {
 
 /// Runs every queued request. Returns true when the window must redraw. An answer for a project
 /// that is no longer open is dropped.
-pub fn run_jobs(c: Core, mut state: State) -> bool needs { http.Client, std.sys.Clock } {
+pub fn run_jobs(c: Core, mut state: State) -> bool needs { http.Client, std.sys.Clock, PdfHost } {
     if state.shell.jobs.is_empty() { return false }
     let jobs = std.mem.replace(mut state.shell.jobs, [])
     for job in jobs {
@@ -169,7 +169,7 @@ pub fn run_jobs(c: Core, mut state: State) -> bool needs { http.Client, std.sys.
 
 priv fn project_is_open(s: Shell, id: str) -> bool { if s.project is .Some(p) { s.projects[p].id == id } else { false } }
 
-priv fn run_job(c: Core, mut state: State, job: Job) needs { http.Client, std.sys.Clock } fails { std.json.Bad } {
+priv fn run_job(c: Core, mut state: State, job: Job) needs { http.Client, std.sys.Clock, PdfHost } fails { std.json.Bad } {
     match job {
         .Home => {
             // Reloading must not move the open project or chat to another row.
@@ -184,6 +184,8 @@ priv fn run_job(c: Core, mut state: State, job: Job) needs { http.Client, std.sy
         .OpenProject { id } => {
             if !project_is_open(state.shell, id) { return }
             if body_of(mut state.shell, c.call(.Get, "/projects/${id}", "")) is .Some(b) { state.shell.files = decode_files(b)?; state.shell.file = .None }
+            let wanted = std.mem.replace(mut state.shell.open_next, "")
+            for f in 0..state.shell.files.len() { if state.shell.files[f].path == wanted { go(mut state.shell, .File { ix: f }) } }
             if body_of(mut state.shell, c.call(.Get, "/projects/${id}/order", "")) is .Some(b) { state.shell.order = .Some(decode_order(b)?) }
         }
         .Bom { project } => {
@@ -219,6 +221,18 @@ priv fn run_job(c: Core, mut state: State, job: Job) needs { http.Client, std.sy
             if body_of(mut state.shell, c.call(.Get, file_url(project, path), "")) is .Some(b) {
                 // Every line is drawn, so a whole board file would stall the window.
                 state.shell.text = if b.len() > 20_000 { "${b[0..std.text.floor_char_boundary(b, 20_000)]}\n… (first 20 KB)" } else { move b }
+            }
+        }
+        .OpenPdf { project, path } => {
+            let url = file_url(project, path)
+            match c.call(.Get, url, "") {
+                .Ok { resp } => {
+                    let doc = open_pdf(resp.bytes())
+                    if doc is .None { state.shell.error = "This file could not be read as a PDF: ${pdf_error()}" }
+                    if project_is_open(state.shell, project) { state.shell.pdf = move doc }
+                }
+                .Missing => { state.shell.error = "This PDF is no longer available." }
+                .Failed { why } => { state.shell.error = move why }
             }
         }
         .Messages { thread } => if body_of(mut state.shell, c.call(.Get, "/threads/${thread}/messages", "")) is .Some(b) {

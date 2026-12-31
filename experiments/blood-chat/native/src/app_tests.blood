@@ -110,3 +110,39 @@ test "core answers decode" {
     let refused = try { let _ = decode_projects("{")?; false } catch { std.json.Bad { .. } => true }
     assert refused
 }
+
+test "a PDF is native with darkline and a web view without it" {
+    let s = Shell { areas: areas(), projects: [ProjectRow { id: "p", name: "", path: "", updated: "" }] }
+    go(mut s, .Project { ix: 0 })
+    let .Some(at) = find_tab(s.areas, "files", "files") else { assert false; return }
+    go(mut s, .Area { ix: at.0 })
+    s.files = [FileRow { path: "exports/schematic.pdf", size: 1 }]
+    go(mut s, .File { ix: 0 })
+    assert web_target(s) is .Some(_)
+    s.can_pdf = true
+    s.jobs = []
+    go(mut s, .File { ix: 0 })
+    assert web_target(s) is .None
+    assert s.jobs.any { j => j == .OpenPdf { project: "p", path: "exports/schematic.pdf" } }
+}
+
+test "a PDF fits, zooms around the middle and stops at its edges" {
+    let p = Pdf { sizes: [ui.Size { w: 200.0, h: 100.0 }, ui.Size { w: 100.0, h: 100.0 }], room: ui.Size { w: 432.0, h: 432.0 } }
+    let fit = p.shown(1.0)
+    assert fit.zoom == 2.0 && fit.w == 400.0 && fit.h == 200.0 && fit.x == 0.0
+    pdf_move(mut p, .Zoom { by: 2.0 })
+    let near = p.shown(1.0)
+    assert near.zoom == 4.0 && near.w == 400.0 && near.h == 400.0
+    assert near.x == 200.0 && near.y == 0.0
+    pdf_move(mut p, .Scroll { dx: 9000.0, dy: -50.0 })
+    assert p.shown(1.0).x == 400.0 && p.shown(1.0).y == 0.0
+    pdf_move(mut p, .Scroll { dx: -100.0, dy: 0.0 })
+    assert p.shown(1.0).x == 300.0
+    pdf_move(mut p, .Grab)
+    pdf_move(mut p, .Drag { dx: 50.0, dy: 0.0 })
+    pdf_move(mut p, .Drag { dx: 60.0, dy: 0.0 })
+    assert p.shown(1.0).x == 240.0
+    pdf_move(mut p, .Next)
+    pdf_move(mut p, .Next)
+    assert p.page == 1
+}
