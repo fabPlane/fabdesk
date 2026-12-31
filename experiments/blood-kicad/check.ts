@@ -23,12 +23,13 @@ async function placed(board: string, folder: string, part: string): Promise<numb
 const segments = async (board: string) => (await readFile(board, "utf8")).split("\n").filter((l) => l.trim() === "(segment").length;
 
 process.exit(await serve(original, values.kicad, async ({ board, socket, folder }, signal) => {
+  const before = await placed(board, folder, "R10"); // On the copy: kicad-cli leaves files beside what it reads.
   const child = Bun.spawn([app], { env: { ...process.env, FABKICAD_SOCKET: socket }, stdout: "inherit", stderr: "pipe", signal });
   const text = await new Response(child.stderr).text();
   process.stderr.write(text);
   if ((await child.exited) !== 0) return 1;
   const saved = /saved R10 (\S+) (\S+)/.exec(text);
-  const [before, after] = [await placed(original, folder, "R10"), await placed(board, folder, "R10")];
+  const after = await placed(board, folder, "R10");
   // The position file's y points up and its turn is counted the same way as the board's.
   const moved = saved && Math.abs(after[0]! - Number(saved[1])) < 0.001 && Math.abs(-after[1]! - Number(saved[2])) < 0.001;
   const turned = ((after[2]! - before[2]! + 360) % 360) === 90;
