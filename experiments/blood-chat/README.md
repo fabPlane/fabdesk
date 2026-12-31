@@ -14,9 +14,9 @@ More: [parts, all native](screenshots/app-parts-bom.png), [chat, all native](scr
 
 | Drawn by | Views | Why |
 |---|---|---|
-| Blood | Projects, open source list, overview, parts, checks, file list and text files, notes, chat, five settings switches | Text, lists and tables |
-| Web view, needed | 2D, 3D, layers, schematic, routing, placement, artwork, connections, history, mechanical, output library, models and video, changes, sketch, PDFs, pictures and model files | three.js, pdf.js, Excalidraw, video and large SVG canvases, which Blood's UI has no equivalent for |
-| Web view, for now | Export files, updates, comments, work, parts inventory, full settings | Forms and lists that Blood could likely draw; not ported |
+| Blood | Projects, open source list, overview, parts, checks, file list and text files, notes, chat, five settings switches, PDFs with darkline (below) | Text, lists, tables and pictures |
+| Web view, needed | 2D, 3D, layers, schematic, routing, placement, artwork, connections, history, mechanical, output library, models and video, changes, sketch, model files | three.js, Excalidraw, video and interactive SVG canvases. Blood has an `svg` package, but it does not draw text and was not tried |
+| Web view, for now | Pictures, export files, updates, comments, work, parts inventory, full settings | Pictures, forms and lists that Blood could likely draw; not ported |
 
 The native screens are simpler than the app's. They mostly read: notes cannot be edited, checks cannot be run,
 sending a chat message is off (it would start a real agent), and Approve or an answer changes only this window.
@@ -43,15 +43,42 @@ the current app, not a replacement for it. It is macOS only.
 
 No matching measurement of the Electron app was taken, and the core is not included.
 
-**Checked:** 18 of 18 tests; every web view except Comments looked at in the window; switching between native
+**Checked:** 21 of 21 tests; every web view except Comments looked at in the window; switching between native
 and web tabs, typing into the page and back, and three window sizes, using events sent inside the app.
 Work and inventory showed only their sign-in screens.
 **Not checked:** a physical mouse or keyboard, orbiting or scrolling the 3D view, dragging the window edge, saving a
-setting, opening a PDF or picture from Files, and Checks with real findings. One click was lost when press and
+setting, opening a picture from Files, and Checks with real findings. One click was lost when press and
 release came at the same instant right after typing in the page.
 
 Known limits: requests to the core block the window, a text file shows its first 20 KB, and chat
 images are not loaded from the core.
+
+## PDFs with darkline
+
+> The compile fixes and the picture for this section are not on the branch yet. Until they are, the app does not build.
+
+Blood's own `pdf` package reads PDFs but does not draw pages.
+[darkline](https://github.com/anomalyco/darkline) does. It is Anomaly's PDF reader, written in Rust (MIT or
+Apache-2.0), and its `reader-ffi` crate has a C interface that Blood can call through `native/src/pdf.c`.
+`pdf.blood` adds page, zoom, fit, scroll and drag, and draws only the part of the page that shows.
+
+![A KiCad schematic PDF, drawn without the web view](screenshots/app-pdf.png)
+
+| KiCad schematic, M2 Max, Retina | |
+|---|---|
+| Click to page | 52–58 ms |
+| One redraw while scrolling at 537% | 3 ms typical, 7 ms worst |
+| One zoom step | 50–70 ms |
+| Memory with it open | 134 MB, or 200 MB in the web view |
+| darkline's library | 57 MB; 45 MB stripped, about 21 MB compressed |
+
+A pixel comparison with the web view (pdf.js) found nothing missing on the schematic. A 14-page paper works, and a
+text file renamed to `.pdf` shows an error. Not checked: password-protected or scanned PDFs, very large sheets and a
+physical trackpad. There is no text selection or screen reader text, and drawing blocks the window.
+
+The library is optional. Without it, PDFs open in the web view. It holds far more than drawing (editing,
+signing, scanning, scripts), which is most likely why it is large. The C interface has a version number, and `pdf.c`
+refuses any version but the one it was written for (56, darkline 1.10.2).
 
 ## The chat thread
 
@@ -109,7 +136,7 @@ Non-test TypeScript today is about 243,000 lines. The chat folder is 4,200 of th
 |---|---:|---|
 | Chat | 4,200 | Feasible, as shown here |
 | Settings, sidebar and other forms | part of `packages/ui` | Lists, navigation and switches work here; larger forms not tried |
-| Board workspace (`packages/ui/src/board`) | 29,700 | **The hard part**, so it stays in the web view here. three.js scenes, pdf.js, SVG canvases, and the CAD viewer, which is a web page in an iframe. Excalidraw (`sketch/`) and the fab_mill view are web too |
+| Board workspace (`packages/ui/src/board`) | 29,700 | **The hard part**, so it stays in the web view here. three.js scenes, SVG canvases, and the CAD viewer, which is a web page in an iframe. Excalidraw (`sketch/`) and the fab_mill view are web too |
 | Core, tools, board workflow, KiCad | 138,000 | Mostly logic, so portable in principle, but it carries the board checks and needs parity tests |
 | Mobile | 15,800 | Expo app; separate decision |
 
@@ -136,6 +163,14 @@ bun experiments/blood-chat/demo.ts --app /tmp/fabchat
 `demo.ts` starts a core with a throwaway profile and a KiCad sample board, builds the page, opens the app, and
 deletes it all when the window closes. `--board <folder>` uses a copy of another KiCad project. `FABCHAT_SHOW=boards/3d`
 picks the first view.
+
+For native PDFs, build darkline with Rust 1.99.1 (3 minutes) and start `demo.ts` with
+`FABCHAT_DARKLINE=<darkline>/target/release/libreader.dylib`:
+
+```sh
+git clone https://github.com/anomalyco/darkline && cd darkline && git checkout 6ac5cf7
+cargo build --release --locked -p reader-ffi
+```
 
 Chat alone, without a core: `FABCHAT_THREAD=../fixtures/thread.json /tmp/fabchat` from `native`; `FABCHAT_FROM=2`
 skips the first two messages. `fabchat.bench.main` builds the chat timing run.
