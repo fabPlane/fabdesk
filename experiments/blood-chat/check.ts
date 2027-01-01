@@ -79,12 +79,15 @@ try {
   const project = projects[0]!.path;
   const before = new Set((await processes()).filter(webkit).map((p) => p.pid));
   const started = performance.now();
-  const child = Bun.spawn([app], { env: { ...process.env, ...env, FABCHAT_RETINA: "1", ...(values.solid ? { FABCHAT_MEASURE: "3d", FABCHAT_TURN_JS: TURN } : values.measure ? { FABCHAT_MEASURE: "1" } : { FABCHAT_SHOW: "boards/pcb" }) }, stdout: "inherit", stderr: "pipe" });
+  const child = Bun.spawn([app], { env: { ...process.env, ...env, FABCHAT_RETINA: "1", ...(values.solid ? { FABCHAT_MEASURE: "3d", FABCHAT_TURN_JS: TURN } : values.measure ? { FABCHAT_MEASURE: "1" } : { FABCHAT_SHOW: values.kill ? "boards/3d" : "boards/pcb" }) }, stdout: "inherit", stderr: "pipe" });
   const seen = new Set<number>();
   let text = "";
   if (values.kill) {
-    for (let n = 0; n < 100 && !(await processes()).some((p) => p.parent === child.pid && p.command.includes("kicad-cli")); n++) await Bun.sleep(50);
-    await Bun.sleep(1500);
+    // In the middle of making the 3D model, when the most is running.
+    const making = async () => (await processes()).some((p) => p.parent === child.pid && p.command.includes("pcb export glb"));
+    for (let n = 0; n < 400 && !(await making()); n++) await Bun.sleep(50);
+    await Bun.sleep(1000);
+    say(await making(), "KiCad is making the 3D model");
     for (const p of ours(await processes(), child.pid, before)) seen.add(p.pid);
     child.kill("SIGKILL");
   } else {

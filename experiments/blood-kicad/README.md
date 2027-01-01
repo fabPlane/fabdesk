@@ -18,7 +18,7 @@ The prototype now runs on **Blood 0.0.29**. The engine is still the native KiCad
 | --- | --- | --- |
 | PCB | Original editing tools plus physical-outline fit, fit all, layer focus, and large multilayer validation | Complete drawing parity, all routing modes, library/board-setup dialogs |
 | Schematic | All hierarchical sheets, native Blood plot rendering, **retained native vector preview**, canvas symbol selection and focus, pan/zoom, symbol-field search and value editing, wire endpoint/grid snapping, orthogonal wire placement, undo/redo, save copy, ERC | Direct symbol dragging/placement, net selection/cross-probe, wire auto-junctions, pin snapping and live routing, full schematic graphic rendering, dialog parity |
-| 3D | KiCad-generated raytraced snapshots in a Blood-native window; camera presets for isometric/top/bottom/front | Interactive GPU orbit and zoom, model loading completeness, physical fit or clearance validation |
+| 3D | KiCad-generated raytraced snapshots in this standalone window; camera presets for isometric/top/bottom/front. The app in [`../blood-chat`](../blood-chat) has live orbit and zoom, drawn with Metal from a KiCad export | Model loading completeness, physical fit or clearance validation |
 
 ![Public pic_programmer schematic in the native Blood window](screenshots/5-schematic-native.png)
 
@@ -47,7 +47,7 @@ flowchart LR
 
 The app prototype in [`../blood-chat`](../blood-chat) uses these screens inside its own window, on the project's own files. The windows here still work alone.
 
-**Validation:** all 29 Blood unit tests and 8 launcher/path tests pass. The original PIC programmer window-event regression still passes (22 in-app checks and 2 independent on-disk checks). A separate real six-layer local project passed PCB move/pad geometry/undo/save with identical DRC counts, multi-sheet schematic plot and ERC, a symbol value edit/undo/redo/save read back from disk, and a native window toolbar + two canvas clicks + undo (wire count restored). Source project files were not edited. All screenshots committed here are from the existing public fixture, not the private project.
+**Validation:** all 32 Blood unit tests and 8 launcher/path tests pass. The original PIC programmer window-event regression still passes (22 in-app checks and 2 independent on-disk checks). A separate real six-layer local project passed PCB move/pad geometry/undo/save with identical DRC counts, multi-sheet schematic plot and ERC, a symbol value edit/undo/redo/save read back from disk, and a native window toolbar + two canvas clicks + undo (wire count restored). Source project files were not edited. All screenshots committed here are from the existing public fixture, not the private project.
 
 Multilayer focus intentionally draws fewer layers, not a like-for-like renderer optimization. It improves visibility and interactive frame time; the Show all button retains the previous all-layer rendering. The large-board load is still dominated by protocol decoding. Next steps: editable native schematic geometry and hit testing, live KiCad routing session API, shared project session/selection across the native workspaces, native mesh viewer, and full test coverage/memory measurements against the native-bridge web editor. Workspaces are separate processes/copies in this experiment; saving does not update another workspace or the source. Physical input and FabDesk's pinned engine remain unverified.
 
@@ -66,7 +66,7 @@ For scale, the web editor and its renderer are about 27,700 lines of TypeScript 
 | Schematic editor | Medium, initial native workspace now done | See January follow-up; direct native geometry is still missing |
 | Dialogs (board setup, libraries, plots, preferences) | Easy but long, not tried | Many forms |
 | Very large boards | Unknown | Blood copies every triangle each frame. Neither test board is large |
-| 3D view | Snapshot now done; interactive hard | Actual KiCad raytrace in native Blood; a native interactive mesh scene still needs work |
+| 3D view | Medium, done for looking | KiCad exports the board once and about 380 lines of Objective-C draw it with Metal, in [`../blood-chat`](../blood-chat). No picking or measuring |
 | Interactive routing (push and shove) | Hard, not tried | The API has no live routing session, so this is KiCad work, whatever draws the window |
 
 ## What works

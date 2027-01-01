@@ -57,7 +57,10 @@ A button that is not connected, such as Share or Activity, says so.
 - Unsaved changes are marked. They stop another project from opening, and the first attempt to close the window only warns.
 - Clicking a PCB finding in Checks opens the native board at that place.
 - Without an engine, or if it fails, the web view shows the board and a line says why.
-- 3D is a picture KiCad renders, not a live scene. Dragging turns it with small pictures, and a sharp one follows at rest.
+- 3D is a live model. `kicad-cli pcb export glb` makes it once, in a process that then ends, from a private copy of the
+  board with its unsaved changes. `solid_mac.m` draws it with Metal into a texture that Blood shows as an image, so the
+  chat and menus lie over it. An edit makes a new model the next time 3D shows; the old one stays until then.
+- If there is no model, KiCad's own ray-traced picture shows instead, and a line says why. That is slower and heavier.
 
 ## How the web view fits
 
@@ -84,7 +87,7 @@ are what should work; **none of them was tried**, except drawing SVG with `NSIma
 |---|---|---|
 | Sketch | Excalidraw | **Yes.** The drawing tool itself would have to be written again |
 | Mechanical | three.js with orbit, move handles, measuring and STL, OBJ and GLB files; about 15,000 lines. An iframe shows a FreeCAD bridge's own viewer, if it has one (not seen) | **Yes, for now.** Metal or SceneKit could draw the scene, but the editor is large. The FreeCAD viewer is a web page |
-| Models & video, and model files | three.js viewer, `<video>` | **The viewer, yes.** The board alone could use KiCad's picture. AVFoundation plays MP4; WebM needs checking. Only the empty video panel was seen |
+| Models & video, and model files | three.js viewer, `<video>` | **The viewer, yes.** The Metal view here draws boards only. AVFoundation plays MP4; WebM needs checking. Only the empty video panel was seen |
 | Settings | Forms; the fab_mill panel is a web app in an iframe (not seen) | Only for fab_mill, which could open in the browser |
 | Routing | Playback on a 2D canvas, board SVG, live events from the core | No. Blood's canvas could draw it. A live run was not seen |
 | Artwork | Image to board art in a TypeScript worker, SVG preview | No, but the conversion must move to the core or be ported. Only the start page was seen |
@@ -99,35 +102,51 @@ are what should work; **none of them was tried**, except drawing SVG with `NSIma
 ## Measured
 
 M2 Max, macOS 27.2, release build, 1280 × 860 window on the Retina screen, KiCad's `pic_programmer` board. Physical
-footprint from `footprint`, one run, screens opened in this order in one session. The core is not included.
+footprint from `footprint`, one run, screens opened in this order in one session. The core is not included, nor the
+export that makes the 3D model. The Mac's screen was locked during the 3D measurements.
 
 | Memory, MB | App | KiCad, board | KiCad, schematic | WebKit | Total |
 |---|---:|---:|---:|---:|---:|
-| Home | 54 | – | – | – | 54 |
-| 2D | 149 | 136 | – | – | 285 |
-| 3D | 175 | 306 | – | – | 481 |
-| Schematic, after turning the board | 229 | 392 | 153 | – | 774 |
-| Sketch, in the web view | 234 | 392 | 153 | 154 | 933 |
-| 2D, 60 s after leaving Sketch | 233 | 392 | 153 | 21 | 799 |
+| Home | 48 | – | – | – | 48 |
+| 2D | 142 | 136 | – | – | 278 |
+| 3D | 153 | 137 | – | – | 290 |
+| Schematic, after turning the board | 200 | 137 | 154 | – | 491 |
+| Sketch, in the web view | 206 | 137 | 154 | 157 | 654 |
+| 2D, 60 s after leaving Sketch | 229 | 137 | 154 | 23 | 543 |
 
-**Native is not lighter here.** The app with its old web 3D view took 375 MB on a Retina screen, measured separately. Most of
-the difference is KiCad, which keeps what it loaded until the project closes. WebKit keeps two small helper processes
-until the app ends.
+KiCad keeps what it loaded until the project closes. WebKit keeps two small helper processes until the app ends.
+
+**3D, three ways.** Opened straight from Home in the same window, two runs each, which agreed within 15 MB and 3 ms at the median:
+
+| | KiCad's pictures (before) | Web view, three.js | Metal (now) |
+|---|---:|---:|---:|
+| Memory after 200 steps: app + KiCad + WebKit, MB | 112 + 394 + 0 = **506** | 89 + 0 + 297 = **386** | 119 + 137 + 0 = **256** |
+| One step while turning, median | 181 ms | 5 ms | 8 ms |
+| Worst of 200 steps | 272–638 ms | 200 ms | 10 ms |
+| Size while turning | 640 wide, sharp after 0.5–0.6 s | 1600 × 706 | 2560 × 1356 |
+| Home to the first picture | 1.7 s | not measured | 6.9 s |
+| Back to 3D from 2D | not measured | not measured | 0.4 s |
+
+- The Metal time includes waiting for the screen's 120 frames a second; drawing takes about 0.5 ms. The web page got no frames behind the
+  locked screen, so its steps ran as fast as they could. How smooth either looks on the screen was not seen.
+- KiCad was slow because it builds its whole 3D scene again for every picture: 68% of the time, against 12% for the
+  ray tracing itself. It was heavy because it kept about 240 MB of freed memory. It did not leak.
+- The first picture now takes longer, because the export takes about 5.5 s. It needs up to 1.9 GB for that moment. The web view
+  needs the same export. The window does not wait for it.
+- A larger file, `kitspace-aquarius-j4` (1.3 MB, 79 parts, not routed): first picture after 4.2 s, 8 ms a step, 251 MB.
+- After a save KiCad still draws one picture for the overview, which loads its 3D scene. The memory after that was not measured.
 
 | | |
 |---|---|
 | Launch to the 2D board, ready to edit | 1.5–2.1 s |
-| One 3D picture, 640 × 360 / 1280 × 720 / 2560 × 1440 (KiCad and decoding) | 116 / 182 / 445 ms |
-| Turning the board in the app | 30 pictures in 5.4 s, about 6 a second |
-| Sharp picture after it rests, 2552 × 1344 | about 0.6 s |
-| App binary | 5.1 MB |
-
-Turning is usable but not smooth; the web view's three.js scene is better at this.
+| One 3D picture by KiCad, 640 × 360 / 1280 × 720 / 2560 × 1440, with decoding | 116 / 182 / 445 ms |
+| App binary | 5.3 MB |
 
 **Checked** with `check.ts`, which sends events to the real window: drag a part, undo, redo, draw and undo a track, change and undo a
 symbol's value, save, move through layers, 3D, schematic, parts and Sketch with the edit kept, run the checks, open a finding
-on the board, and the chat over the board. KiCad then read the moved part back from the saved file. No KiCad or web process was
-left after a normal end, Ctrl-C or a kill.
+on the board, and the chat over the board. In 3D: the model holds the unsaved edit, a drag draws every step, KiCad's picture
+takes over without a model, and leaving frees the pictures. KiCad then read the moved part back from the saved file. No KiCad or web process was
+left after a normal end, Ctrl-C or a kill in the middle of an export.
 **Not checked:** a physical mouse or keyboard, the warning on closing with unsaved changes, a large board, a schematic wire drawn inside the app, a project with several
 boards, dragging the window edge, and saving a setting. Scripted clicks in the page right after
 typing were sometimes lost earlier; the cause was not found.
@@ -239,7 +258,7 @@ the KiCad web app were not tried in it.
 Blood promises no compatibility before 1.0, its TLS is unaudited, and Linux has no screen reader support.
 
 **Recommendation:** do not rewrite the app now. The mix works and the boards no longer need the web, but
-KiCad uses more memory than the web view did, and 3D turns less smoothly. Keep using Blood for small native workers, as in fabmill PRs
+they need a KiCad process for each open file, and the first 3D view takes about 7 seconds. Keep using Blood for small native workers, as in fabmill PRs
 [9](https://github.com/fabPlane/fabmill/pull/9), [11](https://github.com/fabPlane/fabmill/pull/11) and
 [12](https://github.com/fabPlane/fabmill/pull/12) (those pin 0.0.23).
 
@@ -266,6 +285,7 @@ The check in the real window, and the memory table:
 experiments/blood-chat/build.sh check
 bun experiments/blood-chat/check.ts --app experiments/blood-chat/native/.local/fabchat-check
 bun experiments/blood-chat/check.ts --app experiments/blood-chat/native/.local/fabchat-check --measure
+bun experiments/blood-chat/check.ts --app experiments/blood-chat/native/.local/fabchat-check --solid   # 3D only; --web for the web view
 bun experiments/blood-chat/check.ts --app experiments/blood-chat/native/.local/fabchat --kill
 ```
 

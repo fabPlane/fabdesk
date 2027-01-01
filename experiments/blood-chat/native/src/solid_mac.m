@@ -178,19 +178,19 @@ static FabModel *read_model(NSString *path, NSString **why) {
     Paint *paint = paint_data.mutableBytes;
     NSMutableIndexSet *surfaces = [NSMutableIndexSet new], *masks = [NSMutableIndexSet new];
     uint64_t points = 0, corners = 0;
+    FabModel *made = nil;
+    // First count, then fill.
     for (int fill = 0; fill < 2; fill++) {
-        static const uint32_t TRIANGLES = 4;
         if (fill) {
             if (!corners || points > UINT32_MAX || corners > UINT32_MAX) { *why = @"The 3D model is empty or too large"; return nil; }
             uint32_t start = 0;
             for (NSUInteger i = 0; i < paints; i++) { paint[i].start = start; start += paint[i].count; paint[i].count = 0; }
         }
-        static FabModel *made;
         if (fill) {
             made = [FabModel new];
             made.vertices = [g_device newBufferWithLength:points * sizeof(Vertex) options:MTLResourceStorageModeShared];
             made.indices = [g_device newBufferWithLength:corners * 4 options:MTLResourceStorageModeShared];
-            if (!made.vertices || !made.indices) { *why = @"There is not enough memory for the 3D model"; made = nil; return nil; }
+            if (!made.vertices || !made.indices) { *why = @"There is not enough memory for the 3D model"; return nil; }
         }
         simd_float3 lo = INFINITY, hi = -INFINITY, board_lo = INFINITY, board_hi = -INFINITY;
         uint32_t base = 0;
@@ -199,7 +199,7 @@ static FabModel *read_model(NSString *path, NSString **why) {
             BOOL surface = is_surface(mesh[@"name"], board), bare = surface && [mesh[@"name"] hasSuffix:@"_PCB"];
             simd_float3x3 turn = simd_matrix(all[i].to.columns[0].xyz, all[i].to.columns[1].xyz, all[i].to.columns[2].xyz);
             for (NSDictionary *part in list(mesh[@"primitives"])) {
-                if (part[@"mode"] && [part[@"mode"] unsignedIntValue] != TRIANGLES) continue;
+                if (part[@"mode"] && [part[@"mode"] unsignedIntValue] != 4) continue; // Triangles.
                 NSDictionary *names = dict(part[@"attributes"]);
                 Run p = run_of(json, names[@"POSITION"], bin, @"VEC3"), n = run_of(json, names[@"NORMAL"], bin, @"VEC3"), ix = run_of(json, part[@"indices"], bin, @"SCALAR");
                 if (!p.count || n.count != p.count || !ix.count) continue;
@@ -230,7 +230,9 @@ static FabModel *read_model(NSString *path, NSString **why) {
             // KiCad writes the board's own colours as they look on a screen, and glTF means amounts of light.
             if ([surfaces containsIndex:i]) for (int k = 0; k < 3; k++) paint[i].color[k] = linear(paint[i].color[k]) * .85f;
             // Its own picture shows the mask twice as bright as the file has it, with the copper only just through it.
-            if ([masks containsIndex:i]) { for (int k = 0; k < 3; k++) paint[i].color[k] = linear(MIN(paint[i].color[k] * 1.9f, 1)); paint[i].color.w = 1 - (1 - paint[i].color.w) * .4f; }
+            if ([masks containsIndex:i]) { for (int k = 0; k < 3; k++) paint[i].color[k] = linear(MIN(paint[i].color[k] * 1.9f, 1)); paint[i].color.w = 1 - (1 - paint[i].color.w) * .7f; }
+            // Parts are right as they are, but its picture lights them more.
+            if (![surfaces containsIndex:i] && ![masks containsIndex:i]) for (int k = 0; k < 3; k++) paint[i].color[k] = MIN(paint[i].color[k] * 1.5f, 1);
             // KiCad leaves both out for a part's own colours. glTF's defaults would make every part bare metal.
             paint[i].metal = number(look[@"metallicFactor"], 0);
             paint[i].rough = number(look[@"roughnessFactor"], .5);
@@ -240,9 +242,7 @@ static FabModel *read_model(NSString *path, NSString **why) {
         made.middle = (board_lo + board_hi) / 2;
         made.scale = 8 * 1.6f / MAX(MAX(board_hi.x - board_lo.x, board_hi.z - board_lo.z), 1e-6f);
         made.reach = simd_length(simd_max(hi - made.middle, made.middle - lo)) * made.scale;
-        FabModel *out = made;
-        made = nil;
-        return out;
+        return made;
     }
     return nil;
 }
@@ -321,6 +321,7 @@ uint64_t fabsolid_draw(uint32_t side, float tilt, float turn, float zoom, float 
         pass.colorAttachments[0].texture = g_color;
         pass.colorAttachments[0].resolveTexture = g_shown[g_next];
         pass.colorAttachments[0].loadAction = MTLLoadActionClear;
+        pass.colorAttachments[0].clearColor = MTLClearColorMake(0, 0, 0, 0); // The app's own background shows around the board.
         pass.colorAttachments[0].storeAction = MTLStoreActionMultisampleResolve;
         pass.depthAttachment.texture = g_depth;
         pass.depthAttachment.loadAction = MTLLoadActionClear;
