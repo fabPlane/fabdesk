@@ -371,6 +371,7 @@ priv fn check_card(mut v: ui.View<Msg>, s: Shell, drc: bool) {
             }
         }
         if busy { pill(mut v, "state", "hourglass", if drc { "Checking PCB…" } else { "Checking schematic…" }, 12.0, ink(), panel()) }
+        else if saved && is_outdated(s, drc) { pill(mut v, "state", "exclamationmark.triangle", "Changed since this report", 12.0, warning(), ui.Color.over_srgb(panel_low(), warning(), 0.12)) }
         else if saved { pill(mut v, "state", "info.circle", if drc { "Source not verified" } else { "Saved report · source unverified" }, 12.0, ink(), panel()) }
         else { pill(mut v, "state", "exclamationmark.triangle", "Not checked yet", 12.0, warning(), ui.Color.over_srgb(panel_low(), warning(), 0.12)) }
         if saved { words(mut v, "count", "Saved report: ${check_count(s, source, "error")} errors · ${check_count(s, source, "warning")} warnings", 12.0, ui.FACE_MEDIUM, ink()) }
@@ -434,14 +435,15 @@ priv fn draw_checks(mut v: ui.View<Msg>, s: Shell) {
                     let shows = f.source == "PCB" && f.at is .Some(_) && s.kicad.on
                     v.row("row", ui.Box { min_h: 50.0, align: .Center, style: v.style(ui.Style { bg: .Some(ui.Color.clear()), hover_bg: .Some(if shows { panel() } else { ui.Color.clear() }), pad: ui.Insets.xy(13.0, 10.0) }) }) { mut v =>
                         if shows { v.on_click(.Nav { to: .Finding { ix: i } }); v.describe_click_label("Show on the board") }
-                        cell(mut v, "src", if f.source == "PCB" { "DRC" } else { "ERC" }, .Fixed { pt: 68.0 }, 12.0, ui.FACE_MONO, muted())
+                        let old = is_outdated(s, f.source == "PCB")
+                        cell(mut v, "src", if f.source == "PCB" { "DRC" } else { "ERC" }, .Fixed { pt: 68.0 }, 12.0, ui.FACE_MONO, if old { muted().with_alpha(0.5) } else { muted() })
                         v.row("severity", ui.Box { w: .Fixed { pt: 123.0 }, align: .Center }) { mut v =>
                             let color = if f.severity == "error" { danger() } else if f.severity == "warning" { warning() } else { muted() }
                             badge(mut v, f.severity, color, false)
                         }
                         cell(mut v, "type", f.rule, .Fixed { pt: 226.0 }, 12.0, ui.FACE_MONO, ink())
                         v.col("words", ui.Box { gap: 5.0 }) { mut v =>
-                            line(mut v, "text", f.text, 12.0, ui.FACE_REGULAR, ink())
+                            line(mut v, "text", f.text, 12.0, ui.FACE_REGULAR, if old { muted() } else { ink() })
                             for n in 0..f.items.len() { line(mut v, "item-${n}", f.items[n], 11.0, ui.FACE_REGULAR, muted()) }
                         }
                     }

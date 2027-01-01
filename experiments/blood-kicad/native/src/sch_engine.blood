@@ -74,6 +74,164 @@ pub fn Project.set_value(mut p: Project, ix: u64, value: str, mut l: fabkicad.Li
 
 pub fn field_value(row: kiapi.schematic.commands.SymbolFieldsRow) -> str { for f in row.fields { if f.key == "Value" { return f.value.clone() } }; "" }
 
+
+/// Retained live schematic geometry obtained from KiCad, not inferred from the raster plot.
+pub struct SymbolBox { pub row:u64, pub id:kiapi.common.types.KIID, pub anchor:fabkicad.V2, pub bounds:fabkicad.Bounds }
+pub struct WireSegment { pub a:fabkicad.V2, pub b:fabkicad.V2 }
+pub struct NativeText { at:fabkicad.V2,text:str,height:f32,align:i32,vertical:i32,net:bool }
+pub struct SheetGeometry { pub symbols:Vec<SymbolBox>=[], pub wires:Vec<WireSegment>=[], body:Vec<WireSegment>=[], pins:Vec<fabkicad.V2>=[], junctions:Vec<fabkicad.V2>=[], no_connect:Vec<fabkicad.V2>=[], texts:Vec<NativeText>=[], skipped:u64=0 }
+fn native_text(mut g:SheetGeometry,txt:kiapi.common.types.Text,net:bool){
+    if txt.text.is_empty() || txt.position is .None{return}
+    let .Some(a)=txt.attributes else{g.skipped+=1;return}
+    if a.mirrored || a.multiline || (a.angle is .Some(t) && t.value_degrees.abs()>0.001 && (t.value_degrees.abs()-360.0).abs()>0.001){g.skipped+=1;return}
+    let h=if a.size is .Some(v){fabkicad.mm(v.y_nm)}else{1.27}
+    if h<=0.0{return}
+    let align=if a.horizontal_alignment is .HaLeft{0}else if a.horizontal_alignment is .HaRight{2}else{1}
+    let vertical=if a.vertical_alignment is .VaTop{0}else if a.vertical_alignment is .VaBottom{2}else{1}
+    g.texts.push(NativeText {at:fabkicad.pos(txt.position),text:txt.text.clone(),height:h,align,vertical,net})
+}
+fn visible_field(mut g:SheetGeometry,f:Option<kiapi.schematic.types.SchematicField>){
+    if f is .Some(field) && field.visible && field.text is .Some(t){native_text(mut g,t,false)}
+}
+/// KiCad's local symbol coordinate transform: local mirror(s), then the orientation.
+pub fn transform_local(p:fabkicad.V2,t:kiapi.schematic.types.SchematicSymbolTransform)->fabkicad.V2 {
+    let x=if t.mirror_y{-p.x}else{p.x};let y=if t.mirror_x{-p.y}else{p.y}
+    match t.orientation {
+        .Sso90=>fabkicad.V2.at(y,-x)
+        .Sso180=>fabkicad.V2.at(-x,-y)
+        .Sso270=>fabkicad.V2.at(-y,x)
+        _=>fabkicad.V2.at(x,y)
+    }
+}
+fn shape_path(mut g:SheetGeometry,mut bounds:fabkicad.Bounds,points:[fabkicad.V2],closed:bool,origin:fabkicad.V2,t:kiapi.schematic.types.SchematicSymbolTransform){
+    if points.len()<2{return}
+    let prev=origin.add(transform_local(points[0],t));let first=prev;bounds.add(prev,0.0)
+    for i in 1..points.len(){
+        let at=origin.add(transform_local(points[i],t));g.body.push(WireSegment {a:prev,b:at});bounds.add(at,0.0);prev=at
+    }
+    if closed && points.len()>2{g.body.push(WireSegment {a:prev,b:first})}
+}
+fn symbol_shape(mut g:SheetGeometry,mut bounds:fabkicad.Bounds,shape:kiapi.common.types.GraphicShape,origin:fabkicad.V2,t:kiapi.schematic.types.SchematicSymbolTransform){
+    match shape.geometry{
+        .Some(.Segment(v))=>shape_path(mut g,mut bounds,[fabkicad.pos(v.start),fabkicad.pos(v.end)],false,origin,t)
+        .Some(.Rectangle(v))=>{let a=fabkicad.pos(v.top_left);let b=fabkicad.pos(v.bottom_right);shape_path(mut g,mut bounds,[a,fabkicad.V2.at(b.x,a.y),b,fabkicad.V2.at(a.x,b.y)],true,origin,t)}
+        .Some(.Arc(v))=>shape_path(mut g,mut bounds,fabkicad.arc_points(fabkicad.pos(v.start),fabkicad.pos(v.mid),fabkicad.pos(v.end),0.03),false,origin,t)
+        .Some(.Circle(v))=>{let a=fabkicad.pos(v.center);let r=fabkicad.pos(v.radius_point).sub(a).len();shape_path(mut g,mut bounds,fabkicad.circle_points(a,r,0.03),true,origin,t)}
+        .Some(.Bezier(v))=>shape_path(mut g,mut bounds,fabkicad.bezier_points(fabkicad.pos(v.start),fabkicad.pos(v.control1),fabkicad.pos(v.control2),fabkicad.pos(v.end)),false,origin,t)
+        .Some(.Polygon(v))=>{for poly in v.polygons{if poly.outline is .Some(out){let pts:Vec<fabkicad.V2>=[];for n in out.nodes{match n.geometry{.Some(.Point(p))=>pts.push(fabkicad.V2.at(fabkicad.mm(p.x_nm),fabkicad.mm(p.y_nm))),.Some(.Arc(a))=>{for q in fabkicad.arc_points(fabkicad.pos(a.start),fabkicad.pos(a.mid),fabkicad.pos(a.end),0.03){pts.push(q)}},_=>{}}};shape_path(mut g,mut bounds,pts,out.closed,origin,t)}}}
+        _=>g.skipped+=1
+    }
+}
+fn symbol_geometry(mut g:SheetGeometry,inst:kiapi.schematic.types.SchematicSymbolInstance,origin:fabkicad.V2)->fabkicad.Bounds fails {fabkicad.LinkError}{
+    let b=fabkicad.Bounds {};b.add(origin,0.6)
+    visible_field(mut g,inst.reference_field);visible_field(mut g,inst.value_field)
+    let .Some(t)=inst.transform else{return b}
+    if !(t.orientation is .Sso0 | .Sso90 | .Sso180 | .Sso270){g.skipped+=1;return b}
+    let .Some(def)=inst.definition else{g.skipped+=1;return b}
+    let unit=if inst.unit is .Some(u){u.unit}else{1}
+    let style=if inst.body_style is .Some(st){st.style}else{1}
+    for ch in def.items{
+        if ch.unit is .Some(u) && u.unit!=0 && u.unit!=unit{continue}
+        if ch.body_style is .Some(k) && k.style!=0 && k.style!=style{continue}
+        if ch.is_private{continue}
+        if ch.item is .Some(item){
+            if fabkicad.is_type(item,".SchematicGraphicShape"){
+                let p=kiapi.schematic.types.SchematicGraphicShape.decode(item.value,fabkicad.wire_options()) catch {e=>fail fabkicad.unread("symbol shape",e)}
+                if p.shape is .Some(shape){symbol_shape(mut g,mut b,shape,origin,t)}
+            }else if fabkicad.is_type(item,".SchematicPin"){
+                let pin=kiapi.schematic.types.SchematicPin.decode(item.value,fabkicad.wire_options()) catch {e=>fail fabkicad.unread("symbol pin",e)}
+                if pin.position is .None || pin.length is .None || !pin.visible{continue}
+                let local=fabkicad.pos(pin.position);let length=if pin.length is .Some(d){fabkicad.mm(d.value_nm)}else{0.0}
+                let delta=match pin.orientation{.SpoRight=>fabkicad.V2.at(length,0.0),.SpoLeft=>fabkicad.V2.at(-length,0.0),.SpoUp=>fabkicad.V2.at(0.0,-length),.SpoDown=>fabkicad.V2.at(0.0,length),_=>fabkicad.V2.at(0.0,0.0)}
+                let a=origin.add(transform_local(local,t));let q=origin.add(transform_local(local.add(delta),t))
+                g.pins.push(a);g.body.push(WireSegment {a,b:q});b.add(a,0.0);b.add(q,0.0)
+                if (q.y-a.y).abs()<0.001 && (q.x-a.x).abs()>0.001 {
+                    let show_name=inst.show_pin_names??def.show_pin_names
+                    let show_num=inst.show_pin_numbers??def.show_pin_numbers
+                    let mid=fabkicad.V2.at((a.x+q.x)/2.0,a.y-0.25)
+                    if show_num && !pin.number.is_empty(){let h=if pin.number_text_size is .Some(sz){fabkicad.mm(sz.value_nm)}else{0.75};g.texts.push(NativeText {at:mid,text:pin.number.clone(),height:h,align:1,vertical:2,net:false})}
+                    if show_name && !pin.name.is_empty() && pin.name!="~"{let h=if pin.name_text_size is .Some(sz){fabkicad.mm(sz.value_nm)}else{1.0};let right=q.x>a.x;let pos=fabkicad.V2.at(q.x+(if right{0.5}else{-0.5}),q.y);g.texts.push(NativeText {at:pos,text:pin.name.clone(),height:h,align:if right{0}else{2},vertical:1,net:false})}
+                }
+            }else{g.skipped+=1}
+        }
+    }
+    b
+}
+
+pub fn Project.geometry(p:Project,ix:u64,mut l:fabkicad.Link)->SheetGeometry needs {std.sys.Net} fails {fabkicad.LinkError}{
+    let header=Option.Some(kiapi.common.types.ItemHeader {document:.Some(p.sheet_doc(ix))})
+    let g=SheetGeometry {}
+    let returned=0u64;let positioned=0u64;let identified=0u64;let matched_without_path=0u64
+    let ids:Vec<kiapi.common.types.KIID>=[]
+    for row in p.symbols {
+        if row.sheet_path is .Some(path) && path.path==p.sheets[ix].path.path && row.id is .Some(id){ids.push(id.clone())}
+    }
+    if !ids.is_empty(){
+        let ask=kiapi.common.commands.GetItems {header:header.clone(),types:[.KotSchSymbol]}
+        let raw=l.call("common.commands.GetItems",kiapi.common.commands.GetItems.encode(ask))?
+        let r=kiapi.common.commands.GetItemsResponse.decode(raw,fabkicad.wire_options()) catch {e=>fail fabkicad.unread("schematic symbols",e)}
+        if !(r.status is .IrsOk){fail fabkicad.garbled("schematic symbol query refused")}
+        returned=r.items.len()
+        for item in r.items{
+            if !fabkicad.is_type(item,".SchematicSymbolInstance"){fail fabkicad.garbled("unknown symbol item type ${item.type_url}")}
+            let inst=kiapi.schematic.types.SchematicSymbolInstance.decode(item.value,fabkicad.wire_options()) catch {e=>fail fabkicad.unread("schematic symbol",e)}
+            if inst.id is .Some(_){identified+=1};if inst.position is .Some(_){positioned+=1}
+            if inst.id is .Some(id) && inst.position is .Some(_) {
+                for row in p.symbols{if row.id==.Some(id.clone()){matched_without_path+=1;break}}
+                let row_index:Option<u64>=.None
+                for j in 0..p.symbols.len(){let r=p.symbols[j];if r.id==.Some(id.clone()) && r.sheet_path is .Some(path) && path.path==p.sheets[ix].path.path{row_index=.Some(j);break}}
+                let .Some(row)=row_index else{continue}
+                let a=fabkicad.pos(inst.position)
+                let before_text=g.texts.len()
+                let bounds=symbol_geometry(mut g,inst,a)?
+                if g.texts.len()==before_text && !p.symbols[row].reference.is_empty(){let ref=p.symbols[row].reference;let label=if std.text.starts_with(ref,"#"){field_value(p.symbols[row])}else{"${ref} ${field_value(p.symbols[row])}"};g.texts.push(NativeText {at:fabkicad.V2.at((bounds.x0+bounds.x1)/2.0,bounds.y0-0.4),text:label,height:1.0,align:1,vertical:2,net:false})}
+                g.symbols.push(SymbolBox {row,id:id.clone(),anchor:a,bounds})
+            }
+        }
+        if g.symbols.len()!=ids.len(){fail fabkicad.garbled("missing or unmatched schematic symbol anchors: ${g.symbols.len()}/${ids.len()}; returned ${returned}, with ID ${identified}, position ${positioned}, ID match ${matched_without_path}")}
+    }
+    let ask=kiapi.common.commands.GetItems {header:header.clone(),types:[.KotSchLine]}
+    let raw=l.call("common.commands.GetItems",kiapi.common.commands.GetItems.encode(ask))?
+    let r=kiapi.common.commands.GetItemsResponse.decode(raw,fabkicad.wire_options()) catch {e=>fail fabkicad.unread("schematic live wires",e)}
+    if !(r.status is .IrsOk){fail fabkicad.garbled("schematic geometry refused")}
+    for item in r.items {
+        if !fabkicad.is_type(item,".SchematicLine"){continue}
+        let line=kiapi.schematic.types.SchematicLine.decode(item.value,fabkicad.wire_options()) catch {e=>fail fabkicad.unread("wire",e)}
+        if line.r#type is .SltWire && line.start is .Some(_) && line.end is .Some(_){g.wires.push(WireSegment {a:fabkicad.pos(line.start),b:fabkicad.pos(line.end)})}
+    }
+    let ask=kiapi.common.commands.GetItems {header:header.clone(),types:[.KotSchLabel,.KotSchGlobalLabel,.KotSchHierLabel,.KotSchText,.KotSchJunction,.KotSchNoConnect]}
+    let raw=l.call("common.commands.GetItems",kiapi.common.commands.GetItems.encode(ask))?
+    let extras=kiapi.common.commands.GetItemsResponse.decode(raw,fabkicad.wire_options()) catch {e=>fail fabkicad.unread("schematic labels",e)}
+    if !(extras.status is .IrsOk){fail fabkicad.garbled("schematic labels refused")}
+    for item in extras.items{
+        if fabkicad.is_type(item,".LocalLabel"){let p=kiapi.schematic.types.LocalLabel.decode(item.value,fabkicad.wire_options()) catch {e=>fail fabkicad.unread("local label",e)};if p.text is .Some(t){native_text(mut g,t,true)}}
+        else if fabkicad.is_type(item,".GlobalLabel"){let p=kiapi.schematic.types.GlobalLabel.decode(item.value,fabkicad.wire_options()) catch {e=>fail fabkicad.unread("global label",e)};if p.text is .Some(t){native_text(mut g,t,true)}}
+        else if fabkicad.is_type(item,".HierarchicalLabel"){let p=kiapi.schematic.types.HierarchicalLabel.decode(item.value,fabkicad.wire_options()) catch {e=>fail fabkicad.unread("hierarchical label",e)};if p.text is .Some(t){native_text(mut g,t,true)}}
+        else if fabkicad.is_type(item,".SchematicText"){let p=kiapi.schematic.types.SchematicText.decode(item.value,fabkicad.wire_options()) catch {e=>fail fabkicad.unread("schematic text",e)};if p.text is .Some(t){native_text(mut g,t,false)}}
+        else if fabkicad.is_type(item,".Junction"){let p=kiapi.schematic.types.Junction.decode(item.value,fabkicad.wire_options()) catch {e=>fail fabkicad.unread("junction",e)};if p.position is .Some(_){g.junctions.push(fabkicad.pos(p.position))}}
+        else if fabkicad.is_type(item,".NoConnectMarker"){let p=kiapi.schematic.types.NoConnectMarker.decode(item.value,fabkicad.wire_options()) catch {e=>fail fabkicad.unread("no connect",e)};if p.position is .Some(_){g.no_connect.push(fabkicad.pos(p.position))}}
+        else{g.skipped+=1}
+    }
+    move g
+}
+
+pub fn SheetGeometry.pick(g:SheetGeometry,p:fabkicad.V2,slack:f32)->Option<u64>{
+    let best:Option<u64>=.None;let area=1.0e20f32
+    for item in g.symbols {
+        if item.bounds.holds(p,slack) && item.bounds.area()<area {best=.Some(item.row);area=item.bounds.area()}
+    }
+    best
+}
+
+/// Snap only to a measured live endpoint within the screen-derived tolerance.
+pub fn SheetGeometry.snap_wire(g:SheetGeometry,p:fabkicad.V2,max_dist:f32)->Option<fabkicad.V2>{
+    let best:Option<fabkicad.V2>=.None;let dist=max_dist
+    for w in g.wires{
+        for a in [w.a,w.b]{let d=a.sub(p).len();if d<=dist{dist=d;best=.Some(a)}}
+    }
+    best
+}
+
 pub fn Project.wire_count(p: Project, ix:u64, mut l:fabkicad.Link)->u64 needs {std.sys.Net} fails {fabkicad.LinkError} {
     let ask=kiapi.common.commands.GetItems {header:.Some(kiapi.common.types.ItemHeader {document:.Some(p.sheet_doc(ix))}),types:[.KotSchLine]}
     let raw=l.call("common.commands.GetItems",kiapi.common.commands.GetItems.encode(ask))?
@@ -139,6 +297,7 @@ pub fn main() -> u8 {
         let p = Project.load(mut l) catch { e => { std.sys.Stdio.eprintln(e.words()); return 1 } }
         std.sys.Stdio.eprintln("schematic: ${p.sheets.len()} sheets, ${p.symbols.len()} symbols")
         let dir = std.sys.Env.var("FABKICAD_FOLDER") ?? ""
+        if std.sys.Env.var("FABKICAD_TEST_GEOMETRY") is .Some(_){for i in 0..p.sheets.len(){let g=p.geometry(i,mut l) catch {e=>{std.sys.Stdio.eprintln(e.words());return 23}};std.sys.Stdio.eprintln("GEOMETRY page ${p.sheets[i].page}: ${g.symbols.len()} symbol bounds / ${g.wires.len()} wires / ${g.body.len()} shape strokes / ${g.pins.len()} pin endpoints / ${g.texts.len()} text marks / ${g.junctions.len()} junctions / ${g.skipped} skipped")}}
         for i in 0..p.sheets.len() {
             let bytes = p.plot(i, "${dir}/sheet-${i}.svg", mut l) catch { e => { std.sys.Stdio.eprintln(e.words()); return 2 } }
             std.sys.Stdio.eprintln("page ${p.sheets[i].page}: ${p.sheets[i].name} / ${bytes.len()} bytes")

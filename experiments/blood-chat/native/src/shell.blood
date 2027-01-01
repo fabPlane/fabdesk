@@ -63,6 +63,9 @@ pub struct Shell {
     /// Which saved reports exist.
     pub has_drc: bool = false
     pub has_erc: bool = false
+    /// The editor has saved a change since that report was made.
+    pub old_drc: bool = false
+    pub old_erc: bool = false
     pub check_find: str = ""
     pub file_find: str = ""
     /// Folders that are open in the file list.
@@ -225,6 +228,7 @@ pub fn go(mut s: Shell, nav: Nav) {
             if !same && !s.kicad.project.is_empty() { close_boards(mut s) }
             s.project = .Some(ix)
             s.files = []; s.file = .None; s.folders = []; s.text = ""; s.order = .None; s.board_image = .None
+            s.old_drc = false; s.old_erc = false
             s.screen = .Project; s.area = 0; s.tab = 0
             // Like the app, a project opens with its first listed conversation beside it.
             s.assist = true; s.thread = .None

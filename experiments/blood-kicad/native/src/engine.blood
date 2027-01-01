@@ -8,7 +8,8 @@ pub fn run_jobs(mut l: Link, mut s: State) -> bool needs { std.sys.Net } {
     for j in jobs {
         let id = s.picked_id()
         let t0 = std.perf.now_ns()
-        let done = try { run_job(mut l, mut s, j)? } catch { e => e.words() }
+        s.last_job_ok=false
+        let done = try { let reply=run_job(mut l, mut s, j)?;s.last_job_ok=true;reply } catch { e => e.words() }
         s.note = "${done} (${(std.perf.now_ns() - t0) / 1000000} ms)"
         // The picked item's place may have changed, and a refused move has to spring back.
         s.reselect(id)
@@ -17,6 +18,7 @@ pub fn run_jobs(mut l: Link, mut s: State) -> bool needs { std.sys.Net } {
 }
 
 priv fn run_job(mut l: Link, mut s: State, j: Job) -> str needs { std.sys.Net } fails { LinkError } {
+    if !(j is .Save | .Drc){clear_drc(mut s)}
     let done: str = match j {
         .Move { id, by } => { change(mut l, mut s.board, id, "Move footprint") { _ => Shift { dx: nm(by.x), dy: nm(by.y) } }?; "Moved" }
         .Rotate { id } => {
@@ -101,9 +103,14 @@ priv fn undo(mut l: Link, mut s: State, again: bool) -> str needs { std.sys.Net 
     if r.applied == 0 { "Nothing to ${word}" } else { "One ${word}, ${r.undo_count} left to undo, ${r.redo_count} to redo" }
 }
 
+pub fn clear_drc(mut s:State){s.findings=.None;s.drc_summary=.None;s.look.findings.clear();s.stale=true}
+
 fn check_rules(mut l: Link, mut s: State) -> str needs { std.sys.Net } fails { LinkError } {
+    clear_drc(mut s)
     let bytes = l.call("board.commands.RunBoardJobDrc", kiapi.board.commands.RunBoardJobDrc.encode(kiapi.board.commands.RunBoardJobDrc { board: .Some(s.board.doc.clone()) }))?
+    if bytes.is_empty(){fail garbled("empty DRC response")}
     let r = kiapi.board.commands.DrcResultsResponse.decode(bytes, wire_options()) catch { e => fail unread("design rules", e) }
+    if r.job is .Some(job) && !(job.status is .JsSuccess | .JsWarning){fail garbled("DRC job failed: ${job.status} ${job.message}")}
     let list: Vec<Finding> = []
     s.look.findings.clear()
     for m in r.markers {
@@ -112,6 +119,8 @@ fn check_rules(mut l: Link, mut s: State) -> str needs { std.sys.Net } fails { L
         list.push(Finding { title: m.description.clone(), at: pos(m.position), error: m.severity is .RsError })
     }
     s.findings = .Some(move list)
+    s.drc_summary=.Some(DrcSummary {errors:r.error_count,warnings:r.warning_count,unconnected:r.unconnected_count,excluded:r.exclusion_count,parity:r.parity_count})
+    s.drc_generation+=1
     s.stale = true
     "${r.error_count} errors, ${r.warning_count} warnings, ${r.unconnected_count} unconnected"
 }

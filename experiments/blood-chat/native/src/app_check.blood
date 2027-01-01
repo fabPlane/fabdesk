@@ -78,6 +78,23 @@ fn Rig.value(r: Rig, name: str) -> str {
     ""
 }
 
+fn Rig.symbol_at(r: Rig, name: str) -> fabkicad.V2 {
+    if r.a.state.shell.kicad.sheet is .Some(x) { for it in x.geometry.symbols { if x.project.symbols[it.row].reference == name { return it.anchor } } }
+    fabkicad.V2.at(0.0, 0.0)
+}
+fn Rig.picked(r: Rig) -> str {
+    if r.a.state.shell.kicad.sheet is .Some(x) && x.selected is .Some(i) { x.project.symbols[i].reference.clone() } else { "" }
+}
+/// The start of a wire on the sheet that is off the grid's other points by enough to tell.
+fn Rig.wire_end(r: Rig) -> fabkicad.V2 { if r.a.state.shell.kicad.sheet is .Some(x) && !x.geometry.wires.is_empty() { x.geometry.wires[0].a } else { fabkicad.V2.at(0.0, 0.0) } }
+/// Where a place on the sheet is in the window.
+fn Rig.on_sheet(r: Rig, p: fabkicad.V2) -> fabkicad.V2 {
+    let .Some(c) = r.a.scene.rect_of(fabchat.sheet_canvas()) else { return p }
+    let .Some(x) = r.a.state.shell.kicad.sheet else { return p }
+    let .Some(at) = fabkicad.schwindow.sheet_point(x, p) else { return p }
+    fabkicad.V2.at(c.x + at.x, c.y + at.y)
+}
+
 const CMD: u32 = 1
 
 fn run(mut r: Rig) needs { std.sys.Env, fabchat.WebHost, fabchat.PdfHost, fabchat.EngineHost, std.sys.Fs, std.sys.Net, std.sys.Stdio, std.sys.Unix, std.sys.Clock, http.Client, ui.WindowHost } {
@@ -110,6 +127,15 @@ fn run(mut r: Rig) needs { std.sys.Env, fabchat.WebHost, fabchat.PdfHost, fabcha
     for name in ["layers", "3d", "schematic"] { r.press(tab(name)); r.say("${name} opens natively, R10 as it was", r.here() == name && near(r.place("R10"), moved) && r.dirty() && !r.a.web.opened) }
     r.say("the 3D picture was drawn: ${r.a.state.shell.kicad.solid.note}", !r.a.state.shell.kicad.solid.image.is_none())
 
+    // A click on the sheet selects, and a wire starts on the nearest wire's end.
+    r.click(r.on_sheet(r.symbol_at("R1")))
+    r.say("a click on the schematic selects R1", r.picked() == "R1")
+    let end = r.wire_end()
+    r.press(fabchat.body_id(["sheet", "tools", "wire"]))
+    r.click(r.on_sheet(end.add(fabkicad.V2.at(0.2, 0.2))))
+    r.say("a wire starts on the end it was near", r.a.state.shell.kicad.sheet is .Some(x) && x.wire_start is .Some(p) && near(p, end))
+    r.key(27, 0)
+
     let old = r.value("R1")
     let ix = 0u64
     if r.a.state.shell.kicad.sheet is .Some(x) { for i in 0..x.project.symbols.len() { if x.project.symbols[i].reference == "R1" { ix = i } } }
@@ -128,7 +154,9 @@ fn run(mut r: Rig) needs { std.sys.Env, fabchat.WebHost, fabchat.PdfHost, fabcha
     r.say("save", !r.dirty())
     std.sys.Stdio.eprintln("saved R10 ${fabkicad.fixed(moved.x, 4)} ${fabkicad.fixed(moved.y, 4)}")
 
+    r.say("the save leaves the old findings marked", fabchat.is_outdated(r.a.state.shell, true))
     r.press(bar("checks"))
+    r.say("and a new check clears the mark", !fabchat.is_outdated(r.a.state.shell, true))
     let found = r.a.state.shell.findings is .Some(all) && !all.is_empty()
     r.say("the checks run on the saved board ${r.a.state.shell.error}", r.here() == "drc" && found)
     let spot: Option<u64> = .None

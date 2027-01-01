@@ -435,6 +435,20 @@ test "a turned board is drawn small, and sharp once it rests" {
     assert o.pose.tilt == 0.0 && o.pose.zoom == 0.95
 }
 
+test "findings go out of date with an edit and a save, until the check has run again" {
+    let r = with_engine()
+    r.s.shell.has_drc = true; r.s.shell.has_erc = true
+    assert !is_outdated(r.s.shell, true) && !is_outdated(r.s.shell, false)
+    r.s.shell.kicad.sheet = .Some(sheet_with_change())
+    assert is_outdated(r.s.shell, true) && is_outdated(r.s.shell, false)
+    r.s.shell.kicad.sheet = .None
+    // A saved board says nothing about the schematic's own rules.
+    after_save(mut r.s.shell, .Pcb)
+    assert is_outdated(r.s.shell, true) && !is_outdated(r.s.shell, false)
+    after_save(mut r.s.shell, .Schematic)
+    assert is_outdated(r.s.shell, false)
+}
+
 test "a finding has its place, when KiCad gives one" {
     let found = decode_findings("{\"violations\":[{\"type\":\"a\",\"items\":[{\"description\":\"x\",\"pos\":{\"x\":114.3,\"y\":48.25}}]},{\"type\":\"b\",\"items\":[]}]}", "PCB")?
     assert found[0].at is .Some(p) && (p.x - 114.3).abs() < 0.001 && p.y == 48.25

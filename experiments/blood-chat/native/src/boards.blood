@@ -220,8 +220,16 @@ priv fn load_doc(mut s: Shell, d: Doc, path: str) -> bool needs { EngineHost, st
     true
 }
 
+/// Whether the board or schematic has changed since its saved report: saved since, or still unsaved.
+pub fn is_outdated(s: Shell, drc: bool) -> bool {
+    // The PCB check also compares the board with the schematic.
+    if drc { s.old_drc || s.kicad.is_dirty() } else { s.old_erc || (s.kicad.sheet is .Some(x) && x.dirty) }
+}
+
 /// What the other screens hold from the file is out of date after a save.
-priv fn after_save(mut s: Shell) {
+fn after_save(mut s: Shell, d: Doc) {
+    s.old_drc = true
+    if d is .Schematic { s.old_erc = true }
     s.findings = .None; s.kicad.clash = false
     if s.project is .Some(p) { s.jobs.push(.OpenProject { id: s.projects[p].id.clone() }) }
 }
@@ -243,7 +251,7 @@ priv fn run_board(mut s: Shell, path: str) -> bool needs { EngineHost, std.sys.F
     } catch { e => { b.note = e.words(); saving && !b.dirty } }
     s.kicad.board = .Some(move b)
     s.kicad.solid.drawn = .None
-    if saved { s.kicad.pcb_stamp = stamp(path); after_save(mut s) }
+    if saved { s.kicad.pcb_stamp = stamp(path); after_save(mut s, .Pcb) }
     true
 }
 
@@ -261,7 +269,7 @@ priv fn run_sheet(mut s: Shell, path: str) -> bool needs { EngineHost, std.sys.N
     } catch { e => { x.note = e.words(); x.job = .None } }
     let saved = saving && !x.dirty
     s.kicad.sheet = .Some(move x)
-    if saved { s.kicad.sch_stamp = stamp(path); after_save(mut s) }
+    if saved { s.kicad.sch_stamp = stamp(path); after_save(mut s, .Schematic) }
     true
 }
 
@@ -414,7 +422,7 @@ priv fn draw_board(mut v: ui.View<Msg>, s: Shell, b: fabkicad.State, layers: boo
 priv fn draw_sheet(mut v: ui.View<Msg>, s: Shell, x: fabkicad.schwindow.State) {
     v.col("sheet", ui.Box { h: .Fill }) { mut v =>
         tools_row(mut v) { mut v =>
-            tool_button(mut v, "select", "cursorarrow", "Select", "Move the sheet", !x.wire_mode, !x.wire_mode, .Schematic { msg: .WireMode })
+            tool_button(mut v, "select", "cursorarrow", "Select", "Select a symbol or move the sheet", !x.wire_mode, !x.wire_mode, .Schematic { msg: .WireMode })
             tool_button(mut v, "wire", "line.diagonal", "Draw wire", "Draw a wire", x.wire_mode, x.wire_mode, .Schematic { msg: .WireMode })
             divider(mut v, "d1")
             tool_button(mut v, "undo", "arrow.uturn.backward", "", "Undo (⌘Z)", false, false, .Schematic { msg: .Undo })

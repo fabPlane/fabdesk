@@ -23,7 +23,8 @@ namespace fabkicad
     Item { from: V2, moved: bool }
 }
 
-pub struct Finding { pub title: str, pub at: V2, pub error: bool }
+@derive(Eq) pub struct Finding { pub title: str, pub at: V2, pub error: bool }
+@derive(Copy, Eq) pub struct DrcSummary { pub errors: u32, pub warnings: u32, pub unconnected: u32, pub excluded: u32, pub parity: u32 }
 
 pub struct State {
     pub board: Board
@@ -39,6 +40,10 @@ pub struct State {
     pub cursor: V2 = V2 { x: 0.0, y: 0.0 }
     pub facts: Vec<(str, str)> = []
     pub findings: Option<Vec<Finding>> = .None
+    pub drc_summary: Option<DrcSummary> = .None
+    /// Counts the finished rule checks, so an old result is never taken for a new one.
+    pub drc_generation: u64 = 0
+    pub last_job_ok: bool = false
     pub jobs: Vec<Job> = []
     pub note: str = ""
     /// There are changes KiCad has not written to the file.
