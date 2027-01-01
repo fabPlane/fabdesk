@@ -67,6 +67,7 @@ try {
         if (!at && line !== "leaving") continue;
         const now = ours(await processes(), child.pid, before);
         for (const p of now) seen.add(p.pid);
+        if (at?.includes("after the sketch")) say(!now.some((p) => label(p) === "WebContent"), "the web page's process is gone");
         if (at) console.log(`${at}: ${(await Promise.all(now.filter((p) => label(p) !== "guard").map(async (p) => `${label(p)} ${(await footprint(p.pid)).toFixed(0)}`))).join(", ")} MB`);
       }
     }
