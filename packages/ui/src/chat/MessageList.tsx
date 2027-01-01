@@ -3,7 +3,7 @@ import { ActionFeedback } from "../action-feedback";
 import { DisclosureSummary } from "../components/DisclosureSummary";
 import type { Message, MessagePart, Thread } from "@fabdesk/protocol";
 import { useQuery } from "@tanstack/react-query";
-import { useEffect, useId, useMemo, useRef, useState, type ReactNode } from "react";
+import { memo, useEffect, useId, useMemo, useRef, useState, type ReactNode } from "react";
 import { Spinner } from "../components/ui";
 import { Icon } from "../components/Icon";
 import { activeQuestion, deduplicateChatNotices, splitAgentError, useCoreClient, type ThreadDetail } from "@fabdesk/client-core";
@@ -229,11 +229,12 @@ export function MessageActions({ message, latestReply = false }: { message: Mess
   );
 }
 
-export function MessageBubble({ message, streaming, latestReply = false }: { message: Message; streaming: boolean; latestReply?: boolean }) {
+export const MessageBubble = memo(function MessageBubble({ message, streaming, latestReply = false }: { message: Message; streaming: boolean; latestReply?: boolean }) {
   const isUser = message.role === "user";
   const waitingApproval = message.parts.some((p) => p.type === "approval" && p.decision === "pending");
   const waitingAnswer = message.parts.some((p) => p.type === "question" && p.answer === null);
-  const hasPendingTool = message.parts.some((p) => p.type === "tool_use" && !message.parts.some((r) => r.type === "tool_result" && r.id === p.id));
+  const resultIds = streaming ? new Set(message.parts.filter((p) => p.type === "tool_result").map((p) => p.id)) : null;
+  const hasPendingTool = resultIds !== null && message.parts.some((p) => p.type === "tool_use" && !resultIds.has(p.id));
   const thinking = message.parts.at(-1)?.type === "thinking";
   if (message.role === "system") {
     return (
@@ -290,7 +291,7 @@ export function MessageBubble({ message, streaming, latestReply = false }: { mes
       <MessageActions message={message} latestReply={latestReply} />
     </div>
   );
-}
+});
 
 export function BranchHeader({ thread }: { thread: Thread }) {
   const client = useCoreClient();
@@ -386,6 +387,7 @@ export function MessageList({
   }, [thread?.runs, thread?.run]);
 
   const waiting = activeMessages.some((m) => m.parts.some((p) => (p.type === "approval" && p.decision === "pending") || (p.type === "question" && p.answer === null)));
+  let precedingPrompt: Message | undefined;
   return (
     <div ref={ref} data-chat-find-root className="min-h-0 flex-1 overflow-y-auto px-5 py-6">
       <div className="mx-auto flex max-w-3xl flex-col gap-5">
@@ -396,6 +398,8 @@ export function MessageList({
           </div>
         )}
         {visibleMessages.map((m, index, visible) => {
+          const previousPrompt = precedingPrompt;
+          if (m.role === "user") precedingPrompt = m;
           const completed = m.role === "assistant" && !!m.runId && m.runId !== run?.runId && !(thread?.running && thread.run?.id === m.runId);
           if (completed && index > 0 && visible[index - 1]?.role === "assistant" && visible[index - 1]?.runId === m.runId) return null;
           const batch: Message[] = [m];
@@ -409,7 +413,6 @@ export function MessageList({
           const split = completed ? splitCompletedActivity(batch, savedRun?.status === "failed" || savedRun?.status === "aborted") : null;
           const day = new Date(m.createdAt).toDateString();
           const previousDay = visible[index - 1] ? new Date(visible[index - 1]!.createdAt).toDateString() : null;
-          const previousPrompt = visible.slice(0, index).findLast(item => item.role === "user");
           const reviewPrompt = previousPrompt && m.role === "assistant" && batch.some(item => item.id === lastId) ? () => { reviewFailedPrompt(previousPrompt); } : undefined;
           return <ErrorAgentContext.Provider key={m.id} value={savedRun?.agentId ?? (run?.runId === m.runId ? run.agentId : undefined)}><ErrorRetryContext.Provider value={reviewPrompt}><div data-message-id={completed ? undefined : m.id} className="scroll-mt-8 rounded-xl">
             {day !== previousDay && <div className="my-3 flex items-center gap-3 text-[11px] text-muted"><span className="h-px flex-1 bg-border" /><time dateTime={m.createdAt}>{new Date(m.createdAt).toLocaleDateString([], { dateStyle: "medium" })}</time><span className="h-px flex-1 bg-border" /></div>}

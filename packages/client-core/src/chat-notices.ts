@@ -9,6 +9,7 @@ export function deduplicateChatNotices(messages: Message[]): Message[] {
     if (message.role !== "assistant") return message;
     const alreadySeen = seenThreads.has(message.threadId);
     const stripRepeated = (text: string, state: { seen: boolean }): string => {
+      if (!text.includes(SHARED_SETTINGS_NOTICE)) return text;
       let changed = false;
       const paragraphs = text.split(/\r?\n\r?\n/).filter((paragraph) => {
         if (!paragraph.replace(/^\s*⚠\s*/, "").trim().startsWith(SHARED_SETTINGS_NOTICE)) return true;
