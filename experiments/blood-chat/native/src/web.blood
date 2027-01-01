@@ -1,4 +1,4 @@
-/// The web view inside the window: which page it shows, and what the page reports back.
+/// The web view inside the window: when it is there, which page it shows, and what the page reports back.
 namespace fabchat
 
 extern service WebHost {
@@ -19,6 +19,38 @@ pub struct Web {
     pub sent: Option<Target> = .None
     /// The target the page says it is showing.
     pub shown: bool = false
+    /// It could not start, so the app does not keep trying.
+    pub broken: bool = false
+    /// When the last screen that needed it closed, in the clock's nanoseconds.
+    pub left: Option<u64> = .None
+}
+
+/// How long the web view outlives the last screen that needed it. Its processes take more memory than the
+/// rest of the app, and opening it again takes about a second.
+pub const WEB_KEEP_NS: u64 = 30_000_000_000
+
+@derive(Copy, Eq, Show) pub enum WebStep { Stay, Open, Close }
+
+/// What to do with the web view now.
+pub fn Web.step(mut w: Web, needed: bool, now: u64) -> WebStep {
+    if needed { w.left = .None; return if w.opened || w.broken { .Stay } else { .Open } }
+    if !w.opened { return .Stay }
+    let .Some(since) = w.left else { w.left = .Some(now); return .Stay }
+    if now - since < WEB_KEEP_NS { .Stay } else { .Close }
+}
+
+/// Opens the web view for the first screen that needs one and gives it back some time after the last. The page
+/// starts from nothing then, and `next_script` tells it where to go.
+pub fn tend_web(mut w: Web, mut s: Shell, page: str, boot: str, now: u64) needs { WebHost } {
+    match w.step(web_target(s) is .Some(_), now) {
+        .Stay => ()
+        .Open => {
+            w = Web { opened: WebHost.open(std.bytes.of_str(page), std.bytes.of_str(boot)) == 1u32 }
+            w.broken = !w.opened
+            s.web_error = if w.broken { "The web view could not start, so only the native screens work." } else { "" }
+        }
+        .Close => { WebHost.close(); w = Web {} }
+    }
 }
 
 pub enum FromPage { Ready, Shown, Moved { area: str, tab: str }, Closed, Created { id: str }, Ask, Row { ix: Option<u64> }, Failed { why: str }, Other }

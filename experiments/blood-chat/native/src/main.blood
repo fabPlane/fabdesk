@@ -69,96 +69,137 @@ priv fn place_web(scene: ui.Scene<Msg>) needs { WebHost } {
     } else { WebHost.place(0.0, 0.0, 0.0, 0.0, 0u32) }
 }
 
-/// `run_with` has no hook between frames, so the app runs `ui`'s own loop by hand: input, then
-/// requests and messages from the page, then the frame, then the web view over its slot.
-fn start_app(base: str) -> u8 needs { WebHost, PdfHost, EngineHost, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Stdio, std.sys.Unix, std.sys.Clock, http.Client, ui.WindowHost } {
+/// The app's window with everything behind it. `app_check.blood` drives the same one.
+pub struct App {
+    pub state: State
+    pub sh: ui.Window
+    pub scene: ui.Scene<Msg>
+    pub web: Web = Web {}
+    core: Core
+    page: str
+    boot: str
+    cli: str
+    events: buf<ui.engine.HostEvent>
+    inbox: std.bytes.Bytes
+    /// The first close of the window was held back, because of unsaved changes.
+    warned: bool = false
+}
+
+pub fn App.open(base: str) -> App needs { WebHost, PdfHost, std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Clock, http.Client, ui.WindowHost } {
     let core = Core { base: base.clone(), token: std.sys.Env.var("FABCHAT_TOKEN") ?? "" }
-    let page = std.sys.Env.var("FABCHAT_PAGE") ?? ""
-    let shot = std.sys.Env.var("FABCHAT_SHOT") ?? ""
     let state = State.new([])
     state.shell = Shell { live: true, areas: areas(), screen: .Home, jobs: [.Home, .GitHub] }
     if std.sys.Env.var("FABCHAT_DARKLINE") is .Some(library) {
         state.shell.can_pdf = PdfHost.load(std.bytes.of_str(library)) == 1u32
         if !state.shell.can_pdf { std.sys.Stdio.eprintln("PDFs open in the web view: ${pdf_error()}") }
     }
-    defer PdfHost.close()
     let cli = std.sys.Env.var("FABCHAT_KICAD") ?? ""
     state.shell.kicad.on = !cli.is_empty()
     if cli.is_empty() { state.shell.kicad.why = "No KiCad engine was given, so this is the web view." }
-    defer { EngineHost.stop(0u32); EngineHost.stop(1u32) }
     run_jobs(core, mut state)
     if std.sys.Env.var("FABCHAT_SHOW") is .Some(place) { show_first(mut state.shell, place) }
 
     let sh = ui.Window.open(WIN_W, WIN_H, "fabPlane (Blood prototype)", .Dark, ui.SurfaceMode.Standard {})
-    if !sh.is_open() { return 2 }
-    defer sh.close()
-    if std.sys.Env.var("FABCHAT_LOGO") is .Some(file) {
+    if sh.is_open() && std.sys.Env.var("FABCHAT_LOGO") is .Some(file) {
         if load_picture(mut sh, "", file) is .Some(logo) { state.shell.logo = logo.id }
     }
-    let scene = ui.Scene.open<Msg>(1024, WIN_W, WIN_H)
-    let web = Web {}
-    let boot = "{\"core\":${quoted(core.base)},\"token\":${quoted(core.token)}}"
-    web.opened = WebHost.open(std.bytes.of_str(page), std.bytes.of_str(boot)) == 1u32
-    if !web.opened { state.shell.web_error = "The web view could not start, so only the native screens work." }
-    defer WebHost.close()
+    App {
+        state: move state, sh: move sh, scene: ui.Scene.open<Msg>(1024, WIN_W, WIN_H), page: std.sys.Env.var("FABCHAT_PAGE") ?? ""
+        boot: "{\"core\":${quoted(core.base)},\"token\":${quoted(core.token)}}", core: move core, cli: move cli
+        events: std.buf.filled<ui.engine.HostEvent>(64, ui.engine.HostEvent { kind: 0u32, mods: 0u32, a: 0, b: 0, t_ns: 0u64 })
+        inbox: std.bytes.Bytes.zeroed(64 * 1024)
+    }
+}
 
-    let ev: buf<ui.engine.HostEvent> = std.buf.filled<ui.engine.HostEvent>(16, ui.engine.HostEvent { kind: 0u32, mods: 0u32, a: 0, b: 0, t_ns: 0u64 })
-    let inbox = std.bytes.Bytes.zeroed(64 * 1024)
-    let settled = 0u64
-    let warned = false
+pub fn App.close(mut a: App) needs { WebHost, PdfHost, EngineHost, ui.WindowHost } {
+    EngineHost.stop(0u32)
+    EngineHost.stop(1u32)
+    WebHost.close()
+    PdfHost.close()
+    a.sh.close()
+}
+
+/// One turn of the window: input, then requests, KiCad's work and messages from the page, then the frame, then
+/// the web view over its slot. `run_with` has no hook between frames, so the app runs `ui`'s own loop by hand.
+/// Returns false once the window has closed.
+pub fn App.turn(mut a: App) -> bool needs { WebHost, PdfHost, EngineHost, std.sys.Fs, std.sys.Net, std.sys.Stdio, std.sys.Unix, std.sys.Clock, http.Client, ui.WindowHost } {
+    let open = {
+        let into: [ui.engine.HostEvent] = std.buf.slice_mut<ui.engine.HostEvent>(mut a.events, 0u64, 64u64)
+        a.sh.poll_inputs_with(12u64, mut into, mut a.scene, mut a.state, ui.OutlineText { advance: 8.5 }, draw, on)
+    }
+    if !open {
+        // The first close only warns while there are unsaved changes. The second one means it.
+        if !a.state.shell.kicad.is_dirty() || a.warned { return false }
+        a.warned = true
+        a.state.shell.error = "${unsaved_in(a.state.shell)} has unsaved board changes. Save them, or close the window again to drop them."
+        a.scene.invalidate()
+    }
+    if a.warned && !a.state.shell.kicad.is_dirty() { a.warned = false; a.state.shell.error = ""; a.scene.invalidate() }
+    if run_jobs(a.core, mut a.state) { a.scene.invalidate() }
+    if tend_boards(a.cli, mut a.state.shell) { a.scene.invalidate() }
+    if paint_boards(mut a.sh, a.scene, mut a.state.shell) { a.scene.invalidate() }
+    tend_web(mut a.web, mut a.state.shell, a.page, a.boot, std.perf.now_ns())
     loop {
-        let open = {
-            let into: [ui.engine.HostEvent] = std.buf.slice_mut<ui.engine.HostEvent>(mut ev, 0u64, 16u64)
-            sh.poll_inputs_with(12u64, mut into, mut scene, mut state, ui.OutlineText { advance: 8.5 }, draw, on)
+        let n = WebHost.poll(mut a.inbox.slice_mut(0, a.inbox.len()))
+        if n == 0 { break }
+        let text = std.text.from_utf8_lossy(a.inbox.view_range(0, n))
+        if hear(mut a.web, mut a.state.shell, decode_page_message(text)) { a.scene.invalidate() }
+    }
+    if next_script(mut a.web, a.state.shell) is .Some(js) { WebHost.eval(std.bytes.of_str(js)) }
+    let kind = a.scene.step_host_with(a.state, mut a.sh, draw)
+    if !(kind is .Idle) || a.sh.has_pending_submit() { let _ = a.sh.present(mut a.scene, kind, a.scene.wants_frame()) }
+    place_web(a.scene)
+    if a.state.shell.picture is .Some(_) {
+        let taken = std.mem.replace(mut a.state.shell.picture, .None)
+        if move taken is .Some(pixels) {
+            let id = a.sh.upload_image(pixels.pixels.view_of(), pixels.w.to_u64(), pixels.h.to_u64())
+            if !id.is_none() { a.state.shell.board_image = .Some(Picture { path: "", id, w: pixels.w.to_f32(), h: pixels.h.to_f32() }); a.scene.invalidate() }
         }
-        if !open {
-            // The first close only warns while there are unsaved changes. The second one means it.
-            if !state.shell.kicad.is_dirty() || warned { break }
-            warned = true
-            state.shell.error = "${unsaved_in(state.shell)} has unsaved board changes. Save them, or close the window again to drop them."
-            scene.invalidate()
+    }
+    // `ui` has no call that scrolls to the end, so a loaded chat gets one long turn of the wheel.
+    if a.state.shell.to_end && !a.state.shell.jobs.any({ j => j is .Messages { .. } }) {
+        a.state.shell.to_end = false
+        if a.scene.rect_of(thread_id(a.state.shell)) is .Some(at) {
+            a.scene.input_with(mut a.state, .Wheel { x: at.x + at.w / 2.0, y: at.y + at.h / 2.0, dx: 0.0, dy: 10_000_000.0 }, draw, on)
+            a.scene.invalidate()
         }
-        if warned && !state.shell.kicad.is_dirty() { warned = false; state.shell.error = ""; scene.invalidate() }
-        if run_jobs(core, mut state) { scene.invalidate() }
-        if tend_boards(cli, mut state.shell) { scene.invalidate() }
-        if paint_boards(mut sh, scene, mut state.shell) { scene.invalidate() }
-        loop {
-            let n = WebHost.poll(mut inbox.slice_mut(0, inbox.len()))
-            if n == 0 { break }
-            let text = std.text.from_utf8_lossy(inbox.view_range(0, n))
-            if hear(mut web, mut state.shell, decode_page_message(text)) { scene.invalidate() }
-        }
-        if next_script(mut web, state.shell) is .Some(js) { WebHost.eval(std.bytes.of_str(js)) }
-        let kind = scene.step_host_with(state, mut sh, draw)
-        if !(kind is .Idle) || sh.has_pending_submit() { let _ = sh.present(mut scene, kind, scene.wants_frame()) }
-        place_web(scene)
-        if state.shell.picture is .Some(_) {
-            let taken = std.mem.replace(mut state.shell.picture, .None)
-            if move taken is .Some(pixels) {
-                let id = sh.upload_image(pixels.pixels.view_of(), pixels.w.to_u64(), pixels.h.to_u64())
-                if !id.is_none() { state.shell.board_image = .Some(Picture { path: "", id, w: pixels.w.to_f32(), h: pixels.h.to_f32() }); scene.invalidate() }
-            }
-        }
-        // `ui` has no call that scrolls to the end, so a loaded chat gets one long turn of the wheel.
-        if state.shell.to_end && !state.shell.jobs.any({ j => j is .Messages { .. } }) {
-            state.shell.to_end = false
-            if scene.rect_of(thread_id(state.shell)) is .Some(at) {
-                scene.input_with(mut state, .Wheel { x: at.x + at.w / 2.0, y: at.y + at.h / 2.0, dx: 0.0, dy: 10_000_000.0 }, draw, on)
-                scene.invalidate()
-            }
-        }
-        if paint_pdf(mut sh, scene, mut state.shell) { scene.invalidate() }
+    }
+    if paint_pdf(mut a.sh, a.scene, mut a.state.shell) { a.scene.invalidate() }
+    true
+}
 
+/// Whether the open screen has everything it loads.
+pub fn App.is_settled(a: App) -> bool {
+    let s = a.state.shell
+    if !s.jobs.is_empty() || (web_target(s) is .Some(_) && !a.web.shown) { return false }
+    if wanted(s) is .Some(d) && s.kicad.on { return s.kicad.stage(d) is .Ready | .Failed { .. } }
+    true
+}
+
+/// Saves what the window shows, the web view included.
+pub fn App.capture(mut a: App, path: str) -> bool needs { WebHost, PdfHost, EngineHost, std.sys.Fs, std.sys.Net, std.sys.Stdio, std.sys.Unix, std.sys.Clock, http.Client, ui.WindowHost } {
+    if web_target(a.state.shell) is .None { return a.sh.screenshot(path) }
+    // Blood's own picture holds only what Blood drew.
+    if !a.sh.screenshot("${path}.base.png") { return false }
+    WebHost.capture(std.bytes.of_str("${path}.base.png"), std.bytes.of_str(path))
+    for _ in 0..800u64 {
+        if WebHost.captured() != 0u32 { break }
+        if !a.turn() { return false }
+    }
+    WebHost.captured() == 1u32
+}
+
+fn start_app(base: str) -> u8 needs { WebHost, PdfHost, EngineHost, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Stdio, std.sys.Unix, std.sys.Clock, http.Client, ui.WindowHost } {
+    let shot = std.sys.Env.var("FABCHAT_SHOT") ?? ""
+    let a = App.open(base)
+    defer a.close()
+    if !a.sh.is_open() { return 2 }
+    let settled = 0u64
+    while a.turn() {
         if shot.is_empty() { continue }
         // Give the page time to load its data, then take one picture.
-        let waiting = !state.shell.jobs.is_empty() || (web_target(state.shell) is .Some(_) && !web.shown)
-        if waiting { settled = 0; continue }
-        settled += 1
-        if settled == 500 {
-            if !sh.screenshot("${shot}.base.png") { std.sys.Stdio.eprintln("no picture"); return 3 }
-            WebHost.capture(std.bytes.of_str("${shot}.base.png"), std.bytes.of_str(shot))
-        }
-        if settled > 500 && WebHost.captured() != 0u32 { return if WebHost.captured() == 1u32 { 0 } else { 3 } }
+        settled = if a.is_settled() { settled + 1 } else { 0 }
+        if settled == if web_target(a.state.shell) is .None { 60u64 } else { 500u64 } { return if a.capture(shot) { 0 } else { std.sys.Stdio.eprintln("no picture"); 3 } }
     }
     0
 }

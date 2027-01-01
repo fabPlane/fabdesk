@@ -307,3 +307,136 @@ test "the wheel moves the PDF with the content" {
     let .Some(p) = r.s.shell.pdf else { assert false; return }
     assert p.x == 10.0 && p.y == 40.0
 }
+
+test "the web view opens with the first screen that needs it and closes 30 s after the last" {
+    let w = Web {}
+    assert w.step(false, 1) is .Stay && w.step(true, 2) is .Open
+    w.opened = true
+    assert w.step(true, 3) is .Stay
+    assert w.step(false, 10) is .Stay && w.step(false, 9 + WEB_KEEP_NS) is .Stay
+    // Coming back in time starts the wait again.
+    assert w.step(true, 10 + WEB_KEEP_NS) is .Stay
+    assert w.step(false, 11 + WEB_KEEP_NS) is .Stay && w.step(false, 12 + WEB_KEEP_NS) is .Stay
+    assert w.step(false, 11 + 2 * WEB_KEEP_NS) is .Close
+    let broken = Web { broken: true }
+    assert broken.step(true, 1) is .Stay
+}
+
+test "a web view that opens again is told where to go" {
+    let s = Shell { live: true, areas: areas(), projects: [ProjectRow { id: "p", name: "One", path: "", updated: "" }] }
+    go(mut s, .Project { ix: 0 })
+    let .Some(at) = find_tab(s.areas, "sketch", "") else { assert false; return }
+    go(mut s, .Area { ix: at.0 })
+    let w = Web { opened: true, ready: true }
+    let .Some(first) = next_script(mut w, s) else { assert false; return }
+    w = Web { opened: true }
+    assert next_script(mut w, s) is .None
+    let _ = hear(mut w, mut s, .Ready)
+    assert next_script(mut w, s) == .Some(first)
+}
+
+priv fn with_engine() -> AppRig {
+    let r = AppRig.new()
+    r.s.shell.kicad.on = true
+    go(mut r.s.shell, .Project { ix: 1 })
+    go(mut r.s.shell, .Assist { on: false })
+    r
+}
+
+test "with an engine the board tabs are native, and a failed one falls back with its reason" {
+    let r = with_engine()
+    for name in ["pcb", "layers", "3d", "placement", "schematic"] {
+        let .Some(at) = find_tab(r.s.shell.areas, "boards", name.clone()) else { assert false; return }
+        go(mut r.s.shell, .Place { area: at.0, tab: at.1 })
+        r.frame()
+        assert web_target(r.s.shell) is .None && r.scene.surface(WEB_SLOT) is .None
+        assert wanted(r.s.shell) == .Some(if name == "schematic" { Doc.Schematic } else { Doc.Pcb })
+    }
+    for name in ["cinema", "art"] {
+        let .Some(at) = find_tab(r.s.shell.areas, "boards", name.clone()) else { assert false; return }
+        go(mut r.s.shell, .Place { area: at.0, tab: at.1 })
+        assert web_target(r.s.shell) is .Some(_) && wanted(r.s.shell) is .None
+    }
+    // The board's engine failing leaves the schematic native.
+    r.s.shell.kicad.pcb = .Failed { why: "No board" }
+    let .Some(at) = find_tab(r.s.shell.areas, "boards", "3d") else { assert false; return }
+    go(mut r.s.shell, .Place { area: at.0, tab: at.1 })
+    r.frame()
+    assert web_target(r.s.shell) is .Some(_) && web_reason(r.s.shell) == "No board. Showing the web view."
+    let .Some(slot) = r.scene.surface(WEB_SLOT) else { assert false; return }
+    let .Some(why) = r.scene.rect_of(front_id(["page", "body", "main", "reason"])) else { assert false; return }
+    assert slot.rect.y == why.y + why.h
+    let .Some(sheet) = find_tab(r.s.shell.areas, "boards", "schematic") else { assert false; return }
+    go(mut r.s.shell, .Place { area: sheet.0, tab: sheet.1 })
+    assert web_target(r.s.shell) is .None
+    go(mut r.s.shell, .StartKicad)
+    assert r.s.shell.kicad.pcb is .Off
+}
+
+test "the board's other views are in its menu, and the checks button runs the right check" {
+    let r = with_engine()
+    let .Some(at) = find_tab(r.s.shell.areas, "boards", "schematic") else { assert false; return }
+    go(mut r.s.shell, .Place { area: at.0, tab: at.1 })
+    r.frame()
+    r.press(front_id(["page", "bar", "views"]))
+    assert r.s.shell.menu is .Views
+    let .Some(button) = r.scene.rect_of(front_id(["page", "bar", "views"])) else { assert false; return }
+    let .Some(list) = r.scene.rect_of(front_id(["menu", "place", "panel"])) else { assert false; return }
+    assert (list.x - button.x).abs() < 4.0 && list.y > button.y + button.h
+    r.press(front_id(["menu", "place", "panel", "cinema"]))
+    assert r.s.shell.areas[r.s.shell.area].tabs[r.s.shell.tab].id == "cinema" && r.s.shell.menu is .Closed
+    go(mut r.s.shell, .Place { area: at.0, tab: at.1 })
+    r.s.shell.jobs = []
+    go(mut r.s.shell, .RunChecks)
+    assert r.s.shell.areas[r.s.shell.area].id == "review" && r.s.shell.running == "erc"
+    assert r.s.shell.jobs.any({ j => j == .RunCheck { project: "p2", check: "erc" } })
+}
+
+priv fn sheet_with_change() -> fabkicad.schwindow.State {
+    fabkicad.schwindow.State { project: fabkicad.sch.Project { document: kiapi.common.types.DocumentSpecifier {} }, dirty: true }
+}
+
+test "unsaved changes outlive tabs, areas and home, and stop another project from opening" {
+    let r = with_engine()
+    r.s.shell.kicad.project = "p2"
+    r.s.shell.kicad.sch = .Ready
+    r.s.shell.kicad.sheet = .Some(sheet_with_change())
+    for a in 0..r.s.shell.areas.len() { go(mut r.s.shell, .Area { ix: a }); assert r.s.shell.kicad.is_dirty() }
+    for to in [Screen.Chat, .Settings, .Home, .Projects, .Work] { go(mut r.s.shell, .Screen { to }); assert r.s.shell.kicad.is_dirty() && !r.s.shell.kicad.stop }
+    go(mut r.s.shell, .Screen { to: .Home })
+    r.frame()
+    assert r.scene.rect_of(front_id(["page", "header", "unsaved"])) is .Some(_)
+    go(mut r.s.shell, .Project { ix: 0 })
+    assert r.s.shell.screen is .Home && r.s.shell.error.contains("Two") && r.s.shell.kicad.is_dirty()
+    r.frame()
+    r.press(front_id(["page", "header", "unsaved"]))
+    assert r.s.shell.project == .Some(1u64) && r.s.shell.kicad.is_dirty()
+    // Saved, so going home closes the project and its engines.
+    r.s.shell.kicad.sheet = .Some(fabkicad.schwindow.State { project: fabkicad.sch.Project { document: kiapi.common.types.DocumentSpecifier {} } })
+    go(mut r.s.shell, .Screen { to: .Settings })
+    assert !r.s.shell.kicad.stop
+    go(mut r.s.shell, .Screen { to: .Home })
+    assert r.s.shell.kicad.stop && r.s.shell.kicad.sheet is .None && r.s.shell.kicad.sch is .Off
+}
+
+test "a turned board is drawn small, and sharp once it rests" {
+    let o = Solid { room: ui.Size { w: 1280.0, h: 680.0 } }
+    assert o.shot(2.0).w == 2560 && o.shot(2.0).fine
+    solid_move(mut o, .Grab)
+    // Pressing alone does not turn it.
+    assert o.shot(2.0).w == 2560
+    solid_move(mut o, .Drag { dx: 50.0, dy: -20.0 })
+    assert o.shot(2.0).w == 640 && o.shot(2.0).h == 340 && !o.shot(2.0).fine
+    assert o.pose.turn == 45.0 && o.pose.tilt == 43.0
+    solid_move(mut o, .Drop)
+    o.still = 15
+    assert o.shot(2.0).w == 2560
+    solid_move(mut o, .View { view: .Top })
+    assert o.pose.tilt == 0.0 && o.pose.zoom == 0.95
+}
+
+test "a finding has its place, when KiCad gives one" {
+    let found = decode_findings("{\"violations\":[{\"type\":\"a\",\"items\":[{\"description\":\"x\",\"pos\":{\"x\":114.3,\"y\":48.25}}]},{\"type\":\"b\",\"items\":[]}]}", "PCB")?
+    assert found[0].at is .Some(p) && (p.x - 114.3).abs() < 0.001 && p.y == 48.25
+    assert found[1].at is .None
+}
