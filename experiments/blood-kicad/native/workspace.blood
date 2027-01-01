@@ -1,0 +1,5 @@
+/// SDK sources are copied from the exact official v0.0.29 tag by ../build.sh.
+Workspace {
+    members: ["src", "pkg/**", "apps/*"]
+    toolchain: "0.0.29"
+}

@@ -1,0 +1,80 @@
+/// Generic large-board smoke test. Runs only from demo.ts, which supplies a disposable board copy.
+namespace fabkicad.pcbcheck
+
+fn near(a:fabkicad.V2,b:fabkicad.V2)->bool{a.sub(b).len()<0.001}
+fn pad_bounds(it:fabkicad.Item)->fabkicad.Bounds{let b=fabkicad.Bounds {};for p in it.parts{if fabkicad.is_copper(p.layer){b.join(p.box)}};b}
+fn same(a:fabkicad.Bounds,b:fabkicad.Bounds)->bool{near(fabkicad.V2.at(a.x0,a.y0),fabkicad.V2.at(b.x0,b.y0))&&near(fabkicad.V2.at(a.x1,a.y1),fabkicad.V2.at(b.x1,b.y1))}
+pub fn same_findings(a:[fabkicad.Finding],b:[fabkicad.Finding])->bool{
+    if a.len()!=b.len(){return false}
+    let used:Vec<bool>=Vec.filled(b.len(),false)
+    for x in a {
+        let hit=false
+        for i in 0..b.len(){if !used[i] && x==b[i]{used[i]=true;hit=true;break}}
+        if !hit{return false}
+    }
+    true
+}
+pub fn main()->u8{
+    provide {std.sys.Host}{
+        if (std.sys.Env.var("FABKICAD_FOLDER")??"").is_empty(){return 1}
+        let l=fabkicad.Link.open(std.sys.Env.var("FABKICAD_SOCKET")??"") catch{e=>{std.sys.Stdio.eprintln(e.words());return 1}}
+        defer fabkicad.Link.close(move l)
+        let b=fabkicad.Board.load(mut l) catch{e=>{std.sys.Stdio.eprintln(e.words());return 1}}
+        let s=fabkicad.State.new(move b)
+        std.sys.Stdio.eprintln("PCB: ${s.board.items.len()} items, ${s.board.nets.len()} nets, ${s.board.unrouted} unrouted, ${s.board.skipped} skipped")
+        if std.sys.Env.var("FABKICAD_DRC_ONLY") is .Some(_){
+            s.jobs.push(.Drc);let _=fabkicad.run_jobs(mut l,mut s)
+            if !s.last_job_ok || s.drc_summary is .None{return 4}
+            let .Some(findings)=s.findings else{return 4}
+            std.sys.Stdio.eprintln("Fresh reopened DRC: ${s.note}")
+            for f in findings{std.sys.Stdio.eprintln("MARKER ${f.error}|${f.at.x}|${f.at.y}|${f.title}")}
+            return 0
+        }
+        let ref=std.sys.Env.var("FABKICAD_TEST_EDIT")??""
+        let index:Option<u64> =.None
+        for i in 0..s.board.items.len(){if s.board.items[i].kind is .Footprint && s.board.items[i].name==ref{index=.Some(i);break}}
+        let .Some(ix)=index else {std.sys.Stdio.eprintln("No footprint named ${ref}");return 2}
+        let id=s.board.items[ix].id.clone()
+        let .Some(before)=fabkicad.anchor(s.board.items[ix]) else{return 3}
+        let bounds=pad_bounds(s.board.items[ix])
+        let delta=fabkicad.V2.at(0.15,0.2)
+        s.jobs.push(.Drc)
+        let _=fabkicad.run_jobs(mut l,mut s)
+        let drc=s.note.clone();std.sys.Stdio.eprintln("baseline DRC: ${drc}")
+        if !s.last_job_ok || s.drc_summary is .None || s.findings is .None{return 4}
+        let previous=s.drc_summary
+        let initial=s.findings.clone()??[]
+        if std.sys.Env.var("FABKICAD_DRC_EXPORT") is .Some(_){for f in initial{std.sys.Stdio.eprintln("MARKER ${f.error}|${f.at.x}|${f.at.y}|${f.title}")}}
+        let generation=s.drc_generation
+        if std.sys.Env.var("FABKICAD_TEST_DRC_FAILURE") is .Some(_){
+            let saved=s.board.doc.clone()
+            s.board.doc=kiapi.common.types.DocumentSpecifier {r#type:.DoctypeUnknown,identifier:.Some(.BoardFilename("nonexistent-negative-control.kicad_pcb"))}
+            s.jobs.push(.Drc);let _=fabkicad.run_jobs(mut l,mut s)
+            s.board.doc=saved
+            if s.last_job_ok || s.findings is .Some(_) || s.drc_summary is .Some(_) || s.drc_generation!=generation{return 13}
+            std.sys.Stdio.eprintln("DRC NEGATIVE: refused request cleared previous findings and summary")
+        }
+        s.jobs.push(.Move {id:id.clone(),by:delta})
+        let _=fabkicad.run_jobs(mut l,mut s)
+        if !s.last_job_ok{return 7}
+        let .Some(j)=s.board.find(id) else{return 5}
+        let .Some(after)=fabkicad.anchor(s.board.items[j]) else{return 6}
+        if !near(after,before.add(delta))||!same(pad_bounds(s.board.items[j]),bounds.moved(delta)){std.sys.Stdio.eprintln("move mismatch: ${s.note}");return 7}
+        std.sys.Stdio.eprintln("${ref} moved with copper: ${before} -> ${after}")
+        s.jobs.push(.Undo);let _=fabkicad.run_jobs(mut l,mut s)
+        if !s.last_job_ok{return 10}
+        let .Some(k)=s.board.find(id) else{return 8}
+        let .Some(restored)=fabkicad.anchor(s.board.items[k]) else{return 9}
+        if !near(restored,before)||!same(pad_bounds(s.board.items[k]),bounds){std.sys.Stdio.eprintln("undo mismatch: ${s.note}");return 10}
+        s.jobs.push(.Save);let _=fabkicad.run_jobs(mut l,mut s)
+        if s.dirty || !s.last_job_ok{return 11}
+        s.jobs.push(.Drc);let _=fabkicad.run_jobs(mut l,mut s)
+        std.sys.Stdio.eprintln("restored DRC: ${s.note}")
+        if !s.last_job_ok || s.drc_generation!=generation+1 || s.drc_summary!=previous{return 12}
+        let .Some(current)=s.findings else{return 12}
+        if !same_findings(initial,current){std.sys.Stdio.eprintln("DRC markers differ after undo");return 14}
+        std.sys.Stdio.eprintln("Fresh DRC counts and full nonexcluded marker multiset matched")
+        std.sys.Stdio.eprintln("PCB move, copied pad geometry, undo and save: passed")
+        0
+    }
+}

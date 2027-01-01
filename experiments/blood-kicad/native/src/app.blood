@@ -1,0 +1,395 @@
+/// The editor's state, what each event does to it, and the window drawn from it.
+namespace fabkicad
+
+/// Work for the window loop, the only place that may talk to KiCad.
+@derive(Eq, Show) pub enum Job {
+    Move { id: str, by: V2 }
+    Rotate { id: str }
+    Delete { id: str }
+    AddTrack { a: V2, b: V2, layer: u32, net: i32 }
+    Undo
+    Redo
+    Save
+    Drc
+}
+
+@derive(Copy, Eq, Show) pub enum Tool { Select, Track }
+
+@derive(Copy, Eq) pub enum Drag {
+    None
+    /// The camera follows the pointer from here.
+    Pan { from: V2, at: V2 }
+    /// The picked footprint follows it. `moved` once the pointer has left the spot.
+    Item { from: V2, moved: bool }
+}
+
+@derive(Eq) pub struct Finding { title: str, at: V2, error: bool }
+@derive(Copy,Eq) pub struct DrcSummary { errors:u32,warnings:u32,unconnected:u32,excluded:u32,parity:u32 }
+
+pub struct State {
+    board: Board
+    cam: Camera = Camera {}
+    look: Look = Look {}
+    painter: Painter = Painter.new()
+    /// The triangles no longer match the state.
+    stale: bool = true
+    fitted: bool = false
+    drag: Drag = .None
+    tool: Tool = .Select
+    track_from: Option<(V2, i32)> = .None
+    cursor: V2 = V2 { x: 0.0, y: 0.0 }
+    facts: Vec<(str, str)> = []
+    findings: Option<Vec<Finding>> = .None
+    drc_summary:Option<DrcSummary> = .None
+    drc_generation:u64=0
+    last_job_ok:bool=false
+    jobs: Vec<Job> = []
+    note: str = ""
+    dirty: bool = false
+}
+
+@derive(Eq) pub enum Msg {
+    Down { at: V2, button: ui.Button }
+    Move { at: V2 }
+    Up { at: V2 }
+    Cancel
+    Wheel { at: V2, dx: f32, dy: f32, pan: bool }
+    Fit
+    FitAll
+    FocusLayer
+    ShowAll
+    Zoom { by: f32 }
+    Layer { layer: u32 }
+    Show { layer: u32 }
+    Net { code: i32 }
+    Finding { ix: u64 }
+    Tool { to: Tool }
+    Escape
+    Rotate
+    Delete
+    Undo
+    Redo
+    Save
+    Drc
+}
+
+pub fn State.new(move b: Board) -> State {
+    let look = Look {}
+    // Keep complex multilayer designs readable on first open. All layers remain available.
+    let copper = 0u64
+    for l in b.layers { if is_copper(l) { copper += 1 } }
+    if copper > 2 { focus(mut look, b.display_layers()) }
+    State { board: move b, look: move look }
+}
+
+pub fn focus(mut look: Look, layers: Vec<u32>) {
+    for l in layers { look.hidden[l.to_u64()] = l != look.active && l != EDGE && l != (if look.active == B_CU { 39u32 } else { 40u32 }) }
+}
+
+fn State.picked_id(s: State) -> Option<str> { if s.look.picked is .Some(i) { .Some(s.board.items[i].id.clone()) } else { .None } }
+
+pub fn State.select(mut s: State, at: Option<u64>) {
+    s.look.picked = at
+    s.facts = if at is .Some(i) { facts(s.board, s.board.items[i]) } else { [] }
+    s.stale = true
+}
+
+/// Item places shift when the board is read again, so the selection is kept by id.
+pub fn State.reselect(mut s: State, id: Option<str>) {
+    s.look.drag = V2.at(0.0, 0.0)
+    s.select(if id is .Some(x) { s.board.find(x) } else { .None })
+}
+
+pub fn State.set_size(mut s: State, w: f32, h: f32) {
+    if s.cam.w == w && s.cam.h == h && s.fitted { return }
+    s.cam.w = w
+    s.cam.h = h
+    if !s.fitted { s.cam.fit(s.board.fit_bounds()); s.fitted = true }
+    s.stale = true
+}
+
+pub fn State.repaint(mut s: State) {
+    if !s.stale { return }
+    s.stale = false
+    s.painter.board(s.board, s.look, s.cam)
+    if s.track_from is .Some(f) {
+        s.painter.set_ink(ui.Color.mix_srgb(layer_color(s.look.active), rgb(0xffffff), 0.3))
+        s.painter.cap(s.cam.to_screen(f.0), s.cam.to_screen(route_end(f.0, s.snap(s.cursor))), TRACK_W / 2.0 * s.cam.k)
+    }
+}
+
+pub const TRACK_W: f32 = 0.25
+
+priv fn State.snap(s: State, p: V2) -> V2 { V2.at((p.x / s.look.grid).round() * s.look.grid, (p.y / s.look.grid).round() * s.look.grid) }
+
+/// The nearest point to `to` that a horizontal, vertical or 45 degree track from `a` can reach.
+pub fn route_end(a: V2, to: V2) -> V2 {
+    let d = to.sub(a)
+    let (x, y) = (d.x.abs(), d.y.abs())
+    if y < x * 0.4142 { return V2.at(to.x, a.y) }
+    if x < y * 0.4142 { return V2.at(a.x, to.y) }
+    let m = (x + y) / 2.0
+    V2.at(a.x + (if d.x < 0.0 { -m } else { m }), a.y + (if d.y < 0.0 { -m } else { m }))
+}
+
+/// The drag that puts the footprint's own origin on the grid, as KiCad's move does.
+priv fn State.snapped_drag(s: State, by: V2) -> V2 {
+    let .Some(i) = s.look.picked else { return by }
+    let .Some(o) = anchor(s.board.items[i]) else { return by }
+    s.snap(o.add(by)).sub(o)
+}
+
+pub fn on(mut s: State, move m: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
+    match move m {
+        .Down { at, button } => press(mut s, at, button)
+        .Move { at } => {
+            s.cursor = s.cam.to_board(at)
+            match s.drag {
+                .Pan { from, at: was } => { s.cam.at = V2.at(was.x - (at.x - from.x) / s.cam.k, was.y - (at.y - from.y) / s.cam.k); s.stale = true }
+                .Item { from, moved } => {
+                    let by = s.cursor.sub(from)
+                    if !moved && by.len() * s.cam.k < 3.0 { return cmds }
+                    s.drag = .Item { from, moved: true }
+                    let to = s.snapped_drag(by)
+                    if to != s.look.drag { s.look.drag = to; s.stale = true }
+                }
+                .None => { if s.track_from is .Some(_) { s.stale = true } }
+            }
+        }
+        .Up { .. } => {
+            if s.drag is .Item { moved: true, .. } && s.look.drag != V2.at(0.0, 0.0) {
+                if s.picked_id() is .Some(id) { s.jobs.push(.Move { id, by: s.look.drag }) }
+            }
+            s.drag = .None
+        }
+        .Cancel => { s.drag = .None; s.look.drag = V2.at(0.0, 0.0); s.stale = true }
+        .Wheel { at, dx, dy, pan } => {
+            if pan { s.cam.at = V2.at(s.cam.at.x + dx / s.cam.k, s.cam.at.y + dy / s.cam.k) }
+            else { s.cam.zoom(at, 2.0f32.pow(-dy / 120.0)) }
+            s.cursor = s.cam.to_board(at)
+            s.stale = true
+        }
+        .Fit => { s.cam.fit(s.board.fit_bounds()); s.stale = true }
+        .FitAll => { s.cam.fit(s.board.box); s.stale = true }
+        .FocusLayer => { focus(mut s.look, s.board.display_layers()); s.stale = true }
+        .ShowAll => { for i in 0..s.look.hidden.len() { s.look.hidden[i] = false }; s.stale = true }
+        .Zoom { by } => { let mid = V2.at(s.cam.w / 2.0, s.cam.h / 2.0); s.cam.zoom(mid, by); s.stale = true }
+        .Layer { layer } => { s.look.active = layer; s.look.hidden[layer.to_u64()] = false; s.stale = true }
+        .Show { layer } => { let l = layer.to_u64(); s.look.hidden[l] = !s.look.hidden[l]; s.stale = true }
+        .Net { code } => { s.look.net = if s.look.net == .Some(code) { .None } else { .Some(code) }; s.stale = true }
+        .Finding { ix } => {
+            if s.findings is .Some(list) && ix < list.len() {
+                s.cam.at = list[ix].at
+                s.cam.k = std.f32.max(s.cam.k, 40.0)
+                s.stale = true
+            }
+        }
+        .Tool { to } => { s.tool = to; s.track_from = .None; if to is .Track { s.select(.None) }; s.stale = true }
+        .Escape => {
+            s.drag = .None; s.look.drag = V2.at(0.0, 0.0)
+            if s.track_from is .Some(_) { s.track_from = .None } else if s.tool is .Track { s.tool = .Select } else { s.select(.None); s.look.net = .None }
+            s.stale = true
+        }
+        .Rotate => {
+            if s.look.picked is .Some(i) && s.board.items[i].kind is .Footprint { s.jobs.push(.Rotate { id: s.board.items[i].id.clone() }) }
+        }
+        .Delete => { if s.picked_id() is .Some(id) { s.jobs.push(.Delete { id }) } }
+        .Undo => s.jobs.push(.Undo)
+        .Redo => s.jobs.push(.Redo)
+        .Save => s.jobs.push(.Save)
+        .Drc => s.jobs.push(.Drc)
+    }
+    cmds
+}
+
+fn press(mut s: State, at: V2, button: ui.Button) {
+    s.cursor = s.cam.to_board(at)
+    if !(button is .Left) { s.drag = .Pan { from: at, at: s.cam.at }; return }
+    if s.tool is .Track {
+        if s.track_from is .Some(f) {
+            let end = route_end(f.0, s.snap(s.cursor))
+            if end != f.0 { s.jobs.push(.AddTrack { a: f.0, b: end, layer: s.look.active, net: f.1 }); s.track_from = .Some((end, f.1)) }
+        } else if is_copper(s.look.active) {
+            let hit = pick(s.board, s.look, s.cursor, 3.0 / s.cam.k)
+            s.track_from = .Some((s.snap(s.cursor), if hit is .Some(i) { net_at(s.board.items[i], s.cursor) } else { -1 }))
+        } else { s.note = "Pick a copper layer to draw a track" }
+        s.stale = true
+        return
+    }
+    let hit = pick(s.board, s.look, s.cursor, 3.0 / s.cam.k)
+    s.select(hit)
+    s.drag = if hit is .Some(i) && s.board.items[i].kind is .Footprint { Drag.Item { from: s.cursor, moved: false } } else { .Pan { from: at, at: s.cam.at } }
+}
+
+/// The net of the pad, track or via of `it` under `at`.
+priv fn net_at(it: Item, at: V2) -> i32 {
+    for p in it.parts { if is_copper(p.layer) && p.hit(at, 0.0, true) { return p.net } }
+    it.net
+}
+
+const LEFT_W: f32 = 232.0
+const RIGHT_W: f32 = 236.0
+
+priv fn panel_bg() -> ui.Color { rgb(0x20262a) }
+priv fn edge_line() -> ui.Color { rgb(0x343c41) }
+priv fn ink() -> ui.Color { rgb(0xe4e8ea) }
+priv fn muted() -> ui.Color { rgb(0x9ba6ac) }
+priv fn blue() -> ui.Color { rgb(0x5aa2e0) }
+
+priv fn plain(size: f32, face: u8, color: ui.Color) -> ui.Style { ui.Style { font: ui.Font.sized(size, face), color: .Some(color) } }
+priv fn line(mut v: ui.View<Msg>, key: str, text: str, w: ui.Sizing, color: ui.Color) { v.text_box(key, text, w, .Hug, v.style(plain(12.0, ui.FACE_REGULAR, color))) }
+priv fn head(mut v: ui.View<Msg>, key: str, text: str) {
+    v.text(key, text, v.style(ui.Style { font: ui.Font.sized(11.0, ui.FACE_SEMIBOLD), color: .Some(muted()), pad: ui.Insets { left: 10.0, top: 10.0, right: 0.0, bottom: 5.0 } }))
+}
+
+priv fn press_style(mut v: ui.View<Msg>, on: bool) -> ui.StyleId {
+    v.style(ui.Style {
+        radius: 4.0, pad: ui.Insets.xy(9.0, 5.0), font: ui.Font.sized(12.0, ui.FACE_REGULAR), color: .Some(ink())
+        bg: .Some(if on { blue().with_alpha(0.35) } else { ui.Color.clear() }), hover_bg: .Some(ink().with_alpha(0.10))
+    })
+}
+
+pub fn draw(s: State, mut v: ui.View<Msg>) {
+    let root = v.style(ui.Style { bg: .Some(panel_bg()) })
+    v.col("root", ui.Box { h: .Fill, style: root }) { mut v =>
+        draw_tools(mut v, s)
+        v.row("middle", ui.Box { h: .Fill }) { mut v =>
+            draw_facts(mut v, s)
+            let board = v.style(ui.Style { bg: .Some(background()), clip_children: true })
+            v.stack("canvas", ui.Box { h: .Fill, style: board }) { mut v => if !v.is_probe { v.tris(s.painter.out) } }
+            v.on_input { move e =>
+                let at = V2.at(e.x, e.y)
+                match e.kind {
+                    .Down { button, .. } => .Send(.Down { at, button })
+                    .Move => .Send(.Move { at })
+                    .Up { .. } => .Send(.Up { at })
+                    .Cancel => .Send(.Cancel)
+                    .Wheel { dx, dy, .. } => .Send(.Wheel { at, dx, dy, pan: e.mods.shift })
+                    _ => .Pass
+                }
+            }
+            draw_appearance(mut v, s)
+        }
+        draw_status(mut v, s)
+    }
+    let none = ui.Mods {}
+    let cmd = ui.Mods { cmd: true }
+    v.key(.Char { ch: 'r' }, none, .Rotate)
+    v.key(.Char { ch: 'x' }, none, .Tool { to: .Track })
+    v.key(.Delete, none, .Delete)
+    v.key(.Backspace, none, .Delete)
+    v.key(.Escape, none, .Escape)
+    v.key(.Home, none, .Fit)
+    v.key(.Char { ch: 'z' }, cmd, .Undo)
+    v.key(.Char { ch: 'z' }, ui.Mods { cmd: true, shift: true }, .Redo)
+    v.key(.Char { ch: 's' }, cmd, .Save)
+}
+
+priv fn draw_tools(mut v: ui.View<Msg>, s: State) {
+    let bar = v.style(ui.Style { pad: ui.Insets.xy(8.0, 5.0), border: .Some(edge_line()) })
+    v.row("tools", ui.Box { h: .Fixed { pt: 38.0 }, style: bar, gap: 2.0, align: .Center }) { mut v =>
+        let off = press_style(mut v, false)
+        v.button_styled("save", if s.dirty { "Save *" } else { "Save" }, off, .Save)
+        v.button_styled("undo", "Undo", off, .Undo)
+        v.button_styled("redo", "Redo", off, .Redo)
+        gap(mut v, "g1")
+        v.button_styled("fit", "Fit PCB", off, .Fit)
+        v.button_styled("fit-all", "Fit all", off, .FitAll)
+        v.button_styled("in", "Zoom in", off, .Zoom { by: 1.5 })
+        v.button_styled("out", "Zoom out", off, .Zoom { by: 1.0 / 1.5 })
+        gap(mut v, "g2")
+        v.button_styled("select", "Select", press_style(mut v, s.tool is .Select), .Tool { to: .Select })
+        v.button_styled("track", "Draw track", press_style(mut v, s.tool is .Track), .Tool { to: .Track })
+        gap(mut v, "g3")
+        v.button_styled("rotate", "Rotate", off, .Rotate)
+        v.button_styled("delete", "Delete", off, .Delete)
+        gap(mut v, "g4")
+        v.button_styled("drc", "Check design rules", off, .Drc)
+    }
+}
+priv fn gap(mut v: ui.View<Msg>, key: str) {
+    v.rect(key, ui.Box { w: .Fixed { pt: 1.0 }, h: .Fixed { pt: 18.0 }, style: v.style(ui.Style { bg: .Some(edge_line()) }) })
+}
+
+priv fn draw_facts(mut v: ui.View<Msg>, s: State) {
+    v.col("facts", ui.Box { w: .Fixed { pt: LEFT_W }, h: .Fill }) { mut v =>
+        head(mut v, "title", "PROPERTIES")
+        if s.facts.is_empty() {
+            v.text_box("none", "Nothing selected", .Fill, .Hug, v.style(ui.Style { font: ui.Font.sized(12.0, ui.FACE_REGULAR), color: .Some(muted()), pad: ui.Insets.xy(10.0, 4.0) }))
+        }
+        let row = v.style(ui.Style { pad: ui.Insets.xy(10.0, 3.0) })
+        for i in 0..s.facts.len() {
+            v.row_ix(i, ui.Box { style: row, gap: 8.0 }) { mut v =>
+                line(mut v, "name", s.facts[i].0, .Fixed { pt: 78.0 }, muted())
+                line(mut v, "value", s.facts[i].1, .Fill, ink())
+            }
+        }
+        if s.findings is .Some(list) {
+            head(mut v, "drc", if list.is_empty() { "DESIGN RULES: NO PROBLEMS" } else { "DESIGN RULES: ${list.len()} FOUND" })
+            v.scroll("findings", ui.Box { h: .Fill }) { mut v =>
+                for i in 0..std.num.min(list.len(), 200) {
+                    let st = v.style(ui.Style { pad: ui.Insets.xy(10.0, 4.0), font: ui.Font.sized(12.0, ui.FACE_REGULAR), color: .Some(if list[i].error { rgb(0xf0828f) } else { rgb(0xffd042) }), hover_bg: .Some(ink().with_alpha(0.08)), bg: .Some(ui.Color.clear()) })
+                    v.button_box("f${i}", list[i].title, .Fill, .Fixed { pt: 24.0 }, st, .Finding { ix: i })
+                }
+            }
+        }
+    }
+}
+
+priv fn draw_appearance(mut v: ui.View<Msg>, s: State) {
+    v.col("appearance", ui.Box { w: .Fixed { pt: RIGHT_W }, h: .Fill }) { mut v =>
+        head(mut v, "layers", "LAYERS")
+        v.row("visibility-tools", ui.Box { h: .Fixed { pt: 25.0 }, gap: 4.0 }) { mut v =>
+            v.button_styled("focus", "Focus layer", press_style(mut v, false), .FocusLayer)
+            v.button_styled("all", "Show all", press_style(mut v, false), .ShowAll)
+        }
+        let hot = ink().with_alpha(0.08)
+        v.scroll("layer-list", ui.Box { h: .Fixed { pt: 440.0 } }) { mut v =>
+            for l in panel_order(s.board.display_layers()) {
+                let on = l == s.look.active
+                let row = v.style(ui.Style { pad: ui.Insets.xy(10.0, 0.0), bg: .Some(if on { blue().with_alpha(0.28) } else { ui.Color.clear() }) })
+                v.row("layer-${l}", ui.Box { h: .Fixed { pt: 22.0 }, style: row, gap: 7.0, align: .Center }) { mut v =>
+                    let shown = !s.look.hidden[l.to_u64()]
+                    let eye = v.style(ui.Style { radius: 3.0, border_w: 1.0, border: .Some(muted()), bg: .Some(if shown { blue() } else { ui.Color.clear() }) })
+                    v.button_box("show", "", .Fixed { pt: 13.0 }, .Fixed { pt: 13.0 }, eye, .Show { layer: l })
+                    v.describe_click_label("Show ${layer_name(l)}")
+                    v.describe_switch(shown)
+                    v.rect("swatch", ui.Box { w: .Fixed { pt: 13.0 }, h: .Fixed { pt: 13.0 }, style: v.style(ui.Style { radius: 2.0, bg: .Some(layer_color(l).with_alpha(1.0)) }) })
+                    let name = v.style(ui.Style { font: ui.Font.sized(12.0, if on { ui.FACE_SEMIBOLD } else { ui.FACE_REGULAR }), color: .Some(if shown { ink() } else { muted() }), hover_bg: .Some(hot), bg: .Some(ui.Color.clear()), pad: ui.Insets.xy(3.0, 3.0) })
+                    v.button_box("name", layer_name(l), .Fill, .Fixed { pt: 22.0 }, name, .Layer { layer: l })
+                }
+            }
+        }
+        head(mut v, "nets", "NETS (${s.board.nets.len()})")
+        v.scroll("net-list", ui.Box { h: .Fill }) { mut v =>
+            for i in 0..s.board.nets.len() {
+                let on = s.look.net == .Some(s.board.nets[i].code)
+                let st = v.style(ui.Style { font: ui.Font.sized(12.0, ui.FACE_REGULAR), color: .Some(ink()), pad: ui.Insets.xy(10.0, 3.0), hover_bg: .Some(hot), bg: .Some(if on { blue().with_alpha(0.28) } else { ui.Color.clear() }) })
+                v.button_box("net-${i}", s.board.nets[i].name, .Fill, .Fixed { pt: 21.0 }, st, .Net { code: s.board.nets[i].code })
+            }
+        }
+    }
+}
+
+/// Copper from front to back, then the rest front before back, as KiCad lists them.
+pub fn panel_order(layers: Vec<u32>) -> Vec<u32> {
+    let out: Vec<u32> = []
+    for l in layers { if is_copper(l) { out.push(l) } }
+    for l in [36u32, 35, 38, 37, 40, 39, 42, 41, 43, 44, 45, 46, 47, 48, 50, 49, 52, 51] { if layers.contains(l) { out.push(l) } }
+    for l in layers { if l > 52 { out.push(l) } }
+    out
+}
+
+pub fn fixed(x: f32, digits: u8) -> str { let s = ""; std.text.push_f64(mut s, x.to_f64(), if digits > 9 { 9 } else { digits }); s }
+
+priv fn draw_status(mut v: ui.View<Msg>, s: State) {
+    let bar = v.style(ui.Style { pad: ui.Insets.xy(10.0, 0.0) })
+    v.row("status", ui.Box { h: .Fixed { pt: 26.0 }, style: bar, gap: 18.0, align: .Center }) { mut v =>
+        line(mut v, "xy", "X ${fixed(s.cursor.x, 4)}  Y ${fixed(s.cursor.y, 4)} mm", .Fixed { pt: 190.0 }, ink())
+        line(mut v, "zoom", "Zoom ${fixed(s.cam.k, 2)} px/mm", .Fixed { pt: 130.0 }, muted())
+        line(mut v, "grid", "Grid ${fixed(s.look.grid, 3)} mm", .Fixed { pt: 100.0 }, muted())
+        line(mut v, "layer", layer_name(s.look.active), .Fixed { pt: 90.0 }, muted())
+        line(mut v, "unrouted", "Unrouted ${s.board.unrouted}", .Fixed { pt: 90.0 }, if s.board.unrouted > 0 { rgb(0xffd042) } else { muted() })
+        line(mut v, "note", s.note, .Fill, ink())
+    }
+}

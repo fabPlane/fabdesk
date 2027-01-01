@@ -1,0 +1,71 @@
+/// KiCad's board layers: names, default colours, and which is drawn over which.
+/// Layer numbers are the API's `BoardLayer`. Numbers from 100 are drawn by the editor alone.
+namespace fabkicad
+
+pub const F_CU: u32 = 3
+pub const B_CU: u32 = 34
+pub const F_MASK: u32 = 42
+pub const EDGE: u32 = 47
+pub const PAD_WALL: u32 = 100
+pub const PAD_HOLE: u32 = 101
+pub const NPTH: u32 = 102
+pub const VIA_WALL: u32 = 103
+pub const VIA_HOLE: u32 = 104
+pub const RATSNEST: u32 = 105
+pub const LAYER_SLOTS: u64 = 106
+
+pub fn is_copper(l: u32) -> bool { l >= F_CU && l <= B_CU }
+
+pub fn layer_name(l: u32) -> str {
+    if l > F_CU && l < B_CU { return "In${l - F_CU}.Cu" }
+    if l >= 53 && l <= 61 { return "User.${l - 52}" }
+    if l >= 63 && l <= 98 { return "User.${l - 53}" }
+    match l {
+        3 => "F.Cu", 34 => "B.Cu", 35 => "B.Adhesive", 36 => "F.Adhesive", 37 => "B.Paste", 38 => "F.Paste"
+        39 => "B.Silkscreen", 40 => "F.Silkscreen", 41 => "B.Mask", 42 => "F.Mask", 43 => "User.Drawings", 44 => "User.Comments"
+        45 => "User.Eco1", 46 => "User.Eco2", 47 => "Edge.Cuts", 48 => "Margin", 49 => "B.Courtyard", 50 => "F.Courtyard"
+        51 => "B.Fab", 52 => "F.Fab", _ => "layer ${l}"
+    }
+}
+
+pub fn background() -> ui.Color { rgb(0x001023) }
+pub fn rgb(hex: u32) -> ui.Color { ui.Color.srgb((hex >> 16).to_u8(), ((hex >> 8) & 255).to_u8(), (hex & 255).to_u8(), 1.0) }
+
+const INNER: [u32; 12] = [0x7fc87f, 0xce7d2c, 0x4fcbcb, 0xdb628b, 0xa7a5c6, 0x28ccd9, 0xe8b2a7, 0xf2eda1, 0x8dcb81, 0xed7c33, 0x5bc3eb, 0xf76f8e]
+const USER: [u32; 4] = [0xc2c2c2, 0x5994dc, 0xb4dbd2, 0xd8c852]
+
+/// KiCad's "default" colour theme.
+pub fn layer_color(l: u32) -> ui.Color {
+    if l > F_CU && l < B_CU { return rgb(INNER[((l - 4) % 12).to_u64()]) }
+    if l >= 53 && l <= 60 { return rgb(USER[((l - 53) % 4).to_u64()]) }
+    if l >= 63 && l <= 98 { return rgb(USER[((l - 62) % 4).to_u64()]) }
+    match l {
+        3 => rgb(0xc83434), 34 => rgb(0x4d7fc4), 35 => rgb(0x000084), 36 => rgb(0x840084)
+        37 => rgb(0x00c2c2).with_alpha(0.902), 38 => rgb(0xb4a09a).with_alpha(0.902), 39 => rgb(0xe8b2a7), 40 => rgb(0xf2eda1)
+        41 => rgb(0x02ffee).with_alpha(0.4), 42 => rgb(0xd864ff).with_alpha(0.4), 43 => rgb(0xc2c2c2), 44 => rgb(0x5994dc)
+        45 => rgb(0xb4dbd2), 46 => rgb(0xd8c852), 47 => rgb(0xd0d2cd), 48 => rgb(0xff26e2), 49 => rgb(0x26e9ff), 50 => rgb(0xff26e2)
+        51 => rgb(0x585d84), 52 => rgb(0xafafaf), 61 => rgb(0xe8b2a7), 100 => rgb(0xc2c200), 101 => background()
+        102 => rgb(0x1ac4d2), 103 => rgb(0xececec), 104 => rgb(0xe3b72e), 105 => rgb(0x00f8ff).with_alpha(0.349), _ => rgb(0xc2c2c2)
+    }
+}
+
+/// Bottom first. The active layer's side of the board comes to the top of the stack, below the holes
+/// and drawings, as in pcbnew; an active technical layer goes above its own side's copper.
+pub fn draw_order(active: u32) -> Vec<u32> {
+    let front: [u32; 7] = [52, 50, 36, 38, 40, 42, 3]
+    let back: [u32; 7] = [51, 49, 35, 37, 39, 41, 34]
+    let on_back = false
+    for l in back { if l == active { on_back = true } }
+    let out: Vec<u32> = []
+    for l in if on_back { front } else { back } { out.push(l) }
+    for i in 0..30u32 { if B_CU - 1 - i != active { out.push(B_CU - 1 - i) } }
+    for l in if on_back { back } else { front } { if l != active { out.push(l) } }
+    if active != EDGE { out.push(active) }
+    for l in [100u32, 101, 102, 103, 104] { out.push(l) }
+    for i in 0..36u32 { if 98 - i != active { out.push(98 - i) } }
+    for i in 0..9u32 { if 61 - i != active { out.push(61 - i) } }
+    for l in [48u32, 46, 45, 44, 43] { if l != active { out.push(l) } }
+    out.push(EDGE)
+    out.push(RATSNEST)
+    out
+}

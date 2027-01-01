@@ -1,0 +1,282 @@
+/// Plane geometry in millimetres, KiCad's way up (y grows downwards): capsules, triangles, hit tests.
+namespace fabkicad
+
+@derive(Copy, Eq, Show) pub struct V2 { x: f32, y: f32 }
+
+pub fn V2.at(x: f32, y: f32) -> V2 { V2 { x, y } }
+pub fn V2.add(a: V2, b: V2) -> V2 { V2 { x: a.x + b.x, y: a.y + b.y } }
+pub fn V2.sub(a: V2, b: V2) -> V2 { V2 { x: a.x - b.x, y: a.y - b.y } }
+pub fn V2.len(a: V2) -> f32 { (a.x * a.x + a.y * a.y).sqrt() }
+
+/// Turns `p` about `o` by KiCad's angle, which runs counterclockwise on screen.
+pub fn V2.turned(p: V2, o: V2, degrees: f32) -> V2 {
+    let (s, c) = (degrees * PI / 180.0).sin_cos()
+    let d = p.sub(o)
+    V2 { x: o.x + d.x * c + d.y * s, y: o.y - d.x * s + d.y * c }
+}
+
+pub const PI: f32 = 3.1415927
+
+@derive(Copy, Eq, Show) pub struct Bounds { x0: f32 = 1.0e9, y0: f32 = 1.0e9, x1: f32 = -1.0e9, y1: f32 = -1.0e9 }
+
+pub fn Bounds.is_empty(b: Bounds) -> bool { b.x1 < b.x0 }
+pub fn Bounds.add(mut b: Bounds, p: V2, r: f32) {
+    b.x0 = std.f32.min(b.x0, p.x - r); b.y0 = std.f32.min(b.y0, p.y - r)
+    b.x1 = std.f32.max(b.x1, p.x + r); b.y1 = std.f32.max(b.y1, p.y + r)
+}
+pub fn Bounds.join(mut b: Bounds, o: Bounds) {
+    if o.is_empty() { return }
+    b.add(V2.at(o.x0, o.y0), 0.0)
+    b.add(V2.at(o.x1, o.y1), 0.0)
+}
+pub fn Bounds.meets(b: Bounds, o: Bounds) -> bool { b.x0 <= o.x1 && o.x0 <= b.x1 && b.y0 <= o.y1 && o.y0 <= b.y1 }
+pub fn Bounds.holds(b: Bounds, p: V2, r: f32) -> bool { p.x >= b.x0 - r && p.x <= b.x1 + r && p.y >= b.y0 - r && p.y <= b.y1 + r }
+pub fn Bounds.area(b: Bounds) -> f32 { if b.is_empty() { 0.0 } else { (b.x1 - b.x0) * (b.y1 - b.y0) } }
+pub fn Bounds.moved(b: Bounds, d: V2) -> Bounds { Bounds { x0: b.x0 + d.x, y0: b.y0 + d.y, x1: b.x1 + d.x, y1: b.y1 + d.y } }
+
+/// Everything within `r` of the segment `a`-`b`: a track, a via, a pen stroke. `a == b` is a disc.
+@derive(Copy, Eq, Show) pub struct Cap { a: V2, b: V2, r: f32 }
+
+/// `sharp` marks the sides shared with a neighbour (AB = 1, BC = 2, CA = 4), which must not be smoothed.
+@derive(Copy, Eq, Show) pub struct Tri { a: V2, b: V2, c: V2, sharp: u32 }
+
+pub fn distance(p: V2, a: V2, b: V2) -> f32 {
+    let d = b.sub(a)
+    let len2 = d.x * d.x + d.y * d.y
+    let t = if len2 <= 0.0 { 0.0 } else { std.f32.clamp(((p.x - a.x) * d.x + (p.y - a.y) * d.y) / len2, 0.0, 1.0) }
+    p.sub(V2.at(a.x + d.x * t, a.y + d.y * t)).len()
+}
+
+pub fn Cap.hit(c: Cap, p: V2, slack: f32) -> bool { distance(p, c.a, c.b) <= c.r + slack }
+
+priv fn cross(o: V2, a: V2, b: V2) -> f32 { (a.x - o.x) * (b.y - o.y) - (a.y - o.y) * (b.x - o.x) }
+
+pub fn Tri.hit(t: Tri, p: V2) -> bool {
+    let u = cross(t.a, t.b, p)
+    let v = cross(t.b, t.c, p)
+    let w = cross(t.c, t.a, p)
+    (u >= 0.0 && v >= 0.0 && w >= 0.0) || (u <= 0.0 && v <= 0.0 && w <= 0.0)
+}
+
+/// Points along the arc from `a` through `m` to `b`, both ends included, never more than `tol` off it.
+pub fn arc_points(a: V2, m: V2, b: V2, tol: f32) -> Vec<V2> {
+    // f64: a nearly straight arc has a far centre, and f32 would wobble.
+    let (ax, ay, bx, by, cx, cy) = (a.x.to_f64(), a.y.to_f64(), m.x.to_f64(), m.y.to_f64(), b.x.to_f64(), b.y.to_f64())
+    let d = 2.0 * ((bx - ax) * (cy - ay) - (by - ay) * (cx - ax))
+    let full = a == b
+    if d.abs() < 1.0e-9 && !full { return [a, b] }
+    let (b2, c2) = ((bx - ax) * (bx - ax) + (by - ay) * (by - ay), (cx - ax) * (cx - ax) + (cy - ay) * (cy - ay))
+    let ox = if full { (ax + bx) / 2.0 } else { ax + ((cy - ay) * b2 - (by - ay) * c2) / d }
+    let oy = if full { (ay + by) / 2.0 } else { ay + ((bx - ax) * c2 - (cx - ax) * b2) / d }
+    let r = ((ax - ox) * (ax - ox) + (ay - oy) * (ay - oy)).sqrt()
+    if r > 1.0e4 { return [a, b] }
+    let tau: f64 = 6.283185307179586
+    let from = (ay - oy).atan2(ax - ox)
+    let sweep = (cy - oy).atan2(cx - ox) - from
+    let mid = (by - oy).atan2(bx - ox) - from
+    if sweep <= 0.0 { sweep += tau }
+    if mid < 0.0 { mid += tau }
+    if mid > sweep { sweep -= tau }
+    let n = (sweep.abs() / arc_step(r, tol.to_f64())).ceil().to_u64()
+    if n < 1 { n = 1 }
+    let out: Vec<V2> = [a]
+    for i in 1..n {
+        let t = from + sweep * i.to_f64() / n.to_f64()
+        out.push(V2.at((ox + r * t.cos()).to_f32(), (oy + r * t.sin()).to_f32()))
+    }
+    out.push(b)
+    out
+}
+
+/// The largest turn a chord may make on a circle of radius `r` and stay within `tol` of it.
+priv fn arc_step(r: f64, tol: f64) -> f64 {
+    if r <= tol { return 1.5707963267948966 }
+    std.f64.clamp(2.0 * (1.0 - tol / r).acos(), 0.02, 1.5707963267948966)
+}
+
+pub fn circle_points(o: V2, r: f32, tol: f32) -> Vec<V2> {
+    let n = (2.0 * PI.to_f64() / arc_step(r.to_f64(), tol.to_f64())).ceil().to_u64()
+    Vec.from_fn(n) { i =>
+        let (s, c) = (2.0 * PI * i.to_f32() / n.to_f32()).sin_cos()
+        V2.at(o.x + r * c, o.y + r * s)
+    }
+}
+
+pub fn bezier_points(a: V2, b: V2, c: V2, d: V2) -> Vec<V2> {
+    Vec.from_fn(17) { i =>
+        let t = i.to_f32() / 16.0
+        let u = 1.0 - t
+        let (k0, k1, k2, k3) = (u * u * u, 3.0 * u * u * t, 3.0 * u * t * t, t * t * t)
+        V2.at(a.x * k0 + b.x * k1 + c.x * k2 + d.x * k3, a.y * k0 + b.y * k1 + c.y * k2 + d.y * k3)
+    }
+}
+
+pub fn stroke(points: [V2], r: f32, closed: bool, mut into: Vec<Cap>) {
+    for i in 1..points.len() { into.push(Cap { a: points[i - 1], b: points[i], r }) }
+    if closed && points.len() > 2 { into.push(Cap { a: points[points.len() - 1], b: points[0], r }) }
+}
+
+
+priv fn ring_area(p: [V2]) -> f32 {
+    let sum: f32 = 0.0
+    // Relative to the first point, so f32 keeps small rings far from the origin exact enough.
+    for i in 1..p.len() { sum += cross(p[0], p[i - 1], p[i]) }
+    sum
+}
+
+priv fn cleaned(p: [V2], ccw: bool) -> Vec<V2> {
+    let out: Vec<V2> = []
+    for q in p { if out.is_empty() || out[out.len() - 1] != q { out.push(q) } }
+    while out.len() > 1 && out[0] == out[out.len() - 1] { out.truncate(out.len() - 1) }
+    if (ring_area(out) > 0.0) != ccw { out.reverse() }
+    out
+}
+
+/// KiCad joins a zone's holes to its outline by level cuts of no width, there and back. Smoothing both
+/// sides of one would leave a faint seam, so they are not real edges either.
+priv fn uncut(ring: [V2], mut outer: Vec<bool>) {
+    let level: Vec<u64> = []
+    let n = ring.len
+    for i in 0..ring.len { if ring[i].y == ring[(i + 1) % n].y { level.push(i) } }
+    level.sort_by { i, j => if ring[i].y < ring[j].y { .Less } else if ring[i].y > ring[j].y { .Greater } else { .Equal } }
+    for k in 0..level.len() {
+        let i = level[k]
+        for m in k + 1..level.len() {
+            let j = level[m]
+            if ring[j].y != ring[i].y { break }
+            if ring[i].x == ring[(j + 1) % n].x && ring[(i + 1) % n].x == ring[j].x { outer[i] = false; outer[j] = false }
+        }
+    }
+}
+
+/// Cuts a polygon with holes into triangles by clipping ears. Holes are first joined to the outline
+/// by a bridge, so what is clipped is always one ring.
+pub fn triangulate(outline: [V2], holes: [Vec<V2>], mut into: Vec<Tri>) {
+    let edge = cleaned(outline, true)
+    if edge.len() < 3 { return }
+    let ring: Vec<V2> = move edge
+    // `outer[i]`: the side from point i to the next is a real edge of the polygon, not a cut.
+    let outer: Vec<bool> = Vec.filled(ring.len(), true)
+    uncut(ring, mut outer)
+    let inner: Vec<Vec<V2>> = []
+    for h in holes { let c = cleaned(h, false); if c.len() >= 3 { inner.push(move c) } }
+    inner.sort_by { a, b => if rightmost(a) > rightmost(b) { .Less } else { .Greater } }
+    for h in inner { bridge(mut ring, mut outer, h) }
+    clip_ears(move ring, move outer, mut into)
+}
+
+priv fn rightmost(p: Vec<V2>) -> f32 { let x: f32 = -1.0e9; for q in p { x = std.f32.max(x, q.x) }; x }
+
+/// Joins hole `h` to `ring` at a corner it can see (Eberly's method, from the hole's rightmost point).
+priv fn bridge(mut ring: Vec<V2>, mut outer: Vec<bool>, h: Vec<V2>) {
+    let hi: u64 = 0
+    for i in 0..h.len() { if h[i].x > h[hi].x { hi = i } }
+    let m = h[hi]
+    let best: Option<u64> = .None
+    let at: f32 = 1.0e9
+    for i in 0..ring.len() {
+        let (a, b) = (ring[i], ring[(i + 1) % ring.len()])
+        // Inside is left of the outline, so only a side running this way can face the hole from the right.
+        if a.y > m.y || b.y <= m.y { continue }
+        let x = a.x + (m.y - a.y) * (b.x - a.x) / (b.y - a.y)
+        if x < m.x || x >= at { continue }
+        at = x
+        best = .Some(if a.x > b.x { i } else { (i + 1) % ring.len() })
+    }
+    let .Some(pick) = best else { return }
+    // A corner inside the triangle (m, hit, pick) would block the view: take the one nearest the ray.
+    let hit = V2.at(at, m.y)
+    let corner = ring[pick]
+    let slope: f32 = 1.0e9
+    for i in 0..ring.len() {
+        let q = ring[i]
+        if q == corner || q.x < m.x { continue }
+        if !(Tri { a: m, b: hit, c: corner, sharp: 0 }).hit(q) { continue }
+        let tan = (q.y - m.y).abs() / std.f32.max(q.x - m.x, 1.0e-9)
+        let prev = ring[(i + ring.len() - 1) % ring.len()]
+        let next = ring[(i + 1) % ring.len()]
+        if tan < slope && in_corner(prev, q, next, m) { slope = tan; pick = i }
+    }
+    let joined: Vec<V2> = Vec.with_capacity(ring.len() + h.len() + 2)
+    let sides: Vec<bool> = Vec.with_capacity(ring.len() + h.len() + 2)
+    for i in 0..=pick { joined.push(ring[i]); sides.push(if i == pick { false } else { outer[i] }) }
+    for k in 0..=h.len() { joined.push(h[(hi + k) % h.len()]); sides.push(k < h.len()) }
+    joined.push(ring[pick]); sides.push(outer[pick])
+    for i in pick + 1..ring.len() { joined.push(ring[i]); sides.push(outer[i]) }
+    ring = move joined
+    outer = move sides
+}
+
+/// Whether `p` lies inside the polygon as seen from its corner `q`.
+priv fn in_corner(prev: V2, q: V2, next: V2, p: V2) -> bool {
+    if cross(prev, q, next) >= 0.0 { cross(prev, q, p) >= 0.0 && cross(q, next, p) >= 0.0 }
+    else { cross(prev, q, p) >= 0.0 || cross(q, next, p) >= 0.0 }
+}
+
+priv fn clip_ears(move pts: Vec<V2>, move outer: Vec<bool>, mut into: Vec<Tri>) {
+    let n = pts.len()
+    let prev: Vec<u64> = Vec.from_fn(n) { i => (i + n - 1) % n }
+    let next: Vec<u64> = Vec.from_fn(n) { i => (i + 1) % n }
+    // Only a reflex corner can lie inside an ear. Corners never turn reflex by clipping, so this only shrinks.
+    let reflex: Vec<u64> = []
+    for i in 0..n { if cross(pts[prev[i]], pts[i], pts[next[i]]) < 0.0 { reflex.push(i) } }
+    let left = n
+    let at: u64 = 0
+    let missed: u64 = 0
+    while left > 3 {
+        let (p, q) = (prev[at], next[at])
+        let turn = cross(pts[p], pts[at], pts[q])
+        // After a whole fruitless round the ring crosses itself: cut any convex corner and carry on.
+        let forced = missed > left
+        let ear = turn > 0.0 && (forced || !blocked(pts, prev, next, mut reflex, p, at, q))
+        if ear || turn == 0.0 || missed > 2 * left {
+            if turn != 0.0 { split_sliver(Tri { a: pts[p], b: pts[at], c: pts[q], sharp: sharp_sides(outer[p], outer[at], false) }, mut into) }
+            // The new side p-q is a cut, unless the corner was flat and both halves were real edges.
+            outer[p] = turn == 0.0 && outer[p] && outer[at]
+            next[p] = q
+            prev[q] = p
+            next[at] = at
+            left -= 1
+            missed = 0
+            // Skipping a corner keeps long runs from turning into fans of slivers.
+            at = next[q]
+        } else { at = q; missed += 1 }
+    }
+    let (p, q) = (prev[at], next[at])
+    if cross(pts[p], pts[at], pts[q]) != 0.0 { split_sliver(Tri { a: pts[p], b: pts[at], c: pts[q], sharp: sharp_sides(outer[p], outer[at], outer[q]) }, mut into) }
+}
+
+priv fn sharp_sides(ab: bool, bc: bool, ca: bool) -> u32 { (if ab { 0u32 } else { 1 }) | (if bc { 0u32 } else { 2 }) | (if ca { 0u32 } else { 4 }) }
+
+priv fn blocked(pts: Vec<V2>, prev: Vec<u64>, next: Vec<u64>, mut reflex: Vec<u64>, p: u64, at: u64, q: u64) -> bool {
+    let (a, b, c) = (pts[p], pts[at], pts[q])
+    let (x0, x1) = (std.f32.min(a.x, std.f32.min(b.x, c.x)), std.f32.max(a.x, std.f32.max(b.x, c.x)))
+    let (y0, y1) = (std.f32.min(a.y, std.f32.min(b.y, c.y)), std.f32.max(a.y, std.f32.max(b.y, c.y)))
+    let i: u64 = 0
+    while i < reflex.len() {
+        let r = reflex[i]
+        if next[r] == r { reflex[i] = reflex[reflex.len() - 1]; reflex.truncate(reflex.len() - 1); continue }
+        i += 1
+        let v = pts[r]
+        if v.x < x0 || v.x > x1 || v.y < y0 || v.y > y1 || v == a || v == b || v == c { continue }
+        if !(Tri { a, b, c, sharp: 0 }).hit(v) { continue }
+        if cross(pts[prev[r]], v, pts[next[r]]) < 0.0 { return true }
+    }
+    false
+}
+
+/// The renderer shades a triangle's whole bounding box, so a long slanted sliver costs far more than it
+/// covers. Halves its longest side until the pieces fit their boxes well enough.
+pub fn split_sliver(t: Tri, mut into: Vec<Tri>) {
+    let (w, h) = (std.f32.max(t.a.x, std.f32.max(t.b.x, t.c.x)) - std.f32.min(t.a.x, std.f32.min(t.b.x, t.c.x)), std.f32.max(t.a.y, std.f32.max(t.b.y, t.c.y)) - std.f32.min(t.a.y, std.f32.min(t.b.y, t.c.y)))
+    let area = ((t.b.x - t.a.x) * (t.c.y - t.a.y) - (t.b.y - t.a.y) * (t.c.x - t.a.x)).abs() / 2.0
+    if w * h < 4.0 || w * h < area * 8.0 { into.push(t); return }
+    let (ab, bc, ca) = (t.b.sub(t.a).len(), t.c.sub(t.b).len(), t.a.sub(t.c).len())
+    // Turn it so that a-b is the longest side; the flags go round with the sides.
+    let u = if ab >= bc && ab >= ca { t }
+        else if bc >= ca { Tri { a: t.b, b: t.c, c: t.a, sharp: (t.sharp >> 1) | ((t.sharp & 1) << 2) } }
+        else { Tri { a: t.c, b: t.a, c: t.b, sharp: (t.sharp >> 2) | ((t.sharp & 3) << 1) } }
+    let m = V2.at((u.a.x + u.b.x) / 2.0, (u.a.y + u.b.y) / 2.0)
+    split_sliver(Tri { a: u.a, b: m, c: u.c, sharp: (u.sharp & 5) | 2 }, mut into)
+    split_sliver(Tri { a: m, b: u.b, c: u.c, sharp: (u.sharp & 3) | 4 }, mut into)
+}
