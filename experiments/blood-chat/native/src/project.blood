@@ -8,7 +8,7 @@ const LIST_W: f32 = 256.0
 /// What sits on the accent color.
 fn dark_ink() -> ui.Color { ui.Color.from_rgb(0x10291fu32, 1.0) }
 
-@derive(Copy, Eq) pub enum Look { Accent, Border, Ghost }
+@derive(Copy, Eq) pub enum Tone { Accent, Border, Ghost }
 
 /// Text cut to fit `w` points.
 fn fit(mut v: ui.View<Msg>, text: str, font: ui.Font, w: f32) -> str {
@@ -22,18 +22,18 @@ fn fit(mut v: ui.View<Msg>, text: str, font: ui.Font, w: f32) -> str {
     }
 }
 
-fn press(mut v: ui.View<Msg>, key: str, icon: str, label: str, h: f32, size: f32, look: Look, to: Nav) {
-    let st = v.style(match look {
+fn press(mut v: ui.View<Msg>, key: str, icon: str, label: str, h: f32, size: f32, tone: Tone, to: Nav) {
+    let st = v.style(match tone {
         .Accent => ui.Style { radius: 8.0, bg: .Some(accent()), hover_bg: .Some(ui.Color.over_srgb(accent(), ink(), 0.25)), pad: ui.Insets.xy(12.0, 0.0) }
         .Border => ui.Style { radius: 8.0, border_w: 1.0, border: .Some(edge()), bg: .Some(panel_low()), hover_bg: .Some(panel()), pad: ui.Insets.xy(12.0, 0.0) }
         .Ghost => ui.Style { radius: 8.0, bg: .Some(ui.Color.clear()), hover_bg: .Some(panel()), pad: ui.Insets.xy(12.0, 0.0) }
     })
-    let color = if look is .Accent { dark_ink() } else { ink() }
+    let color = if tone is .Accent { dark_ink() } else { ink() }
     v.row(key, ui.Box { w: .Hug, h: .Fixed { pt: h }, gap: 7.0, align: .Center, justify: .Center, style: st }) { mut v =>
         v.on_click(.Nav { to })
         v.describe_click_label(label)
         if !icon.is_empty() { symbol(mut v, "icon", icon, size + 3.0, size, color) }
-        words(mut v, "label", label, size, if look is .Accent { ui.FACE_SEMIBOLD } else { ui.FACE_MEDIUM }, color)
+        words(mut v, "label", label, size, if tone is .Accent { ui.FACE_SEMIBOLD } else { ui.FACE_MEDIUM }, color)
     }
 }
 
@@ -295,7 +295,7 @@ priv fn draw_parts(mut v: ui.View<Msg>, s: Shell) {
         v.col("table", ui.Box { style: table }) { mut v =>
             v.row("head", ui.Box { h: .Fixed { pt: 43.0 }, align: .Center, style: v.style(ui.Style { bg: .Some(panel()) }) }) { mut v =>
                 v.spacer("pad", .Fixed { pt: 40.0 }, .Fixed { pt: 1.0 })
-                for c in [("ix", "#", 40.0), ("ref", "Ref", 130.0), ("part", "Part", 0.0), ("type", "Type", 100.0), ("each", "Per build", 90.0), ("all", "For ${builds} builds", 120.0), ("mpn", "Part number", 220.0)] {
+                for c in [("ix", "#", 40.0f32), ("ref", "Ref", 130.0), ("part", "Part", 0.0), ("type", "Type", 100.0), ("each", "Per build", 90.0), ("all", "For ${builds} builds", 120.0), ("mpn", "Part number", 220.0)] {
                     cell(mut v, c.0, c.1, if c.2 == 0.0 { .Fill } else { .Fixed { pt: c.2 } }, 11.0, ui.FACE_SEMIBOLD, muted())
                 }
             }
@@ -409,7 +409,7 @@ priv fn draw_checks(mut v: ui.View<Msg>, s: Shell) {
         let table = v.style(ui.Style { radius: 10.0, border_w: 1.0, border: .Some(edge()), bg: .Some(panel_low()), clip_children: true })
         v.col("table", ui.Box { style: table }) { mut v =>
             v.row("head", ui.Box { h: .Fixed { pt: 44.0 }, align: .Center, style: v.style(ui.Style { bg: .Some(panel()), pad: ui.Insets.xy(13.0, 0.0) }) }) { mut v =>
-                for c in [("src", "SRC", 68.0), ("severity", "SEVERITY", 123.0), ("type", "TYPE", 226.0), ("text", "DESCRIPTION", 0.0)] {
+                for c in [("src", "SRC", 68.0f32), ("severity", "SEVERITY", 123.0), ("type", "TYPE", 226.0), ("text", "DESCRIPTION", 0.0)] {
                     cell(mut v, c.0, c.1, if c.2 == 0.0 { .Fill } else { .Fixed { pt: c.2 } }, 11.0, ui.FACE_SEMIBOLD, muted())
                 }
             }
@@ -521,8 +521,8 @@ priv fn draw_files(mut v: ui.View<Msg>, s: Shell, width: f32) {
     v.row("files", ui.Box { h: .Fill }) { mut v =>
         draw_file_list(mut v, s)
         v.rect("line", ui.Box { w: .Fixed { pt: 1.0 }, h: .Fill, style: v.style(ui.Style { bg: .Some(edge()) }) })
-        let .Some(f) = s.file else { empty(mut v, 0.0, "folder", "Select a file", "Choose a saved file to preview it here. Images, models and manufacturing files are collected in Outputs."); return }
         if s.pdf is .Some(p) { draw_pdf(mut v, s, p); return }
+        let .Some(f) = s.file else { empty(mut v, 0.0, "folder", "Select a file", "Choose a saved file to preview it here. Images, models and manufacturing files are collected in Outputs."); return }
         if web_target(s) is .Some(_) { draw_web(mut v, s); return }
         v.col("file", ui.Box { h: .Fill }) { mut v =>
             let kind = file_kind(s.files[f].path)

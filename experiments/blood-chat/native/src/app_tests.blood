@@ -96,7 +96,7 @@ priv fn front_id(names: [str]) -> ui.Id {
 
 test "home opens its views, a project and the menu" {
     let r = AppRig.new()
-    assert r.scene.rect_of(nav_id("home")) is .None
+    assert r.scene.rect_of(front_id(["page", "bar"])) is .None
     r.press(front_id(["page", "everything", "views", "line", "switch", "projects"]))
     assert r.s.shell.screen is .Projects
     r.s.shell.find = "TWO"
