@@ -36,3 +36,19 @@ test("failed-run recovery instructions are visible outside folded activity", () 
   expect(split.history).toHaveLength(0);
   expect(split.answer?.parts).toEqual(failed.parts);
 });
+
+test("completed history and answer keep their identity across unrelated updates", () => {
+  const earlier = { ...message, id: "earlier" };
+  const first = splitCompletedActivity([earlier, message]);
+  const revisedEarlier = { ...earlier, contentMd: "Revised" };
+  const next = splitCompletedActivity([revisedEarlier, message]);
+  expect(next.history[0]).toBe(revisedEarlier);
+  expect(next.history[1]).toBe(first.history[1]!);
+  expect(next.answer).toBe(first.answer);
+
+  // Interrupting a completed run still displays its original message.
+  expect(splitCompletedActivity([message], true)).toEqual({ history: [message], answer: null });
+  const changed = { ...message, parts: [{ type: "text" as const, text: "Updated answer" }] };
+  expect(splitCompletedActivity([changed]).answer?.contentMd).toBe("Updated answer");
+  expect(splitCompletedActivity([changed]).answer).not.toBe(first.answer);
+});
