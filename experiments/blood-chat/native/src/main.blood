@@ -1,0 +1,187 @@
+namespace fabchat
+
+const WIN_W: f32 = 1280.0
+const WIN_H: f32 = 860.0
+
+/// With `FABCHAT_CORE` (the core's address) and `FABCHAT_TOKEN` this is the whole app. `FABCHAT_PAGE`
+/// is the built `web/` page; `demo.ts` sets all three. `FABCHAT_SHOW` picks the first place, such as
+/// `boards/3d`, and `FABCHAT_SHOT` saves a picture of it and quits.
+/// `FABCHAT_LOGO` is the PNG in the home header. `FABCHAT_DARKLINE` is darkline's built library, which makes PDFs native.
+///
+/// Without a core it shows one chat from `FABCHAT_THREAD`, a JSON file (a `Message[]` as the core
+/// returns it). `FABCHAT_FROM` skips that many messages.
+pub fn main() -> u8 {
+    provide {
+        std.sys.Host, ui.WindowHost, WebHost, PdfHost, http.DnsLookup, tls.Disabled // The core is on this machine and speaks plain HTTP.
+        http.ClientFetch(http.ClientFetchConfig { allow_http: true, allow_private_ips: true })
+    } {
+        if std.sys.Env.var("FABCHAT_CORE") is .Some(base) { start_app(base) } else { start_fixture() }
+    }
+}
+
+priv fn load(path: str) -> State needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    State.new(decode_thread(std.sys.Fs.read_text(path)?)?)
+}
+
+priv fn load_picture(mut sh: ui.Window, path: str, file: str) -> Option<Picture> needs { std.sys.Fs, ui.WindowHost } {
+    let pixels = try { image.decode(std.sys.Fs.read(file)?, image.Caps {})? } catch { _ => return .None }
+    let id = sh.upload_image(pixels.pixels.view_of(), pixels.w.to_u64(), pixels.h.to_u64())
+    if id.is_none() { return .None }
+    .Some(Picture { path: path.clone(), id, w: pixels.w.to_f32(), h: pixels.h.to_f32() })
+}
+
+fn start_fixture() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, ui.WindowHost } {
+    let path = std.sys.Env.var("FABCHAT_THREAD") ?? "../fixtures/thread.json"
+    let from = std.num.parse_u64(std.sys.Env.var("FABCHAT_FROM") ?? "0") ?? 0u64
+    let state = try { load(path)? } catch {
+        std.sys.IoError { .. } => { std.sys.Stdio.eprintln("cannot read ${path}"); return 1 }
+        std.Malformed { .. } => { std.sys.Stdio.eprintln("not UTF-8: ${path}"); return 1 }
+        std.json.Bad { .. } => { std.sys.Stdio.eprintln("not a thread: ${path}"); return 1 }
+    }
+    let skip = std.num.min(from, state.messages.len())
+    state.messages.drop_front(skip)
+    state.docs.drop_front(skip)
+
+    let sh = ui.Window.open(WIN_W, WIN_H, "fabPlane (Blood prototype)", .Dark, ui.SurfaceMode.Standard {})
+    if !sh.is_open() { return 2 }
+    defer sh.close()
+    let dir = std.path.parent(path) ?? "."
+    let pictures: Vec<Picture> = []
+    for m in state.messages {
+        for p in m.parts {
+            if p is .Image { path: rel } {
+                if load_picture(mut sh, rel, "${dir}/${rel}") is .Some(pic) { pictures.push(pic) }
+            }
+        }
+    }
+    state.pictures = move pictures
+
+    let scene = ui.Scene.open<Msg>(512, WIN_W, WIN_H)
+    // `run_with` measures with the window's own fonts. `ui.OutlineText` is a fixed-advance test double.
+    sh.run_with(mut scene, mut state, 12u64, draw, on)
+    0
+}
+
+/// Puts the web view where the last frame left its slot, or hides it.
+priv fn place_web(scene: ui.Scene<Msg>) needs { WebHost } {
+    if scene.surface(WEB_SLOT) is .Some(at) && at.visible {
+        WebHost.place(at.rect.x, at.rect.y, at.rect.w, at.rect.h, 1u32)
+    } else { WebHost.place(0.0, 0.0, 0.0, 0.0, 0u32) }
+}
+
+/// `run_with` has no hook between frames, so the app runs `ui`'s own loop by hand: input, then
+/// requests and messages from the page, then the frame, then the web view over its slot.
+fn start_app(base: str) -> u8 needs { WebHost, PdfHost, std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Clock, http.Client, ui.WindowHost } {
+    let core = Core { base: base.clone(), token: std.sys.Env.var("FABCHAT_TOKEN") ?? "" }
+    let page = std.sys.Env.var("FABCHAT_PAGE") ?? ""
+    let shot = std.sys.Env.var("FABCHAT_SHOT") ?? ""
+    let state = State.new([])
+    state.shell = Shell { live: true, areas: areas(), screen: .Home, jobs: [.Home, .GitHub] }
+    if std.sys.Env.var("FABCHAT_DARKLINE") is .Some(library) {
+        state.shell.can_pdf = PdfHost.load(std.bytes.of_str(library)) == 1u32
+        if !state.shell.can_pdf { std.sys.Stdio.eprintln("PDFs open in the web view: ${pdf_error()}") }
+    }
+    defer PdfHost.close()
+    run_jobs(core, mut state)
+    if std.sys.Env.var("FABCHAT_SHOW") is .Some(place) { show_first(mut state.shell, place) }
+
+    let sh = ui.Window.open(WIN_W, WIN_H, "fabPlane (Blood prototype)", .Dark, ui.SurfaceMode.Standard {})
+    if !sh.is_open() { return 2 }
+    defer sh.close()
+    if std.sys.Env.var("FABCHAT_LOGO") is .Some(file) {
+        if load_picture(mut sh, "", file) is .Some(logo) { state.shell.logo = logo.id }
+    }
+    let scene = ui.Scene.open<Msg>(1024, WIN_W, WIN_H)
+    let web = Web {}
+    let boot = "{\"core\":${quoted(core.base)},\"token\":${quoted(core.token)}}"
+    web.opened = WebHost.open(std.bytes.of_str(page), std.bytes.of_str(boot)) == 1u32
+    if !web.opened { state.shell.web_error = "The web view could not start, so only the native screens work." }
+    defer WebHost.close()
+
+    let ev: buf<ui.engine.HostEvent> = std.buf.filled<ui.engine.HostEvent>(16, ui.engine.HostEvent { kind: 0u32, mods: 0u32, a: 0, b: 0, t_ns: 0u64 })
+    let inbox = std.bytes.Bytes.zeroed(64 * 1024)
+    let settled = 0u64
+    loop {
+        let open = {
+            let into: [ui.engine.HostEvent] = std.buf.slice_mut<ui.engine.HostEvent>(mut ev, 0u64, 16u64)
+            sh.poll_inputs_with(12u64, mut into, mut scene, mut state, ui.OutlineText { advance: 8.5 }, draw, on)
+        }
+        if !open { break }
+        if run_jobs(core, mut state) { scene.invalidate() }
+        loop {
+            let n = WebHost.poll(mut inbox.slice_mut(0, inbox.len()))
+            if n == 0 { break }
+            let text = std.text.from_utf8_lossy(inbox.view_range(0, n))
+            if hear(mut web, mut state.shell, decode_page_message(text)) { scene.invalidate() }
+        }
+        if next_script(mut web, state.shell) is .Some(js) { WebHost.eval(std.bytes.of_str(js)) }
+        let kind = scene.step_host_with(state, mut sh, draw)
+        if !(kind is .Idle) || sh.has_pending_submit() { let _ = sh.present(mut scene, kind, scene.wants_frame()) }
+        place_web(scene)
+        if state.shell.picture is .Some(_) {
+            let taken = std.mem.replace(mut state.shell.picture, .None)
+            if move taken is .Some(pixels) {
+                let id = sh.upload_image(pixels.pixels.view_of(), pixels.w.to_u64(), pixels.h.to_u64())
+                if !id.is_none() { state.shell.board_image = .Some(Picture { path: "", id, w: pixels.w.to_f32(), h: pixels.h.to_f32() }); scene.invalidate() }
+            }
+        }
+        // `ui` has no call that scrolls to the end, so a loaded chat gets one long turn of the wheel.
+        if state.shell.to_end && !state.shell.jobs.any({ j => j is .Messages { .. } }) {
+            state.shell.to_end = false
+            if scene.rect_of(thread_id(state.shell)) is .Some(at) {
+                scene.input_with(mut state, .Wheel { x: at.x + at.w / 2.0, y: at.y + at.h / 2.0, dx: 0.0, dy: 10_000_000.0 }, draw, on)
+                scene.invalidate()
+            }
+        }
+        if paint_pdf(mut sh, scene, mut state.shell) { scene.invalidate() }
+
+        if shot.is_empty() { continue }
+        // Give the page time to load its data, then take one picture.
+        let waiting = !state.shell.jobs.is_empty() || (web_target(state.shell) is .Some(_) && !web.shown)
+        if waiting { settled = 0; continue }
+        settled += 1
+        if settled == 500 {
+            if !sh.screenshot("${shot}.base.png") { std.sys.Stdio.eprintln("no picture"); return 3 }
+            WebHost.capture(std.bytes.of_str("${shot}.base.png"), std.bytes.of_str(shot))
+        }
+        if settled > 500 && WebHost.captured() != 0u32 { return if WebHost.captured() == 1u32 { 0 } else { 3 } }
+    }
+    0
+}
+
+/// Opens `area/tab` of the first project, or a screen by name. `+chat`, `+areas` and `+more` at the
+/// end also open the chat or a menu.
+fn show_first(mut s: Shell, place: str) {
+    let parts = std.text.split(place, "+")
+    show_place(mut s, parts[0])
+    if s.screen is .Project { s.assist = false }
+    for extra in parts {
+        if extra == "chat" && parts.len() > 1 && s.screen is .Project { go(mut s, .Assist { on: true }) }
+        if extra == "areas" { s.menu = .Areas }
+        if extra == "more" { s.menu = .More }
+    }
+}
+
+priv fn show_place(mut s: Shell, place: str) {
+    for named in [("home", Screen.Home), ("projects", .Projects), ("new-project", .NewProject), ("import", .Import), ("catalog", .Catalog), ("work", .Work), ("inventory", .Inventory), ("settings", .Settings), ("all-settings", .Settings)] {
+        if place == named.0 { go(mut s, .Screen { to: named.1 }); return }
+    }
+    if s.projects.is_empty() { return }
+    go(mut s, .Project { ix: 0 })
+    if place == "chat" { go(mut s, .Screen { to: .Chat }); return }
+    let parts = std.text.split(place, "/")
+    // `files:<path>` opens one file.
+    if place.starts_with("files:") {
+        let .Some(at) = find_tab(s.areas, "files", "files") else { return }
+        // Opening the project queued this load already. A second one would close the file again.
+        s.jobs = []
+        go(mut s, .Area { ix: at.0 })
+        s.open_next = place[6..place.len()].clone()
+        return
+    }
+    let tab = if parts.len() > 1 { parts[1].clone() } else { "" }
+    if find_tab(s.areas, parts[0], tab) is .Some(at) {
+        go(mut s, .Area { ix: at.0 })
+        if at.1 > 0 { go(mut s, .Tab { ix: at.1 }) }
+    }
+}

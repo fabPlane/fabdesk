@@ -1,0 +1,169 @@
+/// The PDF viewer. darkline draws the page to pixels (`pdf.c`), Blood shows them. It has the same
+/// controls as the app's viewer (`packages/ui/src/board/ProjectPdf.tsx`): page, zoom, fit page and
+/// fit width. Without darkline's library a PDF opens in the web view, like before.
+namespace fabchat
+
+extern service PdfHost {
+    fn load(library: [u8]) -> u32 = "fabpdf_load"
+    fn open(bytes: [u8]) -> u32 = "fabpdf_open"
+    fn close() = "fabpdf_close"
+    fn width(page: u32) -> f32 = "fabpdf_width"
+    fn height(page: u32) -> f32 = "fabpdf_height"
+    fn render(page: u32, scale: f32, x: u32, y: u32, w: u32, h: u32, mut out: [u8]) -> u32 = "fabpdf_render"
+    fn error(mut out: [u8]) -> u64 = "fabpdf_error"
+}
+
+priv const MARGIN: f32 = 16.0
+priv const MIN_ZOOM: f32 = 0.05
+priv const MAX_ZOOM: f32 = 8.0
+
+@derive(Copy, Eq) pub enum Fit { Page, Width, Free }
+
+@derive(Copy, Eq) pub enum PdfMove {
+    Next
+    Prev
+    /// Zooms around the middle of what shows.
+    Zoom { by: f32 }
+    Fit { to: Fit }
+    /// Moves the page under the window by points.
+    Scroll { dx: f32, dy: f32 }
+    Grab
+    Drag { dx: f32, dy: f32 }
+}
+
+pub struct Pdf {
+    pub sizes: Vec<ui.Size>
+    pub page: u64 = 0
+    pub fit: Fit = .Page
+    pub zoom: f32 = 1.0
+    pub x: f32 = 0.0
+    pub y: f32 = 0.0
+    pub grab_x: f32 = 0.0
+    pub grab_y: f32 = 0.0
+    /// The space the page may use. The window loop measures it after a frame.
+    pub room: ui.Size = ui.Size { w: 0.0, h: 0.0 }
+    pub drawn: Option<PdfTile> = .None
+}
+
+/// The part of the page that shows, in points at `zoom`. Only this part is drawn, so a large sheet
+/// at a high zoom costs no more than a small one.
+@derive(Copy, Eq) pub struct PdfTile { pub page: u64, pub zoom: f32, pub x: f32, pub y: f32, pub w: f32, pub h: f32, pub density: f32 }
+
+pub fn Pdf.shown(p: Pdf, density: f32) -> PdfTile {
+    let size = p.sizes[p.page]
+    let room_w = std.num.max(p.room.w - 2.0 * MARGIN, 1.0)
+    let room_h = std.num.max(p.room.h - 2.0 * MARGIN, 1.0)
+    let zoom = match p.fit {
+        .Page => std.num.min(room_w / size.w, room_h / size.h)
+        .Width => room_w / size.w
+        .Free => p.zoom
+    }
+    zoom = std.num.max(std.num.min(zoom, MAX_ZOOM), MIN_ZOOM)
+    let w = std.num.min(size.w * zoom, room_w)
+    let h = std.num.min(size.h * zoom, room_h)
+    PdfTile {
+        page: p.page, zoom, w, h, density
+        x: std.num.max(std.num.min(p.x, size.w * zoom - w), 0.0)
+        y: std.num.max(std.num.min(p.y, size.h * zoom - h), 0.0)
+    }
+}
+
+pub fn pdf_move(mut p: Pdf, to: PdfMove) {
+    let now = p.shown(1.0)
+    match to {
+        .Next => if p.page + 1 < p.sizes.len() { p.page += 1; p.y = 0.0 }
+        .Prev => if p.page > 0 { p.page -= 1; p.y = 0.0 }
+        .Fit { to: fit } => { p.fit = fit; p.x = 0.0; p.y = 0.0 }
+        .Zoom { by } => {
+            p.fit = .Free
+            p.zoom = std.num.max(std.num.min(now.zoom * by, MAX_ZOOM), MIN_ZOOM)
+            let k = p.zoom / now.zoom
+            p.x = (now.x + now.w / 2.0) * k - p.shown(1.0).w / 2.0
+            p.y = (now.y + now.h / 2.0) * k - p.shown(1.0).h / 2.0
+        }
+        .Scroll { dx, dy } => { p.x = now.x + dx; p.y = now.y + dy }
+        .Grab => { p.grab_x = now.x; p.grab_y = now.y }
+        .Drag { dx, dy } => { p.x = p.grab_x - dx; p.y = p.grab_y - dy }
+    }
+    // Keep what is off the edge from adding up, or scrolling back would lag behind.
+    let next = p.shown(1.0)
+    p.x = next.x
+    p.y = next.y
+}
+
+pub fn is_pdf(path: str) -> bool { path.ends_with(".pdf") || path.ends_with(".PDF") }
+
+pub fn pdf_error() -> str needs { PdfHost } {
+    let out = std.bytes.Bytes.zeroed(256)
+    let n = PdfHost.error(mut out.slice_mut(0, 256))
+    std.text.from_utf8_lossy(out.view_range(0, n))
+}
+
+/// Opens a downloaded PDF at its first page.
+pub fn open_pdf(bytes: [u8]) -> Option<Pdf> needs { PdfHost } {
+    let pages = PdfHost.open(bytes)
+    if pages == 0u32 { return .None }
+    .Some(Pdf { sizes: [ui.Size { w: std.num.max(PdfHost.width(n), 1.0), h: std.num.max(PdfHost.height(n), 1.0) } for n in 0u32..pages] })
+}
+
+pub fn sheet_id() -> ui.Id { ui.key("front").child("page").child("body").child("main").child("files").child("pdf").child("sheet") }
+
+/// Draws the page again when what shows has changed. Returns true when the window must redraw. It
+/// blocks the window for as long as darkline takes, about 10 to 50 ms for a dense sheet.
+pub fn paint_pdf(mut sh: ui.Window, scene: ui.Scene<Msg>, mut s: Shell) -> bool needs { PdfHost, ui.WindowHost } {
+    if s.pdf is .None { return false }
+    let .Some(at) = scene.rect_of(sheet_id()) else { return false }
+    let density = std.num.max(sh.pixel_size().w.to_f32() / std.num.max(scene.vp().w, 1.0), 1.0)
+    let taken = std.mem.replace(mut s.pdf, .None)
+    let .Some(open) = move taken else { return false }
+    let p = move open
+    p.room = ui.Size { w: at.w, h: at.h }
+    let want = p.shown(density)
+    let same = p.drawn is .Some(old) && old == want
+    p.drawn = .Some(want)
+    s.pdf = .Some(move p)
+    if same { return false }
+    let w = std.num.max((want.w * density).to_u32(), 1u32)
+    let h = std.num.max((want.h * density).to_u32(), 1u32)
+    let pixels = std.bytes.Bytes.zeroed(w.to_u64() * h.to_u64() * 4)
+    let ok = PdfHost.render(want.page.to_u32(), want.zoom * density, (want.x * density).to_u32(), (want.y * density).to_u32(), w, h, mut pixels.slice_mut(0, pixels.len()))
+    if ok == 0u32 { s.error = "This page could not be drawn: ${pdf_error()}"; return true }
+    s.pdf_image = sh.replace_image(s.pdf_image, pixels.view_of(), w.to_u64(), h.to_u64())
+    true
+}
+
+priv fn pdf_button(mut v: ui.View<Msg>, key: str, label: str, off: bool, to: PdfMove) {
+    ui.kit.button(mut v, key, label, ui.kit.ButtonStyle { kind: .Ghost, size: .Sm, disabled: off }, .Dark, .Nav { to: .Pdf { to } })
+}
+
+pub fn draw_pdf(mut v: ui.View<Msg>, s: Shell, p: Pdf) {
+    let now = p.shown(1.0)
+    v.col("pdf", ui.Box { h: .Fill }) { mut v =>
+        v.row("bar", ui.Box { h: .Fixed { pt: 44.0 }, gap: 6.0, align: .Center, style: v.style(ui.Style { bg: .Some(panel_low()), pad: ui.Insets.xy(12.0, 0.0) }) }) { mut v =>
+            pdf_button(mut v, "prev", "Previous", p.page == 0, .Prev)
+            v.text("page", "Page ${p.page + 1} of ${p.sizes.len()}", v.style(plain(12.5, ui.FACE_REGULAR, ink())))
+            pdf_button(mut v, "next", "Next", p.page + 1 >= p.sizes.len(), .Next)
+            pdf_button(mut v, "out", "–", now.zoom <= MIN_ZOOM, .Zoom { by: 0.8 })
+            v.text("zoom", "${(now.zoom * 100.0 + 0.5).to_u32()}%", v.style(plain(12.5, ui.FACE_REGULAR, muted())))
+            pdf_button(mut v, "in", "+", now.zoom >= MAX_ZOOM, .Zoom { by: 1.25 })
+            pdf_button(mut v, "fit-page", "Fit page", p.fit is .Page, .Fit { to: .Page })
+            pdf_button(mut v, "fit-width", "Fit width", p.fit is .Width, .Fit { to: .Width })
+        }
+        v.col("sheet", ui.Box { h: .Fill, align: .Center, justify: .Center, style: v.style(ui.Style { clip_children: true }) }) { mut v =>
+            v.on_drag { ev => match ev.kind {
+                .Start => .Some(.Nav { to: .Pdf { to: .Grab } })
+                .Move => .Some(.Nav { to: .Pdf { to: .Drag { dx: ev.x - ev.start_x, dy: ev.y - ev.start_y } } })
+                .End | .Cancel => .None
+            } }
+            if p.drawn is .Some(tile) && !s.pdf_image.is_none() { v.image("tile", ui.Size { w: tile.w, h: tile.h }, s.pdf_image) }
+        }
+        // Unlike `on_drag`, this belongs after the node it listens on. Inside, it does nothing.
+        v.on_input_masked(ui.InputMask.of(.Wheel), |move ev| match ev.kind {
+            .Wheel { dx, dy, .. } => if ev.mods.cmd { ui.Reply.Send(Msg.Nav { to: .Pdf { to: .Zoom { by: if dy > 0.0 { 0.9 } else { 1.1 } } } }) }
+                else { ui.Reply.Send(Msg.Nav { to: .Pdf { to: .Scroll { dx, dy } } }) }
+            _ => ui.Reply.Pass
+        })
+        v.key(.PageDown, ui.Mods {}, .Nav { to: .Pdf { to: .Next } })
+        v.key(.PageUp, ui.Mods {}, .Nav { to: .Pdf { to: .Prev } })
+    }
+}

@@ -1,0 +1,103 @@
+/// The subset of `packages/protocol` the chat needs: `Message` and its `MessagePart` union.
+/// Decoding is tolerant on purpose: a part this build does not know becomes `Part.Unknown`
+/// and is shown as JSON, so a newer core can never blank the thread.
+namespace fabchat
+
+@derive(Copy, Eq, Show) pub enum Role { User, Assistant, Tool, System }
+
+pub enum Part {
+    Text { text: str }
+    Thinking { text: str }
+    ToolUse { id: str, name: str, input: str }
+    ToolResult { id: str, output: str, is_error: bool }
+    Image { path: str }
+    Approval { id: str, tool: str, input: str, summary: str, decision: str }
+    Question { id: str, question: str, options: Vec<str>, answer: Option<str> }
+    Unknown { kind: str, json: str }
+}
+
+pub struct Message { pub id: str, pub role: Role, pub parts: Vec<Part> }
+
+fn text_of(v: std.json.Value, key: str) -> str {
+    let .Some(found) = v.get_view(key) else { return "" }
+    found.as_str() ?? ""
+}
+
+priv fn pretty(v: std.json.Value) -> str {
+    let raw = v.encode()
+    std.json.format_pretty(raw) ?? raw
+}
+
+/// A string value as itself, anything else as pretty JSON.
+priv fn payload(v: std.json.Value, key: str) -> str {
+    let .Some(found) = v.get_view(key) else { return "" }
+    match found.as_str() { .Some(s) => s, .None => pretty(found) }
+}
+
+/// Text from an MCP `{ content: [{ type: "text", text }] }` result, else the payload itself.
+/// Mirrors `resultText` in `packages/ui/src/chat/ToolCallCard.tsx`.
+priv fn result_text(v: std.json.Value) -> str {
+    if v.get_view("output") is .Some(out) {
+        if out.get_view("content") is .Some(content) {
+            let lines: Vec<str> = []
+            for i in 0..content.len() {
+                if content.at_view(i) is .Some(item) {
+                    if text_of(item, "type") == "text" { lines.push(text_of(item, "text")) }
+                }
+            }
+            if lines.len() > 0 { return std.text.join(lines, "\n") }
+        }
+    }
+    payload(v, "output")
+}
+
+pub fn decode_part(v: std.json.Value) -> Part {
+    let kind = text_of(v, "type")
+    if kind == "text" { return .Text { text: text_of(v, "text") } }
+    if kind == "thinking" { return .Thinking { text: text_of(v, "text") } }
+    if kind == "tool_use" {
+        return .ToolUse { id: text_of(v, "id"), name: text_of(v, "name"), input: payload(v, "input") }
+    }
+    if kind == "tool_result" {
+        let failed = if v.get_view("isError") is .Some(e) { e.as_bool() ?? false } else { false }
+        return .ToolResult { id: text_of(v, "id"), output: result_text(v), is_error: failed }
+    }
+    if kind == "image" { return .Image { path: text_of(v, "path") } }
+    if kind == "approval" {
+        return .Approval {
+            id: text_of(v, "requestId"), tool: text_of(v, "tool"), input: payload(v, "input")
+            summary: text_of(v, "summary"), decision: text_of(v, "decision")
+        }
+    }
+    if kind == "question" {
+        let options: Vec<str> = []
+        if v.get_view("options") is .Some(list) {
+            for i in 0..list.len() {
+                if list.at_view(i) is .Some(o) { options.push(o.as_str() ?? "") }
+            }
+        }
+        let answer: Option<str> = if v.get_view("answer") is .Some(a) { a.as_str() } else { .None }
+        return .Question { id: text_of(v, "requestId"), question: text_of(v, "question"), options: move options, answer: move answer }
+    }
+    .Unknown { kind, json: pretty(v) }
+}
+
+pub fn decode_thread(src: str) -> Vec<Message> fails { std.json.Bad } {
+    let root = std.json.Value.parse(src)?
+    let out: Vec<Message> = []
+    for i in 0..root.len() {
+        let .Some(m) = root.at_view(i) else { continue }
+        let role_name = text_of(m, "role")
+        let role: Role = if role_name == "user" { .User } else if role_name == "tool" { .Tool }
+            else if role_name == "system" { .System } else { .Assistant }
+        let parts: Vec<Part> = []
+        if m.get_view("parts") is .Some(list) {
+            for p in 0..list.len() {
+                if list.at_view(p) is .Some(raw) { parts.push(decode_part(raw)) }
+            }
+        }
+        if parts.len() == 0 { parts.push(.Text { text: text_of(m, "contentMd") }) }
+        out.push(Message { id: text_of(m, "id"), role, parts: move parts })
+    }
+    out
+}

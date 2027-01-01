@@ -1,0 +1,425 @@
+/// The chat thread: state, drawing and updates. Colors are fabdesk's dark workspace
+/// palette (`packages/ui/src/layout/canvas-v6.css`), so native and web views meet without a seam.
+namespace fabchat
+
+pub const SIDEBAR_W: f32 = 220.0
+pub const COLUMN_W: f32 = 768.0
+/// The window's title bar is see-through and lies over the content, but it takes the clicks there.
+pub const TITLE_H: f32 = 32.0
+const BODY_PT: f32 = 14.0
+const CODE_PT: f32 = 12.5
+/// A code block draws one row per line, so very long ones stop here and say so.
+pub const MAX_CODE_LINES: u64 = 200
+
+pub struct Picture { pub path: str, pub id: ui.ImageId, pub w: f32, pub h: f32 }
+
+pub struct State {
+    pub messages: Vec<Message>
+    /// Parsed Markdown per message and part, so drawing never parses.
+    pub docs: Vec<Vec<Vec<Block>>>
+    pub pictures: Vec<Picture> = []
+    pub open: Vec<str> = []
+    pub picked: Option<u64> = .None
+    pub draft: str = ""
+    pub status: str = ""
+    /// Streaming replay of one text part: where it is, its full text and how much has arrived.
+    /// It keeps its own place because a message can be sent while it runs.
+    pub live_m: u64 = 0
+    pub live_p: u64 = 0
+    pub full: str = ""
+    pub arrived: u64 = 0
+    pub shell: Shell = Shell {}
+}
+
+@derive(Copy, Eq) pub enum Find { Project, File, Part, Check, Design, Builds }
+
+@derive(Eq) pub enum Msg {
+    Toggle { id: str }
+    Decide { id: str, approve: bool }
+    Pick { index: u64 }
+    Answer { id: str }
+    Draft { text: str }
+    /// Text typed in one of the search fields, or the build quantity.
+    Find { what: Find, text: str }
+    Send
+    Link { url: str }
+    Replay
+    Step
+    Nav { to: Nav }
+}
+
+priv fn doc_of(part: Part) -> Vec<Block> {
+    match part { .Text { text } => parse_markdown(text), .Question { question, .. } => parse_markdown(question), _ => [] }
+}
+
+pub fn State.new(move messages: Vec<Message>) -> State {
+    let docs = [[doc_of(p) for p in m.parts] for m in messages]
+    State { messages: move messages, docs: move docs }
+}
+
+priv fn rgb(hex: u32) -> ui.Color { ui.Color.from_rgb(hex, 1.0) }
+fn bg() -> ui.Color { rgb(0x151b1bu32) }
+priv fn side() -> ui.Color { rgb(0x111616u32) }
+fn panel() -> ui.Color { rgb(0x263232u32) }
+fn panel_low() -> ui.Color { rgb(0x1d2626u32) }
+fn line_color() -> ui.Color { rgb(0x2f3c3bu32) }
+fn ink() -> ui.Color { rgb(0xe3eee9u32) }
+fn muted() -> ui.Color { rgb(0x9aaea6u32) }
+fn accent() -> ui.Color { rgb(0x85d5b3u32) }
+fn danger() -> ui.Color { rgb(0xf0715fu32) }
+fn warning() -> ui.Color { rgb(0xe3b464u32) }
+priv fn code_bg() -> ui.Color { rgb(0x0e1313u32) }
+priv fn code_ink() -> ui.Color { rgb(0x98c777u32) }
+fn link_ink() -> ui.Color { rgb(0x60a5fau32) }
+
+fn plain(size: f32, face: u8, color: ui.Color) -> ui.Style {
+    ui.Style { font: ui.Font.sized(size, face), color: .Some(color) }
+}
+
+priv fn run_font(r: Run, size: f32, strong: bool) -> ui.Font {
+    if r.code { return ui.Font.sized(size - 1.5, ui.FACE_MONO) }
+    ui.Font.sized(size, if r.bold || strong { ui.FACE_SEMIBOLD } else { ui.FACE_REGULAR })
+}
+
+/// One wrapped paragraph of mixed styles.
+priv fn draw_runs(mut v: ui.View<Msg>, key: str, runs: Vec<Run>, width: f32, size: f32, strong: bool) {
+    let lines = break_lines(runs, width - 1.0) { r, s => v.measure_text(s, run_font(runs[r], size, strong)) }
+    v.col(key, ui.Box { w: .Fixed { pt: width }, gap: 3.0 }) { mut v =>
+        for l in 0..lines.len() {
+            v.row_ix(l, ui.Box { h: .Hug, align: .Baseline }) { mut v =>
+                for s in 0..lines[l].len() {
+                    // A space that hangs past the edge would make the host wrap the leaf to a second line.
+                    let shown = if s + 1 == lines[l].len() { lines[l][s].text.trim_end() } else { lines[l][s].text.clone() }
+                    let r = runs[lines[l][s].run]
+                    let font = run_font(r, size, strong)
+                    // The host has no italic face, so emphasis is shown by tone.
+                    let color = if r.link.len() > 0 { link_ink() } else if r.code { code_ink() }
+                        else if r.italic || r.strike { muted() } else { ink() }
+                    let lined = r.strike || r.link.len() > 0
+                    let w = if lined { v.measure_text(shown.trim_end(), font) } else { 0.0 }
+                    let st = v.style(ui.Style { bg: if r.code { .Some(code_bg()) } else { .None }, radius: 3.0 })
+                    v.row_ix(s, ui.Box { w: .Hug, h: .Hug, style: st }) { mut v =>
+                        if r.strike { let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(0.0, size * 0.62, w, 1.0), fill: muted() }) }
+                        if r.link.len() > 0 {
+                            let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(0.0, size * 1.15, w, 1.0), fill: link_ink() })
+                            v.on_click(.Link { url: r.link.clone() })
+                        }
+                        v.text("t", shown, v.style(ui.Style { font, color: .Some(color) }))
+                    }
+                }
+            }
+        }
+    }
+}
+
+priv fn tone_color(t: syntax.Tone) -> ui.Color {
+    match t {
+        .Keyword | .Operator => rgb(0xff7b72u32)
+        .StringLit | .Addition => rgb(0xa5d6ffu32)
+        .Comment => rgb(0x8b949eu32)
+        .Number | .Constant | .Property => rgb(0x79c0ffu32)
+        .Function | .Type => rgb(0xd2a8ffu32)
+        .Deletion => danger()
+        _ => ink()
+    }
+}
+
+/// ASCII in a fixed-pitch face needs one lookup, which spares the host's small width cache.
+priv fn code_rows(mut v: ui.View<Msg>, runs: Vec<Run>, width: f32, font: ui.Font) -> Vec<Vec<Seg>> {
+    let cell = v.measure_text("0", font)
+    break_lines(runs, width) { _, s => if s.is_ascii() { cell * s.len().to_f32() } else { v.measure_text(s, font) } }
+}
+
+/// Highlighted, fixed-pitch text. Lines wider than the box wrap: `ui` has no horizontal scroll
+/// container, which the React app's `<pre>` gets for free, and a row that is too narrow shortens
+/// its tokens to "…", which could hide part of a command someone is asked to approve.
+fn draw_code(mut v: ui.View<Msg>, key: str, text: str, lang: str, width: f32) {
+    let st = v.style(ui.Style { bg: .Some(code_bg()), radius: 8.0, border_w: 1.0, border: .Some(line_color()), pad: ui.Insets.xy(12.0, 10.0), clip_children: true })
+    let lines = std.text.lines(text)
+    v.col(key, ui.Box { w: .Fixed { pt: width }, style: st, gap: 2.0 }) { mut v =>
+        let lexer = syntax.start(lang)
+        let font = ui.Font.sized(CODE_PT, ui.FACE_MONO)
+        let spans: Vec<syntax.Span> = []
+        let shown = std.num.min(lines.len(), MAX_CODE_LINES)
+        for i in 0..shown {
+            spans.clear()
+            syntax.lex_line(mut lexer, lines[i], mut spans)
+            let runs = [Run { text: lines[i][s.start..s.end].clone() } for s in spans]
+            let rows = code_rows(mut v, runs, width - 26.0, font)
+            v.col_ix(i, ui.Box { min_h: 17.0, gap: 2.0 }) { mut v =>
+                for l in 0..rows.len() {
+                    v.row_ix(l, ui.Box { h: .Fixed { pt: 17.0 } }) { mut v =>
+                        for s in 0..rows[l].len() {
+                            let piece = if s + 1 == rows[l].len() { rows[l][s].text.trim_end() } else { rows[l][s].text.clone() }
+                            v.text_box("${s}", piece, .Hug, .Hug, v.style(ui.Style { font, color: .Some(tone_color(spans[rows[l][s].run].tone)) }))
+                        }
+                    }
+                }
+            }
+        }
+        if lines.len() > shown {
+            v.text("more", "${lines.len() - shown} more lines not drawn", v.style(plain(11.5, ui.FACE_REGULAR, muted())))
+        }
+    }
+}
+
+priv fn draw_table(mut v: ui.View<Msg>, key: str, b: Block, width: f32) {
+    if b.cols == 0 { return }
+    let col_w = width / b.cols.to_f32()
+    let st = v.style(ui.Style { radius: 6.0, border_w: 1.0, border: .Some(line_color()), clip_children: true })
+    v.col(key, ui.Box { w: .Fixed { pt: width }, style: st }) { mut v =>
+        for r in 0..b.cells.len() / b.cols {
+            let row_st = v.style(ui.Style { bg: if r == 0 { .Some(panel()) } else { .None } })
+            v.row_ix(r, ui.Box { style: row_st }) { mut v =>
+                for c in 0..b.cols {
+                    let cell_st = v.style(ui.Style { pad: ui.Insets.xy(10.0, 6.0) })
+                    v.col_ix(c, ui.Box { w: .Fixed { pt: col_w }, style: cell_st }) { mut v =>
+                        draw_runs(mut v, "c", b.cells[r * b.cols + c], col_w - 20.0, 13.0, r == 0)
+                    }
+                }
+            }
+        }
+    }
+}
+
+priv fn draw_block(mut v: ui.View<Msg>, ix: u64, b: Block, full: f32) {
+    let inset = b.quote.to_f32() * 14.0 + b.depth.to_f32() * 22.0
+    let width = std.num.max(full - inset, 80.0)
+    let st = v.style(ui.Style { pad: ui.Insets { left: inset, top: 0.0, right: 0.0, bottom: 0.0 }, clip_children: b.quote > 0 })
+    v.col_ix(ix, ui.Box { style: st }) { mut v =>
+        for q in 0..b.quote {
+            let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(q.to_f32() * 14.0, 0.0, 3.0, 4000.0), fill: line_color() })
+        }
+        if b.marker.len() > 0 {
+            let _ = v.paint_text(b.marker, ui.PaintText { at: ui.Rect.new(inset - 18.0, 0.0, 18.0, 18.0), color: muted(), font: ui.Font.sized(BODY_PT, ui.FACE_REGULAR) })
+        }
+        match b.kind {
+            .Heading => draw_runs(mut v, "b", b.runs, width, if b.level == 1 { 21.0 } else if b.level == 2 { 18.0 } else { 15.5 }, true)
+            .Para => draw_runs(mut v, "b", b.runs, width, BODY_PT, false)
+            .Code => draw_code(mut v, "b", b.text, b.lang, width)
+            .Html => draw_code(mut v, "b", b.text, "", width)
+            .Table => draw_table(mut v, "b", b, width)
+            .Rule => v.rect("b", ui.Box { h: .Fixed { pt: 1.0 }, style: v.style(ui.Style { bg: .Some(line_color()) }) })
+        }
+    }
+}
+
+fn draw_doc(mut v: ui.View<Msg>, key: str, doc: Vec<Block>, width: f32) {
+    v.col(key, ui.Box { w: .Fixed { pt: width }, gap: 10.0 }) { mut v =>
+        for i in 0..doc.len() { draw_block(mut v, i, doc[i], width) }
+    }
+}
+
+fn is_open(s: State, id: str) -> bool { s.open.any { o => o == id } }
+
+/// A one-line row that opens to show a payload.
+priv fn draw_fold(mut v: ui.View<Msg>, s: State, key: str, id: str, title: str, body: str, lang: str, color: ui.Color, width: f32) {
+    let opened = is_open(s, id)
+    v.col(key, ui.Box { gap: 6.0 }) { mut v =>
+        let label = if opened { "▾  ${title}" } else { "▸  ${title}" }
+        v.text("head", label, v.style(plain(13.0, ui.FACE_REGULAR, color)))
+        v.on_click(.Toggle { id: id.clone() })
+        if opened { draw_code(mut v, "body", body, lang, width) }
+    }
+}
+
+priv fn draw_approval(mut v: ui.View<Msg>, id: str, tool: str, input: str, summary: str, decision: str, width: f32) {
+    let pending = decision == "pending"
+    let edge = if pending { warning() } else if decision == "deny" { danger() } else { line_color() }
+    let st = v.style(ui.Style { radius: 8.0, border_w: 1.0, border: .Some(edge.with_alpha(0.6)), bg: .Some(ui.Color.over_srgb(bg(), edge, 0.05)), pad: ui.Insets.all(12.0) })
+    v.col("approval", ui.Box { style: st, gap: 8.0 }) { mut v =>
+        v.row("head", ui.Box { align: .Center, gap: 8.0 }) { mut v =>
+            v.text_box("sum", summary, .Fill, .Hug, v.style(plain(13.0, ui.FACE_MONO, ink())))
+            if pending {
+                ui.kit.button(mut v, "deny", "Deny", ui.kit.ButtonStyle { kind: .Ghost, size: .Sm }, .Dark, .Decide { id: id.clone(), approve: false })
+                ui.kit.button(mut v, "ok", "Approve", ui.kit.ButtonStyle { kind: .Secondary, size: .Sm }, .Dark, .Decide { id: id.clone(), approve: true })
+            } else {
+                v.text("done", if decision == "approve" { "approved" } else { "denied" }, v.style(plain(12.0, ui.FACE_REGULAR, if decision == "approve" { accent() } else { danger() })))
+            }
+        }
+        v.text("tool", tool, v.style(plain(11.0, ui.FACE_REGULAR, muted())))
+        draw_code(mut v, "input", input, "json", width - 26.0)
+    }
+}
+
+priv fn draw_question(mut v: ui.View<Msg>, s: State, id: str, doc: Vec<Block>, options: Vec<str>, answer: Option<str>, width: f32) {
+    let pending = answer is .None
+    let st = v.style(ui.Style { radius: 12.0, border_w: 1.0, border: .Some(if pending { accent().with_alpha(0.6) } else { line_color() }), bg: .Some(ui.Color.over_srgb(bg(), accent(), 0.05)), pad: ui.Insets.all(16.0) })
+    v.col("question", ui.Box { style: st, gap: 10.0 }) { mut v =>
+        v.text("state", if pending { "Waiting for your answer" } else { "Answer submitted" }, v.style(plain(12.0, ui.FACE_REGULAR, muted())))
+        draw_doc(mut v, "q", doc, width - 34.0)
+        if answer is .Some(a) { v.text("answer", a, v.style(plain(13.0, ui.FACE_SEMIBOLD, ink()))) }
+        if pending {
+            for i in 0..options.len() {
+                let on = s.picked is .Some(p) && p == i
+                let opt = v.style(ui.Style { radius: 8.0, border_w: 1.0, border: .Some(if on { accent() } else { line_color() }), bg: .Some(if on { ui.Color.over_srgb(bg(), accent(), 0.1) } else { ui.Color.clear() }), pad: ui.Insets.all(10.0) })
+                v.row_ix(i, ui.Box { style: opt, gap: 8.0 }) { mut v =>
+                    v.on_click(.Pick { index: i })
+                    v.text("dot", if on { "●" } else { "○" }, v.style(plain(13.0, ui.FACE_REGULAR, accent())))
+                    v.text_box("label", options[i], .Fill, .Hug, v.style(plain(13.0, ui.FACE_REGULAR, ink())))
+                }
+            }
+            ui.kit.button(mut v, "send", "Submit answer", ui.kit.ButtonStyle { kind: .Secondary, disabled: s.picked is .None }, .Dark, .Answer { id: id.clone() })
+        }
+    }
+}
+
+priv fn draw_part(mut v: ui.View<Msg>, s: State, m: u64, p: u64, width: f32) {
+    let msg = s.messages[m]
+    v.col_ix(p, ui.Box {}) { mut v =>
+        match msg.parts[p] {
+            .Text { .. } => draw_doc(mut v, "text", s.docs[m][p], width)
+            .Thinking { text } => draw_fold(mut v, s, "think", "think-${m}-${p}", "Thought", text, "", muted(), width)
+            .ToolUse { id, name, input } => draw_fold(mut v, s, "tool", "use-${id}", "Used ${name}", input, "json", ink(), width)
+            .ToolResult { id, output, is_error } => {
+                let title = if is_error { "Failed" } else { "Result" }
+                draw_fold(mut v, s, "result", "result-${id}", title, output, "generic", if is_error { danger() } else { muted() }, width)
+            }
+            .Image { path } => {
+                let found = false
+                for pic in s.pictures {
+                    if pic.path == path {
+                        let k = std.num.min(1.0, width / pic.w)
+                        v.image("pic", ui.Size { w: pic.w * k, h: pic.h * k }, pic.id)
+                        found = true
+                    }
+                }
+                if !found { v.text("pic", "Image unavailable: ${path}", v.style(plain(12.0, ui.FACE_REGULAR, muted()))) }
+            }
+            .Approval { id, tool, input, summary, decision } => draw_approval(mut v, id, tool, input, summary, decision, width)
+            .Question { id, options, answer, .. } => draw_question(mut v, s, id, s.docs[m][p], options, answer, width)
+            .Unknown { kind, json } => draw_fold(mut v, s, "unknown", "unknown-${m}-${p}", "Unsupported content: ${kind}", json, "json", warning(), width)
+        }
+    }
+}
+
+fn draw_message(mut v: ui.View<Msg>, s: State, m: u64, column: f32) {
+    let user = s.messages[m].role == .User
+    let width = if user { std.num.min(column * 0.8, 560.0) } else { column }
+    // A scroll column does not center fixed-width children, so a full-width row does it.
+    v.row_ix(m, ui.Box { justify: .Center }) { mut v => v.row("line", ui.Box { w: .Fixed { pt: column }, justify: if user { .End } else { .Start } }) { mut v =>
+        let st = if user {
+            v.style(ui.Style { bg: .Some(ui.Color.over_srgb(bg(), panel(), 0.6)), radius: 16.0, border_w: 1.0, border: .Some(line_color()), pad: ui.Insets.xy(12.0, 8.0) })
+        } else { ui.StyleId.none() }
+        v.col("bubble", ui.Box { w: .Fixed { pt: width }, style: st, gap: 10.0 }) { mut v =>
+            for p in 0..s.messages[m].parts.len() { draw_part(mut v, s, m, p, if user { width - 26.0 } else { width }) }
+        }
+    } }
+}
+
+pub fn draw(s: State, mut v: ui.View<Msg>) {
+    // Without a core there is only the chat, with a sidebar for the replay.
+    if s.shell.live { draw_front(mut v, s); return }
+    let column = std.num.max(std.num.min(v.vp().w - SIDEBAR_W - 64.0, COLUMN_W), 240.0)
+    v.row("root", ui.Box { h: .Fill, style: v.style(ui.Style { bg: .Some(bg()) }) }) { mut v =>
+        v.col("side", ui.Box { w: .Fixed { pt: SIDEBAR_W }, h: .Fill, gap: 12.0, style: v.style(ui.Style { bg: .Some(side()), pad: ui.Insets { left: 16.0, top: 40.0, right: 16.0, bottom: 16.0 } }) }) { mut v =>
+            v.text("name", "fabPlane", v.style(plain(16.0, ui.FACE_SEMIBOLD, ink())))
+            v.text("what", "Blood prototype", v.style(plain(12.0, ui.FACE_REGULAR, muted())))
+            ui.kit.button(mut v, "replay", "Replay last reply", ui.kit.ButtonStyle { size: .Sm }, .Dark, .Replay)
+            if s.status.len() > 0 { v.text("status", s.status, v.style(plain(12.0, ui.FACE_REGULAR, muted()))) }
+        }
+        v.col("main", ui.Box { h: .Fill, align: .Center, style: v.style(ui.Style { pad: ui.Insets { left: 0.0, top: TITLE_H, right: 0.0, bottom: 0.0 } }) }) { mut v =>
+            v.scroll("thread", ui.Box { h: .Fill, gap: 22.0, align: .Center, style: v.style(ui.Style { pad: ui.Insets.xy(0.0, 24.0) }) }) { mut v =>
+                for m in 0..s.messages.len() { draw_message(mut v, s, m, column) }
+            }
+            v.row("composer", ui.Box { w: .Fixed { pt: column }, gap: 8.0, align: .Center, style: v.style(ui.Style { pad: ui.Insets.xy(0.0, 14.0) }) }) { mut v =>
+                v.field("draft", "Message", s.draft, ui.FieldSpec {}) { move text => Msg.Draft { text: move text } }
+                ui.kit.button(mut v, "send", "Send", ui.kit.ButtonStyle { kind: .Secondary, disabled: s.draft.is_empty() }, .Dark, .Send)
+            }
+        }
+    }
+}
+
+/// Appends the next slice of the replayed reply and parses the reply again, as a live delta would.
+pub fn stream_step(mut s: State, bytes: u64) -> bool {
+    let m = s.live_m
+    let p = s.live_p
+    let end = std.text.floor_char_boundary(s.full, std.num.min(s.arrived + bytes, s.full.len()))
+    s.arrived = end
+    let text = s.full[0..end].clone()
+    s.docs[m][p] = parse_markdown(text)
+    s.messages[m].parts[p] = .Text { text: move text }
+    end < s.full.len()
+}
+
+pub fn replaying(s: State) -> bool { s.arrived < s.full.len() }
+
+/// Replays the last message, or restarts the replay that is running.
+pub fn start_replay(mut s: State) -> bool {
+    if replaying(s) { s.arrived = 0; return true }
+    if s.messages.len() == 0 { return false }
+    let m = s.messages.len() - 1
+    let n = s.messages[m].parts.len()
+    if n == 0 { return false }
+    let text = match s.messages[m].parts[n - 1] { .Text { text } => text.clone(), _ => return false }
+    s.live_m = m
+    s.live_p = n - 1
+    s.full = move text
+    s.arrived = 0
+    true
+}
+
+priv fn settle(mut s: State, id: str, approve: bool) {
+    for m in mut s.messages {
+        for p in 0..m.parts.len() {
+            let next: Option<Part> = match m.parts[p] {
+                .Approval { id: rid, tool, input, summary, decision } if rid == id && decision == "pending" => .Some(.Approval {
+                    id: rid.clone(), tool: tool.clone(), input: input.clone(), summary: summary.clone()
+                    decision: if approve { "approve" } else { "deny" }
+                })
+                _ => .None
+            }
+            if move next is .Some(part) { m.parts[p] = move part }
+        }
+    }
+}
+
+priv fn answer_with(mut s: State, id: str) {
+    let .Some(pick) = s.picked else { return }
+    for m in mut s.messages {
+        for p in 0..m.parts.len() {
+            let next: Option<Part> = match m.parts[p] {
+                .Question { id: rid, question, options, answer } if rid == id && answer is .None => .Some(.Question {
+                    id: rid.clone(), question: question.clone(), options: options.clone(), answer: options.get_cloned(pick)
+                })
+                _ => .None
+            }
+            if move next is .Some(part) { m.parts[p] = move part }
+        }
+    }
+}
+
+pub fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
+    match move msg {
+        .Toggle { id } => {
+            if s.open.any({ o => o == id }) { s.open.retain { o => o != id } } else { s.open.push(move id) }
+        }
+        .Decide { id, approve } => settle(mut s, id, approve)
+        .Pick { index } => s.picked = .Some(index)
+        .Answer { id } => answer_with(mut s, id)
+        .Draft { text } => s.draft = move text
+        .Find { what, text } => match what {
+            .Project => s.shell.find = move text
+            .File => s.shell.file_find = move text
+            .Part => s.shell.part_find = move text
+            .Check => s.shell.check_find = move text
+            .Design => s.shell.design_find = move text
+            .Builds => s.shell.builds = move text
+        }
+        .Send => {
+            let text = std.mem.replace(mut s.draft, "")
+            s.docs.push([parse_markdown(text)])
+            s.messages.push(Message { id: "local", role: .User, parts: [.Text { text: move text }] })
+        }
+        // The real app would hand this to the OS. The prototype only shows what was clicked.
+        .Link { url } => s.status = "Link: ${url}"
+        .Replay => {
+            // A running replay already has its next step queued.
+            let running = replaying(s)
+            if start_replay(mut s) && !running { cmds.send(.Step) }
+        }
+        .Nav { to } => go(mut s.shell, to)
+        .Step => if stream_step(mut s, 24) { cmds.after(std.time.millis(16), .Step) }
+    }
+    move cmds
+}

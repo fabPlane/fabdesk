@@ -1,0 +1,146 @@
+/// Markdown to a flat list of blocks the view can draw. `md` does the parsing (GFM, the same
+/// dialect `remark-gfm` gives the current app); this file only flattens its events.
+namespace fabchat
+
+/// A stretch of inline text with one look. `link` is empty when it is not a link.
+pub struct Run {
+    pub text: str
+    pub bold: bool = false
+    pub italic: bool = false
+    pub code: bool = false
+    pub strike: bool = false
+    pub link: str = ""
+}
+
+@derive(Copy, Eq, Show) pub enum BlockKind { Para, Heading, Code, Table, Rule, Html }
+
+/// `depth` is list nesting, `quote` is blockquote nesting, `marker` the bullet or number.
+pub struct Block {
+    pub kind: BlockKind
+    pub level: u64 = 0
+    pub depth: u64 = 0
+    pub quote: u64 = 0
+    pub marker: str = ""
+    pub runs: Vec<Run> = []
+    pub text: str = ""
+    pub lang: str = ""
+    pub cols: u64 = 0
+    /// Table cells in row order, header first.
+    pub cells: Vec<Vec<Run>> = []
+}
+
+priv struct Look { bold: u64 = 0, italic: u64 = 0, strike: u64 = 0, link: str = "" }
+
+priv fn utf8(b: [u8]) -> str { std.text.from_utf8_lossy(b) }
+
+priv fn add(mut out: Vec<Run>, look: Look, text: str, code: bool) {
+    if text.len() == 0 { return }
+    out.push(Run {
+        text: text.clone(), bold: look.bold > 0, italic: look.italic > 0, strike: look.strike > 0
+        code, link: look.link.clone()
+    })
+}
+
+priv fn inline_event(ev: md.Inline, mut look: Look, mut out: Vec<Run>) {
+    match ev {
+        .Text { text } => add(mut out, look, utf8(text), false)
+        .Code { text } => add(mut out, look, utf8(text), true)
+        // Raw HTML stays visible as text. The React app drops the tags; neither one runs them.
+        .Html { text } => add(mut out, look, utf8(text), true)
+        .Autolink { kind: _, text, safe } => {
+            let label = utf8(text)
+            if safe { look.link = label.clone() }
+            add(mut out, look, label, false)
+            look.link = ""
+        }
+        .Open { tag } => match tag { .Em => look.italic += 1, .Strong => look.bold += 1, .Del => look.strike += 1 }
+        .Close { tag } => match tag {
+            .Em => if look.italic > 0 { look.italic -= 1 }
+            .Strong => if look.bold > 0 { look.bold -= 1 }
+            .Del => if look.strike > 0 { look.strike -= 1 }
+        }
+        .Link { dest, title: _, safe } => if safe { look.link = utf8(dest) }
+        .EndLink => look.link = ""
+        .Image { dest: _, title: _, safe: _ } => add(mut out, look, "[image] ", false)
+        .EndImage => {}
+        .Break { kind } => add(mut out, look, if kind is .Hard { "\n" } else { " " }, false)
+    }
+}
+
+priv fn inline_runs(mut inlines: md.Inlines, text: [u8]) -> Vec<Run> {
+    let out: Vec<Run> = []
+    let look = Look {}
+    inlines.parse(text) { ev => inline_event(ev, mut look, mut out) }
+    out
+}
+
+priv fn cell_runs(mut inlines: md.Inlines, text: [u8]) -> Vec<Run> {
+    let out: Vec<Run> = []
+    let look = Look {}
+    inlines.parse_cell(text) { ev => inline_event(ev, mut look, mut out) }
+    out
+}
+
+/// Container state while walking the event list.
+priv struct Walk { depth: u64 = 0, quote: u64 = 0, marker: str = "" }
+
+priv fn take_batch(batch: md.Batch, mut inlines: md.Inlines, mut walk: Walk, mut out: Vec<Block>) {
+    for ev in batch.events {
+        match ev {
+            .Quote { count } => walk.quote += count
+            .EndQuote { count } => walk.quote -= std.num.min(count, walk.quote)
+            .Item { kind, position, task } => {
+                if position is .First { .. } { walk.depth += 1 }
+                walk.marker = match task {
+                    .Checked => "☑"
+                    .Unchecked => "☐"
+                    .None => match kind { .Bullet => "•", .Ordered { start } => "${start}." }
+                }
+            }
+            .EndItem => walk.marker = ""
+            .EndList { kind: _, count } => { walk.depth -= std.num.min(count, walk.depth); walk.marker = "" }
+            .Heading { level, text } => {
+                out.push(Block { kind: .Heading, level, depth: walk.depth, quote: walk.quote, runs: inline_runs(mut inlines, text.slice(batch.text)) })
+            }
+            .Para { text, .. } => {
+                out.push(Block {
+                    kind: .Para, depth: walk.depth, quote: walk.quote, marker: walk.marker.clone()
+                    runs: inline_runs(mut inlines, text.slice(batch.text))
+                })
+                walk.marker = ""
+            }
+            .Rule => out.push(Block { kind: .Rule, depth: walk.depth, quote: walk.quote })
+            .Code { info, text } => {
+                let head = utf8(info.slice(batch.text)).trim()
+                let lang = head[0..std.text.find_byte_in(head, 0, head.len(), ' ')].clone()
+                out.push(Block { kind: .Code, depth: walk.depth, quote: walk.quote, lang: move lang, text: utf8(text.slice(batch.text)) })
+            }
+            .Raw { text } => out.push(Block { kind: .Html, depth: walk.depth, quote: walk.quote, text: utf8(text.slice(batch.text)) })
+            .Table { text, layout } => {
+                let body = text.slice(batch.text)
+                let cells: Vec<Vec<Run>> = []
+                let cols = layout.end - layout.start
+                for c in layout.start..layout.end { cells.push(cell_runs(mut inlines, batch.columns[c].cell.slice(body))) }
+                let at = layout.body
+                let spans: Vec<md.Span> = []
+                while at < body.len() {
+                    let nl = std.bytes.find_byte(body, at, body.len(), 10u8)
+                    let row = body[at..nl]
+                    md.split_table_row(row, mut spans)
+                    for c in 0..cols {
+                        if c < spans.len() { cells.push(cell_runs(mut inlines, spans[c].slice(row))) } else { cells.push([]) }
+                    }
+                    at = nl + 1
+                }
+                out.push(Block { kind: .Table, depth: walk.depth, quote: walk.quote, cols, cells: move cells })
+            }
+        }
+    }
+}
+
+pub fn parse_markdown(src: str) -> Vec<Block> {
+    let out: Vec<Block> = []
+    let walk = Walk {}
+    md.parse_events(src, .Gfm) { batch, mut inlines => take_batch(batch, mut inlines, mut walk, mut out) }
+    out
+}

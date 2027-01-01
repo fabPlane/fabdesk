@@ -1,0 +1,71 @@
+/// Mixed-style paragraphs. `ui` wraps a text leaf that has one style; it has no rich paragraph,
+/// so bold, code and links inside a sentence need their own line breaker. This is it.
+namespace fabchat
+
+/// One same-style stretch on one line.
+pub struct Seg { pub run: u64, pub text: str }
+
+priv fn advance(at: u64, text: str) -> u64 {
+    let end = at
+    while end < text.len() && !std.text.is_ascii_space(text.byte(end)) { end += 1 }
+    while end < text.len() && std.text.is_ascii_space(text.byte(end)) && text.byte(end) != 10u8 { end += 1 }
+    if end == at { at + 1 } else { end }
+}
+
+priv fn put(mut line: Vec<Seg>, run: u64, piece: str) {
+    let n = line.len()
+    if n > 0 && line[n - 1].run == run { line[n - 1].text.push(piece) } else { line.push(Seg { run, text: piece.clone() }) }
+}
+
+/// Breaks `runs` into lines no wider than `width`. `measure` gives a piece's width in its run's
+/// font. A word wider than a whole line is split between graphemes, so a long URL, hash or an
+/// unspaced CJK sentence cannot run out of the window.
+pub fn break_lines(runs: [Run], width: f32, measure: |u64, str| -> f32) -> Vec<Vec<Seg>> {
+    let lines: Vec<Vec<Seg>> = []
+    let line: Vec<Seg> = []
+    let x: f32 = 0.0
+    for r in 0..runs.len() {
+        let text = runs[r].text.clone()
+        let at = 0u64
+        while at < text.len() {
+            if text.byte(at) == 10u8 {
+                lines.push(std.mem.replace(mut line, []))
+                x = 0.0
+                at += 1
+                continue
+            }
+            let end = advance(at, text)
+            let piece = text[at..end].clone()
+            let word = piece.trim_end()
+            let w = measure(r, word)
+            if x > 0.0 && x + w > width {
+                lines.push(std.mem.replace(mut line, []))
+                x = 0.0
+            }
+            if w <= width {
+                // Word and space apart: the host's width cache is small, and " " is one shared entry.
+                let space = piece[word.len()..piece.len()].clone()
+                x += w + measure(r, space)
+                put(mut line, r, piece)
+                at = end
+                continue
+            }
+            let g = at
+            while g < end {
+                let next = std.text.next_grapheme(text, g)
+                let ch = text[g..next].clone()
+                let cw = measure(r, ch)
+                if x > 0.0 && x + cw > width {
+                    lines.push(std.mem.replace(mut line, []))
+                    x = 0.0
+                }
+                put(mut line, r, ch)
+                x += cw
+                g = next
+            }
+            at = end
+        }
+    }
+    if line.len() > 0 { lines.push(move line) }
+    lines
+}

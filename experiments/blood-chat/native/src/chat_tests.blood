@@ -1,0 +1,192 @@
+namespace fabchat
+
+priv const MIXED: str = "# Title\n\nHello **bold** and `code` with [a link](https://fabplane.com) and ~~gone~~.\n\n- one\n- [x] two\n  1. nested\n\n> quoted\n\n```ts\nconst a = 1\n```\n\n| A | B |\n|---|---|\n| 1 | x\\|y |\n\n---\n"
+
+test "markdown becomes the blocks the view draws" {
+    let b = parse_markdown(MIXED)
+    let kinds = [x.kind for x in b]
+    assert kinds.len() == 9
+    assert b[0].kind == .Heading && b[0].level == 1
+    assert b[1].runs.any { r => r.bold && r.text == "bold" }
+    assert b[1].runs.any { r => r.code && r.text == "code" }
+    assert b[1].runs.any { r => r.link == "https://fabplane.com" }
+    assert b[2].depth == 1 && b[2].marker == "•"
+    assert b[3].marker == "☑"
+    assert b[4].depth == 2 && b[4].marker == "1."
+    assert b[5].quote == 1
+    assert b[6].kind == .Code && b[6].lang == "ts"
+    assert b[7].kind == .Table && b[7].cols == 2 && b[7].cells.len() == 4
+    assert b[7].cells[3][0].text == "x|y"
+    assert b[8].kind == .Rule
+}
+
+test "script links and raw html stay inert text" {
+    let b = parse_markdown("[x](javascript:alert(1)) <b>hi</b>\n\n<script>alert(1)</script>\n")
+    assert !b[0].runs.any { r => r.link.len() > 0 }
+    assert b[1].kind == .Html
+}
+
+test "every split of a streamed reply parses" {
+    // A reply arrives in arbitrary slices, so every prefix must be drawable.
+    for n in 0..MIXED.len() {
+        if MIXED.is_char_boundary(n) { let _ = parse_markdown(MIXED[0..n]) }
+    }
+}
+
+test "lines fit and lose no text" (seed: u64, mut tape: std.Tape) {
+    let words = ["net", "GND", "a-very-long-reference-designator", "日本語の文章", "🙂", "R12"]
+    let text = ""
+    for _ in 0..tape.pick(30) { text.push(words[tape.pick(6)]); text.push(" ") }
+    let runs = [Run { text: text.clone() }]
+    let width = 40.0 + tape.pick(200).to_f32()
+    let lines = break_lines(runs, width) { _, s => std.text.char_count(s).to_f32() * 7.0 }
+    let back = ""
+    for line in lines {
+        let joined = ""
+        for seg in line { back.push(seg.text); joined.push(seg.text) }
+        assert std.text.char_count(joined.trim_end()).to_f32() * 7.0 <= width
+    }
+    assert back == text
+}
+
+test "an unknown part is kept, not dropped" {
+    let t = decode_thread(r#"[{"id":"m","role":"assistant","contentMd":"","parts":[{"type":"hologram","x":1}]}]"#)?
+    assert t[0].parts[0] is .Unknown { kind, .. } && kind == "hologram"
+}
+
+test "bad json is an error, not a crash" {
+    let failed = try { let _ = decode_thread("[{")?; false } catch { std.json.Bad { .. } => true }
+    assert failed
+}
+
+// The tests below press the drawn controls by id, so they cover the view's wiring as well as `on`.
+
+priv const REPLY: str = "Sure: **0.15 mm** 日本語 👩‍🔧\n\n- one\n- two\n\n```ts\nconst a = 1\n```\n"
+
+priv struct Rig { s: State, scene: ui.Scene<Msg>, sh: ui.Window, now: u64 = 1000000000 }
+
+priv fn Rig.new(move parts: Vec<Part>) -> Rig {
+    let s = State.new([Message { id: "m", role: .Assistant, parts: move parts }])
+    let r = Rig { s: move s, scene: ui.Scene.open<Msg>(512, 1100.0, 860.0), sh: ui.Window.headless(.Dark) }
+    r.scene.prefer(.Instant)
+    r.input(.Tick { now_ns: r.now })
+    r
+}
+
+priv fn Rig.input(mut r: Rig, ev: ui.Input) {
+    let _ = r.scene.step_with(r.s, mut r.sh, ui.OutlineText {}, draw)
+    r.scene.input_with(mut r.s, ev, draw, on)
+    let _ = r.scene.step_with(r.s, mut r.sh, ui.OutlineText {}, draw)
+}
+
+/// Presses a control that must be on screen.
+priv fn Rig.press(mut r: Rig, id: ui.Id) {
+    assert r.scene.rect_of(id) is .Some(_)
+    r.input(.Activate { id })
+}
+
+/// Runs the clock until a replay has nothing left to send.
+priv fn Rig.settle(mut r: Rig) {
+    for _ in 0..200 {
+        r.now += 20000000
+        r.input(.Tick { now_ns: r.now })
+    }
+}
+
+priv fn main_id() -> ui.Id { ui.key("root").child("main") }
+priv fn part_id(m: u64, p: u64) -> ui.Id { main_id().child("thread").index(m).child("line").child("bubble").index(p) }
+priv fn replay_id() -> ui.Id { ui.key("root").child("side").child("replay") }
+
+priv fn pending() -> Part {
+    .Approval { id: "a", tool: "pcb_copper", input: "{}", summary: "reroute", decision: "pending" }
+}
+priv fn decision(s: State) -> str { match s.messages[0].parts[0] { .Approval { decision, .. } => decision.clone(), _ => "" } }
+
+test "Approve and Deny settle a pending approval once" {
+    let yes = Rig.new([pending()])
+    let head = part_id(0, 0).child("approval").child("head")
+    yes.press(head.child("ok"))
+    assert decision(yes.s) == "approve"
+    assert yes.scene.rect_of(head.child("ok")) is .None
+    ui.dispatch_with(mut yes.scene, mut yes.s, .Decide { id: "a", approve: false }, draw, on)
+    assert decision(yes.s) == "approve"
+
+    let no = Rig.new([pending()])
+    no.press(head.child("deny"))
+    assert decision(no.s) == "deny"
+}
+
+priv fn asked() -> Part { .Question { id: "q", question: "Which?", options: ["ENIG", "HASL"], answer: .None } }
+priv fn answer_of(s: State) -> str { match s.messages[0].parts[0] { .Question { answer: .Some(a), .. } => a.clone(), _ => "" } }
+
+test "a question needs a pick before Submit records it" {
+    let r = Rig.new([asked()])
+    let card = part_id(0, 0).child("question")
+    r.press(card.child("send"))
+    assert answer_of(r.s) == ""
+    ui.dispatch_with(mut r.scene, mut r.s, .Answer { id: "q" }, draw, on)
+    assert answer_of(r.s) == ""
+    r.press(card.index(1))
+    assert answer_of(r.s) == ""
+    r.press(card.child("send"))
+    assert answer_of(r.s) == "HASL"
+    assert r.scene.rect_of(card.child("send")) is .None
+}
+
+test "a tool row opens and closes" {
+    let r = Rig.new([.ToolUse { id: "t", name: "bash", input: "ls" }])
+    let row = part_id(0, 0).child("tool")
+    assert r.scene.rect_of(row.child("body")) is .None
+    r.press(row.child("head"))
+    assert r.scene.rect_of(row.child("body")) is .Some(_)
+    r.press(row.child("head"))
+    assert r.scene.rect_of(row.child("body")) is .None
+}
+
+test "typing a draft and Send adds a user message" {
+    let r = Rig.new([.Text { text: "hi" }])
+    let bar = main_id().child("composer")
+    r.press(bar.child("send"))
+    assert r.s.messages.len() == 1
+    r.input(.Focus { id: bar.child("draft") })
+    r.input(.Commit { text: "check **J1**" })
+    assert r.s.draft == "check **J1**"
+    r.press(bar.child("send"))
+    assert r.s.draft == "" && r.s.messages.len() == 2 && r.s.docs.len() == 2
+    assert r.s.messages[1].role == .User && text_at(r.s, 1) == "check **J1**"
+    assert r.scene.rect_of(part_id(1, 0)) is .Some(_)
+}
+
+priv fn text_at(s: State, m: u64) -> str { match s.messages[m].parts[0] { .Text { text } => text.clone(), _ => "" } }
+
+test "a replay ends with exactly the original text" {
+    let r = Rig.new([.Text { text: REPLY }])
+    r.press(replay_id())
+    assert text_at(r.s, 0).len() < REPLY.len()
+    r.settle()
+    assert text_at(r.s, 0) == REPLY
+}
+
+test "a message sent during or after a replay is not overwritten" {
+    let r = Rig.new([.Text { text: REPLY }])
+    r.press(replay_id())
+    r.s.draft = "mine"
+    ui.dispatch_with(mut r.scene, mut r.s, .Send, draw, on)
+    r.settle()
+    assert text_at(r.s, 0) == REPLY && text_at(r.s, 1) == "mine"
+    r.press(replay_id())
+    r.settle()
+    assert text_at(r.s, 0) == REPLY && text_at(r.s, 1) == "mine"
+}
+
+test "pressing Replay twice restarts one stream" {
+    let r = Rig.new([.Text { text: REPLY }])
+    r.press(replay_id())
+    r.press(replay_id())
+    let before = r.s.arrived
+    r.now += 20000000
+    r.input(.Tick { now_ns: r.now })
+    assert r.s.arrived - before <= 24
+    r.settle()
+    assert text_at(r.s, 0) == REPLY
+}
