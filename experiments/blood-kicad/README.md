@@ -17,14 +17,20 @@ The prototype now runs on **Blood 0.0.29**. The engine is still the native KiCad
 | Workspace | Implemented | Not implemented |
 | --- | --- | --- |
 | PCB | Original editing tools plus physical-outline fit, fit all, layer focus, and large multilayer validation | Complete drawing parity, all routing modes, library/board-setup dialogs |
-| Schematic | All hierarchical sheets, native Blood plot rendering, pan/zoom, symbol-field search and value editing, grid-snapped orthogonal wire placement, undo/redo, save copy, ERC | Direct symbol dragging/placement, net selection/cross-probe, wire auto-junctions, pin snapping and live routing, full schematic graphic rendering, dialog parity |
+| Schematic | All hierarchical sheets, native Blood plot rendering, **retained native vector preview**, canvas symbol selection and focus, pan/zoom, symbol-field search and value editing, wire endpoint/grid snapping, orthogonal wire placement, undo/redo, save copy, ERC | Direct symbol dragging/placement, net selection/cross-probe, wire auto-junctions, pin snapping and live routing, full schematic graphic rendering, dialog parity |
 | 3D | KiCad-generated raytraced snapshots in a Blood-native window; camera presets for isometric/top/bottom/front | Interactive GPU orbit and zoom, model loading completeness, physical fit or clearance validation |
 
 ![Public pic_programmer schematic in the native Blood window](screenshots/5-schematic-native.png)
 
+![Public pic_programmer native vector preview: retained Blood shapes, wires, junctions and text](screenshots/7-schematic-native-geometry.png)
+
 ![Public pic_programmer board snapshot in the native Blood window; component models unavailable for this fixture](screenshots/6-3d-native.png)
 
-The schematic viewer requests real SVG plots from the **live** KiCad API, strips the standard DTD (not resolved), rasterizes using the pure-Blood `pkg/svg` renderer, then uploads an RGBA image through `pkg/ui`. It transforms canvas clicks through the inverse plot viewport to millimetres, snaps to the schematic grid, and commits a wire through KiCad's `BeginCommit` / `CreateItems` / `EndCommit`. It checks the per-item result before committing and drops refused changes. This is a useful prototype, not a replacement for KiCad's interactive schematic canvas. A field edit goes through KiCad's symbol-fields API, then replots the current sheet. The 3D tool uses KiCad's native render job and Blood's PNG decoder; it does not implement a second geometry engine.
+The schematic viewer requests real SVG plots from the **live** KiCad API, strips the standard DTD (not resolved), rasterizes using the pure-Blood `pkg/svg` renderer, then uploads an RGBA image through `pkg/ui`. It transforms canvas clicks through the inverse plot viewport to millimetres, snaps to the schematic grid, and commits a wire through KiCad's `BeginCommit` / `CreateItems` / `EndCommit`. It checks the per-item result before committing and drops refused changes. This is a useful prototype, not a replacement for KiCad's interactive schematic canvas. A field edit goes through KiCad's symbol-fields API, then replots the current sheet. A second native vector preview retrieves live typed symbol-instance definitions, wires, labels, junctions and no-connects through KiCad GetItems, restricts children to the active unit and body style, and applies the native instance transform. Blood draws the resulting line primitives and horizontal text as native triangles and paint marks. Selection and focus use these same retained symbol bounds in either mode; wire starts/ends snap to nearby real wire endpoints or the grid. The installed engine does not support GetBoundingBox for schematics; bounds are computed from decoded visible primitives, not claimed as exact KiCad hit areas. This preview retains the exact plot viewport transform, but does not crop or upload a new raster texture when panning/zooming in vector mode. It still requests and rasterizes the SVG once on sheet refresh for accurate viewport mapping/fallback. Rotated/multiline text, label outline/shape, font metrics, special pin shapes, fill/holes, sheet graphics and other skipped primitives are incomplete. Native preview is not authoritative for electrical connectivity; keep the KiCad plot and run real ERC.
+
+The DRC workspace clears old results before retry or editing; the large-board smoke checks new successful results and compares counts plus normalized (description, position, error/warning) marker multisets after undo, then can independently reopen the saved disposable copy. A deliberately refused DRC request must clear the previous markers and cannot pass.
+
+The 3D tool uses KiCad's native render job and Blood's PNG decoder; it does not implement a second geometry engine.
 
 ```mermaid
 flowchart LR
@@ -143,6 +149,13 @@ bun bench.ts --app native/.local/fabkicad-bench --board /path/to/board.kicad_pcb
 FABKICAD_TEST_EDIT=R10 bun demo.ts --app native/.local/fabkicad-pcb-check --board /path/to/board.kicad_pcb
 FABKICAD_TEST_EDIT=R10 FABKICAD_TEST_WIRE=1 bun demo.ts --app native/.local/fabkicad-sch-check --schematic /path/to/project.kicad_sch --keep
 FABKICAD_TEST_UI=1 FABKICAD_SHOT=/tmp/native-wire-test.png bun demo.ts --app native/.local/fabkicad-schematic --schematic /path/to/project.kicad_sch
+# Live geometry query and vector-only native surface with synthetic select/focus input
+FABKICAD_TEST_GEOMETRY=1 bun demo.ts --app native/.local/fabkicad-sch-check --schematic /path/to/project.kicad_sch
+FABKICAD_TEST_GEOMETRY_UI=1 FABKICAD_SHOT=/tmp/native-vector-selection.png bun demo.ts --app native/.local/fabkicad-schematic --schematic /path/to/project.kicad_sch
+FABKICAD_NATIVE_GEOMETRY=1 FABKICAD_SHOT=/tmp/native-vector.png bun demo.ts --app native/.local/fabkicad-schematic --schematic /path/to/project.kicad_sch
+# Deliberate failed DRC control and independent reopen of a copy (optional local marker export)
+FABKICAD_TEST_EDIT=R10 FABKICAD_TEST_DRC_FAILURE=1 bun demo.ts --app native/.local/fabkicad-pcb-check --board /path/to/board.kicad_pcb --keep
+FABKICAD_DRC_ONLY=1 bun demo.ts --app native/.local/fabkicad-pcb-check --board /path/to/saved-copy.kicad_pcb
 ```
 
 The wire smoke test deliberately creates and undoes a short wire at known coordinates; only use it on a disposable copy of a sheet with an empty location there. The symbol edit probe deliberately saves its test value in the **copy**, not the original. No release or production build is changed.
@@ -152,6 +165,6 @@ The wire smoke test deliberately creates and undoes a short wire at known coordi
 - `paint.blood`, `app.blood`, `main.blood`: the canvas, the window, the event loop.
 - `edit.blood`: properties, and moving or turning a part.
 
-- `sch_engine.blood`, `sch_window.blood`: schematic hierarchy, fields, ERC, wire commits and native plot canvas.
+- `sch_engine.blood`, `sch_window.blood`: schematic hierarchy, live geometry, canvas selection, fields, ERC, wire commits and native plot/vector canvases.
 - `render3d.blood`: native 3D snapshot preview from KiCad.
 - `pcb_check.blood`, `sch_tests.blood`: large-board and schematic regression probes.

@@ -23,7 +23,8 @@ namespace fabkicad
     Item { from: V2, moved: bool }
 }
 
-pub struct Finding { title: str, at: V2, error: bool }
+@derive(Eq) pub struct Finding { title: str, at: V2, error: bool }
+@derive(Copy,Eq) pub struct DrcSummary { errors:u32,warnings:u32,unconnected:u32,excluded:u32,parity:u32 }
 
 pub struct State {
     board: Board
@@ -39,6 +40,9 @@ pub struct State {
     cursor: V2 = V2 { x: 0.0, y: 0.0 }
     facts: Vec<(str, str)> = []
     findings: Option<Vec<Finding>> = .None
+    drc_summary:Option<DrcSummary> = .None
+    drc_generation:u64=0
+    last_job_ok:bool=false
     jobs: Vec<Job> = []
     note: str = ""
     dirty: bool = false

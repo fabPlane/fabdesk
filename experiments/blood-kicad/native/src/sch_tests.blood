@@ -27,3 +27,26 @@ test "wire coordinate mapping fits, rejects margins and preserves zoom center" {
     assert point_from_view(1000,500,500.0,500.0,1.0,0.5,0.5,250.0,50.0,tf) is .None
     assert point_from_view(1000,500,500.0,500.0,2.0,0.5,0.5,250.0,250.0,tf)==a
 }
+
+test "clip protects native strokes when zoomed beyond canvas" {
+    let a=fabkicad.V2.at(-10.0,5.0);let b=fabkicad.V2.at(20.0,5.0)
+    let .Some((p,q))=clip_line(a,b,10.0,10.0) else{assert false;return}
+    assert p.sub(fabkicad.V2.at(0.0,5.0)).len()<0.001
+    assert q.sub(fabkicad.V2.at(10.0,5.0)).len()<0.001
+    assert clip_line(fabkicad.V2.at(-2.0,-2.0),fabkicad.V2.at(-1.0,12.0),10.0,10.0) is .None
+}
+
+test "live wire endpoints snap only within tolerance; body selection stays sheet-local" {
+    let g=fabkicad.sch.SheetGeometry {symbols:[fabkicad.sch.SymbolBox {row:4,id:kiapi.common.types.KIID {value:"local-symbol"},anchor:fabkicad.V2.at(5.0,5.0),bounds:fabkicad.Bounds {x0:3.0,y0:3.0,x1:7.0,y1:7.0}}],wires:[fabkicad.sch.WireSegment {a:fabkicad.V2.at(2.0,2.0),b:fabkicad.V2.at(7.0,2.0)}]}
+    assert g.pick(fabkicad.V2.at(5.0,5.0),0.1)==.Some(4u64)
+    assert g.pick(fabkicad.V2.at(20.0,20.0),0.1) is .None
+    assert g.snap_wire(fabkicad.V2.at(2.05,2.05),0.2)==.Some(fabkicad.V2.at(2.0,2.0))
+    assert g.snap_wire(fabkicad.V2.at(4.5,2.0),0.2) is .None
+}
+
+test "symbol orientation uses local mirror before native rotation" {
+    let p=fabkicad.V2.at(2.0,3.0)
+    assert fabkicad.sch.transform_local(p,kiapi.schematic.types.SchematicSymbolTransform {orientation:.Sso0})==p
+    assert fabkicad.sch.transform_local(p,kiapi.schematic.types.SchematicSymbolTransform {orientation:.Sso90})==fabkicad.V2.at(3.0,-2.0)
+    assert fabkicad.sch.transform_local(p,kiapi.schematic.types.SchematicSymbolTransform {orientation:.Sso270,mirror_x:true})==fabkicad.V2.at(3.0,2.0)
+}

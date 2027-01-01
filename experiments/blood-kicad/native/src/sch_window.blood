@@ -2,7 +2,7 @@
 /// the trusted local plot and draws the window. All edits and ERC still go through KiCad.
 namespace fabkicad.schwindow
 
-@derive(Eq) pub enum Msg { Sheet { ix: u64 }, Symbol { ix: u64 }, Query { text: str }, Value { text: str }, Apply, Undo, Redo, Save, Erc, Zoom { factor: f32 }, Fit, WireMode, WireClick { x:f32,y:f32 }, CancelWire, DragStart { x: f32, y: f32 }, DragMove { x: f32, y: f32 }, DragEnd }
+@derive(Eq) pub enum Msg { Sheet { ix: u64 }, Symbol { ix: u64 }, Query { text: str }, Value { text: str }, Apply, Undo, Redo, Save, Erc, Zoom { factor: f32 }, Fit, GeometryMode, FocusSymbol, WireMode, WireClick { x:f32,y:f32 }, CancelWire, DragStart { x: f32, y: f32, select:bool }, InspectUp { x:f32,y:f32 }, DragMove { x: f32, y: f32 }, DragEnd }
 @derive(Copy, Eq) pub enum Job { None, Plot, Apply, Undo, Redo, Save, Erc, Wire }
 
 pub struct State {
@@ -14,6 +14,9 @@ pub struct State {
     image: ui.ImageId = ui.ImageId.none(),
     source: svg.Surface = svg.Surface { width: 0, height: 0, pixels: [] },
     inverse: Option<svg.Transform> = .None,
+    geometry:fabkicad.sch.SheetGeometry = fabkicad.sch.SheetGeometry {},
+    geometry_ready:bool=false,
+    native_geometry:bool=false,
     wire_mode: bool = false,
     wire_start: Option<fabkicad.V2> = .None,
     wire_end: Option<fabkicad.V2> = .None,
@@ -23,6 +26,10 @@ pub struct State {
     w: f32 = 950.0,
     h: f32 = 820.0,
     dragging: bool = false,
+    select_drag:bool=false,
+    moved:bool=false,
+    downx:f32=0.0,
+    downy:f32=0.0,
     px: f32 = 0.0,
     py: f32 = 0.0,
     redraw: bool = true,
@@ -39,7 +46,7 @@ fn same_sheet(a: Option<kiapi.common.types.SheetPath>, b: kiapi.common.types.She
 
 pub fn on(mut s: State, move msg: Msg, move c: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
     match move msg {
-        .Sheet { ix } => { if ix < s.project.sheets.len() { s.sheet = ix; s.selected = .None; s.value = ""; s.zoom = 1.0; s.cx = 0.5; s.cy = 0.5; s.job = .Plot; s.wire_start=.None; s.wire_end=.None; s.inverse=.None } }
+        .Sheet { ix } => { if ix < s.project.sheets.len() { s.sheet = ix; s.selected = .None; s.value = ""; s.zoom = 1.0; s.cx = 0.5; s.cy = 0.5; s.job = .Plot; s.wire_start=.None; s.wire_end=.None; s.inverse=.None;s.geometry_ready=false } }
         .Symbol { ix } => { if ix < s.project.symbols.len() { s.selected = .Some(ix); s.value = fabkicad.sch.field_value(s.project.symbols[ix]) } }
         .Query { text } => s.query = text
         .Value { text } => s.value = text
@@ -52,20 +59,38 @@ pub fn on(mut s: State, move msg: Msg, move c: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
         .CancelWire => {s.wire_start=.None;s.wire_end=.None;s.wire_mode=false}
         .WireClick {x,y} => {
             if s.inverse is .Some(tf) && s.wire_mode {
-                if point_from_view(s.source.width,s.source.height,s.w,s.h,s.zoom,s.cx,s.cy,x,y,tf) is .Some(at) {
+                if raw_point_from_view(s.source.width,s.source.height,s.w,s.h,s.zoom,s.cx,s.cy,x,y,tf) is .Some(raw) {
+                    let gap=screen_tolerance(s)
+                    let at=if s.geometry_ready {s.geometry.snap_wire(raw,gap)??grid_snap(raw)}else{grid_snap(raw)}
                     if s.wire_start is .Some(a) {
                         let d=at.sub(a)
-                        let b=if d.x.abs()>d.y.abs(){fabkicad.V2.at(at.x,a.y)}else{fabkicad.V2.at(a.x,at.y)}
+                        let b=if (at.x-a.x).abs()<0.0001 || (at.y-a.y).abs()<0.0001 {at}else if d.x.abs()>d.y.abs(){fabkicad.V2.at(at.x,a.y)}else{fabkicad.V2.at(a.x,at.y)}
                         if a!=b{s.wire_end=.Some(b);s.job=.Wire}
                     }else{s.wire_start=.Some(at);s.note="Start ${fabkicad.fixed(at.x,2)}, ${fabkicad.fixed(at.y,2)} mm. Click end."}
                 }
             }
         }
+        .GeometryMode => {if s.geometry_ready{s.native_geometry=!s.native_geometry;s.redraw=true;s.note=if s.native_geometry{"Native vector preview (some text/label styles omitted)"}else{"KiCad plot with live native hit targets"}}}
+        .FocusSymbol => {if s.selected is .Some(i) && s.geometry_ready {for x in s.geometry.symbols{if x.row==i{
+            if s.inverse is .Some(inv) && inv.invert() is .Some(tf){
+                let p=tf.apply(x.anchor.x.to_f64(),x.anchor.y.to_f64());s.cx=std.f32.clamp(p.x.to_f32()/s.source.width.to_f32(),0.0,1.0);s.cy=std.f32.clamp(p.y.to_f32()/s.source.height.to_f32(),0.0,1.0);s.zoom=4.0;s.redraw=true
+            };break
+        }}}}
         .Fit => { s.zoom = 1.0; s.cx = 0.5; s.cy = 0.5; s.redraw = true }
         .Zoom { factor } => { s.zoom = std.f32.clamp(s.zoom * factor, 1.0, 8.0); s.redraw = true }
-        .DragStart { x, y } => { s.dragging = true; s.px = x; s.py = y }
+        .DragStart { x, y, select } => { s.dragging = true; s.px = x; s.py = y;s.downx=x;s.downy=y;s.moved=false;s.select_drag=select }
+        .InspectUp {x,y} => {
+            if s.dragging && s.select_drag && !s.moved && s.geometry_ready && s.inverse is .Some(tf){
+                if raw_point_from_view(s.source.width,s.source.height,s.w,s.h,s.zoom,s.cx,s.cy,x,y,tf) is .Some(at){
+                    s.selected=s.geometry.pick(at,screen_tolerance(s)*0.6)
+                    if s.selected is .Some(i){s.value=fabkicad.sch.field_value(s.project.symbols[i]);s.note="Selected ${s.project.symbols[i].reference} from live schematic geometry"}else{s.value=""}
+                }
+            }
+            s.dragging=false
+        }
         .DragMove { x, y } => {
-            if s.dragging && s.zoom > 1.0 {
+            if s.dragging && ((x-s.downx).abs()>4.0 || (y-s.downy).abs()>4.0){s.moved=true}
+            if s.dragging && s.moved && s.zoom > 1.0 {
                 let fit = std.f32.min(s.w / s.source.width.to_f32(), s.h / s.source.height.to_f32()) * s.zoom
                 if fit > 0.0 {
                     s.cx = std.f32.clamp(s.cx - (x - s.px) / (fit * s.source.width.to_f32()), 0.0, 1.0)
@@ -90,14 +115,26 @@ pub fn svg_root(bytes: [u8]) -> Option<u64> {
 
 /// Convert a local canvas point through the exact inverse plot transform. Both crop and picking
 /// use the same aspect/zoom/center maths, so selection is independent of display scale.
-pub fn point_from_view(sw:u64,sh:u64,w:f32,h:f32,zoom:f32,cx:f32,cy:f32,x:f32,y:f32,tf:svg.Transform)->Option<fabkicad.V2>{
+pub fn raw_point_from_view(sw:u64,sh:u64,w:f32,h:f32,zoom:f32,cx:f32,cy:f32,x:f32,y:f32,tf:svg.Transform)->Option<fabkicad.V2>{
     if sw==0 || sh==0 || w<=0.0 || h<=0.0 || zoom<=0.0 {return .None}
     let k=std.f32.min(w/sw.to_f32(),h/sh.to_f32())*zoom
     let sx=cx*sw.to_f32()+(x-w/2.0)/k
     let sy=cy*sh.to_f32()+(y-h/2.0)/k
     if sx<0.0 || sy<0.0 || sx>=sw.to_f32() || sy>=sh.to_f32() {return .None}
     let p=tf.apply(sx.to_f64(),sy.to_f64())
-    .Some(fabkicad.V2.at((p.x.to_f32()/1.27).round()*1.27,(p.y.to_f32()/1.27).round()*1.27))
+     .Some(fabkicad.V2.at(p.x.to_f32(),p.y.to_f32()))
+}
+pub fn grid_snap(p:fabkicad.V2)->fabkicad.V2 {fabkicad.V2.at((p.x/1.27).round()*1.27,(p.y/1.27).round()*1.27)}
+pub fn point_from_view(sw:u64,sh:u64,w:f32,h:f32,zoom:f32,cx:f32,cy:f32,x:f32,y:f32,tf:svg.Transform)->Option<fabkicad.V2>{
+    if raw_point_from_view(sw,sh,w,h,zoom,cx,cy,x,y,tf) is .Some(p){.Some(grid_snap(p))}else{.None}
+}
+fn screen_tolerance(s:State)->f32{
+    if s.inverse is .Some(tf){
+        let a=tf.apply(0.0,0.0);let b=tf.apply(1.0,0.0)
+        let fit=std.f32.min(s.w/s.source.width.to_f32(),s.h/s.source.height.to_f32())*s.zoom
+        if fit>0.0 {return std.f32.clamp((b.x-a.x).abs().to_f32()*9.0/fit,0.05,2.54)}
+    }
+    0.5
 }
 
 pub fn raster(data: [u8]) -> svg.Surface fails { fabkicad.LinkError } {
@@ -146,6 +183,7 @@ pub fn draw(s: State, mut v: ui.View<Msg>) {
             v.button_styled("undo","Undo",off,.Undo); v.button_styled("redo","Redo",off,.Redo)
             v.button_styled("fit","Fit sheet",off,.Fit); v.button_styled("zoom-in","Zoom +",off,.Zoom { factor: 1.5 }); v.button_styled("zoom-out","Zoom -",off,.Zoom { factor: 1.0/1.5 })
             v.button_styled("erc","Run ERC",off,.Erc)
+            v.button_styled("geometry",if s.native_geometry{"Vector preview"}else{"Native geometry"},button_style(mut v,s.native_geometry),.GeometryMode)
             v.button_styled("wire",if s.wire_mode {"Wire: ON"}else{"Draw wire"},button_style(mut v,s.wire_mode),.WireMode)
             v.text_box("project","NATIVE SCHEMATIC  |  ${s.project.sheets[s.sheet].name}",.Fill,.Hug,v.style(ui.Style { color: .Some(color(0xc9d5de)), font: ui.Font.sized(14.0,ui.FACE_SEMIBOLD) }))
         }
@@ -162,18 +200,22 @@ pub fn draw(s: State, mut v: ui.View<Msg>) {
                 }
             }
             v.stack("canvas",ui.Box { w: .Fill,h:.Fill, style: v.style(ui.Style { bg:.Some(color(0xffffff)),clip_children:true }) }) { mut v =>
-                if !s.image.is_none() { v.image("plot",ui.Size { w:s.w,h:s.h },s.image) }
+                if s.native_geometry && s.geometry_ready {if !v.is_probe {native_text_marks(s,mut v)}}
+                if !s.native_geometry && !s.image.is_none() { v.image("plot",ui.Size { w:s.w,h:s.h },s.image) }
+                if !v.is_probe && s.geometry_ready {v.tris(schematic_tris(s))}
             }
             let wiring=s.wire_mode
             v.on_input { move e => match e.kind {
-                .Down { button,.. } => if wiring && button is .Left {.Send(.WireClick {x:e.x,y:e.y})}else{.Send(.DragStart { x:e.x,y:e.y })}
+                .Down { button,.. } => if wiring && button is .Left {.Send(.WireClick {x:e.x,y:e.y})}else{.Send(.DragStart { x:e.x,y:e.y,select:button is .Left })}
                 .Move => .Send(.DragMove { x:e.x,y:e.y })
-                .Up { .. } | .Cancel => .Send(.DragEnd)
+                .Up { .. } => .Send(.InspectUp {x:e.x,y:e.y})
+                .Cancel => .Send(.DragEnd)
                 .Wheel { dy,.. } => .Send(.Zoom { factor:2.0f32.pow(-dy/120.0) })
                 _ => .Pass
             } }
             v.col("symbols",ui.Box { w:.Fixed {pt:310.0},h:.Fill, gap:4.0,style:v.style(ui.Style { pad:ui.Insets.xy(6.0,4.0) }) }) { mut v =>
                 label(mut v,"symbols-title","SYMBOL FIELDS",true)
+                label(mut v,"geometry-count",if s.geometry_ready{"Live: ${s.geometry.symbols.len()} symbols · ${s.geometry.wires.len()} wires"}else{"Live geometry unavailable"},false)
                 v.field("search","Filter reference or value",s.query,ui.FieldSpec { w:.Fill },|move q| .Query { text:move q })
                 v.scroll("symbol-list",ui.Box {h:.Fill}) { mut v =>
                     for i in 0..s.project.symbols.len() {
@@ -188,6 +230,7 @@ pub fn draw(s: State, mut v: ui.View<Msg>) {
                     label(mut v,"selected","${s.project.symbols[i].reference} · Value",true)
                     v.field("value","Value",s.value,ui.FieldSpec { w:.Fill },|move t| .Value {text:move t})
                     v.button_box("apply","Apply value to copy",.Fill,.Fixed {pt:30.0},off,.Apply)
+                    v.button_box("focus","Focus selected symbol",.Fill,.Fixed {pt:30.0},off,.FocusSymbol)
                 } else { label(mut v,"none","Select a symbol to edit its value.",false) }
             }
         }
@@ -204,6 +247,7 @@ fn process(mut s: State, mut l: fabkicad.Link, dir:str) needs { std.sys.Net, std
     let job=s.job; s.job=.None
     if job is .None { return }
     if job is .Erc {
+        s.findings.clear();s.erc_note="Not verified"
         let erc=s.project.erc(mut l)?
         s.erc_note="${erc.error_count} errors / ${erc.warning_count} warnings / ${erc.exclusion_count} excluded"
         s.findings=erc.markers; s.note="ERC completed in KiCad"; return
@@ -212,6 +256,7 @@ fn process(mut s: State, mut l: fabkicad.Link, dir:str) needs { std.sys.Net, std
         s.project.save(mut l)?
         s.dirty=false; s.note="Saved temporary schematic copy"; return
     }
+    if job is .Wire | .Apply | .Undo | .Redo {s.findings.clear();s.erc_note="Run ERC again after edit"}
     if job is .Wire {
         if s.wire_start is .Some(a) && s.wire_end is .Some(b) {
             s.wire_start=.None;s.wire_end=.None
@@ -227,12 +272,13 @@ fn process(mut s: State, mut l: fabkicad.Link, dir:str) needs { std.sys.Net, std
         s.selected=.None; s.dirty=s.dirty || applied>0; s.note="KiCad applied ${applied} undo/redo step"
     } else { s.note="KiCad sheet ${s.project.sheets[s.sheet].page}" }
     let at=std.perf.now_ns()
-    s.inverse=.None
+    s.inverse=.None;s.geometry_ready=false
     let data=s.project.plot(s.sheet,"${dir}/live-sheet.svg",mut l)?
     s.source=raster(data)?
     let start=svg_root(data)??fail fabkicad.garbled("missing SVG root")
     let viewport=svg.probe_svg_viewport(data[start..data.len()],s.source.width,s.source.height) catch {e=>fail fabkicad.garbled(svg.error_message(e))}
     s.inverse=viewport.root_tf.invert()
+    try {s.geometry=s.project.geometry(s.sheet,mut l)?;s.geometry_ready=true} catch {e=>{s.native_geometry=false;s.geometry=fabkicad.sch.SheetGeometry {};s.note="Geometry unavailable: ${e.words()}";std.sys.Stdio.eprintln(s.note)}}
     s.redraw=true
     std.sys.Stdio.eprintln("page ${s.project.sheets[s.sheet].page}: ${s.source.width}x${s.source.height} native raster, ${(std.perf.now_ns()-at)/1000000}ms")
 }
@@ -251,6 +297,57 @@ fn sheet_point(s:State,mm:fabkicad.V2)->Option<fabkicad.V2> {
     .Some(fabkicad.V2.at((p.x.to_f32()-s.cx*s.source.width.to_f32())*k+s.w/2.0,(p.y.to_f32()-s.cy*s.source.height.to_f32())*k+s.h/2.0))
 }
 
+/// Clip line to the visible viewport before sending its native triangles to the renderer.
+pub fn clip_line(a:fabkicad.V2,b:fabkicad.V2,w:f32,h:f32)->Option<(fabkicad.V2,fabkicad.V2)>{
+    let d=b.sub(a);let lo=0.0f32;let hi=1.0f32
+    for pair in [(-d.x,a.x),(d.x,w-a.x),(-d.y,a.y),(d.y,h-a.y)]{
+        let p=pair.0;let q=pair.1
+        if p.abs()<0.000001 {if q<0.0{return .None}}else{let z=q/p;if p<0.0{lo=std.f32.max(lo,z)}else{hi=std.f32.min(hi,z)}}
+    }
+    if lo>hi{return .None}
+    .Some((fabkicad.V2.at(a.x+d.x*lo,a.y+d.y*lo),fabkicad.V2.at(a.x+d.x*hi,a.y+d.y*hi)))
+}
+fn vector_stroke(mut tris:Vec<ui.engine.TriInst>,s:State,a:fabkicad.V2,b:fabkicad.V2,hex:u32,width:f32){
+    let .Some(x)=sheet_point(s,a) else{return};let .Some(y)=sheet_point(s,b) else{return}
+    let .Some((p,q))=clip_line(x,y,s.w,s.h) else{return}
+    let d=q.sub(p);let length=d.len();if length<0.01{return}
+    let n=fabkicad.V2.at(-d.y*width/2.0/length,d.x*width/2.0/length)
+    let c=p.add(n);let e=q.add(n);let f=q.sub(n);let g=p.sub(n)
+    tris.push(ui.engine.tri_solid(c.x,c.y,e.x,e.y,f.x,f.y,color(hex),1.0,ui.engine.NO_CLIP,0))
+    tris.push(ui.engine.tri_solid(c.x,c.y,f.x,f.y,g.x,g.y,color(hex),1.0,ui.engine.NO_CLIP,0))
+}
+fn native_text_marks(s:State,mut v:ui.View<Msg>){
+    for t in s.geometry.texts{
+        let .Some(a)=sheet_point(s,t.at) else{continue}
+        let .Some(b)=sheet_point(s,t.at.add(fabkicad.V2.at(0.0,t.height))) else{continue}
+        let pt=(b.y-a.y).abs()*1.12
+        if pt<3.0 || pt>100.0{continue}
+        let w=std.f32.max(pt,pt*t.text.len().to_f32()*1.15+2.0)
+        let x=if t.align==0{a.x}else if t.align==2{a.x-w}else{a.x-w/2.0}
+        let y=if t.vertical==0{a.y}else if t.vertical==2{a.y-pt*1.3}else{a.y-pt*0.65}
+        if x+w<0.0 || x>s.w || y+pt*1.3<0.0 || y>s.h{continue}
+        let font=ui.Font.sized(pt,ui.FACE_REGULAR)
+        font.align=if t.align==1{.Center}else if t.align==2{.Right}else{.Left}
+        let _=v.paint_text(t.text,ui.PaintText {at:ui.Rect.new(x,y,w,pt*1.3),color:color(if t.net{0x16783c}else{0x8b3434}),font})
+    }
+}
+
+fn schematic_tris(s:State)->Vec<ui.engine.TriInst>{
+    let tris:Vec<ui.engine.TriInst>=[]
+    if s.native_geometry{
+        for w in s.geometry.wires{vector_stroke(mut tris,s,w.a,w.b,0x16783c,1.55)}
+        for w in s.geometry.body{vector_stroke(mut tris,s,w.a,w.b,0x8b3434,1.3)}
+        for j in s.geometry.junctions{for p in fabkicad.circle_points(j,0.32,0.06){let .Some(a)=sheet_point(s,j) else{continue};let .Some(b)=sheet_point(s,p) else{continue};if a.x>=0.0 && a.x<=s.w && a.y>=0.0 && a.y<=s.h {let d=b.sub(a);let q=fabkicad.V2.at(a.x-d.y,a.y+d.x);tris.push(ui.engine.tri_solid(a.x,a.y,b.x,b.y,q.x,q.y,color(0x16783c),1.0,ui.engine.NO_CLIP,0))}}}
+        for n in s.geometry.no_connect{let d=0.38;vector_stroke(mut tris,s,fabkicad.V2.at(n.x-d,n.y-d),fabkicad.V2.at(n.x+d,n.y+d),0x285cb0,1.3);vector_stroke(mut tris,s,fabkicad.V2.at(n.x-d,n.y+d),fabkicad.V2.at(n.x+d,n.y-d),0x285cb0,1.3)}
+    }
+    if s.selected is .Some(i){for item in s.geometry.symbols{if item.row==i{
+        let b=item.bounds;let a=fabkicad.V2.at(b.x0,b.y0);let c=fabkicad.V2.at(b.x1,b.y0);let d=fabkicad.V2.at(b.x1,b.y1);let e=fabkicad.V2.at(b.x0,b.y1)
+        vector_stroke(mut tris,s,a,c,0x0088ff,2.2);vector_stroke(mut tris,s,c,d,0x0088ff,2.2);vector_stroke(mut tris,s,d,e,0x0088ff,2.2);vector_stroke(mut tris,s,e,a,0x0088ff,2.2);break
+    }}}
+    if s.wire_start is .Some(a){let gap=screen_tolerance(s)*0.5;vector_stroke(mut tris,s,fabkicad.V2.at(a.x-gap,a.y),fabkicad.V2.at(a.x+gap,a.y),0x0088ff,2.4);vector_stroke(mut tris,s,fabkicad.V2.at(a.x,a.y-gap),fabkicad.V2.at(a.x,a.y+gap),0x0088ff,2.4)}
+    move tris
+}
+
 pub fn main() -> u8 {
     provide { std.sys.Host,ui.WindowHost } {
         let dir=std.sys.Env.var("FABKICAD_FOLDER") ?? ""
@@ -264,18 +361,23 @@ pub fn main() -> u8 {
         defer sh.close()
         if !sh.is_open() {return 2}
         let scene=ui.Scene.open<Msg>(4096,1500.0,920.0)
+        scene.reserve_paint_text(4096)
         let events=std.buf.filled<ui.engine.HostEvent>(64,ui.engine.HostEvent {kind:0u32,mods:0u32,a:0,b:0,t_ns:0u64})
         let frame=0u64
         let ui_check=std.sys.Env.var("FABKICAD_TEST_UI") is .Some(_)
+        let geometry_check=std.sys.Env.var("FABKICAD_TEST_GEOMETRY_UI") is .Some(_)
+        let expect_row:Option<u64>=.None
         let phase=0u64
         let baseline=0u64
         let requested=std.sys.Env.var("FABKICAD_SHEET") ?? ""
+        s.native_geometry=std.sys.Env.var("FABKICAD_NATIVE_GEOMETRY") is .Some(_)
         for i in 0..s.project.sheets.len(){if requested==s.project.sheets[i].page {s.sheet=i}}
         loop {
             let into=std.buf.slice_mut<ui.engine.HostEvent>(mut events,0,64)
             if !sh.poll_inputs_with(100,mut into,mut scene,mut s,ui.OutlineText {advance:8.5},draw,on){break}
-            if s.job != .None { try { process(mut s,mut l,dir)? } catch {e=>{s.note=e.words(); s.inverse=.None; if !s.image.is_none(){sh.release_image(s.image);s.image=ui.ImageId.none()}; s.source=svg.Surface {width:0,height:0,pixels:[]}; std.sys.Stdio.eprintln(s.note); if !shot.is_empty() {return 4}}}; scene.invalidate() }
+            if s.job != .None { try { process(mut s,mut l,dir)? } catch {e=>{s.note=e.words(); s.inverse=.None;s.geometry_ready=false;s.native_geometry=false; if !s.image.is_none(){sh.release_image(s.image);s.image=ui.ImageId.none()}; s.source=svg.Surface {width:0,height:0,pixels:[]}; std.sys.Stdio.eprintln(s.note); if !shot.is_empty() {return 4}}}; scene.invalidate() }
             if scene.rect_of(ui.key("root").child("middle").child("canvas")) is .Some(r) && r.w>0.0 && r.h>0.0 && (r.w!=s.w || r.h!=s.h) {s.w=r.w;s.h=r.h;s.redraw=true}
+            if s.redraw && s.native_geometry{s.redraw=false;scene.invalidate()}
             if s.redraw && s.source.width>0 {
                 let w=std.num.min(1600,(s.w*1.5).round().to_u64());let h=std.num.min(1400,(s.h*1.5).round().to_u64())
                 let pixels=crop(s.source,w,h,s.zoom,s.cx,s.cy)
@@ -312,7 +414,34 @@ pub fn main() -> u8 {
                     return if shot.is_empty() || sh.screenshot(shot) {0}else{3}
                 }
             }
-            if !ui_check && !shot.is_empty() && frame>=4 { return if !s.image.is_none() && sh.screenshot(shot) {0}else{3} }
+            if geometry_check && frame%4==0{
+                let toolbar=ui.key("root").child("toolbar");let canvas=ui.key("root").child("middle").child("canvas")
+                if phase==0{
+                    if !s.geometry_ready || s.geometry.symbols.is_empty() || s.geometry.body.is_empty(){return 30}
+                    let .Some(r)=scene.rect_of(toolbar.child("geometry")) else{return 31}
+                    if !s.native_geometry{click(mut sh,r.x+r.w/2.0,r.y+r.h/2.0)}
+                    phase=1
+                }else if phase==1{
+                    if !s.native_geometry{return 32}
+                    let .Some(rect)=scene.rect_of(canvas) else{return 33}
+                    for item in s.geometry.symbols{
+                        if s.geometry.pick(item.anchor,screen_tolerance(s)*0.6)==.Some(item.row) && sheet_point(s,item.anchor) is .Some(pt) && pt.x>5.0 && pt.y>5.0 && pt.x<s.w-5.0 && pt.y<s.h-5.0 {
+                            expect_row=.Some(item.row);click(mut sh,rect.x+pt.x,rect.y+pt.y);break
+                        }
+                    }
+                    if expect_row is .None{return 34}
+                    phase=2
+                }else if phase==2{
+                    if s.selected!=expect_row{return 35}
+                    let .Some(r)=scene.rect_of(ui.key("root").child("middle").child("symbols").child("focus")) else{return 36}
+                    click(mut sh,r.x+r.w/2.0,r.y+r.h/2.0);phase=3
+                }else if phase==3{
+                    if s.zoom!=4.0 || s.selected!=expect_row{return 37}
+                    std.sys.Stdio.eprintln("Native schematic geometry mode + canvas selection + focus passed")
+                    return if shot.is_empty() || sh.screenshot(shot){0}else{3}
+                }
+            }
+            if !ui_check && !geometry_check && !shot.is_empty() && frame>=4 { return if ((s.native_geometry && s.geometry_ready) || !s.image.is_none()) && sh.screenshot(shot) {0}else{3} }
         }
         0
     }
