@@ -20,9 +20,13 @@ export async function prepareEditableBoard(project: { id: string; dir: string },
     : null;
   if (pcb.sha256 !== source.pcbSha256)
     throw new Error("The board changed while preparing files. Try again.");
+  const stackup = await inspectOwnedProjectFile(root, "board.stackup.json", 10 * 1024 * 1024, true).catch(() => null);
+  const geometry = await inspectOwnedProjectFile(root, "board.geometry.json", 10 * 1024 * 1024, true).catch(() => null);
   const files = EditableBoardFiles.parse({
     pcb: pcb.text,
     ...(schematic ? { schematic: schematic.text } : {}),
+    ...(stackup ? { stackup: stackup.text } : {}),
+    ...(geometry ? { geometry: geometry.text } : {}),
   });
   return {
     files,

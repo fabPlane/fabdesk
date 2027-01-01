@@ -1,5 +1,6 @@
 import { z } from "zod/v4";
 import { SharedBoard } from "./project-sharing";
+import { BoardGeometry, BoardStackup } from "./stackup";
 /** Explicit allowlist: no paths, scripts, credentials, chat or arbitrary attachments. */
 export const EditableBoardFiles = z
   .object({
@@ -13,6 +14,30 @@ export const EditableBoardFiles = z
       .min(1)
       .max(5 * 1024 * 1024)
       .refine((s) => /^\s*\(kicad_sch\s/.test(s), "Expected a KiCad schematic file")
+      .optional(),
+    stackup: z
+      .string()
+      .min(1)
+      .max(10 * 1024 * 1024)
+      .refine((s) => {
+        try {
+          return BoardStackup.safeParse(JSON.parse(s)).success;
+        } catch {
+          return false;
+        }
+      }, "Expected board.stackup.json")
+      .optional(),
+    geometry: z
+      .string()
+      .min(1)
+      .max(10 * 1024 * 1024)
+      .refine((s) => {
+        try {
+          return BoardGeometry.safeParse(JSON.parse(s)).success;
+        } catch {
+          return false;
+        }
+      }, "Expected board.geometry.json")
       .optional(),
   })
   .strict()

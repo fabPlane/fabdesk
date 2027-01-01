@@ -35,7 +35,8 @@ import {
   taskCheckpointText,
 } from "../task-checkpoints";
 import { board_revision_diff, isGitRepo } from "../tools/board-diff";
-import { inspectSavedHierarchy, ok, p, requireBoard, requireKicad, requireSchematic } from "../tools/common";
+import { findBoard, inspectSavedHierarchy, ok, p, requireBoard, requireKicad, requireSchematic } from "../tools/common";
+import { resolveNativeCamExport, writeNativeCam } from "../native-cam";
 import { export_bom, export_zip, zipFiles } from "../tools/export";
 import { pcbOverlays } from "../tools/pcb-overlays";
 import { render_glb, render_view as v1_render_view } from "../tools/render";
@@ -62,7 +63,7 @@ export const render_view = defineTool({
     quality: z.enum(["basic", "high"]).default("basic").describe("3D raytrace quality (when kind='3d' and format='png')."),
     region: Region.optional(),
     overlays: pcbOverlays,
-    layers: z.array(z.string().min(1)).min(1).max(32).optional(),
+    layers: z.array(z.string().min(1)).min(1).max(160).optional(),
     highlightReferences: z.array(z.string().min(1)).max(100).optional(),
     highlightNets: z.array(z.string().min(1)).max(100).optional(),
     maxWidth: z.number().int().min(320).max(4096).default(1024),
@@ -405,6 +406,23 @@ export const board_export = defineTool({
         }
       }
       if (args.target === "cam") {
+        const native = await resolveNativeCamExport(project.dir, Boolean(await findBoard(project)));
+        if (native) {
+          const outRel = args.outDir ?? `${PROJECT_FILES.exports}/cam`;
+          const outAbs = await jailPath(project.dir, outRel);
+          const gerbers = join(outAbs, "gerbers");
+          const drill = join(outAbs, "drill");
+          await mkdir(gerbers, { recursive: true });
+          await mkdir(drill, { recursive: true });
+          const written = await writeNativeCam(project.dir, gerbers, drill);
+          if (!written) throw new ToolError("Native stackup/geometry could not be exported.", "precondition");
+          await writeJson(join(outAbs, "kicad-compatibility.json"), written.report);
+          const exportedFiles = written.files.map((f) => relative(project.dir, f));
+          return ok(
+            `Exported native CAM for ${written.copperFiles} copper layers to ${outRel}/. ${written.report.summary}`,
+            { files: exportedFiles, native: true, compatibility: written.report, outDir: outRel },
+          );
+        }
         const files = await locateProject(project.dir, args.pcb);
         const cli = await requireKicad(ctx);
         const scope = assemblyScope(await readFile(files.pcb,"utf8"));
@@ -611,6 +629,27 @@ export const board_export = defineTool({
       }
 
       if (args.target === "gerbers") {
+        const native = await resolveNativeCamExport(project.dir, Boolean(await findBoard(project)));
+        if (native) {
+          const outDir = await ensureDir(p(project, PROJECT_FILES.exports, "gerbers"));
+          const written = await writeNativeCam(project.dir, outDir, outDir);
+          if (!written) throw new ToolError("Native stackup/geometry could not be exported.", "precondition");
+          const relFiles = written.files.map((f) => relative(project.dir, f));
+          const inventoryPath = join(outDir, "gerbers.inventory.json");
+          await writeJson(inventoryPath, {
+            contract: "fabplane.cam-inventory.v1",
+            native: true,
+            copperLayers: written.copperFiles,
+            compatibility: written.report,
+            files: written.files.map((f) => basename(f)),
+          });
+          return ok(`Exported ${written.copperFiles} native copper Gerber(s) to exports/gerbers/. ${written.report.summary}`, {
+            files: relFiles,
+            native: true,
+            compatibility: written.report,
+            inventoryPath: relative(project.dir, inventoryPath),
+          });
+        }
         const cli = await requireKicad(ctx);
         const board = args.pcb ? await jailPath(project.dir, args.pcb) : await requireBoard(project);
         const outDir = await ensureDir(p(project, PROJECT_FILES.exports, "gerbers"));
@@ -644,6 +683,26 @@ export const board_export = defineTool({
       }
 
       if (args.target === "drill") {
+        const native = await resolveNativeCamExport(project.dir, Boolean(await findBoard(project)));
+        if (native) {
+          const outDir = await ensureDir(p(project, PROJECT_FILES.exports, "gerbers"));
+          const written = await writeNativeCam(project.dir, outDir, outDir);
+          if (!written) throw new ToolError("Native stackup/geometry could not be exported.", "precondition");
+          const drills = written.files.filter((f) => f.endsWith(".drl"));
+          const inventoryPath = join(outDir, "drills.inventory.json");
+          await writeJson(inventoryPath, {
+            contract: "fabplane.cam-inventory.v1",
+            native: true,
+            compatibility: written.report,
+            files: drills.map((f) => basename(f)),
+          });
+          return ok(`Exported ${drills.length} native drill file(s). ${written.report.summary}`, {
+            files: drills.map((f) => relative(project.dir, f)),
+            native: true,
+            compatibility: written.report,
+            inventoryPath: relative(project.dir, inventoryPath),
+          });
+        }
         const cli = await requireKicad(ctx);
         const board = args.pcb ? await jailPath(project.dir, args.pcb) : await requireBoard(project);
         const outDir = await ensureDir(p(project, PROJECT_FILES.exports, "gerbers"));

@@ -13,7 +13,8 @@ import { projectBomCsv, isPcbFeature } from "@fabdesk/protocol";
 import { PROJECT_FILES, ensureDir, jailPath, writeAtomic, writeJson } from "../fs";
 import { readProjectBom, assertProjectBomInputs } from "../project-bom";
 import { ToolError, defineTool } from "../registry";
-import { ok, p, requireBoard, requireKicad, requireSchematic, inspectSavedHierarchy } from "./common";
+import { ok, p, findBoard, requireBoard, requireKicad, requireSchematic, inspectSavedHierarchy } from "./common";
+import { resolveNativeCamExport, writeNativeCam } from "../native-cam";
 import { expectedPcbSource, withPcbOutput } from "../pcb-output";
 import { silk_art } from "./silk-art";
 import { projectHasPlacedBoard } from "../board-state";
@@ -28,7 +29,7 @@ export const export_gerbers = defineTool({
   toolset: "export",
   title: "Export Gerbers",
   description:
-    "Export production Gerbers for copper, mask, paste, silkscreen and edge layers (preset=all includes auxiliary layers) to exports/gerbers/. Requires kicad-cli and board.kicad_pcb.",
+    "Export production Gerbers for copper, mask, paste, silkscreen and edge layers (preset=all includes auxiliary layers) to exports/gerbers/. Boards with more than 32 copper layers use board.stackup.json / board.geometry.json so extra layers are not dropped. KiCad-compatible boards still go through kicad-cli.",
   inputSchema: { expectedSourceSha256: expectedPcbSource, preset: z.enum(["production", "all"]).default("production") },
   annotations: {
     readOnlyHint: false,
@@ -37,7 +38,32 @@ export const export_gerbers = defineTool({
     idempotentHint: true,
   },
   longRunning: true,
-  handler: async (args, ctx) => withPcbOutput(ctx, args.expectedSourceSha256, async (ctx) => {
+  handler: async (args, ctx) => {
+    const live = ctx.requireProject();
+    const native = await resolveNativeCamExport(live.dir, Boolean(await findBoard(live)));
+    if (native) {
+      const outDir = await ensureDir(p(live, PROJECT_FILES.exports, "gerbers"));
+      const written = await writeNativeCam(live.dir, outDir, outDir);
+      if (!written) throw new ToolError("Native stackup/geometry could not be exported.", "precondition");
+      await writeJson(join(outDir, "gerbers.inventory.json"), {
+        contract: "fabplane.cam-inventory.v1",
+        native: true,
+        copperLayers: written.copperFiles,
+        compatibility: written.report,
+        files: written.files.map((file) => basename(file)),
+      });
+      return ok(
+        `Exported ${written.copperFiles} native copper Gerber(s) and drill file(s) to exports/gerbers/. ${written.report.summary}`,
+        {
+          files: written.files,
+          preset: args.preset,
+          native: true,
+          compatibility: written.report,
+          inventoryPath: join(outDir, "gerbers.inventory.json"),
+        },
+      );
+    }
+    return withPcbOutput(ctx, args.expectedSourceSha256, async (ctx) => {
     const project = ctx.requireProject();
     const cli = await requireKicad(ctx);
     const board = await requireBoard(project);
@@ -55,7 +81,8 @@ export const export_gerbers = defineTool({
       `Exported ${files.length} gerber file(s) to exports/gerbers/:\n${files.map((f) => `- ${rel(project, f)}`).join("\n")}`,
       { files, preset: args.preset, inventoryPath: join(outDir, "gerbers.inventory.json") },
     );
-  }),
+  });
+  },
 });
 
 const DXF_DEFAULT_LAYERS = ["F.Cu", "B.Cu", "Edge.Cuts"];
@@ -128,7 +155,26 @@ export const export_drill = defineTool({
     idempotentHint: true,
   },
   longRunning: true,
-  handler: async (args, ctx) => withPcbOutput(ctx, args.expectedSourceSha256, async (ctx) => {
+  handler: async (args, ctx) => {
+    const live = ctx.requireProject();
+    const native = await resolveNativeCamExport(live.dir, Boolean(await findBoard(live)));
+    if (native) {
+      const outDir = await ensureDir(p(live, PROJECT_FILES.exports, "gerbers"));
+      const written = await writeNativeCam(live.dir, outDir, outDir);
+      if (!written) throw new ToolError("Native stackup/geometry could not be exported.", "precondition");
+      const drills = written.files.filter((file) => file.endsWith(".drl"));
+      await writeJson(join(outDir, "drills.inventory.json"), {
+        contract: "fabplane.cam-inventory.v1",
+        native: true,
+        compatibility: written.report,
+        files: drills.map((file) => basename(file)),
+      });
+      return ok(
+        `Exported ${drills.length} native drill file(s). ${written.report.summary}`,
+        { files: drills, native: true, compatibility: written.report, inventoryPath: join(outDir, "drills.inventory.json") },
+      );
+    }
+    return withPcbOutput(ctx, args.expectedSourceSha256, async (ctx) => {
     const project = ctx.requireProject();
     const cli = await requireKicad(ctx);
     const board = await requireBoard(project);
@@ -145,7 +191,8 @@ export const export_drill = defineTool({
       `Exported ${files.length} drill file(s):\n${files.map((f) => `- ${rel(project, f)}`).join("\n")}`,
       { files, separatedPthNpth: true, mapFormat: "svg", inventoryPath: join(outDir, "drills.inventory.json") },
     );
-  }),
+  });
+  },
 });
 
 export const export_pos = defineTool({

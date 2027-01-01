@@ -1257,7 +1257,7 @@
                 "minLength": 1,
                 "type": "string"
               },
-              "maxItems": 32,
+              "maxItems": 160,
               "minItems": 1,
               "type": "array"
             },
@@ -1466,7 +1466,7 @@
                       "minLength": 1,
                       "type": "string"
                     },
-                    "maxItems": 32,
+                    "maxItems": 160,
                     "minItems": 1,
                     "type": "array"
                   },
@@ -2310,6 +2310,86 @@
           "type": "object"
         },
         "name": "circuit_build",
+        "toolset": "core"
+      },
+      {
+        "annotations": {
+          "destructiveHint": true,
+          "idempotentHint": false,
+          "openWorldHint": false,
+          "readOnlyHint": false
+        },
+        "inputSchema": {
+          "$schema": "https://json-schema.org/draft/2020-12/schema",
+          "additionalProperties": false,
+          "properties": {
+            "board": {
+              "additionalProperties": false,
+              "description": "Assembly member at saved revision.",
+              "properties": {
+                "manifestSha256": {
+                  "pattern": "^[a-f0-9]{64}$",
+                  "type": "string"
+                },
+                "sourceId": {
+                  "pattern": "^[A-Za-z0-9][A-Za-z0-9_-]{0,79}$",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "sourceId",
+                "manifestSha256"
+              ],
+              "type": "object"
+            },
+            "expectedRevision": {
+              "minLength": 1,
+              "type": "string"
+            },
+            "idempotencyKey": {
+              "maxLength": 200,
+              "minLength": 1,
+              "type": "string"
+            },
+            "kind": {
+              "enum": [
+                "coil",
+                "transformer"
+              ],
+              "type": "string"
+            },
+            "project": {
+              "minLength": 1,
+              "type": "string"
+            },
+            "replace": {
+              "default": false,
+              "type": "boolean"
+            },
+            "request": {
+              "maxLength": 500,
+              "minLength": 1,
+              "type": "string"
+            },
+            "spacingMm": {
+              "maximum": 20,
+              "minimum": 0,
+              "type": "number"
+            },
+            "turns": {
+              "exclusiveMinimum": 0,
+              "maximum": 500,
+              "type": "number"
+            },
+            "widthMm": {
+              "exclusiveMinimum": 0,
+              "maximum": 20,
+              "type": "number"
+            }
+          },
+          "type": "object"
+        },
+        "name": "coil_generate",
         "toolset": "core"
       },
       {
@@ -4271,7 +4351,7 @@
                 "minLength": 1,
                 "type": "string"
               },
-              "maxItems": 32,
+              "maxItems": 160,
               "minItems": 1,
               "type": "array"
             },
@@ -5238,6 +5318,81 @@
           "type": "object"
         },
         "name": "schematic_inspect",
+        "toolset": "core"
+      },
+      {
+        "annotations": {
+          "destructiveHint": true,
+          "idempotentHint": true,
+          "openWorldHint": false,
+          "readOnlyHint": false
+        },
+        "inputSchema": {
+          "$schema": "https://json-schema.org/draft/2020-12/schema",
+          "additionalProperties": false,
+          "properties": {
+            "action": {
+              "default": "get",
+              "enum": [
+                "get",
+                "set",
+                "validate",
+                "kicad_compat"
+              ],
+              "type": "string"
+            },
+            "board": {
+              "additionalProperties": false,
+              "description": "Assembly member at saved revision.",
+              "properties": {
+                "manifestSha256": {
+                  "pattern": "^[a-f0-9]{64}$",
+                  "type": "string"
+                },
+                "sourceId": {
+                  "pattern": "^[A-Za-z0-9][A-Za-z0-9_-]{0,79}$",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "sourceId",
+                "manifestSha256"
+              ],
+              "type": "object"
+            },
+            "expectedRevision": {
+              "minLength": 1,
+              "type": "string"
+            },
+            "idempotencyKey": {
+              "maxLength": 200,
+              "minLength": 1,
+              "type": "string"
+            },
+            "layers": {
+              "maximum": 160,
+              "minimum": 1,
+              "type": "integer"
+            },
+            "project": {
+              "minLength": 1,
+              "type": "string"
+            },
+            "roles": {
+              "maxLength": 160,
+              "minLength": 1,
+              "pattern": "^[SPGspg]+$",
+              "type": "string"
+            },
+            "thicknessUm": {
+              "exclusiveMinimum": 0,
+              "maximum": 400,
+              "type": "number"
+            }
+          },
+          "type": "object"
+        },
+        "name": "stackup_edit",
         "toolset": "core"
       }
     ],
@@ -6657,7 +6812,7 @@
                 "minLength": 1,
                 "type": "string"
               },
-              "maxItems": 32,
+              "maxItems": 160,
               "minItems": 1,
               "type": "array"
             },
@@ -6866,7 +7021,7 @@
                       "minLength": 1,
                       "type": "string"
                     },
-                    "maxItems": 32,
+                    "maxItems": 160,
                     "minItems": 1,
                     "type": "array"
                   },
@@ -7477,6 +7632,86 @@
           "type": "object"
         },
         "name": "circuit_build",
+        "toolset": "core"
+      },
+      {
+        "annotations": {
+          "destructiveHint": true,
+          "idempotentHint": false,
+          "openWorldHint": false,
+          "readOnlyHint": false
+        },
+        "inputSchema": {
+          "$schema": "https://json-schema.org/draft/2020-12/schema",
+          "additionalProperties": false,
+          "properties": {
+            "board": {
+              "additionalProperties": false,
+              "description": "Assembly member at saved revision.",
+              "properties": {
+                "manifestSha256": {
+                  "pattern": "^[a-f0-9]{64}$",
+                  "type": "string"
+                },
+                "sourceId": {
+                  "pattern": "^[A-Za-z0-9][A-Za-z0-9_-]{0,79}$",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "sourceId",
+                "manifestSha256"
+              ],
+              "type": "object"
+            },
+            "expectedRevision": {
+              "minLength": 1,
+              "type": "string"
+            },
+            "idempotencyKey": {
+              "maxLength": 200,
+              "minLength": 1,
+              "type": "string"
+            },
+            "kind": {
+              "enum": [
+                "coil",
+                "transformer"
+              ],
+              "type": "string"
+            },
+            "project": {
+              "minLength": 1,
+              "type": "string"
+            },
+            "replace": {
+              "default": false,
+              "type": "boolean"
+            },
+            "request": {
+              "maxLength": 500,
+              "minLength": 1,
+              "type": "string"
+            },
+            "spacingMm": {
+              "maximum": 20,
+              "minimum": 0,
+              "type": "number"
+            },
+            "turns": {
+              "exclusiveMinimum": 0,
+              "maximum": 500,
+              "type": "number"
+            },
+            "widthMm": {
+              "exclusiveMinimum": 0,
+              "maximum": 20,
+              "type": "number"
+            }
+          },
+          "type": "object"
+        },
+        "name": "coil_generate",
         "toolset": "core"
       },
       {
@@ -9438,7 +9673,7 @@
                 "minLength": 1,
                 "type": "string"
               },
-              "maxItems": 32,
+              "maxItems": 160,
               "minItems": 1,
               "type": "array"
             },
@@ -10405,6 +10640,81 @@
           "type": "object"
         },
         "name": "schematic_inspect",
+        "toolset": "core"
+      },
+      {
+        "annotations": {
+          "destructiveHint": true,
+          "idempotentHint": true,
+          "openWorldHint": false,
+          "readOnlyHint": false
+        },
+        "inputSchema": {
+          "$schema": "https://json-schema.org/draft/2020-12/schema",
+          "additionalProperties": false,
+          "properties": {
+            "action": {
+              "default": "get",
+              "enum": [
+                "get",
+                "set",
+                "validate",
+                "kicad_compat"
+              ],
+              "type": "string"
+            },
+            "board": {
+              "additionalProperties": false,
+              "description": "Assembly member at saved revision.",
+              "properties": {
+                "manifestSha256": {
+                  "pattern": "^[a-f0-9]{64}$",
+                  "type": "string"
+                },
+                "sourceId": {
+                  "pattern": "^[A-Za-z0-9][A-Za-z0-9_-]{0,79}$",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "sourceId",
+                "manifestSha256"
+              ],
+              "type": "object"
+            },
+            "expectedRevision": {
+              "minLength": 1,
+              "type": "string"
+            },
+            "idempotencyKey": {
+              "maxLength": 200,
+              "minLength": 1,
+              "type": "string"
+            },
+            "layers": {
+              "maximum": 160,
+              "minimum": 1,
+              "type": "integer"
+            },
+            "project": {
+              "minLength": 1,
+              "type": "string"
+            },
+            "roles": {
+              "maxLength": 160,
+              "minLength": 1,
+              "pattern": "^[SPGspg]+$",
+              "type": "string"
+            },
+            "thicknessUm": {
+              "exclusiveMinimum": 0,
+              "maximum": 400,
+              "type": "number"
+            }
+          },
+          "type": "object"
+        },
+        "name": "stackup_edit",
         "toolset": "core"
       }
     ],
@@ -11798,7 +12108,7 @@
                 "minLength": 1,
                 "type": "string"
               },
-              "maxItems": 32,
+              "maxItems": 160,
               "minItems": 1,
               "type": "array"
             },
@@ -12007,7 +12317,7 @@
                       "minLength": 1,
                       "type": "string"
                     },
-                    "maxItems": 32,
+                    "maxItems": 160,
                     "minItems": 1,
                     "type": "array"
                   },
@@ -12618,6 +12928,86 @@
           "type": "object"
         },
         "name": "circuit_build",
+        "toolset": "core"
+      },
+      {
+        "annotations": {
+          "destructiveHint": true,
+          "idempotentHint": false,
+          "openWorldHint": false,
+          "readOnlyHint": false
+        },
+        "inputSchema": {
+          "$schema": "https://json-schema.org/draft/2020-12/schema",
+          "additionalProperties": false,
+          "properties": {
+            "board": {
+              "additionalProperties": false,
+              "description": "Assembly member at saved revision.",
+              "properties": {
+                "manifestSha256": {
+                  "pattern": "^[a-f0-9]{64}$",
+                  "type": "string"
+                },
+                "sourceId": {
+                  "pattern": "^[A-Za-z0-9][A-Za-z0-9_-]{0,79}$",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "sourceId",
+                "manifestSha256"
+              ],
+              "type": "object"
+            },
+            "expectedRevision": {
+              "minLength": 1,
+              "type": "string"
+            },
+            "idempotencyKey": {
+              "maxLength": 200,
+              "minLength": 1,
+              "type": "string"
+            },
+            "kind": {
+              "enum": [
+                "coil",
+                "transformer"
+              ],
+              "type": "string"
+            },
+            "project": {
+              "minLength": 1,
+              "type": "string"
+            },
+            "replace": {
+              "default": false,
+              "type": "boolean"
+            },
+            "request": {
+              "maxLength": 500,
+              "minLength": 1,
+              "type": "string"
+            },
+            "spacingMm": {
+              "maximum": 20,
+              "minimum": 0,
+              "type": "number"
+            },
+            "turns": {
+              "exclusiveMinimum": 0,
+              "maximum": 500,
+              "type": "number"
+            },
+            "widthMm": {
+              "exclusiveMinimum": 0,
+              "maximum": 20,
+              "type": "number"
+            }
+          },
+          "type": "object"
+        },
+        "name": "coil_generate",
         "toolset": "core"
       },
       {
@@ -14579,7 +14969,7 @@
                 "minLength": 1,
                 "type": "string"
               },
-              "maxItems": 32,
+              "maxItems": 160,
               "minItems": 1,
               "type": "array"
             },
@@ -15546,6 +15936,81 @@
           "type": "object"
         },
         "name": "schematic_inspect",
+        "toolset": "core"
+      },
+      {
+        "annotations": {
+          "destructiveHint": true,
+          "idempotentHint": true,
+          "openWorldHint": false,
+          "readOnlyHint": false
+        },
+        "inputSchema": {
+          "$schema": "https://json-schema.org/draft/2020-12/schema",
+          "additionalProperties": false,
+          "properties": {
+            "action": {
+              "default": "get",
+              "enum": [
+                "get",
+                "set",
+                "validate",
+                "kicad_compat"
+              ],
+              "type": "string"
+            },
+            "board": {
+              "additionalProperties": false,
+              "description": "Assembly member at saved revision.",
+              "properties": {
+                "manifestSha256": {
+                  "pattern": "^[a-f0-9]{64}$",
+                  "type": "string"
+                },
+                "sourceId": {
+                  "pattern": "^[A-Za-z0-9][A-Za-z0-9_-]{0,79}$",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "sourceId",
+                "manifestSha256"
+              ],
+              "type": "object"
+            },
+            "expectedRevision": {
+              "minLength": 1,
+              "type": "string"
+            },
+            "idempotencyKey": {
+              "maxLength": 200,
+              "minLength": 1,
+              "type": "string"
+            },
+            "layers": {
+              "maximum": 160,
+              "minimum": 1,
+              "type": "integer"
+            },
+            "project": {
+              "minLength": 1,
+              "type": "string"
+            },
+            "roles": {
+              "maxLength": 160,
+              "minLength": 1,
+              "pattern": "^[SPGspg]+$",
+              "type": "string"
+            },
+            "thicknessUm": {
+              "exclusiveMinimum": 0,
+              "maximum": 400,
+              "type": "number"
+            }
+          },
+          "type": "object"
+        },
+        "name": "stackup_edit",
         "toolset": "core"
       }
     ],
@@ -16806,7 +17271,7 @@
                 "minLength": 1,
                 "type": "string"
               },
-              "maxItems": 32,
+              "maxItems": 160,
               "minItems": 1,
               "type": "array"
             },
@@ -17015,7 +17480,7 @@
                       "minLength": 1,
                       "type": "string"
                     },
-                    "maxItems": 32,
+                    "maxItems": 160,
                     "minItems": 1,
                     "type": "array"
                   },
@@ -17626,6 +18091,86 @@
           "type": "object"
         },
         "name": "circuit_build",
+        "toolset": "core"
+      },
+      {
+        "annotations": {
+          "destructiveHint": true,
+          "idempotentHint": false,
+          "openWorldHint": false,
+          "readOnlyHint": false
+        },
+        "inputSchema": {
+          "$schema": "https://json-schema.org/draft/2020-12/schema",
+          "additionalProperties": false,
+          "properties": {
+            "board": {
+              "additionalProperties": false,
+              "description": "Assembly member at saved revision.",
+              "properties": {
+                "manifestSha256": {
+                  "pattern": "^[a-f0-9]{64}$",
+                  "type": "string"
+                },
+                "sourceId": {
+                  "pattern": "^[A-Za-z0-9][A-Za-z0-9_-]{0,79}$",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "sourceId",
+                "manifestSha256"
+              ],
+              "type": "object"
+            },
+            "expectedRevision": {
+              "minLength": 1,
+              "type": "string"
+            },
+            "idempotencyKey": {
+              "maxLength": 200,
+              "minLength": 1,
+              "type": "string"
+            },
+            "kind": {
+              "enum": [
+                "coil",
+                "transformer"
+              ],
+              "type": "string"
+            },
+            "project": {
+              "minLength": 1,
+              "type": "string"
+            },
+            "replace": {
+              "default": false,
+              "type": "boolean"
+            },
+            "request": {
+              "maxLength": 500,
+              "minLength": 1,
+              "type": "string"
+            },
+            "spacingMm": {
+              "maximum": 20,
+              "minimum": 0,
+              "type": "number"
+            },
+            "turns": {
+              "exclusiveMinimum": 0,
+              "maximum": 500,
+              "type": "number"
+            },
+            "widthMm": {
+              "exclusiveMinimum": 0,
+              "maximum": 20,
+              "type": "number"
+            }
+          },
+          "type": "object"
+        },
+        "name": "coil_generate",
         "toolset": "core"
       },
       {
@@ -19718,7 +20263,7 @@
                 "minLength": 1,
                 "type": "string"
               },
-              "maxItems": 32,
+              "maxItems": 160,
               "minItems": 1,
               "type": "array"
             },
@@ -20928,6 +21473,81 @@
           "type": "object"
         },
         "name": "shopping_list",
+        "toolset": "core"
+      },
+      {
+        "annotations": {
+          "destructiveHint": true,
+          "idempotentHint": true,
+          "openWorldHint": false,
+          "readOnlyHint": false
+        },
+        "inputSchema": {
+          "$schema": "https://json-schema.org/draft/2020-12/schema",
+          "additionalProperties": false,
+          "properties": {
+            "action": {
+              "default": "get",
+              "enum": [
+                "get",
+                "set",
+                "validate",
+                "kicad_compat"
+              ],
+              "type": "string"
+            },
+            "board": {
+              "additionalProperties": false,
+              "description": "Assembly member at saved revision.",
+              "properties": {
+                "manifestSha256": {
+                  "pattern": "^[a-f0-9]{64}$",
+                  "type": "string"
+                },
+                "sourceId": {
+                  "pattern": "^[A-Za-z0-9][A-Za-z0-9_-]{0,79}$",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "sourceId",
+                "manifestSha256"
+              ],
+              "type": "object"
+            },
+            "expectedRevision": {
+              "minLength": 1,
+              "type": "string"
+            },
+            "idempotencyKey": {
+              "maxLength": 200,
+              "minLength": 1,
+              "type": "string"
+            },
+            "layers": {
+              "maximum": 160,
+              "minimum": 1,
+              "type": "integer"
+            },
+            "project": {
+              "minLength": 1,
+              "type": "string"
+            },
+            "roles": {
+              "maxLength": 160,
+              "minLength": 1,
+              "pattern": "^[SPGspg]+$",
+              "type": "string"
+            },
+            "thicknessUm": {
+              "exclusiveMinimum": 0,
+              "maximum": 400,
+              "type": "number"
+            }
+          },
+          "type": "object"
+        },
+        "name": "stackup_edit",
         "toolset": "core"
       }
     ],
@@ -22188,7 +22808,7 @@
                 "minLength": 1,
                 "type": "string"
               },
-              "maxItems": 32,
+              "maxItems": 160,
               "minItems": 1,
               "type": "array"
             },
@@ -22397,7 +23017,7 @@
                       "minLength": 1,
                       "type": "string"
                     },
-                    "maxItems": 32,
+                    "maxItems": 160,
                     "minItems": 1,
                     "type": "array"
                   },
@@ -23008,6 +23628,86 @@
           "type": "object"
         },
         "name": "circuit_build",
+        "toolset": "core"
+      },
+      {
+        "annotations": {
+          "destructiveHint": true,
+          "idempotentHint": false,
+          "openWorldHint": false,
+          "readOnlyHint": false
+        },
+        "inputSchema": {
+          "$schema": "https://json-schema.org/draft/2020-12/schema",
+          "additionalProperties": false,
+          "properties": {
+            "board": {
+              "additionalProperties": false,
+              "description": "Assembly member at saved revision.",
+              "properties": {
+                "manifestSha256": {
+                  "pattern": "^[a-f0-9]{64}$",
+                  "type": "string"
+                },
+                "sourceId": {
+                  "pattern": "^[A-Za-z0-9][A-Za-z0-9_-]{0,79}$",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "sourceId",
+                "manifestSha256"
+              ],
+              "type": "object"
+            },
+            "expectedRevision": {
+              "minLength": 1,
+              "type": "string"
+            },
+            "idempotencyKey": {
+              "maxLength": 200,
+              "minLength": 1,
+              "type": "string"
+            },
+            "kind": {
+              "enum": [
+                "coil",
+                "transformer"
+              ],
+              "type": "string"
+            },
+            "project": {
+              "minLength": 1,
+              "type": "string"
+            },
+            "replace": {
+              "default": false,
+              "type": "boolean"
+            },
+            "request": {
+              "maxLength": 500,
+              "minLength": 1,
+              "type": "string"
+            },
+            "spacingMm": {
+              "maximum": 20,
+              "minimum": 0,
+              "type": "number"
+            },
+            "turns": {
+              "exclusiveMinimum": 0,
+              "maximum": 500,
+              "type": "number"
+            },
+            "widthMm": {
+              "exclusiveMinimum": 0,
+              "maximum": 20,
+              "type": "number"
+            }
+          },
+          "type": "object"
+        },
+        "name": "coil_generate",
         "toolset": "core"
       },
       {
@@ -24969,7 +25669,7 @@
                 "minLength": 1,
                 "type": "string"
               },
-              "maxItems": 32,
+              "maxItems": 160,
               "minItems": 1,
               "type": "array"
             },
@@ -26008,6 +26708,81 @@
         },
         "name": "sim_run",
         "toolset": "core"
+      },
+      {
+        "annotations": {
+          "destructiveHint": true,
+          "idempotentHint": true,
+          "openWorldHint": false,
+          "readOnlyHint": false
+        },
+        "inputSchema": {
+          "$schema": "https://json-schema.org/draft/2020-12/schema",
+          "additionalProperties": false,
+          "properties": {
+            "action": {
+              "default": "get",
+              "enum": [
+                "get",
+                "set",
+                "validate",
+                "kicad_compat"
+              ],
+              "type": "string"
+            },
+            "board": {
+              "additionalProperties": false,
+              "description": "Assembly member at saved revision.",
+              "properties": {
+                "manifestSha256": {
+                  "pattern": "^[a-f0-9]{64}$",
+                  "type": "string"
+                },
+                "sourceId": {
+                  "pattern": "^[A-Za-z0-9][A-Za-z0-9_-]{0,79}$",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "sourceId",
+                "manifestSha256"
+              ],
+              "type": "object"
+            },
+            "expectedRevision": {
+              "minLength": 1,
+              "type": "string"
+            },
+            "idempotencyKey": {
+              "maxLength": 200,
+              "minLength": 1,
+              "type": "string"
+            },
+            "layers": {
+              "maximum": 160,
+              "minimum": 1,
+              "type": "integer"
+            },
+            "project": {
+              "minLength": 1,
+              "type": "string"
+            },
+            "roles": {
+              "maxLength": 160,
+              "minLength": 1,
+              "pattern": "^[SPGspg]+$",
+              "type": "string"
+            },
+            "thicknessUm": {
+              "exclusiveMinimum": 0,
+              "maximum": 400,
+              "type": "number"
+            }
+          },
+          "type": "object"
+        },
+        "name": "stackup_edit",
+        "toolset": "core"
       }
     ]
   },
@@ -26915,7 +27690,7 @@
               "minLength": 1,
               "type": "string"
             },
-            "maxItems": 32,
+            "maxItems": 160,
             "minItems": 1,
             "type": "array"
           },
@@ -28432,7 +29207,7 @@
               "minLength": 1,
               "type": "string"
             },
-            "maxItems": 32,
+            "maxItems": 160,
             "minItems": 1,
             "type": "array"
           },
@@ -28641,7 +29416,7 @@
                     "minLength": 1,
                     "type": "string"
                   },
-                  "maxItems": 32,
+                  "maxItems": 160,
                   "minItems": 1,
                   "type": "array"
                 },
@@ -29252,6 +30027,86 @@
         "type": "object"
       },
       "name": "circuit_build",
+      "toolset": "core"
+    },
+    {
+      "annotations": {
+        "destructiveHint": true,
+        "idempotentHint": false,
+        "openWorldHint": false,
+        "readOnlyHint": false
+      },
+      "inputSchema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "additionalProperties": false,
+        "properties": {
+          "board": {
+            "additionalProperties": false,
+            "description": "Assembly member at saved revision.",
+            "properties": {
+              "manifestSha256": {
+                "pattern": "^[a-f0-9]{64}$",
+                "type": "string"
+              },
+              "sourceId": {
+                "pattern": "^[A-Za-z0-9][A-Za-z0-9_-]{0,79}$",
+                "type": "string"
+              }
+            },
+            "required": [
+              "sourceId",
+              "manifestSha256"
+            ],
+            "type": "object"
+          },
+          "expectedRevision": {
+            "minLength": 1,
+            "type": "string"
+          },
+          "idempotencyKey": {
+            "maxLength": 200,
+            "minLength": 1,
+            "type": "string"
+          },
+          "kind": {
+            "enum": [
+              "coil",
+              "transformer"
+            ],
+            "type": "string"
+          },
+          "project": {
+            "minLength": 1,
+            "type": "string"
+          },
+          "replace": {
+            "default": false,
+            "type": "boolean"
+          },
+          "request": {
+            "maxLength": 500,
+            "minLength": 1,
+            "type": "string"
+          },
+          "spacingMm": {
+            "maximum": 20,
+            "minimum": 0,
+            "type": "number"
+          },
+          "turns": {
+            "exclusiveMinimum": 0,
+            "maximum": 500,
+            "type": "number"
+          },
+          "widthMm": {
+            "exclusiveMinimum": 0,
+            "maximum": 20,
+            "type": "number"
+          }
+        },
+        "type": "object"
+      },
+      "name": "coil_generate",
       "toolset": "core"
     },
     {
@@ -31213,7 +32068,7 @@
               "minLength": 1,
               "type": "string"
             },
-            "maxItems": 32,
+            "maxItems": 160,
             "minItems": 1,
             "type": "array"
           },
@@ -32180,6 +33035,81 @@
         "type": "object"
       },
       "name": "schematic_inspect",
+      "toolset": "core"
+    },
+    {
+      "annotations": {
+        "destructiveHint": true,
+        "idempotentHint": true,
+        "openWorldHint": false,
+        "readOnlyHint": false
+      },
+      "inputSchema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "additionalProperties": false,
+        "properties": {
+          "action": {
+            "default": "get",
+            "enum": [
+              "get",
+              "set",
+              "validate",
+              "kicad_compat"
+            ],
+            "type": "string"
+          },
+          "board": {
+            "additionalProperties": false,
+            "description": "Assembly member at saved revision.",
+            "properties": {
+              "manifestSha256": {
+                "pattern": "^[a-f0-9]{64}$",
+                "type": "string"
+              },
+              "sourceId": {
+                "pattern": "^[A-Za-z0-9][A-Za-z0-9_-]{0,79}$",
+                "type": "string"
+              }
+            },
+            "required": [
+              "sourceId",
+              "manifestSha256"
+            ],
+            "type": "object"
+          },
+          "expectedRevision": {
+            "minLength": 1,
+            "type": "string"
+          },
+          "idempotencyKey": {
+            "maxLength": 200,
+            "minLength": 1,
+            "type": "string"
+          },
+          "layers": {
+            "maximum": 160,
+            "minimum": 1,
+            "type": "integer"
+          },
+          "project": {
+            "minLength": 1,
+            "type": "string"
+          },
+          "roles": {
+            "maxLength": 160,
+            "minLength": 1,
+            "pattern": "^[SPGspg]+$",
+            "type": "string"
+          },
+          "thicknessUm": {
+            "exclusiveMinimum": 0,
+            "maximum": 400,
+            "type": "number"
+          }
+        },
+        "type": "object"
+      },
+      "name": "stackup_edit",
       "toolset": "core"
     }
   ],
@@ -33440,7 +34370,7 @@
               "minLength": 1,
               "type": "string"
             },
-            "maxItems": 32,
+            "maxItems": 160,
             "minItems": 1,
             "type": "array"
           },
@@ -33649,7 +34579,7 @@
                     "minLength": 1,
                     "type": "string"
                   },
-                  "maxItems": 32,
+                  "maxItems": 160,
                   "minItems": 1,
                   "type": "array"
                 },
@@ -34260,6 +35190,86 @@
         "type": "object"
       },
       "name": "circuit_build",
+      "toolset": "core"
+    },
+    {
+      "annotations": {
+        "destructiveHint": true,
+        "idempotentHint": false,
+        "openWorldHint": false,
+        "readOnlyHint": false
+      },
+      "inputSchema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "additionalProperties": false,
+        "properties": {
+          "board": {
+            "additionalProperties": false,
+            "description": "Assembly member at saved revision.",
+            "properties": {
+              "manifestSha256": {
+                "pattern": "^[a-f0-9]{64}$",
+                "type": "string"
+              },
+              "sourceId": {
+                "pattern": "^[A-Za-z0-9][A-Za-z0-9_-]{0,79}$",
+                "type": "string"
+              }
+            },
+            "required": [
+              "sourceId",
+              "manifestSha256"
+            ],
+            "type": "object"
+          },
+          "expectedRevision": {
+            "minLength": 1,
+            "type": "string"
+          },
+          "idempotencyKey": {
+            "maxLength": 200,
+            "minLength": 1,
+            "type": "string"
+          },
+          "kind": {
+            "enum": [
+              "coil",
+              "transformer"
+            ],
+            "type": "string"
+          },
+          "project": {
+            "minLength": 1,
+            "type": "string"
+          },
+          "replace": {
+            "default": false,
+            "type": "boolean"
+          },
+          "request": {
+            "maxLength": 500,
+            "minLength": 1,
+            "type": "string"
+          },
+          "spacingMm": {
+            "maximum": 20,
+            "minimum": 0,
+            "type": "number"
+          },
+          "turns": {
+            "exclusiveMinimum": 0,
+            "maximum": 500,
+            "type": "number"
+          },
+          "widthMm": {
+            "exclusiveMinimum": 0,
+            "maximum": 20,
+            "type": "number"
+          }
+        },
+        "type": "object"
+      },
+      "name": "coil_generate",
       "toolset": "core"
     },
     {
@@ -36221,7 +37231,7 @@
               "minLength": 1,
               "type": "string"
             },
-            "maxItems": 32,
+            "maxItems": 160,
             "minItems": 1,
             "type": "array"
           },
@@ -37219,6 +38229,81 @@
       },
       "name": "schematic_inspect",
       "toolset": "core"
+    },
+    {
+      "annotations": {
+        "destructiveHint": true,
+        "idempotentHint": true,
+        "openWorldHint": false,
+        "readOnlyHint": false
+      },
+      "inputSchema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "additionalProperties": false,
+        "properties": {
+          "action": {
+            "default": "get",
+            "enum": [
+              "get",
+              "set",
+              "validate",
+              "kicad_compat"
+            ],
+            "type": "string"
+          },
+          "board": {
+            "additionalProperties": false,
+            "description": "Assembly member at saved revision.",
+            "properties": {
+              "manifestSha256": {
+                "pattern": "^[a-f0-9]{64}$",
+                "type": "string"
+              },
+              "sourceId": {
+                "pattern": "^[A-Za-z0-9][A-Za-z0-9_-]{0,79}$",
+                "type": "string"
+              }
+            },
+            "required": [
+              "sourceId",
+              "manifestSha256"
+            ],
+            "type": "object"
+          },
+          "expectedRevision": {
+            "minLength": 1,
+            "type": "string"
+          },
+          "idempotencyKey": {
+            "maxLength": 200,
+            "minLength": 1,
+            "type": "string"
+          },
+          "layers": {
+            "maximum": 160,
+            "minimum": 1,
+            "type": "integer"
+          },
+          "project": {
+            "minLength": 1,
+            "type": "string"
+          },
+          "roles": {
+            "maxLength": 160,
+            "minLength": 1,
+            "pattern": "^[SPGspg]+$",
+            "type": "string"
+          },
+          "thicknessUm": {
+            "exclusiveMinimum": 0,
+            "maximum": 400,
+            "type": "number"
+          }
+        },
+        "type": "object"
+      },
+      "name": "stackup_edit",
+      "toolset": "core"
     }
   ],
   "uiOnly": [
@@ -37488,6 +38573,7 @@
               "art",
               "bom",
               "placement",
+              "layers",
               "diff"
             ],
             "type": "string"
@@ -39321,7 +40407,7 @@
               "minLength": 1,
               "type": "string"
             },
-            "maxItems": 32,
+            "maxItems": 160,
             "minItems": 1,
             "type": "array"
           },
@@ -39537,7 +40623,7 @@
                     "minLength": 1,
                     "type": "string"
                   },
-                  "maxItems": 32,
+                  "maxItems": 160,
                   "minItems": 1,
                   "type": "array"
                 },
@@ -41669,6 +42755,86 @@
         "type": "object"
       },
       "name": "circuit_place",
+      "toolset": "core"
+    },
+    {
+      "annotations": {
+        "destructiveHint": true,
+        "idempotentHint": false,
+        "openWorldHint": false,
+        "readOnlyHint": false
+      },
+      "inputSchema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "additionalProperties": false,
+        "properties": {
+          "board": {
+            "additionalProperties": false,
+            "description": "Assembly member at saved revision.",
+            "properties": {
+              "manifestSha256": {
+                "pattern": "^[a-f0-9]{64}$",
+                "type": "string"
+              },
+              "sourceId": {
+                "pattern": "^[A-Za-z0-9][A-Za-z0-9_-]{0,79}$",
+                "type": "string"
+              }
+            },
+            "required": [
+              "sourceId",
+              "manifestSha256"
+            ],
+            "type": "object"
+          },
+          "expectedRevision": {
+            "minLength": 1,
+            "type": "string"
+          },
+          "idempotencyKey": {
+            "maxLength": 200,
+            "minLength": 1,
+            "type": "string"
+          },
+          "kind": {
+            "enum": [
+              "coil",
+              "transformer"
+            ],
+            "type": "string"
+          },
+          "project": {
+            "minLength": 1,
+            "type": "string"
+          },
+          "replace": {
+            "default": false,
+            "type": "boolean"
+          },
+          "request": {
+            "maxLength": 500,
+            "minLength": 1,
+            "type": "string"
+          },
+          "spacingMm": {
+            "maximum": 20,
+            "minimum": 0,
+            "type": "number"
+          },
+          "turns": {
+            "exclusiveMinimum": 0,
+            "maximum": 500,
+            "type": "number"
+          },
+          "widthMm": {
+            "exclusiveMinimum": 0,
+            "maximum": 20,
+            "type": "number"
+          }
+        },
+        "type": "object"
+      },
+      "name": "coil_generate",
       "toolset": "core"
     },
     {
@@ -47162,7 +48328,7 @@
             "type": "number"
           },
           "layers": {
-            "maximum": 32,
+            "maximum": 160,
             "minimum": 1,
             "type": "integer"
           },
@@ -48104,7 +49270,7 @@
               "minLength": 1,
               "type": "string"
             },
-            "maxItems": 32,
+            "maxItems": 160,
             "minItems": 1,
             "type": "array"
           },
@@ -50002,6 +51168,81 @@
       },
       "name": "sim_spice_netlist",
       "toolset": "sim"
+    },
+    {
+      "annotations": {
+        "destructiveHint": true,
+        "idempotentHint": true,
+        "openWorldHint": false,
+        "readOnlyHint": false
+      },
+      "inputSchema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "additionalProperties": false,
+        "properties": {
+          "action": {
+            "default": "get",
+            "enum": [
+              "get",
+              "set",
+              "validate",
+              "kicad_compat"
+            ],
+            "type": "string"
+          },
+          "board": {
+            "additionalProperties": false,
+            "description": "Assembly member at saved revision.",
+            "properties": {
+              "manifestSha256": {
+                "pattern": "^[a-f0-9]{64}$",
+                "type": "string"
+              },
+              "sourceId": {
+                "pattern": "^[A-Za-z0-9][A-Za-z0-9_-]{0,79}$",
+                "type": "string"
+              }
+            },
+            "required": [
+              "sourceId",
+              "manifestSha256"
+            ],
+            "type": "object"
+          },
+          "expectedRevision": {
+            "minLength": 1,
+            "type": "string"
+          },
+          "idempotencyKey": {
+            "maxLength": 200,
+            "minLength": 1,
+            "type": "string"
+          },
+          "layers": {
+            "maximum": 160,
+            "minimum": 1,
+            "type": "integer"
+          },
+          "project": {
+            "minLength": 1,
+            "type": "string"
+          },
+          "roles": {
+            "maxLength": 160,
+            "minLength": 1,
+            "pattern": "^[SPGspg]+$",
+            "type": "string"
+          },
+          "thicknessUm": {
+            "exclusiveMinimum": 0,
+            "maximum": 400,
+            "type": "number"
+          }
+        },
+        "type": "object"
+      },
+      "name": "stackup_edit",
+      "toolset": "core"
     },
     {
       "annotations": {

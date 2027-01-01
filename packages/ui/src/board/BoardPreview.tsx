@@ -11,6 +11,7 @@ import {useComponentStudio} from "./useComponentStudio";
 import { ModelTransfers } from "./ModelTransfers";
 import { PartSources } from "./PartSources";
 import { summarizeModelWarnings } from "./model-warnings";
+import { StackupPanel } from "./StackupPanel";
 
 const ModelCanvas = lazy(() => import("./ModelCanvas"));
 const names: Record<string, string> = { "F.Cu": "Top copper", "B.Cu": "Bottom copper", "F.SilkS": "Top silkscreen", "B.SilkS": "Bottom silkscreen", "F.Mask": "Top solder mask", "B.Mask": "Bottom solder mask", "F.Paste": "Top solder paste", "B.Paste": "Bottom solder paste", "Edge.Cuts": "Board outline" };
@@ -47,6 +48,7 @@ export function BoardPreview({ projectId, mode, directory = ".", board, sourceSt
   const modelView = useRef<"2d" | "3d" | null>(null);
   if (mode !== "layers") modelView.current = mode === "pcb" ? "2d" : "3d";
   const [hidden, setHidden] = useState<Set<string>>(() => new Set());
+  const [layerMode, setLayerMode] = useState<"artwork" | "stackup">("artwork");
   // Mount the layer viewer on first use, then preserve its pan and zoom across tabs.
   const hasViewedLayers = useRef(false);
   if (mode === "layers") hasViewedLayers.current = true;
@@ -87,6 +89,10 @@ export function BoardPreview({ projectId, mode, directory = ".", board, sourceSt
         <Button size="sm" disabled={!previews.model.data} variant={!showComponents ? "primary" : "ghost"} aria-pressed={!showComponents} onClick={() => setShowComponents(false)}>Bare board</Button>
       </div>
       <div className="fd-preview-selection" ref={setSelectionToolbar} hidden={layerView || !showComponents} />
+      {layerView && <div className="fd-preview-side" role="group" aria-label="Layer view">
+        <Button size="sm" variant={layerMode === "artwork" ? "primary" : "ghost"} aria-pressed={layerMode === "artwork"} onClick={() => setLayerMode("artwork")}>Artwork</Button>
+        <Button size="sm" variant={layerMode === "stackup" ? "primary" : "ghost"} aria-pressed={layerMode === "stackup"} onClick={() => setLayerMode("stackup")}>Stackup</Button>
+      </div>}
       {fitAlert && status === fitAlert ? <button className="fd-fit-alert" onClick={() => { requestFit(n => n + 1); studio.setOpen(true); }} title="See mechanical fit in Readiness">{fitAlert}</button> : <span className="fd-board-preview-status" role="status" title={error?.message}>{status}</span>}
       {mode==="3d"&&<Button size="sm" variant="ghost" aria-pressed={studio.studio} onClick={()=>studio.setStudio(!studio.studio)}>{studio.studio?"Studio light":"Standard light"}</Button>}
       {!layerView&&<Button size="sm" aria-expanded={expanded} variant={expanded?"primary":"ghost"} onClick={()=>studio.setOpen(!studio.open)}>Readiness{!expanded && studio.pending?.size ? " ("+studio.pending.size+" unsaved)" : ""}</Button>}
@@ -98,7 +104,7 @@ export function BoardPreview({ projectId, mode, directory = ".", board, sourceSt
         {modelView.current && previews.model.data && <Suspense fallback={<Spinner />}><ModelCanvas previewSettings={studio.settings} projectId={projectId} path={previews.path} blob={previews.model.data.blob} viewMode={modelView.current} side={side} viewRevision={viewRevision} showComponents={showComponents} selectionToolbar={selectionToolbar} selectionSource={{ projectId, ...(board ? { board } : {}), enabled }} /></Suspense>}
       </div>
       <div className="fd-preview-surface fd-preview-layers" style={{ visibility: layerView ? "visible" : "hidden" }} inert={!layerView || undefined} aria-hidden={!layerView}>
-        {layers && <><aside aria-label="PCB layers"><header><strong>Layers</strong><Button size="sm" variant="ghost" onClick={() => setHidden(new Set())}>Show all</Button></header>{layers.layers.map(layer => <label key={layer.name}><input type="checkbox" checked={!hidden.has(layer.name)} onChange={event => setHidden(previous => { const next = new Set(previous); if (event.target.checked) next.delete(layer.name); else next.add(layer.name); return next; })} /><span className="fd-layer-swatch" style={{ background: layerColors.get(layer.name) }} /><span>{names[layer.name] ?? layer.name.replace(/^In(\d+)\.Cu$/, "Inner $1 copper")}<small>{layer.name}</small></span></label>)}</aside><div className="fd-layer-drawing"><SvgViewer svg={drawing} viewKey={`${projectId}:${directory}:layers`} fitLabel="Fit board" />{layers.layers.every(layer => hidden.has(layer.name)) && <div className="fd-preview-notice">All layers hidden. Select a layer to show it.</div>}</div></>}
+        {layerView && layerMode === "stackup" ? <StackupPanel projectId={projectId} /> : layers && <><aside aria-label="PCB layers"><header><strong>Layers</strong><Button size="sm" variant="ghost" onClick={() => setHidden(new Set())}>Show all</Button></header>{layers.layers.map(layer => <label key={layer.name}><input type="checkbox" checked={!hidden.has(layer.name)} onChange={event => setHidden(previous => { const next = new Set(previous); if (event.target.checked) next.delete(layer.name); else next.add(layer.name); return next; })} /><span className="fd-layer-swatch" style={{ background: layerColors.get(layer.name) }} /><span>{names[layer.name] ?? layer.name.replace(/^In(\d+)\.Cu$/, "Inner $1 copper")}<small>{layer.name}</small></span></label>)}</aside><div className="fd-layer-drawing"><SvgViewer svg={drawing} viewKey={`${projectId}:${directory}:layers`} fitLabel="Fit board" />{layers.layers.every(layer => hidden.has(layer.name)) && <div className="fd-preview-notice">All layers hidden. Select a layer to show it.</div>}</div></>}
       </div>
       {transfers?.length ? <ModelTransfers rows={transfers}/> : !layerView && showComponents && !!previews.model.data?.warnings.length && <details className="fd-preview-model-notes" data-info={!notes.messages.length || undefined}><summary>{notes.sources.length ? "Model sources" : "Model export notes"}</summary>
         <PartSources sources={notes.sources} coverage={notes.coverage} />

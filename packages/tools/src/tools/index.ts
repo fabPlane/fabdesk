@@ -131,3 +131,4 @@ export * from "./shopping";
 export * from "./cad";
 export * from "./spatial";
 export * from "./render-publish";
+export { stackup_edit, coil_generate, loadStackup, loadGeometry } from "../v2/stackup";

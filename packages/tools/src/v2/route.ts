@@ -98,7 +98,7 @@ const RouteVariant = mutationInputObject({
   router: ConcreteRouterSchema,
   freeroutingPasses: z.number().int().min(1).max(1000).optional(),
   widthMm: z.number().positive().optional(),
-  layers: z.array(z.string().min(1)).min(1).max(32).optional(),
+  layers: z.array(z.string().min(1)).min(1).max(160).optional(),
   krtGridMm: z.number().positive().optional(),
   krtViaCost: z.number().nonnegative().optional(),
 });
@@ -917,7 +917,7 @@ const routeTool = defineTool({
     pathPairs: pathPairs.optional().describe(
       "Measure or diagnose two nets between [from,to] REF.PAD endpoints. viaMm adds mm per via traversal (default 0).",
     ),
-    layers: z.array(z.string().min(1)).min(1).max(32).optional(),
+    layers: z.array(z.string().min(1)).min(1).max(160).optional(),
     freeroutingPasses: z.number().int().min(1).max(1000).default(100),
     verbose: z.boolean().optional().describe("Include all baseline DRC items inline instead of a report path."),
     timeoutSeconds: z.number().int().min(1).default(300).describe("Router time budget in seconds (clamped to 5..1800)."),

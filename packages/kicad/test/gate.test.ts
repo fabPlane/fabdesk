@@ -118,4 +118,10 @@ describe("countCopperLayers", () => {
     expect(countCopperLayers(text)).toBe(4);
     expect(countCopperLayers("(kicad_pcb)")).toBe(0);
   });
+
+  test("counts a 32-layer header and inner names past In9", () => {
+    const inner = Array.from({ length: 30 }, (_, i) => `(${i + 1} "In${i + 1}.Cu" signal)`).join(" ");
+    const text = `(kicad_pcb (layers (0 "F.Cu" signal) ${inner} (31 "B.Cu" signal)))`;
+    expect(countCopperLayers(text)).toBe(32);
+  });
 });
