@@ -181,6 +181,8 @@ export interface UiState {
   projectExitRequested: boolean;
   requestProjectClose: (open: boolean) => void;
   closeProject: () => boolean;
+  /** Leaves a project the core no longer has. Nothing of it is left to lose, so exit blocks do not apply. */
+  leaveMissingProject: (projectId: string) => void;
   /**
    * The Home button: leave the project view at once. Nothing stops when a project is left (runs and
    * jobs live in the core), so the confirmation appears only when leaving could lose something:
@@ -427,6 +429,9 @@ export function createUiStore(storage?: StateStorage) {
     });
     return closed;
   },
+  leaveMissingProject: (projectId) => set(s => s.activeProjectId === projectId
+    ? { ...projectNavigationState(s, null), projectExitRequested: false, paletteOpen: false, pinnedProjectIds: s.pinnedProjectIds.filter(id => id !== projectId) }
+    : {}),
   pinnedProjectIds: [],
   recentProjectsByEndpoint: {},
   recordProjectVisit: (endpoint, projectId) => set(s => {
