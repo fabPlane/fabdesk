@@ -29,6 +29,8 @@ const cues: Record<string, string> = {
   render_view: "Render PCB, schematic, 3D or handoff views.",
   board_export: "CAM, BOM/CPL, ODB++, IPC-2581, variants, DFM.",
   board_revision: "Save (action=save, name), compare, restore checkpoints or diff refs.",
+  kicad10_compat_report: "KiCad 10 keep/convert/lost/blocked report; returns report_id.",
+  kicad10_compat_export: "Write a separate KiCad 10 copy from an accepted report_id.",
 };
 
 export function conciseTool(def: ToolDef): ToolDef {

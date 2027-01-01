@@ -186,6 +186,41 @@ export {
 export { previewEnclosureSvg } from "./enclosure-preview";
 
 export { cropNativePageSvg } from "./pcb-svg-coordinates";
+export {
+  KICAD10_TARGET,
+  KICAD10_GENERATOR_VERSION,
+  KICAD10_PCB_FORMAT,
+  KICAD10_SCH_FORMAT,
+  analyzeKicad10Compat,
+  fingerprintKicadFiles,
+  formatKicad10CompatMarkdown,
+  formatKicad10CompatText,
+  generatorNewerThanKicad10,
+  kicad10FormatCeiling,
+  kicadFileKind,
+  parseGeneratorVersion,
+  type CompatFate,
+  type CompatFinding,
+  type Kicad10CompatReport,
+  type Kicad10CompatResult,
+  type Kicad10FileAction,
+  type Kicad10FileReport,
+  type KicadSourceFile,
+} from "./kicad10-compat";
+export {
+  KICAD10_COMPAT_STORE,
+  KICAD10_EXPORT_ROOT,
+  Kicad10ReportStaleError,
+  assertKicad10ReportFresh,
+  collectKicadProjectFiles,
+  kicad10ExportStamp,
+  loadKicad10CompatReport,
+  prepareKicad10CompatReport,
+  saveKicad10CompatReport,
+  writeKicad10Export,
+  type StoredKicad10Report,
+} from "./kicad10-export";
+
 
 export * from "./library-tables";
 export {checkLibraryRow} from "./check-libraries";

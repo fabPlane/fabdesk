@@ -18,6 +18,9 @@ import { expectedPcbSource, withPcbOutput } from "../pcb-output";
 import { silk_art } from "./silk-art";
 import { projectHasPlacedBoard } from "../board-state";
 import { writeJlcExports } from "../release-jlc";
+import { kicad10_compat_export, kicad10_compat_report } from "./kicad10-compat";
+
+export { kicad10_compat_export, kicad10_compat_report } from "./kicad10-compat";
 
 const rel = (project: { dir: string }, abs: string) =>
   abs.startsWith(project.dir) ? abs.slice(project.dir.length + 1) : abs;
@@ -698,4 +701,6 @@ export const exportTools = [
   silk_art,
   export_stencil,
   export_laser_stencil,
+  kicad10_compat_report,
+  kicad10_compat_export,
 ];

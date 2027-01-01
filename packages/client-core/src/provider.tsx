@@ -37,7 +37,7 @@ export interface HostAdapter {
   restartCore?: () => Promise<void>;
   /** Pop the host's application menu at window coordinates (Electron on Windows/Linux). */
   showAppMenu?: (pos: { x: number; y: number }) => Promise<void> | void;
-  /** Commands from the host's application menu (new-chat, palette, settings, sidebar, board). */
+  /** Commands from the host's application menu (new-chat, palette, settings, sidebar, board, export-kicad10). */
   onMenu?: (cb: (command: string) => void) => () => void;
   openLogs?: () => Promise<void>;
   /** Last update-check result from the host (Electron main), if it performs checks. */

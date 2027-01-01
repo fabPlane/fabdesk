@@ -216,6 +216,8 @@ const TOPIC_META: Record<
       { name: "board_check", domain: "core" },
       { name: "bom_extract", domain: "core" },
       { name: "board_export", domain: "core" },
+      { name: "kicad10_compat_report", domain: "core" },
+      { name: "kicad10_compat_export", domain: "core" },
       { name: "render_view", domain: "core" },
       { name: "board_revision", domain: "core" },
     ],

@@ -92,7 +92,7 @@ export const V2_CORE_TOOLS: readonly ToolDef[] = [
   ...v2RouteTools.map(asV2Core),
   asV2Core(engine_setup),
   ...v2PythonTools.map(asV2Core),
-  // Render, Export & Revision History (3)
+  // Render, Export, KiCad 10 copy & Revision History (5)
   ...v2DeliverTools.map(asV2Core),
 ];
 
@@ -141,7 +141,7 @@ const discoveryTools = V2_CORE_TOOLS.map((def) => ({
   ),
 }));
 
-/** Build a flat v2 ToolRegistry containing all 19 core tools plus optional domain packs. */
+/** Build a flat v2 ToolRegistry containing all 27 core tools plus optional domain packs. */
 export function createV2Registry(
   opts: {
     compact?: boolean;

@@ -81,6 +81,10 @@ export function useAppActions() {
         ui().setBoardTab("files");
         await run("export_laser_stencil", { projectId, preset: "mylar-uv" });
       },
+      exportKicad10Copy() {
+        if (!ui().activeProjectId) return;
+        ui().setKicad10ExportOpen(true);
+      },
     };
   }, [data, patch, branch, run]);
 }

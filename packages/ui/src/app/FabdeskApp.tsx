@@ -11,6 +11,7 @@ import { useAuthState } from "@fabdesk/client-core";
 import { useShortcuts } from "../hooks/useShortcuts";
 import { useTheme } from "../hooks/useTheme";
 import { CloseProjectDialog } from "../layout/CloseProjectDialog";
+import { Kicad10CompatDialog } from "../layout/Kicad10CompatDialog";
 import { AppShell } from "../layout/AppShell";
 import { CommandPalette } from "../palette/CommandPalette";
 import { SettingsDialog } from "../settings/SettingsDialog";
@@ -89,6 +90,7 @@ function AppInner({ coreStatus, onRestartCore }: { coreStatus?: CoreStatusInfo |
       else if (command === "settings") actions.openSettings();
       else if (command === "sidebar") ui.toggleSidebar();
       else if (command === "board") ui.toggleBoard();
+      else if (command === "export-kicad10") actions.exportKicad10Copy();
     });
   }, [host, actions]);
 
@@ -138,6 +140,7 @@ function AppInner({ coreStatus, onRestartCore }: { coreStatus?: CoreStatusInfo |
     <>
       <AppShell onNewChat={actions.newChat} coreStatus={coreStatus} banner={banner} />
       <CloseProjectDialog />
+      <Kicad10CompatDialog />
       <CommandPalette />
       <SettingsDialog />
       <WhatsNewDialog />
