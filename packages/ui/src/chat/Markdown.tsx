@@ -8,6 +8,8 @@ import { basename, cn, isImagePath, isWindowsDrivePath, localFilePath, projectRe
 import { ProjectImage } from "./ProjectImage";
 import { useCore } from "@fabdesk/client-core";
 
+import { HighlightCache } from "./highlight-cache";
+
 type Shiki = typeof import("shiki");
 let shikiPromise: Promise<Shiki> | null = null;
 function loadShiki(): Promise<Shiki> {
@@ -15,17 +17,21 @@ function loadShiki(): Promise<Shiki> {
   return shikiPromise;
 }
 
-const cache = new Map<string, string>();
+const cache = new HighlightCache();
 
 export function CodeBlock({ code, lang }: { code: string; lang: string }) {
   const key = `${lang} ${code}`;
-  const [html, setHtml] = useState<string | null>(() => cache.get(key) ?? null);
+  const [highlight, setHighlight] = useState<{ key: string; html: string } | null>(() => {
+    const html = cache.get(key);
+    return html === undefined ? null : { key, html };
+  });
+  const html = highlight?.key === key ? highlight.html : null;
   const [copied, setCopied] = useState(false);
   useEffect(() => {
     let alive = true;
     const cached = cache.get(key);
     if (cached !== undefined) {
-      setHtml(cached);
+      setHighlight({ key, html: cached });
       return;
     }
     // Debounce: streaming text re-renders too often to highlight every keystroke.
@@ -39,11 +45,13 @@ export function CodeBlock({ code, lang }: { code: string; lang: string }) {
             themes: { light: "github-light", dark: "github-dark" },
             defaultColor: false,
           });
-          cache.set(key, out);
-          if (alive) setHtml(out);
+          if (alive) {
+            cache.set(key, out);
+            setHighlight({ key, html: out });
+          }
         })
         .catch(() => {
-          if (alive) setHtml(null);
+          if (alive) setHighlight(null);
         });
     }, 250);
     return () => {
