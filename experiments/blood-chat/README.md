@@ -110,7 +110,7 @@ footprint from `footprint`, one run, screens opened in this order in one session
 | Sketch, in the web view | 234 | 392 | 153 | 154 | 933 |
 | 2D, 60 s after leaving Sketch | 233 | 392 | 153 | 21 | 799 |
 
-**Native is not lighter here.** The old web 3D view took about 280 MB with WebKit's helpers, measured separately. Most of
+**Native is not lighter here.** The app with its old web 3D view took 375 MB on a Retina screen, measured separately. Most of
 the difference is KiCad, which keeps what it loaded until the project closes. WebKit keeps two small helper processes
 until the app ends.
 
