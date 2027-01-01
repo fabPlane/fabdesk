@@ -9,6 +9,8 @@ extern service EngineHost {
     fn folder(which: u32, mut out: [u8]) -> u64 = "fabengine_folder"
     fn error(mut out: [u8]) -> u64 = "fabengine_error"
     fn stamp(file: [u8]) -> u64 = "fabengine_stamp"
+    fn export(cli: [u8], file: [u8], project: [u8]) -> u32 = "fabengine_export"
+    fn exported() -> u32 = "fabengine_exported"
 }
 
 const TOOLS_H: f32 = 48.0
@@ -22,7 +24,7 @@ pub fn Doc.file(d: Doc) -> str { if d is .Pcb { "board.kicad_pcb" } else { "boar
 
 @derive(Eq) pub enum Stage { Off, Starting, Ready, Failed { why: str } }
 
-/// The 3D picture: how the board is turned, and the picture of it that shows.
+/// The 3D board: how it is turned, the model of it and the picture that shows. `solid.blood` draws it.
 pub struct Solid {
     pub pose: fabkicad.render3d.Pose = fabkicad.render3d.Pose { tilt: 35.0, turn: 25.0, zoom: 0.95, lift: 0.8 }
     /// The pose when the drag began.
@@ -37,7 +39,21 @@ pub struct Solid {
     /// How large the picture shows. KiCad rounds its size down, so it can be a little less than the room.
     pub size: ui.Size = ui.Size { w: 0.0, h: 0.0 }
     pub note: str = ""
+    /// How many pictures were drawn since the project opened.
+    pub pictures: u64 = 0
+    pub model: Model = .None
+    /// The board has changed since KiCad was asked for its model.
+    pub outdated: bool = true
+    /// There is a model to draw, which may be older than the board while a new one is on its way.
+    pub loaded: bool = false
+    /// Why there is no model.
+    pub why: str = ""
+    /// Frames since the picture last changed.
+    pub idle: u64 = 0
 }
+
+/// Whether the board shows as it is now, and not only the words that it is coming.
+pub fn Solid.ready(o: Solid) -> bool { !o.image.is_none() && !o.outdated && o.model is .Ready | .Failed }
 
 @derive(Copy, Eq) pub enum SolidMove { View { view: fabkicad.render3d.View }, Grab, Drag { dx: f32, dy: f32 }, Drop, Zoom { by: f32 } }
 
@@ -119,7 +135,7 @@ pub fn solid_move(mut o: Solid, to: SolidMove) {
     }
 }
 
-/// The picture to ask for: small while the board turns, sharp once it rests.
+/// The picture to ask KiCad for when there is no model: small while the board turns, sharp once it rests.
 pub fn Solid.shot(o: Solid, density: f32) -> fabkicad.render3d.Shot {
     let moving = o.dragging && o.still < 100 || o.still < 15
     // KiCad needs about 0.1 s for any picture, so a smaller one than this is hardly quicker.
@@ -133,9 +149,10 @@ fn engine_words() -> str needs { EngineHost } {
     std.text.from_utf8_lossy(out.view_range(0, n))
 }
 
-fn engine_folder(d: Doc) -> str needs { EngineHost } {
+fn engine_folder(d: Doc) -> str needs { EngineHost } { slot_folder(d.slot()) }
+fn slot_folder(slot: u32) -> str needs { EngineHost } {
     let out = std.bytes.Bytes.zeroed(128)
-    let n = EngineHost.folder(d.slot(), mut out.slice_mut(0, 128))
+    let n = EngineHost.folder(slot, mut out.slice_mut(0, 128))
     std.text.from_utf8_lossy(out.view_range(0, n))
 }
 
@@ -143,8 +160,8 @@ fn stamp(path: str) -> u64 needs { EngineHost } { EngineHost.stamp(std.bytes.of_
 
 /// Keeps the engines in step with the shell: starts the one the open screen needs, loads its file once it
 /// answers, does the editors' jobs and stops both when the project has closed. Returns true to redraw.
-pub fn tend_boards(cli: str, mut s: Shell) -> bool needs { EngineHost, std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Stdio, std.sys.Unix } {
-    if s.kicad.stop { EngineHost.stop(0u32); EngineHost.stop(1u32); s.kicad.stop = false }
+pub fn tend_boards(cli: str, mut s: Shell) -> bool needs { EngineHost, SolidHost, std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Stdio, std.sys.Unix } {
+    if s.kicad.stop { for slot in 0..3u32 { EngineHost.stop(slot) }; SolidHost.drop(); s.kicad.stop = false }
     if !s.kicad.on { return false }
     s.kicad.turns += 1
     let .Some(p) = s.project else { return false }
@@ -178,11 +195,12 @@ pub fn tend_boards(cli: str, mut s: Shell) -> bool needs { EngineHost, std.sys.C
         else if d is .Pcb { if run_board(mut s, "${dir}/${d.file()}") { changed = true } }
         else if run_sheet(mut s, "${dir}/${d.file()}") { changed = true }
     }
+    if s.screen is .Project && s.areas[s.area].tabs[s.tab].id == "3d" && s.kicad.pcb is .Ready && tend_model(cli, mut s, dir) { changed = true }
     changed
 }
 
 fn drop_doc(mut s: Shell, d: Doc) {
-    if d is .Pcb { s.kicad.board = .None; s.kicad.solid.drawn = .None; return }
+    if d is .Pcb { s.kicad.board = .None; s.kicad.solid.drawn = .None; s.kicad.solid.outdated = true; return }
     if s.kicad.sheet is .Some(old) && !old.image.is_none() { s.kicad.spare = old.image }
     s.kicad.sheet = .None
 }
@@ -240,6 +258,7 @@ priv fn run_board(mut s: Shell, path: str) -> bool needs { EngineHost, std.sys.F
     let b = move open
     if b.jobs.is_empty() { s.kicad.board = .Some(move b); return false }
     let saving = b.jobs.any({ j => j is .Save })
+    let before = b.board.revision.clone()
     let saved = try {
         let l = fabkicad.Link.open("${engine_folder(.Pcb)}/api.sock")?
         defer fabkicad.Link.close(move l)
@@ -249,8 +268,8 @@ priv fn run_board(mut s: Shell, path: str) -> bool needs { EngineHost, std.sys.F
         if done { s.picture = .Some(fabkicad.render3d.render(b.doc(), fabkicad.render3d.Shot { pose: fabkicad.render3d.Pose { view: .Top, zoom: 0.95 }, w: 1672, h: 1100, clear: true }, "${engine_folder(.Pcb)}/top.png", mut l)?) }
         done
     } catch { e => { b.note = e.words(); saving && !b.dirty } }
+    if b.board.revision != before { s.kicad.solid.outdated = true; if !s.kicad.solid.loaded { s.kicad.solid.drawn = .None } }
     s.kicad.board = .Some(move b)
-    s.kicad.solid.drawn = .None
     if saved { s.kicad.pcb_stamp = stamp(path); after_save(mut s, .Pcb) }
     true
 }
@@ -283,7 +302,7 @@ pub fn sheet_canvas() -> ui.Id { body_id(["sheet", "desk", "area", "edit", "canv
 pub fn solid_canvas() -> ui.Id { body_id(["solid", "picture"]) }
 
 /// Brings the open editor's picture up to date with the room the last frame gave it. Returns true to redraw.
-pub fn paint_boards(mut sh: ui.Window, scene: ui.Scene<Msg>, mut s: Shell) -> bool needs { EngineHost, std.sys.Fs, std.sys.Net, std.sys.Unix, ui.WindowHost } {
+pub fn paint_boards(mut sh: ui.Window, scene: ui.Scene<Msg>, mut s: Shell) -> bool needs { EngineHost, SolidHost, std.sys.Fs, std.sys.Net, std.sys.Unix, ui.WindowHost, ui.MacUnsafeHost } {
     let density = std.num.max(sh.pixel_size().w.to_f32() / std.num.max(scene.vp().w, 1.0), 1.0)
     let changed = false
     if scene.rect_of(board_canvas()) is .Some(at) && at.w > 0.0 {
@@ -309,12 +328,16 @@ pub fn paint_boards(mut sh: ui.Window, scene: ui.Scene<Msg>, mut s: Shell) -> bo
     if scene.rect_of(solid_canvas()) is .Some(at) && at.w > 0.0 && s.kicad.pcb is .Ready {
         s.kicad.solid.room = ui.Size { w: at.w, h: at.h }
         if !s.kicad.solid.dragging && s.kicad.solid.still < 100 { s.kicad.solid.still += 1 }
-        let shot = s.kicad.solid.shot(density)
-        if !(s.kicad.solid.drawn is .Some(old) && old == shot) { draw_shot(mut sh, mut s, shot); changed = true }
-    }
+        if s.kicad.solid.loaded { if draw_model(mut sh, mut s.kicad.solid, density) { changed = true } }
+        else if s.kicad.solid.model is .Failed {
+            let shot = s.kicad.solid.shot(density)
+            if !(s.kicad.solid.drawn is .Some(old) && old == shot) { draw_shot(mut sh, mut s, shot); changed = true }
+        }
+    } else { leave_model(mut sh, mut s.kicad.solid) }
     changed
 }
 
+/// KiCad's own picture of the board, for when there is no model.
 priv fn draw_shot(mut sh: ui.Window, mut s: Shell, shot: fabkicad.render3d.Shot) needs { EngineHost, std.sys.Fs, std.sys.Net, std.sys.Unix, ui.WindowHost } {
     // Also after a failure, or it would be asked for again at every turn.
     s.kicad.solid.drawn = .Some(shot)
@@ -326,9 +349,11 @@ priv fn draw_shot(mut sh: ui.Window, mut s: Shell, shot: fabkicad.render3d.Shot)
         let l = fabkicad.Link.open("${folder}/api.sock")?
         defer fabkicad.Link.close(move l)
         let p = fabkicad.render3d.render(doc, shot, "${folder}/view.png", mut l)?
+        if s.kicad.solid.image.is_external() { s.kicad.solid.image = ui.ImageId.none() }
         s.kicad.solid.image = sh.replace_image(s.kicad.solid.image, p.pixels.view_of(), p.w.to_u64(), p.h.to_u64())
         let k = s.kicad.solid.room.w / shot.w.to_f32()
         s.kicad.solid.size = ui.Size { w: p.w.to_f32() * k, h: p.h.to_f32() * k }
+        s.kicad.solid.pictures += 1
         s.kicad.solid.note = "${p.w} × ${p.h} in ${(std.perf.now_ns() - t) / 1000000} ms"
     } catch { e => s.kicad.solid.note = e.words() }
 }
@@ -483,7 +508,7 @@ priv fn draw_solid(mut v: ui.View<Msg>, s: Shell) {
             tool_button(mut v, "out", "minus.magnifyingglass", "", "Zoom out", false, false, .Nav { to: .Solid { to: .Zoom { by: 0.8 } } })
             tool_button(mut v, "in", "plus.magnifyingglass", "", "Zoom in", false, false, .Nav { to: .Solid { to: .Zoom { by: 1.25 } } })
             v.spacer("push", .Fill, .Fixed { pt: 1.0 })
-            words(mut v, "help", "Drag to turn · Scroll to zoom", 12.0, ui.FACE_REGULAR, muted())
+            words(mut v, "help", o.words(), 12.0, ui.FACE_REGULAR, muted())
         }
         v.stack("picture", ui.Box { h: .Fill, style: v.style(ui.Style { bg: .Some(bg()), clip_children: true }) }) { mut v =>
             v.on_drag { ev => match ev.kind {
@@ -491,7 +516,7 @@ priv fn draw_solid(mut v: ui.View<Msg>, s: Shell) {
                 .Move => .Some(.Nav { to: .Solid { to: .Drag { dx: ev.x - ev.start_x, dy: ev.y - ev.start_y } } })
                 .End | .Cancel => .Some(.Nav { to: .Solid { to: .Drop } })
             } }
-            if !o.image.is_none() && o.size.w > 0.0 { v.col("middle", ui.Box { h: .Fill, align: .Center, justify: .Center }) { mut v => v.image("board", o.size, o.image) } } else { line(mut v, "wait", if o.note.is_empty() { "Drawing the board…" } else { o.note }, 13.0, ui.FACE_REGULAR, muted()) }
+            if !o.image.is_none() && o.size.w > 0.0 { v.col("middle", ui.Box { h: .Fill, align: .Center, justify: .Center }) { mut v => v.image("board", o.size, o.image) } } else { line(mut v, "wait", if o.model is .Failed && !o.note.is_empty() { o.note } else { "Making the 3D model. This takes a few seconds." }, 13.0, ui.FACE_REGULAR, muted()) }
         }
         v.on_input_masked(ui.InputMask.of(.Wheel), |move ev| match ev.kind {
             .Wheel { dy, .. } => ui.Reply.Send(Msg.Nav { to: .Solid { to: .Zoom { by: 2.0f32.pow(-dy / 240.0) } } })

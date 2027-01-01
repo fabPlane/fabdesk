@@ -1,4 +1,5 @@
-// Runs `kicad-cli api-server`, one for the board and one for the schematic. `boards.blood` declares these calls.
+// Runs `kicad-cli api-server`, one for the board and one for the schematic, and now and then a `kicad-cli pcb export`
+// that makes the 3D model and ends. `boards.blood` declares these calls.
 // Each engine gets a new private folder for its socket, log and plots. A small shell beside it waits on a
 // pipe that only this app holds open, so the engine and the folder also go when the app crashes or is killed.
 #include <errno.h>
@@ -16,7 +17,8 @@
 extern char **environ;
 
 typedef struct { pid_t engine, guard; int line; char dir[80]; } Slot;
-static Slot g_slots[2];
+enum { EXPORT = 2, SLOTS = 3 };
+static Slot g_slots[SLOTS];
 static char g_error[256];
 
 static const char GUARD[] =
@@ -73,7 +75,7 @@ static void stop_engine(pid_t pid) {
 }
 
 void fabengine_stop(uint32_t which) {
-    if (which > 1) return;
+    if (which >= SLOTS) return;
     Slot *s = &g_slots[which];
     stop_engine(s->engine);
     if (s->guard > 0) {
@@ -85,29 +87,29 @@ void fabengine_stop(uint32_t which) {
     memset(s, 0, sizeof *s);
 }
 
-/// Starts the engine for one file. Returns 0 when that fails, and `fabengine_error` says why.
-uint32_t fabengine_start(uint32_t which, const uint8_t *cli, size_t cli_len, const uint8_t *file, size_t file_len) {
-    char tool[1024], path[1024], log[120], sock[120], pid[16];
-    if (which > 1 || !copied(tool, sizeof tool, cli, cli_len) || !copied(path, sizeof path, file, file_len)) return failed("The path cannot be used", EINVAL);
-    fabengine_stop(which);
-    if (access(tool, X_OK) != 0) return failed("KiCad is not there", errno);
-    if (access(path, R_OK) != 0) return failed("This project has no such file", errno);
-    Slot *s = &g_slots[which];
+/// Makes the slot's private folder.
+static uint32_t make_folder(Slot *s) {
     // A socket's path has to be short, and the user's own temporary folder may not be.
     const char *tmp = getenv("TMPDIR");
     int n = snprintf(s->dir, sizeof s->dir, "%s/fabchat-kicad-XXXXXX", tmp && *tmp ? tmp : "/tmp");
     if (n >= (int)sizeof s->dir) snprintf(s->dir, sizeof s->dir, "/tmp/fabchat-kicad-XXXXXX");
-    if (!mkdtemp(s->dir)) { int code = errno; memset(s, 0, sizeof *s); return failed("No temporary folder", code); }
+    if (mkdtemp(s->dir)) return 1;
+    int code = errno;
+    memset(s, 0, sizeof *s);
+    return failed("No temporary folder", code);
+}
+
+/// Starts `argv` in the slot's folder with a guard beside it. Returns 0 when that fails.
+static uint32_t launch(Slot *s, char *const argv[]) {
+    char log[120], pid[16];
     snprintf(log, sizeof log, "%s/kicad.log", s->dir);
-    snprintf(sock, sizeof sock, "%s/api.sock", s->dir);
     int ends[2];
     if (pipe(ends) != 0) { int code = errno; rmdir(s->dir); memset(s, 0, sizeof *s); return failed("No pipe", code); }
     fcntl(ends[0], F_SETFD, FD_CLOEXEC);
     fcntl(ends[1], F_SETFD, FD_CLOEXEC);
     fcntl(ends[1], F_SETNOSIGPIPE, 1);
     s->line = ends[1];
-    char *engine[] = {tool, "api-server", path, "--socket", sock, NULL};
-    int code = spawn(&s->engine, engine, "/dev/null", -1, log);
+    int code = spawn(&s->engine, argv, "/dev/null", -1, log);
     if (code == 0) {
         snprintf(pid, sizeof pid, "%d", s->engine);
         char *guard[] = {"/bin/sh", "-c", (char *)GUARD, "sh", pid, s->dir, NULL};
@@ -115,19 +117,78 @@ uint32_t fabengine_start(uint32_t which, const uint8_t *cli, size_t cli_len, con
     } else s->engine = 0;
     close(ends[0]);
     if (code == 0) return 1;
-    // Nobody guards the folder, so it goes here. Only the log can be in it.
+    // Nobody guards the folder, so it goes here. Only the log and the socket can be in it.
     s->guard = 0;
     stop_engine(s->engine);
     close(s->line);
+    char sock[120];
+    snprintf(sock, sizeof sock, "%s/api.sock", s->dir);
     unlink(log); unlink(sock);
     rmdir(s->dir);
     memset(s, 0, sizeof *s);
     return failed("KiCad did not start", code);
 }
 
+/// Starts the engine for one file. Returns 0 when that fails, and `fabengine_error` says why.
+uint32_t fabengine_start(uint32_t which, const uint8_t *cli, size_t cli_len, const uint8_t *file, size_t file_len) {
+    char tool[1024], path[1024], sock[120];
+    if (which >= EXPORT || !copied(tool, sizeof tool, cli, cli_len) || !copied(path, sizeof path, file, file_len)) return failed("The path cannot be used", EINVAL);
+    fabengine_stop(which);
+    if (access(tool, X_OK) != 0) return failed("KiCad is not there", errno);
+    if (access(path, R_OK) != 0) return failed("This project has no such file", errno);
+    Slot *s = &g_slots[which];
+    if (!make_folder(s)) return 0;
+    snprintf(sock, sizeof sock, "%s/api.sock", s->dir);
+    char *engine[] = {tool, "api-server", path, "--socket", sock, NULL};
+    return launch(s, engine);
+}
+
+/// Starts making `model.glb` from a board file, in a folder of its own. `project` is where the board's own 3D parts are.
+/// KiCad needs a lot of memory for this, and all of it goes back when this process ends.
+uint32_t fabengine_export(const uint8_t *cli, size_t cli_len, const uint8_t *file, size_t file_len, const uint8_t *project, size_t project_len) {
+    char tool[1024], path[1024], home[1100] = "KIPRJMOD=", out[120];
+    if (!copied(tool, sizeof tool, cli, cli_len) || !copied(path, sizeof path, file, file_len) || !copied(home + 9, 1024, project, project_len)) return failed("The path cannot be used", EINVAL);
+    fabengine_stop(EXPORT);
+    Slot *s = &g_slots[EXPORT];
+    if (!make_folder(s)) return 0;
+    snprintf(out, sizeof out, "%s/model.glb", s->dir);
+    // The same picture as the app's own 3D view, see `exportGlb` in packages/kicad/src/render.ts.
+    char *argv[48] = {tool, "pcb", "export", "glb", "--force", "--subst-models", "--include-pads", "--include-tracks", "--include-zones", "--include-silkscreen", "--include-soldermask", "--no-dnp", "--define-var", home};
+    int n = 14;
+    // This exporter does not look for the part libraries in the environment by itself.
+    char *libraries[8];
+    int found = 0;
+    for (char **e = environ; *e && found < 8; e++) {
+        const char *eq = strchr(*e, '=');
+        if (strncmp(*e, "KICAD", 5) != 0 || !eq || eq[1] == 0 || eq - *e < 14 || strncmp(eq - 12, "_3DMODEL_DIR", 12) != 0) continue;
+        libraries[found] = *e;
+        argv[n++] = "--define-var";
+        argv[n++] = libraries[found++];
+    }
+    argv[n++] = "-o"; argv[n++] = out; argv[n++] = path; argv[n] = NULL;
+    return launch(s, argv);
+}
+
+/// 0 when nothing was asked, 1 while it works, 2 when it has made a model, 3 when it has not.
+uint32_t fabengine_exported(void) {
+    Slot *s = &g_slots[EXPORT];
+    if (!s->dir[0]) return 0;
+    if (s->engine > 0) {
+        if (waitpid(s->engine, NULL, WNOHANG) == 0) return 1;
+        s->engine = 0;
+    }
+    char out[120];
+    struct stat st;
+    snprintf(out, sizeof out, "%s/model.glb", s->dir);
+    // KiCad also reports an error when only a part has no 3D file, so what it wrote decides.
+    if (stat(out, &st) == 0 && st.st_size > 0) return 2;
+    snprintf(g_error, sizeof g_error, "KiCad made no 3D model");
+    return 3;
+}
+
 /// 0 when it is not running (any more), 1 while it starts, 2 once its socket is there.
 uint32_t fabengine_state(uint32_t which) {
-    if (which > 1 || g_slots[which].engine <= 0) return 0;
+    if (which >= EXPORT || g_slots[which].engine <= 0) return 0;
     Slot *s = &g_slots[which];
     if (waitpid(s->engine, NULL, WNOHANG) != 0) { s->engine = 0; snprintf(g_error, sizeof g_error, "KiCad stopped by itself"); return 0; }
     char sock[120];
@@ -137,7 +198,7 @@ uint32_t fabengine_state(uint32_t which) {
 
 /// The engine's private folder.
 uint64_t fabengine_folder(uint32_t which, uint8_t *out, size_t cap) {
-    size_t n = which > 1 ? 0 : strlen(g_slots[which].dir);
+    size_t n = which >= SLOTS ? 0 : strlen(g_slots[which].dir);
     if (n == 0 || n > cap) return 0;
     memcpy(out, g_slots[which].dir, n);
     return n;

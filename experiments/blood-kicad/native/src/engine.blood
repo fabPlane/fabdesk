@@ -43,6 +43,12 @@ priv fn run_job(mut l: Link, mut s: State, j: Job) -> str needs { std.sys.Net } 
     done
 }
 
+/// Writes the board as KiCad holds it now, unsaved changes included, to another file with its project beside it.
+pub fn save_copy(mut l: Link, b: Board, path: str) needs { std.sys.Net } fails { LinkError } {
+    let ask = kiapi.common.commands.SaveCopyOfDocument { document: .Some(b.doc.clone()), path: path.clone(), options: .Some(kiapi.common.commands.SaveOptions { overwrite: true, include_project: true }) }
+    let _ = l.call("common.commands.SaveCopyOfDocument", kiapi.common.commands.SaveCopyOfDocument.encode(ask))?
+}
+
 priv fn begin(mut l: Link, b: Board) -> Option<kiapi.common.types.KIID> needs { std.sys.Net } fails { LinkError } {
     let bytes = l.call("common.commands.BeginCommit", kiapi.common.commands.BeginCommit.encode(kiapi.common.commands.BeginCommit { header: b.header() }))?
     let r = kiapi.common.commands.BeginCommitResponse.decode(bytes, wire_options()) catch { e => fail unread("commit", e) }

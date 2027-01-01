@@ -7,13 +7,13 @@ struct Rig { a: fabchat.App, passed: u64 = 0, failed: u64 = 0 }
 
 pub fn main() -> u8 {
     provide {
-        std.sys.Host, ui.WindowHost, fabchat.WebHost, fabchat.PdfHost, fabchat.EngineHost, http.DnsLookup, tls.Disabled
+        std.sys.Host, ui.WindowHost, fabchat.WebHost, fabchat.PdfHost, fabchat.EngineHost, fabchat.SolidHost, ui.MacUnsafeHost, http.DnsLookup, tls.Disabled
         http.ClientFetch(http.ClientFetchConfig { allow_http: true, allow_private_ips: true })
     } {
         let r = Rig { a: fabchat.App.open(std.sys.Env.var("FABCHAT_CORE") ?? "") }
         defer r.a.close()
         if !r.a.sh.is_open() { return 2 }
-        if std.sys.Env.var("FABCHAT_MEASURE") is .Some(_) { measure(mut r) } else { run(mut r) }
+        if std.sys.Env.var("FABCHAT_MEASURE") is .Some(what) { if what == "3d" { measure_solid(mut r) } else { measure(mut r) } } else { run(mut r) }
         std.sys.Stdio.eprintln("${r.passed} passed, ${r.failed} failed")
         if r.failed == 0 { 0 } else { 1 }
     }
@@ -23,26 +23,26 @@ fn Rig.say(mut r: Rig, what: str, ok: bool) needs { std.sys.Stdio } {
     if ok { r.passed += 1 } else { r.failed += 1 }
     std.sys.Stdio.eprintln("${if ok { "ok  " } else { "FAIL" }} ${what}")
 }
-fn Rig.turns(mut r: Rig, n: u64) needs { fabchat.WebHost, fabchat.PdfHost, fabchat.EngineHost, std.sys.Fs, std.sys.Net, std.sys.Stdio, std.sys.Unix, std.sys.Clock, http.Client, ui.WindowHost } { for _ in 0..n { let _ = r.a.turn() } }
+fn Rig.turns(mut r: Rig, n: u64) needs { fabchat.WebHost, fabchat.PdfHost, fabchat.EngineHost, fabchat.SolidHost, std.sys.Fs, std.sys.Net, std.sys.Stdio, std.sys.Unix, std.sys.Clock, http.Client, ui.WindowHost, ui.MacUnsafeHost } { for _ in 0..n { let _ = r.a.turn() } }
 /// Waits up to 20 s until the screen has loaded, and a little longer.
-fn Rig.settle(mut r: Rig) -> bool needs { fabchat.WebHost, fabchat.PdfHost, fabchat.EngineHost, std.sys.Fs, std.sys.Net, std.sys.Stdio, std.sys.Unix, std.sys.Clock, http.Client, ui.WindowHost } {
+fn Rig.settle(mut r: Rig) -> bool needs { fabchat.WebHost, fabchat.PdfHost, fabchat.EngineHost, fabchat.SolidHost, std.sys.Fs, std.sys.Net, std.sys.Stdio, std.sys.Unix, std.sys.Clock, http.Client, ui.WindowHost, ui.MacUnsafeHost } {
     let end = std.perf.now_ns() + 20_000_000_000
     r.turns(3)
     while !(r.a.is_settled() && r.a.state.shell.running.is_empty()) { if std.perf.now_ns() > end { return false }; r.turns(1) }
     r.turns(8)
     true
 }
-fn Rig.post(mut r: Rig, kind: u32, mods: u32, a: i32, b: i32) needs { fabchat.WebHost, fabchat.PdfHost, fabchat.EngineHost, std.sys.Fs, std.sys.Net, std.sys.Stdio, std.sys.Unix, std.sys.Clock, http.Client, ui.WindowHost } {
+fn Rig.post(mut r: Rig, kind: u32, mods: u32, a: i32, b: i32) needs { fabchat.WebHost, fabchat.PdfHost, fabchat.EngineHost, fabchat.SolidHost, std.sys.Fs, std.sys.Net, std.sys.Stdio, std.sys.Unix, std.sys.Clock, http.Client, ui.WindowHost, ui.MacUnsafeHost } {
     let _ = r.a.sh.post_event(kind, mods, a, b)
     r.turns(4)
 }
-fn Rig.mouse(mut r: Rig, kind: u32, x: f32, y: f32) needs { fabchat.WebHost, fabchat.PdfHost, fabchat.EngineHost, std.sys.Fs, std.sys.Net, std.sys.Stdio, std.sys.Unix, std.sys.Clock, http.Client, ui.WindowHost } { r.post(kind, 0, (x * 16.0).round().to_i32(), (y * 16.0).round().to_i32()) }
-fn Rig.click(mut r: Rig, p: fabkicad.V2) needs { fabchat.WebHost, fabchat.PdfHost, fabchat.EngineHost, std.sys.Fs, std.sys.Net, std.sys.Stdio, std.sys.Unix, std.sys.Clock, http.Client, ui.WindowHost } {
+fn Rig.mouse(mut r: Rig, kind: u32, x: f32, y: f32) needs { fabchat.WebHost, fabchat.PdfHost, fabchat.EngineHost, fabchat.SolidHost, std.sys.Fs, std.sys.Net, std.sys.Stdio, std.sys.Unix, std.sys.Clock, http.Client, ui.WindowHost, ui.MacUnsafeHost } { r.post(kind, 0, (x * 16.0).round().to_i32(), (y * 16.0).round().to_i32()) }
+fn Rig.click(mut r: Rig, p: fabkicad.V2) needs { fabchat.WebHost, fabchat.PdfHost, fabchat.EngineHost, fabchat.SolidHost, std.sys.Fs, std.sys.Net, std.sys.Stdio, std.sys.Unix, std.sys.Clock, http.Client, ui.WindowHost, ui.MacUnsafeHost } {
     r.mouse(ui.engine.EV_MOVE, p.x, p.y); r.mouse(ui.engine.EV_DOWN, p.x, p.y); r.mouse(ui.engine.EV_UP, p.x, p.y)
 }
-fn Rig.key(mut r: Rig, code: i32, mods: u32) needs { fabchat.WebHost, fabchat.PdfHost, fabchat.EngineHost, std.sys.Fs, std.sys.Net, std.sys.Stdio, std.sys.Unix, std.sys.Clock, http.Client, ui.WindowHost } { r.post(ui.engine.EV_KEY, mods, code, 0) }
+fn Rig.key(mut r: Rig, code: i32, mods: u32) needs { fabchat.WebHost, fabchat.PdfHost, fabchat.EngineHost, fabchat.SolidHost, std.sys.Fs, std.sys.Net, std.sys.Stdio, std.sys.Unix, std.sys.Clock, http.Client, ui.WindowHost, ui.MacUnsafeHost } { r.post(ui.engine.EV_KEY, mods, code, 0) }
 /// Clicks the middle of a control.
-fn Rig.press(mut r: Rig, id: ui.Id) needs { fabchat.WebHost, fabchat.PdfHost, fabchat.EngineHost, std.sys.Fs, std.sys.Net, std.sys.Stdio, std.sys.Unix, std.sys.Clock, http.Client, ui.WindowHost } {
+fn Rig.press(mut r: Rig, id: ui.Id) needs { fabchat.WebHost, fabchat.PdfHost, fabchat.EngineHost, fabchat.SolidHost, std.sys.Fs, std.sys.Net, std.sys.Stdio, std.sys.Unix, std.sys.Clock, http.Client, ui.WindowHost, ui.MacUnsafeHost } {
     if r.a.scene.rect_of(id) is .Some(c) { r.click(fabkicad.V2.at(c.x + c.w / 2.0, c.y + c.h / 2.0)) } else { r.say("the control is there", false) }
     let _ = r.settle()
 }
@@ -97,7 +97,7 @@ fn Rig.on_sheet(r: Rig, p: fabkicad.V2) -> fabkicad.V2 {
 
 const CMD: u32 = 1
 
-fn run(mut r: Rig) needs { std.sys.Env, fabchat.WebHost, fabchat.PdfHost, fabchat.EngineHost, std.sys.Fs, std.sys.Net, std.sys.Stdio, std.sys.Unix, std.sys.Clock, http.Client, ui.WindowHost } {
+fn run(mut r: Rig) needs { std.sys.Env, fabchat.WebHost, fabchat.PdfHost, fabchat.EngineHost, fabchat.SolidHost, std.sys.Fs, std.sys.Net, std.sys.Stdio, std.sys.Unix, std.sys.Clock, http.Client, ui.WindowHost, ui.MacUnsafeHost } {
     let ready = r.settle()
     r.say("the 2D board opens natively: ${r.items()} items, no web view", ready && r.items() > 400 && !r.a.web.opened)
 
@@ -125,7 +125,9 @@ fn run(mut r: Rig) needs { std.sys.Env, fabchat.WebHost, fabchat.PdfHost, fabcha
     r.say("undo removes the track and keeps the move", r.items() == count && near(r.place("R10"), moved) && r.dirty())
 
     for name in ["layers", "3d", "schematic"] { r.press(tab(name)); r.say("${name} opens natively, R10 as it was", r.here() == name && near(r.place("R10"), moved) && r.dirty() && !r.a.web.opened) }
-    r.say("the 3D picture was drawn: ${r.a.state.shell.kicad.solid.note}", !r.a.state.shell.kicad.solid.image.is_none())
+    r.visit("boards", "3d")
+    let _ = r.settle()
+    check_solid(mut r, moved)
 
     // A click on the sheet selects, and a wire starts on the nearest wire's end.
     r.click(r.on_sheet(r.symbol_at("R1")))
@@ -180,8 +182,46 @@ fn run(mut r: Rig) needs { std.sys.Env, fabchat.WebHost, fabchat.PdfHost, fabcha
     std.sys.Stdio.eprintln("leaving")
 }
 
+/// The 3D board: the model holds the unsaved edit, turning it asks KiCad for nothing, and KiCad's picture is there without it.
+fn check_solid(mut r: Rig, moved: fabkicad.V2) needs { fabchat.WebHost, fabchat.PdfHost, fabchat.EngineHost, fabchat.SolidHost, std.sys.Fs, std.sys.Net, std.sys.Stdio, std.sys.Unix, std.sys.Clock, http.Client, ui.WindowHost, ui.MacUnsafeHost } {
+    let o = r.a.state.shell.kicad.solid
+    r.say("Metal draws the 3D board: ${o.note} ${o.why}", o.model is .Ready && o.image.is_external())
+    let copy = std.sys.Fs.read_text("${fabchat.engine_folder(.Pcb)}/model.kicad_pcb") catch { _ => "" }
+    let found = false
+    let seen = ""
+    for part in std.text.split(copy, "(footprint ") {
+        if !part.contains("\"Reference\" \"R10\"") || !part.contains("(translate ") { continue }
+        let at = std.text.split(std.text.split(part, "(translate ")[1], " ")
+        let x = std.num.parse_f64(at[0]) ?? 0.0
+        seen = at[0].clone()
+        found = (x - moved.x.to_f64()).abs() < 0.001
+    }
+    r.say("its model was made with the unsaved R10: ${seen} for ${fabkicad.fixed(moved.x, 4)}", found)
+    let was = (o.pictures, o.pose.turn)
+    let _ = r.a.sh.post_event(ui.engine.EV_DOWN, 0u32, 9600, 8000)
+    r.turns(2)
+    for i in 1..11i32 { let _ = r.a.sh.post_event(ui.engine.EV_MOVE, 0u32, 9600 + i * 160, 8000); r.turns(1) }
+    let _ = r.a.sh.post_event(ui.engine.EV_UP, 0u32, 11200, 8000)
+    r.turns(4)
+    let o = r.a.state.shell.kicad.solid
+    r.say("a drag turns it, ${o.pictures - was.0} pictures for 10 steps", o.pictures >= was.0 + 10 && o.pose.turn > was.1 + 30.0 && o.model is .Ready)
+    r.a.state.shell.kicad.solid.fail("this is a test")
+    let _ = r.settle(); r.turns(20)
+    let o = r.a.state.shell.kicad.solid
+    r.say("without a model KiCad's own picture shows and says why: ${o.note}", !o.image.is_none() && !o.image.is_external() && o.words().contains("this is a test"))
+    r.a.state.shell.kicad.solid.outdated = true
+    let back = r.settle()
+    r.say("and the next model takes over again ${r.a.state.shell.kicad.solid.why}", back && r.a.state.shell.kicad.solid.image.is_external())
+    r.visit("boards", "pcb"); r.turns(4)
+    r.say("leaving the screen gives the picture back", r.a.state.shell.kicad.solid.image.is_none())
+    let t = std.perf.now_ns()
+    r.visit("boards", "3d"); r.turns(4)
+    r.say("coming back shows it at once, ${(std.perf.now_ns() - t) / 1000000} ms", r.a.state.shell.kicad.solid.ready())
+    r.visit("boards", "schematic"); let _ = r.settle()
+}
+
 /// Stops at each screen long enough for `check.ts` to read the memory.
-fn measure(mut r: Rig) needs { fabchat.WebHost, fabchat.PdfHost, fabchat.EngineHost, std.sys.Fs, std.sys.Net, std.sys.Stdio, std.sys.Unix, std.sys.Clock, http.Client, ui.WindowHost } {
+fn measure(mut r: Rig) needs { fabchat.WebHost, fabchat.PdfHost, fabchat.EngineHost, fabchat.SolidHost, std.sys.Fs, std.sys.Net, std.sys.Stdio, std.sys.Unix, std.sys.Clock, http.Client, ui.WindowHost, ui.MacUnsafeHost } {
     let _ = r.settle()
     stay(mut r, "home", 4)
     r.nav(.Project { ix: 0 }); r.nav(.Assist { on: false })
@@ -194,8 +234,72 @@ fn measure(mut r: Rig) needs { fabchat.WebHost, fabchat.PdfHost, fabchat.EngineH
     }
 }
 
+/// Only the 3D board, opened straight from Home, native or in the web view: how long the first picture takes, how
+/// evenly it turns, and the memory before, during and a minute after.
+fn measure_solid(mut r: Rig) needs { std.sys.Env, fabchat.WebHost, fabchat.PdfHost, fabchat.EngineHost, fabchat.SolidHost, std.sys.Fs, std.sys.Net, std.sys.Stdio, std.sys.Unix, std.sys.Clock, http.Client, ui.WindowHost, ui.MacUnsafeHost } {
+    let _ = r.settle()
+    stay(mut r, "home", 4)
+    let t = std.perf.now_ns()
+    r.nav(.Project { ix: 0 }); r.nav(.Assist { on: false }); r.visit("boards", "3d")
+    std.sys.Stdio.eprintln("${r.a.sh.pixel_size().w} x ${r.a.sh.pixel_size().h} pixels")
+    let web = !r.a.state.shell.kicad.on
+    // The page draws in its own process, so a script turns the board there and reports back.
+    if web { let _ = r.settle(); page(mut r, "first") }
+    let end = std.perf.now_ns() + 60_000_000_000
+    while !(if web { r.a.state.shell.web_error.contains("first") } else { r.a.state.shell.kicad.solid.ready() }) && std.perf.now_ns() < end { r.turns(1) }
+    std.sys.Stdio.eprintln("first picture after ${(std.perf.now_ns() - t) / 1000000} ms ${r.a.state.shell.kicad.solid.note}")
+    stay(mut r, "3D, first picture", 3)
+    for n in [30u64, 200] {
+        std.sys.Stdio.eprintln("turning ${n}")
+        if web {
+            page(mut r, "${n}")
+            end = std.perf.now_ns() + 60_000_000_000
+            while !r.a.state.shell.web_error.contains("turned ${n}:") && std.perf.now_ns() < end { r.turns(1) }
+            std.sys.Stdio.eprintln(r.a.state.shell.web_error)
+        } else { spin(mut r, n) }
+        stay(mut r, "3D, turned ${n}", 3)
+    }
+    stay(mut r, "3D, a minute later", 60)
+    if !web {
+        r.visit("boards", "pcb"); let _ = r.settle()
+        stay(mut r, "2D after it", 3)
+        t = std.perf.now_ns()
+        r.visit("boards", "3d")
+        r.turns(1)
+        while !r.a.state.shell.kicad.solid.ready() && std.perf.now_ns() < t + 20_000_000_000 { r.turns(1) }
+        std.sys.Stdio.eprintln("3D again after ${(std.perf.now_ns() - t) / 1000000} ms")
+    }
+    std.sys.Stdio.eprintln("leaving")
+}
+fn page(mut r: Rig, what: str) needs { std.sys.Env, fabchat.WebHost } {
+    fabchat.WebHost.eval(std.bytes.of_str("${std.sys.Env.var("FABCHAT_TURN_JS") ?? ""}(\"${what}\")"))
+}
+/// Drags round and round, a step for every picture, and says how long each one took to reach the screen.
+fn spin(mut r: Rig, n: u64) needs { std.sys.Env, fabchat.WebHost, fabchat.PdfHost, fabchat.EngineHost, fabchat.SolidHost, std.sys.Fs, std.sys.Net, std.sys.Stdio, std.sys.Unix, std.sys.Clock, http.Client, ui.WindowHost, ui.MacUnsafeHost } {
+    let _ = r.a.sh.post_event(ui.engine.EV_DOWN, 0u32, 9600, 8000)
+    r.turns(2)
+    let times: Vec<u64> = []
+    let t = std.perf.now_ns()
+    for i in 1..n + 1 {
+        let (s, c) = (i.to_f32() * 0.05).sin_cos()
+        let _ = r.a.sh.post_event(ui.engine.EV_MOVE, 0u32, 9600 + (s * 4000.0).to_i32(), 8000 + (c * 1000.0).to_i32())
+        let was = r.a.state.shell.kicad.solid.pictures
+        let tries = 0u64
+        while r.a.state.shell.kicad.solid.pictures == was && tries < 100 { r.turns(1); tries += 1 }
+        let now = std.perf.now_ns()
+        times.push(now - t)
+        t = now
+    }
+    let _ = r.a.sh.post_event(ui.engine.EV_UP, 0u32, 12600, 8900)
+    r.turns(25)
+    let total = 0u64
+    for x in times { total += x }
+    times.sort()
+    std.sys.Stdio.eprintln("turned ${n}: median ${times[n / 2] / 10000} / p95 ${times[n * 95 / 100] / 10000} / worst ${times[n - 1] / 10000} hundredths of a ms, ${n * 1000000000 / total} a second; ${r.a.state.shell.kicad.solid.note}")
+}
+
 /// Turns the board by hand: a new picture for every step of the pointer, then the sharp one.
-fn orbit(mut r: Rig) needs { fabchat.WebHost, fabchat.PdfHost, fabchat.EngineHost, std.sys.Fs, std.sys.Net, std.sys.Stdio, std.sys.Unix, std.sys.Clock, http.Client, ui.WindowHost } {
+fn orbit(mut r: Rig) needs { fabchat.WebHost, fabchat.PdfHost, fabchat.EngineHost, fabchat.SolidHost, std.sys.Fs, std.sys.Net, std.sys.Stdio, std.sys.Unix, std.sys.Clock, http.Client, ui.WindowHost, ui.MacUnsafeHost } {
     let _ = r.a.sh.post_event(ui.engine.EV_DOWN, 0u32, 9600, 8000)
     r.turns(2)
     let t = std.perf.now_ns()
@@ -211,7 +315,7 @@ fn orbit(mut r: Rig) needs { fabchat.WebHost, fabchat.PdfHost, fabchat.EngineHos
     r.turns(25)
     std.sys.Stdio.eprintln("at rest: ${r.a.state.shell.kicad.solid.note}")
 }
-fn stay(mut r: Rig, name: str, seconds: u64) needs { fabchat.WebHost, fabchat.PdfHost, fabchat.EngineHost, std.sys.Fs, std.sys.Net, std.sys.Stdio, std.sys.Unix, std.sys.Clock, http.Client, ui.WindowHost } {
+fn stay(mut r: Rig, name: str, seconds: u64) needs { fabchat.WebHost, fabchat.PdfHost, fabchat.EngineHost, fabchat.SolidHost, std.sys.Fs, std.sys.Net, std.sys.Stdio, std.sys.Unix, std.sys.Clock, http.Client, ui.WindowHost, ui.MacUnsafeHost } {
     let end = std.perf.now_ns() + seconds * 1_000_000_000
     while std.perf.now_ns() < end { r.turns(1) }
     std.sys.Stdio.eprintln("measure ${name}")

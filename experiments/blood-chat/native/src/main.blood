@@ -12,7 +12,7 @@ const WIN_H: f32 = 860.0
 /// returns it). `FABCHAT_FROM` skips that many messages.
 pub fn main() -> u8 {
     provide {
-        std.sys.Host, ui.WindowHost, WebHost, PdfHost, EngineHost, http.DnsLookup, tls.Disabled // The core is on this machine and speaks plain HTTP.
+        std.sys.Host, ui.WindowHost, WebHost, PdfHost, EngineHost, SolidHost, ui.MacUnsafeHost, http.DnsLookup, tls.Disabled // The core is on this machine and speaks plain HTTP.
         http.ClientFetch(http.ClientFetchConfig { allow_http: true, allow_private_ips: true })
     } {
         if std.sys.Env.var("FABCHAT_CORE") is .Some(base) { start_app(base) } else { start_fixture() }
@@ -112,9 +112,9 @@ pub fn App.open(base: str) -> App needs { WebHost, PdfHost, std.sys.Env, std.sys
     }
 }
 
-pub fn App.close(mut a: App) needs { WebHost, PdfHost, EngineHost, ui.WindowHost } {
-    EngineHost.stop(0u32)
-    EngineHost.stop(1u32)
+pub fn App.close(mut a: App) needs { WebHost, PdfHost, EngineHost, SolidHost, ui.WindowHost } {
+    for slot in 0..3u32 { EngineHost.stop(slot) }
+    SolidHost.drop()
     WebHost.close()
     PdfHost.close()
     a.sh.close()
@@ -123,7 +123,7 @@ pub fn App.close(mut a: App) needs { WebHost, PdfHost, EngineHost, ui.WindowHost
 /// One turn of the window: input, then requests, KiCad's work and messages from the page, then the frame, then
 /// the web view over its slot. `run_with` has no hook between frames, so the app runs `ui`'s own loop by hand.
 /// Returns false once the window has closed.
-pub fn App.turn(mut a: App) -> bool needs { WebHost, PdfHost, EngineHost, std.sys.Fs, std.sys.Net, std.sys.Stdio, std.sys.Unix, std.sys.Clock, http.Client, ui.WindowHost } {
+pub fn App.turn(mut a: App) -> bool needs { WebHost, PdfHost, EngineHost, SolidHost, std.sys.Fs, std.sys.Net, std.sys.Stdio, std.sys.Unix, std.sys.Clock, http.Client, ui.WindowHost, ui.MacUnsafeHost } {
     let open = {
         let into: [ui.engine.HostEvent] = std.buf.slice_mut<ui.engine.HostEvent>(mut a.events, 0u64, 64u64)
         a.sh.poll_inputs_with(12u64, mut into, mut a.scene, mut a.state, ui.OutlineText { advance: 8.5 }, draw, on)
@@ -173,12 +173,15 @@ pub fn App.turn(mut a: App) -> bool needs { WebHost, PdfHost, EngineHost, std.sy
 pub fn App.is_settled(a: App) -> bool {
     let s = a.state.shell
     if !s.jobs.is_empty() || (web_target(s) is .Some(_) && !a.web.shown) { return false }
-    if wanted(s) is .Some(d) && s.kicad.on { return s.kicad.stage(d) is .Ready | .Failed { .. } }
+    if wanted(s) is .Some(d) && s.kicad.on {
+        if s.kicad.stage(d) is .Ready && s.areas[s.area].tabs[s.tab].id == "3d" { return s.kicad.solid.ready() }
+        return s.kicad.stage(d) is .Ready | .Failed { .. }
+    }
     true
 }
 
 /// Saves what the window shows, the web view included.
-pub fn App.capture(mut a: App, path: str) -> bool needs { WebHost, PdfHost, EngineHost, std.sys.Fs, std.sys.Net, std.sys.Stdio, std.sys.Unix, std.sys.Clock, http.Client, ui.WindowHost } {
+pub fn App.capture(mut a: App, path: str) -> bool needs { WebHost, PdfHost, EngineHost, SolidHost, std.sys.Fs, std.sys.Net, std.sys.Stdio, std.sys.Unix, std.sys.Clock, http.Client, ui.WindowHost, ui.MacUnsafeHost } {
     if web_target(a.state.shell) is .None { return a.sh.screenshot(path) }
     // Blood's own picture holds only what Blood drew.
     if !a.sh.screenshot("${path}.base.png") { return false }
@@ -190,7 +193,7 @@ pub fn App.capture(mut a: App, path: str) -> bool needs { WebHost, PdfHost, Engi
     WebHost.captured() == 1u32
 }
 
-fn start_app(base: str) -> u8 needs { WebHost, PdfHost, EngineHost, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Stdio, std.sys.Unix, std.sys.Clock, http.Client, ui.WindowHost } {
+fn start_app(base: str) -> u8 needs { WebHost, PdfHost, EngineHost, SolidHost, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Stdio, std.sys.Unix, std.sys.Clock, http.Client, ui.WindowHost, ui.MacUnsafeHost } {
     let shot = std.sys.Env.var("FABCHAT_SHOT") ?? ""
     let a = App.open(base)
     defer a.close()

@@ -435,6 +435,34 @@ test "a turned board is drawn small, and sharp once it rests" {
     assert o.pose.tilt == 0.0 && o.pose.zoom == 0.95
 }
 
+test "the 3D board says what it waits for, and is ready only as the board is now" {
+    let o = Solid {}
+    assert !o.ready() && o.words().starts_with("Making")
+    o.model = .Making; o.outdated = false
+    assert !o.ready() && o.words().starts_with("Making")
+    o.model = .Ready; o.loaded = true
+    // The model is there, but the window has not drawn it yet.
+    assert !o.ready()
+    o.image = ui.ImageId.external(ui.ExternalSlot { raw: 1 })
+    assert o.ready() && o.words().starts_with("Drag")
+    // An edit: the old model still turns while the new one is made.
+    o.outdated = true
+    assert !o.ready()
+    o.outdated = false; o.model = .Making
+    assert !o.ready() && o.loaded && o.words().starts_with("Updating")
+    o.fail("no space left")
+    assert !o.loaded && o.ready() && o.words().contains("no space left")
+}
+
+test "closing the project forgets the model and how the board was turned" {
+    let r = with_engine()
+    r.s.shell.kicad.solid.model = .Ready; r.s.shell.kicad.solid.loaded = true; r.s.shell.kicad.solid.outdated = false
+    solid_move(mut r.s.shell.kicad.solid, .View { view: .Bottom })
+    close_boards(mut r.s.shell)
+    let o = r.s.shell.kicad.solid
+    assert o.model is .None && !o.loaded && o.outdated && o.pose.view is .Iso && r.s.shell.kicad.stop
+}
+
 test "findings go out of date with an edit and a save, until the check has run again" {
     let r = with_engine()
     r.s.shell.has_drc = true; r.s.shell.has_erc = true
