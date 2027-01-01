@@ -33,6 +33,8 @@
 Three adapters expose it: MCP (stdio and streamable HTTP), HTTP (`POST /tools/:name`, used by the
 renderer and by WebMCP wrappers), and the AGENTS.md cheat-sheet written into every project.
 Toolsets other than `core` are loaded on demand with `load_toolset` to keep agent context small.
+The optional `cam` MCP domain plans 3-axis milling from a project part and 2-layer PCB milling for the
+Makera Carvera Air, and writes G-code for operator review (`docs/fab-cam.md`); it never streams to a machine.
 
 ## PCB pipeline
 

@@ -1,0 +1,43 @@
+// Bun Snapshot v1, https://bun.sh/docs/test/snapshots
+
+exports[`Carvera Air G-code small 2-layer job: snapshot of the drill file and dialect checks on every file 1`] = `
+"(VERIFY THIS PROGRAM ON THE MACHINE BEFORE RUNNING. fabPlane does not stream G-code to a controller.)
+(fabPlane PCB milling - tiny - 02-drill.nc: Drill and mill holes vias sized for rivets)
+(machine Makera Carvera Air CA1, makera dialect, millimetres)
+(work zero: X0 Y0 front-left corner of the blank, Z0 on the copper top)
+(side: top)
+(T2 0.8 mm drill)
+(T3 1.1 mm drill)
+G21
+G90
+G94
+G17
+G0 Z15
+(op drill-0.8: Drill 2 x 0.8 mm component holes T2 0.8 mm)
+G0 Z15
+(TOOL CHANGE: fit T2 0.8 mm drill. The Makera Carvera Air has no tool changer: the machine stops here for a manual change, then measures the tool.)
+M6 T2
+M3 S10000
+G0 X14 Y15
+G0 Z2
+G1 Z-1.9 F60
+G0 Z2
+G0 X26
+G1 Z-1.9
+G0 Z2
+(op drill-1.1: Drill 1 x 1.1 mm via rivet holes T3 1.1 mm)
+M5
+G0 Z15
+(TOOL CHANGE: fit T3 1.1 mm drill. The Makera Carvera Air has no tool changer: the machine stops here for a manual change, then measures the tool.)
+M6 T3
+M3 S10000
+G0 X20 Y15
+G0 Z2
+G1 Z-1.9 F60
+G0 Z2
+M5
+G0 Z15
+M2
+(VERIFY THIS PROGRAM ON THE MACHINE BEFORE RUNNING. fabPlane does not stream G-code to a controller.)
+"
+`;

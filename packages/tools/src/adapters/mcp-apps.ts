@@ -84,7 +84,7 @@ export const FABDESK_SERVER_ICONS = [
 /** File types the board viewer opens (file entrypoint and `drawing` previews). */
 export const BOARD_FILE_EXTENSIONS = [".kicad_pcb", ".kicad_sch", ".dxf", ".svg", ".stl", ".glb"];
 const CAD_EXTENSIONS = new Set([".dxf", ".svg", ".stl", ".glb"]);
-const CAD_DIRS = ["exports", "renders", "mechanical", "cad", "enclosure"];
+const CAD_DIRS = ["exports", "renders", "mechanical", "cad", "enclosure", "cam"];
 const MAX_CAD_FILES = 200;
 /** Largest mesh or drawing sent to a view (base64 grows it by a third). */
 export const MAX_PREVIEW_BYTES = 24 * 1024 * 1024;

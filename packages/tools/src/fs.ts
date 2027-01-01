@@ -23,6 +23,10 @@ export const PROJECT_FILES = {
   cadAssembly: "cad/assembly.step",
   /** Parametric enclosure spec keyed to the board hash (`cad_enclosure`). */
   enclosure: "enclosure.json",
+  /** Reusable machine / stock / workholding profile (`cam` toolset). */
+  camProfile: "cam/profile.json",
+  camTools: "cam/tools.json",
+  camJobs: "cam/jobs",
   sketches: "sketches",
   renders: "renders",
   reports: "reports",

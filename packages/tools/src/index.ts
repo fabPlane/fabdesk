@@ -8,6 +8,7 @@ export * from "./cam-reproducibility";
 export * from "./verification-evidence";
 export * from "./convergence-ledger";
 export * from "./cad-kernel";
+export * from "./cam";
 export * from "./services";
 export * from "./fs";
 export * from "./comments";
@@ -46,6 +47,7 @@ export { snapshotProjectDependencies } from "./project-dependencies";
 export {
   V2_CORE_TOOLS,
   V2_CAD_TOOLS,
+  V2_CAM_TOOLS,
   V2_SIM_TOOLS,
   V2_COMMENTS_TOOLS,
   V2_CONNECTIONS_TOOLS,

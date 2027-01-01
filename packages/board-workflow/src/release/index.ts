@@ -11,5 +11,6 @@ export * from "./cam";
 export * from "./zip";
 export * from "./fab";
 export * from "./drill-screen";
+export { GeosArena, getGeos, tessellateArc } from "./cam-geometry";
 export * from "./cam-audit";
 export * from "./electrical-screen";

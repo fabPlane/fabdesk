@@ -24,7 +24,7 @@ import { v2RouteTools } from "./route";
 import { engine_setup } from "./engine-setup";
 import { v2PythonTools } from "./python";
 import { v2DeliverTools } from "./deliver";
-import { V2_CAD_TOOLS, V2_SIM_TOOLS } from "./domains";
+import { V2_CAD_TOOLS, V2_CAM_TOOLS, V2_SIM_TOOLS } from "./domains";
 import { V2_COMMENTS_TOOLS, V2_CONNECTIONS_TOOLS, V2_SHOPPING_TOOLS } from "./workspace";
 import {
   read_guide,
@@ -40,6 +40,7 @@ import {
 
 export {
   V2_CAD_TOOLS,
+  V2_CAM_TOOLS,
   V2_SIM_TOOLS,
   V2_COMMENTS_TOOLS,
   V2_CONNECTIONS_TOOLS,
@@ -148,6 +149,7 @@ export function createV2Registry(
     workspace?: boolean;
     includeCad?: boolean;
     includeSim?: boolean;
+    includeCam?: boolean;
     includeComments?: boolean;
     includeConnections?: boolean;
     includeShopping?: boolean;
@@ -159,6 +161,7 @@ export function createV2Registry(
     ...(opts.workspace ? [asV2Core(request_project_creation)] : []),
     ...(opts.includeSim ? V2_SIM_TOOLS : []),
     ...(opts.includeCad ? V2_CAD_TOOLS : []),
+    ...(opts.includeCam ? V2_CAM_TOOLS : []),
     ...(opts.includeComments ? V2_COMMENTS_TOOLS : []),
     ...(opts.includeConnections ? V2_CONNECTIONS_TOOLS : []),
     ...(opts.includeShopping ? V2_SHOPPING_TOOLS : []),

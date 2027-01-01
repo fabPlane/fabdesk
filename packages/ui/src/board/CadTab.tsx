@@ -3,6 +3,7 @@ import { type CadRuntimeBridge } from "@fabdesk/protocol";
 import { CadSession, type CadSessionState, useCoreClient } from "@fabdesk/client-core";
 import { Button, EmptyState, Spinner } from "../components/ui";
 import { useUiStore } from "../stores/ui";
+import { CamPanel } from "./CamPanel";
 const MechanicalWorkspace = lazy(() =>
   import("./mechanical/MechanicalWorkspace").then((m) => ({ default: m.MechanicalWorkspace })),
 );
@@ -94,6 +95,7 @@ function AdvancedCadTab() {
     <div className="flex h-full min-h-0">
       {shouldShowCadKernelTree(projectId, tree) ? <CadKernelTree model={tree!} /> : null}
       <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-auto">
+        <CamPanel projectId={projectId} />
         {!state.busy &&
         !state.view &&
         state.runtime?.status !== "ready" &&
