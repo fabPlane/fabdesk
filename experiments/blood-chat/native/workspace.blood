@@ -1,8 +1,5 @@
+/// `kicad` is ../blood-kicad's package and `pkg` the SDK's, both put here by ../build.sh.
 Workspace {
-    members: ["src"]
-    toolchain: "0.0.28"
-    grants: [
-        Grant { via: ["http", "schedule"], source: .Blood, caps: [.Clock] }
-        Grant { via: ["http", "tls.io"], source: .Blood, caps: [.Fs, .Net] }
-    ]
+    members: ["src", "kicad", "pkg/**"]
+    toolchain: "0.0.29"
 }

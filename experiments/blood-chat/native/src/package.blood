@@ -1,16 +1,17 @@
-/// `fabchat`: a prototype of the fabdesk chat thread as a native Blood window. Not wired into the app.
+/// `fabchat`: a prototype of the fabdesk app as a native Blood window. Not wired into the app.
 Package {
     name: "fabchat"
     src: "."
     entry: "fabchat.main"
     caps: [.Clock, .Env, .Fs, .Net, .Process, .Random, .Scheduler, .Stdio]
     deps: [
-        Dep { name: "ui", source: .Blood, allow_ffi: true, allow_callbacks: ["blood_ui_live_relayout_cb"] },
-        Dep { name: "md", source: .Blood },
-        Dep { name: "syntax", source: .Blood },
-        Dep { name: "image", source: .Blood },
-        Dep { name: "tls", source: .Blood, caps: [.Fs] },
-        Dep { name: "http", source: .Blood, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] },
+        Dep { name: "ui", allow_ffi: true },
+        Dep { name: "md" },
+        Dep { name: "syntax" },
+        Dep { name: "image" },
+        Dep { name: "tls", caps: [.Fs] },
+        Dep { name: "http", caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] },
+        Dep { name: "fabkicad", allow_ffi: true, caps: [.Clock, .Env, .Fs, .Net, .Stdio] },
     ]
     ffi: Ffi {
         symbols: ["fabweb_*", "fabpdf_*"]
