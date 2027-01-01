@@ -134,6 +134,8 @@ KiCad keeps what it loaded until the project closes. WebKit keeps two small help
 - The first picture now takes longer, because the export takes about 5.5 s. It needs up to 1.9 GB for that moment. The web view
   needs the same export. The window does not wait for it.
 - A larger file, `kitspace-aquarius-j4` (1.3 MB, 79 parts, not routed): first picture after 4.2 s, 8 ms a step, 251 MB.
+- The picture differs a little from KiCad's: pads are grey instead of gold, and the trimmer RV1 is white instead of cyan.
+  The cause was not looked into.
 - After a save KiCad still draws one picture for the overview, which loads its 3D scene. The memory after that was not measured.
 
 | | |
