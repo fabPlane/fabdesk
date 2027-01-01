@@ -39,7 +39,9 @@ flowchart LR
     PNG --> VIEW
 ```
 
-**Validation:** all 27 Blood unit tests and 8 launcher/path tests pass. The original PIC programmer window-event regression still passes (22 in-app checks and 2 independent on-disk checks). A separate real six-layer local project passed PCB move/pad geometry/undo/save with identical DRC counts, multi-sheet schematic plot and ERC, a symbol value edit/undo/redo/save read back from disk, and a native window toolbar + two canvas clicks + undo (wire count restored). Source project files were not edited. All screenshots committed here are from the existing public fixture, not the private project.
+The app prototype in [`../blood-chat`](../blood-chat) uses these screens inside its own window, on the project's own files. The windows here still work alone.
+
+**Validation:** all 29 Blood unit tests and 8 launcher/path tests pass. The original PIC programmer window-event regression still passes (22 in-app checks and 2 independent on-disk checks). A separate real six-layer local project passed PCB move/pad geometry/undo/save with identical DRC counts, multi-sheet schematic plot and ERC, a symbol value edit/undo/redo/save read back from disk, and a native window toolbar + two canvas clicks + undo (wire count restored). Source project files were not edited. All screenshots committed here are from the existing public fixture, not the private project.
 
 Multilayer focus intentionally draws fewer layers, not a like-for-like renderer optimization. It improves visibility and interactive frame time; the Show all button retains the previous all-layer rendering. The large-board load is still dominated by protocol decoding. Next steps: editable native schematic geometry and hit testing, live KiCad routing session API, shared project session/selection across the native workspaces, native mesh viewer, and full test coverage/memory measurements against the native-bridge web editor. Workspaces are separate processes/copies in this experiment; saving does not update another workspace or the source. Physical input and FabDesk's pinned engine remain unverified.
 

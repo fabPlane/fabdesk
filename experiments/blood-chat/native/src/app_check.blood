@@ -80,13 +80,14 @@ fn Rig.value(r: Rig, name: str) -> str {
 
 const CMD: u32 = 1
 
-fn run(mut r: Rig) needs { fabchat.WebHost, fabchat.PdfHost, fabchat.EngineHost, std.sys.Fs, std.sys.Net, std.sys.Stdio, std.sys.Unix, std.sys.Clock, http.Client, ui.WindowHost } {
+fn run(mut r: Rig) needs { std.sys.Env, fabchat.WebHost, fabchat.PdfHost, fabchat.EngineHost, std.sys.Fs, std.sys.Net, std.sys.Stdio, std.sys.Unix, std.sys.Clock, http.Client, ui.WindowHost } {
     let ready = r.settle()
     r.say("the 2D board opens natively: ${r.items()} items, no web view", ready && r.items() > 400 && !r.a.web.opened)
 
     let start = r.place("R10")
     let from = r.at(r.grip("R10"))
     r.click(from)
+    if std.sys.Env.var("FABCHAT_PICTURE") is .Some(file) { r.turns(10); let _ = r.a.sh.screenshot(file) }
     r.mouse(ui.engine.EV_DOWN, from.x, from.y)
     r.mouse(ui.engine.EV_MOVE, from.x + 30.0, from.y - 20.0)
     r.mouse(ui.engine.EV_UP, from.x + 30.0, from.y - 20.0)

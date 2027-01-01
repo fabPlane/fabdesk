@@ -24,7 +24,7 @@ pub fn Doc.file(d: Doc) -> str { if d is .Pcb { "board.kicad_pcb" } else { "boar
 
 /// The 3D picture: how the board is turned, and the picture of it that shows.
 pub struct Solid {
-    pub pose: fabkicad.render3d.Pose = fabkicad.render3d.Pose { tilt: 35.0, turn: 25.0, zoom: 0.95 }
+    pub pose: fabkicad.render3d.Pose = fabkicad.render3d.Pose { tilt: 35.0, turn: 25.0, zoom: 0.95, lift: 0.8 }
     /// The pose when the drag began.
     pub grab: fabkicad.render3d.Pose = fabkicad.render3d.Pose {}
     pub dragging: bool = false

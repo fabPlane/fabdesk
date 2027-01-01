@@ -121,6 +121,15 @@ test "zoom to PCB fits the physical edge even with outlying drawings" {
     assert b.fit_bounds() == b.box
 }
 
+test "zoom to PCB keeps a part that overhangs the edge, and ignores one beside the board" {
+    let b = Board { doc: kiapi.common.types.DocumentSpecifier {}, outline: Bounds { x0: 20.0, y0: 20.0, x1: 72.0, y1: 112.0 } }
+    b.items = [
+        Item { kind: .Footprint, id: "J1", name: "J1", net: 0, layer: F_CU, any: google.protobuf.Any {}, parts: [], box: Bounds { x0: 12.0, y0: 40.0, x1: 30.0, y1: 60.0 } }
+        Item { kind: .Footprint, id: "stray", name: "stray", net: 0, layer: F_CU, any: google.protobuf.Any {}, parts: [], box: Bounds { x0: 300.0, y0: 40.0, x1: 310.0, y1: 60.0 } }
+    ]
+    assert b.fit_bounds() == Bounds { x0: 12.0, y0: 20.0, x1: 72.0, y1: 112.0 }
+}
+
 
 test "focus hides technical layers even when they were not enabled" {
     let look = Look {}

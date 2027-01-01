@@ -522,8 +522,6 @@ priv fn Board.index(mut b: Board) {
     }
 }
 
-/// Prefer the actual board outline, but keep the complete drawing available separately.
-/// Mechanical notes and footprints outside the PCB must not shrink the initial board view.
 pub fn Board.display_layers(b: Board) -> Vec<u32> {
     let out = b.layers.clone()
     for l in 3..99u64 { if l < b.by_layer.len() && !b.by_layer[l].is_empty() && !out.contains(l.to_u32()) { out.push(l.to_u32()) } }
@@ -531,8 +529,14 @@ pub fn Board.display_layers(b: Board) -> Vec<u32> {
     out
 }
 
+/// The board outline with every part that overhangs it, such as a connector at the edge.
+/// Mechanical notes and footprints outside the PCB must not shrink the initial board view.
 pub fn Board.fit_bounds(b: Board) -> Bounds {
-    if b.outline.is_empty() || b.outline.area() <= 0.0 { b.box } else { b.outline }
+    if b.outline.is_empty() || b.outline.area() <= 0.0 { return b.box }
+    let o = b.outline
+    let all = o
+    for it in b.items { if it.kind is .Footprint && it.box.x0 < o.x1 && it.box.x1 > o.x0 && it.box.y0 < o.y1 && it.box.y1 > o.y0 { all.join(it.box) } }
+    all
 }
 
 pub fn Board.find(b: Board, id: str) -> Option<u64> {
