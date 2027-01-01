@@ -118,6 +118,21 @@ fn start_app(base: str) -> u8 needs { WebHost, PdfHost, std.sys.Env, std.sys.Fs,
         let kind = scene.step_host_with(state, mut sh, draw)
         if !(kind is .Idle) || sh.has_pending_submit() { let _ = sh.present(mut scene, kind, scene.wants_frame()) }
         place_web(scene)
+        if state.shell.picture is .Some(_) {
+            let taken = std.mem.replace(mut state.shell.picture, .None)
+            if move taken is .Some(pixels) {
+                let id = sh.upload_image(pixels.pixels.view_of(), pixels.w.to_u64(), pixels.h.to_u64())
+                if !id.is_none() { state.shell.board_image = .Some(Picture { path: "", id, w: pixels.w.to_f32(), h: pixels.h.to_f32() }); scene.invalidate() }
+            }
+        }
+        // `ui` has no call that scrolls to the end, so a loaded chat gets one long turn of the wheel.
+        if state.shell.to_end && state.shell.jobs.is_empty() {
+            state.shell.to_end = false
+            if scene.rect_of(thread_id(state.shell)) is .Some(at) {
+                scene.input_with(mut state, .Wheel { x: at.x + at.w / 2.0, y: at.y + at.h / 2.0, dx: 0.0, dy: 10_000_000.0 }, draw, on)
+                scene.invalidate()
+            }
+        }
         if paint_pdf(mut sh, scene, mut state.shell) { scene.invalidate() }
 
         if shot.is_empty() { continue }
@@ -134,14 +149,26 @@ fn start_app(base: str) -> u8 needs { WebHost, PdfHost, std.sys.Env, std.sys.Fs,
     0
 }
 
-/// Opens `area/tab` of the first project, or a screen by name.
+/// Opens `area/tab` of the first project, or a screen by name. `+chat`, `+areas` and `+more` at the
+/// end also open the chat or a menu.
 fn show_first(mut s: Shell, place: str) {
-    for named in [("home", Screen.Home), ("projects", .Projects), ("new-project", .NewProject), ("import", .Import), ("catalog", .Catalog), ("work", .Work), ("inventory", .Inventory), ("settings", .Settings), ("all-settings", .AllSettings)] {
+    let parts = std.text.split(place, "+")
+    show_place(mut s, parts[0])
+    if s.screen is .Project { s.assist = false }
+    for extra in parts {
+        if extra == "chat" && parts.len() > 1 && s.screen is .Project { go(mut s, .Assist { on: true }) }
+        if extra == "areas" { s.menu = .Areas }
+        if extra == "more" { s.menu = .More }
+    }
+}
+
+priv fn show_place(mut s: Shell, place: str) {
+    for named in [("home", Screen.Home), ("projects", .Projects), ("new-project", .NewProject), ("import", .Import), ("catalog", .Catalog), ("work", .Work), ("inventory", .Inventory), ("settings", .Settings), ("all-settings", .Settings)] {
         if place == named.0 { go(mut s, .Screen { to: named.1 }); return }
     }
     if s.projects.is_empty() { return }
     go(mut s, .Project { ix: 0 })
-    if place == "chat" { go(mut s, .Thread { ix: 0 }); return }
+    if place == "chat" { go(mut s, .Screen { to: .Chat }); return }
     let parts = std.text.split(place, "/")
     // `files:<path>` opens one file.
     if place.starts_with("files:") {

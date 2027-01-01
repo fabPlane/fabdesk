@@ -1,0 +1,208 @@
+/// The chat with its text box: a dock beside or over a project, or the whole window. Also the list
+/// of open-source designs. They follow `ProjectAssistant`, `ChatPane` and `WorkspaceDrawer` in the app.
+namespace fabchat
+
+pub const DOCK_W: f32 = 360.0
+
+/// The open chat's messages, so that the window can scroll them to the end.
+pub fn thread_id(s: Shell) -> ui.Id {
+    let front = ui.key("front")
+    if s.screen is .Chat { return front.child("page").child("body").child("main").child("chat").child("thread") }
+    if web_target(s) is .Some(_) { return front.child("page").child("body").child("side").child("dock").child("thread") }
+    front.child("over").child("dock").child("thread")
+}
+
+/// What the chat is about, such as `Parts / Design BOM`.
+pub fn place_label(s: Shell) -> str {
+    if s.project is .None { return "New idea" }
+    let a = s.areas[s.area]
+    let name = if a.id == "boards" { "Boards" } else { a.label }
+    if a.tabs.len() < 2 { name.clone() } else { "${name} / ${a.tabs[s.tab].label}" }
+}
+
+priv fn title_of(s: Shell) -> str {
+    let .Some(t) = s.thread else { return "New conversation" }
+    if s.threads[t].title.is_empty() { "Untitled conversation" } else { s.threads[t].title.clone() }
+}
+
+priv fn tool(mut v: ui.View<Msg>, key: str, icon: str, say: str, to: Nav) {
+    v.row(key, ui.Box { w: .Fixed { pt: 34.0 }, h: .Fixed { pt: 34.0 }, align: .Center, justify: .Center, style: v.style(ui.Style { radius: 8.0, bg: .Some(ui.Color.clear()), hover_bg: .Some(panel()) }) }) { mut v =>
+        v.on_click(.Nav { to })
+        v.describe_click_label(say)
+        symbol(mut v, "icon", icon, 18.0, 14.0, ink())
+    }
+}
+
+/// The text box. Its text stays here: sending would start a real agent.
+priv fn draw_compose(mut v: ui.View<Msg>, s: State, width: f32, wide: bool) {
+    v.col("compose", ui.Box { w: .Fixed { pt: width }, gap: 8.0 }) { mut v =>
+        v.row("about", ui.Box { gap: 7.0, align: .Center, style: v.style(ui.Style { pad: ui.Insets.xy(4.0, 0.0) }) }) { mut v =>
+            symbol(mut v, "icon", "sparkles", 13.0, 11.0, muted())
+            if s.shell.hint { words(mut v, "label", "Not connected in this prototype", 11.0, ui.FACE_REGULAR, warning()) }
+            else { words(mut v, "label", place_label(s.shell), 11.0, ui.FACE_REGULAR, muted()) }
+        }
+        let st = v.style(ui.Style { radius: if wide { 16.0 } else { 13.0 }, border_w: 1.0, border: .Some(accent()), bg: .Some(panel_low()), pad: ui.Insets { left: 10.0, top: 8.0, right: 10.0, bottom: 9.0 } })
+        v.col("box", ui.Box { h: .Fixed { pt: 116.0 }, justify: .SpaceBetween, style: st }) { mut v =>
+            let field = v.style(ui.Style { bg: .Some(ui.Color.clear()), color: .Some(typed(s.draft)), font: ui.Font.sized(14.0, ui.FACE_REGULAR), pad: ui.Insets.xy(6.0, 0.0) })
+            v.field("draft", "Message the agent…", s.draft, ui.FieldSpec { h: .Fixed { pt: 34.0 }, style: field }) { move text => Msg.Draft { text: move text } }
+            v.row("tools", ui.Box { gap: 4.0, align: .Center }) { mut v =>
+                tool(mut v, "attach", "paperclip", "Attach a file", .Off)
+                let sketch: Nav = if find_tab(s.shell.areas, "sketch", "") is .Some(at) { .Area { ix: at.0 } } else { .Off }
+                if wide { press(mut v, "sketch", "square.and.pencil", "Sketch", 32.0, 12.0, .Ghost, sketch) } else { tool(mut v, "sketch", "square.and.pencil", "Sketch", sketch) }
+                tool(mut v, "talk", "mic", "Dictate", .Off)
+                v.spacer("push", .Fill, .Fixed { pt: 1.0 })
+                if s.shell.thread is .Some(t) { words(mut v, "agent", s.shell.threads[t].agent, 12.0, ui.FACE_MEDIUM, muted()) }
+                v.spacer("gap", .Fixed { pt: 6.0 }, .Fixed { pt: 1.0 })
+                let send = v.style(ui.Style { corners: .Capsule, bg: .Some(if s.draft.is_empty() { ui.Color.over_srgb(panel_low(), accent(), 0.4) } else { accent() }) })
+                v.row("send", ui.Box { w: .Fixed { pt: 34.0 }, h: .Fixed { pt: 34.0 }, align: .Center, justify: .Center, style: send }) { mut v =>
+                    v.on_click(.Nav { to: .Off })
+                    v.describe_click_label("Send")
+                    symbol(mut v, "icon", "arrow.up", 18.0, 14.0, dark_ink())
+                }
+            }
+        }
+    }
+}
+
+/// The open chat's name. It opens the project's list of chats.
+priv fn draw_title(mut v: ui.View<Msg>, s: Shell, width: f32) {
+    let st = v.style(ui.Style { bg: .Some(ui.Color.clear()), hover_bg: .Some(panel()), pad: ui.Insets.xy(18.0, 0.0) })
+    v.row("title", ui.Box { h: .Fixed { pt: 42.0 }, gap: 12.0, align: .Center, style: st }) { mut v =>
+        v.on_click(.Nav { to: .Menu { to: .Threads } })
+        v.describe_click_label("Project conversations")
+        symbol(mut v, "icon", "folder", 17.0, 14.0, ink())
+        let name = fit(mut v, title_of(s), ui.Font.sized(13.0, ui.FACE_SEMIBOLD), width - 90.0)
+        words(mut v, "label", name, 13.0, ui.FACE_SEMIBOLD, ink())
+        symbol(mut v, "open", if s.menu is .Threads { "chevron.up" } else { "chevron.down" }, 11.0, 9.0, muted())
+    }
+}
+
+priv fn draw_thread(mut v: ui.View<Msg>, s: State, column: f32) {
+    if s.shell.menu is .Threads {
+        v.scroll("chats", ui.Box { h: .Fill, gap: 2.0, style: v.style(ui.Style { pad: ui.Insets.xy(10.0, 8.0) }) }) { mut v =>
+            let here = if s.shell.project is .Some(p) { s.shell.projects[p].id.clone() } else { "" }
+            for t in 0..s.shell.threads.len() {
+                if s.shell.threads[t].project != here { continue }
+                let on = s.shell.thread is .Some(open) && open == t
+                let st = v.style(ui.Style { radius: 8.0, bg: .Some(if on { panel() } else { ui.Color.clear() }), hover_bg: .Some(panel()), pad: ui.Insets.xy(10.0, 0.0) })
+                v.row("thread-${t}", ui.Box { h: .Fixed { pt: 36.0 }, align: .Center, style: st }) { mut v =>
+                    v.on_click(.Nav { to: .Thread { ix: t } })
+                    v.describe_click_label(s.shell.threads[t].title)
+                    let name = if s.shell.threads[t].title.is_empty() { "Untitled conversation" } else { s.shell.threads[t].title }
+                    let shown = fit(mut v, name, ui.Font.sized(13.0, ui.FACE_REGULAR), column - 24.0)
+                    words(mut v, "label", shown, 13.0, ui.FACE_REGULAR, ink())
+                }
+            }
+        }
+        return
+    }
+    v.scroll("thread", ui.Box { h: .Fill, gap: 22.0, align: .Center, style: v.style(ui.Style { pad: ui.Insets.xy(0.0, 16.0) }) }) { mut v =>
+        if s.shell.thread is .None { v.row("none", ui.Box { justify: .Center }) { mut v => words(mut v, "text", "No conversation in this project yet.", 12.5, ui.FACE_REGULAR, muted()) }; return }
+        for m in 0..s.messages.len() { draw_message(mut v, s, m, column) }
+    }
+}
+
+/// The chat as a panel. The heading grows it to the whole window or closes it.
+pub fn draw_dock(mut v: ui.View<Msg>, s: State) {
+    let st = v.style(ui.Style { overlay: web_target(s.shell) is .None, radius: 16.0, border_w: 1.0, border: .Some(edge()), bg: .Some(panel_low()), shadow_blur: 24.0, shadow_dy: 8.0, shadow_alpha: 0.35, clip_children: true })
+    v.col("dock", ui.Box { w: .Fixed { pt: DOCK_W }, h: .Fill, style: st }) { mut v =>
+        v.row("head", ui.Box { h: .Fixed { pt: 46.0 }, gap: 9.0, align: .Center, style: v.style(ui.Style { pad: ui.Insets { left: 18.0, top: 0.0, right: 9.0, bottom: 0.0 } }) }) { mut v =>
+            symbol(mut v, "icon", "sparkles", 16.0, 13.0, ink())
+            words(mut v, "label", "Ask fabPlane", 13.0, ui.FACE_MEDIUM, ink())
+            v.spacer("push", .Fill, .Fixed { pt: 1.0 })
+            tool(mut v, "grow", "arrow.up.left.and.arrow.down.right", "Focus conversation", .Screen { to: .Chat })
+            tool(mut v, "close", "minus", "Close the chat", .Assist { on: false })
+        }
+        rule(mut v, "line")
+        draw_title(mut v, s.shell, DOCK_W)
+        draw_thread(mut v, s, DOCK_W - 40.0)
+        v.col("foot", ui.Box { align: .Center, style: v.style(ui.Style { pad: ui.Insets { left: 0.0, top: 8.0, right: 0.0, bottom: 12.0 } }) }) { mut v => draw_compose(mut v, s, DOCK_W - 26.0, false) }
+    }
+}
+
+/// The chat as the whole window.
+pub fn draw_chat(mut v: ui.View<Msg>, s: State, width: f32) {
+    let column = std.num.max(std.num.min(width - 48.0, COLUMN_W), 240.0)
+    v.col("chat", ui.Box { h: .Fill }) { mut v =>
+        draw_title(mut v, s.shell, width)
+        draw_thread(mut v, s, column)
+        v.col("foot", ui.Box { align: .Center, style: v.style(ui.Style { pad: ui.Insets { left: 0.0, top: 10.0, right: 0.0, bottom: 20.0 } }) }) { mut v => draw_compose(mut v, s, column, true) }
+    }
+}
+
+/// The dock over a page Blood draws, or the button that opens it. Clicks beside it reach the page.
+pub fn draw_over(mut v: ui.View<Msg>, s: State) {
+    let open = s.shell.assist
+    let pad = if open { ui.Insets { left: 0.0, top: HEAD_H + 129.0, right: 24.0, bottom: 24.0 } } else { ui.Insets { left: 0.0, top: 0.0, right: 28.0, bottom: 26.0 } }
+    v.col("over", ui.Box { h: .Fill, align: .End, justify: .End, style: v.style(ui.Style { overlay: true, blocks_input: false, pad }) }) { mut v =>
+        if open { draw_dock(mut v, s); return }
+        let st = v.style(ui.Style { overlay: true, corners: .Capsule, border_w: 1.0, border: .Some(edge()), bg: .Some(panel_low()), hover_bg: .Some(panel()), shadow_blur: 18.0, shadow_dy: 6.0, shadow_alpha: 0.3, pad: ui.Insets.xy(20.0, 0.0) })
+        v.row("ask", ui.Box { w: .Fixed { pt: 284.0 }, h: .Fixed { pt: 48.0 }, gap: 12.0, align: .Center, style: st }) { mut v =>
+            v.on_click(.Nav { to: .Assist { on: true } })
+            v.describe_click_label("Ask fabPlane")
+            symbol(mut v, "icon", "sparkles", 20.0, 16.0, ink())
+            words(mut v, "label", "Ask fabPlane", 13.0, ui.FACE_MEDIUM, ink())
+            v.spacer("push", .Fill, .Fixed { pt: 1.0 })
+            v.rect("line", ui.Box { w: .Fixed { pt: 1.0 }, h: .Fixed { pt: 20.0 }, style: v.style(ui.Style { bg: .Some(edge()) }) })
+            symbol(mut v, "talk", "mic", 18.0, 15.0, ink())
+        }
+    }
+}
+
+/// The designs that match the search, as positions in `s.designs`.
+pub fn found_designs(s: Shell) -> Vec<u64> {
+    let want = std.text.lower(s.design_find)
+    let out: Vec<u64> = []
+    for d in 0..s.designs.len() {
+        if want.is_empty() || std.text.lower(s.designs[d].name).contains(want) || std.text.lower(s.designs[d].from).contains(want) { out.push(d) }
+    }
+    out
+}
+
+/// The app's drawer, with its open-source list.
+pub fn draw_drawer(mut v: ui.View<Msg>, s: Shell) {
+    v.stack("drawer", ui.Box { h: .Fill, style: v.style(ui.Style { overlay: true, blocks_input: true }) }) { mut v =>
+        v.rect("away", ui.Box { h: .Fill, style: v.style(ui.Style { bg: .Some(ui.Color.srgb(0u8, 0u8, 0u8, 0.6)) }) })
+        v.on_click(.Nav { to: .Back })
+        v.decorative()
+        v.key(.Escape, ui.Mods {}, .Nav { to: .Back })
+        v.col("place", ui.Box { h: .Fill, style: v.style(ui.Style { overlay: true, blocks_input: false, pad: ui.Insets { left: 0.0, top: HEAD_H, right: 0.0, bottom: 0.0 } }) }) { mut v =>
+            v.col("panel", ui.Box { w: .Fixed { pt: 330.0 }, h: .Fill, style: v.style(ui.Style { overlay: true, radius: 12.0, border_w: 1.0, border: .Some(edge()), bg: .Some(bg()), clip_children: true }) }) { mut v =>
+                v.row("head", ui.Box { h: .Fixed { pt: 45.0 }, align: .Center, style: v.style(ui.Style { bg: .Some(panel_low()), pad: ui.Insets { left: 17.0, top: 0.0, right: 9.0, bottom: 0.0 } }) }) { mut v =>
+                    words(mut v, "title", "Projects & conversations", 13.0, ui.FACE_SEMIBOLD, ink())
+                    v.spacer("push", .Fill, .Fixed { pt: 1.0 })
+                    tool(mut v, "close", "xmark", "Close", .Back)
+                }
+                rule(mut v, "line")
+                v.col("places", ui.Box { gap: 3.0, style: v.style(ui.Style { pad: ui.Insets { left: 13.0, top: 14.0, right: 13.0, bottom: 20.0 } }) }) { mut v =>
+                    for row in [("projects", "folder", "Projects", Nav.Screen { to: .Projects }), ("source", "square.grid.2x2", "Open source", .Screen { to: .Catalog })] {
+                        let on = row.0 == "source"
+                        v.row(row.0, ui.Box { h: .Fixed { pt: 37.0 }, gap: 11.0, align: .Center, style: v.style(ui.Style { radius: 9.0, bg: .Some(if on { panel() } else { ui.Color.clear() }), hover_bg: .Some(panel()), pad: ui.Insets.xy(10.0, 0.0) }) }) { mut v =>
+                            v.on_click(.Nav { to: row.3 })
+                            v.describe_click_label(row.2)
+                            symbol(mut v, "icon", row.1, 17.0, 14.0, ink())
+                            words(mut v, "label", row.2, 13.0, if on { ui.FACE_SEMIBOLD } else { ui.FACE_REGULAR }, ink())
+                        }
+                    }
+                }
+                v.row("find", ui.Box { style: v.style(ui.Style { pad: ui.Insets { left: 13.0, top: 0.0, right: 13.0, bottom: 10.0 } }) }) { mut v => search(mut v, "search", "Search open source", s.design_find, .Fill, 36.0, .Design) }
+                v.scroll("rows", ui.Box { h: .Fill, style: v.style(ui.Style { pad: ui.Insets { left: 13.0, top: 0.0, right: 13.0, bottom: 14.0 } }) }) { mut v =>
+                    if s.designs.is_empty() { line(mut v, "wait", "Loading designs…", 12.5, ui.FACE_REGULAR, muted()) }
+                    for d in found_designs(s) {
+                        v.row_ix(d, ui.Box { h: .Fixed { pt: 56.0 }, gap: 12.0, align: .Center, style: v.style(ui.Style { radius: 9.0, bg: .Some(ui.Color.clear()), hover_bg: .Some(panel()), pad: ui.Insets.xy(7.0, 0.0) }) }) { mut v =>
+                            v.on_click(.Nav { to: .Design { ix: d } })
+                            v.describe_click_label(s.designs[d].name)
+                            v.row("tile", ui.Box { w: .Fixed { pt: 30.0 }, h: .Fixed { pt: 30.0 }, align: .Center, justify: .Center, style: v.style(ui.Style { radius: 6.0, bg: .Some(panel()) }) }) { mut v => symbol(mut v, "icon", "cpu", 18.0, 14.0, accent()) }
+                            v.col("words", ui.Box { gap: 5.0 }) { mut v =>
+                                let name = fit(mut v, s.designs[d].name, ui.Font.sized(13.0, ui.FACE_REGULAR), 236.0)
+                                let from = fit(mut v, s.designs[d].from, ui.Font.sized(11.0, ui.FACE_REGULAR), 236.0)
+                                words(mut v, "name", name, 13.0, ui.FACE_REGULAR, ink())
+                                words(mut v, "from", from, 11.0, ui.FACE_REGULAR, muted())
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

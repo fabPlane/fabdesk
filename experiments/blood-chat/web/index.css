@@ -2,24 +2,20 @@
 @source "../../../packages/ui/src";
 @source "./";
 
-/* The native window already draws the view tabs, so the web copies of them are hidden. */
-.fd-embed .fd-board-view-tabs,
-.fd-embed .fd-canvas-destinations,
-.fd-embed[data-embed-area="outputs"] .fd-canvas-controls > [role="tablist"],
-.fd-embed[data-embed-area="review"] .fd-canvas-controls > [role="tablist"],
-.fd-embed[data-embed-area="files"] .fd-canvas-controls > [role="tablist"] { display: none; }
+/* A file the window lists itself needs only the preview. */
+.fd-embed[data-embed-file] .fd-canvas-controls,
+.fd-embed[data-embed-file] .fd-files-list { display: none; }
 .fd-embed { height: 100vh; }
-/* The app leaves room for its view tabs here. */
-.fd-embed .fd-canvas-controls { padding-left: var(--fd-canvas-gutter); }
-/* Outputs has nothing but its view tabs there, so its strip would be empty. */
-.fd-embed[data-embed-area="outputs"] .fd-canvas-controls { display: none; }
 /* The drawing tools sit on the bottom edge, which in the app is not the window's edge. */
 .fd-embed[data-embed-area="boards"] .fd-canvas-surface { padding-bottom: 12px; }
 
-/* Sketch and settings are dialogs in the app. Here the first one is the whole view; a question
-   on top of it, such as "Unsaved changes", stays a dialog. */
-.fd-embed > [role="presentation"]:not([role="presentation"] ~ *) { padding: 0; background: var(--fd-bg); }
-.fd-embed > [role="presentation"]:not([role="presentation"] ~ *) > [role="dialog"] { width: 100%; max-width: none; height: 100%; border: 0; border-radius: 0; }
+/* Sketch is a dialog in the app. Here it is the whole view; a question on top of it, such as
+   "Unsaved changes", stays a dialog. */
+.fd-embed[data-embed-area="sketch"] > [role="presentation"]:not([role="presentation"] ~ *) { padding: 0; background: var(--fd-bg); }
+.fd-embed[data-embed-area="sketch"] > [role="presentation"]:not([role="presentation"] ~ *) > [role="dialog"] { width: 100%; max-width: none; height: 100%; border: 0; border-radius: 0; }
 
-/* Making or importing a project is a dialog on its own here, so nothing is dimmed behind it. */
-.fd-embed:is([data-embed-area="create"], [data-embed-area="import"]) [role="presentation"] { background: var(--fd-bg); }
+/* Making or importing a project, and settings, are dialogs on their own here, so nothing is dimmed behind it. */
+.fd-embed:is([data-embed-area="create"], [data-embed-area="import"], [data-embed-area="settings"]) [role="presentation"] { background: var(--fd-bg); }
+
+.fd-embed .fd-embed-menu { position: absolute; right: 24px; top: -4px; }
+.fd-embed .fd-embed-menu > .fd-workspace-menu-content { display: block; position: static; width: 230px; }

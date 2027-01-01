@@ -106,7 +106,7 @@ pub fn open_pdf(bytes: [u8]) -> Option<Pdf> needs { PdfHost } {
     .Some(Pdf { sizes: [ui.Size { w: std.num.max(PdfHost.width(n), 1.0), h: std.num.max(PdfHost.height(n), 1.0) } for n in 0u32..pages] })
 }
 
-pub fn sheet_id() -> ui.Id { ui.key("root").child("main").child("files").child("pdf").child("sheet") }
+pub fn sheet_id() -> ui.Id { ui.key("front").child("page").child("body").child("main").child("files").child("pdf").child("sheet") }
 
 /// Draws the page again when what shows has changed. Returns true when the window must redraw. It
 /// blocks the window for as long as darkline takes, about 10 to 50 ms for a dense sheet.

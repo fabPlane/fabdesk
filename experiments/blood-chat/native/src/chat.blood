@@ -31,13 +31,16 @@ pub struct State {
     pub shell: Shell = Shell {}
 }
 
+@derive(Copy, Eq) pub enum Find { Project, File, Part, Check, Design, Builds }
+
 @derive(Eq) pub enum Msg {
     Toggle { id: str }
     Decide { id: str, approve: bool }
     Pick { index: u64 }
     Answer { id: str }
     Draft { text: str }
-    Find { text: str }
+    /// Text typed in one of the search fields, or the build quantity.
+    Find { what: Find, text: str }
     Send
     Link { url: str }
     Replay
@@ -64,7 +67,7 @@ fn ink() -> ui.Color { rgb(0xe3eee9u32) }
 fn muted() -> ui.Color { rgb(0x9aaea6u32) }
 fn accent() -> ui.Color { rgb(0x85d5b3u32) }
 fn danger() -> ui.Color { rgb(0xf0715fu32) }
-fn warning() -> ui.Color { rgb(0xe0b24au32) }
+fn warning() -> ui.Color { rgb(0xe3b464u32) }
 priv fn code_bg() -> ui.Color { rgb(0x0e1313u32) }
 priv fn code_ink() -> ui.Color { rgb(0x98c777u32) }
 fn link_ink() -> ui.Color { rgb(0x60a5fau32) }
@@ -290,7 +293,7 @@ priv fn draw_part(mut v: ui.View<Msg>, s: State, m: u64, p: u64, width: f32) {
     }
 }
 
-priv fn draw_message(mut v: ui.View<Msg>, s: State, m: u64, column: f32) {
+fn draw_message(mut v: ui.View<Msg>, s: State, m: u64, column: f32) {
     let user = s.messages[m].role == .User
     let width = if user { std.num.min(column * 0.8, 560.0) } else { column }
     // A scroll column does not center fixed-width children, so a full-width row does it.
@@ -305,23 +308,20 @@ priv fn draw_message(mut v: ui.View<Msg>, s: State, m: u64, column: f32) {
 }
 
 pub fn draw(s: State, mut v: ui.View<Msg>) {
-    if at_home(s.shell.screen) { draw_front(mut v, s); return }
+    // Without a core there is only the chat, with a sidebar for the replay.
+    if s.shell.live { draw_front(mut v, s); return }
     let column = std.num.max(std.num.min(v.vp().w - SIDEBAR_W - 64.0, COLUMN_W), 240.0)
     v.row("root", ui.Box { h: .Fill, style: v.style(ui.Style { bg: .Some(bg()) }) }) { mut v =>
         v.col("side", ui.Box { w: .Fixed { pt: SIDEBAR_W }, h: .Fill, gap: 12.0, style: v.style(ui.Style { bg: .Some(side()), pad: ui.Insets { left: 16.0, top: 40.0, right: 16.0, bottom: 16.0 } }) }) { mut v =>
             v.text("name", "fabPlane", v.style(plain(16.0, ui.FACE_SEMIBOLD, ink())))
             v.text("what", "Blood prototype", v.style(plain(12.0, ui.FACE_REGULAR, muted())))
-            if s.shell.live { draw_nav(mut v, s.shell) }
-            else { ui.kit.button(mut v, "replay", "Replay last reply", ui.kit.ButtonStyle { size: .Sm }, .Dark, .Replay) }
+            ui.kit.button(mut v, "replay", "Replay last reply", ui.kit.ButtonStyle { size: .Sm }, .Dark, .Replay)
             if s.status.len() > 0 { v.text("status", s.status, v.style(plain(12.0, ui.FACE_REGULAR, muted()))) }
         }
-        v.col("main", ui.Box { h: .Fill, align: if s.shell.screen is .Chat { .Center } else { .Start }, style: v.style(ui.Style { pad: ui.Insets { left: 0.0, top: TITLE_H, right: 0.0, bottom: 0.0 } }) }) { mut v =>
-            if !(s.shell.screen is .Chat) { draw_place(mut v, s.shell, column); return }
+        v.col("main", ui.Box { h: .Fill, align: .Center, style: v.style(ui.Style { pad: ui.Insets { left: 0.0, top: TITLE_H, right: 0.0, bottom: 0.0 } }) }) { mut v =>
             v.scroll("thread", ui.Box { h: .Fill, gap: 22.0, align: .Center, style: v.style(ui.Style { pad: ui.Insets.xy(0.0, 24.0) }) }) { mut v =>
                 for m in 0..s.messages.len() { draw_message(mut v, s, m, column) }
             }
-            // A message to the core starts a real agent, so with a core the prototype only reads.
-            if s.shell.live { v.text("read-only", "Sending is off in this prototype.", v.style(ui.Style { font: ui.Font.sized(12.0, ui.FACE_REGULAR), color: .Some(muted()), pad: ui.Insets.all(12.0) })); return }
             v.row("composer", ui.Box { w: .Fixed { pt: column }, gap: 8.0, align: .Center, style: v.style(ui.Style { pad: ui.Insets.xy(0.0, 14.0) }) }) { mut v =>
                 v.field("draft", "Message", s.draft, ui.FieldSpec {}) { move text => Msg.Draft { text: move text } }
                 ui.kit.button(mut v, "send", "Send", ui.kit.ButtonStyle { kind: .Secondary, disabled: s.draft.is_empty() }, .Dark, .Send)
@@ -398,7 +398,14 @@ pub fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> 
         .Pick { index } => s.picked = .Some(index)
         .Answer { id } => answer_with(mut s, id)
         .Draft { text } => s.draft = move text
-        .Find { text } => s.shell.find = move text
+        .Find { what, text } => match what {
+            .Project => s.shell.find = move text
+            .File => s.shell.file_find = move text
+            .Part => s.shell.part_find = move text
+            .Check => s.shell.check_find = move text
+            .Design => s.shell.design_find = move text
+            .Builds => s.shell.builds = move text
+        }
         .Send => {
             let text = std.mem.replace(mut s.draft, "")
             s.docs.push([parse_markdown(text)])

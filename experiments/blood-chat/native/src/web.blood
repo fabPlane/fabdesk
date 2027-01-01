@@ -20,7 +20,7 @@ pub struct Web {
     pub shown: bool = false
 }
 
-pub enum FromPage { Ready, Shown, Moved { area: str, tab: str }, Closed, Created { id: str }, Failed { why: str }, Other }
+pub enum FromPage { Ready, Shown, Moved { area: str, tab: str }, Closed, Created { id: str }, Ask, Row { ix: Option<u64> }, Failed { why: str }, Other }
 
 pub fn decode_page_message(src: str) -> FromPage {
     let v = try { std.json.Value.parse(src)? } catch { std.json.Bad { .. } => return .Other }
@@ -29,6 +29,8 @@ pub fn decode_page_message(src: str) -> FromPage {
     if kind == "shown" { return .Shown }
     if kind == "closed" { return .Closed }
     if kind == "created" { return .Created { id: text_of(v, "id") } }
+    if kind == "ask" { return .Ask }
+    if kind == "menu" { return .Row { ix: if v.get_view("row") is .Some(n) { n.as_u64() } else { .None } } }
     if kind == "nav" { return .Moved { area: text_of(v, "area"), tab: text_of(v, "tab") } }
     if kind == "error" { return .Failed { why: text_of(v, "message") } }
     .Other
@@ -42,17 +44,27 @@ pub fn hear(mut w: Web, mut s: Shell, move m: FromPage) -> bool {
         .Shown => { w.shown = true; false }
         .Moved { area, tab } => {
             follow(mut s, area, tab)
-            // The page is already there.
-            if web_target(s) is .Some(t) { w.sent = .Some(move t) }
+            // The page is already there. A native tab forgets it, so coming back shows the page again.
+            let now = web_target(s)
+            w.sent = match (move now, std.mem.replace(mut w.sent, .None)) {
+                (.Some(t), .Some(old)) => .Some(Target { ask: old.ask, menu: old.menu.clone(), ..t })
+                _ => .None
+            }
             true
         }
         .Closed => {
-            if s.screen is .AllSettings { go(mut s, .Screen { to: .Settings }) }
-            else if s.screen is .NewProject || s.screen is .Import { go(mut s, .Screen { to: .Home }) }
+            if s.screen is .Settings || s.screen is .NewProject || s.screen is .Import { go(mut s, .Back) }
             else if s.project is .Some(_) { go(mut s, .Area { ix: 0 }) }
             true
         }
         .Created { id } => { go(mut s, .Screen { to: .Home }); s.open_project = move id; true }
+        .Ask => { go(mut s, .Assist { on: true }); true }
+        // A click beside the menu names no row.
+        .Row { ix } => {
+            let rows = more_rows(s)
+            if ix is .Some(i) && i < rows.len() { go(mut s, rows[i].to) } else { s.menu = .Closed }
+            true
+        }
         .Failed { why } => { s.web_error = "This view could not open: ${why}"; true }
         .Other => false
     }

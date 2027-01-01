@@ -20,43 +20,72 @@ priv fn AppRig.press(mut r: AppRig, id: ui.Id) {
     r.scene.input_with(mut r.s, .Activate { id }, draw, on)
     r.frame()
 }
-priv fn nav_id(name: str) -> ui.Id { ui.key("root").child("side").child("nav").child(name) }
 
 test "the web slot is there for web tabs and for no native tab" {
     let r = AppRig.new()
     assert r.scene.surface(WEB_SLOT) is .None
     go(mut r.s.shell, .Project { ix: 1 })
-    for a in 0..r.s.shell.areas.len() {
-        go(mut r.s.shell, .Area { ix: a })
-        for t in 0..r.s.shell.areas[a].tabs.len() {
-            go(mut r.s.shell, .Tab { ix: t })
-            r.frame()
-            let web = !(r.s.shell.areas[a].tabs[t].by is .Native)
-            assert (web_target(r.s.shell) is .Some(_)) == web
-            if r.scene.surface(WEB_SLOT) is .Some(at) {
-                assert web && at.visible && at.rect.x >= SIDEBAR_W && at.rect.y >= TITLE_H && at.rect.w > 900.0 && at.rect.h > 600.0
-            } else { assert !web }
+    for chat in [false, true] {
+        go(mut r.s.shell, .Assist { on: chat })
+        for a in 0..r.s.shell.areas.len() {
+            go(mut r.s.shell, .Area { ix: a })
+            for t in 0..r.s.shell.areas[a].tabs.len() {
+                go(mut r.s.shell, .Tab { ix: t })
+                r.frame()
+                let web = !(r.s.shell.areas[a].tabs[t].by is .Native)
+                assert (web_target(r.s.shell) is .Some(_)) == web
+                // The chat lies over a native page and stands beside a web page.
+                assert (r.scene.rect_of(thread_id(r.s.shell)) is .Some(_)) == chat
+                if r.scene.surface(WEB_SLOT) is .Some(at) {
+                    assert web && at.visible && at.rect.x == 0.0 && at.rect.y >= TITLE_H && at.rect.h > 600.0
+                    assert at.rect.w == if chat { 1280.0 - DOCK_W - 24.0 } else { 1280.0 }
+                } else { assert !web }
+            }
         }
     }
-    for screen in [Screen.Work, .NewProject, .Import, .Inventory, .AllSettings] {
+    for screen in [Screen.Work, .NewProject, .Import, .Inventory, .Settings] {
         go(mut r.s.shell, .Screen { to: screen })
         r.frame()
         let .Some(at) = r.scene.surface(WEB_SLOT) else { assert false; return }
-        assert at.visible && at.rect.h > 600.0
-        assert at.rect.x == if at_home(screen) { 0.0 } else { SIDEBAR_W }
+        assert at.visible && at.rect.h > 600.0 && at.rect.w == 1280.0
     }
 }
 
-test "the sidebar opens areas and chats, and a chat hides the web view" {
+test "the area menu opens areas, and tabs and the chat button work" {
     let r = AppRig.new()
     go(mut r.s.shell, .Project { ix: 1 })
+    go(mut r.s.shell, .Assist { on: false })
     r.frame()
-    r.press(nav_id("area-1"))
-    assert r.scene.surface(WEB_SLOT) is .Some(_)
-    r.press(nav_id("thread-0"))
-    assert r.s.shell.screen is .Chat
-    assert r.scene.surface(WEB_SLOT) is .None
-    assert r.s.shell.jobs.any { j => j == .Messages { thread: "t1" } }
+    r.press(front_id(["page", "bar", "area"]))
+    let .Some(parts) = find_tab(r.s.shell.areas, "parts", "bom") else { assert false; return }
+    r.press(front_id(["menu", "place", "panel", "area-${parts.0}"]))
+    assert r.s.shell.area == parts.0 && r.s.shell.menu is .Closed
+    r.press(front_id(["page", "bar", "tabs", "tab-1"]))
+    let .Some(t) = web_target(r.s.shell) else { assert false; return }
+    assert t.area == "parts" && t.tab == "shopping" && t.ask
+    r.press(front_id(["page", "header", "review"]))
+    assert r.s.shell.areas[r.s.shell.area].id == "review"
+    go(mut r.s.shell, .Area { ix: parts.0 })
+    r.frame()
+    r.press(front_id(["over", "ask"]))
+    assert r.s.shell.assist && r.s.shell.to_end
+    r.press(front_id(["over", "dock", "head", "grow"]))
+    assert r.s.shell.screen is .Chat && r.scene.rect_of(thread_id(r.s.shell)) is .Some(_)
+    r.press(front_id(["page", "header", "canvas"]))
+    assert r.s.shell.screen is .Project && r.s.shell.area == parts.0
+}
+
+test "a project opens with its chat, and the title lists the others" {
+    let r = AppRig.new()
+    go(mut r.s.shell, .Project { ix: 1 })
+    assert r.s.shell.assist && r.s.shell.jobs.any({ j => j == .Messages { thread: "t1" } })
+    r.frame()
+    r.press(front_id(["over", "dock", "title"]))
+    r.s.shell.jobs = []
+    r.press(front_id(["over", "dock", "chats", "thread-0"]))
+    assert r.s.shell.menu is .Closed && r.s.shell.jobs.any({ j => j == .Messages { thread: "t1" } })
+    go(mut r.s.shell, .Project { ix: 0 })
+    assert r.s.shell.thread is .None
 }
 
 priv fn front_id(names: [str]) -> ui.Id {
@@ -74,12 +103,21 @@ test "home opens its views, a project and the menu" {
     assert found_projects(r.s.shell) == [1u64]
     r.press(front_id(["page", "projects", "views", "line", "switch", "work"]))
     assert r.scene.surface(WEB_SLOT) is .Some(_)
-    // The menu cannot lie over the web view, so the web view goes while it is open.
+    // Blood cannot draw over the web view, so the page gets the rows of the menu.
     r.press(front_id(["page", "header", "more"]))
-    assert r.scene.surface(WEB_SLOT) is .None
-    r.press(front_id(["menu", "place", "panel", "settings"]))
-    assert r.s.shell.screen is .Settings && !r.s.shell.menu
-    r.press(nav_id("home"))
+    let .Some(t) = web_target(r.s.shell) else { assert false; return }
+    assert t.menu.len() == 3 && t.menu[0] == "Settings" && r.scene.rect_of(front_id(["menu"])) is .None
+    let w = Web {}
+    assert hear(mut w, mut r.s.shell, decode_page_message("{\"type\":\"menu\",\"row\":0}"))
+    assert r.s.shell.screen is .Settings && r.s.shell.menu is .Closed
+    assert hear(mut w, mut r.s.shell, decode_page_message("{\"type\":\"closed\"}"))
+    assert r.s.shell.screen is .Work
+    go(mut r.s.shell, .Screen { to: .Home })
+    r.frame()
+    r.press(front_id(["page", "header", "more"]))
+    r.press(front_id(["menu", "place", "panel", "catalog"]))
+    assert r.s.shell.screen is .Catalog
+    r.press(front_id(["drawer", "place", "panel", "head", "close"]))
     assert r.s.shell.screen is .Home
 }
 
@@ -115,11 +153,13 @@ test "the page is told once per place, and its own moves are not sent back" {
     let s = Shell { live: true, areas: areas(), projects: [ProjectRow { id: "p\"1", name: "One", path: "", updated: "" }] }
     let w = Web {}
     go(mut s, .Project { ix: 0 })
-    go(mut s, .Area { ix: 1 })
+    go(mut s, .Assist { on: false })
+    let .Some(boards) = find_tab(s.areas, "boards", "pcb") else { assert false; return }
+    go(mut s, .Area { ix: boards.0 })
     assert next_script(mut w, s) is .None
     let _ = hear(mut w, mut s, decode_page_message("{\"type\":\"ready\"}"))
     let .Some(js) = next_script(mut w, s) else { assert false; return }
-    assert js == "window.fabEmbed.show({projectId:\"p\\\"1\",area:\"boards\",tab:\"pcb\",file:null})"
+    assert js == "window.fabEmbed.show({projectId:\"p\\\"1\",area:\"boards\",tab:\"pcb\",file:null,ask:true,menu:null})"
     assert next_script(mut w, s) is .None
     assert hear(mut w, mut s, decode_page_message("{\"type\":\"nav\",\"area\":\"boards\",\"tab\":\"cinema\"}"))
     assert s.areas[s.area].tabs[s.tab].id == "cinema"
@@ -127,9 +167,9 @@ test "the page is told once per place, and its own moves are not sent back" {
     // A button in the page can also lead to a native tab.
     assert hear(mut w, mut s, decode_page_message("{\"type\":\"nav\",\"area\":\"review\",\"tab\":\"drc\"}"))
     assert web_target(s) is .None
-    // After a reload the page has forgotten its place.
-    go(mut s, .Area { ix: 1 })
-    let _ = next_script(mut w, s)
+    // Coming back shows the page again, also where it was before.
+    go(mut s, .Place { area: boards.0, tab: 4 })
+    assert next_script(mut w, s) is .Some(_)
     let _ = hear(mut w, mut s, decode_page_message("{\"type\":\"ready\"}"))
     assert next_script(mut w, s) is .Some(_)
     assert decode_page_message("not json") is .Other
@@ -148,6 +188,48 @@ test "a picture opens in the web view and a text file does not" {
     assert web_target(s) is .None
 }
 
+test "searches, the build quantity and the file list" {
+    let s = Shell { areas: areas(), projects: [ProjectRow { id: "p", name: "One", path: "", updated: "" }] }
+    s.bom = .Some(Bom { boards: 1, review: 0, lines: [BomRow { refs: "C1 C2", name: "100nF", kind: "pcb", qty: 2, part: "" }, BomRow { refs: "R1", name: "10k", kind: "pcb", qty: 1, part: "RC0603" }] })
+    s.part_find = "rc06"
+    assert found_parts(s) == [1u64]
+    s.part_find = "c2"
+    assert found_parts(s) == [0u64]
+    s.builds = "0"
+    assert build_count(s) == 1
+    s.builds = "x"
+    assert build_count(s) == 1
+    s.builds = "12"
+    assert build_count(s) == 12
+
+    s.findings = .Some([Finding { source: "PCB", severity: "warning", rule: "silk", text: "x", items: [] }, Finding { source: "PCB", severity: "error", rule: "clearance", text: "y", items: ["Pad 1"] }])
+    assert found_checks(s) == [1u64, 0u64]
+    s.check_find = "pad"
+    assert found_checks(s) == [1u64]
+
+    s.files = [FileRow { path: "libs/a/one.kicad_mod", size: 1 }, FileRow { path: "libs/two.txt", size: 1 }, FileRow { path: "top.kicad_pcb", size: 1 }, FileRow { path: "board.kicad_pcb", size: 1 }]
+    assert file_tree(s).len() == 3 && file_tree(s)[0].folder
+    go(mut s, .Folder { ix: 1 })
+    let tree = file_tree(s)
+    assert tree.len() == 5 && tree[1].name == "a/one.kicad_mod" && tree[1].depth == 1 && tree[4].name == "board.kicad_pcb"
+    go(mut s, .Folder { ix: 0 })
+    assert file_tree(s).len() == 3
+    s.file_find = "TWO"
+    assert file_tree(s).len() == 1 && file_tree(s)[0].name == "libs/two.txt"
+    assert file_kind("a/b.kicad_pcb").0 == "PCB" && file_kind("fp-lib-table").0 == "TXT"
+    assert board_name(s.files, "One") == "top" && board_name([], "One") == "One"
+}
+
+test "a check runs once at a time" {
+    let s = Shell { areas: areas(), projects: [ProjectRow { id: "p", name: "One", path: "", updated: "" }] }
+    go(mut s, .Project { ix: 0 })
+    s.jobs = []
+    go(mut s, .Run { drc: true })
+    go(mut s, .Run { drc: false })
+    assert s.running == "drc" && s.jobs.len() == 1 && s.jobs[0] == .RunCheck { project: "p", check: "drc" }
+    assert decode_job_status("{\"status\":\"failed\",\"error\":\"no board\"}")? == ("failed", "no board")
+}
+
 test "core answers decode" {
     let found = decode_findings("{\"violations\":[{\"type\":\"clearance\",\"severity\":\"error\",\"description\":\"Too close\",\"items\":[{\"description\":\"Pad 1\"}]}],\"unconnected_items\":[{\"description\":\"GND\"}],\"sheets\":[{\"violations\":[{\"rule\":\"pin\",\"severity\":\"warning\",\"description\":\"x\"}]}]}", "PCB")?
     assert found.len() == 3
@@ -156,8 +238,10 @@ test "core answers decode" {
     assert found[2].severity == "warning"
 
     assert decode_bom_job("{\"status\":\"running\"}")? is .Waiting
-    let .Ready { lines } = decode_bom_job("{\"status\":\"done\",\"result\":{\"json\":{\"lines\":[{\"refs\":[\"R1\",\"R2\"],\"name\":\"10k\",\"kind\":\"r\",\"qty\":2}]}}}")? else { assert false; return }
-    assert lines[0].refs == "R1, R2" && lines[0].qty == "2" && lines[0].part == ""
+    let .Ready { bom } = decode_bom_job("{\"status\":\"done\",\"result\":{\"json\":{\"lines\":[{\"refs\":[\"R1\",\"R2\"],\"name\":\"10k\",\"kind\":\"r\",\"qty\":2}],\"coverage\":[{\"status\":\"saved-schematic\"},{\"status\":\"unused\"}]}}}")? else { assert false; return }
+    assert bom.lines[0].refs == "R1 R2" && bom.lines[0].qty == 2 && bom.lines[0].part == "" && bom.boards == 1 && bom.review == 1
+    let designs = decode_catalog("{\"projects\":[{\"id\":\"a/b\",\"name\":\"B\",\"source\":{\"owner\":\"A\",\"repository\":\"b\"}}]}")?
+    assert designs[0].id == "a/b" && designs[0].from == "A / b"
 
     assert file_url("p", "a b/ü.md") == "/projects/p/files/a%20b%2F%C3%BC.md"
     let refused = try { let _ = decode_projects("{")?; false } catch { std.json.Bad { .. } => true }

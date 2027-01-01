@@ -1,0 +1,580 @@
+/// A project's pages, laid out like the app's own: `OverviewPanel`, `ProjectBomPanel`, `DrcTab`,
+/// `ProjectFilesBrowser` and `NotesPanel` in `packages/ui/src`, with the `.fd-*` rules of `canvas-v6.css`.
+namespace fabchat
+
+/// The bar with the area menu. In a web area the page draws the same bar itself.
+pub const BAR_H: f32 = 64.0
+const LIST_W: f32 = 256.0
+/// What sits on the accent color.
+fn dark_ink() -> ui.Color { ui.Color.from_rgb(0x10291fu32, 1.0) }
+
+@derive(Copy, Eq) pub enum Look { Accent, Border, Ghost }
+
+/// Text cut to fit `w` points.
+fn fit(mut v: ui.View<Msg>, text: str, font: ui.Font, w: f32) -> str {
+    let full = v.measure_text(text, font)
+    if full <= w { return text.clone() }
+    let most = (text.len().to_f32() * std.num.max(w, 0.0) / full).to_u64()
+    loop {
+        let t = cut(text, most)
+        if most < 2 || v.measure_text(t, font) <= w { return t }
+        most -= 1
+    }
+}
+
+fn press(mut v: ui.View<Msg>, key: str, icon: str, label: str, h: f32, size: f32, look: Look, to: Nav) {
+    let st = v.style(match look {
+        .Accent => ui.Style { radius: 8.0, bg: .Some(accent()), hover_bg: .Some(ui.Color.over_srgb(accent(), ink(), 0.25)), pad: ui.Insets.xy(12.0, 0.0) }
+        .Border => ui.Style { radius: 8.0, border_w: 1.0, border: .Some(edge()), bg: .Some(panel_low()), hover_bg: .Some(panel()), pad: ui.Insets.xy(12.0, 0.0) }
+        .Ghost => ui.Style { radius: 8.0, bg: .Some(ui.Color.clear()), hover_bg: .Some(panel()), pad: ui.Insets.xy(12.0, 0.0) }
+    })
+    let color = if look is .Accent { dark_ink() } else { ink() }
+    v.row(key, ui.Box { w: .Hug, h: .Fixed { pt: h }, gap: 7.0, align: .Center, justify: .Center, style: st }) { mut v =>
+        v.on_click(.Nav { to })
+        v.describe_click_label(label)
+        if !icon.is_empty() { symbol(mut v, "icon", icon, size + 3.0, size, color) }
+        words(mut v, "label", label, size, if look is .Accent { ui.FACE_SEMIBOLD } else { ui.FACE_MEDIUM }, color)
+    }
+}
+
+fn rule(mut v: ui.View<Msg>, key: str) {
+    v.rect(key, ui.Box { h: .Fixed { pt: 1.0 }, style: v.style(ui.Style { bg: .Some(edge()) }) })
+}
+
+fn air(mut v: ui.View<Msg>, key: str, h: f32) { v.spacer(key, .Fill, .Fixed { pt: h }) }
+
+/// A search field with its symbol inside the border.
+fn search(mut v: ui.View<Msg>, key: str, hint: str, value: str, w: ui.Sizing, h: f32, what: Find) {
+    let st = v.style(ui.Style { radius: 8.0, border_w: 1.0, border: .Some(edge()), bg: .Some(panel_low()), pad: ui.Insets { left: 11.0, top: 0.0, right: 4.0, bottom: 0.0 } })
+    v.row(key, ui.Box { w, h: .Fixed { pt: h }, gap: 4.0, align: .Center, style: st }) { mut v =>
+        symbol(mut v, "icon", "magnifyingglass", 14.0, 12.0, muted())
+        plain_field(mut v, hint, value, h - 2.0, what)
+    }
+}
+
+priv fn plain_field(mut v: ui.View<Msg>, hint: str, value: str, h: f32, what: Find) {
+    let field = v.style(ui.Style { bg: .Some(ui.Color.clear()), color: .Some(typed(value)), font: ui.Font.sized(13.0, ui.FACE_REGULAR), pad: ui.Insets.xy(6.0, 0.0) })
+    v.field("field", hint, value, ui.FieldSpec { h: .Fixed { pt: h }, style: field }) { move text => Msg.Find { what, text: move text } }
+}
+
+/// A small label with a tinted background.
+fn pill(mut v: ui.View<Msg>, key: str, icon: str, text: str, size: f32, color: ui.Color, fill: ui.Color) {
+    v.row(key, ui.Box { w: .Hug, h: .Hug, gap: 7.0, align: .Center, style: v.style(ui.Style { radius: 6.0, bg: .Some(fill), pad: ui.Insets.xy(if icon.is_empty() { 8.0 } else { 10.0 }, if icon.is_empty() { 3.0 } else { 8.0 }) }) }) { mut v =>
+        if !icon.is_empty() { symbol(mut v, "icon", icon, 16.0, 13.0, color) }
+        words(mut v, "label", text, size, ui.FACE_MEDIUM, color)
+    }
+}
+
+priv fn heading(mut v: ui.View<Msg>, title: str, size: f32, text: str) {
+    v.col("heading", ui.Box { gap: 8.0 }) { mut v =>
+        words(mut v, "title", title, size, ui.FACE_SEMIBOLD, ink())
+        words(mut v, "text", text, 12.5, ui.FACE_REGULAR, muted())
+    }
+}
+
+priv fn area_symbol(id: str) -> str {
+    for known in [("overview", "square.grid.2x2"), ("status", "waveform.path.ecg"), ("boards", "cpu"), ("connections", "point.3.connected.trianglepath.dotted"), ("history", "clock"), ("mechanical", "cube"), ("parts", "shippingbox"), ("outputs", "square.and.arrow.up"), ("review", "checklist"), ("files", "folder"), ("sketch", "square.and.pencil")] {
+        if known.0 == id { return known.1.clone() }
+    }
+    "square"
+}
+
+/// The area button and the area's tabs.
+pub fn draw_bar(mut v: ui.View<Msg>, s: Shell) {
+    let a = s.areas[s.area]
+    let home = a.id == "overview"
+    v.row("bar", ui.Box { h: .Fixed { pt: BAR_H - 1.0 }, gap: 20.0, align: .Center, style: v.style(ui.Style { bg: .Some(panel_low()), pad: ui.Insets.xy(24.0, 0.0) }) }) { mut v =>
+        let st = v.style(ui.Style { radius: 8.0, border_w: 1.0, border: .Some(if home { accent() } else { edge() }), bg: .Some(if home { accent() } else { panel_low() }), hover_bg: .Some(if home { ui.Color.over_srgb(accent(), ink(), 0.2) } else { panel() }), pad: ui.Insets.xy(12.0, 0.0) })
+        let color = if home { dark_ink() } else { ink() }
+        v.row("area", ui.Box { w: .Fixed { pt: 146.0 }, h: .Fixed { pt: 36.0 }, gap: 9.0, align: .Center, style: st }) { mut v =>
+            v.on_click(.Nav { to: .Menu { to: .Areas } })
+            v.describe_click_label("Project workspace: ${a.label}")
+            symbol(mut v, "icon", "square.grid.2x2", 16.0, 13.0, color)
+            words(mut v, "label", a.label, 13.0, ui.FACE_MEDIUM, color)
+            v.spacer("push", .Fill, .Fixed { pt: 1.0 })
+            symbol(mut v, "open", "chevron.down", 12.0, 10.0, color)
+        }
+        if a.tabs.len() < 2 { return }
+        let review = a.id == "review"
+        let strip = if review { ui.StyleId.none() } else { v.style(ui.Style { radius: 8.0, border_w: 1.0, border: .Some(edge()), bg: .Some(panel_low()), pad: ui.Insets.all(3.0) }) }
+        v.row("tabs", ui.Box { w: .Hug, h: .Fixed { pt: 36.0 }, align: .Center, style: strip }) { mut v =>
+            for t in 0..a.tabs.len() {
+                let on = t == s.tab
+                let h: f32 = if review { 36.0 } else { 30.0 }
+                let one = v.style(ui.Style {
+                    radius: if review { 0.0 } else { 5.0 }, pad: ui.Insets.xy(if review { 16.0 } else { 15.0 }, 0.0), hover_bg: .Some(if on && !review { accent() } else { panel() })
+                    bg: .Some(if !on { ui.Color.clear() } else if review { accent().with_alpha(0.12) } else { accent() })
+                })
+                v.row("tab-${t}", ui.Box { w: .Hug, h: .Fixed { pt: h }, align: .Center, style: one }) { mut v =>
+                    v.on_click(.Nav { to: .Tab { ix: t } })
+                    v.describe_click_label(a.tabs[t].label)
+                    words(mut v, "label", a.tabs[t].label, 12.0, ui.FACE_MEDIUM, if !on { ink() } else if review { accent() } else { dark_ink() })
+                    if on && review {
+                        let w = v.measure_text(a.tabs[t].label, ui.Font.sized(12.0, ui.FACE_MEDIUM)) + 32.0
+                        let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(0.0, h - 2.0, w, 2.0), fill: accent() })
+                    }
+                }
+            }
+        }
+    }
+    rule(mut v, "bar-line")
+}
+
+/// The list the area button opens. The app puts Sketch in the "⋯" menu instead.
+pub fn draw_areas(mut v: ui.View<Msg>, s: Shell) {
+    v.col("place", ui.Box { style: v.style(ui.Style { overlay: true, blocks_input: false, pad: ui.Insets { left: 24.0, top: HEAD_H + BAR_H - 10.0, right: 0.0, bottom: 0.0 } }) }) { mut v =>
+        let st = v.style(ui.Style { overlay: true, radius: 12.0, border_w: 1.0, border: .Some(edge()), bg: .Some(panel_low()), shadow_blur: 24.0, shadow_dy: 8.0, shadow_alpha: 0.35, pad: ui.Insets.all(7.0) })
+        v.col("panel", ui.Box { w: .Fixed { pt: 230.0 }, gap: 1.0, style: st }) { mut v =>
+            v.text("caption", "Project workspace", v.style(ui.Style { font: ui.Font.sized(11.0, ui.FACE_MEDIUM), color: .Some(muted()), pad: ui.Insets.xy(10.0, 7.0) }))
+            for a in 0..s.areas.len() {
+                if s.areas[a].id == "sketch" { continue }
+                let on = a == s.area
+                let one = v.style(ui.Style { radius: 8.0, bg: .Some(if on { panel() } else { ui.Color.clear() }), hover_bg: .Some(panel()), pad: ui.Insets.xy(10.0, 0.0) })
+                v.row("area-${a}", ui.Box { h: .Fixed { pt: 38.0 }, gap: 11.0, align: .Center, style: one }) { mut v =>
+                    v.on_click(.Nav { to: .Area { ix: a } })
+                    v.describe_click_label(s.areas[a].label)
+                    symbol(mut v, "icon", area_symbol(s.areas[a].id), 18.0, 14.0, if on { accent() } else { muted() })
+                    words(mut v, "label", s.areas[a].label, 13.0, if on { ui.FACE_SEMIBOLD } else { ui.FACE_REGULAR }, ink())
+                }
+            }
+        }
+    }
+}
+
+priv fn place_of(s: Shell, area_id: str, tab_id: str) -> Nav {
+    if find_tab(s.areas, area_id, tab_id) is .Some(at) { .Place { area: at.0, tab: at.1 } } else { .Off }
+}
+
+/// The board the project is about. A copy named `board` belongs to fabPlane itself.
+pub fn board_name(files: Vec<FileRow>, project: str) -> str {
+    for f in files {
+        if f.path.ends_with(".kicad_pcb") && !f.path.contains("/") && f.path != "board.kicad_pcb" { return f.path[0..f.path.len() - 10].clone() }
+    }
+    project.clone()
+}
+
+priv fn saved_outputs(files: Vec<FileRow>) -> u64 {
+    let n = 0u64
+    for f in files { if f.path.starts_with("renders/") || f.path.starts_with("exports/") || f.path.starts_with("gerbers/") { n += 1 } }
+    n
+}
+
+priv fn fact(mut v: ui.View<Msg>, key: str, icon: str, top: str, under: str, color: ui.Color, to: Nav) {
+    let st = v.style(ui.Style { radius: 8.0, bg: .Some(ui.Color.clear()), hover_bg: .Some(panel_low()), pad: ui.Insets.xy(14.0, 8.0) })
+    v.row(key, ui.Box { w: .Hug, gap: 10.0, align: .Center, style: st }) { mut v =>
+        v.on_click(.Nav { to })
+        v.describe_click_label("${top} ${under}")
+        symbol(mut v, "icon", icon, 18.0, 14.0, color)
+        v.col("words", ui.Box { w: .Hug, gap: 5.0 }) { mut v =>
+            words(mut v, "top", top, 12.5, ui.FACE_SEMIBOLD, ink())
+            words(mut v, "under", under, 11.0, ui.FACE_REGULAR, muted())
+        }
+    }
+}
+
+priv fn draw_overview(mut v: ui.View<Msg>, s: Shell, p: u64) {
+    let schematic = s.files.any({ f => f.path.ends_with(".kicad_sch") })
+    v.col("overview", ui.Box { h: .Fill, style: v.style(ui.Style { pad: ui.Insets { left: 40.0, top: 24.0, right: 40.0, bottom: 84.0 } }) }) { mut v =>
+        v.row("views", ui.Box { gap: 8.0 }) { mut v =>
+            press(mut v, "overview", "", "Overview", 32.0, 12.0, .Border, .Off)
+            press(mut v, "status", "", "Status", 32.0, 12.0, .Ghost, place_of(s, "status", ""))
+        }
+        air(mut v, "air", 30.0)
+        heading(mut v, "Project overview", 24.0, "Select your board to open its tools.")
+        air(mut v, "air2", 16.0)
+        let st = v.style(ui.Style { radius: 12.0, bg: .Some(ui.Color.clear()), hover_bg: .Some(panel_low().with_alpha(0.5)) })
+        v.col("board", ui.Box { h: .Fill, gap: 18.0, align: .Center, justify: .Center, style: st }) { mut v =>
+            v.on_click(.Nav { to: place_of(s, "boards", "pcb") })
+            v.describe_click_label("Open the PCB")
+            if s.board_image is .Some(pic) {
+                let k = std.num.min(std.num.min((v.vp().w - 120.0) / pic.w, (v.vp().h - 490.0) / pic.h), 1.0)
+                if k > 0.0 { v.image("pic", ui.Size { w: pic.w * k, h: pic.h * k }, pic.id) }
+            } else {
+                symbol(mut v, "icon", "cpu", 64.0, 52.0, muted())
+                words(mut v, "text", "Open the PCB to render its preview", 12.5, ui.FACE_REGULAR, muted())
+            }
+        }
+        air(mut v, "air3", 16.0)
+        v.row("main", ui.Box { gap: 14.0, align: .Center, justify: .Center }) { mut v =>
+            words(mut v, "label", "Main board", 12.0, ui.FACE_SEMIBOLD, ink())
+            press(mut v, "name", "cpu", cut(board_name(s.files, s.projects[p].name), 40), 36.0, 12.0, .Border, place_of(s, "boards", "pcb"))
+            words(mut v, "schematic", if schematic { "Schematic available" } else { "No schematic yet" }, 12.0, ui.FACE_REGULAR, muted())
+        }
+        air(mut v, "air4", 14.0)
+        v.row("facts", ui.Box { gap: 12.0, align: .Center, justify: .Center }) { mut v =>
+            fact(mut v, "files", "folder", "${s.files.len()}", "project files", muted(), place_of(s, "files", "files"))
+            v.rect("line", ui.Box { w: .Fixed { pt: 1.0 }, h: .Fixed { pt: 44.0 }, style: v.style(ui.Style { bg: .Some(edge()) }) })
+            fact(mut v, "outputs", "square.and.arrow.up", "${saved_outputs(s.files)}", "saved outputs", muted(), place_of(s, "outputs", "renders"))
+            if s.order is .Some(o) {
+                v.rect("line2", ui.Box { w: .Fixed { pt: 1.0 }, h: .Fixed { pt: 44.0 }, style: v.style(ui.Style { bg: .Some(edge()) }) })
+                let n = o.reasons.len()
+                fact(mut v, "ready", if n == 0 { "checkmark.circle" } else { "exclamationmark.triangle" }, if n == 0 { "Ready" } else { "Needs review" }, if n == 1 { "1 readiness note" } else { "${n} readiness notes" }, if n == 0 { accent() } else { warning() }, place_of(s, "review", "drc"))
+            }
+        }
+    }
+}
+
+/// The rows of the parts table that match the search.
+pub fn found_parts(s: Shell) -> Vec<u64> {
+    let want = std.text.lower(s.part_find)
+    let out: Vec<u64> = []
+    if s.bom is .Some(bom) {
+        for i in 0..bom.lines.len() {
+            let l = bom.lines[i]
+            if want.is_empty() || std.text.lower(l.name).contains(want) || std.text.lower(l.refs).contains(want) || std.text.lower(l.part).contains(want) { out.push(i) }
+        }
+    }
+    out
+}
+
+/// The build quantity, at least one.
+pub fn build_count(s: Shell) -> u64 { std.num.max(std.num.min(std.num.parse_u64(s.builds) ?? 1u64, 1_000_000u64), 1u64) }
+
+priv fn kind_label(kind: str) -> str {
+    if kind == "pcb" { return "On PCB" }
+    for known in [("motor", "Motor"), ("display", "Display"), ("standoff", "Standoff"), ("fastener", "Fastener"), ("enclosure", "Enclosure"), ("accessory", "Accessory")] {
+        if known.0 == kind { return known.1.clone() }
+    }
+    kind.clone()
+}
+
+priv fn boxed(mut v: ui.View<Msg>) -> ui.StyleId {
+    v.style(ui.Style { bg: .Some(panel_low()), radius: 10.0, border_w: 1.0, border: .Some(edge()), pad: ui.Insets.xy(13.0, 0.0) })
+}
+
+priv fn draw_parts(mut v: ui.View<Msg>, s: Shell) {
+    v.scroll("parts", ui.Box { h: .Fill, style: v.style(ui.Style { pad: ui.Insets { left: 60.0, top: 30.0, right: 70.0, bottom: 90.0 } }) }) { mut v =>
+        let .Some(bom) = s.bom else { line(mut v, "wait", "Reading the parts list…", 13.0, ui.FACE_REGULAR, muted()); return }
+        let each = 0u64
+        for l in bom.lines { each += l.qty }
+        let builds = build_count(s)
+        v.row("head", ui.Box { gap: 7.0, align: .Center }) { mut v =>
+            v.col("words", ui.Box { gap: 9.0 }) { mut v =>
+                v.row("title", ui.Box { gap: 8.0, align: .Center }) { mut v =>
+                    words(mut v, "title", "Parts for this build", 28.0, ui.FACE_SEMIBOLD, ink())
+                    words(mut v, "count", "${bom.lines.len()} BOM lines · ${each} parts per build", 12.0, ui.FACE_REGULAR, muted())
+                }
+                words(mut v, "text", if bom.review == 0 { "Quantities cover one complete build, including all declared boards and project hardware." } else { "Showing available quantities for one build. Review missing or unverified board designs below." }, 12.0, ui.FACE_REGULAR, muted())
+            }
+            press(mut v, "add", "plus", "Add hardware", 32.0, 12.0, .Accent, .Off)
+            press(mut v, "refresh", "", "Refresh parts", 32.0, 12.0, .Border, .Reload)
+            press(mut v, "export", "", "Export CSV", 32.0, 12.0, .Border, .Off)
+        }
+        air(mut v, "air", 24.0)
+        let st = boxed(mut v)
+        v.row("sources", ui.Box { h: .Fixed { pt: 46.0 }, gap: 10.0, align: .Center, style: st }) { mut v =>
+            v.on_click(.Nav { to: .Off })
+            v.describe_click_label("Included boards and hardware")
+            symbol(mut v, "icon", "cpu", 18.0, 15.0, accent())
+            words(mut v, "label", "Included boards and hardware", 13.0, ui.FACE_MEDIUM, ink())
+            let boards = if bom.boards == 1 { "1 board" } else { "${bom.boards} boards" }
+            if bom.review == 0 { pill(mut v, "badge", "", boards, 11.0, muted(), panel()) }
+            else { pill(mut v, "badge", "", if bom.review == 1 { "${boards} · 1 design needs review" } else { "${boards} · ${bom.review} designs need review" }, 11.0, warning(), warning().with_alpha(0.16)) }
+            v.spacer("push", .Fill, .Fixed { pt: 1.0 })
+            symbol(mut v, "open", "chevron.right", 14.0, 12.0, ink())
+        }
+        air(mut v, "air2", 16.0)
+        v.row("quantity", ui.Box { h: .Fixed { pt: 58.0 }, gap: 9.0, align: .Center, style: st }) { mut v =>
+            words(mut v, "label", "Build quantity", 13.0, ui.FACE_MEDIUM, ink())
+            let box = v.style(ui.Style { radius: 7.0, border_w: 1.0, border: .Some(edge()), bg: .Some(bg()), pad: ui.Insets.xy(5.0, 0.0) })
+            v.row("builds", ui.Box { w: .Fixed { pt: 108.0 }, h: .Fixed { pt: 36.0 }, align: .Center, style: box }) { mut v => plain_field(mut v, "1", s.builds, 34.0, .Builds) }
+            words(mut v, "total", "${each * builds} parts for ${builds} builds", 13.0, ui.FACE_REGULAR, ink())
+            press(mut v, "ask", "sparkles", "Ask about sourcing", 32.0, 12.0, .Border, .Assist { on: true })
+            v.spacer("push", .Fill, .Fixed { pt: 1.0 })
+            words(mut v, "note", "Planning only · CSV quantities stay per build", 11.0, ui.FACE_REGULAR, muted())
+        }
+        air(mut v, "air3", 24.0)
+        let found = found_parts(s)
+        v.row("find", ui.Box { gap: 24.0, align: .Center }) { mut v =>
+            search(mut v, "search", "Search name, reference or part number…", s.part_find, .Fill, 38.0, .Part)
+            words(mut v, "count", "${found.len()} of ${bom.lines.len()} lines", 12.0, ui.FACE_REGULAR, muted())
+        }
+        air(mut v, "air4", 10.0)
+        if found.is_empty() { line(mut v, "none", if bom.lines.is_empty() { "No parts found in this project." } else { "No parts match this search." }, 13.0, ui.FACE_REGULAR, muted()); return }
+        let table = v.style(ui.Style { radius: 10.0, border_w: 1.0, border: .Some(edge()), bg: .Some(panel_low()), clip_children: true })
+        v.col("table", ui.Box { style: table }) { mut v =>
+            v.row("head", ui.Box { h: .Fixed { pt: 43.0 }, align: .Center, style: v.style(ui.Style { bg: .Some(panel()) }) }) { mut v =>
+                v.spacer("pad", .Fixed { pt: 40.0 }, .Fixed { pt: 1.0 })
+                for c in [("ix", "#", 40.0), ("ref", "Ref", 130.0), ("part", "Part", 0.0), ("type", "Type", 100.0), ("each", "Per build", 90.0), ("all", "For ${builds} builds", 120.0), ("mpn", "Part number", 220.0)] {
+                    cell(mut v, c.0, c.1, if c.2 == 0.0 { .Fill } else { .Fixed { pt: c.2 } }, 11.0, ui.FACE_SEMIBOLD, muted())
+                }
+            }
+            for i in found {
+                let l = bom.lines[i]
+                v.col_ix(i, ui.Box {}) { mut v =>
+                    rule(mut v, "line")
+                    v.row("row", ui.Box { h: .Fixed { pt: 46.0 }, align: .Center }) { mut v =>
+                        v.spacer("pad", .Fixed { pt: 40.0 }, .Fixed { pt: 1.0 })
+                        cell(mut v, "ix", "${i + 1}", .Fixed { pt: 40.0 }, 12.0, ui.FACE_REGULAR, muted())
+                        cell(mut v, "ref", l.refs, .Fixed { pt: 130.0 }, 12.0, ui.FACE_MONO, ink())
+                        cell(mut v, "part", l.name, .Fill, 12.0, ui.FACE_MEDIUM, ink())
+                        v.row("type", ui.Box { w: .Fixed { pt: 100.0 }, align: .Center }) { mut v =>
+                            let tag = v.style(ui.Style { corners: .Capsule, border_w: 1.0, border: .Some(edge()), pad: ui.Insets.xy(8.0, 3.0), font: ui.Font.sized(11.0, ui.FACE_MEDIUM), color: .Some(ink()) })
+                            v.text("tag", kind_label(l.kind), tag)
+                        }
+                        cell(mut v, "each", "${l.qty}", .Fixed { pt: 90.0 }, 12.0, ui.FACE_REGULAR, ink())
+                        cell(mut v, "all", "${l.qty * builds}", .Fixed { pt: 120.0 }, 12.0, ui.FACE_REGULAR, ink())
+                        cell(mut v, "mpn", if l.part.is_empty() { "–" } else { l.part }, .Fixed { pt: 220.0 }, 12.0, ui.FACE_REGULAR, if l.part.is_empty() { muted() } else { ink() })
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Errors first, then the rest, as the app lists them.
+pub fn found_checks(s: Shell) -> Vec<u64> {
+    let want = std.text.lower(s.check_find)
+    let out: Vec<u64> = []
+    if s.findings is .Some(all) {
+        for errors in [true, false] {
+            for i in 0..all.len() {
+                let f = all[i]
+                if (f.severity == "error") != errors { continue }
+                let hit = want.is_empty() || std.text.lower(f.rule).contains(want) || std.text.lower(f.text).contains(want) || f.items.any({ t => std.text.lower(t).contains(want) })
+                if hit { out.push(i) }
+            }
+        }
+    }
+    out
+}
+
+priv fn check_count(s: Shell, source: str, severity: str) -> u64 {
+    let n = 0u64
+    if s.findings is .Some(all) { for f in all { if f.source == source && f.severity == severity { n += 1 } } }
+    n
+}
+
+priv fn check_card(mut v: ui.View<Msg>, s: Shell, drc: bool) {
+    let saved = if drc { s.has_drc } else { s.has_erc }
+    let source = if drc { "PCB" } else { "Schematic" }
+    let busy = s.running == if drc { "drc" } else { "erc" }
+    let st = v.style(ui.Style { radius: 12.0, border_w: 1.0, border: .Some(edge()), bg: .Some(panel_low()), pad: ui.Insets.all(24.0) })
+    v.col(if drc { "pcb" } else { "schematic" }, ui.Box { h: .Fixed { pt: 276.0 }, gap: 16.0, style: st }) { mut v =>
+        v.row("head", ui.Box { gap: 12.0, align: .Center }) { mut v =>
+            symbol(mut v, "icon", if drc { "cpu" } else { "point.3.connected.trianglepath.dotted" }, 24.0, 20.0, accent())
+            v.col("words", ui.Box { gap: 5.0 }) { mut v =>
+                words(mut v, "title", "${source} checks", 18.0, ui.FACE_SEMIBOLD, ink())
+                words(mut v, "text", if drc { "Clearances, copper and unconnected pads · DRC" } else { "Electrical connections and pin rules · ERC" }, 12.0, ui.FACE_REGULAR, muted())
+            }
+        }
+        if busy { pill(mut v, "state", "hourglass", if drc { "Checking PCB…" } else { "Checking schematic…" }, 12.0, ink(), panel()) }
+        else if saved { pill(mut v, "state", "info.circle", if drc { "Source not verified" } else { "Saved report · source unverified" }, 12.0, ink(), panel()) }
+        else { pill(mut v, "state", "exclamationmark.triangle", "Not checked yet", 12.0, warning(), warning().with_alpha(0.12)) }
+        if saved { words(mut v, "count", "Saved report: ${check_count(s, source, "error")} errors · ${check_count(s, source, "warning")} warnings", 12.0, ui.FACE_MEDIUM, ink()) }
+        let help = if drc { if saved { "Review the saved findings. A matching source alone is not a pass." } else { "Run checks on the saved PCB. Schematic comparison is included when its source is available." } }
+            else if saved { "Schematic freshness is not verified here. Run again after edits; review the results before relying on them." }
+            else { "Check the complete saved schematic, including referenced sheets. This is separate from PCB layout checks." }
+        line(mut v, "help", help, 12.0, ui.FACE_REGULAR, muted())
+        v.spacer("push", .Fixed { pt: 1.0 }, .Fill)
+        v.row("buttons", ui.Box { gap: 8.0 }) { mut v =>
+            press(mut v, "run", "", if busy { "Checking…" } else if drc { "Run PCB checks" } else { "Run schematic checks" }, 36.0, 12.0, .Accent, .Run { drc })
+            press(mut v, "open", "", if drc { "Open PCB" } else { "Open schematic" }, 36.0, 12.0, .Ghost, place_of(s, "boards", if drc { "pcb" } else { "schematic" }))
+        }
+    }
+}
+
+priv fn draw_checks(mut v: ui.View<Msg>, s: Shell) {
+    v.scroll("checks", ui.Box { h: .Fill, style: v.style(ui.Style { pad: ui.Insets { left: 60.0, top: 30.0, right: 60.0, bottom: 90.0 } }) }) { mut v =>
+        heading(mut v, "Design checks", 28.0, "Check the saved PCB and schematic. Review findings after each design change.")
+        air(mut v, "air", 22.0)
+        v.row("cards", ui.Box { gap: 16.0 }) { mut v => check_card(mut v, s, true); check_card(mut v, s, false) }
+        air(mut v, "air2", 12.0)
+        let st = v.style(ui.Style { radius: 8.0, border_w: 1.0, border: .Some(edge()), bg: .Some(ui.Color.clear()), hover_bg: .Some(panel_low()), pad: ui.Insets.xy(13.0, 0.0) })
+        v.row("bench", ui.Box { h: .Fixed { pt: 46.0 }, gap: 8.0, align: .Center, style: st }) { mut v =>
+            v.on_click(.Nav { to: .Off })
+            v.describe_click_label("Manual bench checklist")
+            symbol(mut v, "icon", "chevron.right", 10.0, 10.0, ink())
+            words(mut v, "label", "Manual bench checklist · Optional", 13.0, ui.FACE_MEDIUM, ink())
+        }
+        air(mut v, "air3", 46.0)
+        words(mut v, "saved", "Saved findings", 18.0, ui.FACE_SEMIBOLD, ink())
+        air(mut v, "air4", 8.0)
+        words(mut v, "about", "Findings belong to the saved reports above. Re-run a check when its source changes.", 12.0, ui.FACE_REGULAR, muted())
+        air(mut v, "air5", 18.0)
+        let found = found_checks(s)
+        let .Some(all) = s.findings else { empty(mut v, 200.0, "checklist", "No saved results yet", "Start with PCB checks or schematic checks above. Each reviews a different part of your design."); return }
+        if all.is_empty() { empty(mut v, 200.0, "checklist", "No findings listed in the saved reports", "Review each report’s source status above. Missing, incomplete or outdated checks do not establish a pass."); return }
+        v.row("find", ui.Box { gap: 14.0, align: .Center }) { mut v =>
+            search(mut v, "search", "Rule, component or description…", s.check_find, .Fixed { pt: 400.0 }, 36.0, .Check)
+            let errors = check_count(s, "PCB", "error") + check_count(s, "Schematic", "error")
+            let warnings = check_count(s, "PCB", "warning") + check_count(s, "Schematic", "warning")
+            v.col("count", ui.Box { gap: 3.0 }) { mut v =>
+                words(mut v, "count", "${found.len()} of ${all.len()} saved findings · ${errors} errors · ${warnings} warnings", 12.0, ui.FACE_REGULAR, muted())
+                words(mut v, "order", "Errors first", 10.0, ui.FACE_REGULAR, muted())
+            }
+        }
+        air(mut v, "air6", 18.0)
+        if found.is_empty() { empty(mut v, 200.0, "checklist", "No findings match these filters", "Clear the search to see the other saved findings."); return }
+        let table = v.style(ui.Style { radius: 10.0, border_w: 1.0, border: .Some(edge()), bg: .Some(panel_low()), clip_children: true })
+        v.col("table", ui.Box { style: table }) { mut v =>
+            v.row("head", ui.Box { h: .Fixed { pt: 44.0 }, align: .Center, style: v.style(ui.Style { bg: .Some(panel()), pad: ui.Insets.xy(13.0, 0.0) }) }) { mut v =>
+                for c in [("src", "SRC", 68.0), ("severity", "SEVERITY", 123.0), ("type", "TYPE", 226.0), ("text", "DESCRIPTION", 0.0)] {
+                    cell(mut v, c.0, c.1, if c.2 == 0.0 { .Fill } else { .Fixed { pt: c.2 } }, 11.0, ui.FACE_SEMIBOLD, muted())
+                }
+            }
+            for i in found {
+                let f = all[i]
+                v.col_ix(i, ui.Box {}) { mut v =>
+                    rule(mut v, "line")
+                    v.row("row", ui.Box { min_h: 50.0, align: .Center, style: v.style(ui.Style { pad: ui.Insets.xy(13.0, 10.0) }) }) { mut v =>
+                        cell(mut v, "src", if f.source == "PCB" { "DRC" } else { "ERC" }, .Fixed { pt: 68.0 }, 12.0, ui.FACE_MONO, muted())
+                        v.row("severity", ui.Box { w: .Fixed { pt: 123.0 }, align: .Center }) { mut v =>
+                            let color = if f.severity == "error" { danger() } else if f.severity == "warning" { warning() } else { muted() }
+                            let tag = v.style(ui.Style { corners: .Capsule, border_w: 1.0, border: .Some(color.with_alpha(0.5)), bg: .Some(color.with_alpha(0.16)), pad: ui.Insets.xy(8.0, 3.0), font: ui.Font.sized(11.0, ui.FACE_MEDIUM), color: .Some(color) })
+                            v.text("tag", f.severity, tag)
+                        }
+                        cell(mut v, "type", f.rule, .Fixed { pt: 226.0 }, 12.0, ui.FACE_MONO, ink())
+                        v.col("words", ui.Box { gap: 5.0 }) { mut v =>
+                            line(mut v, "text", f.text, 12.0, ui.FACE_REGULAR, ink())
+                            for n in 0..f.items.len() { line(mut v, "item-${n}", f.items[n], 11.0, ui.FACE_REGULAR, muted()) }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+priv fn empty(mut v: ui.View<Msg>, h: f32, icon: str, title: str, text: str) {
+    v.col("empty", ui.Box { h: if h == 0.0 { .Fill } else { .Fixed { pt: h } }, gap: 14.0, align: .Center, justify: .Center }) { mut v =>
+        symbol(mut v, "icon", icon, 30.0, 24.0, muted())
+        words(mut v, "title", title, 14.0, ui.FACE_SEMIBOLD, ink())
+        words(mut v, "text", text, 12.5, ui.FACE_REGULAR, muted())
+    }
+}
+
+/// The short name of a file's format and its symbol.
+pub fn file_kind(path: str) -> (str, str) {
+    let parts = std.text.split(path, "/")
+    let dots = std.text.split(parts[parts.len() - 1], ".")
+    let end = if dots.len() < 2 { "txt" } else { std.text.lower(dots[dots.len() - 1]) }
+    for known in [("kicad_pcb", "PCB", "cpu"), ("kicad_sch", "SCH", "point.3.connected.trianglepath.dotted"), ("pdf", "PDF", "doc.richtext"), ("png", "PNG", "photo"), ("jpg", "JPG", "photo"), ("svg", "SVG", "photo"), ("step", "STEP", "cube"), ("glb", "GLB", "cube"), ("stl", "STL", "cube"), ("json", "JSON", "curlybraces"), ("kicad_pro", "KICAD_PRO", "curlybraces"), ("kicad_sym", "KICAD_SYM", "curlybraces"), ("kicad_mod", "KICAD_MOD", "curlybraces"), ("csv", "CSV", "tablecells"), ("txt", "TXT", "doc.text"), ("md", "MD", "doc.text")] {
+        if known.0 == end { return (known.1.clone(), known.2.clone()) }
+    }
+    (move end, "doc.text")
+}
+
+pub struct TreeRow { pub file: u64, pub folder: bool, pub open: bool, pub depth: u64, pub name: str }
+
+/// What the file list shows: folders first, each with its files while it is open. A search lists
+/// every match without folders. Folders inside folders stay part of the name.
+pub fn file_tree(s: Shell) -> Vec<TreeRow> {
+    let out: Vec<TreeRow> = []
+    let want = std.text.lower(s.file_find)
+    if !want.is_empty() {
+        for f in 0..s.files.len() { if std.text.lower(s.files[f].path).contains(want) { out.push(TreeRow { file: f, folder: false, open: false, depth: 0, name: s.files[f].path.clone() }) } }
+        return out
+    }
+    let seen: Vec<str> = []
+    for f in 0..s.files.len() {
+        let dir = folder_of(s.files[f].path)
+        if dir.is_empty() || seen.any({ d => d == dir }) { continue }
+        let open = s.folders.any({ d => d == dir })
+        out.push(TreeRow { file: f, folder: true, open: open, depth: 0, name: dir.clone() })
+        if open {
+            for g in 0..s.files.len() {
+                if folder_of(s.files[g].path) == dir { out.push(TreeRow { file: g, folder: false, open: false, depth: 1, name: s.files[g].path[dir.len() + 1..s.files[g].path.len()].clone() }) }
+            }
+        }
+        seen.push(move dir)
+    }
+    for f in 0..s.files.len() { if folder_of(s.files[f].path).is_empty() { out.push(TreeRow { file: f, folder: false, open: false, depth: 0, name: s.files[f].path.clone() }) } }
+    out
+}
+
+priv fn draw_file_list(mut v: ui.View<Msg>, s: Shell) {
+    v.col("list", ui.Box { w: .Fixed { pt: LIST_W }, h: .Fill, style: v.style(ui.Style { bg: .Some(panel_low()) }) }) { mut v =>
+        v.row("head", ui.Box { h: .Fixed { pt: 48.0 }, gap: 9.0, align: .Center, style: v.style(ui.Style { pad: ui.Insets.xy(10.0, 0.0) }) }) { mut v =>
+            words(mut v, "title", "Project files", 13.0, ui.FACE_SEMIBOLD, ink())
+            pill(mut v, "count", "", if s.files.len() == 1 { "1 file" } else { "${s.files.len()} files" }, 10.0, muted(), panel())
+        }
+        rule(mut v, "line")
+        v.row("find", ui.Box { style: v.style(ui.Style { pad: ui.Insets.all(10.0) }) }) { mut v => search(mut v, "search", "Find a file…", s.file_find, .Fill, 36.0, .File) }
+        rule(mut v, "line2")
+        v.scroll("rows", ui.Box { h: .Fill, style: v.style(ui.Style { pad: ui.Insets.xy(0.0, 4.0) }) }) { mut v =>
+            for row in file_tree(s) {
+                let on = !row.folder && s.file is .Some(open) && open == row.file
+                let st = v.style(ui.Style { bg: .Some(if on { accent().with_alpha(0.12) } else { ui.Color.clear() }), hover_bg: .Some(panel()), pad: ui.Insets { left: 12.0 + row.depth.to_f32() * 16.0, top: 0.0, right: 11.0, bottom: 0.0 } })
+                v.row(if row.folder { "dir-${row.name}" } else { "file-${row.file}" }, ui.Box { h: .Fixed { pt: 34.0 }, gap: 7.0, align: .Center, style: st }) { mut v =>
+                    v.on_click(.Nav { to: if row.folder { .Folder { ix: row.file } } else { .File { ix: row.file } } })
+                    v.describe_click_label(row.name)
+                    if on { let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(0.0, 0.0, 2.0, 34.0), fill: accent() }) }
+                    if row.folder { symbol(mut v, "open", if row.open { "chevron.down" } else { "chevron.right" }, 12.0, 9.0, muted()) } else { v.spacer("open", .Fixed { pt: 12.0 }, .Fixed { pt: 1.0 }) }
+                    let kind = if row.folder { ("Folder", "folder") } else { file_kind(s.files[row.file].path) }
+                    symbol(mut v, "icon", kind.1, 17.0, 13.0, if row.folder { warning() } else if kind.1 == "doc.text" { muted() } else { accent() })
+                    let small = ui.Font.sized(10.0, ui.FACE_REGULAR)
+                    let room = LIST_W - 12.0 - 11.0 - 12.0 - 17.0 - 21.0 - 8.0 - row.depth.to_f32() * 16.0 - v.measure_text(kind.0, small)
+                    let name = fit(mut v, row.name, ui.Font.sized(13.0, ui.FACE_REGULAR), room)
+                    words(mut v, "name", name, 13.0, ui.FACE_REGULAR, ink())
+                    v.spacer("push", .Fill, .Fixed { pt: 1.0 })
+                    words(mut v, "kind", kind.0, 10.0, ui.FACE_REGULAR, muted())
+                }
+            }
+        }
+    }
+}
+
+/// Files on the left, the open one on the right. The right side is the web view's slot for a file
+/// Blood cannot show.
+priv fn draw_files(mut v: ui.View<Msg>, s: Shell, width: f32) {
+    v.row("files", ui.Box { h: .Fill }) { mut v =>
+        draw_file_list(mut v, s)
+        v.rect("line", ui.Box { w: .Fixed { pt: 1.0 }, h: .Fill, style: v.style(ui.Style { bg: .Some(edge()) }) })
+        let .Some(f) = s.file else { empty(mut v, 0.0, "folder", "Select a file", "Choose a saved file to preview it here. Images, models and manufacturing files are collected in Outputs."); return }
+        if s.pdf is .Some(p) { draw_pdf(mut v, s, p); return }
+        if web_target(s) is .Some(_) { draw_web(mut v, s); return }
+        v.col("file", ui.Box { h: .Fill }) { mut v =>
+            let kind = file_kind(s.files[f].path)
+            v.row("bar", ui.Box { h: .Fixed { pt: 48.0 }, gap: 10.0, align: .Center, style: v.style(ui.Style { bg: .Some(panel_low()), pad: ui.Insets.xy(20.0, 0.0) }) }) { mut v =>
+                symbol(mut v, "icon", kind.1, 16.0, 13.0, muted())
+                words(mut v, "name", s.files[f].path, 13.0, ui.FACE_REGULAR, ink())
+                v.spacer("push", .Fill, .Fixed { pt: 1.0 })
+                v.text("kind", kind.0, v.style(ui.Style { radius: 5.0, border_w: 1.0, border: .Some(edge()), pad: ui.Insets.xy(7.0, 3.0), font: ui.Font.sized(10.0, ui.FACE_REGULAR), color: .Some(muted()) }))
+                words(mut v, "size", size_label(s.files[f].size), 10.0, ui.FACE_REGULAR, muted())
+            }
+            rule(mut v, "line")
+            v.scroll("text", ui.Box { h: .Fill, style: v.style(ui.Style { pad: ui.Insets.all(16.0) }) }) { mut v =>
+                draw_code(mut v, "body", s.text, if s.files[f].path.ends_with(".json") || s.files[f].path.ends_with(".kicad_pro") { "json" } else { "" }, std.num.max(width - LIST_W - 33.0, 200.0))
+            }
+        }
+    }
+}
+
+/// The app edits notes here. This prototype shows them as they are saved, as source or laid out.
+priv fn draw_notes(mut v: ui.View<Msg>, s: Shell, width: f32) {
+    v.col("notes", ui.Box { h: .Fill, style: v.style(ui.Style { pad: ui.Insets { left: 60.0, top: 34.0, right: 60.0, bottom: 24.0 } }) }) { mut v =>
+        v.row("head", ui.Box { gap: 8.0, align: .Center }) { mut v =>
+            heading(mut v, "Project notes", 28.0, "Decisions, requirements and open questions shared across this project.")
+            press(mut v, "view", "", if s.raw_notes { "Preview" } else { "Edit notes" }, 32.0, 12.0, .Ghost, .RawNotes { on: !s.raw_notes })
+            pill(mut v, "saved", "", "Saved", 12.0, muted(), accent().with_alpha(0.25))
+        }
+        air(mut v, "air", 22.0)
+        let st = v.style(ui.Style { radius: 12.0, border_w: 1.0, border: .Some(edge()), bg: .Some(panel_low()), clip_children: true })
+        v.col("paper", ui.Box { h: .Fill, style: st }) { mut v =>
+            v.scroll("text", ui.Box { h: .Fill, style: v.style(ui.Style { pad: ui.Insets.xy(28.0, 28.0) }) }) { mut v =>
+                let .Some(doc) = s.notes else { line(mut v, "wait", "Loading notes…", 14.0, ui.FACE_REGULAR, muted()); return }
+                if s.notes_text.is_empty() { line(mut v, "none", "This project has no notes yet.", 14.0, ui.FACE_REGULAR, muted()); return }
+                if !s.raw_notes { draw_doc(mut v, "notes", doc, std.num.min(width - 178.0, COLUMN_W)); return }
+                let lines = std.text.lines(s.notes_text)
+                // An empty line needs some text to keep its height.
+                for i in 0..lines.len() { v.row_ix(i, ui.Box { min_h: 25.0, align: .Center }) { mut v => line(mut v, "line", if lines[i].is_empty() { " " } else { lines[i] }, 14.0, ui.FACE_REGULAR, ink()) } }
+            }
+        }
+        air(mut v, "air2", 22.0)
+        words(mut v, "foot", "Saved notes stay with this project", 11.5, ui.FACE_REGULAR, muted())
+    }
+}
+
+/// The open area, below its bar. `width` is the space it has.
+pub fn draw_area(mut v: ui.View<Msg>, s: Shell, width: f32) {
+    let .Some(p) = s.project else { return }
+    let area_id = s.areas[s.area].id
+    let tab_id = s.areas[s.area].tabs[s.tab].id
+    if area_id == "overview" { draw_overview(mut v, s, p) }
+    else if tab_id == "bom" { draw_parts(mut v, s) }
+    else if tab_id == "drc" { draw_checks(mut v, s) }
+    else if tab_id == "notes" { draw_notes(mut v, s, width) }
+    else if area_id == "files" { draw_files(mut v, s, width) }
+    else { draw_web(mut v, s) }
+}

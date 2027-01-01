@@ -10,12 +10,7 @@ const COMPOSER_W: f32 = 768.0
 /// How many projects the first view lists.
 const RECENT: u64 = 3
 
-/// The screens that have the home header instead of the sidebar.
-pub fn at_home(s: Screen) -> bool {
-    match s { .Home | .Projects | .Work | .NewProject | .Import => true, _ => false }
-}
-
-priv fn edge() -> ui.Color { ui.Color.from_rgb(0x354341u32, 1.0) }
+fn edge() -> ui.Color { ui.Color.from_rgb(0x354341u32, 1.0) }
 
 /// `2026-12-31T20:01:02Z` as `12/31/2026`.
 pub fn short_date(iso: str) -> str {
@@ -46,13 +41,13 @@ pub fn found_projects(s: Shell) -> Vec<u64> {
 }
 
 /// `ui` draws a placeholder in the field's own text color.
-priv fn typed(text: str) -> ui.Color { if text.is_empty() { muted() } else { ink() } }
+fn typed(text: str) -> ui.Color { if text.is_empty() { muted() } else { ink() } }
 
-priv fn words(mut v: ui.View<Msg>, key: str, text: str, size: f32, face: u8, color: ui.Color) {
+fn words(mut v: ui.View<Msg>, key: str, text: str, size: f32, face: u8, color: ui.Color) {
     v.text(key, text, v.style(plain(size, face, color)))
 }
 
-priv fn symbol(mut v: ui.View<Msg>, key: str, name: str, box: f32, pt: f32, color: ui.Color) {
+fn symbol(mut v: ui.View<Msg>, key: str, name: str, box: f32, pt: f32, color: ui.Color) {
     v.system_symbol(key, name, box, pt, ui.FACE_REGULAR, .Color { color })
 }
 
@@ -69,6 +64,7 @@ priv fn action(mut v: ui.View<Msg>, key: str, name: str, label: str, say: str, h
     }
 }
 
+/// The header of the whole window. In a project it names the project and has its actions.
 priv fn draw_header(mut v: ui.View<Msg>, s: Shell) {
     // The left space keeps clear of the window's own buttons.
     let st = v.style(ui.Style { bg: .Some(panel_low()), pad: ui.Insets { left: 84.0, top: 28.0, right: 24.0, bottom: 0.0 } })
@@ -76,15 +72,26 @@ priv fn draw_header(mut v: ui.View<Msg>, s: Shell) {
         if !s.logo.is_none() { v.image("logo", ui.Size { w: 28.0, h: 28.0 }, s.logo) }
         words(mut v, "name", "fabPlane", 20.0, ui.FACE_SEMIBOLD, ink())
         v.spacer("gap", .Fixed { pt: 4.0 }, .Fixed { pt: 1.0 })
-        words(mut v, "where", "Home", 14.0, ui.FACE_REGULAR, muted())
+        let inside = in_project(s)
+        if inside && s.project is .Some(p) {
+            words(mut v, "project", cut(s.projects[p].name, 40), 14.0, ui.FACE_SEMIBOLD, ink())
+            v.spacer("gap2", .Fixed { pt: 2.0 }, .Fixed { pt: 1.0 })
+            press(mut v, "home", "", "Home", 32.0, 12.0, .Ghost, .Screen { to: .Home })
+        } else { words(mut v, "where", "Home", 14.0, ui.FACE_REGULAR, muted()) }
         v.spacer("push", .Fill, .Fixed { pt: 1.0 })
-        action(mut v, "new", "plus", "New project", "New project", 32.0, 12.5, 8.0, .Screen { to: .NewProject })
+        if s.screen is .Chat { press(mut v, "canvas", "rectangle.3.group", "Canvas", 32.0, 12.0, .Border, .Screen { to: .Project }) }
+        if inside { press(mut v, "activity", "waveform.path.ecg", "Activity", 32.0, 12.0, .Border, .Off) }
+        else { action(mut v, "new", "plus", "New project", "New project", 32.0, 12.5, 8.0, .Screen { to: .NewProject }) }
         v.rect("dot", ui.Box { w: .Fixed { pt: 7.0 }, h: .Fixed { pt: 7.0 }, style: v.style(ui.Style { corners: .Capsule, bg: .Some(if s.error.is_empty() { accent() } else { warning() }) }) })
         words(mut v, "core", "Local", 12.0, ui.FACE_REGULAR, muted())
+        if inside {
+            if find_tab(s.areas, "review", "updates") is .Some(at) { press(mut v, "review", "", "Review", 32.0, 12.0, .Border, .Area { ix: at.0 }) }
+            press(mut v, "share", "square.and.arrow.up", "Share", 32.0, 12.0, .Border, .Off)
+        }
         action(mut v, "profile", "person", "", "Settings", 32.0, 14.0, 8.0, .Screen { to: .Settings })
-        action(mut v, "more", "ellipsis", "", "More", 32.0, 14.0, 8.0, .Menu)
+        action(mut v, "more", "ellipsis", "", "More", 32.0, 14.0, 8.0, .Menu { to: .More })
     }
-    v.rect("header-line", ui.Box { h: .Fixed { pt: 1.0 }, style: v.style(ui.Style { bg: .Some(edge()) }) })
+    rule(mut v, "header-line")
 }
 
 priv fn draw_switch(mut v: ui.View<Msg>, s: Shell, width: f32) {
@@ -238,7 +245,7 @@ priv fn draw_projects(mut v: ui.View<Msg>, s: Shell, width: f32) {
         }
         let field = v.style(ui.Style { radius: 10.0, border_w: 1.0, border: .Some(edge()), bg: .Some(panel_low()), color: .Some(typed(s.find)), font: ui.Font.sized(13.0, ui.FACE_REGULAR), pad: ui.Insets.xy(12.0, 0.0) })
         v.spacer("air", .Fill, .Fixed { pt: 6.0 })
-        v.field("find", "Find a project or idea…", s.find, ui.FieldSpec { h: .Fixed { pt: 42.0 }, style: field }) { move text => Msg.Find { text: move text } }
+        v.field("find", "Find a project or idea…", s.find, ui.FieldSpec { h: .Fixed { pt: 42.0 }, style: field }) { move text => Msg.Find { what: .Project, text: move text } }
         let found = found_projects(s)
         v.row("heading", ui.Box { align: .Center, style: v.style(ui.Style { pad: ui.Insets { left: 0.0, top: 12.0, right: 0.0, bottom: 0.0 } }) }) { mut v =>
             words(mut v, "title", if s.find.is_empty() { "Recent projects & ideas" } else { "Matching projects & ideas" }, 15.0, ui.FACE_SEMIBOLD, ink())
@@ -253,23 +260,27 @@ priv fn draw_projects(mut v: ui.View<Msg>, s: Shell, width: f32) {
     }
 }
 
-/// The "⋯" menu. It covers the window, so a click anywhere else closes it.
-priv fn draw_menu(mut v: ui.View<Msg>) {
+/// The open menu. It covers the window, so a click anywhere else closes it. Over a web area the page
+/// draws the "⋯" menu itself.
+priv fn draw_menu(mut v: ui.View<Msg>, s: Shell) {
     v.stack("menu", ui.Box { h: .Fill, style: v.style(ui.Style { overlay: true, blocks_input: true }) }) { mut v =>
         v.rect("away", ui.Box { h: .Fill, style: v.style(ui.Style { bg: .Some(ui.Color.clear()) }) })
-        v.on_click(.Nav { to: .Menu })
+        v.on_click(.Nav { to: .Menu { to: .Closed } })
         v.decorative()
-        v.key(.Escape, ui.Mods {}, .Nav { to: .Menu })
-        v.row("place", ui.Box { justify: .End, style: v.style(ui.Style { pad: ui.Insets { left: 0.0, top: HEAD_H - 2.0, right: 24.0, bottom: 0.0 } }) }) { mut v =>
+        v.key(.Escape, ui.Mods {}, .Nav { to: .Menu { to: .Closed } })
+        if s.menu is .Areas { draw_areas(mut v, s); return }
+        v.row("place", ui.Box { justify: .End, style: v.style(ui.Style { overlay: true, blocks_input: false, pad: ui.Insets { left: 0.0, top: HEAD_H - 2.0, right: 24.0, bottom: 0.0 } }) }) { mut v =>
             let st = v.style(ui.Style { overlay: true, radius: 10.0, border_w: 1.0, border: .Some(edge()), bg: .Some(panel_low()), shadow_blur: 24.0, shadow_dy: 8.0, shadow_alpha: 0.35, pad: ui.Insets.all(6.0) })
-            v.col("panel", ui.Box { w: .Fixed { pt: 210.0 }, gap: 1.0, style: st }) { mut v =>
-                for item in [("settings", "gearshape", "Settings", Screen.Settings), ("inventory", "shippingbox", "Parts inventory", .Inventory), ("catalog", "books.vertical", "Open source", .Catalog)] {
+            v.col("panel", ui.Box { w: .Fixed { pt: 230.0 }, gap: 1.0, style: st }) { mut v =>
+                if in_project(s) { v.text("caption", "Current project", v.style(ui.Style { font: ui.Font.sized(11.0, ui.FACE_MEDIUM), color: .Some(muted()), pad: ui.Insets.xy(10.0, 7.0) })) }
+                for item in more_rows(s) {
+                    if item.key == "settings" && in_project(s) { rule(mut v, "line") }
                     let one = v.style(ui.Style { radius: 7.0, bg: .Some(ui.Color.clear()), hover_bg: .Some(panel()), pad: ui.Insets.xy(10.0, 0.0) })
-                    v.row(item.0, ui.Box { h: .Fixed { pt: 34.0 }, gap: 10.0, align: .Center, style: one }) { mut v =>
-                        v.on_click(.Nav { to: .Screen { to: item.3 } })
-                        v.describe_click_label(item.2)
-                        symbol(mut v, "icon", item.1, 17.0, 14.0, muted())
-                        words(mut v, "label", item.2, 13.0, ui.FACE_REGULAR, ink())
+                    v.row(item.key, ui.Box { h: .Fixed { pt: 34.0 }, gap: 10.0, align: .Center, style: one }) { mut v =>
+                        v.on_click(.Nav { to: item.to })
+                        v.describe_click_label(item.label)
+                        symbol(mut v, "icon", item.icon, 17.0, 14.0, muted())
+                        words(mut v, "label", item.label, 13.0, ui.FACE_REGULAR, ink())
                     }
                 }
             }
@@ -277,26 +288,51 @@ priv fn draw_menu(mut v: ui.View<Msg>) {
     }
 }
 
+/// The home screens, which scroll as a whole.
+priv fn draw_home(mut v: ui.View<Msg>, s: State, width: f32) {
+    let projects = s.shell.screen is .Projects
+    v.scroll(if projects { "projects" } else { "everything" }, ui.Box { h: .Fill }) { mut v =>
+        draw_switch(mut v, s.shell, width)
+        // A scroll column does not center its children, so a full-width column does it.
+        v.col("body", ui.Box { align: .Center }) { mut v =>
+            if projects { draw_projects(mut v, s.shell, width) } else { draw_everything(mut v, s, width) }
+        }
+    }
+}
+
+/// The app with a core: the header, then the current place, then what lies over it.
 pub fn draw_front(mut v: ui.View<Msg>, s: State) {
     let width = std.num.max(std.num.min(v.vp().w - 48.0, HOME_W), 320.0)
+    let full = v.vp().w
+    let web = web_target(s.shell) is .Some(_)
+    let project = s.shell.screen is .Project && s.shell.project is .Some(_)
     v.stack("front", ui.Box { h: .Fill, style: v.style(ui.Style { bg: .Some(bg()) }) }) { mut v =>
         v.col("page", ui.Box { h: .Fill }) { mut v =>
             draw_header(mut v, s.shell)
             if !s.shell.error.is_empty() { v.text_box("error", s.shell.error, .Fill, .Hug, v.style(ui.Style { font: ui.Font.sized(12.5, ui.FACE_REGULAR), color: .Some(danger()), pad: ui.Insets.xy(24.0, 8.0) })) }
-            if web_target(s.shell) is .Some(_) {
-                if s.shell.screen is .Work { draw_switch(mut v, s.shell, width) }
-                // The web view lies over everything Blood draws, so it steps aside for the menu.
-                if !s.shell.menu { draw_web(mut v, s.shell) }
-                return
+            if s.shell.hint && project { v.text_box("note", "This button is not connected in this prototype.", .Fill, .Hug, v.style(ui.Style { font: ui.Font.sized(12.0, ui.FACE_REGULAR), color: .Some(warning()), pad: ui.Insets.xy(24.0, 8.0) })) }
+            match s.shell.screen {
+                .Home | .Projects | .Catalog => { draw_home(mut v, s, width); return }
+                .Work => draw_switch(mut v, s.shell, width)
+                .Inventory | .Design => v.row("return", ui.Box { h: .Fixed { pt: 56.0 }, align: .Center, style: v.style(ui.Style { pad: ui.Insets.xy(24.0, 0.0) }) }) { mut v => press(mut v, "back", "arrow.left", "Return to canvas", 32.0, 12.0, .Border, .Back) }
+                // A file the web view shows still has Blood's bar and list around it.
+                .Project => if !web || s.shell.file is .Some(_) { draw_bar(mut v, s.shell) }
+                .Chat | .NewProject | .Import | .Settings => ()
             }
-            v.scroll(if s.shell.screen is .Projects { "projects" } else { "everything" }, ui.Box { h: .Fill }) { mut v =>
-                draw_switch(mut v, s.shell, width)
-                // A scroll column does not center its children, so a full-width column does it.
-                v.col("body", ui.Box { align: .Center }) { mut v =>
-                    if s.shell.screen is .Projects { draw_projects(mut v, s.shell, width) } else { draw_everything(mut v, s, width) }
+            v.row("body", ui.Box { h: .Fill }) { mut v =>
+                // Nothing Blood draws can lie over the web view, so there the chat is beside it.
+                let split = beside(s.shell)
+                let room = if split { full - DOCK_W - 24.0 } else { full }
+                v.col("main", ui.Box { h: .Fill }) { mut v =>
+                    if s.shell.screen is .Chat { draw_chat(mut v, s, room) }
+                    else if project { draw_area(mut v, s.shell, room) }
+                    else { draw_web(mut v, s.shell) }
                 }
+                if split { v.col("side", ui.Box { w: .Fixed { pt: DOCK_W + 24.0 }, h: .Fill, style: v.style(ui.Style { pad: ui.Insets.all(12.0) }) }) { mut v => draw_dock(mut v, s) } }
             }
         }
-        if s.shell.menu { draw_menu(mut v) }
+        if project && !web { draw_over(mut v, s) }
+        if s.shell.screen is .Catalog { draw_drawer(mut v, s.shell) }
+        if s.shell.menu is .Areas || (s.shell.menu is .More && (!web || beside(s.shell))) { draw_menu(mut v, s.shell) }
     }
 }

@@ -5,11 +5,13 @@ namespace fabchat
 pub struct ProjectRow { pub id: str, pub name: str, pub path: str, pub updated: str }
 pub struct ThreadRow { pub id: str, pub title: str, pub project: str, pub agent: str }
 pub struct FileRow { pub path: str, pub size: u64 }
-pub struct BomRow { pub refs: str, pub name: str, pub kind: str, pub qty: str, pub part: str }
+pub struct BomRow { pub refs: str, pub name: str, pub kind: str, pub qty: u64, pub part: str }
+/// The parts of one build. `review` counts the boards whose parts were not read by KiCad itself.
+pub struct Bom { pub lines: Vec<BomRow>, pub boards: u64, pub review: u64 }
 pub struct Finding { pub source: str, pub severity: str, pub rule: str, pub text: str, pub items: Vec<str> }
-pub struct Design { pub name: str, pub owner: str, pub text: str, pub license: str, pub url: str }
+/// `from` is the owner and repository.
+pub struct Design { pub id: str, pub name: str, pub from: str }
 pub struct Order { pub reasons: Vec<str>, pub drc: str, pub erc: str }
-pub struct Toggle { pub key: str, pub label: str, pub hint: str, pub on: bool }
 
 pub struct Core { pub base: str, pub token: str }
 
@@ -40,11 +42,6 @@ priv fn rows<T>(v: std.json.Value, read: |std.json.Value| -> T) -> Vec<T> {
 priv fn child_rows<T>(v: std.json.Value, key: str, read: |std.json.Value| -> T) -> Vec<T> {
     let .Some(list) = v.get_view(key) else { return [] }
     if list.is_array() { rows(list, read) } else { [] }
-}
-
-priv fn number_text(v: std.json.Value, key: str) -> str {
-    let .Some(n) = v.get_view(key) else { return "" }
-    n.encode()
 }
 
 pub fn decode_projects(src: str) -> Vec<ProjectRow> fails { std.json.Bad } {
@@ -80,28 +77,21 @@ pub fn decode_order(src: str) -> Order fails { std.json.Bad } {
 pub fn decode_catalog(src: str) -> Vec<Design> fails { std.json.Bad } {
     let v = std.json.Value.parse(src)?
     child_rows(v, "projects") { p => Design {
-        name: text_of(p, "name"), owner: text_of(p, "ownerSlug"), text: text_of(p, "description"), url: text_of(p, "homepageUrl")
-        license: if p.get_view("source") is .Some(from) { text_of(from, "license") } else { "" }
+        id: text_of(p, "id"), name: text_of(p, "name")
+        from: if p.get_view("source") is .Some(at) { "${text_of(at, "owner")} / ${text_of(at, "repository")}" } else { text_of(p, "ownerSlug") }
     } }
-}
-
-/// The settings that are a plain switch. The rest of the settings page is still the web one.
-pub fn decode_toggles(src: str) -> Vec<Toggle> fails { std.json.Bad } {
-    let v = std.json.Value.parse(src)?
-    let names = [
-        ("autoInstallEngines", "Install routing engines when needed", "Downloads a router the first time a board needs it."),
-        ("keepCoreRunning", "Keep the core running", "Work continues after the window closes."),
-        ("webmcpWriteTools", "Allow WebMCP write tools", "Lets browser agents change projects."),
-        ("errorReporting", "Send error reports", "Sends crashes and failed actions."),
-        ("productAnalytics", "Send usage statistics", "Sends which features are used."),
-    ]
-    [Toggle { key: n.0.clone(), label: n.1.clone(), hint: n.2.clone(), on: if v.get_view(n.0) is .Some(b) { b.as_bool() ?? false } else { false } } for n in names]
 }
 
 /// `/tools/bom_read` answers with a job. This is the id to ask for.
 pub fn decode_job_id(src: str) -> str fails { std.json.Bad } { text_of(std.json.Value.parse(src)?, "jobId") }
 
-pub enum BomState { Waiting, Ready { lines: Vec<BomRow> }, Failed { why: str } }
+/// A job's status and, when it failed, why.
+pub fn decode_job_status(src: str) -> (str, str) fails { std.json.Bad } {
+    let v = std.json.Value.parse(src)?
+    (text_of(v, "status"), text_of(v, "error"))
+}
+
+pub enum BomState { Waiting, Ready { bom: Bom }, Failed { why: str } }
 
 pub fn decode_bom_job(src: str) -> BomState fails { std.json.Bad } {
     let v = std.json.Value.parse(src)?
@@ -110,10 +100,14 @@ pub fn decode_bom_job(src: str) -> BomState fails { std.json.Bad } {
     if status != "done" { return .Failed { why: text_of(v, "error") } }
     let .Some(result) = v.get_view("result") else { return .Failed { why: "The parts list came back empty." } }
     let .Some(bom) = result.get_view("json") else { return .Failed { why: "The parts list came back empty." } }
-    .Ready { lines: child_rows(bom, "lines") { l => BomRow {
-        refs: std.text.join(child_rows(l, "refs") { r => r.as_str() ?? "" }, ", ")
-        name: text_of(l, "name"), kind: text_of(l, "kind"), qty: number_text(l, "qty"), part: text_of(l, "mpn")
-    } } }
+    let sources = child_rows(bom, "coverage") { c => text_of(c, "status") }
+    let boards = 0u64
+    let review = 0u64
+    for status in sources { if status != "unused" { boards += 1; if status != "native-schematic" { review += 1 } } }
+    .Ready { bom: Bom { boards, review, lines: child_rows(bom, "lines") { l => BomRow {
+        refs: std.text.join(child_rows(l, "refs") { r => r.as_str() ?? "" }, " ")
+        name: text_of(l, "name"), kind: text_of(l, "kind"), qty: if l.get_view("qty") is .Some(n) { n.as_u64() ?? 0 } else { 0 }, part: text_of(l, "mpn")
+    } } } }
 }
 
 priv fn finding(v: std.json.Value, source: str, open: bool) -> Finding {
@@ -145,6 +139,14 @@ pub fn decode_findings(src: str, source: str) -> Vec<Finding> fails { std.json.B
     let out: Vec<Finding> = []
     add_findings(v, source, mut out)
     out
+}
+
+/// The saved picture the overview shows, best first. Blood cannot read the app's SVG drawings.
+pub fn board_picture(files: Vec<FileRow>) -> str {
+    for name in ["renders/top.png", "renders/pcb-top.png", "renders/board-top.png", "renders/perspective.png", "renders/board.png", "renders/pcb.png"] {
+        for f in files { if f.path == name { return name.clone() } }
+    }
+    ""
 }
 
 pub fn file_url(project: str, path: str) -> str {
@@ -201,6 +203,12 @@ priv fn run_job(c: Core, mut state: State, job: Job) needs { http.Client, std.sy
             let wanted = std.mem.replace(mut state.shell.open_next, "")
             for f in 0..state.shell.files.len() { if state.shell.files[f].path == wanted { go(mut state.shell, .File { ix: f }) } }
             if body_of(mut state.shell, c.call(.Get, "/projects/${id}/order", "")) is .Some(b) { state.shell.order = .Some(decode_order(b)?) }
+            let picture = board_picture(state.shell.files)
+            if !picture.is_empty() && state.shell.board_image is .None {
+                if c.call(.Get, file_url(id, picture), "") is .Ok { resp } {
+                    state.shell.picture = try { .Some(image.decode(resp.bytes(), image.Caps {})?) } catch { _ => .None }
+                }
+            }
         }
         .Bom { project } => {
             if body_of(mut state.shell, c.call(.Post, "/tools/bom_read", "{\"args\":{},\"project\":${quoted(project)}}")) is .Some(b) {
@@ -212,24 +220,45 @@ priv fn run_job(c: Core, mut state: State, job: Job) needs { http.Client, std.sy
             let .Some(b) = body_of(mut state.shell, c.call(.Get, "/jobs/${id}", "")) else { return }
             match decode_bom_job(b)? {
                 .Waiting => state.shell.jobs.push(.BomResult { project: project.clone(), job: id.clone() })
-                .Ready { lines } => { state.shell.bom = .Some(move lines) }
-                .Failed { why } => { state.shell.bom = .Some([]); state.shell.error = move why }
+                .Ready { bom } => { state.shell.bom = .Some(move bom) }
+                .Failed { why } => { state.shell.bom = .Some(Bom { lines: [], boards: 0, review: 0 }); state.shell.error = move why }
             }
         }
         .Checks { project } => {
             let all: Vec<Finding> = []
-            let any = false
+            let drc = false
+            let erc = false
             for report in [("reports/drc.json", "PCB"), ("reports/erc.json", "Schematic")] {
                 if body_of(mut state.shell, c.call(.Get, file_url(project, report.0), "")) is .Some(b) {
-                    any = true
+                    if report.1 == "PCB" { drc = true } else { erc = true }
                     for f in decode_findings(b, report.1)? { all.push(f.clone()) }
                 }
             }
-            if any && project_is_open(state.shell, project) { state.shell.findings = .Some(move all) }
+            if !project_is_open(state.shell, project) { return }
+            state.shell.has_drc = drc; state.shell.has_erc = erc
+            if drc || erc { state.shell.findings = .Some(move all) }
+        }
+        .RunCheck { project, check } => {
+            let schematic = state.shell.files.is_empty() || state.shell.files.any { f => f.path == "board.kicad_sch" }
+            // The same arguments as the app's own button.
+            let args = if check == "drc" { "{\"severity\":\"project\",\"refillZones\":true,\"schematicParity\":${schematic}}" } else { "{}" }
+            match body_of(mut state.shell, c.call(.Post, "/tools/${check}", "{\"args\":${args},\"project\":${quoted(project)}}")) {
+                .Some(b) => state.shell.jobs.push(.CheckResult { project: project.clone(), job: decode_job_id(b)? })
+                .None => { state.shell.running = "" }
+            }
+        }
+        .CheckResult { project, job: id } => {
+            let answer = body_of(mut state.shell, c.call(.Get, "/jobs/${id}", ""))
+            let .Some(b) = answer else { state.shell.running = ""; return }
+            let status = decode_job_status(b)?
+            if status.0 == "queued" || status.0 == "running" { state.shell.jobs.push(.CheckResult { project: project.clone(), job: id.clone() }); return }
+            state.shell.running = ""
+            if status.0 != "done" { state.shell.error = if status.1.is_empty() { "The check did not finish." } else { status.1.clone() } }
+            if project_is_open(state.shell, project) { state.shell.jobs.push(.Checks { project: project.clone() }) }
         }
         .Notes { project } => {
             let text = body_of(mut state.shell, c.call(.Get, file_url(project, "NOTES.md"), "")) ?? ""
-            if project_is_open(state.shell, project) { state.shell.notes = .Some(parse_markdown(text)) }
+            if project_is_open(state.shell, project) { state.shell.notes = .Some(parse_markdown(text)); state.shell.notes_text = move text }
         }
         .Text { project, path } => {
             if body_of(mut state.shell, c.call(.Get, file_url(project, path), "")) is .Some(b) {
@@ -253,11 +282,8 @@ priv fn run_job(c: Core, mut state: State, job: Job) needs { http.Client, std.sy
             let next = State.new(decode_thread(b)?)
             state.messages = std.mem.replace(mut next.messages, [])
             state.docs = std.mem.replace(mut next.docs, [])
+            state.shell.to_end = true
         }
         .Catalog => if body_of(mut state.shell, c.call(.Get, "/opensource", "")) is .Some(b) { state.shell.designs = decode_catalog(b)? }
-        .Settings => if body_of(mut state.shell, c.call(.Get, "/settings", "")) is .Some(b) { state.shell.toggles = decode_toggles(b)? }
-        .Save { key, on } => {
-            if body_of(mut state.shell, c.call(.Patch, "/settings", "{${quoted(key)}:${on}}")) is .Some(b) { state.shell.toggles = decode_toggles(b)? }
-        }
     }
 }
