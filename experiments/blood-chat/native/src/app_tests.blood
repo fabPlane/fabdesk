@@ -71,8 +71,11 @@ test "the area menu opens areas, and tabs and the chat button work" {
     assert r.s.shell.assist && r.s.shell.to_end
     r.press(front_id(["over", "dock", "head", "grow"]))
     assert r.s.shell.screen is .Chat && r.scene.rect_of(thread_id(r.s.shell)) is .Some(_)
+    r.s.shell.jobs = []
+    r.s.shell.to_end = false
     r.press(front_id(["page", "header", "canvas"]))
-    assert r.s.shell.screen is .Project && r.s.shell.area == parts.0
+    // The parts are still there, and the chat beside them goes to its newest message again.
+    assert r.s.shell.screen is .Project && r.s.shell.area == parts.0 && r.s.shell.jobs.is_empty() && r.s.shell.to_end
 }
 
 test "a project opens with its chat, and the title lists the others" {
@@ -188,6 +191,14 @@ test "a picture opens in the web view and a text file does not" {
     assert web_target(s) is .None
 }
 
+test "the overview takes the app's best saved picture first" {
+    let files: Vec<FileRow> = []
+    for path in ["renders/schematic.svg", "renders/pcb.svg", "renders/board.png", "renders/Top.PNG", "renders/schematic.png", "top.png"] { files.push(FileRow { path: path.clone(), size: 1 }) }
+    let found = board_pictures(files)
+    assert found.len() == 4 && found[0] == "renders/Top.PNG" && found[1] == "renders/board.png"
+    assert found[2] == "renders/pcb.svg" && found[3] == "renders/schematic.svg"
+}
+
 test "searches, the build quantity and the file list" {
     let s = Shell { areas: areas(), projects: [ProjectRow { id: "p", name: "One", path: "", updated: "" }] }
     s.bom = .Some(Bom { boards: 1, review: 0, lines: [BomRow { refs: "C1 C2", name: "100nF", kind: "pcb", qty: 2, part: "" }, BomRow { refs: "R1", name: "10k", kind: "pcb", qty: 1, part: "RC0603" }] })
@@ -227,6 +238,7 @@ test "a check runs once at a time" {
     go(mut s, .Run { drc: true })
     go(mut s, .Run { drc: false })
     assert s.running == "drc" && s.jobs.len() == 1 && s.jobs[0] == .RunCheck { project: "p", check: "drc" }
+    assert check_tool("drc") == "verify_drc" && check_tool("erc") == "verify_erc"
     assert decode_job_status("{\"status\":\"failed\",\"error\":\"no board\"}")? == ("failed", "no board")
 }
 

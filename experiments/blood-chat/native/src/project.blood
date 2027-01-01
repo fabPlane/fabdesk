@@ -65,6 +65,16 @@ fn pill(mut v: ui.View<Msg>, key: str, icon: str, text: str, size: f32, color: u
     }
 }
 
+/// The app's `Badge`. Blood draws no border around a text, so a row carries it.
+priv fn badge(mut v: ui.View<Msg>, text: str, color: ui.Color, plain_look: bool) {
+    let st = v.style(ui.Style {
+        corners: .Capsule, border_w: 1.0, pad: ui.Insets.xy(8.0, 3.0)
+        border: .Some(if plain_look { edge() } else { ui.Color.over_srgb(panel_low(), color, 0.3) })
+        bg: .Some(if plain_look { ui.Color.clear() } else { ui.Color.over_srgb(panel_low(), color, 0.15) })
+    })
+    v.row("tag", ui.Box { w: .Hug, h: .Hug, align: .Center, style: st }) { mut v => words(mut v, "label", text, 11.0, ui.FACE_MEDIUM, color) }
+}
+
 priv fn heading(mut v: ui.View<Msg>, title: str, size: f32, text: str) {
     v.col("heading", ui.Box { gap: 8.0 }) { mut v =>
         words(mut v, "title", title, size, ui.FACE_SEMIBOLD, ink())
@@ -103,16 +113,17 @@ pub fn draw_bar(mut v: ui.View<Msg>, s: Shell) {
                 let h: f32 = if review { 36.0 } else { 30.0 }
                 let one = v.style(ui.Style {
                     radius: if review { 0.0 } else { 5.0 }, pad: ui.Insets.xy(if review { 16.0 } else { 15.0 }, 0.0), hover_bg: .Some(if on && !review { accent() } else { panel() })
-                    bg: .Some(if !on { ui.Color.clear() } else if review { accent().with_alpha(0.12) } else { accent() })
+                    bg: .Some(if !on { ui.Color.clear() } else if review { ui.Color.over_srgb(panel_low(), accent(), 0.07) } else { accent() })
                 })
                 v.row("tab-${t}", ui.Box { w: .Hug, h: .Fixed { pt: h }, align: .Center, style: one }) { mut v =>
-                    v.on_click(.Nav { to: .Tab { ix: t } })
-                    v.describe_click_label(a.tabs[t].label)
-                    words(mut v, "label", a.tabs[t].label, 12.0, ui.FACE_MEDIUM, if !on { ink() } else if review { accent() } else { dark_ink() })
+                    // Blood takes a painted mark only before the first child.
                     if on && review {
                         let w = v.measure_text(a.tabs[t].label, ui.Font.sized(12.0, ui.FACE_MEDIUM)) + 32.0
                         let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(0.0, h - 2.0, w, 2.0), fill: accent() })
                     }
+                    v.on_click(.Nav { to: .Tab { ix: t } })
+                    v.describe_click_label(a.tabs[t].label)
+                    words(mut v, "label", a.tabs[t].label, 12.0, ui.FACE_MEDIUM, if !on { ink() } else if review { accent() } else { dark_ink() })
                 }
             }
         }
@@ -182,12 +193,12 @@ priv fn draw_overview(mut v: ui.View<Msg>, s: Shell, p: u64) {
         air(mut v, "air", 30.0)
         heading(mut v, "Project overview", 24.0, "Select your board to open its tools.")
         air(mut v, "air2", 16.0)
-        let st = v.style(ui.Style { radius: 12.0, bg: .Some(ui.Color.clear()), hover_bg: .Some(panel_low().with_alpha(0.5)) })
+        let st = v.style(ui.Style { radius: 12.0, bg: .Some(ui.Color.clear()), hover_bg: .Some(ui.Color.over_srgb(bg(), panel_low(), 0.5)) })
         v.col("board", ui.Box { h: .Fill, gap: 18.0, align: .Center, justify: .Center, style: st }) { mut v =>
             v.on_click(.Nav { to: place_of(s, "boards", "pcb") })
             v.describe_click_label("Open the PCB")
             if s.board_image is .Some(pic) {
-                let k = std.num.min(std.num.min((v.vp().w - 120.0) / pic.w, (v.vp().h - 490.0) / pic.h), 1.0)
+                let k = std.num.min(std.num.min(std.num.min(v.vp().w - 120.0, 836.0) / pic.w, (v.vp().h - 490.0) / pic.h), 1.0)
                 if k > 0.0 { v.image("pic", ui.Size { w: pic.w * k, h: pic.h * k }, pic.id) }
             } else {
                 symbol(mut v, "icon", "cpu", 64.0, 52.0, muted())
@@ -198,7 +209,7 @@ priv fn draw_overview(mut v: ui.View<Msg>, s: Shell, p: u64) {
         v.row("main", ui.Box { gap: 14.0, align: .Center, justify: .Center }) { mut v =>
             words(mut v, "label", "Main board", 12.0, ui.FACE_SEMIBOLD, ink())
             press(mut v, "name", "cpu", cut(board_name(s.files, s.projects[p].name), 40), 36.0, 12.0, .Border, place_of(s, "boards", "pcb"))
-            words(mut v, "schematic", if schematic { "Schematic available" } else { "No schematic yet" }, 12.0, ui.FACE_REGULAR, muted())
+            words(mut v, "schematic", if schematic { "Schematic available" } else { "No schematic source" }, 12.0, ui.FACE_REGULAR, muted())
         }
         air(mut v, "air4", 14.0)
         v.row("facts", ui.Box { gap: 12.0, align: .Center, justify: .Center }) { mut v =>
@@ -208,7 +219,7 @@ priv fn draw_overview(mut v: ui.View<Msg>, s: Shell, p: u64) {
             if s.order is .Some(o) {
                 v.rect("line2", ui.Box { w: .Fixed { pt: 1.0 }, h: .Fixed { pt: 44.0 }, style: v.style(ui.Style { bg: .Some(edge()) }) })
                 let n = o.reasons.len()
-                fact(mut v, "ready", if n == 0 { "checkmark.circle" } else { "exclamationmark.triangle" }, if n == 0 { "Ready" } else { "Needs review" }, if n == 1 { "1 readiness note" } else { "${n} readiness notes" }, if n == 0 { accent() } else { warning() }, place_of(s, "review", "drc"))
+                fact(mut v, "ready", if n == 0 { "checklist" } else { "exclamationmark.triangle" }, if n == 0 { "Review readiness" } else { "Needs review" }, if n == 0 { "DRC / ERC & readiness" } else if n == 1 { "1 readiness note" } else { "${n} readiness notes" }, if n == 0 { muted() } else { warning() }, place_of(s, "review", "drc"))
             }
         }
     }
@@ -269,7 +280,7 @@ priv fn draw_parts(mut v: ui.View<Msg>, s: Shell) {
             words(mut v, "label", "Included boards and hardware", 13.0, ui.FACE_MEDIUM, ink())
             let boards = if bom.boards == 1 { "1 board" } else { "${bom.boards} boards" }
             if bom.review == 0 { pill(mut v, "badge", "", boards, 11.0, muted(), panel()) }
-            else { pill(mut v, "badge", "", if bom.review == 1 { "${boards} · 1 design needs review" } else { "${boards} · ${bom.review} designs need review" }, 11.0, warning(), warning().with_alpha(0.16)) }
+            else { pill(mut v, "badge", "", if bom.review == 1 { "${boards} · 1 design needs review" } else { "${boards} · ${bom.review} designs need review" }, 11.0, warning(), ui.Color.over_srgb(panel_low(), warning(), 0.16)) }
             v.spacer("push", .Fill, .Fixed { pt: 1.0 })
             symbol(mut v, "open", "chevron.right", 14.0, 12.0, ink())
         }
@@ -306,11 +317,11 @@ priv fn draw_parts(mut v: ui.View<Msg>, s: Shell) {
                     v.row("row", ui.Box { h: .Fixed { pt: 46.0 }, align: .Center }) { mut v =>
                         v.spacer("pad", .Fixed { pt: 40.0 }, .Fixed { pt: 1.0 })
                         cell(mut v, "ix", "${i + 1}", .Fixed { pt: 40.0 }, 12.0, ui.FACE_REGULAR, muted())
-                        cell(mut v, "ref", l.refs, .Fixed { pt: 130.0 }, 12.0, ui.FACE_MONO, ink())
+                        cell(mut v, "ref", l.refs, .Fixed { pt: 118.0 }, 11.0, ui.FACE_MONO, ink())
+                        v.spacer("gap", .Fixed { pt: 12.0 }, .Fixed { pt: 1.0 })
                         cell(mut v, "part", l.name, .Fill, 12.0, ui.FACE_MEDIUM, ink())
                         v.row("type", ui.Box { w: .Fixed { pt: 100.0 }, align: .Center }) { mut v =>
-                            let tag = v.style(ui.Style { corners: .Capsule, border_w: 1.0, border: .Some(edge()), pad: ui.Insets.xy(8.0, 3.0), font: ui.Font.sized(11.0, ui.FACE_MEDIUM), color: .Some(ink()) })
-                            v.text("tag", kind_label(l.kind), tag)
+                            badge(mut v, kind_label(l.kind), ink(), true)
                         }
                         cell(mut v, "each", "${l.qty}", .Fixed { pt: 90.0 }, 12.0, ui.FACE_REGULAR, ink())
                         cell(mut v, "all", "${l.qty * builds}", .Fixed { pt: 120.0 }, 12.0, ui.FACE_REGULAR, ink())
@@ -350,7 +361,7 @@ priv fn check_card(mut v: ui.View<Msg>, s: Shell, drc: bool) {
     let source = if drc { "PCB" } else { "Schematic" }
     let busy = s.running == if drc { "drc" } else { "erc" }
     let st = v.style(ui.Style { radius: 12.0, border_w: 1.0, border: .Some(edge()), bg: .Some(panel_low()), pad: ui.Insets.all(24.0) })
-    v.col(if drc { "pcb" } else { "schematic" }, ui.Box { h: .Fixed { pt: 276.0 }, gap: 16.0, style: st }) { mut v =>
+    v.col(if drc { "pcb" } else { "schematic" }, ui.Box { h: .Fixed { pt: 282.0 }, gap: 16.0, style: st }) { mut v =>
         v.row("head", ui.Box { gap: 12.0, align: .Center }) { mut v =>
             symbol(mut v, "icon", if drc { "cpu" } else { "point.3.connected.trianglepath.dotted" }, 24.0, 20.0, accent())
             v.col("words", ui.Box { gap: 5.0 }) { mut v =>
@@ -360,7 +371,7 @@ priv fn check_card(mut v: ui.View<Msg>, s: Shell, drc: bool) {
         }
         if busy { pill(mut v, "state", "hourglass", if drc { "Checking PCB…" } else { "Checking schematic…" }, 12.0, ink(), panel()) }
         else if saved { pill(mut v, "state", "info.circle", if drc { "Source not verified" } else { "Saved report · source unverified" }, 12.0, ink(), panel()) }
-        else { pill(mut v, "state", "exclamationmark.triangle", "Not checked yet", 12.0, warning(), warning().with_alpha(0.12)) }
+        else { pill(mut v, "state", "exclamationmark.triangle", "Not checked yet", 12.0, warning(), ui.Color.over_srgb(panel_low(), warning(), 0.12)) }
         if saved { words(mut v, "count", "Saved report: ${check_count(s, source, "error")} errors · ${check_count(s, source, "warning")} warnings", 12.0, ui.FACE_MEDIUM, ink()) }
         let help = if drc { if saved { "Review the saved findings. A matching source alone is not a pass." } else { "Run checks on the saved PCB. Schematic comparison is included when its source is available." } }
             else if saved { "Schematic freshness is not verified here. Run again after edits; review the results before relying on them." }
@@ -421,8 +432,7 @@ priv fn draw_checks(mut v: ui.View<Msg>, s: Shell) {
                         cell(mut v, "src", if f.source == "PCB" { "DRC" } else { "ERC" }, .Fixed { pt: 68.0 }, 12.0, ui.FACE_MONO, muted())
                         v.row("severity", ui.Box { w: .Fixed { pt: 123.0 }, align: .Center }) { mut v =>
                             let color = if f.severity == "error" { danger() } else if f.severity == "warning" { warning() } else { muted() }
-                            let tag = v.style(ui.Style { corners: .Capsule, border_w: 1.0, border: .Some(color.with_alpha(0.5)), bg: .Some(color.with_alpha(0.16)), pad: ui.Insets.xy(8.0, 3.0), font: ui.Font.sized(11.0, ui.FACE_MEDIUM), color: .Some(color) })
-                            v.text("tag", f.severity, tag)
+                            badge(mut v, f.severity, color, false)
                         }
                         cell(mut v, "type", f.rule, .Fixed { pt: 226.0 }, 12.0, ui.FACE_MONO, ink())
                         v.col("words", ui.Box { gap: 5.0 }) { mut v =>
@@ -437,7 +447,8 @@ priv fn draw_checks(mut v: ui.View<Msg>, s: Shell) {
 }
 
 priv fn empty(mut v: ui.View<Msg>, h: f32, icon: str, title: str, text: str) {
-    v.col("empty", ui.Box { h: if h == 0.0 { .Fill } else { .Fixed { pt: h } }, gap: 14.0, align: .Center, justify: .Center }) { mut v =>
+    let st = if h == 0.0 { ui.StyleId.none() } else { v.style(ui.Style { radius: 12.0, border_w: 1.0, border: .Some(edge()), bg: .Some(ui.Color.over_srgb(bg(), panel_low(), 0.8)) }) }
+    v.col("empty", ui.Box { style: st, h: if h == 0.0 { .Fill } else { .Fixed { pt: h } }, gap: 14.0, align: .Center, justify: .Center }) { mut v =>
         symbol(mut v, "icon", icon, 30.0, 24.0, muted())
         words(mut v, "title", title, 14.0, ui.FACE_SEMIBOLD, ink())
         words(mut v, "text", text, 12.5, ui.FACE_REGULAR, muted())
@@ -449,10 +460,10 @@ pub fn file_kind(path: str) -> (str, str) {
     let parts = std.text.split(path, "/")
     let dots = std.text.split(parts[parts.len() - 1], ".")
     let end = if dots.len() < 2 { "txt" } else { std.text.lower(dots[dots.len() - 1]) }
-    for known in [("kicad_pcb", "PCB", "cpu"), ("kicad_sch", "SCH", "point.3.connected.trianglepath.dotted"), ("pdf", "PDF", "doc.richtext"), ("png", "PNG", "photo"), ("jpg", "JPG", "photo"), ("svg", "SVG", "photo"), ("step", "STEP", "cube"), ("glb", "GLB", "cube"), ("stl", "STL", "cube"), ("json", "JSON", "curlybraces"), ("kicad_pro", "KICAD_PRO", "curlybraces"), ("kicad_sym", "KICAD_SYM", "curlybraces"), ("kicad_mod", "KICAD_MOD", "curlybraces"), ("csv", "CSV", "tablecells"), ("txt", "TXT", "doc.text"), ("md", "MD", "doc.text")] {
+    for known in [("kicad_pcb", "PCB", "cpu"), ("kicad_sch", "SCH", "point.3.connected.trianglepath.dotted"), ("pdf", "PDF", "doc.richtext"), ("png", "PNG", "photo"), ("jpg", "JPG", "photo"), ("svg", "SVG", "photo"), ("step", "STEP", "cube"), ("glb", "GLB", "cube"), ("stl", "STL", "cube"), ("json", "JSON", "curlybraces"), ("kicad_pro", "KICAD_PRO", "curlybraces"), ("kicad_prl", "KICAD_PRL", "curlybraces"), ("kicad_sym", "KICAD_SYM", "curlybraces"), ("kicad_mod", "KICAD_MOD", "curlybraces"), ("csv", "CSV", "tablecells"), ("txt", "TXT", "doc.text"), ("md", "MD", "doc.text")] {
         if known.0 == end { return (known.1.clone(), known.2.clone()) }
     }
-    (move end, "doc.text")
+    (std.text.upper(end), "doc.text")
 }
 
 pub struct TreeRow { pub file: u64, pub folder: bool, pub open: bool, pub depth: u64, pub name: str }
@@ -495,7 +506,7 @@ priv fn draw_file_list(mut v: ui.View<Msg>, s: Shell) {
         v.scroll("rows", ui.Box { h: .Fill, style: v.style(ui.Style { pad: ui.Insets.xy(0.0, 4.0) }) }) { mut v =>
             for row in file_tree(s) {
                 let on = !row.folder && s.file is .Some(open) && open == row.file
-                let st = v.style(ui.Style { bg: .Some(if on { accent().with_alpha(0.12) } else { ui.Color.clear() }), hover_bg: .Some(panel()), pad: ui.Insets { left: 12.0 + row.depth.to_f32() * 16.0, top: 0.0, right: 11.0, bottom: 0.0 } })
+                let st = v.style(ui.Style { bg: .Some(if on { ui.Color.over_srgb(panel_low(), accent(), 0.12) } else { ui.Color.clear() }), hover_bg: .Some(panel()), pad: ui.Insets { left: 12.0 + row.depth.to_f32() * 16.0, top: 0.0, right: 11.0, bottom: 0.0 } })
                 v.row(if row.folder { "dir-${row.name}" } else { "file-${row.file}" }, ui.Box { h: .Fixed { pt: 34.0 }, gap: 7.0, align: .Center, style: st }) { mut v =>
                     v.on_click(.Nav { to: if row.folder { .Folder { ix: row.file } } else { .File { ix: row.file } } })
                     v.describe_click_label(row.name)
@@ -530,7 +541,7 @@ priv fn draw_files(mut v: ui.View<Msg>, s: Shell, width: f32) {
                 symbol(mut v, "icon", kind.1, 16.0, 13.0, muted())
                 words(mut v, "name", s.files[f].path, 13.0, ui.FACE_REGULAR, ink())
                 v.spacer("push", .Fill, .Fixed { pt: 1.0 })
-                v.text("kind", kind.0, v.style(ui.Style { radius: 5.0, border_w: 1.0, border: .Some(edge()), pad: ui.Insets.xy(7.0, 3.0), font: ui.Font.sized(10.0, ui.FACE_REGULAR), color: .Some(muted()) }))
+                v.row("kind", ui.Box { w: .Hug, h: .Hug, align: .Center, style: v.style(ui.Style { radius: 5.0, border_w: 1.0, border: .Some(edge()), pad: ui.Insets.xy(7.0, 3.0) }) }) { mut v => words(mut v, "label", kind.0, 10.0, ui.FACE_REGULAR, muted()) }
                 words(mut v, "size", size_label(s.files[f].size), 10.0, ui.FACE_REGULAR, muted())
             }
             rule(mut v, "line")
@@ -547,7 +558,7 @@ priv fn draw_notes(mut v: ui.View<Msg>, s: Shell, width: f32) {
         v.row("head", ui.Box { gap: 8.0, align: .Center }) { mut v =>
             heading(mut v, "Project notes", 28.0, "Decisions, requirements and open questions shared across this project.")
             press(mut v, "view", "", if s.raw_notes { "Preview" } else { "Edit notes" }, 32.0, 12.0, .Ghost, .RawNotes { on: !s.raw_notes })
-            pill(mut v, "saved", "", "Saved", 12.0, muted(), accent().with_alpha(0.25))
+            v.row("saved", ui.Box { w: .Hug, h: .Fixed { pt: 32.0 }, align: .Center, style: v.style(ui.Style { radius: 8.0, bg: .Some(ui.Color.over_srgb(bg(), accent(), 0.45)), pad: ui.Insets.xy(12.0, 0.0) }) }) { mut v => words(mut v, "label", "Saved", 12.0, ui.FACE_SEMIBOLD, dark_ink()) }
         }
         air(mut v, "air", 22.0)
         let st = v.style(ui.Style { radius: 12.0, border_w: 1.0, border: .Some(edge()), bg: .Some(panel_low()), clip_children: true })

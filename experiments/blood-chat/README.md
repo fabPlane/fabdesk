@@ -5,14 +5,21 @@
 draws the window, navigation, lists, chat and tables. Where Blood cannot draw a view, the window embeds
 fabdesk's existing React view in a `WKWebView`.
 
-![The 3D board: Blood draws the sidebar and tabs, the web view draws the rest](screenshots/app-boards-3d.png)
+![The 3D board: Blood draws the title bar and the chat button, the web view draws the rest](screenshots/app-boards-3d.png)
 
 The home screen follows [the current app's](screenshots/electron-home.png):
 
 ![Home, drawn by Blood](screenshots/app-home.png)
 
-More: [projects, all native](screenshots/app-home-projects.png), [parts, all native](screenshots/app-parts-bom.png), [chat, all native](screenshots/app-chat.png),
-[schematic](screenshots/app-boards-schematic.png) and [mechanical](screenshots/app-mechanical-cad.png) in the web view.
+All native: [overview](screenshots/app-overview.png) and [its area menu](screenshots/app-areas.png),
+[parts](screenshots/app-parts-bom.png) and [with the chat open](screenshots/app-parts-chat.png),
+[checks](screenshots/app-checks.png), [files](screenshots/app-files.png), [a text file](screenshots/app-files-notes-md.png),
+[notes](screenshots/app-notes.png), [chat](screenshots/app-chat.png), [projects](screenshots/app-home-projects.png) and
+[open source](screenshots/app-catalog.png).
+
+In the web view: [2D](screenshots/app-boards-pcb.png), 3D [with the chat](screenshots/app-boards-3d-chat.png) and
+[with the "⋯" menu](screenshots/app-boards-3d-more.png), [status](screenshots/app-status.png),
+[settings](screenshots/app-settings.png) (this Mac's home folder is shown as `~`) and [inventory](screenshots/app-inventory.png).
 
 ## Who draws what
 
@@ -22,7 +29,7 @@ More: [projects, all native](screenshots/app-home-projects.png), [parts, all nat
 | Web view, needed | 2D, 3D, layers, schematic, routing, placement, artwork, connections, history, mechanical, output library, models and video, changes, sketch, model files | three.js, Excalidraw, video and interactive SVG canvases. Blood has an `svg` package, but it does not draw text and was not tried |
 | Web view, for now | The New project and Import dialogs, pictures, export files, updates, comments, work, parts inventory, full settings | Pictures, forms and lists that Blood could likely draw; not ported |
 
-The native screens are simpler than the app's. They mostly read: notes cannot be edited, checks cannot be run,
+The native screens are simpler than the app's. PCB and schematic checks run, but notes cannot be edited,
 sending a chat message is off (it would start a real agent), so the home screen's text box and
 sketch, image and artwork buttons do nothing yet, and Approve or an answer changes only this window.
 
@@ -31,7 +38,8 @@ sketch, image and artwork buttons do nothing yet, and Approve or an answer chang
 - One web view, opened once and moved between places, so switching views does not reload the page.
 - Blood owns navigation. It calls `window.fabEmbed.show(...)`; a button inside the page that opens another
   view reports back, and the native tabs follow.
-- `v.surface` reserves the space and `native/src/web_mac.m` (170 lines of Objective-C) puts the view there.
+- `v.surface` reserves the space and `native/src/web_mac.m` (190 lines of Objective-C) puts the view there.
+  The same file has macOS draw the board's SVG for the overview, because Blood reads no SVG files.
   Blood 0.0.28 ships no web view of its own, and `Window.run_with` has no hook between frames, so
   `main.blood` runs the event loop itself.
 - The core's token is passed by script, never in an address. The page cannot navigate away; web links open
@@ -48,11 +56,12 @@ the current app, not a replacement for it. It is macOS only.
 
 No matching measurement of the Electron app was taken, and the core is not included.
 
-**Checked:** 24 of 24 tests; every web view except Comments looked at in the window; switching between native
-and web tabs, typing into the page and back, and three window sizes, using events sent inside the app.
+**Checked:** 28 of 28 tests; every web view except Comments looked at in the window; switching between native
+and web tabs, typing into the page and back, three window sizes, both menus over native and web views, the parts
+search and build quantity, the chat dock, and both checks with 129 real findings, using events sent inside the app.
 Work and inventory showed only their sign-in screens.
 **Not checked:** a physical mouse or keyboard, orbiting or scrolling the 3D view, dragging the window edge, saving a
-setting, opening a picture from Files, and Checks with real findings. Scripted clicks in the page
+setting, and opening a picture from Files. Scripted clicks in the page
 right after typing were sometimes lost, New project's Create button among them; the cause was not found.
 
 Known limits: requests to the core block the window, a text file shows its first 20 KB, and chat
@@ -64,7 +73,7 @@ Against fabPlane 0.4.86 for Apple silicon, which is 1,326 MB installed:
 
 | | Electron app | Blood prototype |
 |---|---:|---:|
-| App frame and interface | 337 MB | about 73 MB: program 3.8, web views 23.9, darkline 45 |
+| App frame and interface | 337 MB | about 73 MB: program 3.9, web views 23.9, darkline 45 |
 | Core, KiCad and its libraries, routers | about 980 MB | the same |
 
 So a full Blood app would be about 1.05 GB installed, roughly 20% smaller. macOS supplies WebKit.
@@ -77,6 +86,8 @@ Apache-2.0), and its `reader-ffi` crate has a C interface that Blood can call th
 `pdf.blood` adds page, zoom, fit, scroll and drag, and draws only the part of the page that shows.
 
 ![A KiCad schematic PDF, drawn without the web view](screenshots/app-pdf.png)
+
+This picture is from before the screens were redrawn to match the app; the PDF pane now sits beside the file list.
 
 | KiCad schematic, M2 Max, Retina | |
 |---|---|

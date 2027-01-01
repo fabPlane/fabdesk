@@ -17,5 +17,5 @@
 /* Making or importing a project, and settings, are dialogs on their own here, so nothing is dimmed behind it. */
 .fd-embed:is([data-embed-area="create"], [data-embed-area="import"], [data-embed-area="settings"]) [role="presentation"] { background: var(--fd-bg); }
 
-.fd-embed .fd-embed-menu { position: absolute; right: 24px; top: -4px; }
+.fd-embed .fd-embed-menu { position: absolute; right: 24px; top: 0; }
 .fd-embed .fd-embed-menu > .fd-workspace-menu-content { display: block; position: static; width: 230px; }

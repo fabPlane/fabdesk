@@ -6,6 +6,7 @@ extern service WebHost {
     fn place(x: f32, y: f32, w: f32, h: f32, visible: u32) = "fabweb_place"
     fn eval(js: [u8]) = "fabweb_eval"
     fn poll(mut out: [u8]) -> u64 = "fabweb_poll"
+    fn svg(src: [u8], mut out: [u8]) -> u64 = "fabweb_svg"
     fn close() = "fabweb_close"
     fn capture(base: [u8], out: [u8]) = "fabweb_capture"
     fn captured() -> u32 = "fabweb_captured"

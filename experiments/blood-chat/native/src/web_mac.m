@@ -121,6 +121,28 @@ void fabweb_eval(const uint8_t *js, size_t len) {
 }
 
 /// Copies the next message from the page and returns its length, or 0 when there is none.
+/// Draws an SVG, such as KiCad's board drawing, as a PNG up to 1672 pixels wide: Blood reads no SVG.
+/// macOS draws it, without loading anything the file links to. Returns the PNG's length, or 0.
+uint64_t fabweb_svg(const uint8_t *src, size_t len, uint8_t *out, size_t cap) {
+    @autoreleasepool {
+        NSImage *image = [[NSImage alloc] initWithData:[NSData dataWithBytes:src length:len]];
+        NSSize size = image.size;
+        if (!(size.width >= 1 && size.height >= 1)) return 0;
+        double k = MIN(1672 / size.width, 1200 / size.height);
+        NSInteger w = MAX(1, lround(size.width * k)), h = MAX(1, lround(size.height * k));
+        NSBitmapImageRep *rep = [[NSBitmapImageRep alloc] initWithBitmapDataPlanes:NULL pixelsWide:w pixelsHigh:h bitsPerSample:8 samplesPerPixel:4 hasAlpha:YES isPlanar:NO colorSpaceName:NSDeviceRGBColorSpace bytesPerRow:0 bitsPerPixel:0];
+        if (!rep) return 0;
+        [NSGraphicsContext saveGraphicsState];
+        NSGraphicsContext.currentContext = [NSGraphicsContext graphicsContextWithBitmapImageRep:rep];
+        [image drawInRect:NSMakeRect(0, 0, w, h)];
+        [NSGraphicsContext restoreGraphicsState];
+        NSData *png = [rep representationUsingType:NSBitmapImageFileTypePNG properties:@{}];
+        if (png.length == 0 || png.length > cap) return 0;
+        memcpy(out, png.bytes, png.length);
+        return png.length;
+    }
+}
+
 uint64_t fabweb_poll(uint8_t *out, size_t cap) {
     while (g_web.inbox.count > 0) {
         NSData *next = g_web.inbox.firstObject;

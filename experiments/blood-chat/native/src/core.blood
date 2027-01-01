@@ -69,7 +69,9 @@ pub fn decode_files(src: str) -> Vec<FileRow> fails { std.json.Bad } {
 
 pub fn decode_order(src: str) -> Order fails { std.json.Bad } {
     let v = std.json.Value.parse(src)?
-    let reasons = child_rows(v, "reasons") { r => r.as_str() ?? "" }
+    // The app lists its warnings and reasons together.
+    let reasons = child_rows(v, "warnings") { r => r.as_str() ?? "" }
+    for r in child_rows(v, "reasons", { r => r.as_str() ?? "" }) { reasons.push(r.clone()) }
     let .Some(checks) = v.get_view("checks") else { return Order { reasons: move reasons, drc: "", erc: "" } }
     Order { reasons: move reasons, drc: text_of(checks, "drc"), erc: text_of(checks, "erc") }
 }
@@ -84,6 +86,9 @@ pub fn decode_catalog(src: str) -> Vec<Design> fails { std.json.Bad } {
 
 /// `/tools/bom_read` answers with a job. This is the id to ask for.
 pub fn decode_job_id(src: str) -> str fails { std.json.Bad } { text_of(std.json.Value.parse(src)?, "jobId") }
+
+/// The core's tool for the `drc` or `erc` check, as `tools.ts` in `packages/client-core` names them.
+pub fn check_tool(check: str) -> str { "verify_${check}" }
 
 /// A job's status and, when it failed, why.
 pub fn decode_job_status(src: str) -> (str, str) fails { std.json.Bad } {
@@ -141,12 +146,31 @@ pub fn decode_findings(src: str, source: str) -> Vec<Finding> fails { std.json.B
     out
 }
 
-/// The saved picture the overview shows, best first. Blood cannot read the app's SVG drawings.
-pub fn board_picture(files: Vec<FileRow>) -> str {
-    for name in ["renders/top.png", "renders/pcb-top.png", "renders/board-top.png", "renders/perspective.png", "renders/board.png", "renders/pcb.png"] {
-        for f in files { if f.path == name { return name.clone() } }
+/// The saved pictures the overview can show, best first, as `overviewBoardImages` in `packages/client-core` ranks them.
+pub fn board_pictures(files: Vec<FileRow>) -> Vec<str> {
+    let found: Vec<str> = []
+    for name in ["top", "pcb-top", "pcb_top", "board-top", "board_top", "populated-top", "release-top"] {
+        for end in [".png", ".jpg", ".jpeg", ".webp", ".svg"] { add_picture(mut found, files, "renders/${name}${end}") }
     }
-    ""
+    for name in ["bottom", "perspective", "side", "front", "isometric", "board", "pcb"] {
+        for end in [".png", ".jpg", ".jpeg", ".webp"] { add_picture(mut found, files, "renders/${name}${end}") }
+    }
+    add_picture(mut found, files, "renders/pcb.svg")
+    add_picture(mut found, files, "renders/schematic.svg")
+    found
+}
+
+priv fn add_picture(mut found: Vec<str>, files: Vec<FileRow>, path: str) {
+    for f in files { if f.path.lower() == path { found.push(f.path.clone()) } }
+}
+
+/// Reads a saved picture. macOS turns an SVG into a PNG first.
+priv fn read_picture(path: str, bytes: [u8]) -> Option<image.Image> needs { WebHost } {
+    if !path.lower().ends_with(".svg") { return try { .Some(image.decode(bytes, image.Caps {})?) } catch { _ => .None } }
+    let png = std.bytes.Bytes.zeroed(8_000_000)
+    let n = WebHost.svg(bytes, mut png.slice_mut(0, png.len()))
+    if n == 0 { return .None }
+    try { .Some(image.decode(png.view_range(0, n), image.Caps {})?) } catch { _ => .None }
 }
 
 pub fn file_url(project: str, path: str) -> str {
@@ -168,7 +192,7 @@ priv fn body_of(mut s: Shell, move r: Reply) -> Option<str> {
 
 /// Runs every queued request. Returns true when the window must redraw. An answer for a project
 /// that is no longer open is dropped.
-pub fn run_jobs(c: Core, mut state: State) -> bool needs { http.Client, std.sys.Clock, PdfHost } {
+pub fn run_jobs(c: Core, mut state: State) -> bool needs { http.Client, std.sys.Clock, PdfHost, WebHost } {
     if state.shell.jobs.is_empty() { return false }
     let jobs = std.mem.replace(mut state.shell.jobs, [])
     for job in jobs {
@@ -179,7 +203,7 @@ pub fn run_jobs(c: Core, mut state: State) -> bool needs { http.Client, std.sys.
 
 priv fn project_is_open(s: Shell, id: str) -> bool { if s.project is .Some(p) { s.projects[p].id == id } else { false } }
 
-priv fn run_job(c: Core, mut state: State, job: Job) needs { http.Client, std.sys.Clock, PdfHost } fails { std.json.Bad } {
+priv fn run_job(c: Core, mut state: State, job: Job) needs { http.Client, std.sys.Clock, PdfHost, WebHost } fails { std.json.Bad } {
     match job {
         .Home => {
             // Reloading must not move the open project or chat to another row.
@@ -203,10 +227,10 @@ priv fn run_job(c: Core, mut state: State, job: Job) needs { http.Client, std.sy
             let wanted = std.mem.replace(mut state.shell.open_next, "")
             for f in 0..state.shell.files.len() { if state.shell.files[f].path == wanted { go(mut state.shell, .File { ix: f }) } }
             if body_of(mut state.shell, c.call(.Get, "/projects/${id}/order", "")) is .Some(b) { state.shell.order = .Some(decode_order(b)?) }
-            let picture = board_picture(state.shell.files)
-            if !picture.is_empty() && state.shell.board_image is .None {
-                if c.call(.Get, file_url(id, picture), "") is .Ok { resp } {
-                    state.shell.picture = try { .Some(image.decode(resp.bytes(), image.Caps {})?) } catch { _ => .None }
+            if state.shell.board_image is .None {
+                for picture in board_pictures(state.shell.files) {
+                    if c.call(.Get, file_url(id, picture), "") is .Ok { resp } { state.shell.picture = read_picture(picture, resp.bytes()) }
+                    if state.shell.picture is .Some(_) { break }
                 }
             }
         }
@@ -242,9 +266,12 @@ priv fn run_job(c: Core, mut state: State, job: Job) needs { http.Client, std.sy
             let schematic = state.shell.files.is_empty() || state.shell.files.any { f => f.path == "board.kicad_sch" }
             // The same arguments as the app's own button.
             let args = if check == "drc" { "{\"severity\":\"project\",\"refillZones\":true,\"schematicParity\":${schematic}}" } else { "{}" }
-            match body_of(mut state.shell, c.call(.Post, "/tools/${check}", "{\"args\":${args},\"project\":${quoted(project)}}")) {
+            match body_of(mut state.shell, c.call(.Post, "/tools/${check_tool(check)}", "{\"args\":${args},\"project\":${quoted(project)}}")) {
                 .Some(b) => state.shell.jobs.push(.CheckResult { project: project.clone(), job: decode_job_id(b)? })
-                .None => { state.shell.running = "" }
+                .None => {
+                    state.shell.running = ""
+                    if state.shell.error.is_empty() { state.shell.error = "This core cannot run that check." }
+                }
             }
         }
         .CheckResult { project, job: id } => {

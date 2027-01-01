@@ -331,6 +331,8 @@ pub fn draw_front(mut v: ui.View<Msg>, s: State) {
                 if split { v.col("side", ui.Box { w: .Fixed { pt: DOCK_W + 24.0 }, h: .Fill, style: v.style(ui.Style { pad: ui.Insets.all(12.0) }) }) { mut v => draw_dock(mut v, s) } }
             }
         }
+        // The page draws the "⋯" menu over itself, but after a click on "⋯" the keys still come here.
+        if s.shell.menu is .More && web && !beside(s.shell) { v.key(.Escape, ui.Mods {}, .Nav { to: .Menu { to: .Closed } }) }
         if project && !web { draw_over(mut v, s) }
         if s.shell.screen is .Catalog { draw_drawer(mut v, s.shell) }
         if s.shell.menu is .Areas || (s.shell.menu is .More && (!web || beside(s.shell))) { draw_menu(mut v, s.shell) }

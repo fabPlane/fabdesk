@@ -179,8 +179,11 @@ pub fn go(mut s: Shell, nav: Nav) {
     match nav {
         .Screen { to } => {
             if is_over(to) && !is_over(s.screen) { s.back = s.screen }
+            // Leaving the full chat shows the place behind it as it was, so nothing loads again.
+            let kept = s.screen is .Chat && to is .Project
             s.screen = to
-            if to is .Chat { s.to_end = true }
+            if to is .Chat || (kept && s.assist) { s.to_end = true }
+            if kept { return }
         }
         // Coming back shows what was there, so nothing loads again.
         .Back => { s.screen = s.back; return }
