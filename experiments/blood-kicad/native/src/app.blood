@@ -51,6 +51,9 @@ pub struct State {
     Cancel
     Wheel { at: V2, dx: f32, dy: f32, pan: bool }
     Fit
+    FitAll
+    FocusLayer
+    ShowAll
     Zoom { by: f32 }
     Layer { layer: u32 }
     Show { layer: u32 }
@@ -67,7 +70,16 @@ pub struct State {
 }
 
 pub fn State.new(move b: Board) -> State {
-    State { board: move b }
+    let look = Look {}
+    // Keep complex multilayer designs readable on first open. All layers remain available.
+    let copper = 0u64
+    for l in b.layers { if is_copper(l) { copper += 1 } }
+    if copper > 2 { focus(mut look, b.display_layers()) }
+    State { board: move b, look: move look }
+}
+
+pub fn focus(mut look: Look, layers: Vec<u32>) {
+    for l in layers { look.hidden[l.to_u64()] = l != look.active && l != EDGE && l != (if look.active == B_CU { 39u32 } else { 40u32 }) }
 }
 
 fn State.picked_id(s: State) -> Option<str> { if s.look.picked is .Some(i) { .Some(s.board.items[i].id.clone()) } else { .None } }
@@ -88,7 +100,7 @@ pub fn State.set_size(mut s: State, w: f32, h: f32) {
     if s.cam.w == w && s.cam.h == h && s.fitted { return }
     s.cam.w = w
     s.cam.h = h
-    if !s.fitted { s.cam.fit(s.board.box); s.fitted = true }
+    if !s.fitted { s.cam.fit(s.board.fit_bounds()); s.fitted = true }
     s.stale = true
 }
 
@@ -153,7 +165,10 @@ pub fn on(mut s: State, move m: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
             s.cursor = s.cam.to_board(at)
             s.stale = true
         }
-        .Fit => { s.cam.fit(s.board.box); s.stale = true }
+        .Fit => { s.cam.fit(s.board.fit_bounds()); s.stale = true }
+        .FitAll => { s.cam.fit(s.board.box); s.stale = true }
+        .FocusLayer => { focus(mut s.look, s.board.display_layers()); s.stale = true }
+        .ShowAll => { for i in 0..s.look.hidden.len() { s.look.hidden[i] = false }; s.stale = true }
         .Zoom { by } => { let mid = V2.at(s.cam.w / 2.0, s.cam.h / 2.0); s.cam.zoom(mid, by); s.stale = true }
         .Layer { layer } => { s.look.active = layer; s.look.hidden[layer.to_u64()] = false; s.stale = true }
         .Show { layer } => { let l = layer.to_u64(); s.look.hidden[l] = !s.look.hidden[l]; s.stale = true }
@@ -274,7 +289,8 @@ priv fn draw_tools(mut v: ui.View<Msg>, s: State) {
         v.button_styled("undo", "Undo", off, .Undo)
         v.button_styled("redo", "Redo", off, .Redo)
         gap(mut v, "g1")
-        v.button_styled("fit", "Zoom to fit", off, .Fit)
+        v.button_styled("fit", "Fit PCB", off, .Fit)
+        v.button_styled("fit-all", "Fit all", off, .FitAll)
         v.button_styled("in", "Zoom in", off, .Zoom { by: 1.5 })
         v.button_styled("out", "Zoom out", off, .Zoom { by: 1.0 / 1.5 })
         gap(mut v, "g2")
@@ -319,9 +335,13 @@ priv fn draw_facts(mut v: ui.View<Msg>, s: State) {
 priv fn draw_appearance(mut v: ui.View<Msg>, s: State) {
     v.col("appearance", ui.Box { w: .Fixed { pt: RIGHT_W }, h: .Fill }) { mut v =>
         head(mut v, "layers", "LAYERS")
+        v.row("visibility-tools", ui.Box { h: .Fixed { pt: 25.0 }, gap: 4.0 }) { mut v =>
+            v.button_styled("focus", "Focus layer", press_style(mut v, false), .FocusLayer)
+            v.button_styled("all", "Show all", press_style(mut v, false), .ShowAll)
+        }
         let hot = ink().with_alpha(0.08)
         v.scroll("layer-list", ui.Box { h: .Fixed { pt: 440.0 } }) { mut v =>
-            for l in panel_order(s.board.layers) {
+            for l in panel_order(s.board.display_layers()) {
                 let on = l == s.look.active
                 let row = v.style(ui.Style { pad: ui.Insets.xy(10.0, 0.0), bg: .Some(if on { blue().with_alpha(0.28) } else { ui.Color.clear() }) })
                 v.row("layer-${l}", ui.Box { h: .Fixed { pt: 22.0 }, style: row, gap: 7.0, align: .Center }) { mut v =>

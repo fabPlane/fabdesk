@@ -23,6 +23,7 @@ pub struct Board {
     by_layer: Vec<Vec<Slot>> = []
     rats: Vec<Rat> = []
     box: Bounds = Bounds {}
+    outline: Bounds = Bounds {}
     revision: u64 = 0
     /// KiCad's first revision is 0, so the number alone cannot say that nothing was read yet.
     loaded: bool = false
@@ -490,6 +491,7 @@ fn Board.fetch_nets(mut b: Board, mut l: Link) needs { std.sys.Net } fails { Lin
 priv fn Board.index(mut b: Board) {
     b.by_layer = Vec.from_fn(LAYER_SLOTS) { _ => [] }
     b.box = Bounds {}
+    b.outline = Bounds {}
     for i in 0..b.items.len() {
         b.items[i].box = Bounds {}
         for k in 0..b.items[i].parts.len() {
@@ -497,6 +499,7 @@ priv fn Board.index(mut b: Board) {
             for c in b.items[i].parts[k].caps { box.add(c.a, c.r); box.add(c.b, c.r) }
             for t in b.items[i].parts[k].tris { box.add(t.a, 0.0); box.add(t.b, 0.0); box.add(t.c, 0.0) }
             b.items[i].parts[k].box = box
+            if b.items[i].parts[k].layer == EDGE { b.outline.join(box) }
             b.items[i].box.join(box)
         }
         b.box.join(b.items[i].box)
@@ -510,6 +513,19 @@ priv fn Board.index(mut b: Board) {
             }
         }
     }
+}
+
+/// Prefer the actual board outline, but keep the complete drawing available separately.
+/// Mechanical notes and footprints outside the PCB must not shrink the initial board view.
+pub fn Board.display_layers(b: Board) -> Vec<u32> {
+    let out = b.layers.clone()
+    for l in 3..99u64 { if l < b.by_layer.len() && !b.by_layer[l].is_empty() && !out.contains(l.to_u32()) { out.push(l.to_u32()) } }
+    out.sort()
+    out
+}
+
+pub fn Board.fit_bounds(b: Board) -> Bounds {
+    if b.outline.is_empty() || b.outline.area() <= 0.0 { b.box } else { b.outline }
 }
 
 pub fn Board.find(b: Board, id: str) -> Option<u64> {

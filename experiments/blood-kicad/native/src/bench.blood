@@ -23,7 +23,7 @@ pub fn main() -> u8 {
         std.sys.Stdio.eprintln("whole board: ${e.state.painter.out.len()} triangles, shading ${fabkicad.fixed(shaded(e.state), 1)} times the canvas")
 
         for zooming in [false, true] {
-            e.state.cam.fit(e.state.board.box)
+            e.state.cam.fit(e.state.board.fit_bounds())
             let k = e.state.cam.k
             let home = e.state.cam.at
             let mid = fabkicad.V2.at(e.state.cam.w / 2.0, e.state.cam.h / 2.0)
@@ -53,7 +53,7 @@ pub fn main() -> u8 {
             }
             std.sys.Stdio.eprintln("${if zooming { "zooming" } else { "panning" }}: up to ${most} triangles, shading up to ${fabkicad.fixed(worst, 1)} times the canvas; work ${spread(work)}, of it building triangles ${spread(paint)}; frame to frame ${spread(gaps)}")
         }
-        e.state.cam.fit(e.state.board.box)
+        e.state.cam.fit(e.state.board.fit_bounds())
         e.state.stale = true
         for _ in 0..30u64 { if !e.turn(mut l, 12) { return 2 } }
         std.sys.Stdio.eprintln("idle")

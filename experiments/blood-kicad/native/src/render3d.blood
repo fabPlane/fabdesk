@@ -1,0 +1,86 @@
+/// Native UI for KiCad's raytraced snapshots, deliberately not an interactive 3D scene.
+namespace fabkicad.render3d
+
+@derive(Copy,Eq,Show) pub enum View { Top, Bottom, Front, Iso }
+@derive(Eq) pub enum Msg { Choose { view: View }, Refresh }
+struct State { view:View=.Iso, image:ui.ImageId=ui.ImageId.none(), pending:bool=true, note:str="Waiting for KiCad", w:f32=1200.0,h:f32=800.0 }
+
+fn view_name(v:View)->str{match v{.Iso=>"Isometric",.Top=>"Top",.Bottom=>"Bottom",.Front=>"Front"}}
+
+pub fn render(doc:kiapi.common.types.DocumentSpecifier,view:View,path:str,mut l:fabkicad.Link) -> image.Image needs {std.sys.Net,std.sys.Fs} fails {fabkicad.LinkError} {
+    let side: kiapi.board.jobs.RenderSide=match view { .Top | .Iso => kiapi.board.jobs.RenderSide.RsTop, .Bottom=>.RsBottom,.Front=>.RsFront }
+    let rotation: Option<kiapi.common.types.Vector3D> =if view is .Iso { .Some(kiapi.common.types.Vector3D {x_nm:-35.0,y_nm:0.0,z_nm:25.0}) } else {.None}
+    let req=kiapi.board.jobs.RunBoardJobExportRender {
+        job_settings:.Some(kiapi.common.types.RunJobSettings {document:.Some(doc.clone()), output_path:path.clone(),return_inline:true}),
+        format:.RfPng,quality:.RqBasic,background_style:.RbsOpaque,width:1600,height:1200,side,zoom:0.75,perspective:view is .Iso,rotation,anti_alias:true,use_board_stackup_colors:true,
+        light_top_intensity:.Some(kiapi.common.types.Vector3D {x_nm:0.8,y_nm:0.8,z_nm:0.8}),
+        light_bottom_intensity:.Some(kiapi.common.types.Vector3D {x_nm:0.8,y_nm:0.8,z_nm:0.8}),
+        light_camera_intensity:.Some(kiapi.common.types.Vector3D {x_nm:0.6,y_nm:0.6,z_nm:0.6}),
+        light_side_intensity:.Some(kiapi.common.types.Vector3D {x_nm:0.5,y_nm:0.5,z_nm:0.5}),light_side_elevation:60
+    }
+    let raw=l.call("board.jobs.RunBoardJobExportRender",kiapi.board.jobs.RunBoardJobExportRender.encode(req))?
+    let r=kiapi.common.types.RunJobResponse.decode(raw,fabkicad.wire_options()) catch {e=>fail fabkicad.unread("3D render",e)}
+    if !(r.status is .JsSuccess | .JsWarning) {fail fabkicad.garbled("3D render failed: ${r.status} ${r.message}")}
+    // Some KiCad versions return paths but no inline bytes for rendered images. Only read our
+    // own fixed output in the disposable directory; never read a server-supplied arbitrary path.
+    let data=if r.inline_outputs.len()==1 {r.inline_outputs[0].data.clone()} else {
+        let raw=std.sys.Fs.read_regular_bounded_nofollow(path,32000000) catch {e=>fail fabkicad.garbled("3D render produced no readable PNG: ${e}")}
+        raw.view_of().to_vec()
+    }
+    image.png_decode(data,image.Caps {max_pixels:4000000},.Libpng) catch {e=>fail fabkicad.garbled("3D PNG decode failed: ${e}")}
+}
+
+fn on(mut s:State,move m:Msg,move c:ui.Cmds<Msg>)->ui.Cmds<Msg>{match move m{.Choose {view}=>{s.view=view;s.pending=true},.Refresh=>s.pending=true};c}
+fn draw(s:State,mut v:ui.View<Msg>){
+    v.col("root",ui.Box {h:.Fill, style:v.style(ui.Style {bg:.Some(fabkicad.rgb(0x20262c))})}){mut v=>
+        v.row("tools",ui.Box {h:.Fixed {pt:44.0},gap:8.0,align:.Center,style:v.style(ui.Style {pad:ui.Insets.xy(8.0,4.0)})}){mut v=>
+            for mode in [View.Iso,View.Top,View.Bottom,View.Front]{
+                let st=v.style(ui.Style {radius:5.0,pad:ui.Insets.xy(10.0,5.0),bg:.Some(fabkicad.rgb(if mode==s.view{0x315f8du32}else{0x28323cu32})),color:.Some(fabkicad.rgb(0xffffff)),font:ui.Font.sized(14.0,ui.FACE_REGULAR)})
+                v.button_styled("${mode}",view_name(mode),st,.Choose {view:mode})
+            }
+            v.button("refresh","Refresh",.Refresh)
+            v.text("status","KiCad raytraced board • native Blood window",v.style(ui.Style {color:.Some(fabkicad.rgb(0xe4e8ea))}))
+        }
+        v.row("render",ui.Box {h:.Fill,align:.Center,style:v.style(ui.Style {bg:.Some(fabkicad.rgb(0x333c44)),clip_children:true})}){mut v=>
+            v.rect("left",ui.Box {w:.Fill,h:.Fill})
+            if !s.image.is_none(){let k=std.f32.min(s.w/1600.0,s.h/1200.0);v.image("board",ui.Size {w:1600.0*k,h:1200.0*k},s.image)}
+            v.rect("right",ui.Box {w:.Fill,h:.Fill})
+        }
+        v.text_box("note",s.note,.Fill,.Hug,v.style(ui.Style {color:.Some(fabkicad.rgb(0xd2dce5)),pad:ui.Insets.xy(10.0,6.0)}))
+    }
+}
+pub fn main()->u8{
+    provide {std.sys.Host,ui.WindowHost}{
+        let dir=std.sys.Env.var("FABKICAD_FOLDER")??""
+        if dir.is_empty(){return 1}
+        let l=fabkicad.Link.open(std.sys.Env.var("FABKICAD_SOCKET")??"") catch{e=>{std.sys.Stdio.eprintln(e.words());return 1}}
+        defer fabkicad.Link.close(move l)
+        let b=fabkicad.Board.load(mut l) catch{e=>{std.sys.Stdio.eprintln(e.words());return 1}}
+        let shot=std.sys.Env.var("FABKICAD_SHOT")??""
+        let s=State {}
+        let mode=std.sys.Env.var("FABKICAD_VIEW")??"iso"
+        if mode=="top"{s.view=.Top}else if mode=="bottom"{s.view=.Bottom}else if mode=="front"{s.view=.Front}
+        let sh=ui.Window.open(1400.0,920.0,"fabKiCad · 3D preview",.Dark,if shot.is_empty(){ui.SurfaceMode.Standard {}}else{ui.SurfaceMode.Headless {}})
+        defer sh.close()
+        if !sh.is_open(){return 2}
+        let scene=ui.Scene.open<Msg>(512,1400.0,920.0)
+        let events=std.buf.filled<ui.engine.HostEvent>(64,ui.engine.HostEvent {kind:0u32,mods:0u32,a:0,b:0,t_ns:0u64})
+        let n=0u64
+        loop{
+            let into=std.buf.slice_mut<ui.engine.HostEvent>(mut events,0,64)
+            if !sh.poll_inputs_with(100,mut into,mut scene,mut s,ui.OutlineText {advance:8.5},draw,on){break}
+            if s.pending{
+                s.pending=false
+                let started=std.perf.now_ns()
+                try {let img=render(b.doc,s.view,"${dir}/preview-${started}.png",mut l)?;if s.image.is_none(){s.image=sh.upload_image(img.pixels,img.w.to_u64(),img.h.to_u64())}else{s.image=sh.replace_image(s.image,img.pixels,img.w.to_u64(),img.h.to_u64())};s.note="${view_name(s.view)} · ${img.w}x${img.h} · ${(std.perf.now_ns()-started)/1000000} ms · model availability not validated";std.sys.Stdio.eprintln(s.note)} catch {e=>{s.note=e.words();if !s.image.is_none(){sh.release_image(s.image);s.image=ui.ImageId.none()};std.sys.Stdio.eprintln(s.note);if !shot.is_empty(){return 4}}}
+                scene.invalidate()
+            }
+            if scene.rect_of(ui.key("root").child("render")) is .Some(r) && (r.w!=s.w || r.h!=s.h){s.w=r.w;s.h=r.h;scene.invalidate()}
+            let kind=scene.step_host_with(s,mut sh,draw)
+            if !(kind is .Idle)||sh.has_pending_submit(){let _=sh.present(mut scene,kind,scene.wants_frame())}
+            n+=1
+            if !shot.is_empty()&&n>=4{return if !s.image.is_none()&&sh.screenshot(shot){0}else{3}}
+        }
+        0
+    }
+}

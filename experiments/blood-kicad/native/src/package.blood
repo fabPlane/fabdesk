@@ -6,7 +6,9 @@ Package {
     entry: "fabkicad.main"
     caps: [.Clock, .Env, .Fs, .Net, .Stdio]
     deps: [
-        Dep { name: "ui", source: .Blood, allow_ffi: true, allow_callbacks: ["blood_ui_live_relayout_cb"] },
-        Dep { name: "proto", source: .Blood },
+        Dep { name: "ui", allow_ffi: true },
+        Dep { name: "proto" },
+        Dep { name: "svg" },
+        Dep { name: "image" },
     ]
 }

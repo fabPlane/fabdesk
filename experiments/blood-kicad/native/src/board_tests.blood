@@ -112,3 +112,19 @@ test "only what truly meets the view is drawn" {
     assert none == 2
     assert p.out.len() == 1
 }
+
+
+test "zoom to PCB fits the physical edge even with outlying drawings" {
+    let b = Board { doc: kiapi.common.types.DocumentSpecifier {}, box: Bounds { x0: -100.0, y0: -5.0, x1: 200.0, y1: 100.0 }, outline: Bounds { x0: 20.0, y0: 20.0, x1: 72.0, y1: 112.0 } }
+    assert b.fit_bounds() == b.outline
+    b.outline = Bounds {}
+    assert b.fit_bounds() == b.box
+}
+
+
+test "focus hides technical layers even when they were not enabled" {
+    let look = Look {}
+    focus(mut look, [F_CU, 4u32, 40u32, 42u32, EDGE, 52u32])
+    assert !look.hidden[F_CU.to_u64()] && !look.hidden[40] && !look.hidden[EDGE.to_u64()]
+    assert look.hidden[4] && look.hidden[42] && look.hidden[52]
+}

@@ -1,0 +1,179 @@
+/// Native schematic requests use the same KiCad process and protobuf link as the board editor.
+namespace fabkicad.sch
+
+pub struct Sheet { name: str, page: str, filename: str, path: kiapi.common.types.SheetPath }
+pub struct Project {
+    document: kiapi.common.types.DocumentSpecifier,
+    sheets: Vec<Sheet> = [],
+    symbols: Vec<kiapi.schematic.commands.SymbolFieldsRow> = [],
+}
+
+fn flatten(mut out: Vec<Sheet>, entry: kiapi.schematic.types.SheetInstance) {
+    if entry.path is .Some(path) { out.push(Sheet { name: entry.name.clone(), filename: entry.filename.clone(), page: entry.page_number.clone(), path: path.clone() }) }
+    for child in entry.children { flatten(mut out, child) }
+}
+
+pub fn Project.load(mut l: fabkicad.Link) -> Project needs { std.sys.Clock, std.sys.Net } fails { fabkicad.LinkError } {
+    let raw: Vec<u8> = []
+    let tries: u64 = 0
+    loop {
+        tries += 1
+        raw = l.call("common.commands.GetOpenDocuments", kiapi.common.commands.GetOpenDocuments.encode(kiapi.common.commands.GetOpenDocuments { r#type: .DoctypeSchematic })) catch { e => {
+            if !(e is .Refused { code: 4, .. }) || tries > 1500 { fail e }
+            std.sys.Clock.sleep(std.time.Duration { ns: 20000000 }); continue
+        } }
+        break
+    }
+    let docs = kiapi.common.commands.GetOpenDocumentsResponse.decode(raw, fabkicad.wire_options()) catch { e => fail fabkicad.unread("schematic documents", e) }
+    if docs.documents.is_empty() { fail fabkicad.garbled("no schematic open") }
+    let p = Project { document: docs.documents[0].clone() }
+    let request = kiapi.schematic.commands.GetSchematicHierarchy { document: .Some(p.document.clone()) }
+    let bytes = l.call("schematic.commands.GetSchematicHierarchy", kiapi.schematic.commands.GetSchematicHierarchy.encode(request))?
+    let h = kiapi.schematic.commands.SchematicHierarchyResponse.decode(bytes, fabkicad.wire_options()) catch { e => fail fabkicad.unread("schematic hierarchy", e) }
+    for top in h.top_level_sheets { flatten(mut p.sheets, top) }
+    if p.sheets.is_empty() { fail fabkicad.garbled("schematic has no sheets") }
+    p.refresh_symbols(mut l)?
+    p
+}
+
+pub fn Project.refresh_symbols(mut p: Project, mut l: fabkicad.Link) needs { std.sys.Net } fails { fabkicad.LinkError } {
+    let req = kiapi.schematic.commands.GetSymbolFieldsTable { schematic: .Some(p.document.clone()), fields: ["Reference", "Value", "Footprint", "Datasheet", "Description"], include_power_symbols: true }
+    let raw = l.call("schematic.commands.GetSymbolFieldsTable", kiapi.schematic.commands.GetSymbolFieldsTable.encode(req))?
+    let r = kiapi.schematic.commands.SymbolFieldsTableResponse.decode(raw, fabkicad.wire_options()) catch { e => fail fabkicad.unread("symbol fields", e) }
+    p.symbols = r.rows
+}
+
+pub fn Project.sheet_doc(p: Project, ix: u64) -> kiapi.common.types.DocumentSpecifier { kiapi.common.types.DocumentSpecifier { identifier: .Some(.SheetPath(p.sheets[ix].path.clone())), ..p.document.clone() } }
+
+pub fn Project.plot(p: Project, ix: u64, path: str, mut l: fabkicad.Link) -> Vec<u8> needs { std.sys.Net } fails { fabkicad.LinkError } {
+    let req = kiapi.schematic.jobs.RunSchematicJobExportSvg {
+        job_settings: .Some(kiapi.common.types.RunJobSettings { document: .Some(p.sheet_doc(ix)), output_path: path.clone(), return_inline: true }),
+        plot_settings: .Some(kiapi.schematic.jobs.SchematicPlotSettings { page_size: .SjpsAuto, sheet_mode: .SjsmSingleSheet, plot_drawing_sheet: false, plot_pages: [p.sheets[ix].page.clone()] })
+    }
+    let bytes = l.call("schematic.jobs.RunSchematicJobExportSvg", kiapi.schematic.jobs.RunSchematicJobExportSvg.encode(req))?
+    let r = kiapi.common.types.RunJobResponse.decode(bytes, fabkicad.wire_options()) catch { e => fail fabkicad.unread("schematic plot", e) }
+    if !(r.status is .JsSuccess | .JsWarning) || r.inline_outputs.len() != 1 { fail fabkicad.garbled("schematic plot failed: ${r.status} ${r.message} (${r.inline_outputs.len()} outputs)") }
+    r.inline_outputs[0].data.clone()
+}
+
+pub fn Project.erc(p: Project, mut l: fabkicad.Link) -> kiapi.schematic.commands.ErcResultsResponse needs { std.sys.Net } fails { fabkicad.LinkError } {
+    let req = kiapi.schematic.commands.RunSchematicJobErc { schematic: .Some(p.document.clone()) }
+    let bytes = l.call("schematic.commands.RunSchematicJobErc", kiapi.schematic.commands.RunSchematicJobErc.encode(req))?
+    kiapi.schematic.commands.ErcResultsResponse.decode(bytes, fabkicad.wire_options()) catch { e => fail fabkicad.unread("ERC", e) }
+}
+
+pub fn Project.set_value(mut p: Project, ix: u64, value: str, mut l: fabkicad.Link) needs { std.sys.Net } fails { fabkicad.LinkError } {
+    if ix >= p.symbols.len() { fail fabkicad.garbled("no selected symbol") }
+    let row = p.symbols[ix]
+    let req = kiapi.schematic.commands.SetSymbolFields { schematic: .Some(p.document.clone()), updates: [kiapi.schematic.commands.SymbolFieldUpdate { id: row.id.clone(), sheet_path: row.sheet_path.clone(), field: "Value", value: value.clone() }] }
+    let raw = l.call("schematic.commands.SetSymbolFields", kiapi.schematic.commands.SetSymbolFields.encode(req))?
+    let r = kiapi.schematic.commands.SetSymbolFieldsResponse.decode(raw, fabkicad.wire_options()) catch { e => fail fabkicad.unread("set field", e) }
+    if r.updated_count != 1 || !r.errors.is_empty() { fail fabkicad.garbled("KiCad did not update exactly one symbol: ${r.errors}") }
+    p.refresh_symbols(mut l)?
+}
+
+pub fn field_value(row: kiapi.schematic.commands.SymbolFieldsRow) -> str { for f in row.fields { if f.key == "Value" { return f.value.clone() } }; "" }
+
+pub fn Project.wire_count(p: Project, ix:u64, mut l:fabkicad.Link)->u64 needs {std.sys.Net} fails {fabkicad.LinkError} {
+    let ask=kiapi.common.commands.GetItems {header:.Some(kiapi.common.types.ItemHeader {document:.Some(p.sheet_doc(ix))}),types:[.KotSchLine]}
+    let raw=l.call("common.commands.GetItems",kiapi.common.commands.GetItems.encode(ask))?
+    let r=kiapi.common.commands.GetItemsResponse.decode(raw,fabkicad.wire_options()) catch {e=>fail fabkicad.unread("schematic wires",e)}
+    if !(r.status is .IrsOk) {fail fabkicad.garbled("wire count refused")}
+    let n=0u64
+    for item in r.items {
+        if !fabkicad.is_type(item,".SchematicLine") {continue}
+        let line=kiapi.schematic.types.SchematicLine.decode(item.value,fabkicad.wire_options()) catch {e=>fail fabkicad.unread("wire",e)}
+        if line.r#type is .SltWire {n+=1}
+    }
+    n
+}
+
+fn make_wire(a:fabkicad.V2,b:fabkicad.V2)->google.protobuf.Any {
+    let line=kiapi.schematic.types.SchematicLine {start:.Some(kiapi.common.types.Vector2 {x_nm:fabkicad.nm(a.x),y_nm:fabkicad.nm(a.y)}),end:.Some(kiapi.common.types.Vector2 {x_nm:fabkicad.nm(b.x),y_nm:fabkicad.nm(b.y)}),r#type:.SltWire}
+    google.protobuf.Any {type_url:"type.googleapis.com/kiapi.schematic.types.SchematicLine",value:kiapi.schematic.types.SchematicLine.encode(line)}
+}
+
+/// One transactional, orthogonal wire segment. Check the per-item response before committing;
+/// a refused or partially applied command must never look like successful editing.
+pub fn Project.add_wire(p:Project,ix:u64,a:fabkicad.V2,b:fabkicad.V2,mut l:fabkicad.Link) needs {std.sys.Net} fails {fabkicad.LinkError} {
+    if a==b || (a.x!=b.x && a.y!=b.y) {fail fabkicad.garbled("wire must be a non-zero orthogonal segment")}
+    let header=Option.Some(kiapi.common.types.ItemHeader {document:.Some(p.sheet_doc(ix))})
+    let raw=l.call("common.commands.BeginCommit",kiapi.common.commands.BeginCommit.encode(kiapi.common.commands.BeginCommit {header:header.clone()}))?
+    let begin=kiapi.common.commands.BeginCommitResponse.decode(raw,fabkicad.wire_options()) catch {e=>fail fabkicad.unread("wire commit",e)}
+    if begin.id is .None {fail fabkicad.garbled("KiCad did not return a commit ID")}
+    let keep=false
+    let err:Option<fabkicad.LinkError> =.None
+    try {
+        let ask=kiapi.common.commands.CreateItems {header:header.clone(),items:[make_wire(a,b)]}
+        let bytes=l.call("common.commands.CreateItems",kiapi.common.commands.CreateItems.encode(ask))?
+        let r=kiapi.common.commands.CreateItemsResponse.decode(bytes,fabkicad.wire_options()) catch {e=>fail fabkicad.unread("create wire",e)}
+        if !(r.status is .IrsOk) || r.created_items.len()!=1 || !(r.created_items[0].status is .Some(st) && st.code is .IscOk) {fail fabkicad.garbled("KiCad did not create the wire")}
+        keep=true
+    } catch {e=>{err=.Some(e)}}
+    let end=kiapi.common.commands.EndCommit {header,id:begin.id.clone(),action:if keep{.CmaCommit}else{.CmaDrop},message:"Draw schematic wire"}
+    let _=l.call("common.commands.EndCommit",kiapi.common.commands.EndCommit.encode(end))?
+    if err is .Some(e){fail e}
+}
+
+pub fn Project.save(p: Project, mut l: fabkicad.Link) needs { std.sys.Net } fails { fabkicad.LinkError } {
+    let _ = l.call("common.commands.SaveDocument", kiapi.common.commands.SaveDocument.encode(kiapi.common.commands.SaveDocument { document: .Some(p.document.clone()) }))?
+}
+
+pub fn Project.undo(mut p: Project, mut l: fabkicad.Link, redo: bool) -> u32 needs { std.sys.Net } fails { fabkicad.LinkError } {
+    let doc = Option.Some(p.document.clone())
+    let raw = if redo { l.call("common.commands.Redo", kiapi.common.commands.Redo.encode(kiapi.common.commands.Redo {document:doc,count:1}))? } else { l.call("common.commands.Undo",kiapi.common.commands.Undo.encode(kiapi.common.commands.Undo {document:doc,count:1}))? }
+    let r = kiapi.common.commands.UndoRedoResponse.decode(raw, fabkicad.wire_options()) catch { e=>fail fabkicad.unread("schematic undo/redo",e) }
+    p.refresh_symbols(mut l)?
+    r.applied
+}
+
+pub fn Project.find(p: Project, id: Option<kiapi.common.types.KIID>, sheet: Option<kiapi.common.types.SheetPath>) -> Option<u64> {
+    for i in 0..p.symbols.len() { if p.symbols[i].id == id && p.symbols[i].sheet_path == sheet { return .Some(i) } }
+    .None
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host } {
+        let l = fabkicad.Link.open(std.sys.Env.var("FABKICAD_SOCKET") ?? "") catch { e => { std.sys.Stdio.eprintln(e.words()); return 1 } }
+        defer fabkicad.Link.close(move l)
+        let p = Project.load(mut l) catch { e => { std.sys.Stdio.eprintln(e.words()); return 1 } }
+        std.sys.Stdio.eprintln("schematic: ${p.sheets.len()} sheets, ${p.symbols.len()} symbols")
+        let dir = std.sys.Env.var("FABKICAD_FOLDER") ?? ""
+        for i in 0..p.sheets.len() {
+            let bytes = p.plot(i, "${dir}/sheet-${i}.svg", mut l) catch { e => { std.sys.Stdio.eprintln(e.words()); return 2 } }
+            std.sys.Stdio.eprintln("page ${p.sheets[i].page}: ${p.sheets[i].name} / ${bytes.len()} bytes")
+        }
+        if std.sys.Env.var("FABKICAD_TEST_EDIT") is .Some(ref) {
+            let target: Option<u64> = .None
+            for i in 0..p.symbols.len() { if p.symbols[i].reference == ref { target = .Some(i); break } }
+            let .Some(ix) = target else { std.sys.Stdio.eprintln("no such symbol"); return 5 }
+            let row = p.symbols[ix].clone()
+            let original = field_value(row)
+            let temporary = "${original} (temporary native test)"
+            p.set_value(ix,temporary,mut l) catch {e=>{std.sys.Stdio.eprintln(e.words());return 6}}
+            let .Some(edited)=p.find(row.id,row.sheet_path) else { return 7 }
+            if field_value(p.symbols[edited])!=temporary {return 8}
+            let undone=p.undo(mut l,false) catch {e=>{std.sys.Stdio.eprintln(e.words());return 9}}
+            let .Some(restored)=p.find(row.id,row.sheet_path) else {return 10}
+            if undone!=1 || field_value(p.symbols[restored])!=original {return 11}
+            let redone=p.undo(mut l,true) catch {e=>{std.sys.Stdio.eprintln(e.words());return 12}}
+            let .Some(again)=p.find(row.id,row.sheet_path) else {return 13}
+            if redone!=1 || field_value(p.symbols[again])!=temporary {return 14}
+            p.save(mut l) catch {e=>{std.sys.Stdio.eprintln(e.words());return 15}}
+            std.sys.Stdio.eprintln("EDIT TEST: ${ref} updated, undone, redone and saved on disposable copy")
+        }
+        if std.sys.Env.var("FABKICAD_TEST_WIRE") is .Some(_) {
+            let before=p.wire_count(0,mut l) catch {e=>{std.sys.Stdio.eprintln(e.words());return 16}}
+            p.add_wire(0,fabkicad.V2.at(12.7,12.7),fabkicad.V2.at(17.78,12.7),mut l) catch {e=>{std.sys.Stdio.eprintln(e.words());return 17}}
+            let after=p.wire_count(0,mut l) catch {e=>{std.sys.Stdio.eprintln(e.words());return 18}}
+            if after!=before+1 {std.sys.Stdio.eprintln("wire count ${before} -> ${after}");return 19}
+            let undone=p.undo(mut l,false) catch {e=>{std.sys.Stdio.eprintln(e.words());return 20}}
+            let restored=p.wire_count(0,mut l) catch {e=>{std.sys.Stdio.eprintln(e.words());return 21}}
+            if undone!=1 || restored!=before {return 22}
+            std.sys.Stdio.eprintln("WIRE TEST: ${before} -> ${after} -> ${restored}; KiCad create + undo verified")
+        }
+        let r = p.erc(mut l) catch { e => { std.sys.Stdio.eprintln(e.words()); return 3 } }
+        std.sys.Stdio.eprintln("ERC: ${r.error_count} errors, ${r.warning_count} warnings, ${r.exclusion_count} excluded")
+        0
+    }
+}
