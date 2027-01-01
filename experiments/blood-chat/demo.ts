@@ -25,6 +25,7 @@ const pageDir = join(root, "page");
 const source = join(root, "source", basename(board));
 let core: Bun.Subprocess | undefined;
 let app: Bun.Subprocess | undefined;
+let bridge: Bun.Subprocess | undefined;
 let page: Bun.Server<undefined> | undefined;
 
 let stopping: Promise<never> | undefined;
@@ -34,7 +35,8 @@ async function cleanUp(code: number): Promise<never> {
   app?.kill();
   await app?.exited;
   core?.kill();
-  await core?.exited;
+  bridge?.kill();
+  await Promise.all([core?.exited, bridge?.exited]);
   page?.stop(true);
   await rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
   process.exit(code);
@@ -58,14 +60,24 @@ async function run(): Promise<number> {
     },
   });
 
-  const probe = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: () => new Response() });
-  const port = probe.port;
-  await probe.stop(true);
+  const freePort = async () => {
+    const probe = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: () => new Response() });
+    const port = probe.port!;
+    await probe.stop(true);
+    return port;
+  };
+  const port = await freePort();
+  // The core runs the design checks through this bridge. Without its own it would ask the installed app's.
+  const bridgePort = await freePort();
+  const bundle = "/Applications/fabPlane.app/Contents/Resources/pcb";
+  const tools = values.kicad ? { KICAD_CLI: resolve(values.kicad), KICAD10_FOOTPRINT_DIR: join(bundle, "libraries/footprints"), KICAD_SYMBOL_DIR: join(bundle, "libraries/symbols") } : {};
+  const bridgeLog = Bun.file(join(root, "bridge.log"));
+  bridge = Bun.spawn(["bun", "src/main.ts"], { cwd: join(repo, "vendor/fab_pcb/packages/bridge"), stdout: bridgeLog, stderr: bridgeLog, env: { ...process.env, ...tools, HOST: "127.0.0.1", PORT: String(bridgePort), WORKSPACE_ROOT: root } });
   const token = crypto.randomUUID();
   const base = `http://127.0.0.1:${port}`;
   core = Bun.spawn(["bun", "run", "apps/core/src/main.ts", "serve", "--port", String(port), "--local-auth"], {
     cwd: repo, stdout: Bun.file(join(root, "core.log")), stderr: Bun.file(join(root, "core.log")),
-    env: { ...process.env, FABDESK_HOME: home, FABDESK_PROJECTS_DIR: projects, FABDESK_TOKEN: token, FABDESK_AUTH_MODE: "local", FABDESK_CHANNEL: "internal", FABDESK_TAILSCALE_CLI: "off" },
+    env: { ...process.env, ...tools, FABDESK_FP_PCB_BRIDGE_URL: `http://127.0.0.1:${bridgePort}`, FABDESK_HOME: home, FABDESK_PROJECTS_DIR: projects, FABDESK_TOKEN: token, FABDESK_AUTH_MODE: "local", FABDESK_CHANNEL: "internal", FABDESK_TAILSCALE_CLI: "off" },
   });
   const call = async (path: string, method = "GET", body?: unknown) => {
     const res = await fetch(base + path, { method, headers: { authorization: `Bearer ${token}`, "content-type": "application/json" }, ...(body ? { body: JSON.stringify(body) } : {}) });
@@ -91,12 +103,13 @@ async function run(): Promise<number> {
   db.close();
 
   const env = { FABCHAT_CORE: base, FABCHAT_TOKEN: token, FABCHAT_PAGE: `http://127.0.0.1:${page.port}/`, FABCHAT_LOGO: join(repo, "packages/ui/src/assets/fabplane-icon.png"), ...(values.kicad ? { FABCHAT_KICAD: resolve(values.kicad) } : {}) };
+  // KiCad finds the 3D parts through its environment, which the engine gets from the app.
+  const models = values.kicad ? componentModelEnvironment(process.env, resolve(values.kicad)) : process.env;
   if (!values.app) {
+    for (const [k, v] of Object.entries(models)) if (/^KICAD\d+_3DMODEL_DIR$/.test(k) && v) Object.assign(env, { [k]: v });
     console.log(Object.entries(env).map(([k, v]) => `export ${k}=${v}`).join("\n") + `\n# project ${id}`);
     return core.exited;
   }
-  // KiCad finds the 3D parts through its environment, which the engine gets from the app.
-  const models = values.kicad ? componentModelEnvironment(process.env, resolve(values.kicad)) : process.env;
   app = Bun.spawn([resolve(values.app)], { env: { ...models, ...env }, stdout: "inherit", stderr: "inherit" });
   return app.exited;
 }

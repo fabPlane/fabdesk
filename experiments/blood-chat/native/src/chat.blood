@@ -426,10 +426,7 @@ pub fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> 
             let taken = std.mem.replace(mut s.shell.kicad.board, .None)
             if move taken is .Some(open) { let b = move open; fabkicad.update(mut b, move msg); s.shell.kicad.board = .Some(move b) }
         }
-        .Schematic { msg } => {
-            let taken = std.mem.replace(mut s.shell.kicad.sheet, .None)
-            if move taken is .Some(open) { let x = move open; fabkicad.schwindow.update(mut x, move msg); s.shell.kicad.sheet = .Some(move x) }
-        }
+        .Schematic { msg } => edit_sheet(mut s, move msg)
         .Step => if stream_step(mut s, 24) { cmds.after(std.time.millis(16), .Step) }
     }
     move cmds

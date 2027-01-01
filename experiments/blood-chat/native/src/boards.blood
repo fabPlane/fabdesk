@@ -34,6 +34,8 @@ pub struct Solid {
     pub drawn: Option<fabkicad.render3d.Shot> = .None
     pub image: ui.ImageId = ui.ImageId.none()
     pub room: ui.Size = ui.Size { w: 0.0, h: 0.0 }
+    /// How large the picture shows. KiCad rounds its size down, so it can be a little less than the room.
+    pub size: ui.Size = ui.Size { w: 0.0, h: 0.0 }
     pub note: str = ""
 }
 
@@ -263,7 +265,7 @@ priv fn run_sheet(mut s: Shell, path: str) -> bool needs { EngineHost, std.sys.N
     true
 }
 
-priv fn body_id(names: [str]) -> ui.Id {
+fn body_id(names: [str]) -> ui.Id {
     let id = ui.key("front").child("page").child("body").child("main")
     for n in names { id = id.child(n) }
     id
@@ -317,6 +319,8 @@ priv fn draw_shot(mut sh: ui.Window, mut s: Shell, shot: fabkicad.render3d.Shot)
         defer fabkicad.Link.close(move l)
         let p = fabkicad.render3d.render(doc, shot, "${folder}/view.png", mut l)?
         s.kicad.solid.image = sh.replace_image(s.kicad.solid.image, p.pixels.view_of(), p.w.to_u64(), p.h.to_u64())
+        let k = s.kicad.solid.room.w / shot.w.to_f32()
+        s.kicad.solid.size = ui.Size { w: p.w.to_f32() * k, h: p.h.to_f32() * k }
         s.kicad.solid.note = "${p.w} × ${p.h} in ${(std.perf.now_ns() - t) / 1000000} ms"
     } catch { e => s.kicad.solid.note = e.words() }
 }
@@ -479,7 +483,7 @@ priv fn draw_solid(mut v: ui.View<Msg>, s: Shell) {
                 .Move => .Some(.Nav { to: .Solid { to: .Drag { dx: ev.x - ev.start_x, dy: ev.y - ev.start_y } } })
                 .End | .Cancel => .Some(.Nav { to: .Solid { to: .Drop } })
             } }
-            if !o.image.is_none() && o.room.w > 0.0 { v.image("board", o.room, o.image) } else { line(mut v, "wait", if o.note.is_empty() { "Drawing the board…" } else { o.note }, 13.0, ui.FACE_REGULAR, muted()) }
+            if !o.image.is_none() && o.size.w > 0.0 { v.col("middle", ui.Box { h: .Fill, align: .Center, justify: .Center }) { mut v => v.image("board", o.size, o.image) } } else { line(mut v, "wait", if o.note.is_empty() { "Drawing the board…" } else { o.note }, 13.0, ui.FACE_REGULAR, muted()) }
         }
         v.on_input_masked(ui.InputMask.of(.Wheel), |move ev| match ev.kind {
             .Wheel { dy, .. } => ui.Reply.Send(Msg.Nav { to: .Solid { to: .Zoom { by: 2.0f32.pow(-dy / 240.0) } } })
@@ -548,4 +552,12 @@ pub fn draw_views(mut v: ui.View<Msg>, s: Shell) {
             }
         }
     }
+}
+
+/// For `app_check.blood`: goes to a place as a click would.
+pub fn nav(mut s: State, to: Nav) { go(mut s.shell, to) }
+pub fn visit(mut s: State, area_id: str, tab_id: str) { let to = place_of(s.shell, area_id, tab_id); go(mut s.shell, to) }
+pub fn edit_sheet(mut s: State, move msg: fabkicad.schwindow.Msg) {
+    let taken = std.mem.replace(mut s.shell.kicad.sheet, .None)
+    if move taken is .Some(open) { let x = move open; fabkicad.schwindow.update(mut x, move msg); s.shell.kicad.sheet = .Some(move x) }
 }

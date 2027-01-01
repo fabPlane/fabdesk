@@ -10,6 +10,7 @@ extern service WebHost {
     fn close() = "fabweb_close"
     fn capture(base: [u8], out: [u8]) = "fabweb_capture"
     fn captured() -> u32 = "fabweb_captured"
+    fn sharpest() = "fabweb_sharpest"
 }
 
 pub struct Web {

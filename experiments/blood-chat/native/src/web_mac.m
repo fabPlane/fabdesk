@@ -189,3 +189,11 @@ void fabweb_capture(const uint8_t *base, size_t base_len, const uint8_t *out, si
 }
 
 uint32_t fabweb_captured(void) { return (uint32_t)g_web.captured; }
+
+/// Moves the window to the screen with the most pixels to the point, for measurements.
+void fabweb_sharpest(void) {
+    NSWindow *window = blood_window();
+    NSScreen *best = window.screen;
+    for (NSScreen *s in NSScreen.screens) if (s.backingScaleFactor > best.backingScaleFactor) best = s;
+    if (window && best != window.screen) [window setFrameOrigin:NSMakePoint(NSMidX(best.visibleFrame) - NSWidth(window.frame) / 2, NSMidY(best.visibleFrame) - NSHeight(window.frame) / 2)];
+}

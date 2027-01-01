@@ -100,6 +100,7 @@ pub fn App.open(base: str) -> App needs { WebHost, PdfHost, std.sys.Env, std.sys
     if std.sys.Env.var("FABCHAT_SHOW") is .Some(place) { show_first(mut state.shell, place) }
 
     let sh = ui.Window.open(WIN_W, WIN_H, "fabPlane (Blood prototype)", .Dark, ui.SurfaceMode.Standard {})
+    if std.sys.Env.var("FABCHAT_RETINA") is .Some(_) { WebHost.sharpest() }
     if sh.is_open() && std.sys.Env.var("FABCHAT_LOGO") is .Some(file) {
         if load_picture(mut sh, "", file) is .Some(logo) { state.shell.logo = logo.id }
     }

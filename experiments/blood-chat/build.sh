@@ -15,6 +15,7 @@ cd native
 case "${1:-build}" in
   test) "$release/blood" test fabchat ;;
   build) "$release/blood" build fabchat.main --release -o .local/fabchat ;;
+  check) "$release/blood" build fabchat.appcheck.main --release -o .local/fabchat-check ;;
   bench) "$release/blood" build fabchat.bench.main --release -o .local/fabchat-bench ;;
-  *) echo "Usage: $0 test|build|bench" >&2; exit 2 ;;
+  *) echo "Usage: $0 test|build|check|bench" >&2; exit 2 ;;
 esac
