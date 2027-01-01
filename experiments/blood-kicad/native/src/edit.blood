@@ -1,0 +1,206 @@
+/// Reads an item's properties, and moves or turns a footprint the way KiCad wants it back.
+namespace fabkicad
+
+pub fn anchor(it: Item) -> Option<V2> {
+    if !(it.kind is .Footprint) { return .None }
+    let f = kiapi.board.types.FootprintInstance.decode(it.any.value, wire_options()) catch { _ => return .None }
+    .Some(pos(f.position))
+}
+
+priv fn point(v: Option<kiapi.common.types.Vector2>) -> str { let p = pos(v); "${fixed(p.x, 4)}, ${fixed(p.y, 4)}" }
+priv fn size(d: Option<kiapi.common.types.Distance>) -> str { if d is .Some(x) { "${fixed(mm(x.value_nm), 4)} mm" } else { "" } }
+
+/// Name and value of each property, as KiCad's own properties panel words them.
+pub fn facts(b: Board, it: Item) -> Vec<(str, str)> {
+    let out: Vec<(str, str)> = []
+    let opt = wire_options()
+    let net = b.net_name(it.net)
+    try {
+        match it.kind {
+            .Footprint => {
+                let f = kiapi.board.types.FootprintInstance.decode(it.any.value, opt)?
+                out.push(("Type", "Footprint")); out.push(("Reference", it.name.clone())); out.push(("Value", field_text(f.value_field)))
+                out.push(("Position", point(f.position)))
+                if f.orientation is .Some(a) { out.push(("Orientation", "${fixed(a.value_degrees.to_f32(), 1)}°")) }
+                out.push(("Side", if it.layer == B_CU { "Back" } else { "Front" }))
+                if f.definition is .Some(d) {
+                    let pads: u64 = 0
+                    for x in d.items { if is_type(x, ".Pad") { pads += 1 } }
+                    out.push(("Pads", "${pads}"))
+                    if d.id is .Some(id) { out.push(("Library", id.entry_name.clone())) }
+                }
+            }
+            .Track => {
+                let t = kiapi.board.types.Track.decode(it.any.value, opt)?
+                out.push(("Type", "Track")); out.push(("Start", point(t.start))); out.push(("End", point(t.end))); out.push(("Width", size(t.width)))
+                out.push(("Length", "${fixed(pos(t.end).sub(pos(t.start)).len(), 4)} mm")); out.push(("Layer", layer_name(it.layer))); out.push(("Net", net))
+            }
+            .Arc => {
+                let t = kiapi.board.types.Arc.decode(it.any.value, opt)?
+                out.push(("Type", "Track arc")); out.push(("Start", point(t.start))); out.push(("End", point(t.end))); out.push(("Width", size(t.width)))
+                out.push(("Layer", layer_name(it.layer))); out.push(("Net", net))
+            }
+            .Via => {
+                let t = kiapi.board.types.Via.decode(it.any.value, opt)?
+                out.push(("Type", "Via")); out.push(("Position", point(t.position)))
+                if t.pad_stack is .Some(ps) {
+                    if !ps.copper_layers.is_empty() { out.push(("Diameter", "${fixed(pos(ps.copper_layers[0].size).x, 4)} mm")) }
+                    if ps.drill is .Some(d) { out.push(("Hole", "${fixed(pos(d.diameter).x, 4)} mm")) }
+                }
+                out.push(("Net", net))
+            }
+            .Zone => { out.push(("Type", "Zone")); out.push(("Name", it.name.clone())); out.push(("Net", net)); out.push(("Layer", layer_name(it.layer))) }
+            _ => { out.push(("Type", it.name.clone())); out.push(("Layer", layer_name(it.layer))) }
+        }
+    } catch { _ => out.push(("Type", "unreadable")) }
+    out
+}
+
+/// A shift, or a turn about `ox`,`oy`, in KiCad's whole nanometres.
+@derive(Copy) pub struct Shift { ox: i64 = 0, oy: i64 = 0, dx: i64 = 0, dy: i64 = 0, turn: f64 = 0.0 }
+
+fn Shift.at(s: Shift, v: Option<kiapi.common.types.Vector2>) -> Option<kiapi.common.types.Vector2> {
+    let .Some(p) = v else { return .None }
+    let (x, y) = (p.x_nm, p.y_nm)
+    if s.turn != 0.0 {
+        let (sin, cos) = (s.turn * 3.141592653589793 / 180.0).sin_cos()
+        let (dx, dy) = ((x - s.ox).to_f64(), (y - s.oy).to_f64())
+        x = s.ox + (dx * cos + dy * sin).round().to_i64()
+        y = s.oy + (dy * cos - dx * sin).round().to_i64()
+    }
+    .Some(kiapi.common.types.Vector2 { x_nm: x + s.dx, y_nm: y + s.dy })
+}
+
+priv fn Shift.angle(s: Shift, a: Option<kiapi.common.types.Angle>) -> Option<kiapi.common.types.Angle> {
+    let was: f64 = if a is .Some(x) { x.value_degrees } else { 0.0 }
+    if s.turn == 0.0 { return a.clone() }
+    let d = s.turn + was
+    while d > 180.0 { d -= 360.0 }
+    while d <= -180.0 { d += 360.0 }
+    .Some(kiapi.common.types.Angle { value_degrees: d })
+}
+
+priv fn Shift.attributes(s: Shift, o: Option<kiapi.common.types.TextAttributes>) -> Option<kiapi.common.types.TextAttributes> {
+    let .Some(was) = o else { return .None }
+    let x = was.clone()
+    x.angle = s.angle(x.angle)
+    .Some(move x)
+}
+priv fn Shift.text(s: Shift, o: Option<kiapi.common.types.Text>) -> Option<kiapi.common.types.Text> {
+    let .Some(was) = o else { return .None }
+    let x = was.clone()
+    x.position = s.at(x.position)
+    x.attributes = s.attributes(x.attributes)
+    .Some(move x)
+}
+priv fn Shift.board_text(s: Shift, o: Option<kiapi.board.types.BoardText>) -> Option<kiapi.board.types.BoardText> {
+    let .Some(was) = o else { return .None }
+    let x = was.clone()
+    x.text = s.text(x.text)
+    x.knockout_shapes = s.polys(x.knockout_shapes)
+    .Some(move x)
+}
+priv fn Shift.field(s: Shift, o: Option<kiapi.board.types.Field>) -> Option<kiapi.board.types.Field> {
+    let .Some(was) = o else { return .None }
+    let x = was.clone()
+    x.text = s.board_text(x.text)
+    .Some(move x)
+}
+priv fn Shift.line(s: Shift, l: kiapi.common.types.PolyLine) -> kiapi.common.types.PolyLine {
+    let out = kiapi.common.types.PolyLine { closed: l.closed, nodes: Vec.with_capacity(l.nodes.len()) }
+    for n in l.nodes {
+        let g: Option<kiapi.common.types.PolyLineNode_Geometry> = match n.geometry {
+            .Some(.Point(p)) => match s.at(.Some(p.clone())) { .Some(q) => .Some(.Point(q.clone())), .None => .None }
+            .Some(.Arc(a)) => .Some(.Arc(kiapi.common.types.ArcStartMidEnd { start: s.at(a.start), mid: s.at(a.mid), end: s.at(a.end) }))
+            .None => .None
+        }
+        out.nodes.push(kiapi.common.types.PolyLineNode { geometry: move g })
+    }
+    out
+}
+priv fn Shift.polys(s: Shift, o: Option<kiapi.common.types.PolySet>) -> Option<kiapi.common.types.PolySet> {
+    let .Some(was) = o else { return .None }
+    let out = kiapi.common.types.PolySet {}
+    for p in was.polygons {
+        let holes: Vec<kiapi.common.types.PolyLine> = []
+        for h in p.holes { holes.push(s.line(h)) }
+        out.polygons.push(kiapi.common.types.PolygonWithHoles { outline: if p.outline is .Some(l) { .Some(s.line(l)) } else { .None }, holes: move holes })
+    }
+    .Some(move out)
+}
+
+/// Ellipses and slanted rectangles need more than their points moved, and are refused.
+priv fn Shift.shape(s: Shift, o: Option<kiapi.common.types.GraphicShape>) -> Option<kiapi.common.types.GraphicShape> fails { LinkError } {
+    let .Some(was) = o else { return .None }
+    let x = was.clone()
+    let right = (s.turn / 90.0).fract() == 0.0
+    x.geometry = match was.geometry {
+        .Some(.Segment(g)) => .Some(.Segment(kiapi.common.types.GraphicSegmentAttributes { start: s.at(g.start), end: s.at(g.end) }))
+        .Some(.Arc(g)) => .Some(.Arc(kiapi.common.types.GraphicArcAttributes { start: s.at(g.start), mid: s.at(g.mid), end: s.at(g.end) }))
+        .Some(.Circle(g)) => .Some(.Circle(kiapi.common.types.GraphicCircleAttributes { center: s.at(g.center), radius_point: s.at(g.radius_point) }))
+        .Some(.Bezier(g)) => .Some(.Bezier(kiapi.common.types.GraphicBezierAttributes { start: s.at(g.start), control1: s.at(g.control1), control2: s.at(g.control2), end: s.at(g.end) }))
+        .Some(.Rectangle(g)) if right => .Some(.Rectangle(kiapi.common.types.GraphicRectangleAttributes { top_left: s.at(g.top_left), bottom_right: s.at(g.bottom_right), corner_radius: g.corner_radius.clone() }))
+        .Some(.Polygon(g)) => match s.polys(.Some(g.clone())) { .Some(q) => .Some(.Polygon(q.clone())), .None => .None }
+        .None => .None
+        _ => fail garbled("a shape this prototype cannot move")
+    }
+    .Some(move x)
+}
+
+/// The footprint in `any` after `s`. KiCad keeps every child in board coordinates and restores them
+/// as given, so moving the anchor alone would leave the pads behind.
+pub fn shifted(any: google.protobuf.Any, s: Shift) -> google.protobuf.Any fails { proto.Error, LinkError } {
+    let f = kiapi.board.types.FootprintInstance.decode(any.value, wire_options())?
+    f.position = s.at(f.position)
+    f.orientation = s.angle(f.orientation)
+    f.reference_field = s.field(f.reference_field); f.value_field = s.field(f.value_field)
+    f.datasheet_field = s.field(f.datasheet_field); f.description_field = s.field(f.description_field)
+    if f.definition is .Some(was) {
+        let d = was.clone()
+        d.reference_field = s.field(d.reference_field); d.value_field = s.field(d.value_field)
+        d.datasheet_field = s.field(d.datasheet_field); d.description_field = s.field(d.description_field)
+        for i in 0..d.items.len() { d.items[i].value = shifted_child(d.items[i], s)? }
+        f.definition = .Some(move d)
+    }
+    google.protobuf.Any { type_url: any.type_url.clone(), value: kiapi.board.types.FootprintInstance.encode(f) }
+}
+
+priv fn shifted_child(any: google.protobuf.Any, s: Shift) -> Vec<u8> fails { proto.Error, LinkError } {
+    let opt = wire_options()
+    if is_type(any, ".Pad") {
+        let p = kiapi.board.types.Pad.decode(any.value, opt)?
+        p.position = s.at(p.position)
+        if p.pad_stack is .Some(was) { let ps = was.clone(); ps.angle = s.angle(ps.angle); p.pad_stack = .Some(move ps) }
+        return kiapi.board.types.Pad.encode(p)
+    }
+    if is_type(any, ".BoardGraphicShape") {
+        let p = kiapi.board.types.BoardGraphicShape.decode(any.value, opt)?
+        p.shape = s.shape(p.shape)?
+        return kiapi.board.types.BoardGraphicShape.encode(p)
+    }
+    if is_type(any, ".Field") {
+        let p = kiapi.board.types.Field.decode(any.value, opt)?
+        p.text = s.board_text(p.text)
+        return kiapi.board.types.Field.encode(p)
+    }
+    if is_type(any, ".BoardText") {
+        let p = kiapi.board.types.BoardText.decode(any.value, opt)?
+        p.text = s.text(p.text)
+        p.knockout_shapes = s.polys(p.knockout_shapes)
+        return kiapi.board.types.BoardText.encode(p)
+    }
+    if is_type(any, ".Zone") {
+        let p = kiapi.board.types.Zone.decode(any.value, opt)?
+        p.outline = s.polys(p.outline)
+        for i in 0..p.filled_polygons.len() { p.filled_polygons[i].shapes = s.polys(p.filled_polygons[i].shapes) }
+        return kiapi.board.types.Zone.encode(p)
+    }
+    if is_type(any, ".ReferencePoint") {
+        let p = kiapi.board.types.ReferencePoint.decode(any.value, opt)?
+        p.position = s.at(p.position)
+        return kiapi.board.types.ReferencePoint.encode(p)
+    }
+    // A 3D model is placed relative to its footprint and needs nothing.
+    if is_type(any, ".Footprint3DModel") { return any.value.clone() }
+    fail garbled("a footprint part this prototype cannot move: ${any.type_url}")
+}

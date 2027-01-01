@@ -1,0 +1,228 @@
+/// Turns the part of the board in view into triangles for `ui`'s renderer, in canvas points.
+namespace fabkicad
+
+/// What the canvas shows: millimetre `at` sits in the middle, `k` points to the millimetre.
+@derive(Copy, Eq) pub struct Camera { at: V2 = V2 { x: 0.0, y: 0.0 }, k: f32 = 4.0, w: f32 = 800.0, h: f32 = 600.0 }
+
+pub fn Camera.to_screen(c: Camera, p: V2) -> V2 { V2.at((p.x - c.at.x) * c.k + c.w / 2.0, (p.y - c.at.y) * c.k + c.h / 2.0) }
+pub fn Camera.to_board(c: Camera, s: V2) -> V2 { V2.at((s.x - c.w / 2.0) / c.k + c.at.x, (s.y - c.h / 2.0) / c.k + c.at.y) }
+pub fn Camera.view(c: Camera) -> Bounds {
+    let (a, b) = (c.to_board(V2.at(0.0, 0.0)), c.to_board(V2.at(c.w, c.h)))
+    Bounds { x0: a.x, y0: a.y, x1: b.x, y1: b.y }
+}
+pub fn Camera.fit(mut c: Camera, b: Bounds) {
+    if b.is_empty() { return }
+    c.at = V2.at((b.x0 + b.x1) / 2.0, (b.y0 + b.y1) / 2.0)
+    c.k = std.f32.clamp(std.f32.min(c.w / std.f32.max(b.x1 - b.x0, 0.1), c.h / std.f32.max(b.y1 - b.y0, 0.1)) * 0.94, MIN_K, MAX_K)
+}
+/// Zooms so that the board under the canvas point `s` stays there.
+pub fn Camera.zoom(mut c: Camera, s: V2, by: f32) {
+    let under = c.to_board(s)
+    c.k = std.f32.clamp(c.k * by, MIN_K, MAX_K)
+    c.at = V2.at(under.x - (s.x - c.w / 2.0) / c.k, under.y - (s.y - c.h / 2.0) / c.k)
+}
+const MIN_K: f32 = 0.5
+const MAX_K: f32 = 4000.0
+
+/// How the board is to look, apart from where the camera is.
+pub struct Look {
+    active: u32 = F_CU
+    hidden: Vec<bool> = Vec.filled(LAYER_SLOTS, false)
+    /// The net picked out; everything else fades.
+    net: Option<i32> = .None
+    picked: Option<u64> = .None
+    /// How far the picked item is being dragged.
+    drag: V2 = V2 { x: 0.0, y: 0.0 }
+    /// Grid pitch in mm.
+    grid: f32 = 1.27
+    findings: Vec<V2> = []
+}
+
+pub struct Painter { out: Vec<ui.engine.TriInst> = [], unit: Vec<V2> = [], cam: Camera = Camera {}, ink: ui.engine.TriInst = ui.engine.tri_zero(), ring: Vec<V2> = [] }
+
+/// Points of the unit circle kept ready; every count of corners used divides it.
+const TURNS: u64 = 96
+
+pub fn Painter.new() -> Painter {
+    Painter { unit: Vec.from_fn(TURNS) { i => let (s, c) = (2.0 * PI * i.to_f32() / TURNS.to_f32()).sin_cos(); V2.at(c, s) } }
+}
+
+pub fn Painter.board(mut p: Painter, b: Board, look: Look, cam: Camera) {
+    p.out.clear()
+    p.cam = cam
+    p.grid(look.grid)
+    let view = cam.view()
+    for layer in draw_order(look.active) {
+        let l = layer.to_u64()
+        if look.hidden[l] { continue }
+        if layer == RATSNEST { p.rats(b, look); continue }
+        let color = layer_color(layer)
+        for s in b.by_layer[l] {
+            let it = s.item.to_u64()
+            let picked = look.picked == .Some(it)
+            let part = b.items[it].parts[s.part.to_u64()]
+            let d = if picked { look.drag } else { V2.at(0.0, 0.0) }
+            let box = if picked { part.box.moved(d) } else { part.box }
+            if !box.meets(view) || std.f32.max(box.x1 - box.x0, box.y1 - box.y0) * cam.k < 0.3 { continue }
+            let shade = color
+            if look.net is .Some(n) && part.net != n && layer != PAD_HOLE { shade = ui.Color.mix_srgb(color, background().with_alpha(color.a), 0.7) }
+            if picked && layer != PAD_HOLE { shade = ui.Color.mix_srgb(color, ui.Color.srgb(255, 255, 255, color.a), 0.45) }
+            p.ink = ui.engine.tri_solid(0.0, 0.0, 0.0, 0.0, 0.0, 0.0, shade, part.alpha, ui.engine.NO_CLIP, 0)
+            let inside = box.x0 >= view.x0 && box.x1 <= view.x1 && box.y0 >= view.y0 && box.y1 <= view.y1
+            for t in part.tris {
+                if !inside && !tri_meets(t, d, view) { continue }
+                p.tri(cam.to_screen(t.a.add(d)), cam.to_screen(t.b.add(d)), cam.to_screen(t.c.add(d)), t.sharp)
+            }
+            for c in part.caps {
+                let e = Cap { a: c.a.add(d), b: c.b.add(d), r: c.r }
+                if !inside && !cap_meets(e, view) { continue }
+                p.cap(cam.to_screen(e.a), cam.to_screen(e.b), std.f32.max(e.r * cam.k, 0.5))
+            }
+        }
+    }
+    p.set_ink(rgb(0xff00ff))
+    for f in look.findings { p.marker(cam.to_screen(f)) }
+}
+
+pub fn Painter.set_ink(mut p: Painter, c: ui.Color) { p.ink = ui.engine.tri_solid(0.0, 0.0, 0.0, 0.0, 0.0, 0.0, c, 1.0, ui.engine.NO_CLIP, 0) }
+
+/// Whether they truly overlap: a sliver's own box can span the view without touching it.
+priv fn tri_meets(t: Tri, d: V2, v: Bounds) -> bool {
+    let (a, b, c) = (t.a.add(d), t.b.add(d), t.c.add(d))
+    let box = Bounds {}
+    box.add(a, 0.0); box.add(b, 0.0); box.add(c, 0.0)
+    box.meets(v) && !beyond(a, b, c, v) && !beyond(b, c, a, v) && !beyond(c, a, b, v)
+}
+/// All of `v` lies on the other side of the line a-b than `c`.
+priv fn beyond(a: V2, b: V2, c: V2, v: Bounds) -> bool {
+    let (nx, ny) = (a.y - b.y, b.x - a.x)
+    let side = nx * (c.x - a.x) + ny * (c.y - a.y)
+    let (x, y) = (if (nx > 0.0) == (side > 0.0) { v.x1 } else { v.x0 }, if (ny > 0.0) == (side > 0.0) { v.y1 } else { v.y0 })
+    (nx * (x - a.x) + ny * (y - a.y)) * (if side > 0.0 { 1.0f32 } else { -1.0 }) < 0.0
+}
+priv fn cap_meets(c: Cap, v: Bounds) -> bool { let b = Bounds {}; b.add(c.a, c.r); b.add(c.b, c.r); b.meets(v) }
+
+/// `sharp` as in `Tri`; the renderer has the same three flags, three bits up.
+@inline
+priv fn Painter.tri(mut p: Painter, a: V2, b: V2, c: V2, sharp: u32) {
+    p.out.push(ui.engine.TriInst {
+        a: std.simd.f32x2.from_array([a.x, a.y]), b: std.simd.f32x2.from_array([b.x, b.y]), c: std.simd.f32x2.from_array([c.x, c.y])
+        meta: std.simd.u32x4.from_array([ui.engine.NO_CLIP, sharp << 3, 0, 0]), ..p.ink
+    })
+}
+
+/// Corners for a circle of `r` points so that no side is off by more than a sixth of a point.
+pub fn corners(r: f32) -> u64 {
+    if r < 1.5 { 8 } else if r < 3.5 { 12 } else if r < 6.0 { 16 } else if r < 14.0 { 24 } else if r < 40.0 { 48 } else { 96 }
+}
+
+/// A round-ended stroke, `r` points to each side.
+pub fn Painter.cap(mut p: Painter, a: V2, b: V2, r: f32) {
+    let d = b.sub(a)
+    let len = d.len()
+    let u = if len > 0.0 { V2.at(d.x / len, d.y / len) } else { V2.at(1.0, 0.0) }
+    p.ring.clear()
+    if r <= 0.75 && len > 0.0 {
+        // A hairline needs no round ends.
+        let (x, y) = (-u.y * r, u.x * r)
+        p.ring.push(V2.at(a.x + x, a.y + y)); p.ring.push(V2.at(a.x - x, a.y - y))
+        p.ring.push(V2.at(b.x - x, b.y - y)); p.ring.push(V2.at(b.x + x, b.y + y))
+    } else {
+        let n = corners(r)
+        let step = TURNS / n
+        let quarter = TURNS / 4
+        for end in [a, b] {
+            // Half a turn around each end: behind `a`, then ahead of `b`. A disc needs both halves' ends only once.
+            let first = if p.ring.is_empty() { quarter } else { 3 * quarter }
+            for k in 0..n / 2 + (if len > 0.0 { 1u64 } else { 0 }) {
+                let q = p.unit[(first + k * step) % TURNS]
+                p.ring.push(V2.at(end.x + r * (q.x * u.x - q.y * u.y), end.y + r * (q.x * u.y + q.y * u.x)))
+            }
+        }
+    }
+    p.convex(0, p.ring.len() - 1, 0)
+}
+
+/// Fills the ring from point `i` to point `j` by halving it, so that pieces shrink with their number: the
+/// renderer shades a triangle's whole bounding box, and strips across a disc would each cost half the disc.
+priv fn Painter.convex(mut p: Painter, i: u64, j: u64, closing: u32) {
+    if j < i + 2 { return }
+    let m = (i + j) / 2
+    p.tri(p.ring[i], p.ring[m], p.ring[j], (if m == i + 1 { 0u32 } else { 1 }) | (if j == m + 1 { 0u32 } else { 2 }) | closing)
+    p.convex(i, m, 4)
+    p.convex(m, j, 4)
+}
+
+priv fn Painter.rats(mut p: Painter, b: Board, look: Look) {
+    p.set_ink(layer_color(RATSNEST))
+    for r in b.rats {
+        if look.net is .Some(n) && n != r.net { continue }
+        p.cap(p.cam.to_screen(r.a), p.cam.to_screen(r.b), 0.5)
+    }
+}
+
+priv fn Painter.marker(mut p: Painter, s: V2) {
+    p.tri(s, V2.at(s.x + 5.0, s.y - 14.0), V2.at(s.x + 14.0, s.y - 5.0), 0)
+}
+
+/// Dots, as KiCad's default grid; every tenth one is kept when they would crowd.
+priv fn Painter.grid(mut p: Painter, pitch: f32) {
+    let step = pitch
+    while step * p.cam.k < 18.0 { step *= if step * p.cam.k * 2.0 < 18.0 { 5.0 } else { 2.0 } }
+    p.set_ink(rgb(0x848484).with_alpha(0.7))
+    let v = p.cam.view()
+    let (x, y0) = ((v.x0 / step).ceil() * step, (v.y0 / step).ceil() * step)
+    while x < v.x1 {
+        let y = y0
+        while y < v.y1 {
+            let s = p.cam.to_screen(V2.at(x, y))
+            p.tri(V2.at(s.x - 0.5, s.y - 0.5), V2.at(s.x + 0.5, s.y - 0.5), V2.at(s.x + 0.5, s.y + 0.5), 7)
+            p.tri(V2.at(s.x - 0.5, s.y - 0.5), V2.at(s.x + 0.5, s.y + 0.5), V2.at(s.x - 0.5, s.y + 0.5), 7)
+            y += step
+        }
+        x += step
+    }
+}
+
+/// Whether `at` touches the part; `inside` counts filled areas too, not just strokes.
+pub fn Part.hit(p: Part, at: V2, slack: f32, inside: bool) -> bool {
+    for c in p.caps { if c.hit(at, slack) { return true } }
+    if inside { for t in p.tris { if t.hit(at) { return true } } }
+    false
+}
+
+/// What a click at `at` means: a via, then a pad's footprint, a track, text, a footprint's body, and
+/// a zone only by its edge. Of equals the smallest wins, as pcbnew guesses too.
+pub fn pick(b: Board, look: Look, at: V2, slack: f32) -> Option<u64> {
+    let best: Option<u64> = .None
+    let score: f32 = 1.0e9
+    for i in 0..b.items.len() {
+        let it = b.items[i]
+        if !it.box.holds(at, slack) { continue }
+        let rank = rank_at(it, look, at, slack)
+        // Area only breaks ties: no board is a million square millimetres.
+        let mine = rank + std.f32.min(it.box.area(), 999999.0) / 1000000.0
+        if rank < 100.0 && mine < score { score = mine; best = .Some(i) }
+    }
+    best
+}
+
+priv fn rank_at(it: Item, look: Look, at: V2, slack: f32) -> f32 {
+    let best: f32 = 100.0
+    for p in it.parts {
+        if look.hidden[p.layer.to_u64()] { continue }
+        let fits = p.box.holds(at, slack)
+        if !fits { continue }
+        let body = it.kind is .Footprint && (p.layer == 49 || p.layer == 50)
+        if !body && !p.hit(at, slack, !(it.kind is .Zone)) { continue }
+        let rank: f32 = match it.kind {
+            .Via => 0.0
+            .Track | .Arc => if p.layer == look.active { 2.0 } else { 3.0 }
+            .Footprint => if is_copper(p.layer) { 1.0 } else { 5.0 }
+            .Text | .TextBox | .Shape => 4.0
+            .Zone => 6.0
+        }
+        best = std.f32.min(best, rank)
+    }
+    best
+}

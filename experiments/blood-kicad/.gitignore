@@ -1,0 +1,6 @@
+native/src/gen/
+native/.blood*
+native/pkg/
+native/apps/
+native/.local/
+native/package.lock

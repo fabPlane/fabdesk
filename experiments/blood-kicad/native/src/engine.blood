@@ -1,0 +1,114 @@
+/// Carries out the editor's jobs by asking KiCad. The board changes only when KiCad says it has.
+namespace fabkicad
+
+/// Runs what is queued and reports whether anything ran. The window waits meanwhile.
+pub fn run_jobs(mut l: Link, mut s: State) -> bool needs { std.sys.Net } {
+    if s.jobs.is_empty() { return false }
+    let jobs: Vec<Job> = std.mem.replace(mut s.jobs, [])
+    for j in jobs {
+        let id = s.picked_id()
+        let t0 = std.perf.now_ns()
+        let done = try { run_job(mut l, mut s, j)? } catch { e => e.words() }
+        s.note = "${done} (${(std.perf.now_ns() - t0) / 1000000} ms)"
+        // The picked item's place may have changed, and a refused move has to spring back.
+        s.reselect(id)
+    }
+    true
+}
+
+priv fn run_job(mut l: Link, mut s: State, j: Job) -> str needs { std.sys.Net } fails { LinkError } {
+    let done: str = match j {
+        .Move { id, by } => { change(mut l, mut s.board, id, "Move footprint") { _ => Shift { dx: nm(by.x), dy: nm(by.y) } }?; "Moved" }
+        .Rotate { id } => {
+            change(mut l, mut s.board, id, "Rotate footprint") { o => Shift { ox: nm(o.x), oy: nm(o.y), turn: 90.0 } }?
+            "Rotated"
+        }
+        .Delete { id } => { delete(mut l, s.board, id)?; "Deleted" }
+        .AddTrack { a, b, layer, net } => { add_track(mut l, s.board, a, b, layer, net)?; "Track added" }
+        .Undo => undo(mut l, s.board, false)?
+        .Redo => undo(mut l, s.board, true)?
+        .Save => {
+            let _ = l.call("common.commands.SaveDocument", kiapi.common.commands.SaveDocument.encode(kiapi.common.commands.SaveDocument { document: .Some(s.board.doc.clone()) }))?
+            s.dirty = false
+            return "Saved"
+        }
+        .Drc => return check_rules(mut l, mut s)?
+    }
+    s.dirty = true
+    s.board.sync(mut l)?
+    done
+}
+
+priv fn begin(mut l: Link, b: Board) -> Option<kiapi.common.types.KIID> needs { std.sys.Net } fails { LinkError } {
+    let bytes = l.call("common.commands.BeginCommit", kiapi.common.commands.BeginCommit.encode(kiapi.common.commands.BeginCommit { header: b.header() }))?
+    let r = kiapi.common.commands.BeginCommitResponse.decode(bytes, wire_options()) catch { e => fail unread("commit", e) }
+    r.id.clone()
+}
+
+priv fn end(mut l: Link, b: Board, id: Option<kiapi.common.types.KIID>, keep: bool, message: str) needs { std.sys.Net } fails { LinkError } {
+    let ask = kiapi.common.commands.EndCommit { id: id.clone(), action: if keep { .CmaCommit } else { .CmaDrop }, message: message.clone(), header: b.header() }
+    let _ = l.call("common.commands.EndCommit", kiapi.common.commands.EndCommit.encode(ask))?
+}
+
+/// One undoable step. If KiCad refuses the change, the step is dropped and nothing is left half done.
+priv fn commit(mut l: Link, b: Board, message: str, name: str, body: Vec<u8>) -> Vec<u8> needs { std.sys.Net } fails { LinkError } {
+    let id = begin(mut l, b)?
+    let reply = l.call(name, body.clone()) catch { e => { try { end(mut l, b, id, false, "")? } catch { _ => {} }; fail e } }
+    end(mut l, b, id, true, message)?
+    reply
+}
+
+fn change(mut l: Link, mut b: Board, id: str, message: str, by: |V2| -> Shift) needs { std.sys.Net } fails { LinkError } {
+    let .Some(i) = b.find(id) else { fail garbled("the item is gone") }
+    let .Some(o) = anchor(b.items[i]) else { fail garbled("only footprints can be moved") }
+    let any = shifted(b.items[i].any, by(o)) catch {
+        proto.Error { at, .. } => fail garbled("footprint at byte ${at}")
+        LinkError.Garbled { text } => fail garbled(text)
+        LinkError.Io { text } => fail LinkError.Io { text }
+        LinkError.Refused { code, text } => fail LinkError.Refused { code, text }
+    }
+    let bytes = commit(mut l, b, message, "common.commands.UpdateItems", kiapi.common.commands.UpdateItems.encode(kiapi.common.commands.UpdateItems { header: b.header(), items: [move any] }))?
+    let r = kiapi.common.commands.UpdateItemsResponse.decode(bytes, wire_options()) catch { e => fail unread("update", e) }
+    for u in r.updated_items { if u.status is .Some(st) && !(st.code is .IscOk) { fail LinkError.Refused { code: st.code.to_i32(), text: st.error_message.clone() } } }
+}
+
+fn delete(mut l: Link, b: Board, id: str) needs { std.sys.Net } fails { LinkError } {
+    let ask = kiapi.common.commands.DeleteItems { header: b.header(), item_ids: [kiapi.common.types.KIID { value: id.clone() }] }
+    let _ = commit(mut l, b, "Delete", "common.commands.DeleteItems", kiapi.common.commands.DeleteItems.encode(ask))?
+}
+
+priv fn vec(p: V2) -> Option<kiapi.common.types.Vector2> { .Some(kiapi.common.types.Vector2 { x_nm: nm(p.x), y_nm: nm(p.y) }) }
+
+fn add_track(mut l: Link, b: Board, a: V2, to: V2, layer: u32, net: i32) needs { std.sys.Net } fails { LinkError } {
+    let t = kiapi.board.types.Track {
+        start: vec(a), end: vec(to), width: .Some(kiapi.common.types.Distance { value_nm: nm(TRACK_W) })
+        r#layer: kiapi.board.types.BoardLayer.from_i32(layer.to_i32())
+        net: if net >= 0 { .Some(kiapi.board.types.Net { name: b.net_name(net) }) } else { .None }
+    }
+    let any = google.protobuf.Any { type_url: "type.googleapis.com/kiapi.board.types.Track", value: kiapi.board.types.Track.encode(t) }
+    let _ = commit(mut l, b, "Draw track", "common.commands.CreateItems", kiapi.common.commands.CreateItems.encode(kiapi.common.commands.CreateItems { header: b.header(), items: [move any] }))?
+}
+
+priv fn undo(mut l: Link, b: Board, again: bool) -> str needs { std.sys.Net } fails { LinkError } {
+    let doc = Option.Some(b.doc.clone())
+    let bytes = if again { l.call("common.commands.Redo", kiapi.common.commands.Redo.encode(kiapi.common.commands.Redo { document: move doc, count: 1 }))? }
+        else { l.call("common.commands.Undo", kiapi.common.commands.Undo.encode(kiapi.common.commands.Undo { document: move doc, count: 1 }))? }
+    let r = kiapi.common.commands.UndoRedoResponse.decode(bytes, wire_options()) catch { e => fail unread("undo", e) }
+    let word = if again { "redo" } else { "undo" }
+    if r.applied == 0 { "Nothing to ${word}" } else { "One ${word}, ${r.undo_count} left to undo, ${r.redo_count} to redo" }
+}
+
+fn check_rules(mut l: Link, mut s: State) -> str needs { std.sys.Net } fails { LinkError } {
+    let bytes = l.call("board.commands.RunBoardJobDrc", kiapi.board.commands.RunBoardJobDrc.encode(kiapi.board.commands.RunBoardJobDrc { board: .Some(s.board.doc.clone()) }))?
+    let r = kiapi.board.commands.DrcResultsResponse.decode(bytes, wire_options()) catch { e => fail unread("design rules", e) }
+    let list: Vec<Finding> = []
+    s.look.findings.clear()
+    for m in r.markers {
+        if m.excluded { continue }
+        s.look.findings.push(pos(m.position))
+        list.push(Finding { title: m.description.clone(), at: pos(m.position), error: m.severity is .RsError })
+    }
+    s.findings = .Some(move list)
+    s.stale = true
+    "${r.error_count} errors, ${r.warning_count} warnings, ${r.unconnected_count} unconnected"
+}
