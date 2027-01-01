@@ -7,11 +7,20 @@ export interface CadSessionState {
   error: string | null;
 }
 
+function sameRuntime(left: CadRuntimeState | null, right: CadRuntimeState): boolean {
+  if (!left || left.status !== right.status || left.received !== right.received || left.message !== right.message) return false;
+  const a = left.offer, b = right.offer;
+  if (!a || !b) return a === b;
+  return a.version === b.version && a.target === b.target && a.minimumOS === b.minimumOS &&
+    a.downloadBytes === b.downloadBytes && a.installedBytes === b.installedBytes && a.sourceUrl === b.sourceUrl;
+}
+
 /** Owns async CAD requests; stale projects and disposed views never receive their results. */
 export class CadSession {
   state: CadSessionState = { runtime: null, busy: false, view: null, error: null };
   private generation = 0;
   private pending = false;
+  private pollGeneration: number | null = null;
   private disposed = false;
   constructor(
     private readonly bridge: CadRuntimeBridge | undefined,
@@ -88,16 +97,22 @@ export class CadSession {
   async poll() {
     if (!this.bridge || this.disposed) return;
     const generation = this.generation;
+    // IPC can outlast the 500ms timer on a busy host. Only one status request
+    // per generation is necessary, and an older generation cannot block retries.
+    if (this.pollGeneration === generation) return;
+    this.pollGeneration = generation;
     try {
       const runtime = await this.bridge.cadRuntimeState();
       if (generation !== this.generation) return;
       const becameReady = this.state.runtime?.status !== "ready";
-      this.update({ runtime });
+      if (!sameRuntime(this.state.runtime, runtime)) this.update({ runtime });
       // A download may have continued while this tab was closed.
       if (runtime.status === "ready" && becameReady && !this.pending && !this.state.view)
         await this.refresh();
     } catch {
       /* Keep the last known state; Retry remains available. */
+    } finally {
+      if (this.pollGeneration === generation) this.pollGeneration = null;
     }
   }
   async cancel() {
