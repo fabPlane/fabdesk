@@ -5,39 +5,46 @@
 draws the window, navigation, lists, chat and tables. Where Blood cannot draw a view, the window embeds
 fabdesk's existing React view in a `WKWebView`.
 
-![The 3D board: Blood draws the title bar and the chat button, the web view draws the rest](screenshots/app-boards-3d.png)
+![The 3D board: Blood draws the header and the chat, the web view draws the rest](screenshots/app-boards-3d-chat.png)
 
 The home screen follows [the current app's](screenshots/electron-home.png):
 
 ![Home, drawn by Blood](screenshots/app-home.png)
 
-All native: [overview](screenshots/app-overview.png) and [its area menu](screenshots/app-areas.png),
-[parts](screenshots/app-parts-bom.png) and [with the chat open](screenshots/app-parts-chat.png),
+So do the project screens: the same header, area menu, view tabs and chat dock, and the same page layouts.
+
+![Parts, drawn by Blood](screenshots/app-parts-bom.png)
+
+Also native: [overview](screenshots/app-overview.png) and [its area menu](screenshots/app-areas.png),
+[parts with the chat open](screenshots/app-parts-chat.png),
 [checks](screenshots/app-checks.png), [files](screenshots/app-files.png), [a text file](screenshots/app-files-notes-md.png),
 [notes](screenshots/app-notes.png), [chat](screenshots/app-chat.png), [projects](screenshots/app-home-projects.png) and
 [open source](screenshots/app-catalog.png).
 
 In the web view: [2D](screenshots/app-boards-pcb.png), 3D [with the chat](screenshots/app-boards-3d-chat.png) and
 [with the "⋯" menu](screenshots/app-boards-3d-more.png), [status](screenshots/app-status.png),
-[settings](screenshots/app-settings.png) (this Mac's home folder is shown as `~`) and [inventory](screenshots/app-inventory.png).
+[settings](screenshots/app-settings.png) (home folder shown as `~`) and [inventory](screenshots/app-inventory.png).
 
 ## Who draws what
 
 | Drawn by | Views | Why |
 |---|---|---|
-| Blood | Home, projects, open source list, overview, parts, checks, file list and text files, notes, chat, five settings switches, PDFs with darkline (below) | Text, lists, tables and pictures |
+| Blood | The header, home, projects, open source list, overview, parts, checks, file list and text files, notes, chat, PDFs with darkline (below) | Text, lists, tables and pictures |
 | Web view, needed | 2D, 3D, layers, schematic, routing, placement, artwork, connections, history, mechanical, output library, models and video, changes, sketch, model files | three.js, Excalidraw, video and interactive SVG canvases. Blood has an `svg` package, but it does not draw text and was not tried |
-| Web view, for now | The New project and Import dialogs, pictures, export files, updates, comments, work, parts inventory, full settings | Pictures, forms and lists that Blood could likely draw; not ported |
+| Web view, for now | The New project, Import and settings dialogs, pictures, export files, status, shopping, updates, comments, work, parts inventory, an open-source design | Pictures, forms and lists that Blood could likely draw; not ported |
 
-The native screens are simpler than the app's. PCB and schematic checks run, but notes cannot be edited,
-sending a chat message is off (it would start a real agent), so the home screen's text box and
-sketch, image and artwork buttons do nothing yet, and Approve or an answer changes only this window.
+The native screens follow the app's layout but do less. Checks run, and the searches and the build quantity work.
+Notes cannot be edited, parts cannot be added or exported, and findings have a search but no filters or detail view.
+Sending a chat message is off because it would start a real agent, so Approve or an answer changes only this window.
+A button that is not connected, such as Share or Activity, says so.
 
 ## How the web view fits
 
 - One web view, opened once and moved between places, so switching views does not reload the page.
 - Blood owns navigation. It calls `window.fabEmbed.show(...)`; a button inside the page that opens another
-  view reports back, and the native tabs follow.
+  view reports back, and the native side follows.
+- The web view always covers what Blood draws. So in a web area the page draws the area bar, the "⋯" menu and the
+  Ask fabPlane button, and an open chat stands beside the page. In the app it floats over the board.
 - `v.surface` reserves the space and `native/src/web_mac.m` (190 lines of Objective-C) puts the view there.
   The same file has macOS draw the board's SVG for the overview, because Blood reads no SVG files.
   Blood 0.0.28 ships no web view of its own, and `Window.run_with` has no hook between frames, so
@@ -87,7 +94,7 @@ Apache-2.0), and its `reader-ffi` crate has a C interface that Blood can call th
 
 ![A KiCad schematic PDF, drawn without the web view](screenshots/app-pdf.png)
 
-This picture is from before the screens were redrawn to match the app; the PDF pane now sits beside the file list.
+This picture is from before the screens were redrawn to match the app; the PDF now opens in the new Files page, which was not tried again with darkline.
 
 | KiCad schematic, M2 Max, Retina | |
 |---|---|
@@ -160,7 +167,7 @@ Non-test TypeScript today is about 243,000 lines. The chat folder is 4,200 of th
 | Area | Lines | Outlook |
 |---|---:|---|
 | Chat | 4,200 | Feasible, as shown here |
-| Settings, sidebar and other forms | part of `packages/ui` | Lists, navigation and switches work here; larger forms not tried |
+| Project pages, settings and other forms | part of `packages/ui` | Lists, tables, navigation and search work here; larger forms not tried |
 | Board workspace (`packages/ui/src/board`) | 29,700 | **The hard part**, so it stays in the web view here. three.js scenes, SVG canvases, and the CAD viewer, which is a web page in an iframe. Excalidraw (`sketch/`) and the fab_mill view are web too |
 | Core, tools, board workflow, KiCad | 138,000 | Mostly logic, so portable in principle, but it carries the board checks and needs parity tests |
 | Mobile | 15,800 | Expo app; separate decision |
@@ -187,7 +194,7 @@ bun experiments/blood-chat/demo.ts --app /tmp/fabchat
 
 `demo.ts` starts a core with a throwaway profile and a KiCad sample board, builds the page, opens the app, and
 deletes it all when the window closes. `--board <folder>` uses a copy of another KiCad project. `FABCHAT_SHOW=boards/3d`
-picks the first view.
+picks the first view, and `+chat` at the end opens the chat with it.
 
 For native PDFs, build darkline with Rust 1.99.1 (3 minutes) and start `demo.ts` with
 `FABCHAT_DARKLINE=<darkline>/target/release/libreader.dylib`:
