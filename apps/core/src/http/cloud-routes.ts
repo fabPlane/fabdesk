@@ -242,6 +242,8 @@ export function cloudRoutes<E extends object>(deps: Deps): Hono<{ Variables: E }
       const handle=await project(detail.id);
       await writeFile(join(handle.dir,"board.kicad_pcb"),data.files.pcb,{flag:"wx"});
       if(data.files.schematic)await writeFile(join(handle.dir,"board.kicad_sch"),data.files.schematic,{flag:"wx"});
+      if(data.files.stackup)await writeFile(join(handle.dir,"board.stackup.json"),data.files.stackup,{flag:"wx"});
+      if(data.files.geometry)await writeFile(join(handle.dir,"board.geometry.json"),data.files.geometry,{flag:"wx"});
       await writeFile(join(handle.dir,"board.kicad_pro"),JSON.stringify({meta:{filename:"board.kicad_pro",version:1}}),{flag:"wx"});
       await handle.updateManifest({contributionSource:{apiOrigin:service.apiOrigin,projectId,boardId,revision:data.revision},contributions:{main:{apiOrigin:service.apiOrigin,projectId,boardId,revision:data.revision}}});
       return c.json((await deps.projects.detail(detail.id))!,201);

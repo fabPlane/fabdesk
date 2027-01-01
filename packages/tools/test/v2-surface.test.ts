@@ -50,11 +50,13 @@ describe("Fabdesk v2 tool surface contract", () => {
     }
   });
 
-  test("exposes exact flat 25 core tools with zero dynamic discovery or app_* UI tools", () => {
+  test("exposes exact flat 27 core tools with zero dynamic discovery or app_* UI tools", () => {
     const reg = createV2Registry();
     const names = reg.list().map((t) => t.name);
     expect(names).toEqual([...V2_CORE_TOOL_NAMES]);
-    expect(names.length).toBe(25);
+    expect(names.length).toBe(27);
+    expect(names).toContain("stackup_edit");
+    expect(names).toContain("coil_generate");
     expect(names).toContain("read_guide");
     expect(names).toContain("engine_setup");
     expect(names).toContain("python_info");
@@ -677,7 +679,7 @@ test("compact help examples validate, and compact mode retains all argument cons
  }
  expect(toolHelp("differential paths",full.list())).toContain("board_route");
  expect(()=>toolHelp("board_check.__proto__",full.list())).toThrow("Unknown input");
- expect(Buffer.byteLength(JSON.stringify(compact.manifest()))).toBeLessThan(60000);
+ expect(Buffer.byteLength(JSON.stringify(compact.manifest()))).toBeLessThan(61000);
 });
 
 test("target-only checks read external edits without KiCad or overwriting DRC", async () => {

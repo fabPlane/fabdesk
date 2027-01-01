@@ -19,6 +19,8 @@ const cues: Record<string, string> = {
   pcb_place: "Place/flip in mm, geometry check, clear fan-out.",
   pcb_outline: "Create Edge.Cuts or resize with edge IDs + hash.",
   pcb_copper: "Tracks, vias, zones, keepouts, graphics, text.",
+  stackup_edit: "160-layer stackup; kicad_compat.",
+  coil_generate: "Planar coil or transformer.",
   board_eco: "Preview schematic+PCB edits; apply then adopt.",
   board_silk: "Check, solve or render silk before adoption.",
   board_route: "Route, repair, adopt, unroute, diagnose, measure.",
@@ -42,6 +44,8 @@ export const examples: Record<string, Record<string, unknown>> = {
   "pcb_place.relative": {relative:[{kind:"decoupling",reference:"C1",anchor:"U1",pin:"8",ground:"GND"}]},
   "part_describe.datasheet": {datasheet:{path:"parts/U1.pdf",page:3}},
   "board_export.variant": {target:"ipc2581",variant:"production"},
+  "stackup_edit.layers": {action:"set",layers:8},
+  "coil_generate.request": {request:"8-turn 4-layer planar transformer"},
   "board_check.camDir": { camDir: "exports/cam", railAmps: { VCC: 1 } },
   "board_check.drillProfile": { drillProfile: "jlcpcb-multilayer-1oz" },
   "board_check.mating": {

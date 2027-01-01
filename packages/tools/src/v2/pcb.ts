@@ -1,7 +1,7 @@
 import { relativePlacement, planPlacement } from "./placement";
 import { parseCopperCandidate } from "./copper-candidate";
 /**
- * Fabdesk v2 PCB editing tools: `pcb_place`, `pcb_outline`, `pcb_copper`, `board_eco`, and `board_silk`.
+ * Fabdesk v2 PCB editing tools: `pcb_place`, `pcb_outline`, `pcb_copper`, `board_eco`, `board_silk`, `stackup_edit`, and `coil_generate`.
  * Flat, strictly typed schemas calling underlying KiCad IPC / board-workflow engines directly.
  */
 import { placementSummary } from "@fabdesk/kicad";
@@ -22,6 +22,7 @@ import { describeEditSetup, editSetupNeeded, prepareBoardForEdit } from "../tool
 import { runEditOutOfCore } from "../tools/board-edit";
 import { ok, p, requireKicad, runLiveDrc } from "../tools/common";
 import { applyNativeEdit, PcbGeometry } from "../tools/native-edit";
+import { v2StackupTools } from "./stackup";
 
 const Point = mutationInputObject({
   x: z.number().finite(),
@@ -977,5 +978,6 @@ export const v2PcbTools = [
   withMutationReceipt(pcb_copper),
   withMutationReceipt(board_eco, { isReadOnlyCall: (args) => args["apply"] === false || args["adopt"] !== true }),
   withMutationReceipt(board_silk, { isReadOnlyCall: (args) => args["action"] !== "place" || args["dryRun"] === true || args["adopt"] !== true }),
+  ...v2StackupTools,
 ] as const;
 void dirname;

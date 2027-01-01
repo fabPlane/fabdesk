@@ -1,4 +1,5 @@
 import { ContributionReceipt } from "./board-contributions";
+import { NATIVE_COPPER_LAYER_LIMIT } from "./stackup";
 import { WorkspaceContext } from "./workspace-context";
 /** Control API DTOs shared by core routes and the renderer client. */
 import { z } from "zod/v4";
@@ -39,7 +40,7 @@ export const BoardTemplate = z.enum(["viagrid-9055"]);
 export type BoardTemplate = z.infer<typeof BoardTemplate>;
 
 export const BoardSettings = z.object({
-  layers: z.number().int().min(1).max(32).optional(),
+  layers: z.number().int().min(1).max(NATIVE_COPPER_LAYER_LIMIT).optional(),
   widthMm: z.number().positive().optional(),
   heightMm: z.number().positive().optional(),
   rules: BoardRules.optional(),

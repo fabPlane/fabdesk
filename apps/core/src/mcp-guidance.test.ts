@@ -258,7 +258,7 @@ describe("PR 10: Baseline schema size and calls to first useful action", () => {
     const allDomainsBytes = Buffer.byteLength(JSON.stringify(allDomainsEdit.registry.manifest()));
 
     expect(coreEdit.registry.list().length).toBe(V2_CORE_TOOL_NAMES.length);
-    expect(coreEditBytes).toBeLessThan(60_000);
+    expect(coreEditBytes).toBeLessThan(61_000);
     expect(coreReviewBytes).toBeLessThan(coreEditBytes);
     expect(allDomainsBytes).toBeGreaterThan(coreEditBytes);
   });

@@ -24,6 +24,7 @@ export const APP_BOARD_TABS = [
   "art",
   "bom",
   "placement",
+  "layers",
   "diff",
 ] as const;
 export const APP_SETTINGS_SECTIONS = [

@@ -645,7 +645,8 @@ export function countCopperLayers(boardText: string): number {
   const start = boardText.indexOf("(layers");
   if (start === -1) return 0;
   // The layer block ends at the first line that closes back to the board level.
-  const block = boardText.slice(start, start + 6000);
+  // 160 copper-layer headers plus user layers comfortably fit in 80 KiB.
+  const block = boardText.slice(start, start + 80_000);
   const matches = block.match(/\(\d+\s+"(?:F|B|In\d+)\.Cu"/g);
   return matches ? matches.length : 0;
 }

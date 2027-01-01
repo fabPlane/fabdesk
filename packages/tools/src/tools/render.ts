@@ -175,7 +175,7 @@ export const render_board_layers = defineTool({
     const cli = await boardPreviewCli(ctx, bytes.toString("utf8"));
     if (hash !== expectedSourceSha256) throw new ToolError("PCB changed before preparing layers.", "precondition");
     const names = boardPreviewLayers(bytes.toString("utf8"));
-    if (!names.length || names.length > 64) throw new ToolError("PCB has no supported layer stack.", "precondition");
+    if (!names.length || names.length > 160) throw new ToolError("PCB has no supported layer stack.", "precondition");
     const scratch = await mkdtemp(join(tmpdir(), "fabplane-board-layers-"));
     try {
       const snapshot = join(scratch, "board.kicad_pcb");
@@ -409,7 +409,7 @@ export const render_view = defineTool({
     layers: z
       .array(z.string().min(1))
       .min(1)
-      .max(32)
+      .max(160)
       .optional()
       .describe("KiCad layers; defaults to copper, silkscreen, and Edge.Cuts"),
     overlays: pcbOverlays,

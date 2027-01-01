@@ -16,6 +16,10 @@ export const PROJECT_FILES = {
   boardPcb: "board.kicad_pcb",
   boardSch: "board.kicad_sch",
   boardPro: "board.kicad_pro",
+  /** Versioned native stackup (up to 160 copper layers). */
+  stackup: "board.stackup.json",
+  /** Versioned native copper geometry used when the layer count exceeds KiCad. */
+  geometry: "board.geometry.json",
   /** The mechanical model, a FreeCAD document (`cad` toolset). */
   cadModel: "model.FCStd",
   /** Per-part kernel records and STEP paths (`cad/kernels.json`). */

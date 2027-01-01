@@ -27,7 +27,7 @@ export type ExternalKicadLock = {
 
 const KICAD_LOCK_RE = /^~?(.+)\.(kicad_pro|kicad_pcb|kicad_sch)\.lck$/i;
 const NATIVE_DESIGN_FILE_RE =
-  /\.(kicad_sch|kicad_pcb|kicad_pro|kicad_dru|kicad_sym|kicad_mod)$|^circuit\.netlist\.json$|^(sym|fp)-lib-table$/i;
+  /\.(kicad_sch|kicad_pcb|kicad_pro|kicad_dru|kicad_sym|kicad_mod)$|^circuit\.netlist\.json$|^board\.stackup\.json$|^board\.geometry\.json$|^(sym|fp)-lib-table$/i;
 const SKIP_DIRS = new Set([
   ".git",
   ".fabdesk",

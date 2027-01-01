@@ -86,7 +86,7 @@ export const V2_CORE_TOOLS: readonly ToolDef[] = [
   // Parts & Authoring (5 — equal choice of schematic_edit & circuit_build)
   ...v2PartsTools.map(asV2Core),
   ...v2AuthorTools.map(asV2Core),
-  // Direct PCB Layout, Copper, ECO & Silkscreen (5)
+  // Direct PCB Layout, Copper, ECO, Silkscreen, Stackup & Coils (7)
   ...v2PcbTools.map(asV2Core),
   // Unified Routing, Engine Setup, Engineering Python & Durable Jobs (5)
   ...v2RouteTools.map(asV2Core),
@@ -141,7 +141,7 @@ const discoveryTools = V2_CORE_TOOLS.map((def) => ({
   ),
 }));
 
-/** Build a flat v2 ToolRegistry containing all 19 core tools plus optional domain packs. */
+/** Build a flat v2 ToolRegistry containing all core tools plus optional domain packs. */
 export function createV2Registry(
   opts: {
     compact?: boolean;
