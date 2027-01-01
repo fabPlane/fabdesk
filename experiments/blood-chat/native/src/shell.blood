@@ -23,7 +23,7 @@ pub const WEB_SLOT: u32 = 1
 }
 
 /// What lies open over the window. The web view draws these itself, because it covers what Blood draws.
-@derive(Copy, Eq) pub enum Menu { Closed, More, Areas, Threads }
+@derive(Copy, Eq) pub enum Menu { Closed, More, Areas, Threads, Views }
 
 pub struct Shell {
     /// False when the prototype only shows a chat fixture, without a core.
@@ -90,6 +90,8 @@ pub struct Shell {
     pub pdf: Option<Pdf> = .None
     /// One texture, reused for every page and file.
     pub pdf_image: ui.ImageId = ui.ImageId.none()
+    /// The board and schematic editors.
+    pub kicad: Kicad = Kicad {}
 }
 
 @derive(Copy, Eq) pub enum Nav {
@@ -107,6 +109,13 @@ pub struct Shell {
     Assist { on: bool }
     RawNotes { on: bool }
     Run { drc: bool }
+    /// Opens the checks and runs the one for the board view that shows.
+    RunChecks
+    /// Shows a finding's place on the board.
+    Finding { ix: u64 }
+    Solid { to: SolidMove }
+    /// Tries again after KiCad failed.
+    StartKicad
     Reload
     Pdf { to: PdfMove }
     Menu { to: Menu }
@@ -151,6 +160,7 @@ pub fn go(mut s: Shell, nav: Nav) {
         }
         return
     }
+    if nav is .Solid { to } { solid_move(mut s.kicad.solid, to); return }
     if nav is .Menu { to } { s.menu = if s.menu == to { .Closed } else { to }; return }
     s.menu = .Closed
     match nav {
@@ -171,6 +181,25 @@ pub fn go(mut s: Shell, nav: Nav) {
             s.jobs.push(.RunCheck { project: s.projects[p].id.clone(), check: s.running.clone() })
             return
         }
+        .RunChecks => {
+            let .Some(at) = find_tab(s.areas, "review", "drc") else { return }
+            let drc = s.areas[s.area].tabs[s.tab].id != "schematic"
+            go(mut s, .Place { area: at.0, tab: at.1 })
+            go(mut s, .Run { drc })
+            return
+        }
+        .Finding { ix } => {
+            let .Some(all) = s.findings else { return }
+            if ix >= all.len() { return }
+            s.kicad.look_at = all[ix].at
+            if find_tab(s.areas, "boards", "pcb") is .Some(at) { go(mut s, .Place { area: at.0, tab: at.1 }) }
+            return
+        }
+        .StartKicad => {
+            if s.kicad.pcb is .Failed { .. } { s.kicad.pcb = .Off }
+            if s.kicad.sch is .Failed { .. } { s.kicad.sch = .Off }
+            return
+        }
         _ => ()
     }
     s.hint = false
@@ -181,6 +210,8 @@ pub fn go(mut s: Shell, nav: Nav) {
             if is_over(to) && !is_over(s.screen) { s.back = s.screen }
             // Leaving the full chat shows the place behind it as it was, so nothing loads again.
             let kept = s.screen is .Chat && to is .Project
+            // Home is where a project closes. Its editors stay while they hold unsaved changes.
+            if to is .Home | .Projects | .Work && !s.kicad.project.is_empty() && !s.kicad.is_dirty() { close_boards(mut s) }
             s.screen = to
             if to is .Chat || (kept && s.assist) { s.to_end = true }
             if kept { return }
@@ -189,6 +220,9 @@ pub fn go(mut s: Shell, nav: Nav) {
         .Back => { s.screen = s.back; return }
         .Project { ix } => {
             if ix >= s.projects.len() { return }
+            let same = s.kicad.project == s.projects[ix].id
+            if !same && s.kicad.is_dirty() { s.error = "${unsaved_in(s)} has unsaved board changes. Save or undo them before you open another project."; return }
+            if !same && !s.kicad.project.is_empty() { close_boards(mut s) }
             s.project = .Some(ix)
             s.files = []; s.file = .None; s.folders = []; s.text = ""; s.order = .None; s.board_image = .None
             s.screen = .Project; s.area = 0; s.tab = 0
@@ -217,9 +251,15 @@ pub fn go(mut s: Shell, nav: Nav) {
         }
         .Design { ix } => { if ix >= s.designs.len() { return }; s.design = .Some(ix); s.screen = .Design; return }
         .Reload => ()
-        .Assist { .. } | .RawNotes { .. } | .Run { .. } | .Folder { .. } | .Pdf { .. } | .Menu { .. } | .Off => return
+        .Assist { .. } | .RawNotes { .. } | .Run { .. } | .Folder { .. } | .Pdf { .. } | .Solid { .. } | .RunChecks | .Finding { .. } | .StartKicad | .Menu { .. } | .Off => return
     }
     load_place(mut s)
+}
+
+/// The name of the project whose editors are open.
+pub fn unsaved_in(s: Shell) -> str {
+    for p in s.projects { if p.id == s.kicad.project { return p.name.clone() } }
+    "The open project"
 }
 
 /// Follows a move the web page made, such as its Routing button. It never sends the page back.

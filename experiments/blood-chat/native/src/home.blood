@@ -64,6 +64,9 @@ priv fn action(mut v: ui.View<Msg>, key: str, name: str, label: str, say: str, h
     }
 }
 
+/// The editor that holds unsaved changes.
+priv fn unsaved_place(s: Shell) -> Nav { place_of(s, "boards", if s.kicad.board is .Some(b) && b.dirty { "pcb" } else { "schematic" }) }
+
 /// The header of the whole window. In a project it names the project and has its actions.
 priv fn draw_header(mut v: ui.View<Msg>, s: Shell) {
     // The left space keeps clear of the window's own buttons.
@@ -79,6 +82,9 @@ priv fn draw_header(mut v: ui.View<Msg>, s: Shell) {
             press(mut v, "home", "", "Home", 32.0, 12.0, .Ghost, .Screen { to: .Home })
         } else { words(mut v, "where", "Home", 14.0, ui.FACE_REGULAR, muted()) }
         v.spacer("push", .Fill, .Fixed { pt: 1.0 })
+        if s.kicad.is_dirty() && (!inside || wanted(s) is .None) {
+            for p in 0..s.projects.len() { if s.projects[p].id == s.kicad.project { press(mut v, "unsaved", "circle.fill", "Unsaved board changes", 32.0, 12.0, .Ghost, if inside { unsaved_place(s) } else { .Project { ix: p } }) } }
+        }
         if s.screen is .Chat { press(mut v, "canvas", "rectangle.3.group", "Canvas", 32.0, 12.0, .Border, .Screen { to: .Project }) }
         if inside { press(mut v, "activity", "waveform.path.ecg", "Activity", 32.0, 12.0, .Border, .Off) }
         else { action(mut v, "new", "plus", "New project", "New project", 32.0, 12.5, 8.0, .Screen { to: .NewProject }) }
@@ -269,6 +275,7 @@ priv fn draw_menu(mut v: ui.View<Msg>, s: Shell) {
         v.decorative()
         v.key(.Escape, ui.Mods {}, .Nav { to: .Menu { to: .Closed } })
         if s.menu is .Areas { draw_areas(mut v, s); return }
+        if s.menu is .Views { draw_views(mut v, s); return }
         v.row("place", ui.Box { justify: .End, style: v.style(ui.Style { overlay: true, blocks_input: false, pad: ui.Insets { left: 0.0, top: HEAD_H - 2.0, right: 24.0, bottom: 0.0 } }) }) { mut v =>
             let st = v.style(ui.Style { overlay: true, radius: 10.0, border_w: 1.0, border: .Some(edge()), bg: .Some(panel_low()), shadow_blur: 24.0, shadow_dy: 8.0, shadow_alpha: 0.35, pad: ui.Insets.all(6.0) })
             v.col("panel", ui.Box { w: .Fixed { pt: 230.0 }, gap: 1.0, style: st }) { mut v =>
@@ -335,6 +342,6 @@ pub fn draw_front(mut v: ui.View<Msg>, s: State) {
         if s.shell.menu is .More && web && !beside(s.shell) { v.key(.Escape, ui.Mods {}, .Nav { to: .Menu { to: .Closed } }) }
         if project && !web { draw_over(mut v, s) }
         if s.shell.screen is .Catalog { draw_drawer(mut v, s.shell) }
-        if s.shell.menu is .Areas || (s.shell.menu is .More && (!web || beside(s.shell))) { draw_menu(mut v, s.shell) }
+        if s.shell.menu is .Areas | .Views || (s.shell.menu is .More && (!web || beside(s.shell))) { draw_menu(mut v, s.shell) }
     }
 }

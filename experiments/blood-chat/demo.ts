@@ -1,6 +1,7 @@
 /**
  * Runs the Blood prototype against a real core in a throwaway profile, never the user's own.
- *   bun experiments/blood-chat/demo.ts --board <KiCad project folder> --app <built fabchat>
+ *   bun experiments/blood-chat/demo.ts --board <KiCad project folder> --app <built fabchat> [--kicad <kicad-cli>]
+ * The board and schematic editors change the copy of the project in that profile. `--kicad ""` leaves them out.
  * `--serve` starts only the core and the page, and prints what the app needs. Ctrl-C or closing the
  * window stops everything and deletes the profile.
  */
@@ -9,8 +10,9 @@ import { cp, mkdir, mkdtemp, realpath, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { basename, join, resolve } from "node:path";
 import { parseArgs } from "node:util";
+import { componentModelEnvironment } from "../../packages/kicad/src/cli";
 
-const { values } = parseArgs({ options: { board: { type: "string" }, app: { type: "string" }, serve: { type: "boolean" } } });
+const { values } = parseArgs({ options: { board: { type: "string" }, app: { type: "string" }, serve: { type: "boolean" }, kicad: { type: "string", default: "/Applications/fabPlane.app/Contents/Resources/pcb/kicad/kicad-cli" } } });
 const here = import.meta.dir;
 const repo = resolve(here, "../..");
 const board = resolve(values.board ?? join(repo, "vendor/fab_pcb/e2e/fixtures/pic_programmer"));
@@ -22,15 +24,19 @@ const projects = join(root, "projects");
 const pageDir = join(root, "page");
 const source = join(root, "source", basename(board));
 let core: Bun.Subprocess | undefined;
+let app: Bun.Subprocess | undefined;
 let page: Bun.Server<undefined> | undefined;
 
 let stopping: Promise<never> | undefined;
 const stop = (code: number) => (stopping ??= cleanUp(code));
 async function cleanUp(code: number): Promise<never> {
+  // The app stops its own KiCad engines, also when it is killed.
+  app?.kill();
+  await app?.exited;
   core?.kill();
   await core?.exited;
   page?.stop(true);
-  await rm(root, { recursive: true, force: true });
+  await rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
   process.exit(code);
 }
 process.on("SIGINT", () => void stop(130));
@@ -84,11 +90,14 @@ async function run(): Promise<number> {
   messages.forEach((m, i) => db.run("INSERT INTO messages (id, thread_id, role, content_md, parts_json, created_at) VALUES (?, ?, ?, ?, ?, ?)", [m.id, thread.id, m.role, m.contentMd, JSON.stringify(m.parts), new Date(Date.now() + i).toISOString()]));
   db.close();
 
-  const env = { FABCHAT_CORE: base, FABCHAT_TOKEN: token, FABCHAT_PAGE: `http://127.0.0.1:${page.port}/`, FABCHAT_LOGO: join(repo, "packages/ui/src/assets/fabplane-icon.png") };
+  const env = { FABCHAT_CORE: base, FABCHAT_TOKEN: token, FABCHAT_PAGE: `http://127.0.0.1:${page.port}/`, FABCHAT_LOGO: join(repo, "packages/ui/src/assets/fabplane-icon.png"), ...(values.kicad ? { FABCHAT_KICAD: resolve(values.kicad) } : {}) };
   if (!values.app) {
     console.log(Object.entries(env).map(([k, v]) => `export ${k}=${v}`).join("\n") + `\n# project ${id}`);
     return core.exited;
   }
-  return Bun.spawn([resolve(values.app)], { env: { ...process.env, ...env }, stdout: "inherit", stderr: "inherit" }).exited;
+  // KiCad finds the 3D parts through its environment, which the engine gets from the app.
+  const models = values.kicad ? componentModelEnvironment(process.env, resolve(values.kicad)) : process.env;
+  app = Bun.spawn([resolve(values.app)], { env: { ...models, ...env }, stdout: "inherit", stderr: "inherit" });
+  return app.exited;
 }
 await stop(await run().catch((error) => { console.error(error); return 1; }));

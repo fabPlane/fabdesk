@@ -109,6 +109,37 @@ pub fn raster(data: [u8]) -> svg.Surface fails { fabkicad.LinkError } {
     move surf
 }
 
+/// A smaller picture mixes the four pixels around each point, or thin lines and small text would break up.
+fn shrink(src: svg.Surface, mut pixels: Vec<u8>, w: u64, h: u64, k: f32, x0: f32, y0: f32) {
+    // For each column: the left pixel's byte offset in a row, and the right one's share of 256.
+    let columns: Vec<(u64, u32)> = []
+    let first = w
+    for x in 0..w {
+        let sx = x0 + (x.to_f32()+0.5)/k - 0.5
+        let ok = sx >= 0.0 && sx < src.width.to_f32() - 1.0
+        if ok && first == w { first = x }
+        if ok { columns.push((sx.to_u64()*4, ((sx-sx.floor())*256.0).to_u32())) }
+    }
+    for y in 0..h {
+        let sy = y0 + (y.to_f32()+0.5)/k - 0.5
+        if sy < 0.0 || sy >= src.height.to_f32() - 1.0 { continue }
+        let low = ((sy-sy.floor())*256.0).to_u32()
+        let top = sy.to_u64()*src.width*4
+        let under = top + src.width*4
+        let di = (y*w+first)*4
+        for c in columns {
+            let a = top + c.0
+            let b = under + c.0
+            for n in 0..3u64 {
+                let upper = src.pixels[a+n].to_u32()*(256u32-c.1) + src.pixels[a+4+n].to_u32()*c.1
+                let lower = src.pixels[b+n].to_u32()*(256u32-c.1) + src.pixels[b+4+n].to_u32()*c.1
+                pixels[di+n] = ((upper*(256u32-low) + lower*low) >> 16u32).to_u8()
+            }
+            di += 4
+        }
+    }
+}
+
 /// Preserve the plotted page aspect ratio and sample only the visible area. The native image is
 /// refreshed on pan/zoom, not every frame. An opaque white background makes edges unambiguous.
 pub fn crop(src: svg.Surface, w: u64, h: u64, zoom: f32, cx: f32, cy: f32) -> Vec<u8> {
@@ -117,6 +148,7 @@ pub fn crop(src: svg.Surface, w: u64, h: u64, zoom: f32, cx: f32, cy: f32) -> Ve
     let k = std.f32.min(w.to_f32()/src.width.to_f32(), h.to_f32()/src.height.to_f32()) * zoom
     let x0 = cx*src.width.to_f32() - w.to_f32()/2.0/k
     let y0 = cy*src.height.to_f32() - h.to_f32()/2.0/k
+    if k < 1.0 { shrink(src, mut pixels, w, h, k, x0, y0); return pixels }
     for y in 0..h {
         let sy = (y0 + (y.to_f32()+0.5)/k).floor()
         if sy < 0.0 || sy >= src.height.to_f32() { continue }

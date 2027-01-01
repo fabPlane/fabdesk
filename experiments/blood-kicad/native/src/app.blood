@@ -137,6 +137,9 @@ priv fn State.snapped_drag(s: State, by: V2) -> V2 {
     s.snap(o.add(by)).sub(o)
 }
 
+/// The document KiCad has open, for requests of one's own.
+pub fn State.doc(s: State) -> kiapi.common.types.DocumentSpecifier { s.board.doc.clone() }
+
 /// Brings a place to the middle of the canvas, as a click on a finding does.
 pub fn State.look_at(mut s: State, at: V2) {
     s.cam.at = at

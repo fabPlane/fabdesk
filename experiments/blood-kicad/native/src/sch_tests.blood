@@ -27,3 +27,11 @@ test "wire coordinate mapping fits, rejects margins and preserves zoom center" {
     assert point_from_view(1000,500,500.0,500.0,1.0,0.5,0.5,250.0,50.0,tf) is .None
     assert point_from_view(1000,500,500.0,500.0,2.0,0.5,0.5,250.0,250.0,tf)==a
 }
+
+test "a plot shown smaller keeps its thin lines" {
+    // One black column in every four, at half size: every dark column must leave some grey.
+    let pixels: Vec<u8> = Vec.filled(64*64*4, 255u8)
+    for y in 0..64u64 { for x in 0..16u64 { for n in 0..3u64 { pixels[(y*64+x*4)*4+n] = 0u8 } } }
+    let out = crop(svg.Surface { width: 64, height: 64, pixels: move pixels }, 32, 32, 1.0, 0.5, 0.5)
+    for x in 0..16u64 { assert out[(16*32+x*2)*4] < 200u8 && out[(16*32+x*2+1)*4] == 255u8 }
+}

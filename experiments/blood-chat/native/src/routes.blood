@@ -4,9 +4,10 @@ namespace fabchat
 
 @derive(Copy, Eq, Show) pub enum Screen { Home, Projects, NewProject, Import, Catalog, Design, Chat, Settings, Work, Inventory, Project }
 
-/// Who draws a tab. `Web` needs a browser (3D, canvases, PDF). `WebForNow` is lists and forms that
-/// Blood could draw, but this prototype did not port.
-@derive(Copy, Eq, Show) pub enum Drawn { Native, Web, WebForNow }
+/// Who draws a tab. `Kicad` is Blood with KiCad's engine behind it, or the web view when that engine is not
+/// there. `Web` needs a browser (3D, canvases). `WebForNow` is lists and forms that Blood could draw, but this
+/// prototype did not port.
+@derive(Copy, Eq, Show) pub enum Drawn { Native, Kicad, Web, WebForNow }
 
 pub struct Tab { pub id: str, pub label: str, pub by: Drawn }
 pub struct Area { pub id: str, pub label: str, pub tabs: Vec<Tab> }
@@ -19,8 +20,8 @@ pub fn areas() -> Vec<Area> {
         area("overview", "Overview", [tab("", "Overview", .Native)]),
         area("status", "Status", [tab("", "Status", .WebForNow)]),
         area("boards", "Board", [
-            tab("pcb", "2D", .Web), tab("3d", "3D", .Web), tab("layers", "Layers", .Web), tab("schematic", "Schematic", .Web)
-            tab("cinema", "Routing", .Web), tab("placement", "Placement", .Web), tab("art", "Artwork", .Web)
+            tab("pcb", "2D", .Kicad), tab("3d", "3D", .Kicad), tab("layers", "Layers", .Kicad), tab("schematic", "Schematic", .Kicad)
+            tab("cinema", "Routing", .Web), tab("placement", "Placement", .Kicad), tab("art", "Artwork", .Web)
         ]),
         area("connections", "Connections", [tab("", "Connections", .Web)]),
         area("history", "History", [tab("", "History", .Web)]),
@@ -82,7 +83,7 @@ priv fn place_target(s: Shell) -> Option<Target> {
             let .Some(p) = s.project else { return .None }
             let a = s.areas[s.area]
             let t = a.tabs[s.tab]
-            if !(t.by is .Native) { return target(s.projects[p].id, a.id, t.id, "") }
+            if !is_native(s, t) { return target(s.projects[p].id, a.id, t.id, "") }
             // Pictures and models are files Blood lists but does not open. So are PDFs without darkline.
             if t.id == "files" && s.file is .Some(f) && !is_text(s.files[f].path) && !(s.can_pdf && is_pdf(s.files[f].path)) { return target(s.projects[p].id, "files", "files", s.files[f].path) }
             .None

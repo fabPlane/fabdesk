@@ -12,7 +12,7 @@ const WIN_H: f32 = 860.0
 /// returns it). `FABCHAT_FROM` skips that many messages.
 pub fn main() -> u8 {
     provide {
-        std.sys.Host, ui.WindowHost, WebHost, PdfHost, http.DnsLookup, tls.Disabled // The core is on this machine and speaks plain HTTP.
+        std.sys.Host, ui.WindowHost, WebHost, PdfHost, EngineHost, http.DnsLookup, tls.Disabled // The core is on this machine and speaks plain HTTP.
         http.ClientFetch(http.ClientFetchConfig { allow_http: true, allow_private_ips: true })
     } {
         if std.sys.Env.var("FABCHAT_CORE") is .Some(base) { start_app(base) } else { start_fixture() }
@@ -71,7 +71,7 @@ priv fn place_web(scene: ui.Scene<Msg>) needs { WebHost } {
 
 /// `run_with` has no hook between frames, so the app runs `ui`'s own loop by hand: input, then
 /// requests and messages from the page, then the frame, then the web view over its slot.
-fn start_app(base: str) -> u8 needs { WebHost, PdfHost, std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Clock, http.Client, ui.WindowHost } {
+fn start_app(base: str) -> u8 needs { WebHost, PdfHost, EngineHost, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Stdio, std.sys.Unix, std.sys.Clock, http.Client, ui.WindowHost } {
     let core = Core { base: base.clone(), token: std.sys.Env.var("FABCHAT_TOKEN") ?? "" }
     let page = std.sys.Env.var("FABCHAT_PAGE") ?? ""
     let shot = std.sys.Env.var("FABCHAT_SHOT") ?? ""
@@ -82,6 +82,10 @@ fn start_app(base: str) -> u8 needs { WebHost, PdfHost, std.sys.Env, std.sys.Fs,
         if !state.shell.can_pdf { std.sys.Stdio.eprintln("PDFs open in the web view: ${pdf_error()}") }
     }
     defer PdfHost.close()
+    let cli = std.sys.Env.var("FABCHAT_KICAD") ?? ""
+    state.shell.kicad.on = !cli.is_empty()
+    if cli.is_empty() { state.shell.kicad.why = "No KiCad engine was given, so this is the web view." }
+    defer { EngineHost.stop(0u32); EngineHost.stop(1u32) }
     run_jobs(core, mut state)
     if std.sys.Env.var("FABCHAT_SHOW") is .Some(place) { show_first(mut state.shell, place) }
 
@@ -101,13 +105,23 @@ fn start_app(base: str) -> u8 needs { WebHost, PdfHost, std.sys.Env, std.sys.Fs,
     let ev: buf<ui.engine.HostEvent> = std.buf.filled<ui.engine.HostEvent>(16, ui.engine.HostEvent { kind: 0u32, mods: 0u32, a: 0, b: 0, t_ns: 0u64 })
     let inbox = std.bytes.Bytes.zeroed(64 * 1024)
     let settled = 0u64
+    let warned = false
     loop {
         let open = {
             let into: [ui.engine.HostEvent] = std.buf.slice_mut<ui.engine.HostEvent>(mut ev, 0u64, 16u64)
             sh.poll_inputs_with(12u64, mut into, mut scene, mut state, ui.OutlineText { advance: 8.5 }, draw, on)
         }
-        if !open { break }
+        if !open {
+            // The first close only warns while there are unsaved changes. The second one means it.
+            if !state.shell.kicad.is_dirty() || warned { break }
+            warned = true
+            state.shell.error = "${unsaved_in(state.shell)} has unsaved board changes. Save them, or close the window again to drop them."
+            scene.invalidate()
+        }
+        if warned && !state.shell.kicad.is_dirty() { warned = false; state.shell.error = ""; scene.invalidate() }
         if run_jobs(core, mut state) { scene.invalidate() }
+        if tend_boards(cli, mut state.shell) { scene.invalidate() }
+        if paint_boards(mut sh, scene, mut state.shell) { scene.invalidate() }
         loop {
             let n = WebHost.poll(mut inbox.slice_mut(0, inbox.len()))
             if n == 0 { break }

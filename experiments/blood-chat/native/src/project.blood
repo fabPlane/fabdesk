@@ -104,6 +104,7 @@ pub fn draw_bar(mut v: ui.View<Msg>, s: Shell) {
             v.spacer("push", .Fill, .Fixed { pt: 1.0 })
             symbol(mut v, "open", "chevron.down", 12.0, 10.0, color)
         }
+        if a.id == "boards" { draw_board_bar(mut v, s); return }
         if a.tabs.len() < 2 { return }
         let review = a.id == "review"
         let strip = if review { ui.StyleId.none() } else { v.style(ui.Style { radius: 8.0, border_w: 1.0, border: .Some(edge()), bg: .Some(panel_low()), pad: ui.Insets.all(3.0) }) }
@@ -152,7 +153,7 @@ pub fn draw_areas(mut v: ui.View<Msg>, s: Shell) {
     }
 }
 
-priv fn place_of(s: Shell, area_id: str, tab_id: str) -> Nav {
+fn place_of(s: Shell, area_id: str, tab_id: str) -> Nav {
     if find_tab(s.areas, area_id, tab_id) is .Some(at) { .Place { area: at.0, tab: at.1 } } else { .Off }
 }
 
@@ -388,6 +389,7 @@ priv fn check_card(mut v: ui.View<Msg>, s: Shell, drc: bool) {
 priv fn draw_checks(mut v: ui.View<Msg>, s: Shell) {
     v.scroll("checks", ui.Box { h: .Fill, style: v.style(ui.Style { pad: ui.Insets { left: 60.0, top: 30.0, right: 60.0, bottom: 90.0 } }) }) { mut v =>
         heading(mut v, "Design checks", 28.0, "Check the saved PCB and schematic. Review findings after each design change.")
+        if s.kicad.is_dirty() { air(mut v, "air0", 12.0); pill(mut v, "unsaved", "exclamationmark.triangle", "The editor has unsaved changes. These checks read the saved files.", 12.0, warning(), ui.Color.over_srgb(panel_low(), warning(), 0.12)) }
         air(mut v, "air", 22.0)
         v.row("cards", ui.Box { gap: 16.0 }) { mut v => check_card(mut v, s, true); check_card(mut v, s, false) }
         air(mut v, "air2", 12.0)
@@ -428,7 +430,10 @@ priv fn draw_checks(mut v: ui.View<Msg>, s: Shell) {
                 let f = all[i]
                 v.col_ix(i, ui.Box {}) { mut v =>
                     rule(mut v, "line")
-                    v.row("row", ui.Box { min_h: 50.0, align: .Center, style: v.style(ui.Style { pad: ui.Insets.xy(13.0, 10.0) }) }) { mut v =>
+                    // A PCB finding has a place on the board, which the native editor can show.
+                    let shows = f.source == "PCB" && f.at is .Some(_) && s.kicad.on
+                    v.row("row", ui.Box { min_h: 50.0, align: .Center, style: v.style(ui.Style { bg: .Some(ui.Color.clear()), hover_bg: .Some(if shows { panel() } else { ui.Color.clear() }), pad: ui.Insets.xy(13.0, 10.0) }) }) { mut v =>
+                        if shows { v.on_click(.Nav { to: .Finding { ix: i } }); v.describe_click_label("Show on the board") }
                         cell(mut v, "src", if f.source == "PCB" { "DRC" } else { "ERC" }, .Fixed { pt: 68.0 }, 12.0, ui.FACE_MONO, muted())
                         v.row("severity", ui.Box { w: .Fixed { pt: 123.0 }, align: .Center }) { mut v =>
                             let color = if f.severity == "error" { danger() } else if f.severity == "warning" { warning() } else { muted() }
@@ -446,7 +451,7 @@ priv fn draw_checks(mut v: ui.View<Msg>, s: Shell) {
     }
 }
 
-priv fn empty(mut v: ui.View<Msg>, h: f32, icon: str, title: str, text: str) {
+fn empty(mut v: ui.View<Msg>, h: f32, icon: str, title: str, text: str) {
     let st = if h == 0.0 { ui.StyleId.none() } else { v.style(ui.Style { radius: 12.0, border_w: 1.0, border: .Some(edge()), bg: .Some(ui.Color.over_srgb(bg(), panel_low(), 0.8)) }) }
     v.col("empty", ui.Box { style: st, h: if h == 0.0 { .Fill } else { .Fixed { pt: h } }, gap: 14.0, align: .Center, justify: .Center }) { mut v =>
         symbol(mut v, "icon", icon, 30.0, 24.0, muted())
@@ -587,5 +592,6 @@ pub fn draw_area(mut v: ui.View<Msg>, s: Shell, width: f32) {
     else if tab_id == "drc" { draw_checks(mut v, s) }
     else if tab_id == "notes" { draw_notes(mut v, s, width) }
     else if area_id == "files" { draw_files(mut v, s, width) }
-    else { draw_web(mut v, s) }
+    else if is_native(s, s.areas[s.area].tabs[s.tab]) { draw_native_board(mut v, s, tab_id) }
+    else { draw_reason(mut v, s); draw_web(mut v, s) }
 }
