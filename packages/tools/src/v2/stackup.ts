@@ -131,11 +131,6 @@ export const stackup_edit = defineTool({
         );
       }
       await writeJson(p(project, PROJECT_FILES.stackup), stackup);
-      if (!geometry) {
-        const widthMm = project.manifest().board.widthMm ?? 40;
-        const heightMm = project.manifest().board.heightMm ?? 40;
-        await writeJson(p(project, PROJECT_FILES.geometry), emptyGeometry(widthMm, heightMm));
-      }
       if (project.manifest().board.layers !== stackup.copper.length) {
         await project.updateManifest({ board: { ...project.manifest().board, layers: stackup.copper.length } });
       }

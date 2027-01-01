@@ -540,12 +540,13 @@ export function generateCoil(spec: CoilSpec, geometry: BoardGeometry): BoardGeom
   const vias: GeometryVia[] = [...geometry.vias];
   const pads: GeometryPad[] = [...geometry.pads];
   const stamp = `coil-${spec.kind}-${spec.copper.join("_")}`;
+  const split = Math.max(1, Math.floor(spec.copper.length / 2));
   const windings =
     spec.kind === "transformer"
       ? [
-          { copper: spec.copper.filter((_, i) => i % 2 === 0), net: spec.net, reverseStart: false },
+          { copper: spec.copper.slice(0, split), net: spec.net, reverseStart: false },
           {
-            copper: spec.copper.filter((_, i) => i % 2 === 1),
+            copper: spec.copper.slice(split),
             net: spec.secondaryNet ?? `${spec.net}_SEC`,
             reverseStart: true,
           },
@@ -598,7 +599,7 @@ export function generateCoil(spec: CoilSpec, geometry: BoardGeometry): BoardGeom
       }
       if (prevEnd && i > 0) {
         const prevCopper = winding.copper[i - 1]!;
-        const join = reverse ? start : end;
+        const join = prevEnd;
         vias.push({
           id: `${stamp}-${winding.net}-V${prevCopper}-${copper}`,
           net: winding.net,
@@ -690,6 +691,12 @@ function gerberLayer(
   return lines.join("\n") + "\n";
 }
 
+function drillFileName(via: GeometryVia, lastCopper: number): string {
+  if (!via.plated) return "board-NPTH.drl";
+  if (via.from === 0 && via.to === lastCopper) return "board-PTH.drl";
+  return `board-PTH-L${via.from}-L${via.to}.drl`;
+}
+
 function excellon(vias: GeometryVia[]): string {
   const tools = new Map<string, { id: number; drill: number; plated: boolean }>();
   for (const via of vias) {
@@ -713,6 +720,15 @@ function excellon(vias: GeometryVia[]): string {
   return lines.join("\n") + "\n";
 }
 
+export function geometryHasContent(geometry: BoardGeometry): boolean {
+  return (
+    geometry.traces.length > 0 ||
+    geometry.vias.length > 0 ||
+    geometry.pads.length > 0 ||
+    geometry.polygons.length > 0
+  );
+}
+
 export type NativeCamFile = { name: string; contents: string; role: "copper" | "drill" | "report" };
 
 export function generateNativeCam(
@@ -729,10 +745,16 @@ export function generateNativeCam(
       contents: gerberLayer(layer.name, geometry.traces, geometry.pads, geometry.polygons, geometry.vias, layer.index),
     });
   }
-  files.push({ name: "board-PTH.drl", role: "drill", contents: excellon(geometry.vias.filter((via) => via.plated)) });
-  const npth = geometry.vias.filter((via) => !via.plated);
-  if (npth.length) {
-    files.push({ name: "board-NPTH.drl", role: "drill", contents: excellon(npth) });
+  const lastCopper = Math.max(0, stackup.copper.length - 1);
+  const drills = new Map<string, GeometryVia[]>();
+  for (const via of geometry.vias) {
+    const name = drillFileName(via, lastCopper);
+    const group = drills.get(name) ?? [];
+    group.push(via);
+    drills.set(name, group);
+  }
+  for (const [name, vias] of drills) {
+    files.push({ name, role: "drill", contents: excellon(vias) });
   }
   files.push({
     name: "kicad-compatibility.json",

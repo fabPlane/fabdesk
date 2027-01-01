@@ -14,7 +14,7 @@ import { PROJECT_FILES, ensureDir, jailPath, writeAtomic, writeJson } from "../f
 import { readProjectBom, assertProjectBomInputs } from "../project-bom";
 import { ToolError, defineTool } from "../registry";
 import { ok, p, findBoard, requireBoard, requireKicad, requireSchematic, inspectSavedHierarchy } from "./common";
-import { nativeCamNeeded, nativeCamSources, writeNativeCam } from "../native-cam";
+import { resolveNativeCamExport, writeNativeCam } from "../native-cam";
 import { expectedPcbSource, withPcbOutput } from "../pcb-output";
 import { silk_art } from "./silk-art";
 import { projectHasPlacedBoard } from "../board-state";
@@ -40,9 +40,8 @@ export const export_gerbers = defineTool({
   longRunning: true,
   handler: async (args, ctx) => {
     const live = ctx.requireProject();
-    const native = await nativeCamSources(live.dir);
-    const highLayer = nativeCamNeeded(native?.stackup ?? null);
-    if (native && (highLayer || !(await findBoard(live)))) {
+    const native = await resolveNativeCamExport(live.dir, Boolean(await findBoard(live)));
+    if (native) {
       const outDir = await ensureDir(p(live, PROJECT_FILES.exports, "gerbers"));
       const written = await writeNativeCam(live.dir, outDir, outDir);
       if (!written) throw new ToolError("Native stackup/geometry could not be exported.", "precondition");
@@ -158,8 +157,8 @@ export const export_drill = defineTool({
   longRunning: true,
   handler: async (args, ctx) => {
     const live = ctx.requireProject();
-    const native = await nativeCamSources(live.dir);
-    if (native && (nativeCamNeeded(native.stackup) || !(await findBoard(live)))) {
+    const native = await resolveNativeCamExport(live.dir, Boolean(await findBoard(live)));
+    if (native) {
       const outDir = await ensureDir(p(live, PROJECT_FILES.exports, "gerbers"));
       const written = await writeNativeCam(live.dir, outDir, outDir);
       if (!written) throw new ToolError("Native stackup/geometry could not be exported.", "precondition");

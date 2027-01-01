@@ -137,6 +137,17 @@ test("parametric coil and transformer write plated layer transitions and termina
   expect(coil.pads).toHaveLength(2);
   expect(coil.vias.every((via) => via.plated && via.to - via.from >= 1)).toBe(true);
   expect(BoardGeometry.parse(coil).traces[0]?.points.length).toBeGreaterThan(8);
+  const via0 = coil.vias[0]!;
+  const via1 = coil.vias[1]!;
+  const layer0End = coil.traces[0]!.points[coil.traces[0]!.points.length - 1]!;
+  const layer1End = coil.traces[1]!.points[coil.traces[1]!.points.length - 1]!;
+  expect(via0.x).toBeCloseTo(layer0End.x);
+  expect(via0.y).toBeCloseTo(layer0End.y);
+  expect(via1.x).toBeCloseTo(layer1End.x);
+  expect(via1.y).toBeCloseTo(layer1End.y);
+  const rOuter = Math.hypot(via0.x - 10, via0.y - 10);
+  const rInner = Math.hypot(via1.x - 10, via1.y - 10);
+  expect(rInner).toBeLessThan(rOuter);
   const xf = generateCoil(
     {
       ...spec,
@@ -146,8 +157,10 @@ test("parametric coil and transformer write plated layer transitions and termina
     },
     emptyGeometry(20, 20),
   );
-  expect(xf.traces.some((t) => t.net === "PRI")).toBe(true);
-  expect(xf.traces.some((t) => t.net === "SEC")).toBe(true);
+  expect(xf.traces.filter((t) => t.net === "PRI").map((t) => t.copper)).toEqual([0, 1]);
+  expect(xf.traces.filter((t) => t.net === "SEC").map((t) => t.copper)).toEqual([2, 3]);
+  expect(xf.vias.every((via) => via.to - via.from === 1)).toBe(true);
+  expect(xf.vias.some((via) => via.from === 1 && via.to === 2)).toBe(false);
   expect(xf.pads.some((p) => p.id.endsWith("-A"))).toBe(true);
 });
 
@@ -185,7 +198,27 @@ test("native CAM writes a Gerber for every copper layer plus drills on a 160-lay
   expect(copper[31]?.name).toBe("board-In31_Cu.gbr");
   expect(copper[159]?.name).toBe("board-B_Cu.gbr");
   expect(copper.every((f) => f.contents.includes("%MOMM*%") && f.contents.includes("M02*"))).toBe(true);
-  expect(cam.files.some((f) => f.name === "board-PTH.drl" && f.contents.includes("M48"))).toBe(true);
+  expect(cam.files.some((f) => f.name === "board-PTH-L0-L1.drl" && f.contents.includes("M48"))).toBe(true);
+  expect(cam.files.some((f) => f.name === "board-PTH-L1-L159.drl" && f.contents.includes("M48"))).toBe(true);
+  expect(cam.files.some((f) => f.name === "board-PTH.drl")).toBe(false);
+  const through = generateNativeCam(stackup, {
+    ...geometry,
+    vias: [
+      ...geometry.vias,
+      {
+        id: "through",
+        net: "GND",
+        x: 1,
+        y: 1,
+        from: 0,
+        to: 159,
+        drillMm: 0.3,
+        diameterMm: 0.6,
+        plated: true,
+      },
+    ],
+  });
+  expect(through.files.some((f) => f.name === "board-PTH.drl" && f.contents.includes("M48"))).toBe(true);
   expect(cam.report.omitted).toHaveLength(128);
   expect(cam.files.find((f) => f.role === "report")?.contents).toContain("kicadCompatible");
 });

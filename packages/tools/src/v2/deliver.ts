@@ -36,7 +36,7 @@ import {
 } from "../task-checkpoints";
 import { board_revision_diff, isGitRepo } from "../tools/board-diff";
 import { findBoard, inspectSavedHierarchy, ok, p, requireBoard, requireKicad, requireSchematic } from "../tools/common";
-import { nativeCamNeeded, nativeCamSources, writeNativeCam } from "../native-cam";
+import { resolveNativeCamExport, writeNativeCam } from "../native-cam";
 import { export_bom, export_zip, zipFiles } from "../tools/export";
 import { pcbOverlays } from "../tools/pcb-overlays";
 import { render_glb, render_view as v1_render_view } from "../tools/render";
@@ -406,8 +406,8 @@ export const board_export = defineTool({
         }
       }
       if (args.target === "cam") {
-        const native = await nativeCamSources(project.dir);
-        if (native && (nativeCamNeeded(native.stackup) || !(await findBoard(project)))) {
+        const native = await resolveNativeCamExport(project.dir, Boolean(await findBoard(project)));
+        if (native) {
           const outRel = args.outDir ?? `${PROJECT_FILES.exports}/cam`;
           const outAbs = await jailPath(project.dir, outRel);
           const gerbers = join(outAbs, "gerbers");
@@ -629,8 +629,8 @@ export const board_export = defineTool({
       }
 
       if (args.target === "gerbers") {
-        const native = await nativeCamSources(project.dir);
-        if (native && (nativeCamNeeded(native.stackup) || !(await findBoard(project)))) {
+        const native = await resolveNativeCamExport(project.dir, Boolean(await findBoard(project)));
+        if (native) {
           const outDir = await ensureDir(p(project, PROJECT_FILES.exports, "gerbers"));
           const written = await writeNativeCam(project.dir, outDir, outDir);
           if (!written) throw new ToolError("Native stackup/geometry could not be exported.", "precondition");
@@ -683,8 +683,8 @@ export const board_export = defineTool({
       }
 
       if (args.target === "drill") {
-        const native = await nativeCamSources(project.dir);
-        if (native && (nativeCamNeeded(native.stackup) || !(await findBoard(project)))) {
+        const native = await resolveNativeCamExport(project.dir, Boolean(await findBoard(project)));
+        if (native) {
           const outDir = await ensureDir(p(project, PROJECT_FILES.exports, "gerbers"));
           const written = await writeNativeCam(project.dir, outDir, outDir);
           if (!written) throw new ToolError("Native stackup/geometry could not be exported.", "precondition");

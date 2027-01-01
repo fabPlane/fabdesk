@@ -23,6 +23,7 @@ describe("high-layer stackup tools", () => {
       const saved = BoardStackup.parse(JSON.parse(await readFile(join(project.dir, BOARD_STACKUP_PATH), "utf8")));
       expect(saved.copper).toHaveLength(160);
       expect(project.manifest().board.layers).toBe(160);
+      expect(await readFile(join(project.dir, BOARD_GEOMETRY_PATH), "utf8").catch(() => null)).toBeNull();
 
       const compat = await run("stackup_edit", { action: "kicad_compat" });
       const json = compat.json as { compatibility: { kicadCompatible: boolean; omitted: unknown[]; projected: unknown[] } };
@@ -105,7 +106,9 @@ describe("high-layer stackup tools", () => {
       expect(gerbers.length).toBeGreaterThanOrEqual(160);
       const inner = await readFile(join(project.dir, "exports/gerbers/board-In100_Cu.gbr"), "utf8");
       expect(inner).toContain("%MOMM*%");
-      const drill = await readFile(join(project.dir, "exports/gerbers/board-PTH.drl"), "utf8");
+      const drills = json.files.filter((file) => file.endsWith(".drl"));
+      expect(drills.some((file) => file.includes("PTH-L"))).toBe(true);
+      const drill = await readFile(join(project.dir, drills[0]!), "utf8");
       expect(drill).toContain("M48");
     } finally {
       await rm(project.dir, { recursive: true, force: true });
@@ -128,6 +131,46 @@ describe("high-layer stackup tools", () => {
       const json = exported.json as { native?: boolean; files: string[] };
       expect(json.native).toBeUndefined();
       expect(exported.text).toContain("refilled-zone Gerber");
+    } finally {
+      await rm(project.dir, { recursive: true, force: true });
+    }
+  });
+
+  test("coil geometry on a 4-layer KiCad board uses native Gerbers so the winding is not dropped", async () => {
+    const project = await tempProject("cam-4-coil");
+    await writeFile(join(project.dir, "board.kicad_pcb"), `(kicad_pcb (layers (0 "F.Cu" signal) (31 "B.Cu" signal)))`);
+    try {
+      const services = mockServices([project]);
+      const registry = createV2Registry();
+      const factory = contextFactory(services, project);
+      const run = (name: string, args: Record<string, unknown>) =>
+        registry.invoke(name, args, (ref) =>
+          factory({ def: registry.get(name)!, projectRef: ref, signal: new AbortController().signal, progress: () => {} }),
+        );
+      await run("stackup_edit", { action: "set", layers: 4 });
+      await run("coil_generate", { kind: "coil", turns: 2, widthMm: 0.2, spacingMm: 0.2 });
+      const exported = await run("board_export", { target: "gerbers" });
+      const json = exported.json as { native?: boolean; files: string[] };
+      expect(json.native).toBe(true);
+      expect(json.files.some((file) => file.endsWith(".gbr"))).toBe(true);
+    } finally {
+      await rm(project.dir, { recursive: true, force: true });
+    }
+  });
+
+  test("160-layer KiCad board without native geometry refuses Gerber export instead of dropping layers", async () => {
+    const project = await tempProject("cam-160-blank");
+    await writeFile(join(project.dir, "board.kicad_pcb"), `(kicad_pcb (layers (0 "F.Cu" signal) (31 "B.Cu" signal)))`);
+    try {
+      const services = mockServices([project]);
+      const registry = createV2Registry();
+      const factory = contextFactory(services, project);
+      const run = (name: string, args: Record<string, unknown>) =>
+        registry.invoke(name, args, (ref) =>
+          factory({ def: registry.get(name)!, projectRef: ref, signal: new AbortController().signal, progress: () => {} }),
+        );
+      await run("stackup_edit", { action: "set", layers: 160 });
+      await expect(run("board_export", { target: "gerbers" })).rejects.toThrow(/not dropped/);
     } finally {
       await rm(project.dir, { recursive: true, force: true });
     }
