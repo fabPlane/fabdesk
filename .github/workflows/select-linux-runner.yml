@@ -95,6 +95,44 @@ jobs:
              [ "$linux_choice" = blacksmith ]; then
             force_blacksmith=true
           fi
+          # Hosted startup can age a queue-time capacity hint by up to 20 extra
+          # seconds. This never authorizes a runner, and the slot may already be busy.
+          queued_with_idle_overflow() {
+            local beat="${HYPER_MS_LIN_IDLE_HEARTBEAT:-}" created
+            [[ "$FORK_PR" == false && "$beat" =~ ^[1-9][0-9]{0,9}$ &&
+               "${GITHUB_REPOSITORY:-}" == fabPlane/fabdesk &&
+               "${GITHUB_RUN_ATTEMPT:-}" == 1 && "${GITHUB_RUN_ID:-}" =~ ^[1-9][0-9]*$ &&
+               "${GITHUB_EVENT_NAME:-}" =~ ^(pull_request|push)$ ]] || return 1
+            (( now - beat > 20 && now - beat <= 40 )) || return 1
+
+            # Public run metadata only. Disable curl config and never follow redirects.
+            created="$(curl -q -fsS --connect-timeout 2 --max-time 5 --write-out '\n%{http_code}' \
+              "https://api.github.com/repos/fabPlane/fabdesk/actions/runs/$GITHUB_RUN_ID" |
+              python3 -c '
+          import datetime, json, os, re, sys
+          try:
+              body, status = sys.stdin.read().rsplit("\n", 1)
+              run = json.loads(body)
+              stamp = run["created_at"]
+              if not (
+                  status == "200"
+                  and type(run["id"]) is int and str(run["id"]) == os.environ["GITHUB_RUN_ID"]
+                  and type(run["run_attempt"]) is int and run["run_attempt"] == 1
+                  and run["repository"]["full_name"].lower() == "fabplane/fabdesk"
+                  and run["event"] == os.environ["GITHUB_EVENT_NAME"]
+                  and re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z", stamp)
+              ):
+                  sys.exit(1)
+              queued = datetime.datetime.strptime(stamp, "%Y-%m-%dT%H:%M:%SZ")
+              print(int(queued.replace(tzinfo=datetime.timezone.utc).timestamp()))
+          except (ValueError, TypeError, KeyError, AttributeError):
+              sys.exit(1)
+          ')" || created=""
+            local started="$now"
+            now="$(date +%s)"
+            [[ -n "$created" ]] && (( now >= started && beat <= created && created <= started &&
+              created - beat <= 20 && now - created <= 30 && now - beat <= 40 ))
+          }
           if [ "$FORK_PR" = true ]; then
             runner='"ubuntu-latest"'
           elif [ "$force_blacksmith" = true ]; then
@@ -104,8 +142,9 @@ jobs:
           elif [ "$linux_choice" = github-hosted ]; then
             # Bootstrap a new repository without a private runner registration.
             runner='"ubuntu-latest"'
-          elif [ "$idle" = false ] && [ "$overflow_idle" = true ] &&
-               [ "${ALLOW_OVERFLOW:-false}" = true ] && [ "${ELIGIBLE_EVENT:-false}" = true ]; then
+          elif [ "$idle" = false ] && [ "${ALLOW_OVERFLOW:-false}" = true ] &&
+               [ "${ELIGIBLE_EVENT:-false}" = true ] &&
+               { [ "$overflow_idle" = true ] || queued_with_idle_overflow; }; then
             # The caller uses only the immutable, group-allowlisted workflow.
             # Keep the normal runner output for every other workload.
             overflow=true
