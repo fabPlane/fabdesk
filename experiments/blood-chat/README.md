@@ -2,10 +2,13 @@
 
 **Research only. Nothing here is wired into the app.** It asks what fabdesk would look like rewritten in
 [Blood](https://github.com/anomalyco/blood), Anomaly's pre-alpha language with a native GPU UI. Blood
-draws the window, navigation, lists, chat and tables. Where Blood cannot draw a view, the window embeds
-fabdesk's existing React view in a `WKWebView`.
+draws the window, navigation, lists, chat, tables and, with KiCad as the engine, the boards and schematics. The
+screens that are not ported show fabdesk's existing React view in a `WKWebView`.
 
-![The 3D board: Blood draws the header and the chat, the web view draws the rest](screenshots/app-boards-3d-chat.png)
+![The 3D board with the chat over it, all drawn by Blood](screenshots/app-boards-3d-chat.png)
+
+**Is there still a reason for a web view?** Yes, but for few screens: Sketch, Mechanical, the model viewer and two
+embedded web apps. The others could be drawn natively and just are not ported. The [full list](#what-still-needs-the-web-view) is below.
 
 The home screen follows [the current app's](screenshots/electron-home.png):
 
@@ -21,55 +24,134 @@ Also native: [overview](screenshots/app-overview.png) and [its area menu](screen
 [notes](screenshots/app-notes.png), [chat](screenshots/app-chat.png), [projects](screenshots/app-home-projects.png) and
 [open source](screenshots/app-catalog.png).
 
-In the web view: [2D](screenshots/app-boards-pcb.png), 3D [with the chat](screenshots/app-boards-3d-chat.png) and
-[with the "⋯" menu](screenshots/app-boards-3d-more.png), [status](screenshots/app-status.png),
-[settings](screenshots/app-settings.png) (home folder shown as `~`) and [inventory](screenshots/app-inventory.png).
+The board screens, with the editor from [`../blood-kicad`](../blood-kicad): [2D](screenshots/app-boards-pcb.png),
+[2D with a part selected](screenshots/app-boards-pcb-selected.png), [layers](screenshots/app-boards-layers.png),
+[3D](screenshots/app-boards-3d.png), [3D with the "⋯" menu](screenshots/app-boards-3d-more.png) and
+[schematic](screenshots/app-boards-schematic.png).
+
+In the web view: [status](screenshots/app-status.png), [settings](screenshots/app-settings.png) (home folder shown as `~`)
+and [inventory](screenshots/app-inventory.png).
 
 ## Who draws what
 
-| Drawn by | Views | Why |
-|---|---|---|
-| Blood | The header, home, projects, open source list, overview, parts, checks, file list and text files, notes, chat, PDFs with darkline (below) | Text, lists, tables and pictures |
-| Web view, needed | 2D, 3D, layers, schematic, routing, placement, artwork, connections, history, mechanical, output library, models and video, changes, sketch, model files | three.js, Excalidraw, video and interactive SVG canvases. Blood has an `svg` package, but it does not draw text and was not tried |
-| Web view, for now | The New project, Import and settings dialogs, pictures, export files, status, shopping, updates, comments, work, parts inventory, an open-source design | Pictures, forms and lists that Blood could likely draw; not ported |
+| Drawn by | Views |
+|---|---|
+| Blood | The header, home, projects, open source list, overview, parts, checks, file list and text files, notes, chat, PDFs with darkline (below) |
+| Blood with KiCad's engine | 2D, placement, layers, 3D, schematic |
+| Web view | Everything in [the list below](#what-still-needs-the-web-view), and the board screens when there is no KiCad engine |
 
 The native screens follow the app's layout but do less. Checks run, and the searches and the build quantity work.
 Notes cannot be edited, parts cannot be added or exported, and findings have a search but no filters or detail view.
 Sending a chat message is off because it would start a real agent, so Approve or an answer changes only this window.
 A button that is not connected, such as Share or Activity, says so.
 
+## How the board editor fits
+
+- `blood-kicad` stays its own package and still builds its standalone windows. `build.sh` here copies its sources into
+  an ignored folder and builds both as one program.
+- The app starts `kicad-cli api-server` on the first board screen, one for the board and one for the schematic. Each
+  has its own socket in a private temporary folder. They stop when the project closes and when the app ends, also
+  when it is killed.
+- 2D, placement, layers and 3D share one session, so an unsaved edit survives moving between screens. Save writes the
+  project's own file; checks, overview and files then read the new one.
+- Unsaved changes are marked. They stop another project from opening, and the first attempt to close the window only warns.
+- Clicking a PCB finding in Checks opens the native board at that place.
+- Without an engine, or if it fails, the web view shows the board and a line says why.
+- 3D is a live model. `kicad-cli pcb export glb` makes it once, in a process that then ends, from a private copy of the
+  board with its unsaved changes. `solid_mac.m` draws it with Metal into a texture that Blood shows as an image, so the
+  chat and menus lie over it. An edit makes a new model the next time 3D shows; the old one stays until then.
+- If there is no model, KiCad's own ray-traced picture shows instead, and a line says why. That is slower and heavier.
+
 ## How the web view fits
 
-- One web view, opened once and moved between places, so switching views does not reload the page.
+- It opens with the first screen that needs it and closes 30 seconds after the last. Coming back loads the page again
+  at the right place.
 - Blood owns navigation. It calls `window.fabEmbed.show(...)`; a button inside the page that opens another
   view reports back, and the native side follows.
 - The web view always covers what Blood draws. So in a web area the page draws the area bar, the "⋯" menu and the
-  Ask fabPlane button, and an open chat stands beside the page. In the app it floats over the board.
-- `v.surface` reserves the space and `native/src/web_mac.m` (190 lines of Objective-C) puts the view there.
-  The same file has macOS draw the board's SVG for the overview, because Blood reads no SVG files.
-  Blood 0.0.28 ships no web view of its own, and `Window.run_with` has no hook between frames, so
-  `main.blood` runs the event loop itself.
+  Ask fabPlane button, and an open chat stands beside the page. Over the native boards the chat floats, as in the app.
+- `v.surface` reserves the space and `native/src/web_mac.m` (Objective-C) puts the view there.
+  The same file has macOS draw the board's SVG for the overview.
+  `Window.run_with` has no hook between frames, so `main.blood` runs the event loop itself.
 - The core's token is passed by script, never in an address. The page cannot navigate away; web links open
   in the browser.
 
-The cost: the web views still need React, the core and WebKit, so this is a native frame around part of
-the current app, not a replacement for it. It is macOS only.
+It is macOS only.
 
-| 3D view, M2 Max, previews already made | |
+## What still needs the web view
+
+From the React source in `packages/ui/src`, and from opening each screen in the window unless noted. The native ways
+are what should work; **none of them was tried**, except drawing SVG with `NSImage`, which the overview does.
+
+| Screen | What it uses | Needs a browser? |
+|---|---|---|
+| Sketch | Excalidraw | **Yes.** The drawing tool itself would have to be written again |
+| Mechanical | three.js with orbit, move handles, measuring and STL, OBJ and GLB files; about 15,000 lines. An iframe shows a FreeCAD bridge's own viewer, if it has one (not seen) | **Yes, for now.** Metal or SceneKit could draw the scene, but the editor is large. The FreeCAD viewer is a web page |
+| Models & video, and model files | three.js viewer, `<video>` | **The viewer, yes.** The Metal view here draws boards only. AVFoundation plays MP4; WebM needs checking. Only the empty video panel was seen |
+| Settings | Forms; the fab_mill panel is a web app in an iframe (not seen) | Only for fab_mill, which could open in the browser |
+| Routing | Playback on a 2D canvas, board SVG, live events from the core | No. Blood's canvas could draw it. A live run was not seen |
+| Artwork | Image to board art in a TypeScript worker, SVG preview | No, but the conversion must move to the core or be ported. Only the start page was seen |
+| Connections, History | Two board SVGs with clickable pads | No. The native board canvas already does most of this. History had one revision |
+| Changes | Board SVGs on top of each other | No. Only the empty page was seen |
+| Output library | Pictures, video, file actions | No. `NSImage` and AVFoundation |
+| Export files, Status, Updates, New project, Import | Forms, lists, a picture | No |
+| Comments | A list; pins are placed on the board drawing | No, but the native board has no pins yet. The list was empty |
+| Shopping, Work, Inventory | Lists, forms, pictures | No. Only their sign-in pages were seen |
+| Open-source design, pictures in Files | Text and pictures | No. Not opened this time |
+
+## Measured
+
+M2 Max, macOS 27.2, release build, 1280 × 860 window on the Retina screen, KiCad's `pic_programmer` board. Physical
+footprint from `footprint`, one run, screens opened in this order in one session. The core is not included, nor the
+export that makes the 3D model. The Mac's screen was locked during the 3D measurements.
+
+| Memory, MB | App | KiCad, board | KiCad, schematic | WebKit | Total |
+|---|---:|---:|---:|---:|---:|
+| Home | 48 | – | – | – | 48 |
+| 2D | 142 | 136 | – | – | 278 |
+| 3D | 153 | 137 | – | – | 290 |
+| Schematic, after turning the board | 200 | 137 | 154 | – | 491 |
+| Sketch, in the web view | 206 | 137 | 154 | 157 | 654 |
+| 2D, 60 s after leaving Sketch | 229 | 137 | 154 | 23 | 543 |
+
+KiCad keeps what it loaded until the project closes. WebKit keeps two small helper processes until the app ends.
+
+**3D, three ways.** Opened straight from Home in the same window, two runs each, which agreed within 15 MB and 3 ms at the median:
+
+| | KiCad's pictures (before) | Web view, three.js | Metal (now) |
+|---|---:|---:|---:|
+| Memory after 200 steps: app + KiCad + WebKit, MB | 112 + 394 + 0 = **506** | 89 + 0 + 297 = **386** | 119 + 137 + 0 = **256** |
+| One step while turning, median | 181 ms | 5 ms | 8 ms |
+| Worst of 200 steps | 272–638 ms | 200 ms | 10 ms |
+| Size while turning | 640 wide, sharp after 0.5–0.6 s | 1600 × 706 | 2560 × 1356 |
+| Home to the first picture | 1.7 s | not measured | 6.9 s |
+| Back to 3D from 2D | not measured | not measured | 0.4 s |
+
+- The Metal time includes waiting for the screen's 120 frames a second; drawing takes about 0.5 ms. The web page got no frames behind the
+  locked screen, so its steps ran as fast as they could. How smooth either looks on the screen was not seen.
+- KiCad was slow because it builds its whole 3D scene again for every picture: 68% of the time, against 12% for the
+  ray tracing itself. It was heavy because it kept about 240 MB of freed memory. It did not leak.
+- The first picture now takes longer, because the export takes about 5.5 s. It needs up to 1.9 GB for that moment. The web view
+  needs the same export. The window does not wait for it.
+- A larger file, `kitspace-aquarius-j4` (1.3 MB, 79 parts, not routed): first picture after 4.2 s, 8 ms a step, 251 MB.
+- The picture differs a little from KiCad's: pads are grey instead of gold, and the trimmer RV1 is white instead of cyan.
+  The cause was not looked into.
+- After a save KiCad still draws one picture for the overview, which loads its 3D scene. The memory after that was not measured.
+
+| | |
 |---|---|
-| 3D canvas on screen after launch | 1.0–1.4 s |
-| Idle CPU | about 2% of one core |
-| Memory with WebKit's helpers | about 280 MB (93 MB on Projects) |
+| Launch to the 2D board, ready to edit | 1.5–2.1 s |
+| One 3D picture by KiCad, 640 × 360 / 1280 × 720 / 2560 × 1440, with decoding | 116 / 182 / 445 ms |
+| App binary | 5.3 MB |
 
-No matching measurement of the Electron app was taken, and the core is not included.
-
-**Checked:** 28 of 28 tests; every web view except Comments looked at in the window; switching between native
-and web tabs, typing into the page and back, three window sizes, both menus over native and web views, the parts
-search and build quantity, the chat dock, and both checks with 129 real findings, using events sent inside the app.
-Work and inventory showed only their sign-in screens.
-**Not checked:** a physical mouse or keyboard, orbiting or scrolling the 3D view, dragging the window edge, saving a
-setting, and opening a picture from Files. Scripted clicks in the page
-right after typing were sometimes lost, New project's Create button among them; the cause was not found.
+**Checked** with `check.ts`, which sends events to the real window: drag a part, undo, redo, draw and undo a track, change and undo a
+symbol's value, save, move through layers, 3D, schematic, parts and Sketch with the edit kept, run the checks, open a finding
+on the board, and the chat over the board. In 3D: the model holds the unsaved edit, a drag draws every step, KiCad's picture
+takes over without a model, and leaving frees the pictures. KiCad then read the moved part back from the saved file. No KiCad or web process was
+left after a normal end, Ctrl-C or a kill in the middle of an export.
+**Not checked:** a physical mouse or keyboard, the warning on closing with unsaved changes, a large board, a schematic wire drawn inside the app, a project with several
+boards, dragging the window edge, and saving a setting. Scripted clicks in the page right after
+typing were sometimes lost earlier; the cause was not found.
 
 Known limits: requests to the core block the window, a text file shows its first 20 KB, and chat
 images are not loaded from the core.
@@ -80,7 +162,7 @@ Against fabPlane 0.4.86 for Apple silicon, which is 1,326 MB installed:
 
 | | Electron app | Blood prototype |
 |---|---:|---:|
-| App frame and interface | 337 MB | about 73 MB: program 3.9, web views 23.9, darkline 45 |
+| App frame and interface | 337 MB | about 74 MB: program 5.1, web views 23.9, darkline 45 |
 | Core, KiCad and its libraries, routers | about 980 MB | the same |
 
 So a full Blood app would be about 1.05 GB installed, roughly 20% smaller. macOS supplies WebKit.
@@ -168,33 +250,46 @@ Non-test TypeScript today is about 243,000 lines. The chat folder is 4,200 of th
 |---|---:|---|
 | Chat | 4,200 | Feasible, as shown here |
 | Project pages, settings and other forms | part of `packages/ui` | Lists, tables, navigation and search work here; larger forms not tried |
-| Board workspace (`packages/ui/src/board`) | 29,700 | **The hard part**, so it stays in the web view here. three.js scenes, SVG canvases, and the CAD viewer, which is a web page in an iframe. Excalidraw (`sketch/`) and the fab_mill view are web too |
+| Board workspace (`packages/ui/src/board`) | 29,700 | Basic board and schematic editing works natively with KiCad as the engine. **The hard part** left is the mechanical editor and the model viewer. Excalidraw (`sketch/`) and the fab_mill view are web too |
 | Core, tools, board workflow, KiCad | 138,000 | Mostly logic, so portable in principle, but it carries the board checks and needs parity tests |
 | Mobile | 15,800 | Expo app; separate decision |
 
-The web view removes the need to replace the CAD viewer, Excalidraw and the board canvases first. The fab_mill view and
+The web view removes the need to replace the CAD viewer and Excalidraw first. The fab_mill view and
 the KiCad web app were not tried in it.
 
 Blood promises no compatibility before 1.0, its TLS is unaudited, and Linux has no screen reader support.
 
-**Recommendation:** do not rewrite the app now. The mix works, but the parts that make fabdesk heavy are the ones
-that stay on the web. Keep using Blood for small native workers, as in fabmill PRs
+**Recommendation:** do not rewrite the app now. The mix works and the boards no longer need the web, but
+they need a KiCad process for each open file, and the first 3D view takes about 7 seconds. Keep using Blood for small native workers, as in fabmill PRs
 [9](https://github.com/fabPlane/fabmill/pull/9), [11](https://github.com/fabPlane/fabmill/pull/11) and
 [12](https://github.com/fabPlane/fabmill/pull/12) (those pin 0.0.23).
 
 ## Run it
 
-Needs Blood 0.0.28, macOS 15+ on Apple silicon and Xcode Command Line Tools 16.3+.
+Needs Blood 0.0.29, macOS 15+ on Apple silicon, Xcode Command Line Tools 16.3+ and the fabPlane app, whose KiCad it uses.
+Set `FABKICAD_BLOOD_RELEASE_DIR` and `FABKICAD_BLOOD_SDK_DIR` as [`../blood-kicad`](../blood-kicad) describes.
 
 ```sh
 git submodule update --init && bun install
-(cd experiments/blood-chat/native && blood test src && blood build --release fabchat.main -o /tmp/fabchat)
-bun experiments/blood-chat/demo.ts --app /tmp/fabchat
+experiments/blood-kicad/build.sh gen
+experiments/blood-chat/build.sh test
+experiments/blood-chat/build.sh build
+bun experiments/blood-chat/demo.ts --app experiments/blood-chat/native/.local/fabchat
 ```
 
-`demo.ts` starts a core with a throwaway profile and a KiCad sample board, builds the page, opens the app, and
-deletes it all when the window closes. `--board <folder>` uses a copy of another KiCad project. `FABCHAT_SHOW=boards/3d`
-picks the first view, and `+chat` at the end opens the chat with it.
+`demo.ts` starts a core and its bridge with a throwaway profile and a KiCad sample board, builds the page, opens the app, and
+deletes it all when the window closes. `--board <folder>` uses a copy of another KiCad project. `--kicad ""` runs without
+KiCad's engine. `FABCHAT_SHOW=boards/3d` picks the first view, and `+chat` at the end opens the chat with it.
+
+The check in the real window, and the memory table:
+
+```sh
+experiments/blood-chat/build.sh check
+bun experiments/blood-chat/check.ts --app experiments/blood-chat/native/.local/fabchat-check
+bun experiments/blood-chat/check.ts --app experiments/blood-chat/native/.local/fabchat-check --measure
+bun experiments/blood-chat/check.ts --app experiments/blood-chat/native/.local/fabchat-check --solid   # 3D only; --web for the web view
+bun experiments/blood-chat/check.ts --app experiments/blood-chat/native/.local/fabchat --kill
+```
 
 For native PDFs, build darkline with Rust 1.99.1 (3 minutes) and start `demo.ts` with
 `FABCHAT_DARKLINE=<darkline>/target/release/libreader.dylib`:

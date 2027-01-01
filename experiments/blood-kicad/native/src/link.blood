@@ -1,0 +1,104 @@
+/// Talks to `kicad-cli api-server`: nng's REQ/REP framing over a unix socket, one request at a time.
+namespace fabkicad
+
+pub enum LinkError {
+    Io { text: str }
+    /// KiCad answered, and said no.
+    Refused { code: i32, text: str }
+    Garbled { text: str }
+}
+
+pub fn LinkError.words(e: LinkError) -> str {
+    match e {
+        .Io { text } => "KiCad is not answering: ${text}"
+        .Refused { code, text } => "KiCad refused (${code}): ${text}"
+        .Garbled { text } => "KiCad sent something unreadable: ${text}"
+    }
+}
+
+const FRAME_HEAD: u64 = 9
+const MAX_FRAME: u64 = 268435456
+const REQ0: u8 = 0x30
+const REP0: u8 = 0x31
+
+pub fn greeting(proto_id: u8) -> Vec<u8> { [0u8, 0x53, 0x50, 0, 0, proto_id, 0, 0] }
+
+/// One request on the wire: the frame header, the request id with its top bit set, then the body.
+pub fn frame(id: u32, body: [u8]) -> std.bytes.Bytes {
+    let out = std.bytes.Bytes.with_capacity(FRAME_HEAD + 4 + body.len())
+    out.push_byte(1)
+    out.push_u64_be(body.len() + 4)
+    out.push_u32_be(id | 0x80000000u32)
+    out.push_bytes(body)
+    out
+}
+
+/// The length of the body a 9-byte frame header announces.
+pub fn frame_len(head: [u8]) -> Option<u64> {
+    if head.len() < FRAME_HEAD || head[0] != 1 { return .None }
+    let r = std.bytes.Reader.new(head[1..9])
+    let n = r.u64_be() ?? 0
+    if n < 4 || n > MAX_FRAME { .None } else { .Some(n) }
+}
+
+pub fn wire_options() -> proto.Options {
+    proto.Options { max_message_bytes: MAX_FRAME, max_unknown_bytes: MAX_FRAME }
+}
+
+/// `ns` is the time spent waiting for KiCad, so loading can be split into its work and ours.
+pub linear struct Link { priv fd: std.os.Fd, priv next: u32, pub ns: u64, pub bytes: u64 }
+
+pub fn Link.open(path: str) -> Link needs { std.sys.Net, std.sys.Unix } fails { LinkError } {
+    let fd = std.sys.Unix.connect(path) catch { e => fail LinkError.Io { text: "$e" } }
+    let link = Link { fd: move fd, next: 1, ns: 0, bytes: 0 }
+    errdefer Link.close(move link)
+    link.send(greeting(REQ0))?
+    let hello = link.receive(8)?
+    if hello.view_of() != greeting(REP0).view_of() { fail LinkError.Garbled { text: "not an nng REP socket" } }
+    link
+}
+
+pub fn Link.close(move l: Link) needs { std.sys.Net } {
+    let Link { fd, .. } = move l
+    std.sys.Net.close_quiet(move fd)
+}
+
+priv fn Link.send(l: Link, data: [u8]) needs { std.sys.Net } fails { LinkError } {
+    std.sys.Net.send(l.fd, data) catch { e => fail LinkError.Io { text: "$e" } }
+}
+
+priv fn Link.receive(l: Link, n: u64) -> std.bytes.Bytes needs { std.sys.Net } fails { LinkError } {
+    let into = std.bytes.Bytes.with_capacity(n)
+    while into.len() < n {
+        let got = std.sys.Net.recv_upto(l.fd, mut into, n - into.len()) catch { e => fail LinkError.Io { text: "$e" } }
+        if got == 0 { fail LinkError.Io { text: "the connection closed" } }
+    }
+    into
+}
+
+/// Sends one command and returns the bytes of the message KiCad answers with.
+pub fn Link.call(mut l: Link, name: str, body: Vec<u8>) -> Vec<u8> needs { std.sys.Net } fails { LinkError } {
+    let ask = kiapi.common.ApiRequest {
+        header: .Some(kiapi.common.ApiRequestHeader { client_name: "fabkicad" })
+        message: .Some(google.protobuf.Any { type_url: "type.googleapis.com/kiapi.${name}", value: body.clone() })
+    }
+    let id = l.next
+    l.next = if id == 0x7fffffffu32 { 1 } else { id + 1 }
+    let began = std.perf.now_ns()
+    let wire = frame(id, kiapi.common.ApiRequest.encode(ask))
+    l.send(wire)?
+    let n = 0u64
+    let head = l.receive(FRAME_HEAD)?
+    if frame_len(head) is .Some(len) { n = len } else { fail LinkError.Garbled { text: "bad frame header" } }
+    let reply = l.receive(n)?
+    l.ns += std.perf.now_ns() - began
+    l.bytes += n
+    let r = std.bytes.Reader.new(reply.view_of())
+    if (r.u32_be() ?? 0) != (id | 0x80000000u32) { fail LinkError.Garbled { text: "an answer to another request" } }
+    let answer = kiapi.common.ApiResponse.decode(reply.view_range(4, n), wire_options()) catch { proto.Error { at, .. } => fail LinkError.Garbled { text: "${name} at byte ${at}" } }
+    if answer.status is .Some(st) && !(st.status is .AsOk) {
+        fail LinkError.Refused { code: st.status.to_i32(), text: st.error_message.clone() }
+    }
+    let kiapi.common.ApiResponse { message, .. } = move answer
+    match move message { .Some(any) => { let google.protobuf.Any { value, .. } = move any; value }, .None => [] }
+}

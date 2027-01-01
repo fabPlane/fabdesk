@@ -1,0 +1,139 @@
+namespace fabkicad
+
+priv fn near(a: V2, b: V2) -> bool { a.sub(b).len() < 0.001 }
+
+test "the wheel keeps the point under the pointer" {
+    let c = Camera { at: V2.at(50.0, 40.0) }
+    let s = V2.at(120.0, 500.0)
+    let p = c.to_board(s)
+    c.zoom(s, 3.0)
+    assert c.k == 12.0
+    assert near(c.to_board(s), p)
+    assert near(c.to_screen(p), s)
+}
+
+test "fitting shows the whole board" {
+    let c = Camera {}
+    c.fit(Bounds { x0: 10.0, y0: 20.0, x1: 210.0, y1: 60.0 })
+    let v = c.view()
+    assert v.x0 < 10.0 && v.x1 > 210.0 && v.y0 < 20.0 && v.y1 > 60.0
+}
+
+priv fn place(l: u32, order: Vec<u32>) -> u64 { let n: u64 = 0; for i in 0..order.len() { if order[i] == l { n = i } }; n }
+
+test "the active copper layer is drawn over the other one" {
+    assert place(F_CU, draw_order(F_CU)) > place(B_CU, draw_order(F_CU))
+    assert place(B_CU, draw_order(B_CU)) > place(F_CU, draw_order(B_CU))
+}
+
+test "text never reads upside down" {
+    assert upright(180.0) == 0.0
+    assert upright(270.0) == 90.0
+    assert upright(-90.0) == 90.0
+    assert upright(45.0) == 45.0
+}
+
+test "a track runs straight or at 45 degrees" {
+    assert near(route_end(V2.at(0.0, 0.0), V2.at(10.0, 1.0)), V2.at(10.0, 0.0))
+    assert near(route_end(V2.at(0.0, 0.0), V2.at(1.0, -10.0)), V2.at(0.0, -10.0))
+    assert near(route_end(V2.at(1.0, 1.0), V2.at(-7.0, 11.0)), V2.at(-8.0, 10.0))
+}
+
+priv fn id(s: str) -> Option<kiapi.common.types.KIID> { .Some(kiapi.common.types.KIID { value: s.clone() }) }
+
+test "ids are read from every kind of item, shapes included" {
+    let t = kiapi.board.types.Track.encode(kiapi.board.types.Track { id: id("track-1") })
+    assert item_id(google.protobuf.Any { type_url: "x/kiapi.board.types.Track", value: move t }) == "track-1"
+    let s = kiapi.board.types.BoardGraphicShape.encode(kiapi.board.types.BoardGraphicShape { id: id("shape-1"), shape: .Some(kiapi.common.types.GraphicShape {}) })
+    assert item_id(google.protobuf.Any { type_url: "x/kiapi.board.types.BoardGraphicShape", value: move s }) == "shape-1"
+    assert item_id(google.protobuf.Any { type_url: "x/kiapi.board.types.Track", value: [0x0a, 9, 0x0a] }) == ""
+}
+
+priv fn vec_nm(x: i64, y: i64) -> Option<kiapi.common.types.Vector2> { .Some(kiapi.common.types.Vector2 { x_nm: x, y_nm: y }) }
+
+test "turning a footprint carries its pads round the anchor" {
+    let pad = kiapi.board.types.Pad.encode(kiapi.board.types.Pad { position: vec_nm(12000000, 20000000) })
+    let f = kiapi.board.types.FootprintInstance {
+        position: vec_nm(10000000, 20000000)
+        definition: .Some(kiapi.board.types.Footprint { items: [google.protobuf.Any { type_url: "x/kiapi.board.types.Pad", value: move pad }] })
+    }
+    let any = google.protobuf.Any { type_url: "x/kiapi.board.types.FootprintInstance", value: kiapi.board.types.FootprintInstance.encode(f) }
+    let s = Shift { ox: 10000000, oy: 20000000, dx: 1000000, turn: 90.0 }
+    let out = shifted(any, s) catch { _ => { assert false; return } }
+    let g = kiapi.board.types.FootprintInstance.decode(out.value, wire_options()) catch { _ => { assert false; return } }
+    assert near(pos(g.position), V2.at(11.0, 20.0))
+    assert g.orientation is .Some(a) && a.value_degrees == 90.0
+    let .Some(d) = g.definition else { assert false; return }
+    let p = kiapi.board.types.Pad.decode(d.items[0].value, wire_options()) catch { _ => { assert false; return } }
+    // KiCad's y points down, so a quarter turn to the left takes a pad on the right to above.
+    assert near(pos(p.position), V2.at(11.0, 18.0))
+}
+
+test "a footprint with a part it cannot move is refused, not torn apart" {
+    let f = kiapi.board.types.FootprintInstance { position: vec_nm(0, 0), definition: .Some(kiapi.board.types.Footprint { items: [google.protobuf.Any { type_url: "x/kiapi.board.types.Mystery", value: [] }] }) }
+    let any = google.protobuf.Any { type_url: "x/kiapi.board.types.FootprintInstance", value: kiapi.board.types.FootprintInstance.encode(f) }
+    let refused = false
+    let _ = shifted(any, Shift { dx: 5 }) catch { _ => { refused = true; google.protobuf.Any { type_url: "", value: [] } } }
+    assert refused
+}
+
+priv fn bar(kind: Kind, r: f32) -> Item {
+    let p = Part { layer: F_CU, caps: [Cap { a: V2.at(0.0, 0.0), b: V2.at(10.0, 0.0), r }] }
+    p.box.add(V2.at(0.0, 0.0), r); p.box.add(V2.at(10.0, 0.0), r)
+    let box = p.box
+    Item { id: "", kind, name: "", net: -1, layer: F_CU, any: google.protobuf.Any { type_url: "", value: [] }, parts: [move p], box }
+}
+
+test "a click takes the via before the track under it, and nothing on a hidden layer" {
+    let b = Board { doc: kiapi.common.types.DocumentSpecifier {}, items: [bar(.Track, 0.5), bar(.Via, 0.5)] }
+    let look = Look {}
+    assert pick(b, look, V2.at(5.0, 0.2), 0.0) == .Some(1)
+    assert pick(b, look, V2.at(5.0, 0.7), 0.0) is .None
+    assert pick(b, look, V2.at(5.0, 0.7), 0.3) is .Some(_)
+    b.items.truncate(1)
+    look.hidden[F_CU.to_u64()] = true
+    assert pick(b, look, V2.at(5.0, 0.2), 0.0) is .None
+}
+
+test "only what truly meets the view is drawn" {
+    let p = Painter.new()
+    let b = Board { doc: kiapi.common.types.DocumentSpecifier {}, layers: [F_CU], by_layer: Vec.from_fn(LAYER_SLOTS) { _ => [] } }
+    // A sliver along the view's corner: its box covers the view, the triangle does not.
+    let far = Item { parts: [Part { layer: F_CU, tris: [Tri { a: V2.at(-300.0, 0.0), b: V2.at(0.0, -300.0), c: V2.at(-299.0, -1.5), sharp: 0 }] }], ..bar(.Zone, 0.5) }
+    far.parts[0].box = Bounds { x0: -300.0, y0: -300.0, x1: 0.0, y1: 0.0 }
+    far.box = far.parts[0].box
+    b.items = [move far]
+    b.by_layer[F_CU.to_u64()] = [Slot { item: 0, part: 0 }]
+    let look = Look { grid: 10000.0 }
+    p.board(b, look, Camera { at: V2.at(0.0, 0.0), k: 4.0, w: 800.0, h: 600.0 })
+    let none = p.out.len()
+    p.board(b, look, Camera { at: V2.at(-150.0, -150.0), k: 4.0, w: 800.0, h: 600.0 })
+    // Two are the grid dot at the origin.
+    assert none == 2
+    assert p.out.len() == 1
+}
+
+
+test "zoom to PCB fits the physical edge even with outlying drawings" {
+    let b = Board { doc: kiapi.common.types.DocumentSpecifier {}, box: Bounds { x0: -100.0, y0: -5.0, x1: 200.0, y1: 100.0 }, outline: Bounds { x0: 20.0, y0: 20.0, x1: 72.0, y1: 112.0 } }
+    assert b.fit_bounds() == b.outline
+    b.outline = Bounds {}
+    assert b.fit_bounds() == b.box
+}
+
+test "zoom to PCB keeps a part that overhangs the edge, and ignores one beside the board" {
+    let b = Board { doc: kiapi.common.types.DocumentSpecifier {}, outline: Bounds { x0: 20.0, y0: 20.0, x1: 72.0, y1: 112.0 } }
+    b.items = [
+        Item { kind: .Footprint, id: "J1", name: "J1", net: 0, layer: F_CU, any: google.protobuf.Any {}, parts: [], box: Bounds { x0: 12.0, y0: 40.0, x1: 30.0, y1: 60.0 } }
+        Item { kind: .Footprint, id: "stray", name: "stray", net: 0, layer: F_CU, any: google.protobuf.Any {}, parts: [], box: Bounds { x0: 300.0, y0: 40.0, x1: 310.0, y1: 60.0 } }
+    ]
+    assert b.fit_bounds() == Bounds { x0: 12.0, y0: 20.0, x1: 72.0, y1: 112.0 }
+}
+
+
+test "focus hides technical layers even when they were not enabled" {
+    let look = Look {}
+    focus(mut look, [F_CU, 4u32, 40u32, 42u32, EDGE, 52u32])
+    assert !look.hidden[F_CU.to_u64()] && !look.hidden[40] && !look.hidden[EDGE.to_u64()]
+    assert look.hidden[4] && look.hidden[42] && look.hidden[52]
+}

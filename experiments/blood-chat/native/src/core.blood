@@ -8,7 +8,7 @@ pub struct FileRow { pub path: str, pub size: u64 }
 pub struct BomRow { pub refs: str, pub name: str, pub kind: str, pub qty: u64, pub part: str }
 /// The parts of one build. `review` counts the boards whose parts were not read by KiCad itself.
 pub struct Bom { pub lines: Vec<BomRow>, pub boards: u64, pub review: u64 }
-pub struct Finding { pub source: str, pub severity: str, pub rule: str, pub text: str, pub items: Vec<str> }
+pub struct Finding { pub source: str, pub severity: str, pub rule: str, pub text: str, pub items: Vec<str>, pub at: Option<fabkicad.V2> = .None }
 /// `from` is the owner and repository.
 pub struct Design { pub id: str, pub name: str, pub from: str }
 pub struct Order { pub reasons: Vec<str>, pub drc: str, pub erc: str }
@@ -115,14 +115,23 @@ pub fn decode_bom_job(src: str) -> BomState fails { std.json.Bad } {
     } } } }
 }
 
+/// Millimetres from the page's corner, as KiCad reports them.
+priv fn place(v: std.json.Value) -> Option<fabkicad.V2> {
+    let .Some(x) = v.get_view("x") else { return .None }
+    let .Some(y) = v.get_view("y") else { return .None }
+    .Some(fabkicad.V2.at((x.as_f64() ?? return .None).to_f32(), (y.as_f64() ?? return .None).to_f32()))
+}
+
 priv fn finding(v: std.json.Value, source: str, open: bool) -> Finding {
     let rule = text_of(v, "rule")
     if rule.is_empty() { rule = text_of(v, "type") }
     if rule.is_empty() { rule = if open { "unconnected" } else { "unknown" } }
     let severity = text_of(v, "severity")
+    let at: Option<fabkicad.V2> = .None
+    if v.get_view("items") is .Some(items) && items.at_view(0) is .Some(first) && first.get_view("pos") is .Some(pos) { at = place(pos) }
     Finding {
         source: source.clone(), severity: if severity.is_empty() { "error" } else { move severity }, rule: move rule
-        text: text_of(v, "description"), items: child_rows(v, "items") { i => text_of(i, "description") }
+        text: text_of(v, "description"), items: child_rows(v, "items") { i => text_of(i, "description") }, at
     }
 }
 
@@ -279,8 +288,9 @@ priv fn run_job(c: Core, mut state: State, job: Job) needs { http.Client, std.sy
             let .Some(b) = answer else { state.shell.running = ""; return }
             let status = decode_job_status(b)?
             if status.0 == "queued" || status.0 == "running" { state.shell.jobs.push(.CheckResult { project: project.clone(), job: id.clone() }); return }
-            state.shell.running = ""
+            let check = std.mem.replace(mut state.shell.running, "")
             if status.0 != "done" { state.shell.error = if status.1.is_empty() { "The check did not finish." } else { status.1.clone() } }
+            else if project_is_open(state.shell, project) { if check == "drc" { state.shell.old_drc = false } else { state.shell.old_erc = false } }
             if project_is_open(state.shell, project) { state.shell.jobs.push(.Checks { project: project.clone() }) }
         }
         .Notes { project } => {

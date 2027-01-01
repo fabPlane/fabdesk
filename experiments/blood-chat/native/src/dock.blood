@@ -133,7 +133,9 @@ pub fn draw_chat(mut v: ui.View<Msg>, s: State, width: f32) {
 /// The dock over a page Blood draws, or the button that opens it. Clicks beside it reach the page.
 pub fn draw_over(mut v: ui.View<Msg>, s: State) {
     let open = s.shell.assist
-    let pad = if open { ui.Insets { left: 0.0, top: HEAD_H + 129.0, right: 24.0, bottom: 24.0 } } else { ui.Insets { left: 0.0, top: 0.0, right: 28.0, bottom: 26.0 } }
+    // Clear of the editors' status line.
+    let lifted = wanted(s.shell) is .Some(_)
+    let pad = if open { ui.Insets { left: 0.0, top: HEAD_H + 129.0, right: 24.0, bottom: 24.0 } } else { ui.Insets { left: 0.0, top: 0.0, right: 28.0, bottom: if lifted { 26.0 + STATUS_H } else { 26.0 } } }
     v.col("over", ui.Box { h: .Fill, align: .End, justify: .End, style: v.style(ui.Style { overlay: true, blocks_input: false, pad }) }) { mut v =>
         if open { draw_dock(mut v, s); return }
         let st = v.style(ui.Style { overlay: true, corners: .Capsule, border_w: 1.0, border: .Some(edge()), bg: .Some(panel_low()), hover_bg: .Some(panel()), shadow_blur: 18.0, shadow_dy: 6.0, shadow_alpha: 0.3, pad: ui.Insets.xy(20.0, 0.0) })

@@ -1,0 +1,108 @@
+/// The 3D board. KiCad makes the model once, in a process of its own that then ends, and `solid_mac.m` draws it with
+/// Metal. Turning the board asks KiCad for nothing. When there is no model, KiCad's own slower pictures show instead.
+namespace fabchat
+
+extern service SolidHost {
+    fn load(path: [u8]) = "fabsolid_load"
+    fn state() -> u32 = "fabsolid_state"
+    fn error(mut out: [u8]) -> u64 = "fabsolid_error"
+    fn draw(side: u32, tilt: f32, turn: f32, zoom: f32, lift: f32, w: u32, h: u32) -> u64 = "fabsolid_draw"
+    fn rest(all: u32) = "fabsolid_rest"
+    fn drop() = "fabsolid_drop"
+}
+
+/// Where the model is on its way from KiCad to the screen.
+@derive(Copy, Eq, Show) pub enum Model { None, Making, Reading, Ready, Failed }
+
+/// Blood's name for the texture that Metal draws into.
+const SOLID_SLOT: u32 = 1
+/// Frames without a change until the spare textures go.
+const REST: u64 = 60
+
+fn solid_words() -> str needs { SolidHost } {
+    let out = std.bytes.Bytes.zeroed(256)
+    let n = SolidHost.error(mut out.slice_mut(0, 256))
+    std.text.from_utf8_lossy(out.view_range(0, n))
+}
+
+fn Solid.fail(mut o: Solid, move why: str) { o.model = .Failed; o.why = move why; o.loaded = false; o.drawn = .None }
+
+/// What the screen says beside the picture, or in its place.
+pub fn Solid.words(o: Solid) -> str {
+    match o.model {
+        .Failed => "KiCad's own picture, which is slower: ${o.why}"
+        .Making | .Reading if o.loaded => "Updating the 3D model…"
+        .Making | .Reading | .None => "Making the 3D model. This takes a few seconds."
+        .Ready => "Drag to turn · Scroll to zoom"
+    }
+}
+
+/// The next step for the open board's model. It makes a new one only when the board has changed since the last.
+/// KiCad writes a copy of the board as it is now, unsaved changes included, and never the project's own file.
+fn tend_model(cli: str, mut s: Shell, dir: str) -> bool needs { EngineHost, SolidHost, std.sys.Fs, std.sys.Net, std.sys.Unix } {
+    match s.kicad.solid.model {
+        .Making => {
+            let now = EngineHost.exported()
+            if now == 1u32 { return false }
+            if now == 2u32 { SolidHost.load(std.bytes.of_str("${slot_folder(2u32)}/model.glb")); s.kicad.solid.model = .Reading; return false }
+            s.kicad.solid.fail(engine_words())
+        }
+        .Reading => {
+            let now = SolidHost.state()
+            if now == 1u32 { return false }
+            if now == 2u32 { s.kicad.solid.model = .Ready; s.kicad.solid.loaded = true; s.kicad.solid.why = ""; s.kicad.solid.drawn = .None } else { s.kicad.solid.fail(solid_words()) }
+        }
+        .None | .Ready | .Failed => {
+            if !s.kicad.solid.outdated { return false }
+            s.kicad.solid.outdated = false
+            let .Some(b) = s.kicad.board else { return false }
+            let copy = "${engine_folder(.Pcb)}/model.kicad_pcb"
+            // KiCad does not write over an earlier copy.
+            for end in ["pcb", "pro", "prl", "dru"] { try { std.sys.Fs.remove("${engine_folder(.Pcb)}/model.kicad_${end}")? } catch { _ => () } }
+            let why = try {
+                let l = fabkicad.Link.open("${engine_folder(.Pcb)}/api.sock")?
+                defer fabkicad.Link.close(move l)
+                fabkicad.save_copy(mut l, b.board, copy)?
+                if EngineHost.export(std.bytes.of_str(cli), std.bytes.of_str(copy), std.bytes.of_str(dir)) == 1u32 { "" } else { engine_words() }
+            } catch { e => e.words() }
+            if why.is_empty() { s.kicad.solid.model = .Making; return true }
+            s.kicad.solid.fail(move why)
+        }
+    }
+    EngineHost.stop(2u32)
+    if s.kicad.solid.model is .Failed { SolidHost.drop() }
+    true
+}
+
+/// Draws the model as the board is turned now. Returns true when there is a new picture.
+fn draw_model(mut sh: ui.Window, mut o: Solid, density: f32) -> bool needs { SolidHost, ui.WindowHost, ui.MacUnsafeHost } {
+    let shot = fabkicad.render3d.Shot { pose: o.pose, w: (o.room.w * density).round().to_i32(), h: (o.room.h * density).round().to_i32() }
+    if o.drawn is .Some(old) && old == shot {
+        if o.idle < REST { o.idle += 1; if o.idle == REST { SolidHost.rest(0u32) } }
+        return false
+    }
+    o.drawn = .Some(shot)
+    o.idle = 0
+    let side = match shot.pose.view { .Top | .Iso => 0u32, .Bottom => 1u32, .Front => 2u32 }
+    let texture = SolidHost.draw(side, shot.pose.tilt, shot.pose.turn, shot.pose.zoom, shot.pose.lift, shot.w.to_u32(), shot.h.to_u32())
+    let .Some(slot) = ui.ExternalSlot.new(SOLID_SLOT) else { return false }
+    if texture == 0 || !sh.bind_external(slot, .MetalTexture, texture, true) {
+        o.fail(if texture == 0 { solid_words() } else { "the window cannot show it" })
+        return true
+    }
+    if !o.image.is_none() && !o.image.is_external() { sh.release_image(o.image) }
+    o.image = ui.ImageId.external(slot)
+    o.size = o.room
+    o.pictures += 1
+    o.note = "${shot.w} × ${shot.h}"
+    true
+}
+
+/// Gives the pictures back once another screen shows. The model stays until the project closes.
+fn leave_model(mut sh: ui.Window, mut o: Solid) needs { SolidHost, ui.WindowHost, ui.MacUnsafeHost } {
+    if o.image.is_none() { return }
+    if o.image.is_external() { if ui.ExternalSlot.new(SOLID_SLOT) is .Some(slot) { let _ = sh.clear_external(slot) }; SolidHost.rest(1u32) }
+    else { sh.release_image(o.image) }
+    o.image = ui.ImageId.none()
+    o.drawn = .None
+}

@@ -1,0 +1,596 @@
+/// The project's board and schematic, drawn by Blood from KiCad's own engine. The editors are `fabkicad`, the
+/// package in `../../blood-kicad`; this starts an engine for each file and places the editors' parts in the app.
+namespace fabchat
+
+extern service EngineHost {
+    fn start(which: u32, cli: [u8], file: [u8]) -> u32 = "fabengine_start"
+    fn stop(which: u32) = "fabengine_stop"
+    fn state(which: u32) -> u32 = "fabengine_state"
+    fn folder(which: u32, mut out: [u8]) -> u64 = "fabengine_folder"
+    fn error(mut out: [u8]) -> u64 = "fabengine_error"
+    fn stamp(file: [u8]) -> u64 = "fabengine_stamp"
+    fn export(cli: [u8], file: [u8], project: [u8]) -> u32 = "fabengine_export"
+    fn exported() -> u32 = "fabengine_exported"
+}
+
+const TOOLS_H: f32 = 48.0
+/// The editors' status line with the rule above it.
+const STATUS_H: f32 = 27.0
+const SIDE_W: f32 = 250.0
+
+@derive(Copy, Eq, Show) pub enum Doc { Pcb, Schematic }
+fn Doc.slot(d: Doc) -> u32 { if d is .Pcb { 0u32 } else { 1u32 } }
+pub fn Doc.file(d: Doc) -> str { if d is .Pcb { "board.kicad_pcb" } else { "board.kicad_sch" } }
+
+@derive(Eq) pub enum Stage { Off, Starting, Ready, Failed { why: str } }
+
+/// The 3D board: how it is turned, the model of it and the picture that shows. `solid.blood` draws it.
+pub struct Solid {
+    pub pose: fabkicad.render3d.Pose = fabkicad.render3d.Pose { tilt: 35.0, turn: 25.0, zoom: 0.95, lift: 0.8 }
+    /// The pose when the drag began.
+    pub grab: fabkicad.render3d.Pose = fabkicad.render3d.Pose {}
+    pub dragging: bool = false
+    /// Turns of the window loop since it last moved.
+    pub still: u64 = 100
+    /// What the picture shows. `.None` when the board has changed since.
+    pub drawn: Option<fabkicad.render3d.Shot> = .None
+    pub image: ui.ImageId = ui.ImageId.none()
+    pub room: ui.Size = ui.Size { w: 0.0, h: 0.0 }
+    /// How large the picture shows. KiCad rounds its size down, so it can be a little less than the room.
+    pub size: ui.Size = ui.Size { w: 0.0, h: 0.0 }
+    pub note: str = ""
+    /// How many pictures were drawn since the project opened.
+    pub pictures: u64 = 0
+    pub model: Model = .None
+    /// The board has changed since KiCad was asked for its model.
+    pub outdated: bool = true
+    /// There is a model to draw, which may be older than the board while a new one is on its way.
+    pub loaded: bool = false
+    /// Why there is no model.
+    pub why: str = ""
+    /// Frames since the picture last changed.
+    pub idle: u64 = 0
+}
+
+/// Whether the board shows as it is now, and not only the words that it is coming.
+pub fn Solid.ready(o: Solid) -> bool { !o.image.is_none() && !o.outdated && o.model is .Ready | .Failed }
+
+@derive(Copy, Eq) pub enum SolidMove { View { view: fabkicad.render3d.View }, Grab, Drag { dx: f32, dy: f32 }, Drop, Zoom { by: f32 } }
+
+/// The open project's editors. They live as long as the project is open, whatever screen shows.
+pub struct Kicad {
+    /// There is a `kicad-cli` to run. Without one the boards open in the web view.
+    pub on: bool = false
+    pub why: str = ""
+    /// The project the editors belong to.
+    pub project: str = ""
+    pub pcb: Stage = .Off
+    pub sch: Stage = .Off
+    pub board: Option<fabkicad.State> = .None
+    pub sheet: Option<fabkicad.schwindow.State> = .None
+    pub solid: Solid = Solid {}
+    /// A place on the board to show, such as a finding's.
+    pub look_at: Option<fabkicad.V2> = .None
+    /// The engines must stop, because their project closed.
+    pub stop: bool = false
+    /// The files as the engines read or wrote them.
+    pub pcb_stamp: u64 = 0
+    pub sch_stamp: u64 = 0
+    /// Something else wrote a file that has unsaved changes here.
+    pub clash: bool = false
+    pub turns: u64 = 0
+    /// A texture of a closed schematic, for the next one to use.
+    pub spare: ui.ImageId = ui.ImageId.none()
+}
+
+fn Kicad.stage(k: Kicad, d: Doc) -> Stage { match if d is .Pcb { k.pcb } else { k.sch } { .Off => .Off, .Starting => .Starting, .Ready => .Ready, .Failed { why } => .Failed { why: why.clone() } } }
+fn Kicad.set(mut k: Kicad, d: Doc, move to: Stage) { if d is .Pcb { k.pcb = move to } else { k.sch = move to } }
+
+pub fn Kicad.is_dirty(k: Kicad) -> bool { (k.board is .Some(b) && b.dirty) || (k.sheet is .Some(s) && s.dirty) }
+
+/// Which file a tab shows, if it is one of KiCad's.
+pub fn doc_of_tab(t: Tab) -> Option<Doc> {
+    if !(t.by is .Kicad) { .None } else if t.id == "schematic" { .Some(.Schematic) } else { .Some(.Pcb) }
+}
+
+/// Whether Blood draws this tab now.
+pub fn is_native(s: Shell, t: Tab) -> bool {
+    if doc_of_tab(t) is .Some(d) { s.kicad.on && !(s.kicad.stage(d) is .Failed { .. }) } else { t.by is .Native }
+}
+
+/// Why a board tab is in the web view, or an empty string.
+pub fn web_reason(s: Shell) -> str {
+    let .Some(d) = doc_of_tab(s.areas[s.area].tabs[s.tab]) else { return "" }
+    if s.kicad.stage(d) is .Failed { why } { return "${why}. Showing the web view." }
+    s.kicad.why.clone()
+}
+
+/// The file the open screen needs an engine for.
+fn wanted(s: Shell) -> Option<Doc> {
+    if !(s.screen is .Project) || s.project is .None { return .None }
+    doc_of_tab(s.areas[s.area].tabs[s.tab])
+}
+
+/// Forgets the editors. The window loop then stops the engines.
+fn close_boards(mut s: Shell) {
+    if s.kicad.sheet is .Some(old) && !old.image.is_none() { s.kicad.spare = old.image }
+    s.kicad.board = .None; s.kicad.sheet = .None
+    s.kicad.pcb = .Off; s.kicad.sch = .Off
+    s.kicad.solid = Solid { image: s.kicad.solid.image }
+    s.kicad.look_at = .None; s.kicad.clash = false; s.kicad.project = ""
+    s.kicad.stop = true
+}
+
+pub fn solid_move(mut o: Solid, to: SolidMove) {
+    match to {
+        .View { view } => { let zoom = o.pose.zoom; o.pose = fabkicad.render3d.Pose.of(view); o.pose.zoom = zoom; o.still = 100 }
+        .Grab => { o.grab = o.pose; o.dragging = true }
+        .Drag { dx, dy } => {
+            o.pose.turn = o.grab.turn + dx * 0.4
+            o.pose.tilt = std.num.max(std.num.min(o.grab.tilt - dy * 0.4, 180.0), -180.0)
+            o.still = 0
+        }
+        .Drop => o.dragging = false
+        .Zoom { by } => { o.pose.zoom = std.num.max(std.num.min(o.pose.zoom * by, 6.0), 0.2); o.still = 0 }
+    }
+}
+
+/// The picture to ask KiCad for when there is no model: small while the board turns, sharp once it rests.
+pub fn Solid.shot(o: Solid, density: f32) -> fabkicad.render3d.Shot {
+    let moving = o.dragging && o.still < 100 || o.still < 15
+    // KiCad needs about 0.1 s for any picture, so a smaller one than this is hardly quicker.
+    let k = if moving { 640.0 / std.num.max(o.room.w, 1.0) } else { std.num.min(density, 2560.0 / std.num.max(o.room.w, 1.0)) }
+    fabkicad.render3d.Shot { pose: o.pose, w: (o.room.w * k).round().to_i32(), h: (o.room.h * k).round().to_i32(), fine: !moving, clear: true }
+}
+
+fn engine_words() -> str needs { EngineHost } {
+    let out = std.bytes.Bytes.zeroed(256)
+    let n = EngineHost.error(mut out.slice_mut(0, 256))
+    std.text.from_utf8_lossy(out.view_range(0, n))
+}
+
+fn engine_folder(d: Doc) -> str needs { EngineHost } { slot_folder(d.slot()) }
+fn slot_folder(slot: u32) -> str needs { EngineHost } {
+    let out = std.bytes.Bytes.zeroed(128)
+    let n = EngineHost.folder(slot, mut out.slice_mut(0, 128))
+    std.text.from_utf8_lossy(out.view_range(0, n))
+}
+
+fn stamp(path: str) -> u64 needs { EngineHost } { EngineHost.stamp(std.bytes.of_str(path)) }
+
+/// Keeps the engines in step with the shell: starts the one the open screen needs, loads its file once it
+/// answers, does the editors' jobs and stops both when the project has closed. Returns true to redraw.
+pub fn tend_boards(cli: str, mut s: Shell) -> bool needs { EngineHost, SolidHost, std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Stdio, std.sys.Unix } {
+    if s.kicad.stop { for slot in 0..3u32 { EngineHost.stop(slot) }; SolidHost.drop(); s.kicad.stop = false }
+    if !s.kicad.on { return false }
+    s.kicad.turns += 1
+    let .Some(p) = s.project else { return false }
+    let dir = s.projects[p].path.clone()
+    let changed = false
+    if wanted(s) is .Some(d) {
+        let path = "${dir}/${d.file()}"
+        if s.kicad.stage(d) is .Off {
+            s.kicad.project = s.projects[p].id.clone()
+            let ok = EngineHost.start(d.slot(), std.bytes.of_str(cli), std.bytes.of_str(path)) == 1u32
+            s.kicad.set(d, if ok { .Starting } else { .Failed { why: engine_words() } })
+            return true
+        }
+        // A reply's tool, a check or the web view may write the file too.
+        if s.kicad.turns % 50 == 0 && s.kicad.stage(d) is .Ready { if follow_file(mut s, d, path) { changed = true } }
+    }
+    for d in [Doc.Pcb, .Schematic] {
+        let stage = s.kicad.stage(d)
+        if !(stage is .Starting | .Ready) { continue }
+        let state = EngineHost.state(d.slot())
+        if state == 0u32 {
+            let lost = s.kicad.stage(d) is .Ready && (if d is .Pcb { s.kicad.board is .Some(b) && b.dirty } else { s.kicad.sheet is .Some(x) && x.dirty })
+            drop_doc(mut s, d)
+            s.kicad.set(d, .Failed { why: if lost { "KiCad stopped by itself and the unsaved changes are lost" } else { engine_words() } })
+            EngineHost.stop(d.slot())
+            changed = true
+            continue
+        }
+        if state != 2u32 { continue }
+        if stage is .Starting { if load_doc(mut s, d, "${dir}/${d.file()}") { changed = true } }
+        else if d is .Pcb { if run_board(mut s, "${dir}/${d.file()}") { changed = true } }
+        else if run_sheet(mut s, "${dir}/${d.file()}") { changed = true }
+    }
+    if s.screen is .Project && s.areas[s.area].tabs[s.tab].id == "3d" && s.kicad.pcb is .Ready && tend_model(cli, mut s, dir) { changed = true }
+    changed
+}
+
+fn drop_doc(mut s: Shell, d: Doc) {
+    if d is .Pcb { s.kicad.board = .None; s.kicad.solid.drawn = .None; s.kicad.solid.outdated = true; return }
+    if s.kicad.sheet is .Some(old) && !old.image.is_none() { s.kicad.spare = old.image }
+    s.kicad.sheet = .None
+}
+
+/// Reads a file again that something else has written. Changes made here are never dropped for that.
+priv fn follow_file(mut s: Shell, d: Doc, path: str) -> bool needs { EngineHost } {
+    let now = stamp(path)
+    let seen = if d is .Pcb { s.kicad.pcb_stamp } else { s.kicad.sch_stamp }
+    if now == seen || now == 0 { return false }
+    if (if d is .Pcb { s.kicad.board is .Some(b) && b.dirty } else { s.kicad.sheet is .Some(x) && x.dirty }) {
+        let first = !s.kicad.clash
+        s.kicad.clash = true
+        return first
+    }
+    drop_doc(mut s, d)
+    EngineHost.stop(d.slot())
+    s.kicad.set(d, .Off)
+    true
+}
+
+/// Opens the file in its editor once KiCad has read it. Returns false while it still reads.
+priv fn load_doc(mut s: Shell, d: Doc, path: str) -> bool needs { EngineHost, std.sys.Clock, std.sys.Net, std.sys.Unix } {
+    let at = stamp(path)
+    let opened = try {
+        let l = fabkicad.Link.open("${engine_folder(d)}/api.sock")?
+        defer fabkicad.Link.close(move l)
+        if !fabkicad.is_ready(mut l, d is .Schematic)? { return false }
+        if d is .Pcb { s.kicad.board = .Some(fabkicad.State.new(fabkicad.Board.load(mut l)?)) }
+        else { s.kicad.sheet = .Some(fabkicad.schwindow.State { project: fabkicad.sch.Project.load(mut l)?, image: std.mem.replace(mut s.kicad.spare, ui.ImageId.none()), note: "" }) }
+        Stage.Ready
+    } catch { e => Stage.Failed { why: e.words() } }
+    if d is .Pcb { s.kicad.pcb_stamp = at } else { s.kicad.sch_stamp = at }
+    if opened is .Failed { .. } { EngineHost.stop(d.slot()) }
+    s.kicad.set(d, move opened)
+    true
+}
+
+/// Whether the board or schematic has changed since its saved report: saved since, or still unsaved.
+pub fn is_outdated(s: Shell, drc: bool) -> bool {
+    // The PCB check also compares the board with the schematic.
+    if drc { s.old_drc || s.kicad.is_dirty() } else { s.old_erc || (s.kicad.sheet is .Some(x) && x.dirty) }
+}
+
+/// What the other screens hold from the file is out of date after a save.
+fn after_save(mut s: Shell, d: Doc) {
+    s.old_drc = true
+    if d is .Schematic { s.old_erc = true }
+    s.findings = .None; s.kicad.clash = false
+    if s.project is .Some(p) { s.jobs.push(.OpenProject { id: s.projects[p].id.clone() }) }
+}
+
+priv fn run_board(mut s: Shell, path: str) -> bool needs { EngineHost, std.sys.Fs, std.sys.Net, std.sys.Unix } {
+    let taken = std.mem.replace(mut s.kicad.board, .None)
+    let .Some(open) = move taken else { return false }
+    let b = move open
+    if b.jobs.is_empty() { s.kicad.board = .Some(move b); return false }
+    let saving = b.jobs.any({ j => j is .Save })
+    let before = b.board.revision.clone()
+    let saved = try {
+        let l = fabkicad.Link.open("${engine_folder(.Pcb)}/api.sock")?
+        defer fabkicad.Link.close(move l)
+        let _ = fabkicad.run_jobs(mut l, mut b)
+        let done = saving && !b.dirty
+        // The overview shows the board as it is now. Without this it kept the last exported picture.
+        if done { s.picture = .Some(fabkicad.render3d.render(b.doc(), fabkicad.render3d.Shot { pose: fabkicad.render3d.Pose { view: .Top, zoom: 0.95 }, w: 1672, h: 1100, clear: true }, "${engine_folder(.Pcb)}/top.png", mut l)?) }
+        done
+    } catch { e => { b.note = e.words(); saving && !b.dirty } }
+    if b.board.revision != before { s.kicad.solid.outdated = true; if !s.kicad.solid.loaded { s.kicad.solid.drawn = .None } }
+    s.kicad.board = .Some(move b)
+    if saved { s.kicad.pcb_stamp = stamp(path); after_save(mut s, .Pcb) }
+    true
+}
+
+priv fn run_sheet(mut s: Shell, path: str) -> bool needs { EngineHost, std.sys.Net, std.sys.Stdio, std.sys.Unix } {
+    let taken = std.mem.replace(mut s.kicad.sheet, .None)
+    let .Some(open) = move taken else { return false }
+    let x = move open
+    if x.job is .None { s.kicad.sheet = .Some(move x); return false }
+    let saving = x.job is .Save
+    try {
+        let folder = engine_folder(.Schematic)
+        let l = fabkicad.Link.open("${folder}/api.sock")?
+        defer fabkicad.Link.close(move l)
+        let _ = fabkicad.schwindow.run_jobs(mut x, mut l, folder)
+    } catch { e => { x.note = e.words(); x.job = .None } }
+    let saved = saving && !x.dirty
+    s.kicad.sheet = .Some(move x)
+    if saved { s.kicad.sch_stamp = stamp(path); after_save(mut s, .Schematic) }
+    true
+}
+
+fn body_id(names: [str]) -> ui.Id {
+    let id = ui.key("front").child("page").child("body").child("main")
+    for n in names { id = id.child(n) }
+    id
+}
+pub fn board_canvas() -> ui.Id { body_id(["board", "desk", "area", "edit", "canvas"]) }
+pub fn sheet_canvas() -> ui.Id { body_id(["sheet", "desk", "area", "edit", "canvas"]) }
+pub fn solid_canvas() -> ui.Id { body_id(["solid", "picture"]) }
+
+/// Brings the open editor's picture up to date with the room the last frame gave it. Returns true to redraw.
+pub fn paint_boards(mut sh: ui.Window, scene: ui.Scene<Msg>, mut s: Shell) -> bool needs { EngineHost, SolidHost, std.sys.Fs, std.sys.Net, std.sys.Unix, ui.WindowHost, ui.MacUnsafeHost } {
+    let density = std.num.max(sh.pixel_size().w.to_f32() / std.num.max(scene.vp().w, 1.0), 1.0)
+    let changed = false
+    if scene.rect_of(board_canvas()) is .Some(at) && at.w > 0.0 {
+        let look_at = s.kicad.look_at
+        let taken = std.mem.replace(mut s.kicad.board, .None)
+        if move taken is .Some(open) {
+            let b = move open
+            b.set_size(at.w, at.h)
+            if look_at is .Some(p) { b.look_at(p); s.kicad.look_at = .None }
+            if b.stale { b.repaint(); changed = true }
+            s.kicad.board = .Some(move b)
+        }
+    }
+    if scene.rect_of(sheet_canvas()) is .Some(at) {
+        let taken = std.mem.replace(mut s.kicad.sheet, .None)
+        if move taken is .Some(open) {
+            let x = move open
+            x.set_size(at.w, at.h)
+            if x.show(mut sh, density) { changed = true }
+            s.kicad.sheet = .Some(move x)
+        }
+    }
+    if scene.rect_of(solid_canvas()) is .Some(at) && at.w > 0.0 && s.kicad.pcb is .Ready {
+        s.kicad.solid.room = ui.Size { w: at.w, h: at.h }
+        if !s.kicad.solid.dragging && s.kicad.solid.still < 100 { s.kicad.solid.still += 1 }
+        if s.kicad.solid.loaded { if draw_model(mut sh, mut s.kicad.solid, density) { changed = true } }
+        else if s.kicad.solid.model is .Failed {
+            let shot = s.kicad.solid.shot(density)
+            if !(s.kicad.solid.drawn is .Some(old) && old == shot) { draw_shot(mut sh, mut s, shot); changed = true }
+        }
+    } else { leave_model(mut sh, mut s.kicad.solid) }
+    changed
+}
+
+/// KiCad's own picture of the board, for when there is no model.
+priv fn draw_shot(mut sh: ui.Window, mut s: Shell, shot: fabkicad.render3d.Shot) needs { EngineHost, std.sys.Fs, std.sys.Net, std.sys.Unix, ui.WindowHost } {
+    // Also after a failure, or it would be asked for again at every turn.
+    s.kicad.solid.drawn = .Some(shot)
+    let .Some(b) = s.kicad.board else { return }
+    let doc = b.doc()
+    let t = std.perf.now_ns()
+    try {
+        let folder = engine_folder(.Pcb)
+        let l = fabkicad.Link.open("${folder}/api.sock")?
+        defer fabkicad.Link.close(move l)
+        let p = fabkicad.render3d.render(doc, shot, "${folder}/view.png", mut l)?
+        if s.kicad.solid.image.is_external() { s.kicad.solid.image = ui.ImageId.none() }
+        s.kicad.solid.image = sh.replace_image(s.kicad.solid.image, p.pixels.view_of(), p.w.to_u64(), p.h.to_u64())
+        let k = s.kicad.solid.room.w / shot.w.to_f32()
+        s.kicad.solid.size = ui.Size { w: p.w.to_f32() * k, h: p.h.to_f32() * k }
+        s.kicad.solid.pictures += 1
+        s.kicad.solid.note = "${p.w} × ${p.h} in ${(std.perf.now_ns() - t) / 1000000} ms"
+    } catch { e => s.kicad.solid.note = e.words() }
+}
+
+fn to_board(move m: fabkicad.Msg) -> Msg { .Board { msg: move m } }
+fn to_sheet(move m: fabkicad.schwindow.Msg) -> Msg { .Schematic { msg: move m } }
+
+priv fn theme() -> fabkicad.Theme { fabkicad.Theme { edge: edge(), ink: ink(), muted: muted(), accent: accent(), warning: warning(), danger: danger() } }
+
+/// A tool button. `on` marks the tool in use, and one that is `off` shows but does nothing.
+priv fn tool_button(mut v: ui.View<Msg>, key: str, icon: str, label: str, say: str, on: bool, off: bool, move to: Msg) {
+    let fill = if on { ui.Color.over_srgb(panel_low(), accent(), 0.18) } else { ui.Color.clear() }
+    let st = v.style(ui.Style { radius: 7.0, bg: .Some(fill), hover_bg: .Some(if off || on { fill } else { panel() }), pad: ui.Insets.xy(if label.is_empty() { 0.0 } else { 10.0 }, 0.0) })
+    let color = if on { accent() } else if off { muted().with_alpha(0.5) } else { ink() }
+    v.row(key, ui.Box { w: if label.is_empty() { .Fixed { pt: 32.0 } } else { .Hug }, h: .Fixed { pt: 32.0 }, gap: 7.0, align: .Center, justify: .Center, style: st }) { mut v =>
+        if !off { v.on_click(move to) }
+        v.describe_click_label(say)
+        if !icon.is_empty() { symbol(mut v, "icon", icon, 17.0, 13.0, color) }
+        if !label.is_empty() { words(mut v, "label", label, 12.0, ui.FACE_MEDIUM, color) }
+    }
+}
+
+priv fn divider(mut v: ui.View<Msg>, key: str) { v.rect(key, ui.Box { w: .Fixed { pt: 1.0 }, h: .Fixed { pt: 20.0 }, style: v.style(ui.Style { bg: .Some(edge()) }) }) }
+priv fn upright(mut v: ui.View<Msg>, key: str) { v.rect(key, ui.Box { w: .Fixed { pt: 1.0 }, h: .Fill, style: v.style(ui.Style { bg: .Some(edge()) }) }) }
+
+/// The save button with the mark of unsaved changes, at the right end of the tools.
+priv fn save_button(mut v: ui.View<Msg>, s: Shell, dirty: bool, move to: Msg) {
+    v.spacer("push", .Fill, .Fixed { pt: 1.0 })
+    if dirty {
+        let text = if s.kicad.clash { "The file changed elsewhere. Saving replaces it." } else { "Unsaved changes" }
+        v.rect("dot", ui.Box { w: .Fixed { pt: 7.0 }, h: .Fixed { pt: 7.0 }, style: v.style(ui.Style { corners: .Capsule, bg: .Some(warning()) }) })
+        words(mut v, "unsaved", text, 12.0, ui.FACE_REGULAR, warning())
+    }
+    let st = v.style(ui.Style { radius: 8.0, border_w: 1.0, border: .Some(if dirty { accent() } else { edge() }), bg: .Some(if dirty { accent() } else { panel_low() }), hover_bg: .Some(if dirty { ui.Color.over_srgb(accent(), ink(), 0.25) } else { panel_low() }), pad: ui.Insets.xy(14.0, 0.0) })
+    v.row("save", ui.Box { w: .Hug, h: .Fixed { pt: 32.0 }, align: .Center, justify: .Center, style: st }) { mut v =>
+        if dirty { v.on_click(move to) }
+        v.describe_click_label("Save to the project")
+        words(mut v, "label", if dirty { "Save" } else { "Saved" }, 12.0, ui.FACE_SEMIBOLD, if dirty { dark_ink() } else { muted() })
+    }
+}
+
+priv fn tools_row(mut v: ui.View<Msg>, body: |mut ui.View<Msg>| -> ()) {
+    v.row("tools", ui.Box { h: .Fixed { pt: TOOLS_H - 1.0 }, gap: 4.0, align: .Center, style: v.style(ui.Style { bg: .Some(panel_low()), pad: ui.Insets.xy(18.0, 0.0) }) }) { mut v => body(mut v) }
+    rule(mut v, "tools-line")
+}
+
+/// The board editor: its tools, the canvas with the selected part's properties over it, and the status line.
+/// With `layers`, the layer and net lists stand beside the same canvas.
+priv fn draw_board(mut v: ui.View<Msg>, s: Shell, b: fabkicad.State, layers: bool) {
+    v.col("board", ui.Box { h: .Fill }) { mut v =>
+        let none = b.look.picked is .None
+        let part = b.look.picked is .Some(i) && b.board.items[i].kind is .Footprint
+        tools_row(mut v) { mut v =>
+            tool_button(mut v, "select", "cursorarrow", "Select", "Select and move", b.tool is .Select, false, .Board { msg: .Tool { to: .Select } })
+            tool_button(mut v, "track", "line.diagonal", "Draw track", "Draw a track (X)", b.tool is .Track, false, .Board { msg: .Tool { to: .Track } })
+            divider(mut v, "d1")
+            tool_button(mut v, "rotate", "rotate.left", "Rotate", "Rotate (R)", false, !part, .Board { msg: .Rotate })
+            tool_button(mut v, "delete", "trash", "Delete", "Delete (⌫)", false, none, .Board { msg: .Delete })
+            divider(mut v, "d2")
+            tool_button(mut v, "undo", "arrow.uturn.backward", "", "Undo (⌘Z)", false, false, .Board { msg: .Undo })
+            tool_button(mut v, "redo", "arrow.uturn.forward", "", "Redo (⇧⌘Z)", false, false, .Board { msg: .Redo })
+            divider(mut v, "d3")
+            tool_button(mut v, "out", "minus.magnifyingglass", "", "Zoom out", false, false, .Board { msg: .Zoom { by: 0.8 } })
+            tool_button(mut v, "in", "plus.magnifyingglass", "", "Zoom in", false, false, .Board { msg: .Zoom { by: 1.25 } })
+            tool_button(mut v, "fit", "arrow.up.left.and.down.right.magnifyingglass", "Fit", "Fit the board (Home)", false, false, .Board { msg: .Fit })
+            save_button(mut v, s, b.dirty, .Board { msg: .Save })
+        }
+        v.row("desk", ui.Box { h: .Fill }) { mut v =>
+            if layers {
+                v.col("lists", ui.Box { w: .Hug, h: .Fill, style: v.style(ui.Style { bg: .Some(panel_low()) }) }) { mut v => v.scope("side", to_board) { mut v => fabkicad.draw_appearance(mut v, b, theme(), 308.0) } }
+                upright(mut v, "line")
+            }
+            v.stack("area", ui.Box { h: .Fill }) { mut v =>
+                v.scope("edit", to_board) { mut v => fabkicad.draw_canvas(mut v, b); fabkicad.bind_keys(mut v) }
+                if !b.facts.is_empty() {
+                    v.col("float", ui.Box { style: v.style(ui.Style { overlay: true, blocks_input: false, pad: ui.Insets.all(14.0) }) }) { mut v =>
+                        let st = v.style(ui.Style { overlay: true, radius: 12.0, border_w: 1.0, border: .Some(edge()), bg: .Some(panel_low()), shadow_blur: 20.0, shadow_dy: 6.0, shadow_alpha: 0.35, pad: ui.Insets { left: 4.0, top: 10.0, right: 4.0, bottom: 10.0 } })
+                        v.col("properties", ui.Box { w: .Fixed { pt: 268.0 }, gap: 2.0, style: st }) { mut v =>
+                            v.row("head", ui.Box { style: v.style(ui.Style { pad: ui.Insets { left: 10.0, top: 0.0, right: 10.0, bottom: 5.0 } }) }) { mut v => words(mut v, "title", "Properties", 12.0, ui.FACE_SEMIBOLD, ink()) }
+                            v.scope("rows", to_board) { mut v => fabkicad.draw_properties(mut v, b, theme()) }
+                        }
+                    }
+                }
+            }
+        }
+        rule(mut v, "status-line")
+        v.col("foot", ui.Box { style: v.style(ui.Style { bg: .Some(panel_low()), pad: ui.Insets.xy(8.0, 0.0) }) }) { mut v => v.scope("bar", to_board) { mut v => fabkicad.draw_status(mut v, b, theme()) } }
+    }
+}
+
+priv fn draw_sheet(mut v: ui.View<Msg>, s: Shell, x: fabkicad.schwindow.State) {
+    v.col("sheet", ui.Box { h: .Fill }) { mut v =>
+        tools_row(mut v) { mut v =>
+            tool_button(mut v, "select", "cursorarrow", "Select", "Select a symbol or move the sheet", !x.wire_mode, !x.wire_mode, .Schematic { msg: .WireMode })
+            tool_button(mut v, "wire", "line.diagonal", "Draw wire", "Draw a wire", x.wire_mode, x.wire_mode, .Schematic { msg: .WireMode })
+            divider(mut v, "d1")
+            tool_button(mut v, "undo", "arrow.uturn.backward", "", "Undo (⌘Z)", false, false, .Schematic { msg: .Undo })
+            tool_button(mut v, "redo", "arrow.uturn.forward", "", "Redo (⇧⌘Z)", false, false, .Schematic { msg: .Redo })
+            divider(mut v, "d2")
+            tool_button(mut v, "out", "minus.magnifyingglass", "", "Zoom out", false, false, .Schematic { msg: .Zoom { factor: 0.8 } })
+            tool_button(mut v, "in", "plus.magnifyingglass", "", "Zoom in", false, false, .Schematic { msg: .Zoom { factor: 1.25 } })
+            tool_button(mut v, "fit", "arrow.up.left.and.down.right.magnifyingglass", "Fit", "Fit the sheet (Home)", false, false, .Schematic { msg: .Fit })
+            save_button(mut v, s, x.dirty, .Schematic { msg: .Save })
+        }
+        v.row("desk", ui.Box { h: .Fill }) { mut v =>
+            v.col("lists", ui.Box { w: .Fixed { pt: SIDE_W }, h: .Fill, gap: 10.0, style: v.style(ui.Style { bg: .Some(panel_low()), pad: ui.Insets.all(12.0) }) }) { mut v =>
+                v.scope("sheets", to_sheet) { mut v => fabkicad.schwindow.draw_sheets(mut v, x, theme()) }
+                rule(mut v, "line")
+                v.scope("symbols", to_sheet) { mut v => fabkicad.schwindow.draw_symbols(mut v, x, theme()) }
+            }
+            upright(mut v, "line")
+            v.stack("area", ui.Box { h: .Fill }) { mut v => v.scope("edit", to_sheet) { mut v => fabkicad.schwindow.draw_canvas(mut v, x); fabkicad.schwindow.bind_keys(mut v) } }
+        }
+        rule(mut v, "status-line")
+        v.row("foot", ui.Box { h: .Fixed { pt: STATUS_H - 1.0 }, gap: 18.0, align: .Center, style: v.style(ui.Style { bg: .Some(panel_low()), pad: ui.Insets.xy(18.0, 0.0) }) }) { mut v =>
+            words(mut v, "zoom", "Zoom ${(x.zoom * 100.0).round().to_u64()}%", 12.0, ui.FACE_REGULAR, muted())
+            line(mut v, "note", if x.wire_mode { if x.wire_start is .Some(_) { "Click where the wire ends. Esc stops." } else { "Click where the wire starts. Esc stops." } } else { x.note }, 12.0, ui.FACE_REGULAR, ink())
+        }
+    }
+}
+
+/// Buttons in one frame, of which one is on.
+pub fn draw_strip(mut v: ui.View<Msg>, key: str, items: Vec<(str, str, str, Nav)>, on: str) {
+    v.row(key, ui.Box { w: .Hug, h: .Fixed { pt: 36.0 }, align: .Center, style: v.style(ui.Style { radius: 8.0, border_w: 1.0, border: .Some(edge()), bg: .Some(panel_low()), pad: ui.Insets.all(3.0) }) }) { mut v =>
+        for item in items {
+            let lit = item.0 == on
+            let color = if lit { accent() } else { ink() }
+            let st = v.style(ui.Style { radius: 5.0, pad: ui.Insets.xy(13.0, 0.0), bg: .Some(if lit { ui.Color.over_srgb(panel_low(), accent(), 0.18) } else { ui.Color.clear() }), hover_bg: .Some(if lit { ui.Color.over_srgb(panel_low(), accent(), 0.18) } else { panel() }) })
+            v.row(item.0, ui.Box { w: .Hug, h: .Fixed { pt: 30.0 }, gap: 8.0, align: .Center, style: st }) { mut v =>
+                v.on_click(.Nav { to: item.3 })
+                v.describe_click_label(item.1)
+                if !item.2.is_empty() { symbol(mut v, "icon", item.2, 17.0, 13.0, color) }
+                words(mut v, "label", item.1, 12.5, ui.FACE_MEDIUM, color)
+            }
+        }
+    }
+}
+
+priv fn draw_solid(mut v: ui.View<Msg>, s: Shell) {
+    let o = s.kicad.solid
+    v.col("solid", ui.Box { h: .Fill }) { mut v =>
+        tools_row(mut v) { mut v =>
+            let views: Vec<(str, str, str, Nav)> = [
+                ("iso", "Angled", "", .Solid { to: .View { view: .Iso } }), ("top", "Top", "", .Solid { to: .View { view: .Top } })
+                ("bottom", "Bottom", "", .Solid { to: .View { view: .Bottom } }), ("front", "Front", "", .Solid { to: .View { view: .Front } })
+            ]
+            // A board turned by hand stands in none of these.
+            let on = match o.pose.view { .Iso => "iso", .Top => "top", .Bottom => "bottom", .Front => "front" }
+            let home = fabkicad.render3d.Pose.of(o.pose.view)
+            draw_strip(mut v, "views", views, if home.tilt == o.pose.tilt && home.turn == o.pose.turn { on } else { "" })
+            v.spacer("gap", .Fixed { pt: 8.0 }, .Fixed { pt: 1.0 })
+            tool_button(mut v, "out", "minus.magnifyingglass", "", "Zoom out", false, false, .Nav { to: .Solid { to: .Zoom { by: 0.8 } } })
+            tool_button(mut v, "in", "plus.magnifyingglass", "", "Zoom in", false, false, .Nav { to: .Solid { to: .Zoom { by: 1.25 } } })
+            v.spacer("push", .Fill, .Fixed { pt: 1.0 })
+            words(mut v, "help", o.words(), 12.0, ui.FACE_REGULAR, muted())
+        }
+        v.stack("picture", ui.Box { h: .Fill, style: v.style(ui.Style { bg: .Some(bg()), clip_children: true }) }) { mut v =>
+            v.on_drag { ev => match ev.kind {
+                .Start => .Some(.Nav { to: .Solid { to: .Grab } })
+                .Move => .Some(.Nav { to: .Solid { to: .Drag { dx: ev.x - ev.start_x, dy: ev.y - ev.start_y } } })
+                .End | .Cancel => .Some(.Nav { to: .Solid { to: .Drop } })
+            } }
+            if !o.image.is_none() && o.size.w > 0.0 { v.col("middle", ui.Box { h: .Fill, align: .Center, justify: .Center }) { mut v => v.image("board", o.size, o.image) } } else { line(mut v, "wait", if o.model is .Failed && !o.note.is_empty() { o.note } else { "Making the 3D model. This takes a few seconds." }, 13.0, ui.FACE_REGULAR, muted()) }
+        }
+        v.on_input_masked(ui.InputMask.of(.Wheel), |move ev| match ev.kind {
+            .Wheel { dy, .. } => ui.Reply.Send(Msg.Nav { to: .Solid { to: .Zoom { by: 2.0f32.pow(-dy / 240.0) } } })
+            _ => ui.Reply.Pass
+        })
+    }
+}
+
+/// A board tab that Blood draws.
+pub fn draw_native_board(mut v: ui.View<Msg>, s: Shell, tab_id: str) {
+    if tab_id == "schematic" { if s.kicad.sheet is .Some(x) { draw_sheet(mut v, s, x); return } }
+    else if s.kicad.board is .Some(b) { if tab_id == "3d" { draw_solid(mut v, s) } else { draw_board(mut v, s, b, tab_id == "layers") }; return }
+    empty(mut v, 0.0, if tab_id == "schematic" { "point.3.connected.trianglepath.dotted" } else { "cpu" }, "Starting KiCad…", "It reads the project's own file.")
+}
+
+/// Why this is the web view and not the native editor, in one line above it.
+pub fn draw_reason(mut v: ui.View<Msg>, s: Shell) {
+    let why = web_reason(s)
+    if why.is_empty() { return }
+    v.row("reason", ui.Box { h: .Fixed { pt: 34.0 }, gap: 12.0, align: .Center, style: v.style(ui.Style { bg: .Some(ui.Color.over_srgb(panel_low(), warning(), 0.08)), pad: ui.Insets.xy(24.0, 0.0) }) }) { mut v =>
+        words(mut v, "text", cut(why, 150), 12.0, ui.FACE_REGULAR, warning())
+        v.spacer("push", .Fill, .Fixed { pt: 1.0 })
+        if s.kicad.on { press(mut v, "again", "", "Try again", 26.0, 11.5, .Ghost, .StartKicad) }
+    }
+}
+
+/// How far the "⋯" button stands from the left edge, for the list under it.
+priv fn views_left(mut v: ui.View<Msg>, s: Shell) -> f32 {
+    let w = 24.0 + 146.0 + 14.0
+    w += v.measure_text(chip_label(s), ui.Font.sized(12.5, ui.FACE_MEDIUM)) + 24.0 + 22.0 + 14.0
+    for label in ["2D", "3D", "Layers", "Schematic"] { w += v.measure_text(label, ui.Font.sized(12.5, ui.FACE_MEDIUM)) + 26.0 + 25.0 }
+    w + 6.0 + 14.0
+}
+
+priv fn chip_label(s: Shell) -> str { if s.project is .Some(p) { cut(board_name(s.files, s.projects[p].name), 24) } else { "" } }
+
+/// The boards' part of the bar: the board's name, the four views, the two that are still web, and the checks.
+pub fn draw_board_bar(mut v: ui.View<Msg>, s: Shell) {
+    v.row("name", ui.Box { w: .Hug, h: .Fixed { pt: 36.0 }, gap: 8.0, align: .Center, style: v.style(ui.Style { radius: 8.0, border_w: 1.0, border: .Some(edge()), bg: .Some(panel_low()), pad: ui.Insets.xy(12.0, 0.0) }) }) { mut v =>
+        symbol(mut v, "icon", "cpu", 14.0, 13.0, ink())
+        words(mut v, "label", chip_label(s), 12.5, ui.FACE_MEDIUM, ink())
+    }
+    let views: Vec<(str, str, str, Nav)> = [
+        ("pcb", "2D", "cpu", place_of(s, "boards", "pcb")), ("3d", "3D", "cube", place_of(s, "boards", "3d"))
+        ("layers", "Layers", "square.3.layers.3d", place_of(s, "boards", "layers")), ("schematic", "Schematic", "point.3.connected.trianglepath.dotted", place_of(s, "boards", "schematic"))
+    ]
+    let id = s.areas[s.area].tabs[s.tab].id
+    draw_strip(mut v, "tabs", views, if id == "placement" { "pcb" } else { id })
+    tool_button(mut v, "views", "ellipsis", "", "More board views", s.menu is .Views, false, .Nav { to: .Menu { to: .Views } })
+    v.spacer("push", .Fill, .Fixed { pt: 1.0 })
+    press(mut v, "checks", "checkmark.circle", "Run checks", 36.0, 12.5, .Border, .RunChecks)
+}
+
+/// The list under the bar's "⋯" button.
+pub fn draw_views(mut v: ui.View<Msg>, s: Shell) {
+    let left = views_left(mut v, s)
+    v.col("place", ui.Box { style: v.style(ui.Style { overlay: true, blocks_input: false, pad: ui.Insets { left, top: HEAD_H + BAR_H - 10.0, right: 0.0, bottom: 0.0 } }) }) { mut v =>
+        v.col("panel", ui.Box { w: .Fixed { pt: 190.0 }, gap: 1.0, style: v.style(ui.Style { overlay: true, radius: 12.0, border_w: 1.0, border: .Some(edge()), bg: .Some(panel_low()), shadow_blur: 24.0, shadow_dy: 8.0, shadow_alpha: 0.35, pad: ui.Insets.all(7.0) }) }) { mut v =>
+            for row in [("cinema", "Routing", "point.topleft.down.to.point.bottomright.curvepath"), ("art", "Artwork", "paintbrush")] {
+                v.row(row.0, ui.Box { h: .Fixed { pt: 38.0 }, gap: 11.0, align: .Center, style: v.style(ui.Style { radius: 8.0, bg: .Some(ui.Color.clear()), hover_bg: .Some(panel()), pad: ui.Insets.xy(10.0, 0.0) }) }) { mut v =>
+                    v.on_click(.Nav { to: place_of(s, "boards", row.0) })
+                    v.describe_click_label(row.1)
+                    symbol(mut v, "icon", row.2, 18.0, 14.0, muted())
+                    words(mut v, "label", row.1, 13.0, ui.FACE_REGULAR, ink())
+                }
+            }
+        }
+    }
+}
+
+/// For `app_check.blood`: goes to a place as a click would.
+pub fn nav(mut s: State, to: Nav) { go(mut s.shell, to) }
+pub fn visit(mut s: State, area_id: str, tab_id: str) { let to = place_of(s.shell, area_id, tab_id); go(mut s.shell, to) }
+pub fn edit_sheet(mut s: State, move msg: fabkicad.schwindow.Msg) {
+    let taken = std.mem.replace(mut s.shell.kicad.sheet, .None)
+    if move taken is .Some(open) { let x = move open; fabkicad.schwindow.update(mut x, move msg); s.shell.kicad.sheet = .Some(move x) }
+}

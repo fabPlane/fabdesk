@@ -1,0 +1,547 @@
+/// The board as KiCad describes it over its API, turned into shapes to draw and to click.
+namespace fabkicad
+
+@derive(Copy, Eq, Show) pub enum Kind { Footprint, Track, Arc, Via, Zone, Shape, Text, TextBox }
+
+/// One item's marks on one layer.
+pub struct Part { layer: u32, net: i32 = -1, alpha: f32 = 1.0, box: Bounds = Bounds {}, caps: Vec<Cap> = [], tris: Vec<Tri> = [] }
+
+pub struct Item { pub id: str, pub kind: Kind, pub name: str, pub net: i32, pub layer: u32, any: google.protobuf.Any, pub parts: Vec<Part>, pub box: Bounds }
+
+pub struct NetRow { pub name: str, pub code: i32 }
+@derive(Copy) pub struct Rat { a: V2, b: V2, net: i32 }
+@derive(Copy) pub struct Slot { item: u32, part: u32 }
+
+pub struct Board {
+    pub doc: kiapi.common.types.DocumentSpecifier
+    pub file: str = ""
+    pub layers: Vec<u32> = []
+    pub nets: Vec<NetRow> = []
+    pub net_ids: std.Map<str, i32> = std.Map.new()
+    pub items: Vec<Item> = []
+    /// For each layer, what is on it, zones first so that tracks lie over them.
+    pub by_layer: Vec<Vec<Slot>> = []
+    pub rats: Vec<Rat> = []
+    pub box: Bounds = Bounds {}
+    pub outline: Bounds = Bounds {}
+    pub revision: u64 = 0
+    /// KiCad's first revision is 0, so the number alone cannot say that nothing was read yet.
+    pub loaded: bool = false
+    pub unrouted: u32 = 0
+    /// Kinds of item KiCad sent that this prototype does not draw, with how many.
+    pub skipped: Vec<(str, u64)> = []
+    pub decode_ns: u64 = 0
+    pub shape_ns: u64 = 0
+}
+
+/// Text whose outlines KiCad still has to give, and where they go.
+priv struct Wanted { texts: Vec<kiapi.common.commands.TextOrTextBox> = [], owners: Vec<(u64, u32)> = [], pads: Vec<kiapi.common.types.KIID> = [], pad_at: Vec<PadAt> = [] }
+priv struct PadAt { id: str, item: u64, layer: u32, net: i32 }
+
+pub fn mm(nm: i64) -> f32 { (nm.to_f64() / 1000000.0).to_f32() }
+pub fn nm(x: f32) -> i64 { (x.to_f64() * 1000000.0).round().to_i64() }
+pub fn pos(v: Option<kiapi.common.types.Vector2>) -> V2 { if v is .Some(p) { V2.at(mm(p.x_nm), mm(p.y_nm)) } else { V2.at(0.0, 0.0) } }
+priv fn dist(d: Option<kiapi.common.types.Distance>) -> f32 { if d is .Some(x) { mm(x.value_nm) } else { 0.0 } }
+pub fn kiid(k: Option<kiapi.common.types.KIID>) -> str { if k is .Some(x) { x.value.clone() } else { "" } }
+/// A small number for the net, ours alone: KiCad now tells nets apart by name only.
+priv fn Board.net_no(mut b: Board, n: Option<kiapi.board.types.Net>) -> i32 {
+    let .Some(x) = n else { return -1 }
+    if x.name.is_empty() { return -1 }
+    b.net_ids.get(x.name) catch { _ => { let no = b.net_ids.len().to_i32(); b.net_ids.insert(x.name.clone(), no); no } }
+}
+priv fn layer_no(l: kiapi.board.types.BoardLayer) -> u32 { kiapi.board.types.BoardLayer.to_i32(l).to_u32() }
+pub fn is_type(any: google.protobuf.Any, name: str) -> bool { std.text.ends_with(any.type_url, name) }
+
+pub fn unread(what: str, e: proto.Error) -> LinkError { garbled("${what}: $e") }
+pub fn garbled(what: str) -> LinkError { LinkError.Garbled { text: what.clone() } }
+
+/// The largest gap allowed between a true curve and the chords drawn for it, in mm.
+const TOL: f32 = 0.002
+
+pub fn Board.header(b: Board) -> Option<kiapi.common.types.ItemHeader> { .Some(kiapi.common.types.ItemHeader { document: .Some(b.doc.clone()) }) }
+
+/// KiCad opens its socket before the board is read, and refuses everything until then.
+priv fn open_documents(mut l: Link) -> Vec<u8> needs { std.sys.Net, std.sys.Clock } fails { LinkError } {
+    let tries: u64 = 0
+    loop {
+        tries += 1
+        return l.call("common.commands.GetOpenDocuments", kiapi.common.commands.GetOpenDocuments.encode(kiapi.common.commands.GetOpenDocuments { r#type: .DoctypePcb })) catch {
+            e => { if !(e is .Refused { code: NOT_READY, .. }) || tries > 3000 { fail e }; std.sys.Clock.sleep(std.time.Duration { ns: 20000000 }); continue }
+        }
+    }
+}
+const NOT_READY: i32 = 4
+
+/// Whether KiCad has read its document and will answer. It does not wait.
+pub fn is_ready(mut l: Link, schematic: bool) -> bool needs { std.sys.Net } fails { LinkError } {
+    let kind: kiapi.common.types.DocumentType = if schematic { .DoctypeSchematic } else { .DoctypePcb }
+    let _ = l.call("common.commands.GetOpenDocuments", kiapi.common.commands.GetOpenDocuments.encode(kiapi.common.commands.GetOpenDocuments { r#type: kind })) catch { e => { if e is .Refused { code: NOT_READY, .. } { return false }; fail e } }
+    true
+}
+
+pub fn Board.load(mut l: Link) -> Board needs { std.sys.Net, std.sys.Clock } fails { LinkError } {
+    let docs_bytes = open_documents(mut l)?
+    let docs = kiapi.common.commands.GetOpenDocumentsResponse.decode(docs_bytes, wire_options()) catch { e => fail unread("documents", e) }
+    if docs.documents.is_empty() { fail garbled("no board is open") }
+    let b = Board { doc: docs.documents[0].clone() }
+    if b.doc.identifier is .Some(.BoardFilename(name)) { b.file = name.clone() }
+    let on_bytes = l.call("board.commands.GetBoardEnabledLayers", kiapi.board.commands.GetBoardEnabledLayers.encode(kiapi.board.commands.GetBoardEnabledLayers { board: .Some(b.doc.clone()) }))?
+    let on = kiapi.board.commands.BoardEnabledLayersResponse.decode(on_bytes, wire_options()) catch { e => fail unread("layers", e) }
+    for x in on.layers { b.layers.push(layer_no(x)) }
+    b.layers.sort()
+    b.sync(mut l)?
+    b
+}
+
+/// Brings `b` up to date with what KiCad now holds: after a load, an edit, an undo or a redo alike.
+pub fn Board.sync(mut b: Board, mut l: Link) needs { std.sys.Net } fails { LinkError } {
+    let ask = kiapi.common.commands.GetItems {
+        header: b.header()
+        types: [.KotPcbFootprint, .KotPcbTrace, .KotPcbArc, .KotPcbVia, .KotPcbZone, .KotPcbShape, .KotPcbText, .KotPcbTextbox, .KotPcbDimension, .KotPcbTable, .KotPcbBarcode, .KotPcbReferenceImage]
+        since_revision: if b.loaded { .Some(b.revision) } else { .None }
+    }
+    let bytes = l.call("common.commands.GetItems", kiapi.common.commands.GetItems.encode(ask))?
+    let t0 = std.perf.now_ns()
+    let got = kiapi.common.commands.GetItemsResponse.decode(bytes, wire_options()) catch { e => fail unread("items", e) }
+    b.revision = got.revision
+    b.loaded = true
+    for gone in got.deleted_ids { b.items.retain { it => it.id != gone.value } }
+    let want = Wanted {}
+    let kiapi.common.commands.GetItemsResponse { items: sent, .. } = move got
+    for any in sent { b.take(any, mut want)? }
+    b.decode_ns += std.perf.now_ns() - t0
+    b.fetch_pads(mut l, want)?
+    b.fetch_text(mut l, move want)?
+    b.fetch_nets(mut l)?
+    let t1 = std.perf.now_ns()
+    b.index()
+    b.shape_ns += std.perf.now_ns() - t1
+}
+
+priv fn Board.skip(mut b: Board, name: str) {
+    for i in 0..b.skipped.len() { if b.skipped[i].0 == name { b.skipped[i].1 += 1; return } }
+    b.skipped.push((name.clone(), 1))
+}
+
+/// Decodes one item and puts it in the place of its older self, if there is one.
+priv fn Board.take(mut b: Board, any: google.protobuf.Any, mut want: Wanted) fails { LinkError } {
+    let it = Item { id: "", kind: .Shape, name: "", net: -1, layer: 0, any: any.clone(), parts: [], box: Bounds {} }
+    let at = b.items.len()
+    // Pads and text ask for their outlines by place in `items`, so find the place first.
+    let id = item_id(any)
+    for i in 0..b.items.len() { if b.items[i].id == id { at = i } }
+    build(mut b, mut it, any, at, mut want) catch { e => fail unread(any.type_url, e) }
+    it.id = id
+    if at == b.items.len() { b.items.push(move it) } else { b.items[at] = move it }
+}
+
+/// A board item's own id, read without decoding the rest: field 1 of most kinds, 4 of shapes.
+fn item_id(any: google.protobuf.Any) -> str {
+    let want: u8 = if is_type(any, ".BoardGraphicShape") { 0x22 } else { 0x0a }
+    let v = any.value
+    let at: u64 = 0
+    loop {
+        // Every field up to the id is short, or a message: one byte of key, then a length or a number.
+        if at + 2 > v.len() { return "" }
+        let key = v[at]
+        at += 1
+        let n: u64 = 0
+        let shift: u64 = 0
+        loop {
+            if at >= v.len() || shift > 28 { return "" }
+            let b = v[at].to_u64()
+            at += 1
+            n |= (b & 127) << shift
+            shift += 7
+            if b < 128 { break }
+        }
+        if key == want {
+            if n < 2 || at + n > v.len() || v[at] != 0x0a || 2 + v[at + 1].to_u64() > n { return "" }
+            return std.text.from_utf8_lossy(v[at + 2..at + 2 + v[at + 1].to_u64()])
+        }
+        if key & 7 == 2 { at += n } else if key & 7 != 0 { return "" }
+    }
+}
+
+fn build(mut b: Board, mut it: Item, any: google.protobuf.Any, at: u64, mut want: Wanted) fails { proto.Error } {
+    let opt = wire_options()
+    if is_type(any, ".Track") {
+        let t = kiapi.board.types.Track.decode(any.value, opt)?
+        it.kind = .Track; it.net = b.net_no(t.net); it.layer = layer_no(t.r#layer); it.name = "Track"
+        it.parts.push(Part { layer: it.layer, net: it.net, caps: [Cap { a: pos(t.start), b: pos(t.end), r: dist(t.width) / 2.0 }] })
+    } else if is_type(any, ".Arc") {
+        let t = kiapi.board.types.Arc.decode(any.value, opt)?
+        it.kind = .Arc; it.net = b.net_no(t.net); it.layer = layer_no(t.r#layer); it.name = "Track arc"
+        let p = Part { layer: it.layer, net: it.net }
+        stroke(arc_points(pos(t.start), pos(t.mid), pos(t.end), TOL), dist(t.width) / 2.0, false, mut p.caps)
+        it.parts.push(move p)
+    } else if is_type(any, ".Via") {
+        let t = kiapi.board.types.Via.decode(any.value, opt)?
+        it.kind = .Via; it.net = b.net_no(t.net); it.layer = F_CU; it.name = "Via"
+        add_via(mut it, t, b.layers)
+    } else if is_type(any, ".FootprintInstance") {
+        let t = kiapi.board.types.FootprintInstance.decode(any.value, opt)?
+        it.kind = .Footprint; it.layer = layer_no(t.r#layer)
+        it.name = field_text(t.reference_field)
+        add_footprint(mut b, mut it, t, at, mut want)?
+    } else if is_type(any, ".Zone") {
+        let t = kiapi.board.types.Zone.decode(any.value, opt)?
+        it.kind = .Zone; it.name = if t.name.is_empty() { "Zone" } else { t.name.clone() }
+        if t.settings is .Some(.CopperSettings(c)) { it.net = b.net_no(c.net) }
+        add_zone(mut it, t)
+    } else if is_type(any, ".BoardGraphicShape") {
+        let t = kiapi.board.types.BoardGraphicShape.decode(any.value, opt)?
+        it.kind = .Shape; it.net = b.net_no(t.net); it.layer = layer_no(t.r#layer); it.name = "Shape"
+        if t.shape is .Some(s) { it.parts.push(shape_part(s, it.layer, it.net)) }
+    } else if is_type(any, ".BoardText") {
+        let t = kiapi.board.types.BoardText.decode(any.value, opt)?
+        it.kind = .Text; it.layer = layer_no(t.r#layer)
+        if t.text is .Some(x) { it.name = x.text.clone() }
+        want_text(mut it, t, at, "", "", mut want)
+    } else if is_type(any, ".BoardTextBox") {
+        let t = kiapi.board.types.BoardTextBox.decode(any.value, opt)?
+        it.kind = .TextBox; it.layer = layer_no(t.r#layer)
+        if t.textbox is .Some(x) { it.name = x.text.clone() }
+        want_box(mut it, t, at, mut want)
+    } else { b.skip(short_type(any.type_url)) }
+}
+
+priv fn short_type(url: str) -> str { let p = std.text.split(url, "."); p[p.len() - 1].clone() }
+pub fn field_text(f: Option<kiapi.board.types.Field>) -> str {
+    if f is .Some(x) && x.text is .Some(t) && t.text is .Some(w) { w.text.clone() } else { "" }
+}
+
+/// Appends to the item's part on `layer`, so that a footprint has one part per layer and net.
+priv fn part_on(mut it: Item, layer: u32, net: i32) -> u64 {
+    for i in 0..it.parts.len() { if it.parts[i].layer == layer && it.parts[i].net == net { return i } }
+    it.parts.push(Part { layer, net })
+    it.parts.len() - 1
+}
+
+priv fn add_drill(mut it: Item, d: kiapi.board.types.DrillProperties, at: V2, angle: f32, net: i32, hole: u32, wall: Option<u32>) {
+    let size = pos(d.diameter)
+    if size.x <= 0.0 { return }
+    let c = slot(at, size, angle)
+    if wall is .Some(w) {
+        let i = part_on(mut it, w, net)
+        it.parts[i].caps.push(Cap { r: c.r + HOLE_WALL, ..c })
+    }
+    let i = part_on(mut it, hole, net)
+    it.parts[i].caps.push(c)
+}
+
+/// KiCad draws plated walls 20 um thick.
+const HOLE_WALL: f32 = 0.02
+
+/// A disc or oval of `size`, turned by `angle`.
+priv fn slot(at: V2, size: V2, angle: f32) -> Cap {
+    let h = if size.y <= 0.0 { size.x } else { size.y }
+    let r = std.f32.min(size.x, h) / 2.0
+    let d = V2.at(std.f32.max(size.x / 2.0 - r, 0.0), std.f32.max(h / 2.0 - r, 0.0))
+    Cap { a: at.sub(d).turned(at, angle), b: at.add(d).turned(at, angle), r }
+}
+
+priv fn spans(l: kiapi.board.types.DrillProperties, layer: u32) -> bool {
+    let (a, b) = (layer_no(l.start_layer), layer_no(l.end_layer))
+    if !is_copper(a) || !is_copper(b) { return true }
+    layer >= std.num.min(a, b) && layer <= std.num.max(a, b)
+}
+
+priv fn add_via(mut it: Item, t: kiapi.board.types.Via, layers: Vec<u32>) {
+    let .Some(ps) = t.pad_stack else { return }
+    let at = pos(t.position)
+    if ps.copper_layers.is_empty() { return }
+    for l in layers {
+        if !is_copper(l) { continue }
+        if ps.drill is .Some(d) && !spans(d, l) { continue }
+        let size = pos(copper_entry(ps, l).size)
+        it.parts.push(Part { layer: l, net: it.net, caps: [slot(at, size, 0.0)] })
+    }
+    if ps.drill is .Some(d) { add_drill(mut it, d, at, 0.0, it.net, VIA_HOLE, .Some(VIA_WALL)) }
+}
+
+/// The padstack's own entry for `layer`, else its first, which then stands for all of them.
+priv fn copper_entry(ps: kiapi.board.types.PadStack, layer: u32) -> kiapi.board.types.PadStackLayer {
+    for e in ps.copper_layers { if layer_no(e.r#layer) == layer { return e.clone() } }
+    ps.copper_layers[0].clone()
+}
+
+fn add_footprint(mut b: Board, mut it: Item, t: kiapi.board.types.FootprintInstance, at: u64, mut want: Wanted) fails { proto.Error } {
+    let (reference, value) = (field_text(t.reference_field), field_text(t.value_field))
+    want_field(mut it, t.reference_field, at, reference, value, mut want)
+    want_field(mut it, t.value_field, at, reference, value, mut want)
+    want_field(mut it, t.datasheet_field, at, reference, value, mut want)
+    want_field(mut it, t.description_field, at, reference, value, mut want)
+    let .Some(def) = t.definition else { return }
+    for any in def.items {
+        let opt = wire_options()
+        if is_type(any, ".Pad") { add_pad(mut b, mut it, kiapi.board.types.Pad.decode(any.value, opt)?, at, mut want) }
+        else if is_type(any, ".BoardGraphicShape") {
+            let s = kiapi.board.types.BoardGraphicShape.decode(any.value, opt)?
+            if s.shape is .Some(g) {
+                let i = part_on(mut it, layer_no(s.r#layer), b.net_no(s.net))
+                add_shape(mut it.parts[i], g)
+            }
+        } else if is_type(any, ".Field") {
+            want_field(mut it, .Some(kiapi.board.types.Field.decode(any.value, opt)?), at, reference, value, mut want)
+        } else if is_type(any, ".BoardText") { want_text(mut it, kiapi.board.types.BoardText.decode(any.value, opt)?, at, reference, value, mut want) }
+        else if is_type(any, ".BoardTextBox") { want_box(mut it, kiapi.board.types.BoardTextBox.decode(any.value, opt)?, at, mut want) }
+        else if is_type(any, ".Zone") { add_zone(mut it, kiapi.board.types.Zone.decode(any.value, opt)?) }
+        else { b.skip(short_type(any.type_url)) }
+    }
+}
+
+priv fn add_pad(mut b: Board, mut it: Item, p: kiapi.board.types.Pad, at: u64, mut want: Wanted) {
+    let .Some(ps) = p.pad_stack else { return }
+    let net = b.net_no(p.net)
+    let angle = if ps.angle is .Some(a) { a.value_degrees.to_f32() } else { 0.0 }
+    let o = pos(p.position)
+    for raw in ps.layers {
+        let l = layer_no(raw)
+        if !b.layers.contains(l) || ps.copper_layers.is_empty() { continue }
+        let e = copper_entry(ps, if is_copper(l) { l } else if l == F_MASK || l == 38 || l == 36 { F_CU } else { B_CU })
+        if e.shape is .PssCircle | .PssOval {
+            let i = part_on(mut it, l, net)
+            it.parts[i].caps.push(slot(o.add(pos(e.offset)).turned(o, angle), pos(e.size), angle))
+        } else { want.pad_at.push(PadAt { id: kiid(p.id), item: at, layer: l, net }) }
+    }
+    if ps.drill is .Some(d) {
+        if p.r#type is .PtNpth { add_drill(mut it, d, o, angle, net, NPTH, .None) }
+        else { add_drill(mut it, d, o, angle, net, PAD_HOLE, .Some(PAD_WALL)) }
+    }
+}
+
+priv fn add_zone(mut it: Item, t: kiapi.board.types.Zone) {
+    if it.layer == 0 && !t.layers.is_empty() { it.layer = layer_no(t.layers[0]) }
+    for f in t.filled_polygons {
+        let p = Part { layer: layer_no(f.r#layer), net: it.net, alpha: ZONE_ALPHA }
+        if f.shapes is .Some(s) { add_polys(mut p, s, 0.0, true) }
+        it.parts.push(move p)
+    }
+    for l in t.layers {
+        let p = Part { layer: layer_no(l), net: it.net }
+        if t.outline is .Some(o) { add_polys(mut p, o, 0.0, false) }
+        it.parts.push(move p)
+    }
+}
+
+/// KiCad's default zone opacity.
+const ZONE_ALPHA: f32 = 0.6
+
+priv fn line_points(l: kiapi.common.types.PolyLine) -> Vec<V2> {
+    let out: Vec<V2> = Vec.with_capacity(l.nodes.len())
+    for n in l.nodes {
+        match n.geometry {
+            .Some(.Point(p)) => out.push(V2.at(mm(p.x_nm), mm(p.y_nm)))
+            .Some(.Arc(a)) => { for q in arc_points(pos(a.start), pos(a.mid), pos(a.end), TOL) { out.push(q) } }
+            .None => {}
+        }
+    }
+    out
+}
+
+/// `pen` is half the outline's width; 0 draws the thinnest line, and a filled shape then has none.
+priv fn add_polys(mut p: Part, s: kiapi.common.types.PolySet, pen: f32, fill: bool) {
+    for poly in s.polygons { add_poly(mut p, poly, pen, fill) }
+}
+priv fn add_poly(mut p: Part, poly: kiapi.common.types.PolygonWithHoles, pen: f32, fill: bool) {
+    let .Some(o) = poly.outline else { return }
+    let edge = line_points(o)
+    let holes: Vec<Vec<V2>> = []
+    for h in poly.holes { holes.push(line_points(h)) }
+    if fill { triangulate(edge, holes, mut p.tris) }
+    if !fill || pen > 0.0 {
+        stroke(edge, pen, true, mut p.caps)
+        for h in holes { stroke(h, pen, true, mut p.caps) }
+    }
+}
+
+priv fn shape_part(s: kiapi.common.types.GraphicShape, layer: u32, net: i32) -> Part { let p = Part { layer, net }; add_shape(mut p, s); p }
+
+fn add_shape(mut p: Part, s: kiapi.common.types.GraphicShape) {
+    let pen: f32 = 0.0
+    let fill = false
+    if s.attributes is .Some(a) {
+        if a.stroke is .Some(k) { pen = std.f32.max(dist(k.width) / 2.0, 0.0) }
+        if a.fill is .Some(f) { fill = f.fill_type is .GftFilled | .GftFilledWithColor | .GftFilledWithBackgroundBodyColor }
+    }
+    let .Some(g) = s.geometry else { return }
+    let ring: Vec<V2> = []
+    match g {
+        .Segment(x) => { p.caps.push(Cap { a: pos(x.start), b: pos(x.end), r: pen }); return }
+        .Arc(x) => { stroke(arc_points(pos(x.start), pos(x.mid), pos(x.end), TOL), pen, false, mut p.caps); return }
+        .Bezier(x) => { stroke(bezier_points(pos(x.start), pos(x.control1), pos(x.control2), pos(x.end)), pen, false, mut p.caps); return }
+        .Polygon(x) => { add_polys(mut p, x, pen, fill); return }
+        .Circle(x) => {
+            let r = pos(x.radius_point).sub(pos(x.center)).len()
+            if fill { p.caps.push(Cap { a: pos(x.center), b: pos(x.center), r: r + pen }); return }
+            ring = circle_points(pos(x.center), r, TOL)
+        }
+        .Rectangle(x) => ring = rect_points(pos(x.top_left), pos(x.bottom_right), dist(x.corner_radius))
+        .Ellipse(_) | .EllipseArc(_) => return
+    }
+    if fill { triangulate(ring, [], mut p.tris) }
+    if !fill || pen > 0.0 { stroke(ring, pen, true, mut p.caps) }
+}
+
+priv fn rect_points(a: V2, b: V2, r: f32) -> Vec<V2> {
+    if r <= 0.0 { return [a, V2.at(b.x, a.y), b, V2.at(a.x, b.y)] }
+    let (x0, x1, y0, y1) = (std.f32.min(a.x, b.x) + r, std.f32.max(a.x, b.x) - r, std.f32.min(a.y, b.y) + r, std.f32.max(a.y, b.y) - r)
+    let out: Vec<V2> = []
+    let corners: [(f32, f32, f32); 4] = [(x1, y0, 90.0), (x0, y0, 180.0), (x0, y1, 270.0), (x1, y1, 360.0)]
+    for c in corners {
+        let o = V2.at(c.0, c.1)
+        for k in 0..=8u64 { out.push(V2.at(c.0 + r, c.1).turned(o, c.2 - 90.0 + k.to_f32() * 11.25)) }
+    }
+    out
+}
+
+priv fn want_field(mut it: Item, f: Option<kiapi.board.types.Field>, at: u64, reference: str, value: str, mut want: Wanted) {
+    if f is .Some(x) && x.visible && x.text is .Some(w) { want_text(mut it, w, at, reference, value, mut want) }
+}
+
+priv fn want_text(mut it: Item, t: kiapi.board.types.BoardText, at: u64, reference: str, value: str, mut want: Wanted) {
+    let l = layer_no(t.r#layer)
+    if t.knockout && t.knockout_shapes is .Some(s) {
+        let i = part_on(mut it, l, -1)
+        add_polys(mut it.parts[i], s, 0.0, true)
+        return
+    }
+    let .Some(x) = t.text else { return }
+    let text = x.clone()
+    text.text = std.text.replace(std.text.replace(text.text, "$${REFERENCE}", reference), "$${VALUE}", value)
+    if text.attributes is .Some(a) && a.keep_upright && a.angle is .Some(turn) {
+        let up = a.clone()
+        up.angle = .Some(kiapi.common.types.Angle { value_degrees: upright(turn.value_degrees) })
+        text.attributes = .Some(move up)
+    }
+    want.texts.push(kiapi.common.commands.TextOrTextBox { inner: .Some(.Text(text)) })
+    want.owners.push((at, l))
+}
+
+/// KiCad turns "keep upright" text when it draws, not when it stores.
+pub fn upright(degrees: f64) -> f64 {
+    let d = degrees
+    while d > 90.0 { d -= 180.0 }
+    while d <= -90.0 { d += 180.0 }
+    d
+}
+
+priv fn want_box(mut it: Item, t: kiapi.board.types.BoardTextBox, at: u64, mut want: Wanted) {
+    let l = layer_no(t.r#layer)
+    let .Some(x) = t.textbox else { return }
+    if x.border_enabled {
+        let pen = if t.border_stroke is .Some(s) { dist(s.width) / 2.0 } else { 0.0 }
+        let i = part_on(mut it, l, -1)
+        stroke(rect_points(pos(x.top_left), pos(x.bottom_right), 0.0), pen, true, mut it.parts[i].caps)
+    }
+    want.texts.push(kiapi.common.commands.TextOrTextBox { inner: .Some(.Textbox(x.clone())) })
+    want.owners.push((at, l))
+}
+
+fn Board.fetch_pads(mut b: Board, mut l: Link, want: Wanted) needs { std.sys.Net } fails { LinkError } {
+    let layers: Vec<u32> = []
+    for p in want.pad_at { if !layers.contains(p.layer) { layers.push(p.layer) } }
+    for layer in layers {
+        let ids: Vec<kiapi.common.types.KIID> = []
+        let at: std.Map<str, u64> = std.Map.new()
+        for i in 0..want.pad_at.len() {
+            let p = want.pad_at[i]
+            if p.layer == layer { ids.push(kiapi.common.types.KIID { value: p.id.clone() }); at.insert(p.id.clone(), i) }
+        }
+        let ask = kiapi.board.commands.GetPadShapeAsPolygon { board: .Some(b.doc.clone()), pads: move ids, r#layer: kiapi.board.types.BoardLayer.from_i32(layer.to_i32()) }
+        let bytes = l.call("board.commands.GetPadShapeAsPolygon", kiapi.board.commands.GetPadShapeAsPolygon.encode(ask))?
+        let t0 = std.perf.now_ns()
+        let got = kiapi.board.commands.PadShapeAsPolygonResponse.decode(bytes, wire_options()) catch { e => fail unread("pad shapes", e) }
+        let t1 = std.perf.now_ns()
+        for k in 0..std.num.min(got.pads.len(), got.polygons.len()) {
+            let i = at.get(got.pads[k].value) catch { _ => continue }
+            let p = want.pad_at[i]
+            let ix = part_on(mut b.items[p.item], layer, p.net)
+            add_poly(mut b.items[p.item].parts[ix], got.polygons[k], 0.0, true)
+        }
+        b.decode_ns += t1 - t0
+        b.shape_ns += std.perf.now_ns() - t1
+    }
+}
+
+fn Board.fetch_text(mut b: Board, mut l: Link, move want: Wanted) needs { std.sys.Net } fails { LinkError } {
+    let Wanted { texts, owners, .. } = move want
+    if texts.is_empty() { return }
+    let bytes = l.call("common.commands.GetTextAsShapes", kiapi.common.commands.GetTextAsShapes.encode(kiapi.common.commands.GetTextAsShapes { text: move texts }))?
+    let t0 = std.perf.now_ns()
+    let got = kiapi.common.commands.GetTextAsShapesResponse.decode(bytes, wire_options()) catch { e => fail unread("text shapes", e) }
+    let t1 = std.perf.now_ns()
+    for k in 0..std.num.min(got.text_with_shapes.len(), owners.len()) {
+        let .Some(set) = got.text_with_shapes[k].shapes else { continue }
+        let (item, layer) = owners[k]
+        let ix = part_on(mut b.items[item], layer, -1)
+        for s in set.shapes { add_shape(mut b.items[item].parts[ix], s) }
+    }
+    b.decode_ns += t1 - t0
+    b.shape_ns += std.perf.now_ns() - t1
+}
+
+fn Board.fetch_nets(mut b: Board, mut l: Link) needs { std.sys.Net } fails { LinkError } {
+    let nets_bytes = l.call("board.commands.GetNets", kiapi.board.commands.GetNets.encode(kiapi.board.commands.GetNets { board: .Some(b.doc.clone()) }))?
+    let nets = kiapi.board.commands.NetsResponse.decode(nets_bytes, wire_options()) catch { e => fail unread("nets", e) }
+    b.nets.clear()
+    for n in nets.nets { if !n.name.is_empty() { b.nets.push(NetRow { name: n.name.clone(), code: b.net_no(.Some(n.clone())) }) } }
+    b.nets.sort_by_key { n => n.name.clone() }
+    let rats_bytes = l.call("board.commands.GetRatsnest", kiapi.board.commands.GetRatsnest.encode(kiapi.board.commands.GetRatsnest { board: .Some(b.doc.clone()) }))?
+    let rats = kiapi.board.commands.RatsnestResponse.decode(rats_bytes, wire_options()) catch { e => fail unread("ratsnest", e) }
+    b.unrouted = rats.unrouted_count
+    b.rats.clear()
+    for e in rats.edges { b.rats.push(Rat { a: pos(e.source_position), b: pos(e.target_position), net: b.net_no(e.net) }) }
+}
+
+priv fn Board.index(mut b: Board) {
+    b.by_layer = Vec.from_fn(LAYER_SLOTS) { _ => [] }
+    b.box = Bounds {}
+    b.outline = Bounds {}
+    for i in 0..b.items.len() {
+        b.items[i].box = Bounds {}
+        for k in 0..b.items[i].parts.len() {
+            let box = Bounds {}
+            for c in b.items[i].parts[k].caps { box.add(c.a, c.r); box.add(c.b, c.r) }
+            for t in b.items[i].parts[k].tris { box.add(t.a, 0.0); box.add(t.b, 0.0); box.add(t.c, 0.0) }
+            b.items[i].parts[k].box = box
+            if b.items[i].parts[k].layer == EDGE { b.outline.join(box) }
+            b.items[i].box.join(box)
+        }
+        b.box.join(b.items[i].box)
+    }
+    for zones in [true, false] {
+        for i in 0..b.items.len() {
+            if (b.items[i].kind is .Zone) != zones { continue }
+            for k in 0..b.items[i].parts.len() {
+                let l = b.items[i].parts[k].layer.to_u64()
+                if l < LAYER_SLOTS { b.by_layer[l].push(Slot { item: i.to_u32(), part: k.to_u32() }) }
+            }
+        }
+    }
+}
+
+pub fn Board.display_layers(b: Board) -> Vec<u32> {
+    let out = b.layers.clone()
+    for l in 3..99u64 { if l < b.by_layer.len() && !b.by_layer[l].is_empty() && !out.contains(l.to_u32()) { out.push(l.to_u32()) } }
+    out.sort()
+    out
+}
+
+/// The board outline with every part that overhangs it, such as a connector at the edge.
+/// Mechanical notes and footprints outside the PCB must not shrink the initial board view.
+pub fn Board.fit_bounds(b: Board) -> Bounds {
+    if b.outline.is_empty() || b.outline.area() <= 0.0 { return b.box }
+    let o = b.outline
+    let all = o
+    for it in b.items { if it.kind is .Footprint && it.box.x0 < o.x1 && it.box.x1 > o.x0 && it.box.y0 < o.y1 && it.box.y1 > o.y0 { all.join(it.box) } }
+    all
+}
+
+pub fn Board.find(b: Board, id: str) -> Option<u64> {
+    for i in 0..b.items.len() { if b.items[i].id == id { return .Some(i) } }
+    .None
+}
+
+pub fn Board.net_name(b: Board, code: i32) -> str { for n in b.nets { if n.code == code { return n.name.clone() } }; "" }

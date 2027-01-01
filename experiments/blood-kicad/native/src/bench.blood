@@ -1,0 +1,79 @@
+/// `fabkicad.bench.main`: times loading, then 240 frames each of panning and zooming, then sits idle so
+/// that `bench.ts` can read the memory and CPU of both processes from outside.
+namespace fabkicad.bench
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, ui.WindowHost } {
+        let l = fabkicad.Link.open(std.sys.Env.var("FABKICAD_SOCKET") ?? "") catch { e => { std.sys.Stdio.eprintln(e.words()); return 1 } }
+        defer fabkicad.Link.close(move l)
+        // The engine answers only once it has read the board; that wait is its start-up, not our load.
+        let t0 = std.perf.now_ns()
+        let first = fabkicad.Board.load(mut l) catch { e => { std.sys.Stdio.eprintln(e.words()); return 1 } }
+        let cold = std.perf.now_ns() - t0
+        let waited = l.ns
+        let t1 = std.perf.now_ns()
+        let b = fabkicad.Board.load(mut l) catch { e => { std.sys.Stdio.eprintln(e.words()); return 1 } }
+        let warm = std.perf.now_ns() - t1
+        std.sys.Stdio.eprintln("load after engine start: first ${ms(cold)}, again ${ms(warm)} = KiCad ${ms(l.ns - waited)} + decode ${ms(b.decode_ns)} + shapes ${ms(b.shape_ns)} + rest; ${l.bytes / 2 / 1024} KiB read (first: decode ${ms(first.decode_ns)}, shapes ${ms(first.shape_ns)})")
+
+        let shown = std.sys.Env.var("FABKICAD_VISIBLE") is .Some(_)
+        let e = fabkicad.Editor.open(move b, if shown { ui.SurfaceMode.Standard {} } else { ui.SurfaceMode.Headless {} })
+        defer e.sh.close()
+        for _ in 0..5u64 { if !e.turn(mut l, 12) { return 2 } }
+        std.sys.Stdio.eprintln("whole board: ${e.state.painter.out.len()} triangles, shading ${fabkicad.fixed(shaded(e.state), 1)} times the canvas")
+
+        for zooming in [false, true] {
+            e.state.cam.fit(e.state.board.fit_bounds())
+            let k = e.state.cam.k
+            let home = e.state.cam.at
+            let mid = fabkicad.V2.at(e.state.cam.w / 2.0, e.state.cam.h / 2.0)
+            let work: Vec<u64> = []
+            let paint: Vec<u64> = []
+            let gaps: Vec<u64> = []
+            let most: u64 = 0
+            let worst: f32 = 0.0
+            let last = std.perf.now_ns()
+            for i in 0..240u64 {
+                let turn = i.to_f32() / 240.0 * 6.2831853
+                if zooming { e.state.cam.k = k; e.state.cam.at = home; e.state.cam.zoom(mid, 2.0f32.pow(2.5 - 2.5 * turn.cos())) }
+                else { e.state.cam.at = home.add(fabkicad.V2.at(200.0 / k * turn.sin(), 120.0 / k * (2.0 * turn).sin())) }
+                let t = std.perf.now_ns()
+                e.state.stale = false
+                e.state.painter.board(e.state.board, e.state.look, e.state.cam)
+                e.scene.invalidate()
+                paint.push(std.perf.now_ns() - t)
+                e.frame()
+                work.push(std.perf.now_ns() - t)
+                worst = std.f32.max(worst, shaded(e.state))
+                most = std.num.max(most, e.state.painter.out.len())
+                if !e.turn(mut l, 0) { return 2 }
+                let now = std.perf.now_ns()
+                gaps.push(now - last)
+                last = now
+            }
+            std.sys.Stdio.eprintln("${if zooming { "zooming" } else { "panning" }}: up to ${most} triangles, shading up to ${fabkicad.fixed(worst, 1)} times the canvas; work ${spread(work)}, of it building triangles ${spread(paint)}; frame to frame ${spread(gaps)}")
+        }
+        e.state.cam.fit(e.state.board.fit_bounds())
+        e.state.stale = true
+        for _ in 0..30u64 { if !e.turn(mut l, 12) { return 2 } }
+        std.sys.Stdio.eprintln("idle")
+        let until = std.perf.now_ns() + 7000000000
+        while std.perf.now_ns() < until { if !e.turn(mut l, 100) { return 2 } }
+        0
+    }
+}
+
+/// The area of all the triangles' bounding boxes, which is what the renderer shades, in canvases.
+fn shaded(s: fabkicad.State) -> f32 {
+    let sum: f32 = 0.0
+    for t in s.painter.out {
+        let (a, b, c) = (std.simd.f32x2.to_array(t.a), std.simd.f32x2.to_array(t.b), std.simd.f32x2.to_array(t.c))
+        let w = std.f32.min(std.f32.max(a[0], std.f32.max(b[0], c[0])), s.cam.w) - std.f32.max(std.f32.min(a[0], std.f32.min(b[0], c[0])), 0.0)
+        let h = std.f32.min(std.f32.max(a[1], std.f32.max(b[1], c[1])), s.cam.h) - std.f32.max(std.f32.min(a[1], std.f32.min(b[1], c[1])), 0.0)
+        if w > 0.0 && h > 0.0 { sum += w * h }
+    }
+    sum / (s.cam.w * s.cam.h)
+}
+
+fn ms(ns: u64) -> str { "${fabkicad.fixed((ns / 1000).to_f32() / 1000.0, 1)} ms" }
+fn spread(raw: Vec<u64>) -> str { let xs = raw.clone(); xs.sort(); "${ms(xs[xs.len() / 2])} median, ${ms(xs[xs.len() * 95 / 100])} p95" }

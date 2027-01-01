@@ -1,0 +1,5 @@
+native/.blood*
+native/.local/
+native/kicad/
+native/pkg/
+native/package.lock
