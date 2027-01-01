@@ -33,6 +33,7 @@ case "${1:-build}" in
       "$release/blood" build fabkicad.check.main --release -o .local/fabkicad-check
       "$release/blood" build fabkicad.pcbcheck.main --release -o .local/fabkicad-pcb-check
       "$release/blood" build fabkicad.bench.main --release -o .local/fabkicad-bench
+      "$release/blood" build fabkicad.renderbench.main --release -o .local/fabkicad-render-bench
     ) ;;
   *) echo "Usage: $0 gen|test|build" >&2; exit 2 ;;
 esac

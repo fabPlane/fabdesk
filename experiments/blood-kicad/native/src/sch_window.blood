@@ -6,38 +6,41 @@ namespace fabkicad.schwindow
 @derive(Copy, Eq) pub enum Job { None, Plot, Apply, Undo, Redo, Save, Erc, Wire }
 
 pub struct State {
-    project: fabkicad.sch.Project,
-    sheet: u64 = 0,
-    selected: Option<u64> = .None,
-    query: str = "",
-    value: str = "",
-    image: ui.ImageId = ui.ImageId.none(),
-    source: svg.Surface = svg.Surface { width: 0, height: 0, pixels: [] },
-    inverse: Option<svg.Transform> = .None,
-    wire_mode: bool = false,
-    wire_start: Option<fabkicad.V2> = .None,
-    wire_end: Option<fabkicad.V2> = .None,
-    zoom: f32 = 1.0,
-    cx: f32 = 0.5,
-    cy: f32 = 0.5,
-    w: f32 = 950.0,
-    h: f32 = 820.0,
-    dragging: bool = false,
-    px: f32 = 0.0,
-    py: f32 = 0.0,
-    redraw: bool = true,
-    job: Job = .Plot,
-    note: str = "Read-only source; changes are on a temporary copy",
-    dirty: bool = false,
-    findings: Vec<kiapi.schematic.ErcMarker> = [],
-    erc_note: str = "Not run",
+    pub project: fabkicad.sch.Project,
+    pub sheet: u64 = 0,
+    pub selected: Option<u64> = .None,
+    pub query: str = "",
+    pub value: str = "",
+    pub image: ui.ImageId = ui.ImageId.none(),
+    pub source: svg.Surface = svg.Surface { width: 0, height: 0, pixels: [] },
+    pub inverse: Option<svg.Transform> = .None,
+    pub wire_mode: bool = false,
+    pub wire_start: Option<fabkicad.V2> = .None,
+    pub wire_end: Option<fabkicad.V2> = .None,
+    pub zoom: f32 = 1.0,
+    pub cx: f32 = 0.5,
+    pub cy: f32 = 0.5,
+    pub w: f32 = 950.0,
+    pub h: f32 = 820.0,
+    pub dragging: bool = false,
+    pub px: f32 = 0.0,
+    pub py: f32 = 0.0,
+    pub redraw: bool = true,
+    pub job: Job = .Plot,
+    pub note: str = "Read-only source; changes are on a temporary copy",
+    pub dirty: bool = false,
+    pub history: fabkicad.History = fabkicad.History {},
+    pub findings: Vec<kiapi.schematic.ErcMarker> = [],
+    pub erc_note: str = "Not run",
 }
 
 fn same_sheet(a: Option<kiapi.common.types.SheetPath>, b: kiapi.common.types.SheetPath) -> bool {
     if a is .Some(x) { x.path == b.path } else { false }
 }
 
-pub fn on(mut s: State, move msg: Msg, move c: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
+pub fn on(mut s: State, move msg: Msg, move c: ui.Cmds<Msg>) -> ui.Cmds<Msg> { update(mut s, move msg); c }
+
+pub fn update(mut s: State, move msg: Msg) {
     match move msg {
         .Sheet { ix } => { if ix < s.project.sheets.len() { s.sheet = ix; s.selected = .None; s.value = ""; s.zoom = 1.0; s.cx = 0.5; s.cy = 0.5; s.job = .Plot; s.wire_start=.None; s.wire_end=.None; s.inverse=.None } }
         .Symbol { ix } => { if ix < s.project.symbols.len() { s.selected = .Some(ix); s.value = fabkicad.sch.field_value(s.project.symbols[ix]) } }
@@ -77,7 +80,6 @@ pub fn on(mut s: State, move msg: Msg, move c: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
         }
         .DragEnd => s.dragging = false
     }
-    c
 }
 
 /// KiCad emits its own standard public DTD declaration. Never resolve it; pass only the SVG root to
@@ -129,75 +131,128 @@ pub fn crop(src: svg.Surface, w: u64, h: u64, zoom: f32, cx: f32, cy: f32) -> Ve
     pixels
 }
 
-fn color(hex: u32) -> ui.Color { fabkicad.rgb(hex) }
-fn label(mut v: ui.View<Msg>, key: str, value: str, emphasis: bool) {
-    v.text_box(key, value, .Fill, .Hug, v.style(ui.Style { color: .Some(color(if emphasis { 0xf0f4f8u32 } else { 0xa2b0beu32 })), font: ui.Font.sized(if emphasis { 15.0 } else { 12.0 }, if emphasis { ui.FACE_SEMIBOLD } else { ui.FACE_REGULAR }), pad: ui.Insets.xy(8.0, 4.0) }))
+fn label(mut v: ui.View<Msg>, key: str, value: str, emphasis: bool, t: fabkicad.Theme) {
+    v.text_box(key, value, .Fill, .Hug, v.style(ui.Style { color: .Some(if emphasis { t.ink } else { t.muted }), font: ui.Font.sized(if emphasis && t.standalone { 15.0 } else { 12.0 }, if emphasis { ui.FACE_SEMIBOLD } else { ui.FACE_REGULAR }), pad: ui.Insets.xy(8.0, 4.0) }))
 }
-fn button_style(mut v: ui.View<Msg>, selected: bool) -> ui.StyleId {
-    v.style(ui.Style { font: ui.Font.sized(12.0, ui.FACE_REGULAR), color: .Some(color(0xeaf1fa)), bg: .Some(color(if selected { 0x315f8du32 } else { 0x28323cu32 })), hover_bg: .Some(color(0x3a5165)), radius: 5.0, pad: ui.Insets.xy(9.0,4.0) })
+fn button_style(mut v: ui.View<Msg>, selected: bool, t: fabkicad.Theme) -> ui.StyleId {
+    v.style(ui.Style { font: ui.Font.sized(12.0, ui.FACE_REGULAR), color: .Some(t.ink), bg: .Some(if selected { t.accent.with_alpha(0.28) } else if t.standalone { t.ink.with_alpha(0.05) } else { ui.Color.clear() }), hover_bg: .Some(t.ink.with_alpha(0.08)), radius: 5.0, pad: ui.Insets.xy(9.0,4.0) })
 }
 
 pub fn draw(s: State, mut v: ui.View<Msg>) {
-    let root = v.style(ui.Style { bg: .Some(color(0x20262c)) })
+    let t = fabkicad.Theme.own()
+    let root = v.style(ui.Style { bg: .Some(fabkicad.rgb(0x20262c)) })
     v.col("root", ui.Box { h: .Fill, style: root }) { mut v =>
-        let off = button_style(mut v,false)
+        let off = button_style(mut v,false,t)
         v.row("toolbar", ui.Box { h: .Fixed { pt: 44.0 }, gap: 6.0, align: .Center, style: v.style(ui.Style { pad: ui.Insets.xy(8.0,3.0) }) }) { mut v =>
             v.button_styled("save", if s.dirty { "Save copy *" } else { "Save copy" }, off, .Save)
             v.button_styled("undo","Undo",off,.Undo); v.button_styled("redo","Redo",off,.Redo)
             v.button_styled("fit","Fit sheet",off,.Fit); v.button_styled("zoom-in","Zoom +",off,.Zoom { factor: 1.5 }); v.button_styled("zoom-out","Zoom -",off,.Zoom { factor: 1.0/1.5 })
             v.button_styled("erc","Run ERC",off,.Erc)
-            v.button_styled("wire",if s.wire_mode {"Wire: ON"}else{"Draw wire"},button_style(mut v,s.wire_mode),.WireMode)
-            v.text_box("project","NATIVE SCHEMATIC  |  ${s.project.sheets[s.sheet].name}",.Fill,.Hug,v.style(ui.Style { color: .Some(color(0xc9d5de)), font: ui.Font.sized(14.0,ui.FACE_SEMIBOLD) }))
+            v.button_styled("wire",if s.wire_mode {"Wire: ON"}else{"Draw wire"},button_style(mut v,s.wire_mode,t),.WireMode)
+            v.text_box("project","NATIVE SCHEMATIC  |  ${s.project.sheets[s.sheet].name}",.Fill,.Hug,v.style(ui.Style { color: .Some(t.ink), font: ui.Font.sized(14.0,ui.FACE_SEMIBOLD) }))
         }
         v.row("middle", ui.Box { h: .Fill, gap: 2.0 }) { mut v =>
             v.col("sheets", ui.Box { w: .Fixed { pt: 210.0 }, h: .Fill }) { mut v =>
-                label(mut v,"title","SHEETS (${s.project.sheets.len()})",true)
-                for i in 0..s.project.sheets.len() {
-                    let st = button_style(mut v,i==s.sheet)
-                    v.button_box("sheet-${i}","${s.project.sheets[i].page}  ${s.project.sheets[i].name}",.Fill,.Fixed {pt: 27.0},st,.Sheet { ix:i })
-                }
-                label(mut v,"erc-heading","ELECTRICAL RULES",true); label(mut v,"erc-result",s.erc_note,false)
+                draw_sheets(mut v,s,t)
+                label(mut v,"erc-heading","ELECTRICAL RULES",true,t); label(mut v,"erc-result",s.erc_note,false,t)
                 v.scroll("erc-findings",ui.Box { h: .Fill }) { mut v =>
-                    for i in 0..std.num.min(s.findings.len(),500) { let f=s.findings[i]; label(mut v,"finding-${i}",f.description,false) }
+                    for i in 0..std.num.min(s.findings.len(),500) { let f=s.findings[i]; label(mut v,"finding-${i}",f.description,false,t) }
                 }
             }
-            v.stack("canvas",ui.Box { w: .Fill,h:.Fill, style: v.style(ui.Style { bg:.Some(color(0xffffff)),clip_children:true }) }) { mut v =>
-                if !s.image.is_none() { v.image("plot",ui.Size { w:s.w,h:s.h },s.image) }
-            }
-            let wiring=s.wire_mode
-            v.on_input { move e => match e.kind {
-                .Down { button,.. } => if wiring && button is .Left {.Send(.WireClick {x:e.x,y:e.y})}else{.Send(.DragStart { x:e.x,y:e.y })}
-                .Move => .Send(.DragMove { x:e.x,y:e.y })
-                .Up { .. } | .Cancel => .Send(.DragEnd)
-                .Wheel { dy,.. } => .Send(.Zoom { factor:2.0f32.pow(-dy/120.0) })
-                _ => .Pass
-            } }
-            v.col("symbols",ui.Box { w:.Fixed {pt:310.0},h:.Fill, gap:4.0,style:v.style(ui.Style { pad:ui.Insets.xy(6.0,4.0) }) }) { mut v =>
-                label(mut v,"symbols-title","SYMBOL FIELDS",true)
-                v.field("search","Filter reference or value",s.query,ui.FieldSpec { w:.Fill },|move q| .Query { text:move q })
-                v.scroll("symbol-list",ui.Box {h:.Fill}) { mut v =>
-                    for i in 0..s.project.symbols.len() {
-                        let row=s.project.symbols[i]
-                        if !same_sheet(row.sheet_path,s.project.sheets[s.sheet].path) { continue }
-                        let value=fabkicad.sch.field_value(row)
-                        if !s.query.is_empty() && !std.text.contains(row.reference,s.query) && !std.text.contains(value,s.query) { continue }
-                        v.button_box("symbol-${i}","${row.reference}  ${value}",.Fill,.Fixed {pt:24.0},button_style(mut v,s.selected==.Some(i)),.Symbol {ix:i})
-                    }
-                }
-                if s.selected is .Some(i) && i<s.project.symbols.len() {
-                    label(mut v,"selected","${s.project.symbols[i].reference} · Value",true)
-                    v.field("value","Value",s.value,ui.FieldSpec { w:.Fill },|move t| .Value {text:move t})
-                    v.button_box("apply","Apply value to copy",.Fill,.Fixed {pt:30.0},off,.Apply)
-                } else { label(mut v,"none","Select a symbol to edit its value.",false) }
-            }
+            draw_canvas(mut v,s)
+            v.col("symbols",ui.Box { w:.Fixed {pt:310.0},h:.Fill, gap:4.0,style:v.style(ui.Style { pad:ui.Insets.xy(6.0,4.0) }) }) { mut v => draw_symbols(mut v,s,t) }
         }
-        label(mut v,"status","${s.note}   •   Zoom ${fabkicad.fixed(s.zoom*100.0,0)}%",false)
+        label(mut v,"status","${s.note}   •   Zoom ${fabkicad.fixed(s.zoom*100.0,0)}%",false,t)
     }
+    bind_keys(mut v)
+}
+
+pub fn draw_sheets(mut v: ui.View<Msg>, s: State, t: fabkicad.Theme) {
+    label(mut v,"title",t.title("Sheets (${s.project.sheets.len()})"),true,t)
+    for i in 0..s.project.sheets.len() {
+        let st = button_style(mut v,i==s.sheet,t)
+        v.button_box("sheet-${i}","${s.project.sheets[i].page}  ${s.project.sheets[i].name}",.Fill,.Fixed {pt: 27.0},st,.Sheet { ix:i })
+    }
+}
+
+/// The sheet as KiCad plots it. Whoever places it gives `State.set_size` its room and calls `State.show`.
+pub fn draw_canvas(mut v: ui.View<Msg>, s: State) {
+    v.stack("canvas",ui.Box { w: .Fill,h:.Fill, style: v.style(ui.Style { bg:.Some(fabkicad.rgb(0xffffff)),clip_children:true }) }) { mut v =>
+        if !s.image.is_none() { v.image("plot",ui.Size { w:s.w,h:s.h },s.image) }
+    }
+    let wiring=s.wire_mode
+    v.on_input { move e => match e.kind {
+        .Down { button,.. } => if wiring && button is .Left {.Send(.WireClick {x:e.x,y:e.y})}else{.Send(.DragStart { x:e.x,y:e.y })}
+        .Move => .Send(.DragMove { x:e.x,y:e.y })
+        .Up { .. } | .Cancel => .Send(.DragEnd)
+        .Wheel { dy,.. } => .Send(.Zoom { factor:2.0f32.pow(-dy/120.0) })
+        _ => .Pass
+    } }
+}
+
+/// The symbols that match the search, in any case of letters.
+pub fn State.found(s: State) -> Vec<u64> {
+    let want=std.text.lower(s.query)
+    let out:Vec<u64> =[]
+    for i in 0..s.project.symbols.len() {
+        let row=s.project.symbols[i]
+        if !same_sheet(row.sheet_path,s.project.sheets[s.sheet].path) { continue }
+        if want.is_empty() || std.text.lower(row.reference).contains(want) || std.text.lower(fabkicad.sch.field_value(row)).contains(want) { out.push(i) }
+    }
+    out
+}
+
+/// This sheet's symbols with a search, and the value of the selected one to edit.
+pub fn draw_symbols(mut v: ui.View<Msg>, s: State, t: fabkicad.Theme) {
+    label(mut v,"symbols-title",t.title(if t.standalone {"Symbol fields"}else{"Symbols"}),true,t)
+    v.field("search","Filter reference or value",s.query,field_spec(mut v,t),|move q| .Query { text:move q })
+    v.scroll("symbol-list",ui.Box {h:.Fill}) { mut v =>
+        for i in s.found() {
+            let row=s.project.symbols[i]
+            v.button_box("symbol-${i}","${row.reference}  ${fabkicad.sch.field_value(row)}",.Fill,.Fixed {pt:24.0},button_style(mut v,s.selected==.Some(i),t),.Symbol {ix:i})
+        }
+    }
+    if s.selected is .Some(i) && i<s.project.symbols.len() {
+        label(mut v,"selected","${s.project.symbols[i].reference} · Value",true,t)
+        v.field("value","Value",s.value,field_spec(mut v,t),|move x| .Value {text:move x})
+        let apply=if t.standalone {button_style(mut v,false,t)}else{v.style(ui.Style { font:ui.Font.sized(12.0,ui.FACE_MEDIUM),color:.Some(t.ink),border_w:1.0,border:.Some(t.edge),bg:.Some(ui.Color.clear()),hover_bg:.Some(t.ink.with_alpha(0.08)),radius:8.0 })}
+        v.button_box("apply",if t.standalone {"Apply value to copy"}else{"Apply value"},.Fill,.Fixed {pt:30.0},apply,.Apply)
+    } else { label(mut v,"none","Select a symbol to edit its value.",false,t) }
+}
+fn field_spec(mut v: ui.View<Msg>, t: fabkicad.Theme) -> ui.FieldSpec {
+    if t.standalone { return ui.FieldSpec { w:.Fill } }
+    ui.FieldSpec { w:.Fill,h:.Fixed {pt:32.0},style:v.style(ui.Style { radius:8.0,border_w:1.0,border:.Some(t.edge),bg:.Some(ui.Color.clear()),color:.Some(t.ink),font:ui.Font.sized(12.5,ui.FACE_REGULAR),pad:ui.Insets.xy(9.0,0.0) }) }
+}
+
+pub fn bind_keys(mut v: ui.View<Msg>) {
     v.key(.Char {ch:'s'},ui.Mods {cmd:true},.Save)
     v.key(.Char {ch:'z'},ui.Mods {cmd:true},.Undo)
     v.key(.Char {ch:'z'},ui.Mods {cmd:true,shift:true},.Redo)
     v.key(.Home,ui.Mods {},.Fit)
     v.key(.Escape,ui.Mods {},.CancelWire)
+}
+
+pub fn State.set_size(mut s: State, w: f32, h: f32) { if w>0.0 && h>0.0 && (w!=s.w || h!=s.h) {s.w=w;s.h=h;s.redraw=true} }
+
+/// Uploads the part of the plot in view, `density` pixels to the point, when that changed.
+pub fn State.show(mut s: State, mut sh: ui.Window, density: f32) -> bool needs { ui.WindowHost } {
+    if !s.redraw || s.source.width==0 { return false }
+    let k=std.f32.min(density,std.f32.min(2400.0/s.w,1800.0/s.h))
+    let w=(s.w*k).round().to_u64();let h=(s.h*k).round().to_u64()
+    let pixels=crop(s.source,w,h,s.zoom,s.cx,s.cy)
+    if s.image.is_none(){s.image=sh.upload_image(pixels,w,h)}else{s.image=sh.replace_image(s.image,pixels,w,h)}
+    s.redraw=false
+    true
+}
+
+/// Does the waiting job, if any, and says whether it worked. A refused edit leaves the plot as it was.
+pub fn run_jobs(mut s: State, mut l: fabkicad.Link, dir: str) -> bool needs { std.sys.Net, std.sys.Stdio } {
+    let job=s.job
+    try { process(mut s,mut l,dir)?; true } catch { e => {
+        s.note=e.words(); std.sys.Stdio.eprintln(s.note)
+        if job is .Plot { s.inverse=.None; s.source=svg.Surface {width:0,height:0,pixels:[]} }
+        false
+    } }
 }
 
 fn process(mut s: State, mut l: fabkicad.Link, dir:str) needs { std.sys.Net, std.sys.Stdio } fails { fabkicad.LinkError } {
@@ -210,21 +265,21 @@ fn process(mut s: State, mut l: fabkicad.Link, dir:str) needs { std.sys.Net, std
     }
     if job is .Save {
         s.project.save(mut l)?
-        s.dirty=false; s.note="Saved temporary schematic copy"; return
+        s.history.save();s.dirty=false; s.note="Saved"; return
     }
     if job is .Wire {
         if s.wire_start is .Some(a) && s.wire_end is .Some(b) {
             s.wire_start=.None;s.wire_end=.None
             s.project.add_wire(s.sheet,a,b,mut l)?
-            s.dirty=true;s.note="Wire created through KiCad (not saved)"
+            s.history.edit();s.dirty=s.history.is_dirty();s.note="Wire created through KiCad (not saved)"
         }else{return}
     } else if job is .Apply {
         let .Some(i)=s.selected else { return }
         if fabkicad.sch.field_value(s.project.symbols[i]) == s.value { s.note="No value change"; return }
-        s.project.set_value(i,s.value,mut l)?; s.dirty=true; s.note="Value changed in KiCad (not saved)"; s.selected=.None
+        s.project.set_value(i,s.value,mut l)?; s.history.edit();s.dirty=s.history.is_dirty(); s.note="Value changed in KiCad (not saved)"; s.selected=.None
     } else if job is .Undo | .Redo {
         let applied=s.project.undo(mut l,job is .Redo)?
-        s.selected=.None; s.dirty=s.dirty || applied>0; s.note="KiCad applied ${applied} undo/redo step"
+        s.history.step(job is .Redo,applied);s.selected=.None; s.dirty=s.history.is_dirty(); s.note="KiCad applied ${applied} undo/redo step"
     } else { s.note="KiCad sheet ${s.project.sheets[s.sheet].page}" }
     let at=std.perf.now_ns()
     s.inverse=.None
@@ -274,14 +329,13 @@ pub fn main() -> u8 {
         loop {
             let into=std.buf.slice_mut<ui.engine.HostEvent>(mut events,0,64)
             if !sh.poll_inputs_with(100,mut into,mut scene,mut s,ui.OutlineText {advance:8.5},draw,on){break}
-            if s.job != .None { try { process(mut s,mut l,dir)? } catch {e=>{s.note=e.words(); s.inverse=.None; if !s.image.is_none(){sh.release_image(s.image);s.image=ui.ImageId.none()}; s.source=svg.Surface {width:0,height:0,pixels:[]}; std.sys.Stdio.eprintln(s.note); if !shot.is_empty() {return 4}}}; scene.invalidate() }
-            if scene.rect_of(ui.key("root").child("middle").child("canvas")) is .Some(r) && r.w>0.0 && r.h>0.0 && (r.w!=s.w || r.h!=s.h) {s.w=r.w;s.h=r.h;s.redraw=true}
-            if s.redraw && s.source.width>0 {
-                let w=std.num.min(1600,(s.w*1.5).round().to_u64());let h=std.num.min(1400,(s.h*1.5).round().to_u64())
-                let pixels=crop(s.source,w,h,s.zoom,s.cx,s.cy)
-                if s.image.is_none(){s.image=sh.upload_image(pixels,w,h)}else{s.image=sh.replace_image(s.image,pixels,w,h)}
-                s.redraw=false;scene.invalidate()
+            if s.job != .None {
+                if !run_jobs(mut s,mut l,dir) && !shot.is_empty() {return 4}
+                if s.source.width==0 && !s.image.is_none() {sh.release_image(s.image);s.image=ui.ImageId.none()}
+                scene.invalidate()
             }
+            if scene.rect_of(ui.key("root").child("middle").child("canvas")) is .Some(r) {s.set_size(r.w,r.h)}
+            if s.show(mut sh,1.5) {scene.invalidate()}
             let kind=scene.step_host_with(s,mut sh,draw)
             if !(kind is .Idle) || sh.has_pending_submit(){let _=sh.present(mut scene,kind,scene.wants_frame())}
             frame+=1

@@ -6,32 +6,32 @@ namespace fabkicad
 /// One item's marks on one layer.
 pub struct Part { layer: u32, net: i32 = -1, alpha: f32 = 1.0, box: Bounds = Bounds {}, caps: Vec<Cap> = [], tris: Vec<Tri> = [] }
 
-pub struct Item { id: str, kind: Kind, name: str, net: i32, layer: u32, any: google.protobuf.Any, parts: Vec<Part>, box: Bounds }
+pub struct Item { pub id: str, pub kind: Kind, pub name: str, pub net: i32, pub layer: u32, any: google.protobuf.Any, pub parts: Vec<Part>, pub box: Bounds }
 
-pub struct NetRow { name: str, code: i32 }
+pub struct NetRow { pub name: str, pub code: i32 }
 @derive(Copy) pub struct Rat { a: V2, b: V2, net: i32 }
 @derive(Copy) pub struct Slot { item: u32, part: u32 }
 
 pub struct Board {
-    doc: kiapi.common.types.DocumentSpecifier
-    file: str = ""
-    layers: Vec<u32> = []
-    nets: Vec<NetRow> = []
-    net_ids: std.Map<str, i32> = std.Map.new()
-    items: Vec<Item> = []
+    pub doc: kiapi.common.types.DocumentSpecifier
+    pub file: str = ""
+    pub layers: Vec<u32> = []
+    pub nets: Vec<NetRow> = []
+    pub net_ids: std.Map<str, i32> = std.Map.new()
+    pub items: Vec<Item> = []
     /// For each layer, what is on it, zones first so that tracks lie over them.
-    by_layer: Vec<Vec<Slot>> = []
-    rats: Vec<Rat> = []
-    box: Bounds = Bounds {}
-    outline: Bounds = Bounds {}
-    revision: u64 = 0
+    pub by_layer: Vec<Vec<Slot>> = []
+    pub rats: Vec<Rat> = []
+    pub box: Bounds = Bounds {}
+    pub outline: Bounds = Bounds {}
+    pub revision: u64 = 0
     /// KiCad's first revision is 0, so the number alone cannot say that nothing was read yet.
-    loaded: bool = false
-    unrouted: u32 = 0
+    pub loaded: bool = false
+    pub unrouted: u32 = 0
     /// Kinds of item KiCad sent that this prototype does not draw, with how many.
-    skipped: Vec<(str, u64)> = []
-    decode_ns: u64 = 0
-    shape_ns: u64 = 0
+    pub skipped: Vec<(str, u64)> = []
+    pub decode_ns: u64 = 0
+    pub shape_ns: u64 = 0
 }
 
 /// Text whose outlines KiCad still has to give, and where they go.
@@ -71,6 +71,13 @@ priv fn open_documents(mut l: Link) -> Vec<u8> needs { std.sys.Net, std.sys.Cloc
     }
 }
 const NOT_READY: i32 = 4
+
+/// Whether KiCad has read its document and will answer. It does not wait.
+pub fn is_ready(mut l: Link, schematic: bool) -> bool needs { std.sys.Net } fails { LinkError } {
+    let kind: kiapi.common.types.DocumentType = if schematic { .DoctypeSchematic } else { .DoctypePcb }
+    let _ = l.call("common.commands.GetOpenDocuments", kiapi.common.commands.GetOpenDocuments.encode(kiapi.common.commands.GetOpenDocuments { r#type: kind })) catch { e => { if e is .Refused { code: NOT_READY, .. } { return false }; fail e } }
+    true
+}
 
 pub fn Board.load(mut l: Link) -> Board needs { std.sys.Net, std.sys.Clock } fails { LinkError } {
     let docs_bytes = open_documents(mut l)?

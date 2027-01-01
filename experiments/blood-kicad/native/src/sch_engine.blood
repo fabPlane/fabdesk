@@ -1,11 +1,11 @@
 /// Native schematic requests use the same KiCad process and protobuf link as the board editor.
 namespace fabkicad.sch
 
-pub struct Sheet { name: str, page: str, filename: str, path: kiapi.common.types.SheetPath }
+pub struct Sheet { pub name: str, pub page: str, pub filename: str, pub path: kiapi.common.types.SheetPath }
 pub struct Project {
-    document: kiapi.common.types.DocumentSpecifier,
-    sheets: Vec<Sheet> = [],
-    symbols: Vec<kiapi.schematic.commands.SymbolFieldsRow> = [],
+    pub document: kiapi.common.types.DocumentSpecifier,
+    pub sheets: Vec<Sheet> = [],
+    pub symbols: Vec<kiapi.schematic.commands.SymbolFieldsRow> = [],
 }
 
 fn flatten(mut out: Vec<Sheet>, entry: kiapi.schematic.types.SheetInstance) {

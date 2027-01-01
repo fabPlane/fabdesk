@@ -1,7 +1,7 @@
 /// Plane geometry in millimetres, KiCad's way up (y grows downwards): capsules, triangles, hit tests.
 namespace fabkicad
 
-@derive(Copy, Eq, Show) pub struct V2 { x: f32, y: f32 }
+@derive(Copy, Eq, Show) pub struct V2 { pub x: f32, pub y: f32 }
 
 pub fn V2.at(x: f32, y: f32) -> V2 { V2 { x, y } }
 pub fn V2.add(a: V2, b: V2) -> V2 { V2 { x: a.x + b.x, y: a.y + b.y } }

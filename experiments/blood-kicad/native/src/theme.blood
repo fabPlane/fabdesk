@@ -1,0 +1,31 @@
+/// What another window needs to place the editors' parts: its own colours, and whether edits are kept.
+namespace fabkicad
+
+/// The colours of everything around a canvas. What is inside one keeps KiCad's.
+@derive(Copy) pub struct Theme {
+    pub edge: ui.Color
+    pub ink: ui.Color
+    pub muted: ui.Color
+    /// Marks what is chosen.
+    pub accent: ui.Color
+    pub warning: ui.Color
+    pub danger: ui.Color
+    /// The prototype's own windows: headings in capitals, and a reminder that edits go to a copy.
+    pub standalone: bool = false
+}
+
+pub fn Theme.own() -> Theme { Theme { edge: rgb(0x343c41), ink: rgb(0xe4e8ea), muted: rgb(0x9ba6ac), accent: rgb(0x5aa2e0), warning: rgb(0xffd042), danger: rgb(0xf0828f), standalone: true } }
+
+fn Theme.title(t: Theme, text: str) -> str { if t.standalone { std.text.upper(text) } else { text.clone() } }
+
+/// Where the document is in KiCad's list of changes, and where it was when last saved.
+@derive(Copy, Eq, Show) pub struct History { at: i64 = 0, saved: Option<i64> = .Some(0) }
+
+/// A new change. It drops what could be redone, so a saved state among that is out of reach.
+pub fn History.edit(mut h: History) {
+    if h.saved is .Some(s) && s > h.at { h.saved = .None }
+    h.at += 1
+}
+pub fn History.step(mut h: History, redo: bool, n: u32) { h.at += if redo { n.to_i64() } else { -n.to_i64() } }
+pub fn History.save(mut h: History) { h.saved = .Some(h.at) }
+pub fn History.is_dirty(h: History) -> bool { h.saved != .Some(h.at) }

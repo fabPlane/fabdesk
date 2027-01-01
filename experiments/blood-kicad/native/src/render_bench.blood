@@ -1,0 +1,26 @@
+/// `fabkicad.renderbench.main`: how long KiCad takes for one 3D picture at the sizes the app asks for.
+/// Run it with `demo.ts --app`, which supplies a disposable board copy. `FABKICAD_PNG` keeps the pictures there.
+namespace fabkicad.renderbench
+
+pub fn main() -> u8 {
+    provide { std.sys.Host } {
+        let dir = std.sys.Env.var("FABKICAD_FOLDER") ?? ""
+        if dir.is_empty() { return 1 }
+        let keep = std.sys.Env.var("FABKICAD_PNG") ?? dir.clone()
+        let l = fabkicad.Link.open(std.sys.Env.var("FABKICAD_SOCKET") ?? "") catch { e => { std.sys.Stdio.eprintln(e.words()); return 1 } }
+        defer fabkicad.Link.close(move l)
+        let b = fabkicad.Board.load(mut l) catch { e => { std.sys.Stdio.eprintln(e.words()); return 1 } }
+        let sizes: Vec<(i32, i32, bool)> = [(320, 180, false), (480, 270, false), (640, 360, false), (1280, 720, false), (1280, 720, true), (2560, 1440, false), (2560, 1440, true)]
+        for size in sizes {
+            let times: Vec<u64> = []
+            for i in 0..5u64 {
+                let pose = fabkicad.render3d.Pose { view: .Iso, tilt: 35.0, turn: 25.0 + i.to_f32() * 7.0 }
+                let t = std.perf.now_ns()
+                let _ = fabkicad.render3d.render(b.doc, fabkicad.render3d.Shot { pose, w: size.0, h: size.1, fine: size.2 }, "${keep}/${size.0}-${size.2}-${i}.png", mut l) catch { e => { std.sys.Stdio.eprintln(e.words()); return 2 } }
+                times.push((std.perf.now_ns() - t) / 1000000)
+            }
+            std.sys.Stdio.eprintln("${size.0}x${size.1} ${if size.2 { "smoothed" } else { "plain" }}: ${times} ms")
+        }
+        0
+    }
+}

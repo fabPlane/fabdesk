@@ -7,12 +7,21 @@ struct State { view:View=.Iso, image:ui.ImageId=ui.ImageId.none(), pending:bool=
 
 fn view_name(v:View)->str{match v{.Iso=>"Isometric",.Top=>"Top",.Bottom=>"Bottom",.Front=>"Front"}}
 
-pub fn render(doc:kiapi.common.types.DocumentSpecifier,view:View,path:str,mut l:fabkicad.Link) -> image.Image needs {std.sys.Net,std.sys.Fs} fails {fabkicad.LinkError} {
-    let side: kiapi.board.jobs.RenderSide=match view { .Top | .Iso => kiapi.board.jobs.RenderSide.RsTop, .Bottom=>.RsBottom,.Front=>.RsFront }
-    let rotation: Option<kiapi.common.types.Vector3D> =if view is .Iso { .Some(kiapi.common.types.Vector3D {x_nm:-35.0,y_nm:0.0,z_nm:25.0}) } else {.None}
+/// Where KiCad's camera stands: a side of the board, then degrees turned about the board's own axes.
+@derive(Copy,Eq,Show) pub struct Pose { pub view:View=.Iso, pub tilt:f32=0.0, pub turn:f32=0.0, pub zoom:f32=0.75 }
+pub fn Pose.of(view:View)->Pose{if view is .Iso{Pose {view,tilt:35.0,turn:25.0}}else{Pose {view}}}
+
+/// One picture. `fine` smooths the edges, which takes KiCad several times as long.
+@derive(Copy,Eq) pub struct Shot { pub pose:Pose, pub w:i32=1600, pub h:i32=1200, pub fine:bool=true }
+
+pub fn render(doc:kiapi.common.types.DocumentSpecifier,shot:Shot,path:str,mut l:fabkicad.Link) -> image.Image needs {std.sys.Net,std.sys.Fs} fails {fabkicad.LinkError} {
+    let p=shot.pose
+    let side: kiapi.board.jobs.RenderSide=match p.view { .Top | .Iso => kiapi.board.jobs.RenderSide.RsTop, .Bottom=>.RsBottom,.Front=>.RsFront }
+    let turned=p.tilt!=0.0 || p.turn!=0.0
+    let rotation: Option<kiapi.common.types.Vector3D> =if turned { .Some(kiapi.common.types.Vector3D {x_nm:-p.tilt.to_f64(),y_nm:0.0,z_nm:p.turn.to_f64()}) } else {.None}
     let req=kiapi.board.jobs.RunBoardJobExportRender {
         job_settings:.Some(kiapi.common.types.RunJobSettings {document:.Some(doc.clone()), output_path:path.clone(),return_inline:true}),
-        format:.RfPng,quality:.RqBasic,background_style:.RbsOpaque,width:1600,height:1200,side,zoom:0.75,perspective:view is .Iso,rotation,anti_alias:true,use_board_stackup_colors:true,
+        format:.RfPng,quality:.RqBasic,background_style:.RbsOpaque,width:shot.w,height:shot.h,side,zoom:p.zoom.to_f64(),perspective:turned,rotation,anti_alias:shot.fine,use_board_stackup_colors:true,
         light_top_intensity:.Some(kiapi.common.types.Vector3D {x_nm:0.8,y_nm:0.8,z_nm:0.8}),
         light_bottom_intensity:.Some(kiapi.common.types.Vector3D {x_nm:0.8,y_nm:0.8,z_nm:0.8}),
         light_camera_intensity:.Some(kiapi.common.types.Vector3D {x_nm:0.6,y_nm:0.6,z_nm:0.6}),
@@ -27,7 +36,7 @@ pub fn render(doc:kiapi.common.types.DocumentSpecifier,view:View,path:str,mut l:
         let raw=std.sys.Fs.read_regular_bounded_nofollow(path,32000000) catch {e=>fail fabkicad.garbled("3D render produced no readable PNG: ${e}")}
         raw.view_of().to_vec()
     }
-    image.png_decode(data,image.Caps {max_pixels:4000000},.Libpng) catch {e=>fail fabkicad.garbled("3D PNG decode failed: ${e}")}
+    image.png_decode(data,image.Caps {max_pixels:8000000},.Libpng) catch {e=>fail fabkicad.garbled("3D PNG decode failed: ${e}")}
 }
 
 fn on(mut s:State,move m:Msg,move c:ui.Cmds<Msg>)->ui.Cmds<Msg>{match move m{.Choose {view}=>{s.view=view;s.pending=true},.Refresh=>s.pending=true};c}
@@ -72,7 +81,7 @@ pub fn main()->u8{
             if s.pending{
                 s.pending=false
                 let started=std.perf.now_ns()
-                try {let img=render(b.doc,s.view,"${dir}/preview-${started}.png",mut l)?;if s.image.is_none(){s.image=sh.upload_image(img.pixels,img.w.to_u64(),img.h.to_u64())}else{s.image=sh.replace_image(s.image,img.pixels,img.w.to_u64(),img.h.to_u64())};s.note="${view_name(s.view)} · ${img.w}x${img.h} · ${(std.perf.now_ns()-started)/1000000} ms · model availability not validated";std.sys.Stdio.eprintln(s.note)} catch {e=>{s.note=e.words();if !s.image.is_none(){sh.release_image(s.image);s.image=ui.ImageId.none()};std.sys.Stdio.eprintln(s.note);if !shot.is_empty(){return 4}}}
+                try {let img=render(b.doc,Shot {pose:Pose.of(s.view)},"${dir}/preview-${started}.png",mut l)?;if s.image.is_none(){s.image=sh.upload_image(img.pixels,img.w.to_u64(),img.h.to_u64())}else{s.image=sh.replace_image(s.image,img.pixels,img.w.to_u64(),img.h.to_u64())};s.note="${view_name(s.view)} · ${img.w}x${img.h} · ${(std.perf.now_ns()-started)/1000000} ms · model availability not validated";std.sys.Stdio.eprintln(s.note)} catch {e=>{s.note=e.words();if !s.image.is_none(){sh.release_image(s.image);s.image=ui.ImageId.none()};std.sys.Stdio.eprintln(s.note);if !shot.is_empty(){return 4}}}
                 scene.invalidate()
             }
             if scene.rect_of(ui.key("root").child("render")) is .Some(r) && (r.w!=s.w || r.h!=s.h){s.w=r.w;s.h=r.h;scene.invalidate()}

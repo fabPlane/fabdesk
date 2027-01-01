@@ -25,16 +25,18 @@ priv fn run_job(mut l: Link, mut s: State, j: Job) -> str needs { std.sys.Net } 
         }
         .Delete { id } => { delete(mut l, s.board, id)?; "Deleted" }
         .AddTrack { a, b, layer, net } => { add_track(mut l, s.board, a, b, layer, net)?; "Track added" }
-        .Undo => undo(mut l, s.board, false)?
-        .Redo => undo(mut l, s.board, true)?
+        .Undo => undo(mut l, mut s, false)?
+        .Redo => undo(mut l, mut s, true)?
         .Save => {
             let _ = l.call("common.commands.SaveDocument", kiapi.common.commands.SaveDocument.encode(kiapi.common.commands.SaveDocument { document: .Some(s.board.doc.clone()) }))?
+            s.history.save()
             s.dirty = false
             return "Saved"
         }
         .Drc => return check_rules(mut l, mut s)?
     }
-    s.dirty = true
+    if !(j is .Undo | .Redo) { s.history.edit() }
+    s.dirty = s.history.is_dirty()
     s.board.sync(mut l)?
     done
 }
@@ -89,11 +91,12 @@ fn add_track(mut l: Link, b: Board, a: V2, to: V2, layer: u32, net: i32) needs {
     let _ = commit(mut l, b, "Draw track", "common.commands.CreateItems", kiapi.common.commands.CreateItems.encode(kiapi.common.commands.CreateItems { header: b.header(), items: [move any] }))?
 }
 
-priv fn undo(mut l: Link, b: Board, again: bool) -> str needs { std.sys.Net } fails { LinkError } {
-    let doc = Option.Some(b.doc.clone())
+priv fn undo(mut l: Link, mut s: State, again: bool) -> str needs { std.sys.Net } fails { LinkError } {
+    let doc = Option.Some(s.board.doc.clone())
     let bytes = if again { l.call("common.commands.Redo", kiapi.common.commands.Redo.encode(kiapi.common.commands.Redo { document: move doc, count: 1 }))? }
         else { l.call("common.commands.Undo", kiapi.common.commands.Undo.encode(kiapi.common.commands.Undo { document: move doc, count: 1 }))? }
     let r = kiapi.common.commands.UndoRedoResponse.decode(bytes, wire_options()) catch { e => fail unread("undo", e) }
+    s.history.step(again, r.applied)
     let word = if again { "redo" } else { "undo" }
     if r.applied == 0 { "Nothing to ${word}" } else { "One ${word}, ${r.undo_count} left to undo, ${r.redo_count} to redo" }
 }

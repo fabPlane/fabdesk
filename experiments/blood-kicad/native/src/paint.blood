@@ -2,7 +2,7 @@
 namespace fabkicad
 
 /// What the canvas shows: millimetre `at` sits in the middle, `k` points to the millimetre.
-@derive(Copy, Eq) pub struct Camera { at: V2 = V2 { x: 0.0, y: 0.0 }, k: f32 = 4.0, w: f32 = 800.0, h: f32 = 600.0 }
+@derive(Copy, Eq) pub struct Camera { pub at: V2 = V2 { x: 0.0, y: 0.0 }, pub k: f32 = 4.0, pub w: f32 = 800.0, pub h: f32 = 600.0 }
 
 pub fn Camera.to_screen(c: Camera, p: V2) -> V2 { V2.at((p.x - c.at.x) * c.k + c.w / 2.0, (p.y - c.at.y) * c.k + c.h / 2.0) }
 pub fn Camera.to_board(c: Camera, s: V2) -> V2 { V2.at((s.x - c.w / 2.0) / c.k + c.at.x, (s.y - c.h / 2.0) / c.k + c.at.y) }
@@ -26,19 +26,19 @@ const MAX_K: f32 = 4000.0
 
 /// How the board is to look, apart from where the camera is.
 pub struct Look {
-    active: u32 = F_CU
-    hidden: Vec<bool> = Vec.filled(LAYER_SLOTS, false)
+    pub active: u32 = F_CU
+    pub hidden: Vec<bool> = Vec.filled(LAYER_SLOTS, false)
     /// The net picked out; everything else fades.
-    net: Option<i32> = .None
-    picked: Option<u64> = .None
+    pub net: Option<i32> = .None
+    pub picked: Option<u64> = .None
     /// How far the picked item is being dragged.
-    drag: V2 = V2 { x: 0.0, y: 0.0 }
+    pub drag: V2 = V2 { x: 0.0, y: 0.0 }
     /// Grid pitch in mm.
-    grid: f32 = 1.27
-    findings: Vec<V2> = []
+    pub grid: f32 = 1.27
+    pub findings: Vec<V2> = []
 }
 
-pub struct Painter { out: Vec<ui.engine.TriInst> = [], unit: Vec<V2> = [], cam: Camera = Camera {}, ink: ui.engine.TriInst = ui.engine.tri_zero(), ring: Vec<V2> = [] }
+pub struct Painter { pub out: Vec<ui.engine.TriInst> = [], unit: Vec<V2> = [], cam: Camera = Camera {}, ink: ui.engine.TriInst = ui.engine.tri_zero(), ring: Vec<V2> = [] }
 
 /// Points of the unit circle kept ready; every count of corners used divides it.
 const TURNS: u64 = 96
