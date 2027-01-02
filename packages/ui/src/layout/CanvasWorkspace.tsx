@@ -34,15 +34,11 @@ import { SketchStartReference } from "./SketchStartReference";
 import { WorkspaceMenu } from "./WorkspaceMenu";
 
 type HomeView = "all" | "projects" | "work";
-const HOME_VIEW_KEY = "fabdesk.home.view";
 const HOME_VIEWS: Array<{ id: HomeView; label: string; hint: string; icon: "library" | "folder" | "activity" }> = [
   { id: "all", label: "Everything", hint: "Start an idea, recent projects and your team's work", icon: "library" },
   { id: "projects", label: "Projects", hint: "Only your projects and ideas", icon: "folder" },
   { id: "work", label: "Work", hint: "Only pull requests, issues and team activity from GitHub", icon: "activity" },
 ];
-function readHomeView(): HomeView {
-  try { const saved = localStorage.getItem(HOME_VIEW_KEY); return saved === "projects" || saved === "work" ? saved : "all"; } catch { return "all"; }
-}
 
 export function CanvasWorkspace({ onNewChat, coreStatus, banner }: AppShellProps) {
   const { host, sseStatus, client } = useCore();
@@ -51,9 +47,9 @@ export function CanvasWorkspace({ onNewChat, coreStatus, banner }: AppShellProps
   const projects = useProjects();
   const coreIdentity = useCoreIdentity();
   const isDraft = project.data ? !!project.data.manifest.ideaDraft : !!projects.data?.find(item => item.id === projectId)?.isDraft;
-  // Home is one page seen three ways: everything, only projects, or only the team's work.
-  const [homeView, setHomeViewState] = useState<HomeView>(readHomeView);
-  const setHomeView = (view: HomeView) => { setHomeViewState(view); try { localStorage.setItem(HOME_VIEW_KEY, view); } catch { /* not remembered */ } };
+  // Home is one page seen three ways: everything, only projects, or only the team's work. It opens on
+  // Everything each launch; a narrower view lasts only for the session.
+  const [homeView, setHomeView] = useState<HomeView>("all");
   const [setupDraft, setSetupDraft] = useState<ProjectDetail | null>(null);
   const [draftView, setDraftView] = useState<"sketch" | "conversation">("sketch");
   const seenRequest = useRef("");
