@@ -45,7 +45,7 @@ export async function resolveSessionProject(
   if (isAbsolute(ref)) {
     const target = await realpath(ref).catch(() => null);
     const file = target && (await stat(target).catch(() => null))?.isFile();
-    if (!target || (file ? dirname(target) : target) !== project.dir)
+    if (!target || (file ? dirname(target) : target) !== (await realpath(project.dir).catch(() => null)))
       throw new ToolError("Requested project resolved to a different directory.", "precondition");
     if (file) {
       const source = project.externalKicad;

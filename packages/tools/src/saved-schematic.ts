@@ -11,7 +11,7 @@
 import { createHash } from "node:crypto";
 import { constants } from "node:fs";
 import { lstat, open, readdir, readFile, realpath, stat } from "node:fs/promises";
-import { basename, dirname, extname, join, relative, resolve, sep } from "node:path";
+import { basename, dirname, extname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { kid, kids, num, parseSexpr, type SNode } from "@fabdesk/board-workflow";
 import type { SchematicHierarchyIssue, SchematicHierarchySheet } from "@fabdesk/kicad";
 import { ToolError } from "./registry";
@@ -728,11 +728,19 @@ export async function inspectSavedSchematicOffline(opts: {
   projectFile?: string;
   ownedFilesOnly?: boolean;
 }): Promise<OfflineSchematicInspection> {
-  const projectDir = await realpath(resolve(opts.projectDir)).catch(() => resolve(opts.projectDir));
-  const rootAbsolute = resolve(opts.rootSchematic);
+  const requestedDir = resolve(opts.projectDir);
+  const projectDir = await realpath(requestedDir).catch(() => requestedDir);
+  // Rebase only the project root. Preserve links within it for the ownership checks.
+  const projectPath = (file: string) => {
+    const rel = relative(requestedDir, resolve(file));
+    return rel === ".." || rel.startsWith(`..${sep}`) || isAbsolute(rel)
+      ? resolve(file)
+      : resolve(projectDir, rel);
+  };
+  const rootAbsolute = projectPath(opts.rootSchematic);
   const rootFile = slash(relative(projectDir, rootAbsolute));
   const projectAbsolute = opts.projectFile
-    ? resolve(opts.projectFile)
+    ? projectPath(opts.projectFile)
     : rootAbsolute.replace(/\.kicad_sch$/i, ".kicad_pro");
   const projectMetadata = await stat(projectAbsolute).catch(() => null);
   const projectFile = projectMetadata?.isFile()

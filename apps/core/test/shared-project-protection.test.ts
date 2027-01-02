@@ -598,7 +598,9 @@ describe("PR 7: Shared desktop and headless project protection", () => {
 
   test("surfaces interrupted durable jobs after restart and reconciles staged mutations before retry", async () => {
     const root = await makeTempDir("fabdesk-pr7-recovery-");
-    const boardDir = join(root, "board");
+    const boardDir = join(root, "linked-board");
+    await mkdir(join(root, "board"));
+    await symlink(join(root, "board"), boardDir, "junction");
     await seedManagedProject(boardDir, "prj_rec", "Recovery Board");
     const proj = makeFakeProjectHandle(boardDir, "prj_rec", "Recovery Board");
 

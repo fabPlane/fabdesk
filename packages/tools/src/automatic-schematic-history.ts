@@ -41,7 +41,7 @@ async function referencedVersions(ctx: ToolContext) {
   }
   for (const directory of directories) {
     for (const name of ["renders", "exports"]) {
-      const path = await jailPath(directory, name);
+      const path = await jailPath(await realpath(directory), name);
       if (await realpath(path).catch(() => path) !== resolve(path)) throw new Error("Aliased output directory");
       await scan(path);
     }
@@ -51,8 +51,8 @@ async function referencedVersions(ctx: ToolContext) {
 
 /** Collect only completed automatic generations. Manual exports and legacy UUID paths stay immutable. */
 export async function recordAutomaticSchematicVersion(ctx: ToolContext, version: string, files: ReadonlyArray<readonly [string, string]>) {
-  const root = ctx.requireProject().dir;
   try {
+    const root = await realpath(ctx.requireProject().dir);
     const directory = await jailPath(root, "renders/schematic");
     if (await realpath(directory) !== resolve(directory)) return;
     await writeJson(await jailPath(root, version + "/" + marker), Object.fromEntries(files.map(([path, sha]) => [basename(path), sha])));

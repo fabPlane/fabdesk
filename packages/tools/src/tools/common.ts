@@ -4,7 +4,7 @@ import { NetlistFile, ProjectPartsFile, emptyProjectParts } from "@fabdesk/proto
 import { PROJECT_FILES, exists, readJsonIfPresent, readJsonOrNull, writeJson } from "../fs";
 import { ToolError, type ProjectHandle, type ToolContext, type ToolOutput } from "../registry";
 import { parseDrcJson } from "@fabdesk/kicad";
-import { readFile } from "node:fs/promises";
+import { readFile, realpath } from "node:fs/promises";
 import type { DrcReport, KicadCli, SchematicHierarchy } from "../services";
 
 export function p(project: ProjectHandle, ...parts: string[]): string {
@@ -96,10 +96,11 @@ export async function inspectSavedHierarchy(
   opts?: { ownedFilesOnly?: boolean },
 ): Promise<SchematicHierarchy> {
   const packagedCli = cli ?? (await requireKicad(ctx));
-  const schematic = await requireSchematic(project);
-  const projectFile = p(project, PROJECT_FILES.boardPro);
+  const dir = await realpath(project.dir);
+  const schematic = await requireSchematic({ ...project, dir });
+  const projectFile = join(dir, PROJECT_FILES.boardPro);
   return ctx.services.kicad.inspectSchematicHierarchy(packagedCli, {
-    projectDir: project.dir,
+    projectDir: dir,
     ...(ctx.board || opts?.ownedFilesOnly ? { ownedFilesOnly: true } : {}),
     rootSchematic: schematic,
     ...((await exists(projectFile)) ? { projectFile } : {}),

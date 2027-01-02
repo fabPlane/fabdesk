@@ -1,3 +1,4 @@
+import { realpath } from "node:fs/promises";
 import { createHash } from "node:crypto";
 import { z } from "zod/v4";
 import { readSavedBoardModels, rootSymbolFields, requiresComponentBody } from "@fabdesk/kicad";
@@ -98,11 +99,12 @@ function identityKey(fp: ReturnType<typeof readSavedBoardModels>[number]) {
 }
 
 export async function componentInventory(dir: string, text: string) {
+  const root = await realpath(dir);
   const inputs = await Promise.all(
     [componentFile, "parts.csv", "ordering.csv", "board.kicad_sch", "circuit.netlist.json"].map(
       async (file) => {
         try {
-          return (await inspectOwnedProjectFile(dir, file, 20 * 1024 * 1024, true)).text ?? "";
+          return (await inspectOwnedProjectFile(root, file, 20 * 1024 * 1024, true)).text ?? "";
         } catch (e) {
           if ((e as NodeJS.ErrnoException).code === "ENOENT") return "";
           throw e;
