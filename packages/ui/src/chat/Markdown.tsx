@@ -1,4 +1,4 @@
-import { memo, useEffect, useState, type ComponentProps } from "react";
+import { memo, useEffect, useMemo, useRef, useState, type ComponentProps } from "react";
 import ReactMarkdown, { defaultUrlTransform, type Components } from "react-markdown";
 import remarkGfm from "remark-gfm";
 import { useProject } from "@fabdesk/client-core";
@@ -8,6 +8,8 @@ import { basename, cn, isImagePath, isWindowsDrivePath, localFilePath, projectRe
 import { ProjectImage } from "./ProjectImage";
 import { useCore } from "@fabdesk/client-core";
 
+import { HighlightCache } from "./highlight-cache";
+
 type Shiki = typeof import("shiki");
 let shikiPromise: Promise<Shiki> | null = null;
 function loadShiki(): Promise<Shiki> {
@@ -15,17 +17,23 @@ function loadShiki(): Promise<Shiki> {
   return shikiPromise;
 }
 
-const cache = new Map<string, string>();
+const cache = new HighlightCache();
 
-export function CodeBlock({ code, lang }: { code: string; lang: string }) {
+export const CodeBlock = memo(function CodeBlock({ code, lang }: { code: string; lang: string }) {
   const key = `${lang} ${code}`;
-  const [html, setHtml] = useState<string | null>(() => cache.get(key) ?? null);
-  const [copied, setCopied] = useState(false);
+  const [highlight, setHighlight] = useState<{ key: string; html: string } | null>(() => {
+    const html = cache.get(key);
+    return html === undefined ? null : { key, html };
+  });
+  const html = highlight?.key === key ? highlight.html : null;
+  const [copiedKey, setCopiedKey] = useState<string | null>(null);
+  const copyTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  useEffect(() => () => clearTimeout(copyTimer.current), []);
   useEffect(() => {
     let alive = true;
     const cached = cache.get(key);
     if (cached !== undefined) {
-      setHtml(cached);
+      setHighlight({ key, html: cached });
       return;
     }
     // Debounce: streaming text re-renders too often to highlight every keystroke.
@@ -39,11 +47,13 @@ export function CodeBlock({ code, lang }: { code: string; lang: string }) {
             themes: { light: "github-light", dark: "github-dark" },
             defaultColor: false,
           });
-          cache.set(key, out);
-          if (alive) setHtml(out);
+          if (alive) {
+            cache.set(key, out);
+            setHighlight({ key, html: out });
+          }
         })
         .catch(() => {
-          if (alive) setHtml(null);
+          if (alive) setHighlight(null);
         });
     }, 250);
     return () => {
@@ -61,12 +71,13 @@ export function CodeBlock({ code, lang }: { code: string; lang: string }) {
             const bridge = (globalThis as { fabdesk?: { copyText?: (value: string) => Promise<void> } }).fabdesk;
             const op = typeof bridge?.copyText === "function" ? bridge.copyText(code) : navigator.clipboard.writeText(code);
             void op.then(() => {
-              setCopied(true);
-              setTimeout(() => setCopied(false), 1200);
+              setCopiedKey(key);
+              clearTimeout(copyTimer.current);
+              copyTimer.current = setTimeout(() => setCopiedKey(null), 1200);
             }).catch(() => {});
           }}
         >
-          {copied ? "copied" : "copy"}
+          {copiedKey === key ? "copied" : "copy"}
         </button>
       </div>
       {html ? (
@@ -78,7 +89,7 @@ export function CodeBlock({ code, lang }: { code: string; lang: string }) {
       )}
     </div>
   );
-}
+});
 
 type CodeProps = ComponentProps<"code"> & { node?: unknown };
 type PreProps = ComponentProps<"pre"> & { node?: unknown };
@@ -141,7 +152,10 @@ export const Markdown = memo(function Markdown({ text, className }: { text: stri
   const projectId = useUiStore((s) => s.activeProjectId);
   const project = useProject(projectId).data;
   const root = project?.path ?? null;
-  const components: Components = {
+  // ReactMarkdown treats these functions as component types. Recreating them
+  // on each streamed token unmounts the entire highlighted code subtree even
+  // when its source is unchanged. Only project link/image context can change them.
+  const components = useMemo<Components>(() => ({
     code(props: CodeProps) {
       const { className, children, node: _node, ...rest } = props;
       void _node;
@@ -207,7 +221,7 @@ export const Markdown = memo(function Markdown({ text, className }: { text: stri
       }
       return <img src={src} {...(alt !== undefined ? { alt } : {})} {...(className !== undefined ? { className } : {})} />;
     },
-  };
+  }), [projectId, root]);
   return (
     <div className={cn("fd-prose break-words", className)}>
       <ReactMarkdown remarkPlugins={[remarkGfm]} components={components} urlTransform={urlTransform}>

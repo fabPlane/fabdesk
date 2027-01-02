@@ -206,3 +206,55 @@ test("explicit connection retry requests installed bridge recovery", async () =>
   expect(reconnects).toBe(1);
   expect(f.session.state.view).toEqual(view);
 });
+
+test("unchanged status snapshots do not redraw the CAD workspace; progress and offer changes do", async () => {
+  const offer = { version: "1", target: "mac", minimumOS: "12", downloadBytes: 100, installedBytes: 200, sourceUrl: "https://test.invalid" };
+  const f = fixture({ status: "downloading", offer, received: 10 });
+  await f.session.refresh();
+  const count = f.changes.length;
+  f.bridge.cadRuntimeState = async () => ({ status: "downloading", offer: { ...offer }, received: 10 });
+  for (let i = 0; i < 120; i++) await f.session.poll();
+  expect(f.changes).toHaveLength(count);
+  f.bridge.cadRuntimeState = async () => ({ status: "downloading", offer: { ...offer }, received: 30 });
+  await f.session.poll();
+  expect(f.changes).toHaveLength(count + 1);
+  f.bridge.cadRuntimeState = async () => ({ status: "downloading", offer: { ...offer, version: "2" }, received: 30 });
+  await f.session.poll();
+  expect(f.changes).toHaveLength(count + 2);
+});
+
+test("slow status IPC cannot accumulate timer requests; it recovers after a failure", async () => {
+  const f = fixture(ready);
+  await f.session.refresh();
+  const wait = deferred<CadRuntimeState>();
+  let polls = 0;
+  f.bridge.cadRuntimeState = () => { polls++; return wait.promise; };
+  const pending = f.session.poll();
+  for (let i = 0; i < 10; i++) await f.session.poll();
+  expect(polls).toBe(1);
+  wait.resolve(ready);
+  await pending;
+  f.bridge.cadRuntimeState = async () => { throw new Error("IPC"); };
+  await f.session.poll();
+  f.bridge.cadRuntimeState = async () => { polls++; return ready; };
+  await f.session.poll();
+  expect(polls).toBe(2);
+});
+
+test("navigation or effect replay permits a fresh poll even if an old request is pending", async () => {
+  const f = fixture({ status: "downloading" });
+  await f.session.refresh();
+  const wait = deferred<CadRuntimeState>();
+  f.bridge.cadRuntimeState = () => wait.promise;
+  const pending = f.session.poll();
+  f.session.dispose();
+  f.session.resume();
+  await f.session.refresh();
+  f.bridge.cadRuntimeState = async () => ready;
+  f.bridge.prepareCadRuntime = async () => ready;
+  await f.session.poll();
+  expect(f.session.state.view).toEqual(view);
+  wait.resolve({ status: "error" });
+  await pending;
+  expect(f.session.state.runtime?.status).toBe("ready");
+});
