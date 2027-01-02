@@ -10,7 +10,7 @@
  */
 import { createHash, randomUUID } from "node:crypto";
 import { pyRound } from "../accept";
-import { padOnLayer, readBoard, type Pad, type Segment, type Via } from "../board";
+import { padOnLayer, parseBoard, readBoard, type Pad, type Segment, type Via } from "../board";
 import { kid, kids, parseSexpr, splice, topLevelSpans } from "../sexpr";
 import { crossPoint, interpolate, pointSegDist, project, segLen, type P } from "./geos";
 import { EditStop } from "./sch";
@@ -90,7 +90,7 @@ const netOfItem = (block: string): string | null => {
 /** Nets a copper plan touches on `text` (the via pads' nets, the pruned nets, the removed items' nets): planned change. */
 export function copperNets(text: string, spec: CopperSpec, ledger: CopperLedger): string[] {
   const out = new Set<string>([...(spec.prune_signal_leaves ?? []), ...(spec.prune_track_leaves ?? [])]);
-  const pads = readBoard(parseSexpr(text)).pads;
+  const pads = parseBoard(text).pads;
   for (const v of spec.via_at_pad ?? []) for (const p of pads) if (p.ref === v.ref && p.pad === String(v.pad)) out.add(p.net);
   for (const r of ledger.removed) if (r.kind === "explicit-item") {
     const n = netOfItem(r.native);

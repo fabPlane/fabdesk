@@ -5,7 +5,7 @@
  */
 import { existsSync, readFileSync } from "node:fs";
 import { join, relative, resolve } from "node:path";
-import { readBoard } from "../board";
+import { parseBoard } from "../board";
 import { kid, kids, parseSexpr, topLevelSpans } from "../sexpr";
 import { g } from "./fmt";
 import { EditStop } from "./sch";
@@ -108,7 +108,7 @@ export function holeEdit(text: string, spec: HoleSpec, libText: string): { text:
   const span = footprintSpans(text).get(ref);
   if (!span) return fail(`${ref}: not on the board`);
   const nw = changeFp(text.slice(span.start, span.end), ref, size, gap);
-  const f = readBoard(parseSexpr(text)).footprints.get(ref);
+  const f = parseBoard(text).footprints.get(ref);
   if (!f) return fail(`${ref}: not on the board`);
   if (f.rot !== 0) fail(`${ref}: rotated locating holes not supported`);
   let t = text.slice(0, span.start) + nw + text.slice(span.end);

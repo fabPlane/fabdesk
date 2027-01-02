@@ -306,7 +306,12 @@ export function readBoard(root: SNode, options?: { includeAllLands?: boolean }):
 }
 
 export function parseBoard(text: string): Board {
-  return readBoard(parseSexpr(text));
+  // This model reads zone net/layer metadata, not the cached fill geometry.
+  // Small boards keep the original fast path; large filled boards avoid allocating
+  // millions of point lists. Geometry-aware consumers still use the full parser.
+  return readBoard(text.length >= 2 * 1024 * 1024 && (text.includes("filled_polygon") || text.includes("fill_segments"))
+    ? parseSexpr(text, { omitCachedZoneFill: true })
+    : parseSexpr(text));
 }
 
 /** True when `pad` has copper on `layer` (`*.Cu` pads are on every layer). */

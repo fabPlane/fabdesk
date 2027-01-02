@@ -24,7 +24,7 @@ import { splitPin } from "./plan";
 import { SheetSet, addSymbol, relabel, removePinOrphans, setSymFlags, setSymProps, stop, EditStop } from "./sch";
 import { footprintSpans, refOf, removeBlocks } from "./text";
 import { moveEntries, finalMoveLedgers, verifyRequestedMovePoses } from "./move-effects";
-import { readBoard } from "../board";
+import { parseBoard } from "../board";
 import { parseSexpr } from "../sexpr";
 import { readProjectSettings } from "../project";
 import { sha256 } from "./copper";
@@ -255,7 +255,7 @@ export async function applyEdit(
       // courtyard-gated placement (boards up to 30 MB: each try re-reads it)
       if ("skipped" in lk.log && text.length < 30e6) {
         const near = ad.near as string;
-        const tb = readBoard(parseSexpr(text)).pads.find((p) => `${p.ref}.${p.pad}` === near);
+        const tb = parseBoard(text).pads.find((p) => `${p.ref}.${p.pad}` === near);
         const tries: Array<[number, number, number]> = [];
         if (tb)
           for (const r of [1.2, 1.6, 2.0, 2.5, 3.0])

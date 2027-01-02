@@ -6,7 +6,7 @@ import { copperChanges } from "./copper-items";
  */
 import { existsSync, readFileSync } from "node:fs";
 import { relative, resolve } from "node:path";
-import { readBoard } from "../board";
+import { parseBoard } from "../board";
 import { kid, kids, parseSexpr } from "../sexpr";
 import { copperNets, copperPlan, sha256, type CopperLedger, type CopperSpec } from "./copper";
 import type { EditEnv } from "./env";
@@ -140,7 +140,7 @@ export function impactKeys(plan: EditPlan, env: EditEnv, review: string[]): Keys
     tryIt(() => {
       const spec = guarded(plan.copper!, text);
       const r = copperPlan(text, spec, () => "00000000-0000-4000-8000-000000000000");
-      const pads = readBoard(parseSexpr(text)).pads;
+      const pads = parseBoard(text).pads;
       out.copper = {
         vias: (spec.via_at_pad ?? []).map((v) => {
           const p = pads.find((q) => q.ref === v.ref && q.pad === String(v.pad))!;
