@@ -1,0 +1,1 @@
+Package { name: "fabsearch", src: ".", entry: "fabsearch.main", caps: [.Stdio] }

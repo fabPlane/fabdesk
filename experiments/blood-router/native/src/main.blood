@@ -1,0 +1,324 @@
+namespace fabsearch
+
+// Port of fab_router's single-layer path search (src/route/search.ts aStar, src/route/clear.ts sweepClearOk), the
+// same steps as ../../tight.ts. Stdin: the file dump.ts writes. Measurement only.
+const S2: f64 = 1.4142135623730951
+const CELLS: u64 = 400_100
+
+pub struct Board {
+    cell: f64, cx0: i64, cy0: i64, cx1: i64, cy1: i64, w: i64, h: i64,
+    net: Vec<i64>, kind: Vec<u64>, first: Vec<u64>, bb: Vec<Box8>, pr: Vec<f64>, po: Vec<u64>, pts: Vec<Pt>,
+    start: Vec<u64>, list: Vec<u64>,
+}
+@derive(Copy) pub struct Pt { x: f64, y: f64 }
+@derive(Copy) pub struct Box8 { x0: f64, y0: f64, x1: f64, y1: f64, s0: f64, s1: f64, d0: f64, d1: f64 }
+pub struct Query { sheet: i64, net: i64, r: f64, grow: f64, from: Pt, to: Pt, step: f64, bend: f64, x0: i64, y0: i64, x1: i64, y1: i64, req: Vec<f64> }
+@derive(Copy) pub struct Node { f: f64, h: f64, seq: u64, state: u64 }
+@derive(Copy) pub struct Seen { g: f64, parent: i64, run: u64 }
+@derive(Copy) pub struct Total { found: u64, pops: u64, hash: u64 }
+
+@inline priv fn lo(a: f64, b: f64) -> f64 { if a < b { a } else { b } }
+@inline priv fn hi(a: f64, b: f64) -> f64 { if a > b { a } else { b } }
+@inline priv fn cr(a: Pt, b: Pt, p: Pt) -> f64 { (b.x - a.x) * (p.y - a.y) - (b.y - a.y) * (p.x - a.x) }
+@inline priv fn on(p: Pt, a: Pt, b: Pt) -> bool { lo(a.x, b.x) <= p.x && p.x <= hi(a.x, b.x) && lo(a.y, b.y) <= p.y && p.y <= hi(a.y, b.y) }
+@inline priv fn cell_of(v: f64, cell: f64) -> i64 { (v / cell).floor().to_i64() }
+
+priv fn pt_seg(p: Pt, a: Pt, b: Pt) -> f64 {
+    let dx = b.x - a.x
+    let dy = b.y - a.y
+    let l = dx * dx + dy * dy
+    let ux = p.x - a.x
+    let uy = p.y - a.y
+    if l == 0.0 || dx * ux + dy * uy <= 0.0 { return ux * ux + uy * uy }
+    let vx = p.x - b.x
+    let vy = p.y - b.y
+    if 0.0 - dx * vx - dy * vy <= 0.0 { return vx * vx + vy * vy }
+    let c = dx * uy - dy * ux
+    (c * c) / l
+}
+priv fn seg_seg(a: Pt, b: Pt, c: Pt, d: Pt) -> f64 {
+    let o1 = cr(a, b, c)
+    let o2 = cr(a, b, d)
+    let o3 = cr(c, d, a)
+    let o4 = cr(c, d, b)
+    if ((o1 > 0.0 && o2 < 0.0) || (o1 < 0.0 && o2 > 0.0)) && ((o3 > 0.0 && o4 < 0.0) || (o3 < 0.0 && o4 > 0.0)) { return 0.0 }
+    if (o1 == 0.0 && on(c, a, b)) || (o2 == 0.0 && on(d, a, b)) || (o3 == 0.0 && on(a, c, d)) || (o4 == 0.0 && on(b, c, d)) { return 0.0 }
+    lo(lo(pt_seg(a, c, d), pt_seg(b, c, d)), lo(pt_seg(c, a, b), pt_seg(d, a, b)))
+}
+priv fn inside(p: Pt, v: [Pt]) -> bool {
+    for i in 0..v.len() {
+        let j = if i + 1 == v.len() { 0 } else { i + 1 }
+        if cr(v[i], v[j], p) < 0.0 { return false }
+    }
+    true
+}
+priv fn dist(a: Pt, b: Pt, v: [Pt]) -> f64 {
+    let n = v.len()
+    let dot = a.x == b.x && a.y == b.y
+    if n == 1 { return pt_seg(v[0], a, b) }
+    if n == 2 { return if dot { pt_seg(a, v[0], v[1]) } else { seg_seg(a, b, v[0], v[1]) } }
+    if inside(a, v) || (!dot && inside(b, v)) { return 0.0 }
+    let m: f64 = 1.0e300
+    for i in 0..n {
+        let j = if i + 1 == n { 0 } else { i + 1 }
+        let d = if dot { pt_seg(a, v[i], v[j]) } else { seg_seg(a, b, v[i], v[j]) }
+        if d < m { m = d }
+    }
+    m
+}
+priv fn clear(b: Board, q: Query, mut stamp: Vec<u64>, mut gen: u64, p: Pt, t: Pt) -> bool {
+    let e = q.grow.ceil()
+    let es = (q.grow * S2).ceil()
+    let x0 = lo(p.x, t.x) - e
+    let x1 = hi(p.x, t.x) + e
+    let y0 = lo(p.y, t.y) - e
+    let y1 = hi(p.y, t.y) + e
+    let s0 = lo(p.x + p.y, t.x + t.y) - es
+    let s1 = hi(p.x + p.y, t.x + t.y) + es
+    let d0 = lo(p.x - p.y, t.x - t.y) - es
+    let d1 = hi(p.x - p.y, t.x - t.y) + es
+    gen += 1
+    let ca = std.num.max<i64>(cell_of(x0, b.cell), b.cx0)
+    let cb = std.num.min<i64>(cell_of(x1, b.cell), b.cx1)
+    let cc = std.num.max<i64>(cell_of(y0, b.cell), b.cy0)
+    let cd = std.num.min<i64>(cell_of(y1, b.cell), b.cy1)
+    for cy in cc..cd + 1 {
+        for cx in ca..cb + 1 {
+            let k = ((q.sheet * b.h + cy - b.cy0) * b.w + cx - b.cx0).to_u64()
+            for i in b.start[k]..b.start[k + 1] {
+                let s = b.list[i]
+                if stamp[s] == gen { continue }
+                stamp[s] = gen
+                if b.net[s] == q.net { continue }
+                let o = b.bb[s]
+                if x0 > o.x1 || o.x0 > x1 || y0 > o.y1 || o.y0 > y1 || s0 > o.s1 || o.s0 > s1 || d0 > o.d1 || o.d0 > d1 { continue }
+                let req = q.req[b.kind[s]]
+                if req <= 0.0 { continue }
+                for c in b.first[s]..b.first[s + 1] {
+                    let need = req + q.r + b.pr[c]
+                    if dist(p, t, b.pts.view_of()[b.po[c]..b.po[c + 1]]) < need * need { return false }
+                }
+            }
+        }
+    }
+    true
+}
+@inline priv fn before(a: Node, b: Node) -> bool { a.f < b.f || (a.f == b.f && (a.h < b.h || (a.h == b.h && a.seq < b.seq))) }
+priv fn heap_push(mut h: Vec<Node>, n: Node) {
+    h.push(n)
+    let i = h.len() - 1
+    while i > 0 {
+        let p = (i - 1) / 2
+        if !before(n, h[p]) { break }
+        h[i] = h[p]
+        i = p
+    }
+    h[i] = n
+}
+priv fn heap_drop(mut h: Vec<Node>) {
+    let n = h.len() - 1
+    let last = h[n]
+    h.truncate(n)
+    if n == 0 { return }
+    let i: u64 = 0
+    while 2 * i + 1 < n {
+        let c = 2 * i + 1
+        if c + 1 < n && before(h[c + 1], h[c]) { c += 1 }
+        if before(last, h[c]) { break }
+        h[i] = h[c]
+        i = c
+    }
+    h[i] = last
+}
+priv fn heur(x: i64, y: i64, gx: i64, gy: i64, st: f64) -> f64 {
+    let dx = (x - gx).to_f64().abs()
+    let dy = (y - gy).to_f64().abs()
+    let m = lo(dx, dy)
+    (m * S2 + (dx - m) + (dy - m)) * st
+}
+priv fn mix(h: u64, v: f64) -> u64 { (h * 31 + (v + 67108864.0).to_u64()) % 4294967291 }
+
+pub fn search(b: Board, qs: Vec<Query>, max_pops: u64, mut stamp: Vec<u64>, mut gen: u64, mut seen: Vec<Seen>, mut free: Vec<u64>, mut heap: Vec<Node>, mut run: u64) -> Total {
+    let dx: [i64; 8] = [1, -1, 0, 0, 1, 1, -1, -1]
+    let dy: [i64; 8] = [0, 0, 1, -1, 1, -1, 1, -1]
+    let out = Total { found: 0, pops: 0, hash: 7 }
+    for qi in 0..qs.len() {
+        let q = qs.get_view(qi) ?? { break }
+        let st = q.step
+        let w = q.x1 - q.x0 + 1
+        let wu = w.to_u64()
+        let gx = ((q.to.x - q.from.x) / st + 0.5).floor().to_i64()
+        let gy = ((q.to.y - q.from.y) / st + 0.5).floor().to_i64()
+        let diag = S2 * st
+        let nd: u64 = if q.bend > 0.0 { 9 } else { 1 }
+        run += 1
+        heap.clear()
+        let seq: u64 = 1
+        let pops: u64 = 0
+        let s = ((0 - q.y0) * w - q.x0).to_u64() * nd + nd - 1
+        seen[s] = Seen { g: 0.0, parent: -1, run: run }
+        let h0 = heur(0, 0, gx, gy, st)
+        heap_push(mut heap, Node { f: h0 * 1.08, h: h0, seq: 0, state: s })
+        while heap.len() > 0 {
+            let top = heap[0]
+            heap_drop(mut heap)
+            pops += 1
+            if pops > max_pops { break }
+            let c = top.state / nd
+            let dir = if nd == 1 { 8 } else { top.state % nd }
+            let x = q.x0 + (c % wu).to_i64()
+            let y = q.y0 + (c / wu).to_i64()
+            let p = Pt { x: q.from.x + x.to_f64() * st, y: q.from.y + y.to_f64() * st }
+            let ax = if x > gx { x - gx } else { gx - x }
+            let ay = if y > gy { y - gy } else { gy - y }
+            if (ax == 0 && ay == 0) || (ax <= 8 && ay <= 8 && clear(b, q, mut stamp, mut gen, p, q.to)) {
+                out.found += 1
+                let path: Vec<u64> = []
+                let v = top.state.to_i64()
+                while v >= 0 {
+                    path.push(v.to_u64() / nd)
+                    v = seen[v.to_u64()].parent
+                }
+                let i = path.len()
+                while i > 0 {
+                    i -= 1
+                    out.hash = mix(out.hash, q.from.x + (q.x0 + (path[i] % wu).to_i64()).to_f64() * st)
+                    out.hash = mix(out.hash, q.from.y + (q.y0 + (path[i] / wu).to_i64()).to_f64() * st)
+                }
+                break
+            }
+            let gc = seen[top.state].g
+            if top.f - top.h * 1.08 > gc + 1.0e-6 { continue }
+            for k in 0..8 {
+                let nx = x + dx[k]
+                let ny = y + dy[k]
+                if nx < q.x0 || nx > q.x1 || ny < q.y0 || ny > q.y1 { continue }
+                let bend = if dir != 8 && dir != k { q.bend } else { 0.0 }
+                let ng = gc + (if k < 4 { st } else { diag }) + bend
+                let nc = ((ny - q.y0) * w + nx - q.x0).to_u64()
+                let ns = if nd == 1 { nc } else { nc * nd + k }
+                let old = seen[ns]
+                if old.run == run && old.g <= ng { continue }
+                let t = Pt { x: q.from.x + nx.to_f64() * st, y: q.from.y + ny.to_f64() * st }
+                if !(nx == gx && ny == gy) {
+                    // free[cell] is 2 * run, plus 1 when the cell is clear.
+                    if free[nc] / 2 != run { free[nc] = run * 2 + (if clear(b, q, mut stamp, mut gen, t, t) { 1 } else { 0 }) }
+                    if free[nc] % 2 == 0 { continue }
+                }
+                if !clear(b, q, mut stamp, mut gen, p, t) { continue }
+                seen[ns] = Seen { g: ng, parent: top.state.to_i64(), run: run }
+                let nh = heur(nx, ny, gx, gy, st)
+                heap_push(mut heap, Node { f: ng + nh * 1.08, h: nh, seq: seq, state: ns })
+                seq += 1
+            }
+        }
+        out.pops += pops
+    }
+    out
+}
+
+pub enum Bad { Short }
+priv fn num(mut r: std.bytes.Reader) -> f64 fails { Bad } { std.f64.from_bits(r.u64_le() ?? { fail .Short }) }
+priv fn int(mut r: std.bytes.Reader) -> i64 fails { Bad } { num(mut r)?.to_i64() }
+priv fn idx(mut r: std.bytes.Reader) -> u64 fails { Bad } { num(mut r)?.to_u64() }
+
+pub fn bench(data: [u8], reps: u64) -> str fails { Bad } {
+    let r = std.bytes.Reader.new(data)
+    let slots = idx(mut r)?
+    let queries = idx(mut r)?
+    let kinds = idx(mut r)?
+    let cell = num(mut r)?
+    let max_pops = idx(mut r)?
+    let b = Board { cell: cell, cx0: 1_000_000_000, cy0: 1_000_000_000, cx1: -1_000_000_000, cy1: -1_000_000_000, w: 0, h: 0, net: [], kind: [], first: [], bb: [], pr: [], po: [0], pts: [], start: [], list: [] }
+    let sheet: Vec<i64> = []
+    let sheets: i64 = 0
+    for _ in 0..slots {
+        let sh = int(mut r)?
+        sheet.push(sh)
+        if sh + 1 > sheets { sheets = sh + 1 }
+        b.net.push(int(mut r)?)
+        b.kind.push(idx(mut r)?)
+        b.first.push(b.pr.len())
+        let o = Box8 { x0: 1.0e18, y0: 1.0e18, x1: -1.0e18, y1: -1.0e18, s0: 1.0e18, s1: -1.0e18, d0: 1.0e18, d1: -1.0e18 }
+        for _ in 0..idx(mut r)? {
+            let rad = num(mut r)?
+            b.pr.push(rad)
+            let e = rad.ceil()
+            let es = (rad * S2).ceil()
+            for _ in 0..idx(mut r)? {
+                let x = num(mut r)?
+                let y = num(mut r)?
+                b.pts.push(Pt { x: x, y: y })
+                o = Box8 { x0: lo(o.x0, x - e), y0: lo(o.y0, y - e), x1: hi(o.x1, x + e), y1: hi(o.y1, y + e), s0: lo(o.s0, x + y - es), s1: hi(o.s1, x + y + es), d0: lo(o.d0, x - y - es), d1: hi(o.d1, x - y + es) }
+            }
+            b.po.push(b.pts.len())
+        }
+        b.bb.push(o)
+        b.cx0 = std.num.min<i64>(b.cx0, cell_of(o.x0, cell))
+        b.cy0 = std.num.min<i64>(b.cy0, cell_of(o.y0, cell))
+        b.cx1 = std.num.max<i64>(b.cx1, cell_of(o.x1, cell))
+        b.cy1 = std.num.max<i64>(b.cy1, cell_of(o.y1, cell))
+    }
+    b.first.push(b.pr.len())
+    b.w = b.cx1 - b.cx0 + 1
+    b.h = b.cy1 - b.cy0 + 1
+    let count = (b.w * b.h * sheets).to_u64()
+    let buckets: Vec<Vec<u64>> = []
+    for _ in 0..count { buckets.push([]) }
+    for i in 0..slots {
+        let o = b.bb[i]
+        for cy in cell_of(o.y0, cell)..cell_of(o.y1, cell) + 1 {
+            for cx in cell_of(o.x0, cell)..cell_of(o.x1, cell) + 1 {
+                buckets[((sheet[i] * b.h + cy - b.cy0) * b.w + cx - b.cx0).to_u64()].push(i)
+            }
+        }
+    }
+    b.start.push(0)
+    for c in 0..count {
+        for i in buckets[c] { b.list.push(i) }
+        b.start.push(b.list.len())
+    }
+    let qs: Vec<Query> = []
+    for _ in 0..queries {
+        let sh = int(mut r)?
+        let net = int(mut r)?
+        let rad = num(mut r)?
+        let grow = num(mut r)?
+        let fx = num(mut r)?
+        let fy = num(mut r)?
+        let tx = num(mut r)?
+        let ty = num(mut r)?
+        let st = num(mut r)?
+        let bend = num(mut r)?
+        let x0 = int(mut r)?
+        let y0 = int(mut r)?
+        let x1 = int(mut r)?
+        let y1 = int(mut r)?
+        let req: Vec<f64> = []
+        for _ in 0..kinds { req.push(num(mut r)?) }
+        qs.push(Query { sheet: sh, net: net, r: rad, grow: grow, from: Pt { x: fx, y: fy }, to: Pt { x: tx, y: ty }, step: st, bend: bend, x0: x0, y0: y0, x1: x1, y1: y1, req: move req })
+    }
+    let stamp: Vec<u64> = Vec.filled(slots, 0)
+    let seen: Vec<Seen> = Vec.filled(CELLS * 9, Seen { g: 0.0, parent: -1, run: 0 })
+    let free: Vec<u64> = Vec.filled(CELLS, 0)
+    let heap: Vec<Node> = Vec.with_capacity(1048576)
+    let gen: u64 = 0
+    let run: u64 = 0
+    let line = ""
+    let times = ""
+    for _ in 0..reps {
+        let t0 = std.perf.now_ns()
+        let t = search(b, qs, max_pops, mut stamp, mut gen, mut seen, mut free, mut heap, mut run)
+        let us = (std.perf.now_ns() - t0) / 1000
+        times.push(" ${us}")
+        line = "queries ${queries} found ${t.found} pops ${t.pops} hash ${t.hash}"
+    }
+    "blood    ${line} us${times}\n"
+}
+pub fn main() -> u8 needs { std.sys.Stdio } {
+    try {
+        let input = std.sys.Stdio.read_all_bytes(1073741824)?
+        std.sys.Stdio.write_out(bench(input.view_of(), 7)?)?
+        0
+    } catch { std.sys.IoError { .. } => 1, Bad.Short => 2 }
+}
