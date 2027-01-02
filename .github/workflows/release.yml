@@ -131,8 +131,11 @@ jobs:
     uses: ./.github/workflows/select-linux-runner.yml
     secrets: inherit
 
+  # Repository variables are snapshotted before version's checkout/typecheck.
+  # Reserve the protected Mac alongside the version selector, not minutes later.
+  # Keep the publish gate and still require version success before building.
   select-build-macos-runner:
-    needs: version
+    if: inputs.channel == 'internal' || vars.RELEASE_PUBLISHING_ENABLED == 'true'
     permissions:
       contents: write
     uses: ./.github/workflows/select-macos-runner.yml
