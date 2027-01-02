@@ -10,9 +10,11 @@
 import { createHash } from "node:crypto";
 import {
   existsSync,
+  mkdirSync,
   mkdtempSync,
   readdirSync,
   readFileSync,
+  rmdirSync,
   rmSync,
   statSync,
   writeFileSync,
@@ -154,6 +156,27 @@ function checkBundledKicad(resourcesDir: string, label: string): void {
   else console.warn(`::warning::${msg}`);
 }
 
+/** Serialize stapler's shared system-service calls between the two isolated Mac workers. */
+function validateStapledTicket(app: string): { ok: boolean; out: string } {
+  const lock = process.argv.includes("--verify-one") ? process.env.FABDESK_VERIFY_STAPLER_LOCK : undefined;
+  if (!lock) return run(["xcrun", "stapler", "validate", app], { allowFail: true });
+  const deadline = Date.now() + 120_000;
+  while (true) {
+    try {
+      mkdirSync(lock);
+      break;
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "EEXIST" || Date.now() >= deadline) throw error;
+      Bun.sleepSync(100);
+    }
+  }
+  try {
+    return run(["xcrun", "stapler", "validate", app], { allowFail: true });
+  } finally {
+    rmdirSync(lock);
+  }
+}
+
 function checkMacApp(app: string, label: string): void {
   if (!existsSync(join(app, "Contents", "Info.plist")))
     return fail(`${label}: no app bundle at ${app}`);
@@ -164,9 +187,9 @@ function checkMacApp(app: string, label: string): void {
     const info = run(["codesign", "-dv", "--verbose=2", app], { allowFail: true }).out;
     if (!/Authority=Developer ID Application/.test(info))
       fail(`${label}: not signed with a Developer ID Application certificate`);
-    const st = run(["xcrun", "stapler", "validate", app], { allowFail: true });
+    const st = validateStapledTicket(app);
     if (!st.ok)
-      fail(`${label}: notarization ticket not stapled (${st.out.trim().split("\n").pop()})`);
+      fail(`${label}: notarization ticket not stapled (${st.out.trim().split("\n").slice(-6).join("\n")})`);
     else console.log(`${label}: Developer ID signed, notarization ticket stapled`);
   }
   // Squirrel.Mac cannot strip quarantine from a read-only file, so one such file in the bundle
@@ -336,12 +359,7 @@ function verifyExe(file: string): void {
   }
 }
 
-const files = readdirSync(dir)
-  .filter((f) => statSync(join(dir, f)).isFile() && !f.startsWith("SHA256SUMS"))
-  .sort();
-if (files.length === 0) fail(`no installers found in ${dir}`);
-const sums: string[] = [];
-for (const f of files) {
+function verifyOne(f: string): string {
   const path = join(dir, f);
   const lower = f.toLowerCase();
   console.log(`\n== ${f} (${statSync(path).size} bytes)`);
@@ -350,12 +368,79 @@ for (const f of files) {
   else if (lower.endsWith(".appimage")) verifyAppImage(path);
   else if (lower.endsWith(".deb")) verifyDeb(path);
   else if (lower.endsWith(".exe")) verifyExe(path);
-  sums.push(`${createHash("sha256").update(readFileSync(path)).digest("hex")}  ${f}`);
+  return `${createHash("sha256").update(readFileSync(path)).digest("hex")}  ${f}`;
 }
-writeFileSync(join(dir, `SHA256SUMS-${target || process.platform}.txt`), `${sums.join("\n")}\n`);
-console.log(`\n${sums.join("\n")}`);
-if (failures.length > 0) {
+
+const files = readdirSync(dir)
+  .filter((f) => statSync(join(dir, f)).isFile() && !f.startsWith("SHA256SUMS"))
+  .sort();
+const workerIndex = process.argv.indexOf("--verify-one");
+if (workerIndex !== -1) {
+  // Internal child mode: verify exactly one enumerated file. Only the parent writes the manifest.
+  const file = process.argv[workerIndex + 1];
+  if (!file || !files.includes(file)) fail("installer worker received an unknown file");
+  else {
+    const sum = verifyOne(file);
+    if (!failures.length) console.log(`::installer-sha256::${sum}`);
+  }
+  process.exit(failures.length ? 1 : 0);
+}
+
+if (!files.length) fail(`no installers found in ${dir}`);
+const sumsPath = join(dir, `SHA256SUMS-${target || process.platform}.txt`);
+// Never leave a stale checksum manifest from an earlier invocation on a failed verification.
+rmSync(sumsPath, { force: true });
+
+async function verifyInChild(file: string, staplerLock: string): Promise<string | null> {
+  const p = Bun.spawn(
+    [process.execPath, import.meta.path, dir, "--target", target, "--verify-one", file],
+    { stdout: "pipe", stderr: "pipe", windowsHide: true, env: { ...process.env, FABDESK_VERIFY_STAPLER_LOCK: staplerLock } },
+  );
+  const [stdout, stderr, code] = await Promise.all([
+    new Response(p.stdout).text(),
+    new Response(p.stderr).text(),
+    p.exited,
+  ]);
+  const lines = stdout.trimEnd().split("\n");
+  const result = lines.pop() ?? "";
+  const prefix = "::installer-sha256::";
+  const sum = result.startsWith(prefix) ? result.slice(prefix.length) : null;
+  console.log(sum ? lines.join("\n") : stdout);
+  if (stderr) console.error(stderr.trimEnd());
+  if (code !== 0 || !sum || !/^[a-f0-9]{64}  /.test(sum) || sum.slice(66) !== file) {
+    fail(`${file}: installer verification worker failed (exit ${code})`);
+    return null;
+  }
+  return sum;
+}
+
+// The two independently mounted/extracted Mac formats can overlap. Other platforms and
+// arbitrary collections keep the original serial path; the override is for diagnosis/benchmarking.
+const parallelMac =
+  process.platform === "darwin" &&
+  process.env.FABDESK_VERIFY_MACOS_SERIAL !== "1" &&
+  files.length === 2 &&
+  files.some((f) => f.toLowerCase().endsWith(".dmg")) &&
+  files.some((f) => f.toLowerCase().endsWith(".zip"));
+async function verifyMacPair(): Promise<(string | null)[]> {
+  const scratch = mkdtempSync(join(tmpdir(), "fabdesk-verify-pair-"));
+  try {
+    const results = await Promise.allSettled(files.map((file) => verifyInChild(file, join(scratch, "stapler"))));
+    return results.map((result, index) => {
+      if (result.status === "fulfilled") return result.value;
+      fail(`${files[index]}: installer worker could not finish: ${String(result.reason)}`);
+      return null;
+    });
+  } finally {
+    rmSync(scratch, { recursive: true, force: true });
+  }
+}
+const results = parallelMac ? await verifyMacPair() : files.map(verifyOne);
+const sums = results.filter((sum): sum is string => sum !== null);
+if (failures.length > 0 || sums.length !== files.length) {
   console.error(`\n${failures.length} installer check(s) failed`);
   process.exit(1);
 }
+writeFileSync(sumsPath, `${sums.join("\n")}\n`);
+console.log(`\n${sums.join("\n")}`);
 console.log(`\nall ${files.length} installers verified`);
